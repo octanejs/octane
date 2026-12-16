@@ -500,6 +500,15 @@ export function createDataOwner(options: {
 			const id = upstream.members.get(port);
 			if (id !== undefined) unsubscribe(port, id);
 		}
+		// Its store let go of every read it waited on. One no other replica waits on stops, so a
+		// replica that connects later, such as the same account signing back in, never joins it.
+		for (const asking of flying) {
+			const { waiting } = asking;
+			const before = waiting.length;
+			for (let index = before; index-- > 0;)
+				if (waiting[index]![0] === port) waiting.splice(index, 1);
+			if (waiting.length === 0 && before > 0) asking.abort.abort();
+		}
 		if (heard.size === 0) {
 			clearHostTimeout(sweeping);
 			sweeping = undefined;
@@ -866,6 +875,8 @@ export function createDataOwner(options: {
 					post(port, { t: 'preview', id: member, value, validated });
 			};
 			const read = outputs.get(payload.name);
+			/** Whether the transport answered: an aborted receipt lookup it answered is still the write's outcome. */
+			let replied = false;
 			const started = (shared = Promise.resolve()
 				.then(() =>
 					transport(payload, asking.abort.signal, (raw) => {
@@ -880,7 +891,10 @@ export function createDataOwner(options: {
 							);
 					}),
 				)
-				.then((reply) => check(payload.name, reply, payload.input)));
+				.then((reply) => {
+					replied = true;
+					return check(payload.name, reply, payload.input);
+				}));
 			asked.set(started, asking);
 			flying.add(asking);
 			reading.set(key, started);
@@ -901,6 +915,8 @@ export function createDataOwner(options: {
 				started.then((reply) => {
 					if (!reply.ok) forget();
 				}, forget);
+				// A lookup no tab waits on any longer is no longer one to join, unless it was answered.
+				asking.abort.signal.addEventListener('abort', () => replied || forget(), { once: true });
 				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
 			}
 			if (payload.kind === 'read') {

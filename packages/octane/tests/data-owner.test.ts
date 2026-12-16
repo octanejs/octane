@@ -904,6 +904,8 @@ describe('octane/data owner and replicas', () => {
 		await collectGarbage();
 		expect(ref.deref()).toBeUndefined();
 		expect(transport).toHaveBeenCalledTimes(1);
+		// The first tab still waits on the read.
+		expect(transport.mock.calls[0]![1].aborted).toBe(false);
 
 		answer.resolve({ ok: true, value: 3 });
 		await loaded;
@@ -3101,6 +3103,11 @@ describe('octane/data in a SharedWorker', () => {
 		);
 		return ports;
 	}
+	// The owner handles a message before a listener added after its own hears it.
+	const received = (port: MessagePort, type: string) =>
+		new Promise<void>((resolve) =>
+			port.addEventListener('message', ({ data }) => data.t === type && resolve()),
+		);
 
 	it('admits a peer joining the new account when an old read is aborted', async () => {
 		const old = Promise.withResolvers<DataReply>();
@@ -3133,6 +3140,220 @@ describe('octane/data in a SharedWorker', () => {
 		old.resolve({ ok: true, value: [] });
 		expect(signal.aborted).toBe(true);
 		expect(await joined.promise).toEqual({ t: 'live' });
+	});
+
+	it('gives tabs signing back in to the same account their own read, not one a disposed tab left pending', async () => {
+		const server = createServer();
+		const previous = Promise.withResolvers<DataReply>();
+		const transport = vi
+			.fn<Transport>(async (request, signal) => {
+				// Long enough for both new tabs to ask while one request is in flight.
+				await new Promise((resolve) => setTimeout(resolve, 30));
+				return server.transport(request, signal);
+			})
+			// The previous session's request ignores its signal and answers late.
+			.mockReturnValueOnce(previous.promise);
+		const owner = createDataOwner({ fence: true, transport });
+		const ports = serveTabs(owner);
+		const tab = () => {
+			const store = createReplica(sharedOwner('ada'), replicaOptions);
+			closers.push(() => void store.dispose());
+			return store;
+		};
+		const old = tab();
+		closers.push(old.read(todos).subscribe(() => {}));
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+		const left = received(ports[0]!, 'disconnect');
+		await old.dispose();
+		await left;
+
+		// The same account signs back in, served by the same worker.
+		const [first, second] = [tab(), tab()];
+		const asked = Promise.all(ports.slice(1).map((port) => received(port, 'request')));
+		const loaded = Promise.all([observed(first.read(todos)), observed(second.read(todos))]);
+		await asked;
+		previous.resolve({ ok: true, value: [{ id: 'a', title: 'Previous session', done: false }] });
+		const [one, two] = await loaded;
+		expect(one()[0]!.title).toBe('Tides');
+		expect(two()[0]!.title).toBe('Tides');
+		expect(transport.mock.calls[0]![1].aborted).toBe(true);
+		// The new session's tabs share one request.
+		expect(server.log).toEqual(['list']);
+	});
+
+	it('starts its own receipt lookup in a tab asking after the only tab waiting on one was disposed', async () => {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>(() => true),
+			persist: false,
+		});
+		const abandoned = Promise.withResolvers<DataReply>();
+		const value = { applied: true };
+		const transport = vi
+			.fn<Transport>()
+			.mockReturnValueOnce(abandoned.promise)
+			.mockResolvedValue({ ok: true, value });
+		const ports = serveTabs(createDataOwner({ fence: true, transport }));
+		const tab = () => {
+			const store = createReplica(sharedOwner('ada'), {
+				transport: unshared,
+				contracts: [receipt],
+				persist: {
+					partition: 'ada',
+					key: 'a session secret of at least sixteen bytes',
+					storage: memoryStorage(),
+					journal: { writes: [], receipt },
+				},
+			});
+			closers.push(() => void store.dispose());
+			return { store, lookup: store.read(receipt, { operationId: 'edit' }) };
+		};
+		const old = tab();
+		closers.push(old.lookup.subscribe(() => {}));
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+		const left = received(ports[0]!, 'disconnect');
+		await old.store.dispose();
+		await left;
+
+		const next = tab();
+		const asked = received(ports[1]!, 'request');
+		const loaded = observed(next.lookup);
+		await asked;
+		// The abandoned lookup fails only after the next tab asked.
+		abandoned.reject(new Error('offline'));
+		expect((await loaded)()).toEqual(value);
+		expect(transport).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([
+		['shares it with the next tab once its only tab was disposed', 'disposed'],
+		['never gives it to a tab of the next sign-in', 'signed out'],
+	] as const)(
+		'keeps a receipt the server returned while the owner validated it: %s',
+		async (_, end) => {
+			const validating = Promise.withResolvers<void>();
+			const validated = Promise.withResolvers<void>();
+			let held = false;
+			const output: StandardSchema<unknown, { applied: boolean }> = {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					// The owner's first validation waits until the tab that asked is gone.
+					validate: async (value) => {
+						if (!held) {
+							held = true;
+							validating.resolve();
+							await validated.promise;
+						}
+						return { value: value as { applied: boolean } };
+					},
+				},
+			};
+			const receipt = read({
+				name: 'receipt',
+				input: schema<{ operationId: string }>(() => true),
+				output,
+				persist: false,
+			});
+			// A second lookup answers differently, so the test can tell which one a tab shows.
+			const transport = vi
+				.fn<Transport>()
+				.mockResolvedValueOnce({ ok: true, value: { applied: true } })
+				.mockResolvedValue({ ok: true, value: { applied: false } });
+			const ports = serveTabs(createDataOwner({ fence: true, transport, contracts: [receipt] }));
+			const tab = () => {
+				const store = createReplica(sharedOwner('ada'), {
+					transport: unshared,
+					contracts: [receipt],
+					persist: {
+						partition: 'ada',
+						key: 'a session secret of at least sixteen bytes',
+						storage: memoryStorage(),
+						journal: { writes: [], receipt },
+					},
+				});
+				closers.push(() => void store.dispose());
+				return { store, lookup: store.read(receipt, { operationId: 'edit' }) };
+			};
+			const old = tab();
+			closers.push(old.lookup.subscribe(() => {}));
+			await validating.promise;
+			if (end === 'disposed') {
+				const left = received(ports[0]!, 'disconnect');
+				await old.store.dispose();
+				await left;
+			} else {
+				await old.store.retire();
+				await vi.waitFor(async () =>
+					expect(await recordedAccount()).toEqual({ account: null, generation: 2 }),
+				);
+			}
+			validated.resolve();
+			// The owner finishes validating before the next tab asks.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			const next = tab();
+			const same = end === 'disposed';
+			expect((await observed(next.lookup))()).toEqual({ applied: same });
+			expect(transport).toHaveBeenCalledTimes(same ? 1 : 2);
+		},
+	);
+
+	it('never shares an abandoned receipt lookup’s late answer once a newer lookup started', async () => {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>(() => true),
+			persist: false,
+		});
+		// The first two lookups of the edit answer when released; every other lookup at once.
+		const held: Array<PromiseWithResolvers<DataReply>> = [];
+		const transport = vi.fn<Transport>(({ input }) => {
+			if ((input as { operationId: string }).operationId !== 'edit' || held.length === 2)
+				return Promise.resolve({ ok: true, value: { applied: true } });
+			held.push(Promise.withResolvers<DataReply>());
+			return held.at(-1)!.promise;
+		});
+		const ports = serveTabs(createDataOwner({ fence: true, transport }));
+		const tab = () => {
+			const store = createReplica(sharedOwner('ada'), {
+				transport: unshared,
+				contracts: [receipt],
+				persist: {
+					partition: 'ada',
+					key: 'a session secret of at least sixteen bytes',
+					storage: memoryStorage(),
+					journal: { writes: [], receipt },
+				},
+			});
+			closers.push(() => void store.dispose());
+			return { store, lookup: store.read(receipt, { operationId: 'edit' }) };
+		};
+		const old = tab();
+		closers.push(old.lookup.subscribe(() => {}));
+		await vi.waitFor(() => expect(held).toHaveLength(1));
+		const left = received(ports[0]!, 'disconnect');
+		await old.store.dispose();
+		await left;
+
+		const newer = tab();
+		closers.push(newer.lookup.subscribe(() => {}));
+		await vi.waitFor(() => expect(held).toHaveLength(2));
+		// The owner's recent receipts move on past the newer lookup, which is still in flight.
+		await Promise.all(
+			Array.from({ length: 256 }, (_, i) =>
+				newer.store.read(receipt, { operationId: String(i) }).refresh(),
+			),
+		);
+		// The abandoned lookup's answer comes last, and differs.
+		held[0]!.resolve({ ok: true, value: { applied: false } });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		const later = tab();
+		expect((await observed(later.lookup))()).toEqual({ applied: true });
+		held[1]!.resolve({ ok: true, value: { applied: true } });
+		expect((await observed(newer.lookup))()).toEqual({ applied: true });
 	});
 
 	it('retires other waiters and stops their read if a retirement notification throws', async () => {
