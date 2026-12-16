@@ -1198,15 +1198,21 @@ export function contractIdentity(contracts: ReadonlyArray<Contract>): string {
  * is lost and cannot be reopened, the tab carries on as a local store with
  * them. `contracts` lists every read, write and feed the app uses, so the
  * owner can tell compatible builds apart and this tab can show the others'
- * writes.
+ * writes. Pass a promise to show the seed and edits while the caller verifies
+ * the session. Requests wait for acceptance or verified local use. Rejection
+ * ends the replica without sending them.
  */
 export function createReplica(
-	owner: OwnerPort | null,
+	owner: OwnerPort | null | Promise<OwnerPort | null>,
 	options: DataStoreOptions & { readonly contracts: ReadonlyArray<Contract> },
 ): DataStore {
 	const { contracts, ...local } = options;
-	/** The owner's port, or `null` once this tab is a local store. */
-	let port: OwnerPort | null = null;
+	/** Undefined during verification, null for local use. A port still needs to accept us. */
+	let port: OwnerPort | null | undefined;
+	let waiting: Set<Offer | (() => void)> | undefined;
+	// Acceptance can notify subscribers before the queue drains.
+	let admission: 'pending' | 'handoff' | undefined;
+	let paused = false;
 	let next = 0;
 	/** Requests the owner has not answered, so a new owner can be asked again. */
 	const replies = new Map<
@@ -1273,8 +1279,51 @@ export function createReplica(
 			send({ t: 'request', id, request, fresh, receipt, keep: saves });
 		});
 
+	// Defer requests once they reach the transport or listener. The store still
+	// owns validation, per-record ordering, the journal and cursor restoration.
+	function defer<T>(signal: AbortSignal, start: () => Promise<T>): Promise<T> {
+		return new Promise((resolve, reject) => {
+			if (signal.aborted) return reject(signal.reason);
+			const cancel = () => {
+				waiting!.delete(run);
+				reject(signal.reason);
+			};
+			const run = () => {
+				signal.removeEventListener('abort', cancel);
+				if (ending) return reject(new DataRetiredError());
+				try {
+					resolve(start());
+				} catch (error) {
+					reject(error);
+				}
+			};
+			waiting!.add(run);
+			signal.addEventListener('abort', cancel, { once: true });
+		});
+	}
+
+	function drain() {
+		if (!waiting) return;
+		let failure: { error: unknown } | undefined;
+		for (const item of waiting) {
+			if (paused && !ending) break;
+			waiting.delete(item);
+			if (typeof item === 'function') item();
+			else if (!ending && port) {
+				try {
+					send(item);
+				} catch (error) {
+					// A failed offer must not strand later requests.
+					if ((error as Error | null)?.name !== 'DataCloneError') failure ??= { error };
+				}
+			}
+		}
+		if (!waiting?.size) waiting = undefined;
+		return failure;
+	}
+
 	const transport: Transport = (request, signal, preview) => {
-		if (!port) {
+		if (!waiting && !port) {
 			if (request.kind === 'read' && signal.aborted) return Promise.reject(signal.reason);
 			return local.transport(request, signal, preview);
 		}
@@ -1284,6 +1333,12 @@ export function createReplica(
 			fresh = askedFor.delete(key);
 			askedFor.add(key);
 			if (askedFor.size > 512) askedFor.delete(askedFor.values().next().value!);
+		}
+		if (waiting) {
+			const copy = structuredClone(request);
+			return defer(signal, () =>
+				port ? ask(copy, fresh, signal, preview) : local.transport(copy, signal, preview),
+			);
 		}
 		return ask(request, fresh, signal, preview);
 	};
@@ -1329,7 +1384,7 @@ export function createReplica(
 	}
 	const asked = new Map<number, PersistCall>();
 	let own: Persistence | null = null;
-	let disposed = false;
+	let ending: 'dispose' | 'retire' | 'retry' | undefined;
 	let collect!: Parameters<PersistenceFactory>[0];
 	let inUse!: Parameters<PersistenceFactory>[1];
 	const ownPersistence = () => (own ??= createPersistence(local.persist!, collect, inUse));
@@ -1337,7 +1392,7 @@ export function createReplica(
 	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
 	const persistAsk = (op: PersistOp, args: readonly unknown[], retry?: PersistCall): Promise<any> =>
 		served.then(() =>
-			disposed || retry?.failed
+			ending === 'dispose' || (ending && op !== 'clear') || retry?.failed
 				? skipped(op)
 				: port
 					? new Promise((resolve) => {
@@ -1357,13 +1412,16 @@ export function createReplica(
 		);
 	const persistTell = (op: PersistOp, args: readonly unknown[]) =>
 		void served.then(() => {
-			if (!disposed)
+			if (!ending)
 				port ? send({ t: 'persist', id: 0, op, args }) : (ownPersistence() as any)[op](...args);
 		});
 	const marked = new Set<string>();
 	/** Send what changed once per host task, as a local store saves once per task. */
 	const flush = () => {
-		if (disposed) return (marked.clear(), released.clear());
+		if (ending) return (marked.clear(), released.clear());
+		saveMarked();
+	};
+	function saveMarked() {
 		const keys = [...marked];
 		marked.clear();
 		for (const key of keys) {
@@ -1384,7 +1442,7 @@ export function createReplica(
 			const unchanged = { ...saving, stored: { ...saving!.stored, value: undefined } };
 			send({ t: 'persist', id: 0, op: 'save', args: [key, unchanged, true] });
 		}
-	};
+	}
 	/** Marked values collected before their reads were evicted, for the next flush. */
 	const released = new Map<string, ReturnType<Parameters<PersistenceFactory>[0]>>();
 	const forwarded: PersistenceFactory = (collectSaving, keyInUse) => {
@@ -1398,7 +1456,7 @@ export function createReplica(
 		return {
 			restore: (key, read) => persistAsk('restore', [key, read]),
 			mark(key) {
-				if (disposed) return;
+				if (ending) return;
 				if (marked.size === 0) void served.then(() => postHostTask(flush));
 				marked.add(key);
 				released.delete(key);
@@ -1427,11 +1485,30 @@ export function createReplica(
 	};
 
 	const listen = local.listen;
+	const deferredFeed: Listener = (request, signal) => ({
+		[Symbol.asyncIterator]() {
+			const copy = structuredClone(request);
+			let source: AsyncIterator<FeedFrame>;
+			return {
+				next() {
+					if (source) return source.next();
+					// A lazy listener starts on next(), not when its iterable is created.
+					return defer(signal, () => {
+						source = (port ? viaOwner : listen!)(copy, signal)[Symbol.asyncIterator]();
+						return source.next();
+					});
+				},
+				return: () => source.return?.() ?? Promise.resolve({ done: true, value: undefined }),
+			};
+		},
+	});
 	const store = createStore(
 		{
 			...local,
 			transport,
-			listen: listen && ((request, signal) => (port ? viaOwner : listen)(request, signal)),
+			listen:
+				listen &&
+				((request, signal) => (waiting ? deferredFeed : port ? viaOwner : listen)(request, signal)),
 		},
 		forwarded,
 	);
@@ -1442,20 +1519,80 @@ export function createReplica(
 	// a sign-out must not be lost to a busy or restarting owner.
 	const retireHere = store.retire;
 	const disposeHere = store.dispose;
+	// A failed or late port cannot prevent local shutdown.
+	function closePending(connection: OwnerPort | null | undefined) {
+		try {
+			connection?.close?.();
+		} catch {}
+	}
+	let unconfirmed: Promise<void> | undefined;
 	let asking: unknown;
 	const signOut = () => {
 		send({ t: 'retire' });
 		asking = setHostTimeout(signOut, SIGN_OUT_RETRY_MS);
 	};
+	// Close the queue before a final save: a port can answer synchronously, or throw.
+	function endWaiting(reason: 'retire' | 'dispose') {
+		ending = reason;
+		let failure;
+		try {
+			if (admission !== 'pending' && !store.retired) saveMarked();
+		} catch (error) {
+			failure = { error };
+		}
+		let done;
+		if (reason === 'retire') {
+			try {
+				if (port) signOut();
+			} catch (error) {
+				// No retry timer started. A later retire() must still sign out the owner.
+				if (ending === 'retire') ending = 'retry';
+				failure ??= { error };
+			}
+			// A second freeze can leave work waiting after acceptance returns.
+			drain();
+			done = retireHere();
+		} else {
+			const connection = port;
+			port = null;
+			try {
+				done = retired();
+			} finally {
+				try {
+					connection?.postMessage({ t: 'disconnect' } satisfies ToOwner);
+				} catch {}
+				closePending(connection);
+			}
+		}
+		if (failure) throw failure.error;
+		return done;
+	}
 	store.retire = () => {
+		if (unconfirmed) return unconfirmed;
+		if (ending === 'retire') return retireHere();
+		if (ending === 'retry' && port) return endWaiting('retire');
+		if (ending === 'retry' || (admission === 'pending' && !store.retired)) {
+			// Disposal notifies subscribers, which can call retire() again.
+			unconfirmed = Promise.reject(new Error('octane/data: sign-out could not be confirmed'));
+			unconfirmed.catch(() => {});
+			try {
+				void store.dispose();
+			} catch (error) {
+				reportPendingError(error);
+			}
+			return unconfirmed;
+		}
+		if (waiting && !store.retired) return endWaiting('retire');
+		// Flush confirmed saves first: the owner opens the cache lazily and must clear it.
 		if (!store.retired) flush();
 		if (port && !store.retired) signOut();
 		return retireHere();
 	};
 	store.dispose = () => {
 		if (store.retired) return disposeHere();
+		if (waiting) return endWaiting('dispose');
 		flush();
-		disposed = true;
+		ending = 'dispose';
 		send({ t: 'disconnect' });
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
@@ -1496,24 +1633,59 @@ export function createReplica(
 		}
 	}
 
+	/** Notify before dispatch so subscribers can cancel work, even if one throws or the port replies again. */
+	function accept() {
+		decide(!!port);
+		if (!waiting || admission === 'handoff') return inner.fence(false);
+		if (ending) return;
+		admission = 'handoff';
+		let failure;
+		try {
+			inner.fence(false);
+		} catch (error) {
+			failure = { error };
+		}
+		const sending = drain();
+		admission = undefined;
+		if (failure) throw failure.error;
+		if (sending) throw sending.error;
+	}
+
 	/** Carry on as a local store: the owner refused this build, or is gone for good. */
 	function becomeLocal(refused: boolean) {
 		port = null;
-		decide(false);
+		if (waiting && paused) return;
 		clearHostTimeout(beat);
-		inner.fence(false);
+		accept();
 		abandon((request, _, signal, preview) => transport(request, signal, preview), refused);
 	}
 
 	/** The account was signed out, or another signed in: nothing more is shown. */
 	function retired() {
-		disposed = true;
+		const pending = waiting;
+		const connection = port;
+		ending = 'dispose';
 		marked.clear();
+		drain();
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
 		port = null;
 		decide(false);
-		void disposeHere();
+		if (pending) {
+			// Mark the store retired before closing a port that can call back synchronously.
+			try {
+				return disposeHere();
+			} finally {
+				if (connection) closePending(connection);
+				release();
+			}
+		}
+		const done = disposeHere();
+		release();
+		return done;
+	}
+
+	function release() {
 		for (const pending of replies.values()) pending.reject(new DataRetiredError());
 		replies.clear();
 		for (const call of asked.values()) call.resolve(skipped(call.op));
@@ -1557,7 +1729,8 @@ export function createReplica(
 		document.addEventListener(
 			'freeze',
 			() => {
-				if (!port) return;
+				if (!port && !waiting) return;
+				if (waiting) paused = true;
 				inner.fence(true);
 				clearHostTimeout(beat);
 			},
@@ -1566,6 +1739,10 @@ export function createReplica(
 		document.addEventListener(
 			'resume',
 			() => {
+				if (paused) {
+					paused = false;
+					if (port === null) return becomeLocal(true);
+				}
 				if (!port) return;
 				clearHostTimeout(beat);
 				unanswered = 0;
@@ -1621,7 +1798,16 @@ export function createReplica(
 	/** Offer the others what this tab holds for `entry`. */
 	const offer = (entry: Entry) => {
 		const held = inner.held(entry);
-		if (held) send({ t: 'offer', ...held, validated: cloneable(held.value) });
+		if (!held) return;
+		const message: Offer = { t: 'offer', ...held, validated: cloneable(held.value) };
+		if (!waiting) return send(message);
+		// Preserve both the value and its order relative to writes, just as postMessage does.
+		try {
+			waiting.add(structuredClone(message));
+		} catch (error) {
+			// A schema can produce a local-only value.
+			if ((error as Error | null)?.name !== 'DataCloneError') throw error;
+		}
 	};
 	inner.onSeed((entry, wireKey) => {
 		// A reload of a seeded read must not join a request that may predate what it reloads for.
@@ -1694,7 +1880,9 @@ export function createReplica(
 	function connect(next: OwnerPort) {
 		port = next;
 		unanswered = 0;
+		const pending = admission === 'pending';
 		opened.get(next)?.failed(() => port === next && becomeLocal(true));
+		if (pending && port !== next) return;
 		// What an earlier owner kept went with it.
 		kept = new WeakMap();
 		next.addEventListener('message', ({ data }) => {
@@ -1703,8 +1891,8 @@ export function createReplica(
 			const message = (typeof data === 'string' ? JSON.parse(data) : data) as ToReplica;
 			switch (message.t) {
 				case 'live':
-					decide(true);
-					inner.fence(false);
+					if (paused) return;
+					accept();
 					if (reconnecting) {
 						reconnecting = false;
 						inner.resettle();
@@ -1784,14 +1972,41 @@ export function createReplica(
 		} satisfies ToOwner);
 	}
 
-	if (owner) {
+	if (!owner) {
+		port = null;
+		decide(false);
+	} else if ('postMessage' in owner) {
 		connect(owner);
 		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 	} else {
-		// No owner to share: this tab is a local store from the start.
-		decide(false);
+		admission = 'pending';
+		waiting = new Set();
+		void owner
+			.then((verified) => {
+				if (ending) return closePending(verified);
+				if (!verified) return becomeLocal(true);
+				try {
+					connect(verified);
+				} catch (error) {
+					// A synchronous port can accept us and send work before hello returns.
+					if (admission === 'pending' && !ending) return retired();
+					throw error;
+				} finally {
+					if (port && !paused && !store.retired) beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
+				}
+			}, retired)
+			.catch(reportPendingError);
 	}
 	return store;
+}
+
+/** Surface a callback failure when the caller only has the verification or sign-out promise. */
+function reportPendingError(error: unknown) {
+	if (typeof reportError === 'function') reportError(error);
+	else
+		queueMicrotask(() => {
+			throw error;
+		});
 }
 
 /**

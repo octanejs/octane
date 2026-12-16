@@ -499,6 +499,18 @@ dependency that shows every edit at once is not built in.
   carries on as a local store, with its own `transport`, `listen` and
   `persist`, when `owner` is `null`, its worker fails to load, the owner refuses its build, cannot record
   the account, or is lost and cannot be reopened.
+- To show a seed and optimistic edits while you verify a session, pass
+  `createReplica` a `Promise<OwnerPort | null>`. Set your own verification
+  deadline. Resolve with a port for the owner, or with `null` only after you
+  verify local use. Reject on failure to end the replica. A port must accept
+  the replica before it can send work. The usual local fallbacks still apply.
+  Until then, the replica keeps requests and feed subscriptions in memory in
+  the order they reach the transport or listener, after any store dependencies.
+  Keep inputs stable. The replica uses `structuredClone` for work that waits.
+  Disposal discards unsent work. If `retire()` ends a waiting replica,
+  sign-out cannot be confirmed. That call and later calls to `retire()`
+  return the same rejected promise. If disposal, failed verification or the
+  owner already ended the replica, `retire()` only cleans up.
 - The owner sends each write once. Other replicas show it from the moment it is
   sent and settle it the same way. Equal reads in flight are one request,
   except a replica's reload never joins a request that may predate it. One
