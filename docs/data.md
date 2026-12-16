@@ -499,6 +499,18 @@ dependency that shows every edit at once is not built in.
   carries on as a local store, with its own `transport`, `listen` and
   `persist`, when `owner` is `null`, its worker fails to load, the owner refuses its build, cannot record
   the account, or is lost and cannot be reopened.
+- To show a seed and optimistic edits while you verify a session, pass
+  `createReplica` a `Promise<OwnerPort | null>`. Set your own verification
+  deadline. Resolve with a port for the owner, or with `null` only after you
+  verify local use. Reject on failure to end the replica. A port must accept
+  the replica before it can send work. The usual local fallbacks still apply.
+  Until then, the replica keeps requests and feed subscriptions in memory in
+  the order they reach the transport or listener, after any store dependencies.
+  Keep inputs stable. The replica uses `structuredClone` for work that waits.
+  Disposal discards unsent work. If `retire()` ends a waiting replica,
+  sign-out cannot be confirmed. That call and later calls to `retire()`
+  return the same rejected promise. If disposal, failed verification or the
+  owner already ended the replica, `retire()` only cleans up.
 - The owner sends each write once. Other replicas show it from the moment it is
   sent and settle it the same way. Equal reads in flight are one request,
   except a replica's reload never joins a request that may predate it. One
@@ -555,10 +567,11 @@ dependency that shows every edit at once is not built in.
 - The tab that calls `retire()` ends at once, without waiting for the owner:
   its writes still waiting reject with `DataRetiredError`, and none still
   queued in the tab is sent.
-- A replica's `retire()` and `dispose()` end the tab even if its port throws
-  while sending its last saves, the sign-out or the disconnect, or while
-  closing; the call then rethrows the port's error. A sign-out the port
-  failed to send is asked again 5 seconds later.
+- A connected replica's `retire()` and `dispose()` end the tab even if its
+  port throws while sending its last saves, the sign-out or the disconnect, or
+  while closing; the call then rethrows the port's error. A sign-out the port
+  failed to send is asked again 5 seconds later, and at once by a later
+  `retire()`.
 - For trusted host account lifecycle, opt into `createDataOwner({ fence: 'explicit' })` or `serveDataOwner({ fence: 'explicit' })`. Explicit mode uses a separate account database/channel and a separate persistence partition for each durable account generation, so migration starts with a cold cache and late prior-generation commits cannot appear in a new grant. Only trusted code holding the owner object calls `activate(account)` or `activate(null)`; activation rotates the durable generation, clears the prior generation, and publishes the grant only after that cleanup succeeds. A separate old owner can still finish a previously started commit into its isolated old partition before receiving revocation; the new grant cannot restore it. For physical deletion to be complete when activation resolves, the trusted host must stop and await all old owners before activating the replacement. Replica hello/reopen only joins the active grant. Replica `retire()` and raw persistence-clear messages cannot revoke or erase peers in this mode. Never expose `activate` over an untrusted replica port; explicit mode does not itself authenticate the host, and the host must serialize its account transitions and revoke old windows. The trusted host must authenticate port/account admission and keep one live owner per grant; a fresh owner may adopt the durable grant only when replacing a stopped worker.
 - A replica's reads show pending while its page is frozen. On `resume` it asks
   the owner, and shows them again only once the account is confirmed.
