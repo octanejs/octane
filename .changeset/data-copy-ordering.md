@@ -16,6 +16,9 @@ A read a tab started before its data worker connected was dated from when the
 tab asked, not from when the worker sent the request. A read with a short
 `expire` could stay pending even though the server answered at once, and a seed
 rendered while the tab waited could replace the newer value it loaded. A value
-a tab loads through its worker now ages from when the worker sent the request.
-The worker also keeps its request times within a millisecond of the clock
-during a burst of reads, so a tab can tell which reads started before its edit.
+a tab loads through its worker now ages from when the worker sent the request,
+or from when the tab asked if that was later. Tabs order their copies by when
+the worker sent the request, so a tab that joins a read already under way no
+longer offers its value as newer than a page rendered since. The worker also
+keeps its request times within a millisecond of the clock during a burst of
+reads, so a tab can tell which reads started before its edit.

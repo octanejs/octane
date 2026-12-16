@@ -394,7 +394,8 @@ export interface Entry {
 	requestedAt: number | undefined;
 	/**
 	 * The millisecond after this store last found the value outdated: a value another tab's request
-	 * started before then, even in the same millisecond, may be outdated too.
+	 * started before then, even in the same millisecond, may be outdated too. A load sent since then
+	 * clears it once it lands, and its request's start orders the copies from there.
 	 */
 	invalidatedAt: number;
 	/** Store sequence when the load that produced `base` started. */
@@ -1758,6 +1759,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					}
 					adopt(entry, value, startedSeq, age, undefined, undefined, selected);
 					entry.requestedAt = requestedAt;
+					entry.invalidatedAt = 0;
 					save(entry);
 				},
 				(error) => {

@@ -522,7 +522,9 @@ dependency that shows every edit at once is not built in.
   replica waiting on the request, and one that joins it starts from the
   newest. A value ages from when the owner sent its request, or from when the
   tab asked if that was later, so time a tab spends waiting for its owner
-  counts against neither `fresh` nor `expire`.
+  counts against neither `fresh` nor `expire`. Tabs order their copies by
+  when the request started, so one that joined a request holds a value as old
+  as that request.
 - `serveDataOwner(options)` is the data worker module's entry. The `dataWorker`
   option of `octane()` from `octane/compiler/vite` or `@octanejs/vite-plugin`,
   and of `OctaneRspackPlugin`, emits it at `_octane/data-worker.js` under the

@@ -1456,6 +1456,23 @@ describe('octane/data owner and replicas', () => {
 			}
 		});
 
+		it('takes a value another tab reads after its own refresh lands, in the same millisecond', async () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			try {
+				const server = createServer();
+				const owner = createDataOwner({ transport: server.transport });
+				const [first, second] = [connect(owner), connect(owner)];
+				const shown = await observed(first.read(list));
+				await observed(second.read(list));
+				await first.read(list).refresh();
+				server.rows[0]!.title = 'Atoll';
+				await second.read(list).refresh();
+				await vi.waitFor(() => expect(shown()[0]!.title).toBe('Atoll'));
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		/** The server's transport, holding each list reply, read when it was asked, until released. */
 		function held(server: ReturnType<typeof createServer>) {
 			const waiting: Array<() => void> = [];
