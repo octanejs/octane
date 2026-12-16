@@ -190,8 +190,8 @@ export type Saving = {
 	readonly stored: Stored;
 	readonly read: PersistedRead;
 	/**
-	 * When the shared owner's request that read the value started, in a tab
-	 * that shares one. The owner keeps the value of the newest.
+	 * When the request that read the value started, in a tab that shares an
+	 * owner. The owner keeps the value of the newest, and none older than an erase.
 	 */
 	readonly requestedAt?: number | undefined;
 };

@@ -440,7 +440,7 @@ export function createDataOwner(options: {
 	const asked = new WeakMap<Promise<DataReply>, Asking>();
 	/** The requests that have not ended, where a replica letting go of one finds it. */
 	const flying = new Set<Asking>();
-	/** When the last read started: each starts later than every read before it, so they have an order. */
+	/** When the last read or erase started: each starts later than every one before it, so they have an order. */
 	let lastStart = 0;
 	/** The newest read started for each wire key: only its value is told to the others. */
 	const newest = new Map<string, Promise<DataReply>>();
@@ -542,7 +542,7 @@ export function createDataOwner(options: {
 	/** The account's persistence, opened on first use; what each tab last asked to save. */
 	let persistence: Persistence | null = null;
 	const saves = new Map<string, Saving | null>();
-	/** When the newest request whose value was saved for each key started. */
+	/** When the newest request whose value was saved for each key started, or the key was erased. */
 	const newestSaved = new Map<string, number>();
 	/**
 	 * The replies to each read a tab saves, by when their request started, until
@@ -609,6 +609,9 @@ export function createDataOwner(options: {
 			}
 			return (saves.set(key, saving), p.mark(key));
 		}
+		// An erase outranks every value loaded before it: no tab saves one back, such as a reply
+		// landing later or a value it took from an offer sent before the erase.
+		if (op === 'forget') newestSaved.set(key, (lastStart = Math.max(lastStart, hostDateNow()) + 1));
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
 		if (op === 'unjournal') journaled.delete(key);
 		if (op === 'recover') {
@@ -1617,7 +1620,8 @@ export function createReplica(
 		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry) return;
 		if (at <= entry.fetchedAt) return;
 		const reload = new Set<Entry>();
-		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at));
+		// Saved as of when it loaded, so the owner orders it after an erase or a newer value.
+		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), at);
 		inner.finish(reload, [entry], entry.names);
 	}
 

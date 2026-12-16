@@ -28,6 +28,7 @@ import {
 	type Listener,
 	type OwnerPort,
 	type PersistOptions,
+	type Read,
 	type ReadHandle,
 	type StandardSchema,
 	type Transport,
@@ -497,6 +498,90 @@ describe('octane/data owner and replicas', () => {
 			await new Promise((resolve) => setTimeout(resolve, 50));
 			expect(shown()[0]!.title).toBe('Lagoon');
 		});
+
+		const cache = () => ({
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		});
+		/** A tab sharing the account's cache, on a port `owner` serves, if given. */
+		function cachedTab(owner: DataOwner | null, persist: PersistOptions, seed?: string) {
+			const channel = new MessageChannel();
+			owner?.connect(channel.port1);
+			const store = createReplica(channel.port2, { ...options, seed, persist });
+			closers.push(() => {
+				void store.retire();
+				channel.port1.close();
+				channel.port2.close();
+			});
+			return { store, port: channel.port1 };
+		}
+		/** What an offline store finds of `contract` in the cache. */
+		async function cached<T>(persist: PersistOptions, contract: Read<void, T>) {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(contract, undefined);
+				return offline.read(contract).getSnapshot().value;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		const marker = read({
+			name: 'marker',
+			output: schema<string>((value) => typeof value === 'string'),
+			fresh: 60_000,
+		});
+
+		it('saves a seed another tab offers in the tab that takes it', async () => {
+			const server = createServer();
+			server.rows[0]!.title = 'Atoll';
+			const persist = cache();
+			const owner = createDataOwner({ transport: server.transport, persist: () => persist });
+			const older = await observed(cachedTab(owner, persist).store.read(list));
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			// The seeded tab keeps no cache, so only the tab that takes its seed can save it.
+			await observed(connect(owner, seedOf('Lagoon', 0)).read(list));
+			await vi.waitFor(() => expect(older()[0]!.title).toBe('Lagoon'));
+			await vi.waitFor(async () =>
+				expect((await cached(persist, list))?.[0]!.title).toBe('Lagoon'),
+			);
+		});
+
+		it.each([
+			['takes its offer', false],
+			['has left', true],
+		] as const)(
+			'keeps a seed forgotten before its tab connected out of the cache while another tab %s',
+			async (_, left) => {
+				const server = createServer();
+				server.rows[0]!.title = 'Atoll';
+				const persist = cache();
+				const owner = createDataOwner({ transport: server.transport, persist: () => persist });
+				const other = cachedTab(owner, persist).store;
+				const older = await observed(other.read(list));
+				if (left) await other.dispose();
+				await new Promise((resolve) => setTimeout(resolve, 5));
+				server.rows[0]!.title = 'Reef';
+				// The owner serves this tab's port late: the offer of its seed waits there, ahead of the erase.
+				const { store, port } = cachedTab(null, persist, seedOf('Lagoon', 0));
+				expect(store.read(list).getSnapshot().value?.[0]!.title).toBe('Lagoon');
+				const erased = store.forget(list, undefined);
+				owner.connect(port);
+				await erased;
+				if (!left) {
+					await vi.waitFor(() => expect(older()[0]!.title).toBe('Lagoon'));
+					// The other tab's saves land in order: once this one is in the cache, any before it are.
+					await other.publish(marker, undefined, 'Marker');
+					await vi.waitFor(async () => expect(await cached(persist, marker)).toBe('Marker'));
+				}
+				expect(await cached(persist, list)).toBeUndefined();
+				// A new tab restores nothing, so it loads the read.
+				const fresh = await observed(cachedTab(owner, persist).store.read(list));
+				expect(fresh()[0]!.title).toBe('Reef');
+				expect(server.log).toEqual(['list', 'list']);
+			},
+		);
 
 		/** The server's transport, holding each list reply, read when it was asked, until released. */
 		function held(server: ReturnType<typeof createServer>) {

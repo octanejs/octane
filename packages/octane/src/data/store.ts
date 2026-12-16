@@ -260,8 +260,8 @@ export interface StoreInternals {
 	record(entity: Entity<any>, id: string, value: unknown, reload: Set<Entry>): void;
 	/**
 	 * Give a read a new confirmed value; `edited` keeps its load's age and sequence, for a value
-	 * changed in part, and otherwise it loaded `age` milliseconds ago, by the shared owner's
-	 * request that started at `requestedAt` where one read it.
+	 * changed in part, and otherwise it loaded `age` milliseconds ago, by a request that started
+	 * at `requestedAt` where the shared owner or another of its tabs says when.
 	 */
 	rebase(
 		entry: Entry,
@@ -386,7 +386,7 @@ export interface Entry {
 	/** Entity names the confirmed value selects. */
 	names: Set<string>;
 	fetchedAt: number;
-	/** When the shared owner's request that read `base` started; undefined for a value from anywhere else. */
+	/** When the request that read `base` started, as the shared owner or another of its tabs said; undefined otherwise. */
 	requestedAt: number | undefined;
 	/** Store sequence when the load that produced `base` started. */
 	baseSeq: number;
