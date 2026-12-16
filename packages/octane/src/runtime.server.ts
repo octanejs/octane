@@ -12516,8 +12516,7 @@ async function prepareAutomaticSignalInjection(options: StreamOptions): Promise<
 function createCacheStorage(): CacheStorage | undefined {
 	const host = globalThis as typeof globalThis & { AsyncLocalStorage?: new () => CacheStorage };
 	const Storage: (new () => CacheStorage) | undefined =
-		host.AsyncLocalStorage ??
-		host.process?.getBuiltinModule?.('node:async_hooks')?.AsyncLocalStorage;
+		host.AsyncLocalStorage ?? host.process?.getBuiltinModule?.('async_hooks')?.AsyncLocalStorage;
 	if (Storage) return new Storage();
 }
 
