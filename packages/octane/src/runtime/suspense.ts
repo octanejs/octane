@@ -2600,13 +2600,8 @@ export function handleSuspense(
 		// retry resolve, the timeout is cleared and the hidden tryBlock is
 		// revealed. The default Infinity keeps the visible shell indefinitely.
 		//
-		// If the held content re-suspends on a DIFFERENT thenable (e.g. the
-		// transition changed the value to 2, holding on d2; then a further transition
-		// changed it to 3, re-suspending on d3), the still-pending timeout is
-		// watching the OLD thenable — at fire time its `pendingThenable === thenable`
-		// guard would be stale and it would no-op, leaving the boundary held with
-		// no safety valve. Re-arm the timeout for the NEW thenable so the
-		// "eventually show fallback" budget tracks the content actually in flight.
+		// A new suspension starts a new budget. A partial reveal may change
+		// which thenable is current without starting a new timeout.
 		if (
 			state.pendingBody !== null &&
 			TRANSITION_FALLBACK_TIMEOUT_MS !== Infinity &&
@@ -2617,14 +2612,16 @@ export function handleSuspense(
 				clearHostTimeout(state.transitionTimeoutId);
 				state.transitionTimeoutId = null;
 			}
-			state.transitionTimeoutId = setHostTimeout(() => {
+			const timer = setHostTimeout(() => {
+				if (state.transitionTimeoutId !== timer) return;
 				state.transitionTimeoutId = null;
 				// Only swap if we're still in the same suspended-transition state
 				// (a fresher render or a resolve may have already moved us).
-				if (state.pendingThenable === thenable && state.transitionHeld && state.branch === 1) {
+				if (state.transitionHeld && state.branch === 1) {
 					swapToPendingFallback(state);
 				}
 			}, TRANSITION_FALLBACK_TIMEOUT_MS);
+			state.transitionTimeoutId = timer;
 		}
 		attachResume(state, thenable);
 		return;
@@ -3416,22 +3413,19 @@ function listenForResume(owner: ResumeOwner, thenable: TrackedThenable<any>): vo
 	const retry = () => {
 		const state = owner.current;
 		if (state === null) return;
-		if (state.pendingThenable !== thenable) {
-			// A fresher suspend supersedes this one. A boundary holding transitions
-			// on screen holds each one's batches (Transition holds), though, and this
-			// may be all one of them waited for: render them again. Those still
-			// waiting hold again, and the fresher thenable keeps its resume and
-			// fallback timeout. Behind a fallback the holds no longer suspend, and the
-			// hidden primary reveals only once its fresher thenable settles.
-			if (
-				TRANSITION_SUSPENSE_DRIVER &&
-				state.hiddenDom === null &&
-				HELD_TRANSITIONS.has(state) &&
-				TRANSITION_SUSPENSE_DRIVER.retry(state)
-			)
-				flush();
+		// One visible primary can be waiting on several independent transitions.
+		if (
+			TRANSITION_SUSPENSE_DRIVER &&
+			state.hiddenDom === null &&
+			HELD_TRANSITIONS.has(state) &&
+			TRANSITION_SUSPENSE_DRIVER.retry(state, thenable)
+		) {
+			// Removing one batch can unblock a peer that already staged its reveal.
+			if (STAGED_REVEALS.size) flushStagedRevealsIfReady();
+			flush();
 			return;
 		}
+		if (state.pendingThenable !== thenable) return;
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileCount(ProfileCounter.BOUNDARY_RETRY);
 		state.pendingThenable = null;
