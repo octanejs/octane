@@ -1,5 +1,47 @@
 # octane
 
+## 0.39.1
+
+### Patch Changes
+
+- 59de7bd: Keep a value erased by `forget()` out of the shared cache when another tab took it from an offer.
+
+  With a shared data owner, a tab that opened from a server render offers its
+  seeded reads to the other tabs, and a tab holding an older value takes the
+  seed and saves it. When the seeded tab called `forget()` for that read, the
+  other tab could still save the seed it took from the earlier offer, so a new
+  tab or an offline store then restored the forgotten value without a request.
+  A tab that adopted a server render could do the same. Now no tab saves a value
+  loaded before an erase back to the cache. Each tab still shows what it holds.
+- 450e10d: A shared-worker replica now finishes signing out and shutting down when its port
+  fails. `retire()` and `dispose()` end the tab even if a final save, the sign-out,
+  the disconnect or closing the port throws, then rethrow the error, so a queued
+  edit is never sent afterwards. The tab that signs out rejects its pending writes
+  with `DataRetiredError` at once instead of waiting on a worker that may be gone.
+  It stops asking for the sign-out once the owner confirms it, even during the
+  request, and keeps asking after a request fails. A write whose send to the
+  worker throws rejects as uncertain and is never sent again.
+- 4364fc7: Erase an account's saved reads on sign-out even when the data worker never opened its cache.
+
+  The data worker erased the account's cache only if it had already opened it. A fresh worker that had served only reads it never saves, such as a `persist: false` seed, opened the cache only when the signing-out tab asked it to clear it. Erasing then had to load the cache first, which took longer than recording the sign-out, so that tab's `retire()` resolved while the saved reads were still in IndexedDB. A page that closed or navigated away at that point could stop the worker before the erase finished. The cache also stayed on disk when the sign-out came from a tab without `persist`, or when another account signed in.
+
+  The worker now erases the account's cache on sign-out, and when another account signs in, whether or not it opened the cache. The tab that signs out is told last, once the erase has finished, so its `retire()` resolves only after the saved reads are gone. A tab that signs in while its account's cache is still being erased is served at once, and its cache reads and saves wait for the erase. Other accounts do not wait. Disposing a tab without signing out still keeps the cache for the account's other tabs. An explicit fence is unchanged, since activation already clears the grant it replaces.
+- 6b74c33: Keep a resumed tab's `octane/data` reads hidden until the shared owner confirms the account after the tab resumes.
+
+  A tab that froze while its heartbeat ping was unanswered could take the owner's
+  late answer to that ping as confirmation when it resumed. If the account had
+  signed out while the tab was frozen, its reads briefly showed the signed-out
+  account's data before the tab retired. Now only an answer to something the tab
+  asked after it froze shows its reads again.
+- 654474d: Skip an unnecessary render when a component reads several synchronous derived signals and all their values stay equal. A change to any of the values or a queued state update still renders the component.
+- 13016a1: Keep the first read of two stores consistent when a later update overlaps a suspended transition, even if it repeats the pending value.
+- 252bd6d: A portal body that suspends under `@try` or `<Suspense>` now keeps its hook state for the retry.
+
+  The body's `useMemo` and `useState` initialisers used to run a second time when the boundary retried, because the portal was only registered after its first render finished. The same component rendered inline already ran them once. A portal is now registered before its body first renders, so a retry resumes the same block, for both `{createPortal(...)}` in an element and a `createPortal(...)` value in a slot.
+
+  A portal that suspends on its first mount still lands after what its target already holds when it resolves, and a portal that was already mounted keeps its place when an update suspends.
+- 9438c6a: Let independent transitions in one Suspense boundary reveal as each becomes ready, regardless of the order of the children. Updates in the same transition still reveal together.
+
 ## 0.39.0
 
 ### Minor Changes
