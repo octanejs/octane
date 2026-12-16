@@ -261,8 +261,13 @@ interface Asking {
 interface Erasure {
 	count: number;
 	mark: number;
-	/** The newest save of a value loaded before `mark`, made only if no erase succeeds. */
-	held: readonly [at: number, saving: Saving | null] | undefined;
+	/** When the latest began, by the clock tabs date a value no request read with. */
+	wall: number;
+	/**
+	 * The save of a value loaded before the latest, made only if no erase succeeds: the newest
+	 * request's, or the last of a value no request read, which has no `at`.
+	 */
+	held: readonly [at: number | undefined, saving: Saving | null] | undefined;
 }
 
 interface Upstream {
@@ -553,6 +558,8 @@ export function createDataOwner(options: {
 	/** When the newest request whose value was saved for each key started, or the key was erased. */
 	const newestSaved = new Map<string, number>();
 	const erasing = new Map<string, Erasure>();
+	/** When each key was last erased, by the clock tabs date a value no request read with. */
+	const erased = new Map<string, number>();
 	/**
 	 * The replies to each read a tab saves, by when their request started, until
 	 * a tab saves that reply or a newer one: one that validated it unchanged says
@@ -613,41 +620,59 @@ export function createDataOwner(options: {
 					if (held.size === 0) kept.delete(key);
 				}
 			}
-			// When the value loaded: when its request started, or, for a server render or a publish
-			// that no request here read, the end of the millisecond the tab gave it, since a tab's
-			// clock is no finer and a value published just after an erase must outrank it.
-			const loaded = at ?? (saving ? Math.floor(saving.stored.savedAt) + 1 - 2 ** -10 : undefined);
-			if (loaded !== undefined) {
+			const pending = erasing.get(key);
+			if (at !== undefined) {
 				// Loaded before an erase under way: saved only if no erase succeeds.
-				const pending = erasing.get(key);
-				if (pending && loaded < pending.mark) {
-					if (!pending.held || pending.held[0] <= loaded) pending.held = [loaded, saving];
+				if (pending && at < pending.mark) {
+					if (pending.held?.[0] === undefined || pending.held[0] <= at) pending.held = [at, saving];
 					return;
 				}
-				// An older value can land after a newer one, or an erase, was saved.
-				if (loaded < (newestSaved.get(key) ?? 0)) return;
-				newestSaved.set(key, loaded);
+				// A reply to an older request can land after a newer one's value was saved.
+				if (at < (newestSaved.get(key) ?? 0)) return;
+				newestSaved.set(key, at);
+			} else if (saving) {
+				// A value no request read, such as a publish or a server render, is dated by the
+				// tab's clock, which only erases share. It is older than one in its millisecond.
+				const loaded = saving.stored.savedAt;
+				if (loaded <= (erased.get(key) ?? -Infinity)) return;
+				if (pending && loaded <= pending.wall) {
+					pending.held = [undefined, saving];
+					return;
+				}
 			}
+			// Not older than an erase under way, so it outranks what was held for it.
+			if (pending) pending.held = undefined;
 			return (saves.set(key, saving), p.mark(key));
 		}
 		// An erase outranks every value loaded before it: no tab saves one back, such as a reply
 		// landing later or a value it took from an offer sent before the erase.
 		let erasure: Erasure | undefined,
-			erased = 0;
+			mark = 0,
+			wall = 0;
 		if (op === 'forget') {
-			erasure = erasing.get(key) ?? { count: 0, mark: 0, held: undefined };
+			erasure = erasing.get(key) ?? { count: 0, mark: 0, wall: 0, held: undefined };
 			erasure.count++;
-			erasure.mark = erased = lastStart = Math.max(lastStart, hostDateNow()) + 2 ** -10;
+			erasure.wall = wall = hostDateNow();
+			erasure.mark = mark = lastStart = Math.max(lastStart, wall) + 2 ** -10;
 			erasing.set(key, erasure);
 		}
 		const settled = (done: boolean) => {
 			if (erasing.get(key) !== erasure) return;
-			if (done) newestSaved.set(key, Math.max(newestSaved.get(key) ?? 0, erased));
+			if (done) {
+				newestSaved.set(key, Math.max(newestSaved.get(key) ?? 0, mark));
+				erased.set(key, Math.max(erased.get(key) ?? 0, wall));
+				erasure!.held = undefined;
+			}
 			if (--erasure!.count) return;
 			erasing.delete(key);
 			const held = erasure!.held;
-			if (held && held[0] >= (newestSaved.get(key) ?? 0))
-				(newestSaved.set(key, held[0]), saves.set(key, held[1]), p.mark(key));
+			if (!held) return;
+			if (held[0] !== undefined) {
+				if (held[0] < (newestSaved.get(key) ?? 0)) return;
+				newestSaved.set(key, held[0]);
+			}
+			saves.set(key, held[1]);
+			p.mark(key);
 		};
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
 		if (op === 'unjournal') journaled.delete(key);
@@ -696,6 +721,7 @@ export function createDataOwner(options: {
 		saves.clear();
 		newestSaved.clear();
 		erasing.clear();
+		erased.clear();
 		kept.clear();
 		shown.clear();
 		journaled.clear();

@@ -97,6 +97,9 @@ async function observed<T>(handle: ReadHandle<T>): Promise<() => T> {
 	return () => handle.getSnapshot().value!;
 }
 
+/** Time for messages and saves under way to land, on real timers. */
+const landed = () => new Promise((resolve) => setTimeout(resolve, 20));
+
 const done = (list: () => TodoItem[]) => list()[0]!.done;
 const writeCount = (log: string[]) => log.filter((entry) => entry.startsWith('setDone')).length;
 
@@ -1627,9 +1630,10 @@ describe('octane/data owner and replicas', () => {
 	});
 
 	it.each([
-		['before the tab first saves it', false],
-		['when the tab saves it again', true],
-	])('erases a server render another tab adopted before the erase, %s', async (_, again) => {
+		['before the tab first saves it', false, 1_000],
+		['when the tab saves it again', true, 1_000],
+		['in the same millisecond, before the tab first saves it', false, 0],
+	])('erases a server render another tab adopted before the erase, %s', async (_, again, age) => {
 		const storage = memoryStorage();
 		const persist = {
 			storage,
@@ -1655,28 +1659,69 @@ describe('octane/data owner and replicas', () => {
 			}
 		}
 		const other = connect();
-		const seeded = connect(
-			devalue.stringify({
-				reads: [
-					{ name: todos.name, age: 1_000, value: [{ id: 'a', title: 'Rendered', done: false }] },
-				],
-			}),
-		);
-		// Reading the server render adopts it, which saves it.
-		const rendered = seeded.read(todos);
-		if (again) {
-			await vi.waitFor(async () => expect(await saved()).toBe('Rendered'));
-			await other.forget(todos, undefined);
-			expect(await saved()).toBeUndefined();
-			// A change elsewhere marks the value it still holds stale, so the tab saves it again.
-			seeded.invalidate(['todo']);
-		} else {
-			// The erase reaches the owner before the seeded tab's first save of the render.
-			await other.forget(todos, undefined);
+		// A render loaded just now is adopted in the same millisecond as the erase.
+		if (age === 0) vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+		try {
+			const seeded = connect(
+				devalue.stringify({
+					reads: [{ name: todos.name, age, value: [{ id: 'a', title: 'Rendered', done: false }] }],
+				}),
+			);
+			// Reading the server render adopts it, which saves it.
+			const rendered = seeded.read(todos);
+			if (again) {
+				await vi.waitFor(async () => expect(await saved()).toBe('Rendered'));
+				await other.forget(todos, undefined);
+				expect(await saved()).toBeUndefined();
+				// A change elsewhere marks the value it still holds stale, so the tab saves it again.
+				seeded.invalidate(['todo']);
+			} else {
+				// The erase reaches the owner before the seeded tab's first save of the render.
+				await other.forget(todos, undefined);
+			}
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(rendered.getSnapshot().value?.[0]?.title).toBe('Rendered');
+		} finally {
+			vi.useRealTimers();
 		}
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		expect(rendered.getSnapshot().value?.[0]?.title).toBe('Rendered');
 		expect(await saved()).toBeUndefined();
+	});
+
+	it('saves a publish made after requests stamped ahead of the clock', async () => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const server = createServer();
+		const [tab, requests] = tabs(server.transport, 2, undefined, persist);
+		async function saved() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		// The publishing tab shows the read, so it keeps what it publishes, once it has looked in
+		// the empty cache.
+		closers.push(tab!.read(todos).subscribe(() => {}, { fetch: false }));
+		await landed();
+		// The clock stands still, so each request starts a step after the last, ahead of it.
+		// Nothing polls with vi.waitFor before the last check, which would move it on.
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			await requests!.prefetch(todos, undefined);
+			await requests!.read(todos).refresh();
+			await landed();
+			await tab!.publish(todos, undefined, [{ ...server.rows[0]!, title: 'Published' }]);
+			await landed();
+			await vi.waitFor(async () => expect(await saved()).toBe('Published'));
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('forwards a replica’s save whose read is let go before the host task that sends it', async () => {
@@ -1735,6 +1780,9 @@ describe('octane/data owner and replicas', () => {
 			await expect(store.forget(todos, undefined)).rejects.toBe(failure);
 			await store.forget(todos, undefined);
 			expect(await savedTitle()).toBeUndefined();
+			// A publish after the erase, in a later millisecond: a tab's clock cannot order the two
+			// within one, and an erase outranks what it cannot order.
+			vi.advanceTimersByTime(1);
 			await store.publish(todos, undefined, [{ id: 'a', title: 'Newer', done: false }]);
 			await vi.waitFor(async () => expect(await savedTitle()).toBe('Newer'));
 			port1.close();
