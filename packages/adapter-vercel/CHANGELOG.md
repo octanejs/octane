@@ -1,5 +1,11 @@
 # @octanejs/adapter-vercel
 
+## 0.0.93
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.7
+
 ## 0.0.92
 
 ### Patch Changes
