@@ -1778,8 +1778,9 @@ export function createReplica(
 	function connect(next: OwnerPort) {
 		port = next;
 		unanswered = 0;
+		const pending = awaitingAcceptance;
 		opened.get(next)?.failed(() => port === next && becomeLocal(true));
-		if (port !== next) return;
+		if (pending && port !== next) return;
 		// What an earlier owner kept went with it.
 		kept = new WeakMap();
 		next.addEventListener('message', ({ data }) => {
