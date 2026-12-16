@@ -353,17 +353,19 @@ function memoValueFixture() {
 export function setSuffix(next) { suffix = next; }
 export function Impure() @{ <i>{('t' + suffix) as string}</i> }`,
 		'Slot.tsrx': `export function Slot(props) @{ <span>{props.content}</span> }
-export function Label(props) @{ <em onClick={props.onPick}>{props.item.text as string}</em> }`,
+export function Label(props) @{ <em onClick={props.onPick}>{props.item.text as string}</em> }
+export function Badge(props) @{ <u>{props.config.icon}</u> }`,
 		'Outer.tsrx': `import { Slot } from './Slot.tsrx';
 function Mid({ comp }) @{ <aside><Slot content={comp} /></aside> }
 export function Outer({ comp }) @{ <section><Mid comp={comp} /></section> }`,
 		'App.tsrx': `import { Impure, setSuffix } from './Leaf.tsrx';
 import { Outer } from './Outer.tsrx';
-import { Label, Slot } from './Slot.tsrx';
-export function App({ name, item }) @{
+import { Badge, Label, Slot } from './Slot.tsrx';
+export function App({ name, item, config }) @{
 	<div>
 		<Slot content={Impure} />
 		<Label item={item} onPick={setSuffix} />
+		<Badge config={config} />
 		<Outer comp={Impure} />
 		<b>{name as string}</b>
 	</div>
@@ -371,14 +373,15 @@ export function App({ name, item }) @{
 		'entry.ts': `/** @jsxImportSource octane */
 import { createRoot, flushSync } from 'octane';
 import { App } from './App.tsrx';
-import { setSuffix } from './Leaf.tsrx';
+import { Impure, setSuffix } from './Leaf.tsrx';
 export function render(container: HTMLElement) {
 	const root = createRoot(container);
 	const item = { text: 'a' };
-	flushSync(() => root.render(App, { name: 'Ada', item }));
+	const config = { icon: Impure };
+	flushSync(() => root.render(App, { name: 'Ada', item, config }));
 	setSuffix('b');
 	item.text = 'b';
-	flushSync(() => root.render(App, { name: 'Grace', item }));
+	flushSync(() => root.render(App, { name: 'Grace', item, config }));
 	return () => root.unmount();
 }`,
 	});
@@ -398,10 +401,10 @@ describe.each(parallelModes)('imported compiler memo hints on %s', (_name, paral
 		expect(render(directory)).toBe(MEMO_HTML);
 	}, 60_000);
 
-	it('witnesses an imported component handed to a prop an imported callee renders', async () => {
+	it('witnesses an imported component handed to a prop, or a member of one, an imported callee renders', async () => {
 		const { directory } = await build(memoValueFixture(), { parallel });
 		expect(render(directory)).toBe(
-			'<div><span><i>tb</i></span><em>a</em>' +
+			'<div><span><i>tb</i></span><em>a</em><u><i>tb</i></u>' +
 				'<section><aside><span><i>tb</i></span></aside></section><b>Grace</b></div>',
 		);
 	}, 60_000);

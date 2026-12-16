@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/usehooks-ts",
-  "version": "0.0.71",
+  "version": "0.0.72",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -42,7 +42,7 @@
     "lodash.debounce": "4.0.8"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.38.0"
+    "octane": "workspace:^0.39.0"
   },
   "devDependencies": {
     "@tsrx/react": "catalog:default",

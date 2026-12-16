@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/phosphor-icons",
-  "version": "0.0.69",
+  "version": "0.0.70",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -45,7 +45,7 @@
     "test": "vitest run --root ../.. --project phosphor-icons --project phosphor-icons-differential --project phosphor-icons-ssr"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.38.0"
+    "octane": "workspace:^0.39.0"
   },
   "devDependencies": {
     "@phosphor-icons/core": "catalog:default",

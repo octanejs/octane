@@ -846,6 +846,64 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
+	it('does not count the wait for its owner to connect against a read’s expiry', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			const server = createServer();
+			const brief = read({ name: todos.name, output: todos.output, expire: 100 });
+			const owner = createDataOwner({ transport: server.transport });
+			const { port1, port2 } = new MessageChannel();
+			const store = createReplica(port2, { ...replicaOptions, contracts: [...contracts, brief] });
+			closers.push(() => {
+				void store.retire();
+				port1.close();
+				port2.close();
+			});
+			const loaded = store.prefetch(brief, undefined);
+			vi.setSystemTime(Date.now() + 125);
+			// The owner sends the request now, and the server answers at once.
+			owner.connect(port1);
+			await loaded;
+			expect(store.read(brief).getSnapshot()).toMatchObject({
+				status: 'ready',
+				value: server.rows,
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('shows a receipt the owner looked up for another tab long ago as of when this tab asked', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			const receipt = read({
+				name: 'receipt',
+				input: schema<{ operationId: string }>(() => true),
+				output: schema<{ applied: boolean }>((value) => typeof value?.applied === 'boolean'),
+				expire: 1_000,
+			});
+			const persist: PersistOptions = {
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+				storage: memoryStorage(),
+				delay: 0,
+				journal: { writes: [setDone], receipt },
+			};
+			let lookups = 0;
+			const lookup: Transport = async () => (lookups++, { ok: true, value: { applied: true } });
+			const [first, second] = tabs(lookup, 2, undefined, persist);
+			const edit = { operationId: 'edit' };
+			await first!.prefetch(receipt, edit);
+			vi.setSystemTime(Date.now() + 5_000);
+			// The owner answers every tab that asks for a receipt with its first lookup.
+			const shown = await observed(second!.read(receipt, edit));
+			expect(shown()).toEqual({ applied: true });
+			expect(lookups).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('makes one request for a read two tabs load at once, and shows one tab’s reload in the other', async () => {
 		const server = createServer();
 		// A little latency, so the second tab asks while the first tab's read is in flight.
@@ -904,6 +962,8 @@ describe('octane/data owner and replicas', () => {
 		await collectGarbage();
 		expect(ref.deref()).toBeUndefined();
 		expect(transport).toHaveBeenCalledTimes(1);
+		// The first tab still waits on the read.
+		expect(transport.mock.calls[0]![1].aborted).toBe(false);
 
 		answer.resolve({ ok: true, value: 3 });
 		await loaded;
@@ -1145,6 +1205,134 @@ describe('octane/data owner and replicas', () => {
 			},
 		);
 
+		/** A tab whose worker connection the owner takes only once `join` is called. */
+		function late(owner: DataOwner, seed?: string) {
+			const channel = new MessageChannel();
+			const store = createReplica(channel.port2, { ...options, seed });
+			closers.push(() => {
+				void store.retire();
+				channel.port1.close();
+				channel.port2.close();
+			});
+			return { store, join: () => owner.connect(channel.port1) };
+		}
+
+		it('dates a load from when its owner sent it, so a seed rendered while it waited is older', async () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			try {
+				const server = createServer();
+				const owner = createDataOwner({ transport: server.transport });
+				const waiting = late(owner);
+				const loaded = waiting.store.prefetch(list, undefined);
+				// A page renders 1.5 s in, the title changes, and the load is sent at 3 s.
+				vi.setSystemTime(Date.now() + 3_000);
+				server.rows[0]!.title = 'Atoll';
+				waiting.join();
+				await loaded;
+				const seeded = await observed(connect(owner, seedOf('Tides', 1_500)).read(list));
+				await vi.waitFor(() => expect(seeded()[0]!.title).toBe('Atoll'));
+				expect(waiting.store.read(list).getSnapshot().value?.[0]?.title).toBe('Atoll');
+				expect(server.log).toEqual(['list']);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it.each([
+			['once the load lands', false],
+			['before the tab asked, then a page rendered earlier', true],
+		])(
+			'orders a load that joined a read in flight by when that read started, so a page rendered since wins in every tab: it connects %s',
+			async (_, early) => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					const server = createServer();
+					const { transport, release } = held(server);
+					const owner = createDataOwner({ transport });
+					const first = connect(owner);
+					const started = first.prefetch(list, undefined);
+					// Polled on real timers: `vi.waitFor` would move the faked clock.
+					while (server.log.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+					const readAt = Date.now();
+					server.rows[0]!.title = 'Atoll';
+					const page = (title: string, renderedAt: number) =>
+						observed(connect(owner, seedOf(title, Date.now() - renderedAt)).read(list));
+					const pages: (() => TodoItem[])[] = [];
+					// A page renders a second after the read started.
+					vi.setSystemTime(readAt + 1_500);
+					if (early) pages.push(await page('Atoll', readAt + 1_000));
+					// Two seconds in, another tab asks for the list and shares the read in flight.
+					vi.setSystemTime(readAt + 2_000);
+					const { port1, port2 } = new MessageChannel();
+					owner.connect(port1);
+					const asked = new Promise<void>((resolve) =>
+						port1.addEventListener('message', ({ data }) => data.t === 'request' && resolve()),
+					);
+					const second = createReplica(port2, options);
+					closers.push(() => {
+						void second.retire();
+						port1.close();
+						port2.close();
+					});
+					const joined = second.prefetch(list, undefined);
+					await asked;
+					release();
+					await Promise.all([started, joined]);
+					// The page connects now, or one older than every copy has each tab offer its own.
+					vi.setSystemTime(readAt + 3_000);
+					pages.push(await (early ? page('Shoal', readAt - 2_000) : page('Atoll', readAt + 1_000)));
+					const titles = () => [
+						...[first, second].map((tab) => tab.read(list).getSnapshot().value?.[0]?.title),
+						...pages.map((value) => value()[0]!.title),
+					];
+					await vi.waitFor(() => expect(titles()).toEqual(titles().map(() => 'Atoll')));
+					expect(server.log).toEqual(['list']);
+				} finally {
+					vi.useRealTimers();
+				}
+			},
+		);
+
+		it.each([
+			['before', [{ id: 'a', title: 'Tides', done: true }], true],
+			['after', [{ id: 'a', title: 'Atoll', done: true }], false],
+		] as const)(
+			'shows the newer of an edit it confirmed and a seed a tab offers once it connects: a page rendered %s the edit',
+			async (when, shown, stale) => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					const server = createServer();
+					const owner = createDataOwner({ transport: server.transport });
+					const editor = connect(owner);
+					await editor.prefetch(list, undefined);
+					/** A page the server renders a second later, which hydrates before its worker connects. */
+					const page = async () => {
+						vi.setSystemTime(Date.now() + 1_000);
+						const rendered = createDataStore({ transport: server.transport });
+						await rendered.prefetch(list, undefined);
+						const tab = late(owner, rendered.dehydrate());
+						await rendered.dispose();
+						expect(tab.store.read(list).getSnapshot().status).toBe('ready');
+						return tab;
+					};
+					const early = when === 'before' ? await page() : null;
+					vi.setSystemTime(Date.now() + 1_000);
+					await editor.write(setDone, { id: 'a', done: true });
+					server.rows[0]!.title = 'Atoll';
+					const tab = early ?? (await page());
+					tab.join();
+					await new Promise((resolve) => setTimeout(resolve, 50));
+					await vi.waitFor(() =>
+						expect(editor.read(list).getSnapshot()).toMatchObject({ value: shown, stale }),
+					);
+					expect(server.rows[0]!.done).toBe(true);
+					expect(writeCount(server.log)).toBe(1);
+				} finally {
+					vi.useRealTimers();
+				}
+			},
+		);
+
 		it.each([
 			['stands at another position', { cursor: 'after-render' }],
 			['has no position yet', {}],
@@ -1243,6 +1431,50 @@ describe('octane/data owner and replicas', () => {
 			expect(shown()[0]!.title).toBe('Lagoon');
 		});
 
+		it('keeps an edit it confirmed over another tab’s value read before it, and takes one read after it', async () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			try {
+				const { store, post } = playedOwner(() => titled('Tides'), [...contracts, list]);
+				await store.prefetch(list, undefined);
+				const before = Date.now() + 1_000;
+				vi.setSystemTime(Date.now() + 2_000);
+				await store.write(setDone, { id: 'a', done: true });
+				const value = { t: 'value', name: list.name, input: undefined };
+				post({ ...value, value: titled('Atoll'), at: before });
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				expect(store.read(list).getSnapshot()).toMatchObject({
+					value: [{ title: 'Tides', done: true }],
+					stale: true,
+				});
+				post({ ...value, value: [{ id: 'a', title: 'Atoll', done: true }], at: Date.now() + 1 });
+				await vi.waitFor(() =>
+					expect(store.read(list).getSnapshot()).toMatchObject({
+						value: [{ title: 'Atoll', done: true }],
+						stale: false,
+					}),
+				);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('takes a value another tab reads after its own refresh lands, in the same millisecond', async () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			try {
+				const server = createServer();
+				const owner = createDataOwner({ transport: server.transport });
+				const [first, second] = [connect(owner), connect(owner)];
+				const shown = await observed(first.read(list));
+				await observed(second.read(list));
+				await first.read(list).refresh();
+				server.rows[0]!.title = 'Atoll';
+				await second.read(list).refresh();
+				await vi.waitFor(() => expect(shown()[0]!.title).toBe('Atoll'));
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		/** The server's transport, holding each list reply, read when it was asked, until released. */
 		function held(server: ReturnType<typeof createServer>) {
 			const waiting: Array<() => void> = [];
@@ -1253,6 +1485,60 @@ describe('octane/data owner and replicas', () => {
 			};
 			return { transport, release: () => waiting.splice(0).forEach((go) => go()) };
 		}
+
+		it.each([
+			['10 ms before', 10],
+			['in the same millisecond as', 0],
+		] as const)(
+			'keeps an edit it confirmed over a read another tab started %s it, after a burst of reads',
+			async (_, gap) => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					const server = createServer();
+					const { transport, release } = held(server);
+					const owner = createDataOwner({ transport });
+					const editor = connect(owner);
+					const loading = editor.prefetch(list, undefined);
+					await vi.waitFor(() => expect(server.log).toEqual(['list']));
+					release();
+					await loading;
+					vi.setSystemTime(Date.now() + 1_000);
+					const reader = connect(owner);
+					await Promise.all(
+						Array.from({ length: 20 }, (_, offset) => reader.prefetch(todoPages, { offset })),
+					);
+					// The same list under a contract that selects no records, which the edit leaves loading.
+					const plain = read({ name: list.name, output: list.output });
+					const lists = () => server.log.filter((entry) => entry === 'list').length;
+					const older = reader.prefetch(plain, undefined);
+					// Polled on real timers: `vi.waitFor` would move the faked clock past the burst.
+					while (lists() < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+					vi.setSystemTime(Date.now() + gap);
+					await editor.write(setDone, { id: 'a', done: true });
+					release();
+					await older;
+					await new Promise((resolve) => setTimeout(resolve, 20));
+					expect(editor.read(list).getSnapshot()).toMatchObject({
+						value: [{ done: true }],
+						stale: true,
+					});
+					// A read started in the next millisecond replaces the value.
+					vi.setSystemTime(Date.now() + 1);
+					const newer = reader.read(plain).refresh();
+					await vi.waitFor(() => expect(lists()).toBe(3));
+					release();
+					await newer;
+					await vi.waitFor(() =>
+						expect(editor.read(list).getSnapshot()).toMatchObject({
+							value: [{ done: true }],
+							stale: false,
+						}),
+					);
+				} finally {
+					vi.useRealTimers();
+				}
+			},
+		);
 
 		it('shows a newer seed in a tab that was loading, once its older load lands', async () => {
 			const server = createServer();
@@ -3302,6 +3588,11 @@ describe('octane/data in a SharedWorker', () => {
 		);
 		return ports;
 	}
+	// The owner handles a message before a listener added after its own hears it.
+	const received = (port: MessagePort, type: string) =>
+		new Promise<void>((resolve) =>
+			port.addEventListener('message', ({ data }) => data.t === type && resolve()),
+		);
 
 	it('admits a peer joining the new account when an old read is aborted', async () => {
 		const old = Promise.withResolvers<DataReply>();
@@ -3334,6 +3625,220 @@ describe('octane/data in a SharedWorker', () => {
 		old.resolve({ ok: true, value: [] });
 		expect(signal.aborted).toBe(true);
 		expect(await joined.promise).toEqual({ t: 'live' });
+	});
+
+	it('gives tabs signing back in to the same account their own read, not one a disposed tab left pending', async () => {
+		const server = createServer();
+		const previous = Promise.withResolvers<DataReply>();
+		const transport = vi
+			.fn<Transport>(async (request, signal) => {
+				// Long enough for both new tabs to ask while one request is in flight.
+				await new Promise((resolve) => setTimeout(resolve, 30));
+				return server.transport(request, signal);
+			})
+			// The previous session's request ignores its signal and answers late.
+			.mockReturnValueOnce(previous.promise);
+		const owner = createDataOwner({ fence: true, transport });
+		const ports = serveTabs(owner);
+		const tab = () => {
+			const store = createReplica(sharedOwner('ada'), replicaOptions);
+			closers.push(() => void store.dispose());
+			return store;
+		};
+		const old = tab();
+		closers.push(old.read(todos).subscribe(() => {}));
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+		const left = received(ports[0]!, 'disconnect');
+		await old.dispose();
+		await left;
+
+		// The same account signs back in, served by the same worker.
+		const [first, second] = [tab(), tab()];
+		const asked = Promise.all(ports.slice(1).map((port) => received(port, 'request')));
+		const loaded = Promise.all([observed(first.read(todos)), observed(second.read(todos))]);
+		await asked;
+		previous.resolve({ ok: true, value: [{ id: 'a', title: 'Previous session', done: false }] });
+		const [one, two] = await loaded;
+		expect(one()[0]!.title).toBe('Tides');
+		expect(two()[0]!.title).toBe('Tides');
+		expect(transport.mock.calls[0]![1].aborted).toBe(true);
+		// The new session's tabs share one request.
+		expect(server.log).toEqual(['list']);
+	});
+
+	it('starts its own receipt lookup in a tab asking after the only tab waiting on one was disposed', async () => {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>(() => true),
+			persist: false,
+		});
+		const abandoned = Promise.withResolvers<DataReply>();
+		const value = { applied: true };
+		const transport = vi
+			.fn<Transport>()
+			.mockReturnValueOnce(abandoned.promise)
+			.mockResolvedValue({ ok: true, value });
+		const ports = serveTabs(createDataOwner({ fence: true, transport }));
+		const tab = () => {
+			const store = createReplica(sharedOwner('ada'), {
+				transport: unshared,
+				contracts: [receipt],
+				persist: {
+					partition: 'ada',
+					key: 'a session secret of at least sixteen bytes',
+					storage: memoryStorage(),
+					journal: { writes: [], receipt },
+				},
+			});
+			closers.push(() => void store.dispose());
+			return { store, lookup: store.read(receipt, { operationId: 'edit' }) };
+		};
+		const old = tab();
+		closers.push(old.lookup.subscribe(() => {}));
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+		const left = received(ports[0]!, 'disconnect');
+		await old.store.dispose();
+		await left;
+
+		const next = tab();
+		const asked = received(ports[1]!, 'request');
+		const loaded = observed(next.lookup);
+		await asked;
+		// The abandoned lookup fails only after the next tab asked.
+		abandoned.reject(new Error('offline'));
+		expect((await loaded)()).toEqual(value);
+		expect(transport).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([
+		['shares it with the next tab once its only tab was disposed', 'disposed'],
+		['never gives it to a tab of the next sign-in', 'signed out'],
+	] as const)(
+		'keeps a receipt the server returned while the owner validated it: %s',
+		async (_, end) => {
+			const validating = Promise.withResolvers<void>();
+			const validated = Promise.withResolvers<void>();
+			let held = false;
+			const output: StandardSchema<unknown, { applied: boolean }> = {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					// The owner's first validation waits until the tab that asked is gone.
+					validate: async (value) => {
+						if (!held) {
+							held = true;
+							validating.resolve();
+							await validated.promise;
+						}
+						return { value: value as { applied: boolean } };
+					},
+				},
+			};
+			const receipt = read({
+				name: 'receipt',
+				input: schema<{ operationId: string }>(() => true),
+				output,
+				persist: false,
+			});
+			// A second lookup answers differently, so the test can tell which one a tab shows.
+			const transport = vi
+				.fn<Transport>()
+				.mockResolvedValueOnce({ ok: true, value: { applied: true } })
+				.mockResolvedValue({ ok: true, value: { applied: false } });
+			const ports = serveTabs(createDataOwner({ fence: true, transport, contracts: [receipt] }));
+			const tab = () => {
+				const store = createReplica(sharedOwner('ada'), {
+					transport: unshared,
+					contracts: [receipt],
+					persist: {
+						partition: 'ada',
+						key: 'a session secret of at least sixteen bytes',
+						storage: memoryStorage(),
+						journal: { writes: [], receipt },
+					},
+				});
+				closers.push(() => void store.dispose());
+				return { store, lookup: store.read(receipt, { operationId: 'edit' }) };
+			};
+			const old = tab();
+			closers.push(old.lookup.subscribe(() => {}));
+			await validating.promise;
+			if (end === 'disposed') {
+				const left = received(ports[0]!, 'disconnect');
+				await old.store.dispose();
+				await left;
+			} else {
+				await old.store.retire();
+				await vi.waitFor(async () =>
+					expect(await recordedAccount()).toEqual({ account: null, generation: 2 }),
+				);
+			}
+			validated.resolve();
+			// The owner finishes validating before the next tab asks.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			const next = tab();
+			const same = end === 'disposed';
+			expect((await observed(next.lookup))()).toEqual({ applied: same });
+			expect(transport).toHaveBeenCalledTimes(same ? 1 : 2);
+		},
+	);
+
+	it('never shares an abandoned receipt lookup’s late answer once a newer lookup started', async () => {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>(() => true),
+			persist: false,
+		});
+		// The first two lookups of the edit answer when released; every other lookup at once.
+		const held: Array<PromiseWithResolvers<DataReply>> = [];
+		const transport = vi.fn<Transport>(({ input }) => {
+			if ((input as { operationId: string }).operationId !== 'edit' || held.length === 2)
+				return Promise.resolve({ ok: true, value: { applied: true } });
+			held.push(Promise.withResolvers<DataReply>());
+			return held.at(-1)!.promise;
+		});
+		const ports = serveTabs(createDataOwner({ fence: true, transport }));
+		const tab = () => {
+			const store = createReplica(sharedOwner('ada'), {
+				transport: unshared,
+				contracts: [receipt],
+				persist: {
+					partition: 'ada',
+					key: 'a session secret of at least sixteen bytes',
+					storage: memoryStorage(),
+					journal: { writes: [], receipt },
+				},
+			});
+			closers.push(() => void store.dispose());
+			return { store, lookup: store.read(receipt, { operationId: 'edit' }) };
+		};
+		const old = tab();
+		closers.push(old.lookup.subscribe(() => {}));
+		await vi.waitFor(() => expect(held).toHaveLength(1));
+		const left = received(ports[0]!, 'disconnect');
+		await old.store.dispose();
+		await left;
+
+		const newer = tab();
+		closers.push(newer.lookup.subscribe(() => {}));
+		await vi.waitFor(() => expect(held).toHaveLength(2));
+		// The owner's recent receipts move on past the newer lookup, which is still in flight.
+		await Promise.all(
+			Array.from({ length: 256 }, (_, i) =>
+				newer.store.read(receipt, { operationId: String(i) }).refresh(),
+			),
+		);
+		// The abandoned lookup's answer comes last, and differs.
+		held[0]!.resolve({ ok: true, value: { applied: false } });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		const later = tab();
+		expect((await observed(later.lookup))()).toEqual({ applied: true });
+		held[1]!.resolve({ ok: true, value: { applied: true } });
+		expect((await observed(newer.lookup))()).toEqual({ applied: true });
 	});
 
 	it('retires other waiters and stops their read if a retirement notification throws', async () => {

@@ -440,7 +440,10 @@ export function createDataOwner(options: {
 	const asked = new WeakMap<Promise<DataReply>, Asking>();
 	/** The requests that have not ended, where a replica letting go of one finds it. */
 	const flying = new Set<Asking>();
-	/** When the last read started: each starts later than every read before it, so they have an order. */
+	/**
+	 * When the last read started: each starts later than every read before it, so they have an
+	 * order, by a fraction of a millisecond in a burst, so a tab can compare it with its own clock.
+	 */
 	let lastStart = 0;
 	/** The newest read started for each wire key: only its value is told to the others. */
 	const newest = new Map<string, Promise<DataReply>>();
@@ -499,6 +502,15 @@ export function createDataOwner(options: {
 		for (const upstream of upstreams.values()) {
 			const id = upstream.members.get(port);
 			if (id !== undefined) unsubscribe(port, id);
+		}
+		// Its store let go of every read it waited on. One no other replica waits on stops, so a
+		// replica that connects later, such as the same account signing back in, never joins it.
+		for (const asking of flying) {
+			const { waiting } = asking;
+			const before = waiting.length;
+			for (let index = before; index-- > 0;)
+				if (waiting[index]![0] === port) waiting.splice(index, 1);
+			if (waiting.length === 0 && before > 0) asking.abort.abort();
 		}
 		if (heard.size === 0) {
 			clearHostTimeout(sweeping);
@@ -849,7 +861,7 @@ export function createDataOwner(options: {
 		const key = `${payload.kind}\n${cacheKey}`;
 		let shared = receipt ? receipts.get(key) : fresh ? undefined : reading.get(key);
 		if (!shared) {
-			const at = (lastStart = Math.max(lastStart + 1, hostDateNow()));
+			const at = (lastStart = Math.max(lastStart + 2 ** -10, hostDateNow()));
 			const asking: Asking = {
 				cacheKey,
 				at,
@@ -866,6 +878,8 @@ export function createDataOwner(options: {
 					post(port, { t: 'preview', id: member, value, validated });
 			};
 			const read = outputs.get(payload.name);
+			/** Whether the transport answered: an aborted receipt lookup it answered is still the write's outcome. */
+			let replied = false;
 			const started = (shared = Promise.resolve()
 				.then(() =>
 					transport(payload, asking.abort.signal, (raw) => {
@@ -880,7 +894,10 @@ export function createDataOwner(options: {
 							);
 					}),
 				)
-				.then((reply) => check(payload.name, reply, payload.input)));
+				.then((reply) => {
+					replied = true;
+					return check(payload.name, reply, payload.input);
+				}));
 			asked.set(started, asking);
 			flying.add(asking);
 			reading.set(key, started);
@@ -901,6 +918,8 @@ export function createDataOwner(options: {
 				started.then((reply) => {
 					if (!reply.ok) forget();
 				}, forget);
+				// A lookup no tab waits on any longer is no longer one to join, unless it was answered.
+				asking.abort.signal.addEventListener('abort', () => replied || forget(), { once: true });
 				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
 			}
 			if (payload.kind === 'read') {
@@ -1791,9 +1810,13 @@ export function createReplica(
 		offer(entry);
 	});
 
+	/** When the request that read what a read holds started, which orders it among tabs' copies. */
+	const readAt = (entry: Entry) => entry.requestedAt ?? entry.fetchedAt;
+
 	/**
-	 * Take a value another replica holds, if it loaded later than the one held
-	 * here; offer this one back if it loaded later.
+	 * Take a value another replica holds, if it was read later than the one held
+	 * here and than this tab last found it outdated, such as by a write it
+	 * confirmed, which it keeps showing; offer this one back if it was read later.
 	 */
 	async function offered({ name, input, value, at, validated }: Offer) {
 		const key = entryKey(name, input);
@@ -1803,8 +1826,8 @@ export function createReplica(
 			await entry.inflight;
 			entry = inner.wireEntry(key);
 		}
-		if (!entry?.hasBase || entry.inflight || store.retired || at === entry.fetchedAt) return;
-		if (at < entry.fetchedAt) return offer(entry);
+		if (!entry?.hasBase || entry.inflight || store.retired || at === readAt(entry)) return;
+		if (at < readAt(entry)) return offer(entry);
 		let parsed: unknown = value;
 		if (!validated) {
 			try {
@@ -1814,7 +1837,7 @@ export function createReplica(
 			}
 		}
 		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry) return;
-		if (at <= entry.fetchedAt) return;
+		if (at <= readAt(entry) || at < entry.invalidatedAt) return;
 		const reload = new Set<Entry>();
 		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at));
 		inner.finish(reload, [entry], entry.names);
@@ -1822,7 +1845,8 @@ export function createReplica(
 
 	/**
 	 * Take a value another replica loaded, for a read held here and not loading,
-	 * unless what is held was read by a request that started later.
+	 * unless what is held was read by a request that started later, or this tab
+	 * found the read outdated after this one started.
 	 */
 	async function value(
 		name: string,
@@ -1833,7 +1857,7 @@ export function createReplica(
 	) {
 		const at = requestedAt ?? hostDateNow();
 		const entry: Entry | undefined = inner.wireEntry(entryKey(name, input));
-		const older = () => entry!.hasBase && at < entry!.fetchedAt;
+		const older = () => (entry!.hasBase && at < readAt(entry!)) || at < entry!.invalidatedAt;
 		if (!entry || entry.inflight || store.retired || older()) return;
 		let parsed: unknown = raw;
 		if (!validated) {
