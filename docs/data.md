@@ -601,7 +601,10 @@ dependency that shows every edit at once is not built in.
   `persist` only once it is a local store.
 - The cache keeps a read's value from the newest request the owner made for
   it. A reply to an older request that lands later shows in the tab that asked
-  for it, and is not saved over the newer value.
+  for it, and is not saved over the newer value. Once `forget()` erases a read,
+  no tab saves a value loaded before the erase back to the cache, such as one
+  it took from another tab's offer sent before it, or a server render it
+  adopted before it.
 - A read's value crosses to a tab once. Where the owner validated it, or the
   tab's output validator returns the value it was given, the tab tells the
   owner it validated and the owner saves its own copy; the tab sends the value back only where its

@@ -7,6 +7,7 @@ import * as devalue from 'devalue';
 import { IDBFactory } from 'fake-indexeddb';
 import { installTestClock } from 'octane/testing';
 import { postHostTask } from '../src/host-task.js';
+import { entryKey } from '../src/data/store.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	contractIdentity,
@@ -30,6 +31,7 @@ import {
 	type Listener,
 	type OwnerPort,
 	type PersistOptions,
+	type Read,
 	type ReadHandle,
 	type StandardSchema,
 	type Transport,
@@ -95,6 +97,9 @@ async function observed<T>(handle: ReadHandle<T>): Promise<() => T> {
 	await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('ready'));
 	return () => handle.getSnapshot().value!;
 }
+
+/** Time for messages and saves under way to land, on real timers. */
+const landed = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 const done = (list: () => TodoItem[]) => list()[0]!.done;
 const writeCount = (log: string[]) => log.filter((entry) => entry.startsWith('setDone')).length;
@@ -1498,6 +1503,90 @@ describe('octane/data owner and replicas', () => {
 			}
 		});
 
+		const cache = () => ({
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		});
+		/** A tab sharing the account's cache, on a port `owner` serves, if given. */
+		function cachedTab(owner: DataOwner | null, persist: PersistOptions, seed?: string) {
+			const channel = new MessageChannel();
+			owner?.connect(channel.port1);
+			const store = createReplica(channel.port2, { ...options, seed, persist });
+			closers.push(() => {
+				void store.retire();
+				channel.port1.close();
+				channel.port2.close();
+			});
+			return { store, port: channel.port1 };
+		}
+		/** What an offline store finds of `contract` in the cache. */
+		async function cached<T>(persist: PersistOptions, contract: Read<void, T>) {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(contract, undefined);
+				return offline.read(contract).getSnapshot().value;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		const marker = read({
+			name: 'marker',
+			output: schema<string>((value) => typeof value === 'string'),
+			fresh: 60_000,
+		});
+
+		it('saves a seed another tab offers in the tab that takes it', async () => {
+			const server = createServer();
+			server.rows[0]!.title = 'Atoll';
+			const persist = cache();
+			const owner = createDataOwner({ transport: server.transport, persist: () => persist });
+			const older = await observed(cachedTab(owner, persist).store.read(list));
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			// The seeded tab keeps no cache, so only the tab that takes its seed can save it.
+			await observed(connect(owner, seedOf('Lagoon', 0)).read(list));
+			await vi.waitFor(() => expect(older()[0]!.title).toBe('Lagoon'));
+			await vi.waitFor(async () =>
+				expect((await cached(persist, list))?.[0]!.title).toBe('Lagoon'),
+			);
+		});
+
+		it.each([
+			['takes its offer', false],
+			['has left', true],
+		] as const)(
+			'keeps a seed forgotten before its tab connected out of the cache while another tab %s',
+			async (_, left) => {
+				const server = createServer();
+				server.rows[0]!.title = 'Atoll';
+				const persist = cache();
+				const owner = createDataOwner({ transport: server.transport, persist: () => persist });
+				const other = cachedTab(owner, persist).store;
+				const older = await observed(other.read(list));
+				if (left) await other.dispose();
+				await new Promise((resolve) => setTimeout(resolve, 5));
+				server.rows[0]!.title = 'Reef';
+				// The owner serves this tab's port late: the offer of its seed waits there, ahead of the erase.
+				const { store, port } = cachedTab(null, persist, seedOf('Lagoon', 0));
+				expect(store.read(list).getSnapshot().value?.[0]!.title).toBe('Lagoon');
+				const erased = store.forget(list, undefined);
+				owner.connect(port);
+				await erased;
+				if (!left) {
+					await vi.waitFor(() => expect(older()[0]!.title).toBe('Lagoon'));
+					// The other tab's saves land in order: once this one is in the cache, any before it are.
+					await other.publish(marker, undefined, 'Marker');
+					await vi.waitFor(async () => expect(await cached(persist, marker)).toBe('Marker'));
+				}
+				expect(await cached(persist, list)).toBeUndefined();
+				// A new tab restores nothing, so it loads the read.
+				const fresh = await observed(cachedTab(owner, persist).store.read(list));
+				expect(fresh()[0]!.title).toBe('Reef');
+				expect(server.log).toEqual(['list', 'list']);
+			},
+		);
+
 		/** The server's transport, holding each list reply, read when it was asked, until released. */
 		function held(server: ReturnType<typeof createServer>) {
 			const waiting: Array<() => void> = [];
@@ -1770,6 +1859,455 @@ describe('octane/data owner and replicas', () => {
 		expect(await saved()).toBeUndefined();
 	});
 
+	it.each([
+		['saves a newer value that lands while every cache erase fails', false, undefined, 'Reef'],
+		[
+			'erases a newer value that lands before a later cache erase succeeds',
+			true,
+			undefined,
+			undefined,
+		],
+		[
+			'keeps a value published while every cache erase fails over one loaded before it',
+			false,
+			'Harbor',
+			'Harbor',
+		],
+	])('%s', async (_, secondErases, published, title) => {
+		const storage = memoryStorage();
+		const persist = {
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const server = createServer();
+		let held: Promise<void> | undefined;
+		const transport: Transport = async (request, signal) => {
+			const reply = server.transport(request, signal);
+			await held;
+			return reply;
+		};
+		const [store, peer] = tabs(transport, 2, undefined, persist);
+		async function saved() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		await observed(peer!.read(todos));
+		await vi.waitFor(async () => expect(await saved()).toBe('Tides'));
+		server.rows[0]!.title = 'Reef';
+		const release = Promise.withResolvers<void>();
+		held = release.promise;
+		const refreshed = peer!.read(todos).refresh();
+		await vi.waitFor(() => expect(server.log.filter((line) => line === 'list')).toHaveLength(2));
+		held = undefined;
+		const erase = Promise.withResolvers<void>();
+		const commit = storage.commit.bind(storage);
+		let erases = 0;
+		const fail = vi.spyOn(storage, 'commit').mockImplementation((partition, put, remove) => {
+			if (remove.length && (erases++ === 0 || !secondErases)) return erase.promise;
+			return commit(partition, put, remove);
+		});
+		try {
+			// Two erases are under way when the refresh, started before both, lands.
+			const first = store!.forget(todos, undefined);
+			const second = store!.forget(todos, undefined);
+			release.resolve();
+			await refreshed;
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			if (published) {
+				// A value no request read, newer than any loaded before the erases.
+				await peer!.publish(todos, undefined, [
+					{ ...server.rows[0]!, title: published },
+					...server.rows.slice(1),
+				]);
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			erase.reject(Symbol());
+			await expect(first).rejects.toThrow(/erase/);
+			if (secondErases) await second;
+			else await expect(second).rejects.toThrow(/erase/);
+		} finally {
+			fail.mockRestore();
+		}
+		// The refresh's value is saved unless an erase after it succeeded.
+		await vi.waitFor(async () => expect(await saved()).toBe(title));
+	});
+
+	it.each([
+		[
+			'saves a value loaded between two cache erases when only the later one fails',
+			undefined,
+			'Reef',
+		],
+		[
+			'keeps a value published after the later of two cache erases over one loaded before it, when only the later fails',
+			'Harbor',
+			'Harbor',
+		],
+		[
+			'keeps a value published after the later of two cache erases over one loaded before it that lands once both settle',
+			'Harbor',
+			'Harbor',
+			true,
+		],
+	])('%s', async (_, published, title, landsAfter = false) => {
+		const storage = memoryStorage();
+		const persist = {
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const server = createServer();
+		let held: Promise<void> | undefined;
+		const transport: Transport = async (request, signal) => {
+			const reply = server.transport(request, signal);
+			await held;
+			return reply;
+		};
+		const [store, peer] = tabs(transport, 2, undefined, persist);
+		async function saved() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		await observed(peer!.read(todos));
+		await vi.waitFor(async () => expect(await saved()).toBe('Tides'));
+		server.rows[0]!.title = 'Reef';
+		const [earlier, later] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const commit = storage.commit.bind(storage);
+		let erases = 0;
+		const gate = vi.spyOn(storage, 'commit').mockImplementation((partition, put, remove) => {
+			if (!remove.length) return commit(partition, put, remove);
+			if (erases++) return later.promise;
+			return earlier.promise.then(() => commit(partition, put, remove));
+		});
+		try {
+			const first = store!.forget(todos, undefined);
+			await landed();
+			// A refresh starts between the two erases and lands while both are under way.
+			const release = Promise.withResolvers<void>();
+			held = release.promise;
+			const refreshed = peer!.read(todos).refresh();
+			await vi.waitFor(() => expect(server.log.filter((line) => line === 'list')).toHaveLength(2));
+			held = undefined;
+			const second = store!.forget(todos, undefined);
+			await landed();
+			// A value published once both erases are under way is newer than the refresh.
+			if (published) {
+				await store!.publish(todos, undefined, [{ ...server.rows[0]!, title: published }]);
+				await landed();
+			}
+			if (!landsAfter) {
+				release.resolve();
+				await refreshed;
+				await landed();
+			}
+			earlier.resolve();
+			await first;
+			later.reject(Symbol());
+			await expect(second).rejects.toThrow(/erase/);
+			if (landsAfter) {
+				release.resolve();
+				await refreshed;
+				await landed();
+			}
+		} finally {
+			gate.mockRestore();
+		}
+		// Only the erase that failed began after the refresh, and only a publish began after that.
+		await vi.waitFor(async () => expect(await saved()).toBe(title));
+	});
+
+	it('restores a value loaded before a cache erase that fails, though a tab saves nothing for it meanwhile', async () => {
+		const storage = memoryStorage();
+		const persist = {
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const server = createServer();
+		let held: Promise<void> | undefined;
+		const transport: Transport = async (request, signal) => {
+			const reply = server.transport(request, signal);
+			await held;
+			return reply;
+		};
+		const owner = createDataOwner({ transport, persist: () => persist });
+		const connect = () => {
+			const channel = new MessageChannel();
+			owner.connect(channel.port1);
+			closers.push(() => (channel.port1.close(), channel.port2.close()));
+			return channel.port2;
+		};
+		const [store, peer] = [0, 1].map(() => {
+			const tab = createReplica(connect(), { ...replicaOptions, persist });
+			closers.push(() => void tab.retire());
+			return tab;
+		});
+		// A tab with no value for the entry, as once it lets the entry go, saves nothing for it.
+		const empty = connect();
+		const live = Promise.withResolvers<void>();
+		empty.onmessage = ({ data }) => data.t === 'live' && live.resolve();
+		empty.postMessage({ t: 'hello', account: undefined, identity: contractIdentity(contracts) });
+		await live.promise;
+		async function saved() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		await observed(peer!.read(todos));
+		await vi.waitFor(async () => expect(await saved()).toBe('Tides'));
+		server.rows[0]!.title = 'Reef';
+		const commit = storage.commit.bind(storage);
+		const failing = Promise.withResolvers<void>();
+		const gate = vi
+			.spyOn(storage, 'commit')
+			.mockImplementation((partition, put, remove) =>
+				remove.length ? failing.promise : commit(partition, put, remove),
+			);
+		try {
+			// A refresh starts before the erase and lands while it is under way.
+			const release = Promise.withResolvers<void>();
+			held = release.promise;
+			const refreshed = peer!.read(todos).refresh();
+			await vi.waitFor(() => expect(server.log.filter((line) => line === 'list')).toHaveLength(2));
+			held = undefined;
+			const erase = store!.forget(todos, undefined);
+			await landed();
+			empty.postMessage({
+				t: 'persist',
+				id: 0,
+				op: 'save',
+				args: [entryKey(todos.name, undefined), null],
+			});
+			await landed();
+			release.resolve();
+			await refreshed;
+			await landed();
+			failing.reject(Symbol());
+			await expect(erase).rejects.toThrow(/erase/);
+		} finally {
+			gate.mockRestore();
+		}
+		await vi.waitFor(async () => expect(await saved()).toBe('Reef'));
+	});
+
+	it.each([
+		['while both are under way', false],
+		['once both settle', true],
+	])(
+		'keeps a value published after the later of two cache erases over a server render loaded before it and adopted %s',
+		async (_, adoptAfter) => {
+			const storage = memoryStorage();
+			const persist = {
+				storage,
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+				delay: 0,
+			};
+			const owner = createDataOwner({
+				transport: createServer().transport,
+				persist: () => persist,
+			});
+			function connect(seed?: string) {
+				const channel = new MessageChannel();
+				owner.connect(channel.port1);
+				const store = createReplica(channel.port2, { ...replicaOptions, persist, seed });
+				closers.push(() => (void store.retire(), channel.port1.close(), channel.port2.close()));
+				return store;
+			}
+			async function saved() {
+				const offline = createDataStore({ transport: unshared, persist });
+				try {
+					await offline.prefetch(todos, undefined);
+					return offline.read(todos).getSnapshot().value?.[0]?.title;
+				} finally {
+					await offline.dispose();
+				}
+			}
+			const [erasing, publishing] = [connect(), connect()];
+			await observed(publishing.read(todos));
+			await vi.waitFor(async () => expect(await saved()).toBe('Tides'));
+			const [earlier, later] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const commit = storage.commit.bind(storage);
+			let erases = 0;
+			const gate = vi.spyOn(storage, 'commit').mockImplementation((partition, put, remove) => {
+				if (!remove.length) return commit(partition, put, remove);
+				if (erases++) return later.promise;
+				return earlier.promise.then(() => commit(partition, put, remove));
+			});
+			try {
+				void erasing.forget(todos, undefined).catch(() => {});
+				await landed();
+				// The server render loads between the two erases.
+				const between = Date.now();
+				await landed();
+				void erasing.forget(todos, undefined).catch(() => {});
+				await landed();
+				await publishing.publish(todos, undefined, [{ id: 'a', title: 'Harbor', done: false }]);
+				await landed();
+				// The publishing tab leaves, so it offers the seeded tab nothing newer to save instead.
+				await publishing.dispose();
+				const adopt = async () => {
+					const seeded = connect(
+						devalue.stringify({
+							reads: [
+								{
+									name: todos.name,
+									age: Date.now() - between,
+									value: [{ id: 'a', title: 'Rendered', done: false }],
+								},
+							],
+						}),
+					);
+					expect(seeded.read(todos).getSnapshot().value?.[0]?.title).toBe('Rendered');
+					await landed();
+				};
+				if (!adoptAfter) await adopt();
+				earlier.resolve();
+				await landed();
+				later.reject(Symbol());
+				await landed();
+				if (adoptAfter) await adopt();
+			} finally {
+				gate.mockRestore();
+			}
+			expect(await saved()).toBe('Harbor');
+		},
+	);
+
+	it.each([
+		['before the tab first saves it', false, 1_000],
+		['when the tab saves it again', true, 1_000],
+		['in the same millisecond, before the tab first saves it', false, 0],
+	])('erases a server render another tab adopted before the erase, %s', async (_, again, age) => {
+		const storage = memoryStorage();
+		const persist = {
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const owner = createDataOwner({ transport: createServer().transport, persist: () => persist });
+		function connect(seed?: string) {
+			const channel = new MessageChannel();
+			owner.connect(channel.port1);
+			const store = createReplica(channel.port2, { ...replicaOptions, persist, seed });
+			closers.push(() => (void store.retire(), channel.port1.close(), channel.port2.close()));
+			return store;
+		}
+		async function saved() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		const other = connect();
+		// A render loaded just now is adopted in the same millisecond as the erase.
+		if (age === 0) vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+		try {
+			const seeded = connect(
+				devalue.stringify({
+					reads: [{ name: todos.name, age, value: [{ id: 'a', title: 'Rendered', done: false }] }],
+				}),
+			);
+			// Reading the server render adopts it, which saves it.
+			const rendered = seeded.read(todos);
+			if (again) {
+				await vi.waitFor(async () => expect(await saved()).toBe('Rendered'));
+				await other.forget(todos, undefined);
+				expect(await saved()).toBeUndefined();
+				// A change elsewhere marks the value it still holds stale, so the tab saves it again.
+				seeded.invalidate(['todo']);
+			} else {
+				// The erase reaches the owner before the seeded tab's first save of the render.
+				await other.forget(todos, undefined);
+			}
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(rendered.getSnapshot().value?.[0]?.title).toBe('Rendered');
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(await saved()).toBeUndefined();
+	});
+
+	it.each([
+		[
+			'saves a publish made after requests stamped ahead of the clock',
+			async (tab: DataStore, requests: DataStore) => {
+				// Each request starts a step after the last, so ahead of the clock.
+				await requests.prefetch(todos, undefined);
+				await requests.read(todos).refresh();
+				await landed();
+				await tab.publish(todos, undefined, [{ id: 'a', title: 'Published', done: false }]);
+				return 'Published';
+			},
+		],
+		[
+			'saves a read that started after a publish in the same millisecond',
+			async (tab: DataStore, requests: DataStore) => {
+				await tab.publish(todos, undefined, [{ id: 'a', title: 'Published', done: false }]);
+				await landed();
+				const read = requests.read(todos);
+				// The first refresh finds the published value in the cache; the second asks the server.
+				await read.refresh();
+				await read.refresh();
+				expect(read.getSnapshot().value?.[0]?.title).toBe('Tides');
+				return 'Tides';
+			},
+		],
+	])('%s', async (_, scenario) => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const [tab, requests] = tabs(createServer().transport, 2, undefined, persist);
+		async function saved() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		// The publishing tab shows the read, so it keeps what it publishes, once it has looked in
+		// the empty cache.
+		closers.push(tab!.read(todos).subscribe(() => {}, { fetch: false }));
+		await landed();
+		// The clock stands still, so all of this happens in one millisecond. Nothing polls with
+		// vi.waitFor before the last check, which would move it on.
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			const title = await scenario(tab!, requests!);
+			await landed();
+			await vi.waitFor(async () => expect(await saved()).toBe(title));
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('forwards a replica’s save whose read is let go before the host task that sends it', async () => {
 		const server = createServer();
 		const backing = memoryStorage();
@@ -1826,6 +2364,9 @@ describe('octane/data owner and replicas', () => {
 			await expect(store.forget(todos, undefined)).rejects.toBe(failure);
 			await store.forget(todos, undefined);
 			expect(await savedTitle()).toBeUndefined();
+			// A publish after the erase, in a later millisecond: a tab's clock cannot order the two
+			// within one, and an erase outranks what it cannot order.
+			vi.advanceTimersByTime(1);
 			await store.publish(todos, undefined, [{ id: 'a', title: 'Newer', done: false }]);
 			await vi.waitFor(async () => expect(await savedTitle()).toBe('Newer'));
 			port1.close();

@@ -257,6 +257,19 @@ interface Asking {
 	previewing: Promise<void>;
 }
 
+/** The erases of one key under way, which outrank every value loaded before the latest. */
+interface Erasure {
+	count: number;
+	mark: number;
+	/** When the latest began, by the clock tabs date a value no request read with. */
+	wall: number;
+	/**
+	 * The save of a value loaded before the latest, made only if no erase succeeds: the newest
+	 * request's, or the last of a value no request read, which has no `at`.
+	 */
+	held: readonly [at: number | undefined, saving: Saving] | undefined;
+}
+
 interface Upstream {
 	readonly members: Map<OwnerPort, number>;
 	readonly abort: AbortController;
@@ -441,8 +454,9 @@ export function createDataOwner(options: {
 	/** The requests that have not ended, where a replica letting go of one finds it. */
 	const flying = new Set<Asking>();
 	/**
-	 * When the last read started: each starts later than every read before it, so they have an
-	 * order, by a fraction of a millisecond in a burst, so a tab can compare it with its own clock.
+	 * When the last read or erase started: each starts later than every one before it, so they
+	 * have an order, by a fraction of a millisecond in a burst, so a tab can compare it with its
+	 * own clock.
 	 */
 	let lastStart = 0;
 	/** The newest read started for each wire key: only its value is told to the others. */
@@ -554,8 +568,14 @@ export function createDataOwner(options: {
 	/** The account's persistence, opened on first use; what each tab last asked to save. */
 	let persistence: Persistence | null = null;
 	const saves = new Map<string, Saving | null>();
-	/** When the newest request whose value was saved for each key started. */
+	/**
+	 * Before when no request's value of each key is saved: the newest saved one's start, or that of
+	 * an erase that succeeded or that a value saved since was not older than.
+	 */
 	const newestSaved = new Map<string, number>();
+	const erasing = new Map<string, Erasure>();
+	/** The same for a value no request read, by the clock tabs date it with. */
+	const erased = new Map<string, number>();
 	/**
 	 * The replies to each read a tab saves, by when their request started, until
 	 * a tab saves that reply or a newer one: one that validated it unchanged says
@@ -615,12 +635,69 @@ export function createDataOwner(options: {
 					for (const waiting of held.keys()) if (waiting <= at) held.delete(waiting);
 					if (held.size === 0) kept.delete(key);
 				}
+			}
+			const pending = erasing.get(key);
+			if (at !== undefined) {
 				// A reply to an older request can land after a newer one's value was saved.
 				if (at < (newestSaved.get(key) ?? 0)) return;
+				// Loaded before an erase under way: saved only if no erase succeeds.
+				if (pending && at < pending.mark) {
+					if (pending.held?.[0] === undefined || pending.held[0] <= at)
+						pending.held = [at, saving!];
+					return;
+				}
 				newestSaved.set(key, at);
+			} else if (saving) {
+				// A value no request read, such as a publish or a server render, is dated by the
+				// tab's clock, which only erases share. It is older than one in its millisecond.
+				const loaded = saving.stored.savedAt;
+				if (loaded <= (erased.get(key) ?? -Infinity)) return;
+				if (pending && loaded <= pending.wall) {
+					pending.held = [undefined, saving];
+					return;
+				}
+			}
+			// A value not older than an erase under way outranks everything loaded before it, held
+			// or still to land, even once the erase ends. Saving nothing outranks nothing.
+			if (pending && saving) {
+				newestSaved.set(key, Math.max(newestSaved.get(key) ?? 0, pending.mark));
+				erased.set(key, Math.max(erased.get(key) ?? 0, pending.wall));
 			}
 			return (saves.set(key, saving), p.mark(key));
 		}
+		// An erase outranks every value loaded before it: no tab saves one back, such as a reply
+		// landing later or a value it took from an offer sent before the erase.
+		let erasure: Erasure | undefined,
+			mark = 0,
+			wall = 0;
+		if (op === 'forget') {
+			erasure = erasing.get(key) ?? { count: 0, mark: 0, wall: 0, held: undefined };
+			erasure.count++;
+			erasure.wall = wall = hostDateNow();
+			erasure.mark = mark = lastStart = Math.max(lastStart, wall) + 2 ** -10;
+			erasing.set(key, erasure);
+		}
+		const settled = (done: boolean) => {
+			if (erasing.get(key) !== erasure) return;
+			if (done) {
+				newestSaved.set(key, Math.max(newestSaved.get(key) ?? 0, mark));
+				erased.set(key, Math.max(erased.get(key) ?? 0, wall));
+			}
+			if (--erasure!.count) return;
+			erasing.delete(key);
+			// Saved after all, unless an erase that succeeded began after it loaded.
+			if (!erasure!.held) return;
+			const [at, saving] = erasure!.held;
+			if (
+				at === undefined
+					? saving.stored.savedAt <= (erased.get(key) ?? -Infinity)
+					: at < (newestSaved.get(key) ?? 0)
+			)
+				return;
+			if (at !== undefined) newestSaved.set(key, at);
+			saves.set(key, saving);
+			p.mark(key);
+		};
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
 		if (op === 'unjournal') journaled.delete(key);
 		if (op === 'recover') {
@@ -643,13 +720,15 @@ export function createDataOwner(options: {
 							),
 						)),
 					);
+				if (op === 'forget') settled(true);
 				answer(value);
 			},
 			() => {
+				if (op !== 'forget') return answer(nothing(op));
+				// Nothing was erased, so a value loaded before it may be saved after all.
+				settled(false);
 				// Storage errors need not be cloneable. Older tabs ignore the flag.
-				if (op === 'forget' && id)
-					post(port, { t: 'persisted', id, value: undefined, eraseFailed: true });
-				else answer(nothing(op));
+				if (id) post(port, { t: 'persisted', id, value: undefined, eraseFailed: true });
 			},
 		);
 	}
@@ -665,6 +744,8 @@ export function createDataOwner(options: {
 		persistence = null;
 		saves.clear();
 		newestSaved.clear();
+		erasing.clear();
+		erased.clear();
 		kept.clear();
 		shown.clear();
 		journaled.clear();
@@ -1839,7 +1920,8 @@ export function createReplica(
 		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry) return;
 		if (at <= readAt(entry) || at < entry.invalidatedAt) return;
 		const reload = new Set<Entry>();
-		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at));
+		// Saved as of when it loaded, so the owner orders it after an erase or a newer value.
+		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), at);
 		inner.finish(reload, [entry], entry.names);
 	}
 
