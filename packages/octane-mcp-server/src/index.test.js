@@ -227,9 +227,11 @@ describe('@octanejs/mcp-server helpers', () => {
 			const [gate] = engineeringPlanFor({ scope }).gates.handoff;
 			expect(gate).toContain("octane_doctor with scope 'changed'");
 			// The skill's stop condition: Strong findings are advisories, and the
-			// change must not lower the score.
+			// change must not lower the score, which doctor leaves null when it
+			// had nothing to compare.
 			expect(gate).toContain('advisories included');
 			expect(gate).toContain('scope.difference is not negative');
+			expect(gate).toContain('a null difference means there was nothing to compare');
 			// Inside the monorepo, the repository's validation commands own the handoff.
 			expect(engineeringPlanFor({ scope }, true).gates.handoff.join('\n')).not.toContain(
 				'octane_doctor',

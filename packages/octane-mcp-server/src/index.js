@@ -386,7 +386,7 @@ export function engineeringPlanFor(input, repoMode = false) {
 	// Inside the monorepo, validationCommands own the handoff instead.
 	if (scope !== 'framework-core' && !repoMode) {
 		plan.gates.handoff.unshift(
-			"Call octane_doctor with scope 'changed' and fix the findings the change introduced, advisories included, until it introduces no error or warning and scope.difference is not negative; the octane-doctor skill explains its report.",
+			"Call octane_doctor with scope 'changed' and fix the findings the change introduced, advisories included, until it introduces no error or warning and scope.difference is not negative; a null difference means there was nothing to compare, so the findings alone decide; the octane-doctor skill explains its report.",
 		);
 	}
 	// Choose evidence after distinguishing imported APIs, adapters, and copied code.
