@@ -1500,11 +1500,9 @@ export function createReplica(
 			void store.dispose();
 			return unconfirmed;
 		}
-		if (!store.retired) {
-			// Discard work still waiting for dispatch, but let retirement clear persistence.
-			if (waiting) ending = 'retire';
-			flush();
-		}
+		// Flush confirmed saves first: the owner opens the cache lazily and must clear it.
+		if (!store.retired) flush();
+		if (waiting && !store.retired) ending = 'retire';
 		if (port && !store.retired) signOut();
 		return retireHere();
 	};

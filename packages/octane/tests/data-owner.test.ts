@@ -100,6 +100,14 @@ const done = (list: () => TodoItem[]) => list()[0]!.done;
 const writeCount = (log: string[]) => log.filter((entry) => entry.startsWith('setDone')).length;
 
 describe('octane/data owner and replicas', () => {
+	function signOutCache() {
+		const storage = memoryStorage();
+		return {
+			persist: { storage, partition: 'ada', key: 'a session secret of at least sixteen bytes' },
+			clear: vi.spyOn(storage, 'clear'),
+		};
+	}
+
 	describe('a replica waiting for its owner', () => {
 		function pending(
 			declared: Parameters<typeof createReplica>[1]['contracts'] = contracts,
@@ -332,13 +340,8 @@ describe('octane/data owner and replicas', () => {
 		it.each(['owner', 'local'])(
 			'discards unsent work on %s sign-out from a resume notification',
 			async (mode) => {
-				const storage = memoryStorage();
-				const clear = vi.spyOn(storage, 'clear');
-				const { verification, store, port, local, send, messages } = pending(contracts, {
-					storage,
-					partition: 'ada',
-					key: 'a session secret of at least sixteen bytes',
-				});
+				const { persist, clear } = signOutCache();
+				const { verification, store, port, local, send, messages } = pending(contracts, persist);
 				const list = store.read(todos);
 				const erase = store.forget({ ...todos, name: 'other' }, undefined).catch((error) => error);
 				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
@@ -365,7 +368,7 @@ describe('octane/data owner and replicas', () => {
 				expect(await edit).toBeInstanceOf(DataRetiredError);
 				expect(await erase).toBeInstanceOf(DataRetiredError);
 				if (mode === 'local') expect(clear).toHaveBeenCalled();
-				else expect(messages.filter((m) => m.t === 'persist')).toMatchObject([{ op: 'clear' }]);
+				else expect(messages).not.toContainEqual(expect.objectContaining({ op: 'forget' }));
 				expect(local).not.toHaveBeenCalled();
 				expect(messages.map((m) => m.t)).not.toContain('request');
 				expect(messages.map((m) => m.t)).not.toContain('offer');
@@ -453,12 +456,13 @@ describe('octane/data owner and replicas', () => {
 
 	describe.each(['direct', 'promised'])('a late connection with a %s port', (mode) => {
 		const list = { ...todos, fresh: 60_000 };
-		function pair(seeded = false) {
+		function pair(seeded = false, persist?: PersistOptions) {
 			const clock = installTestClock();
 			const server = createServer();
 			const marker = read({ name: 'marker', output: schema<number>(Number.isInteger) });
 			let revision = 0;
 			const owner = createDataOwner({
+				persist: persist && (() => persist),
 				transport: (request, signal) =>
 					request.name === marker.name
 						? Promise.resolve({ ok: true, value: ++revision })
@@ -470,6 +474,7 @@ describe('octane/data owner and replicas', () => {
 			const b = new MessageChannel();
 			const store = createReplica(mode === 'direct' ? a.port2 : verified.promise, {
 				...options,
+				persist,
 				seed: seeded
 					? devalue.stringify({ reads: [{ name: list.name, age: 0, value: server.rows }] })
 					: undefined,
@@ -511,8 +516,9 @@ describe('octane/data owner and replicas', () => {
 			return { store, peer, server, clock, loadPeer, connect, checkEdit };
 		}
 
-		it('signs out both tabs from a resume notification', async () => {
-			const { store, peer, loadPeer, connect } = pair(true);
+		it('signs out both tabs and clears the cache from a resume notification', async () => {
+			const { persist, clear } = signOutCache();
+			const { store, peer, loadPeer, connect } = pair(true, persist);
 			await loadPeer();
 			const here = store.read(list);
 			const signedOut = Promise.withResolvers<void>();
@@ -532,6 +538,7 @@ describe('octane/data owner and replicas', () => {
 			expect(store.retired).toBe(true);
 			await vi.waitFor(() => expect(peer.retired).toBe(true));
 			expect(() => peer.write(setDone, { id: 'a', done: true })).toThrow(DataRetiredError);
+			await vi.waitFor(() => expect(clear).toHaveBeenCalled());
 		});
 
 		it('keeps a confirmed edit when a peer loaded after a local publish', async () => {
