@@ -1174,7 +1174,7 @@ export function createReplica(
 	let port: OwnerPort | null | undefined;
 	let waiting: Set<Offer | (() => void)> | undefined;
 	// Acceptance can notify subscribers before the queue drains.
-	let awaitingAcceptance = false;
+	let admission: 'pending' | 'handoff' | undefined;
 	let paused = false;
 	let next = 0;
 	/** Requests the owner has not answered, so a new owner can be asked again. */
@@ -1282,7 +1282,7 @@ export function createReplica(
 			}
 		}
 		if (!waiting?.size) waiting = undefined;
-		if (failure) throw failure.error;
+		return failure;
 	}
 
 	const transport: Transport = (request, signal, preview) => {
@@ -1382,6 +1382,9 @@ export function createReplica(
 	/** Send what changed once per host task, as a local store saves once per task. */
 	const flush = () => {
 		if (ending) return (marked.clear(), released.clear());
+		saveMarked();
+	};
+	function saveMarked() {
 		const keys = [...marked];
 		marked.clear();
 		for (const key of keys) {
@@ -1402,7 +1405,7 @@ export function createReplica(
 			const unchanged = { ...saving, stored: { ...saving!.stored, value: undefined } };
 			send({ t: 'persist', id: 0, op: 'save', args: [key, unchanged, true] });
 		}
-	};
+	}
 	/** Marked values collected before their reads were evicted, for the next flush. */
 	const released = new Map<string, ReturnType<Parameters<PersistenceFactory>[0]>>();
 	const forwarded: PersistenceFactory = (collectSaving, keyInUse) => {
@@ -1491,33 +1494,53 @@ export function createReplica(
 		send({ t: 'retire' });
 		asking = setHostTimeout(signOut, SIGN_OUT_RETRY_MS);
 	};
+	// Close the queue before a final save: a port can answer synchronously, or throw.
+	function endWaiting(reason: 'retire' | 'dispose') {
+		ending = reason;
+		let failure;
+		try {
+			if (admission !== 'pending') saveMarked();
+		} catch (error) {
+			failure = { error };
+		}
+		let done;
+		if (reason === 'retire') {
+			try {
+				if (port && !store.retired) signOut();
+			} catch (error) {
+				failure ??= { error };
+			}
+			done = retireHere();
+		} else {
+			const connection = port;
+			port = null;
+			done = retired();
+			try {
+				connection?.postMessage({ t: 'disconnect' } satisfies ToOwner);
+			} catch {}
+			closePending(connection);
+		}
+		if (failure) throw failure.error;
+		return done;
+	}
 	store.retire = () => {
 		if (unconfirmed) return unconfirmed;
-		if (awaitingAcceptance && !store.retired) {
+		if (admission === 'pending' && !store.retired) {
 			// Disposal notifies subscribers, which can call retire() again.
 			unconfirmed = Promise.reject(new Error('octane/data: sign-out could not be confirmed'));
 			unconfirmed.catch(() => {});
 			void store.dispose();
 			return unconfirmed;
 		}
+		if (waiting && !store.retired) return endWaiting('retire');
 		// Flush confirmed saves first: the owner opens the cache lazily and must clear it.
 		if (!store.retired) flush();
-		if (waiting && !store.retired) ending = 'retire';
 		if (port && !store.retired) signOut();
 		return retireHere();
 	};
 	store.dispose = () => {
 		if (store.retired) return disposeHere();
-		if (waiting) {
-			const connection = port;
-			port = null;
-			const done = retired();
-			try {
-				connection?.postMessage({ t: 'disconnect' } satisfies ToOwner);
-			} catch {}
-			closePending(connection);
-			return done;
-		}
+		if (waiting) return endWaiting('dispose');
 		flush();
 		ending = 'dispose';
 		send({ t: 'disconnect' });
@@ -1560,16 +1583,31 @@ export function createReplica(
 		}
 	}
 
+	/** Notify before dispatch so subscribers can cancel work, even if one throws or the port replies again. */
+	function accept() {
+		decide(!!port);
+		if (!waiting || admission === 'handoff') return inner.fence(false);
+		if (ending) return;
+		admission = 'handoff';
+		let failure;
+		try {
+			inner.fence(false);
+		} catch (error) {
+			failure = { error };
+		}
+		const sending = drain();
+		admission = undefined;
+		if (failure) throw failure.error;
+		if (sending) throw sending.error;
+	}
+
 	/** Carry on as a local store: the owner refused this build, or is gone for good. */
 	function becomeLocal(refused: boolean) {
 		port = null;
 		if (waiting && paused) return;
-		awaitingAcceptance = false;
-		decide(false);
 		clearHostTimeout(beat);
-		inner.fence(false);
+		accept();
 		abandon((request, _, signal, preview) => transport(request, signal, preview), refused);
-		drain();
 	}
 
 	/** The account was signed out, or another signed in: nothing more is shown. */
@@ -1778,7 +1816,7 @@ export function createReplica(
 	function connect(next: OwnerPort) {
 		port = next;
 		unanswered = 0;
-		const pending = awaitingAcceptance;
+		const pending = admission === 'pending';
 		opened.get(next)?.failed(() => port === next && becomeLocal(true));
 		if (pending && port !== next) return;
 		// What an earlier owner kept went with it.
@@ -1790,10 +1828,7 @@ export function createReplica(
 			switch (message.t) {
 				case 'live':
 					if (paused) return;
-					awaitingAcceptance = false;
-					decide(true);
-					inner.fence(false);
-					drain();
+					accept();
 					if (reconnecting) {
 						reconnecting = false;
 						inner.resettle();
@@ -1880,7 +1915,7 @@ export function createReplica(
 		connect(owner);
 		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 	} else {
-		awaitingAcceptance = true;
+		admission = 'pending';
 		waiting = new Set();
 		void owner.then((verified) => {
 			if (ending) return closePending(verified);

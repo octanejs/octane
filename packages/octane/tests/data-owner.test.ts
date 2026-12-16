@@ -143,6 +143,20 @@ describe('octane/data owner and replicas', () => {
 				local,
 				rows,
 				send: (data: unknown) => receive({ data }),
+				async resume(handle: ReadHandle<unknown>, ready: () => void, fallback = false) {
+					document.dispatchEvent(new Event('freeze'));
+					verification.resolve(fallback ? null : port);
+					await verification.promise;
+					const stop = handle.subscribe(
+						() => {
+							if (handle.getSnapshot().status === 'ready') ready();
+						},
+						{ fetch: false },
+					);
+					closers.push(stop);
+					document.dispatchEvent(new Event('resume'));
+					return stop;
+				},
 			};
 		}
 
@@ -282,6 +296,12 @@ describe('octane/data owner and replicas', () => {
 			const edit = store.write(setDone, { id: 'a', done: true });
 			verification.resolve(port);
 			await verification.promise;
+			// A synchronous reply must not let the rest of the queue overtake this message.
+			const post = port.postMessage.bind(port);
+			vi.spyOn(port, 'postMessage').mockImplementationOnce((message) => {
+				send({ t: 'live' });
+				post(message);
+			});
 			send({ t: 'live' });
 			expect(messages.map((m) => m.t)).toEqual(['hello', 'offer', 'request', 'listen', 'request']);
 			send({ t: 'reply', id: messages[2]!.id, reply: { ok: true, value: [] } });
@@ -337,34 +357,121 @@ describe('octane/data owner and replicas', () => {
 			},
 		);
 
-		it.each(['owner', 'local'])(
-			'discards unsent work on %s sign-out from a resume notification',
+		it.each(['publish', 'seed', 'failed save'])(
+			'saves confirmed values when a resume subscriber disposes the replica (%s)',
+			async (source) => {
+				const marker = read({
+					name: 'marker',
+					output: schema<number>(Number.isInteger),
+					persist: false,
+				});
+				const { resume, store, port, messages, rows, send } = pending(
+					[...contracts, marker],
+					signOutCache().persist,
+				);
+				await store.publish(marker, undefined, 1);
+				const watched = store.read(marker);
+				if (source === 'publish') {
+					rows[0]!.title = 'Latest';
+					await store.publish(todos, undefined, rows);
+				}
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				await resume(watched, () => {
+					store.read(todos);
+					void store.dispose();
+				});
+				if (source === 'failed save') {
+					const failure = new Error('save failed');
+					vi.spyOn(port, 'postMessage').mockImplementationOnce(() => {
+						throw failure;
+					});
+					expect(() => send({ t: 'live' })).toThrow(failure);
+				} else {
+					const post = port.postMessage.bind(port);
+					vi.spyOn(port, 'postMessage').mockImplementationOnce((message) => {
+						post(message);
+						send({ t: 'live' });
+					});
+					send({ t: 'live' });
+					expect(messages.filter((m) => m.t === 'persist')).toMatchObject([
+						{ op: 'save', args: [expect.any(String), { stored: { value: rows } }] },
+					]);
+				}
+				expect(store.retired).toBe(true);
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+				expect(messages.at(-1)?.t).toBe('disconnect');
+				expect(messages.map((m) => m.t)).not.toContain('request');
+				expect(messages.map((m) => m.t)).not.toContain('offer');
+			},
+		);
+
+		it.each(['live', 'refused'])(
+			'starts queued and later work when a resume subscriber throws (%s)',
+			async (response) => {
+				const { resume, store, port, local, messages, send } = pending();
+				const list = store.read(todos);
+				const first = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				const failure = new Error('subscriber failed');
+				const stop = await resume(list, () => {
+					throw failure;
+				});
+				if (response === 'live')
+					vi.spyOn(port, 'postMessage').mockImplementationOnce(() => {
+						throw new Error('offer failed');
+					});
+				expect(() => send({ t: response })).toThrow(failure);
+				stop();
+				const second = list.refresh().catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				if (response === 'refused') expect(local).toHaveBeenCalledTimes(2);
+				else {
+					const requests = messages.filter((m) => m.t === 'request');
+					expect(requests).toHaveLength(2);
+					for (const { id, request } of requests)
+						send({
+							t: 'reply',
+							id,
+							reply: { ok: true, value: request.kind === 'read' ? [] : undefined },
+						});
+				}
+				expect(await Promise.all([first, second])).toEqual([undefined, undefined]);
+			},
+		);
+
+		it.each(['owner', 'local', 'subscriber error', 'save error'])(
+			'discards unsent work on sign-out from a resume notification (%s)',
 			async (mode) => {
 				const { persist, clear } = signOutCache();
-				const { verification, store, port, local, send, messages } = pending(contracts, persist);
+				const { resume, store, port, local, send, messages } = pending(contracts, persist);
 				const list = store.read(todos);
 				const erase = store.forget({ ...todos, name: 'other' }, undefined).catch((error) => error);
 				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
 				await new Promise<void>((resolve) => postHostTask(resolve));
-				document.dispatchEvent(new Event('freeze'));
-				verification.resolve(mode === 'owner' ? port : null);
-				await verification.promise;
+				const failure = new Error(mode);
 				let signedOut: Promise<void> | undefined;
-				closers.push(
-					list.subscribe(
-						() => {
-							if (list.getSnapshot().status === 'ready') signedOut = store.retire();
-						},
-						{ fetch: false },
-					),
+				await resume(
+					list,
+					() => {
+						signedOut = store.retire();
+						if (mode === 'subscriber error') throw failure;
+					},
+					mode === 'local',
 				);
-				document.dispatchEvent(new Event('resume'));
-				if (mode === 'owner') {
-					send({ t: 'live' });
+				if (mode !== 'local') {
+					if (mode === 'save error')
+						vi.spyOn(port, 'postMessage').mockImplementationOnce(() => {
+							throw failure;
+						});
+					if (mode === 'owner') send({ t: 'live' });
+					else expect(() => send({ t: 'live' })).toThrow(failure);
+					expect(messages.map((m) => m.t)).toContain('retire');
 					await new Promise<void>((resolve) => postHostTask(resolve));
 					send({ t: 'retired' });
 				}
-				await expect(signedOut).resolves.toBeUndefined();
+				expect(store.retired).toBe(true);
+				await expect(signedOut ?? store.retire()).resolves.toBeUndefined();
 				expect(await edit).toBeInstanceOf(DataRetiredError);
 				expect(await erase).toBeInstanceOf(DataRetiredError);
 				if (mode === 'local') expect(clear).toHaveBeenCalled();
