@@ -1,5 +1,7 @@
 import { createRoot, flushSync } from '../../../src/index.js';
 import {
+	LatePortalOrderApp,
+	MountedPortalSuspendApp,
 	PortalPlacementApp,
 	type PortalPlacementControls,
 	type PortalPlacementMode,
@@ -81,7 +83,32 @@ async function stableRerender() {
 	};
 }
 
+customElements.define(
+	'portal-meter',
+	class extends HTMLElement {
+		connectedCallback() {
+			this.dataset.connections = String(Number(this.dataset.connections ?? 0) + 1);
+		}
+		connectedMoveCallback() {}
+	},
+);
+
 window.__portalPlacement = {
+	showLateField(target: HTMLFormElement) {
+		const { promise, resolve } = Promise.withResolvers<number>();
+		flushSync(() => root.render(MountedPortalSuspendApp, { target, promise }));
+		const input = document.createElement('input');
+		input.name = 'appendChild';
+		target.append(input);
+		resolve(1);
+	},
+	showLateForm() {
+		const { promise, resolve } = Promise.withResolvers<number>();
+		flushSync(() => root.render(LatePortalOrderApp, { target: portalTarget, open: true, promise }));
+		const held = container.querySelector('.fallback') !== null;
+		resolve(1);
+		return held;
+	},
 	setMode,
 	snapshot,
 	stableRerender,
@@ -93,6 +120,8 @@ window.__portalPlacement = {
 declare global {
 	interface Window {
 		__portalPlacement: {
+			showLateField(target: HTMLFormElement): void;
+			showLateForm(): boolean;
 			setMode: typeof setMode;
 			snapshot: typeof snapshot;
 			stableRerender: typeof stableRerender;

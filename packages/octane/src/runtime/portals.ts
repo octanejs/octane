@@ -7,7 +7,14 @@ import { hydrating } from '../hydration-flag.js';
 import { __profileTrackComponent } from '../profiling.js';
 import { ELEMENT_TAG, PORTAL_TAG } from '../runtime-tags.js';
 import { profilePortalComponent } from './profile-probes.js';
-import type { ComponentBody, Scope, Block, ElementDescriptor, OutputHandler } from './types.js';
+import type {
+	ComponentBody,
+	Scope,
+	ChildSlot,
+	Block,
+	ElementDescriptor,
+	OutputHandler,
+} from './types.js';
 import {
 	noop,
 	activityPortalCreated,
@@ -22,7 +29,6 @@ import { type FragmentInstance, fragmentDirectNodes } from './refs.js';
 import {
 	journalUndo,
 	journalRootProperty,
-	isCreatedInRootRender,
 	activeFragments,
 	registerPortalEventRange,
 	unregisterPortalEventRange,
@@ -33,7 +39,14 @@ import { CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import { renderPortalChild } from './signal-bindings.js';
 import { childSlot } from './child-slots.js';
 import { nodeAfterPortalRange } from './deopt.js';
-import { queueFrontier, noteFrontierMember, atCommit, queueRootDeletion } from './commit.js';
+import { moveBlockBefore } from './lists.js';
+import {
+	queueFrontier,
+	noteFrontierMember,
+	atCommit,
+	queueRootDeletion,
+	defersRootUnmount,
+} from './commit.js';
 import { getNextSibling } from './templates.js';
 import {
 	retireHostRange,
@@ -95,6 +108,30 @@ export interface PortalSlot {
 	fragmentAnchor?: Node | undefined;
 	sourceAnchor?: Node;
 	interleavedFragment?: FragmentInstance;
+	/**
+	 * The first mount's render threw (it suspended). Its markers sit where that
+	 * attempt put them, so the commit that completes it moves them to the end of the
+	 * target: a late commit lands after what the target already holds.
+	 */
+	unplaced?: boolean;
+}
+
+function movePortalToEnd(state: PortalSlot): void {
+	// Cleared here, at the commit, so a discarded retry keeps the portal unplaced
+	// and a render queued twice moves it once.
+	if (state.unplaced !== true) return;
+	state.unplaced = false;
+	const start = state.start;
+	const end = state.end;
+	const parent = start === null ? null : start.parentNode;
+	if (parent === null || end === null || end.parentNode !== parent) return;
+	if (
+		state.block === null ||
+		state.interleavedFragment !== undefined ||
+		getNextSibling(end) === null
+	)
+		return;
+	moveBlockBefore(state.block, null);
 }
 
 export function installPortalEvents(): void {
@@ -140,6 +177,8 @@ function portalImpl(
 		host: Node,
 		env: any[] | undefined,
 		key: string | null,
+		adoptOwner?: Scope | ChildSlot,
+		adoptKey?: number,
 	) => PortalSlot,
 ): void {
 	if (CURRENT_BLOCK?.pending && !CURRENT_BLOCK.crossRenderUpdate) return;
@@ -151,6 +190,7 @@ function portalImpl(
 		fragmentAnchor !== undefined &&
 		fragmentOwners === undefined &&
 		prev !== undefined &&
+		prev.unplaced !== true &&
 		prev.target === target
 	) {
 		// It moves committed nodes of the target, so it lands at commit, before
@@ -169,15 +209,11 @@ function portalImpl(
 		host || parentScope.block.parentNode,
 		env,
 		key,
+		parentScope,
+		slotKey,
 	);
-	// Register on first creation so the slot is torn down with its parent scope.
-	// A rebuild returns a fresh slot, which takes over the replaced one's entry.
-	if (prev !== state) {
-		journalRootProperty(parentScope.slots, slotKey, parentScope.slots[slotKey]);
-		parentScope.slots[slotKey] = state;
-		if (prev === undefined) registerSlot(parentScope, state);
-		else replacePortalSlot(parentScope, prev, state);
-	}
+	// A new or rebuilt slot is already registered: it takes its place before its
+	// body first renders, so a suspended body keeps its hook state for the retry.
 	if (FRAGMENT_REFS && fragmentOwners !== undefined && fragmentAnchor !== undefined) {
 		registerFragmentPortalOwners(state, fragmentOwners, fragmentAnchor);
 	} else if (fragmentAnchor !== undefined) {
@@ -280,6 +316,42 @@ function replacePortalSlot(scope: Scope, prev: PortalSlot, state: PortalSlot): v
 	}
 	journalRootProperty(slots!, index, prev);
 	slots![index] = state;
+}
+
+/**
+ * Hand a new portal slot to its owner before the body's first render: a Scope
+ * (the compiler's `portal()` helper, keyed by `slotKey`) or a `childSlot` state
+ * (the value path).
+ */
+function adoptPortalState(
+	owner: Scope | ChildSlot,
+	slotKey: number | undefined,
+	prev: PortalSlot | null,
+	state: PortalSlot,
+): void {
+	if (slotKey !== undefined) adoptPortalSlot(owner as Scope, slotKey, prev, state);
+	else {
+		journalRootProperty(owner, 'portal', (owner as ChildSlot).portal);
+		(owner as ChildSlot).portal = state;
+	}
+}
+
+/**
+ * Register a portal's new slot in its parent scope. A rebuild returns a fresh
+ * slot, which takes over the replaced one's entry. This runs before the body's
+ * first render, so a body that suspends or throws leaves the slot behind, as a
+ * component slot does, and its retry resumes the same block and hook state.
+ */
+function adoptPortalSlot(
+	parentScope: Scope,
+	slotKey: number,
+	prev: PortalSlot | null,
+	state: PortalSlot,
+): void {
+	journalRootProperty(parentScope.slots, slotKey, parentScope.slots[slotKey]);
+	parentScope.slots[slotKey] = state;
+	if (prev === null) registerSlot(parentScope, state);
+	else replacePortalSlot(parentScope, prev, state);
 }
 
 /**
@@ -472,11 +544,24 @@ export function renderPortalState(
 	host: Node,
 	env?: any[],
 	key: string | null = null,
+	adoptOwner?: Scope | ChildSlot,
+	adoptKey?: number,
 ): PortalSlot {
 	const hydration = hydrating ? CURSOR : null;
 	if (hydration !== null) {
 		return hydration.suspend(() =>
-			renderPortalState(prev, parentBlock, target, rawBody, rawProps, host, env, key),
+			renderPortalState(
+				prev,
+				parentBlock,
+				target,
+				rawBody,
+				rawProps,
+				host,
+				env,
+				key,
+				adoptOwner,
+				adoptKey,
+			),
 		);
 	}
 	let body: ComponentBody;
@@ -520,6 +605,8 @@ export function renderPortalState(
 		env,
 		key,
 		renderReturnedValue,
+		adoptOwner,
+		adoptKey,
 	);
 }
 
@@ -532,6 +619,8 @@ function renderVoidPortalState(
 	host: Node,
 	env?: any[],
 	key: string | null = null,
+	adoptOwner?: Scope | ChildSlot,
+	adoptKey?: number,
 ): PortalSlot {
 	return renderPortalStateImpl(
 		prev,
@@ -545,6 +634,8 @@ function renderVoidPortalState(
 		env,
 		key,
 		null,
+		adoptOwner,
+		adoptKey,
 	);
 }
 
@@ -560,6 +651,8 @@ function renderPortalStateCore(
 	env: any[] | undefined,
 	key: string | null,
 	outputHandler: OutputHandler | null,
+	adoptOwner?: Scope | ChildSlot,
+	adoptKey?: number,
 ): PortalSlot {
 	const hydration = hydrating ? CURSOR : null;
 	if (hydration !== null) {
@@ -576,6 +669,8 @@ function renderPortalStateCore(
 				env,
 				key,
 				outputHandler,
+				adoptOwner,
+				adoptKey,
 			),
 		);
 	}
@@ -649,7 +744,14 @@ function renderPortalStateCore(
 				journalUndo(() => releasePortalTarget(created));
 			}
 		}
-		renderBlock(block);
+		if (adoptOwner !== undefined) adoptPortalState(adoptOwner, adoptKey, prev, state);
+		try {
+			renderBlock(block);
+		} catch (error) {
+			// Only the first mount: an update that suspends leaves a placed portal where it is.
+			state.unplaced = true;
+			throw error;
+		}
 	} else {
 		if (state.host !== host) {
 			journalRootProperty(state, 'host', state.host);
@@ -671,6 +773,8 @@ function renderPortalStateCore(
 				__profileTrackComponent(block, profilePortalComponent(rawBody, body));
 			}
 			renderBlock(block);
+			// After the render, so one that suspends again leaves the portal unplaced.
+			if (state.unplaced === true) atCommit(movePortalToEnd, state);
 		}
 	}
 	// Stamp `$$portalParent` on every direct child the portal placed between its
@@ -707,15 +811,9 @@ const renderPortalStateImpl: typeof renderPortalStateCore =
 // markers) from the target, and release the target's delegated listeners. Idempotent
 // — safe to call twice (childSlot teardown + a later scope-unmount sweep).
 function teardownRegisteredPortalState(state: PortalSlot): void {
-	const transaction = ROOT_RENDER_TRANSACTION;
-	if (
-		transaction !== null &&
-		!transaction.aborted &&
-		!ROOT_RENDER_ROLLBACK &&
-		state.block?.mounted &&
-		!isCreatedInRootRender(transaction, state.block) &&
-		state.target !== null
-	) {
+	// A suspended first mount can already own a committed range. A discarded
+	// render must leave both that range and its portal slot intact.
+	if (state.block !== null && state.target !== null && defersRootUnmount(state.block)) {
 		queueRootDeletion(state, state.start, state.end);
 		return;
 	}

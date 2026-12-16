@@ -1,4 +1,6 @@
 import {
+	Fragment,
+	useMemo,
 	useState,
 	createContext,
 	use,
@@ -174,5 +176,194 @@ export function KeyedPortalApp(props: KeyedPortalProps) @{
 		} @pending {
 			<span class="keyed-fallback">{'loading'}</span>
 		}
+	</div>
+}
+
+interface SuspendingPortalProps extends PortalTargetProps {
+	shape: 'none' | 'value' | 'element' | 'inline';
+	promise: Promise<number>;
+	log(entry: string): void;
+}
+
+function SuspendingPortalBody(props: Pick<SuspendingPortalProps, 'promise' | 'log'>) @{
+	const memo = useMemo(() => {
+		props.log('memo');
+		return 7;
+	}, []);
+	const [state] = useState(() => {
+		props.log('state');
+		return 1;
+	});
+	const value = use(props.promise);
+	<b class="after-suspend">{value + memo + state}</b>
+}
+
+export function SuspendingPortalApp(props: SuspendingPortalProps) @{
+	<div class="host">
+		@try {
+			<>
+				@if (props.shape === 'value') {
+					<>
+						{createPortal(
+							<SuspendingPortalBody promise={props.promise} log={props.log} />,
+							props.target,
+						)}
+					</>
+				}
+				@if (props.shape === 'element') {
+					<i class="anchor">
+						{createPortal(
+							<SuspendingPortalBody promise={props.promise} log={props.log} />,
+							props.target,
+						)}
+					</i>
+				}
+				@if (props.shape === 'inline') {
+					<SuspendingPortalBody promise={props.promise} log={props.log} />
+				}
+			</>
+		} @pending {
+			<em class="fallback">{'loading'}</em>
+		}
+	</div>
+}
+
+interface LatePortalProps extends PortalTargetProps {
+	open: boolean;
+	promise: Promise<number>;
+}
+
+function LatePortalBody(props: { promise: Promise<number> }) @{
+	const value = use(props.promise);
+	<form class="late">
+		<input name="nextSibling" />
+		<portal-meter />
+		{value as unknown as string}
+	</form>
+}
+
+export function LatePortalOrderApp(props: LatePortalProps) @{
+	<div class="host">
+		{createPortal(<i class="first">{'first'}</i>, props.target)}
+		@try {
+			<span class="in">
+				@if (props.open) {
+					<>{createPortal(<LatePortalBody promise={props.promise} />, props.target)}</>
+				}
+			</span>
+		} @pending {
+			<em class="fallback">{'loading'}</em>
+		}
+		{createPortal(<i class="last">{'last'}</i>, props.target)}
+	</div>
+}
+
+function SuspendingMarked(props: { cls: string; promise: Promise<number> }) @{
+	const value = use(props.promise);
+	<b class={props.cls}>{value as unknown as string}</b>
+}
+
+interface MountedPortalSuspendProps extends PortalTargetProps {
+	promise: Promise<number>;
+}
+
+// Portals A then B share one target. A is mounted, then suspends in an update.
+export function MountedPortalSuspendApp(props: MountedPortalSuspendProps) @{
+	<div class="host">
+		@try {
+			<>{createPortal(<SuspendingMarked cls="a" promise={props.promise} />, props.target)}</>
+		} @pending {
+			<em class="fallback">{'loading'}</em>
+		}
+		{createPortal(<i class="b">{'b'}</i>, props.target)}
+	</div>
+}
+
+interface DiscardedRetryProps extends PortalTargetProps {
+	open: boolean;
+	sibling: boolean;
+	promise: Promise<number>;
+	siblingPromise: Promise<number>;
+}
+
+function HeldSibling(props: { promise: Promise<number> }) @{
+	const value = use(props.promise);
+	<u class="sibling">{value as unknown as string}</u>
+}
+
+// B is committed; A opens later and suspends; an update then makes A's value
+// ready and also renders a sibling outside A's boundary that suspends, so the
+// root render, A's retry included, is discarded.
+export function DiscardedRetryApp(props: DiscardedRetryProps) @{
+	<div class="host">
+		{createPortal(<i class="b">{'b'}</i>, props.target)}
+		@try {
+			<span class="in">
+				@if (props.open) {
+					<>{createPortal(<SuspendingMarked cls="a" promise={props.promise} />, props.target)}</>
+				}
+			</span>
+		} @pending {
+			<em class="fallback">{'loading'}</em>
+		}
+		@if (props.sibling) {
+			<HeldSibling promise={props.siblingPromise} />
+		}
+	</div>
+}
+
+export function StaticPortalC(props: PortalTargetProps) @{
+	<>{createPortal(<i class="c">{'c'}</i>, props.target)}</>
+}
+
+interface TwoStagePortalProps extends PortalTargetProps {
+	first: Promise<number>;
+	load(id: number): Promise<number>;
+}
+
+function TwoStageBody(props: { first: Promise<number>; load(id: number): Promise<number> }) @{
+	const id = use(props.first);
+	const value = use(props.load(id));
+	<b class="a">{(id + value) as unknown as string}</b>
+}
+
+// A suspends twice in a row on its first mount; B is mounted after it.
+export function TwoStagePortalApp(props: TwoStagePortalProps) @{
+	<div class="host">
+		@try {
+			<>{createPortal(<TwoStageBody first={props.first} load={props.load} />, props.target)}</>
+		} @pending {
+			<em class="fallback">{'loading'}</em>
+		}
+		{createPortal(<i class="b">{'b'}</i>, props.target)}
+	</div>
+}
+
+function FragmentRead(props: { promise: Promise<number> }) @{
+	const value = use(props.promise);
+	<b class="late">{value as unknown as string}</b>
+}
+
+interface FragmentPortalProps extends PortalTargetProps {
+	promise: Promise<number>;
+}
+
+// A's body is a Fragment with a ref whose tail suspends; B is mounted after it.
+export function FragmentPortalSuspendApp(props: FragmentPortalProps) @{
+	<div class="host">
+		@try {
+			<>
+				{createPortal(
+					<Fragment ref={() => {}}>
+						<i class="a">{'a'}</i>
+						<FragmentRead promise={props.promise} />
+					</Fragment>,
+					props.target,
+				)}
+			</>
+		} @pending {
+			<em class="fallback">{'loading'}</em>
+		}
+		{createPortal(<i class="b">{'b'}</i>, props.target)}
 	</div>
 }
