@@ -138,6 +138,7 @@ import {
 	SLICE_YIELDED,
 	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
+import { heldSlot } from '../signals/transition-state.js';
 import {
 	NON_ROOT_CAPTURE,
 	SIGNAL_BINDINGS_ENABLED,
@@ -2332,7 +2333,9 @@ export function flushHydratingStores(batch: TransitionActionBatch): void {
 	for (const block of batch.blocks) {
 		const state = block.idState.renderOwner?.storeHydration;
 		if (!state?.pending.size) continue;
-		for (const { node } of batch.signals) {
+		for (const signal of batch.signals) {
+			const node = heldSlot(signal)?.node;
+			if (!node) continue;
 			const id = state.ids.get(node);
 			const hold = id === undefined ? undefined : state.pending.get(id);
 			if (!hold) continue;

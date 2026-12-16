@@ -6,6 +6,7 @@
 // Evaluates after the module it names; runtime.ts explains the chain.
 import { isSuspenseException } from './use.js';
 import { STORE_HYDRATION_USED as STORE_USED } from '../capability-flags.js';
+import { STORE_SCOPE } from '../store.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
 import { postHostTask } from '../host-task.js';
@@ -379,8 +380,19 @@ export function installPendingSignalHost(): void {
 		},
 		hold(batch, slot) {
 			const root = rootTransitionBatch(batch as TransitionActionBatch);
-			if (root.signals === null) queuePendingSignalPromotion([slot]);
-			else (root.signals ??= []).push(slot);
+			if (root.signals === null) return queuePendingSignalPromotion([slot]);
+			// The store's node owns its slot. Don't keep discarded values alive
+			// just because a peer is suspended. The existing observer set keeps
+			// even late host subscriptions alive until they unsubscribe.
+			const owner = slot.node.owner;
+			const hold =
+				STORE_USED &&
+				!owner.seedable &&
+				owner.scopeKey === STORE_SCOPE &&
+				typeof WeakRef === 'function'
+					? { ref: new WeakRef(slot), observers: owner.observers }
+					: slot;
+			(root.signals ??= []).push(hold);
 		},
 	};
 	registerPendingHost(host);
