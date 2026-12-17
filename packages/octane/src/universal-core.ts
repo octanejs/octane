@@ -56,6 +56,15 @@ import {
 import { isSignalHandle, isThenable } from './signals/handle-protocol.js';
 import { normalizeClass } from './class-names.js';
 import { createNativeReadCollector } from './signals/native-read-collector.js';
+import {
+	getStoreData,
+	storeFactoryLoaded,
+	runStoreAction,
+	publishStoreWrites,
+	type Store,
+	type StoreAction,
+} from './store.js';
+import { STORE_HYDRATION_USED as STORE_USED } from './capability-flags.js';
 import type { NativeReadSource, NativeReadSubscription } from './signals/read-protocol.js';
 import { installUniversalLocalHook } from './signals/local-hook.js';
 import {
@@ -1881,7 +1890,7 @@ interface UniversalTransitionUpdate {
 type UniversalHookUpdateQueue = KernelUniversalHookUpdateQueue<UniversalTransitionBatch>;
 type AppliedUniversalHookUpdates = KernelAppliedUniversalHookUpdates<UniversalTransitionBatch>;
 
-interface UniversalTransitionBatch {
+interface UniversalTransitionBatch extends StoreAction {
 	readonly updates: Map<UniversalOwnerRecord, Map<unknown, UniversalTransitionUpdate>>;
 	readonly roots: Set<UniversalRootImpl<any, any>>;
 	pendingActions: number;
@@ -3272,18 +3281,25 @@ interface NativeReadState {
  */
 export function enableUniversalNativeReads(abi = 1): void {
 	if (abi !== 1) throw new TypeError(`Unsupported universal native-read ABI ${String(abi)}.`);
-	if (NATIVE_READS !== null) return;
+	if (SIGNAL_HOST_BINDING !== null) return;
 	HOST_BINDING_SUPPORT = UNIVERSAL_HOST_BINDING_SUPPORT;
 	SIGNAL_HOST_BINDING = signalHostBinding;
 	SIGNAL_PROP_BINDING = signalPropBinding;
 	SIGNAL_HANDLER_PROP_ERROR = signalHandlerPropError;
-	TRACK_NATIVE_READS = trackNativeReads;
 	installUniversalLocalHook(universalLocalHook);
+	ensureNativeReads();
+}
+
+// Store-only readers don't need the host signal-binding adapter.
+function ensureNativeReads() {
+	if (NATIVE_READS !== null) return NATIVE_READS;
+	TRACK_NATIVE_READS = trackNativeReads;
 	NATIVE_READS = createNativeReadCollector((owner, source, version) => {
 		const draft = owner as DraftOwner;
 		const reads = (draft.nativeReads ??= new Map());
 		if (!reads.has(source)) reads.set(source, version);
 	});
+	return NATIVE_READS;
 }
 
 // The cleanup of a local hook keys its own insertion effect: one symbol per
@@ -3396,7 +3412,10 @@ function executeOwner<T>(owner: DraftOwner, build: () => T, initialRenderCount =
 				: null;
 		let didThrow = false;
 		let thrown: unknown;
-		const nativeReads = component === null ? null : NATIVE_READS;
+		const nativeReads =
+			component === null
+				? null
+				: (NATIVE_READS ?? (storeFactoryLoaded ? ensureNativeReads() : null));
 		let readToken = -1;
 		if (nativeReads !== null) {
 			owner.nativeReads = null;
@@ -7321,6 +7340,26 @@ function queueUniversalTransitionPromotion(batch: UniversalTransitionBatch): voi
 		return;
 	}
 	batch.promotionScheduled = true;
+	// Publish before choosing a root: a store can be the only update, and its
+	// native-read subscribers need to join this batch, not an urgent render.
+	const writes = storeFactoryLoaded && batch.storeWrites;
+	if (!writes) return scheduleUniversalPromotion(batch);
+	batch.storeWrites = undefined;
+	const previous = ACTIVE_UNIVERSAL_TRANSITION_BATCH;
+	ACTIVE_UNIVERSAL_TRANSITION_BATCH = batch;
+	UNIVERSAL_TRANSITION_DEPTH++;
+	try {
+		publishStoreWrites(writes);
+	} finally {
+		UNIVERSAL_TRANSITION_DEPTH--;
+		ACTIVE_UNIVERSAL_TRANSITION_BATCH = previous;
+		// Signals drains every subscriber before rethrowing a host error.
+		// A failed subscriber cannot strand the other readers' updates.
+		scheduleUniversalPromotion(batch);
+	}
+}
+
+function scheduleUniversalPromotion(batch: UniversalTransitionBatch): void {
 	const firstOwner = batch.updates.keys().next().value as UniversalOwnerRecord | undefined;
 	const promote = () => {
 		batch.promotionScheduled = false;
@@ -9198,10 +9237,14 @@ export function lazy<C extends UniversalComponent<any>>(
 	return wrapper as C;
 }
 
-export function use<T>(usable: UniversalContext<T> | PromiseLike<T>): T {
+export function use<T>(usable: UniversalContext<T> | PromiseLike<T> | Store<T, never>): T {
 	currentDraftOwner();
 	if ((usable as UniversalContext<T>)?.$$kind === CONTEXT_TAG) {
 		return useContext(usable as UniversalContext<T>);
+	}
+	if (STORE_USED) {
+		const store = getStoreData<T>(usable);
+		if (store) return store.read();
 	}
 	const thenable = usable as UniversalTrackedThenable<T>;
 	if (thenable.status === 'fulfilled') return thenable.value as T;
@@ -9258,7 +9301,10 @@ export function useDebugValue(): void {}
 export function startTransition(fn: () => void | Promise<unknown>): void {
 	if (typeof fn !== 'function') throw new TypeError('startTransition expected a function.');
 	tickUniversalTransitionCount(+1);
-	const parentBatch = ACTIVE_UNIVERSAL_TRANSITION_BATCH;
+	// Native reads inherit the publishing batch's priority. A subscriber that
+	// starts a new Action must not add writes to that already drained batch.
+	const previous = ACTIVE_UNIVERSAL_TRANSITION_BATCH;
+	const parentBatch = previous?.promotionScheduled ? null : previous;
 	const pendingBatch = IN_FLIGHT_UNIVERSAL_TRANSITION_BATCH;
 	const batch = parentBatch ?? pendingBatch ?? createUniversalTransitionBatch();
 	const ownsBatch = parentBatch === null && pendingBatch === null;
@@ -9268,7 +9314,7 @@ export function startTransition(fn: () => void | Promise<unknown>): void {
 	let result: void | Promise<unknown>;
 	let then: ((resolve: () => void, reject: () => void) => unknown) | null = null;
 	try {
-		result = fn();
+		result = storeFactoryLoaded ? runStoreAction(batch, fn) : fn();
 		if ((result !== null && typeof result === 'object') || typeof result === 'function') {
 			const candidate = (result as any).then;
 			if (typeof candidate === 'function') then = candidate;
@@ -9286,7 +9332,7 @@ export function startTransition(fn: () => void | Promise<unknown>): void {
 		}
 		throw error;
 	} finally {
-		ACTIVE_UNIVERSAL_TRANSITION_BATCH = parentBatch;
+		ACTIVE_UNIVERSAL_TRANSITION_BATCH = previous;
 		UNIVERSAL_TRANSITION_DEPTH--;
 	}
 	if (ownsBatch) batch.closed = true;
