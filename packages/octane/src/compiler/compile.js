@@ -24518,15 +24518,35 @@ const NUMERIC_HOOK_SLOT_POSITION = {
 	useSignal$: 1,
 };
 
+// The argument a server hook never calls: effects, Effect Events and layout
+// measurements do not run during a server render, and an imperative handle has
+// no instance to fill. The call stays, so the hook still rejects use inside
+// `cache()`; dropping the function keeps what it imports out of the server
+// bundle, where it may be unable to load at all.
+const SERVER_UNCALLED_ARGUMENT = {
+	useEffect: 0,
+	useLayoutEffect: 0,
+	useInsertionEffect: 0,
+	useEffectEvent: 0,
+	useLayoutSnapshot: 0,
+	useTrackedLayoutSnapshot: 0,
+	useImperativeHandle: 1,
+};
+
 function withTrailingHookSlot(call, name, slot, numeric, ctx) {
 	const out = [...call.arguments];
-	if (
-		name === 'useState' &&
-		out.length === 0 &&
+	const octaneHook =
 		call._octaneHookRuntimeImportedHook === undefined &&
 		ctx._universalRuntimeUnit == null &&
-		!ctx.runtimeImportRoutes?.some((route) => route.imported?.has(name))
-	) {
+		!ctx.runtimeImportRoutes?.some((route) => route.imported?.has(name));
+	const uncalled = ctx.mode === 'server' ? SERVER_UNCALLED_ARGUMENT[name] : undefined;
+	const fn = uncalled === undefined ? null : out[uncalled];
+	// Only a function literal: evaluating any other expression could have effects.
+	if (octaneHook && (fn?.type === 'ArrowFunctionExpression' || fn?.type === 'FunctionExpression')) {
+		const dropped = ssrVoid(fn);
+		out[uncalled] = ctx.typescriptWeb ? b.ts_as(dropped, b.ts_keyword_type('any')) : dropped;
+	}
+	if (name === 'useState' && out.length === 0 && octaneHook) {
 		// Omitting the initializer uses the public T | undefined overload.
 		// The generated trailing slot requires the initialized overload.
 		out.push(ssrVoid(call));
