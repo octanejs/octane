@@ -487,8 +487,20 @@ export function findComponentContracts(
 	id: string,
 ): {
 	contracts: Map<string, OctaneComponentContract>;
-	reexports: { request: string; imported: string; exported?: string }[];
+	reexports: {
+		request: string;
+		imported: string;
+		exported?: string;
+		/** Members the module adds to the import; null replaces a slot with an ordinary one. */
+		propSlots?: ReadonlyMap<string, string | null>;
+	}[];
 };
+
+/** The contract of a re-export from its target's, which is null when it has none. */
+export function reexportedContract(
+	target: OctaneComponentContract | null,
+	reexport: { propSlots?: ReadonlyMap<string, string | null> },
+): OctaneComponentContract | null;
 
 export function isPlainCssModuleId(id: string): boolean;
 

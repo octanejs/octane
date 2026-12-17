@@ -39,6 +39,7 @@ import {
 	formatDataDiagnostic,
 	moduleBlockRequest,
 	packageReachesCommonJs,
+	reexportedContract,
 	resolveRendererForFile,
 	ROUTE_FILES_DEFAULTS,
 	writeRouteTree,
@@ -784,26 +785,26 @@ async function loadComponentContract(
 						{ cause: error },
 					);
 				}
-				if (
+				const unread =
 					resolved == null ||
 					resolved.external === true ||
 					resolved.external === 'absolute' ||
-					cleanModuleId(resolved.id) === cleanModuleId(resolvedId)
-				) {
-					continue;
-				}
-				const contract = await loadComponentContract(
-					context,
-					resolved.id,
-					candidate.imported,
-					candidate.request,
-					resolvedId,
-					descriptorSourceCache,
-					descriptorExportCache,
-					descriptorGraphCache,
-					allowGraphLoad,
-					nextAncestors,
-				);
+					cleanModuleId(resolved.id) === cleanModuleId(resolvedId);
+				const target = unread
+					? null
+					: await loadComponentContract(
+							context,
+							resolved.id,
+							candidate.imported,
+							candidate.request,
+							resolvedId,
+							descriptorSourceCache,
+							descriptorExportCache,
+							descriptorGraphCache,
+							allowGraphLoad,
+							nextAncestors,
+						);
+				const contract = reexportedContract(target, candidate);
 				if (contract !== null) return contract;
 			}
 			return null;

@@ -4,6 +4,7 @@ import {
 	cleanModuleId,
 	findComponentContracts,
 	findDescriptorChildrenImports,
+	reexportedContract,
 } from 'octane/compiler/bundler';
 
 /**
@@ -75,10 +76,12 @@ export async function loadDescriptorChildrenImports(context, source, id) {
 				for (const candidate of analysis.reexports) {
 					if (candidate.exported !== imported) continue;
 					const target = await resolveImport(candidate.request, resolvedId);
-					if (typeof target === 'string' && target !== resolvedId) {
-						const contract = await contractOf(target, candidate.imported, nextAncestors);
-						if (contract !== null) return contract;
-					}
+					const read = typeof target === 'string' && target !== resolvedId;
+					const contract = reexportedContract(
+						read ? await contractOf(target, candidate.imported, nextAncestors) : null,
+						candidate,
+					);
+					if (contract !== null) return contract;
 				}
 				return null;
 			})();

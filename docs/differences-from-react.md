@@ -1005,10 +1005,11 @@ slot's value wins.
 Declare the slot on a module-level component, with `Object.assign` as above or
 with `ActionItem.Input = propSlot(ActionItem, 'input')`, and write the prop name
 as a string literal. Import the component by name or as a default export: the
-Vite and Rspack plugins follow its re-exports, but not a namespace import. A
-slot that the compiler could not place throws when it renders. Because the slot
-is written as a child, the parent's props type needs `children`. Prop slots
-require the DOM renderer.
+Vite and Rspack plugins follow its named re-exports, and a module that adds
+members to an imported component keeps that component's slots. They do not follow
+a namespace import or `export *`. A slot that the compiler could not place throws
+when it renders. Because the slot is written as a child, the parent's props type
+needs `children`. Prop slots require the DOM renderer.
 
 ### Named render bodies
 

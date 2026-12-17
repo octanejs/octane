@@ -42,7 +42,7 @@ import {
 	resolveRendererForFile,
 } from './renderers.js';
 import { findLeadingJsxImportSourcePragma } from './pragma.js';
-import { findPropSlotExports } from './prop-slots.js';
+import { findPropSlotExports, reexportedContract } from './prop-slots.js';
 import { normalizeUniversalRuntime } from './universal-runtime.js';
 import { formatCompileDiagnostic } from './native-change-diagnostics.js';
 import {
@@ -74,6 +74,7 @@ export {
 	readCssModuleExports,
 	validateCssModuleConstants,
 } from './css-module-imports.js';
+export { reexportedContract };
 export { HYDRATE_QUERY_PARAM } from './hydrate-boundaries.js';
 export { DATA_WORKER_PATH } from '../data/worker-path.js';
 export { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../worker-path.js';
@@ -1001,15 +1002,20 @@ export function findComponentContracts(source, id) {
 	} catch {
 		return { contracts, reexports: [] };
 	}
-	for (const [name, propSlots] of findPropSlotExports(ast))
+	const { declared, extended } = findPropSlotExports(ast);
+	for (const [name, propSlots] of declared)
 		contracts.set(name, { descriptorChildren: false, propSlots });
 	for (const name of findDescriptorChildrenExports(ast, id))
 		contracts.set(name, { propSlots: contracts.get(name)?.propSlots, descriptorChildren: true });
 	return {
 		contracts,
-		reexports: findDescriptorChildrenImports(ast, id).filter(
-			(candidate) => candidate.exported !== undefined,
-		),
+		reexports: [
+			...extended,
+			...findDescriptorChildrenImports(ast, id).filter(
+				({ exported }) =>
+					exported !== undefined && !extended.some((entry) => entry.exported === exported),
+			),
+		],
 	};
 }
 

@@ -81,6 +81,25 @@ describe('prop slots', () => {
 		);
 	});
 
+	it('keeps the slots of an imported component that gains or replaces members', () => {
+		const source = `import { Item } from './item.tsrx';
+const Decorated = Object.assign(Item, { Icon });
+const Replaced = Object.assign(Item, { Input: Icon });
+export function Menu(props) @{
+	<nav><Decorated><Decorated.Input a={props.a} /></Decorated><Replaced><Replaced.Input /></Replaced></nav>
+}
+`;
+		const output = code(source, { propSlotsForImport: () => new Map([['Input', 'input']]) });
+		expect(output).not.toContain('Decorated.Input');
+		expect(output).toMatch(/input['"]?: \{ a: props\.a \}/);
+		expect(output).toContain('Replaced.Input');
+	});
+
+	it('passes `ref` and `__proto__` on a slot as ordinary fields', () => {
+		const output = code(ITEM + menu('', '<ActionItem.Input ref={props.r} __proto__={props.p} />'));
+		expect(output).toMatch(/\{ ref: props\.r, \[['"]__proto__['"]\]: props\.p \}/);
+	});
+
 	it('rejects a slot that cannot be one prop of its parent', () => {
 		const input = '<ActionItem.Input message="a" />';
 		const placed =

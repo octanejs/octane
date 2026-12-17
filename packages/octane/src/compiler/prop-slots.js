@@ -17,12 +17,13 @@ import { builders as b } from '@tsrx/core';
 import { unwrapTsExpr } from './descriptor-lowering.js';
 
 /**
- * Reads a module's prop slots. `components` maps a module binding to its slots,
- * and `assigned` reads those of an `Object.assign(Root, { … })` expression.
- * Slots are a Map from member name to the prop it supplies.
+ * Reads a module's prop slots. `components` maps a module binding to its slots
+ * and to the import it extends, and `assigned` reads those of an
+ * `Object.assign(Root, { … })` expression. Slots are a Map from member name to
+ * the prop it supplies, or to null for an ordinary member that replaces a slot.
  */
 function readPropSlots(ast, propSlotsForImport) {
-	/** @type {Map<string, ReadonlyMap<string, string>>} */
+	/** @type {Map<string, { slots: Map<string, string | null>, base?: { request: string, imported: string } }>} */
 	const components = new Map();
 	const markers = new Set();
 	for (const statement of ast.body) {
@@ -33,8 +34,10 @@ function readPropSlots(ast, propSlotsForImport) {
 			const name =
 				type === 'ImportDefaultSpecifier' ? 'default' : (imported.name ?? imported.value);
 			if (request === 'octane' && name === 'propSlot') markers.add(local.name);
-			const slots = propSlotsForImport?.(request, name);
-			if (slots !== undefined) components.set(local.name, slots);
+			components.set(local.name, {
+				slots: new Map(propSlotsForImport?.(request, name)),
+				base: { request, imported: name },
+			});
 		}
 	}
 
@@ -42,10 +45,14 @@ function readPropSlots(ast, propSlotsForImport) {
 	const members = new Map();
 	const propOf = (expression) => {
 		const value = unwrapTsExpr(expression);
-		if (value?.type === 'Identifier') return members.get(value.name);
-		if (value?.type !== 'CallExpression' || !markers.has(value.callee.name)) return undefined;
+		if (value?.type === 'Identifier') return members.get(value.name) ?? null;
+		if (value?.type !== 'CallExpression' || !markers.has(value.callee.name)) return null;
 		const prop = unwrapTsExpr(value.arguments[1])?.value;
-		return typeof prop === 'string' ? prop : undefined;
+		return typeof prop === 'string' ? prop : null;
+	};
+	const extend = (name, added) => {
+		const component = components.get(name);
+		return { base: component?.base, slots: new Map([...(component?.slots ?? []), ...added]) };
 	};
 	const assigned = (expression) => {
 		const call = unwrapTsExpr(expression);
@@ -57,41 +64,42 @@ function readPropSlots(ast, propSlotsForImport) {
 			return undefined;
 		const [target, ...sources] = call.arguments.map(unwrapTsExpr);
 		// `Object.assign` returns its target, with the slots it already had.
-		const slots = new Map(components.get(target?.name));
-		for (const { key, value, computed } of sources.flatMap((source) => source.properties ?? [])) {
-			if (key === undefined || computed) continue;
-			const member = key.name ?? key.value;
-			const prop = propOf(value);
-			if (prop === undefined) slots.delete(member);
-			else slots.set(member, prop);
-		}
-		return slots.size === 0 ? undefined : slots;
+		return extend(
+			target?.name,
+			sources
+				.flatMap((source) => source.properties ?? [])
+				.filter(({ key, computed }) => key !== undefined && !computed)
+				.map(({ key, value }) => [key.name ?? key.value, propOf(value)]),
+		);
 	};
 
-	if (markers.size > 0) {
-		for (const statement of ast.body) {
-			const declaration =
-				statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
-			if (declaration?.type === 'VariableDeclaration' && declaration.kind === 'const') {
-				for (const { id, init } of declaration.declarations) {
-					const prop = propOf(init);
-					if (prop !== undefined) members.set(id.name, prop);
-					const slots = assigned(init);
-					if (slots !== undefined) components.set(id.name, slots);
-				}
-			} else if (statement.expression?.type === 'AssignmentExpression') {
-				// `ActionItem.Input = propSlot(ActionItem, 'input')`
-				const { left, right } = statement.expression;
-				const prop =
-					left.object?.type === 'Identifier' && !left.computed ? propOf(right) : undefined;
-				if (prop !== undefined) {
-					const { name } = left.object;
-					components.set(name, new Map(components.get(name)).set(left.property.name, prop));
-				}
+	for (const statement of ast.body) {
+		const declaration =
+			statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+		if (declaration?.type === 'VariableDeclaration' && declaration.kind === 'const') {
+			for (const { id, init } of declaration.declarations) {
+				if (id.type !== 'Identifier') continue;
+				const prop = propOf(init);
+				if (prop !== null) members.set(id.name, prop);
+				const component = assigned(init);
+				if (component !== undefined) components.set(id.name, component);
+			}
+		} else if (statement.expression?.type === 'AssignmentExpression') {
+			// `ActionItem.Input = propSlot(ActionItem, 'input')`
+			const { left, right } = statement.expression;
+			if (left.object?.type === 'Identifier' && !left.computed) {
+				const { name } = left.object;
+				components.set(name, extend(name, [[left.property.name, propOf(right)]]));
 			}
 		}
 	}
 	return { components, assigned };
+}
+
+/** `slots` without its ordinary members, or undefined when none is left. */
+function definedSlots(slots) {
+	const defined = new Map([...slots].filter(([, prop]) => prop !== null));
+	return defined.size === 0 ? undefined : defined;
 }
 
 /** The object-literal member a JSX attribute supplies; the caller gives it an origin. */
@@ -101,12 +109,14 @@ export function attributeMember(attribute) {
 	const name = id.type === 'JSXNamespacedName' ? `${id.namespace.name}:${id.name.name}` : id.name;
 	return b.prop(
 		'init',
-		/^[A-Za-z_$][\w$]*$/.test(name) ? b.id(name) : b.literal(name),
+		/^(?!__proto__$)[A-Za-z_$][\w$]*$/.test(name) ? b.id(name) : b.literal(name),
 		value == null
 			? b.literal(true)
 			: value.type === 'Literal'
 				? b.literal(value.value)
 				: (value.expression ?? value),
+		// Uncomputed, this name would set the object's prototype.
+		name === '__proto__',
 	);
 }
 
@@ -118,21 +128,34 @@ export function attributeMember(attribute) {
  * @param {(request: string, imported: string) => ReadonlyMap<string, string> | undefined} [propSlotsForImport]
  */
 export function collectPropSlots(ast, propSlotsForImport) {
-	return readPropSlots(ast, propSlotsForImport).components;
+	/** @type {Map<string, ReadonlyMap<string, string>>} */
+	const components = new Map();
+	for (const [name, component] of readPropSlots(ast, propSlotsForImport).components) {
+		const slots = definedSlots(component.slots);
+		if (slots !== undefined) components.set(name, slots);
+	}
+	return components;
 }
 
 /**
- * The prop slots of each component a module declares and exports, by export
- * name. Re-exports are the bundler's to follow.
+ * The prop slots of each component a module exports. `declared` has those of its
+ * own components, by export name. `extended` has each export that is an imported
+ * component, whose own slots only a bundler can read, with the members added.
  *
  * @param {any} ast
  */
 export function findPropSlotExports(ast) {
 	const { components, assigned } = readPropSlots(ast);
 	/** @type {Map<string, ReadonlyMap<string, string>>} */
-	const exports = new Map();
-	const add = (exported, slots) => {
-		if (slots !== undefined) exports.set(exported, slots);
+	const declared = new Map();
+	const extended = [];
+	const add = (exported, component) => {
+		if (component === undefined) return;
+		const { base, slots } = component;
+		if (base === undefined) {
+			const own = definedSlots(slots);
+			if (own !== undefined) declared.set(exported, own);
+		} else extended.push({ ...base, exported, propSlots: slots });
 	};
 	for (const { type, declaration, specifiers, source } of ast.body) {
 		if (type === 'ExportDefaultDeclaration') {
@@ -145,5 +168,19 @@ export function findPropSlotExports(ast) {
 				add(exported.name ?? exported.value, components.get(local.name));
 		}
 	}
-	return exports;
+	return { declared, extended };
+}
+
+/**
+ * The contract of a re-export (see findComponentContracts) from its target's,
+ * which is null when the target has none or could not be read.
+ *
+ * @param {{ descriptorChildren: boolean, propSlots?: ReadonlyMap<string, string> } | null} target
+ * @param {{ propSlots?: ReadonlyMap<string, string | null> }} reexport
+ */
+export function reexportedContract(target, { propSlots }) {
+	if (propSlots === undefined) return target;
+	const slots = definedSlots(new Map([...(target?.propSlots ?? []), ...propSlots]));
+	const descriptorChildren = target?.descriptorChildren === true;
+	return slots || descriptorChildren ? { descriptorChildren, propSlots: slots } : null;
 }
