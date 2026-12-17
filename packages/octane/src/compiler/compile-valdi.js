@@ -773,12 +773,21 @@ function suppliedAttributeKind(expression, state) {
 function collectValueBindings(ast, state) {
 	const { lexical } = state;
 	const bindings = new WeakMap();
+	const writes = [];
+	const recordWrite = (id) => writes.push(id);
 	const record = (scope, name, initializer) => {
 		let locals = bindings.get(scope);
 		if (locals === undefined) bindings.set(scope, (locals = new Map()));
 		locals.set(name, { initializer, kind: undefined, resolving: false });
 	};
 	walk(ast, (node) => {
+		if (state.componentRuntime) {
+			if (node.type === 'AssignmentExpression') forEachAssignmentBinding(node.left, recordWrite);
+			else if (node.type === 'UpdateExpression')
+				forEachAssignmentBinding(node.argument, recordWrite);
+			else if (node.type === 'ForOfStatement' || node.type === 'ForInStatement')
+				forEachAssignmentBinding(node.left, recordWrite);
+		}
 		if (state.componentRuntime && node.id) {
 			if (node.type === 'FunctionDeclaration') {
 				record(lexical.nodeScopes.get(node) ?? lexical.rootScope, node.id.name, node);
@@ -805,6 +814,14 @@ function collectValueBindings(ast, state) {
 			record(scope, name, declaration.init);
 		}
 	});
+	for (const id of writes) {
+		const scope = lexical.resolveBinding(
+			lexical.nodeScopes.get(id) ?? lexical.rootScope,
+			id.name,
+		)?.scope;
+		const binding = bindings.get(scope)?.get(id.name);
+		if (binding) binding.written = true;
+	}
 	return bindings;
 }
 
@@ -831,6 +848,49 @@ function templateFunction(expression, state, name) {
 	return binding.template;
 }
 
+// Follow only statically known local bindings, never runtime props or imported factories.
+function stableLocalValue(expression, state) {
+	let node = unwrap(expression);
+	const seen = new Set();
+	while (node?.type === 'Identifier' || node?.type === 'JSXIdentifier') {
+		const binding = valueBinding(node, node.name, state);
+		if (!binding || binding.written || seen.has(binding)) return null;
+		seen.add(binding);
+		node = unwrap(binding.initializer);
+	}
+	return node;
+}
+
+function recordDescriptorUse(expression, state) {
+	const fn = templateFunction(expression, state);
+	if (fn) {
+		state.descriptors.add(fn);
+		return;
+	}
+	// A JSX tag can come from a local factory. If its own return refers to a
+	// template function, classify that function as a descriptor as well. A
+	// nested descriptor cannot be registered by the module-level Valdi writer,
+	// and lowerRenderCallback diagnoses that instead of emitting a plain helper.
+	const value = stableLocalValue(expression, state);
+	if (value?.type !== 'CallExpression' || value.optional) return;
+	const factory = stableLocalValue(value.callee, state);
+	if (!FUNCTION_TYPES.has(factory?.type) || factory.async || factory.generator) return;
+	const recordReturn = (expression) => {
+		const returned = stableLocalValue(expression, state);
+		if (FUNCTION_TYPES.has(returned?.type) && hasOwnTemplate(returned.body)) {
+			state.descriptors.add(returned);
+		}
+	};
+	if (factory.body.type !== 'BlockStatement') {
+		recordReturn(factory.body);
+		return;
+	}
+	walk(factory.body, (node) => {
+		if (FUNCTION_TYPES.has(node.type)) return false;
+		if (node.type === 'ReturnStatement') recordReturn(node.argument);
+	});
+}
+
 function recordFunctionUse(node, state, called) {
 	const name = directlyCalledName(node);
 	if (name !== null) {
@@ -855,10 +915,7 @@ function recordFunctionUse(node, state, called) {
 	} else if (node.type === 'CallExpression' && importedHookName(node, state) === 'memo') {
 		descriptor = node.arguments[0];
 	}
-	if (descriptor) {
-		const fn = templateFunction(descriptor, state);
-		if (fn) state.descriptors.add(fn);
-	}
+	if (descriptor) recordDescriptorUse(descriptor, state);
 	if (Array.isArray(children)) {
 		for (const child of children) {
 			if (child?.type !== 'JSXExpressionContainer') continue;
