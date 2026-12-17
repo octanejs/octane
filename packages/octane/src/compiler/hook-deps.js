@@ -518,6 +518,7 @@ function buildScopes(
 	const functionBodies = new WeakSet();
 	const invokedInPlace = new WeakSet();
 	const declarators = [];
+	const classes = [];
 	const candidates = [];
 	const calls = [];
 	const functions = [];
@@ -798,6 +799,11 @@ function buildScopes(
 			return;
 		}
 
+		if (!bindingsOnly && node.type === 'ClassDeclaration' && node.id) {
+			const binding = resolveBinding(scope, node.id.name);
+			if (binding !== null) classes.push({ binding, end: node.end });
+		}
+
 		if (node.type === 'VariableDeclaration') {
 			for (const decl of node.declarations || []) {
 				if (!bindingsOnly) nodeScopes.set(decl, scope);
@@ -961,6 +967,7 @@ function buildScopes(
 		nodeScopes,
 		functionScopes,
 		declarators,
+		classes,
 		candidates,
 		calls,
 		functions,
@@ -2166,7 +2173,7 @@ function analyzeInternal(ast, options) {
 	if (options.inferDependencies === false) return { analysis, inferred };
 	markOmittedDependencyBindings(analysis);
 
-	const findLate = lateDependencyFinder(ast, analysis);
+	const findLate = lateDependencyFinder(analysis);
 	for (const candidate of analysis.candidates) {
 		const rawCallback = candidate.call.arguments[candidate.config.callback];
 		const callback = unwrapValue(rawCallback);
@@ -2255,7 +2262,7 @@ export function analyzeCallbackDependencies(ast, callbacks, options = {}) {
 		new Set(['octane', ...(options.hookRuntimeModules || [])]),
 	);
 	markOmittedDependencyBindings(analysis, options.invariantCall ?? null);
-	const declaredAt = options.evaluatedAt ? initializationEnds(ast, analysis) : null;
+	const declaredAt = options.evaluatedAt ? initializationEnds(analysis) : null;
 	const inferred = new Map();
 	for (const original of callbacks) {
 		const callback = unwrapValue(original);
@@ -2290,14 +2297,14 @@ export function analyzeCallbackDependencies(ast, callbacks, options = {}) {
 // Source order says nothing about when an enclosing function or the module
 // initializes or assigns its bindings, so their bindings keep their inferred
 // dependencies.
-function lateDependencyFinder(ast, analysis) {
+function lateDependencyFinder(analysis) {
 	let initializedAt = null;
 	return (dependencies, call, scope) => {
 		const owner = nearestFunctionScope(scope);
 		for (const dependency of dependencies) {
 			const { binding } = dependency;
 			if (nearestFunctionScope(binding.scope) !== owner) continue;
-			initializedAt ??= initializationEnds(ast, analysis);
+			initializedAt ??= initializationEnds(analysis);
 			if ((initializedAt.get(binding) ?? -1) > call.start) return { dependency, assigned: false };
 			const write = analysis.writes.get(binding);
 			if (write !== undefined && (write.deferred || write.end > call.start))
@@ -2309,31 +2316,13 @@ function lateDependencyFinder(ast, analysis) {
 
 // Where each variable or class binding finishes initializing: the end of its
 // last declarator, since a repeated `var` assigns again where it appears.
-function initializationEnds(ast, analysis) {
+function initializationEnds(analysis) {
 	const ends = new Map();
 	for (const { decl, bindings } of analysis.declarators) {
 		for (const { binding } of bindings)
 			if (!(ends.get(binding) >= decl.end)) ends.set(binding, decl.end);
 	}
-	const seen = new WeakSet();
-	const visit = (node) => {
-		if (node === null || typeof node !== 'object' || seen.has(node)) return;
-		seen.add(node);
-		if (Array.isArray(node)) {
-			for (const child of node) visit(child);
-			return;
-		}
-		const scope =
-			node.type === 'ClassDeclaration' && node.id
-				? (analysis.nodeScopes.get(node.id) ?? analysis.nodeScopes.get(node))
-				: undefined;
-		if (scope !== undefined) {
-			const binding = resolveBinding(scope, node.id.name);
-			if (binding !== null && !ends.has(binding)) ends.set(binding, node.end);
-		}
-		for (const key in node) if (!AST_META_KEYS.has(key)) visit(node[key]);
-	};
-	visit(ast);
+	for (const { binding, end } of analysis.classes) if (!ends.has(binding)) ends.set(binding, end);
 	return ends;
 }
 
@@ -2769,7 +2758,7 @@ export function analyzeStrongHookPolicies(ast, options = {}) {
 		markOmittedDependencyBindings(analysis);
 		markedInvariants = true;
 	};
-	const findLate = lateDependencyFinder(ast, analysis);
+	const findLate = lateDependencyFinder(analysis);
 	const inferredDependencies = (callback) =>
 		isFunction(callback)
 			? collectDependencies(callback, analysis.functionScopes.get(callback) ?? null, analysis)
@@ -3237,23 +3226,30 @@ function collectChangingLocals(ast, analysis) {
 //
 // A nested function reads its captures when it runs, so their values where it is
 // created cannot always stand for them:
-// - `_octaneLateRead`: a capture assigned after the function, or by another
-//   function at a time source order cannot place;
+// - `_octaneLateRead`: a capture initialized or assigned after the function, or
+//   assigned by another function at a time source order cannot place;
 // - `_octaneLateMembers`: a capture whose members may change (Strong only).
 //
 // `_octaneChanged` marks a declarator whose value changes while it renders.
 function cacheStampFinder(ast, analysis, strong) {
 	const changing = strong ? collectChangingLocals(ast, analysis) : new Set();
 	const changed = collectChangedDeclarators(analysis);
+	const initializedAt = initializationEnds(analysis);
 	return (node) => {
 		if (changed.has(node)) return { _octaneChanged: true };
-		if (node.type !== 'Identifier') return null;
+		// A component tag reads its binding as an identifier does.
+		if (node.type !== 'Identifier' && node.type !== 'JSXIdentifier') return null;
 		const scope = analysis.nodeScopes.get(node) ?? null;
 		const binding = resolveBinding(scope, node.name);
-		if (binding === null || nearestFunctionScope(scope) === nearestFunctionScope(binding.scope))
-			return null;
+		if (binding === null) return null;
+		const owner = nearestFunctionScope(binding.scope);
+		if (nearestFunctionScope(scope) === owner) return null;
 		const write = analysis.writes.get(binding);
-		if (write !== undefined && (write.deferred || write.end > node.start))
+		if (
+			(write !== undefined && (write.deferred || write.end > node.start)) ||
+			// The module finishes initializing before a component renders.
+			(owner !== analysis.moduleScope && initializedAt.get(binding) > node.start)
+		)
 			return { _octaneLateRead: true };
 		return changing.has(binding) ? { _octaneLateMembers: true } : null;
 	};
