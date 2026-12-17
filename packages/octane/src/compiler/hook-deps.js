@@ -3237,7 +3237,8 @@ function cacheStampFinder(ast, analysis, strong) {
 	const initializedAt = initializationEnds(analysis);
 	return (node) => {
 		if (changed.has(node)) return { _octaneChanged: true };
-		if (node.type !== 'Identifier') return null;
+		// A component tag reads its binding as an identifier does.
+		if (node.type !== 'Identifier' && node.type !== 'JSXIdentifier') return null;
 		const scope = analysis.nodeScopes.get(node) ?? null;
 		const binding = resolveBinding(scope, node.name);
 		if (binding === null) return null;

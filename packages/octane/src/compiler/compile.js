@@ -5071,6 +5071,7 @@ function collectFreeIdentifiers(
 				) {
 					if (!/^[a-z]/.test(tag.name) && !tag.name.includes('-') && !scope.has(tag.name)) {
 						free.add(tag.name);
+						if (tag._octaneLateRead) lateReads?.add(tag.name);
 					}
 				} else if (tag.type === 'MemberExpression' || tag.type === 'JSXMemberExpression') {
 					let o = tag;
@@ -5084,6 +5085,7 @@ function collectFreeIdentifiers(
 						!scope.has(o.name)
 					) {
 						free.add(o.name);
+						if (o._octaneLateRead) lateReads?.add(o.name);
 					}
 				} else if (tag.type === 'JSXExpressionContainer') {
 					walk(tag.expression, scope);

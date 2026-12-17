@@ -1,4 +1,4 @@
-import { useState, Activity } from 'octane';
+import { useState, Activity, type OctaneNode } from 'octane';
 
 // Each component renders button a, which bumps `count`, b, which reports it,
 // and n, which renders again. Both handlers close over the same binding.
@@ -8,6 +8,10 @@ function Report({ report }: { report: () => void }) @{
 	<button name="b" onClick={report}>
 		{'b'}
 	</button>
+}
+
+function Slot({ render }: { render: () => OctaneNode }) @{
+	<span>{render()}</span>
 }
 
 export function IfArm(props: Props) @{
@@ -329,6 +333,58 @@ export function ClassDeclaredLater(props: Props) @{
 			props.report(count);
 		}
 	}
+	<div>
+		<button
+			name="a"
+			onClick={() => {
+				count++;
+			}}
+		>
+			{'a'}
+		</button>
+		<button name="n" onClick={() => setN(n + 1)}>
+			{n as number}
+		</button>
+		{arm}
+	</div>
+}
+
+// The arm's callback renders a component setup declares after the arm.
+export function TagDeclaredLater(props: Props) @{
+	const [n, setN] = useState(0);
+	let count = 0;
+	const arm = (
+		@if (props.on) {
+			<Slot render={() => <Later />} />
+		}
+	);
+	const Later = () => <Report report={() => props.report(count)} />;
+	<div>
+		<button
+			name="a"
+			onClick={() => {
+				count++;
+			}}
+		>
+			{'a'}
+		</button>
+		<button name="n" onClick={() => setN(n + 1)}>
+			{n as number}
+		</button>
+		{arm}
+	</div>
+}
+
+// As TagDeclaredLater, through a member tag.
+export function MemberTagDeclaredLater(props: Props) @{
+	const [n, setN] = useState(0);
+	let count = 0;
+	const arm = (
+		@if (props.on) {
+			<Slot render={() => <views.Later />} />
+		}
+	);
+	const views = { Later: () => <Report report={() => props.report(count)} /> };
 	<div>
 		<button
 			name="a"
