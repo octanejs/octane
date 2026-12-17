@@ -1949,16 +1949,15 @@ Other consequences:
 ## Client `cache(fn)`
 
 In stable React 19, a client `cache(fn)` wrapper calls `fn` every time.
-Octane follows the experimental behavior in [React PR #38698](https://github.com/react/react/pull/38698)
-at [`9898074`](https://github.com/react/react/commit/989807424b23890bcb0e51c1351f5b5f3f15cffa).
-The proposal is still open and may change. When porting code that needs a
-fresh object on every call, call `fn` directly.
+Octane follows [React’s experimental client cache](https://github.com/react/react/pull/38698).
+Components that call the same cached function with the same arguments can
+share a result across DOM roots in one batch. If you need a fresh object
+on every call, call `fn` directly.
 
 A transition can preload a result by calling a cached function before scheduling
-an update. Readers of the same function and arguments can share that result
-across roots while work is pending. Suspense and hidden Activity boundaries
-keep entries for retries until the content becomes visible. The compiler still
-memoizes ordinary promise creations feeding `use()` independently.
+an update. Suspense and hidden Activity boundaries keep entries for retries
+until the content becomes visible. The compiler still memoizes ordinary
+promise creations feeding `use()` independently.
 
 Universal renderers such as Ink and OpenTUI have their own render state.
 Calling an Octane client wrapper there behaves like calling it outside a DOM
@@ -1966,7 +1965,7 @@ render. Without `window`, each call runs the wrapped function.
 
 ## Server `cache(fn)`
 
-Octane also follows the experimental [React SSR proposal](https://github.com/react/react/pull/38730).
+Octane also follows [React’s experimental SSR cache](https://github.com/react/react/pull/38730).
 Each [server render](./ssr.md#share-data-within-one-server-render) owns a
 cache, including static markup. This does not require Server Components.
 Without async storage, calls after an `await` run uncached. `cacheSignal()`

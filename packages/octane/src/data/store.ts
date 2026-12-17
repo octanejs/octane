@@ -304,6 +304,11 @@ export interface StoreInternals {
 	settleOperation(operation: Operation, confirmed: boolean, value: unknown): void;
 	/** Settle each uncertain durable write by its receipt, as a restart does. */
 	resettle(): void;
+	/**
+	 * Called as this store learns a write was applied, with the tags and entity names it affects
+	 * reads through, and the reply that said so, unless it was settled without one.
+	 */
+	onConfirm(notify: (tags: readonly string[], reply: DataReply | undefined) => void): void;
 	/** Called after `settle` settles a write here, so other tabs can settle it too. */
 	onSettle(notify: (id: string, confirmed: boolean, value: unknown) => void): void;
 	/** Show every read as pending, or show them again. */
@@ -631,7 +636,8 @@ export function rewrite(value: unknown, replace: Map<unknown, unknown>): unknown
 }
 
 /**
- * @internal When the shared owner's request behind a reply started. A replica
+ * @internal When the shared owner's request behind a read's reply started, or
+ * when the owner heard from a write's reply that it was applied. A replica
  * records it for each reply its owner gives it, and a load reads it from there.
  */
 export const requestTimes = new WeakMap<DataReply, number>();
@@ -742,6 +748,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	const retiring = new AbortController();
 	/** A replica's way to tell other tabs a write was settled here. */
 	let settled: ((id: string, confirmed: boolean, value: unknown) => void) | null = null;
+	/** A replica's way to date a write against the requests of other tabs. */
+	let applied: ((tags: readonly string[], reply: DataReply | undefined) => void) | null = null;
 	/** The feeds' positions a server render took before its first read, for its seed. */
 	const cursors: Array<[string, string]> = [];
 	const positions =
@@ -2168,6 +2176,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		const tags = writeTags(write, own);
 		// Saved values no entry holds now are marked too, for the session that restores them.
 		persisted?.invalidated(tags);
+		applied?.(tags, reply);
 		for (const entry of entries.values()) {
 			// A first load of a read that selects entities has no value yet to say which ones,
 			// and may predate the write. Reads that select none are untouched unless a tag names them.
@@ -2708,6 +2717,9 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			for (const operation of operations)
 				if (operation.status === 'uncertain' && durable.has(operation.write))
 					settleByReceipt(operation);
+		},
+		onConfirm(notify) {
+			applied = notify;
 		},
 		onSettle(notify) {
 			settled = notify;

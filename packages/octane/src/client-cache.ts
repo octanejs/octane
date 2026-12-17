@@ -14,7 +14,11 @@ import {
 	installClientCache,
 	SCHEDULED_VISIBILITY_DRIVER,
 } from './runtime/drivers.js';
-import { ACTIVE_TRANSITION_ACTION_BATCH } from './runtime/engine.js';
+import {
+	ACTIVE_TRANSITION_ACTION_BATCH,
+	inFlush,
+	ROOT_RENDER_TRANSACTIONS,
+} from './runtime/engine.js';
 import { CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './runtime/render.js';
 import {
 	onTransitionBatchFinished,
@@ -32,7 +36,7 @@ import type {
 // fallback and a hidden Activity keep their storage privately until reveal.
 const pending = new Map<object, Cache>();
 const scheduled = new WeakMap<RootRenderOwner, Cache>();
-const renders = new WeakMap<RootRenderTransaction, Cache>();
+const renders = new WeakMap<RootRenderTransaction | RootRenderTransaction[], Cache>();
 const held = new WeakMap<object, Cache>();
 let preload: Cache | undefined;
 
@@ -152,6 +156,7 @@ function read(fn: Fn, args: unknown[]): unknown {
 	}
 	if (!entry) {
 		entry = fromHolder;
+		let shared: Cache | undefined;
 		// A detached retry can borrow a queued entry without consuming the update.
 		if (!entry && transaction) {
 			const queued = scheduled.get(transaction.owner);
@@ -159,13 +164,20 @@ function read(fn: Fn, args: unknown[]): unknown {
 			// A root can be rendering a transition before it records its first batch.
 			if (
 				!entry &&
-				preload &&
+				(preload || inFlush) &&
 				own &&
-				own !== preload &&
 				CURRENT_BLOCK?.currentRenderMode !== 'transition' &&
 				!renderBatch(transaction)
-			)
-				entry = find(preload, fn, args);
+			) {
+				if (preload && own !== preload) entry = find(preload, fn, args);
+				// The transaction list rotates at commit. Share only fresh urgent
+				// computations, never a previous fallback's private result.
+				if (!entry && inFlush) {
+					shared = renders.get(ROOT_RENDER_TRANSACTIONS);
+					if (shared) entry = find(shared, fn, args);
+					else renders.set(ROOT_RENDER_TRANSACTIONS, (shared = new WeakMap()));
+				}
+			}
 		}
 		if (!entry) {
 			for (const storage of pending.values()) {
@@ -173,7 +185,10 @@ function read(fn: Fn, args: unknown[]): unknown {
 				if (entry) break;
 			}
 		}
-		if (!entry) entry = compute(fn, args, callCachedFunction);
+		if (!entry) {
+			entry = compute(fn, args, callCachedFunction);
+			if (shared) lookup(shared, fn, args, true)!.entry = entry;
+		}
 		if (own) lookup(own, fn, args, true)!.entry = entry;
 	}
 	// A miss seeds all enclosing holders. Never promote an inner hit into
