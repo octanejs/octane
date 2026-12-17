@@ -182,7 +182,7 @@ type ToReplica =
 	/** The account was signed out, or another signed in: show nothing more. */
 	| { readonly t: 'retired' }
 	/** This tab cannot share the owner: its build's contracts differ, or the account cannot be recorded. */
-	| { readonly t: 'refused' }
+	| { readonly t: 'refused'; readonly local?: true }
 	/** The answer to a call to the account's persistence; a restored value may be validated, as a reply's is. */
 	| {
 			readonly t: 'persisted';
@@ -540,6 +540,13 @@ export function createDataOwner(options: {
 
 	/** The contracts of the first build served; a tab of another build is refused. */
 	let identity: string | undefined;
+	function acceptsBuild(build: string): boolean {
+		if (identity === undefined) {
+			identity = build;
+			validating = outputs.size > 0 && contractIdentity(options.contracts!) === identity;
+		}
+		return build === identity;
+	}
 	const refused = new WeakSet<OwnerPort>();
 	const refuse = (port: OwnerPort) => (refused.add(port), sendTo(port, REFUSED));
 	/** When each replica was last heard from; one silent too long has gone, and is dropped. */
@@ -907,7 +914,7 @@ export function createDataOwner(options: {
 	/** Explicit replicas can only join a grant already activated by trusted owner code. */
 	async function admit(
 		port: OwnerPort,
-		account: string,
+		{ account, identity: build }: Extract<ToOwner, { t: 'hello' }>,
 		prior: Promise<void> | null,
 	): Promise<void> {
 		const activation = activating;
@@ -925,6 +932,7 @@ export function createDataOwner(options: {
 			activation !== activating ||
 			!record ||
 			record.pending ||
+			record.account === null ||
 			record.account !== account ||
 			announced > record.generation ||
 			(bound && (bound.account !== account || bound.generation !== record.generation))
@@ -933,6 +941,8 @@ export function createDataOwner(options: {
 		if (serving && (serving.account !== account || generation !== record.generation))
 			await retireAll();
 		if (activation !== activating || announced > record.generation) return denyAdmission(port);
+		// Refusing a build sends queued work to the replica's local transport.
+		if (!acceptsBuild(build)) return refuse(port);
 		bound ??= { account, generation: record.generation };
 		serving ??= { account, ready: Promise.resolve(record.generation) };
 		generation = record.generation;
@@ -1425,13 +1435,8 @@ export function createDataOwner(options: {
 					grants.set(port, null);
 					if (joined) joined = joined.catch(() => {});
 					if (message.text) readsText.add(port);
-					// The first build served decides which builds share this owner.
-					if (identity === undefined) {
-						identity = message.identity;
-						validating = outputs.size > 0 && contractIdentity(options.contracts!) === identity;
-					}
-					if (message.identity !== identity) joined = Promise.resolve(refuse(port));
-					else if (fence === 'explicit') joined = admit(port, message.account!, joined);
+					if (fence === 'explicit') joined = admit(port, message, joined);
+					else if (!acceptsBuild(message.identity)) joined = Promise.resolve(refuse(port));
 					else if (fence) {
 						// Retiring the old account can reenter or throw. Until join returns,
 						// no edit can queue behind a previous attempt.
@@ -1512,8 +1517,9 @@ export function contractIdentity(contracts: ReadonlyArray<Contract>): string {
  * them. `contracts` lists every read, write and feed the app uses, so the
  * owner can tell compatible builds apart and this tab can show the others'
  * writes. Pass a promise to show the seed and edits while the caller verifies
- * the session. Requests wait for acceptance or verified local use. Rejection
- * ends the replica without sending them.
+ * the session. With a promise or a port from `createOwnerPort`, requests wait
+ * for acceptance or verified local use. A rejected promise or a lost, still
+ * unconfirmed app-supplied account port ends the replica without sending them.
  */
 export function createReplica(
 	owner: OwnerPort | null | Promise<OwnerPort | null>,
@@ -1522,6 +1528,7 @@ export function createReplica(
 	const { contracts, ...local } = options;
 	/** Undefined during verification, null for local use. A port still needs to accept us. */
 	let port: OwnerPort | null | undefined;
+	let appBound = false;
 	let waiting: Set<Offer | (() => void)> | undefined;
 	// Acceptance can notify subscribers before the queue drains.
 	let admission: 'pending' | 'handoff' | undefined;
@@ -1872,7 +1879,7 @@ export function createReplica(
 	const retireHere = store.retire;
 	const disposeHere = store.dispose;
 	// A failed or late port cannot prevent local shutdown.
-	function closePending(connection: OwnerPort | null | undefined) {
+	function closePort(connection: OwnerPort | null | undefined) {
 		try {
 			connection?.close?.();
 		} catch {}
@@ -1920,7 +1927,7 @@ export function createReplica(
 				try {
 					connection?.postMessage({ t: 'disconnect' } satisfies ToOwner);
 				} catch {}
-				closePending(connection);
+				closePort(connection);
 			}
 		}
 		if (failure) throw failure.error;
@@ -1953,7 +1960,9 @@ export function createReplica(
 		} finally {
 			// Close the port whatever threw, so nothing keeps it open; the error still surfaces.
 			try {
-				port?.close?.();
+				const connection = port;
+				if (appBound) port = null;
+				connection?.close?.();
 			} finally {
 				retired();
 			}
@@ -2006,8 +2015,13 @@ export function createReplica(
 	}
 
 	/** Carry on as a local store: the owner refused this build, or is gone for good. */
-	function becomeLocal(refused: boolean) {
+	function becomeLocal(refused: boolean, permitted?: true) {
+		// Silence or an older owner's refusal cannot authorize local work for a new account port.
+		const discarded = appBound && port;
+		if (discarded && (reconfirm || (admission === 'pending' && permitted !== true)))
+			return retired();
 		port = null;
+		if (discarded) closePort(discarded);
 		if (waiting && paused) return;
 		clearHostTimeout(beat);
 		accept();
@@ -2016,7 +2030,7 @@ export function createReplica(
 
 	/** The account was signed out, another signed in, or the tab was disposed: nothing more is shown. */
 	function retired() {
-		const pending = waiting;
+		const close = waiting || appBound;
 		const connection = port;
 		ending = 'dispose';
 		marked.clear();
@@ -2024,12 +2038,12 @@ export function createReplica(
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
 		port = null;
-		if (pending) {
+		if (close) {
 			// Mark the store retired before closing a port that can call back synchronously.
 			try {
 				return disposeHere();
 			} finally {
-				if (connection) closePending(connection);
+				if (connection) closePort(connection);
 				release();
 			}
 		}
@@ -2056,7 +2070,7 @@ export function createReplica(
 	 */
 	let reconnecting = false;
 	function lost() {
-		const reopened = port && opened.get(port)?.reopen();
+		const reopened = port && opened.get(port)?.reopen?.();
 		if (!reopened) return becomeLocal(false);
 		inner.fence(true);
 		reconnecting = true;
@@ -2078,14 +2092,22 @@ export function createReplica(
 	let stale = 0;
 	/** Between `freeze` and `resume`: an answer to what the tab asks then confirms nothing either. */
 	let frozen = false;
+	/** Until a fresh live after resume, even a refusal can predate an account switch. */
+	let reconfirm = false;
 	const heartbeat = () => {
 		if (!port || store.retired) return;
 		if (unanswered >= 3) lost();
 		if (!port) return;
 		unanswered++;
 		owed++;
-		send({ t: 'ping' });
-		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
+		try {
+			send({ t: 'ping' });
+		} catch (error) {
+			// A synchronous reply can surface a subscriber error after a successful send.
+			if (!appBound || !unanswered) throw error;
+			return lost();
+		}
+		if (port) beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 	};
 
 	// A tab frozen in the background may have missed a sign-out: it shows nothing it held
@@ -2096,11 +2118,12 @@ export function createReplica(
 			'freeze',
 			() => {
 				frozen = true;
+				reconfirm = appBound;
 				if (!port && !waiting) return;
 				if (waiting) paused = true;
-				inner.fence(true);
 				clearHostTimeout(beat);
 				stale = owed;
+				inner.fence(true);
 			},
 			listening,
 		);
@@ -2283,8 +2306,16 @@ export function createReplica(
 	function connect(next: OwnerPort) {
 		port = next;
 		unanswered = 0;
+		const connection = opened.get(next);
+		appBound = !!connection && !connection.reopen;
+		reconfirm = appBound && frozen;
+		// Keep writes unsent until the host confirms even a directly supplied account port.
+		if (appBound && !waiting) {
+			admission = 'pending';
+			waiting = new Set();
+		}
 		const pending = admission === 'pending';
-		opened.get(next)?.failed(() => port === next && becomeLocal(true));
+		connection?.failed?.(() => port === next && becomeLocal(true));
 		if (pending && port !== next) return;
 		// What an earlier owner kept went with it.
 		kept = new WeakMap();
@@ -2299,7 +2330,8 @@ export function createReplica(
 						stale--;
 						break;
 					}
-					if (paused) return;
+					if (paused || (reconfirm && frozen)) return;
+					reconfirm = false;
 					accept();
 					if (reconnecting) {
 						reconnecting = false;
@@ -2321,7 +2353,7 @@ export function createReplica(
 					retired();
 					break;
 				case 'refused':
-					becomeLocal(true);
+					becomeLocal(true, message.local);
 					break;
 				case 'reply':
 				case 'failed': {
@@ -2386,7 +2418,7 @@ export function createReplica(
 		stale = frozen ? 1 : 0;
 		next.postMessage({
 			t: 'hello',
-			account: opened.get(next)?.account,
+			account: connection?.account,
 			identity,
 			text: true,
 		} satisfies ToOwner);
@@ -2396,14 +2428,19 @@ export function createReplica(
 		port = null;
 		decide(false);
 	} else if ('postMessage' in owner) {
-		connect(owner);
-		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
+		try {
+			connect(owner);
+		} catch (error) {
+			if (admission === 'pending') retired();
+			throw error;
+		}
+		if (port && !paused && !store.retired) beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 	} else {
 		admission = 'pending';
 		waiting = new Set();
 		void owner
 			.then((verified) => {
-				if (ending) return closePending(verified);
+				if (ending) return closePort(verified);
 				if (!verified) return becomeLocal(true);
 				try {
 					connect(verified);
@@ -2455,17 +2492,18 @@ type PersistOp =
 	| 'keepCursor'
 	| 'forget'
 	| 'clear';
-const REFUSED: ToReplica = { t: 'refused' };
+// Explicit owners permit local use only after checking the grant, even across builds.
+const REFUSED: ToReplica = { t: 'refused', local: true };
 /** How often a tab and its owner check on each other; three silent intervals means gone. */
 const HEARTBEAT_MS = 5_000;
 const LOST = 'octane/data: the connection to the shared owner was lost';
 /**
- * What `sharedOwner` knows of each port it opened: the account, how to open
- * another, and how to hear that its worker could not load.
+ * The account for the opening handshake. Only `sharedOwner` can reopen
+ * the port or report that its worker could not load.
  */
 const opened = new WeakMap<
 	OwnerPort,
-	{ account: string; reopen(): OwnerPort | null; failed(then: () => void): void }
+	{ account: string; reopen?(): OwnerPort | null; failed?(then: () => void): void }
 >();
 /** How long a tab waits for its owner to confirm a sign-out before asking again. */
 const SIGN_OUT_RETRY_MS = 5_000;
@@ -2487,6 +2525,19 @@ let dataWorker: string = '/_octane/data-worker.js' satisfies typeof DATA_WORKER_
  */
 export function __setDataWorker(url: string): void {
 	dataWorker = url;
+}
+
+/**
+ * Bind the replica's end of an app-supplied connection to `account` for
+ * `createReplica`. The host authenticates the connection and routes each
+ * account's messages to its own port.
+ */
+export function createOwnerPort<T extends OwnerPort>(account: string, port: T): T {
+	const connection = opened.get(port);
+	if (!connection) opened.set(port, { account });
+	else if (connection.account !== account)
+		throw new Error('octane/data: use a new port for a different account');
+	return port;
 }
 
 /**
