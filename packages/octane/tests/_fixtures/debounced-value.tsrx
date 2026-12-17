@@ -1,6 +1,6 @@
 'use strong';
 
-import { Activity, Suspense, use, useDebouncedValue } from 'octane';
+import { Activity, Suspense, memo, use, useDebouncedValue } from 'octane';
 
 type Props = {
 	query: string;
@@ -15,10 +15,24 @@ export function Search({ query, delay = 100, skip, pending }: Props) @{
 	<output>{result}</output>
 }
 
-export function Panel(props: Props & { mode: 'hidden' | 'visible' }) @{
-	<Activity mode={props.mode}>
+const MemoSearch = memo(Search);
+
+export function Panel({ mode, ...props }: Props & { mode: 'hidden' | 'visible' }) @{
+	<Activity mode={mode}>
 		<Suspense fallback={<p>pending</p>}>
-			<Search {...props} />
+			<MemoSearch {...props} />
 		</Suspense>
 	</Activity>
+}
+
+function Results({ pending }: { pending: Promise<void> }) @{
+	use(pending);
+	<p>ready</p>
+}
+
+export function Page({ query, pending }: { query: string; pending: Promise<void> }) @{
+	<Suspense fallback={<i>loading</i>}>
+		<MemoSearch query={query} />
+		<Results pending={pending} />
+	</Suspense>
 }

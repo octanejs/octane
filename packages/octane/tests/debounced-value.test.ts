@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { flushSync, hydrateRoot } from 'octane';
+import { act, flushSync, hydrateRoot } from 'octane';
 import { renderToString } from 'octane/server';
-import { Panel, Search } from './_fixtures/debounced-value.tsrx';
+import { Page, Panel, Search } from './_fixtures/debounced-value.tsrx';
 import { mount } from './_helpers';
 import { loadCompiledFixtureSource, loadServerFixture } from './_server-fixture.js';
 
@@ -71,6 +71,9 @@ it('retains the last result but cancels the timer when a call is skipped or hidd
 	const next = { ...initial, query: 'b' };
 	const view = mount(Panel, initial);
 	try {
+		view.update(Panel, { ...initial, mode: 'hidden' });
+		view.update(Panel, initial);
+		expect(vi.getTimerCount()).toBe(0);
 		view.update(Panel, next);
 		view.update(Panel, { ...next, skip: true });
 		expect(view.find('output').textContent).toBe('off');
@@ -107,6 +110,24 @@ it.each([false, true])(
 		}
 	},
 );
+
+it('debounces the first change after a memoized search is revealed with its sibling', async () => {
+	const pending = Promise.resolve();
+	const view = mount(Page, { query: 'a', pending });
+	try {
+		expect(view.find('i').textContent).toBe('loading');
+		await act(async () => {});
+		advance(1000); // Allow the throttled reveal.
+		expect(view.find('p').textContent).toBe('ready');
+		expect(view.find('output').textContent).toBe('a');
+		view.update(Page, { query: 'b', pending });
+		expect(view.find('output').textContent).toBe('a');
+		advance(100);
+		expect(view.find('output').textContent).toBe('b');
+	} finally {
+		view.unmount();
+	}
+});
 
 it('adopts the immediate server result without a timer and debounces subsequent inputs', () => {
 	const server = loadServerFixture('packages/octane/tests/_fixtures/debounced-value.tsrx');

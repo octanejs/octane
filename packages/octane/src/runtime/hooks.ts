@@ -1000,7 +1000,8 @@ export function useLayoutEffect(
 	enqueueEffect(s, fn, d, LAYOUT);
 }
 
-type DebouncedBox<T> = { value: T; effectSlot: symbol };
+const UNSEEDED = /* @__PURE__ */ Symbol();
+type DebouncedBox<T> = { value: T | typeof UNSEEDED; effectSlot: symbol };
 
 /** Return the first value immediately, then the latest input after a quiet period. */
 export function useDebouncedValue<T extends DebouncedScalar>(
@@ -1011,33 +1012,36 @@ export function useDebouncedValue<T extends DebouncedScalar>(
 	if (!validDebounce(value, delayMs, slot, arguments.length))
 		throw new TypeError(formatClientError(380));
 	if (slot === undefined && slotStack.length === 0) missingSlot('useDebouncedValue');
-	const state = readStateHook<DebouncedBox<T> | undefined>(undefined, slot, false);
-	const box: typeof state.value = state.queue === null ? state.value : foldHookQueue(state, null);
+	const state = readStateHook<DebouncedBox<T>>(undefined, slot, false);
+	const box: DebouncedBox<T> =
+		state.queue === null
+			? (state.value ??= { value: UNSEEDED, effectSlot: Symbol() })
+			: foldHookQueue(state, null);
 	// Omitting a previously scheduled effect cancels it at commit, including
 	// when the input returns to the published value.
-	if (box === undefined || !Object.is(box.value, value))
-		stageDebounce(state, box?.effectSlot, value, delayMs);
-	return box === undefined ? value : box.value;
+	if (!Object.is(box.value, value)) stageDebounce(state, box, value, delayMs);
+	return box.value === UNSEEDED ? value : box.value;
 }
 
 // Keep commit closures off the stable-input path.
 function stageDebounce<T>(
-	state: StateSlot<DebouncedBox<T> | undefined>,
-	effectSlot: symbol | undefined,
+	state: StateSlot<DebouncedBox<T>>,
+	box: DebouncedBox<T>,
 	value: T,
 	delayMs: number,
 ): void {
-	if (effectSlot === undefined) {
-		// First use can suspend. Only an accepted render establishes the seed.
-		enqueueEffectEventCommitAction(() => {
-			state.value = { value, effectSlot: Symbol() };
-		});
-		return;
-	}
+	// Suspense reconnects layout work even when a memoized body skips reveal.
+	// A reconnected seed must stay a seed, not turn into a timer.
+	const seed = box.value === UNSEEDED;
+	const effectSlot = box.effectSlot;
 	if (!MUTATION_EFFECTS) installMutationEffectDrivers();
 	enqueueEffect(
 		effectSlot,
 		() => {
+			if (seed) {
+				box.value = value;
+				return;
+			}
 			const timer = setTimeout(() => state.setter({ value, effectSlot }), delayMs);
 			return () => clearTimeout(timer);
 		},
