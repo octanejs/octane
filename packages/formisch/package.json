@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/formisch",
-  "version": "0.0.45",
+  "version": "0.0.46",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -42,7 +42,7 @@
     "test:parity": "node ../../scripts/react-parity/formisch-check.mjs"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.39.0",
+    "octane": "workspace:^0.40.0",
     "valibot": "^1.4.1"
   },
   "devDependencies": {
