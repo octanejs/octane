@@ -3345,11 +3345,13 @@ class SuspenseRetry {
 			else this.ping();
 		};
 		this.subscriptions = [];
+		let stale = false;
 		for (const [source, version] of reads) {
 			this.subscriptions.push(source.subscribe(notify));
 			// A write during preparation or while this replay was displaced.
-			if (source.getVersion() !== version) return this.ping();
+			if (source.getVersion() !== version) stale = true;
 		}
+		if (stale) notify();
 	}
 
 	release(): void {

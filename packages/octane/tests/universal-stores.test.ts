@@ -354,32 +354,42 @@ it('retries the outer boundary if the inner fallback also suspends', async () =>
 	expect(read()).toBe('Ready');
 });
 
-it('keeps a store retry with its suspending companion state in a transition', async () => {
-	const { root, read } = objectRoot();
-	const pending = deferred<string>();
-	const after = deferred<string>();
-	onTestFinished(() => pending.resolve('Obsolete'));
-	onTestFinished(() => after.resolve('After'));
-	const store = createObjectStore(pending.promise);
-	let setLabel!: (label: Promise<string>) => void;
-	const register = (set: typeof setLabel) => {
-		setLabel = set;
-	};
-	root.render(
-		Mailbox as unknown as UniversalComponent<{ store: typeof store; register: typeof register }>,
-		{ store, register },
-	);
-	expect(read()).toBe('Before/Loading');
-	await act(() =>
-		startUniversalTransition(() => {
-			store.set(fulfilled('Ready'));
-			setLabel(after.promise);
-		}),
-	);
-	expect(read()).toBe('Before/Loading');
-	await act(() => after.resolve('After'));
-	expect(read()).toBe('After/Ready');
-});
+it.each([false, true])(
+	'keeps a store retry with its suspending companion state (displaced: %s)',
+	async (displaced) => {
+		const { root, read } = objectRoot();
+		const pending = deferred<string>();
+		const after = deferred<string>();
+		onTestFinished(() => pending.resolve('Obsolete'));
+		onTestFinished(() => after.resolve('After'));
+		const store = createObjectStore(pending.promise);
+		let setLabel!: (label: Promise<string>) => void;
+		const register = (set: typeof setLabel) => {
+			setLabel = set;
+		};
+		root.render(
+			Mailbox as unknown as UniversalComponent<{ store: typeof store; register: typeof register }>,
+			{ store, register },
+		);
+		expect(read()).toBe('Before/Loading');
+		if (displaced) {
+			// Restore the fallback after publication, while this batch is still active.
+			const attempt = root.prepare(Inbox as unknown as UniversalComponent<MessageProps>, {
+				store: null,
+			});
+			onTestFinished(storeBinding(store).subscribe(() => attempt.abort()));
+		}
+		await act(() =>
+			startUniversalTransition(() => {
+				store.set(fulfilled('Ready'));
+				setLabel(after.promise);
+			}),
+		);
+		expect(read()).toBe('Before/Loading');
+		await act(() => after.resolve('After'));
+		expect(read()).toBe('After/Ready');
+	},
+);
 
 it('waits for the action that replaces the suspended value', async () => {
 	const box = mailbox();
