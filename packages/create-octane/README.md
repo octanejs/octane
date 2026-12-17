@@ -77,6 +77,13 @@ writes what it loaded into the page, and the browser's store starts from that,
 so hydration loads nothing. Adding a book is a native form: it works before
 the page hydrates and without JavaScript, and through the store once it has.
 
+The starter keeps books in memory in `src/server/data.ts`, so a restart resets
+the list and multiple server processes do not share it. Use a shared database
+for persistent books. For deployments with more than one server process, also
+set the same `FORMS_SECRET` environment variable on every process (at least 16
+bytes of random text). This lets any process verify the signed native form
+tokens; it does not persist the reading list.
+
 <!-- scaffold:data -->
 
 ```
