@@ -57,24 +57,23 @@ Each component subscribes to the stores it reads, including in a condition or lo
 import { use } from 'octane';
 import { createStore } from 'octane/signals/client';
 
-const sales = createStore(0, (total, amount: number) => total + amount);
+const destination = createStore('London');
 
-export function Sales() {
-	const total = use(sales);
-	return <button onClick={() => sales.update(1)}>{total}</button>;
+export function Destination() {
+	const city = use(destination);
+	return <button onClick={() => destination.set('Kyoto')}>{city}</button>;
 }
 ```
 
-Without a reducer, `store.update(value)` replaces the value, including when
-the value is a function. With a reducer, each action runs synchronously against
-the latest pending value. Updates run in transitions by default. Wrap a write in
-`flushSync` when the DOM needs to reflect it immediately. For a controlled
-input, keep the text in local state or update it synchronously. Otherwise
-the input can revert to its previous value until the transition commits.
+`store.set(value)` replaces the value for all readers, including readers in
+other roots. It stores a function as a value rather than calling it as an
+updater. A consumer that only reads a store can accept `Store<T, never>`.
 
-Call `store.update` from an event or effect. Dispatch during client or server
-rendering, or from inside a reducer, throws `SignalWriteError`. A consumer
-that only reads a store can accept `Store<T, never>`.
+Call `store.set` from an event or effect. Writing during client or server
+rendering throws `SignalWriteError`. Writes run in transitions by default.
+Wrap a write in `flushSync` when the DOM needs to reflect it immediately.
+For a controlled input, keep the text in local state or update it synchronously.
+Otherwise the input can revert to its previous value until the transition commits.
 
 A host that renders outside Octane, such as a React tree, reads a store through
 `storeBinding(store)` from `octane/signals/renderer`. Its `getSnapshot` returns

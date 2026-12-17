@@ -45,16 +45,16 @@ it.each(['independent', 'passive'])('rechecks a waiting root on %s writes', asyn
 	onTestFinished(peer.unmount);
 	function update(revision: number) {
 		startTransition(() => {
-			source.update(revision);
+			source.set(revision);
 			view.root.render(App, { revision });
 		});
 	}
-	startTransition(() => other.update(1));
-	flushSync(() => other.update(2));
+	startTransition(() => other.set(1));
+	flushSync(() => other.set(2));
 	expect(peer.container.textContent).toBe('2');
 	await act(async () => update(1));
 	expect(view.container.textContent).toBe('0/0');
-	await act(async () => other.update(3));
+	await act(async () => other.set(3));
 	expect(peer.container.textContent).toBe('3');
 	if (mode === 'independent') expect(commits).toEqual(['0/0']);
 	else expect(commits).toEqual(['0/0', '2/2']);
@@ -89,7 +89,7 @@ it('keeps an early store write paired with state scheduled when the action finis
 	onTestFinished(() => gate.resolve());
 	await act(() =>
 		startTransition(async () => {
-			source.update(1);
+			source.set(1);
 			await gate.promise;
 			startTransition(() => setRevision(1));
 		}),
@@ -103,14 +103,14 @@ it('keeps an early store write paired with state scheduled when the action finis
 it('links a repeated pending write to its suspended companion', async () => {
 	const gate = deferred<void>();
 	const { source, commits, setRevision } = mountPair(gate.promise);
-	await act(async () => startTransition(() => source.update(1)));
+	await act(async () => startTransition(() => source.set(1)));
 	await act(async () =>
 		startTransition(() => {
-			source.update(1);
+			source.set(1);
 			setRevision(1);
 		}),
 	);
-	await act(async () => startTransition(() => source.update(3)));
+	await act(async () => startTransition(() => source.set(3)));
 	expect(commits).toEqual(['0/0']);
 	await act(() => gate.resolve());
 	expect(commits).toEqual(['0/0', '1/3']);
@@ -145,7 +145,7 @@ it.each(['sync', 'async'])('reveals matching parent and first read (%s)', async 
 	await act(async () =>
 		startTransition(() => {
 			show(1);
-			detail.update(1);
+			detail.set(1);
 			if (mode === 'async') return action.promise;
 		}),
 	);
@@ -168,7 +168,7 @@ function pendingReader(boundary: boolean) {
 		const value = use(store);
 		if (value === 1) use(gate.promise);
 		useLayoutEffect(() => {
-			begin = () => start(() => store.update(1));
+			begin = () => start(() => store.set(1));
 		}, []);
 		<p>{(pending ? 'waiting' : 'ready') + value}</p>
 	}
@@ -201,10 +201,10 @@ it.each([
 		expect(a.text()).toBe('waiting0');
 		expect(b.text()).toBe(mode === 'held' ? 'waiting0' : 'ready0');
 		await act(async () => {
-			if (mode === 'queued') b.store.update(3);
+			if (mode === 'queued') b.store.set(3);
 			startTransition(() => {
-				a.store.update(2);
-				b.store.update(2);
+				a.store.set(2);
+				b.store.set(2);
 			});
 		});
 		expect([a.text(), b.text()]).toEqual(['ready2', 'ready2']);
@@ -228,7 +228,7 @@ it('clears pending when only signals link a held store to a queued batch', async
 		useLayoutEffect(() => {
 			begin = () =>
 				start(() => {
-					store.update(1);
+					store.set(1);
 					revision$.set(1);
 				});
 		}, []);
@@ -271,7 +271,7 @@ it.each(['explicit', 'implicit'])(
 				startTransition(() => local(3));
 				start(() => {
 					local(2);
-					reader.store.update(2);
+					reader.store.set(2);
 					set(2);
 				});
 			}, []);
@@ -280,7 +280,7 @@ it.each(['explicit', 'implicit'])(
 		const peer = mount(Peer);
 		onTestFinished(peer.unmount);
 		const explicit = mode === 'explicit';
-		await act(() => (explicit ? reader.begin() : reader.store.update(1)));
+		await act(() => (explicit ? reader.begin() : reader.store.set(1)));
 		let link!: ReturnType<typeof mount>;
 		await act(async () => {
 			startTransition(() => {
@@ -315,7 +315,7 @@ it('retries both boundaries when a synchronous replacement also suspends', async
 		const [pending, start] = useTransition();
 		const n = use(store);
 		useLayoutEffect(() => {
-			begin = () => start(() => store.update(1));
+			begin = () => start(() => store.set(1));
 		}, []);
 		<div>
 			{pending ? 'waiting' : 'ready'}
@@ -331,7 +331,7 @@ it('retries both boundaries when a synchronous replacement also suspends', async
 	onTestFinished(view.unmount);
 	await act(() => begin());
 	expect(view.container.textContent).toBe('waiting00');
-	flushSync(() => store.update(2));
+	flushSync(() => store.set(2));
 	expect(view.container.textContent).toBe('waiting00');
 	await act(() => replacement.resolve());
 	expect(view.container.textContent).toBe('ready22');

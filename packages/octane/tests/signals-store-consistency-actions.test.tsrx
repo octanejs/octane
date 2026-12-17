@@ -41,8 +41,8 @@ it('reads one committed store and one updated store in the same component', asyn
 		<output>{pair}</output>
 	}
 	const view = render(App);
-	await transition(() => a.update(1));
-	await transition(() => b.update(1));
+	await transition(() => a.set(1));
+	await transition(() => b.set(1));
 	expect(view.container.textContent).toBe('0:1');
 	await act(() => gate.resolve());
 	expect(view.container.textContent).toBe('1:1');
@@ -50,7 +50,6 @@ it('reads one committed store and one updated store in the same component', asyn
 
 // Per ReactUseStoreConsistency-test.js:821,826,831.
 it.each([
-	// OCTANE DIVERGENCE: writes to one hook always commit together, like store writes.
 	['hooks', 'Home'],
 	['new boundary', 'Destination Loading'],
 	['revealed boundary', 'Home'],
@@ -69,7 +68,7 @@ it.each([
 		const [c, setC] = useState(0);
 		const [companion, setCompanion] = useState(0);
 		const [away, setAway] = useState(false);
-		const write = mode === 'hooks' ? setState : store.update;
+		const write = mode === 'hooks' ? setState : store.set;
 		const value = mode === 'hooks' ? state : use(store);
 		useLayoutEffect(() => {
 			start = () => setB(1);
@@ -118,19 +117,19 @@ it.each([
 });
 
 // Per ReactUseStoreConsistency-test.js:836.
-it('reduces a layout write from the newly committed value', async () => {
-	const store = createStore(0, (n, amount: number) => n + amount);
+it('schedules a layout write from the newly committed value', async () => {
+	const store = createStore(0);
 	const commits: number[] = [];
 	function Reader() @{
 		const value = use(store);
 		useLayoutEffect(() => {
 			commits.push(value);
-			if (value === 10) store.update(1);
+			if (value === 10) store.set(value + 1);
 		}, [value]);
 		<output>{String(value)}</output>
 	}
 	const view = render(Reader);
-	await transition(() => store.update(10));
+	await transition(() => store.set(10));
 	expect(commits).toEqual([0, 10, 11]);
 	expect(view.container.textContent).toBe('11');
 });
@@ -138,7 +137,7 @@ it('reduces a layout write from the newly committed value', async () => {
 // Per ReactUseStoreConsistency-test.js:852.
 // Suspend the second sibling to interrupt each pass without React's test scheduler.
 it('keeps siblings in sync across repeated invalidations of a suspended render', async () => {
-	const store = createStore(0, (n, amount: number) => n + amount);
+	const store = createStore(0);
 	const ready = deferred<void>();
 	const commits = new Set<string>();
 	function Reader({ block }: { block: boolean }) @{
@@ -155,8 +154,8 @@ it('keeps siblings in sync across repeated invalidations of a suspended render',
 		</>
 	}
 	const view = render(Pair);
-	for (let i = 0; i < 12; i++) {
-		await transition(() => store.update(1));
+	for (let i = 1; i <= 12; i++) {
+		await transition(() => store.set(i));
 		expect(view.container.textContent).toBe('0/0');
 	}
 	await act(() => ready.resolve());
@@ -175,8 +174,8 @@ it('commits a queued action result with both its subscribed and its unread store
 	async function action(_: number, next: number) {
 		if (next === 1) await first.promise;
 		else {
-			summary.update(next);
-			detail.update(next);
+			summary.set(next);
+			detail.set(next);
 			await second.promise;
 		}
 		return next;
@@ -216,7 +215,7 @@ it('holds a queued store write while its action result suspends', async () => {
 	let dispatch!: (next: number) => void, reveal!: () => void;
 	function action(_: number, next: number) {
 		if (next === 1) return first.promise;
-		store.update(next);
+		store.set(next);
 		return next;
 	}
 	function App() @{
@@ -274,10 +273,10 @@ it('reveals hidden hook state with its companion store after suspension', async 
 	const view = render(App);
 	flushSync(block);
 	expect(view.find('i').textContent).toBe('waiting');
-	await transition(() => store.update(1));
+	await transition(() => store.set(1));
 	await act(async () => {
 		advance();
-		store.update(2);
+		store.set(2);
 		gate.resolve();
 	});
 	expect(view.container.textContent).toBe('2/2');
@@ -299,7 +298,7 @@ it('subscribes both siblings even when the second shares a cached result', async
 	}
 	const view = render(Pair);
 	expect(view.container.textContent).toBe('0/0');
-	await act(() => store.update(1));
+	await act(() => store.set(1));
 	expect(view.container.textContent).toBe('1/1');
 	expect(compute.mock.calls).toEqual([[0], [1]]);
 });
@@ -314,7 +313,7 @@ it('reveals the last revision while a transition started by its layout effect wa
 		function advance(n: number) {
 			startTransition(() => {
 				setSummary(n);
-				detail.update(n);
+				detail.set(n);
 			});
 		}
 		useLayoutEffect(() => {
@@ -352,16 +351,16 @@ it('retains undefined and null for an urgent first read after linking pending wr
 		const [both, setBoth] = useState(false);
 		useLayoutEffect(() => {
 			writeFirst = () => {
-				first.update(1);
+				first.set(1);
 				setA(true);
 			};
 			writeSecond = () => {
-				second.update(2);
+				second.set(2);
 				setB(true);
 			};
 			writeBoth = () => {
-				first.update(3);
-				second.update(3);
+				first.set(3);
+				second.set(3);
 				setBoth(true);
 			};
 		}, []);
@@ -398,7 +397,7 @@ it('never reveals half a pair when an action restores the hidden value', async (
 		useLayoutEffect(() => {
 			write = (v) => {
 				set(v);
-				store.update(v);
+				store.set(v);
 			};
 			commits.add(pair);
 		}, [pair]);
@@ -455,7 +454,7 @@ it('publishes urgent state with its store when flushSync also drains a transitio
 		const [slow, setSlow] = useState(0);
 		const text = urgent + '/' + slow + '/' + use(store);
 		function write() {
-			store.update(1);
+			store.set(1);
 			setUrgent(1);
 			startTransition(() => setSlow(1));
 		}
@@ -493,7 +492,7 @@ it.each(['owner', 'child'])(
 			function click() {
 				setShow(true);
 				startTransition(() => add((n) => n + 1));
-				count.update(1);
+				count.set(1);
 			}
 			if (base === 1 && value === 1) use(ready.promise);
 			useLayoutEffect(() => {
@@ -530,7 +529,7 @@ it.each([false, true])(
 		function App() @{
 			const [result, dispatch, pending] = useActionState(async () => {
 				await gate.promise;
-				if (writes) store.update(1);
+				if (writes) store.set(1);
 				return 1;
 			}, 0);
 			if (result === 1) use(resource.promise);
