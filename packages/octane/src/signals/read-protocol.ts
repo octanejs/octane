@@ -129,6 +129,8 @@ export interface NativeReadSubscription {
 }
 
 export interface NativeReadSource {
+	/** The underlying scoped node, when this channel has a single one. */
+	readonly node?: ScopedNode | null;
 	/**
 	 * A conservative invalidation revision. Reading it must not evaluate user
 	 * computations. A historical source reports its lease revision independently

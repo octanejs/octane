@@ -3,6 +3,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { createRoot, startTransition, use, useLayoutEffect, useState } from 'octane';
 import { createStore, type Store } from 'octane/signals/client';
 import { storeBinding } from 'octane/signals/renderer';
+import { startTransition as startUniversalTransition } from 'octane/universal/native';
 import { act, collectGarbage, mount } from './_helpers';
 import { deferred } from './_fixtures/signals-async-controls.js';
 
@@ -10,6 +11,28 @@ function Peer({ pending }: { pending?: Promise<void> }) @{
 	if (pending) use(pending);
 	<div>{pending ? 'done' : 'ready'}</div>
 }
+
+it('only retains observed writes while a Universal action waits', async () => {
+	const gate = deferred<void>();
+	onTestFinished(() => gate.resolve());
+	const seen: number[] = [];
+	let ref!: WeakRef<object>;
+	startUniversalTransition(() => {
+		const value = {};
+		ref = new WeakRef(value);
+		createStore<object | null>(null).set(value);
+		const observed = createStore(1);
+		observed.set(2);
+		const binding = storeBinding(observed);
+		binding.subscribe(() => seen.push(binding.getSnapshot()));
+		return gate.promise;
+	});
+	await collectGarbage();
+	expect(ref.deref()).toBeUndefined();
+	expect(seen).toEqual([]);
+	await act(() => gate.resolve());
+	expect(seen).toEqual([2]);
+});
 
 // A second write to shared links otherwise unread stores to this suspended render.
 async function holdTransition() {

@@ -60,9 +60,10 @@ import type {
 	TransitionActionBatch,
 } from './types.js';
 import { HOST_BODY, installHydrationDriver, ROOT_RENDER_ROLLBACK } from './drivers.js';
-import { ELEMENT_DESCRIPTORS, FOR_SLOTS_USED, STORE_HYDRATION_USED } from '../capability-flags.js';
+import { ELEMENT_DESCRIPTORS, FOR_SLOTS_USED } from '../capability-flags.js';
+import { STORE_HYDRATION_USED } from '../signals/signal-flags.js';
 import { heldSlot } from '../signals/transition-state.js';
-import { STORE_SCOPE } from '../store.js';
+import { isStoreOwner } from '../store.js';
 import { rootTransitionBatch, raiseHeldTransitionBatch } from './transitions.js';
 import { renderBlock } from './signal-owners.js';
 import { enqueueEffectEventCommitAction } from './block.js';
@@ -1803,7 +1804,7 @@ function holdStoreBatch(
 			if (!node) return false;
 			const id = state.ids.get(node);
 			if (id !== undefined) return state.pending.has(id);
-			if (node.owner.seedable || node.owner.scopeKey !== STORE_SCOPE) return false;
+			if (!isStoreOwner(node.owner)) return false;
 			for (const key of state.pending.keys()) if (!state.bound.has(key)) return true;
 			return false;
 		});

@@ -51,6 +51,9 @@ values for offline use, and can share one owner across tabs.
 Import `createStore` from `octane/signals/client` and read it with `use` from
 `octane`. The server compiler redirects the factory to `octane/signals/server`.
 Use that entry directly in uncompiled server code.
+For Universal renderers with `signal-bindings`, the compiler redirects the same
+import to `octane/signals/universal`. DOM and Universal components can read the
+same store instance with `use(store)`.
 Each component subscribes to the stores it reads, including in a condition or loop.
 
 ```tsx

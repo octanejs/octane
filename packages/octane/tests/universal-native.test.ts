@@ -3,6 +3,7 @@
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
+import { createStore, type Store } from 'octane/signals/universal';
 import { describe, expect, it } from 'vitest';
 import {
 	createUniversalStyleRegistry,
@@ -51,7 +52,9 @@ function node(id: string, value: unknown): UniversalRenderable {
 }
 
 function values(container: ObjectHostContainer): Readonly<Record<string, unknown>> {
-	return Object.fromEntries(container.children.map((child) => [child.props.id, child.props.value]));
+	return Object.fromEntries(
+		container.children.map((child) => [child.props['id'], child.props['value']]),
+	);
 }
 
 function objectRoot(options?: UniversalRootOptions<ObjectHostContainer>) {
@@ -94,6 +97,32 @@ async function settle(): Promise<void> {
 }
 
 describe('host-neutral universal entry', () => {
+	it('tracks and guards the first store created inside a native component', async () => {
+		const { root, container } = objectRoot();
+		let counter!: Store<number>;
+		let error: unknown;
+		const Reader = defineUniversalComponent(RENDERER, () => {
+			[counter] = useState(() => createStore(1));
+			const count = use(counter);
+			try {
+				counter.set(0);
+			} catch (cause) {
+				error = cause;
+			}
+			return node('count', count);
+		});
+		try {
+			root.render(Reader, {});
+			expect(error).toMatchObject({ name: 'SignalWriteError' });
+			expect(values(container)).toEqual({ count: 1 });
+			counter.set(2);
+			await settle();
+			expect(values(container)).toEqual({ count: 2 });
+		} finally {
+			root.unmount();
+		}
+	});
+
 	it('replaces module CSS without browser globals and ignores stale disposers', () => {
 		const calls: unknown[] = [];
 		const register = createUniversalStyleRegistry((id, sheets) => calls.push([id, sheets]));
@@ -134,12 +163,12 @@ describe('host-neutral universal entry', () => {
 
 		expect('Provider' in Theme).toBe(false);
 		root.render(DefaultValue, undefined);
-		expect(container.children[0].props.theme).toBe('default');
+		expect(container.children[0].props['theme']).toBe('default');
 
 		root.render(ProvidedValue, { theme: 'dark' });
-		expect(container.children[0].props.theme).toBe('dark');
+		expect(container.children[0].props['theme']).toBe('dark');
 		root.render(ProvidedValue, { theme: 'light' });
-		expect(container.children[0].props.theme).toBe('light');
+		expect(container.children[0].props['theme']).toBe('light');
 
 		root.unmount();
 		expect(container.children).toEqual([]);
@@ -285,14 +314,18 @@ globalThis.renderedValue = container.children[0].props.value;
 		]);
 	});
 
-	it('bundles the public native entry without DOM or React runtime modules', async () => {
+	it.each([false, true])('keeps native bundles DOM-free (stores: %s)', async (stores) => {
 		const result = await build({
 			stdin: {
-				contents: "export * from 'octane/universal/native';",
+				contents:
+					"export * from 'octane/universal/native';" +
+					(stores ? "export { createStore } from 'octane/signals/universal';" : ''),
 				resolveDir: resolve(import.meta.dirname, '..'),
 				sourcefile: 'native-consumer.ts',
 			},
 			bundle: true,
+			// The development error catalogue includes prose about document hydration.
+			define: stores ? { 'process.env.NODE_ENV': '"production"' } : {},
 			format: 'esm',
 			metafile: true,
 			minify: true,
@@ -404,11 +437,11 @@ globalThis.renderedValue = container.children[0].props.value;
 		});
 
 		root.render(Counter, undefined);
-		expect(container.children[0].props.theme).toBe(0);
+		expect(container.children[0].props['theme']).toBe(0);
 		update(1);
 		expect(scheduled).toHaveLength(1);
 		scheduled.shift()!();
-		expect(container.children[0].props.theme).toBe(1);
+		expect(container.children[0].props['theme']).toBe(1);
 
 		const actionContainer = native.createObjectContainer(RENDERER);
 		const actionRoot = native.createUniversalRoot(actionContainer, driver, {
@@ -440,7 +473,7 @@ globalThis.renderedValue = container.children[0].props.value;
 			}
 		}
 		expect(thrown).toEqual(['action-fault']);
-		expect(actionContainer.children[0].props.theme).toBe(0);
+		expect(actionContainer.children[0].props['theme']).toBe(0);
 
 		root.unmount();
 		actionRoot.unmount();
@@ -480,7 +513,7 @@ describe('universal useActionState', () => {
 			[0, 1],
 			[1, 10],
 		]);
-		expect(values(container).pending).toBe(true);
+		expect(values(container)['pending']).toBe(true);
 
 		gates[1].resolve();
 		await settle();

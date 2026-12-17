@@ -1,9 +1,15 @@
 /** Universal twin selected by the universal compiler for octane/signals/client. */
 export * from './index.js';
 import { formatClientError } from '../error-codes.client.generated.js';
+import type { Store } from '../store.js';
+import { storeFactory } from './store-factory.js';
+import { startTransition } from '../universal-core.js';
 import { createLocalScope } from './engine.js';
 import { getUniversalLocalHook } from './local-hook.js';
 import type { OwnerScope, WritableSignal } from './types.js';
+
+export type { Store };
+export const createStore = /* @__PURE__ */ storeFactory(startTransition);
 
 interface LocalSignalCell<T> {
 	scope: OwnerScope;
