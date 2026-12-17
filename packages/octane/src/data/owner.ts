@@ -20,12 +20,15 @@
  *   owner aborts its own transport's once the last replica waiting has. Each
  *   preview the transport sends reaches every replica waiting, and one that
  *   joins later starts from the newest.
- * - Equal reads in flight at once are one request, except that a replica
- *   asking again for a read it asked for before, to reload it, never joins a
- *   request that may predate the change it reloads for. The newest read
+ * - Equal reads in flight at once are one request, except that no replica
+ *   joins one that started before a write the owner has since heard was
+ *   applied, and a replica asking again for a read it asked for before, to
+ *   reload it, joins none, since any may predate the change it reloads for.
+ *   A replica already waiting on such a request keeps it. The newest read
  *   started for a key replaces the value of each replica that holds it and is
- *   not loading it itself; an older one finishing later does not, and its value
- *   is never saved over the newer one's.
+ *   not loading it itself, unless it started before a write that replica knows
+ *   was applied and that affects the read; an older one finishing later does
+ *   not, and its value is never saved over the newer one's.
  * - A read's value crosses to a tab once. Where the tab's validator returns the
  *   value it was given, the owner saves its own copy of it and the tab sends
  *   none back.
@@ -60,6 +63,7 @@ import {
 	DataRetiredError,
 	entryKey,
 	internals,
+	selections,
 	requestTimes,
 	ownerValidated,
 	UnsentError,
@@ -191,7 +195,10 @@ type ToReplica =
 			readonly t: 'reply';
 			readonly id: number;
 			readonly reply: DataReply;
-			/** When a read's request started; a write's reply and an owner from an older build leave it out. */
+			/**
+			 * When a read's request started, or the owner heard a write's reply: later than every
+			 * request started before it. An owner from an older build leaves it out.
+			 */
 			readonly at?: number;
 			/** The owner kept the value: a tab that validates it unchanged saves it without sending it back. */
 			readonly kept?: boolean;
@@ -238,6 +245,8 @@ type ToReplica =
 			readonly t: 'outcome';
 			readonly op: string;
 			readonly reply: DataReply | null;
+			/** When the owner heard it, as for the reply itself. */
+			readonly at?: number;
 			readonly validated?: boolean;
 	  }
 	| {
@@ -466,18 +475,23 @@ export function createDataOwner(options: {
 	};
 	/** The replicas of the signed-in account. A replica of a retired one is never served again. */
 	const replicas = new Set<OwnerPort>();
-	/** Reads in flight, by wire key, so equal reads share one request. */
+	/**
+	 * Reads in flight, by wire key, so equal reads share one request. Emptied whenever the owner
+	 * hears a write was applied, before any tab does: these requests may predate it, and a tab
+	 * that knows of the write must not be answered by one.
+	 */
 	const reading = new Map<string, Promise<DataReply>>();
 	const upstreams = new Map<string, Upstream>();
 	const asked = new WeakMap<Promise<DataReply>, Asking>();
 	/** The requests that have not ended, where a replica letting go of one finds it. */
 	const flying = new Set<Asking>();
 	/**
-	 * When the last read or erase started: each starts later than every one before it, so they
-	 * have an order, by a fraction of a millisecond in a burst, so a tab can compare it with its
-	 * own clock.
+	 * When the last read or erase started, or the last write's reply came: each is later than
+	 * every one before it, so they have an order, by a fraction of a millisecond in a burst, so a
+	 * tab can compare it with its own clock.
 	 */
 	let lastStart = 0;
+	const tick = () => (lastStart = Math.max(lastStart + 2 ** -10, hostDateNow()));
 	/** The newest read started for each wire key: only its value is told to the others. */
 	const newest = new Map<string, Promise<DataReply>>();
 	/** Receipts looked up, by wire key, so every tab settles a write by the same answer. */
@@ -1040,11 +1054,14 @@ export function createDataOwner(options: {
 			if (serving !== grant) return;
 			transport(payload, new AbortController().signal).then(
 				async (raw) => {
+					// Before the reply is validated: a read that starts meanwhile already includes the write.
+					const at = tick();
 					const reply = await checkWrite(payload.name, raw);
 					if (serving !== grant) return;
+					if (reply.ok) reading.clear();
 					const checked = validated.has(reply);
-					post(from, { t: 'reply', id, reply, validated: checked });
-					if (serving === grant) others(from, { t: 'outcome', op, reply, validated: checked });
+					post(from, { t: 'reply', id, reply, at, validated: checked });
+					if (serving === grant) others(from, { t: 'outcome', op, reply, at, validated: checked });
 				},
 				(error) => {
 					if (serving !== grant) return;
@@ -1059,7 +1076,7 @@ export function createDataOwner(options: {
 		const key = `${payload.kind}\n${cacheKey}`;
 		let shared = sharedRead(key, message);
 		if (!shared) {
-			const at = (lastStart = Math.max(lastStart + 2 ** -10, hostDateNow()));
+			const at = tick();
 			const asking: Asking = {
 				cacheKey,
 				at,
@@ -1116,9 +1133,7 @@ export function createDataOwner(options: {
 			if (receipt) {
 				receipts.set(key, started);
 				// An answer that is not an outcome is asked for again; the oldest outcomes are forgotten.
-				started.then((reply) => {
-					if (!reply.ok) forget();
-				}, forget);
+				started.then((reply) => (reply.ok ? reading.clear() : forget()), forget);
 				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
 			}
 			if (payload.kind === 'read') {
@@ -1387,7 +1402,10 @@ export function createDataOwner(options: {
 					// A save can outlive the port, but never the grant it came from.
 					if (erasing) void erasing.then(() => serving === current && persist(port, message));
 					else persist(port, message);
-				} else if (message.t !== 'hello') others(port, message);
+				} else if (message.t !== 'hello') {
+					if (message.t === 'settle' && message.confirmed) reading.clear();
+					others(port, message);
+				}
 			};
 			port.addEventListener('message', ({ data }) => {
 				if (closed.has(port)) return;
@@ -2108,13 +2126,13 @@ export function createReplica(
 	const identity = contractIdentity(contracts);
 
 	/** Show another replica's write, once its input validates here. */
-	async function follow(op: string, name: string, raw: unknown) {
+	async function follow(op: string, name: string, raw: unknown, madeSeq: number) {
 		const write = byName.get(name);
 		if (!write || store.retired) return;
 		const input = await parse(write.input, raw);
 		if (store.retired) return;
 		followed.add(op);
-		inner.follow(inner.operationFor(op, write, input, raw, 'pending'));
+		inner.follow(inner.operationFor(op, write, input, raw, 'pending', madeSeq));
 	}
 	/** Followed writes in order, so an outcome never overtakes its write. */
 	let following: Promise<unknown> = Promise.resolve();
@@ -2166,13 +2184,40 @@ export function createReplica(
 		offer(entry);
 	});
 
+	/**
+	 * When the last write to affect each tag or entity name was applied, as far as this tab
+	 * knows: by the owner's clock where its reply came through it. Bounded as `askedFor` is,
+	 * since only a request still in flight is ever compared with it.
+	 */
+	const applied = new Map<string, number>();
+	inner.onConfirm((tags, reply) => {
+		const at = (reply && requestTimes.get(reply)) ?? hostDateNow() + 1;
+		for (const tag of tags) {
+			const latest = Math.max(applied.get(tag) ?? 0, at);
+			applied.delete(tag);
+			applied.set(tag, latest);
+			if (applied.size > 512) applied.delete(applied.keys().next().value!);
+		}
+	});
+	/**
+	 * Whether `value`, read by a request that started at `at`, may lack a write that affects it.
+	 * A value this tab already holds as current answers that itself: the write would have marked
+	 * it stale. A read it had not opened by then, or restored marked stale, does not.
+	 */
+	const outdated = (entry: Entry, value: unknown, at: number) =>
+		(!entry.hasBase || entry.stale) &&
+		[...entry.tags, ...selections(entry.read, value).map(({ entity }) => entity.name)].some(
+			(tag) => at < (applied.get(tag) ?? 0),
+		);
+
 	/** When the request that read what a read holds started, which orders it among tabs' copies. */
 	const readAt = (entry: Entry) => entry.requestedAt ?? entry.fetchedAt;
 
 	/**
 	 * Take a value another replica holds, if it was read later than the one held
 	 * here and than this tab last found it outdated, such as by a write it
-	 * confirmed, which it keeps showing; offer this one back if it was read later.
+	 * confirmed, which it keeps showing, or that it opened the read after; offer
+	 * this one back if it was read later.
 	 */
 	async function offered({ name, input, value, at, validated }: Offer) {
 		const key = entryKey(name, input);
@@ -2193,7 +2238,7 @@ export function createReplica(
 			}
 		}
 		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry) return;
-		if (at <= readAt(entry) || at < entry.invalidatedAt) return;
+		if (at <= readAt(entry) || at < entry.invalidatedAt || outdated(entry, parsed, at)) return;
 		const reload = new Set<Entry>();
 		// Saved as of when it loaded, so the owner orders it after an erase or a newer value.
 		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), at);
@@ -2203,7 +2248,8 @@ export function createReplica(
 	/**
 	 * Take a value another replica loaded, for a read held here and not loading,
 	 * unless what is held was read by a request that started later, or this tab
-	 * found the read outdated after this one started.
+	 * found the read outdated after this one started, or opened it after a write
+	 * that this one may lack.
 	 */
 	async function value(
 		name: string,
@@ -2227,6 +2273,7 @@ export function createReplica(
 		// Another value or offer may have landed while this one was validated.
 		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry || older())
 			return;
+		if (outdated(entry, parsed, at)) return;
 		const reload = new Set<Entry>();
 		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
 		inner.finish(reload, [entry], entry.names);
@@ -2310,11 +2357,16 @@ export function createReplica(
 				case 'offer':
 					void offered(message);
 					break;
-				case 'write':
-					inOrder(() => follow(message.op, message.name, message.raw));
+				case 'write': {
+					// Dated now: this tab can confirm a removal while the input validates.
+					const madeSeq = inner.sequence();
+					inOrder(() => follow(message.op, message.name, message.raw, madeSeq));
 					break;
+				}
 				case 'outcome':
 					if (message.validated) trust(message.reply);
+					if (message.reply && message.at !== undefined)
+						requestTimes.set(message.reply, message.at);
 					inOrder(() => outcome(message.op, message.reply));
 					break;
 				case 'settle':

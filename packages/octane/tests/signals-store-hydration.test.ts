@@ -112,9 +112,11 @@ function hydratePair(
 	const gate = { pending: true, promise: wait.promise };
 	const container = document.createElement('div');
 	let select!: () => void;
+	let mark!: () => void;
 	let start!: typeof startTransition;
-	const ready = (choose: () => void, begin: typeof startTransition) => {
+	const ready = (choose: () => void, begin: typeof startTransition, markSibling: () => void) => {
 		select = choose;
+		mark = markSibling;
 		start = begin;
 	};
 	const props = {
@@ -144,6 +146,7 @@ function hydratePair(
 		store,
 		detail: second ?? store,
 		updateSibling: () => (kind === 'state' ? select() : store.set('B')),
+		markSibling: () => mark(),
 		start: (fn: () => void) => start(fn),
 		errors,
 		values: () => hosts().map((node) => node.textContent),
@@ -254,6 +257,36 @@ it.each(['first', 'bound', 'early'] as const)(
 		pair.check('-', 'A');
 		await act(pair.release);
 		pair.check('B', 'B');
+		expect(pair.errors).toEqual([]);
+	},
+);
+
+// https://github.com/react/react/blob/98a58fcec8d1e75fe6af046611fd25bd640180aa/packages/react-dom/src/__tests__/ReactDOMStore-test.js#L970-L1001
+it.each([false, true])(
+	'uses the visible server value on an urgent first read (write before hydration: %s)',
+	async (priorWrite) => {
+		const store = client.makeStore();
+		if (priorWrite) await act(() => store.set('B'));
+		const pair = hydratePair(true, 'state', { reveal: 'first', store });
+		onTestFinished(() => pair.root.unmount());
+		await act(() => {});
+		pair.check('-', 'A');
+		const sibling = pair.container.querySelector('output')!;
+		const latest = priorWrite ? 'C' : 'B';
+		await act(() => {
+			if (!priorWrite) return store.set(latest);
+			startTransition(() => {
+				store.set(latest);
+				pair.markSibling();
+			});
+		});
+		pair.check('-', 'A');
+		await act(() => flushSync(pair.updateSibling));
+		pair.check('A', 'A');
+		expect(sibling.getAttribute('data-marked')).toBe('false');
+		await act(pair.release);
+		pair.check(latest, latest);
+		expect(sibling.getAttribute('data-marked')).toBe(String(priorWrite));
 		expect(pair.errors).toEqual([]);
 	},
 );
