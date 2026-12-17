@@ -1709,6 +1709,7 @@ interface RenderAttempt {
 	hasCompactLists: boolean;
 	replayEntries: readonly SuspendedMemoEntry[];
 	retryThenables: Set<PromiseLike<unknown>>;
+	retryStores?: Map<NativeReadSource, number>;
 	nextUniversalId: number;
 	implicitSlot: number;
 	transitionBatches: ReadonlySet<UniversalTransitionBatch>;
@@ -1832,6 +1833,7 @@ interface SuspendedMemoReplay {
 	asyncWorkQueued: boolean;
 	// A displaced replay can miss its settlement; reviving it resubscribes.
 	readonly wakeables: readonly PromiseLike<unknown>[];
+	readonly retryStores: Map<NativeReadSource, number> | undefined;
 	listener?: SuspenseRetry;
 }
 
@@ -1887,6 +1889,7 @@ type AppliedUniversalHookUpdates = KernelAppliedUniversalHookUpdates<UniversalTr
 interface UniversalTransitionBatch extends StoreAction {
 	readonly updates: Map<UniversalOwnerRecord, Map<unknown, UniversalTransitionUpdate>>;
 	readonly roots: Set<UniversalRootImpl<any, any>>;
+	storeRetries?: Map<UniversalRootImpl<any, any>, () => void>;
 	pendingActions: number;
 	pendingSignals: number;
 	closed: boolean;
@@ -2080,6 +2083,7 @@ class UniversalSuspendedAttemptImpl implements UniversalSuspendedAttempt {
 		readonly transitionBatches: ReadonlySet<UniversalTransitionBatch>,
 		readonly transitionRender: boolean,
 		readonly bridgeContextReads: ReadonlyMap<UniversalContext<any>, unknown> | null,
+		readonly retryStores: Map<NativeReadSource, number> | undefined,
 	) {}
 
 	readonly listener = new SuspenseRetry(() => this.root.finishSuspension(this, true));
@@ -3322,16 +3326,51 @@ function releaseNativeReads(state: NativeReadState): void {
 	state.subscriptions.clear();
 }
 
-// A pending thenable may outlive the entire tree. Detach its ping on
-// wake, displacement or abort so it doesn't retain the abandoned attempt.
+// A pending thenable may outlive the entire tree. It holds only the ping,
+// detached together with the store listeners on wake, displacement or abort.
 class SuspenseRetry {
+	private subscriptions?: NativeReadSubscription[];
 	readonly ping = () => this.retry?.();
 
 	constructor(private retry: (() => void) | null) {}
 
+	listen(
+		root: UniversalRootImpl<any, any>,
+		reads: Map<NativeReadSource, number> | undefined,
+	): void {
+		if (!STORE_USED || !reads) return;
+		const notify = () => {
+			const batch = ACTIVE_UNIVERSAL_TRANSITION_BATCH;
+			if (batch) (batch.storeRetries ??= new Map()).set(root, this.ping);
+			else this.ping();
+		};
+		this.subscriptions = [];
+		for (const [source, version] of reads) {
+			this.subscriptions.push(source.subscribe(notify));
+			// A write during preparation or while this replay was displaced.
+			if (source.getVersion() !== version) return this.ping();
+		}
+	}
+
 	release(): void {
 		this.retry = null;
+		if (!STORE_USED || !this.subscriptions) return;
+		for (const stop of this.subscriptions) stop();
+		this.subscriptions.length = 0;
 	}
+}
+
+// A suspended arm never installs its layout subscriptions. Keep just its
+// store reads, not the discarded component drafts.
+function collectSuspendedStores(attempt: RenderAttempt, owner: DraftOwner): void {
+	if (owner.nativeReads !== null) {
+		for (const [source, version] of owner.nativeReads) {
+			if (!source.node || !isStoreOwner(source.node.owner)) continue;
+			const reads = (attempt.retryStores ??= new Map());
+			if (!reads.has(source)) reads.set(source, version);
+		}
+	}
+	for (const child of owner.children) collectSuspendedStores(attempt, child);
 }
 
 function trackNativeReads(owner: DraftOwner): void {
@@ -4373,6 +4412,7 @@ function catchTryBoundary(
 	// IDs the abandoned arm allocated stay available to the arm that commits.
 	attempt.nextUniversalId = checkpoint;
 	if (error instanceof UniversalSuspense) {
+		if (STORE_USED) collectSuspendedStores(attempt, owner);
 		const retained = retainCommittedTryArm(owner);
 		if (retained !== null) {
 			if (attempt.transitionRender) throw error;
@@ -4423,7 +4463,10 @@ function catchHiddenActivity(
 	attempt.nextUniversalId = checkpoint;
 	// Routed renderer-region suspensions already installed a settlement
 	// callback; render-origin suspensions use the ordinary local replay.
-	if (owner.boundaryThenable === null) attempt.retryThenables.add(error.thenable);
+	if (owner.boundaryThenable === null) {
+		if (STORE_USED) collectSuspendedStores(attempt, owner);
+		attempt.retryThenables.add(error.thenable);
+	}
 	return retainCommittedActivity(owner);
 }
 
@@ -7330,6 +7373,14 @@ function promoteUniversalTransitionBatch(batch: UniversalTransitionBatch): void 
 	// staging index until every root settles would unnecessarily keep owners and
 	// updater closures from already-committed roots alive.
 	batch.updates.clear();
+	// A root already rendering companion state retries its suspended readers
+	// in that render. An urgent ping would reveal the store ahead of it.
+	if (STORE_USED && batch.storeRetries) {
+		for (const [root, retry] of batch.storeRetries) {
+			if (!scheduledRoots.has(root)) retry();
+		}
+		batch.storeRetries.clear();
+	}
 	for (const root of [...batch.roots]) {
 		// A root whose root.render request holds the batch releases it when that
 		// request commits, is superseded or unmounts.
@@ -11353,6 +11404,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	private awaitReplay(replay: SuspendedMemoReplay): void {
 		this.awaitingReplay = replay;
 		const listener = (replay.listener = new SuspenseRetry(() => this.queueReplay(replay)));
+		listener.listen(this, replay.retryStores);
 		for (const wakeable of replay.wakeables) resumeOnSettle(wakeable, listener.ping);
 	}
 
@@ -11361,9 +11413,11 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		entries: readonly SuspendedMemoEntry[],
 		component: UniversalComponent<any>,
 		props: any,
+		retryStores: Map<NativeReadSource, number> | undefined,
 	): void {
 		this.stopAwaitingReplay();
 		this.awaitReplay({
+			retryStores,
 			entries,
 			component,
 			props,
@@ -11384,6 +11438,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		transitionBatches: ReadonlySet<UniversalTransitionBatch>,
 		transitionRender: boolean,
 		bridgeContextReads: ReadonlyMap<UniversalContext<any>, unknown> | null,
+		retryStores: Map<NativeReadSource, number> | undefined,
 	): UniversalSuspendedAttemptImpl {
 		const attempt = new UniversalSuspendedAttemptImpl(
 			this,
@@ -11394,8 +11449,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			transitionBatches,
 			transitionRender,
 			bridgeContextReads,
+			retryStores,
 		);
 		this.suspended = attempt;
+		attempt.listener.listen(this, retryStores);
 		resumeOnSettle(thenable, attempt.listener.ping);
 		if (!transitionRender && this.bridge !== null) {
 			this.urgentBoundarySuspension = attempt;
@@ -11457,6 +11514,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			active: true,
 			asyncWorkQueued: false,
 			wakeables: [attempt.thenable],
+			retryStores: attempt.retryStores,
 		});
 	}
 
@@ -12159,6 +12217,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			// retained subtrees cannot produce replay paths a full retry (which
 			// drafts everything) would resolve identically. Retry cold instead.
 			const suspendedMemos = attempt.retainedCount !== 0 ? [] : collectSuspendedMemos(attempt);
+			if (STORE_USED && error instanceof UniversalSuspense)
+				collectSuspendedStores(attempt, attempt.owner);
 			this.discardDraftOwners(attempt.owners);
 			if (error instanceof UniversalSuspense) {
 				return this.suspend(
@@ -12169,6 +12229,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					attempt.transitionBatches,
 					attempt.transitionRender,
 					attempt.bridgeContextReads,
+					attempt.retryStores,
 				);
 			}
 			throw error;
@@ -14704,7 +14765,13 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				this.urgentBoundarySuspension = null;
 				if (!scoped) this.bridgeContextReads = attempt.bridgeContextReads;
 				if (retryThenables.length > 0) {
-					this.publishLocalReplay(retryThenables, retryMemos, component, props);
+					this.publishLocalReplay(
+						retryThenables,
+						retryMemos,
+						component,
+						props,
+						attempt.retryStores,
+					);
 				}
 				this.nextId = nextId;
 				this.nextLogicalRangeId = nextLogicalRangeId;

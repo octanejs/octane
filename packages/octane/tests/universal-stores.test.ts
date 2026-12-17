@@ -8,13 +8,21 @@ import {
 	createObjectContainer,
 	createObjectDriver,
 	createUniversalRoot,
+	defineUniversalComponent,
+	universalTry,
+	use as useUniversal,
 	startTransition as startUniversalTransition,
 	type UniversalComponent,
 } from 'octane/universal';
-import { act, mount } from './_helpers';
+import { act, collectGarbage, mount } from './_helpers';
 import { deferred } from './_fixtures/signals-async-controls.js';
 import {
 	createStore as createObjectStore,
+	Inbox,
+	Mailbox,
+	Message,
+	Nested,
+	type MessageProps,
 	ObjectReader,
 } from './_fixtures/universal-stores.object.tsrx';
 
@@ -228,3 +236,192 @@ describe.each([
 		expect(second.read()).toBe('2');
 	});
 });
+
+// Suspended reader ports from react/react#38728:
+// https://github.com/react/react/blob/98a58fcec8d1e75fe6af046611fd25bd640180aa/packages/react-reconciler/src/__tests__/ReactUseStore-test.js#L2622-L2952
+function fulfilled(value: string) {
+	return Object.assign(Promise.resolve(value), { status: 'fulfilled' as const, value });
+}
+
+function objectRoot() {
+	const container = createObjectContainer();
+	const root = createUniversalRoot(container, createObjectDriver(), {
+		scheduleTask: queueMicrotask,
+	});
+	onTestFinished(() => root.unmount());
+	return { root, read: () => container.children.map((node) => node.props['title']).join('/') };
+}
+
+function mailbox(component = Inbox) {
+	const { root, read } = objectRoot();
+	const view = component as unknown as UniversalComponent<MessageProps>;
+	const pending = deferred<string>();
+	onTestFinished(() => pending.resolve('Obsolete'));
+	return {
+		pending,
+		read,
+		show: (props: MessageProps) => root.render(view, props),
+		prepare: (props: MessageProps) => root.prepare(view, props),
+	};
+}
+
+it.each([
+	['fallback', Inbox, createObjectStore, 'Loading'],
+	['root', Message, createStore, ''],
+] as const)(
+	'retries a suspended store reader at the %s before its first promise settles',
+	async (_, component, makeStore, initial) => {
+		const box = mailbox(component);
+		const store = makeStore(box.pending.promise);
+		box.show({ store });
+		expect(box.read()).toBe(initial);
+		const next = deferred<string>();
+		await act(() => store.set(next.promise));
+		expect(box.read()).toBe(initial);
+		await act(() => next.resolve('Ready'));
+		expect(box.read()).toBe('Ready');
+		await act(() => box.pending.resolve('Obsolete'));
+		expect(box.read()).toBe('Ready');
+		await act(() => store.set(Promise.resolve('Next')));
+		expect(box.read()).toBe('Next');
+	},
+);
+
+it('retries a new reader in a mounted boundary when its store becomes ready', async () => {
+	const box = mailbox();
+	const store = createStore(box.pending.promise);
+	box.show({ store: null });
+	expect(box.read()).toBe('Nothing');
+	box.show({ store });
+	await act(() => store.set(fulfilled('Result')));
+	expect(box.read()).toBe('Result');
+});
+
+it.each([true, false])(
+	'updates retry subscriptions even when the wakeable stays the same (switch: %s)',
+	async (switchStore) => {
+		const box = mailbox();
+		const gate = box.pending.promise;
+		const first = createObjectStore(gate);
+		const second = createObjectStore(gate);
+		let renders = 0;
+		const onRead = () => {
+			renders++;
+		};
+		box.show({ store: first, onRead });
+		box.show({ store: switchStore ? second : null, gate, onRead });
+		const before = renders;
+		await act(() => first.set(Promise.resolve('Stale')));
+		expect(renders).toBe(before);
+		expect(box.read()).toBe('Loading');
+		await act(() => second.set(Promise.resolve('Ready')));
+		expect(box.read()).toBe(switchStore ? 'Ready' : 'Loading');
+	},
+);
+
+it('catches a store change between preparing and committing a fallback', async () => {
+	const box = mailbox();
+	const store = createObjectStore(box.pending.promise);
+	const prepared = box.prepare({ store });
+	store.set(Promise.resolve('Ready'));
+	if (prepared.status !== 'prepared') throw new Error('expected a prepared fallback');
+	await act(() => prepared.commit());
+	expect(box.read()).toBe('Ready');
+});
+
+it('catches up a suspended reader when an intervening render is abandoned', async () => {
+	const box = mailbox();
+	const store = createObjectStore(box.pending.promise);
+	box.show({ store });
+	const prepared = box.prepare({ store: null });
+	await act(() => store.set(Promise.resolve('Ready')));
+	expect(box.read()).toBe('Loading');
+	await act(() => prepared.abort());
+	expect(box.read()).toBe('Ready');
+});
+
+it('retries the outer boundary if the inner fallback also suspends', async () => {
+	const { root, read } = objectRoot();
+	const ready = createObjectStore(false);
+	const gate = deferred<string>();
+	onTestFinished(() => gate.resolve('Obsolete'));
+	root.render(
+		Nested as unknown as UniversalComponent<{ ready: Store<boolean>; gate: Promise<string> }>,
+		{ ready, gate: gate.promise },
+	);
+	expect(read()).toBe('Outer');
+	await act(() => ready.set(true));
+	expect(read()).toBe('Ready');
+});
+
+it('keeps a store retry with its suspending companion state in a transition', async () => {
+	const { root, read } = objectRoot();
+	const pending = deferred<string>();
+	const after = deferred<string>();
+	onTestFinished(() => pending.resolve('Obsolete'));
+	onTestFinished(() => after.resolve('After'));
+	const store = createObjectStore(pending.promise);
+	let setLabel!: (label: Promise<string>) => void;
+	const register = (set: typeof setLabel) => {
+		setLabel = set;
+	};
+	root.render(
+		Mailbox as unknown as UniversalComponent<{ store: typeof store; register: typeof register }>,
+		{ store, register },
+	);
+	expect(read()).toBe('Before/Loading');
+	await act(() =>
+		startUniversalTransition(() => {
+			store.set(fulfilled('Ready'));
+			setLabel(after.promise);
+		}),
+	);
+	expect(read()).toBe('Before/Loading');
+	await act(() => after.resolve('After'));
+	expect(read()).toBe('After/Ready');
+});
+
+it('waits for the action that replaces the suspended value', async () => {
+	const box = mailbox();
+	const store = createObjectStore(box.pending.promise);
+	box.show({ store });
+	const action = deferred<void>();
+	onTestFinished(() => action.resolve());
+	await act(() =>
+		startUniversalTransition(() => {
+			store.set(fulfilled('Ready'));
+			return action.promise;
+		}),
+	);
+	expect(box.read()).toBe('Loading');
+	await act(() => action.resolve());
+	expect(box.read()).toBe('Ready');
+});
+
+it.each(['boundary', 'root'])(
+	'releases an unmounted %s while both the store and its promise remain live',
+	async (kind) => {
+		const pending = deferred<string>();
+		const store = createObjectStore(pending.promise);
+		// Use a host component so the dev hot-reload registry can't keep it alive.
+		const read = () => {
+			useUniversal(useUniversal(store));
+			return null;
+		};
+		const scene = defineUniversalComponent('object', () =>
+			kind === 'boundary' ? universalTry(read, () => null) : read(),
+		);
+		function removed() {
+			const container = createObjectContainer();
+			const root = createUniversalRoot(container, createObjectDriver());
+			root.render(scene, {});
+			root.unmount();
+			return new WeakRef(container);
+		}
+		const ref = removed();
+		await collectGarbage();
+		expect(ref.deref()).toBeUndefined();
+		await act(() => store.set(fulfilled('Ready')));
+		await act(() => pending.resolve('Obsolete'));
+	},
+);
