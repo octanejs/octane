@@ -168,7 +168,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'isThenable',
 	],
 	'./signals/server': ['createStore', 'useSignal$'],
-	'./signals/universal': ['useSignal$'],
+	'./signals/universal': ['createStore', 'useSignal$'],
 	'./signals/react': ['SignalScopeProvider', 'useSignalScope', 'useSignalValue'],
 	'./react/server': ['OctaneCompat', 'OctaneCompatInline'],
 	'./server': [

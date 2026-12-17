@@ -3953,12 +3953,13 @@ function autoCalculationOf(expression, selfName, componentLocals, ctx, immutable
 	return { init, deps, immutableProjection, literal };
 }
 
-// The single-name `const` declarator a calculation can replace, or null.
+// The single-name `const` declarator a calculation can replace, or null. A value
+// this render changes after computing it must be computed again by the next one.
 function calculationDeclarator(stmt) {
 	if (stmt.type !== 'VariableDeclaration' || stmt.kind !== 'const') return null;
 	if (stmt.declarations?.length !== 1) return null;
 	const decl = stmt.declarations[0];
-	if (!decl || decl.id?.type !== 'Identifier' || !decl.init) return null;
+	if (!decl || decl.id?.type !== 'Identifier' || !decl.init || decl._octaneChanged) return null;
 	return decl;
 }
 
