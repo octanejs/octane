@@ -513,7 +513,9 @@ dependency that shows every edit at once is not built in.
   owner already ended the replica, `retire()` only cleans up.
 - The owner sends each write once. Other replicas show it from the moment it is
   sent and settle it the same way. Equal reads in flight are one request,
-  except a replica's reload never joins a request that may predate it. One
+  except a replica's reload never joins a request that may predate it, and no
+  replica joins one that started before a write since confirmed, or settled as
+  applied. So a tab's first read after a write includes that write. One
   upstream connection serves every replica listening to a feed with the same
   parameters.
 - A read's request runs while a replica waits on it. A replica lets go when

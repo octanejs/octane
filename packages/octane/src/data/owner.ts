@@ -20,9 +20,11 @@
  *   owner aborts its own transport's once the last replica waiting has. Each
  *   preview the transport sends reaches every replica waiting, and one that
  *   joins later starts from the newest.
- * - Equal reads in flight at once are one request, except that a replica
- *   asking again for a read it asked for before, to reload it, never joins a
- *   request that may predate the change it reloads for. The newest read
+ * - Equal reads in flight at once are one request, except that no replica
+ *   joins one that started before a write the owner has since heard was
+ *   applied, and a replica asking again for a read it asked for before, to
+ *   reload it, joins none, since any may predate the change it reloads for.
+ *   A replica already waiting on such a request keeps it. The newest read
  *   started for a key replaces the value of each replica that holds it and is
  *   not loading it itself; an older one finishing later does not, and its value
  *   is never saved over the newer one's.
@@ -464,7 +466,11 @@ export function createDataOwner(options: {
 	};
 	/** The replicas of the signed-in account. A replica of a retired one is never served again. */
 	const replicas = new Set<OwnerPort>();
-	/** Reads in flight, by wire key, so equal reads share one request. */
+	/**
+	 * Reads in flight, by wire key, so equal reads share one request. Emptied whenever the owner
+	 * hears a write was applied, before any tab does: these requests may predate it, and a tab
+	 * that knows of the write must not be answered by one.
+	 */
 	const reading = new Map<string, Promise<DataReply>>();
 	const upstreams = new Map<string, Upstream>();
 	const asked = new WeakMap<Promise<DataReply>, Asking>();
@@ -1040,6 +1046,7 @@ export function createDataOwner(options: {
 				async (raw) => {
 					const reply = await checkWrite(payload.name, raw);
 					if (serving !== grant) return;
+					if (reply.ok) reading.clear();
 					const checked = validated.has(reply);
 					post(from, { t: 'reply', id, reply, validated: checked });
 					if (serving === grant) others(from, { t: 'outcome', op, reply, validated: checked });
@@ -1114,9 +1121,7 @@ export function createDataOwner(options: {
 			if (receipt) {
 				receipts.set(key, started);
 				// An answer that is not an outcome is asked for again; the oldest outcomes are forgotten.
-				started.then((reply) => {
-					if (!reply.ok) forget();
-				}, forget);
+				started.then((reply) => (reply.ok ? reading.clear() : forget()), forget);
 				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
 			}
 			if (payload.kind === 'read') {
@@ -1385,7 +1390,10 @@ export function createDataOwner(options: {
 					// A save can outlive the port, but never the grant it came from.
 					if (erasing) void erasing.then(() => serving === current && persist(port, message));
 					else persist(port, message);
-				} else if (message.t !== 'hello') others(port, message);
+				} else if (message.t !== 'hello') {
+					if (message.t === 'settle' && message.confirmed) reading.clear();
+					others(port, message);
+				}
 			};
 			port.addEventListener('message', ({ data }) => {
 				if (closed.has(port)) return;

@@ -954,6 +954,155 @@ describe('octane/data owner and replicas', () => {
 		expect(server.log).toEqual(['list', 'list']);
 	});
 
+	it.each(['confirmed', 'settled as applied'])(
+		'shows a write that was %s in its tab’s first read, though another tab’s older read is in flight',
+		async (outcome) => {
+			const server = createServer();
+			const release = Promise.withResolvers<void>();
+			const transport = vi.fn<Transport>(async (request, signal) => {
+				if (request.kind === 'write' && outcome !== 'confirmed')
+					throw new Error('connection reset');
+				return server.transport(request, signal);
+			});
+			// The first list is read before the write, and answers after the writer has asked for it too.
+			transport.mockImplementationOnce(async (request, signal) => {
+				const reply = await server.transport(request, signal);
+				await release.promise;
+				return reply;
+			});
+			const [first, second] = tabs(transport, 2);
+			const older = first!.prefetch(todos, undefined);
+			await vi.waitFor(() => expect(server.log).toEqual(['list']));
+
+			const edit = second!.write(setDone, { id: 'a', done: true });
+			if (outcome === 'confirmed') await edit;
+			else {
+				const { operationId } = (await edit.catch((error) => error)) as DataUncertainError;
+				// It arrived after all, and the app learned so.
+				server.rows[0]!.done = true;
+				second!.settle(operationId, true);
+			}
+			const loaded = second!.prefetch(todos, undefined);
+			// The owner takes a tab's messages in order: once this is answered, it has that request.
+			await second!.prefetch(firstTodo, undefined);
+			release.resolve();
+			await Promise.all([older, loaded]);
+			expect(second!.read(todos).getSnapshot().value).toEqual(server.rows);
+			// The tab still waiting on the older read does not show it either.
+			await landed();
+			expect(first!.read(todos).getSnapshot().value?.[0]?.done).not.toBe(false);
+		},
+	);
+
+	it('shows a recovered write in a tab’s first read once its receipt says it was applied, though another tab’s older read is in flight', async () => {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>((value) => typeof value?.applied === 'boolean'),
+		});
+		const persist: PersistOptions = {
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			storage: memoryStorage(),
+			journal: { writes: [setDone], receipt },
+		};
+		const server = createServer();
+		const applied = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		let lookups = 0;
+		const transport: Transport = async (request, signal) => {
+			if (request.kind === 'write') throw new Error('connection reset');
+			if (request.name === receipt.name) {
+				lookups++;
+				await applied.promise;
+				return { ok: true, value: { applied: true } };
+			}
+			const reply = await server.transport(request, signal);
+			if (server.log.length === 1) await release.promise;
+			return reply;
+		};
+		const [closed] = tabs(transport, 1, undefined, persist);
+		await expect(closed!.write(setDone, { id: 'a', done: true })).rejects.toBeInstanceOf(
+			DataUncertainError,
+		);
+		await closed!.dispose();
+
+		// The next session's first tab recovers the write and asks for its receipt.
+		const [first, second] = tabs(transport, 2, undefined, persist);
+		await vi.waitFor(() => expect(lookups).toBe(1));
+		const older = second!.prefetch(todos, undefined);
+		await vi.waitFor(() => expect(server.log).toEqual(['list']));
+		server.rows[0]!.done = true;
+		applied.resolve();
+		await landed();
+		const loaded = first!.prefetch(todos, undefined);
+		await first!.prefetch(firstTodo, undefined);
+		release.resolve();
+		await Promise.all([older, loaded]);
+		expect(first!.read(todos).getSnapshot().value).toEqual(server.rows);
+	});
+
+	it('makes one request for a read two tabs load after a write, though another write is refused meanwhile', async () => {
+		const server = createServer();
+		const release = Promise.withResolvers<void>();
+		const [first, second] = tabs(async (request, signal) => {
+			const reply = await server.transport(request, signal);
+			if (request.name === todos.name) await release.promise;
+			return reply;
+		}, 2);
+		await second!.write(setDone, { id: 'a', done: true });
+		// Answered after the write's outcome, which the first tab then knows.
+		await first!.prefetch(firstTodo, undefined);
+		const one = first!.prefetch(todos, undefined);
+		await vi.waitFor(() => expect(server.log).toContain('list'));
+		await expect(second!.write(setDone, { id: 'b', done: true })).rejects.toThrow('missing');
+		const two = second!.prefetch(todos, undefined);
+		await second!.prefetch(firstTodo, undefined);
+		release.resolve();
+		await Promise.all([one, two]);
+		for (const store of [first!, second!])
+			expect(store.read(todos).getSnapshot().value).toEqual(server.rows);
+		expect(server.log.filter((entry) => entry === 'list')).toHaveLength(1);
+	});
+
+	it('answers two tabs’ lookups of a receipt with one request, though a write is applied between them', async () => {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>((value) => typeof value?.applied === 'boolean'),
+		});
+		const persist: PersistOptions = {
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			storage: memoryStorage(),
+			journal: { writes: [], receipt },
+		};
+		const server = createServer();
+		const release = Promise.withResolvers<void>();
+		let lookups = 0;
+		const [first, second] = tabs(
+			async (request, signal) => {
+				if (request.name !== receipt.name) return server.transport(request, signal);
+				lookups++;
+				await release.promise;
+				return { ok: true, value: { applied: true } };
+			},
+			2,
+			undefined,
+			persist,
+		);
+		const edit = { operationId: 'edit' };
+		const one = first!.prefetch(receipt, edit);
+		await vi.waitFor(() => expect(lookups).toBe(1));
+		await second!.write(setDone, { id: 'a', done: true });
+		const two = second!.prefetch(receipt, edit);
+		await second!.prefetch(firstTodo, undefined);
+		release.resolve();
+		await Promise.all([one, two]);
+		expect(second!.read(receipt, edit).getSnapshot().value).toEqual({ applied: true });
+		expect(lookups).toBe(1);
+	});
+
 	it('releases a departed tab’s copy of the input while a shared read is pending', async () => {
 		const answer = Promise.withResolvers<DataReply>();
 		const transport = vi.fn<Transport>(() => answer.promise);
