@@ -309,6 +309,37 @@ export function App() @{ <p>ready</p> }`;
 				expect(typecheck(files)).toEqual([]);
 			});
 
+			it('typechecks hooks whose callbacks run only in the browser', () => {
+				parser.javascript = parserName === 'javascript';
+				const result = compile(
+					`import {
+						useEffect,
+						useEffectEvent,
+						useImperativeHandle,
+						useInsertionEffect,
+						useLayoutEffect,
+						useLayoutSnapshot,
+						useRef,
+						useTrackedLayoutSnapshot,
+					} from 'octane';
+					export function App(props: { label: string }) @{
+						const handle = useRef<{ focus(): void } | null>(null);
+						const onReady = useEffectEvent((value: string) => console.log(value));
+						useEffect(() => onReady(props.label));
+						useLayoutEffect(() => () => console.log('cleanup'), [props.label]);
+						useInsertionEffect(() => {});
+						useImperativeHandle(handle, () => ({ focus() {} }));
+						const width: number = useLayoutSnapshot(() => 1, { initial: 0 });
+						const height: number = useTrackedLayoutSnapshot(() => 1, { initial: 0 }, [props.label]);
+						<p>{\`\${width}x\${height}\`}</p>
+					}`,
+					'/src/browser-callbacks.tsrx',
+					{ mode, hmr: false, output: 'ts' },
+				);
+				expect(result.diagnostics).toEqual([]);
+				expect(typecheck({ 'browser-callbacks.ts': result.code })).toEqual([]);
+			});
+
 			it('preserves a local value beside erased Fragment import metadata', () => {
 				parser.javascript = parserName === 'javascript';
 				const result = compile(
