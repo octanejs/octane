@@ -52,8 +52,8 @@ function declareName(scope, name, details = null) {
 			name,
 			scope,
 			imported: false,
-			// Inferred lists omit both kinds. Only an invariant value can also
-			// be removed from an explicitly authored list.
+			// A ref is invariant too, but its contents must not become
+			// render-time dependencies of a deferred callback.
 			dependencyOmission: null,
 			moduleImmutable: false,
 			reassigned: false,
@@ -1411,8 +1411,9 @@ function markOmittedDependencyBindings(analysis, invariantCall = null) {
 					omission = 'effect-event';
 				} else if (init?.type === 'Identifier') {
 					omission = resolveBinding(scope, init.name)?.dependencyOmission;
+				} else if (REF_HOOKS.has(callName)) {
+					omission = 'ref';
 				} else if (
-					REF_HOOKS.has(callName) ||
 					isInvariantInitializer(init) ||
 					(init?.type === 'CallExpression' && invariantCall?.(init))
 				) {
@@ -2374,7 +2375,10 @@ function dependencyInvariantRoot(expression, analysis) {
 	const scope = analysis.nodeScopes.get(node);
 	const binding = scope ? resolveBinding(scope, node.name) : null;
 	return (
-		binding !== null && (binding.imported === true || binding.dependencyOmission === 'invariant')
+		binding !== null &&
+		(binding.imported === true ||
+			binding.dependencyOmission === 'invariant' ||
+			binding.dependencyOmission === 'ref')
 	);
 }
 
@@ -2809,6 +2813,19 @@ function rebuildWithHookMetadata(
 				if (out === null) out = { ...node };
 				out[key] = mapped;
 			}
+		}
+		if (
+			insertDeps &&
+			node.type === 'MemberExpression' &&
+			(node.computed ? unwrapValue(node.property)?.value : node.property.name) === 'current'
+		) {
+			const root = unwrapValue(node.object);
+			if (
+				root?.type === 'Identifier' &&
+				resolveBinding(analysis.nodeScopes.get(root) ?? null, root.name)?.dependencyOmission ===
+					'ref'
+			)
+				out = { ...(out ?? node), _octaneRefCurrent: true };
 		}
 		const props = annotations.get(node);
 		const result = inferred.get(node);

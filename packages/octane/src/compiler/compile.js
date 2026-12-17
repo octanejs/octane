@@ -4104,8 +4104,12 @@ function rewriteAutoCalculation(
 	// An unrelated update may supply a new props bag with the same fields.
 	// Literal identities depend on the inputs they read, not on that bag.
 	const dependencyNodes = literal
-		? collectDepPaths(init, null, moduleBoundCheckForDeps(ctx, init), () =>
-				requireRuntimeForContext(ctx, METHOD_DEP_IMPORT),
+		? collectDepPaths(
+				init,
+				null,
+				moduleBoundCheckForDeps(ctx, init),
+				() => requireRuntimeForContext(ctx, METHOD_DEP_IMPORT),
+				true,
 			)
 		: deps.map((n) => b.id(n));
 	const nativeReadFree = ctx.nativeReads && isNativeReadFreeAutoCalculation(init);
@@ -22310,7 +22314,7 @@ function depPathKey(node) {
 // chain so that sibling-function parameters never leak into the decision.
 // Plain hook modules memoize their use() arguments through this same policy
 // (slot-hooks.js `collectParallelUseDependencies`).
-export function collectDepPaths(expr, coarsenDepRoots, isModuleBound, methodDep) {
+export function collectDepPaths(expr, coarsenDepRoots, isModuleBound, methodDep, literal = false) {
 	const deps = [];
 	const seen = new Set();
 	const lexical = createLexicalAnalysis(expr);
@@ -22330,6 +22334,14 @@ export function collectDepPaths(expr, coarsenDepRoots, isModuleBound, methodDep)
 		!(ownArguments > 0 && node.name === 'arguments');
 	const deferredAmbient = (name) =>
 		(deferred > 0 || skipped > 0) && (isModuleBound === null || !isModuleBound(name));
+	// A callback captures the ref object, not its current contents. Use its
+	// function scope: deferred also includes conditional reads during render.
+	const memberRoot = (member) =>
+		literal &&
+		member?._octaneRefCurrent &&
+		(lexical.nodeScopes.get(member) ?? lexical.rootScope).functionScope !== lexical.rootScope
+			? null
+			: depPathRoot(member);
 	const guarded = (node) => {
 		for (let guard = guards; guard !== null; guard = guard.parent) {
 			node = b.conditional(guard.test, node, b.void0);
@@ -22528,7 +22540,7 @@ export function collectDepPaths(expr, coarsenDepRoots, isModuleBound, methodDep)
 			}
 			case 'CallExpression': {
 				const callee = depPathMember(unwrapTsExpr(n.callee));
-				const root = depPathRoot(callee);
+				const root = memberRoot(callee);
 				const name = staticDepMemberName(callee);
 				if (root !== null && name !== null) {
 					if (isFree(root, callee, 'object') && !deferredAmbient(root.name)) {
@@ -22552,7 +22564,7 @@ export function collectDepPaths(expr, coarsenDepRoots, isModuleBound, methodDep)
 			}
 			case 'MemberExpression': {
 				const propertyName = staticDepMemberName(n);
-				const root = depPathRoot(n);
+				const root = memberRoot(n);
 				if (root !== null && propertyName !== null) {
 					if (isFree(root, n, 'object') && !deferredAmbient(root.name)) {
 						// A deferred read keeps its `root?.prop` form even after an
