@@ -1832,6 +1832,7 @@ interface SuspendedMemoReplay {
 	asyncWorkQueued: boolean;
 	// A displaced replay can miss its settlement; reviving it resubscribes.
 	readonly wakeables: readonly PromiseLike<unknown>[];
+	listener?: SuspenseRetry;
 }
 
 interface OwnerIdentityPathNode<T> {
@@ -2079,17 +2080,12 @@ class UniversalSuspendedAttemptImpl implements UniversalSuspendedAttempt {
 		readonly transitionBatches: ReadonlySet<UniversalTransitionBatch>,
 		readonly transitionRender: boolean,
 		readonly bridgeContextReads: ReadonlyMap<UniversalContext<any>, unknown> | null,
-	) {
-		resumeOnSettle(thenable, () => this.settle());
-	}
+	) {}
+
+	readonly listener = new SuspenseRetry(() => this.root.finishSuspension(this, true));
 
 	get status(): 'suspended' | 'aborted' {
 		return this.state;
-	}
-
-	private settle(): void {
-		if (this.state !== 'suspended') return;
-		this.root.finishSuspension(this, true);
 	}
 
 	abort(preserveTransitions = false): void {
@@ -3324,6 +3320,18 @@ function universalLocalHook<T>(
 function releaseNativeReads(state: NativeReadState): void {
 	for (const subscription of state.subscriptions.values()) subscription();
 	state.subscriptions.clear();
+}
+
+// A pending thenable may outlive the entire tree. Detach its ping on
+// wake, displacement or abort so it doesn't retain the abandoned attempt.
+class SuspenseRetry {
+	readonly ping = () => this.retry?.();
+
+	constructor(private retry: (() => void) | null) {}
+
+	release(): void {
+		this.retry = null;
+	}
 }
 
 function trackNativeReads(owner: DraftOwner): void {
@@ -10747,10 +10755,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		// retries an observed settlement a macrotask later, as any re-suspended
 		// retry does; queueing at once would loop with an owner that aborts every
 		// re-suspension, such as a DOM host boundary projecting a root suspension.
-		this.awaitingReplay = replay;
-		for (const wakeable of replay.wakeables) {
-			resumeOnSettle(wakeable, () => this.queueReplay(replay));
-		}
+		this.awaitReplay(replay);
 	}
 
 	reviveDisplacedReplay(
@@ -11193,9 +11198,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		for (const batch of this.awaitingReplay?.transitionBatches ?? []) batches.add(batch);
 		for (const batch of this.queuedReplay?.transitionBatches ?? []) batches.add(batch);
 		for (const batch of this.rootRetryAttempt?.transitionBatches ?? []) batches.add(batch);
-		if (this.awaitingReplay !== null) this.awaitingReplay.active = false;
+		this.stopAwaitingReplay();
 		if (this.queuedReplay !== null) this.queuedReplay.active = false;
-		this.awaitingReplay = null;
 		this.queuedReplay = null;
 		this.rootRetryAttempt = null;
 		if (preserveTransitions) this.requeueTransitionBatches(batches);
@@ -11285,7 +11289,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 
 	private queueReplay(replay: SuspendedMemoReplay): void {
 		if (!replay.active || this.unmounted) return;
-		if (this.awaitingReplay === replay) this.awaitingReplay = null;
+		if (this.awaitingReplay === replay) {
+			replay.listener?.release();
+			this.awaitingReplay = null;
+		}
 		if (this.queuedReplay === replay) return;
 		if (this.queuedReplay !== null) {
 			this.queuedReplay.active = false;
@@ -11335,14 +11342,28 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		}
 	}
 
+	private stopAwaitingReplay(): void {
+		const replay = this.awaitingReplay;
+		if (replay === null) return;
+		replay.active = false;
+		replay.listener?.release();
+		this.awaitingReplay = null;
+	}
+
+	private awaitReplay(replay: SuspendedMemoReplay): void {
+		this.awaitingReplay = replay;
+		const listener = (replay.listener = new SuspenseRetry(() => this.queueReplay(replay)));
+		for (const wakeable of replay.wakeables) resumeOnSettle(wakeable, listener.ping);
+	}
+
 	private publishLocalReplay(
 		thenables: readonly PromiseLike<unknown>[],
 		entries: readonly SuspendedMemoEntry[],
 		component: UniversalComponent<any>,
 		props: any,
 	): void {
-		if (this.awaitingReplay !== null) this.awaitingReplay.active = false;
-		const replay: SuspendedMemoReplay = {
+		this.stopAwaitingReplay();
+		this.awaitReplay({
 			entries,
 			component,
 			props,
@@ -11352,11 +11373,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			active: true,
 			asyncWorkQueued: false,
 			wakeables: thenables,
-		};
-		this.awaitingReplay = replay;
-		for (const thenable of thenables) {
-			resumeOnSettle(thenable, () => this.queueReplay(replay));
-		}
+		});
 	}
 
 	private suspend(
@@ -11379,6 +11396,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			bridgeContextReads,
 		);
 		this.suspended = attempt;
+		resumeOnSettle(thenable, attempt.listener.ping);
 		if (!transitionRender && this.bridge !== null) {
 			this.urgentBoundarySuspension = attempt;
 			const releaseProjection = () => {
@@ -11402,8 +11420,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		if (schedule && this.urgentBoundarySuspension === attempt) {
 			this.urgentBoundarySuspension = null;
 		}
-		if (this.suspended === attempt) this.suspended = null;
-		else if (this.rootRetryAttempt !== attempt) return;
+		if (this.suspended === attempt) {
+			this.suspended = null;
+			attempt.listener.release();
+		} else if (this.rootRetryAttempt !== attempt) return;
 		if (!schedule || this.unmounted) {
 			if (this.rootRetryAttempt === attempt) {
 				this.rootRetryAttempt = null;
