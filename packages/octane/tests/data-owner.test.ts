@@ -2528,6 +2528,35 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
+	it('reloads a feed gap before the first frame when the port clones null-prototype parameters', async () => {
+		const server = createServer();
+		const byId = feed({
+			...todoChanges,
+			params: removeTodo.input,
+			changes: (todo) => ({ put: Todo, value: todo }),
+		});
+		const connections: AbortSignal[] = [];
+		const [first, second] = tabs(server.transport, 2, async function* (_, signal) {
+			connections.push(signal);
+			if (connections.length === 1) yield { cursor: 'old' };
+			await new Promise((resolve) => signal.addEventListener('abort', resolve));
+		});
+		const list = await observed(first!.read(todos));
+		const changes = listen(first!, byId, Object.assign(Object.create(null), { id: 'a' }));
+		const stop = changes.subscribe(() => {});
+		await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
+		stop();
+		await vi.waitFor(() => expect(connections[0]!.aborted).toBe(true));
+
+		// The first tab resumes at its old cursor while the second tab's connection is silent.
+		server.rows[0]!.title = 'Atoll';
+		closers.push(listen(second!, byId, { id: 'a' }).subscribe(() => {}));
+		await vi.waitFor(() => expect(connections).toHaveLength(2));
+		closers.push(changes.subscribe(() => {}));
+		await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
+		expect(changes.getSnapshot().status).toBe('connecting');
+	});
+
 	it('holds one feed connection for every tab, and closes it when the last tab stops listening', async () => {
 		const server = createServer();
 		const connections: Array<{ signal: AbortSignal; send(frame: FeedFrame): void }> = [];
@@ -4147,7 +4176,7 @@ describe('octane/data in a SharedWorker', () => {
 
 	describe('when the host disconnects a port', () => {
 		// A synchronous adapter lets the host report a loss between any two messages.
-		function tab(owner: DataOwner, account = 'ada') {
+		function connectedTab(owner: DataOwner, account = 'ada') {
 			let receive!: Parameters<OwnerPort['addEventListener']>[1];
 			const postMessage = vi.fn<OwnerPort['postMessage']>();
 			const port: OwnerPort = {
@@ -4159,8 +4188,12 @@ describe('octane/data in a SharedWorker', () => {
 			closers.push(disconnect);
 			const send = (data: unknown) => receive({ data });
 			const hello = () => send({ t: 'hello', account, identity: contractIdentity(contracts) });
-			hello();
 			return { send, hello, postMessage, disconnect };
+		}
+		function tab(owner: DataOwner, account = 'ada') {
+			const peer = connectedTab(owner, account);
+			peer.hello();
+			return peer;
 		}
 		const read = { t: 'request', id: 1, request: { kind: 'read', name: todos.name } };
 		const feed = { t: 'listen', id: 2, request: { name: todoChanges.name, cursor: null } };
@@ -4268,41 +4301,153 @@ describe('octane/data in a SharedWorker', () => {
 			},
 		);
 
+		function replicaFor(peer: ReturnType<typeof tab>, seed?: string, persist?: PersistOptions) {
+			const store = createReplica(
+				{
+					postMessage: peer.send,
+					addEventListener: (_, receive) =>
+						peer.postMessage.mockImplementation((data) => receive({ data })),
+				},
+				{ ...replicaOptions, seed, persist },
+			);
+			closers.push(() => void store.dispose());
+			return store;
+		}
+
 		it.each([true, 'explicit'] as const)(
-			'keeps a joining peer connecting until the first feed frame with fence %s',
+			'refreshes a returning cursorless tab before a shared feed opens with fence %s',
 			async (fence) => {
-				const open = Promise.withResolvers<void>();
-				const listen = vi.fn<Listener>(async function* () {
-					await open.promise;
-					yield {};
-				});
+				const server = createServer();
+				const connections: AbortSignal[] = [];
 				const owner = createDataOwner({
 					fence,
-					listen,
-					transport: async () => ({ ok: true, value: [] }),
+					transport: server.transport,
+					async *listen(_, signal) {
+						connections.push(signal);
+						if (connections.length === 1) yield {};
+						await new Promise((resolve) => signal.addEventListener('abort', resolve));
+					},
+				});
+				if (fence === 'explicit') await owner.activate('ada');
+				const store = replicaFor(tab(owner));
+				const list = await observed(store.read(todos));
+				const changes = listen(store, todoChanges);
+				const stop = changes.subscribe(() => {});
+				await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
+				stop();
+				await vi.waitFor(() => expect(connections[0]!.aborted).toBe(true));
+
+				server.rows[0]!.title = 'Atoll';
+				const other = replicaFor(tab(owner));
+				closers.push(listen(other, todoChanges).subscribe(() => {}));
+				await vi.waitFor(() => expect(connections).toHaveLength(2));
+				closers.push(changes.subscribe(() => {}));
+				await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
+				expect(changes.getSnapshot().status).toBe('connecting');
+			},
+		);
+
+		it.each([
+			[true, 'complete', 'next'],
+			[true, 'pending', 'next'],
+			[true, 'gap', 'next'],
+			['explicit', 'complete', 'next'],
+			['explicit', 'pending', 'next'],
+			['explicit', 'gap', 'next'],
+			[true, 'complete', null],
+			[true, 'pending', null],
+			[true, 'evicted', null],
+			['explicit', 'complete', null],
+			['explicit', 'pending', null],
+			['explicit', 'evicted', null],
+		] as const)(
+			'reloads a joining peer at a different cursor before the first frame with fence %s (refresh %s, upstream %s)',
+			async (fence, refresh, upstream) => {
+				const gap = refresh === 'gap';
+				const replay = upstream !== null && !gap;
+				const server = createServer();
+				const transport = vi.fn(server.transport);
+				const reply = Promise.withResolvers<DataReply>();
+				const open = Promise.withResolvers<void>();
+				const cursors: Array<string | null> = [];
+				const persist =
+					refresh === 'evicted'
+						? {
+								storage: memoryStorage(),
+								partition: 'ada',
+								key: 'a session secret of at least sixteen bytes',
+								delay: 0,
+							}
+						: undefined;
+				const owner = createDataOwner({
+					fence,
+					transport,
+					persist: persist && (() => persist),
+					async *listen(request, signal) {
+						cursors.push(request.cursor);
+						await open.promise;
+						// A new position does not replay changes before the connection opened.
+						yield upstream === null ? { cursor: 'new' } : { gap };
+						if (!replay || cursors.length > 1)
+							await new Promise((resolve) => signal.addEventListener('abort', resolve));
+					},
 				});
 				if (fence === 'explicit') await owner.activate('ada');
 				const first = tab(owner);
-				const peer = tab(owner);
-				first.send({ ...feed, request: { ...feed.request, cursor: 'next' } });
-				await vi.waitFor(() => {
-					expect(listen).toHaveBeenCalledOnce();
-					expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+				first.send({ ...feed, request: { ...feed.request, cursor: upstream } });
+				const store = replicaFor(
+					tab(owner),
+					devalue.stringify({ reads: [], cursors: [[todoChanges.name + '\nundefined', 'old']] }),
+					persist,
+				);
+				const list = store.read(persist ? { ...todos, keep: 0, fresh: 60_000 } : todos);
+				const title = () => list.getSnapshot().value?.[0]?.title;
+				const leave = list.subscribe(() => {});
+				closers.push(leave);
+				await vi.waitFor(() => expect(title()).toBe('Tides'));
+				server.rows[0]!.title = 'Atoll';
+				if (refresh === 'pending') {
+					transport.mockReturnValueOnce(reply.promise);
+					if (upstream !== null) transport.mockRejectedValue(new Error('offline'));
+				}
+				const changes = listen(store, todoChanges);
+				let stop = changes.subscribe(() => {
+					if (gap && changes.getSnapshot().status === 'live') stop();
 				});
-				peer.send({ ...feed, request: { ...feed.request, cursor: 'old' } });
-				first.disconnect();
-				peer.send(read);
-				await vi.waitFor(() =>
-					expect(peer.postMessage).toHaveBeenCalledWith(expect.objectContaining({ t: 'reply' })),
-				);
+				closers.push(() => stop());
+				// A persistent replica must restore its cursor before it joins the first tab.
+				if (!persist) first.disconnect();
+				if (refresh === 'pending')
+					await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+				else await vi.waitFor(() => expect(title()).toBe('Atoll'));
+				if (persist) {
+					first.disconnect();
+					leave();
+					await vi.waitFor(() => expect(title()).toBeUndefined());
+				}
+				expect(changes.getSnapshot().status).toBe('connecting');
+				const earlier = structuredClone(server.rows);
+				if (!replay) server.rows[0]!.title = 'Lagoon';
 				open.resolve();
-				expect(peer.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ t: 'frame' }));
-				await vi.waitFor(() =>
-					expect(peer.postMessage).toHaveBeenCalledWith(
-						expect.objectContaining({ t: 'frame', frame: { cursor: 'next', gap: true } }),
-					),
-				);
-				expect(listen).toHaveBeenCalledOnce();
+				if (!gap) await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
+				if (refresh === 'pending') {
+					if (upstream === null) {
+						stop();
+						stop = changes.subscribe(() => {});
+						await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
+					}
+					expect(transport.mock.calls[1]![1].aborted).toBe(false);
+					reply.resolve({ ok: true, value: earlier });
+				}
+				if (!replay) {
+					if (persist) closers.push(list.subscribe(() => {}));
+					await vi.waitFor(() => expect(title()).toBe('Lagoon'));
+					if (gap) expect(changes.getSnapshot().status).toBe('connecting');
+					return;
+				}
+				expect(cursors).toEqual(['next', 'next']);
+				if (refresh === 'pending') await vi.waitFor(() => expect(title()).toBe('Atoll'));
+				expect(transport).toHaveBeenCalledTimes(2);
 			},
 		);
 
@@ -4351,8 +4496,118 @@ describe('octane/data in a SharedWorker', () => {
 			},
 		);
 
+		it.each([
+			['retry', true, 'failed'],
+			['retry', 'explicit', 'failed'],
+			['resume', true, 'failed'],
+			['resume', 'explicit', 'failed'],
+			['resubscribe', true, 'failed'],
+			['resubscribe', 'explicit', 'failed'],
+			['retry', true, 'complete'],
+			['retry', 'explicit', 'complete'],
+			['resubscribe', true, 'complete'],
+			['resubscribe', 'explicit', 'complete'],
+			['open', true, 'complete'],
+			['open', 'explicit', 'complete'],
+			['open', true, 'pending'],
+			['open', 'explicit', 'pending'],
+		] as const)(
+			'reloads a change missed while a subscription waits: %s with fence %s (refresh %s)',
+			async (recovery, fence, refresh) => {
+				const server = createServer();
+				const reply = Promise.withResolvers<DataReply>();
+				const advance = Promise.withResolvers<void>();
+				const open = Promise.withResolvers<void>();
+				let attempt = 0;
+				const transport = vi.fn<Transport>((...args) => {
+					if (attempt === 2 && refresh === 'failed') throw new Error('offline');
+					return server.transport(...args);
+				});
+				const owner = createDataOwner({
+					fence,
+					transport,
+					async *listen(_, signal) {
+						if (++attempt === 1) {
+							yield recovery === 'resume' ? { cursor: 'start' } : {};
+							await advance.promise;
+							server.rows[0]!.title = 'Atoll';
+							yield { event: server.rows[0] };
+							return;
+						}
+						if (attempt === 2) {
+							await open.promise;
+							if (recovery !== 'open') throw new Error('offline');
+						}
+						yield {};
+						await new Promise((resolve) => signal.addEventListener('abort', resolve));
+					},
+				});
+				if (fence === 'explicit') await owner.activate('ada');
+				const first = tab(owner);
+				first.send(feed);
+				const peer = tab(owner);
+				const store = replicaFor(peer);
+				const list = await observed(store.read(todos));
+				expect(list()[0]!.title).toBe('Tides');
+				const changes = listen(store, todoChanges);
+				if (refresh !== 'failed' || recovery === 'resume') {
+					// This tab has already been live. Only a resume has a cursor.
+					const leave = changes.subscribe(() => {});
+					await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
+					leave();
+					if (refresh === 'pending') transport.mockReturnValueOnce(reply.promise);
+				}
+				// The first tab reconnects before the peer's queued subscription can run.
+				first.postMessage.mockImplementation((message) => {
+					if ((message as { t: string }).t === 'end') first.send(feed);
+				});
+				for (let i = 0; i < 12; i++) peer.send({ t: 'ping' });
+				const statuses: string[] = [];
+				const notify = () => statuses.push(changes.getSnapshot().status);
+				let stop = changes.subscribe(notify);
+				closers.push(() => stop());
+				advance.resolve();
+				if (refresh === 'pending')
+					await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+				else if (refresh === 'complete')
+					await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
+				else await vi.waitFor(() => expect(store.read(todos).getSnapshot().error).toBeDefined());
+				expect(changes.getSnapshot().status).toBe('connecting');
+				first.disconnect();
+				if (recovery === 'open') {
+					const earlier = structuredClone(server.rows);
+					server.rows[0]!.title = 'Lagoon';
+					open.resolve();
+					await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
+					if (refresh === 'pending') {
+						expect(transport.mock.calls[1]![1].aborted).toBe(false);
+						reply.resolve({ ok: true, value: earlier });
+					}
+					await vi.waitFor(() => expect(list()[0]!.title).toBe('Lagoon'));
+					return;
+				}
+				vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+				try {
+					open.resolve();
+					await vi.advanceTimersByTimeAsync(0);
+					expect(statuses).toEqual(['offline']);
+					// The early refresh cannot cover a second edit while the feed is offline.
+					if (refresh === 'complete') server.rows[0]!.title = 'Lagoon';
+					if (recovery === 'resubscribe') {
+						stop();
+						stop = changes.subscribe(notify);
+					}
+					await vi.advanceTimersByTimeAsync(1_000);
+					expect(changes.getSnapshot().status).toBe('live');
+					expect(list()[0]!.title).toBe(server.rows[0]!.title);
+				} finally {
+					vi.useRealTimers();
+				}
+			},
+		);
+
 		it.each([true, 'explicit'] as const)(
-			'lets an admitted peer join a read and feed it already requested with fence %s',
+			'lets an admitted peer join a read and feed after missing heartbeats with fence %s',
 			async (fence) => {
 				const reply = Promise.withResolvers<DataReply>();
 				const transport = vi.fn<Transport>((_, __, preview) => {
@@ -4365,12 +4620,16 @@ describe('octane/data in a SharedWorker', () => {
 				});
 				const owner = createDataOwner({ fence, transport, listen });
 				if (fence === 'explicit') await owner.activate('ada');
+				vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+				closers.push(() => vi.useRealTimers());
+				const peer = tab(owner);
+				await vi.waitFor(() => expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+				await vi.advanceTimersByTimeAsync(20_000);
 				const first = tab(owner);
 				const other = tab(owner);
 				other.send(read);
 				other.send(feed);
 				const leaving = tab(owner);
-				const peer = tab(owner);
 				first.send(read);
 				first.send(feed);
 				const frame = expect.objectContaining({ t: 'frame' });
@@ -4378,7 +4637,6 @@ describe('octane/data in a SharedWorker', () => {
 					expect(other.postMessage).toHaveBeenCalledWith(frame);
 					expect(first.postMessage).toHaveBeenCalledWith(frame);
 					expect(leaving.postMessage).toHaveBeenCalledWith({ t: 'live' });
-					expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' });
 				});
 
 				for (let i = 0; i < 5; i++) peer.send({ t: 'ping' });
@@ -4481,6 +4739,63 @@ describe('octane/data in a SharedWorker', () => {
 			writer.send(edit('valid'));
 			await vi.waitFor(() => expect(server.log).toEqual(['add valid']));
 			expect(writer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+		});
+
+		it.each([
+			['rejected hello', 'explicit'],
+			['rejected edit', 'explicit'],
+			['accepted hello', 'explicit'],
+			['accepted hello', true],
+			['accepted hello', false],
+			['ping', 'explicit'],
+			['ping', true],
+		] as const)(
+			'lets a port retry when the reply throws: %s with fence %s',
+			async (message, fence) => {
+				const server = createServer();
+				const owner = createDataOwner({ fence, transport: server.transport });
+				const accepted = message === 'accepted hello' || message === 'ping';
+				if (fence === 'explicit') await owner.activate(accepted ? 'ada' : 'grace');
+				const writer = connectedTab(owner);
+				const failed = Promise.withResolvers<unknown>();
+				if (message === 'rejected edit' || message === 'ping')
+					writer.postMessage.mockImplementationOnce(() => {});
+				writer.postMessage.mockImplementationOnce((reply) => {
+					failed.resolve(reply);
+					throw new Error('could not deliver reply');
+				});
+				if (fence) writer.hello();
+				else expect(writer.hello).toThrow('could not deliver reply');
+				if (message === 'ping') writer.send({ t: 'ping' });
+				writer.send(edit('rejected'));
+				expect(await failed.promise).toEqual({ t: accepted ? 'live' : 'retired' });
+				writer.postMessage.mockClear();
+
+				const activation = accepted ? undefined : owner.activate('ada');
+				writer.hello();
+				writer.send(edit('valid'));
+				await activation;
+				await vi.waitFor(() => expect(server.log).toEqual(['add valid']));
+				expect(writer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+			},
+		);
+
+		it('lets a new account retry when the previous tab throws during retirement', async () => {
+			const server = createServer();
+			const owner = createDataOwner({ fence: true, transport: server.transport });
+			const ada = tab(owner);
+			await vi.waitFor(() => expect(ada.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+			const grace = connectedTab(owner, 'grace');
+			ada.postMessage.mockImplementationOnce(() => {
+				grace.hello();
+				grace.send(edit('stale'));
+				throw new Error('retirement failed');
+			});
+			expect(grace.hello).toThrow('retirement failed');
+
+			grace.hello();
+			grace.send(edit('current'));
+			await vi.waitFor(() => expect(server.log).toEqual(['add current']));
 		});
 
 		it('does not authorize edits sent while signed out with a later sign-in', async () => {

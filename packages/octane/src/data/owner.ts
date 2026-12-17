@@ -54,6 +54,7 @@ import {
 	type DataRequest,
 } from './contracts.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
+import { replicaFeed } from './feeds.js';
 import {
 	createStore,
 	DataRetiredError,
@@ -130,7 +131,15 @@ type ToOwner =
 	  }
 	/** This tab no longer waits on the request it sent as `id`. */
 	| { readonly t: 'cancel'; readonly id: number }
-	| { readonly t: 'listen'; readonly id: number; readonly request: FeedRequest }
+	| {
+			readonly t: 'listen';
+			readonly id: number;
+			readonly request: FeedRequest;
+			/** A returning replica without a cursor cannot replay changes while it was away. */
+			readonly reconnecting?: boolean;
+			/** Echo on an early gap. Structured cloning can change the prototype of parameters. */
+			readonly replicaKey?: string | undefined;
+	  }
 	| { readonly t: 'unlisten'; readonly id: number }
 	/** A value this tab holds, loaded at `at`, for the others: a seed, or one newer than a seed offered. */
 	| Offer
@@ -199,6 +208,10 @@ type ToReplica =
 			readonly t: 'frame';
 			readonly id: number;
 			readonly frame: FeedFrame;
+			/** A gap before the source opens. The feed key outlives this subscription's ID. */
+			readonly connecting?: string;
+			/** Both the joining replica and the opening source supplied a cursor. */
+			readonly resumed?: boolean;
 			readonly validated?: boolean;
 	  }
 	| { readonly t: 'end'; readonly id: number; readonly error?: unknown }
@@ -277,8 +290,7 @@ interface Upstream {
 	readonly members: Map<OwnerPort, number>;
 	readonly abort: AbortController;
 	cursor: string | null;
-	/** Until the first frame, remember joiners that may have missed events. */
-	connecting: WeakSet<OwnerPort> | null;
+	connecting: boolean;
 }
 
 /**
@@ -528,7 +540,7 @@ export function createDataOwner(options: {
 	const grants = new WeakMap<OwnerPort, typeof serving>();
 	/** Reads and feeds waiting for their turn on a fenced port. */
 	type Joining = Extract<ToOwner, { t: 'request' | 'listen' }>;
-	const queued = new WeakMap<OwnerPort, Map<Promise<void>, Joining>>();
+	const queued = new Map<OwnerPort, Map<Promise<void>, Joining>>();
 	// A queued request holds only the work it can join, until it runs or its port leaves.
 	const joining = new Map<Promise<void>, Asking | Upstream>();
 	// A listen can miss a frame before the last member disconnects, even across a reconnect.
@@ -545,6 +557,7 @@ export function createDataOwner(options: {
 				pendingFeeds.delete(tail);
 				joining.delete(tail);
 			});
+			queued.delete(port);
 		}
 		const keep = new Set(joining.values());
 		// Detach all abandoned work before an abort listener can ask for it again.
@@ -859,7 +872,14 @@ export function createDataOwner(options: {
 		if (closed.has(port)) return;
 		replicas.add(port);
 		watch(port);
-		sendTo(port, { t: 'live' });
+		try {
+			sendTo(port, { t: 'live' });
+		} catch (error) {
+			// A failed `live` lets the port retry, but its queued messages must still fail.
+			grants.delete(port);
+			release(port);
+			throw error;
+		}
 	}
 
 	/** A failed admission leaves the port free to try again after activation. */
@@ -875,6 +895,7 @@ export function createDataOwner(options: {
 		prior: Promise<void> | null,
 	): Promise<void> {
 		const activation = activating;
+		// A retry waits for earlier messages to finish, even if their delivery failed.
 		if (prior) await prior;
 		await activation;
 		if (activation !== activating) return denyAdmission(port);
@@ -1182,8 +1203,7 @@ export function createDataOwner(options: {
 
 	function subscribe(
 		from: OwnerPort,
-		id: number,
-		payload: FeedRequest,
+		{ id, request: payload, replicaKey, reconnecting }: Extract<ToOwner, { t: 'listen' }>,
 		missedFrame: boolean,
 	): void {
 		if (!listen) {
@@ -1195,19 +1215,18 @@ export function createDataOwner(options: {
 			return;
 		}
 		const key = entryKey(payload.name, payload.params);
-		let upstream = upstreams.get(key);
-		if (upstream) {
-			upstream.members.set(from, id);
-			// A replica joining a live connection hears it is open, and where it stands. One that
-			// stood elsewhere, such as a page whose server render read the feed's position, may
-			// have missed events in between.
-			const { cursor } = upstream;
-			const gap = missedFrame || (payload.cursor !== null && payload.cursor !== cursor);
-			if (upstream.connecting) {
-				if (gap) upstream.connecting.add(from);
-				else upstream.connecting.delete(from);
-				return;
-			}
+		const upstream = upstreams.get(key);
+		const current = upstream ?? {
+			members: new Map<OwnerPort, number>(),
+			abort: new AbortController(),
+			cursor: payload.cursor,
+			connecting: true,
+		};
+		current.members.set(from, id);
+		if (!upstream) upstreams.set(key, current);
+		const { cursor } = current;
+		const gap = missedFrame || (payload.cursor !== null && payload.cursor !== cursor);
+		if (!current.connecting) {
 			sendTo(from, {
 				t: 'frame',
 				id,
@@ -1215,14 +1234,16 @@ export function createDataOwner(options: {
 			});
 			return;
 		}
-		upstream = {
-			members: new Map([[from, id]]),
-			abort: new AbortController(),
-			cursor: payload.cursor,
-			connecting: new WeakSet(missedFrame ? [from] : undefined),
-		};
-		upstreams.set(key, upstream);
-		const current = upstream;
+		// A shared source can stay silent. Refresh a returning tab without declaring it live.
+		if (gap || (upstream && reconnecting))
+			sendTo(from, {
+				t: 'frame',
+				id,
+				frame: { gap: true },
+				connecting: replicaKey ?? key,
+				resumed: payload.cursor !== null && cursor !== null,
+			});
+		if (upstream || current.abort.signal.aborted) return;
 		void (async () => {
 			let error: unknown;
 			try {
@@ -1233,23 +1254,17 @@ export function createDataOwner(options: {
 					if (current.abort.signal.aborted) return;
 					if (frame.cursor !== undefined) current.cursor = frame.cursor;
 					const checked = validated.has(frame);
-					const connecting = current.connecting;
 					const opened =
-						connecting && frame.cursor === undefined && current.cursor !== null
+						current.connecting && frame.cursor === undefined && current.cursor !== null
 							? { ...frame, cursor: current.cursor }
 							: frame;
-					current.connecting = null;
+					current.connecting = false;
 					if (pendingFeeds.size && (frame.gap || 'event' in frame)) {
 						for (const pending of pendingFeeds.values())
 							if (pending.key === key) pending.missed = true;
 					}
 					for (const [port, member] of current.members)
-						post(port, {
-							t: 'frame',
-							id: member,
-							frame: connecting?.has(port) ? { ...opened, gap: true } : opened,
-							validated: checked,
-						});
+						post(port, { t: 'frame', id: member, frame: opened, validated: checked });
 				}
 			} catch (cause) {
 				error = cause;
@@ -1257,7 +1272,7 @@ export function createDataOwner(options: {
 			if (current.abort.signal.aborted) return;
 			upstreams.delete(key);
 			// Each replica's feed connects again, and the first to do so opens a new upstream.
-			for (const [port, member] of current.members) post(port, { t: 'end', id: member, error });
+			for (const [port, id] of current.members) post(port, { t: 'end', id, error });
 		})();
 	}
 
@@ -1308,12 +1323,10 @@ export function createDataOwner(options: {
 		disconnect(port) {
 			if (closed.has(port)) return;
 			closed.add(port);
-			// Let admitted peers join work they already asked for before its last waiter leaves.
-			replicas.delete(port);
+			// A peer that missed heartbeats can have work queued before it rejoins replicas.
 			if (fence && serving && grants.get(port) === serving) {
-				for (const peer of replicas) {
-					const requests = queued.get(peer);
-					if (!requests || grants.get(peer) !== serving) continue;
+				for (const [peer, requests] of queued) {
+					if (peer === port || grants.get(peer) !== serving) continue;
 					for (const [tail, message] of requests) {
 						if (message.t === 'listen') {
 							const { name, params } = message.request;
@@ -1358,7 +1371,7 @@ export function createDataOwner(options: {
 				}
 				if (message.t === 'request') request(port, message);
 				else if (message.t === 'cancel') cancel(port, message.id);
-				else if (message.t === 'listen') subscribe(port, message.id, message.request, missedFrame);
+				else if (message.t === 'listen') subscribe(port, message, missedFrame);
 				else if (message.t === 'unlisten') unsubscribe(port, message.id);
 				else if (message.t === 'disconnect' || (message.t === 'retire' && fence === 'explicit')) {
 					grants.set(port, null);
@@ -1378,10 +1391,19 @@ export function createDataOwner(options: {
 				if (closed.has(port)) return;
 				const message = data as ToOwner;
 				if (message.t === 'hello') {
-					// Only a new host activation can admit the same port again, after its old messages.
 					const grant = grants.get(port);
-					if (grant === null || (grant && (fence !== 'explicit' || grant === serving))) return;
+					if (grant && grant === serving) {
+						// A failed reply can stall this port. Only the same sign-in can retry it.
+						if (joined && message.account === grant.account && message.identity === identity)
+							joined = joined.catch(() => {
+								if (serving === grant && grants.get(port) === grant) sendTo(port, { t: 'live' });
+							});
+						return;
+					}
+					// Only a new host activation can admit the same port again, after its old messages.
+					if (grant === null || (grant && fence !== 'explicit')) return;
 					grants.set(port, null);
+					if (joined) joined = joined.catch(() => {});
 					if (message.text) readsText.add(port);
 					// The first build served decides which builds share this owner.
 					if (identity === undefined) {
@@ -1390,11 +1412,21 @@ export function createDataOwner(options: {
 					}
 					if (message.identity !== identity) joined = Promise.resolve(refuse(port));
 					else if (fence === 'explicit') joined = admit(port, message.account!, joined);
-					else if (fence) joined = join(port, message.account!);
-					else if (serving) register(port);
+					else if (fence) {
+						// Retiring the old account can reenter or throw. Until join returns,
+						// no edit can queue behind a previous attempt.
+						joined = null;
+						try {
+							joined = join(port, message.account!);
+						} catch (error) {
+							grants.delete(port);
+							throw error;
+						}
+					} else if (serving) register(port);
 				} else if (joined) {
 					const finish = () => {
-						queued.get(port)?.delete(tail);
+						const requests = queued.get(port);
+						if (requests?.delete(tail) && !requests.size) queued.delete(port);
 						pendingFeeds.delete(tail);
 						if (joining.delete(tail)) release();
 					};
@@ -1612,7 +1644,13 @@ export function createReplica(
 		return ask(request, fresh, signal, preview);
 	};
 
-	const viaOwner: Listener = (request, signal) => ({
+	const localFeedKey = ({ name, params }: FeedRequest) =>
+		params === undefined ? undefined : entryKey(name, params);
+	const viaOwner = (
+		request: FeedRequest,
+		signal: AbortSignal,
+		replicaKey = localFeedKey(request),
+	): AsyncIterable<FeedFrame> => ({
 		async *[Symbol.asyncIterator]() {
 			const id = ++next;
 			const queue: FeedFrame[] = [];
@@ -1621,11 +1659,19 @@ export function createReplica(
 			let failure: unknown;
 			feeds.set(id, {
 				push: (frame) => (queue.push(frame), wake()),
-				end: (error) => ((done = true), (failure = error), wake()),
+				end(error) {
+					done = true;
+					failure = error;
+					wake();
+				},
 			});
 			const stop = () => ((done = true), wake());
 			signal.addEventListener('abort', stop, { once: true });
-			send({ t: 'listen', id, request });
+			const reconnecting =
+				request.cursor === null &&
+				replicaFeed(store, replicaKey ?? entryKey(request.name, request.params))
+					?.refreshOnReconnect === true;
+			send({ t: 'listen', id, request, replicaKey, reconnecting });
 			try {
 				while (true) {
 					if (queue.length > 0) yield queue.shift()!;
@@ -1757,6 +1803,7 @@ export function createReplica(
 	const listen = local.listen;
 	const deferredFeed: Listener = (request, signal) => ({
 		[Symbol.asyncIterator]() {
+			const replicaKey = localFeedKey(request);
 			const copy = structuredClone(request);
 			let source: AsyncIterator<FeedFrame>;
 			return {
@@ -1764,7 +1811,8 @@ export function createReplica(
 					if (source) return source.next();
 					// A lazy listener starts on next(), not when its iterable is created.
 					return defer(signal, () => {
-						source = (port ? viaOwner : listen!)(copy, signal)[Symbol.asyncIterator]();
+						const frames = port ? viaOwner(copy, signal, replicaKey) : listen!(copy, signal);
+						source = frames[Symbol.asyncIterator]();
 						return source.next();
 					});
 				},
@@ -2229,6 +2277,10 @@ export function createReplica(
 					replies.get(message.id)?.preview?.(message.value);
 					break;
 				case 'frame':
+					if (message.connecting !== undefined) {
+						replicaFeed(store, message.connecting)?.gap(message.resumed === true);
+						break;
+					}
 					if (message.validated) trust(message.frame);
 					feeds.get(message.id)?.push(message.frame);
 					break;
