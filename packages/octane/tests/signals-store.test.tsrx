@@ -2,7 +2,17 @@
 // https://github.com/react/react/blob/487b0a9ba5cb53b47560a3e0125e4e858acdc516/packages/react-reconciler/src/__tests__/ReactUseStore-test.js
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { createStore, type Store } from 'octane/signals/client';
-import { flushSync, startTransition, Suspense, use, useLayoutEffect, useState } from 'octane';
+import {
+	createPortal,
+	createRoot,
+	flushSync,
+	startTransition,
+	Suspense,
+	use,
+	useFormStatus,
+	useLayoutEffect,
+	useState,
+} from 'octane';
 import { act, mount } from './_helpers';
 import { deferred } from './_fixtures/signals-async-controls.js';
 
@@ -101,6 +111,34 @@ it('follows only the stores still read after a loop changes order or length', as
 	expect(commit).not.toHaveBeenCalled();
 	await act(() => b.set(5));
 	expect(view.container.textContent).toBe('5');
+});
+
+// https://github.com/react/react/blob/98a58fcec8d1e75fe6af046611fd25bd640180aa/packages/react-dom/src/__tests__/ReactDOMStore-test.js#L64-L93
+it('does not mark a prevented form submission pending after an equal store write', async () => {
+	const store = createStore(0);
+	const commits: boolean[] = [];
+	function FormStatus() @{
+		const { pending } = useFormStatus();
+		useLayoutEffect(() => {
+			commits.push(pending);
+		});
+		<></>
+	}
+	function Form() @{
+		<form onSubmit={(event) => event.preventDefault()}>
+			{String(use(store))}
+			<FormStatus />
+		</form>
+	}
+	const view = mount(Form);
+	onTestFinished(view.unmount);
+	await act(() => store.set(0));
+	const submit = new SubmitEvent('submit', { bubbles: true, cancelable: true });
+	await act(() => {
+		view.find('form').dispatchEvent(submit);
+	});
+	expect(submit.defaultPrevented).toBe(true);
+	expect(commits).toEqual([false]);
 });
 
 it('flushes a replacement without replaying the previous pending value', async () => {
@@ -395,6 +433,48 @@ it.each([
 		expect(texts()).toEqual(['C', '1']);
 	},
 );
+
+// https://github.com/react/react/blob/98a58fcec8d1e75fe6af046611fd25bd640180aa/packages/react-dom/src/__tests__/ReactDOMStore-test.js#L1453-L1484
+it('keeps a portal and its suspended root on the same store value during an urgent update', async () => {
+	const store = createStore(0);
+	const gate = deferred<void>();
+	const portal = document.createElement('div');
+	function Slow({ text }: { text: string }) @{
+		if (use(store) === 1) use(gate.promise);
+		<>
+			{text as string}
+			<Reader store={store} />
+			{createPortal(<Reader store={store} />, portal)}
+		</>
+	}
+	const view = mount(Slow, { text: '' });
+	onTestFinished(view.unmount);
+	onTestFinished(() => gate.resolve());
+	const values = () => [view.container.textContent, portal.textContent];
+	await act(() => startTransition(() => store.set(1)));
+	expect(values()).toEqual(['0', '0']);
+	await act(() => view.update(Slow, { text: 'typed' }));
+	expect(values()).toEqual(['typed0', '0']);
+	await act(() => gate.resolve());
+	expect(values()).toEqual(['typed1', '1']);
+});
+
+// https://github.com/react/react/blob/98a58fcec8d1e75fe6af046611fd25bd640180aa/packages/react-dom/src/__tests__/ReactDOMStore-test.js#L1487-L1505
+it('keeps a pending write live when readers switch roots in the same event', async () => {
+	const store = createStore(0);
+	const first = mount(Reader, { store });
+	const container = document.createElement('div');
+	const second = createRoot(container);
+	onTestFinished(() => second.unmount());
+	await act(() => {
+		startTransition(() => store.set(1));
+		first.unmount();
+		flushSync(() => second.render(Reader, { store }));
+	});
+	expect(container.textContent).toBe('1');
+	await act(() => store.set(2));
+	expect(container.textContent).toBe('2');
+});
 
 it('keeps the surviving reader live after the other root unmounts', async () => {
 	const store = createStore(0);

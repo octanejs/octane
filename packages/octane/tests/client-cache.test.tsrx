@@ -52,8 +52,8 @@ function Value({
 }: {
 	read: Read;
 	id?: string;
-	before?: Promise<void>;
-	after?: Promise<void>;
+	before?: Promise<void> | undefined;
+	after?: Promise<void> | undefined;
 }) @{
 	const value = useValue(read, id, before, after);
 	<output>{value as string}</output>
@@ -229,6 +229,23 @@ function MountPair({ run }: { run: () => void }) @{
 	useLayoutEffect(run, []);
 	<span />
 }
+
+it.each([false, true])(
+	'shares a fresh read across roots rendered by a layout effect (one mounted: %s)',
+	async (mounted) => {
+		const read = versioned();
+		const a = createView();
+		const b = createView();
+		if (mounted) await act(() => a.render(Value, { read: () => '-' }));
+		const run = () => {
+			a.render(Value, { read });
+			b.render(Value, { read });
+		};
+		const owner = createView();
+		await act(() => owner.render(MountPair, { run }));
+		expect([a.text(), b.text()]).toEqual(['X1', 'X1']);
+	},
+);
 
 it.each([false, true])(
 	'retires a preload after two renders in one transaction (read: %s)',
@@ -415,6 +432,57 @@ it('releases a suspended root’s result when another commit queues its next upd
 	expect(view.text()).toBe('X2Y1');
 });
 
+it.each(['sync', 'async'])(
+	'shares an urgent %s read across roots without a preload',
+	async (kind) => {
+		const gate = deferred<void>();
+		let calls = 0;
+		const read = cache((id: string) => {
+			const value = id + ++calls;
+			return kind === 'sync' ? value : gate.promise.then(() => value);
+		});
+		function Result() @{
+			const result = read('X');
+			const value = typeof result === 'string' ? result : use(result);
+			<output>{value as string}</output>
+		}
+		const updates: (() => void)[] = [];
+		function Refresh() @{
+			const [version, setVersion] = useState(0);
+			useLayoutEffect(() => {
+				updates.push(() => setVersion((v) => v + 1));
+			}, []);
+			<>
+				<button
+					onClick={() => {
+						for (const update of updates) update();
+					}}
+				>
+					Refresh
+				</button>
+				<Suspense fallback={<i>Loading</i>}>
+					@if (version) {
+						<Result key={version} />
+					}
+				</Suspense>
+			</>
+		}
+		const views = [mount(Refresh), mount(Refresh)];
+		for (const view of views) onTestFinished(view.unmount);
+		const click = () => act(() => (views[0]!.find('button') as HTMLButtonElement).click());
+		const values = (selector: string) => views.map((view) => view.find(selector).textContent);
+		await click();
+		if (kind === 'async') {
+			expect(values('i')).toEqual(['Loading', 'Loading']);
+			expect(calls).toBe(1);
+			await act(() => gate.resolve());
+		}
+		expect(values('output')).toEqual(['X1', 'X1']);
+		await click();
+		expect(values('output')).toEqual(['X2', 'X2']);
+	},
+);
+
 // Per ReactClientCache-test.js:528,543.
 it.each([false, true])(
 	'shares a transition across roots (first suspends before reading: %s)',
@@ -540,6 +608,30 @@ function Held({
 		</Suspense>
 	</>
 }
+
+it.each([false, true])(
+	'keeps a retry’s old result private during an urgent update (retry first: %s)',
+	async (first) => {
+		const gate = deferred<void>();
+		const read = versioned();
+		const a = createView();
+		const b = createView();
+		const retry = (version: number) => a.render(Held, { read, gate: gate.promise, version });
+		await act(() => {
+			retry(1);
+			b.render(Value, { read: () => '-' });
+		});
+		expect([a.text(), b.text()]).toEqual(['Loading', '-']);
+		await act(() => {
+			if (first) retry(2);
+			b.render(Value, { read });
+			if (!first) retry(2);
+		});
+		expect([a.text(), b.text()]).toEqual(['Loading', 'X2']);
+		await act(() => gate.resolve());
+		expect([a.text(), b.text()]).toEqual(['X1', 'X2']);
+	},
+);
 
 // Per ReactClientCache-test.js:332,364,634.
 it('retains a fallback’s results across updates, isolates other roots and releases on reveal', async () => {
