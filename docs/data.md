@@ -192,7 +192,7 @@ handle per store for equal arguments, with `getSnapshot`, `subscribe`,
   added shows its preview among the rows, with `preview` true.
 - `loadMore()` adds the next page once the last is confirmed. While that page
   loads, it joins the load. While a page has failed, it loads that page
-  again, at the same input.
+  again, at the same input, or joins a load of it already running.
 - A cursor list adds a page only at an input no page of it has read, so a
   missing or repeated cursor ends it. An empty page with a new cursor goes on.
 - When a confirmed page of a cursor list names another next page than the one
@@ -200,8 +200,14 @@ handle per store for equal arguments, with `getSnapshot`, `subscribe`,
   now follow load out of sight. The list shows what it last showed, with
   `refreshing` true, and replaces its rows once every replacement is
   confirmed. If one fails, the list stays, with `error` set, and `loadMore()`
-  loads that page again. `refresh()` reads the chain again from its first
-  page this way, for as many pages as the list showed.
+  loads that page again. If a page before it has since named another, the list
+  follows that one instead. `refresh()` reads the chain again from its first
+  page this way, for as many pages as the list showed. A `loadMore()` or
+  `refresh()` called while the list does this, even from the notification that
+  starts it, joins it.
+- A snapshot never joins pages of two chains. A list nothing observes loads
+  nothing when a cursor changes: it keeps its last rows until it is observed or
+  grown, or shows the pages up to that cursor if it no longer holds them all.
 - A view's `refresh()` reloads every page at once.
 
 ## Wire protocol

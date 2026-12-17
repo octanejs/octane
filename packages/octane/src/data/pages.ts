@@ -14,7 +14,9 @@
  *   holds, as after a refresh, the pages that now follow load out of sight.
  *   The list shows what it last showed until they are all confirmed, then
  *   shows them together. If one fails, the list stays, and `loadMore` loads
- *   that page again.
+ *   that page again, unless a page before it has since named another.
+ * - A snapshot never joins pages of two chains, even when the list is read
+ *   before it has followed a new cursor, as while nothing observes it.
  */
 import type { Read, View } from './contracts.js';
 import {
@@ -180,7 +182,7 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain, retir
 	 */
 	let staged: { readonly pages: Page[]; readonly count: number; readonly reload: boolean } | null =
 		null;
-	/** The load of `staged` in flight; null once it stops at a page that failed. */
+	/** The load of `staged` in flight, which every caller joins; null once it stops at a page that failed. */
 	let following: Promise<void> | null = null;
 	let parts: ReadSnapshot<any>[] = [];
 	let snapshot: PagesSnapshot<any> | null = null;
@@ -225,35 +227,56 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain, retir
 		return (from.next = { input, key });
 	}
 
-	/** Follow the chain again from the first confirmed page that no longer names the page after it. */
-	function relink(): void {
-		if (!chain.linked || staged) return;
-		for (let at = 0; at < shown.length - 1; at++) {
-			if (!confirmed(shown[at]!.handle.getSnapshot())) continue;
-			if (nextOf(shown, at)?.key !== shown[at + 1]!.key) return void follow(shown.slice(0, at + 1));
+	/** The index of the first confirmed page that no longer names the page after it, or -1. */
+	function broken(pages: readonly Page[]): number {
+		for (let at = 0; chain.linked && at < pages.length - 1; at++) {
+			if (!confirmed(pages[at]!.handle.getSnapshot())) continue;
+			if (nextOf(pages, at)?.key !== pages[at + 1]!.key) return at;
 		}
+		return -1;
+	}
+
+	/** Follow the chain again from where it broke, in the pages shown or in a replacement that failed. */
+	function relink(): Promise<void> | null {
+		if (following) return null;
+		const pages = staged?.pages ?? shown;
+		const at = broken(pages);
+		return at < 0 ? null : follow(pages.slice(0, at + 1), false, staged?.reload);
 	}
 
 	/**
 	 * Load the pages after `pages` out of sight, as many as are shown, while the
-	 * list shows what it last showed. `reload` loads `pages`' last page again
-	 * first, and every page after it whether or not its value is current.
+	 * list shows what it last showed. `again` loads `pages`' last page again
+	 * first, and `reload` every page after it whether or not its value is current.
 	 */
-	function follow(pages: Page[], reload = false): Promise<void> {
+	function follow(pages: Page[], again: boolean, reload = again): Promise<void> {
+		const held = getSnapshot();
+		// The error of a replacement that failed is of a page no longer followed.
+		snapshot = { ...held, refreshing: true, error: staged ? undefined : held.error };
 		staged = { pages, count: shown.length, reload };
-		snapshot = { ...(snapshot ?? getSnapshot()), refreshing: true };
-		return advance(reload);
+		return advance(again);
 	}
 
 	/** Load `staged` on, and tell the list's observers how it ended. */
 	function advance(again: boolean): Promise<void> {
-		const done = load(again).then(() => {
+		// Set before the load starts: it can tell an observer, which joins it.
+		let start!: (loaded: Promise<void>) => void;
+		const done = (following = new Promise<void>((resolve) => (start = resolve)));
+		const ended = () => {
 			if (following === done) following = null;
 			// A page that changed while the chain loaded may name yet another next page.
 			relink();
 			notify();
-		});
-		return (following = done);
+		};
+		start(
+			load(again).then(ended, (error) => {
+				// A page whose value the read or the cursor cannot use failed, as one that does not load has.
+				snapshot = { ...snapshot!, refreshing: false, error, more: true };
+				ended();
+				throw error;
+			}),
+		);
+		return done;
 	}
 
 	/** Load `staged` on from its last page, which `again` loads again first, until it is whole or a page fails. */
@@ -301,13 +324,18 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain, retir
 	function loadMore(): Promise<void> {
 		if (following) return following;
 		if (store.retired) return Promise.resolve();
-		if (staged) {
+		let replaced = relink();
+		if (!replaced && staged) {
 			snapshot = { ...snapshot!, refreshing: true };
+			replaced = advance(true);
+		}
+		if (replaced) {
 			notify();
-			return advance(true);
+			return replaced;
 		}
 		const failed = shown.find((item) => item.handle.getSnapshot().status === 'error');
-		if (failed) return failed.handle.refresh();
+		if (failed)
+			return internals.get(store)!.entries.get(failed.key)?.inflight ?? failed.handle.refresh();
 		const last = shown[shown.length - 1]!;
 		const next = nextOf(shown, shown.length - 1);
 		// A page being added is the one to wait for; nothing follows a last page.
@@ -333,14 +361,20 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain, retir
 		if (store.retired || (staged && shown[0]!.handle.getSnapshot() === HIDDEN))
 			return hiddenSnapshot();
 		if (staged && snapshot) return snapshot;
-		const current = shown.map((item) => item.handle.getSnapshot());
+		let current = shown.map((item) => item.handle.getSnapshot());
 		if (
 			snapshot &&
 			current.length === parts.length &&
 			current.every((part, index) => part === parts[index])
 		)
 			return snapshot;
+		const at = broken(shown);
+		if (store.retired) return hiddenSnapshot();
+		// The list has yet to follow a new cursor. It keeps what it last showed while it still
+		// holds every page of it, and otherwise shows the pages up to that cursor.
+		if (at >= 0 && snapshot?.status === 'ready' && current.every(confirmed)) return snapshot;
 		parts = current;
+		if (at >= 0) current = current.slice(0, at + 1);
 		const first = current[0]!;
 		const last = current[current.length - 1]!;
 		let rows: unknown[] = [];
@@ -380,7 +414,7 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain, retir
 			refreshing: reloading || current.some((part) => part.refreshing),
 			stale: current.some((part) => part.stale),
 			// A failed page, anywhere, is what `loadMore` does next.
-			more: failed !== undefined || nextOf(shown, shown.length - 1) !== null,
+			more: failed !== undefined || nextOf(shown, current.length - 1) !== null,
 			preview: last.preview,
 			loadingMore: current.length > 1 && !confirmed(last) && last.status !== 'error',
 			loadMore,
