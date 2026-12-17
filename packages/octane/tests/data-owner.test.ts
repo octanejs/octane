@@ -1558,32 +1558,52 @@ describe('octane/data owner and replicas', () => {
 		expect(shown).not.toContain('Tides');
 	});
 
-	it("keeps a rename in a view and a list when another tab's older reply brings the list", async () => {
-		const server = createServer();
-		server.rows.push({ id: 'b', title: 'Waves', done: false });
-		const older = holdOneReply(server.transport);
-		const [first, second] = tabs(older.transport, 2);
-		const handles = [first!.read(todoPages, undefined), first!.read(todos, undefined)];
-		const reads = await Promise.all(handles.map((handle) => observed(handle)));
-		await observed(second!.read(todos, undefined));
-		older.hold();
-		const landing = second!.write(setDone, { id: 'b', done: true });
-		await older.answered;
-		await first!.write(renameTodo, { id: 'a', title: 'Eddies' });
-		const titles = () => reads.map((read) => read().map((row) => row.title));
-		const shown = [titles()];
-		for (const handle of handles) closers.unshift(handle.subscribe(() => shown.push(titles())));
-		older.release();
-		await landing;
-		await vi.waitFor(() => expect(reads.map((read) => read()[1]!.done)).toEqual([true, true]));
-		await landed();
-		expect(shown).toEqual(
-			shown.map(() => [
-				['Eddies', 'Waves'],
-				['Eddies', 'Waves'],
-			]),
-		);
-	});
+	it.each(['rename', 'feed update'])(
+		"keeps a %s in a view, a list and a detail when another tab's older reply brings the last two",
+		async (change) => {
+			const server = createServer();
+			server.rows.push({ id: 'b', title: 'Waves', done: false });
+			const older = holdOneReply(server.transport);
+			const update = Promise.withResolvers<FeedFrame>();
+			const [first, second] = tabs(older.transport, 2, () => ({
+				async *[Symbol.asyncIterator]() {
+					yield {};
+					yield await update.promise;
+					await new Promise(() => {});
+				},
+			}));
+			closers.push(listen(first!, todoChanges).subscribe(() => {}));
+			const handles = [first!.read(todoPages, undefined), first!.read(todos, undefined)];
+			const lists = await Promise.all(handles.map((handle) => observed(handle)));
+			const page = first!.read(firstTodo, undefined);
+			const detail = await observed(page);
+			await observed(second!.read(todos, undefined));
+			await observed(second!.read(firstTodo, undefined));
+			older.hold();
+			const landing = second!.write(setDone, { id: 'b', done: true });
+			await older.answered;
+			if (change === 'rename') await first!.write(renameTodo, { id: 'a', title: 'Eddies' });
+			else {
+				server.rows[0]!.title = 'Eddies';
+				update.resolve({ event: { ...server.rows[0]! } });
+			}
+			const titles = () => [
+				...lists.map((list) => list().map((row) => row.title)),
+				detail().todo.title,
+			];
+			const expected = [['Eddies', 'Waves'], ['Eddies', 'Waves'], 'Eddies'];
+			await vi.waitFor(() => expect(titles()).toEqual(expected));
+			const shown: unknown[] = [];
+			for (const handle of [...handles, page]) {
+				closers.unshift(handle.subscribe(() => shown.push(titles())));
+			}
+			older.release();
+			await landing;
+			await vi.waitFor(() => expect(lists.map((list) => list()[1]!.done)).toEqual([true, true]));
+			await landed();
+			expect(shown).toEqual(shown.map(() => expected));
+		},
+	);
 
 	it('shows what a read sent after a rename brings, though an older list landed while it loaded', async () => {
 		const server = createServer();
