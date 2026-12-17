@@ -7,6 +7,7 @@
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './view-transition.js';
 import { resolveHookPath } from '../hook-slot-cache.js';
+import { type DebouncedScalar, validDebounce } from '../debounced-value.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import type {
 	LayoutSnapshotOptionsWithInitial,
@@ -997,6 +998,52 @@ export function useLayoutEffect(
 	const [d, s] = resolveHookArgs('useLayoutEffect', deps, slot);
 	if (!MUTATION_EFFECTS) installMutationEffectDrivers();
 	enqueueEffect(s, fn, d, LAYOUT);
+}
+
+type DebouncedBox<T> = { value: T; effectSlot: symbol };
+
+/** Return the first value immediately, then the latest input after a quiet period. */
+export function useDebouncedValue<T extends DebouncedScalar>(
+	value: T,
+	delayMs: number,
+	slot?: symbol,
+): T {
+	if (!validDebounce(value, delayMs, slot, arguments.length))
+		throw new TypeError(formatClientError(380));
+	if (slot === undefined && slotStack.length === 0) missingSlot('useDebouncedValue');
+	const state = readStateHook<DebouncedBox<T> | undefined>(undefined, slot, false);
+	const box: typeof state.value = state.queue === null ? state.value : foldHookQueue(state, null);
+	// Omitting a previously scheduled effect cancels it at commit, including
+	// when the input returns to the published value.
+	if (box === undefined || !Object.is(box.value, value))
+		stageDebounce(state, box?.effectSlot, value, delayMs);
+	return box === undefined ? value : box.value;
+}
+
+// Keep commit closures off the stable-input path.
+function stageDebounce<T>(
+	state: StateSlot<DebouncedBox<T> | undefined>,
+	effectSlot: symbol | undefined,
+	value: T,
+	delayMs: number,
+): void {
+	if (effectSlot === undefined) {
+		// First use can suspend. Only an accepted render establishes the seed.
+		enqueueEffectEventCommitAction(() => {
+			state.value = { value, effectSlot: Symbol() };
+		});
+		return;
+	}
+	if (!MUTATION_EFFECTS) installMutationEffectDrivers();
+	enqueueEffect(
+		effectSlot,
+		() => {
+			const timer = setTimeout(() => state.setter({ value, effectSlot }), delayMs);
+			return () => clearTimeout(timer);
+		},
+		[value, delayMs],
+		LAYOUT,
+	);
 }
 
 interface LayoutSnapshotBox<T> {

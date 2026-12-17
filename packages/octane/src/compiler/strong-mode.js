@@ -76,6 +76,7 @@ const LOCAL_VALUE_HOOKS = new Set([
 	'useInitialValue',
 	'useId',
 	'useEffectEvent',
+	'useDebouncedValue',
 	'useDeferredValue',
 	'useTransition',
 	'useSyncExternalStore',
@@ -2026,7 +2027,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		report(
 			STRONG_EFFECT_STATE_UPDATE,
 			node,
-			`Strong mode does not allow synchronous state updates inside effect setup. startTransition, a useTransition start function, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, requestIdleCallback, and awaiting a value that is not a pending promise only defer the update, so they count as setup too. Update state from the event handler that causes the change, or from the reducer or transition that handler starts, and start any delay there. Derive computed values during render. ${LINKED_STATE_EXAMPLE} Render from a DOM measurement with useLayoutSnapshot.`,
+			`Strong mode does not allow synchronous state updates inside effect setup. startTransition, a useTransition start function, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, requestIdleCallback, and awaiting a value that is not a pending promise only defer the update, so they count as setup too. Update state from the event handler that causes the change, or from the reducer or transition that handler starts, and start any delay there. To debounce a scalar, use useDebouncedValue(value, delayMs). Derive computed values during render. ${LINKED_STATE_EXAMPLE} Render from a DOM measurement with useLayoutSnapshot.`,
 			[{ hook: 'useLinkedState', message: 'Derive the value, or follow it with useLinkedState.' }],
 		);
 	}

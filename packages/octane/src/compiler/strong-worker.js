@@ -60,7 +60,13 @@ const CALLBACK_EFFECT_HOOKS = new Set([
 	'useTrackedLayoutSnapshot',
 ]);
 // Hooks whose whole result is render data, and those whose first tuple member is.
-const VALUE_HOOKS = new Set(['useMemo', 'useDeferredValue', 'useId', 'useSyncExternalStore']);
+const VALUE_HOOKS = new Set([
+	'useMemo',
+	'useDebouncedValue',
+	'useDeferredValue',
+	'useId',
+	'useSyncExternalStore',
+]);
 const TUPLE_VALUE_HOOKS = new Set([
 	'useState',
 	'useReducer',
