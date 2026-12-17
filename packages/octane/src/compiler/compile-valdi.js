@@ -456,6 +456,23 @@ function forEachAssignmentBinding(pattern, visit) {
 	}
 }
 
+// Visits every identifier a node writes. Inside a function body, a var
+// initializer or a var for-in/of head also replaces a function declaration of
+// the same name without any assignment expression.
+function forEachWrittenBinding(node, visit) {
+	if (node.type === 'AssignmentExpression') forEachAssignmentBinding(node.left, visit);
+	else if (node.type === 'UpdateExpression') forEachAssignmentBinding(node.argument, visit);
+	else if (node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
+		const { left } = node;
+		if (left.type !== 'VariableDeclaration') forEachAssignmentBinding(left, visit);
+		else if (left.kind === 'var') forEachAssignmentBinding(left.declarations[0].id, visit);
+	} else if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+		for (const declaration of node.declarations) {
+			if (declaration.init != null) forEachAssignmentBinding(declaration.id, visit);
+		}
+	}
+}
+
 function hasParameter(fn, name) {
 	let found = false;
 	for (const parameter of fn.params) {
@@ -497,14 +514,7 @@ function validateComponentBindings(ast, state) {
 			throw valdiError(state, identifier, 'component bindings must not be reassigned.');
 		}
 	};
-	walk(ast, (node) => {
-		if (node.type === 'AssignmentExpression') forEachAssignmentBinding(node.left, assertStable);
-		else if (node.type === 'UpdateExpression')
-			forEachAssignmentBinding(node.argument, assertStable);
-		else if (node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
-			forEachAssignmentBinding(node.left, assertStable);
-		}
-	});
+	walk(ast, (node) => forEachWrittenBinding(node, assertStable));
 }
 
 function hasRenderTimeCalls(fn) {
@@ -781,13 +791,7 @@ function collectValueBindings(ast, state) {
 		locals.set(name, { initializer, kind: undefined, resolving: false });
 	};
 	walk(ast, (node) => {
-		if (state.componentRuntime) {
-			if (node.type === 'AssignmentExpression') forEachAssignmentBinding(node.left, recordWrite);
-			else if (node.type === 'UpdateExpression')
-				forEachAssignmentBinding(node.argument, recordWrite);
-			else if (node.type === 'ForOfStatement' || node.type === 'ForInStatement')
-				forEachAssignmentBinding(node.left, recordWrite);
-		}
+		if (state.componentRuntime) forEachWrittenBinding(node, recordWrite);
 		if (state.componentRuntime && node.id) {
 			if (node.type === 'FunctionDeclaration') {
 				record(lexical.nodeScopes.get(node) ?? lexical.rootScope, node.id.name, node);

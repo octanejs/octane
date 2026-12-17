@@ -135,6 +135,19 @@ describe('Valdi deferred child ownership', () => {
 		expect(compile(source, '/Scene.tsrx', { renderer, hmr: false }).diagnostics).toEqual([]);
 	});
 
+	it('rejects a var that redeclares a factory-local JSX helper', () => {
+		const source = `function makeBadge() {
+				function Badge() @{ <span/> }
+				var Badge = () => null;
+				return Badge;
+			}
+			const Badge = makeBadge();
+			export function Scene() @{ <Badge/> }`;
+		expect(() => compile(source, '/Scene.tsrx', { renderer, hmr: false })).toThrow(
+			/helper bindings must not be reassigned/,
+		);
+	});
+
 	it('rejects calling a tagged descriptor through a const alias', () => {
 		const source = `function row() { return <label/>; }
 			const Row = row;

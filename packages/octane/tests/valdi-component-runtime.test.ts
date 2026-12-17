@@ -312,10 +312,21 @@ describe.each([false, true])('Valdi component runtime in dev=%s', (dev) => {
 			 const First = makeBadge();
 			 const Second = replaceable();
 			 const row = makeRow();
-			 export function Scene() @{ <view><First/><Second/>{row()}</view> }`,
+			 function redeclaredBadges() {
+				function redeclared() { return () => <unused/>; }
+				var redeclared = makeBadge;
+				function looped() { return () => <unused/>; }
+				for (var looped of [makeBadge]);
+				const Third = redeclared();
+				const Fourth = looped();
+				return <><Third/><Fourth/></>;
+			 }
+			 export function Scene() @{ <view><First/><Second/>{redeclaredBadges()}{row()}</view> }`,
 			dev,
 		);
 		expect(render(module['Scene'], {})[0].children.map((child) => child.tag)).toEqual([
+			'badge',
+			'badge',
 			'badge',
 			'badge',
 			'label',
