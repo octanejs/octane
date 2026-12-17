@@ -2092,13 +2092,13 @@ export function createReplica(
 	const identity = contractIdentity(contracts);
 
 	/** Show another replica's write, once its input validates here. */
-	async function follow(op: string, name: string, raw: unknown) {
+	async function follow(op: string, name: string, raw: unknown, madeSeq: number) {
 		const write = byName.get(name);
 		if (!write || store.retired) return;
 		const input = await parse(write.input, raw);
 		if (store.retired) return;
 		followed.add(op);
-		inner.follow(inner.operationFor(op, write, input, raw, 'pending'));
+		inner.follow(inner.operationFor(op, write, input, raw, 'pending', madeSeq));
 	}
 	/** Followed writes in order, so an outcome never overtakes its write. */
 	let following: Promise<unknown> = Promise.resolve();
@@ -2294,9 +2294,12 @@ export function createReplica(
 				case 'offer':
 					void offered(message);
 					break;
-				case 'write':
-					inOrder(() => follow(message.op, message.name, message.raw));
+				case 'write': {
+					// Dated now: this tab can confirm a removal while the input validates.
+					const madeSeq = inner.sequence();
+					inOrder(() => follow(message.op, message.name, message.raw, madeSeq));
 					break;
+				}
 				case 'outcome':
 					if (message.validated) trust(message.reply);
 					inOrder(() => outcome(message.op, message.reply));

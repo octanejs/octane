@@ -283,12 +283,15 @@ export interface StoreInternals {
 	/** Show a write another tab sent, without sending it. */
 	follow(operation: Operation): void;
 	operation(id: string): Operation | undefined;
+	/** The store sequence now, to date a write another tab has just announced. */
+	sequence(): number;
 	operationFor(
 		id: string,
 		write: Write<any, any>,
 		input: unknown,
 		raw: unknown,
 		status: Operation['status'],
+		madeSeq?: number,
 	): Operation;
 	/** Confirm a write another tab sent, with its reply and parsed output. */
 	confirm(
@@ -2249,6 +2252,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		input: unknown,
 		raw: unknown,
 		status: Operation['status'],
+		madeSeq = sequence,
 	): Operation {
 		const { effect } = write;
 		const creates = effect?.kind === 'create';
@@ -2274,7 +2278,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				: undefined,
 			gate: null,
 			status,
-			madeSeq: sequence,
+			madeSeq,
 			settledSeq: 0,
 		};
 	}
@@ -2647,6 +2651,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			touchEdit(operation);
 		},
 		operation: (id) => operations.find((item) => item.id === id),
+		sequence: () => sequence,
 		operationFor,
 		confirm(operation, reply, output) {
 			confirm(operation, reply, output);

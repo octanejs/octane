@@ -1049,6 +1049,60 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
+	it("keeps a record a tab removed while it was still validating another tab's earlier write", async () => {
+		const server = createServer();
+		server.rows.push(
+			{ id: 'b', title: 'Waves', done: false },
+			{ id: 'c', title: 'Yawl', done: false },
+		);
+		const older = holdOneReply(server.transport);
+		const owner = createDataOwner({ transport: older.transport });
+		const validating = Promise.withResolvers<void>();
+		const validated = Promise.withResolvers<void>();
+		const slow: typeof setDone = {
+			...setDone,
+			input: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					validate: async (value) => {
+						validating.resolve();
+						await validated.promise;
+						return { value: value as { id: string; done: boolean } };
+					},
+				},
+			},
+		};
+		const [first, second] = [setDone, slow].map((edit) => {
+			const { port1, port2 } = new MessageChannel();
+			owner.connect(port1);
+			const store = createReplica(port2, {
+				...replicaOptions,
+				contracts: contracts.map((contract) => (contract === setDone ? edit : contract)),
+			});
+			closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+			return store;
+		});
+		await observed(first!.read(todoPages, undefined));
+		const list = second!.read(todoPages, undefined);
+		const rows = await observed(list);
+		older.hold();
+		const edited = first!.write(setDone, { id: 'b', done: true });
+		await older.answered;
+		await validating.promise;
+		await second!.write(removeTodo, { id: 'a' });
+
+		const shown: string[] = [];
+		closers.unshift(list.subscribe(() => shown.push(...rows().map((row) => row.title))));
+		validated.resolve();
+		older.release();
+		await edited;
+		await vi.waitFor(() => expect(rows().map((row) => row.done)).toEqual([true, false]));
+		await landed();
+		expect(rows().map((row) => row.title)).toEqual(['Waves', 'Yawl']);
+		expect(shown).not.toContain('Tides');
+	});
+
 	it.each([
 		['read', todos, 0],
 		['view', todoPages, 0],
