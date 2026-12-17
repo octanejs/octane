@@ -8,7 +8,7 @@ export let universalCacheBatch: object | null = null;
 export let cachedCallScope: object | undefined;
 
 export function enableUniversalCache(): void {
-	caches ??= new WeakMap();
+	if (!caches) caches = new WeakMap();
 }
 
 export function setUniversalCacheScope(
@@ -92,7 +92,7 @@ export function readUniversalCache(fn: Fn, args: unknown[]): unknown {
 		const preload = batch ? undefined : browser?.preload();
 		entry = preload && find(preload, fn, args);
 		if (!entry && (batch || browser)) entry = findPending(fn, args);
-		entry ??= compute(fn, args, callCachedFunction);
+		if (!entry) entry = compute(fn, args, callCachedFunction);
 		node.entry = entry;
 	}
 	if (entry.threw) throw entry.value;
