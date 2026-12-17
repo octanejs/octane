@@ -4,6 +4,11 @@
 // chunks. Read each flag only as a condition (`if (F)` or `F ? a : b`) so
 // oxc's minifier constant-folds every unused signal capability completely.
 
+export let STORE_HYDRATION_USED = false;
+export function markStoreHydrationUsed(): void {
+	STORE_HYDRATION_USED = true;
+}
+
 export let SIGNAL_STORED_STATE_USED = false;
 export function markSignalStoredStateUsed(): void {
 	SIGNAL_STORED_STATE_USED = true;

@@ -56,15 +56,8 @@ import {
 import { isSignalHandle, isThenable } from './signals/handle-protocol.js';
 import { normalizeClass } from './class-names.js';
 import { createNativeReadCollector } from './signals/native-read-collector.js';
-import {
-	getStoreData,
-	storeFactoryLoaded,
-	runStoreAction,
-	publishStoreWrites,
-	type Store,
-	type StoreAction,
-} from './store.js';
-import { STORE_HYDRATION_USED as STORE_USED } from './capability-flags.js';
+import { getStoreData, isStoreOwner, storeActions, type Store, type StoreAction } from './store.js';
+import { STORE_HYDRATION_USED as STORE_USED } from './signals/signal-flags.js';
 import type { NativeReadSource, NativeReadSubscription } from './signals/read-protocol.js';
 import { installUniversalLocalHook } from './signals/local-hook.js';
 import {
@@ -3356,7 +3349,19 @@ function trackNativeReads(owner: DraftOwner): void {
 				if (!subscriptions.has(source)) {
 					subscriptions.set(
 						source,
-						source.subscribe(() => state.notify()),
+						source.subscribe(() => {
+							// A committed DOM write must not rejoin an older async
+							// Universal action. Our own publishes have an active batch.
+							if (
+								STORE_USED &&
+								UNIVERSAL_TRANSITION_DEPTH === 0 &&
+								UNIVERSAL_ASYNC_TRANSITION_COUNT > 0 &&
+								source.node &&
+								isStoreOwner(source.node.owner)
+							)
+								publishUrgentUniversalUpdate(state.notify, undefined);
+							else state.notify();
+						}),
 					);
 				}
 				// A write between this render and its commit missed the subscription.
@@ -3413,9 +3418,7 @@ function executeOwner<T>(owner: DraftOwner, build: () => T, initialRenderCount =
 		let didThrow = false;
 		let thrown: unknown;
 		const nativeReads =
-			component === null
-				? null
-				: (NATIVE_READS ?? (storeFactoryLoaded ? ensureNativeReads() : null));
+			component === null ? null : (NATIVE_READS ?? (storeActions ? ensureNativeReads() : null));
 		let readToken = -1;
 		if (nativeReads !== null) {
 			owner.nativeReads = null;
@@ -7342,14 +7345,14 @@ function queueUniversalTransitionPromotion(batch: UniversalTransitionBatch): voi
 	batch.promotionScheduled = true;
 	// Publish before choosing a root: a store can be the only update, and its
 	// native-read subscribers need to join this batch, not an urgent render.
-	const writes = storeFactoryLoaded && batch.storeWrites;
+	const writes = storeActions && batch.storeWrites;
 	if (!writes) return scheduleUniversalPromotion(batch);
 	batch.storeWrites = undefined;
 	const previous = ACTIVE_UNIVERSAL_TRANSITION_BATCH;
 	ACTIVE_UNIVERSAL_TRANSITION_BATCH = batch;
 	UNIVERSAL_TRANSITION_DEPTH++;
 	try {
-		publishStoreWrites(writes);
+		storeActions!.publish(writes);
 	} finally {
 		UNIVERSAL_TRANSITION_DEPTH--;
 		ACTIVE_UNIVERSAL_TRANSITION_BATCH = previous;
@@ -9314,7 +9317,7 @@ export function startTransition(fn: () => void | Promise<unknown>): void {
 	let result: void | Promise<unknown>;
 	let then: ((resolve: () => void, reject: () => void) => unknown) | null = null;
 	try {
-		result = storeFactoryLoaded ? runStoreAction(batch, fn) : fn();
+		result = storeActions ? storeActions.run(batch, fn) : fn();
 		if ((result !== null && typeof result === 'object') || typeof result === 'function') {
 			const candidate = (result as any).then;
 			if (typeof candidate === 'function') then = candidate;

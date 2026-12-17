@@ -86,6 +86,51 @@ it('still updates the reader when a host subscriber throws', async () => {
 	expect(view.read()).toBe('2');
 });
 
+it.each([
+	['DOM', true],
+	['DOM', false],
+	['Universal', true],
+	['Universal', false],
+] as const)(
+	'lets a later DOM action publish its own write to a %s store (DOM resolves first: %s)',
+	async (origin, domFirst) => {
+		const store = (origin === 'DOM' ? createStore : createObjectStore)(1);
+		const independent = createObjectStore(1);
+		const readIndependent = storeBinding(independent).getSnapshot;
+		const universal = deferred<void>();
+		const dom = deferred<void>();
+		onTestFinished(() => universal.resolve());
+		onTestFinished(() => dom.resolve());
+		const left = mountDOM(store);
+		const right = mountObject(store);
+		onTestFinished(left.unmount);
+		onTestFinished(right.unmount);
+		const pair = () => [left.read(), right.read()];
+		await act(() =>
+			startUniversalTransition(async () => {
+				store.set(2);
+				independent.set(2);
+				await universal.promise;
+			}),
+		);
+		await act(() =>
+			startTransition(async () => {
+				store.set(3);
+				await dom.promise;
+			}),
+		);
+		expect(pair()).toEqual(['1', '1']);
+		expect(readIndependent()).toBe(1);
+		await act(() => (domFirst ? dom : universal).resolve());
+		// A DOM action only takes over the store it wrote.
+		expect(readIndependent()).toBe(domFirst ? 1 : 2);
+		expect(pair()).toEqual(domFirst ? ['3', '3'] : ['1', '1']);
+		await act(() => (domFirst ? universal : dom).resolve());
+		expect(pair()).toEqual(['3', '3']);
+		expect(readIndependent()).toBe(2);
+	},
+);
+
 it('publishes both stores together and keeps a later subscriber write', async () => {
 	const left = createStore(1);
 	const right = createObjectStore(1);

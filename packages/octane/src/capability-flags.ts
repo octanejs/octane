@@ -198,11 +198,6 @@ export function markScopeCtxValuesUsed(): void {
 	SCOPE_CTX_VALUES_USED = true;
 }
 
-export let STORE_HYDRATION_USED = false;
-export function markStoreHydrationUsed(): void {
-	STORE_HYDRATION_USED = true;
-}
-
 // Optional visibility overlays must not add a WeakMap lookup to ordinary text
 // or style updates. Keeping their live writers here lets oxc fold them to null
 // directly in bundles that never hide DOM nodes, with zero extra flag check.

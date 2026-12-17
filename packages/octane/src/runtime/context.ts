@@ -10,12 +10,8 @@ import { getStoreData, type Store } from '../store.js';
 import { owningBlock } from './branches.js';
 import { registerHookCleanup } from './hooks.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
-import {
-	CONTEXT_USED,
-	markContextUsed,
-	SCOPE_CTX_VALUES_USED,
-	STORE_HYDRATION_USED as STORE_USED,
-} from '../capability-flags.js';
+import { CONTEXT_USED, markContextUsed, SCOPE_CTX_VALUES_USED } from '../capability-flags.js';
+import { STORE_HYDRATION_USED as STORE_USED } from '../signals/signal-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	CONTEXT_TAG,
