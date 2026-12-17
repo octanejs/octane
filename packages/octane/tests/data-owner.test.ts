@@ -43,6 +43,7 @@ import {
 	firstTodo,
 	holdOneReply,
 	removeTodo,
+	renameTodo,
 	schema,
 	setDone,
 	todoChanges,
@@ -59,7 +60,7 @@ afterEach(() => {
 });
 
 /** Every contract the tabs use: a tab of a build with other contracts is refused. */
-const contracts = [todos, todoPages, addTodo, setDone, removeTodo, todoChanges];
+const contracts = [todos, todoPages, addTodo, setDone, renameTodo, removeTodo, todoChanges];
 /** A tab falls back to its own transport only when it cannot share: here, that would be a bug. */
 const unshared: Transport = () => Promise.reject(new Error('this tab did not share its owner'));
 const unsharedListener: Listener = () => {
@@ -1001,9 +1002,14 @@ describe('octane/data owner and replicas', () => {
 		expect(first.store.read(search, input).getSnapshot().value).toBe(3);
 	});
 
-	it.each(['refresh', "write's reply"])(
-		'keeps a removed record out of every tab when a %s that read the view before the removal lands',
-		async (source) => {
+	it.each([
+		['removal', 'refresh'],
+		['removal', "write's reply"],
+		['rename', 'refresh'],
+		['rename', "write's reply"],
+	])(
+		'keeps a %s in every tab when a %s that read the view before it lands',
+		async (change, source) => {
 			const server = createServer();
 			server.rows.push(
 				{ id: 'b', title: 'Waves', done: false },
@@ -1020,14 +1026,11 @@ describe('octane/data owner and replicas', () => {
 			await older.answered;
 
 			server.log.length = 0;
-			await second!.write(removeTodo, { id: 'a' });
+			if (change === 'removal') await second!.write(removeTodo, { id: 'a' });
+			else await second!.write(renameTodo, { id: 'a', title: 'Eddies' });
+			const expected = (b: string) => (change === 'removal' ? [b, 'Yawl'] : ['Eddies', b]);
 			const titles = () => views.map((view) => view().map((row) => row.title));
-			await vi.waitFor(() =>
-				expect(titles()).toEqual([
-					['Waves', 'Yawl'],
-					['Waves', 'Yawl'],
-				]),
-			);
+			await vi.waitFor(() => expect(titles()).toEqual([expected('Waves'), expected('Waves')]));
 			const shown: string[] = [];
 			for (const [index, list] of lists.entries()) {
 				const stop = list.subscribe(() => shown.push(...titles()[index]!));
@@ -1036,16 +1039,13 @@ describe('octane/data owner and replicas', () => {
 			older.release();
 			await landing;
 			// Both tabs take the rest of the older list.
-			await vi.waitFor(() =>
-				expect(titles()).toEqual([
-					['Wake', 'Yawl'],
-					['Wake', 'Yawl'],
-				]),
-			);
+			await vi.waitFor(() => expect(titles()).toEqual([expected('Wake'), expected('Wake')]));
 			expect(shown).not.toContain('Tides');
 			await landed();
-			// Each tab checks the list once.
-			expect(server.log).toEqual(['remove', 'page 0', 'page 0']);
+			// Each tab checks the list once for a removed record that was added back.
+			expect(server.log).toEqual(
+				change === 'removal' ? ['remove', 'page 0', 'page 0'] : ['rename'],
+			);
 		},
 	);
 
@@ -1100,6 +1100,29 @@ describe('octane/data owner and replicas', () => {
 		await vi.waitFor(() => expect(rows().map((row) => row.done)).toEqual([true, false]));
 		await landed();
 		expect(rows().map((row) => row.title)).toEqual(['Waves', 'Yawl']);
+		expect(shown).not.toContain('Tides');
+	});
+
+	it("keeps a rename in a view when another read in another tab's older reply still has the old name", async () => {
+		const server = createServer();
+		server.rows.push({ id: 'b', title: 'Waves', done: false });
+		const older = holdOneReply(server.transport);
+		const [first, second] = tabs(older.transport, 2);
+		const page = first!.read(todoPages, undefined);
+		const view = await observed(page);
+		await observed(first!.read(todos, undefined));
+		await observed(second!.read(todos, undefined));
+		older.hold();
+		const landing = second!.write(setDone, { id: 'b', done: true });
+		await older.answered;
+		await first!.write(renameTodo, { id: 'a', title: 'Eddies' });
+		const shown: string[] = [];
+		closers.unshift(page.subscribe(() => shown.push(...view().map((row) => row.title))));
+		older.release();
+		await landing;
+		await vi.waitFor(() => expect(view()[1]!.done).toBe(true));
+		await landed();
+		expect(view().map((row) => row.title)).toEqual(['Eddies', 'Waves']);
 		expect(shown).not.toContain('Tides');
 	});
 
