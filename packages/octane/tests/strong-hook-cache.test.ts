@@ -1114,6 +1114,52 @@ ${close}`,
 		},
 	);
 
+	it.each([
+		[false, false],
+		[true, false],
+		[false, true],
+		[true, true],
+	])(
+		'reads a captured ref at cleanup without detaching the array on update (dev=%s, nested=%s)',
+		(dev, nested) => {
+			const button = `<button title={props.title} onClick={() => { flight.current = props.request; }}
+    ref={[element, () => () => flight.current?.abort(props.current)]} />`;
+			const { App } = loadCompiledFixtureSource(
+				`"use strong";
+import { useRef, useLazyRef } from 'octane';
+export function App(props) ${open}
+  ${nested ? 'const cell = useLazyRef(() => null); const flight = cell;' : 'const flight = useRef(null);'}
+  const element = useRef(null);
+  ${render}
+  ${nested ? `<section>@if (props.title) { ${button} }</section>` : button}
+${close}`,
+				{
+					id: `/src/StrongRefCleanup.${extension}`,
+					mode: 'client',
+					compileOptions: { dev, hmr: false },
+				},
+			);
+			const request = new AbortController();
+			const next = new AbortController();
+			const mounted = mount(App, { request, title: 'start', current: 'first' });
+			try {
+				mounted.click('button');
+				mounted.update(App, { request, title: 'pending', current: 'first' });
+				expect(mounted.find('button').getAttribute('title')).toBe('pending');
+				expect(request.signal.aborted).toBe(false);
+
+				// An ordinary prop named current is still a reactive capture.
+				mounted.update(App, { request: next, title: 'pending', current: 'second' });
+				expect(request.signal.reason).toBe('first');
+				mounted.click('button');
+				expect(next.signal.aborted).toBe(false);
+			} finally {
+				mounted.unmount();
+			}
+			expect(next.signal.reason).toBe('second');
+		},
+	);
+
 	it('keeps a regular function in a ref array attached until its captures change', () => {
 		const lifecycle: string[] = [];
 		const { App } = loadCompiledFixtureSource(
