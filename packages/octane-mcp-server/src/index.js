@@ -324,10 +324,9 @@ export function validationFor(paths, taskKind) {
 	}
 	if (taskKind === 'api' || taskKind === 'core' || taskKind === 'package')
 		commands.add('pnpm typecheck');
-	// Every change typechecks: in full where the area or task needs it, else the changed paths.
-	if (!commands.has('pnpm typecheck')) {
-		commands.add(['pnpm typecheck:files', ...paths].join(' '));
-	}
+	// Every change typechecks: in full where the area or task needs it, else the
+	// working tree's changed files, a selection that leaves out deleted ones.
+	if (!commands.has('pnpm typecheck')) commands.add('pnpm typecheck:files');
 	commands.add('pnpm format:check');
 
 	return [...commands];

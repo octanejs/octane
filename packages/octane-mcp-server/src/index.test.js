@@ -234,9 +234,7 @@ describe('@octanejs/mcp-server helpers', () => {
 				true,
 			);
 			expect(repoPlan.gates.correctness.join('\n')).not.toContain('tsrx-tsc');
-			expect(repoPlan.validationCommands).toContain(
-				'pnpm typecheck:files packages/zustand/src/index.ts',
-			);
+			expect(repoPlan.validationCommands).toContain('pnpm typecheck:files');
 			const [gate] = engineeringPlanFor({ scope }).gates.handoff;
 			expect(gate).toContain("octane_doctor with scope 'changed'");
 			// The skill's stop condition: Strong findings are advisories, and the
