@@ -16,6 +16,7 @@ export const HOOK_NAMES = new Set([
 	'useId',
 	'useEffectEvent',
 	'useImperativeHandle',
+	'useDebouncedValue',
 	'useDeferredValue',
 	'useTransition',
 	'useSyncExternalStore',

@@ -116,6 +116,7 @@ export {
 	useId,
 	useEffectEvent,
 	useTransition,
+	useDebouncedValue,
 	useDeferredValue,
 	useSyncExternalStore,
 	useActionState,

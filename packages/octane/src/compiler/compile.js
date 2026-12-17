@@ -6488,6 +6488,7 @@ const STRONG_LITE_HOOKS = new Set([
 	'useSyncExternalStore',
 	'useLinkedState',
 	'useTransition',
+	'useDebouncedValue',
 	'useDeferredValue',
 	'useOptimistic',
 	'useActionState',
@@ -6928,6 +6929,7 @@ const SETUP_PASSIVE_HOOKS = new Set([
 	'useImperativeHandle',
 	'useEffectEvent',
 	'useId',
+	'useDebouncedValue',
 	'useDeferredValue',
 	'useTransition',
 	'useFormStatus',
@@ -24415,6 +24417,7 @@ const NUMERIC_HOOK_SLOT_POSITION = {
 	useInitialValue: 1,
 	useEffectEvent: 1,
 	useImperativeHandle: 3,
+	useDebouncedValue: 2,
 	useActionState: 3,
 	useFormState: 3,
 	useOptimistic: 2,
@@ -24455,10 +24458,12 @@ function withTrailingHookSlot(call, name, slot, numeric, ctx) {
 		while (out.length < position) out.push(b.id('undefined', call));
 	}
 	const expression = typeof slot === 'string' ? b.id(slot, call) : slot;
-	// Lazy refs reserve numeric slots for the compiler; their authored API only
+	// These hooks reserve numeric slots for the compiler; their authored API only
 	// accepts manual Symbols. The runtime already supports this private ABI.
 	const typedSlot =
-		ctx.typescriptWeb && numeric && (name === 'useLazyRef' || name === 'useInitialValue')
+		ctx.typescriptWeb &&
+		numeric &&
+		(name === 'useLazyRef' || name === 'useInitialValue' || name === 'useDebouncedValue')
 			? b.ts_as(expression, b.ts_keyword_type('any'))
 			: expression;
 	out.push({

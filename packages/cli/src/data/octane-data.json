@@ -7834,6 +7834,11 @@
       "message": "storeBinding requires a store from createStore.",
       "runtime": ["client", "server"],
       "status": "active"
+    },
+    "380": {
+      "message": "useDebouncedValue expects two arguments: a string, number, boolean, bigint, null, or undefined and a delay from 0 to 2147483647 milliseconds.",
+      "runtime": ["client", "server"],
+      "status": "active"
     }
   },
   "strongDiagnostics": {
@@ -7843,7 +7848,7 @@
         "category": "Bugs",
         "doctor": "advisory",
         "detects": "Effect setup calls a state updater or a signal handle's `.set()` synchronously. This includes updaters and callbacks returned by same-module custom hooks, and callbacks that only defer setup: `startTransition`, a `useTransition` start function, `queueMicrotask`, `.then`/`.catch`/`.finally` on `Promise.resolve(value)` or `Promise.reject()`, `setTimeout` with any delay, `requestAnimationFrame`, `requestIdleCallback`, and code after an `await` that resumes without waiting on any path, such as `await null` or `await (flag ? load() : null)`.",
-        "replacement": "Move the update into the event handler that causes the change, or into the reducer or transition that handler starts, and start any delay there. Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead, or from `useTrackedLayoutSnapshot` to measure only when its inputs change. Interval and external subscription callbacks remain event-driven.",
+        "replacement": "Move the update into the event handler that causes the change, or into the reducer or transition that handler starts, and start any delay there. To debounce a scalar, use `useDebouncedValue(value, delayMs)`. Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead, or from `useTrackedLayoutSnapshot` to measure only when its inputs change. Interval and external subscription callbacks remain event-driven.",
         "url": "https://octanejs.dev/docs/strong-mode#octane-strong-effect-state-update"
       },
       "OCTANE_STRONG_REF_STATE_UPDATE": {
@@ -8434,6 +8439,13 @@
         "react": "const latest = useRef(onTick); latest.current = onTick;",
         "strong": "const tick = useEffectEvent(onTick);",
         "codes": ["OCTANE_STRONG_RENDER_REF_WRITE"]
+      },
+      {
+        "id": "debounced-value",
+        "title": "Wait for a value to settle",
+        "react": "useEffect(() => { const id = setTimeout(() => setResult(query), 250); return () => clearTimeout(id); }, [query]);",
+        "strong": "const result = useDebouncedValue(query, 250);",
+        "codes": ["OCTANE_STRONG_EFFECT_STATE_UPDATE"]
       },
       {
         "id": "prop-state",
