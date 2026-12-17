@@ -497,6 +497,25 @@ Also never cached in compatibility mode:
 - **Values the render tree never reads.** A calculation used only by an event
   handler pays nothing.
 
+In either mode, a value that its own render changes is computed again on every
+render, as plain JavaScript computes it:
+
+```tsx
+const rows = buildRows(items);
+rows.push(footer); // Not cached: a reused array would gain a second footer.
+const totals = buildTotals(items);
+const ranked = [...totals].sort(byAmount); // `totals` stays cached: sort changes a copy.
+```
+
+Setup or the template changes a value when it writes or deletes one of its
+properties, calls a built-in method that changes it (`push`, `sort`, `set`,
+`add`, and the like), passes it to a call whose result is unused, or does any
+of these to an alias or to one of its parts. A call whose result is used reads
+its arguments, under the projection contract above. Handlers and effects run
+after the render, so a change they make keeps the cached value. So does a
+write to a signal handle (a `$`-named value), which holds its value between
+renders.
+
 Within those bounds the contract is pure render: the cached value is reused while
 its tracked inputs are unchanged, so a projection that reads state no input
 witnesses keeps its old value. Pass such state through
