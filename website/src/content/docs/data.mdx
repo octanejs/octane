@@ -2237,9 +2237,10 @@ both tabs share one data worker for the account, called its **owner**. Each
 tab keeps a local store, called a **replica**, so it can render, evaluate
 views and show your edit as soon as you click. The owner handles the requests
 and feed connections for all the replicas. When two tabs ask for the same
-list, it makes one request. When you edit a book, it tells the other tabs
-about the pending edit, and if the server refuses the edit, every tab rolls it
-back.
+list, it makes one request. A tab that asks after an edit is saved gets a new
+request rather than one already running, which might have missed the edit. When
+you edit a book, the owner tells the other tabs about the pending edit, and if
+the server refuses the edit, every tab rolls it back.
 
 <FlowDiagram
 	label="Tabs keep replicas; one data worker owner per account makes every request and holds every feed connection."
