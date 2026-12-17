@@ -36,9 +36,9 @@
  *   for it settles the write by that answer.
  * - One upstream connection serves every replica listening to a feed with
  *   the same parameters; it closes when the last one stops.
- * - With `fence`, the origin has one account at a time. Its record, the
+ * - Owners sharing a fence have one account at a time. Its record, the
  *   account and a generation that increases with every sign-in and sign-out,
- *   is durable before any replica hears of it. An owner serves only while its
+ *   is committed before any replica hears of it. An owner serves only while its
  *   account is the recorded one; once another is signed in, or this one is
  *   signed out, each of its replicas is retired and nothing it had in flight
  *   reaches one.
@@ -57,6 +57,7 @@ import {
 	type DataRequest,
 } from './contracts.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
+import { browserFence, type FenceRecord, type FenceStorage } from './fence.js';
 import { replicaFeed } from './feeds.js';
 import {
 	createStore,
@@ -75,8 +76,6 @@ import {
 } from './store.js';
 import {
 	createPersistence,
-	done,
-	request as settled,
 	schemaShape,
 	shape,
 	type Persistence,
@@ -312,12 +311,14 @@ export function createDataOwner(options: {
 	readonly transport: Transport;
 	readonly listen?: Listener | undefined;
 	/**
-	 * Serve only while this owner's account is the origin's, recorded in IndexedDB.
+	 * Serve only while this owner's account is the one recorded by the fence.
 	 * Explicit mode requires the trusted host to authenticate port/account admission and keep
-	 * one owner instance per active grant. A fresh owner can adopt the durable grant when
+	 * one owner instance per active grant. A fresh owner can adopt the recorded grant when
 	 * replacing a stopped worker.
 	 */
 	readonly fence?: boolean | 'explicit' | undefined;
+	/** Account storage and notifications when fenced. Defaults to IndexedDB and BroadcastChannel. */
+	readonly fenceStorage?: FenceStorage | undefined;
 	/**
 	 * The signed-in account's encrypted cache and write journal. The owner is
 	 * their only writer, so every tab shares one budget and one journal.
@@ -332,7 +333,7 @@ export function createDataOwner(options: {
 	 */
 	readonly contracts?: ReadonlyArray<Contract> | undefined;
 }): DataOwner {
-	const { transport, listen, fence } = options;
+	const { transport, listen, fence, fenceStorage } = options;
 	const outputs = new Map<string, Read<any, any>>();
 	const writeContracts = new Map<string, Write<any, any>>();
 	const feedContracts = new Map<string, Feed<any, any>>();
@@ -465,10 +466,17 @@ export function createDataOwner(options: {
 		}
 		return [checked, any];
 	};
-	const accountDatabase = fence === 'explicit' ? EXPLICIT_ACCOUNT_DATABASE : ACCOUNT_DATABASE;
-	const accountChannel = fence === 'explicit' ? EXPLICIT_ACCOUNT_CHANNEL : ACCOUNT_CHANNEL;
 	const persistOptions = (account: string, grant: number): PersistOptions => {
 		const configured = options.persist!(account);
+		if (fence && fenceStorage) {
+			const partition = JSON.stringify([
+				fenceStorage.namespace,
+				fence,
+				grant,
+				configured.partition,
+			]);
+			return { ...configured, partition: `octane-data-fence:${partition}` };
+		}
 		return fence === 'explicit'
 			? { ...configured, partition: `octane-data-explicit:${grant}:${configured.partition}` }
 			: configured;
@@ -626,12 +634,16 @@ export function createDataOwner(options: {
 	let announced = 0;
 	/** An explicit owner never silently adopts a different grant after it was bound. */
 	let bound: { readonly account: string | null; readonly generation: number } | null = null;
-	const channel = fence ? new BroadcastChannel(accountChannel) : null;
-	if (channel) {
-		channel.onmessage = ({ data }) => {
-			announced = Math.max(announced, data as number);
-			if (generation > 0 && announced > generation) retireAll();
-		};
+	const mode = fence === 'explicit' ? 'explicit' : 'legacy';
+	const accountStore = !fence
+		? null
+		: fenceStorage
+			? fenceStorage.connect(mode, announce)
+			: browserFence(mode, announce);
+
+	function announce(next: number) {
+		announced = Math.max(announced, next);
+		if (generation > 0 && announced > generation) retireAll('peer');
 	}
 
 	/** The account's persistence, opened on first use; what each tab last asked to save. */
@@ -813,7 +825,7 @@ export function createDataOwner(options: {
 	}
 
 	/** Every replica of the account hears it is retired, and nothing in flight reaches one. */
-	function retireAll(): Promise<void> {
+	function retireAll(source?: 'peer'): Promise<void> {
 		// A silent replica may still share a read. Capture this grant's requests
 		// before notifying ports or aborting transports, which can reenter the owner.
 		const retiring = [...flying];
@@ -856,7 +868,8 @@ export function createDataOwner(options: {
 			try {
 				sendTo(port, RETIRED);
 			} catch (error) {
-				failure ??= { error };
+				// A peer announcement has no local caller to receive a delivery error.
+				if (source !== 'peer') failure ??= { error };
 			}
 		}
 		replicas.clear();
@@ -868,19 +881,6 @@ export function createDataOwner(options: {
 		}
 		if (failure) throw failure.error;
 		return clearing;
-	}
-
-	async function accountRecord(): Promise<
-		{ account: string | null; generation: number; pending?: boolean } | undefined
-	> {
-		const opening = indexedDB.open(accountDatabase, 1);
-		opening.onupgradeneeded = () => opening.result.createObjectStore('account');
-		const database = await settled(opening);
-		try {
-			return await settled(database.transaction('account').objectStore('account').get(0));
-		} finally {
-			database.close();
-		}
 	}
 
 	function register(port: OwnerPort): void {
@@ -915,9 +915,9 @@ export function createDataOwner(options: {
 		if (prior) await prior;
 		await activation;
 		if (activation !== activating) return denyAdmission(port);
-		let record: Awaited<ReturnType<typeof accountRecord>>;
+		let record: FenceRecord | undefined;
 		try {
-			record = await accountRecord();
+			record = await accountStore!.transact();
 		} catch {
 			return denyAdmission(port);
 		}
@@ -983,61 +983,19 @@ export function createDataOwner(options: {
 	}
 
 	/**
-	 * Record `account` as the origin's in one transaction, so two owners
+	 * Record `account` in one transaction, so two owners
 	 * signing in at once take consecutive generations. Signing in the recorded
 	 * account keeps its generation. Signing out (`null`) records only if
 	 * `signedIn` is still the recorded generation, so a late sign-out never
 	 * undoes a newer sign-in.
 	 */
-	async function decide(
-		account: string | null,
-		signedIn?: number,
-		activate = false,
-		previous?: (account: string | null) => void,
-	): Promise<number> {
-		const opening = indexedDB.open(accountDatabase, 1);
-		opening.onupgradeneeded = () => opening.result.createObjectStore('account');
-		const database = await settled(opening);
-		try {
-			const transaction = database.transaction('account', 'readwrite');
-			const store = transaction.objectStore('account');
-			const recorded = (await settled(store.get(0))) as
-				{ account: string | null; generation: number } | undefined;
-			previous?.(recorded?.account ?? null);
-			let next = recorded?.generation ?? 0;
-			const changed =
-				activate ||
-				(account === null ? recorded?.generation === signedIn : recorded?.account !== account);
-			if (changed)
-				store.put(
-					activate
-						? { account, generation: ++next, pending: true }
-						: { account, generation: ++next },
-					0,
-				);
-			await done(transaction);
-			if (changed) channel!.postMessage(next);
-			return next;
-		} finally {
-			database.close();
-		}
-	}
-
-	async function finishActivation(account: string | null, signedIn: number): Promise<boolean> {
-		const opening = indexedDB.open(accountDatabase, 1);
-		const database = await settled(opening);
-		try {
-			const transaction = database.transaction('account', 'readwrite');
-			const store = transaction.objectStore('account');
-			const record = await settled(store.get(0));
-			if (record?.account !== account || record.generation !== signedIn || !record.pending)
-				return false;
-			store.put({ account, generation: signedIn }, 0);
-			await done(transaction);
-			return true;
-		} finally {
-			database.close();
-		}
+	async function decide(account: string | null, signedIn?: number): Promise<number> {
+		const record = await accountStore!.transact((current) => {
+			if (account === null ? current?.generation !== signedIn : current?.account === account)
+				return undefined;
+			return { account, generation: (current?.generation ?? 0) + 1 };
+		});
+		return record?.generation ?? 0;
 	}
 
 	function sharedRead(key: string, { receipt, fresh }: Extract<ToOwner, { t: 'request' }>) {
@@ -1311,7 +1269,13 @@ export function createDataOwner(options: {
 				return Promise.reject(new Error('octane/data: activate requires an explicit fence'));
 			const activation = activating.then(async () => {
 				let previous: string | null = null;
-				const next = await decide(account, undefined, true, (value) => (previous = value));
+				const pending = await accountStore!.transact((current) => {
+					previous = current?.account ?? null;
+					return { account, generation: (current?.generation ?? 0) + 1, pending: true };
+				});
+				const next = pending!.generation;
+				// A superseded activation must not adopt the winner as a fresh owner.
+				bound = { account, generation: next };
 				announced = Math.max(announced, next);
 				try {
 					const prior =
@@ -1324,9 +1288,12 @@ export function createDataOwner(options: {
 							() => false,
 						).clear();
 					}
-					if (!(await finishActivation(account, next)) || announced > next)
-						throw new DataRetiredError();
-					bound = { account, generation: next };
+					await accountStore!.transact((current) => {
+						if (current?.account !== account || current.generation !== next || !current.pending)
+							throw new DataRetiredError();
+						return { account, generation: next };
+					});
+					if (announced > next) throw new DataRetiredError();
 					generation = next;
 					serving = account === null ? null : { account, ready: Promise.resolve(next) };
 				} catch (error) {
@@ -2469,11 +2436,6 @@ const opened = new WeakMap<
 >();
 /** How long a tab waits for its owner to confirm a sign-out before asking again. */
 const SIGN_OUT_RETRY_MS = 5_000;
-/** Where fencing owners record the origin's account, and announce a new one. */
-const ACCOUNT_DATABASE = 'octane-data-account';
-const ACCOUNT_CHANNEL = 'octane-data:account';
-const EXPLICIT_ACCOUNT_DATABASE = 'octane-data-account-explicit';
-const EXPLICIT_ACCOUNT_CHANNEL = 'octane-data:account-explicit';
 /**
  * Where the build serves the data worker, which `sharedOwner` starts. Spelled
  * out, and checked against `DATA_WORKER_PATH`, so a page carries one string.
