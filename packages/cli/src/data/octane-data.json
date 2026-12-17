@@ -7839,6 +7839,11 @@
       "message": "useDebouncedValue expects two arguments: a string, number, boolean, bigint, null, or undefined and a delay from 0 to 2147483647 milliseconds.",
       "runtime": ["client", "server"],
       "status": "active"
+    },
+    "381": {
+      "message": "The prop slot for `%s` was rendered as a component. Octane compiles a prop slot into its parent's prop, so it never renders. Write it as a direct child of its parent, import the parent by name, and declare the slot on the parent with propSlot(Component, \"prop\").",
+      "runtime": ["client", "server"],
+      "status": "active"
     }
   },
   "strongDiagnostics": {
@@ -8666,6 +8671,13 @@
       "detects": "An `await` or `yield` in the receiver or arguments of a hook method call.",
       "replacement": "Evaluate the suspended expression into a variable before calling the hook method.",
       "url": "https://octanejs.dev/docs/compiler-diagnostics#octane-hook-method-suspension"
+    },
+    "OCTANE_PROP_SLOT": {
+      "severity": "error",
+      "category": "Bugs",
+      "detects": "A `propSlot` component that cannot compile to its parent's prop: it is not a direct, unconditional child of that parent, the parent already has the prop, or the slot has children or a `key`.",
+      "replacement": "Write the slot once as a direct child of its parent, with its value in attributes, or pass the prop itself.",
+      "url": "https://octanejs.dev/docs/compiler-diagnostics#octane-prop-slot"
     },
     "OCTANE_HYDRATE_DIRECT_CHILDREN": {
       "severity": "error",

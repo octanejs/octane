@@ -32,13 +32,14 @@ import {
 	createOctaneCompiler,
 	createServerImportTypes,
 	discoverOctaneSourceDependencies,
-	findDescriptorChildrenExports,
+	findComponentContracts,
 	findDescriptorChildrenImports,
 	findNamedReexports,
 	findVoidComponentImports,
 	formatDataDiagnostic,
 	moduleBlockRequest,
 	packageReachesCommonJs,
+	reexportedContract,
 	resolveRendererForFile,
 	ROUTE_FILES_DEFAULTS,
 	writeRouteTree,
@@ -688,12 +689,7 @@ async function readDescriptorSourceAnalysis(id, descriptorSourceCache) {
 	if (analysis === undefined) {
 		analysis = nodeFs.promises
 			.readFile(sourceId, 'utf8')
-			.then((source) => ({
-				exports: new Set(findDescriptorChildrenExports(source, id)),
-				reexports: findDescriptorChildrenImports(source, id).filter(
-					(candidate) => candidate.exported !== undefined,
-				),
-			}))
+			.then((source) => findComponentContracts(source, id))
 			.catch(() => null);
 		descriptorSourceCache.set(sourceId, analysis);
 	}
@@ -743,7 +739,8 @@ async function loadDescriptorGraphMetadata(
 	return metadataExports;
 }
 
-async function isDescriptorChildrenExport(
+// The contract of one export (see findComponentContracts), or null.
+async function loadComponentContract(
 	context,
 	resolvedId,
 	imported,
@@ -756,7 +753,7 @@ async function isDescriptorChildrenExport(
 	ancestors = new Set(),
 ) {
 	const cacheKey = `${cleanModuleId(resolvedId)}\0${imported}`;
-	if (ancestors.has(cacheKey)) return false;
+	if (ancestors.has(cacheKey)) return null;
 	let classification = descriptorExportCache.get(cacheKey);
 	if (classification === undefined) {
 		classification = (async () => {
@@ -770,9 +767,10 @@ async function isDescriptorChildrenExport(
 					descriptorGraphCache,
 					allowGraphLoad,
 				);
-				return exports.includes(imported);
+				return exports.includes(imported) ? { descriptorChildren: true } : null;
 			}
-			if (analysis.exports.has(imported)) return true;
+			const declared = analysis.contracts.get(imported);
+			if (declared !== undefined) return declared;
 
 			const nextAncestors = new Set(ancestors);
 			nextAncestors.add(cacheKey);
@@ -787,34 +785,31 @@ async function isDescriptorChildrenExport(
 						{ cause: error },
 					);
 				}
-				if (
+				const unread =
 					resolved == null ||
 					resolved.external === true ||
 					resolved.external === 'absolute' ||
-					cleanModuleId(resolved.id) === cleanModuleId(resolvedId)
-				) {
-					continue;
-				}
-				if (
-					await isDescriptorChildrenExport(
-						context,
-						resolved.id,
-						candidate.imported,
-						candidate.request,
-						resolvedId,
-						descriptorSourceCache,
-						descriptorExportCache,
-						descriptorGraphCache,
-						allowGraphLoad,
-						nextAncestors,
-					)
-				) {
-					return true;
-				}
+					cleanModuleId(resolved.id) === cleanModuleId(resolvedId);
+				const target = unread
+					? null
+					: await loadComponentContract(
+							context,
+							resolved.id,
+							candidate.imported,
+							candidate.request,
+							resolvedId,
+							descriptorSourceCache,
+							descriptorExportCache,
+							descriptorGraphCache,
+							allowGraphLoad,
+							nextAncestors,
+						);
+				const contract = reexportedContract(target, candidate);
+				if (contract !== null) return contract;
 			}
-			return false;
+			return null;
 		})();
-		// A nested traversal can be false only because one of its ancestors is
+		// A nested traversal can be null only because one of its ancestors is
 		// already active. Cache only root classifications so that a cycle cannot
 		// poison a later independent lookup of the same export.
 		if (ancestors.size === 0) descriptorExportCache.set(cacheKey, classification);
@@ -831,8 +826,8 @@ async function loadDescriptorChildrenImports(
 	descriptorGraphCache,
 	allowGraphLoad,
 ) {
-	if (typeof context.resolve !== 'function') return new Set();
-	const proven = new Set();
+	const proven = new Map();
+	if (typeof context.resolve !== 'function') return proven;
 	const byRequest = new Map();
 	for (const candidate of imports) {
 		const candidates = byRequest.get(candidate.request) ?? [];
@@ -860,23 +855,21 @@ async function loadDescriptorChildrenImports(
 			}
 			await Promise.all(
 				candidates.map(async ({ imported, exported }) => {
-					if (
-						!(await isDescriptorChildrenExport(
-							context,
-							resolved.id,
-							imported,
-							request,
-							importer,
-							descriptorSourceCache,
-							descriptorExportCache,
-							descriptorGraphCache,
-							allowGraphLoad,
-						))
-					) {
-						return;
-					}
-					proven.add(voidImportKey(request, imported));
-					if (exported !== undefined) proven.add(`export\0${exported}`);
+					const contract = await loadComponentContract(
+						context,
+						resolved.id,
+						imported,
+						request,
+						importer,
+						descriptorSourceCache,
+						descriptorExportCache,
+						descriptorGraphCache,
+						allowGraphLoad,
+					);
+					if (contract === null) return;
+					proven.set(voidImportKey(request, imported), contract);
+					if (exported !== undefined && contract.descriptorChildren)
+						proven.set(`export\0${exported}`, contract);
 				}),
 			);
 		}),
@@ -2325,12 +2318,12 @@ export function octane(options = {}) {
 
 			const transformWithProof = (
 				proven,
-				descriptorProven = new Set(),
+				descriptorProven = new Map(),
 				clientOnlyImports = [],
 				cssImports = null,
 				memoProven = null,
 			) => {
-				const propagatedExports = [...descriptorProven]
+				const propagatedExports = [...descriptorProven.keys()]
 					.filter((key) => key.startsWith('export\0'))
 					.map((key) => key.slice('export\0'.length));
 				// Mint this transform's one-use proof from the reusable receipt.
@@ -2388,7 +2381,10 @@ export function octane(options = {}) {
 					...(descriptorProven.size
 						? {
 								isDescriptorChildrenImport: (request, imported) =>
-									descriptorProven.has(voidImportKey(request, imported)),
+									descriptorProven.get(voidImportKey(request, imported))?.descriptorChildren ===
+									true,
+								propSlotsForImport: (request, imported) =>
+									descriptorProven.get(voidImportKey(request, imported))?.propSlots,
 							}
 						: {}),
 					...(cssImports === null

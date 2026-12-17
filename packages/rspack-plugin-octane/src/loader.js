@@ -230,7 +230,7 @@ export default function octaneLoader(source, inputSourceMap) {
 					dev,
 					profile,
 				});
-		const finish = (clientOnlyImports, isDescriptorChildrenImport, textTypeFacts, callback) => {
+		const finish = (clientOnlyImports, componentContracts, textTypeFacts, callback) => {
 			try {
 				const result = compiler.transform(authoredSource, id, {
 					environment,
@@ -238,7 +238,7 @@ export default function octaneLoader(source, inputSourceMap) {
 					dev,
 					profile,
 					...(clientOnlyImports.length > 0 ? { clientOnlyImports } : null),
-					...(isDescriptorChildrenImport === null ? null : { isDescriptorChildrenImport }),
+					...componentContracts,
 					...(textTypeFacts === undefined ? null : { textTypeFacts }),
 					...cssModuleConstants?.transformOptions,
 					...voidComponents?.transformOptions,
@@ -323,8 +323,8 @@ export default function octaneLoader(source, inputSourceMap) {
 						}))
 					: undefined,
 			]).then(
-				([imports, descriptorImport, textTypeFacts]) =>
-					finish(imports, descriptorImport, textTypeFacts, asyncCallback),
+				([imports, componentContracts, textTypeFacts]) =>
+					finish(imports, componentContracts, textTypeFacts, asyncCallback),
 				(error) => asyncCallback(error instanceof Error ? error : new Error(String(error))),
 			);
 			return;
