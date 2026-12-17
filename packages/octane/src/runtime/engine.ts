@@ -926,9 +926,8 @@ export function flushTransitionActionBatch(batch: TransitionActionBatch): void {
 	if (transitionBatchReady(root)) scheduleTransitionBatch(root);
 }
 /**
- * True only while useDeferredValue's spawned swap dispatches its re-render
- * (the posted task's startTransition(scheduleRender) call — see
- * spawnDeferredSwap). scheduleRender copies it onto the scheduled block as
+ * True while a deferred swap schedules its block or retries the update
+ * that mounted it. scheduleRender copies it onto the scheduled block as
  * `pendingDeferred`: the "deferred lane" bit that lets a useDeferredValue
  * mounting inside that pass skip its own preview state (React's
  * anti-waterfall — only the first level defers).
@@ -962,7 +961,13 @@ export function suspendingTransitionHold(holder: object): TransitionHold {
 	if (hold === undefined)
 		holders.set(
 			holder,
-			(hold = { batches: new Map(), suspends: true, request: -1, requestBatch: null }),
+			(hold = {
+				batches: new Map(),
+				suspends: true,
+				request: -1,
+				requestBatch: null,
+				rootStamp: -1,
+			}),
 		);
 	else if (!hold.suspends) {
 		// The holder suspended its retried work again.
@@ -6270,7 +6275,20 @@ export function runDeferredSwaps(): void {
 		}
 		// One deferred attempt per held root. A second would roll back the first,
 		// and its suspension would stop watching the attempt that spawned both.
-		if (roots !== null) for (const root of roots) root.retry(true);
+		if (roots !== null)
+			for (const root of roots) {
+				if (root.current === null || root.current.disposed) root.retry(true);
+				else {
+					// Retry the held update, not just the root's committed props. A shared
+					// write must retry all its readers in the same deferred pass.
+					DEFERRED_SPAWN = true;
+					try {
+						retryTransitionHolder(root);
+					} finally {
+						DEFERRED_SPAWN = false;
+					}
+				}
+			}
 		if (QUEUE.length > 0) flush();
 	} finally {
 		TRANSITION_TASK_ACTIVE = false;
@@ -6283,16 +6301,12 @@ function swapDeferredValue<T>(s: DeferredSlot<T>): RootRenderOwner | null {
 	if (!s.scheduled) return null;
 	s.scheduled = false;
 	if (s.block.disposed) {
-		// The slot unmounted, or its spawning render was rolled back. A root still
-		// waiting for its first commit renders the final value as another attempt,
-		// as React renders the deferred lane the suspended render spawned. Either
-		// attempt commits once it is ready (suspendRootRender).
+		// A rolled-back mount can race its preview (suspendRootRender). A real
+		// unmount or an older attempt must not wake a different held update.
 		const owner = s.block.idState.renderOwner;
-		return owner !== undefined &&
-			owner.wakeable !== null &&
-			(owner.current === null || owner.current.disposed)
-			? owner
-			: null;
+		if (!owner || owner.wakeable === null) return null;
+		if (owner.current === null || owner.current.disposed) return owner;
+		return TRANSITION_HOLDERS?.get(owner)?.rootStamp === s.block.createdStamp ? owner : null;
 	}
 	if (Object.is(s.value, s.next)) return null;
 	// Set the flag INSIDE the callback so it wraps only the scheduleRender
