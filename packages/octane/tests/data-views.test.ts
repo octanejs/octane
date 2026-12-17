@@ -10,6 +10,7 @@ import {
 	read,
 	view,
 	write,
+	type DataStore,
 	type ReadHandle,
 	type Transport,
 } from '../src/data/index.js';
@@ -52,6 +53,12 @@ const star = write({ name: 'books.star', input: patchInput, output: Book.one, pa
 const rename = write({ name: 'books.rename', input: patchInput, output: Book.one, patches: Book });
 /** The same patch without `record`: views learn the result only by reloading. */
 const renameBlind = write({ name: 'books.renameBlind', input: patchInput, patches: Book });
+/** A write that names no record: it stars every book, and says which reads that changes. */
+const starAll = write({
+	name: 'books.starAll',
+	input: schema<{ starred: boolean }>((value) => typeof value?.starred === 'boolean'),
+	invalidates: ['book'],
+});
 const add = write({
 	name: 'books.add',
 	input: schema<{ title: string }>((value) => typeof value?.title === 'string'),
@@ -140,6 +147,10 @@ function libraryServer(count = 10) {
 		handle(star, patch),
 		handle(rename, patch),
 		handle(renameBlind, (input) => void patch(input)),
+		handle(starAll, ({ starred }) => {
+			log.push('starAll');
+			for (const book of books.values()) book.starred = starred;
+		}),
 		handle(add, (input) => {
 			log.push(`add ${input.title}`);
 			const book: BookRow = { id: `srv-${++next}`, title: input.title, starred: false, shelf: 'A' };
@@ -163,6 +174,13 @@ function libraryServer(count = 10) {
 		log,
 		refuse,
 		transport,
+		/** The titles a view's first window should show. */
+		titles: (contract: typeof library) =>
+			[...books.values()]
+				.filter((book) => contract.view.where(book, undefined))
+				.sort(contract.view.compare)
+				.slice(0, 3)
+				.map((book) => book.title),
 		hold: () => void (holding = true),
 		release: () => {
 			holding = false;
@@ -526,6 +544,125 @@ describe('octane/data views', () => {
 		expect(titles(all)).toEqual(['Book 01b', 'Book 02', 'Book 03']);
 		expect(shown.flat()).not.toContain('Book 00');
 	});
+
+	it.each<[string, (store: DataStore) => Promise<unknown>]>([
+		['renames a record', (store) => store.write(rename, { id: 'b0', title: 'Book 00b' })],
+		['moves one past the window', (store) => store.write(rename, { id: 'b0', title: 'Book 99' })],
+		['moves one into a view', (store) => store.write(star, { id: 'b1', starred: true })],
+		['moves one out of a view', (store) => store.write(star, { id: 'b0', starred: false })],
+		['adds one', (store) => store.write(add, { title: 'Book 00a' })],
+		[
+			'another view has loaded since',
+			async (store) => {
+				await store.write(rename, { id: 'b0', title: 'Book 00b' });
+				await store.prefetch(shelf, { shelf: 'B' });
+			},
+		],
+	])("keeps a confirmed edit that %s when another write's earlier reply lands", async (_, edit) => {
+		const server = libraryServer(40);
+		const older = holdOneReply(server.transport);
+		const store = createDataStore({ transport: older.transport });
+		const views = [library, bookmarks].map((contract) => ({
+			contract,
+			handle: store.read(contract, undefined),
+		}));
+		for (const { handle } of views) await ready(handle);
+		// Its reply brings both views, read before the edit.
+		older.hold();
+		const renamed = store.write(renameBlind, { id: 'b2', title: 'Book 02b' });
+		await older.answered;
+		await edit(store);
+		server.log.length = 0;
+		const shown = views.map(({ contract, handle }) => {
+			const seen = [titles(handle)];
+			handle.subscribe(() => seen.push(titles(handle)));
+			return { seen, expected: server.titles(contract) };
+		});
+
+		older.release();
+		await renamed;
+		await quiet();
+		for (const { seen, expected } of shown) expect(seen).toEqual(seen.map(() => expected));
+		expect(server.log).toEqual([]);
+	});
+
+	it("shows a write's own result over an edit to the same record it waited for", async () => {
+		const server = libraryServer();
+		const store = createDataStore({ transport: server.transport });
+		const all = store.read(library, undefined);
+		await ready(all);
+		const first = store.write(rename, { id: 'b0', title: 'Book 00 (2nd)' });
+		const second = store.write(renameBlind, { id: 'b0', title: 'Book 00 (3rd)' });
+		await Promise.all([first, second]);
+		await quiet();
+		expect(titles(all)).toEqual(['Book 00 (3rd)', 'Book 01', 'Book 02']);
+	});
+
+	it('shows a removed record again once a write sent after the removal restores it', async () => {
+		const server = libraryServer();
+		const book = server.books.get('b0')!;
+		const store = createDataStore({
+			transport: (request, signal) => {
+				if (request.kind === 'write' && request.name === renameBlind.name)
+					server.books.set('b0', book);
+				return server.transport(request, signal);
+			},
+		});
+		const all = store.read(library, undefined);
+		await ready(all);
+		server.log.length = 0;
+		const removed = store.write(remove, { id: 'b0' });
+		const restored = store.write(renameBlind, { id: 'b0', title: 'Book 00 (restored)' });
+		await Promise.all([removed, restored]);
+		await quiet();
+		expect(titles(all)).toEqual(['Book 00 (restored)', 'Book 01', 'Book 02']);
+		// Its reply was read after the removal, so nothing is asked for again.
+		expect(server.log).toEqual(['remove b0', 'patch b0', 'books.library 0+24']);
+	});
+
+	it.each([
+		['before', 'b1', 'so each view asks once', ['books.library 0+24', 'books.bookmarks 0+24']],
+		['after', 'b1', 'so each view asks once', ['books.library 0+24', 'books.bookmarks 0+24']],
+		// Already starred, so both replies have the same record.
+		['before', 'b0', 'and asks nothing where the replies agree', []],
+	])(
+		'shows what the server has after an edit made just %s a write to every record (%s), %s',
+		async (when, id, _, asked) => {
+			const server = libraryServer();
+			const edit = holdOneReply(server.transport);
+			const bulk = holdOneReply(edit.transport);
+			const store = createDataStore({ transport: bulk.transport });
+			const all = store.read(library, undefined);
+			const marks = store.read(bookmarks, undefined);
+			await ready(all);
+			await ready(marks);
+			const title = `${server.books.get(id)!.title}b`;
+			const writes: Promise<unknown>[] = [];
+			const sendEdit = async () => {
+				edit.hold();
+				writes.push(store.write(rename, { id, title }));
+				await edit.answered;
+			};
+			const sendBulk = async () => {
+				bulk.hold();
+				writes.push(store.write(starAll, { starred: true }));
+				await bulk.answered;
+			};
+			for (const send of when === 'before' ? [sendEdit, sendBulk] : [sendBulk, sendEdit])
+				await send();
+			server.log.length = 0;
+
+			// Whichever the server applied last, the edit's reply arrives first.
+			edit.release();
+			await quiet();
+			bulk.release();
+			await Promise.all(writes);
+			await quiet();
+			expect(titles(all)).toEqual(server.titles(library));
+			expect(titles(marks)).toEqual(server.titles(bookmarks));
+			expect(server.log).toEqual(asked);
+		},
+	);
 
 	it('keeps a removed record out of a view first read from its server render after the removal', async () => {
 		const server = libraryServer();

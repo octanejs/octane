@@ -57,6 +57,19 @@ export const setDone = write({
 	input: schema<{ id: string; done: boolean }>((value) => typeof value?.done === 'boolean'),
 	patches: Todo,
 });
+/** A patch whose reply is the saved record, so views settle from it without a reload. */
+export const renameTodo = write({
+	name: 'todos.rename',
+	input: schema<{ id: string; title: string }>(isTodo),
+	output: Todo.one,
+	patches: Todo,
+});
+/** A write that names no record: it changes every todo, and says which reads that reaches. */
+export const setAllDone = write({
+	name: 'todos.setAllDone',
+	input: schema<{ done: boolean }>((value) => typeof value?.done === 'boolean'),
+	invalidates: ['todo'],
+});
 export const removeTodo = write({
 	name: 'todos.remove',
 	input: schema<{ id: string }>((value) => typeof value?.id === 'string'),
@@ -107,6 +120,17 @@ export function createServer() {
 			const row = rows.find((item) => item.id === input.id);
 			if (!row) throw new DataError('missing');
 			row.done = input.done;
+		}),
+		handle(setAllDone, ({ done }) => {
+			log.push('setAllDone');
+			for (const row of rows) row.done = done;
+		}),
+		handle(renameTodo, (input) => {
+			log.push('rename');
+			const row = rows.find((item) => item.id === input.id);
+			if (!row) throw new DataError('missing');
+			row.title = input.title;
+			return { ...row };
 		}),
 		handle(removeTodo, (input) => {
 			log.push('remove');

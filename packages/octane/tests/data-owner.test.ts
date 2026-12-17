@@ -45,7 +45,9 @@ import {
 	firstTodo,
 	holdOneReply,
 	removeTodo,
+	renameTodo,
 	schema,
+	setAllDone,
 	setDone,
 	todoChanges,
 	Todo,
@@ -61,7 +63,16 @@ afterEach(() => {
 });
 
 /** Every contract the tabs use: a tab of a build with other contracts is refused. */
-const contracts = [todos, todoPages, addTodo, setDone, removeTodo, todoChanges];
+const contracts = [
+	todos,
+	todoPages,
+	addTodo,
+	setDone,
+	setAllDone,
+	renameTodo,
+	removeTodo,
+	todoChanges,
+];
 /** A tab falls back to its own transport only when it cannot share: here, that would be a bug. */
 const unshared: Transport = () => Promise.reject(new Error('this tab did not share its owner'));
 const unsharedListener: Listener = () => {
@@ -1449,9 +1460,14 @@ describe('octane/data owner and replicas', () => {
 		expect(first.store.read(search, input).getSnapshot().value).toBe(3);
 	});
 
-	it.each(['refresh', "write's reply"])(
-		'keeps a removed record out of every tab when a %s that read the view before the removal lands',
-		async (source) => {
+	it.each([
+		['removal', 'refresh'],
+		['removal', "write's reply"],
+		['rename', 'refresh'],
+		['rename', "write's reply"],
+	])(
+		'keeps a %s in every tab when a %s that read the view before it lands',
+		async (change, source) => {
 			const server = createServer();
 			server.rows.push(
 				{ id: 'b', title: 'Waves', done: false },
@@ -1468,14 +1484,11 @@ describe('octane/data owner and replicas', () => {
 			await older.answered;
 
 			server.log.length = 0;
-			await second!.write(removeTodo, { id: 'a' });
+			if (change === 'removal') await second!.write(removeTodo, { id: 'a' });
+			else await second!.write(renameTodo, { id: 'a', title: 'Eddies' });
+			const expected = (b: string) => (change === 'removal' ? [b, 'Yawl'] : ['Eddies', b]);
 			const titles = () => views.map((view) => view().map((row) => row.title));
-			await vi.waitFor(() =>
-				expect(titles()).toEqual([
-					['Waves', 'Yawl'],
-					['Waves', 'Yawl'],
-				]),
-			);
+			await vi.waitFor(() => expect(titles()).toEqual([expected('Waves'), expected('Waves')]));
 			const shown: string[] = [];
 			for (const [index, list] of lists.entries()) {
 				const stop = list.subscribe(() => shown.push(...titles()[index]!));
@@ -1484,16 +1497,13 @@ describe('octane/data owner and replicas', () => {
 			older.release();
 			await landing;
 			// Both tabs take the rest of the older list.
-			await vi.waitFor(() =>
-				expect(titles()).toEqual([
-					['Wake', 'Yawl'],
-					['Wake', 'Yawl'],
-				]),
-			);
+			await vi.waitFor(() => expect(titles()).toEqual([expected('Wake'), expected('Wake')]));
 			expect(shown).not.toContain('Tides');
 			await landed();
-			// Each tab checks the list once.
-			expect(server.log).toEqual(['remove', 'page 0', 'page 0']);
+			// Each tab checks the list once for a removed record that was added back.
+			expect(server.log).toEqual(
+				change === 'removal' ? ['remove', 'page 0', 'page 0'] : ['rename'],
+			);
 		},
 	);
 
@@ -1549,6 +1559,136 @@ describe('octane/data owner and replicas', () => {
 		await landed();
 		expect(rows().map((row) => row.title)).toEqual(['Waves', 'Yawl']);
 		expect(shown).not.toContain('Tides');
+	});
+
+	it.each(['rename', 'feed update'])(
+		"keeps a %s in a view, a list and a detail when another tab's older reply brings the last two",
+		async (change) => {
+			const server = createServer();
+			server.rows.push({ id: 'b', title: 'Waves', done: false });
+			const older = holdOneReply(server.transport);
+			const update = Promise.withResolvers<FeedFrame>();
+			const [first, second] = tabs(older.transport, 2, () => ({
+				async *[Symbol.asyncIterator]() {
+					yield {};
+					yield await update.promise;
+					await new Promise(() => {});
+				},
+			}));
+			closers.push(listen(first!, todoChanges).subscribe(() => {}));
+			const handles = [first!.read(todoPages, undefined), first!.read(todos, undefined)];
+			const lists = await Promise.all(handles.map((handle) => observed(handle)));
+			const page = first!.read(firstTodo, undefined);
+			const detail = await observed(page);
+			await observed(second!.read(todos, undefined));
+			await observed(second!.read(firstTodo, undefined));
+			older.hold();
+			const landing = second!.write(setDone, { id: 'b', done: true });
+			await older.answered;
+			if (change === 'rename') await first!.write(renameTodo, { id: 'a', title: 'Eddies' });
+			else {
+				server.rows[0]!.title = 'Eddies';
+				update.resolve({ event: { ...server.rows[0]! } });
+			}
+			const titles = () => [
+				...lists.map((list) => list().map((row) => row.title)),
+				detail().todo.title,
+			];
+			const expected = [['Eddies', 'Waves'], ['Eddies', 'Waves'], 'Eddies'];
+			await vi.waitFor(() => expect(titles()).toEqual(expected));
+			const shown: unknown[] = [];
+			for (const handle of [...handles, page]) {
+				closers.unshift(handle.subscribe(() => shown.push(titles())));
+			}
+			older.release();
+			await landing;
+			await vi.waitFor(() => expect(lists.map((list) => list()[1]!.done)).toEqual([true, true]));
+			await landed();
+			expect(shown).toEqual(shown.map(() => expected));
+		},
+	);
+
+	it('shows what a read sent after a rename brings, though an older list landed while it loaded', async () => {
+		const server = createServer();
+		const refreshing = holdOneReply(server.transport);
+		const loading = holdOneReply(refreshing.transport);
+		const [first, second] = tabs(loading.transport, 2);
+		const page = await observed(first!.read(todoPages, undefined));
+		const other = second!.read(todoPages, undefined);
+		await observed(other);
+		refreshing.hold();
+		const refresh = other.refresh();
+		await refreshing.answered;
+		await first!.write(renameTodo, { id: 'a', title: 'Eddies' });
+		// Another user renames it again, and only the load sent now can tell.
+		server.rows[0]!.title = 'Estuary';
+		loading.hold();
+		const wider = first!.read(todoPages, { limit: 3 });
+		const loaded = observed(wider);
+		await loading.answered;
+		refreshing.release();
+		await refresh;
+		await landed();
+		expect(page()[0]!.title).toBe('Eddies');
+
+		loading.release();
+		expect((await loaded)()[0]!.title).toBe('Estuary');
+		expect(page()[0]!.title).toBe('Estuary');
+	});
+
+	it('keeps an edit that waits for its reload when an older list lands in another read', async () => {
+		const server = createServer();
+		server.rows.push({ id: 'b', title: 'Waves', done: false });
+		const older = holdOneReply(server.transport);
+		let reading = true;
+		const [first, second] = tabs(async (request, signal) => {
+			// The server stops answering reads, so only the edit itself can show.
+			if (request.kind === 'read' && !reading) return new Promise(() => {});
+			const reply = await older.transport(request, signal);
+			const edit = request.kind === 'write' && (request.input as TodoItem).id === 'a';
+			return edit && reply.ok ? { ok: true, value: reply.value } : reply;
+		}, 2);
+		const wider = await observed(first!.read(todoPages, { limit: 3 }));
+		await observed(first!.read(todoPages, undefined));
+		await observed(second!.read(todoPages, undefined));
+		older.hold();
+		const landing = second!.write(setDone, { id: 'b', done: true });
+		await older.answered;
+		reading = false;
+		await first!.write(renameTodo, { id: 'a', title: 'Eddies' });
+		await first!.write(setDone, { id: 'a', done: true });
+		expect(wider()[0]).toEqual({ id: 'a', title: 'Eddies', done: true });
+
+		older.release();
+		await landing;
+		await landed();
+		expect(wider()[0]).toEqual({ id: 'a', title: 'Eddies', done: true });
+	});
+
+	it('shows in a list what a later write to every record did to one just renamed in another tab', async () => {
+		const server = createServer();
+		const renaming = holdOneReply(server.transport);
+		const all = holdOneReply(renaming.transport);
+		const [first, second] = tabs(all.transport, 2);
+		const list = await observed(first!.read(todos, undefined));
+		const stop = second!.read(todos, undefined).subscribe(() => {});
+		closers.unshift(stop);
+		await landed();
+		renaming.hold();
+		const renamed = first!.write(renameTodo, { id: 'a', title: 'Eddies' });
+		await renaming.answered;
+		all.hold();
+		const finished = second!.write(setAllDone, { done: true });
+		await all.answered;
+		renaming.release();
+		await renamed;
+		// The tab that sent the write stops reading the list, so it cannot bring this one up to date.
+		stop();
+		all.release();
+		await finished;
+		await vi.waitFor(() => expect(list()).toEqual([{ id: 'a', title: 'Eddies', done: true }]));
+		await landed();
+		expect(list()).toEqual([{ id: 'a', title: 'Eddies', done: true }]);
 	});
 
 	it.each([
