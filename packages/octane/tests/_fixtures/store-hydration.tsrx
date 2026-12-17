@@ -42,7 +42,8 @@ interface PairProps extends Props {
 	unrelated: boolean;
 	second?: Props['store'] | undefined;
 	controls?: boolean;
-	ready?: ((select: () => void, start: typeof startTransition) => void) | undefined;
+	ready?:
+		((select: () => void, start: typeof startTransition, mark: () => void) => void) | undefined;
 	reveal?: 'first' | 'bound' | 'early';
 	nested?: boolean;
 	activity?: boolean;
@@ -101,10 +102,17 @@ export function PortalPair(props: Props & { target: HTMLElement }) @{
 function StateReader({ ready, reveal, store }: Pick<PairProps, 'ready' | 'reveal' | 'store'>) @{
 	const early = reveal === 'early' ? use(store) : undefined;
 	const [selected, setSelected] = useState(false);
+	const [marked, setMarked] = useState(false);
 	const [pending, start] = useTransition();
-	useLayoutEffect(() => ready?.(() => setSelected(true), start), [ready, start]);
+	useLayoutEffect(() => {
+		const select = () => setSelected(true);
+		const mark = () => setMarked(true);
+		ready?.(select, start, mark);
+	}, [ready, start]);
 	const value = reveal ? (selected ? (early ?? use(store)) : '-') : selected ? 'B' : 'A';
-	<output aria-busy={pending ? 'true' : 'false'}>{value}</output>
+	<output data-marked={String(marked)} aria-busy={pending ? 'true' : 'false'}>
+		{value}
+	</output>
 }
 
 export function Pair(props: PairProps) @{
@@ -157,7 +165,13 @@ export function SlicedPair(props: Props & { other: Props['store']; slow?: () => 
 	<>
 		<SlicedReader {...props} />
 		<Suspense fallback={<i>Loading</i>}>
-			<BehindGate {...props} early={true} unrelated={false} />
+			<BehindGate
+				store={props.store}
+				gate={props.gate}
+				onCommit={props.onCommit}
+				early={true}
+				unrelated={false}
+			/>
 		</Suspense>
 	</>
 }

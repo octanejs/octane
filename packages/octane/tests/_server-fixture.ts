@@ -73,7 +73,7 @@ export function loadPlainHookFixtureSource<T extends CompiledFixtureModule = Com
 		dev: options.hmr ?? false,
 		profile: false,
 		inlineHookMemo: options.inlineHookMemo,
-		manualSlots: options.manualSlots,
+		manualSlots: options.manualSlots ?? false,
 	});
 	// The plain path deliberately leaves TypeScript to its host toolchain.
 	// Strip it here exactly once, then use the same evaluation boundary as the
@@ -242,9 +242,8 @@ export function loadServerFixture<T extends CompiledFixtureModule = CompiledFixt
 	const absolute = isAbsolute(fixture) ? fixture : resolve(process.cwd(), fixture);
 	const defaultId = '/' + relative(process.cwd(), absolute).split(sep).join('/');
 	return loadCompiledFixtureSource<T>(readFileSync(absolute, 'utf8'), {
+		...options,
 		id: options.id ?? defaultId,
 		mode: 'server',
-		compileOptions: options.compileOptions,
-		runtimeModules: options.runtimeModules,
 	});
 }
