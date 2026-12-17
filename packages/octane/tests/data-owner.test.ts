@@ -14,6 +14,7 @@ import {
 	createDataOwner,
 	createDataStore,
 	createReplica,
+	DataError,
 	DataRetiredError,
 	DataUncertainError,
 	listen,
@@ -2529,6 +2530,32 @@ describe('octane/data owner and replicas', () => {
 			}
 			expect(writeCount(server.log)).toBe(refusedDuringSend ? 1 : 0);
 			await store.dispose();
+		},
+	);
+
+	it.each(['connected', 'waiting for its owner'])(
+		"keeps the port's own error on a read that a tab %s could not send",
+		async (mode) => {
+			const { port1, port2 } = new MessageChannel();
+			createDataOwner({ transport: createServer().transport }).connect(port1);
+			const verification = Promise.withResolvers<OwnerPort>();
+			const search = read({
+				name: 'search',
+				input: schema<{ text: string }>(() => true),
+				output: schema<number>(() => true),
+			});
+			const store = createReplica(mode === 'connected' ? port2 : verification.promise, {
+				...replicaOptions,
+				contracts: [...contracts, search],
+			});
+			closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+			// A proxy has a cache key like any object, but cannot be cloned.
+			const handle = store.read(search, new Proxy({ text: 'reef' }, {}));
+			closers.push(handle.subscribe(() => {}));
+			await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('error'));
+			const { error } = handle.getSnapshot();
+			expect(error).toMatchObject({ name: 'DataCloneError' });
+			expect(error).not.toBeInstanceOf(DataError);
 		},
 	);
 

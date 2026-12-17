@@ -1553,7 +1553,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		await undefined;
 		// Read after the feeds' positions, so no change falls between them and a value.
 		if (positions) await positions;
-		if (retired) throw new UnsentError();
+		if (retired && payload.kind === 'write') throw new UnsentError();
+		assertLive();
 		// A replica records even a cancelled read so its replacement asks the owner for a fresh value.
 		if (!forwarded && payload.kind === 'read' && signal.aborted) throw signal.reason;
 		return transport(payload, signal, preview);

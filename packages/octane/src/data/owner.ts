@@ -1548,6 +1548,9 @@ export function createReplica(
 	const ownerKept = (value: unknown, at: number) => {
 		if (typeof value === 'object' && value !== null) kept.set(value, at);
 	};
+	/** Only a write's caller needs to know that it never left the tab: a read rejects with `error`. */
+	const unsent = (error: unknown, request?: DataRequest) =>
+		request?.kind === 'write' ? new UnsentError(error) : error;
 	/** Ask the owner to make `request`, and let go of it when `signal` aborts. */
 	const ask = (
 		request: DataRequest,
@@ -1578,13 +1581,17 @@ export function createReplica(
 				send({ t: 'request', id, request, fresh, receipt, keep: saves });
 			} catch (error) {
 				// Unless an answer or a refusal during the send took it, nothing asks it again.
-				if (replies.delete(id)) throw new UnsentError(error);
+				if (replies.delete(id)) throw unsent(error, request);
 			}
 		});
 
 	// Defer requests once they reach the transport or listener. The store still
 	// owns validation, per-record ordering, the journal and cursor restoration.
-	function defer<T>(signal: AbortSignal, start: () => Promise<T>): Promise<T> {
+	function defer<T>(
+		signal: AbortSignal,
+		start: () => Promise<T>,
+		request?: DataRequest,
+	): Promise<T> {
 		return new Promise((resolve, reject) => {
 			if (signal.aborted) return reject(signal.reason);
 			const cancel = () => {
@@ -1593,7 +1600,7 @@ export function createReplica(
 			};
 			const run = () => {
 				signal.removeEventListener('abort', cancel);
-				if (ending) return reject(new UnsentError());
+				if (ending) return reject(unsent(new DataRetiredError(), request));
 				try {
 					resolve(start());
 				} catch (error) {
@@ -1642,10 +1649,12 @@ export function createReplica(
 			try {
 				copy = structuredClone(request);
 			} catch (error) {
-				throw new UnsentError(error);
+				throw unsent(error, request);
 			}
-			return defer(signal, () =>
-				port ? ask(copy, fresh, signal, preview) : local.transport(copy, signal, preview),
+			return defer(
+				signal,
+				() => (port ? ask(copy, fresh, signal, preview) : local.transport(copy, signal, preview)),
+				request,
 			);
 		}
 		return ask(request, fresh, signal, preview);
