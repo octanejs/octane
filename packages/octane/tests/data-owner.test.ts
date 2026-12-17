@@ -42,6 +42,7 @@ import {
 	addTodo,
 	createServer,
 	firstTodo,
+	holdOneReply,
 	removeTodo,
 	schema,
 	setDone,
@@ -1443,6 +1444,108 @@ describe('octane/data owner and replicas', () => {
 		answer.resolve({ ok: true, value: 3 });
 		await loaded;
 		expect(first.store.read(search, input).getSnapshot().value).toBe(3);
+	});
+
+	it.each(['refresh', "write's reply"])(
+		'keeps a removed record out of every tab when a %s that read the view before the removal lands',
+		async (source) => {
+			const server = createServer();
+			server.rows.push(
+				{ id: 'b', title: 'Waves', done: false },
+				{ id: 'c', title: 'Yawl', done: false },
+			);
+			const older = holdOneReply(server.transport);
+			const [first, second] = tabs(older.transport, 2);
+			const lists = [first!, second!].map((store) => store.read(todoPages, undefined));
+			const views = await Promise.all(lists.map((list) => observed(list)));
+			server.rows[1]!.title = 'Wake';
+			older.hold();
+			const landing =
+				source === 'refresh' ? lists[0]!.refresh() : first!.write(setDone, { id: 'b', done: true });
+			await older.answered;
+
+			server.log.length = 0;
+			await second!.write(removeTodo, { id: 'a' });
+			const titles = () => views.map((view) => view().map((row) => row.title));
+			await vi.waitFor(() =>
+				expect(titles()).toEqual([
+					['Waves', 'Yawl'],
+					['Waves', 'Yawl'],
+				]),
+			);
+			const shown: string[] = [];
+			for (const [index, list] of lists.entries()) {
+				const stop = list.subscribe(() => shown.push(...titles()[index]!));
+				closers.unshift(stop);
+			}
+			older.release();
+			await landing;
+			// Both tabs take the rest of the older list.
+			await vi.waitFor(() =>
+				expect(titles()).toEqual([
+					['Wake', 'Yawl'],
+					['Wake', 'Yawl'],
+				]),
+			);
+			expect(shown).not.toContain('Tides');
+			await landed();
+			// Each tab checks the list once.
+			expect(server.log).toEqual(['remove', 'page 0', 'page 0']);
+		},
+	);
+
+	it("keeps a record a tab removed while it was still validating another tab's earlier write", async () => {
+		const server = createServer();
+		server.rows.push(
+			{ id: 'b', title: 'Waves', done: false },
+			{ id: 'c', title: 'Yawl', done: false },
+		);
+		const older = holdOneReply(server.transport);
+		const owner = createDataOwner({ transport: older.transport });
+		const validating = Promise.withResolvers<void>();
+		const validated = Promise.withResolvers<void>();
+		const slow: typeof setDone = {
+			...setDone,
+			input: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					validate: async (value) => {
+						validating.resolve();
+						await validated.promise;
+						return { value: value as { id: string; done: boolean } };
+					},
+				},
+			},
+		};
+		const [first, second] = [setDone, slow].map((edit) => {
+			const { port1, port2 } = new MessageChannel();
+			owner.connect(port1);
+			const store = createReplica(port2, {
+				...replicaOptions,
+				contracts: contracts.map((contract) => (contract === setDone ? edit : contract)),
+			});
+			closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+			return store;
+		});
+		await observed(first!.read(todoPages, undefined));
+		const list = second!.read(todoPages, undefined);
+		const rows = await observed(list);
+		older.hold();
+		const edited = first!.write(setDone, { id: 'b', done: true });
+		await older.answered;
+		await validating.promise;
+		await second!.write(removeTodo, { id: 'a' });
+
+		const shown: string[] = [];
+		closers.unshift(list.subscribe(() => shown.push(...rows().map((row) => row.title))));
+		validated.resolve();
+		older.release();
+		await edited;
+		await vi.waitFor(() => expect(rows().map((row) => row.done)).toEqual([true, false]));
+		await landed();
+		expect(rows().map((row) => row.title)).toEqual(['Waves', 'Yawl']);
+		expect(shown).not.toContain('Tides');
 	});
 
 	it.each([

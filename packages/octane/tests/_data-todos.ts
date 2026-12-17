@@ -8,6 +8,7 @@ import {
 	view,
 	write,
 	type StandardSchema,
+	type Transport,
 } from '../src/data/index.js';
 import { createDataHandler } from '../src/data/server.js';
 
@@ -119,4 +120,28 @@ export function createServer() {
 		fetch: (url, init) => handler(new Request(url as string, init)),
 	});
 	return { rows, log, handler, transport };
+}
+
+/** `inner`, with one reply that arrives only once released, though the server answered it at once. */
+export function holdOneReply(inner: Transport) {
+	const answered = Promise.withResolvers<void>();
+	const released = Promise.withResolvers<void>();
+	let holding = false;
+	const transport: Transport = async (request, signal) => {
+		const held = holding;
+		holding = false;
+		const reply = await inner(request, signal);
+		if (held) {
+			answered.resolve();
+			await released.promise;
+		}
+		return reply;
+	};
+	return {
+		transport,
+		/** Hold the reply to the next request. */
+		hold: () => void (holding = true),
+		answered: answered.promise,
+		release: released.resolve,
+	};
 }

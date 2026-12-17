@@ -283,12 +283,15 @@ export interface StoreInternals {
 	/** Show a write another tab sent, without sending it. */
 	follow(operation: Operation): void;
 	operation(id: string): Operation | undefined;
+	/** The store sequence now, to date a write another tab has just announced. */
+	sequence(): number;
 	operationFor(
 		id: string,
 		write: Write<any, any>,
 		input: unknown,
 		raw: unknown,
 		status: Operation['status'],
+		madeSeq?: number,
 	): Operation;
 	/** Confirm a write another tab sent, with its reply and parsed output. */
 	confirm(
@@ -346,6 +349,11 @@ interface Span {
 	 * a list that shrank cannot loop.
 	 */
 	reloaded: boolean;
+	/**
+	 * Whether the load had records removed since it was read, which the view leaves out. One may
+	 * have been added back, which only the server knows, so the view reloads.
+	 */
+	omitted: boolean;
 	/** Whether the view's last evaluation found rows past its window, or the span goes on past its rows. */
 	more: boolean;
 	/**
@@ -365,6 +373,12 @@ interface StoredRecord {
 	readonly value: unknown;
 	/** Store sequence of the load or write that produced the value. */
 	readonly seq: number;
+}
+
+/** When this store removed a record: its sequence then, and the time, which orders other tabs' values. */
+interface Removal {
+	readonly seq: number;
+	readonly at: number;
 }
 
 interface Startup {
@@ -444,6 +458,8 @@ export interface Operation {
 	/** A create's hold on later writes to its record; settles when the create does. */
 	gate: { promise: Promise<void>; resolve(): void; reject(error: unknown): void } | null;
 	status: 'pending' | 'uncertain' | 'confirmed';
+	/** Store sequence when the write was made here, or announced by another tab. */
+	readonly madeSeq: number;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
 	settledSeq: number;
 }
@@ -473,6 +489,9 @@ const RETIRED_FORM: FormHandle<any, never> = {
 	hidden: () => [],
 	submit: (source) => rejectSubmission(source, new DataRetiredError()),
 };
+
+/** How many removals a store remembers, for values read before them that are still to arrive. */
+const REMOVALS = 1024;
 
 /** A server-side cap also applies; this bounds what one write asks for. */
 const MAX_REFRESH = 8;
@@ -689,6 +708,11 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	const queues = new Map<string, Promise<unknown>>();
 	/** Confirmed records that views have loaded, by entity name and then ID. */
 	const records = new Map<string, Map<string, StoredRecord>>();
+	/**
+	 * Records removed lately, by `name\nid`. Their shared records are gone, so this is what
+	 * keeps a view from showing one again from a value read before its removal.
+	 */
+	const removed = new Map<string, Removal>();
 	/** The entries holding a view's span, by entity name. */
 	const views = new Map<string, Set<Entry>>();
 	/**
@@ -1016,6 +1040,11 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 
 	/** Delete a record a confirmed write removed; views that counted it above their span reload. */
 	function deleteRecord(entity: Entity<any>, id: string, reload: Set<Entry>): void {
+		const key = `${entity.name}\n${id}`;
+		// Set anew, so one removed again is the last to be forgotten.
+		removed.delete(key);
+		removed.set(key, { seq: sequence, at: hostDateNow() });
+		if (removed.size > REMOVALS) removed.delete(removed.keys().next().value!);
 		const old = records.get(entity.name)?.get(id);
 		if (!old) return;
 		dropRecord(entity.name, id);
@@ -1149,7 +1178,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		}
 		// A reload cannot fill the window, or bring a record an edit points at, until the server
 		// has the edits; each one that settles evaluates the view again.
-		if ((short || unasked) && !unsettled && !span.reloaded) {
+		if ((short || unasked || span.omitted) && !unsettled && !span.reloaded) {
 			span.reloaded = true;
 			// Not inside the render that asked for the snapshot.
 			queueMicrotask(() => {
@@ -1371,7 +1400,10 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		});
 	}
 
-	/** `reload` collects views that a change to shared records left unable to place their rows. */
+	/**
+	 * `reload` collects views that a change to shared records left unable to place their rows.
+	 * `predates` says whether `value` was read before a removal, and so may still hold its record.
+	 */
 	function adopt(
 		entry: Entry,
 		value: unknown,
@@ -1380,6 +1412,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		reload?: Set<Entry>,
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
+		predates = (removal: Removal) => startedSeq < removal.seq,
 	): void {
 		if (!isView(entry.read)) {
 			// An edit or a reload usually selects the records the last value did.
@@ -1390,6 +1423,12 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		if (isView(entry.read)) {
 			const { of, joins } = entry.read.view;
 			const later = reload ?? new Set();
+			let omitted = false;
+			const put = (entity: Entity<any>, record: unknown) => {
+				const removal = removed.get(`${entity.name}\n${entity.id(record)}`);
+				if (removal && predates(removal)) omitted = true;
+				else putRecord(entity, record, startedSeq, entry, later);
+			};
 			let rows = value as any[];
 			let asked = NO_KEYS;
 			if (joins.length > 0) {
@@ -1398,7 +1437,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				for (const row of rows)
 					for (const [name, entity, key] of joins) {
 						if (row[key] != null) keys.add(`${entity.name}\n${row[key]}`);
-						if (row[name] !== undefined) putRecord(entity, row[name], startedSeq, entry, later);
+						if (row[name] !== undefined) put(entity, row[name]);
 					}
 				asked = keys;
 				rows = rows.map((row) => recordOf(row, joins));
@@ -1411,6 +1450,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					last: rows.length < limit ? null : rows[rows.length - 1],
 				}),
 				reloaded: false,
+				omitted: false,
 				more: false,
 				rows: new Map(),
 				asked,
@@ -1418,8 +1458,9 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			const loaded = new Set<string>();
 			for (const row of rows) {
 				loaded.add(of.id(row));
-				putRecord(of, row, startedSeq, entry, later);
+				put(of, row);
 			}
+			entry.span.omitted = omitted;
 			// An older copy inside this span that the server left out has changed since.
 			for (const [id, record] of records.get(of.name) ?? []) {
 				if (record.seq >= startedSeq || loaded.has(id) || !inSpan(entry, record.value)) continue;
@@ -1591,12 +1632,14 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			const reload = new Set<Entry>();
 			const error = entry.error;
 			const stale = entry.stale;
-			adopt(entry, value, 0, age, reload);
+			// A saved value not marked stale since was saved after any removal, and holds what came back.
+			adopt(entry, value, 0, age, reload, undefined, undefined, () => stored.stale);
 			entry.error = error;
 			if (entry.span) {
 				entry.span = {
 					...(stored.span as Span),
 					reloaded: false,
+					omitted: false,
 					more: false,
 					rows: new Map(),
 					asked: entry.span.asked,
@@ -2066,7 +2109,10 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 								if (!sameWireValue(entry.base, value)) invalidateEntry(entry);
 								return undefined;
 							}
-							adopt(entry, value, startedSeq);
+							// As old as the write that carried it, which the server had applied.
+							const predates = ({ seq }: Removal) =>
+								operation.madeSeq < seq && seq !== operation.settledSeq;
+							adopt(entry, value, startedSeq, 0, undefined, undefined, undefined, predates);
 							save(entry);
 							return entry;
 						},
@@ -2215,6 +2261,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		input: unknown,
 		raw: unknown,
 		status: Operation['status'],
+		madeSeq = sequence,
 	): Operation {
 		const { effect } = write;
 		const creates = effect?.kind === 'create';
@@ -2240,6 +2287,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				: undefined,
 			gate: null,
 			status,
+			madeSeq,
 			settledSeq: 0,
 		};
 	}
@@ -2371,6 +2419,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		queues.clear();
 		assigned.clear();
 		records.clear();
+		removed.clear();
 		views.clear();
 		selecting.clear();
 		joining.clear();
@@ -2568,8 +2617,9 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					(entry) => inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value)),
 				)),
 		record(entity, id, value, reload) {
+			const seq = ++sequence;
 			if (value === null) deleteRecord(entity, id, reload);
-			else putRecord(entity, value, ++sequence, null, reload, true);
+			else putRecord(entity, value, seq, null, reload, true);
 		},
 		rebase(entry, value, edited, reload, age = 0, requestedAt) {
 			if (edited) {
@@ -2580,7 +2630,9 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				entry.stale = stale;
 			} else {
 				supersede(entry);
-				adopt(entry, value, ++sequence, age, reload);
+				// As old as another tab's request, which only the clock orders here.
+				const predates = ({ at }: Removal) => requestedAt !== undefined && requestedAt <= at;
+				adopt(entry, value, ++sequence, age, reload, undefined, undefined, predates);
 				idle(entry);
 			}
 			entry.requestedAt = requestedAt;
@@ -2608,6 +2660,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			touchEdit(operation);
 		},
 		operation: (id) => operations.find((item) => item.id === id),
+		sequence: () => sequence,
 		operationFor,
 		confirm(operation, reply, output) {
 			confirm(operation, reply, output);
