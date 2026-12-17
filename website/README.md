@@ -81,3 +81,14 @@ NITRO_PRESET=cloudflare-module pnpm --filter website build
 cd website && pnpm exec wrangler dev
 ```
 
+In a second shell, check that the Worker renders both pages. Each command must
+print `<main`. An error page can also return HTTP 200.
+
+```bash
+curl -fsS http://localhost:8787/ | grep -aFo '<main'
+curl -fsS http://localhost:8787/docs | grep -aFo '<main'
+```
+
+Open [the Lynx guide](http://localhost:8787/docs/lynx) in a browser. Scroll to
+the first example, select **Device**, and check that a QR code appears.
+
