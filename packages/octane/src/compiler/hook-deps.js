@@ -102,6 +102,8 @@ const READING_METHODS = new Set([
 	'toSpliced',
 	'values',
 ]);
+// Built-in methods that pass their callbacks' results into their own.
+const FEEDING_METHODS = new Set(['flatMap', 'from', 'map', 'reduce', 'reduceRight']);
 // Built-in methods that run their callbacks before they return.
 const CALLING_METHODS = new Set([
 	...READING_METHODS,
@@ -328,6 +330,11 @@ function callbackReferenceRoot(node) {
 function unwrapValue(node) {
 	while (node && TS_VALUE_WRAPPERS.has(node.type)) node = node.expression;
 	return node;
+}
+
+function propertyName(property, computed) {
+	const key = unwrapValue(property);
+	return computed ? (key?.type === 'Literal' ? key.value : null) : key?.name;
 }
 
 function isUnshadowedUndefined(node, scope) {
@@ -2335,10 +2342,6 @@ function initializationEnds(ast, analysis) {
 // free names here, would disagree on stable hooks and Effect Event exclusions.
 function strongHookNameResolver(analysis, onlyImported) {
 	const aliases = new Map();
-	function propertyName(property, computed) {
-		const key = unwrapValue(property);
-		return computed ? (key?.type === 'Literal' ? key.value : null) : key?.name;
-	}
 	for (const { decl, bindings, kind } of analysis.declarators) {
 		if (kind !== 'const' || !decl.init) continue;
 		const byPattern = new Map(bindings.map(({ pattern, binding }) => [pattern, binding]));
@@ -3034,7 +3037,7 @@ function collectChangedDeclarators(analysis) {
 	function visitCall(node, used) {
 		const callee = unwrapValue(node.callee);
 		const receiver = callee.type === 'MemberExpression' ? callee.object : null;
-		const method = receiver && (callee.property.value ?? callee.property.name);
+		const method = receiver && propertyName(callee.property, callee.computed);
 		const local = functionOf(callee);
 		if (local !== undefined)
 			enter(
@@ -3048,6 +3051,8 @@ function collectChangedDeclarators(analysis) {
 			changes.push(receiver, ...node.arguments);
 		if (!CALLING_METHODS.has(method) && analysis.trustedHookNames.get(node) !== 'useMemo') return;
 		const initial = method === 'reduce' || method === 'reduceRight' ? node.arguments[1] : undefined;
+		// forEach discards each result. The others use it, or pass it on.
+		const result = method !== 'forEach' && (used || !FEEDING_METHODS.has(method));
 		for (const argument of node.arguments) {
 			const callback = functionOf(argument);
 			if (callback !== undefined)
@@ -3056,7 +3061,7 @@ function collectChangedDeclarators(analysis) {
 					callback.params.map((_, index) =>
 						index === 0 && initial ? [initial, true] : [node, false],
 					),
-					used,
+					result,
 				);
 		}
 	}
@@ -3093,12 +3098,16 @@ function collectChangedDeclarators(analysis) {
 			case 'CallExpression': {
 				const callee = unwrapValue(value.callee);
 				if (isHookCall(value, analysis)) return;
-				if (callee.type !== 'MemberExpression') changeAll(value.arguments, own);
-				else if (callee.property.name === 'assign') {
+				if (callee.type !== 'MemberExpression') {
+					changeAll(value.arguments, own);
+					return;
+				}
+				const method = propertyName(callee.property, callee.computed);
+				if (method === 'assign') {
 					// The result is the target, which now holds its sources' parts.
 					change(value.arguments[0], own);
 					if (!own) changeAll(value.arguments.slice(1), false);
-				} else if (!READING_METHODS.has(callee.property.name)) change(callee.object, false);
+				} else if (!READING_METHODS.has(method)) change(callee.object, false);
 				else if (!own) changeAll([callee.object, ...value.arguments], false);
 				return;
 			}

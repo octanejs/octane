@@ -362,6 +362,18 @@ export function App(props) ${returns ? '{' : '@{'}
 			COUNTS,
 			'1,0',
 		],
+		[
+			'changes a part of a copy assigned by a computed name',
+			`${PARTS} const view = Object['assign']([], rows); view[0].n++;`,
+			COUNTS,
+			'1,0',
+		],
+		[
+			'changes it in a callback whose results it discards',
+			`${ROWS} props.more.map((item) => addTo(rows, item));`,
+			'rows.join()',
+			'b,a,c',
+		],
 	])('rebuilds a value each render when setup %s', (_name, setup, out, expected) => {
 		for (const [directive, dev, returns] of modes) {
 			const r = renderBuilt(directive, dev, returns, setup, out);
@@ -411,6 +423,7 @@ export function App(props) ${returns ? '{' : '@{'}
 			`const clear = () => { rows.length = 0; }; const view = wrap({ clear });`,
 		],
 		['changes it in a callback it registers', `log((next) => { rows[0] = next; });`],
+		['searches with a helper', `props.more.find((item) => log(rows, item));`],
 	])(
 		'keeps the identity of a value when setup %s',
 		(_name, setup, out = 'id(rows)', only = modes) => {
