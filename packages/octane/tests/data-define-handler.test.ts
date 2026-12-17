@@ -36,6 +36,14 @@ function implementations(): Implementations<Context, typeof Todos> {
 		setDone: (input) => {
 			rows.find((row) => row.id === input.id)!.done = input.done;
 		},
+		setAllDone: ({ done }) => {
+			for (const row of rows) row.done = done;
+		},
+		renameTodo: ({ id, title }) => {
+			const row = rows.find((item) => item.id === id)!;
+			row.title = title;
+			return { ...row };
+		},
 		removeTodo: (input) => {
 			rows.splice(
 				rows.findIndex((row) => row.id === input.id),
@@ -98,6 +106,8 @@ describe('octane/data defineHandler', () => {
 			handle(Todos.todoPages, one.todoPages),
 			handle(Todos.addTodo, one.addTodo),
 			handle(Todos.setDone, one.setDone),
+			handle(Todos.setAllDone, one.setAllDone),
+			handle(Todos.renameTodo, one.renameTodo),
 			handle(Todos.removeTodo, one.removeTodo),
 			handle(Todos.todoChanges, one.todoChanges),
 		]);
