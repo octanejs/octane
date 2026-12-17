@@ -469,6 +469,46 @@ describe('octane/data forms in the store', () => {
 		element.remove();
 	});
 
+	it.each([
+		['removed', (button: HTMLButtonElement) => button.remove()],
+		['renamed', (button: HTMLButtonElement) => (button.name = 'saving')],
+		['turned into a plain button', (button: HTMLButtonElement) => (button.type = 'button')],
+		['kept', () => {}],
+	])('resets a saved form whose submit button is %s while it saves', async (_, change) => {
+		const server = createServer();
+		const store = createDataStore({ transport: server.transport });
+		const form = store.form(addNote);
+		const element = document.createElement('form');
+		element.innerHTML =
+			'<input name="title"><input name="priority" value="1"><input name="password"><button name="pinned">Pin</button>';
+		document.body.append(element);
+		const title = element.elements.namedItem('title') as HTMLInputElement;
+		const button = element.querySelector('button')!;
+		let saving!: Promise<unknown>;
+		element.addEventListener('submit', (event) => (saving = form.submit(event)));
+
+		title.value = 'Tides';
+		element.requestSubmit(button);
+		change(button);
+		// A caller told of a failure would send the note again.
+		await saving;
+		expect(server.notes).toMatchObject([{ title: 'Tides', pinned: true }]);
+		expect(title.value).toBe('');
+
+		// What the user typed after submitting still stays.
+		button.name = 'pinned';
+		button.type = 'submit';
+		element.append(button);
+		title.value = 'Kelp';
+		element.requestSubmit(button);
+		change(button);
+		title.value = 'Kelp forest';
+		await saving;
+		expect(server.notes).toHaveLength(2);
+		expect(title.value).toBe('Kelp forest');
+		element.remove();
+	});
+
 	it('lets go of a form that unmounted while its submission was in flight', async () => {
 		const server = createServer();
 		const store = createDataStore({ transport: server.transport });
