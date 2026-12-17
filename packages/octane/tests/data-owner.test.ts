@@ -87,7 +87,7 @@ function tabs(
 		owner.connect(channel.port1);
 		const store = createReplica(channel.port2, { ...replicaOptions, persist });
 		closers.push(() => {
-			void store.retire();
+			void store.dispose();
 			channel.port1.close();
 			channel.port2.close();
 		});
@@ -906,7 +906,7 @@ describe('octane/data owner and replicas', () => {
 			const { port1, port2 } = new MessageChannel();
 			const store = createReplica(port2, { ...replicaOptions, contracts: [...contracts, brief] });
 			closers.push(() => {
-				void store.retire();
+				void store.dispose();
 				port1.close();
 				port2.close();
 			});
@@ -1619,7 +1619,7 @@ describe('octane/data owner and replicas', () => {
 			owner.connect(channel.port1);
 			const store = createReplica(channel.port2, { ...options, seed });
 			closers.push(() => {
-				void store.retire();
+				void store.dispose();
 				channel.port1.close();
 				channel.port2.close();
 			});
@@ -1685,7 +1685,7 @@ describe('octane/data owner and replicas', () => {
 			const channel = new MessageChannel();
 			const store = createReplica(channel.port2, { ...options, seed });
 			closers.push(() => {
-				void store.retire();
+				void store.dispose();
 				channel.port1.close();
 				channel.port2.close();
 			});
@@ -1856,7 +1856,7 @@ describe('octane/data owner and replicas', () => {
 			};
 			const store = createReplica(channel.port2, { ...options, contracts: list2, seed });
 			closers.push(() => {
-				void store.retire();
+				void store.dispose();
 				channel.port1.close();
 				channel.port2.close();
 			});
@@ -1962,7 +1962,7 @@ describe('octane/data owner and replicas', () => {
 			owner?.connect(channel.port1);
 			const store = createReplica(channel.port2, { ...options, seed, persist });
 			closers.push(() => {
-				void store.retire();
+				void store.dispose();
 				channel.port1.close();
 				channel.port2.close();
 			});
@@ -2561,7 +2561,7 @@ describe('octane/data owner and replicas', () => {
 		};
 		const [store, peer] = [0, 1].map(() => {
 			const tab = createReplica(connect(), { ...replicaOptions, persist });
-			closers.push(() => void tab.retire());
+			closers.push(() => void tab.dispose());
 			return tab;
 		});
 		// A tab with no value for the entry, as once it lets the entry go, saves nothing for it.
@@ -2637,7 +2637,7 @@ describe('octane/data owner and replicas', () => {
 				const channel = new MessageChannel();
 				owner.connect(channel.port1);
 				const store = createReplica(channel.port2, { ...replicaOptions, persist, seed });
-				closers.push(() => (void store.retire(), channel.port1.close(), channel.port2.close()));
+				closers.push(() => (void store.dispose(), channel.port1.close(), channel.port2.close()));
 				return store;
 			}
 			async function saved() {
@@ -2717,7 +2717,7 @@ describe('octane/data owner and replicas', () => {
 			const channel = new MessageChannel();
 			owner.connect(channel.port1);
 			const store = createReplica(channel.port2, { ...replicaOptions, persist, seed });
-			closers.push(() => (void store.retire(), channel.port1.close(), channel.port2.close()));
+			closers.push(() => (void store.dispose(), channel.port1.close(), channel.port2.close()));
 			return store;
 		}
 		async function saved() {
@@ -3713,7 +3713,7 @@ describe('octane/data owners across builds and crashes', () => {
 			),
 			tab(null, contracts),
 		];
-		for (const store of stores) closers.push(() => void store.retire());
+		for (const store of stores) closers.push(() => void store.dispose());
 		await Promise.all(stores.map((store) => observed(store.read(todos, undefined))));
 		// The compatible pair shared one request; the others each loaded on their own.
 		expect(own).toEqual(['todos.list', 'todos.list']);
@@ -3745,7 +3745,7 @@ describe('octane/data owners across builds and crashes', () => {
 			},
 		);
 		const store = createReplica(sharedOwner('ada'), replicaOptions);
-		closers.push(() => void store.retire());
+		closers.push(() => void store.dispose());
 		const list = store.read(todos, undefined);
 		await observed(list);
 
