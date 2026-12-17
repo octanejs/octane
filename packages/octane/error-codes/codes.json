@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "nextCode": 380,
+  "nextCode": 381,
   "codes": {
     "1": {
       "message": "Maximum update depth exceeded. Octane limits the number of nested updates to prevent infinite loops.",
@@ -2277,6 +2277,12 @@
     },
     "379": {
       "message": "storeBinding requires a store from createStore.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "380": {
+      "message": "useDebouncedValue expects two arguments: a string, number, boolean, bigint, null, or undefined and a delay from 0 to 2147483647 milliseconds.",
       "argumentCount": 0,
       "runtime": ["client", "server"],
       "status": "active"

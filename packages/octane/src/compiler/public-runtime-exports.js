@@ -55,6 +55,7 @@ const SHARED_PUBLIC_RUNTIME_EXPORTS = [
 	'useActionState',
 	'useCallback',
 	'useContext',
+	'useDebouncedValue',
 	'useDebugValue',
 	'useDeferredValue',
 	'useEffect',

@@ -338,6 +338,7 @@ type ClientErrorArguments = {
 	376: [];
 	377: [];
 	379: [];
+	380: [];
 };
 
 export function formatClientError<Code extends keyof ClientErrorArguments>(
@@ -1502,6 +1503,11 @@ export function formatClientError<Code extends keyof ClientErrorArguments>(
 				);
 			case 379:
 				return formatDevErrorMessage('storeBinding requires a store from createStore.', args);
+			case 380:
+				return formatDevErrorMessage(
+					'useDebouncedValue expects two arguments: a string, number, boolean, bigint, null, or undefined and a delay from 0 to 2147483647 milliseconds.',
+					args,
+				);
 			default:
 				return formatUnknownDevErrorMessage(code);
 		}

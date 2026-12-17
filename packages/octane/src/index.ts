@@ -67,6 +67,7 @@ export {
 	useImperativeHandle,
 	useEffectEvent,
 	useSyncExternalStore,
+	useDebouncedValue,
 	useDeferredValue,
 	useTransition,
 	useActionState,

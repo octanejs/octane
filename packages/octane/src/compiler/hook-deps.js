@@ -38,6 +38,31 @@ const TS_VALUE_WRAPPERS = new Set([
 	'ParenthesizedExpression',
 ]);
 
+// How these nodes use a child value: `read` takes its members without sharing the
+// object, and `call` passes it as a method receiver. Any other use shares it.
+const CHILD_USES = {
+	AssignmentExpression: { left: 'write' },
+	CallExpression: { callee: 'call' },
+	ForInStatement: { left: 'write' },
+	ForOfStatement: { left: 'write' },
+	JSXExpressionContainer: { expression: 'read' },
+	JSXSpreadAttribute: { argument: 'read' },
+	SpreadElement: { argument: 'read' },
+	TaggedTemplateExpression: { tag: 'call' },
+	UpdateExpression: { argument: 'write' },
+	VariableDeclarator: { id: 'read' },
+};
+// These nodes use their child the way their own parent uses them.
+const USE_WRAPPERS = new Set([
+	...TS_VALUE_WRAPPERS,
+	'ChainExpression',
+	'ObjectPattern',
+	'ArrayPattern',
+	'AssignmentPattern',
+	'RestElement',
+	'Property',
+]);
+
 let nextBindingId = 0;
 
 function createScope(parent, kind) {
@@ -2775,6 +2800,109 @@ export function analyzeStrongHookPolicies(ast, options = {}) {
 }
 
 /**
+ * Strong locals whose members may change after a callback captures them.
+ *
+ * Props, state, and other hook results are immutable snapshots, so only a direct
+ * member write changes one. Any other local may hold an object this render
+ * created, which setup can change through an alias, a helper, or an accessor.
+ * The exception is a plain literal whose every use copies it or reads one member:
+ * nothing else can reach that object.
+ */
+function collectChangingLocals(ast, analysis) {
+	const changing = new Set();
+	const literals = new Set();
+	const bindingOf = (node) => resolveBinding(analysis.nodeScopes.get(node) ?? null, node.name);
+	const isSnapshot = (node) => {
+		const value = unwrapValue(node);
+		switch (value?.type) {
+			case undefined:
+				return true;
+			case 'Identifier': {
+				const binding = bindingOf(value);
+				return !changing.has(binding) && !literals.has(binding);
+			}
+			case 'ChainExpression':
+				return isSnapshot(value.expression);
+			case 'MemberExpression':
+				return isSnapshot(value.object);
+			case 'LogicalExpression':
+				return isSnapshot(value.left) && isSnapshot(value.right);
+			case 'ConditionalExpression':
+				return isSnapshot(value.consequent) && isSnapshot(value.alternate);
+			case 'CallExpression':
+				return (
+					analysis.trustedHookNames.has(value) ||
+					/^use(?:[A-Z]|$)/.test((value.callee.property ?? value.callee).name)
+				);
+			default:
+				return false;
+		}
+	};
+	for (const { decl, bindings, kind } of analysis.declarators) {
+		const init = unwrapValue(decl.init);
+		const literal =
+			kind === 'const' &&
+			decl.id.type === 'Identifier' &&
+			(init?.type === 'ArrayExpression' ||
+				(init?.type === 'ObjectExpression' &&
+					init.properties.every((prop) => prop.kind !== 'get')));
+		const snapshot = !literal && isSnapshot(init);
+		for (const { binding } of bindings) {
+			if (literal) literals.add(binding);
+			else if (!snapshot || binding.reassigned) changing.add(binding);
+		}
+	}
+	visit(ast, null);
+	return changing;
+
+	function visit(node, use) {
+		if (node === null || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child, use);
+			return;
+		}
+		if (node.type === 'Identifier') {
+			const binding = bindingOf(node);
+			if (binding !== null && (use === 'write' || (use !== 'read' && literals.has(binding))))
+				changing.add(binding);
+			return;
+		}
+		if (node.type === 'MemberExpression') {
+			// Only a use of `data.x` itself reaches `data`; `data.x.y = 1` reads it.
+			const direct = unwrapValue(node.object)?.type === 'Identifier';
+			visit(node.object, (direct && use) || 'read');
+			if (node.computed) visit(node.property, null);
+			return;
+		}
+		const uses = CHILD_USES[node.type];
+		const inherited = USE_WRAPPERS.has(node.type) ? use : null;
+		for (const key in node) {
+			if (AST_META_KEYS.has(key) || (key === 'key' && !node.computed)) continue;
+			visit(node[key], node.operator === 'delete' ? 'write' : (uses?.[key] ?? inherited));
+		}
+	}
+}
+
+// A nested function reads its captures when it runs, so their values where it is
+// created cannot always stand for them. Returns the stamp for such a capture:
+// - `_octaneLateRead`: it is assigned after the function, or by another function
+//   at a time source order cannot place;
+// - `_octaneLateMembers`: its members may change (Strong only).
+function lateCaptureFinder(ast, analysis, strong) {
+	const changing = strong ? collectChangingLocals(ast, analysis) : new Set();
+	return (node) => {
+		const scope = analysis.nodeScopes.get(node) ?? null;
+		const binding = resolveBinding(scope, node.name);
+		if (binding === null || nearestFunctionScope(scope) === nearestFunctionScope(binding.scope))
+			return null;
+		const write = analysis.writes.get(binding);
+		if (write !== undefined && (write.deferred || write.end > node.start))
+			return { _octaneLateRead: true };
+		return changing.has(binding) ? { _octaneLateMembers: true } : null;
+	};
+}
+
+/**
  * Copy-on-write rebuild carrying hook metadata: every call the scope walk
  * annotated is replaced by a shallow copy stamped with its `_octane*` props
  * (so later `{ ...node }` lowering keeps them), and — when `insertDeps` —
@@ -2782,7 +2910,7 @@ export function analyzeStrongHookPolicies(ast, options = {}) {
  * Untouched subtrees stay shared with the input by reference. Returns the
  * rebuilt module plus the inference map re-keyed to the rebuilt call nodes.
  */
-/** @param {any} ast @param {any} analysis @param {Map<any, any>} inferred @param {boolean} insertDeps @param {boolean} nativeReads @param {string} helperLocal */
+/** @param {any} ast @param {any} analysis @param {Map<any, any>} inferred @param {boolean} insertDeps @param {boolean} nativeReads @param {string} helperLocal @param {((node: any) => object | null) | null} lateCapture */
 function rebuildWithHookMetadata(
 	ast,
 	analysis,
@@ -2790,6 +2918,7 @@ function rebuildWithHookMetadata(
 	insertDeps,
 	nativeReads = false,
 	helperLocal = `_$${METHOD_DEP_IMPORT}`,
+	lateCapture = null,
 ) {
 	const annotations = analysis.callAnnotations;
 	const rekeyedInferred = new Map();
@@ -2826,6 +2955,10 @@ function rebuildWithHookMetadata(
 					'ref'
 			)
 				out = { ...(out ?? node), _octaneRefCurrent: true };
+		}
+		if (lateCapture !== null && node.type === 'Identifier') {
+			const late = lateCapture(node);
+			if (late !== null) out = { ...(out ?? node), ...late };
 		}
 		const props = annotations.get(node);
 		const result = inferred.get(node);
@@ -2887,7 +3020,7 @@ export function annotateHookCalls(ast, options = {}) {
  * dependency arrays inserted at each candidate call. Copy-on-write — the input
  * AST is never modified; callers must use the returned module.
  */
-/** @param {any} ast @param {{ onlyImported?: boolean, hookRuntimeModules?: readonly string[], filename?: string, onRuntimeHelper?: (name: string) => string | void, nativeReads?: boolean }} [options] */
+/** @param {any} ast @param {{ onlyImported?: boolean, hookRuntimeModules?: readonly string[], filename?: string, onRuntimeHelper?: (name: string) => string | void, nativeReads?: boolean, strong?: boolean }} [options] */
 export function applyHookDependencies(ast, options = {}) {
 	const { analysis, inferred } = analyzeInternal(ast, options);
 	// The caller owns the runtime import and can allocate an alias that avoids
@@ -2910,6 +3043,7 @@ export function applyHookDependencies(ast, options = {}) {
 		true,
 		options.nativeReads === true,
 		helperLocal,
+		lateCaptureFinder(ast, analysis, options.strong === true),
 	).ast;
 }
 

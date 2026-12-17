@@ -68,9 +68,10 @@ export const STRONG_DIAGNOSTICS = [
 		detects:
 			"Effect setup calls a state updater or a signal handle's `.set()` synchronously. This includes updaters and callbacks returned by same-module custom hooks, and callbacks that only defer setup: `startTransition`, a `useTransition` start function, `queueMicrotask`, `.then`/`.catch`/`.finally` on `Promise.resolve(value)` or `Promise.reject()`, `setTimeout` with any delay, `requestAnimationFrame`, `requestIdleCallback`, and code after an `await` that resumes without waiting on any path, such as `await null` or `await (flag ? load() : null)`.",
 		replacement:
-			'Move the update into the event handler that causes the change, or into the reducer or transition that handler starts, and start any delay there. Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead, or from `useTrackedLayoutSnapshot` to measure only when its inputs change. Interval and external subscription callbacks remain event-driven.',
+			'Move the update into the event handler that causes the change, or into the reducer or transition that handler starts, and start any delay there. To debounce a scalar, use `useDebouncedValue(value, delayMs)`. Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead, or from `useTrackedLayoutSnapshot` to measure only when its inputs change. Interval and external subscription callbacks remain event-driven.',
 		primitives: [
 			'useLinkedState',
+			'useDebouncedValue',
 			'useLayoutSnapshot',
 			'useTrackedLayoutSnapshot',
 			'derived$',
@@ -1036,6 +1037,33 @@ export function Ticker({ onTick }: { onTick: () => void }) @{
 }
 `,
 		note: 'An Effect Event always calls the latest `onTick` without making the effect depend on it.',
+	},
+	{
+		id: 'debounced-value',
+		title: 'Wait for a value to settle',
+		react:
+			'useEffect(() => { const id = setTimeout(() => setResult(query), 250); return () => clearTimeout(id); }, [query]);',
+		strong: 'const result = useDebouncedValue(query, 250);',
+		codes: ['OCTANE_STRONG_EFFECT_STATE_UPDATE'],
+		before: `import { useEffect, useState } from 'octane';
+
+export function Search({ query }: { query: string }) @{
+	const [result, setResult] = useState(() => query);
+	useEffect(() => {
+		const id = setTimeout(() => setResult(query), 250);
+		return () => clearTimeout(id);
+	});
+	<output>{result}</output>
+}
+`,
+		after: `import { useDebouncedValue } from 'octane';
+
+export function Search({ query }: { query: string }) @{
+	const result = useDebouncedValue(query, 250);
+	<output>{result}</output>
+}
+`,
+		note: 'The first value is immediate. Each change restarts the wait. Keep the input bound to `query` and render the slower part from `result`.',
 	},
 	{
 		id: 'prop-state',

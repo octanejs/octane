@@ -191,6 +191,7 @@ export {
 	useRef,
 	useLazyRef,
 	useInitialValue,
+	useDebouncedValue,
 	useDebugValue,
 	useImperativeHandle,
 	useId,

@@ -63,6 +63,7 @@ terminal. Reference: https://octanejs.dev/docs/strong-mode
 | `useLayoutEffect(() => setLeft(tabFor(selected).offsetLeft), [selected])` | `const left = useTrackedLayoutSnapshot(() => tabFor(selected)?.offsetLeft ?? 0, { initial: 0 })` (`tracked-layout-measurement`) | `OCTANE_STRONG_EFFECT_STATE_UPDATE` |
 | `ref={(el) => { if (el) setWidth(el.offsetWidth); }}` | `ref={el}` and `const width = useLayoutSnapshot(() => el.current?.offsetWidth ?? 0, { initial: 0 })` (`ref-measurement`) | `OCTANE_STRONG_REF_STATE_UPDATE` |
 | `latest.current = onTick` read from an effect | `const tick = useEffectEvent(onTick)` (`latest-ref`) | `OCTANE_STRONG_RENDER_REF_WRITE` |
+| `useEffect` copying a value into state after a timeout | `useDebouncedValue(query, 250)` (`debounced-value`) | `OCTANE_STRONG_EFFECT_STATE_UPDATE` |
 | `useEffect(() => setName(user.name))` | `useLinkedState(user.id, () => user.name)` (`prop-state`) | `OCTANE_STRONG_EFFECT_STATE_UPDATE` |
 | `window.innerWidth` and other browser reads in render | `useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)` (`browser-state`) | `OCTANE_STRONG_RENDER_AMBIENT_READ` |
 | `'field-' + Math.random()` | `useId()` (`random-id`) | `OCTANE_STRONG_RENDER_IMPURE_CALL` |
