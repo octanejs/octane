@@ -1,7 +1,7 @@
 // Behavioral ports from react/react#38728. Line numbers refer to
 // https://github.com/react/react/blob/487b0a9ba5cb53b47560a3e0125e4e858acdc516/packages/react-reconciler/src/__tests__/ReactUseStore-test.js
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { createStore, SignalWriteError, type Store } from 'octane/signals/client';
+import { createStore, type Store } from 'octane/signals/client';
 import { flushSync, startTransition, Suspense, use, useLayoutEffect, useState } from 'octane';
 import { act, mount } from './_helpers';
 import { deferred } from './_fixtures/signals-async-controls.js';
@@ -12,7 +12,7 @@ function LocalCounter({ initial }: { initial: number }) @{
 	const [store, setStore] = useState(() => createStore(initial));
 	const count = use(store);
 	<>
-		<button class="add" onClick={() => store.update(count + 1)}>
+		<button class="add" onClick={() => store.set(count + 1)}>
 			{String(count)}
 		</button>
 		<button class="reset" onClick={() => setStore(createStore(initial))}>
@@ -37,46 +37,34 @@ function Reader({ store }: { store: Store<number> }) @{
 	<output>{String(use(store))}</output>
 }
 
-function Greeting({ store }: { store: Store<() => string> }) @{
-	const greet = use(store);
-	<p>{greet() as string}</p>
-}
-
-// Per ReactUseStore-test.js:230,248.
-it('accepts writes before the first read and keeps functions as values', async () => {
-	const store = createStore<() => string>(() => 'first');
-	expect(Reflect.ownKeys(store)).toEqual(['update']);
-	await act(() => store.update(() => 'second'));
-	const view = mount(Greeting, { store });
+// ReactUseStore-test.js:233–261 at 98a58fce.
+it('stores function values by identity before and after the first read', async () => {
+	const initial = vi.fn();
+	const first = vi.fn();
+	const second = vi.fn();
+	const store = createStore(initial);
+	expect(Reflect.ownKeys(store)).toEqual(['set']);
+	let current: typeof initial | undefined;
+	function ReadFunction() @{
+		const value = use(store);
+		useLayoutEffect(() => {
+			current = value;
+		}, [value]);
+		<></>
+	}
+	await act(() => store.set(first));
+	const view = mount(ReadFunction);
 	onTestFinished(view.unmount);
-	expect(view.container.textContent).toBe('second');
-	await act(() => store.update(() => 'third'));
-	expect(view.container.textContent).toBe('third');
+	expect(current).toBe(first);
+	await act(() => store.set(second));
+	expect(current).toBe(second);
+	for (const fn of [initial, first, second]) expect(fn).not.toHaveBeenCalled();
 });
 
 // Per ReactUseStore-test.js:796.
 it('rejects a store read outside a component', () => {
 	const store = createStore(1);
 	expect(() => use(store)).toThrow(/outside a component render/);
-});
-
-// Per ReactUseStore-test.js:3735.
-it('throws reducer errors to the caller and preserves the last successful update', async () => {
-	const store = createStore(1, (total, amount: number) => {
-		if (amount < 0) throw new Error('Negative amount');
-		return total + amount;
-	});
-	expect(() => store.update(-1)).toThrow('Negative amount');
-	const view = mount(Reader, { store });
-	onTestFinished(view.unmount);
-	expect(view.container.textContent).toBe('1');
-	await act(() => {
-		store.update(2);
-		expect(() => store.update(-1)).toThrow('Negative amount');
-	});
-	expect(view.container.textContent).toBe('3');
-	await act(() => store.update(4));
-	expect(view.container.textContent).toBe('7');
 });
 
 function List({
@@ -101,45 +89,38 @@ it('follows only the stores still read after a loop changes order or length', as
 	onTestFinished(view.unmount);
 	expect(view.container.textContent).toBe('1,2');
 	view.update(List, { stores: [b, a], commit });
-	await act(() => a.update(3));
+	await act(() => a.set(3));
 	expect(view.container.textContent).toBe('2,3');
 	view.update(List, { stores: [b], commit });
 	expect(commit).toHaveBeenLastCalledWith([2]);
 	commit.mockClear();
 	await act(() => {
-		a.update(4);
-		b.update(2);
+		a.set(4);
+		b.set(2);
 	});
 	expect(commit).not.toHaveBeenCalled();
-	await act(() => b.update(5));
+	await act(() => b.set(5));
 	expect(view.container.textContent).toBe('5');
 });
 
-// Per ReactUseStore-test.js:1377,4065.
-it('reduces once at dispatch and synchronously includes a pending increment', async () => {
-	const add = vi.fn((total: number, amount: number) => total + amount);
-	const store = createStore(0, add);
+it('flushes a replacement without replaying the previous pending value', async () => {
+	const store = createStore(0);
 	const view = mount(Reader, { store });
 	onTestFinished(view.unmount);
-	store.update(10);
-	expect(add.mock.calls).toEqual([[0, 10]]);
+	store.set(10);
 	expect(view.container.textContent).toBe('0');
-	flushSync(() => store.update(1));
-	expect(view.container.textContent).toBe('11');
+	flushSync(() => store.set(1));
+	expect(view.container.textContent).toBe('1');
 	await act(() => {});
-	expect(add.mock.calls).toEqual([
-		[0, 10],
-		[10, 1],
-	]);
-	expect(view.container.textContent).toBe('11');
+	expect(view.container.textContent).toBe('1');
 });
 
 function Label({ store }: { store: Store<number> }) @{
 	const [label, setLabel] = useState('Count');
 	function click() {
-		store.update(1);
+		store.set(1);
 		setLabel('Total');
-		store.update(2);
+		store.set(2);
 	}
 	<button onClick={click}>{label + ':' + use(store)}</button>
 }
@@ -175,7 +156,7 @@ it('mounts a new reader at the committed value until its sibling can switch too'
 	onTestFinished(() => gate.resolve());
 	const values = () => view.findAll('output').map((node) => node.textContent);
 	startTransition(() => {
-		store.update(2);
+		store.set(2);
 		return gate.promise;
 	});
 	view.update(Pair, { store, show: true });
@@ -229,10 +210,10 @@ it.each([false, true])(
 		if (gate) {
 			onTestFinished(() => gate.resolve());
 			startTransition(() => {
-				store.update(2);
+				store.set(2);
 				return gate.promise;
 			});
-		} else store.update(2);
+		} else store.set(2);
 		(view.find('button') as HTMLButtonElement).click();
 		await Promise.resolve();
 		expect(layouts).toEqual(['11']);
@@ -254,8 +235,8 @@ it.each([false, true])(
 		onTestFinished(other.unmount);
 		const view = mount(RevealReader, { store, onCommit: () => {} });
 		onTestFinished(view.unmount);
-		if (queued) unrelated.update(4);
-		store.update(2);
+		if (queued) unrelated.set(4);
+		store.set(2);
 		(view.find('button') as HTMLButtonElement).click();
 		await Promise.resolve();
 		const first = view.container.textContent;
@@ -279,10 +260,10 @@ it('skips all pending writes on an urgent first read, then sees the newest write
 	onTestFinished(() => gate.resolve());
 	expect(view.container.textContent).toBe('hidden');
 	startTransition(() => {
-		store.update(1);
+		store.set(1);
 		return gate.promise;
 	});
-	store.update(2);
+	store.set(2);
 	view.update(Conditional, { store, show: true });
 	expect(view.container.textContent).toBe('0');
 	await act(() => gate.resolve());
@@ -307,7 +288,7 @@ it('retries a suspended first reader before its obsolete promise resolves', asyn
 	const view = mount(Inbox, { store });
 	onTestFinished(view.unmount);
 	expect(view.container.textContent).toBe('Loading');
-	await act(() => store.update(Promise.resolve('Ready')));
+	await act(() => store.set(Promise.resolve('Ready')));
 	expect(view.container.textContent).toBe('Ready');
 	await act(() => obsolete.resolve('Stale'));
 	expect(view.container.textContent).toBe('Ready');
@@ -325,11 +306,11 @@ it('follows the selected store and observes its later updates', async () => {
 	const view = mount(Selection, { selected });
 	onTestFinished(view.unmount);
 	expect(view.container.textContent).toBe('1');
-	await act(() => selected.update(b));
+	await act(() => selected.set(b));
 	expect(view.container.textContent).toBe('2');
-	await act(() => b.update(3));
+	await act(() => b.set(3));
 	expect(view.container.textContent).toBe('3');
-	await act(() => selected.update(a));
+	await act(() => selected.set(a));
 	expect(view.container.textContent).toBe('1');
 });
 
@@ -348,12 +329,12 @@ it('holds a companion write until the newest overlapping transition can reveal',
 	expect(pair()).toEqual(['A', '0']);
 	await act(() =>
 		startTransition(() => {
-			store.update(second.promise);
-			companion.update(1);
+			store.set(second.promise);
+			companion.set(1);
 		}),
 	);
 	expect(pair()).toEqual(['A', '0']);
-	await act(() => store.update(third.promise));
+	await act(() => store.set(third.promise));
 	await act(() => second.resolve('B'));
 	expect(pair()).toEqual(['A', '0']);
 	await act(() => third.resolve('C'));
@@ -374,11 +355,11 @@ it('reveals the newest overlapping transition before the superseded promise reso
 	await act(() => {});
 	await act(() =>
 		startTransition(() => {
-			store.update(second.promise);
-			companion.update(1);
+			store.set(second.promise);
+			companion.set(1);
 		}),
 	);
-	await act(() => store.update(third.promise));
+	await act(() => store.set(third.promise));
 	expect(pair()).toEqual(['A', '0']);
 	await act(() => third.resolve('C'));
 	expect(pair()).toEqual(['C', '1']);
@@ -406,27 +387,30 @@ it.each([
 		onTestFinished(other.unmount);
 		const texts = () => [inbox.container.textContent, other.container.textContent];
 		await act(() => {});
-		await act(() => store.update(pending.promise));
-		await act(() => store.update(ready ? Promise.resolve('C') : next.promise));
-		await act(() => unrelated.update(1));
+		await act(() => store.set(pending.promise));
+		await act(() => store.set(ready ? Promise.resolve('C') : next.promise));
+		await act(() => unrelated.set(1));
 		expect(texts()).toEqual([ready ? 'C' : 'A', '1']);
 		await act(() => next.resolve('C'));
 		expect(texts()).toEqual(['C', '1']);
 	},
 );
 
-// OCTANE DIVERGENCE: unlike react/react#38728, a store can have readers in multiple roots.
 it('keeps the surviving reader live after the other root unmounts', async () => {
 	const store = createStore(0);
 	const old = mount(Reader, { store });
 	const output = old.find('output');
 	const current = mount(Reader, { store });
 	onTestFinished(current.unmount);
-	store.update(1);
+	const { set } = store;
+	await act(() => set(1));
+	expect(output.textContent).toBe('1');
+	expect(current.container.textContent).toBe('1');
+	set(2);
 	old.unmount();
-	await act(() => store.update(2));
-	expect(current.container.textContent).toBe('2');
-	expect(output.textContent).toBe('0');
+	await act(() => set(3));
+	expect(current.container.textContent).toBe('3');
+	expect(output.textContent).toBe('1');
 });
 
 function Status({
@@ -455,12 +439,12 @@ it('retries a store read preceding a pending use in the same batch', async () =>
 	onTestFinished(view.unmount);
 	expect(view.container.textContent).toBe('Waiting');
 	data.message = Promise.resolve(' ready');
-	await act(() => revision.update(2));
+	await act(() => revision.set(2));
 	expect(view.container.textContent).toBe('2 ready');
 });
 
 function WriteOnMount({ store }: { store: Store<number> }) @{
-	useLayoutEffect(() => store.update(2), []);
+	useLayoutEffect(() => store.set(2), []);
 	<></>
 }
 
@@ -495,10 +479,10 @@ it('batches implicit and explicit transitions in dispatch order', async () => {
 	onTestFinished(view.unmount);
 	commit.mockClear();
 	await act(() => {
-		for (let i = 1; i <= 100; i++) store.update(i);
-		startTransition(() => store.update(101));
-		store.update(102);
-		startTransition(() => store.update(103));
+		for (let i = 1; i <= 100; i++) store.set(i);
+		startTransition(() => store.set(101));
+		store.set(102);
+		startTransition(() => store.set(103));
 	});
 	expect(commit.mock.calls).toEqual([[[103, 103]]]);
 });
@@ -507,13 +491,13 @@ it('batches implicit and explicit transitions in dispatch order', async () => {
 it('preserves a pending write when the last reader unmounts', async () => {
 	const store = createStore(1);
 	const view = mount(Reader, { store });
-	store.update(2);
+	store.set(2);
 	view.unmount();
 	await act(() => {});
 	const next = mount(Reader, { store });
 	onTestFinished(next.unmount);
 	expect(next.container.textContent).toBe('2');
-	await act(() => store.update(3));
+	await act(() => store.set(3));
 	expect(next.container.textContent).toBe('3');
 });
 
@@ -534,22 +518,13 @@ it('reveals independent store transitions in separate boundaries as each resolve
 	onTestFinished(view.unmount);
 	await act(() => {});
 	expect(view.container.textContent).toBe('AB');
-	await act(() => a.update(first.promise));
-	await act(() => b.update(second.promise));
+	await act(() => a.set(first.promise));
+	await act(() => b.set(second.promise));
 	expect(view.container.textContent).toBe('AB');
 	await act(() => second.resolve('b'));
 	expect(view.container.textContent).toBe('Ab');
 	await act(() => first.resolve('a'));
 	expect(view.container.textContent).toBe('ab');
-});
-
-it('rejects dispatch from a store reducer', () => {
-	const other = createStore(0);
-	const store = createStore(0, (total, amount: number) => {
-		other.update(amount);
-		return total + amount;
-	});
-	expect(() => store.update(1)).toThrow(SignalWriteError);
 });
 
 // Octane uses the native input event for text edits. Port of
@@ -566,7 +541,7 @@ it.each([
 			<input
 				value={value}
 				onInput={(event: Event) => {
-					if (accept) store.update((event.currentTarget as HTMLInputElement).value);
+					if (accept) store.set((event.currentTarget as HTMLInputElement).value);
 				}}
 			/>
 		}

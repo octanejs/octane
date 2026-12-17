@@ -535,15 +535,15 @@ receive the complete three-item shape.
 
 ## Experimental shared stores
 
-Octane's `createStore` from `octane/signals/client` supports readers in
-multiple roots. [React's experimental store proposal](https://github.com/react/react/pull/38728)
-limits a store to one root at a time. Each Octane root hydrates independently.
+A store from `octane/signals/client` can have readers in multiple roots,
+as in [React's experimental store tests](https://github.com/react/react/blob/98a58fcec8d1e75fe6af046611fd25bd640180aa/packages/react-reconciler/src/__tests__/ReactUseStore-test.js#L3791-L3817).
+Each Octane root hydrates independently.
 A visible server snapshot can delay readers in its own root while readers
 in another root already show the latest value. Unmounting one root leaves
 subscribers in other roots connected.
 
-Octane enforces the Signals write guard. Calling `store.update` during a
-render or in a reducer throws `SignalWriteError`. Dispatch in an event or
+Octane enforces the Signals write guard. Calling `store.set(value)` during
+client or server rendering throws `SignalWriteError`. Write from an event or
 effect instead.
 
 ## Linked state updates without a render-time setter

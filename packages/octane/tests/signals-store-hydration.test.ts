@@ -36,7 +36,7 @@ beforeEach(() => {
 // Adapted from react/react#38728 at 487b0a9, ReactDOMStore-test.js:262.
 it('renders the initial store value on the server even after an update', async () => {
 	const store = server.makeStore();
-	await act(() => store.update('B'));
+	await act(() => store.set('B'));
 	const container = document.createElement('div');
 	container.innerHTML = renderToString(server.Reader, { store }).html;
 	expect(container.querySelector('output')?.textContent).toBe('A');
@@ -59,7 +59,7 @@ for (const suspended of [false, true]) {
 		const commits: string[] = [];
 		const wait = deferred<void>();
 		const gate = { pending: suspended, promise: wait.promise };
-		if (!suspended) await act(() => store.update('B'));
+		if (!suspended) await act(() => store.set('B'));
 		const root = hydrateRoot(
 			container,
 			client.Boundary,
@@ -73,7 +73,7 @@ for (const suspended of [false, true]) {
 		);
 		try {
 			if (suspended) {
-				await act(() => store.update('B'));
+				await act(() => store.set('B'));
 				expect(commits).toEqual([]);
 				expect(output.textContent).toBe('Item A');
 				gate.pending = false;
@@ -81,7 +81,7 @@ for (const suspended of [false, true]) {
 			await act(() => wait.resolve());
 			expect(commits[0]).toBe('A');
 			expect(output.textContent).toBe('Item B');
-			await act(() => store.update('C'));
+			await act(() => store.set('C'));
 			expect(container.querySelector('output')).toBe(output);
 			expect(output.textContent).toBe('Item C');
 			expect(errors).toEqual([]);
@@ -143,7 +143,7 @@ function hydratePair(
 		root,
 		store,
 		detail: second ?? store,
-		updateSibling: () => (kind === 'state' ? select() : store.update('B')),
+		updateSibling: () => (kind === 'state' ? select() : store.set('B')),
 		start: (fn: () => void) => start(fn),
 		errors,
 		values: () => hosts().map((node) => node.textContent),
@@ -178,11 +178,11 @@ it.each([
 		try {
 			await act(() => {});
 			pair.check('A', second('A'));
-			await act(() => pair.store.update('B'));
+			await act(() => pair.store.set('B'));
 			pair.check(kind === 'shared' ? 'A' : 'B', second('A'));
 			await act(pair.release);
 			pair.check('B', second('B'));
-			await act(() => pair.store.update('C'));
+			await act(() => pair.store.set('C'));
 			pair.check('C', second('C'));
 			expect(pair.errors).toEqual([]);
 		} finally {
@@ -211,7 +211,7 @@ it.each([
 		await act(() =>
 			start(() => {
 				if (early) pair.updateSibling();
-				pair.detail.update('B');
+				pair.detail.set('B');
 				if (!early) pair.updateSibling();
 			}),
 		);
@@ -220,7 +220,7 @@ it.each([
 		await act(pair.release);
 		pair.check('B', 'B');
 		if (hook) expect(live.getAttribute('aria-busy')).toBe('false');
-		await act(() => pair.detail.update('C'));
+		await act(() => pair.detail.set('C'));
 		pair.check('B', 'C');
 		expect(pair.errors).toEqual([]);
 	},
@@ -229,7 +229,7 @@ it.each([
 it.each(['urgent', 'transition'])('allows unrelated %s state during hydration', async (mode) => {
 	const pair = hydratePair(true, 'state');
 	onTestFinished(() => pair.root.unmount());
-	await act(() => pair.detail.update('C'));
+	await act(() => pair.detail.set('C'));
 	await act(() =>
 		mode === 'urgent' ? flushSync(pair.updateSibling) : startTransition(pair.updateSibling),
 	);
@@ -248,7 +248,7 @@ it.each(['first', 'bound', 'early'] as const)(
 		onTestFinished(() => pair.root.unmount());
 		await act(() => {});
 		pair.check('-', 'A');
-		await act(() => pair.store.update('B'));
+		await act(() => pair.store.set('B'));
 		pair.check('-', 'A');
 		await act(() => startTransition(pair.updateSibling));
 		pair.check('-', 'A');
@@ -265,7 +265,7 @@ it.each(['shared', 'other store'] as const)(
 		onTestFinished(() => pair.root.unmount());
 		await act(() => {});
 		const live = pair.container.querySelector('output');
-		flushSync(() => pair.store.update('B'));
+		flushSync(() => pair.store.set('B'));
 		if (kind === 'shared') expect(pair.values()).toEqual(['B', 'Loading']);
 		else pair.check('B', 'A');
 		expect(pair.container.querySelector('output')).toBe(live);
@@ -310,8 +310,8 @@ it('finishes independent child work when a masked read yields', async () => {
 	expect(values()).toEqual(['A', 'A', 'A', 'A']);
 	slow = true;
 	await act(async () => {
-		store.update('B');
-		other.update('1');
+		store.set('B');
+		other.set('1');
 	});
 	expect(values()).toEqual(['A', '1', '1', 'A']);
 	expect(commits.at(-1)).toBe('1');
@@ -323,14 +323,14 @@ it('finishes independent child work when a masked read yields', async () => {
 
 it('catches up with repeated writes before and during hydration', async () => {
 	const store = client.makeStore();
-	await act(() => store.update('B'));
-	store.update('C');
+	await act(() => store.set('B'));
+	store.set('C');
 	const pair = hydratePair(true, 'shared', { store });
 	onTestFinished(() => pair.root.unmount());
 	await act(() => {});
 	pair.check('A', 'A');
 	for (const value of ['D', 'E']) {
-		await act(() => store.update(value));
+		await act(() => store.set(value));
 		pair.check('A', 'A');
 	}
 	await act(pair.release);
@@ -339,19 +339,20 @@ it('catches up with repeated writes before and during hydration', async () => {
 });
 
 it('joins a pending transition during hydration despite a rejected write', async () => {
-	const store = createStore('A', (_, value: string) => {
-		if (value === 'reject') throw new Error('rejected');
-		return value;
-	});
+	const store = createStore('A');
 	const action = deferred<void>();
 	onTestFinished(() => action.resolve());
 	await act(() =>
 		startTransition(() => {
-			store.update('B');
+			store.set('B');
 			return action.promise;
 		}),
 	);
-	expect(() => store.update('reject')).toThrow('rejected');
+	const probe = vi.fn(() => {
+		expect(() => store.set('reject')).toThrow(ServerSignals.SignalWriteError);
+	});
+	renderToString(server.RenderProbe, { store, probe });
+	expect(probe).toHaveBeenCalled();
 	const pair = hydratePair(true, 'shared', { store });
 	onTestFinished(() => pair.root.unmount());
 	await act(pair.release);
@@ -416,7 +417,7 @@ it.each([
 			);
 			await act(() => {});
 			if (timing === 'after a store update') {
-				await act(() => store.update('B'));
+				await act(() => store.set('B'));
 				expect(values()).toEqual(['B']);
 			}
 			if (timing !== 'before hydration') {
@@ -426,14 +427,14 @@ it.each([
 			}
 			if (timing !== 'after a store update') {
 				expect(values()).toEqual(['A', unrelated ? 'other' : 'A']);
-				await act(() => store.update('B'));
+				await act(() => store.set('B'));
 			}
 			expect(values()).toEqual(unrelated ? ['B', 'other'] : ['A', 'A']);
 			expect(host.querySelector('output')?.textContent).toBe('B');
 			gate.pending = false;
 			await act(() => wait.resolve());
 			expect(values()).toEqual(['B', unrelated ? 'other' : 'B']);
-			await act(() => store.update('C'));
+			await act(() => store.set('C'));
 			expect(values()).toEqual(['C', unrelated ? 'other' : 'C']);
 			expect(errors).toEqual([]);
 		} finally {
@@ -453,7 +454,7 @@ it('keeps a portal on the same snapshot while its server siblings hydrate', asyn
 		target,
 	}).html;
 	const store = client.makeStore();
-	await act(() => store.update('B'));
+	await act(() => store.set('B'));
 	const wait = deferred<void>();
 	const gate = { pending: true, promise: wait.promise };
 	const commits: string[] = [];
@@ -486,11 +487,11 @@ it('keeps shared readers consistent after the initial hydration attempt rolls ba
 	try {
 		await act(() => {});
 		await act(() => abort.resolve());
-		await act(() => pair.store.update('B'));
+		await act(() => pair.store.set('B'));
 		pair.check('A', 'A');
 		await act(pair.release);
 		pair.check('B', 'B');
-		await act(() => pair.store.update('C'));
+		await act(() => pair.store.set('C'));
 		pair.check('C', 'C');
 		expect(pair.errors).toEqual([]);
 	} finally {
@@ -513,7 +514,7 @@ it.each(['render', 'suspended transition'] as const)(
 				onCommit: () => commits.push(pair.values().join('')),
 			});
 		try {
-			await act(() => pair.store.update('B'));
+			await act(() => pair.store.set('B'));
 			pair.check('A', 'A');
 			if (abort) {
 				await act(() => startTransition(replace));
@@ -527,7 +528,7 @@ it.each(['render', 'suspended transition'] as const)(
 			}
 			expect(pair.values()).toEqual(['B', 'B']);
 			expect(commits).toContain('BB');
-			await act(() => pair.store.update('C'));
+			await act(() => pair.store.set('C'));
 			expect(pair.values()).toEqual(['C', 'C']);
 			for (const commit of commits) expect(['AA', 'BB', 'CC']).toContain(commit);
 			expect(pair.errors).toEqual([]);
@@ -548,11 +549,11 @@ it.each(['shared', 'other store'] as const)('releases a removed %s reader', asyn
 		const first = pair.container.querySelector('output')!;
 		const [increment, remove] = pair.container.querySelectorAll('input');
 		await act(() => {
-			if (kind === 'shared') pair.store.update('B');
+			if (kind === 'shared') pair.store.set('B');
 			else
 				startTransition(() => {
-					pair.store.update('B');
-					pair.detail.update('B');
+					pair.store.set('B');
+					pair.detail.set('B');
 				});
 		});
 		pair.check('A', 'A');
@@ -564,7 +565,7 @@ it.each(['shared', 'other store'] as const)('releases a removed %s reader', asyn
 		expect(pair.container.querySelectorAll('output')).toHaveLength(1);
 		expect(pair.container.querySelector('output')).toBe(first);
 		expect(first.textContent).toBe('B');
-		await act(() => pair.store.update('C'));
+		await act(() => pair.store.set('C'));
 		expect(pair.container.querySelector('output')).toBe(first);
 		expect(first.textContent).toBe('C');
 		expect(host.querySelector('output')?.textContent).toBe('C');
@@ -593,8 +594,8 @@ it.each([false, true])(
 		const values = () =>
 			Array.from(container.querySelectorAll('output'), (node) => node.textContent);
 		try {
-			await act(() => store.update('B'));
-			await act(() => other.update('C'));
+			await act(() => store.set('B'));
+			await act(() => other.set('C'));
 			expect(values()).toEqual([repeat ? 'AA' : 'A', 'C', 'A']);
 			gate.pending = false;
 			await act(() => wait.resolve());
@@ -634,10 +635,10 @@ it.each([false, true])(
 			expect(values()).toEqual(['A', 'A']);
 			// The retry adopts the same shared store on the client and on the server.
 			// A store read only by a discarded pass must still be free to update.
-			await act(() => temporary.update('T'));
+			await act(() => temporary.set('T'));
 			await act(() => container.querySelector('button')!.click());
 			expect(values()).toEqual(['A', 'A', 'T']);
-			await act(() => store.update('B'));
+			await act(() => store.set('B'));
 			expect(values()).toEqual(['A', 'A', 'T']);
 			gate.pending = false;
 			await act(() => wait.resolve());
@@ -667,7 +668,7 @@ it.each(['urgent', 'linked', 'later'])('releases the second reader first (%s)', 
 	const onOpen = (reveal: () => void) => {
 		if (mode === 'urgent') return reveal();
 		startTransition(() => {
-			if (mode === 'linked') second.store.update('B');
+			if (mode === 'linked') second.store.set('B');
 			reveal();
 		});
 	};
@@ -676,7 +677,7 @@ it.each(['urgent', 'linked', 'later'])('releases the second reader first (%s)', 
 	const values = () => Array.from(container.querySelectorAll('output'), (node) => node.textContent);
 	document.body.append(container);
 	try {
-		if (mode !== 'linked') await act(() => second.store.update('B'));
+		if (mode !== 'linked') await act(() => second.store.set('B'));
 		else await act(() => {});
 		expect(values()).toEqual(['A', 'A']);
 		await act(() => container.querySelector('button')!.click());
@@ -686,7 +687,7 @@ it.each(['urgent', 'linked', 'later'])('releases the second reader first (%s)', 
 		second.gate.pending = false;
 		await act(() => wait.resolve());
 		expect(values()).toEqual(['A', 'B', 'B']);
-		await act(() => second.store.update('C'));
+		await act(() => second.store.set('C'));
 		expect(values()).toEqual(['A', 'C', 'C']);
 		original.forEach((node, i) => expect(container.querySelectorAll('output')[i]).toBe(node));
 	} finally {
@@ -734,7 +735,7 @@ it('holds a live reader when another segment has since identified its store', as
 	try {
 		await reveal();
 		root = hydrateRoot(container, client.UnboundPair, { first: visible, second: blocked });
-		await act(() => store.update('B'));
+		await act(() => store.set('B'));
 		await act(() => container.querySelector('button')!.click());
 		expect(values()).toEqual(['Inner', 'Inner', 'B']);
 		first.resolve();
@@ -777,7 +778,7 @@ it('holds a reader that was live before the parent of a streamed boundary arrive
 			{ ...props, store, gate, slow: new Promise<void>(() => {}) },
 			{ onRecoverableError: (error: unknown) => errors.push(error) },
 		);
-		await act(() => store.update('B'));
+		await act(() => store.set('B'));
 		expect(values()).toEqual(['B', 'Loading']);
 
 		serverGate.pending = false;
@@ -803,7 +804,7 @@ it('rejects writes during both server and client rendering', () => {
 		return {
 			store,
 			probe: vi.fn(() => {
-				expect(() => store.update('B')).toThrow(ServerSignals.SignalWriteError);
+				expect(() => store.set('B')).toThrow(ServerSignals.SignalWriteError);
 			}),
 		};
 	}

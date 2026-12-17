@@ -44,14 +44,14 @@ it('keeps a first read consistent with state while another root holds an older t
 	onTestFinished(peer.unmount);
 	await act(() =>
 		startTransition(() => {
-			detail.update(1);
+			detail.set(1);
 			peer.root.render(Peer, { pending: pending.promise });
 		}),
 	);
 	await act(() =>
 		startTransition(() => {
 			update(2);
-			detail.update(2);
+			detail.set(2);
 		}),
 	);
 	expect(view.container.textContent).toBe('2/-');
@@ -101,9 +101,9 @@ it.each([
 			<output>{text}</output>
 		}
 		function write() {
-			if (order === 'before') shared.update(second);
-			detail.update(2);
-			if (order === 'after') shared.update(second);
+			if (order === 'before') shared.set(second);
+			detail.set(2);
+			if (order === 'after') shared.set(second);
 		}
 		function WriteOnMount() @{
 			useLayoutEffect(write, []);
@@ -113,10 +113,10 @@ it.each([
 		function SplitWrite() @{
 			const [n, setN] = useState(0);
 			useLayoutEffect(() => {
-				shared.update(second);
+				shared.set(second);
 				// Wake the writer so detail joins the active drain, not the queue.
 				setN(1);
-				detail.update(2);
+				detail.set(2);
 				written.resolve();
 			}, []);
 			<span>{n as number}</span>
@@ -125,7 +125,7 @@ it.each([
 		onTestFinished(view.unmount);
 		await act(() =>
 			startTransition(() => {
-				shared.update(1);
+				shared.set(1);
 				navigate();
 			}),
 		);
@@ -146,17 +146,17 @@ it.each([
 			});
 			expect(view.container.textContent).toBe('0/0/0');
 		} else if (mode === 'earlier event') {
-			unrelated.update(3);
+			unrelated.set(3);
 			await Promise.resolve();
 			write();
 		} else if (mode === 'later event' || mode === 'same event') {
 			write();
 			if (mode === 'later event') await Promise.resolve();
-			unrelated.update(3);
+			unrelated.set(3);
 		} else await act(write);
 		if (mode === 'earlier event' || mode === 'later event' || mode === 'same event') {
 			await act(() => {});
-		} else await act(() => unrelated.update(3));
+		} else await act(() => unrelated.set(3));
 		if (mode !== 'immediate reveal') await act(() => flushSync(reveal));
 		const preview = mode === 'same event' ? '0/0/0' : order === 'unrelated' ? '0/2/3' : '0/0/3';
 		expect(view.container.textContent).toBe(preview);
@@ -204,8 +204,8 @@ it('keeps an unread layout write with a mounted reader that suspends next', asyn
 	const { summary, detail, gate, reveal, commits, view } = mountPair((n) => n === 1);
 	function Writer() @{
 		useLayoutEffect(() => {
-			detail.update(1);
-			summary.update(1);
+			detail.set(1);
+			summary.set(1);
 		}, []);
 		<span />
 	}
@@ -233,17 +233,17 @@ it.each(['summary first', 'detail first', 'late shared first', 'late detail firs
 		const peer = mount(Peer, {});
 		onTestFinished(peer.unmount);
 		await act(() => {
-			summary.update(1);
-			shared.update(1);
+			summary.set(1);
+			shared.set(1);
 			startTransition(() => peer.root.render(Peer, { pending: gate.promise }));
 		});
 		expect(view.container.textContent).toBe('1/-');
 		function replace() {
-			if (order === 'detail first') detail.update(2);
-			summary.update(2);
-			if (order === 'late shared first') shared.update(2);
-			if (order !== 'detail first') detail.update(2);
-			if (order === 'late detail first') shared.update(2);
+			if (order === 'detail first') detail.set(2);
+			summary.set(2);
+			if (order === 'late shared first') shared.set(2);
+			if (order !== 'detail first') detail.set(2);
+			if (order === 'late detail first') shared.set(2);
 		}
 		await act(() => (order === 'explicit' ? startTransition(replace) : replace()));
 		flushSync(reveal);
@@ -270,8 +270,8 @@ it('stops a synchronous replacement when the root suspends again', async () => {
 	}
 	const view = mount(App);
 	onTestFinished(view.unmount);
-	await act(() => store.update(1));
-	flushSync(() => store.update(2));
+	await act(() => store.set(1));
+	flushSync(() => store.set(2));
 	expect(view.container.textContent).toBe('0');
 	expect(attempts).toBeGreaterThan(0);
 	await act(() => second.resolve());
@@ -285,8 +285,8 @@ it('reveals the last committed pair after two rounds of overlapping writes', asy
 	const { summary, detail, gate, commits, reveal, view } = mountPair((n) => n === 1 || n >= 3);
 	for (const n of [1, 2, 3, 4]) {
 		await act(async () => {
-			detail.update(n);
-			summary.update(n);
+			detail.set(n);
+			summary.set(n);
 		});
 	}
 	flushSync(reveal);
@@ -320,10 +320,10 @@ it.each([
 		onTestFinished(mount(Right).unmount);
 	} else onTestFinished(mount(Screen).unmount);
 	await act(() => {
-		a.summary.update(1);
-		a.detail.update(1);
-		b.summary.update(1);
-		b.detail.update(1);
+		a.summary.set(1);
+		a.detail.set(1);
+		b.summary.set(1);
+		b.detail.set(1);
 	});
 	flushSync(() => {
 		a.reveal();
@@ -347,13 +347,13 @@ it.each(['before', 'after'])(
 		const action = deferred<void>();
 		onTestFinished(() => action.resolve());
 		await act(() => {
-			summary.update(1);
-			detail.update(1);
+			summary.set(1);
+			detail.set(1);
 		});
 		if (order === 'before') flushSync(reveal);
 		await act(() =>
 			startTransition(() => {
-				detail.update(2);
+				detail.set(2);
 				return action.promise;
 			}),
 		);
@@ -376,10 +376,10 @@ it('lets independent readers commit and releases the unseen write on unmount', a
 	const peer = mount(Other);
 	onTestFinished(peer.unmount);
 	await act(() => {
-		summary.update(1);
-		other.update(1);
-		late.update(1);
-		detail.update(1);
+		summary.set(1);
+		other.set(1);
+		late.set(1);
+		detail.set(1);
 	});
 	expect(view.container.textContent).toBe('0/-');
 	expect(peer.container.textContent).toBe('1');
@@ -392,7 +392,7 @@ it('lets independent readers commit and releases the unseen write on unmount', a
 	onTestFinished(() => action.resolve());
 	await act(async () => {
 		startTransition(() => {
-			late.update(2);
+			late.set(2);
 			return action.promise;
 		});
 	});
@@ -406,7 +406,7 @@ it('lets independent readers commit and releases the unseen write on unmount', a
 	}
 	await act(() => peer.root.render(Detail));
 	expect(peer.container.textContent).toBe('1');
-	await act(() => detail.update(2));
+	await act(() => detail.set(2));
 	expect(peer.container.textContent).toBe('2');
 });
 
@@ -423,7 +423,7 @@ it('unblocks a suspended first reader without waiting for its original resource'
 	onTestFinished(view.unmount);
 	await act(() =>
 		startTransition(() => {
-			value.update(Promise.resolve('new page'));
+			value.set(Promise.resolve('new page'));
 			return action.promise;
 		}),
 	);
@@ -485,7 +485,7 @@ it.each(['hooks', 'object state', 'optimistic'])(
 			startTransition(async () => {
 				update(1);
 				await pending.promise;
-				detail.update(1);
+				detail.set(1);
 			});
 		});
 		const before = optimistic ? '1/0' : '0/0';
@@ -525,8 +525,8 @@ it.each(['parent', 'child'])(
 			if (next === 1) await first.promise;
 			else {
 				await second.promise;
-				summary.update(next);
-				detail.update(next);
+				summary.set(next);
+				detail.set(next);
 			}
 			return next;
 		}

@@ -137,8 +137,7 @@ describe('octane/signals/react', () => {
 	});
 
 	it('reads a store through its binding and hands a pending write to a replacement reader', async () => {
-		const route = vi.fn((_previous: string, next: string) => next);
-		const city = createStore('London', route);
+		const city = createStore('London');
 		const binding = storeBinding(city);
 		expect(storeBinding(city)).toBe(binding);
 		expect(() => storeBinding({} as Store<string>)).toThrow(TypeError);
@@ -162,7 +161,7 @@ describe('octane/signals/react', () => {
 		const gate = deferred<void>();
 		await act(() => {
 			startOctaneTransition(() => {
-				city.update('Kyoto');
+				city.set('Kyoto');
 				// The replacement reads its first snapshot inside the transition's callback.
 				flushSync(() => root.render(h(Destination, { key: 'b', name: 'b' })));
 				return gate.promise;
@@ -173,7 +172,6 @@ describe('octane/signals/react', () => {
 
 		await act(() => octaneAct(() => gate.resolve()));
 		expect(container.textContent).toBe('b:Kyoto');
-		expect(route).toHaveBeenCalledTimes(1);
 		expect(notified).toEqual(['b']);
 	});
 
