@@ -3923,7 +3923,11 @@ function autoCalculationOf(expression, selfName, componentLocals, ctx, immutable
 	if (immutableProjection === null && containsRenderCall([init], ctx)) return null;
 	const deps = [];
 	const seen = new Set();
-	const free = collectFreeIdentifiers(init, []);
+	// A cache keys on what its inputs hold where it is declared. A write inside it,
+	// or a callback reading a binding assigned later, is invisible to that key.
+	const unkeyed = new Set();
+	const free = collectFreeIdentifiers(init, [], null, unkeyed, unkeyed);
+	if (unkeyed.size > 0) return null;
 	for (const name of free) {
 		if (name === selfName) return null; // self-referential; leave alone
 		if (!componentLocals.has(name)) continue;
@@ -3968,8 +3972,9 @@ function calculationDeclarator(stmt) {
  *
  * A cache evaluates its dependencies where the declaration stands, so a
  * calculation whose callback reads a binding declared later in `statements`
- * would throw in that binding's temporal dead zone. Such a declaration leaves
- * the set and stays uncached. Mutates and returns `renderReadNames`.
+ * would throw in that binding's temporal dead zone, or key on an unassigned
+ * `var`. Such a declaration leaves the set and stays uncached. Mutates and
+ * returns `renderReadNames`.
  */
 function closeCalculationReads(
 	statements,
@@ -3985,7 +3990,7 @@ function closeCalculationReads(
 	const declarators = new Map();
 	for (let index = 0; index < statements.length; index++) {
 		const statement = statements[index];
-		if (statement.type === 'VariableDeclaration' && statement.kind !== 'var') {
+		if (statement.type === 'VariableDeclaration') {
 			const names = new Set();
 			for (const declaration of statement.declarations) collectPatternNames(declaration.id, names);
 			for (const name of names) declaredAt.set(name, index);
@@ -4910,7 +4915,13 @@ function allocCompilerName(ctx, preferred) {
 // `ignoreNodes` (optional) hides those exact Identifier nodes from the free
 // set — used as a non-mutating escape oracle (findMountEventCallbackSinks)
 // instead of temporarily blanking names on the (read-only) tree.
-function collectFreeIdentifiers(root, initiallyBound, ignoreNodes = null, freeWrites = null) {
+function collectFreeIdentifiers(
+	root,
+	initiallyBound,
+	ignoreNodes = null,
+	freeWrites = null,
+	lateReads = null,
+) {
 	const free = new Set();
 	const seen = new WeakSet();
 	walk(root, new Set(initiallyBound));
@@ -5036,7 +5047,10 @@ function collectFreeIdentifiers(root, initiallyBound, ignoreNodes = null, freeWr
 		}
 
 		if (t === 'Identifier') {
-			if (!scope.has(n.name)) free.add(n.name);
+			if (!scope.has(n.name)) {
+				free.add(n.name);
+				if (n._octaneLateRead) lateReads?.add(n.name);
+			}
 			return;
 		}
 
@@ -13851,6 +13865,7 @@ function compileInternal(
 	let hookDepHelperLocal = null;
 	ast = applyHookDependencies(ast, {
 		filename,
+		strong: strongModeEnabled,
 		nativeReads: options?.nativeReads === true,
 		hookRuntimeModules: hookRuntimeModulesForCompile(
 			options,
@@ -22336,12 +22351,21 @@ export function collectDepPaths(expr, coarsenDepRoots, isModuleBound, methodDep,
 		(deferred > 0 || skipped > 0) && (isModuleBound === null || !isModuleBound(name));
 	// A callback captures the ref object, not its current contents. Use its
 	// function scope: deferred also includes conditional reads during render.
-	const memberRoot = (member) =>
-		literal &&
-		member?._octaneRefCurrent &&
-		(lexical.nodeScopes.get(member) ?? lexical.rootScope).functionScope !== lexical.rootScope
-			? null
-			: depPathRoot(member);
+	const memberRoot = (member) => {
+		const root = depPathRoot(member);
+		if (
+			!literal ||
+			root === null ||
+			(lexical.nodeScopes.get(member) ?? lexical.rootScope).functionScope === lexical.rootScope
+		)
+			return root;
+		if (member._octaneRefCurrent) return null;
+		// Setup may change this member after the callback captures its object, so
+		// the callback also depends on which object it captured.
+		if (root._octaneLateMembers && isFree(root, member, 'object'))
+			push(b.id(root.name), depPathKey(root));
+		return root;
+	};
 	const guarded = (node) => {
 		for (let guard = guards; guard !== null; guard = guard.parent) {
 			node = b.conditional(guard.test, node, b.void0);

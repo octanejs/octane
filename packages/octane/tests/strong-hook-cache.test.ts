@@ -1036,6 +1036,9 @@ export function App(props) @{
 	);
 });
 
+const READS_LABEL = 'const value = { read: () => label };';
+const READS_MEMBER = 'const value = { read: () => data.label };';
+
 // Strong compiles only `.tsrx`, so both component forms are `.tsrx` modules.
 describe.each([
 	{ form: 'template body', extension: 'tsrx', open: '@{', render: '', close: '}' },
@@ -1580,6 +1583,142 @@ ${close}`,
 			expect(seen).toEqual([1, 1]);
 		} finally {
 			mounted.unmount();
+		}
+	});
+
+	// A callback reads its captures when it runs, so it must see what setup wrote
+	// after creating it, whichever way setup reached the value.
+	it.each([
+		['assigns a local', `let label = ''; ${READS_LABEL} label = props.label;`],
+		['destructures into a local', `let label = ''; ${READS_LABEL} ({ label } = props);`],
+		['initializes a var', `${READS_LABEL} var label = props.label;`],
+		[
+			'assigns a local in a nested function',
+			`let label = ''; const assign = () => { label = props.label; }; ${READS_LABEL} assign();`,
+		],
+		['writes a member', `const data = { label: '' }; ${READS_MEMBER} data.label = props.label;`],
+		[
+			'writes through an alias',
+			`const data = { label: '' }; const alias = data; ${READS_MEMBER} alias.label = props.label;`,
+		],
+		[
+			'passes an object to a helper',
+			`const data = { label: '' }; ${READS_MEMBER} Object.assign(data, { label: props.label });`,
+		],
+		[
+			'calls a method',
+			`const data = { label: '', set(next) { this.label = next; } }; ${READS_MEMBER} data.set(props.label);`,
+		],
+		[
+			'changes what an accessor reads',
+			`let label = ''; const data = { get label() { return label; } }; ${READS_MEMBER} label = props.label;`,
+		],
+		[
+			'writes a constructed object',
+			`const data = new URL('https://octanejs.dev/#x'); const value = { read: () => data.hash.slice(1) }; data.hash = props.label;`,
+		],
+		[
+			'writes a copy of the remaining props',
+			`const { label, ...data } = props; ${READS_MEMBER} data.label = label;`,
+		],
+	])('passes a child callback that sees the value after setup %s', (_name, setup) => {
+		for (const nested of [false, true])
+			for (const dev of [false, true]) {
+				const { App } = loadCompiledFixtureSource(
+					`"use strong";
+import { useState } from 'octane';
+function Child(props) @{ <output>{props.value.read() as string}</output> }
+export function App(props) ${open}
+  const [noise, setNoise] = useState(0);
+  ${nested ? `const view = () => @{ ${setup} <Child value={value} /> };` : setup}
+  ${render}
+  <div>
+    <button onClick={() => setNoise(noise + 1)}>{noise as string}</button>
+    ${nested ? '{view}' : '<Child value={value} />'}
+  </div>
+${close}`,
+					{
+						id: `/src/StrongLateWrite.${extension}`,
+						mode: 'client',
+						compileOptions: { dev, hmr: false },
+					},
+				);
+				const mounted = mount(App, { label: 'one' });
+				try {
+					expect(mounted.find('output').textContent).toBe('one');
+					mounted.click('button');
+					expect(mounted.find('button').textContent).toBe('1');
+					expect(mounted.find('output').textContent).toBe('one');
+					mounted.update(App, { label: 'two' });
+					expect(mounted.find('output').textContent).toBe('two');
+				} finally {
+					mounted.unmount();
+				}
+			}
+	});
+
+	it.each([
+		['a local assigned before it', `let name = ''; if (props.name) { name = props.name; }`, 'name'],
+		[
+			'a merged options object that setup copies and renders',
+			`const data = { ...props.defaults, name: props.name, tags: [] }; data.tags.push(data.name); const icon = <i {...data} title={data} class={{ ...data }} />;`,
+			'data.name',
+		],
+		[
+			'an option of a new props object',
+			`const { options } = props.name ? props : props.defaults;`,
+			'options.name',
+		],
+		['an option a hook returns', `const options = useOptions(props);`, 'options.name'],
+		[
+			'a method of a new props object',
+			`const options = props.options ?? props.defaults;`,
+			'options.format(props.name)',
+		],
+	])('keeps a ref attached while its callback reads %s', (_name, setup, read) => {
+		for (const dev of [false, true]) {
+			const lifecycle: string[] = [];
+			const { App } = loadCompiledFixtureSource(
+				`"use strong";
+import { useState } from 'octane';
+const useOptions = (props) => ({ ...props.options });
+export function App(props) ${open}
+  const [noise, setNoise] = useState(0);
+  ${setup}
+  ${render}
+  <button data-revision={props.revision} onClick={() => setNoise(noise + 1)}
+    ref={[(node) => props.observe(${read}, node)]}>{noise as string}</button>
+${close}`,
+				{
+					id: `/src/StrongSettledCapture.${extension}`,
+					mode: 'client',
+					compileOptions: { dev, hmr: false },
+				},
+			);
+			const observe = (name: string) => {
+				lifecycle.push('attach:' + name);
+				return () => lifecycle.push('cleanup:' + name);
+			};
+			const format = (name: string) => name;
+			const props = (name: string, revision: string) => ({
+				name,
+				revision,
+				observe,
+				defaults: {},
+				options: { name, format },
+			});
+			const mounted = mount(App, props('first', 'one'));
+			try {
+				mounted.click('button');
+				mounted.update(App, props('first', 'two'));
+				expect(mounted.find('button').textContent).toBe('1');
+				expect(mounted.find('button').getAttribute('data-revision')).toBe('two');
+				expect(lifecycle).toEqual(['attach:first']);
+				mounted.update(App, props('second', 'two'));
+				expect(lifecycle).toEqual(['attach:first', 'cleanup:first', 'attach:second']);
+			} finally {
+				mounted.unmount();
+			}
 		}
 	});
 });

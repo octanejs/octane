@@ -154,6 +154,38 @@ describe('auto-calculation — shapes that must keep recomputing', () => {
 		r.unmount();
 	});
 
+	it.each([
+		['whose callback reads a local assigned after it', 'keep(() => label); label = props.label;'],
+		['that assigns a local', 'keep(() => props.label, (label = props.label));'],
+	])('recomputes a call %s', (_name, call) => {
+		for (const directive of ['', '"use strong";'])
+			for (const dev of [false, true]) {
+				const { App } = loadCompiledFixtureSource(
+					`${directive} import { useState } from 'octane';
+import { keep } from './keep';
+export function App(props) @{
+  const [noise, setNoise] = useState(0);
+  let label = '';
+  const value = ${call}
+  <button onClick={() => setNoise(noise + 1)}>{(noise + value.read() + label) as string}</button>
+}`,
+					{
+						id: '/src/CalculationWrites.tsrx',
+						mode: 'client',
+						compileOptions: { dev, hmr: false },
+						runtimeModules: { './keep': { keep: (read: () => string) => ({ read }) } },
+					},
+				);
+				const r = mount(App, { label: 'one' });
+				expect(r.find('button').textContent).toBe('0oneone');
+				r.click('button');
+				expect(r.find('button').textContent).toBe('1oneone');
+				r.update(App, { label: 'two' });
+				expect(r.find('button').textContent).toBe('1twotwo');
+				r.unmount();
+			}
+	});
+
 	it('keeps a handler-only calculation correct as its inputs grow', () => {
 		const r = mount(HandlerOnlyCalculation);
 		r.click('#ho-read');
