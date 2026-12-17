@@ -515,7 +515,9 @@ dependency that shows every edit at once is not built in.
   sent and settle it the same way. Equal reads in flight are one request,
   except a replica's reload never joins a request that may predate it, and no
   replica joins one that started before a write since confirmed, or settled as
-  applied. So a tab's first read after a write includes that write. One
+  applied. So a tab's first read after a write includes that write. A tab that
+  opens a read with `fetch: false` after a write takes no value from another tab
+  that was read before the write, unless the write leaves that read alone. One
   upstream connection serves every replica listening to a feed with the same
   parameters.
 - A read's request runs while a replica waits on it. A replica lets go when
