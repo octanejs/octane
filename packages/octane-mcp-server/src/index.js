@@ -246,7 +246,12 @@ export function areaForPath(path) {
 	return 'repo-tooling';
 }
 
-export function validationFor(paths, taskKind) {
+// Route files name params with `$` and `[]`, which a shell would expand.
+function shellQuote(path) {
+	return /^[\w./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
+}
+
+export function validationFor(paths, taskKind, exists = () => true) {
 	const areas = new Set(paths.map(areaForPath));
 	const commands = new Set();
 
@@ -324,6 +329,13 @@ export function validationFor(paths, taskKind) {
 	}
 	if (taskKind === 'api' || taskKind === 'core' || taskKind === 'package')
 		commands.add('pnpm typecheck');
+	// Every change typechecks: in full where the area or task needs it, else the
+	// named paths, which covers committed and untracked files too. The script
+	// rejects a path that no longer exists, so deleted ones are left out; with
+	// none left it checks the working tree's changed files.
+	if (!commands.has('pnpm typecheck')) {
+		commands.add(['pnpm typecheck:files', ...paths.filter(exists).map(shellQuote)].join(' '));
+	}
 	commands.add('pnpm format:check');
 
 	return [...commands];
@@ -383,8 +395,11 @@ export function engineeringPlanFor(input, repoMode = false) {
 	if (scope === 'framework-core' && repoMode) {
 		plan.requiredSkills.push('octane-core-extend', 'performance-audit');
 	}
-	// Inside the monorepo, validationCommands own the handoff instead.
+	// Inside the monorepo, validationCommands own type-checking and the handoff instead.
 	if (scope !== 'framework-core' && !repoMode) {
+		plan.gates.correctness.push(
+			"Typecheck with tsrx-tsc: the project's typecheck script when it runs tsrx-tsc, otherwise tsrx-tsc --noEmit -p tsconfig.json from @tsrx/typescript-plugin. Plain tsc cannot read .tsrx: it reports .tsrx imports as missing modules (TS2307) and checks none of their types.",
+		);
 		plan.gates.handoff.unshift(
 			"Call octane_doctor with scope 'changed' and fix the findings the change introduced, advisories included, until it introduces no error or warning and scope.difference is not negative; a null difference means there was nothing to compare, so the findings alone decide; the octane-doctor skill explains its report.",
 		);
@@ -779,7 +794,15 @@ function registerRepoTools(server, repoRoot) {
 		},
 		async ({ paths, taskKind }) => {
 			return text(
-				JSON.stringify({ repoRoot, taskKind, commands: validationFor(paths, taskKind) }, null, 2),
+				JSON.stringify(
+					{
+						repoRoot,
+						taskKind,
+						commands: validationFor(paths, taskKind, (path) => existsSync(resolve(repoRoot, path))),
+					},
+					null,
+					2,
+				),
 			);
 		},
 	);
