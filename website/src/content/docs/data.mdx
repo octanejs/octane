@@ -2331,6 +2331,24 @@ a `MessagePort` to the owner's `connect(port)` method. One end of a
 `MessageChannel` works, for example. The owner serves the replica over that
 port.
 
+A window can close before its replica calls `dispose()`. If your host knows
+the port has closed permanently, call `owner.disconnect(port)` with the same
+end of the channel you passed to `connect`. For example, a Node.js host can
+listen for the port's `close` event.
+
+```ts
+owner.connect(port);
+port.once('close', () => owner.disconnect(port));
+```
+
+This releases the window's reads and feed subscriptions. Other windows keep
+the requests they still use. The owner still checks the account before it
+processes writes, saves and sign-out requests it already received.
+
+Calling `disconnect` twice is safe. Use a new port to reconnect. A frozen tab
+can miss heartbeats and resume on its original port, so missed heartbeats
+alone are no reason to call `disconnect`.
+
 <h3 id="own-worker">Write your own data worker</h3>
 
 The data client covers what most apps need. To run more in the worker, such

@@ -564,6 +564,14 @@ dependency that shows every edit at once is not built in.
   replica of the old one: values clear, pending requests reject with
   `DataRetiredError`, feeds end, and nothing in flight reaches a replica.
 - `dispose()` on a replica detaches only that window, stops its heartbeat and preserves its peers and owner persistence.
+- If a window closes before it can call `dispose()`, the host can call
+  `owner.disconnect(port)` with the same port it passed to `owner.connect(port)`.
+  Use this only when the port has closed permanently. A frozen tab can miss
+  heartbeats and resume on the same port. Repeated calls have no effect.
+  Use a new port to reconnect.
+- The owner drops the closed port's reads and feed subscriptions. It keeps
+  requests that other replicas still use. Writes, saves and sign-out requests
+  the owner received before closure still go through the usual account checks.
 - `retire()` on a legacy-fenced replica signs its account out in every tab and repeats the
   request every 5 seconds until the owner confirms, or the tab carries on as a
   local store. A sign-out records only if

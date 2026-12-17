@@ -53,7 +53,13 @@ const MAX_DELAY = 30_000;
 const CONNECTING: FeedSnapshot = { status: 'connecting', error: undefined };
 const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 
-const handles = new WeakMap<DataStore, Map<string, FeedHandle>>();
+type StoreFeed = FeedHandle & { readonly refreshOnReconnect: boolean; gap(resumed: boolean): void };
+const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
+
+/** The replica can detect a reconnect and receive gaps before the first frame. */
+export function replicaFeed(store: DataStore, key: string): StoreFeed | undefined {
+	return handles.get(store)?.get(key);
+}
 
 /**
  * Listen to `feed` with `params` through the store's `listen` option. Equal
@@ -71,14 +77,15 @@ export function listen<P, E>(store: DataStore, feed: Feed<P, E>, params: P): Fee
 	return handle;
 }
 
-function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: string): FeedHandle {
+function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: string): StoreFeed {
 	const source = internals.get(store)!;
 	const observers = new Set<() => void>();
 	const seen = new Set<string>();
 	let snapshot = CONNECTING;
 	let cursor = params === undefined ? (source.seeded.get(seedCursorKey(feed.name)) ?? null) : null;
-	/** Whether a connection has been live, so one that comes back without a cursor missed events. */
-	let wasLive = false;
+	/** After a live connection or a known gap, a cursorless reconnect must refresh. */
+	let refreshOnReconnect = false;
+	let retryGap: 'stale' | 'all' | null = null;
 	/** Only a subscribed run reconciles page and disk after storage is ready. */
 	let restored = false;
 	/** Aborts the current run, when the last observer leaves. */
@@ -96,7 +103,6 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 
 	async function apply(frame: FeedFrame, signal: AbortSignal): Promise<void> {
 		if (signal.aborted) return;
-		if (frame.gap) missed();
 		if ('event' in frame && !(frame.id !== undefined && seen.has(frame.id))) {
 			try {
 				const event = ownerValidated(frame)
@@ -141,18 +147,52 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		}
 		let failures = 0;
 		while (!signal.aborted) {
+			// Without a cursor, an earlier attempt's refresh cannot cover the time offline.
+			if (cursor === null) retryGap = null;
 			let live = false;
 			let error: unknown;
 			try {
 				for await (const frame of connect({ name: feed.name, params, cursor }, signal)) {
 					if (signal.aborted) break;
+					let gap = frame.gap;
 					if (!live) {
 						live = true;
 						failures = 0;
-						if (wasLive && cursor === null) missed();
-						wasLive = true;
+						if (!gap && retryGap) {
+							if (retryGap === 'all') {
+								// A read refreshed before opening may already have left memory.
+								source.persisted?.invalidated(feed.covers);
+								source.invalidateSeeds(feed.covers);
+							}
+							const reload = new Set<Entry>();
+							for (const entry of source.entries.values()) {
+								const { inflight, attempt } = entry;
+								if (retryGap === 'stale' && (inflight || !entry.stale)) continue;
+								if (!feed.covers.some((tag) => entry.tags.includes(tag) || entry.names.has(tag)))
+									continue;
+								if (!inflight) reload.add(entry);
+								else {
+									// Without replay, even a pending refresh can predate the opening.
+									// The store still needs the reload if the last feed observer leaves.
+									const retry = () => {
+										if (!store.retired && entry.attempt === attempt)
+											source.finish(new Set([entry]), [], new Set());
+									};
+									void inflight.then(retry, retry);
+								}
+							}
+							if (reload.size) source.finish(reload, [], new Set());
+						} else if ((refreshOnReconnect && cursor === null) || (retryGap && gap)) {
+							// Catch changes since the early refresh before the last observer can leave on LIVE.
+							missed();
+							gap = false;
+						}
+						if (signal.aborted) break;
+						retryGap = null;
+						refreshOnReconnect = true;
 						set(LIVE);
 					}
+					if (gap && !signal.aborted) missed();
 					await apply(frame, signal);
 				}
 			} catch (cause) {
@@ -177,6 +217,15 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 	}
 
 	return {
+		get refreshOnReconnect() {
+			return refreshOnReconnect;
+		},
+		gap(resumed) {
+			refreshOnReconnect = true;
+			// A cursor on the first frame can be a new position, not a resume.
+			retryGap = resumed ? 'stale' : 'all';
+			missed();
+		},
 		getSnapshot: () => snapshot,
 		subscribe(notify) {
 			// A server render reads the snapshot and never subscribes, so only a browser needs `listen`.

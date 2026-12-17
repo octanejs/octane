@@ -453,6 +453,24 @@ describe('feeds', () => {
 		finish();
 	});
 
+	it('refreshes a cursorless reconnect even if the last observer leaves on its opening gap', async () => {
+		const { store, connections, server } = setup();
+		const list = await observed(store.read(todos, undefined));
+		const handle = listen(store, changes);
+		const stop = handle.subscribe(() => {});
+		connections[0]!.send({});
+		await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('live'));
+		stop();
+
+		server.rows[0]!.title = 'Atoll';
+		const leave = handle.subscribe(() => {
+			if (handle.getSnapshot().status === 'live') leave();
+		});
+		connections[1]!.send({ gap: true });
+		await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
+		expect(connections[1]!.signal.aborted).toBe(true);
+	});
+
 	it('ignores a frame whose validation finishes after its connection was replaced', async () => {
 		const { store, connections } = setup();
 		const title = read({ name: 'title', output: schema<string>((v) => typeof v === 'string') });
