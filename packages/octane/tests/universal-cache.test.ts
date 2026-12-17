@@ -27,13 +27,15 @@ function Text({ read, gate }: Props) {
 	return value;
 }
 
-function objectView() {
+function objectView(schedule = queueMicrotask) {
 	const container = createObjectContainer();
 	const root = createUniversalRoot(container, createObjectDriver(), {
-		scheduleTask: queueMicrotask,
+		scheduleTask: schedule,
+		scheduleMicrotask: schedule,
 	});
 	onTestFinished(() => root.unmount());
 	return {
+		root,
 		unmount: () => root.unmount(),
 		render: (props: Props, component = Value) => {
 			root.render(component as unknown as UniversalComponent<Props>, props);
@@ -129,6 +131,134 @@ it.each(['DOM', 'Universal'])(
 		expect(version).toBe(1);
 	},
 );
+
+it.each([
+	['urgent', 'A1'],
+	['transition', 'A1'],
+	['unmount', ''],
+	['replace', 'new'],
+	['reject', ''],
+])(
+	'keeps a pending result public until its queued retry finishes (%s)',
+	async (outcome, finalTitle) => {
+		const tasks: (() => void)[] = [];
+		const host = objectView((task) => tasks.push(task));
+		const peer = objectView();
+		const gate = deferred<void>();
+		let version = 0;
+		const read = cache(() => 'A' + ++version);
+		const render = () => host.render({ read, gate: gate.promise });
+		if (outcome === 'transition') startUniversalTransition(render);
+		else render();
+		expect(version).toBe(1);
+		if (outcome === 'reject') gate.reject(new Error('unavailable'));
+		else gate.resolve();
+		// Let the promise ping, but hold the host's retry task or microtask.
+		await Promise.resolve();
+		expect(host.text()).toBe('');
+		peer.render({ read });
+		const queued = peer.text();
+		const flush = () => {
+			for (const task of tasks.splice(0)) task();
+		};
+		if (outcome === 'unmount') host.unmount();
+		else if (outcome === 'replace') host.render({ read: () => 'new' });
+		else if (outcome === 'reject') expect(flush).toThrow('unavailable');
+		else flush();
+		peer.render({ read });
+		expect([queued, peer.text()]).toEqual(['A1', 'A2']);
+		// Cancellation releases immediately, even before stale scheduled work runs.
+		flush();
+		expect(host.text()).toBe(finalTitle);
+	},
+);
+
+it.each([false, true])(
+	'restores a displaced retry with its original cache visibility (boundary: %s)',
+	async (boundary) => {
+		const tasks: (() => void)[] = [];
+		const restored = deferred<void>();
+		let restoring = false;
+		const host = objectView((task) => {
+			tasks.push(task);
+			if (restoring) restored.resolve();
+		});
+		const peer = objectView();
+		const gate = deferred<void>();
+		let version = 0;
+		const read = cache(() => 'A' + ++version);
+		const observe = () => {
+			peer.render({ read });
+			return peer.text();
+		};
+		host.render({ read, gate: gate.promise }, boundary ? Boundary : Value);
+		gate.resolve();
+		await Promise.resolve();
+		const queued = observe();
+		const replacement = host.root.prepare(Pair as unknown as UniversalComponent<Props>, {
+			read: () => 'other',
+		});
+		restoring = true;
+		replacement.abort();
+		await restored.promise;
+		const revived = observe();
+		for (const task of tasks.splice(0)) task();
+		expect(host.text()).toBe('A1');
+		expect([queued, revived, observe()]).toEqual(
+			boundary ? ['A2', 'A3', 'A4'] : ['A1', 'A1', 'A2'],
+		);
+	},
+);
+
+it('shares a retried value with peers until the host acknowledges it', async () => {
+	const peer = objectView();
+	const gate = deferred<void>();
+	let version = 0;
+	const read = cache(() => 'A' + ++version);
+	const container = createObjectContainer();
+	const driver = createObjectDriver();
+	const observed: string[] = [];
+	const observe = () => {
+		peer.render({ read });
+		observed.push(peer.text());
+	};
+	const root = createUniversalRoot(
+		container,
+		{
+			...driver,
+			capabilities: { ...driver.capabilities, localHostCallbacks: false },
+		},
+		{
+			transport: {
+				mode: 'async',
+				prepareBatch(target, batch, identity) {
+					const prepared = driver.prepareBatch(target, batch, {
+						invokeLocalCallback: () => undefined,
+					});
+					return {
+						async apply(acknowledge) {
+							const retry = observed.length === 0;
+							if (retry) observe();
+							prepared.apply();
+							acknowledge({ ...identity, type: 'ack' });
+							if (retry) observe();
+						},
+						abort: prepared.abort,
+					};
+				},
+			},
+		},
+	);
+	onTestFinished(() => root.unmountAsync());
+	await root.renderAsync(Value as unknown as UniversalComponent<Props>, {
+		read,
+		gate: gate.promise,
+	});
+	await act(() => gate.resolve());
+	await root.flushTransport();
+	expect(container.children[0]?.props['title']).toBe('A1');
+	expect(observed).toEqual(['A1', 'A2']);
+});
 
 it('releases a pending Universal result when its root unmounts', async () => {
 	const host = objectView();

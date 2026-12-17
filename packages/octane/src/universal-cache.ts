@@ -63,12 +63,34 @@ export function holdUniversalCache(scope: object, replay: object, suspendedRoot:
 	const storage = suspendedRoot ? captureUniversalCache(scope) : caches.get(scope);
 	if (!storage) return;
 	caches.set(replay, storage);
-	if (suspendedRoot && (browser || universalCacheBatch)) pending.set(replay, storage);
+	// A retry that suspends again hands its publication to the next replay.
+	if (suspendedRoot) {
+		const wasPending = pending.delete(scope);
+		if (wasPending || browser || universalCacheBatch) pending.set(replay, storage);
+	}
 }
 
-export function releaseUniversalCache(scope: object, retry = false): void {
+export function releaseUniversalCache(scope: object): void {
 	pending.delete(scope);
-	if (!retry) caches?.delete(scope);
+	caches?.delete(scope);
+}
+
+// The wake-up only schedules work. Keep a root's result public through
+// preparation and host acceptance, without retaining a transaction or root.
+let committing: WeakMap<object, object> | undefined;
+
+export function trackUniversalCacheCommit(scope: object, transaction: object): void {
+	if (!caches || !pending.has(scope)) return;
+	if (!committing) committing = new WeakMap();
+	committing.set(transaction, scope);
+}
+
+export function finishUniversalCacheCommit(transaction: object): void {
+	if (!committing) return;
+	const scope = committing.get(transaction);
+	if (!scope) return;
+	committing.delete(transaction);
+	pending.delete(scope);
 }
 
 function callCachedFunction(fn: Fn, args: unknown[]): unknown {
