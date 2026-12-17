@@ -9,6 +9,7 @@ import {
 	read,
 	view,
 	write,
+	type DataReply,
 	type Transport,
 } from '../src/data/index.js';
 import { createDataHandler } from '../src/data/server.js';
@@ -676,6 +677,64 @@ describe('octane/data store', () => {
 		expect(server.log).toEqual([]);
 	});
 
+	it.each([
+		['applied', { ok: true, value: undefined }, true],
+		['refused', { ok: false, code: 'missing' }, false],
+		['lost the reply to', null, true],
+	] as const)(
+		'names a write in flight at retirement that the server %s only if the server may have it',
+		async (_, reply, named) => {
+			const sent: Array<string | undefined> = [];
+			const answer = Promise.withResolvers<DataReply>();
+			const store = createDataStore({
+				transport: ({ operationId }) => (sent.push(operationId), answer.promise),
+			});
+			const outcome = (id: string, done: boolean): Promise<DataRetiredError> =>
+				store.write(setDone, { id, done }).then(
+					() => Promise.reject(new Error('expected the write to fail')),
+					(error) => error,
+				);
+			const inFlight = outcome('a', true);
+			const queued = outcome('a', false);
+			await vi.waitFor(() => expect(sent).toHaveLength(1));
+			const sameTurn = outcome('b', true);
+			store.retire();
+			if (reply) answer.resolve(reply);
+			else answer.reject(new Error('connection reset'));
+
+			const errors = await Promise.all([inFlight, queued, sameTurn]);
+			for (const error of errors) expect(error).toBeInstanceOf(DataRetiredError);
+			expect(errors.map((error) => error.operationId)).toEqual([
+				named ? sent[0] : undefined,
+				undefined,
+				undefined,
+			]);
+			expect(sent).toHaveLength(1);
+		},
+	);
+
+	it('names a write the server applied when the store retires while its reply is checked', async () => {
+		let sent: string | undefined;
+		const store = createDataStore({
+			transport: async ({ operationId }) => ((sent = operationId), { ok: true, value: null }),
+		});
+		const checked = write({
+			name: 'checked',
+			input: schema<null>(() => true),
+			output: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					validate: async () => (void store.retire(), { value: null }),
+				},
+			},
+		});
+		const error = await store.write(checked, null).catch((thrown) => thrown);
+		expect(error).toBeInstanceOf(DataRetiredError);
+		expect(sent).toBeDefined();
+		expect(error.operationId).toBe(sent);
+	});
+
 	it('refuses work for a retired account and ignores its late replies', async () => {
 		const server = createServer();
 		let release!: () => void;
@@ -1089,7 +1148,9 @@ describe('octane/data server-assigned IDs and server transactions', () => {
 		const local = list.getSnapshot().value![0].id;
 		const starred = store.write(setDone, { id: local, done: true });
 		store.retire();
-		await expect(starred).rejects.toBeInstanceOf(DataRetiredError);
+		const error = await starred.catch((thrown) => thrown);
+		expect(error).toBeInstanceOf(DataRetiredError);
+		expect((error as DataRetiredError).operationId).toBeUndefined();
 		server.release();
 		await settled();
 		expect(server.log).not.toContainEqual(expect.stringMatching(/^setDone/));

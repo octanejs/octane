@@ -66,6 +66,7 @@ import {
 	selections,
 	requestTimes,
 	ownerValidated,
+	UnsentError,
 	validatedReplies,
 	type DataStore,
 	type DataStoreOptions,
@@ -89,6 +90,7 @@ import { jsonExact } from './codec.js';
 
 /** The part of a `MessagePort` the owner and its replicas use. */
 export interface OwnerPort {
+	/** Throws only when it sent nothing, as a `MessagePort` does for a message it cannot clone. */
 	postMessage(message: unknown): void;
 	addEventListener(type: 'message', listener: (event: { readonly data: unknown }) => void): void;
 	start?(): void;
@@ -1564,6 +1566,9 @@ export function createReplica(
 	const ownerKept = (value: unknown, at: number) => {
 		if (typeof value === 'object' && value !== null) kept.set(value, at);
 	};
+	/** Only a write's caller needs to know that it never left the tab: a read rejects with `error`. */
+	const unsent = (error: unknown, request?: DataRequest) =>
+		request?.kind === 'write' ? new UnsentError(error) : error;
 	/** Ask the owner to make `request`, and let go of it when `signal` aborts. */
 	const ask = (
 		request: DataRequest,
@@ -1594,13 +1599,17 @@ export function createReplica(
 				send({ t: 'request', id, request, fresh, receipt, keep: saves });
 			} catch (error) {
 				// Unless an answer or a refusal during the send took it, nothing asks it again.
-				if (replies.delete(id)) throw error;
+				if (replies.delete(id)) throw unsent(error, request);
 			}
 		});
 
 	// Defer requests once they reach the transport or listener. The store still
 	// owns validation, per-record ordering, the journal and cursor restoration.
-	function defer<T>(signal: AbortSignal, start: () => Promise<T>): Promise<T> {
+	function defer<T>(
+		signal: AbortSignal,
+		start: () => Promise<T>,
+		request?: DataRequest,
+	): Promise<T> {
 		return new Promise((resolve, reject) => {
 			if (signal.aborted) return reject(signal.reason);
 			const cancel = () => {
@@ -1609,7 +1618,7 @@ export function createReplica(
 			};
 			const run = () => {
 				signal.removeEventListener('abort', cancel);
-				if (ending) return reject(new DataRetiredError());
+				if (ending) return reject(unsent(new DataRetiredError(), request));
 				try {
 					resolve(start());
 				} catch (error) {
@@ -1654,9 +1663,16 @@ export function createReplica(
 			if (askedFor.size > 512) askedFor.delete(askedFor.values().next().value!);
 		}
 		if (waiting) {
-			const copy = structuredClone(request);
-			return defer(signal, () =>
-				port ? ask(copy, fresh, signal, preview) : local.transport(copy, signal, preview),
+			let copy: DataRequest;
+			try {
+				copy = structuredClone(request);
+			} catch (error) {
+				throw unsent(error, request);
+			}
+			return defer(
+				signal,
+				() => (port ? ask(copy, fresh, signal, preview) : local.transport(copy, signal, preview)),
+				request,
 			);
 		}
 		return ask(request, fresh, signal, preview);
