@@ -657,6 +657,8 @@ export const finishTransitionHookBatch = function finishTransitionHookBatch(
  * fallback only keeps isPending (unsuspendTransitionHolder).
  */
 export interface TransitionHold {
+	/** The suspended root render whose discarded mounts can still spawn a deferred pass. */
+	rootStamp: number;
 	/** The promise each batch suspended on, for independent pings within one boundary. */
 	batches: Map<TransitionActionBatch, TrySlot['pendingThenable']>;
 	suspends: boolean;
@@ -1069,6 +1071,9 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		} else {
 			if (batches.length === 0 && requestBatch === null) continue;
 			if (TRANSITION_HOLDERS?.has(holder) !== true) tickTransitionCount(+1);
+			// A root replacement retries its own request, not a queued state or store update.
+			if (batches.length !== 0)
+				suspendingTransitionHold(holder).rootStamp = transaction.createdStamp;
 		}
 		for (const batch of batches) holdTransitionBatch(holder, batch);
 		if (requestBatch !== null) holdRootRequestBatch(holder, requestBatch);

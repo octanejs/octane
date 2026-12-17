@@ -1,9 +1,17 @@
 // Behavioral port of testParallelStoreTransitions in react/react#38728:
 // https://github.com/react/react/blob/7e52f52e80bbfaad4a277140805ed4943cf28918/packages/react-reconciler/src/__tests__/ReactUseStore-test.js#L1452-L1512
 import { expect, it, onTestFinished } from 'vitest';
-import { startTransition, Suspense, use, useTransition } from 'octane';
+import {
+	startTransition,
+	Suspense,
+	use,
+	useDeferredValue,
+	useLayoutEffect,
+	useState,
+	useTransition,
+} from 'octane';
 import { createStore } from 'octane/signals/client';
-import { deferred } from './_fixtures/signals-async-controls.js';
+import { deferred, type Deferred } from './_fixtures/signals-async-controls.js';
 import { act, mount } from './_helpers';
 
 // React resolves B first. Also exercise the reverse order in both layouts.
@@ -103,5 +111,91 @@ it.each(['A', 'C'] as const)(
 		expect(view.container.textContent).toBe('A1B0C1');
 		await act(() => gates.B.resolve());
 		expect(view.container.textContent).toBe('A1B1C1');
+	},
+);
+
+// ReactUseStore-test.js at https://github.com/react/react/blob/98a58fcec8d1e75fe6af046611fd25bd640180aa/packages/react-reconciler/src/__tests__/ReactUseStore-test.js#L944-L1051
+it('does not defer a store transition a second time', async () => {
+	const store = createStore('A');
+	const commits: string[] = [];
+	function Reader() @{
+		const value = use(store);
+		const pair = value + '/' + useDeferredValue(value);
+		useLayoutEffect(() => {
+			commits.push(pair);
+		});
+		<output>{pair}</output>
+	}
+	const view = mount(Reader);
+	onTestFinished(view.unmount);
+	await act(() => store.set('B'));
+	expect(commits).toEqual(['A/A', 'B/B']);
+	expect(view.container.textContent).toBe('B/B');
+});
+
+// Unlike a suspended first render, this root already shows Home when Results mounts.
+it.each([
+	['store', 'Final'],
+	['store', 'Loading'],
+	['shared store', 'Final'],
+	['state', 'Final'],
+	['state', 'Loading'],
+] as const)(
+	'reveals the ready deferred siblings after a %s update (%s first)',
+	async (source, first) => {
+		const store = createStore('Home');
+		const commits: string[] = [];
+		const gates: Record<string, Deferred<void>> = {
+			Loading: deferred<void>(),
+			Final: deferred<void>(),
+			'Sibling: Loading': deferred<void>(),
+			'Sibling: Final': deferred<void>(),
+		};
+		const resolve = (name: string) => act(() => gates[name].resolve());
+		let show!: () => void;
+		function AsyncText({ text }: { text: string }) @{
+			use(gates[text].promise);
+			<span>{text}</span>
+		}
+		function Results({ state }: { state: string }) @{
+			const value = source === 'state' ? state : use(store);
+			const text = useDeferredValue(value, 'Loading');
+			useLayoutEffect(() => {
+				commits.push(value + '/' + text);
+			});
+			<>
+				<AsyncText text={text} /> <AsyncText text={'Sibling: ' + text} />
+			</>
+		}
+		function App() @{
+			const [state, setState] = useState('Home');
+			const value = source === 'state' ? state : use(store);
+			useLayoutEffect(() => {
+				show = () => startTransition(() => setState('Final'));
+			});
+			@if (value === 'Home') {
+				<span>Home</span>
+			} @else {
+				<Results state={state} />
+			}
+		}
+		const view = mount(App);
+		onTestFinished(view.unmount);
+		expect(view.container.textContent).toBe('Home');
+		// Retrying just one reader in deferred mode would let the other
+		// suspend the same write on its preview again.
+		const peer = source === 'shared store' ? mount(App) : null;
+		if (peer) onTestFinished(peer.unmount);
+		await act(() => (source === 'state' ? show() : store.set('Final')));
+		await resolve('Final');
+		await resolve('Loading');
+		expect(view.container.textContent).toBe('Home');
+		await resolve('Sibling: ' + first);
+		expect(view.container.textContent).toBe(first + ' Sibling: ' + first);
+		if (peer) expect(peer.container.textContent).toBe('Final Sibling: Final');
+		await resolve(first === 'Final' ? 'Sibling: Loading' : 'Sibling: Final');
+		expect(view.container.textContent).toBe('Final Sibling: Final');
+		const expected = first === 'Final' ? ['Final/Final'] : ['Final/Loading', 'Final/Final'];
+		expect(commits).toEqual(peer ? [...expected, ...expected] : expected);
 	},
 );
