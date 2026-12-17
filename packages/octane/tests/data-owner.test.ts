@@ -1140,6 +1140,63 @@ describe('octane/data owner and replicas', () => {
 		);
 	});
 
+	it('shows what a read sent after a rename brings, though an older list landed while it loaded', async () => {
+		const server = createServer();
+		const refreshing = holdOneReply(server.transport);
+		const loading = holdOneReply(refreshing.transport);
+		const [first, second] = tabs(loading.transport, 2);
+		const page = await observed(first!.read(todoPages, undefined));
+		const other = second!.read(todoPages, undefined);
+		await observed(other);
+		refreshing.hold();
+		const refresh = other.refresh();
+		await refreshing.answered;
+		await first!.write(renameTodo, { id: 'a', title: 'Eddies' });
+		// Another user renames it again, and only the load sent now can tell.
+		server.rows[0]!.title = 'Estuary';
+		loading.hold();
+		const wider = first!.read(todoPages, { limit: 3 });
+		const loaded = observed(wider);
+		await loading.answered;
+		refreshing.release();
+		await refresh;
+		await landed();
+		expect(page()[0]!.title).toBe('Eddies');
+
+		loading.release();
+		expect((await loaded)()[0]!.title).toBe('Estuary');
+		expect(page()[0]!.title).toBe('Estuary');
+	});
+
+	it('keeps an edit that waits for its reload when an older list lands in another read', async () => {
+		const server = createServer();
+		server.rows.push({ id: 'b', title: 'Waves', done: false });
+		const older = holdOneReply(server.transport);
+		let reading = true;
+		const [first, second] = tabs(async (request, signal) => {
+			// The server stops answering reads, so only the edit itself can show.
+			if (request.kind === 'read' && !reading) return new Promise(() => {});
+			const reply = await older.transport(request, signal);
+			const edit = request.kind === 'write' && (request.input as TodoItem).id === 'a';
+			return edit && reply.ok ? { ok: true, value: reply.value } : reply;
+		}, 2);
+		const wider = await observed(first!.read(todoPages, { limit: 3 }));
+		await observed(first!.read(todoPages, undefined));
+		await observed(second!.read(todoPages, undefined));
+		older.hold();
+		const landing = second!.write(setDone, { id: 'b', done: true });
+		await older.answered;
+		reading = false;
+		await first!.write(renameTodo, { id: 'a', title: 'Eddies' });
+		await first!.write(setDone, { id: 'a', done: true });
+		expect(wider()[0]).toEqual({ id: 'a', title: 'Eddies', done: true });
+
+		older.release();
+		await landing;
+		await landed();
+		expect(wider()[0]).toEqual({ id: 'a', title: 'Eddies', done: true });
+	});
+
 	it('shows in a list what a later write to every record did to one just renamed in another tab', async () => {
 		const server = createServer();
 		const renaming = holdOneReply(server.transport);

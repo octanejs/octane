@@ -1417,7 +1417,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		const later = reload ?? new Set();
 		let kept = false;
 		let omitted = false;
-		const put = (entity: Entity<any>, record: unknown) => {
+		/** Share `record` unless a copy changed since is held; returns the copy that stands. */
+		const put = (entity: Entity<any>, record: unknown): unknown => {
 			const id = entity.id(record);
 			const key = `${entity.name}\n${id}`;
 			const held = records.get(entity.name)?.get(id);
@@ -1426,10 +1427,9 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
 				kept = true;
-				// Ranked above `value`, so a read whose value this is shows the kept copy too.
-				if (held.seq < startedSeq)
-					records.get(entity.name)!.set(id, { value: held.value, seq: ++sequence, change });
+				return held.value;
 			}
+			return record;
 		};
 		if (!isView(entry.read)) {
 			// An edit or a reload usually selects the records the last value did.
@@ -1489,17 +1489,20 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			// Records the server ordered: views get a newer copy of a record they hold, and
 			// nothing else moves. A record no view holds stays out: the views' own loads say
 			// which records they show, and this one may be older than theirs.
+			const standing = new Map<unknown, unknown>();
 			for (const { entity, source } of selected) {
 				const table = records.get(entity.name);
 				if (table === undefined) continue;
 				let shared = false;
-				for (const item of Array.isArray(source) ? source : [source]) {
-					if (!table.has(entity.id(item))) continue;
-					put(entity, item);
+				const items = (Array.isArray(source) ? source : [source]).map((item) => {
+					if (!table.has(entity.id(item))) return item;
 					shared = true;
-				}
+					return put(entity, item);
+				});
+				standing.set(source, Array.isArray(source) ? items : items[0]);
 				if (shared) for (const view of viewEntries(entity.name)) persisted?.mark(view.key);
 			}
+			if (kept) value = rewrite(value, standing);
 			if (!reload) reloadAll(later);
 		}
 		entry.base = value;
