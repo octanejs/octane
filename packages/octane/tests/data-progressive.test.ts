@@ -1175,6 +1175,25 @@ describe('octane/data cursor pages', () => {
 		expect(server.calls).toHaveLength(1);
 	});
 
+	it.each(['shown', 'failed to load'])(
+		'tells its first reader of later changes when the chain ended before a page that was %s',
+		async (which) => {
+			const { server, publish, list, stop } = await publishedPages();
+			if (which !== 'shown') {
+				await publish(undefined, 'Atlas to C', 'C');
+				(await server.call(0)).fail();
+				await vi.waitFor(() => expect(list.getSnapshot().error).toBeInstanceOf(Error));
+			}
+			stop();
+			await publish(undefined, 'Atlas alone');
+			const seen: Array<string[] | undefined> = [];
+			list.subscribe(() => seen.push(titles(list)));
+			await vi.waitFor(() => expect(titles(list)).toEqual(['Atlas alone']));
+			await publish(undefined, 'Atlas again');
+			expect(seen.at(-1)).toEqual(['Atlas again']);
+		},
+	);
+
 	it('goes on refreshing every page when a failed refresh follows another cursor', async () => {
 		const { server, publish, list } = await publishedPages();
 		const refreshed = list.refresh();

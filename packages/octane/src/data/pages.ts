@@ -296,7 +296,7 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain, retir
 			if (!next) {
 				// Observe the new chain before letting go of the old, so a page in both stays observed.
 				const old = stops;
-				stops = listeners.size > 0 ? pages.map(watch) : [];
+				stops = old.length > 0 ? pages.map(watch) : [];
 				for (const stop of old) stop();
 				shown = pages;
 				staged = null;
