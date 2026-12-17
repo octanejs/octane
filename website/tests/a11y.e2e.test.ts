@@ -116,7 +116,7 @@ const NON_CONTRAST_BASELINE: Record<string, readonly DeferredFinding[]> = {
 		{ ruleId: 'scrollable-region-focusable', nodeSelector: '.table-scroll:nth-child(118)' },
 		{ ruleId: 'scrollable-region-focusable', nodeSelector: '.table-scroll:nth-child(142)' },
 		{ ruleId: 'scrollable-region-focusable', nodeSelector: '.table-scroll:nth-child(147)' },
-		{ ruleId: 'scrollable-region-focusable', nodeSelector: '.table-scroll:nth-child(214)' },
+		{ ruleId: 'scrollable-region-focusable', nodeSelector: '.table-scroll:nth-child(219)' },
 	]),
 	// CodeMirror: the contenteditable surface has no accessible field name and
 	// its scroller is not focusable. Editor chrome, not site styles.

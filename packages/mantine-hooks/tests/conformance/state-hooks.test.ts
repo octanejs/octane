@@ -1,11 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mount, nextPaint } from '../_helpers';
-import {
-	CounterWithOmittedOptions,
-	DebouncedValues,
-	FetchHooks,
-	StateHooks,
-} from '../_fixtures/state-hooks.tsrx';
+import { DebouncedValues } from '../_fixtures/debounced-value.tsrx';
+import { CounterWithOmittedOptions, FetchHooks, StateHooks } from '../_fixtures/state-hooks.tsrx';
 
 describe('@octanejs/mantine-hooks state hooks', () => {
 	it('matches Octane trailing values while keeping Mantine leading and controls independent', async ({
