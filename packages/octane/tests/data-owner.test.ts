@@ -1044,7 +1044,8 @@ describe('octane/data owner and replicas', () => {
 			);
 			expect(shown).not.toContain('Tides');
 			await landed();
-			expect(server.log).toEqual(['remove']);
+			// Each tab checks the list once.
+			expect(server.log).toEqual(['remove', 'page 0', 'page 0']);
 		},
 	);
 

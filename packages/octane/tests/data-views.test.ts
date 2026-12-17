@@ -5,6 +5,7 @@ import {
 	DataError,
 	DataUncertainError,
 	entity,
+	memoryStorage,
 	pages,
 	read,
 	view,
@@ -412,10 +413,98 @@ describe('octane/data views', () => {
 			expect(titles(all)).toEqual(['Book 02', 'Book 02b', 'Book 03']);
 			expect(shown.flat()).not.toContain('Book 00');
 			await quiet();
-			// Nothing is asked for again, however many records go while one refresh runs.
-			expect(server.log).toEqual(['remove b0', 'remove b1']);
+			// The list is checked once, however many records go while one refresh runs.
+			expect(server.log).toEqual(['remove b0', 'remove b1', 'books.library 0+24']);
 		},
 	);
+
+	it('shows a record added back before its removal was confirmed here', async () => {
+		const server = libraryServer();
+		const removing = holdOneReply(server.transport);
+		const refreshing = holdOneReply(removing.transport);
+		const store = createDataStore({ transport: refreshing.transport });
+		const all = store.read(library, undefined);
+		await ready(all);
+		const book = server.books.get('b0')!;
+		removing.hold();
+		const removal = store.write(remove, { id: 'b0' });
+		await removing.answered;
+		// Another user adds it back, and a refresh reads it, before the removal's reply arrives.
+		server.books.set('b0', book);
+		refreshing.hold();
+		const refresh = all.refresh();
+		await refreshing.answered;
+		removing.release();
+		await removal;
+		expect(titles(all)).toEqual(['Book 01', 'Book 02', 'Book 03']);
+
+		refreshing.release();
+		await refresh;
+		await vi.waitFor(() => expect(titles(all)).toEqual(['Book 00', 'Book 01', 'Book 02']));
+	});
+
+	it('restores a saved view with a record that was removed and then added back', async () => {
+		const server = libraryServer();
+		let offline = false;
+		const store = createDataStore({
+			transport: (request, signal) =>
+				offline ? new Promise(() => {}) : server.transport(request, signal),
+			persist: {
+				storage: memoryStorage(),
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+				delay: 0,
+			},
+		});
+		const brief = view({
+			name: library.name,
+			of: Book,
+			order: [['title', 'asc']],
+			limit: 3,
+			keep: 1,
+			persist: true,
+		});
+		const all = store.read(brief, undefined);
+		const stop = all.subscribe(() => {});
+		await vi.waitFor(() => expect(all.getSnapshot().status).toBe('ready'));
+		const book = server.books.get('b0')!;
+		await store.write(remove, { id: 'b0' });
+		server.books.set('b0', book);
+		await all.refresh();
+		expect(titles(all)).toEqual(['Book 00', 'Book 01', 'Book 02']);
+		await quiet();
+		stop();
+		// Past `keep`, only the saved copy is left.
+		await quiet();
+		offline = true;
+		const again = store.read(brief, undefined);
+		again.subscribe(() => {});
+		await vi.waitFor(() => expect(titles(again)).toEqual(['Book 00', 'Book 01', 'Book 02']));
+	});
+
+	it('remembers the last removal of a record removed twice', async () => {
+		const server = libraryServer(1100);
+		const older = holdOneReply(server.transport);
+		const store = createDataStore({ transport: older.transport });
+		const all = store.read(library, undefined);
+		await ready(all);
+		const book = server.books.get('b0')!;
+		await store.write(remove, { id: 'b0' });
+		server.books.set('b0', book);
+		// As many as the store remembers, the first removal included.
+		const others = Array.from({ length: 1023 }, (_, at) => `b${at + 50}`);
+		await Promise.all(others.map((id) => store.write(remove, { id })));
+		older.hold();
+		const refresh = all.refresh();
+		await older.answered;
+		await store.write(remove, { id: 'b0' });
+		// One more, outside what the refresh loaded, so the store forgets its oldest.
+		await store.write(remove, { id: 'b49' });
+		older.release();
+		await refresh;
+		await quiet();
+		expect(titles(all)).not.toContain('Book 00');
+	});
 
 	it("keeps a removed record out of a view that another write's earlier reply refreshes", async () => {
 		const server = libraryServer();

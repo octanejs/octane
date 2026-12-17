@@ -341,6 +341,11 @@ interface Span {
 	 * a list that shrank cannot loop.
 	 */
 	reloaded: boolean;
+	/**
+	 * Whether the load had records removed since it was read, which the view leaves out. One may
+	 * have been added back, which only the server knows, so the view reloads.
+	 */
+	omitted: boolean;
 	/** Whether the view's last evaluation found rows past its window, or the span goes on past its rows. */
 	more: boolean;
 	/**
@@ -696,7 +701,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	const records = new Map<string, Map<string, StoredRecord>>();
 	/**
 	 * Records removed lately, by `name\nid`. Their shared records are gone, so this is what
-	 * keeps a view from taking one back from a value read before its removal.
+	 * keeps a view from showing one again from a value read before its removal.
 	 */
 	const removed = new Map<string, Removal>();
 	/** The entries holding a view's span, by entity name. */
@@ -1024,7 +1029,10 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 
 	/** Delete a record a confirmed write removed; views that counted it above their span reload. */
 	function deleteRecord(entity: Entity<any>, id: string, reload: Set<Entry>): void {
-		removed.set(`${entity.name}\n${id}`, { seq: sequence, at: hostDateNow() });
+		const key = `${entity.name}\n${id}`;
+		// Set anew, so one removed again is the last to be forgotten.
+		removed.delete(key);
+		removed.set(key, { seq: sequence, at: hostDateNow() });
 		if (removed.size > REMOVALS) removed.delete(removed.keys().next().value!);
 		const old = records.get(entity.name)?.get(id);
 		if (!old) return;
@@ -1159,7 +1167,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		}
 		// A reload cannot fill the window, or bring a record an edit points at, until the server
 		// has the edits; each one that settles evaluates the view again.
-		if ((short || unasked) && !unsettled && !span.reloaded) {
+		if ((short || unasked || span.omitted) && !unsettled && !span.reloaded) {
 			span.reloaded = true;
 			// Not inside the render that asked for the snapshot.
 			queueMicrotask(() => {
@@ -1404,9 +1412,11 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		if (isView(entry.read)) {
 			const { of, joins } = entry.read.view;
 			const later = reload ?? new Set();
+			let omitted = false;
 			const put = (entity: Entity<any>, record: unknown) => {
 				const removal = removed.get(`${entity.name}\n${entity.id(record)}`);
-				if (!removal || !predates(removal)) putRecord(entity, record, startedSeq, entry, later);
+				if (removal && predates(removal)) omitted = true;
+				else putRecord(entity, record, startedSeq, entry, later);
 			};
 			let rows = value as any[];
 			let asked = NO_KEYS;
@@ -1429,6 +1439,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					last: rows.length < limit ? null : rows[rows.length - 1],
 				}),
 				reloaded: false,
+				omitted: false,
 				more: false,
 				rows: new Map(),
 				asked,
@@ -1438,6 +1449,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				loaded.add(of.id(row));
 				put(of, row);
 			}
+			entry.span.omitted = omitted;
 			// An older copy inside this span that the server left out has changed since.
 			for (const [id, record] of records.get(of.name) ?? []) {
 				if (record.seq >= startedSeq || loaded.has(id) || !inSpan(entry, record.value)) continue;
@@ -1609,12 +1621,14 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			const reload = new Set<Entry>();
 			const error = entry.error;
 			const stale = entry.stale;
-			adopt(entry, value, 0, age, reload);
+			// A saved value not marked stale since was saved after any removal, and holds what came back.
+			adopt(entry, value, 0, age, reload, undefined, undefined, () => stored.stale);
 			entry.error = error;
 			if (entry.span) {
 				entry.span = {
 					...(stored.span as Span),
 					reloaded: false,
+					omitted: false,
 					more: false,
 					rows: new Map(),
 					asked: entry.span.asked,
