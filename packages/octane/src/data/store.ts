@@ -145,18 +145,29 @@ export class DataUncertainError extends Error {
 	}
 }
 
-/** The prerequisite create was refused, so this queued edit never reached the transport. */
-class DependencyError extends DataError {
+/** @internal A request that never left this tab, so the server has seen nothing of a write. */
+export class UnsentError extends DataError {
+	constructor(cause?: unknown, code = 'unsent') {
+		super(code);
+		this.cause = cause;
+	}
+}
+
+/** The prerequisite create was refused or never sent, so this queued edit never reached the transport. */
+class DependencyError extends UnsentError {
 	constructor() {
-		super('dependency');
+		super(undefined, 'dependency');
 	}
 }
 
 /** The store belonged to a grant that has ended, such as a signed-out account. */
 export class DataRetiredError extends Error {
-	constructor() {
+	/** The write's ID, when the server may have it: look up its receipt before sending it again. */
+	readonly operationId: string | undefined;
+	constructor(operationId?: string) {
 		super('octane/data: this store has been retired');
 		this.name = 'DataRetiredError';
+		this.operationId = operationId;
 	}
 }
 
@@ -1542,7 +1553,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		await undefined;
 		// Read after the feeds' positions, so no change falls between them and a value.
 		if (positions) await positions;
-		assertLive();
+		if (retired) throw new UnsentError();
 		// A replica records even a cancelled read so its replacement asks the owner for a fresh value.
 		if (!forwarded && payload.kind === 'read' && signal.aborted) throw signal.reason;
 		return transport(payload, signal, preview);
@@ -2286,7 +2297,12 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				new AbortController().signal,
 			);
 		};
-		const dispatch = journaled ? () => journaled.then(deliver) : deliver;
+		const dispatch = journaled
+			? () =>
+					journaled.then(deliver, (error) => {
+						throw new UnsentError(error);
+					})
+			: deliver;
 
 		// Writes to one entity are sent in submission order, so the last edit wins on the
 		// server too. After a write that failed to arrive, the next is still sent; after a
@@ -2295,7 +2311,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		const previous = queueKey === undefined ? undefined : queues.get(queueKey);
 		const sent = previous
 			? previous.then(dispatch, (error) => {
-					if (retired || error instanceof DependencyError) throw error;
+					if (retired || error instanceof DependencyError) throw new DependencyError();
 					return dispatch();
 				})
 			: dispatch();
@@ -2303,7 +2319,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 
 		return sent.then(
 			async (reply) => {
-				if (retired) throw new DataRetiredError();
+				if (retired) throw new DataRetiredError(reply.ok ? id : undefined);
 				if (!reply.ok) {
 					remove(operation);
 					operation.gate?.reject(new DependencyError());
@@ -2320,17 +2336,17 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					if (!retired) confirm(operation, reply, undefined, dispatchedAt);
 					throw error;
 				}
-				if (retired) throw new DataRetiredError();
+				if (retired) throw new DataRetiredError(id);
 				confirm(operation, reply, output, dispatchedAt);
 				if (write.serverId || settlesLocally(write)) touchEdit(operation);
 				return output;
 			},
 			(error) => {
-				if (retired) throw new DataRetiredError();
-				if (error instanceof DependencyError) {
-					// A create this write depended on was refused; it was never sent.
+				const unsent = error instanceof UnsentError;
+				if (retired) throw new DataRetiredError(unsent ? undefined : id);
+				if (unsent) {
 					remove(operation);
-					operation.gate?.reject(error);
+					operation.gate?.reject(new DependencyError());
 					throw error;
 				}
 				operation.status = 'uncertain';

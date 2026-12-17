@@ -236,7 +236,9 @@ describe('octane/data owner and replicas', () => {
 					if (mode === 'disconnected') await store.dispose();
 					if (mode === 'retired') send({ t: 'retired' });
 				}
-				expect(await edit).toBeInstanceOf(DataRetiredError);
+				const error = await edit;
+				expect(error).toBeInstanceOf(DataRetiredError);
+				expect((error as DataRetiredError).operationId).toBeUndefined();
 				expect(store.retired).toBe(true);
 				await store.retire();
 				expect(local).not.toHaveBeenCalled();
@@ -1733,6 +1735,7 @@ describe('octane/data owner and replicas', () => {
 			const server = createServer();
 			const started = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
+			let inFlight: string | undefined;
 			const persist = {
 				storage: memoryStorage(),
 				partition: 'ada',
@@ -1741,6 +1744,7 @@ describe('octane/data owner and replicas', () => {
 			const owner = createDataOwner({
 				transport: async (request, signal) => {
 					if (request.kind === 'write') {
+						inFlight = request.operationId;
 						started.resolve();
 						await release.promise;
 					}
@@ -1790,8 +1794,10 @@ describe('octane/data owner and replicas', () => {
 				// A disposed tab closes its port whatever threw; a signing-out one keeps asking on it.
 				expect(closed).toBe(end === 'dispose');
 				release.resolve();
-				expect(await first).toBeInstanceOf(DataRetiredError);
-				expect(await second).toBeInstanceOf(DataRetiredError);
+				const errors = (await Promise.all([first, second])) as DataRetiredError[];
+				for (const error of errors) expect(error).toBeInstanceOf(DataRetiredError);
+				expect(inFlight).toBeDefined();
+				expect(errors.map((error) => error.operationId)).toEqual([inFlight, undefined]);
 				expect(server.log).not.toContain('setDone false');
 				if (end === 'retire') {
 					// The sign-out reaches the owner all the same, if need be when it is asked again.
@@ -2516,10 +2522,8 @@ describe('octane/data owner and replicas', () => {
 				// The owner never served it, so the tab's own transport sends it, and the caller hears how.
 				expect(await write).toBeUndefined();
 			} else {
-				// It may have reached the owner: uncertain, and never sent again.
-				const error = await write;
-				expect(error).toBeInstanceOf(DataUncertainError);
-				expect((error as DataUncertainError).cause).toBe(failure);
+				// The owner never had it, and it is not sent again.
+				expect(await write).toMatchObject({ name: 'DataError', code: 'unsent', cause: failure });
 				reply({ data: { t: 'refused' } });
 				await store.prefetch(todos, undefined);
 			}
@@ -2527,6 +2531,110 @@ describe('octane/data owner and replicas', () => {
 			await store.dispose();
 		},
 	);
+
+	describe('a write its port cannot clone', () => {
+		const onSaved = () => {};
+		const unsent = { name: 'DataError', code: 'unsent', cause: { name: 'DataCloneError' } };
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>(() => true),
+		});
+		const durable = () => ({
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			journal: { writes: [setDone], receipt },
+		});
+
+		it.each(['connected', 'waiting for its owner', 'saving it in the journal'])(
+			'is rolled back as never sent by a tab %s, and the next write is sent',
+			async (mode) => {
+				const server = createServer();
+				const persist = mode === 'saving it in the journal' ? durable() : undefined;
+				const owner = createDataOwner({
+					transport: server.transport,
+					persist: persist && (() => persist),
+				});
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				const verification = Promise.withResolvers<OwnerPort>();
+				const waits = mode === 'waiting for its owner';
+				const store = createReplica(waits ? verification.promise : port2, {
+					...replicaOptions,
+					persist,
+					seed: devalue.stringify({ reads: [{ name: todos.name, age: 0, value: server.rows }] }),
+				});
+				closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+				const list = await observed(store.read(todos));
+				const write = () =>
+					store.write(setDone, { id: 'a', done: true, onSaved } as { id: string; done: boolean });
+
+				const first = write().catch((error) => error);
+				expect(done(list)).toBe(true);
+				expect(await first).toMatchObject(unsent);
+				expect(done(list)).toBe(false);
+
+				const again = write().catch((error) => error);
+				const next = store.write(setDone, { id: 'a', done: true });
+				verification.resolve(port2);
+				expect(await again).toMatchObject(unsent);
+				await next;
+				expect(done(list)).toBe(true);
+				expect(writeCount(server.log)).toBe(1);
+			},
+		);
+
+		it('refuses the writes that waited for it to create their record', async () => {
+			const server = createServer();
+			const [store] = tabs(server.transport, 1);
+			const list = await observed(store!.read(todos));
+			const added = store!
+				.write(addTodo, { title: 'Atoll', onSaved } as { title: string })
+				.catch((error) => error);
+			const { id } = list()[1]!;
+			const outcome = vi.fn();
+			store!.write(setDone, { id, done: true }).catch(outcome);
+			expect(await added).toMatchObject(unsent);
+			await vi.waitFor(() => expect(outcome).toHaveBeenCalled());
+			expect(outcome.mock.calls[0]![0]).toMatchObject({ name: 'DataError', code: 'dependency' });
+			expect(list().map(({ title }) => title)).toEqual(['Tides']);
+			expect(server.log).toEqual(['list']);
+		});
+
+		it('leaves the journal when only its request could not be sent', async () => {
+			const server = createServer();
+			const persist = { ...durable(), delay: 0 };
+			const owner = createDataOwner({ transport: server.transport, persist: () => persist });
+			const { port1, port2 } = new MessageChannel();
+			owner.connect(port1);
+			const failure = new Error('port unavailable');
+			const store = createReplica(
+				{
+					postMessage(message) {
+						if ((message as { request?: DataRequest }).request?.kind === 'write') throw failure;
+						port2.postMessage(message);
+					},
+					addEventListener: (type, listener) => port2.addEventListener(type, listener),
+					start: () => port2.start(),
+				},
+				{ ...replicaOptions, persist },
+			);
+			closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+			await expect(store.write(setDone, { id: 'a', done: true })).rejects.toMatchObject({
+				code: 'unsent',
+				cause: failure,
+			});
+			// A restart finds no write to look up.
+			await vi.waitFor(async () => {
+				const restarted = vi.fn<Transport>(() => new Promise(() => {}));
+				const next = createDataStore({ transport: restarted, persist });
+				await landed();
+				await next.dispose();
+				expect(restarted).not.toHaveBeenCalled();
+			});
+		});
+	});
 
 	it('reloads a feed gap before the first frame when the port clones null-prototype parameters', async () => {
 		const server = createServer();
@@ -3346,7 +3454,7 @@ describe('octane/data owners across builds and crashes', () => {
 			output: schema<{ applied: boolean }>(() => true),
 		});
 		let reply!: Parameters<OwnerPort['addEventListener']>[1];
-		const sent: Array<{ t: string; op?: string }> = [];
+		const sent: Array<{ t: string; op?: string; request?: DataRequest }> = [];
 		const store = createReplica(
 			{
 				addEventListener: (_, listener) => (reply = listener),
@@ -3391,6 +3499,13 @@ describe('octane/data owners across builds and crashes', () => {
 			await vi.advanceTimersByTimeAsync(60_000);
 			expect(outcomes).toEqual([expect.any(DataRetiredError), expect.any(DataRetiredError)]);
 			expect(requests()).toHaveLength(journaled ? 0 : 1);
+			// The app can look up the one the worker was sent, and knows the rest never left the tab.
+			const [inFlight] = requests();
+			expect((outcomes as DataRetiredError[]).map((error) => error.operationId)).toEqual(
+				journaled
+					? [undefined, undefined]
+					: expect.arrayContaining([inFlight!.request!.operationId, undefined]),
+			);
 		},
 	);
 
@@ -3420,6 +3535,7 @@ describe('octane/data owners across builds and crashes', () => {
 		void store.retire();
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(outcomes).toEqual([expect.any(DataRetiredError)]);
+		expect((outcomes[0] as DataRetiredError).operationId).toBeUndefined();
 		// A late answer sends neither: after the sign-out, the tab asks only to clear its cache.
 		live();
 		await vi.advanceTimersByTimeAsync(0);

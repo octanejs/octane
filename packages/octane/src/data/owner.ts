@@ -62,6 +62,7 @@ import {
 	internals,
 	requestTimes,
 	ownerValidated,
+	UnsentError,
 	validatedReplies,
 	type DataStore,
 	type DataStoreOptions,
@@ -85,6 +86,7 @@ import { jsonExact } from './codec.js';
 
 /** The part of a `MessagePort` the owner and its replicas use. */
 export interface OwnerPort {
+	/** Throws only when it sent nothing, as a `MessagePort` does for a message it cannot clone. */
 	postMessage(message: unknown): void;
 	addEventListener(type: 'message', listener: (event: { readonly data: unknown }) => void): void;
 	start?(): void;
@@ -1576,7 +1578,7 @@ export function createReplica(
 				send({ t: 'request', id, request, fresh, receipt, keep: saves });
 			} catch (error) {
 				// Unless an answer or a refusal during the send took it, nothing asks it again.
-				if (replies.delete(id)) throw error;
+				if (replies.delete(id)) throw new UnsentError(error);
 			}
 		});
 
@@ -1591,7 +1593,7 @@ export function createReplica(
 			};
 			const run = () => {
 				signal.removeEventListener('abort', cancel);
-				if (ending) return reject(new DataRetiredError());
+				if (ending) return reject(new UnsentError());
 				try {
 					resolve(start());
 				} catch (error) {
@@ -1636,7 +1638,12 @@ export function createReplica(
 			if (askedFor.size > 512) askedFor.delete(askedFor.values().next().value!);
 		}
 		if (waiting) {
-			const copy = structuredClone(request);
+			let copy: DataRequest;
+			try {
+				copy = structuredClone(request);
+			} catch (error) {
+				throw new UnsentError(error);
+			}
 			return defer(signal, () =>
 				port ? ask(copy, fresh, signal, preview) : local.transport(copy, signal, preview),
 			);
