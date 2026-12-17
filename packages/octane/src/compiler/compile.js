@@ -5071,6 +5071,7 @@ function collectFreeIdentifiers(
 				) {
 					if (!/^[a-z]/.test(tag.name) && !tag.name.includes('-') && !scope.has(tag.name)) {
 						free.add(tag.name);
+						if (tag._octaneLateRead) lateReads?.add(tag.name);
 					}
 				} else if (tag.type === 'MemberExpression' || tag.type === 'JSXMemberExpression') {
 					let o = tag;
@@ -5084,6 +5085,7 @@ function collectFreeIdentifiers(
 						!scope.has(o.name)
 					) {
 						free.add(o.name);
+						if (o._octaneLateRead) lateReads?.add(o.name);
 					}
 				} else if (tag.type === 'JSXExpressionContainer') {
 					walk(tag.expression, scope);
@@ -26003,7 +26005,8 @@ function hasJsxSpreadAttribute(node) {
 }
 
 // A Strong template owns this entire render scope. Ref/spread configs retain
-// Fragment's inspectable descriptor boundary and its ref lifecycle.
+// Fragment's inspectable descriptor boundary and its ref lifecycle, and a body
+// that shares a capture (see helperCaptures) retains the closures built there.
 function isStrongKeyedFragment(node, ctx) {
 	if (
 		!ctx?.strongRenderValues ||
@@ -26013,7 +26016,11 @@ function isStrongKeyedFragment(node, ctx) {
 	)
 		return false;
 	const attrs = node.attributes || node.openingElement?.attributes || [];
-	return attrs.length === 1 && hasJsxAttribute(node, 'key');
+	return (
+		attrs.length === 1 &&
+		hasJsxAttribute(node, 'key') &&
+		(!ctx.currentComponentLocals || helperCaptures(ctx, node.children || [], [], true) !== null)
+	);
 }
 
 // Reuse a component scope, keeping the whole body (including setup and try
@@ -27225,7 +27232,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 				: forNode.right;
 			holeProps.push(objectProp(itemsHole, rewriteJsxValues(itemsValue, ctx)));
 			rec.itemsExpr = memberProps(itemsHole, forNode.right);
-			if (!mapCall) {
+			if (!mapCall || rec.inlineBody) {
 				const bodyHole = `h${holeProps.length}`;
 				holeProps.push(objectProp(bodyHole, b.id(rec.bodyHelper)));
 				rec.bodyHelper = `props.${bodyHole}`;
@@ -27506,8 +27513,9 @@ function lowerHostFragment(
 	cssHash = null,
 	immediateRenderedOutput = false,
 ) {
-	const holeProps = [];
+	let holeProps = [];
 	const directiveCalls = { ifCalls: [], forCalls: [], switchCalls: [], tryCalls: [] };
+	const firstSub = compInlinedSubs?.length;
 	// extractFragment reads `ctx._foldCtx` for any directive child it folds (and to
 	// route helper defs into the component). Save/restore so it never leaks.
 	const prevFold = ctx._foldCtx;
@@ -27527,6 +27535,18 @@ function lowerHostFragment(
 			: null;
 	const rendererEl = extractFragmentRoot(node, ctx, holeProps, parentNs);
 	ctx._foldCtx = prevFold;
+	// The owner's body is outside the callback this is written in. A helper that
+	// closes over the callback's bindings moves in place, into the hole it fills.
+	const inPlace = new Map();
+	for (const sub of compInlinedSubs?.splice(firstSub) ?? []) {
+		if (readsCallbackScope(sub, ctx._callbackScopeNames))
+			inPlace.set(sub.id.name, functionExpressionFromDeclaration(sub));
+		else compInlinedSubs.push(sub);
+	}
+	if (inPlace.size > 0)
+		holeProps = mapAst(holeProps, (value) =>
+			value.type === 'Identifier' ? inPlace.get(value.name) : null,
+		);
 	const fragName = `_frag$${ctx.nextFragId++}`;
 	// The synthetic fragment renderer shell maps to the fragment's root node.
 	const synthFn = inheritOriginLoc(
@@ -27935,16 +27955,22 @@ function serverValueDirectiveFold(
 		// array through the wrapper instead. Every other fold sees an empty set here
 		// and keeps its previous output exactly.
 		const callbackScope = ctx._callbackScopeNames;
+		const shared = new Set();
+		const captures =
+			callbackScope == null || callbackScope.size === 0
+				? []
+				: [...collectFreeIdentifiers(b.block([preparedDirective]), [], null, shared, shared)]
+						.filter((identifier) => callbackScope.has(identifier))
+						.sort();
+		// A copy would miss later writes (see helperCaptures), so such a sub compiles
+		// in place, inside the callback.
+		const inPlace = captures.some((identifier) => shared.has(identifier));
 		// Each entry is a name the sub binds plus the expression that supplies it at
 		// the call site: a callback capture supplies itself, a lifted control
 		// expression supplies the value it froze.
-		const envEntries =
-			callbackScope == null || callbackScope.size === 0
-				? []
-				: [...collectFreeIdentifiers(b.block([preparedDirective]), new Set())]
-						.filter((identifier) => callbackScope.has(identifier))
-						.sort()
-						.map((identifier) => ({ name: identifier, value: b.id(identifier) }));
+		const envEntries = inPlace
+			? []
+			: captures.map((identifier) => ({ name: identifier, value: b.id(identifier) }));
 		if (frozen !== null) envEntries.push(frozen.entry);
 		const env = envEntries.map((entry) => entry.name);
 		const subStmts = env.length
@@ -27969,7 +27995,7 @@ function serverValueDirectiveFold(
 			// retained in the extracted client template inherits the renderer's range.
 			requiresTemplateNormalization(preparedDirective, parentNs, true, ctx),
 		);
-		inlinedSubs.push(sub.fn);
+		if (!inPlace) inlinedSubs.push(sub.fn);
 		ctx.hoistedHelpers.push(
 			inheritOriginLoc(
 				b.function_declaration(
@@ -27994,7 +28020,8 @@ function serverValueDirectiveFold(
 		// The wrapper call stands where the directive was authored, and every printed
 		// node needs an origin (assertNodeLocs). Inside a component body the enclosing
 		// statement supplied one; a module-level statement does not.
-		const descriptorProps = [b.prop('init', b.id('body'), b.id(sub.fnName))];
+		const body = inPlace ? functionExpressionFromDeclaration(sub.fn) : b.id(sub.fnName);
+		const descriptorProps = [b.prop('init', b.id('body'), body)];
 		if (env.length) {
 			// Built HERE, at the call site, where the callback's names are in scope.
 			descriptorProps.push(
@@ -38823,18 +38850,18 @@ function makePortalCall(callNode, ctx, componentName, inlinedSubs, parentNs, css
 // component's locals, extended per enclosing hoisted helper (see
 // hoistBodyHelper). `__pu$N` parallel-use temps are compiler-generated
 // component-body locals minted AFTER collectComponentLocals ran, so they are
-// matched by name shape. Keep the helper inline when it needs a writable
-// capture or has no component context.
+// matched by name shape. Keep the helper inline when it shares a capture with
+// other code or has no component context.
 function helperCaptures(
 	ctx,
 	stmts,
 	params,
-	checkWrites = false,
+	checkShared = false,
 	branchVars = false,
 	locals = ctx.currentComponentLocals,
 ) {
 	if (!locals) return null;
-	const freeWrites = checkWrites ? new Set() : null;
+	const shared = checkShared ? new Set() : null;
 	const scope = new Set();
 	for (const p of params || []) collectBindings(p, scope);
 	if (branchVars && ctx.mayHaveHoistedVars) {
@@ -38842,13 +38869,14 @@ function helperCaptures(
 			if (declaration.declare !== true) collectBindings(pattern, scope);
 		});
 	}
-	const free = collectFreeIdentifiers(b.block(stmts), scope, null, freeWrites);
+	const free = collectFreeIdentifiers(b.block(stmts), scope, null, shared, shared);
 	const env = [];
 	for (const n of free) {
 		if (!locals.has(n) && !(branchVars && ctx.currentHoistedVars?.has(n)) && !/^__pu\$\d+$/.test(n))
 			continue;
-		// An inline helper keeps the writable binding shared with other closures.
-		if (freeWrites?.has(n)) return null;
+		// A copy would miss later writes: the helper assigns this binding, or a
+		// callback in it reads the binding after other code assigns it.
+		if (shared?.has(n)) return null;
 		env.push(n);
 	}
 	env.sort();
@@ -40810,7 +40838,8 @@ function makeCompCall(
 				!containsAutoMemoUnsafeStructure([node], ctx) &&
 				!containsImportedMemberRead(node, ctx.importedNames)
 			) {
-				const free = collectFreeIdentifiers(node, []);
+				const lateReads = new Set();
+				const free = collectFreeIdentifiers(node, [], null, null, lateReads);
 				const calleeCaptures = stableHookful
 					? memoCallee.stableHookfulChild.captures
 					: memoCallee.autoMemoCaptures || [];
@@ -40878,7 +40907,10 @@ function makeCompCall(
 						// A local laundering a ref or live-import member read (see
 						// collectAutoMemoLocalHazards) — its per-render value is not a
 						// complete witness, so the site keeps ordinary entry semantics.
-						ctx.currentAutoMemoLocalHazards?.has(name) === true
+						ctx.currentAutoMemoLocalHazards?.has(name) === true ||
+						// Nor does a value stand for a binding a callback reads after other
+						// code assigns it.
+						(lateReads.has(name) && ctx.currentComponentLocals.has(name))
 					) {
 						depsSafe = false;
 					} else if (ctx.currentComponentLocals.has(name) || ctx.importedNames.has(name)) {
@@ -42203,7 +42235,9 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 	let autoMemoDeps = null;
 	let autoMemoWitnesses = [];
 	let autoMemoContextAware = false;
-	if (rowLocals && !opaqueVarCapture) {
+	// An inline row closes over this render's bindings, so no value can stand for
+	// them: every survivor runs the new body.
+	if (rowLocals && envNames !== null && !opaqueVarCapture) {
 		const bodyScope = new Set([itemName]);
 		if (node.index) bodyScope.add(node.index.name);
 		// A destructured header runs in the item helper's synthesized prologue, so
@@ -42723,6 +42757,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 		inlineKey: inlineKey ? keyFn : null,
 		preparedKey: snapshot !== null,
 		bodyHelper: itemHelperName,
+		inlineBody: rowLocals !== null && envNames === null,
 		signalSite,
 		selectionHelper: signalSite === null ? (keyedSelection?.helper ?? null) : null,
 		hasPerItemEventClosure,
