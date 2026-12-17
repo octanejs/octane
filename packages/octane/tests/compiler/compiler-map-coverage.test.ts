@@ -285,3 +285,12 @@ describe.each([
 		at(`'count:' + n`);
 	});
 });
+
+it('maps the memo cache check to its own component after compiling another file', () => {
+	const source =
+		"import { useMemo } from 'octane'; export function Label() @{ <span>{useMemo(() => 'ok', [])}</span> }";
+	const options = { inlineHookMemo: true, dev: false };
+	compile('\n' + source, 'First.tsrx', options);
+	const { code, map } = compile(source, 'Second.tsrx', options);
+	expectMappedIn(source, code, map, '__hk === void 0', '__hk === '.length, 'function Label');
+});
