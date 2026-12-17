@@ -98,6 +98,23 @@ describe('@octanejs/mcp-server helpers', () => {
 		expect(commands).toContain('pnpm typecheck');
 	});
 
+	it('hands typecheck:files route paths that a shell would otherwise expand', () => {
+		const paths = [
+			'benchmarks/tanstack-com/octane/src/routes/_library/$libraryId/$version.docs.$.tsrx',
+			"website/src/routes/[slug]/it's.tsrx",
+		];
+		const command = validationFor(paths, 'feature').find((entry) =>
+			entry.startsWith('pnpm typecheck:files '),
+		);
+		// Run the command's arguments through a real shell and read back what arrives.
+		const argv = execFileSync(
+			'/bin/sh',
+			['-c', command.replace('pnpm typecheck:files', "printf '%s\\n'")],
+			{ encoding: 'utf8' },
+		);
+		expect(argv.trimEnd().split('\n')).toEqual(paths);
+	});
+
 	it('typechecks the finished change by path, leaving out paths it deleted', async () => {
 		const server = createServer({ repoRoot: resolve(PACKAGE_ROOT, '../..') });
 		const client = new Client({ name: 'octane-mcp-test', version: '1.0.0' });

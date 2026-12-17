@@ -246,6 +246,11 @@ export function areaForPath(path) {
 	return 'repo-tooling';
 }
 
+// Route files name params with `$` and `[]`, which a shell would expand.
+function shellQuote(path) {
+	return /^[\w./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
+}
+
 export function validationFor(paths, taskKind, exists = () => true) {
 	const areas = new Set(paths.map(areaForPath));
 	const commands = new Set();
@@ -329,7 +334,7 @@ export function validationFor(paths, taskKind, exists = () => true) {
 	// rejects a path that no longer exists, so deleted ones are left out; with
 	// none left it checks the working tree's changed files.
 	if (!commands.has('pnpm typecheck')) {
-		commands.add(['pnpm typecheck:files', ...paths.filter(exists)].join(' '));
+		commands.add(['pnpm typecheck:files', ...paths.filter(exists).map(shellQuote)].join(' '));
 	}
 	commands.add('pnpm format:check');
 
