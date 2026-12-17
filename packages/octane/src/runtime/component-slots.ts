@@ -35,7 +35,7 @@ import {
 } from '../signals/owner-context.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import { profileTrackComponent } from './profile-probes.js';
-import type { DescriptorChildrenMarker } from '../tsrx-boundary.js';
+import type { DescriptorChildrenMarker, PropSlotProps } from '../tsrx-boundary.js';
 import type {
 	ComponentBody,
 	HookSlot,
@@ -283,6 +283,21 @@ export function markChildrenBlock<T>(
  */
 export function descriptorChildren<T>(component: T): T & DescriptorChildrenMarker {
 	return component as T & DescriptorChildrenMarker;
+}
+
+/**
+ * Declares a member component whose attributes are one prop of its parent:
+ * `Object.assign(Root, { Input: propSlot(Root, 'input') })`. The compiler turns
+ * `<Item><Item.Input to="a" /></Item>` into `<Item input={{ to: 'a' }}></Item>`,
+ * so only a slot it could not place ever renders.
+ */
+export function propSlot<P, K extends string>(
+	_component: (props: P) => unknown,
+	prop: K,
+): (props: PropSlotProps<P, K>) => never {
+	return () => {
+		throw new Error(formatClientError(381, prop));
+	};
 }
 
 /**

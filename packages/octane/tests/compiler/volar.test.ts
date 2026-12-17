@@ -1383,6 +1383,170 @@ export function NamespaceView() @{
 		}
 	}, 15_000);
 
+	it("checks a prop slot as its parent's prop, on the authored attributes (#3656)", () => {
+		const item = `import { propSlot, type OctaneNode } from 'octane';
+
+export interface Action<Input> { run: (input: Input) => void }
+
+function Root<Input>(props: {
+	action: Action<Input>;
+	input: Input;
+	size?: 'sm' | 'lg';
+	children?: OctaneNode;
+}) @{ <div>{props.children}</div> }
+
+function Icon(props: { name: string }) @{ <i>{props.name}</i> }
+
+type Shape = { kind: 'a'; value: { a: number } } | { kind: 'b'; value: { b: string } };
+function Union(props: Shape & { children?: OctaneNode }) @{ <p>{props.kind}</p> }
+
+export const ActionItem = Object.assign(Root, { Input: propSlot(Root, 'input'), Icon });
+export const Choice = Object.assign(Union, { Value: propSlot(Union, 'value') });
+export const Field = Object.assign(Root, { Input: Icon });
+`;
+		const head = `import { ActionItem, Choice, Field, type Action } from './item';
+declare const react: Action<{ message: string; emoji: string }>;
+declare const bookmark: Action<{ message: string }>;
+`;
+		const valid = `
+export function Valid(props: { id?: string; rest: { message: string } }) @{
+	<>
+		<ActionItem action={react}>
+			<ActionItem.Icon name="star" />
+			<ActionItem.Input message="a" emoji="b" />
+		</ActionItem>
+		@if (props.id !== undefined) {
+			<ActionItem action={bookmark}><ActionItem.Input message={props.id} /></ActionItem>
+		}
+		<ActionItem action={bookmark}><ActionItem.Input {...props.rest} /></ActionItem>
+		<ActionItem action={{ run: (input: { to: string }) => {} }}>
+			<ActionItem.Input to="a" />
+		</ActionItem>
+		<ActionItem action={bookmark} input={{ message: 'a' }}><ActionItem.Icon name="b" /></ActionItem>
+		<Choice kind="a"><Choice.Value a={1} /></Choice>
+		<Choice kind="b"><Choice.Value b="x" /></Choice>
+		<Field action={bookmark} input={{ message: 'a' }}>
+			<Field.Input name="a" />
+			<Field.Input name="b" />
+		</Field>
+	</>
+}
+export const value = <ActionItem action={bookmark}><ActionItem.Input message="a" /></ActionItem>;
+`;
+		// Each case, and the authored text TypeScript must report.
+		const input = '<ActionItem.Input message="a" />';
+		const invalid: [string, string[]][] = [
+			[
+				'<ActionItem action={react}><ActionItem.Input message="a" /></ActionItem>',
+				['ActionItem.Input'],
+			],
+			[
+				`<ActionItem action={bookmark}><ActionItem.Input message="a" emoji="b" /></ActionItem>`,
+				['emoji'],
+			],
+			['<ActionItem action={bookmark}><ActionItem.Input message={1} /></ActionItem>', ['message']],
+			['<ActionItem action={bookmark}><ActionItem.Icon name="a" /></ActionItem>', ['ActionItem']],
+			[
+				`<ActionItem action={bookmark}>${input}<ActionItem.Input message="b" /></ActionItem>`,
+				['message'],
+			],
+			[`<ActionItem action={bookmark} input={{ message: 'a' }}>${input}</ActionItem>`, ['input']],
+			[
+				`<ActionItem action={bookmark}>@if (true) { ${input} }</ActionItem>`,
+				['ActionItem', 'message'],
+			],
+			[input, ['message']],
+			// The parent reports its own mistakes, once.
+			[`<ActionItem action={bookmark} size="xl">${input}</ActionItem>`, ['size']],
+			// TypeScript reports a field of another union member on the tag.
+			['<Choice kind="a"><Choice.Value b="x" /></Choice>', ['Choice.Value']],
+			['<Field action={bookmark}><Field.Input name={1} /></Field>', ['Field', 'name']],
+		];
+		const source =
+			head +
+			valid +
+			invalid.map(([body], index) => `export function Case${index}() @{ ${body} }\n`).join('');
+
+		const root = mkdtempSync(join(tmpdir(), 'octane-volar-prop-slots-'));
+		try {
+			mkdirSync(join(root, 'node_modules'));
+			symlinkSync(
+				fileURLToPath(new URL('../..', import.meta.url)),
+				join(root, 'node_modules/octane'),
+				'dir',
+			);
+			const itemView = compileToVolarMappings(item, 'item.tsrx');
+			expect(itemView.errors).toEqual([]);
+			writeFileSync(join(root, 'item.tsx'), itemView.code);
+			const view = compileToVolarMappings(source, 'view.tsrx');
+			expect(view.errors).toEqual([]);
+			const file = join(root, 'view.tsx');
+			writeFileSync(file, view.code);
+
+			const options: ts.CompilerOptions = {
+				jsx: ts.JsxEmit.Preserve,
+				module: ts.ModuleKind.ESNext,
+				moduleResolution: ts.ModuleResolutionKind.Bundler,
+				noEmit: true,
+				strict: true,
+				target: ts.ScriptTarget.ESNext,
+				types: [],
+			};
+			const service = ts.createLanguageService({
+				...ts.sys,
+				getCompilationSettings: () => options,
+				getCurrentDirectory: () => root,
+				getDefaultLibFileName: ts.getDefaultLibFilePath,
+				getScriptFileNames: () => [file],
+				getScriptVersion: () => '0',
+				useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+				getScriptSnapshot: (name) => {
+					const text = ts.sys.readFile(name);
+					return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
+				},
+			});
+			expect(service.getSemanticDiagnostics(join(root, 'item.tsx'))).toEqual([]);
+
+			// The authored offset that a generated one maps to, as Volar reads it.
+			const authored = (generated: number) => {
+				for (const { sourceOffsets, generatedOffsets } of view.mappings) {
+					const index = generatedOffsets.indexOf(generated);
+					if (index !== -1) return sourceOffsets[index];
+				}
+				return -1;
+			};
+			const reported: string[][] = invalid.map(() => []);
+			for (const diagnostic of service.getSemanticDiagnostics(file)) {
+				const start = authored(diagnostic.start!);
+				const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n');
+				expect(start, message).toBeGreaterThan(source.indexOf('export function Case0'));
+				const index = Number(/Case(\d+)\(\) @\{[^\n]*$/.exec(source.slice(0, start))![1]);
+				reported[index].push(/^[\w.]+/.exec(source.slice(start))![0]);
+			}
+			expect(reported).toEqual(invalid.map(([, at]) => at));
+
+			// Completion between the attributes offers the fields of the inferred prop.
+			const completions = (tag: string) => {
+				const at = source.indexOf(tag) + tag.indexOf('message');
+				const mapping = view.mappings.find(({ sourceOffsets }) => sourceOffsets.includes(at))!;
+				const generated = mapping.generatedOffsets[mapping.sourceOffsets.indexOf(at)];
+				return service
+					.getCompletionsAtPosition(file, generated, {})!
+					.entries.map(({ name }) => name)
+					.filter((name) => name !== 'key');
+			};
+			expect(completions('<ActionItem.Input message="a" emoji="b" />\n').sort()).toEqual([
+				'message',
+			]);
+			expect(completions('<ActionItem.Input message="a" /></ActionItem> }\n').sort()).toEqual([
+				'emoji',
+				'message',
+			]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 15_000);
+
 	it('leaves conflicts with a type-only import to the type checker', () => {
 		// Parsing accepts a value declaration named like a type-only import; the
 		// type checker still rejects value use and duplicate imports.

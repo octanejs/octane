@@ -985,6 +985,10 @@ edit **on screen** and rejects the write's promise with a
 `DataUncertainError`. It waits for you to find out what happened before
 it does anything else with that edit.
 
+If the write never left the browser, there is nothing to find out. The store
+rolls the edit back and rejects with a `DataError` whose `code` is `'unsent'`,
+or `'dependency'` when the record's own create failed.
+
 Each write has an **operation ID**, available to the handler as
 `call.operationId`. If your handler records the IDs of the writes it
 applies, you can ask the server about a particular write with a
@@ -2208,6 +2212,11 @@ values are deleted. If a component still holds the old store, its reads stay
 pending without starting a load, so it has nothing to display. Trying to write
 through that store throws `DataRetiredError`.
 
+A write that was still pending rejects with `DataRetiredError` too. If the
+server may already have it, the error carries the write's `operationId`, so you
+can [look up its receipt](#uncertain) before sending it again. Without one, the
+write had no effect.
+
 ```ts
 import { createDataStore, serverTransport, type DataStore } from 'octane/data';
 import { data } from './data.tsrx';
@@ -2405,7 +2414,8 @@ Here's how it plays out for Ada and Grace.
   all her tabs. The tab keeps asking until the owner confirms, even if the
   worker is busy or restarting. Her store in that tab ends at once: its
   pending writes reject with `DataRetiredError`, and none still waiting in
-  the tab is sent.
+  the tab is sent. The error names the writes
+  [the server may have](#sign-out).
 - Suppose Ada's sign-out arrives after Grace has signed in. The worker checks
   the generation on the sign-out against the one on record. Ada's request
   belongs to an earlier generation, so Grace stays signed in.
@@ -2635,7 +2645,7 @@ outcome its own error.
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | `DataError`          | A definitive refusal. The operation did not happen. `code` says why, `data` carries details, `issues` lists validation messages. | Show the reason. A write's edit has already been rolled back.     |
 | `DataUncertainError` | A write may have reached the server, but its reply was lost. Its edit stays on screen.                                           | Look up its receipt with `operationId`, then call `store.settle`. |
-| `DataRetiredError`   | The store was retired, such as after sign-out.                                                                                   | Use the new account's store.                                      |
+| `DataRetiredError`   | The store was retired, such as after sign-out. On a write, `operationId` is set if the server may have it.                       | Use the new account's store.                                      |
 
 <h2 id="example">A complete example</h2>
 
@@ -2661,7 +2671,7 @@ lost reply. You can also try it offline or with JavaScript turned off.
 | `DataError`          | A definitive refusal, with `code`, `data` and `issues`.                                                                                 |
 | `createDataStore`    | Create a store: `transport`, `seed`, `seedAge`, `form`, `persist`, `listen`, `feeds`.                                                   |
 | `DataUncertainError` | A write whose outcome is unknown; settle it by `operationId`.                                                                           |
-| `DataRetiredError`   | Thrown by a retired store.                                                                                                              |
+| `DataRetiredError`   | Thrown by a retired store, with the `operationId` of a write the server may have.                                                       |
 | `httpTransport`      | Send requests to a handler mounted at a URL.                                                                                            |
 | `serverTransport`    | Send requests through a `module server` function that calls `handler.serve`.                                                            |
 | `serverListener`     | Listen to feeds through a `module server` function that calls `handler.listen`.                                                         |

@@ -137,7 +137,9 @@ Neither renderer's `use` accepts a read handle.
   which then runs to its end. The confirmed value stays available.
 - A write is sent once. A transport rejection after dispatch leaves it
   uncertain (`DataUncertainError`), with its edit shown, until
-  `settle(operationId, confirmed, value?)` names the outcome.
+  `settle(operationId, confirmed, value?)` names the outcome. A write known
+  never to have left the tab is rolled back instead, and rejects as a
+  `DataError`.
 - Only a reply for an entry's current attempt, in a store that has not been
   retired, changes confirmed state.
 - Writes to a record whose create is unconfirmed wait for it. They are refused
@@ -174,7 +176,10 @@ Neither renderer's `use` accepts a read handle.
 - `dispose()` ends one store locally, clears its memory immediately, flushes confirmed saves already queued after persistence has initialized, and preserves durable storage for another window or restart. A store disposed before initialization cancels its pending saves. A later `retire()` can still erase the account cache.
 - `retire()` clears memory at once, ignores late replies, and resolves once
   persistent storage is cleared. Later writes, invalidations and settlements
-  throw `DataRetiredError`; later reads stay pending without loading.
+  throw `DataRetiredError`; later reads stay pending without loading. A write
+  still waiting when its store ends rejects with one too. Its `operationId` is
+  set only if the server may have the write, so look up its receipt before
+  sending it again; without one, the write had no effect.
 - `dehydrate()` returns text safe inside `<script type="application/json">`.
   Call it on a server store after the render completes, then retire the store.
 
@@ -407,7 +412,7 @@ by itself after a restart; within a session, deciding it is the app's.
   sent after an earlier edit to it is refused or its outcome is unknown. Only
   a record's create gates the writes after it: they wait while it is pending
   or uncertain, and are refused unsent with code `'dependency'` if it is
-  refused.
+  refused or never sent.
 - Writes to different records, and writes with no effect, are sent
   concurrently. The default HTTP transport sends one request per write.
 - The order is per store. Writes another tab or another client sends are not
@@ -588,7 +593,8 @@ dependency that shows every edit at once is not built in.
   its generation is still current, so it never undoes a newer sign-in.
 - The tab that calls `retire()` ends at once, without waiting for the owner:
   its writes still waiting reject with `DataRetiredError`, and none still
-  queued in the tab is sent.
+  queued in the tab is sent. A write the owner was sent carries its
+  `operationId`; one still queued has none.
 - A connected replica's `retire()` and `dispose()` end the tab even if its
   port throws while sending its last saves, the sign-out or the disconnect, or
   while closing; the call then rethrows the port's error. A sign-out the port
@@ -606,8 +612,12 @@ dependency that shows every edit at once is not built in.
   pings, a tab fences its reads, reopens the worker and asks the new owner
   for each unanswered read. The tab rejects unanswered writes sent to the
   old owner as uncertain and never resends them. Writes still queued in the
-  tab can go to the new owner. A write whose send to the owner throws is
-  uncertain too, and is never sent again.
+  tab can go to the new owner.
+- A port throws only when it sent nothing, as a `MessagePort` does for an
+  input it cannot clone. A write whose send to the owner throws, or whose
+  journal entry does, is rolled back and rejects with code `'unsent'` and the
+  port's error as `cause`. It is never sent again, and a later write to the
+  record is still sent.
 - After three silent intervals, the owner drops the tab's feed subscriptions
   and stops sending it replies. Pending reads and writes keep going. An
   unfinished read can stay open at the owner indefinitely. If the tab resumes
@@ -661,6 +671,6 @@ dependency that shows every edit at once is not built in.
 
 | Error | Meaning |
 | --- | --- |
-| `DataError` | Definitive refusal. `code`; `data`; `issues` for validation (`code === 'invalid'`). |
+| `DataError` | Definitive refusal. `code`; `data`; `issues` for validation (`code === 'invalid'`). `'unsent'` and `'dependency'` mean the write never left the tab. |
 | `DataUncertainError` | A write's outcome is unknown. `operationId` identifies it for `settle`. |
-| `DataRetiredError` | The store was retired. |
+| `DataRetiredError` | The store was retired. On a write, `operationId` is set if the server may have it. |
