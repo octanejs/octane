@@ -1,5 +1,36 @@
 # @octanejs/rspack-plugin
 
+## 0.6.2
+
+### Patch Changes
+
+- 7694844: Add `propSlot`, which lets a component take one of its props as a child.
+  Declare `Object.assign(Root, { Input: propSlot(Root, 'input') })`, and
+  `<ActionItem action={action}><ActionItem.Input message={id} /></ActionItem>`
+  compiles to `<ActionItem action={action} input={{ message: id }}>`. TypeScript
+  infers the slot's attributes from the parent's, and checks them where they are
+  written.
+- Updated dependencies [d73df87]
+- Updated dependencies [63185c3]
+- Updated dependencies [b04e337]
+- Updated dependencies [4267728]
+- Updated dependencies [a5d07b2]
+- Updated dependencies [cfc1798]
+- Updated dependencies [cfc1798]
+- Updated dependencies [f782515]
+- Updated dependencies [2d23087]
+- Updated dependencies [878e5dc]
+- Updated dependencies [8e860a4]
+- Updated dependencies [9e8d1eb]
+- Updated dependencies [7694844]
+- Updated dependencies [5ee98cb]
+- Updated dependencies [906f9c2]
+- Updated dependencies [df0d905]
+- Updated dependencies [4257523]
+- Updated dependencies [121c104]
+- Updated dependencies [76227f7]
+  - octane@0.40.0
+
 ## 0.6.1
 
 ### Patch Changes
