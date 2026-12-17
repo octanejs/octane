@@ -1328,6 +1328,27 @@ wrapping it in `memo`. See the
 [React `useDeferredValue` reference](https://react.dev/reference/react/useDeferredValue)
 for initial values, Suspense, and performance details.
 
+<h3 id="use-debounced-value">
+	Wait for input to settle with <code>useDebouncedValue</code>
+</h3>
+
+Keep the field bound to the live query and pass the delayed value to the results:
+
+```tsx
+const searchQuery = useDebouncedValue(query, 250);
+```
+
+The first value is immediate, including during server rendering and hydration. A change
+to the value (compared with `Object.is`) or delay restarts the wait at commit. Unrelated
+renders don't restart it. Returning to the published value cancels the wait. Skipping
+the call or hiding its Activity cancels the timer but keeps the result; showing it again
+starts a fresh wait if needed. Unmounting cancels the timer.
+
+Pass a string, number, boolean, bigint, `null`, or `undefined` and a finite delay in
+milliseconds from 0 to 2147483647. Even zero waits for a timer. There is no callback,
+leading edge, or flush handle. Use `useDeferredValue` instead when rendering priority,
+not elapsed time, should determine when the view catches up.
+
 <h3 id="view-transitions">
 	Animate visual changes with <code>ViewTransition</code>
 </h3>

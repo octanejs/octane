@@ -296,7 +296,7 @@ export function propSlot<P, K extends string>(
 	prop: K,
 ): (props: PropSlotProps<P, K>) => never {
 	return () => {
-		throw new Error(formatClientError(380, prop));
+		throw new Error(formatClientError(381, prop));
 	};
 }
 

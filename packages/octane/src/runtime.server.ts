@@ -205,6 +205,7 @@ import {
 	markComponentFlags,
 } from './component-flags.js';
 import { formatServerError } from './error-codes.server.generated.js';
+import { type DebouncedScalar, validDebounce } from './debounced-value.js';
 import { formAuthoringDiagnostics } from './form-diagnostics.js';
 import { isRendererContext, registerServerRendererContextProvider } from './renderer-bridge.js';
 import {
@@ -8490,6 +8491,18 @@ export function useTransition(): [boolean, (fn: () => void | Promise<unknown>) =
 	return [false, NOOP];
 }
 
+/** No elapsed time on the server: hydrate from the input itself. */
+export function useDebouncedValue<T extends DebouncedScalar>(
+	value: T,
+	delayMs: number,
+	slot?: symbol,
+): T {
+	checkCachedHook();
+	if (!validDebounce(value, delayMs, slot, arguments.length))
+		throw new TypeError(formatServerError(380));
+	return value;
+}
+
 export function useDeferredValue<T>(value: T, ...rest: any[]): T;
 export function useDeferredValue<T>(
 	value: T,
@@ -8789,7 +8802,7 @@ export function propSlot<P, K extends string>(
 	prop: K,
 ): (props: PropSlotProps<P, K>) => never {
 	return () => {
-		throw new Error(formatServerError(380, prop));
+		throw new Error(formatServerError(381, prop));
 	};
 }
 

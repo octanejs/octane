@@ -1,6 +1,7 @@
 import {
 	type LinkedStateOptions,
 	type LinkedStatePrevious,
+	useDebouncedValue,
 	useEffect,
 	useImperativeHandle,
 	useLinkedState,
@@ -26,6 +27,17 @@ useImperativeHandle(
 useImperativeHandle([{ current: null as HTMLDivElement | null }], () => 42);
 // @ts-expect-error — a callback ref cannot receive an incompatible primitive handle.
 useImperativeHandle([[(value: string | null) => {}]], () => 42);
+
+declare const query: string | null;
+const delayed: string | null = useDebouncedValue(query, 250);
+// @ts-expect-error A debounced value is data, not a delayed callback.
+useDebouncedValue(() => query, 250);
+// @ts-expect-error Do not observe mutable objects by reference.
+useDebouncedValue({ query }, 250);
+// @ts-expect-error No leading edge or imperative controls.
+useDebouncedValue(query, 250, { leading: true });
+// @ts-expect-error Numeric compiler slots are not an authored key.
+useDebouncedValue(query, 250, 1);
 
 useEffect(() => {});
 useEffect(() => () => {});
