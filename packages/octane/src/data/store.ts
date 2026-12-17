@@ -1424,7 +1424,12 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			const change = held?.change ?? removed.get(key);
 			if (!change || !predates(change, key)) putRecord(entity, record, startedSeq, entry, later);
 			else if (!held) omitted = true;
-			else if (!sameWireValue(held.value, record)) kept = true;
+			else if (!sameWireValue(held.value, record)) {
+				kept = true;
+				// Ranked above `value`, so a read whose value this is shows the kept copy too.
+				if (held.seq < startedSeq)
+					records.get(entity.name)!.set(id, { value: held.value, seq: ++sequence, change });
+			}
 		};
 		if (!isView(entry.read)) {
 			// An edit or a reload usually selects the records the last value did.
@@ -2135,8 +2140,11 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 								older,
 							);
 							save(entry);
-							// A write whose own tags reach the view may have changed those records too.
-							if (kept && entry.span && affects(entry, own)) entry.span.omitted = true;
+							// A write whose own tags reach the read may have changed those records too.
+							if (kept && affects(entry, own)) {
+								if (entry.span) entry.span.omitted = true;
+								else invalidateEntry(entry);
+							}
 							return entry;
 						},
 						() => () => {

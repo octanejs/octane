@@ -45,6 +45,7 @@ import {
 	removeTodo,
 	renameTodo,
 	schema,
+	setAllDone,
 	setDone,
 	todoChanges,
 	Todo,
@@ -60,7 +61,16 @@ afterEach(() => {
 });
 
 /** Every contract the tabs use: a tab of a build with other contracts is refused. */
-const contracts = [todos, todoPages, addTodo, setDone, renameTodo, removeTodo, todoChanges];
+const contracts = [
+	todos,
+	todoPages,
+	addTodo,
+	setDone,
+	setAllDone,
+	renameTodo,
+	removeTodo,
+	todoChanges,
+];
 /** A tab falls back to its own transport only when it cannot share: here, that would be a bug. */
 const unshared: Transport = () => Promise.reject(new Error('this tab did not share its owner'));
 const unsharedListener: Listener = () => {
@@ -1103,27 +1113,57 @@ describe('octane/data owner and replicas', () => {
 		expect(shown).not.toContain('Tides');
 	});
 
-	it("keeps a rename in a view when another read in another tab's older reply still has the old name", async () => {
+	it("keeps a rename in a view and a list when another tab's older reply brings the list", async () => {
 		const server = createServer();
 		server.rows.push({ id: 'b', title: 'Waves', done: false });
 		const older = holdOneReply(server.transport);
 		const [first, second] = tabs(older.transport, 2);
-		const page = first!.read(todoPages, undefined);
-		const view = await observed(page);
-		await observed(first!.read(todos, undefined));
+		const handles = [first!.read(todoPages, undefined), first!.read(todos, undefined)];
+		const reads = await Promise.all(handles.map((handle) => observed(handle)));
 		await observed(second!.read(todos, undefined));
 		older.hold();
 		const landing = second!.write(setDone, { id: 'b', done: true });
 		await older.answered;
 		await first!.write(renameTodo, { id: 'a', title: 'Eddies' });
-		const shown: string[] = [];
-		closers.unshift(page.subscribe(() => shown.push(...view().map((row) => row.title))));
+		const titles = () => reads.map((read) => read().map((row) => row.title));
+		const shown = [titles()];
+		for (const handle of handles) closers.unshift(handle.subscribe(() => shown.push(titles())));
 		older.release();
 		await landing;
-		await vi.waitFor(() => expect(view()[1]!.done).toBe(true));
+		await vi.waitFor(() => expect(reads.map((read) => read()[1]!.done)).toEqual([true, true]));
 		await landed();
-		expect(view().map((row) => row.title)).toEqual(['Eddies', 'Waves']);
-		expect(shown).not.toContain('Tides');
+		expect(shown).toEqual(
+			shown.map(() => [
+				['Eddies', 'Waves'],
+				['Eddies', 'Waves'],
+			]),
+		);
+	});
+
+	it('shows in a list what a later write to every record did to one just renamed in another tab', async () => {
+		const server = createServer();
+		const renaming = holdOneReply(server.transport);
+		const all = holdOneReply(renaming.transport);
+		const [first, second] = tabs(all.transport, 2);
+		const list = await observed(first!.read(todos, undefined));
+		const stop = second!.read(todos, undefined).subscribe(() => {});
+		closers.unshift(stop);
+		await landed();
+		renaming.hold();
+		const renamed = first!.write(renameTodo, { id: 'a', title: 'Eddies' });
+		await renaming.answered;
+		all.hold();
+		const finished = second!.write(setAllDone, { done: true });
+		await all.answered;
+		renaming.release();
+		await renamed;
+		// The tab that sent the write stops reading the list, so it cannot bring this one up to date.
+		stop();
+		all.release();
+		await finished;
+		await vi.waitFor(() => expect(list()).toEqual([{ id: 'a', title: 'Eddies', done: true }]));
+		await landed();
+		expect(list()).toEqual([{ id: 'a', title: 'Eddies', done: true }]);
 	});
 
 	it.each([
