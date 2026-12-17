@@ -13,7 +13,7 @@ import {
 	type Transport,
 } from '../src/data/index.js';
 import { createDataHandler } from '../src/data/server.js';
-import { schema } from './_data-todos.js';
+import { holdOneReply, schema } from './_data-todos.js';
 
 interface UserRow {
 	id: string;
@@ -395,6 +395,24 @@ describe('octane/data views with relations', () => {
 		void store.write(renameUser, { id: 'u0', name: 'Zed' });
 		expect(authors(list)).toEqual(['Zed', 'Brook', 'Zed']);
 		expect(users.getSnapshot().value!.map((user) => user.name)).toEqual(['Brook', 'Cy', 'Zed']);
+	});
+
+	it('keeps a removed related record out of rows whose refresh started before the removal', async () => {
+		const server = chatServer();
+		const older = holdOneReply(server.transport);
+		const store = createDataStore({ transport: older.transport });
+		const list = store.read(inbox, undefined);
+		await ready(list);
+		expect(authors(list)).toEqual(['Ada', 'Brook', 'Ada']);
+		older.hold();
+		const refresh = list.refresh();
+		await older.answered;
+
+		await store.write(removeUser, { id: 'u0' });
+		older.release();
+		await refresh;
+		await quiet();
+		expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
 	});
 
 	it('keeps a related record after the last view of its own entity is dropped', async () => {

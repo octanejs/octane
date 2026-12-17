@@ -3,6 +3,7 @@ import * as devalue from 'devalue';
 import {
 	createDataStore,
 	DataError,
+	DataUncertainError,
 	entity,
 	pages,
 	read,
@@ -12,7 +13,7 @@ import {
 	type Transport,
 } from '../src/data/index.js';
 import { createDataHandler } from '../src/data/server.js';
-import { schema } from './_data-todos.js';
+import { holdOneReply, schema } from './_data-todos.js';
 
 interface BookRow {
 	id: string;
@@ -372,6 +373,107 @@ describe('octane/data views', () => {
 		await quiet();
 		expect(titles(all)).toEqual(['Book 01', 'Book 02', 'Book 03']);
 		expect(server.log).toEqual(['remove b0']);
+	});
+
+	it.each(['confirmed by their replies', 'settled after their replies are lost'])(
+		'keeps removed records out of a refresh that started before their removals were %s, and takes the rest of it',
+		async (how) => {
+			const server = libraryServer();
+			const older = holdOneReply(server.transport);
+			const lost = how !== 'confirmed by their replies';
+			const store = createDataStore({
+				transport: async (request, signal) => {
+					const reply = await older.transport(request, signal);
+					if (lost && request.kind === 'write') throw new Error('lost');
+					return reply;
+				},
+			});
+			const all = store.read(library, undefined);
+			const notify = await ready(all);
+			server.books.get('b4')!.title = 'Book 02b';
+			older.hold();
+			const refresh = all.refresh();
+			await older.answered;
+			const shown: (string[] | undefined)[] = [];
+			notify.mockImplementation(() => shown.push(titles(all)));
+			server.log.length = 0;
+
+			for (const id of ['b0', 'b1']) {
+				const removal = store.write(remove, { id });
+				if (!lost) await removal;
+				else {
+					const error = await removal.catch((reason: DataUncertainError) => reason);
+					expect(error).toBeInstanceOf(DataUncertainError);
+					store.settle((error as DataUncertainError).operationId, true);
+				}
+			}
+			older.release();
+			await refresh;
+			expect(titles(all)).toEqual(['Book 02', 'Book 02b', 'Book 03']);
+			expect(shown.flat()).not.toContain('Book 00');
+			await quiet();
+			// Nothing is asked for again, however many records go while one refresh runs.
+			expect(server.log).toEqual(['remove b0', 'remove b1']);
+		},
+	);
+
+	it("keeps a removed record out of a view that another write's earlier reply refreshes", async () => {
+		const server = libraryServer();
+		const older = holdOneReply(server.transport);
+		const store = createDataStore({ transport: older.transport });
+		const all = store.read(library, undefined);
+		const notify = await ready(all);
+		// Its reply brings the views it affects, read before the removal.
+		older.hold();
+		const renamed = store.write(renameBlind, { id: 'b1', title: 'Book 01b' });
+		await older.answered;
+		await store.write(remove, { id: 'b0' });
+		const shown: (string[] | undefined)[] = [];
+		notify.mockImplementation(() => shown.push(titles(all)));
+
+		older.release();
+		await renamed;
+		await quiet();
+		expect(titles(all)).toEqual(['Book 01b', 'Book 02', 'Book 03']);
+		expect(shown.flat()).not.toContain('Book 00');
+	});
+
+	it('keeps a removed record out of a view first read from its server render after the removal', async () => {
+		const server = libraryServer();
+		const rendered = createDataStore({ transport: server.transport });
+		await rendered.prefetch(library, undefined);
+		await rendered.prefetch(bookmarks, undefined);
+		const store = createDataStore({ transport: server.transport, seed: rendered.dehydrate() });
+		expect(titles(store.read(library, undefined))).toEqual(['Book 00', 'Book 01', 'Book 02']);
+		await store.write(remove, { id: 'b0' });
+		expect(titles(store.read(bookmarks, undefined))).toEqual(['Book 02', 'Book 04', 'Book 06']);
+	});
+
+	it("shows a record its own removal's reply still lists, and one added back later", async () => {
+		const server = libraryServer(2);
+		const archive = { ...remove, invalidates: ['archive'] };
+		const list = { ...library, tags: ['archive'] };
+		const store = createDataStore({
+			transport: async (request, signal) => {
+				const book = server.books.get('b0')!;
+				const reply = await server.transport(request, signal);
+				// This server keeps what it archives in the list.
+				if (request.kind !== 'write' || request.name !== archive.name) return reply;
+				const kept = { ...book, title: 'Archived' };
+				server.books.set('b0', kept);
+				return {
+					...reply,
+					refreshed: request.refresh!.map((item) => ({ ...item, value: [kept] })),
+				} as typeof reply;
+			},
+		});
+		const all = store.read(list, undefined);
+		await ready(all);
+		await store.write(archive, { id: 'b0' });
+		await vi.waitFor(() => expect(titles(all)).toEqual(['Archived']));
+
+		store.invalidate(['archive']);
+		await vi.waitFor(() => expect(titles(all)).toEqual(['Archived', 'Book 01']));
 	});
 
 	it('reloads a window once when edits leave it too few rows, then fills it', async () => {

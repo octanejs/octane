@@ -41,6 +41,7 @@ import {
 	addTodo,
 	createServer,
 	firstTodo,
+	holdOneReply,
 	removeTodo,
 	schema,
 	setDone,
@@ -999,6 +1000,53 @@ describe('octane/data owner and replicas', () => {
 		await loaded;
 		expect(first.store.read(search, input).getSnapshot().value).toBe(3);
 	});
+
+	it.each(['refresh', "write's reply"])(
+		'keeps a removed record out of every tab when a %s that read the view before the removal lands',
+		async (source) => {
+			const server = createServer();
+			server.rows.push(
+				{ id: 'b', title: 'Waves', done: false },
+				{ id: 'c', title: 'Yawl', done: false },
+			);
+			const older = holdOneReply(server.transport);
+			const [first, second] = tabs(older.transport, 2);
+			const lists = [first!, second!].map((store) => store.read(todoPages, undefined));
+			const views = await Promise.all(lists.map((list) => observed(list)));
+			server.rows[1]!.title = 'Wake';
+			older.hold();
+			const landing =
+				source === 'refresh' ? lists[0]!.refresh() : first!.write(setDone, { id: 'b', done: true });
+			await older.answered;
+
+			server.log.length = 0;
+			await second!.write(removeTodo, { id: 'a' });
+			const titles = () => views.map((view) => view().map((row) => row.title));
+			await vi.waitFor(() =>
+				expect(titles()).toEqual([
+					['Waves', 'Yawl'],
+					['Waves', 'Yawl'],
+				]),
+			);
+			const shown: string[] = [];
+			for (const [index, list] of lists.entries()) {
+				const stop = list.subscribe(() => shown.push(...titles()[index]!));
+				closers.unshift(stop);
+			}
+			older.release();
+			await landing;
+			// Both tabs take the rest of the older list.
+			await vi.waitFor(() =>
+				expect(titles()).toEqual([
+					['Wake', 'Yawl'],
+					['Wake', 'Yawl'],
+				]),
+			);
+			expect(shown).not.toContain('Tides');
+			await landed();
+			expect(server.log).toEqual(['remove']);
+		},
+	);
 
 	it.each([
 		['read', todos, 0],
