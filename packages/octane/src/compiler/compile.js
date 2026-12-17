@@ -22334,10 +22334,14 @@ export function collectDepPaths(expr, coarsenDepRoots, isModuleBound, methodDep,
 		!(ownArguments > 0 && node.name === 'arguments');
 	const deferredAmbient = (name) =>
 		(deferred > 0 || skipped > 0) && (isModuleBound === null || !isModuleBound(name));
-	// A callback in a Strong literal captures the ref object. Walk through
-	// .current to that object instead of sampling its contents during render.
+	// A callback captures the ref object, not its current contents. Use its
+	// function scope: deferred also includes conditional reads during render.
 	const memberRoot = (member) =>
-		literal && deferred && member?._octaneRefCurrent ? null : depPathRoot(member);
+		literal &&
+		member?._octaneRefCurrent &&
+		(lexical.nodeScopes.get(member) ?? lexical.rootScope).functionScope !== lexical.rootScope
+			? null
+			: depPathRoot(member);
 	const guarded = (node) => {
 		for (let guard = guards; guard !== null; guard = guard.parent) {
 			node = b.conditional(guard.test, node, b.void0);
