@@ -3,29 +3,39 @@ import { createStore, type Store } from 'octane/signals/client';
 import { createStore as createServerStore } from 'octane/signals/server';
 import { use as useServer } from 'octane/server';
 
-const serverSelected: string = useServer(createServerStore('A'));
+const serverStore = createServerStore('A');
+serverStore.set('B');
+const serverSelected: string = useServer(serverStore);
 const selected = createStore('A');
+selected.set('B');
+// @ts-expect-error A replacement does not take a completion callback.
+selected.set('C', () => {});
+// @ts-expect-error Stores replace their value; they do not accept state updaters.
+selected.set((value: string) => value + '!');
+// @ts-expect-error The old write method is no longer public.
 selected.update('B');
-// @ts-expect-error A plain store replaces its value, it does not accept state updaters.
-selected.update((value: string) => value + '!');
+// @ts-expect-error Stores no longer take a reducer.
+createStore(0, (value: number, delta: number) => value + delta);
 
-const counter = createStore(0, (value, action: { increment: number }) => value + action.increment);
-const typed: Store<number, { increment: number }> = counter;
+const counter: Store<number> = createStore(0);
 const total: number = use(counter);
-const serverTotal: number = useServer(typed);
-counter.update({ increment: 5 });
-// @ts-expect-error The action is distinct from the state.
-counter.update(2);
+const serverTotal: number = useServer(counter);
+counter.set(2);
+// @ts-expect-error The replacement must match the stored value.
+counter.set('2');
 // @ts-expect-error A store's state type survives use().
 const wrong: string = use(counter);
-// @ts-expect-error A store cannot be forged with a structurally similar update method.
-use({ update: (value: string) => {} });
+// @ts-expect-error A store cannot be forged with a structurally similar set method.
+use({ set: (value: string) => {} });
 
-const reader: Store<string, never> = createStore<'a' | 'b'>('a');
+const narrow = createStore<'a' | 'b'>('a');
+// @ts-expect-error Widening a writable store would allow invalid replacements.
+const writable: Store<string> = narrow;
+const reader: Store<string, never> = narrow;
 const widened: string = use(reader);
 // @ts-expect-error A read-only consumer cannot write a value.
-reader.update('other');
+reader.set('other');
 
 const greet = createStore<() => string>(() => 'hello');
 const message: string = use(greet)();
-greet.update(() => 'hi');
+greet.set(() => 'hi');

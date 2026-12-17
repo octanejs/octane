@@ -17,10 +17,10 @@ export function getStoreData<T>(value: unknown): StoreData<T> | undefined {
 	return stores.get(value as object) as StoreData<T> | undefined;
 }
 
-/** A shared value read with use(store). Only update is public. */
-export interface Store<T, A = T> {
+/** A shared value read with use(store). Use Store<T, never> for a read-only consumer. */
+export interface Store<T, Write extends T = T> {
 	readonly [STORE_VALUE]: T;
-	readonly update: (action: A) => void;
+	readonly set: (value: Write) => void;
 }
 
 /** Each renderer supplies its own transition entry without pulling DOM code into SSR. */
@@ -29,26 +29,21 @@ export function storeFactory(
 	transition: (run: () => void) => void,
 	enable?: () => void,
 ) {
-	function createStore<T>(initial: T): Store<T>;
-	function createStore<T, A>(initial: T, reducer: (value: T, action: A) => T): Store<T, A>;
-	function createStore<T, A>(initial: T, reducer?: (value: T, action: A) => T): Store<T, A> {
+	return function createStore<T>(initial: T): Store<T> {
 		markStoreHydrationUsed();
 		enable?.();
 		// A key enables staging, while a private scope keeps stores out of serialized seeds.
 		const value$ = scope(STORE_SCOPE).signal$('value', initial);
 		const store = {
-			update(action: A) {
-				// Keep writes in the same pending slot even inside flushSync. An urgent
-				// signal write would run the reducer against both versions.
+			set(next: T) {
+				// Even flushSync writes must replace the pending value in the same slot.
 				let failure: { cause: unknown } | undefined;
 				transition(() => {
 					try {
-						// Functions are replacement values too.
-						value$.set((previous) =>
-							reducer ? reducer(previous, action) : (action as unknown as T),
-						);
+						// Signals treat functions as updaters; stores keep them as values.
+						value$.set(typeof next === 'function' ? () => next : next);
 					} catch (cause) {
-						// Transitions report errors to the host. Dispatch errors belong to the caller.
+						// Transitions report errors to the host. Write errors belong to the caller.
 						failure = { cause };
 					}
 				});
@@ -56,7 +51,6 @@ export function storeFactory(
 			},
 		};
 		stores.set(store, { initial, value$, read: () => value$.get() });
-		return store as Store<T, A>;
-	}
-	return createStore;
+		return store as Store<T>;
+	};
 }

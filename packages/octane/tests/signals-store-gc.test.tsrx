@@ -20,7 +20,7 @@ async function holdTransition() {
 	onTestFinished(() => gate.resolve());
 	await act(() =>
 		startTransition(() => {
-			shared.update(1);
+			shared.set(1);
 			view.root.render(Peer, { pending: gate.promise });
 		}),
 	);
@@ -38,8 +38,8 @@ it('releases discarded unread stores while their shared transition is still susp
 				const fresh = createStore<object | null>(null);
 				const value = { i };
 				refs.push(new WeakRef(value));
-				fresh.update(value);
-				shared.update(i + 2);
+				fresh.set(value);
+				shared.set(i + 2);
 			}),
 		);
 	}
@@ -65,8 +65,8 @@ it.each(['before', 'after'])(
 			startTransition(() => {
 				const store = createStore(0);
 				if (when === 'before') subscribe(store);
-				store.update(1);
-				shared.update(2);
+				store.set(1);
+				shared.set(2);
 				if (when === 'after') subscribe(store);
 			}),
 		);
@@ -86,8 +86,8 @@ it('releases the last host subscription while the write is still pending', async
 			const stop = storeBinding(store).subscribe(() => {});
 			const value = {};
 			ref = new WeakRef(value);
-			store.update(value);
-			shared.update(2);
+			store.set(value);
+			shared.set(2);
 			stop();
 		}),
 	);
@@ -102,14 +102,14 @@ it('releases the previous value of a linked store after its last pending render 
 	let ref!: WeakRef<object>;
 	await act(() => {
 		const previous = { text: 'old' };
-		detail.update(previous);
+		detail.set(previous);
 		ref = new WeakRef(previous);
 	});
 	const { shared, gate, view } = await holdTransition();
 	await act(() =>
 		startTransition(() => {
-			detail.update({ text: 'new' });
-			shared.update(2);
+			detail.set({ text: 'new' });
+			shared.set(2);
 		}),
 	);
 	expect(view.container.textContent).toBe('ready');
@@ -143,7 +143,7 @@ it.each([false, true])(
 		const ref = await renderAndDispose();
 		await collectGarbage();
 		expect(ref.deref()).toBeUndefined();
-		await act(() => store.update(1));
+		await act(() => store.set(1));
 		expect(storeBinding(store).getSnapshot()).toBe(1);
 	},
 );
@@ -157,7 +157,7 @@ it('keeps a suspended first reader subscribed while its root is live', async () 
 	await act(() => startTransition(() => root.render(ReaderWithGate, { store, pending })));
 	expect(container.textContent).toBe('');
 	await collectGarbage();
-	await act(() => store.update(1));
+	await act(() => store.set(1));
 	expect(container.textContent).toBe('1');
 });
 
@@ -194,14 +194,14 @@ it.each([false, true])(
 		onTestFinished(view.unmount);
 		expect(view.container.textContent).toBe(peer ? 'ab' : 'b');
 		await act(() => {
-			peer?.update('a1');
-			removed!.update({ text: 'b1' });
+			peer?.set('a1');
+			removed!.set({ text: 'b1' });
 		});
 		expect(view.container.textContent).toBe(peer ? 'a1b1' : 'b1');
 		await act(() => {
 			const value = { text: 'b2' };
 			last = new WeakRef(value);
-			removed!.update(value);
+			removed!.set(value);
 		});
 		expect(view.container.textContent).toBe(peer ? 'a1b2' : 'b2');
 		view.click('button');
@@ -211,15 +211,15 @@ it.each([false, true])(
 		expect(last.deref()).toBeUndefined();
 		expect(view.container.textContent).toBe(peer ? 'a1' : '');
 		if (peer) {
-			await act(() => peer.update('a2'));
+			await act(() => peer.set('a2'));
 			expect(view.container.textContent).toBe('a2');
 		}
 	},
 );
 
-// Check the payload too: a detached update could retain the underlying signal.
+// Check the payload too: a detached setter could retain the underlying signal.
 it('releases a store updated after its owner unmounts without another commit', async () => {
-	let update: Store<{ n: number }>['update'] | undefined;
+	let set: Store<{ n: number }>['set'] | undefined;
 	let ref!: WeakRef<object>;
 	let last!: WeakRef<object>;
 	function Owner() @{
@@ -227,7 +227,7 @@ it('releases a store updated after its owner unmounts without another commit', a
 		const value = use(store);
 		useLayoutEffect(() => {
 			ref = new WeakRef(store);
-			update = store.update;
+			set = store.set;
 		}, []);
 		<output>{String(value.n)}</output>
 	}
@@ -240,10 +240,10 @@ it('releases a store updated after its owner unmounts without another commit', a
 		startTransition(() => {
 			const value = { n: 1 };
 			last = new WeakRef(value);
-			update!(value);
+			set!(value);
 		}),
 	);
-	update = undefined;
+	set = undefined;
 	await collectGarbage();
 	expect(ref.deref()).toBeUndefined();
 	expect(last.deref()).toBeUndefined();

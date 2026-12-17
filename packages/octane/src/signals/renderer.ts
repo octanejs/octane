@@ -45,7 +45,7 @@ const bindings = /* @__PURE__ */ new WeakMap<object, StoreBinding<unknown>>();
 
 /**
  * Read-only access to `store`, such as for React's `useSyncExternalStore`.
- * Writes still go through `store.update`. Every call for one store returns the
+ * Writes still go through `store.set`. Every call for one store returns the
  * same binding, so its subscribe function stays stable across host renders.
  */
 export function storeBinding<T>(store: Store<T, never>): StoreBinding<T> {

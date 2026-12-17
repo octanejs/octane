@@ -28,7 +28,7 @@ it.each([
 			const store = stores[name];
 			const count = use(store);
 			const [pending, start] = useTransition();
-			<button id={name} onClick={() => start(() => store.update(1))}>
+			<button id={name} onClick={() => start(() => store.set(1))}>
 				{pending ? 'Pending ' : ''}
 				<Value name={name} count={count} />
 			</button>
@@ -94,8 +94,8 @@ it.each(['A', 'C'] as const)(
 		}
 		const view = mount(App);
 		onTestFinished(view.unmount);
-		await act(() => startTransition(() => shared.update(1)));
-		await act(() => startTransition(() => independent.update(1)));
+		await act(() => startTransition(() => shared.set(1)));
+		await act(() => startTransition(() => independent.set(1)));
 		expect(view.container.textContent).toBe('A0B0C0');
 		await act(() => gates[first].resolve());
 		expect(view.container.textContent).toBe('A0B0C0');

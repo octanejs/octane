@@ -36,7 +36,7 @@ it('starts independent requests together and reuses them until a nested hook val
 	const id = fetchUser.mock.calls[0]![0];
 	expect(view.container.textContent).toBe(id + 'A');
 
-	await act(() => store.update('B'));
+	await act(() => store.set('B'));
 	expect(view.container.textContent).toBe(id + 'B');
 	expect(fetchUser).toHaveBeenCalledTimes(1);
 	expect(load.mock.calls).toEqual([

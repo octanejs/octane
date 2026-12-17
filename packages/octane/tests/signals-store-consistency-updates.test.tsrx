@@ -13,7 +13,7 @@ import {
 	useTransition,
 } from 'octane';
 import { createScope } from 'octane/signals';
-import { createStore, SignalWriteError, type Store } from 'octane/signals/client';
+import { createStore, type Store } from 'octane/signals/client';
 import { act, mount } from './_helpers';
 import { deferred } from './_fixtures/signals-async-controls.js';
 
@@ -62,8 +62,8 @@ it.each(['startTransition', 'useTransition', 'transition after implicit'])(
 		if (mode === 'useTransition') await act(() => root.render(Control, { ready }));
 		else start = startTransition;
 		await act(() => {
-			if (mode === 'transition after implicit') store.update(0);
-			start(() => store.update(2));
+			if (mode === 'transition after implicit') store.set(0);
+			start(() => store.set(2));
 			flushSync(() => root.render(Pair, { store, layouts }));
 		});
 		expect(layouts).toEqual(['1/1', '2/2']);
@@ -82,25 +82,11 @@ it('preserves explicit priority when a signal links the transition before its fi
 		startTransition(() => peer$.set(1));
 		startTransition(() => {
 			peer$.set(2);
-			store.update(2);
+			store.set(2);
 		});
 		flushSync(() => root.render(Pair, { store, layouts }));
 	});
 	expect(layouts).toEqual(['1/1', '2/2']);
-});
-
-it('keeps a standalone write implicit when its reducer catches a rejected nested write', async () => {
-	const other = createStore(0);
-	const store = createStore(0, (n, amount: number) => {
-		expect(() => other.update(amount)).toThrow(SignalWriteError);
-		return n + amount;
-	});
-	const layouts: string[] = [];
-	store.update(1);
-	const view = mount(Pair, { store, layouts });
-	onTestFinished(view.unmount);
-	await act(() => {});
-	expect(layouts).toEqual(['1/1']);
 });
 
 // Per ReactUseStoreConsistency-test.js:182,255.
@@ -114,7 +100,7 @@ it('waits for both actions even when the first write had no reader', async () =>
 		second.resolve();
 	});
 	startTransition(() => {
-		store.update(1);
+		store.set(1);
 		return first.promise;
 	});
 	const view = mount(Pair, { store, layouts });
@@ -122,7 +108,7 @@ it('waits for both actions even when the first write had no reader', async () =>
 	expect(view.container.textContent).toBe('0/0');
 	await act(() =>
 		startTransition(() => {
-			store.update(2);
+			store.set(2);
 			return second.promise;
 		}),
 	);
@@ -143,7 +129,7 @@ it.each(['before', 'after'])('a nested write %s await waits for the outer action
 	await act(() =>
 		startTransition(async () => {
 			if (when === 'after') await Promise.resolve();
-			startTransition(() => store.update(2));
+			startTransition(() => store.set(2));
 			await gate.promise;
 		}),
 	);
@@ -165,7 +151,7 @@ it.each(['throw', 'rejection'])(
 		});
 		await act(() =>
 			startTransition(() => {
-				store.update(2);
+				store.set(2);
 				if (failure === 'rejection') return Promise.reject(error);
 				throw error;
 			}),
@@ -178,7 +164,7 @@ it.each(['throw', 'rejection'])(
 );
 
 type Controls = {
-	set?: (value: number | ((n: number) => number)) => void;
+	set?: (value: number) => void;
 	block?: (value: number) => void;
 };
 
@@ -211,8 +197,6 @@ function Comparison({
 	<output>{text}</output>
 }
 
-const add = (n: number, delta: number) => n + delta;
-
 function mountComparison(store: Store<number>, latest?: Promise<void>) {
 	const controls: Controls = {};
 	const first = deferred<void>();
@@ -223,71 +207,62 @@ function mountComparison(store: Store<number>, latest?: Promise<void>) {
 }
 
 // Per ReactUseStoreConsistency-test.js:287,369,378,420,426.
-it.each([
-	['replacement', 'ordinary'],
-	['replacement', 'two waits'],
-	['reduction', 'two waits'],
-	['replacement', 'retry'],
-	['reduction', 'retry'],
-])('keeps a %s paired with state across suspended updates (%s)', async (kind, scenario) => {
-	const reduce = kind === 'reduction';
-	const store = reduce ? createStore(0, add) : createStore(0);
-	const latest = scenario === 'retry' ? deferred<void>() : null;
-	const { view, layouts, first, set, block } = mountComparison(store, latest?.promise);
-	const write = (n: number) => {
-		store.update(n);
-		set(reduce ? (previous) => previous + n : n);
-	};
-	if (scenario === 'two waits') await act(async () => startTransition(() => block(1)));
-	if (scenario !== 'ordinary') await act(async () => startTransition(() => write(1)));
-	expect(layouts).toEqual(['0/0']);
-	await act(async () => {
-		if (scenario === 'ordinary') write(1);
-		startTransition(() => {
-			write(reduce ? 10 : 11);
-			if (scenario === 'two waits') block(2);
+it.each(['ordinary', 'two waits', 'retry'])(
+	'keeps a replacement paired with state across suspended updates (%s)',
+	async (scenario) => {
+		const store = createStore(0);
+		const latest = scenario === 'retry' ? deferred<void>() : null;
+		const { view, layouts, first, set, block } = mountComparison(store, latest?.promise);
+		const write = (n: number) => {
+			store.set(n);
+			set(n);
+		};
+		if (scenario === 'two waits') await act(async () => startTransition(() => block(1)));
+		if (scenario !== 'ordinary') await act(async () => startTransition(() => write(1)));
+		expect(layouts).toEqual(['0/0']);
+		await act(async () => {
+			if (scenario === 'ordinary') write(1);
+			startTransition(() => {
+				write(11);
+				if (scenario === 'two waits') block(2);
+			});
 		});
-	});
-	if (latest) {
-		expect(layouts).toEqual(['0/0']);
-		await act(() => first.resolve());
-		expect(layouts).toEqual(['0/0']);
-		await act(() => latest.resolve());
-	}
-	expect(layouts).toEqual(['0/0', '11/11']);
-	expect(view.container.textContent).toBe('11/11');
-});
+		if (latest) {
+			expect(layouts).toEqual(['0/0']);
+			await act(() => first.resolve());
+			expect(layouts).toEqual(['0/0']);
+			await act(() => latest.resolve());
+		}
+		expect(layouts).toEqual(['0/0', '11/11']);
+		expect(view.container.textContent).toBe('11/11');
+	},
+);
 
 // Per ReactUseStoreConsistency-test.js:652,696.
-it.each(['replace', 'explicit', 'add'])(
+it.each(['implicit', 'flushSync then transition'])(
 	'keeps the suspended state update across later store writes (%s)',
 	async (mode) => {
-		const store =
-			mode === 'add'
-				? createStore(0, add)
-				: mode === 'explicit'
-					? createStore(0, (_: number, n: number) => n)
-					: createStore(0);
+		const store = createStore(0);
 		const { layouts, first, set } = mountComparison(store);
 		await act(() =>
 			startTransition(() => {
-				store.update(1);
+				store.set(1);
 				set(1);
 			}),
 		);
-		if (mode === 'add') await act(() => store.update(10));
+		if (mode === 'implicit') await act(() => store.set(11));
 		else {
-			await act(() => flushSync(() => store.update(2)));
-			await act(() => startTransition(() => store.update(3)));
+			await act(() => flushSync(() => store.set(2)));
+			await act(() => startTransition(() => store.set(3)));
 		}
 		expect(layouts).toEqual(['0/0']);
 		await act(() => first.resolve());
-		expect(layouts).toEqual(['0/0', mode === 'add' ? '11/1' : '3/1']);
+		expect(layouts).toEqual(['0/0', mode === 'implicit' ? '11/1' : '3/1']);
 	},
 );
 
 function OnRemoval({ store }: { store: Store<number> }) @{
-	useLayoutEffect(() => () => store.update(11), []);
+	useLayoutEffect(() => () => store.set(11), []);
 	<></>
 }
 
@@ -306,7 +281,7 @@ it('preserves the next write from a layout cleanup during commit', async () => {
 	const layouts: string[] = [];
 	const view = mount(Cleanup, { store, layouts });
 	onTestFinished(view.unmount);
-	await act(() => startTransition(() => store.update(1)));
+	await act(() => startTransition(() => store.set(1)));
 	expect(layouts).toEqual(['0/0', '1/1', '11/11']);
 });
 
@@ -328,7 +303,7 @@ it('reveals a replacement resource after the first hidden reader suspended', asy
 	const store = createStore(first.promise);
 	const view = mount(Hidden, { store, mode: 'hidden' as const });
 	onTestFinished(view.unmount);
-	await act(() => store.update(Promise.resolve('ready')));
+	await act(() => store.set(Promise.resolve('ready')));
 	view.update(Hidden, { store, mode: 'visible' as const });
 	await act(() => {});
 	expect(view.find('output').textContent).toBe('ready');
@@ -338,36 +313,23 @@ it('reveals a replacement resource after the first hidden reader suspended', asy
 
 // Per ReactUseStoreConsistency-test.js:48,245,250,556,600,605.
 // Suspend the first reader before its sibling instead of yielding the scheduler.
-it.each([
-	['implicit', 'replacement'],
-	['flushSync', 'replacement'],
-	['implicit', 'reduction'],
-	['flushSync', 'reduction'],
-])('%s %s supersedes an incomplete pair', async (mode, kind) => {
-	const reduce = kind === 'reduction';
+it.each(['implicit', 'flushSync'])('%s replacement supersedes an incomplete pair', async (mode) => {
 	const blocked = deferred<void>();
-	const reductions: number[] = [];
-	const store = reduce
-		? createStore(0, (n: number, v: number) => {
-				reductions.push(n + v);
-				return n + v;
-			})
-		: createStore(0);
+	const store = createStore(0);
 	const layouts: string[] = [];
 	const view = mount(Pair, { store, layouts, blocked: blocked.promise });
 	onTestFinished(view.unmount);
 	await act(() => {
-		store.update(1);
-		startTransition(() => store.update(reduce ? 9 : 10));
+		store.set(1);
+		startTransition(() => store.set(10));
 	});
 	expect(layouts).toEqual(['0/0']);
-	const write = () => store.update(reduce ? 1 : 11);
+	const write = () => store.set(11);
 	if (mode === 'flushSync') flushSync(write);
 	else await act(async () => write());
 	expect(layouts).toEqual(['0/0', '11/11']);
 	await act(() => blocked.resolve());
 	expect(view.container.textContent).toBe('11/11');
-	if (reduce) expect(reductions).toEqual([1, 10, 11]);
 });
 
 // Per ReactUseStoreConsistency-test.js:105,115,190. Urgent state commits
@@ -378,7 +340,7 @@ it.each(['ordinary', 'flushSync', 'state only'])(
 		const store = createStore(0);
 		const { view, layouts, first, set } = mountComparison(store);
 		const write = (n: number) => {
-			store.update(n);
+			store.set(n);
 			set(n);
 		};
 		await act(async () => startTransition(() => write(10)));
