@@ -226,10 +226,16 @@ describe('@octanejs/mcp-server helpers', () => {
 		for (const scope of ['application', 'library']) {
 			// Plain tsc skips .tsrx, so the plan names the typechecker that reads it.
 			expect(engineeringPlanFor({ scope }).gates.correctness.join('\n')).toContain(
-				"project's typecheck script, or tsrx-tsc",
+				"Typecheck with tsrx-tsc: the project's typecheck script when it runs tsrx-tsc",
 			);
-			expect(engineeringPlanFor({ scope }, true).gates.correctness.join('\n')).not.toContain(
-				'tsrx-tsc',
+			// Inside the monorepo, the validation commands typecheck every change.
+			const repoPlan = engineeringPlanFor(
+				{ scope, paths: ['packages/zustand/src/index.ts'] },
+				true,
+			);
+			expect(repoPlan.gates.correctness.join('\n')).not.toContain('tsrx-tsc');
+			expect(repoPlan.validationCommands).toContain(
+				'pnpm typecheck:files packages/zustand/src/index.ts',
 			);
 			const [gate] = engineeringPlanFor({ scope }).gates.handoff;
 			expect(gate).toContain("octane_doctor with scope 'changed'");

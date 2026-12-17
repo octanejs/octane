@@ -74,8 +74,8 @@ risk reporting. In repo mode, the response also includes validation commands for
 the supplied paths. A framework-core request outside repo mode returns a blocking
 condition directing the client to configure `OCTANE_REPO_ROOT`, because the
 required maintainer skills and repository validation are otherwise unavailable.
-Outside the monorepo, application and library plans typecheck with the project's
-`typecheck` script (`tsrx-tsc`) and hand off through `octane_doctor`.
+Outside the monorepo, application and library plans typecheck with `tsrx-tsc`
+and hand off through `octane_doctor`.
 
 ```json
 {
