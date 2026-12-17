@@ -201,6 +201,7 @@ import {
 	needsTypeScriptStatementLowering,
 } from './typescript-lowering.js';
 import { findPrivateCompiledContexts } from './private-context.js';
+import { attributeMember, collectPropSlots } from './prop-slots.js';
 import {
 	collectDescriptorChildrenBindings,
 	collectOctaneImportLocals,
@@ -12747,6 +12748,96 @@ export function compile(source, filename, options) {
 	return compileAuthored(source, filename, options, null);
 }
 
+/**
+ * Rewrite each prop slot to the prop it supplies, ahead of every lowering pass,
+ * so `<A a={x}><A.Input m={v} />…</A>` compiles exactly as
+ * `<A a={x} input={{ m: v }}>…</A>` on the client and the server. The prop comes
+ * last: a slot's attributes evaluate after its parent's, as authored.
+ */
+function lowerPropSlots(ast, filename, propSlotsForImport) {
+	const components = collectPropSlots(ast, propSlotsForImport);
+	if (components.size === 0) return ast;
+	const lexical = createLexicalAnalysis(ast);
+	const slotOf = (node) => {
+		const tag = node.type === 'JSXElement' ? node.openingElement.name : null;
+		if (tag?.type !== 'JSXMemberExpression') return null;
+		const owner = tag.object.name;
+		const prop = components.get(owner)?.get(tag.property.name);
+		if (
+			prop === undefined ||
+			templateReferenceBinding(tag.object, node, lexical)?.scope !== lexical.rootScope
+		)
+			return null;
+		return { owner, prop, tag: `<${owner}.${tag.property.name}>` };
+	};
+	const fail = (node, message) => {
+		throw sourceError('OCTANE_PROP_SLOT', { mapSourceName: filename }, node, message);
+	};
+	const propsObject = ({ children, openingElement }, { prop, tag }) => {
+		const child = children.find(
+			({ type, value, expression }) =>
+				(type !== 'JSXText' || /\S/.test(value)) && expression?.type !== 'JSXEmptyExpression',
+		);
+		if (child !== undefined)
+			fail(child, `${tag} supplies \`${prop}\` from its attributes, so it cannot have children.`);
+		return b.object(
+			openingElement.attributes.map((attribute) => {
+				if (attribute.name?.name === 'key')
+					fail(attribute, `${tag} is not rendered, so it cannot have a \`key\`. Key its parent.`);
+				return inheritOriginLoc(attributeMember(attribute), attribute);
+			}),
+		);
+	};
+	const visit = (node) => {
+		if (node.type !== 'JSXElement') return null;
+		const misplaced = slotOf(node);
+		if (misplaced !== null) {
+			const { owner, prop, tag } = misplaced;
+			fail(
+				node,
+				`${tag} supplies \`${prop}\`, so it must be a direct, unconditional child of <${owner}>. ` +
+					`Pass \`${prop}\` to <${owner}> to choose its value with an expression.`,
+			);
+		}
+		const { openingElement } = node;
+		if (!components.has(openingElement.name.name)) return null;
+		const filled = [];
+		const children = node.children.filter((child) => {
+			const slot = slotOf(child);
+			if (slot === null || slot.owner !== openingElement.name.name) return true;
+			if (
+				[...openingElement.attributes, ...filled].some(
+					(attribute) => attribute.name?.name === slot.prop,
+				)
+			)
+				fail(child, `${slot.tag} supplies \`${slot.prop}\`, which <${slot.owner}> already has.`);
+			filled.push(
+				inheritOriginLoc(
+					b.jsx_attribute(
+						b.jsx_id(slot.prop),
+						b.jsx_expression_container(propsObject(child, slot)),
+					),
+					child,
+				),
+			);
+			return false;
+		});
+		if (filled.length === 0) return null;
+		return mapAst(
+			{
+				...node,
+				children,
+				openingElement: {
+					...openingElement,
+					attributes: [...openingElement.attributes, ...filled],
+				},
+			},
+			visit,
+		);
+	};
+	return mapAst(ast, visit);
+}
+
 // A provider may describe an imported pure attribute factory's exact stable own
 // data fields. The import binding, not a spelling such as `stylex.attrs`, is authority.
 function markKnownAttributeSpreads(ast, contracts) {
@@ -13292,6 +13383,7 @@ function compileAuthored(source, filename, options, bundlerMetadata, analyzed = 
 			? assertStrongMode(analyzedAst, source, cleanFilename, options)
 			: analyzed.strong;
 	const strongModeEnabled = strongAnalysis?.enabled === true;
+	analyzedAst = lowerPropSlots(analyzedAst, cleanFilename, options?.propSlotsForImport);
 	analyzedAst = markKnownAttributeSpreads(analyzedAst, options?.knownAttributeSpreads);
 	if (analyzedAst.metadata?.octaneNativeAttributeProjection) {
 		options = { ...options, nativeReads: true };

@@ -40,6 +40,7 @@ const SHARED_PUBLIC_RUNTIME_EXPORTS = [
 	'preinitModule',
 	'preload',
 	'preloadModule',
+	'propSlot',
 	'readLayout',
 	'requestFormReset',
 	'setLayoutSnapshotTiming',

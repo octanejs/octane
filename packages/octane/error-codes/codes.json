@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "nextCode": 380,
+  "nextCode": 381,
   "codes": {
     "1": {
       "message": "Maximum update depth exceeded. Octane limits the number of nested updates to prevent infinite loops.",
@@ -2278,6 +2278,12 @@
     "379": {
       "message": "storeBinding requires a store from createStore.",
       "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "380": {
+      "message": "The prop slot for `%s` was rendered as a component. Octane compiles a prop slot into its parent's prop, so it never renders. Write it as a direct child of its parent, import the parent by name, and declare the slot on the parent with propSlot(Component, \"prop\").",
+      "argumentCount": 1,
       "runtime": ["client", "server"],
       "status": "active"
     }

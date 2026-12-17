@@ -1663,7 +1663,7 @@ export function App() @{ const live = Scene as unknown; <Canvas><Scene /></Canva
 	}, 30_000);
 
 	it.each(['client', 'server'] as const)(
-		'renders imported marked children through direct, named, and default re-exports in %s bundles',
+		'renders imported marked children and prop slots through re-exports in %s bundles',
 		async (environment) => {
 			rmSync(join(root, 'node_modules/octane'), { recursive: true, force: true });
 			symlinkSync(
@@ -1674,7 +1674,7 @@ export function App() @{ const live = Scene as unknown; <Canvas><Scene /></Canva
 			write(
 				root,
 				'src/Slot.tsrx',
-				`import { Children, cloneElement, descriptorChildren } from 'octane';
+				`import { Children, cloneElement, descriptorChildren, propSlot } from 'octane';
 
 function Slot(props: { children?: unknown }) {
 	return cloneElement(Children.only(props.children), { class: 'cloned' });
@@ -1683,6 +1683,9 @@ function Slot(props: { children?: unknown }) {
 export const Marked = descriptorChildren(Slot);
 export default descriptorChildren(Slot);
 export function Ordinary(props: { children?: unknown }) { return props.children; }
+
+function Item(props: { input: { message: string } }) @{ <i>{props.input.message as string}</i> }
+export const SlottedItem = Object.assign(Item, { Input: propSlot(Item, 'input') });
 `,
 			);
 			write(
@@ -1694,14 +1697,16 @@ export function Ordinary(props: { children?: unknown }) { return props.children;
 			write(
 				root,
 				'src/default-barrel.ts',
-				`import { Marked } from './Slot.tsrx'; export default Marked;\n`,
+				`import { Marked } from './Slot.tsrx'; export default Marked;
+export { SlottedItem as BarrelItem } from './Slot.tsrx';
+`,
 			);
 			write(
 				root,
 				'src/App.tsrx',
 				`import DefaultSlot, { Marked as DirectSlot } from './Slot.tsrx';
 import { BarrelSlot } from './barrel.ts';
-import BarrelDefault from './default-barrel.ts';
+import BarrelDefault, { BarrelItem } from './default-barrel.ts';
 
 export function App() @{
 	<main>
@@ -1709,12 +1714,13 @@ export function App() @{
 		<DefaultSlot><button>default</button></DefaultSlot>
 		<BarrelSlot><button>barrel</button></BarrelSlot>
 		<BarrelDefault><button>default barrel</button></BarrelDefault>
+		<BarrelItem><BarrelItem.Input message="slot" /></BarrelItem>
 	</main>
 }
 `,
 			);
 			const expected =
-				'<main><button class="cloned">direct</button><button class="cloned">default</button><button class="cloned">barrel</button><button class="cloned">default barrel</button></main>';
+				'<main><button class="cloned">direct</button><button class="cloned">default</button><button class="cloned">barrel</button><button class="cloned">default barrel</button><i>slot</i></main>';
 			const markedBarrel = `export { ChainedSlot as BarrelSlot } from './chain.ts';\n`;
 			const ordinaryBarrel = `export { Ordinary as BarrelSlot } from './Slot.tsrx';\n`;
 			write(

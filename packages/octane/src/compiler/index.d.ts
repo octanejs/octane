@@ -198,6 +198,11 @@ export interface CompileOptions {
 	/** Whether a lite import's module also published its body root as anchorless-safe. */
 	isAnchorlessComponentImport?: (request: string, imported: string) => boolean;
 	isDescriptorChildrenImport?: (request: string, imported: string) => boolean;
+	/** The prop each member of an imported component supplies (`propSlot`), by member name. */
+	propSlotsForImport?: (
+		request: string,
+		imported: string,
+	) => ReadonlyMap<string, string> | undefined;
 	/** Preserve the compiler's existing experimental integration options. */
 	[option: string]: unknown;
 }

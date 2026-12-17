@@ -228,6 +228,17 @@ export const COMPILER_DIAGNOSTICS = [
 		replacement:
 			'Evaluate the suspended expression into a variable before calling the hook method.',
 	},
+	{
+		code: 'OCTANE_PROP_SLOT',
+		section: 'components',
+		severity: 'error',
+		category: 'Bugs',
+		detects:
+			"A `propSlot` component that cannot compile to its parent's prop: it is not a direct, unconditional child of that parent, the parent already has the prop, or the slot has children or a `key`.",
+		replacement:
+			'Write the slot once as a direct child of its parent, with its value in attributes, or pass the prop itself.',
+		primitives: ['propSlot'],
+	},
 
 	// Hydration boundaries
 	{

@@ -42,6 +42,7 @@ import {
 	resolveRendererForFile,
 } from './renderers.js';
 import { findLeadingJsxImportSourcePragma } from './pragma.js';
+import { findPropSlotExports } from './prop-slots.js';
 import { normalizeUniversalRuntime } from './universal-runtime.js';
 import { formatCompileDiagnostic } from './native-change-diagnostics.js';
 import {
@@ -986,6 +987,30 @@ export function findDescriptorChildrenImports(source, id) {
 		}
 	}
 	return candidates;
+}
+
+/**
+ * How each component a module declares asks importers to compile the JSX inside
+ * it, by export name, and the re-exports a host follows to find the others.
+ */
+export function findComponentContracts(source, id) {
+	const contracts = new Map();
+	let ast;
+	try {
+		ast = parseModule(source, id);
+	} catch {
+		return { contracts, reexports: [] };
+	}
+	for (const [name, propSlots] of findPropSlotExports(ast))
+		contracts.set(name, { descriptorChildren: false, propSlots });
+	for (const name of findDescriptorChildrenExports(ast, id))
+		contracts.set(name, { propSlots: contracts.get(name)?.propSlots, descriptorChildren: true });
+	return {
+		contracts,
+		reexports: findDescriptorChildrenImports(ast, id).filter(
+			(candidate) => candidate.exported !== undefined,
+		),
+	};
 }
 
 class OctaneBundlerCompiler {
@@ -2129,6 +2154,9 @@ class OctaneBundlerCompiler {
 					: null),
 				...(typeof options.isDescriptorChildrenImport === 'function'
 					? { isDescriptorChildrenImport: options.isDescriptorChildrenImport }
+					: null),
+				...(typeof options.propSlotsForImport === 'function'
+					? { propSlotsForImport: options.propSlotsForImport }
 					: null),
 				...(collectCssModuleConstants
 					? {

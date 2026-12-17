@@ -42,6 +42,7 @@ import { collectDescriptorChildrenBindings, soleRenderPropChild } from './descri
 import { buildFatSegments, decodeSourceMappings } from './fat-segments.js';
 import { analyzeNativeChangeDiagnostics } from './native-change-diagnostics.js';
 import { PAGE_ONLY_GLOBALS } from './page-globals.js';
+import { attributeMember } from './prop-slots.js';
 import { isComponentTag } from './render-classification.js';
 import { analyzeStrongMode, withStrongDocs } from './strong-mode.js';
 import { analyzeNativeReadDiagnostics, nativeReadOptions } from './native-read-diagnostics.js';
@@ -260,6 +261,15 @@ function projectNativeDomReads(ast, contracts) {
  * `children: string`. A call keeps the template's narrowing, which a closure
  * would drop. Value-position JSX, a sole render-prop function child and
  * descriptor-children tags keep the authored children, as compile.js does.
+ *
+ * A child `<P.X m={v} />` of `<P a={x}>` may be a prop slot, whose attributes
+ * are one prop of `P`. Only the type of `P.X` tells, since it is usually
+ * imported, so print every such child so that a slot checks as that prop and an
+ * ordinary component checks as before (see PropSlotProps and propSlotProps):
+ *
+ *   <P a={x} {...propSlotProps(P.X)}><P.X m={v} octane-slot-of={{ a: x }} /></P>
+ *
+ * A second `<P.X>` gets no `octane-slot-of`, which a slot reports as missing.
  */
 function projectComponentChildren(ast, comments) {
 	// Universal renderers pass children as values. The content mapper supplies
@@ -283,9 +293,10 @@ function projectComponentChildren(ast, comments) {
 			: (node.type === 'JSXCodeBlock' && (key === 'body' || key === 'render')) ||
 				(node.type === 'BlockStatement' && key === 'body') ||
 				(node.type === 'SwitchCase' && key === 'consequent');
-	let helper = null;
-	const blockHelper = () => {
-		if (helper !== null) return helper;
+	const helpers = new Map();
+	const helperFor = (imported) => {
+		let helper = helpers.get(imported);
+		if (helper !== undefined) return helper;
 		const names = new Set();
 		const collect = (node) => {
 			if (!node || typeof node !== 'object') return;
@@ -293,9 +304,45 @@ function projectComponentChildren(ast, comments) {
 			for (const key in node) if (key !== 'metadata' && key !== 'loc') collect(node[key]);
 		};
 		collect(ast);
-		helper = '__octane_childrenBlock';
+		helper = `__octane_${imported}`;
 		while (names.has(helper)) helper += '_';
+		helpers.set(imported, helper);
 		return helper;
+	};
+	const projectMemberChildren = (node) => {
+		const { name: owner, attributes } = node.openingElement;
+		if (owner.type !== 'JSXIdentifier') return node;
+		const withAttribute = (element, attribute) => ({
+			...element,
+			openingElement: {
+				...element.openingElement,
+				attributes: [...element.openingElement.attributes, attribute],
+			},
+		});
+		const members = new Set();
+		const children = node.children.map((child) => {
+			const tag = child.openingElement?.name;
+			if (tag?.type !== 'JSXMemberExpression' || tag.object.name !== owner.name) return child;
+			if (members.has(tag.property.name)) return child;
+			members.add(tag.property.name);
+			// Without origins the copy maps nowhere, so its errors are not reported
+			// twice. JSX would lower twice and infers no type argument worth having.
+			const inferred = attributes.filter(
+				({ name, value, argument }) =>
+					!/^(?:key|ref|children)$|-/.test(name?.name) && !containsJsx(value ?? argument),
+			);
+			const slotOf = b.object(inferred.map((item) => cloneAstNode(attributeMember(item), false)));
+			return withAttribute(
+				child,
+				b.jsx_attribute(b.jsx_id('octane-slot-of'), b.jsx_expression_container(slotOf)),
+			);
+		});
+		if (members.size === 0) return node;
+		const tags = [...members].map((member) => b.member(b.id(owner.name), b.id(member)));
+		return withAttribute(
+			{ ...node, children },
+			b.jsx_spread_attribute(b.call(helperFor('propSlotProps'), ...tags)),
+		);
 	};
 	const walk = (node, template) => {
 		if (!node || typeof node !== 'object') return node;
@@ -321,7 +368,9 @@ function projectComponentChildren(ast, comments) {
 				result[key] = next;
 			}
 		}
-		if (!template || node.type !== 'JSXElement' || !isBlockChildren(result)) return result;
+		if (node.type !== 'JSXElement') return result;
+		result = projectMemberChildren(result);
+		if (!template || !isBlockChildren(result)) return result;
 		const fragment = b.jsx_fragment(result.children);
 		// Template children still lower their directives, as the parser marks them.
 		fragment.metadata.native_tsrx = true;
@@ -332,16 +381,24 @@ function projectComponentChildren(ast, comments) {
 				: [fragment];
 		return {
 			...result,
-			children: [b.jsx_expression_container(b.call(blockHelper(), ...args))],
+			children: [b.jsx_expression_container(b.call(helperFor('childrenBlock'), ...args))],
 		};
 	};
 	const projected = walk(ast, false);
-	return helper === null
+	return helpers.size === 0
 		? ast
 		: {
 				...projected,
-				body: [b.imports([['childrenBlock', helper]], 'octane/tsrx-boundary'), ...projected.body],
+				body: [b.imports([...helpers], 'octane/tsrx-boundary'), ...projected.body],
 			};
+}
+
+function containsJsx(node) {
+	if (!node || typeof node !== 'object') return false;
+	if (typeof node.type === 'string' && /^JSX(?!ExpressionContainer)/.test(node.type)) return true;
+	return Object.keys(node).some(
+		(key) => key !== 'metadata' && key !== 'loc' && containsJsx(node[key]),
+	);
 }
 
 // The type each block kind's boundary imports take, from the kind's own entry.

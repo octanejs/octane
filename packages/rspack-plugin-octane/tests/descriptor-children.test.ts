@@ -62,3 +62,31 @@ export function App() @{ <main><First /><Second /></main> }
 	expect(proof).toBeNull();
 	expect(new Set(dependencies)).toEqual(new Set([first, second]));
 });
+
+it('carries prop slots through a renaming re-export and watches both files', async () => {
+	const item = write(
+		'src/item.tsrx',
+		`import { propSlot } from 'octane';
+function Root(props) @{ <div /> }
+export const ActionItem = Object.assign(Root, { Input: propSlot(Root, 'input') });
+`,
+	);
+	const barrel = write('src/barrel.ts', `export { ActionItem as Item } from './item.tsrx';\n`);
+	const source = `import { Item } from './barrel.ts';
+export function App() @{ <Item><Item.Input message="a" /></Item> }
+`;
+	const importer = write('src/App.tsrx', source);
+	const dependencies: string[] = [];
+	const proof = await loadDescriptorChildrenImports(
+		{
+			getResolve: () => async (issuer: string, request: string) => resolve(issuer, request),
+			addDependency: (filename: string) => dependencies.push(filename),
+		},
+		source,
+		importer,
+	);
+	expect(proof?.propSlotsForImport('./barrel.ts', 'Item')).toEqual(new Map([['Input', 'input']]));
+	expect(proof?.isDescriptorChildrenImport('./barrel.ts', 'Item')).toBe(false);
+	expect(proof?.propSlotsForImport('./barrel.ts', 'Other')).toBeUndefined();
+	expect(new Set(dependencies)).toEqual(new Set([item, barrel]));
+});

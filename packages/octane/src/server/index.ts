@@ -172,6 +172,7 @@ export {
 	type Context,
 	type FormStatus,
 	descriptorChildren,
+	propSlot,
 	createElement,
 	tag,
 } from '../runtime.server.js';

@@ -395,6 +395,7 @@ export {
 	markSingleRoot,
 	markChildrenBlock,
 	descriptorChildren,
+	propSlot,
 	isChildrenBlock,
 	memoPublish,
 	memoPublishAlways,

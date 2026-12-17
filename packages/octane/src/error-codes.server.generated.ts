@@ -267,6 +267,7 @@ type ServerErrorArguments = {
 	377: [];
 	378: [unknown];
 	379: [];
+	380: [unknown];
 };
 
 export function formatServerError<Code extends keyof ServerErrorArguments>(
@@ -1103,6 +1104,11 @@ export function formatServerError<Code extends keyof ServerErrorArguments>(
 				);
 			case 379:
 				return formatDevErrorMessage('storeBinding requires a store from createStore.', args);
+			case 380:
+				return formatDevErrorMessage(
+					'The prop slot for `%s` was rendered as a component. Octane compiles a prop slot into its parent\'s prop, so it never renders. Write it as a direct child of its parent, import the parent by name, and declare the slot on the parent with propSlot(Component, "prop").',
+					args,
+				);
 			default:
 				return formatUnknownDevErrorMessage(code);
 		}
