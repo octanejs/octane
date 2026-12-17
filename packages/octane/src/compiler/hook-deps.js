@@ -102,6 +102,15 @@ const READING_METHODS = new Set([
 	'toSpliced',
 	'values',
 ]);
+// Built-in methods that run their callbacks before they return.
+const CALLING_METHODS = new Set([
+	...READING_METHODS,
+	'find',
+	'findIndex',
+	'findLast',
+	'findLastIndex',
+	'sort',
+]);
 // An unused result of one of these leaves the results it is made of unused too.
 const RESULT_WRAPPERS = new Set([
 	...TS_VALUE_WRAPPERS,
@@ -109,7 +118,6 @@ const RESULT_WRAPPERS = new Set([
 	'ChainExpression',
 	'ConditionalExpression',
 	'LogicalExpression',
-	'SequenceExpression',
 	'UnaryExpression',
 ]);
 
@@ -2901,12 +2909,16 @@ function collectChangedDeclarators(analysis) {
 	// Each changed local changed itself (`true`) or only in its parts (`false`).
 	let changed;
 	let changes;
+	// Each entered function was visited with its result used (`true`) or not.
 	let entered;
+	// Whether the function being visited has its result used.
+	let returned;
 	for (const [root, declarators] of values) {
 		sources = new Map();
 		changed = new Map();
 		changes = [];
-		entered = new Set([root]);
+		entered = new Map([[root, false]]);
+		returned = true;
 		visit(root.body, true);
 		for (const node of changes) change(node, true);
 		for (const [binding, decl] of declarators) if (changed.has(binding)) result.add(decl);
@@ -2949,12 +2961,21 @@ function collectChangedDeclarators(analysis) {
 		}
 	}
 
-	function enter(fn, argument, used) {
+	// `args` holds each argument and whether its parameter takes all of it. An
+	// unused call can change more than a used one, so it visits the body again.
+	function enter(fn, args, used) {
 		const scope = analysis.functionScopes.get(fn);
-		for (const [index, param] of fn.params.entries()) assign(param, ...argument(index), scope);
-		if (entered.has(fn)) return;
-		entered.add(fn);
+		for (const [index, param] of fn.params.entries()) {
+			if (param.type !== 'RestElement') assign(param, ...(args[index] ?? [null, true]), scope);
+			else for (const [value] of args.slice(index)) assign(param.argument, value, false, scope);
+		}
+		const seen = entered.get(fn);
+		if (seen === false || seen === used) return;
+		entered.set(fn, used);
+		const outer = returned;
+		returned = used;
 		visit(fn.body, used);
+		returned = outer;
 	}
 
 	function visit(node, used) {
@@ -2987,7 +3008,15 @@ function collectChangedDeclarators(analysis) {
 				break;
 			case 'UnaryExpression':
 				if (node.operator === 'delete') assign(node.argument, null, true);
+				else if (node.operator === 'void') used = false;
 				break;
+			case 'SequenceExpression':
+				for (const [index, expression] of node.expressions.entries())
+					visit(expression, used && index === node.expressions.length - 1);
+				return;
+			case 'ReturnStatement':
+				visit(node.argument, returned);
+				return;
 			case 'CallExpression':
 				visitCall(node, used);
 		}
@@ -3007,19 +3036,26 @@ function collectChangedDeclarators(analysis) {
 		const receiver = callee.type === 'MemberExpression' ? callee.object : null;
 		const method = receiver && (callee.property.value ?? callee.property.name);
 		const local = functionOf(callee);
-		if (local !== undefined) enter(local, (index) => [node.arguments[index], true], used);
+		if (local !== undefined)
+			enter(
+				local,
+				node.arguments.map((argument) => [argument, true]),
+				used,
+			);
 		else if (MUTATING_METHODS.has(method)) changes.push(receiver);
 		else if (method === 'assign') changes.push(node.arguments[0]);
 		else if (!used && !READING_METHODS.has(method) && !takesSnapshots(node))
 			changes.push(receiver, ...node.arguments);
-		if (!READING_METHODS.has(method) && analysis.trustedHookNames.get(node) !== 'useMemo') return;
+		if (!CALLING_METHODS.has(method) && analysis.trustedHookNames.get(node) !== 'useMemo') return;
 		const initial = method === 'reduce' || method === 'reduceRight' ? node.arguments[1] : undefined;
 		for (const argument of node.arguments) {
 			const callback = functionOf(argument);
 			if (callback !== undefined)
 				enter(
 					callback,
-					(index) => (index === 0 && initial ? [initial, true] : [node, false]),
+					callback.params.map((_, index) =>
+						index === 0 && initial ? [initial, true] : [node, false],
+					),
 					used,
 				);
 		}
@@ -3058,7 +3094,11 @@ function collectChangedDeclarators(analysis) {
 				const callee = unwrapValue(value.callee);
 				if (isHookCall(value, analysis)) return;
 				if (callee.type !== 'MemberExpression') changeAll(value.arguments, own);
-				else if (!READING_METHODS.has(callee.property.name)) change(callee.object, false);
+				else if (callee.property.name === 'assign') {
+					// The result is the target, which now holds its sources' parts.
+					change(value.arguments[0], own);
+					if (!own) changeAll(value.arguments.slice(1), false);
+				} else if (!READING_METHODS.has(callee.property.name)) change(callee.object, false);
 				else if (!own) changeAll([callee.object, ...value.arguments], false);
 				return;
 			}
@@ -3083,6 +3123,9 @@ function collectChangedDeclarators(analysis) {
 				return;
 			case 'ChainExpression':
 				change(value.expression, own);
+				return;
+			case 'SequenceExpression':
+				change(value.expressions.at(-1), own);
 				return;
 			case 'AssignmentExpression':
 				change(value.right, own);

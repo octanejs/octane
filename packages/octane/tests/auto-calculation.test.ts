@@ -330,6 +330,38 @@ export function App(props) ${returns ? '{' : '@{'}
 			'[...rows].join()',
 			'b,a,2',
 		],
+		['changes it before a comma', ROWS, `(addTo(rows, 'x'), rows.join())`, 'b,a,x'],
+		[
+			'changes it under void',
+			`${ROWS} const done = void addTo(rows, 'x');`,
+			'rows.join()',
+			'b,a,x',
+		],
+		['changes it through a comma', `${ROWS} (0, rows).push('x');`, 'rows.join()', 'b,a,x'],
+		[
+			'changes it through a rest parameter',
+			`${ROWS} const add = (...lists) => lists[0].push('x'); const size = add(rows);`,
+			'size + rows.join()',
+			'3b,a,x',
+		],
+		[
+			'changes it in a helper whose result it discards',
+			`${ROWS} function add(list) { return addTo(list, 'x'); } const none = add([]); add(rows);`,
+			'rows.join()',
+			'b,a,x',
+		],
+		[
+			'changes a part in a find callback',
+			PARTS,
+			`rows.find((row) => ++row.n).name + ${COUNTS}`,
+			'b1,0',
+		],
+		[
+			'changes a part of an assigned copy',
+			`${PARTS} const view = Object.assign([], rows); view[0].n++;`,
+			COUNTS,
+			'1,0',
+		],
 	])('rebuilds a value each render when setup %s', (_name, setup, out, expected) => {
 		for (const [directive, dev, returns] of modes) {
 			const r = renderBuilt(directive, dev, returns, setup, out);
