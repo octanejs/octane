@@ -198,14 +198,16 @@ export function createFormHandle<I, O>(
 		submit(source) {
 			if (retiring.aborted) return rejectSubmission(source, retiring.reason);
 			let form: HTMLFormElement | null = null;
-			let submitter: HTMLElement | null = null;
 			let data: FormData;
-			if (source instanceof FormData) data = source;
+			/** The fields without the submit button, which can leave the form or change while it saves. */
+			let filled: FormData;
+			if (source instanceof FormData) data = filled = source;
 			else {
 				source.preventDefault();
 				form = source.currentTarget as HTMLFormElement;
-				submitter = source.submitter ?? source.nativeEvent?.submitter ?? null;
+				const submitter = source.submitter ?? source.nativeEvent?.submitter ?? null;
 				data = new FormData(form, submitter);
+				filled = submitter ? new FormData(form) : data;
 			}
 			const id = ++latest;
 			const decoded = decodeForm(fields, data);
@@ -228,7 +230,7 @@ export function createFormHandle<I, O>(
 			return run(decoded.input).then((output) => {
 				if (!retiring.aborted && id === latest) {
 					set(IDLE);
-					if (form && sameEntries(new FormData(form, submitter), data)) form.reset();
+					if (form && sameEntries(new FormData(form), filled)) form.reset();
 				}
 				return output;
 			}, refuse);
