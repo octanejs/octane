@@ -126,6 +126,7 @@ export {
 	isValidElement,
 	isChildrenBlock,
 	descriptorChildren,
+	propSlot,
 	Children,
 	type ElementDescriptor,
 	type ComponentBody,

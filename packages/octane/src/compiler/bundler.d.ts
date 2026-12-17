@@ -102,6 +102,7 @@ export interface OctaneTransformOptions
 			| 'isStrongLiteComponentImport'
 			| 'isAnchorlessComponentImport'
 			| 'isDescriptorChildrenImport'
+			| 'propSlotsForImport'
 		> {
 	/** Rewrite server runtime requests (`octane` to `octane/server`) in the output. */
 	explicitRuntimeRequests?: boolean;
@@ -471,6 +472,35 @@ export function findDescriptorChildrenImports(
 	source: string | CompilerProgram,
 	id: string,
 ): { request: string; imported: string; local?: string; exported?: string }[];
+
+/** How a component asks importers to compile the JSX inside it. */
+export interface OctaneComponentContract {
+	/** Its children stay element descriptors (`descriptorChildren`). */
+	descriptorChildren: boolean;
+	/** The prop each member supplies (`propSlot`), by member name. */
+	propSlots?: ReadonlyMap<string, string>;
+}
+
+/** The contracts of the components a module declares, by export name, and its re-exports. */
+export function findComponentContracts(
+	source: string,
+	id: string,
+): {
+	contracts: Map<string, OctaneComponentContract>;
+	reexports: {
+		request: string;
+		imported: string;
+		exported?: string;
+		/** Members the module adds to the import; null replaces a slot with an ordinary one. */
+		propSlots?: ReadonlyMap<string, string | null>;
+	}[];
+};
+
+/** The contract of a re-export from its target's, which is null when it has none. */
+export function reexportedContract(
+	target: OctaneComponentContract | null,
+	reexport: { propSlots?: ReadonlyMap<string, string | null> },
+): OctaneComponentContract | null;
 
 export function isPlainCssModuleId(id: string): boolean;
 

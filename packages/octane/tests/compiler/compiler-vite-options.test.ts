@@ -810,6 +810,54 @@ export function App(props: { label: Label }) @{ <p>{props.label}</p> }`;
 		}
 	});
 
+	it('keeps the contract of an imported component that gains a prop slot', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'octane-prop-slots-'));
+		try {
+			writeFileSync(
+				join(root, 'item.tsrx'),
+				`import { descriptorChildren, propSlot } from 'octane';
+export const Item = descriptorChildren(Impl);
+Item.Input = propSlot(Item, 'input');
+`,
+			);
+			writeFileSync(
+				join(root, 'extended.ts'),
+				`import { propSlot } from 'octane';
+import { Item } from './item.tsrx';
+import { External } from 'external';
+Item.Extra = propSlot(Item, 'extra');
+export { Item };
+export const Packaged = Object.assign(External, { Extra: propSlot(External, 'extra') });
+`,
+			);
+			const plugin = octane({ hmr: false });
+			configure(plugin, 'build');
+			const { code } = await (plugin.transform as any).call(
+				{
+					resolve: async (request: string) =>
+						request.startsWith('.') ? { id: join(root, request) } : { id: request, external: true },
+				},
+				`import { Item, Packaged } from './extended.ts';
+export function App(props) @{
+	<main>
+		<Item><Item.Input a={props.a} /><Item.Extra b={props.b} /><button /></Item>
+		<Packaged><Packaged.Extra c={props.c} /><i /></Packaged>
+	</main>
+}
+`,
+				join(root, 'App.tsrx'),
+			);
+			expect(code).not.toMatch(/Item\.(?:Input|Extra)|Packaged\.Extra/);
+			expect(code).toMatch(/input['"]?: \{ a: props\.a \}/);
+			expect(code).toMatch(/extra['"]?: \{ b: props\.b \}/);
+			expect(code).toMatch(/extra['"]?: \{ c: props\.c \}/);
+			expect(isChildrenBlock(code, componentChildren(code, 'Item'))).toBe(false);
+			expect(isChildrenBlock(code, componentChildren(code, 'Packaged'))).toBe(true);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it('does not load descriptor metadata for unrelated value imports', async () => {
 		const plugin = octane({ hmr: false });
 		configure(plugin, 'build');

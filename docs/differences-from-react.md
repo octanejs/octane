@@ -952,6 +952,65 @@ For a function-as-child API that also accepts ordinary template children, use
 `typeof children === 'function' && !isChildrenBlock(children)` before invoking a
 render prop. A compiled children body must be rendered through Octane.
 
+### Prop slots
+
+`propSlot(Component, 'prop')` declares a member component whose attributes are
+one prop of its parent:
+
+```tsrx
+import { propSlot, type OctaneNode } from 'octane';
+
+interface Action<Input> {
+  run: (input: Input) => void;
+}
+
+function Root<Input>(props: {
+  action: Action<Input>;
+  input: Input;
+  children?: OctaneNode;
+}) @{
+  <button onClick={() => props.action.run(props.input)}>{props.children}</button>
+}
+
+const ActionItem = Object.assign(Root, { Input: propSlot(Root, 'input') });
+
+function React(props: { message: string; react: Action<{ message: string; emoji: string }> }) @{
+  <ActionItem action={props.react}>
+    <ActionItem.Input message={props.message} emoji="👍" />
+    <b>React</b>
+  </ActionItem>
+}
+```
+
+The call compiles as
+`<ActionItem action={props.react} input={{ message: props.message, emoji: '👍' }}>`
+with `<b>` as its only child. The slot never renders, and `children` does not
+contain it. In `.tsrx` files, TypeScript infers the prop's type from the
+parent's other attributes, then completes and checks the slot's own attributes
+against it.
+
+Only a declared slot compiles this way; any other member called `Input` stays an
+ordinary child. A declared slot must be one prop of its parent, so these are
+compile errors (`OCTANE_PROP_SLOT`):
+
+- a slot that is not a direct child of its parent, such as one inside `@if`,
+  `@for`, an expression, a fragment, or another component. Pass `input={…}` to
+  choose the value conditionally;
+- a second slot for the same prop, or the slot and the prop together;
+- children or a `key` on the slot.
+
+A spread on the parent may hold the same prop. The slot comes after it, so the
+slot's value wins.
+
+Declare the slot on a module-level component, with `Object.assign` as above or
+with `ActionItem.Input = propSlot(ActionItem, 'input')`, and write the prop name
+as a string literal. Import the component by name or as a default export: the
+Vite and Rspack plugins follow its named re-exports, and a module that adds
+members to an imported component keeps that component's slots. They do not follow
+a namespace import or `export *`. A slot that the compiler could not place throws
+when it renders. Because the slot is written as a child, the parent's props type
+needs `children`. Prop slots require the DOM renderer.
+
 ### Named render bodies
 
 In Strong-mode DOM templates, a block passed directly to a component prop is

@@ -733,6 +733,7 @@ Components, hooks, and context:
 - `OCTANE_HOOK_IN_LOOP`: Loop in the template with the keyed `@for` directive, where each item has its own hook state, or extract the loop body into a component.
 - `OCTANE_HOOK_DEPENDENCIES_UNINFERABLE`: Pass an explicit dependency array, or `null` to run on every render.
 - `OCTANE_HOOK_METHOD_SUSPENSION`: Evaluate the suspended expression into a variable before calling the hook method.
+- `OCTANE_PROP_SLOT`: Write the slot once as a direct child of its parent, with its value in attributes, or pass the prop itself.
 
 Hydration boundaries:
 

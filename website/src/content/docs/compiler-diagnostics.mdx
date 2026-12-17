@@ -217,6 +217,16 @@ An `await` or `yield` in the receiver or arguments of a hook method call.
 
 **Severity.** error. **Category.** Bugs.
 
+<h4 id="octane-prop-slot">
+	<code>OCTANE_PROP_SLOT</code>
+</h4>
+
+A `propSlot` component that cannot compile to its parent's prop: it is not a direct, unconditional child of that parent, the parent already has the prop, or the slot has children or a `key`.
+
+**Fix.** Write the slot once as a direct child of its parent, with its value in attributes, or pass the prop itself.
+
+**Severity.** error. **Category.** Bugs.
+
 <h3 id="diagnostics-hydration">Hydration boundaries</h3>
 
 <h4 id="octane-hydrate-direct-children">
