@@ -4145,6 +4145,425 @@ describe('octane/data in a SharedWorker', () => {
 		expect((await observed(offline.read(todos)))()[0]!.title).toBe('Tides');
 	});
 
+	describe('when the host disconnects a port', () => {
+		// A synchronous adapter lets the host report a loss between any two messages.
+		function tab(owner: DataOwner, account = 'ada') {
+			let receive!: Parameters<OwnerPort['addEventListener']>[1];
+			const postMessage = vi.fn<OwnerPort['postMessage']>();
+			const port: OwnerPort = {
+				postMessage,
+				addEventListener: (_, listener) => (receive = listener),
+			};
+			owner.connect(port);
+			const disconnect = () => owner.disconnect(port);
+			closers.push(disconnect);
+			const send = (data: unknown) => receive({ data });
+			const hello = () => send({ t: 'hello', account, identity: contractIdentity(contracts) });
+			hello();
+			return { send, hello, postMessage, disconnect };
+		}
+		const read = { t: 'request', id: 1, request: { kind: 'read', name: todos.name } };
+		const feed = { t: 'listen', id: 2, request: { name: todoChanges.name, cursor: null } };
+		const edit = (operationId: string) => ({
+			t: 'request',
+			id: 3,
+			request: { kind: 'write', name: addTodo.name, input: { title: operationId }, operationId },
+		});
+
+		it('keeps a shared read and feed until the last tab leaves, even if delivery closes a port', async () => {
+			let preview!: (value: unknown) => void;
+			const reply = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>((_, __, show) => {
+				preview = show!;
+				return reply.promise;
+			});
+			const listen = vi.fn<Listener>(async function* (_, signal) {
+				yield {};
+				await new Promise((resolve) => signal.addEventListener('abort', resolve));
+			});
+			const owner = createDataOwner({ transport, listen });
+			const first = tab(owner);
+			const peer = tab(owner);
+			for (const replica of [first, peer]) {
+				replica.send(read);
+				replica.send(feed);
+			}
+			await vi.waitFor(() =>
+				expect(first.postMessage).toHaveBeenCalledWith(expect.objectContaining({ t: 'frame' })),
+			);
+			first.postMessage.mockImplementationOnce(() => {
+				first.disconnect();
+				throw new Error('port closed');
+			});
+			preview([]);
+			expect(peer.postMessage).toHaveBeenCalledWith(
+				expect.objectContaining({ t: 'preview', value: [] }),
+			);
+			expect(transport).toHaveBeenCalledOnce();
+			expect(listen).toHaveBeenCalledOnce();
+			const signals = [transport.mock.calls[0]![1], listen.mock.calls[0]![1]];
+			expect(signals.map((signal) => signal.aborted)).toEqual([false, false]);
+			const next = tab(owner);
+			for (const signal of signals)
+				signal.addEventListener('abort', () => {
+					next.send(read);
+					next.send(feed);
+				});
+			peer.disconnect();
+			expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			expect(listen).toHaveBeenCalledTimes(2);
+			reply.resolve({ ok: true, value: [] });
+		});
+
+		it.each([true, 'explicit'] as const)(
+			'drops an unanswered receipt when its last queued reader leaves with fence %s',
+			async (fence) => {
+				const lookup = Promise.withResolvers<DataReply>();
+				const other = Promise.withResolvers<DataReply>();
+				const receipt = {
+					t: 'request',
+					id: 4,
+					receipt: true,
+					request: { kind: 'read', name: 'receipt', input: { operationId: 'one' } },
+				};
+				const applied = { ok: true, value: { applied: true } } as const;
+				const transport = vi
+					.fn<Transport>()
+					.mockReturnValueOnce(other.promise)
+					.mockReturnValueOnce(lookup.promise)
+					.mockResolvedValue(applied);
+				const owner = createDataOwner({ fence, transport });
+				if (fence === 'explicit') await owner.activate('ada');
+				const first = tab(owner);
+				const peer = tab(owner);
+				const leaving = tab(owner);
+				first.send(read);
+				first.send(receipt);
+				await vi.waitFor(() => {
+					expect(transport).toHaveBeenCalledTimes(2);
+					expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+				});
+				await vi.waitFor(() => expect(leaving.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+				leaving.send(receipt);
+				peer.send(read);
+				first.disconnect();
+				leaving.disconnect();
+				lookup.resolve({ ok: true, value: { applied: false } });
+				other.resolve({ ok: true, value: [] });
+				await vi.waitFor(() =>
+					expect(peer.postMessage).toHaveBeenCalledWith(
+						expect.objectContaining({ t: 'reply', id: 1 }),
+					),
+				);
+				peer.send(receipt);
+				await vi.waitFor(() =>
+					expect(peer.postMessage).toHaveBeenCalledWith(
+						expect.objectContaining({ t: 'reply', id: 4 }),
+					),
+				);
+				expect(peer.postMessage).toHaveBeenCalledWith(
+					expect.objectContaining({ t: 'reply', id: 4, reply: applied }),
+				);
+			},
+		);
+
+		it.each([true, 'explicit'] as const)(
+			'keeps a joining peer connecting until the first feed frame with fence %s',
+			async (fence) => {
+				const open = Promise.withResolvers<void>();
+				const listen = vi.fn<Listener>(async function* () {
+					await open.promise;
+					yield {};
+				});
+				const owner = createDataOwner({
+					fence,
+					listen,
+					transport: async () => ({ ok: true, value: [] }),
+				});
+				if (fence === 'explicit') await owner.activate('ada');
+				const first = tab(owner);
+				const peer = tab(owner);
+				first.send({ ...feed, request: { ...feed.request, cursor: 'next' } });
+				await vi.waitFor(() => {
+					expect(listen).toHaveBeenCalledOnce();
+					expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+				});
+				peer.send({ ...feed, request: { ...feed.request, cursor: 'old' } });
+				first.disconnect();
+				peer.send(read);
+				await vi.waitFor(() =>
+					expect(peer.postMessage).toHaveBeenCalledWith(expect.objectContaining({ t: 'reply' })),
+				);
+				open.resolve();
+				expect(peer.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ t: 'frame' }));
+				await vi.waitFor(() =>
+					expect(peer.postMessage).toHaveBeenCalledWith(
+						expect.objectContaining({ t: 'frame', frame: { cursor: 'next', gap: true } }),
+					),
+				);
+				expect(listen).toHaveBeenCalledOnce();
+			},
+		);
+
+		it.each([true, 'explicit'] as const)(
+			'reports frames missed by an admitted peer with fence %s',
+			async (fence) => {
+				let opened = false;
+				const advance = Promise.withResolvers<void>();
+				const owner = createDataOwner({
+					fence,
+					transport: async () => ({ ok: true, value: [] }),
+					async *listen(_, signal) {
+						const stop = new Promise((resolve) => signal.addEventListener('abort', resolve));
+						const reconnect = opened;
+						opened = true;
+						yield {};
+						if (reconnect) return void (await stop);
+						await advance.promise;
+						if (fence === true) {
+							yield { gap: true };
+							return;
+						}
+						yield { event: { id: 'next' } };
+						await stop;
+					},
+				});
+				if (fence === 'explicit') await owner.activate('ada');
+				const first = tab(owner);
+				const peer = tab(owner);
+				first.send(feed);
+				await vi.waitFor(() => {
+					expect(first.postMessage).toHaveBeenCalledWith(expect.objectContaining({ t: 'frame' }));
+					expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+				});
+				for (let i = 0; i < 12; i++) peer.send({ t: 'ping' });
+				peer.send(feed);
+				if (fence === 'explicit')
+					first.postMessage.mockImplementationOnce(() => queueMicrotask(first.disconnect));
+				else first.disconnect();
+				advance.resolve();
+				await vi.waitFor(() =>
+					expect(peer.postMessage).toHaveBeenCalledWith(
+						expect.objectContaining({ t: 'frame', frame: { gap: true } }),
+					),
+				);
+			},
+		);
+
+		it.each([true, 'explicit'] as const)(
+			'lets an admitted peer join a read and feed it already requested with fence %s',
+			async (fence) => {
+				const reply = Promise.withResolvers<DataReply>();
+				const transport = vi.fn<Transport>((_, __, preview) => {
+					preview!([]);
+					return reply.promise;
+				});
+				const listen = vi.fn<Listener>(async function* (_, signal) {
+					yield {};
+					await new Promise((resolve) => signal.addEventListener('abort', resolve));
+				});
+				const owner = createDataOwner({ fence, transport, listen });
+				if (fence === 'explicit') await owner.activate('ada');
+				const first = tab(owner);
+				const other = tab(owner);
+				other.send(read);
+				other.send(feed);
+				const leaving = tab(owner);
+				const peer = tab(owner);
+				first.send(read);
+				first.send(feed);
+				const frame = expect.objectContaining({ t: 'frame' });
+				await vi.waitFor(() => {
+					expect(other.postMessage).toHaveBeenCalledWith(frame);
+					expect(first.postMessage).toHaveBeenCalledWith(frame);
+					expect(leaving.postMessage).toHaveBeenCalledWith({ t: 'live' });
+					expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+				});
+
+				for (let i = 0; i < 5; i++) peer.send({ t: 'ping' });
+				leaving.send(read);
+				leaving.send(feed);
+				first.disconnect();
+				peer.send(read);
+				peer.send(feed);
+				leaving.disconnect();
+				other.send({ t: 'cancel', id: 1 });
+				other.send({ t: 'unlisten', id: 2 });
+
+				await vi.waitFor(() => expect(peer.postMessage).toHaveBeenCalledWith(frame));
+				expect(peer.postMessage).toHaveBeenCalledWith(
+					expect.objectContaining({ t: 'preview', value: [] }),
+				);
+				expect(transport).toHaveBeenCalledOnce();
+				expect(listen).toHaveBeenCalledOnce();
+				const signals = [transport.mock.calls[0]![1], listen.mock.calls[0]![1]];
+				expect(signals.map((signal) => signal.aborted)).toEqual([false, false]);
+				peer.disconnect();
+				expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+				reply.resolve({ ok: true, value: [] });
+			},
+		);
+
+		it('drops unsent reads and ignores late messages until a fresh port connects', async () => {
+			const transport = vi.fn(createServer().transport);
+			const owner = createDataOwner({ transport });
+			const first = tab(owner);
+			first.postMessage.mockClear();
+			first.send(read);
+			first.disconnect();
+			first.disconnect();
+			first.hello();
+			first.send(edit('late'));
+			const next = tab(owner);
+			next.send(edit('fresh'));
+			await vi.waitFor(() =>
+				expect(next.postMessage).toHaveBeenCalledWith(expect.objectContaining({ t: 'reply' })),
+			);
+			expect(transport.mock.calls.map(([request]) => request.operationId)).toEqual(['fresh']);
+			expect(first.postMessage).not.toHaveBeenCalled();
+			next.disconnect();
+		});
+
+		it('releases a silent tab’s pending read after its heartbeat stopped', async () => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+			try {
+				const reply = Promise.withResolvers<DataReply>();
+				const transport = vi.fn<Transport>(() => reply.promise);
+				const silent = tab(createDataOwner({ transport }));
+				silent.send(read);
+				await vi.advanceTimersByTimeAsync(20_000);
+				const signal = transport.mock.calls[0]![1];
+				expect(signal.aborted).toBe(false);
+				silent.disconnect();
+				expect(signal.aborted).toBe(true);
+				reply.resolve({ ok: true, value: [] });
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it.each([true, 'explicit'] as const)(
+			'keeps only authorized edits in order during admission with fence %s',
+			async (fence) => {
+				const server = createServer();
+				const listen = vi.fn(unsharedListener);
+				const owner = createDataOwner({ fence, transport: server.transport, listen });
+				if (fence === 'explicit') await owner.activate('ada');
+				const wrong = tab(owner, 'grace');
+				wrong.send(edit('wrong'));
+				wrong.disconnect();
+				const writer = tab(owner);
+				writer.send(edit('one'));
+				writer.send(read);
+				writer.send(feed);
+				writer.send(edit('two'));
+				// A second hello cannot change the sign-in for this port's edits.
+				writer.send({ t: 'hello', account: 'grace', identity: contractIdentity(contracts) });
+				writer.disconnect();
+				await vi.waitFor(() => expect(server.log).toEqual(['add one', 'add two']));
+				expect(listen).not.toHaveBeenCalled();
+				expect(wrong.postMessage).not.toHaveBeenCalled();
+				expect(writer.postMessage).not.toHaveBeenCalled();
+			},
+		);
+
+		it('lets a rejected port retry admission after activation without replaying its edit', async () => {
+			const server = createServer();
+			const owner = createDataOwner({ fence: 'explicit', transport: server.transport });
+			await owner.activate('grace');
+			const writer = tab(owner);
+			writer.send(edit('rejected'));
+			await vi.waitFor(() => expect(writer.postMessage).toHaveBeenCalledWith({ t: 'retired' }));
+
+			await owner.activate('ada');
+			writer.hello();
+			writer.send(edit('valid'));
+			await vi.waitFor(() => expect(server.log).toEqual(['add valid']));
+			expect(writer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+		});
+
+		it('does not authorize edits sent while signed out with a later sign-in', async () => {
+			const server = createServer();
+			const owner = createDataOwner({ fence: 'explicit', transport: server.transport });
+			await owner.activate('ada');
+			const old = tab(owner);
+			await vi.waitFor(() => expect(old.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+			await owner.activate(null);
+			old.hello();
+			old.send(edit('stale'));
+			old.disconnect();
+
+			await owner.activate('ada');
+			tab(owner).send(edit('current'));
+			await vi.waitFor(() => expect(server.log).toEqual(['add current']));
+		});
+
+		it('never sends a retired tab’s edit under the account that replaces it', async () => {
+			const server = createServer();
+			const owner = createDataOwner({ fence: true, transport: server.transport });
+			const ada = tab(owner);
+			await vi.waitFor(() => expect(ada.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+			ada.postMessage.mockImplementationOnce(() => {
+				// Another window joins the new account before the host reports Ada's loss.
+				tab(owner, 'grace');
+				ada.disconnect();
+			});
+			ada.send(edit('Ada'));
+			const grace = tab(owner, 'grace');
+			grace.send(edit('Grace'));
+			await vi.waitFor(() =>
+				expect(grace.postMessage).toHaveBeenCalledWith(expect.objectContaining({ t: 'reply' })),
+			);
+			expect(server.log).toEqual(['add Grace']);
+		});
+
+		it('keeps a save received before the port closed during admission', async () => {
+			const storage = memoryStorage();
+			const saved = vi.spyOn(storage, 'commit');
+			const persist = {
+				storage,
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+				budget: 4096,
+			};
+			const owner = createDataOwner({ fence: true, transport: unshared, persist: () => persist });
+			const writer = tab(owner);
+			writer.send({
+				t: 'persist',
+				id: 0,
+				op: 'save',
+				args: [
+					entryKey(todos.name, undefined),
+					{
+						read: { version: '1', expire: Infinity },
+						stored: { value: [], savedAt: Date.now(), stale: false, tags: [] },
+					},
+				],
+			});
+			writer.disconnect();
+			await vi.waitFor(() =>
+				expect(saved).toHaveBeenCalledWith(
+					expect.any(String),
+					[expect.objectContaining({ value: expect.any(String) })],
+					[],
+				),
+			);
+			expect(writer.postMessage).not.toHaveBeenCalled();
+		});
+
+		it('records a sign-out received before the port closed during admission', async () => {
+			const owner = createDataOwner({ fence: true, transport: unshared });
+			const leaving = tab(owner);
+			leaving.send({ t: 'retire' });
+			leaving.disconnect();
+			await vi.waitFor(async () =>
+				expect(await recordedAccount()).toEqual({ account: null, generation: 2 }),
+			);
+			expect(leaving.postMessage).not.toHaveBeenCalled();
+		});
+	});
+
 	function serveTabs(owner: DataOwner) {
 		const ports: MessagePort[] = [];
 		vi.stubGlobal(
