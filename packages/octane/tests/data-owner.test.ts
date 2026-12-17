@@ -107,6 +107,26 @@ const done = (list: () => TodoItem[]) => list()[0]!.done;
 const writeCount = (log: string[]) => log.filter((entry) => entry.startsWith('setDone')).length;
 
 describe('octane/data owner and replicas', () => {
+	// First, because it counts every timer: tabs that later tests leave without an owner keep
+	// asking to sign out.
+	it('disposes replicas locally and releases the owner’s last heartbeat without signing out peers', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			const server = createServer();
+			const [first, second] = tabs(server.transport, 2);
+			// MessageChannel delivery is independent of the fake host timers.
+			await new Promise((resolve) => setImmediate(resolve));
+			await new Promise((resolve) => setImmediate(resolve));
+			await first!.dispose();
+			expect(second!.retired).toBe(false);
+			await second!.dispose();
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	function signOutCache() {
 		const storage = memoryStorage();
 		return {
@@ -1849,24 +1869,6 @@ describe('octane/data owner and replicas', () => {
 			release();
 			await vi.waitFor(() => expect(handle.getSnapshot().value?.[0]!.title).toBe('Atoll'));
 		});
-	});
-
-	it('disposes replicas locally and releases the owner’s last heartbeat without signing out peers', async () => {
-		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-		try {
-			const server = createServer();
-			const [first, second] = tabs(server.transport, 2);
-			// MessageChannel delivery is independent of the fake host timers.
-			await new Promise((resolve) => setImmediate(resolve));
-			await new Promise((resolve) => setImmediate(resolve));
-			await first!.dispose();
-			expect(second!.retired).toBe(false);
-			await second!.dispose();
-			await new Promise((resolve) => setImmediate(resolve));
-			expect(vi.getTimerCount()).toBe(0);
-		} finally {
-			vi.useRealTimers();
-		}
 	});
 
 	it.each([
