@@ -8,6 +8,14 @@ import {
 	requestCache,
 	readRequest,
 } from './function-cache.js';
+import {
+	enableUniversalCache,
+	findPending,
+	installBrowserCaches,
+	pending,
+	readUniversalCache,
+	universalCacheScope,
+} from './universal-cache.js';
 import { atCommit } from './runtime/commit.js';
 import {
 	callCachedFunction,
@@ -34,7 +42,6 @@ import type {
 
 // Only a pending root or transition is visible to other renders. A committed
 // fallback and a hidden Activity keep their storage privately until reveal.
-const pending = new Map<object, Cache>();
 const scheduled = new WeakMap<RootRenderOwner, Cache>();
 const renders = new WeakMap<RootRenderTransaction | RootRenderTransaction[], Cache>();
 const held = new WeakMap<object, Cache>();
@@ -80,6 +87,9 @@ function releaseBoundary(boundary: object): void {
 }
 
 const driver = {
+	transition: () =>
+		ACTIVE_TRANSITION_ACTION_BATCH ? transitionCache(ACTIVE_TRANSITION_ACTION_BATCH) : undefined,
+	preload: () => (ACTIVE_TRANSITION_ACTION_BATCH ? undefined : preload),
 	schedule(owner: RootRenderOwner) {
 		const batch = transitionActionBatchForUpdate();
 		const storage = batch ? transitionCache(batch) : preload;
@@ -179,12 +189,7 @@ function read(fn: Fn, args: unknown[]): unknown {
 				}
 			}
 		}
-		if (!entry) {
-			for (const storage of pending.values()) {
-				entry = find(storage, fn, args);
-				if (entry) break;
-			}
-		}
+		entry ??= findPending(fn, args);
 		if (!entry) {
 			entry = compute(fn, args, callCachedFunction);
 			if (shared) lookup(shared, fn, args, true)!.entry = entry;
@@ -203,9 +208,12 @@ function read(fn: Fn, args: unknown[]): unknown {
 /** Share a result across pending client work and its Suspense retries. */
 export function cache<F extends (...args: never[]) => unknown>(fn: F): F {
 	installClientCache(driver);
+	enableUniversalCache();
+	if (typeof window !== 'undefined') installBrowserCaches(driver);
 	return ((...args: never[]) => {
-		const storage = requestCache(CURRENT_BLOCK === null);
+		const storage = requestCache(CURRENT_BLOCK === null && !universalCacheScope);
 		if (storage) return readRequest(storage, fn, args);
+		if (universalCacheScope) return readUniversalCache(fn, args);
 		return typeof window === 'undefined' ? fn.apply(null, args) : read(fn, args);
 	}) as F;
 }

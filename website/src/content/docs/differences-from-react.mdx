@@ -343,8 +343,9 @@ const thumbnailPromise = userPromise.then((user) => user.thumbnail());
 To share a result across components, wrap the loader once at module scope
 with `const getProduct = cache(loadProduct)`. Two components that call
 `use(getProduct(id))` with the same ID can then share one request, even
-across DOM roots in the same batch. On the server, each render gets its
-own cache. Neither case requires Server Components.
+across DOM roots in the same batch. Universal roots can share results in
+a transition and reuse them when Suspense retries. On the server, each
+render gets its own cache. None of these require Server Components.
 
 <h2 id="errors-and-server">Errors and server rendering</h2>
 

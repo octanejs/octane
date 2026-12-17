@@ -1,0 +1,186 @@
+// Behavioral ports from react/react#38698:
+// https://github.com/react/react/blob/e1dc39a000fdca480a56ed38ea9fbb25c1729037/packages/react-dom/src/__tests__/ReactDOMClientCache-test.js#L521-L575
+import { expect, it, onTestFinished } from 'vitest';
+import { cache, createRoot, startTransition, use } from 'octane';
+import {
+	createObjectContainer,
+	createObjectDriver,
+	createUniversalRoot,
+	startTransition as startUniversalTransition,
+	use as useUniversal,
+	type UniversalComponent,
+} from 'octane/universal';
+import { act, collectGarbage } from './_helpers';
+import { deferred } from './_fixtures/signals-async-controls.js';
+import {
+	Boundary,
+	Pair,
+	Value,
+	cache as objectCache,
+	cacheSignal,
+	type Props,
+} from './_fixtures/universal-cache.object.tsrx';
+
+function Text({ read, gate }: Props) {
+	const value = read();
+	if (gate) use(gate);
+	return value;
+}
+
+function objectView() {
+	const container = createObjectContainer();
+	const root = createUniversalRoot(container, createObjectDriver(), {
+		scheduleTask: queueMicrotask,
+	});
+	onTestFinished(() => root.unmount());
+	return {
+		unmount: () => root.unmount(),
+		render: (props: Props, component = Value) => {
+			root.render(component as unknown as UniversalComponent<Props>, props);
+		},
+		text: () => container.children.map((c) => c.props['title']).join('/'),
+	};
+}
+
+function domView() {
+	const div = document.createElement('div');
+	const root = createRoot(div);
+	onTestFinished(() => root.unmount());
+	return { render: (props: Props) => root.render(Text, props), text: () => div.textContent };
+}
+
+it('shares a transition preload across DOM and Universal renderers', async () => {
+	const roots = [domView(), objectView()];
+	let version = 0;
+	const read = cache(() => 'A' + ++version);
+	await act(() =>
+		startTransition(() => {
+			read();
+			for (const root of roots) root.render({ read });
+		}),
+	);
+	expect(roots.map((root) => root.text())).toEqual(['A1', 'A1']);
+	expect(version).toBe(1);
+});
+
+it.each([
+	['DOM', startTransition],
+	['Universal', startUniversalTransition],
+] as const)(
+	'isolates a %s transition in a Universal root from an urgent preload',
+	async (_, transition) => {
+		const host = objectView();
+		let version = 0;
+		const read = cache(() => 'A' + ++version);
+		expect(read()).toBe('A1');
+		await act(() => transition(() => host.render({ read })));
+		expect(host.text()).toBe('A2');
+	},
+);
+
+it.each([true, false])(
+	'keeps a DOM transition preload when a Universal root suspends before reading (boundary: %s)',
+	async (boundary) => {
+		const dom = domView();
+		const host = objectView();
+		const gate = deferred<void>();
+		let version = 0;
+		const read = cache(() => 'A' + ++version);
+		await act(() =>
+			startTransition(() => {
+				read();
+				host.render(
+					{
+						read: () => {
+							useUniversal(gate.promise);
+							return read();
+						},
+					},
+					boundary ? Boundary : Value,
+				);
+				dom.render({ read });
+			}),
+		);
+		expect([host.text(), dom.text()]).toEqual([boundary ? 'Loading' : '', 'A1']);
+		await act(() => gate.resolve());
+		expect([host.text(), dom.text()]).toEqual(['A1', 'A1']);
+	},
+);
+
+it.each(['DOM', 'Universal'])(
+	'reuses a preload supplied by pending work in the %s renderer',
+	async (origin) => {
+		const dom = domView();
+		const host = objectView();
+		const [source, target] = origin === 'DOM' ? [dom, host] : [host, dom];
+		const gate = new Promise<void>(() => {});
+		let version = 0;
+		const read = cache(() => 'A' + ++version);
+		await act(() => startTransition(() => source.render({ read, gate })));
+		expect(version).toBe(1);
+		let preload: string | undefined;
+		await act(() =>
+			startTransition(() => {
+				preload = read();
+				target.render({ read });
+			}),
+		);
+		expect([preload, target.text()]).toEqual(['A1', 'A1']);
+		expect(version).toBe(1);
+	},
+);
+
+it('releases a pending Universal result when its root unmounts', async () => {
+	const host = objectView();
+	let version = 0;
+	const read = cache(() => 'A' + ++version);
+	await act(() => startTransition(() => host.render({ read, gate: deferred<void>().promise })));
+	expect(version).toBe(1);
+	await act(() => host.unmount());
+	expect(read()).toBe('A2');
+});
+
+// ReactDOMClientCache-test.js: keep the shared request and cached function live.
+it.each([true, false])(
+	'releases unmounted results before a shared request settles (boundary: %s)',
+	async (boundary) => {
+		const host = objectView();
+		const live = objectView();
+		const gate = deferred<void>();
+		live.render({ read: () => 'ready', gate: gate.promise }, Boundary);
+		let version = 0;
+		const load = objectCache(() => ({ title: 'A' + ++version }));
+		let result!: WeakRef<{ title: string }>;
+		const read = () => {
+			result = new WeakRef(load());
+			return load().title;
+		};
+		host.render({ read, gate: gate.promise }, boundary ? Boundary : Value);
+		expect(host.text()).toBe(boundary ? 'Loading' : '');
+		expect(result.deref()?.title).toBe('A1');
+		host.unmount();
+		await collectGarbage();
+		const retained = result.deref() !== undefined;
+		expect(live.text()).toBe('Loading');
+		await act(() => gate.resolve());
+		expect(live.text()).toBe('ready');
+		expect(host.text()).toBe('');
+		expect(load().title).toBe('A2');
+		expect(retained).toBe(false);
+	},
+);
+
+// ReactClientCache-test.js: keep held work through the retry, not the next render.
+it('retries with the suspended value and lets siblings share a fresh result after reveal', async () => {
+	const host = objectView();
+	const gate = deferred<void>();
+	let version = 0;
+	const read = objectCache(() => 'A' + ++version);
+	host.render({ read, gate: gate.promise }, Boundary);
+	expect(host.text()).toBe('Loading');
+	await act(() => gate.resolve());
+	expect(host.text()).toBe('A1');
+	host.render({ read }, Pair);
+	expect(host.text()).toBe('A2/A2');
+	expect(cacheSignal()).toBeNull();
+});

@@ -31,6 +31,14 @@ import {
 	__profileTrackComponent,
 } from './profiling.js';
 import { getRendererHostFlusher } from './renderer-bridge.js';
+import {
+	cachedCallScope,
+	captureUniversalCache,
+	holdUniversalCache,
+	releaseUniversalCache,
+	setUniversalCacheScope,
+	universalCacheBatch,
+} from './universal-cache.js';
 import { createUniversalChildren } from './universal-children.js';
 import { resolveLazyDefaultProps } from './shared-value-helpers.js';
 import {
@@ -7136,6 +7144,9 @@ function collectSuspendedMemos(attempt: RenderAttempt): readonly SuspendedMemoEn
 }
 
 function currentAttempt(): RenderAttempt {
+	if (cachedCallScope && cachedCallScope === CURRENT_ATTEMPT?.replayEntries) {
+		throw new Error('Universal hooks cannot be used inside a cached function.');
+	}
 	if (CURRENT_ATTEMPT === null) {
 		throw new Error('Universal hooks may only run while a universal component is rendering.');
 	}
@@ -7275,6 +7286,7 @@ function tickUniversalTransitionCount(delta: number): void {
 function settleUniversalTransitionBatch(batch: UniversalTransitionBatch): void {
 	if (batch.settled) return;
 	batch.settled = true;
+	releaseUniversalCache(batch);
 	if (ACTIVE_UNIVERSAL_TRANSITION_BATCH === batch) ACTIVE_UNIVERSAL_TRANSITION_BATCH = null;
 	if (IN_FLIGHT_UNIVERSAL_TRANSITION_BATCH === batch) {
 		IN_FLIGHT_UNIVERSAL_TRANSITION_BATCH = null;
@@ -9320,6 +9332,8 @@ export function startTransition(fn: () => void | Promise<unknown>): void {
 	const batch = parentBatch ?? pendingBatch ?? createUniversalTransitionBatch();
 	const ownsBatch = parentBatch === null && pendingBatch === null;
 	batch.pendingSignals++;
+	const previousBatch = universalCacheBatch;
+	const previousCache = setUniversalCacheScope(batch, batch);
 	ACTIVE_UNIVERSAL_TRANSITION_BATCH = batch;
 	UNIVERSAL_TRANSITION_DEPTH++;
 	let result: void | Promise<unknown>;
@@ -9343,6 +9357,7 @@ export function startTransition(fn: () => void | Promise<unknown>): void {
 		}
 		throw error;
 	} finally {
+		setUniversalCacheScope(previousCache, previousBatch);
 		ACTIVE_UNIVERSAL_TRANSITION_BATCH = previous;
 		UNIVERSAL_TRANSITION_DEPTH--;
 	}
@@ -11417,6 +11432,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		schedule: boolean,
 		preserveTransitions = false,
 	): void {
+		releaseUniversalCache(attempt.replayEntries, schedule);
 		if (schedule && this.urgentBoundarySuspension === attempt) {
 			this.urgentBoundarySuspension = null;
 		}
@@ -11668,6 +11684,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
 		CURRENT_UNIVERSAL_WARM = null;
 		CURRENT_UNIVERSAL_WARM_CLAIMS = null;
+		const previousBatch = universalCacheBatch;
+		const previousCache = setUniversalCacheScope(attempt.replayEntries);
 		CURRENT_ATTEMPT = attempt;
 		CURRENT_OWNER = owner;
 		let nodes: BlueprintNode[];
@@ -11697,6 +11715,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			ACTIVE_UNIVERSAL_WARM_PLANS.push(...previousWarmPlans);
 			CURRENT_UNIVERSAL_WARM = previousWarm;
 			CURRENT_UNIVERSAL_WARM_CLAIMS = previousWarmClaims;
+			setUniversalCacheScope(previousCache, previousBatch);
 			CURRENT_ATTEMPT = previousAttempt;
 			CURRENT_OWNER = previousOwner;
 		}
@@ -12148,11 +12167,19 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
 		CURRENT_UNIVERSAL_WARM = null;
 		CURRENT_UNIVERSAL_WARM_CLAIMS = null;
+		const previousBatch = universalCacheBatch;
+		const previousCache = setUniversalCacheScope(
+			attempt.replayEntries,
+			ACTIVE_UNIVERSAL_TRANSITION_BATCH ??
+				(attempt.transitionBatches.size ? attempt.transitionBatches.values().next().value : null),
+		);
 		CURRENT_ATTEMPT = attempt;
 		CURRENT_OWNER = attempt.owner;
 		UNIVERSAL_SLICE = slice;
 		try {
-			return run();
+			const result = run();
+			if (attempt.retryThenables.size) captureUniversalCache(attempt.replayEntries);
+			return result;
 		} catch (thrown) {
 			const error = firstUniversalSliceError(slice, 0, thrown);
 			// Replay ordinals count only drafted children, so an attempt that adopted
@@ -12161,6 +12188,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			const suspendedMemos = attempt.retainedCount !== 0 ? [] : collectSuspendedMemos(attempt);
 			this.discardDraftOwners(attempt.owners);
 			if (error instanceof UniversalSuspense) {
+				holdUniversalCache(attempt.replayEntries, suspendedMemos, true);
 				return this.suspend(
 					error.thenable,
 					component,
@@ -12178,6 +12206,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			ACTIVE_UNIVERSAL_WARM_PLANS.push(...previousWarmPlans);
 			CURRENT_UNIVERSAL_WARM = previousWarm;
 			CURRENT_UNIVERSAL_WARM_CLAIMS = previousWarmClaims;
+			setUniversalCacheScope(previousCache, previousBatch);
 			CURRENT_ATTEMPT = previousAttempt;
 			CURRENT_OWNER = previousOwner;
 			UNIVERSAL_SLICE = previousSlice;
@@ -14212,6 +14241,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		);
 		const retryThenables = [...attempt.retryThenables];
 		const retryMemos = retryThenables.length === 0 ? ([] as const) : collectSuspendedMemos(attempt);
+		if (retryThenables.length) holdUniversalCache(attempt.replayEntries, retryMemos, false);
 
 		const refDetaches: {
 			record: LogicalRecord;
