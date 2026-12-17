@@ -246,7 +246,7 @@ export function areaForPath(path) {
 	return 'repo-tooling';
 }
 
-export function validationFor(paths, taskKind) {
+export function validationFor(paths, taskKind, exists = () => true) {
 	const areas = new Set(paths.map(areaForPath));
 	const commands = new Set();
 
@@ -325,8 +325,12 @@ export function validationFor(paths, taskKind) {
 	if (taskKind === 'api' || taskKind === 'core' || taskKind === 'package')
 		commands.add('pnpm typecheck');
 	// Every change typechecks: in full where the area or task needs it, else the
-	// working tree's changed files, a selection that leaves out deleted ones.
-	if (!commands.has('pnpm typecheck')) commands.add('pnpm typecheck:files');
+	// named paths, which covers committed and untracked files too. The script
+	// rejects a path that no longer exists, so deleted ones are left out; with
+	// none left it checks the working tree's changed files.
+	if (!commands.has('pnpm typecheck')) {
+		commands.add(['pnpm typecheck:files', ...paths.filter(exists)].join(' '));
+	}
 	commands.add('pnpm format:check');
 
 	return [...commands];
@@ -785,7 +789,15 @@ function registerRepoTools(server, repoRoot) {
 		},
 		async ({ paths, taskKind }) => {
 			return text(
-				JSON.stringify({ repoRoot, taskKind, commands: validationFor(paths, taskKind) }, null, 2),
+				JSON.stringify(
+					{
+						repoRoot,
+						taskKind,
+						commands: validationFor(paths, taskKind, (path) => existsSync(resolve(repoRoot, path))),
+					},
+					null,
+					2,
+				),
 			);
 		},
 	);

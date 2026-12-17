@@ -98,6 +98,33 @@ describe('@octanejs/mcp-server helpers', () => {
 		expect(commands).toContain('pnpm typecheck');
 	});
 
+	it('typechecks the finished change by path, leaving out paths it deleted', async () => {
+		const server = createServer({ repoRoot: resolve(PACKAGE_ROOT, '../..') });
+		const client = new Client({ name: 'octane-mcp-test', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		try {
+			await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+			const result = await client.callTool({
+				name: 'octane_validate_plan',
+				arguments: {
+					paths: [
+						'packages/zustand/src/index.ts',
+						'packages/zustand/src/deleted-in-this-change.ts',
+					],
+					taskKind: 'feature',
+				},
+			});
+			// typecheck:files rejects a path that does not exist, so naming the
+			// deleted one would fail the run before it checked anything.
+			expect(JSON.parse(result.content[0].text).commands).toContain(
+				'pnpm typecheck:files packages/zustand/src/index.ts',
+			);
+		} finally {
+			await client.close();
+			await server.close();
+		}
+	});
+
 	it('keeps the benchmark suite list in sync with the unified runner manifest', async () => {
 		// BENCHMARK_SUITES is hand-maintained in index.js; the runner manifest in
 		// benchmarks/bench.mjs is the source of truth. --list prints one suite
@@ -234,7 +261,9 @@ describe('@octanejs/mcp-server helpers', () => {
 				true,
 			);
 			expect(repoPlan.gates.correctness.join('\n')).not.toContain('tsrx-tsc');
-			expect(repoPlan.validationCommands).toContain('pnpm typecheck:files');
+			expect(repoPlan.validationCommands).toContain(
+				'pnpm typecheck:files packages/zustand/src/index.ts',
+			);
 			const [gate] = engineeringPlanFor({ scope }).gates.handoff;
 			expect(gate).toContain("octane_doctor with scope 'changed'");
 			// The skill's stop condition: Strong findings are advisories, and the
