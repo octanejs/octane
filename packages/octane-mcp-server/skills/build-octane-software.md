@@ -57,6 +57,10 @@ details but do not replace these gates.
   accessibility state, errors, loading, cleanup, and hydration when used.
 - Include empty, loading, error, repeated-interaction, and large-data cases that
   can expose stale state, duplicate work, or unbounded retention.
+- Typecheck with the project's `typecheck` script, which runs `tsrx-tsc`
+  (`octane init` scaffolds `tsrx-tsc --noEmit -p tsconfig.json`). Plain `tsc`
+  cannot read `.tsrx`: it reports `.tsrx` imports as missing modules
+  (TS2307) and checks none of their types.
 - Use a production build for final validation. Measure the important user journey
   before and after performance-sensitive changes under comparable conditions.
 - For streamed interactions, measure input, request dispatch, first content read,

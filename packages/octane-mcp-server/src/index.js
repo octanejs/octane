@@ -383,8 +383,11 @@ export function engineeringPlanFor(input, repoMode = false) {
 	if (scope === 'framework-core' && repoMode) {
 		plan.requiredSkills.push('octane-core-extend', 'performance-audit');
 	}
-	// Inside the monorepo, validationCommands own the handoff instead.
+	// Inside the monorepo, validationCommands own type-checking and the handoff instead.
 	if (scope !== 'framework-core' && !repoMode) {
+		plan.gates.correctness.push(
+			"Typecheck with the project's typecheck script, or tsrx-tsc --noEmit -p tsconfig.json from @tsrx/typescript-plugin when it has none. Plain tsc cannot read .tsrx: it reports .tsrx imports as missing modules (TS2307) and checks none of their types.",
+		);
 		plan.gates.handoff.unshift(
 			"Call octane_doctor with scope 'changed' and fix the findings the change introduced, advisories included, until it introduces no error or warning and scope.difference is not negative; a null difference means there was nothing to compare, so the findings alone decide; the octane-doctor skill explains its report.",
 		);

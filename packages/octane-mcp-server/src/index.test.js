@@ -222,8 +222,15 @@ describe('@octanejs/mcp-server helpers', () => {
 		expect(applicationPlan.requiredSkills).not.toContain('react-library-port');
 	});
 
-	it('hands application and library work in a project off through doctor', () => {
+	it('checks application and library work in a project with tsrx-tsc and doctor', () => {
 		for (const scope of ['application', 'library']) {
+			// Plain tsc skips .tsrx, so the plan names the typechecker that reads it.
+			expect(engineeringPlanFor({ scope }).gates.correctness.join('\n')).toContain(
+				"project's typecheck script, or tsrx-tsc",
+			);
+			expect(engineeringPlanFor({ scope }, true).gates.correctness.join('\n')).not.toContain(
+				'tsrx-tsc',
+			);
 			const [gate] = engineeringPlanFor({ scope }).gates.handoff;
 			expect(gate).toContain("octane_doctor with scope 'changed'");
 			// The skill's stop condition: Strong findings are advisories, and the
