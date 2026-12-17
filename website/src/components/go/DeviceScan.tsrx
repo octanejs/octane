@@ -30,8 +30,11 @@ export function DeviceScan(props: DeviceScanProps) @{
 	const target = props.url + '?fullscreen=true';
 
 	useEffect(() => {
+		// Vite needs this guard to exclude qrcode's Node dependencies.
+		// Their require shim breaks startup on Cloudflare Workers.
+		if (import.meta.env.SSR) return;
+
 		let live = true;
-		// The encoder is a page-weight cost only readers who open this tab pay.
 		import('qrcode')
 			.then((qrcode) =>
 				qrcode.default.toString(target, {
