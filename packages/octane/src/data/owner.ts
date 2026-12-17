@@ -1052,10 +1052,11 @@ export function createDataOwner(options: {
 			if (serving !== grant) return;
 			transport(payload, new AbortController().signal).then(
 				async (raw) => {
+					// Before the reply is validated: a read that starts meanwhile already includes the write.
+					const at = tick();
 					const reply = await checkWrite(payload.name, raw);
 					if (serving !== grant) return;
 					if (reply.ok) reading.clear();
-					const at = tick();
 					const checked = validated.has(reply);
 					post(from, { t: 'reply', id, reply, at, validated: checked });
 					if (serving === grant) others(from, { t: 'outcome', op, reply, at, validated: checked });

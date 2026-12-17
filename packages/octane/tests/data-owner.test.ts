@@ -1129,6 +1129,22 @@ describe('octane/data owner and replicas', () => {
 			invalidates: ['count'],
 		});
 
+		/** A write whose reply, where it is 1, validates once `checked` resolves. */
+		const adding = (checked: Promise<void>) =>
+			write({
+				name: 'add',
+				input: schema<number>(Number.isInteger),
+				output: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						validate: (value) =>
+							value === 1 ? checked.then(() => ({ value })) : { value: value as number },
+					},
+				},
+				invalidates: ['count'],
+			});
+
 		/** A server whose reads answer, with what they found, only once released by name. */
 		function heldServer(lost = false) {
 			let done = false;
@@ -1158,7 +1174,7 @@ describe('octane/data owner and replicas', () => {
 		}
 
 		/** A tab that can stop hearing its owner, as a page in a long task does. */
-		function busyTab(owner: DataOwner, options: { persist?: PersistOptions; seed?: string } = {}) {
+		function busyTab(owner: DataOwner, options: Partial<Parameters<typeof createReplica>[1]> = {}) {
 			const { port1, port2 } = new MessageChannel();
 			const unheard: Array<() => void> = [];
 			let busy = false;
@@ -1257,25 +1273,33 @@ describe('octane/data owner and replicas', () => {
 			},
 		);
 
+		it('is shown another tab’s read that started while the owner validated the write’s reply', async () => {
+			const slow = Promise.withResolvers<void>();
+			const add = adding(slow.promise);
+			const shared = { contracts: [count, add] };
+			const server = heldServer();
+			const owner = createDataOwner({ transport: server.transport, ...shared });
+			const [other, tab] = [busyTab(owner, shared), busyTab(owner, shared)];
+			const edit = tab.store.write(add, 1);
+			await landed();
+			void other.store.prefetch(count, undefined);
+			await vi.waitFor(() => expect(server.held).toHaveLength(1));
+			other.stopListening();
+			slow.resolve();
+			await edit;
+
+			const shown = open(tab.store, count);
+			await server.answer(count);
+			await vi.waitFor(() => expect(shown.getSnapshot()).toMatchObject({ value: 1, stale: false }));
+		});
+
 		it('is not shown what an older request read before its newest write, when an earlier one is confirmed last', async () => {
 			const slow = Promise.withResolvers<void>();
-			const add = write({
-				name: 'add',
-				input: schema<number>(Number.isInteger),
-				// The validator of the first write's reply is still running when the second's reply comes.
-				output: {
-					'~standard': {
-						version: 1,
-						vendor: 'test',
-						validate: (value) =>
-							value === 1 ? slow.promise.then(() => ({ value })) : { value: value as number },
-					},
-				},
-				invalidates: ['count'],
-			});
+			const add = adding(slow.promise);
 			const server = heldServer();
 			const owner = createDataOwner({ transport: server.transport });
 			const [other, tab] = [busyTab(owner), busyTab(owner)];
+			// Its reply is still being validated when the second's comes.
 			const first = tab.store.write(add, 1);
 			await landed();
 			const asked: Read<any, any>[] = [count, notes];
