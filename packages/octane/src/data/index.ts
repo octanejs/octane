@@ -25,6 +25,7 @@ export { pages } from './pages.js';
 export { autoBudget, indexedDBStorage, memoryStorage } from './persist.js';
 export type { DeviceHints, PersistentStorage, PersistOptions, StoredMeta } from './persist.js';
 export type {
+	AccountGrant,
 	DataReply,
 	DataRequest,
 	Entity,

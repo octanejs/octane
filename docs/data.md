@@ -256,6 +256,7 @@ type Transport = (
 	request: DataRequest,
 	signal: AbortSignal,
 	preview?: (value: unknown) => void,
+	accountGrant?: AccountGrant,
 ) => Promise<DataReply>;
 ```
 
@@ -268,7 +269,7 @@ write may ask for at most eight reads back; the rest reload on their own.
 `httpTransport` rejects any response that is not a reply, such as a proxy's
 error page.
 
-Feeds use a `Listener`, `(request: { name, params, cursor }, signal) =>
+Feeds use a `Listener`, `(request: { name, params, cursor }, signal, accountGrant?) =>
 AsyncIterable<FeedFrame>`, where a frame is `{ event?, id?, cursor?, gap? }`.
 An empty frame says the connection is open.
 
@@ -673,6 +674,23 @@ dependency that shows every edit at once is not built in.
   the call. A replica can only join the
   active grant. Its `retire()` and raw cache-clear messages cannot revoke or
   erase peers.
+- An explicit owner passes an immutable `AccountGrant` to its transport and
+  feed listener, including for local replicas. Its `account` is the verified
+  account key. Its `generation` changes even when the same account signs in
+  again. Compare generations only within one fence. An in-process
+  `createDataHandler` transport passes it to handlers as `call.accountGrant`.
+  Other owners omit it. Octane never puts it in request data, cache keys or
+  journals, or sends it to a remote server.
+- When the owner retires a grant, it aborts the `signal` of each pending
+  read, write and feed with a `DataRetiredError`. A read or feed can also
+  stop when it loses its last observer or its local replica ends. The error
+  tells you that the work ended. Peers may still be signed in. Writes
+  share a signal for the sign-in and survive the loss of a replica.
+  After waiting for a connection, check `signal.throwIfAborted()` and verify
+  that the connection belongs to the captured sign-in before dispatch.
+  A service that can switch logins independently must check the login itself.
+  Cancellation cannot undo a write or prove that it failed. Check its
+  receipt. Never replay it under a new grant.
 - The default explicit fence uses a separate IndexedDB database and
   BroadcastChannel from the legacy fence. Each explicit generation gets its
   own cache partition. Switching to explicit mode starts with a cold cache.

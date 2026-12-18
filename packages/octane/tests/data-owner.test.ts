@@ -41,6 +41,7 @@ import {
 	type StandardSchema,
 	type Transport,
 } from '../src/data/index.js';
+import { createDataHandler, type DataCall } from '../src/data/server.js';
 import {
 	addTodo,
 	createServer,
@@ -5028,6 +5029,96 @@ describe('octane/data in a SharedWorker', () => {
 		});
 		return port2;
 	}
+
+	function replica(owner: DataOwner, mode: string) {
+		const store = createReplica(mode === 'port' ? appPort(owner) : null, {
+			contracts,
+			account: 'ada',
+			fallbackOwner: () => owner,
+		});
+		closers.push(() => void store.dispose());
+		return store;
+	}
+
+	it.each(['port', 'local'])(
+		'stops a %s write waiting in a handler before dispatch, even on a new sign-in to the same account',
+		async (mode) => {
+			const waiting = Promise.withResolvers<DataCall>();
+			const connected = Promise.withResolvers<void>();
+			const dispatched: string[] = [];
+			const handler = createDataHandler({}, (handle) => [
+				handle(setDone, async ({ id }, call) => {
+					waiting.resolve(call);
+					await connected.promise;
+					call.signal.throwIfAborted();
+					dispatched.push(id);
+				}),
+			]);
+			const transport = vi.fn(handler.transport(new Request('https://app.test/data')));
+			const fenceStorage = createMemoryFenceStorage();
+			const make = () => createDataOwner({ transport, fence: 'explicit', fenceStorage });
+			const host = make();
+			await host.activate('ada');
+			const owner = make();
+			const edit = replica(owner, mode)
+				.write(setDone, { id: 'old', done: true })
+				.catch((error) => error);
+			const call = await waiting.promise;
+			expect(call.signal.aborted).toBe(false);
+			expect(transport.mock.calls[0]![1].aborted).toBe(false);
+			const next = owner.activate('ada');
+			expect(call.signal.reason).toBeInstanceOf(DataRetiredError);
+			expect(transport.mock.calls[0]![1].reason).toBeInstanceOf(DataRetiredError);
+			await next;
+			connected.resolve();
+			await expect(transport.mock.results[0]!.value).rejects.toBeInstanceOf(DataRetiredError);
+			expect(dispatched).toEqual([]);
+			expect(await edit).toMatchObject({ name: 'DataRetiredError', operationId: call.operationId });
+			await replica(owner, mode).write(setDone, { id: 'new', done: true });
+			expect(dispatched).toEqual(['new']);
+			expect(call.accountGrant).toEqual({ account: 'ada', generation: 1 });
+			expect(Object.isFrozen(call.accountGrant)).toBe(true);
+			expect(transport.mock.calls[1]![3]).toEqual({ account: 'ada', generation: 2 });
+		},
+	);
+
+	it.each(['port', 'local'])(
+		'keeps the %s peer’s read and feed live until the explicit grant ends',
+		async (mode) => {
+			const fenceStorage = createMemoryFenceStorage();
+			const reply = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>(() => reply.promise);
+			const source = vi.fn<Listener>(async function* (_, signal) {
+				yield {};
+				await new Promise((resolve) => signal.addEventListener('abort', resolve));
+			});
+			const owner = createDataOwner({ transport, listen: source, fence: 'explicit', fenceStorage });
+			await owner.activate('ada');
+			const peer = replica(owner, mode);
+			const loading = peer.prefetch(todos, undefined);
+			closers.push(listen(peer, todoChanges).subscribe(() => {}));
+			await vi.waitFor(() => {
+				expect(transport).toHaveBeenCalled();
+				expect(source).toHaveBeenCalled();
+			});
+			const [, readSignal, , grant] = transport.mock.calls[0]!;
+			const [, feedSignal, feedGrant] = source.mock.calls[0]!;
+			const other = replica(owner, mode);
+			const feed = listen(other, todoChanges);
+			closers.push(feed.subscribe(() => {}));
+			await vi.waitFor(() => expect(feed.getSnapshot().status).toBe('live'));
+			await other.dispose();
+			expect(readSignal.aborted).toBe(false);
+			expect(feedSignal.aborted).toBe(false);
+			await createDataOwner({ transport, fence: 'explicit', fenceStorage }).activate(null);
+			expect(readSignal.reason).toBeInstanceOf(DataRetiredError);
+			expect(feedSignal.reason).toBeInstanceOf(DataRetiredError);
+			expect(grant).toEqual({ account: 'ada', generation: 1 });
+			expect(feedGrant).toEqual(grant);
+			reply.resolve({ ok: true, value: [] });
+			await loading;
+		},
+	);
 
 	it.each(['direct', 'promised'])(
 		'accepts a %s app-supplied port only for the active account',
