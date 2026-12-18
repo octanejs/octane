@@ -427,6 +427,22 @@ it.each([
 	}
 });
 
+it('takes an independent peer refresh started in the same millisecond as a publish', async () => {
+	const env = await setup();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+	try {
+		await env.stores[1]!.publish(env.item, undefined, 1);
+		const fresh = env.reads[0]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+		env.requests[1]!.resolve({ ok: true, value: 2 });
+		await fresh;
+		await env.converged(2);
+	} finally {
+		now.mockRestore();
+		await env.dispose();
+	}
+});
+
 it.each(['in transit', 'validating', 'forget', 'publish'])(
 	'orders a shared reply after a paused reader takes an earlier peer value (%s)',
 	async (pause) => {

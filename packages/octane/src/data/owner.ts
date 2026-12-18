@@ -233,6 +233,8 @@ type ToReplica =
 	/** Another replica loaded a read. */
 	| {
 			readonly t: 'value';
+			/** More than one replica asked for this reload after the same change. */
+			readonly shared: boolean;
 			readonly name: string;
 			readonly input: unknown;
 			readonly value: unknown;
@@ -1121,6 +1123,10 @@ export function createDataOwner(options: {
 		return record?.generation ?? 0;
 	}
 
+	function sharedReload(asking: Asking) {
+		return asking.after !== undefined && !asking.sole;
+	}
+
 	function sharedRead(key: string, { receipt, fresh, after }: Extract<ToOwner, { t: 'request' }>) {
 		if (receipt) return receipts.get(key);
 		const pending = reading.get(key);
@@ -1242,6 +1248,7 @@ export function createDataOwner(options: {
 						// A paused replica still takes peer updates, even after it stopped waiting.
 						const value: ToReplica = {
 							t: 'value',
+							shared: sharedReload(asking),
 							name: payload.name,
 							input: payload.input,
 							value: reply.value,
@@ -1287,7 +1294,7 @@ export function createDataOwner(options: {
 					id,
 					reply,
 					at,
-					reload: reply.ok && asking.after !== undefined && !asking.sole ? cacheKey : null,
+					reload: reply.ok && sharedReload(asking) ? cacheKey : null,
 					kept: kept.get(cacheKey)?.has(at) === true,
 					validated: validated.has(reply),
 				});
@@ -2559,7 +2566,7 @@ export function createReplica(
 			entry.reloadAfter !== undefined ||
 			(entry.hasBase && entry.requestedAt !== undefined && entry.requestedAt < at)
 		)
-			void value(entry, raw, at, validated);
+			void value(entry, raw, at, validated, true);
 	}
 
 	/**
@@ -2573,12 +2580,14 @@ export function createReplica(
 		raw: unknown,
 		requestedAt?: number,
 		validated?: boolean,
+		shared?: boolean,
 	) {
 		const at = requestedAt ?? hostDateNow();
 		if (!entry || store.retired) return;
+		const reload = shared || entry.reloadAfter !== undefined;
 		const older = () =>
 			(entry.hasBase && at < readAt(entry)) ||
-			(requestedAt !== undefined && at < entry.peerSince) ||
+			(reload && requestedAt !== undefined && at < entry.peerSince) ||
 			(requestedAt !== undefined && entry.reloadAfter !== undefined
 				? at <= entry.reloadAfter
 				: at < entry.invalidatedAt);
@@ -2631,8 +2640,9 @@ export function createReplica(
 			store.retired ||
 			entry.inflight ||
 			inner.entries.get(entry.key) !== entry ||
-			entry.forgetSeq !== forgetSeq ||
-			(entry.baseSeq !== baseSeq && entry.requestedAt === undefined) ||
+			(reload &&
+				(entry.forgetSeq !== forgetSeq ||
+					(entry.baseSeq !== baseSeq && entry.requestedAt === undefined))) ||
 			older()
 		)
 			return;
@@ -2745,6 +2755,7 @@ export function createReplica(
 						message.value,
 						message.at,
 						message.validated,
+						message.shared,
 					);
 					break;
 				case 'offer':
