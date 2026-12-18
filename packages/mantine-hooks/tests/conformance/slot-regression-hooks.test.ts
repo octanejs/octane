@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mount, nextPaint } from '../_helpers';
+import { ReducedMotion } from '../_fixtures/reduced-motion.tsrx';
 import {
 	MediaQueryOmittedOptionsHarness,
 	MouseLifecycleHarness,
@@ -50,6 +51,24 @@ describe('@octanejs/mantine-hooks compiler slot regressions', () => {
 		expect(result.find('#media-result').textContent).toBe('narrow');
 		result.unmount();
 		vi.unstubAllGlobals();
+	});
+
+	it('matches octane/dom reduced motion with omitted options as the preference changes', async ({
+		onTestFinished,
+	}) => {
+		const media = Object.assign(new EventTarget(), { matches: true });
+		vi.stubGlobal('matchMedia', () => media);
+		onTestFinished(() => vi.unstubAllGlobals());
+		const result = mount(ReducedMotion, {});
+		onTestFinished(result.unmount);
+		await nextPaint();
+		expect(result.find('output').textContent).toBe('true:true');
+		for (const matches of [false, true]) {
+			media.matches = matches;
+			media.dispatchEvent(Object.assign(new Event('change'), { matches }));
+			await nextPaint();
+			expect(result.find('output').textContent).toBe(`${matches}:${matches}`);
+		}
 	});
 
 	it('tracks the document without a ref, switches to the node, and restores document tracking', async () => {

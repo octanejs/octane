@@ -6,7 +6,12 @@ import {
 	useImperativeHandle,
 	useLinkedState,
 } from 'octane';
-import { useDocumentVisibility, useElementSize, useIntersectionRatio } from 'octane/dom';
+import {
+	useDocumentVisibility,
+	useElementSize,
+	useIntersectionRatio,
+	useReducedMotion,
+} from 'octane/dom';
 import { useLinkedState as useServerLinkedState } from 'octane/server';
 import { useLinkedState as useUniversalLinkedState } from 'octane/universal';
 import type { Octane } from 'octane/jsx-runtime';
@@ -39,6 +44,14 @@ useDebouncedValue({ query }, 250);
 useDebouncedValue(query, 250, { leading: true });
 // @ts-expect-error Numeric compiler slots are not an authored key.
 useDebouncedValue(query, 250, 1);
+
+const reduced: boolean | null = useReducedMotion();
+// @ts-expect-error Server rendering and initial hydration have no preference reading.
+const knownPreference: boolean = useReducedMotion();
+// @ts-expect-error This hook cannot observe an authored query.
+useReducedMotion('(min-width: 800px)');
+// @ts-expect-error Preference changes cannot trigger an authored callback.
+useReducedMotion(() => {});
 
 const [measure, size] = useElementSize('border-box');
 const target: Octane.Ref<HTMLDivElement> = measure;

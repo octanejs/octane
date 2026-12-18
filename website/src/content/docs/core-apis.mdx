@@ -1485,6 +1485,31 @@ for the component model, or the
 [full Octane View Transitions guide](https://github.com/octanejs/octane/blob/main/docs/view-transitions.md)
 for class maps, shared elements, and Octane's complete API.
 
+<h3 id="use-reduced-motion">
+	Respect the motion preference with <code>useReducedMotion</code>
+</h3>
+
+Use `useReducedMotion` from `octane/dom` when a preference change should
+affect what you render. For CSS-only changes use the media query directly.
+
+```tsrx
+'use strong';
+
+import { useReducedMotion } from 'octane/dom';
+
+export function Preview() @{
+	const reduced = useReducedMotion();
+	<img src={reduced === false ? '/preview.gif' : '/preview.png'} alt="Preview" />
+}
+```
+
+The hook takes no arguments. It returns `true` when the current window's
+`(prefers-reduced-motion: reduce)` query matches and `false` when it doesn't.
+It returns `null` on the server, during the first hydration render or when
+`matchMedia` is unavailable. Comparing to `false` keeps the still image until
+the browser supplies a reading. A client-only mount reads the preference
+immediately.
+
 ### Forms and actions
 
 `useActionState` connects an async action to a form and gives you its result and pending
@@ -2036,6 +2061,10 @@ handlers; return here when you have a specific problem to solve.
 			<li>
 				<code>useLayoutSnapshot</code>
 				<span>Render from a committed layout measurement before paint.</span>
+			</li>
+			<li>
+				<code>useReducedMotion</code>
+				<span>Read the reduced-motion preference (octane/dom).</span>
 			</li>
 			<li>
 				<code>useElementSize</code>
