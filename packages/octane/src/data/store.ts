@@ -1945,22 +1945,19 @@ export function createStore(
 	function invalidateEntry(entry: Entry, after?: number): void {
 		if (after !== undefined) {
 			const pending = entry.reloadAfter;
+			const fetching = hasDemand(entry);
 			// Entity edits can leave the original request date intact. A local change
 			// has no owner date, so a fetching reader needs its own request.
 			const join =
 				entry.hasBase &&
 				entry.requestedAt !== undefined &&
-				(pending !== undefined || (!entry.invalidatedAt && !entry.stale));
-			if (
-				entry.read.entities ||
-				(entry.inflight && pending === undefined) ||
-				(hasDemand(entry) && !join)
-			) {
+				(pending !== undefined || (!entry.inflight && !entry.invalidatedAt && !entry.stale));
+			if (entry.read.entities || (fetching && !join)) {
 				after = Infinity;
 			} else {
 				// A paused reader can still take a peer value. Keep the local time
 				// limit across owner events instead of dating it by their delivery.
-				if (pending === undefined && !hasDemand(entry)) {
+				if (pending === undefined && !fetching) {
 					const published = entry.requestedAt === undefined && entry.baseSeq > 0;
 					entry.peerSince = Math.max(
 						entry.peerSince,

@@ -598,47 +598,65 @@ it.each([
 	}
 });
 
-it.each(['feed event', 'confirmed write', 'feed burst', 'feed event after a peer refresh'])(
-	'shows the shared result to a reader already paused before a late %s',
-	async (cause) => {
-		const env = await setup(3);
-		const start = Date.now();
-		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
-		try {
-			env.stops.push(env.reads[2]!.subscribe(() => {}, { fetch: false }));
-			env.stopLastRead();
-			if (cause === 'feed event after a peer refresh') {
-				env.stores[2]!.invalidate(['item']);
-				now.mockReturnValue(start + 5);
-				const refresh = env.reads[0]!.refresh();
-				await vi.waitFor(() => expect(env.requests).toHaveLength(2));
-				await env.answer(1);
-				await refresh;
-				await env.converged(1);
-			}
-			const before = env.requests.length;
-			const second = env.holdDelivery(1);
-			const paused = env.holdDelivery(2);
-			if (cause === 'confirmed write') await env.stores[0]!.write(update, 1);
-			else env.change.resolve(cause === 'feed burst' ? 3 : 1);
-			await vi.waitFor(() => expect(env.requests.length).toBeGreaterThan(before));
-			now.mockReturnValue(start + 15);
-			paused();
-			await vi.waitFor(() => expect(env.snapshots()[2]!.stale).toBe(true));
-			await env.stores[2]!.prefetch(marker, undefined);
-			const sent = env.requests.length;
-			second();
-			await vi.waitFor(() => expect(env.snapshots()[1]!.refreshing).toBe(true));
-			await env.stores[1]!.read(marker).refresh();
-			expect(env.requests).toHaveLength(sent);
-			await env.answer(sent - 1);
-			await env.converged(sent - 1);
-		} finally {
-			now.mockRestore();
-			await env.dispose();
+it.each([
+	'feed event',
+	'confirmed write',
+	'feed burst',
+	'feed event after a peer refresh',
+	'feed event during refresh',
+	'feed event during prefetch',
+])('shows the shared result to a reader already paused before a late %s', async (cause) => {
+	const env = await setup(3);
+	const start = Date.now();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+	try {
+		env.stops.push(env.reads[2]!.subscribe(() => {}, { fetch: false }));
+		env.stopLastRead();
+		let previous: Promise<void> | undefined;
+		if (cause === 'feed event during refresh') previous = env.reads[2]!.refresh();
+		if (cause === 'feed event during prefetch') {
+			env.stores[2]!.invalidate(['item']);
+			previous = env.stores[2]!.prefetch(env.item, undefined);
 		}
-	},
-);
+		if (previous) {
+			await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+			now.mockReturnValue(start + 5);
+		}
+		if (cause === 'feed event after a peer refresh') {
+			env.stores[2]!.invalidate(['item']);
+			now.mockReturnValue(start + 5);
+			const refresh = env.reads[0]!.refresh();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+			await env.answer(1);
+			await refresh;
+			await env.converged(1);
+		}
+		const before = env.requests.length;
+		const second = env.holdDelivery(1);
+		const paused = env.holdDelivery(2);
+		if (cause === 'confirmed write') await env.stores[0]!.write(update, 1);
+		else env.change.resolve(cause === 'feed burst' ? 3 : 1);
+		await vi.waitFor(() => expect(env.requests.length).toBeGreaterThan(before));
+		now.mockReturnValue(start + 15);
+		paused();
+		await vi.waitFor(() => expect(env.snapshots()[2]!.stale).toBe(true));
+		await env.stores[2]!.prefetch(marker, undefined);
+		const sent = env.requests.length;
+		second();
+		await vi.waitFor(() => expect(env.snapshots()[1]!.refreshing).toBe(true));
+		await env.stores[1]!.read(marker).refresh();
+		expect(env.requests).toHaveLength(sent);
+		await env.answer(sent - 1);
+		if (previous) {
+			env.requests[1]!.resolve({ ok: true, value: 1 });
+			await previous;
+		}
+		await env.converged(sent - 1);
+	} finally {
+		now.mockRestore();
+		await env.dispose();
+	}
+});
 
 it.each(['feed event', 'confirmed write'])(
 	'shows a paused reader the shared result after a late %s',
