@@ -1,5 +1,20 @@
 # octane
 
+## 0.41.0
+
+### Minor Changes
+
+- d759cc8: Pass `fenceStorage: createMemoryFenceStorage()` to a fenced data owner to
+  manage accounts in a single host without IndexedDB or BroadcastChannel.
+  Hosts can also supply their own `FenceStorage`. Browser defaults stay the same.
+- 044319f: Move `createReplica`'s `transport` and `listen` options into `fallbackOwner: () => createDataOwner({ transport, listen })`. Pass `account` up front for fenced owners. Both worker and local owners check it before queued work runs. A denied handshake retires the replica without falling back.
+- a388990: Use `const [ref, size] = useElementSize('border-box')` from `octane/dom` to follow
+  an element's logical size in Strong mode without a layout effect. Attach the ref
+  to one element. The size is `null` until the first observation.
+- 816a1c3: Support `cache(fn)` and `cacheSignal()` in Universal renderers. Siblings and
+  Suspense retries can reuse results without a DOM. A transition preload can
+  also serve both DOM and Universal roots.
+
 ## 0.40.0
 
 ### Minor Changes
