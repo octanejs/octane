@@ -65,8 +65,10 @@ export function serverListener(
 	) => Promise<AsyncIterable<string>> | AsyncIterable<string>,
 ): Listener {
 	return async function* (request, signal) {
+		const arrived = pushedFrames.get(signal);
 		for await (const text of await send(sent(request), { signal })) {
-			yield decodeReply(text) as FeedFrame;
+			const frame = decodeReply(text) as FeedFrame;
+			yield arrived ? arrived(frame) : frame;
 		}
 	};
 }

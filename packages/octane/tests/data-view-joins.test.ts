@@ -5,6 +5,8 @@ import {
 	createReplica,
 	DataError,
 	entity,
+	feed,
+	listen,
 	memoryStorage,
 	pages,
 	receive,
@@ -271,6 +273,61 @@ describe('octane/data views with relations', () => {
 			receive(store, [{ put: User, value: { id: 'u0', name: 'New' } }]);
 			expect(authors(list)).toEqual(['New', 'Brook', 'New']);
 		} finally {
+			await store.dispose();
+		}
+	});
+
+	it('keeps an empty join when an older feed record validates during refresh', async () => {
+		const server = chatServer();
+		const held = holdOneReply(server.transport);
+		const validating = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const applied = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'users',
+			covers: [],
+			event: {
+				'~standard': {
+					...User.one['~standard'],
+					async validate(raw: unknown) {
+						validating.resolve();
+						await release.promise;
+						return User.one['~standard'].validate(raw);
+					},
+				},
+			},
+			changes(value) {
+				applied.resolve();
+				return { put: User, value };
+			},
+		});
+		const store = createDataStore({
+			transport: held.transport,
+			async *listen(_, signal) {
+				yield { event: { id: 'u0', name: 'Old' } };
+				if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
+			},
+		});
+		const list = store.read(inbox, undefined);
+		await list.refresh();
+		const stop = listen(store, updates).subscribe(() => {});
+		try {
+			await validating.promise;
+			server.users.delete('u0');
+			held.hold();
+			const refresh = list.refresh();
+			await held.answered;
+			release.resolve();
+			await applied.promise;
+			held.release();
+			await refresh;
+			expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+			receive(store, [{ put: User, value: { id: 'u0', name: 'Later' } }]);
+			expect(authors(list)).toEqual(['Later', 'Brook', 'Later']);
+		} finally {
+			release.resolve();
+			held.release();
+			stop();
 			await store.dispose();
 		}
 	});

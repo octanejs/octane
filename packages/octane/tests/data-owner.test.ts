@@ -26,6 +26,7 @@ import {
 	read,
 	receive,
 	serveDataOwner,
+	serverListener,
 	sharedOwner,
 	feed,
 	write,
@@ -2057,6 +2058,78 @@ describe('octane/data owner and replicas', () => {
 			}
 		},
 	);
+
+	it('keeps a refreshed list when an earlier patch confirms without a record', async () => {
+		const server = createServer();
+		const edit = holdOneReply(server.transport);
+		const fresh = holdOneReply(edit.transport);
+		const store = createDataStore({ transport: fresh.transport });
+		const list = store.read(todos);
+		try {
+			await list.refresh();
+			edit.hold();
+			const pending = store.write(setDone, { id: 'a', done: true });
+			await edit.answered;
+			server.rows[0]!.done = false;
+			fresh.hold();
+			const refresh = list.refresh();
+			await fresh.answered;
+			fresh.release();
+			await Promise.resolve();
+			edit.release();
+			await refresh;
+			expect(list.getSnapshot().value).toEqual(server.rows);
+			await pending;
+		} finally {
+			fresh.release();
+			edit.release();
+			await store.dispose();
+		}
+	});
+
+	it('waits for a live reply when the server listener already read an earlier frame', async () => {
+		const count = read({ name: 'count', output: schema<number>(Number.isInteger) });
+		const events = feed({
+			name: 'counts',
+			event: count.output,
+			covers: [],
+			changes: (value) => ({ read: count, value }),
+		});
+		const delivered = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<IteratorResult<string>>();
+		const store = createDataStore({
+			transport: async () => ({ ok: true, value: 2 }),
+			listen: serverListener(() => ({
+				[Symbol.asyncIterator]() {
+					let sent = false;
+					return {
+						async next(): Promise<IteratorResult<string>> {
+							if (sent) return closed.promise;
+							sent = true;
+							return {
+								done: false,
+								get value() {
+									delivered.resolve();
+									return devalue.stringify({ event: 1 });
+								},
+							};
+						},
+					};
+				},
+			})),
+		});
+		const handle = store.read(count);
+		const stop = listen(store, events).subscribe(() => {});
+		try {
+			await delivered.promise;
+			await handle.refresh();
+			expect(handle.getSnapshot().value).toBe(2);
+		} finally {
+			stop();
+			closed.resolve({ done: true, value: undefined });
+			await store.dispose();
+		}
+	});
 
 	const brokerCases = [
 		'local',

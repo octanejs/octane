@@ -285,6 +285,7 @@ export interface StoreInternals {
 		value: unknown,
 		reload: Set<Entry>,
 		overtaken: (entry: Entry) => boolean,
+		frame?: (entry: Entry) => boolean,
 	): void;
 	/**
 	 * Give a read a new confirmed value; `edited` keeps its load's age and sequence, for a value
@@ -406,8 +407,8 @@ interface Span {
 
 interface StoredRecord {
 	readonly value: unknown;
-	/** Owner request start, which can predate a replica joining that request. */
-	readonly requestedAt: number | undefined;
+	/** Owner request start, or a feed's arrival order when validation overlapped a load. */
+	readonly origin: number | ((entry: Entry) => boolean) | undefined;
 	/** Store sequence of the load or write that produced the value. */
 	readonly seq: number;
 	/** The last change a write or a feed made to the record, kept when a load brings a newer copy. */
@@ -979,14 +980,14 @@ export function createStore(
 	/** An empty join hides older copies only in this window. Later edits still reach it. */
 	function relatedRecord(entry: Entry, entity: Entity<any>, id: string): unknown {
 		const record = records.get(entity.name)?.get(id);
-		if (
-			record &&
-			(record.requestedAt !== undefined && entry.requestedAt !== undefined
-				? record.requestedAt <= entry.requestedAt
-				: record.seq <= entry.baseSeq) &&
-			entry.span!.asked.get(`${entity.name}\n${id}`) === false
-		)
-			return undefined;
+		if (record && entry.span!.asked.get(`${entity.name}\n${id}`) === false) {
+			const { origin } = record;
+			if (typeof origin === 'number' && entry.requestedAt !== undefined) {
+				if (origin <= entry.requestedAt) return undefined;
+			} else if (record.seq <= entry.baseSeq || (typeof origin === 'function' && origin(entry))) {
+				return undefined;
+			}
+		}
 		return record?.value;
 	}
 
@@ -1106,7 +1107,7 @@ export function createStore(
 		reload: Set<Entry>,
 		created = false,
 		write?: Operation,
-		requestedAt?: number,
+		origin?: StoredRecord['origin'],
 	): void {
 		let table = records.get(entity.name);
 		if (!table) records.set(entity.name, (table = new Map()));
@@ -1116,7 +1117,7 @@ export function createStore(
 		const change = source
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
-		table.set(id, { value, seq, change, requestedAt });
+		table.set(id, { value, seq, change, origin });
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
 		const moved = old !== undefined || created;
@@ -2471,10 +2472,7 @@ export function createStore(
 			const order = confirmedRefresh(entry);
 			return !!order && predatesRefresh(operation, order);
 		};
-		const conflict =
-			effect &&
-			(record !== null || effect.kind === 'remove') &&
-			hasNewerCopy(effect.entity, operation.entityId, record, newer);
+		const conflict = effect && hasNewerCopy(effect.entity, operation.entityId, record, newer);
 		if (conflict) {
 			operations = operations.filter((item) => item !== operation);
 		} else if (effect?.kind === 'remove') {
@@ -3080,11 +3078,11 @@ export function createStore(
 					// A record above a lower window moves every row in it.
 					(entry) => inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value)),
 				)),
-		record(entity, id, value, reload, newer) {
+		record(entity, id, value, reload, newer, frame) {
 			if (hasNewerCopy(entity, id, value, newer)) return;
 			const seq = ++sequence;
 			if (value === null) deleteRecord(entity, id, reload);
-			else putRecord(entity, value, seq, null, reload, true);
+			else putRecord(entity, value, seq, null, reload, true, undefined, frame);
 		},
 		rebase(entry, value, edited, reload, age = 0, requestedAt, newer) {
 			if (edited) {

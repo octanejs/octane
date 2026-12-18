@@ -299,7 +299,7 @@ function predatesRefresh(
 }
 
 // A failed load may apply this frame later. Capture only its ordering metadata.
-function fallbackOrder(receivedAt: number, frame?: FrameOrder) {
+function frameOrder(receivedAt: number, frame?: FrameOrder) {
 	return (entry: Entry) => predatesRefresh(receivedAt, frame, entry) ?? true;
 }
 
@@ -346,6 +346,7 @@ function applyChanges(
 		);
 	}
 	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
+	let arrival: ((entry: Entry) => boolean) | undefined;
 	for (const change of changes) {
 		if ('invalidates' in change) {
 			tags.push(...change.invalidates);
@@ -371,7 +372,7 @@ function applyChanges(
 							value,
 							selected: selections(entry.read, value),
 							seq: Math.min(receivedAt, entry.attempt - 1),
-							newer: fallbackOrder(receivedAt, frame),
+							newer: frameOrder(receivedAt, frame),
 						};
 					}
 					continue;
@@ -392,7 +393,11 @@ function applyChanges(
 		const id = 'put' in change ? entity.id(change.value) : change.id;
 		names.add(entity.name);
 		const held = holding(entity, id);
-		if (viewed(entity, id, value ?? undefined)) record(entity, id, value, reload, newer);
+		if (viewed(entity, id, value ?? undefined)) {
+			// A refresh may still return an empty join after this frame enters the table.
+			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
+			record(entity, id, value, reload, newer, arrival);
+		}
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight)
 			if (
