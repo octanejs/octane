@@ -233,7 +233,7 @@ type ToReplica =
 	/** Another replica loaded a read. */
 	| {
 			readonly t: 'value';
-			/** More than one replica asked for this reload after the same change. */
+			/** This replica stopped waiting for a reload it shared with another replica. */
 			readonly shared: boolean;
 			readonly name: string;
 			readonly input: unknown;
@@ -306,6 +306,8 @@ interface Asking {
 	readonly after: number | undefined;
 	/** The first tab on a bounded reload, until a different tab joins, even across a handoff. */
 	sole: OwnerPort | null;
+	/** A cancelled waiter takes its shared reload as a peer value. */
+	cancelled: WeakSet<OwnerPort> | undefined;
 	/** Each replica still waiting on it, with the ID it asked under. */
 	waiting: Array<{ port: OwnerPort; id: number; active: boolean }>;
 	/** Whether a tab that asked saves the read's value. */
@@ -1176,6 +1178,7 @@ export function createDataOwner(options: {
 				at,
 				after: message.after,
 				sole: message.after === undefined ? null : from,
+				cancelled: undefined,
 				waiting: [],
 				keep: false,
 				abort: new AbortController(),
@@ -1248,7 +1251,7 @@ export function createDataOwner(options: {
 						// A paused replica still takes peer updates, even after it stopped waiting.
 						const value: ToReplica = {
 							t: 'value',
-							shared: sharedReload(asking),
+							shared: false,
 							name: payload.name,
 							input: payload.input,
 							value: reply.value,
@@ -1256,10 +1259,16 @@ export function createDataOwner(options: {
 							kept: kept.get(cacheKey)?.has(at) === true,
 							validated: validated.has(reply),
 						};
-						// Written once for them all; `exactBeside` holds a reply this owner proved with the input.
-						const send = sender(value, exactBeside.has(reply));
-						for (const port of replicas)
-							if (!asking.waiting.some((asker) => asker.port === port)) send(port);
+						// Encode once per group. Other tabs didn't participate in the shared reload.
+						const proven = exactBeside.has(reply);
+						const send = sender(value, proven);
+						const cancelled = sharedReload(asking) && asking.cancelled;
+						const paused = cancelled && sender({ ...value, shared: true }, proven);
+						for (const port of replicas) {
+							if (asking.waiting.some((asker) => asker.port === port)) continue;
+							if (paused && cancelled.has(port)) paused(port);
+							else send(port);
+						}
 					},
 					() => {},
 				);
@@ -1312,6 +1321,7 @@ export function createDataOwner(options: {
 			if (index < 0) continue;
 			asking.waiting[index]!.active = false;
 			asking.waiting.splice(index, 1);
+			if (asking.after !== undefined) (asking.cancelled ??= new WeakSet()).add(from);
 			if (asking.waiting.length === 0 && !held(asking)) {
 				asking.detach();
 				asking.abort.abort();
@@ -2564,7 +2574,7 @@ export function createReplica(
 		if (!entry || at === undefined) return;
 		if (
 			entry.reloadAfter !== undefined ||
-			(entry.hasBase && entry.requestedAt !== undefined && entry.requestedAt < at)
+			(entry.requestedAt !== undefined && entry.requestedAt < at)
 		)
 			void value(entry, raw, at, validated, true);
 	}
@@ -2584,10 +2594,11 @@ export function createReplica(
 	) {
 		const at = requestedAt ?? hostDateNow();
 		if (!entry || store.retired) return;
-		const reload = shared || entry.reloadAfter !== undefined;
+		const wasReload = shared || entry.reloadAfter !== undefined;
+		const reload = () => wasReload || entry.reloadAfter !== undefined;
 		const older = () =>
 			(entry.hasBase && at < readAt(entry)) ||
-			(reload && requestedAt !== undefined && at < entry.peerSince) ||
+			(reload() && requestedAt !== undefined && at < entry.peerSince) ||
 			(requestedAt !== undefined && entry.reloadAfter !== undefined
 				? at <= entry.reloadAfter
 				: at < entry.invalidatedAt);
@@ -2640,7 +2651,7 @@ export function createReplica(
 			store.retired ||
 			entry.inflight ||
 			inner.entries.get(entry.key) !== entry ||
-			(reload &&
+			(reload() &&
 				(entry.forgetSeq !== forgetSeq ||
 					(entry.baseSeq !== baseSeq && entry.requestedAt === undefined))) ||
 			older()

@@ -27,7 +27,13 @@ const marker = read({ name: 'marker', output, persist: false });
 const list = read({ name: 'list', output: Todo.list, tags: ['item'], fresh: 60_000 });
 
 /** `count` replicas of one owner, all live on a feed that invalidates `item`, all showing `0`. */
-async function setup(count = 2, fresh = 60_000, itemOutput = output, expire = Infinity) {
+async function setup(
+	count = 2,
+	fresh = 60_000,
+	itemOutput = output,
+	expire = Infinity,
+	lastEvent = output,
+) {
 	const item = read({
 		name: 'item',
 		output: itemOutput,
@@ -105,7 +111,9 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output, expire = In
 		}
 	};
 	try {
-		const feeds = stores.map((s) => listen(s, changes));
+		const feeds = stores.map((s, i) =>
+			listen(s, i === count - 1 ? { ...changes, event: lastEvent } : changes),
+		);
 		for (const f of feeds) stops.push(f.subscribe(() => {}));
 		await vi.waitFor(() =>
 			expect(feeds.map((f) => f.getSnapshot().status)).toEqual(stores.map(() => 'live')),
@@ -443,12 +451,68 @@ it('takes an independent peer refresh started in the same millisecond as a publi
 	}
 });
 
-it.each(['in transit', 'validating', 'forget', 'publish'])(
+it('takes a same-tick refresh shared by other readers when this reader has no feed', async () => {
+	const env = await setup(3);
+	const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+	try {
+		env.stopFirstFeed();
+		await env.stores[0]!.publish(env.item, undefined, 1);
+		env.change.resolve();
+		await vi.waitFor(() =>
+			expect(env.snapshots().map((s) => s.refreshing)).toEqual([false, true, true]),
+		);
+		await Promise.all(env.stores.slice(1).map((s) => s.read(marker).refresh()));
+		expect(env.requests).toHaveLength(2);
+		env.requests[1]!.resolve({ ok: true, value: 2 });
+		await env.converged(2);
+	} finally {
+		now.mockRestore();
+		await env.dispose();
+	}
+});
+
+it.each(['forget', 'invalidate'])(
+	'keeps a local %s when feed validation finishes during peer validation',
+	async (edit) => {
+		const event = holdValidation(1);
+		const peer = holdValidation(1);
+		const env = await setup(2, 60_000, peer.itemOutput, Infinity, event.itemOutput);
+		try {
+			const reader = env.stores[1]!;
+			env.stops.push(env.reads[1]!.subscribe(() => {}, { fetch: false }));
+			env.stopLastRead();
+			env.change.resolve();
+			await vi.waitFor(() => expect(event.validating).toHaveBeenCalledOnce());
+			await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+			env.requests[1]!.resolve({ ok: true, value: 1 });
+			await vi.waitFor(() => expect(peer.validating).toHaveBeenCalledTimes(2));
+			if (edit === 'forget') await reader.forget(env.item, undefined);
+			else reader.invalidate(['item']);
+			event.release.resolve();
+			await reader.read(marker).refresh();
+			peer.release.resolve();
+			await reader.read(marker).refresh();
+			expect(env.snapshots()[1]!.value).toBe(edit === 'forget' ? undefined : 0);
+		} finally {
+			event.release.resolve();
+			peer.release.resolve();
+			await env.dispose();
+		}
+	},
+);
+
+it.for(['in transit', 'validating', 'forget', 'publish', 'expiry'])(
 	'orders a shared reply after a paused reader takes an earlier peer value (%s)',
-	async (pause) => {
+	async (pause, { onTestFinished }) => {
 		const { itemOutput, release, validating } = holdValidation(2);
-		const env = await setup(3, 60_000, pause === 'validating' ? itemOutput : output);
-		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		if (pause === 'expiry') {
+			vi.useFakeTimers();
+			onTestFinished(() => {
+				vi.useRealTimers();
+			});
+		}
+		const env = await setup(3, 10_000, pause === 'validating' ? itemOutput : output, 10_000);
+		const now = pause === 'expiry' ? undefined : vi.spyOn(Date, 'now').mockReturnValue(Date.now());
 		try {
 			const second = env.holdDelivery(1);
 			const third = env.holdDelivery(2);
@@ -456,6 +520,7 @@ it.each(['in transit', 'validating', 'forget', 'publish'])(
 			env.change.resolve();
 			await vi.waitFor(() => expect(env.requests).toHaveLength(2));
 			await env.answer(1);
+			if (pause === 'expiry') vi.advanceTimersByTime(5_000);
 			second();
 			third();
 			await vi.waitFor(() =>
@@ -485,10 +550,14 @@ it.each(['in transit', 'validating', 'forget', 'publish'])(
 			else await vi.waitFor(() => expect(env.snapshots()[1]!.value).toBe(2));
 			env.stopLastRead();
 			await vi.waitFor(() => expect(env.snapshots()[2]!.value).toBe(1));
+			if (pause === 'expiry') {
+				vi.advanceTimersByTime(5_000);
+				expect(env.snapshots()[2]!.value).toBeUndefined();
+			}
 			resume();
 			await env.converged(2);
 		} finally {
-			now.mockRestore();
+			now?.mockRestore();
 			release.resolve();
 			await env.dispose();
 		}
