@@ -399,9 +399,9 @@ interface Span {
 	readonly rows: Map<string, unknown>;
 	/**
 	 * For a view with relations, the related records its load's rows pointed at, by `name\nid`,
-	 * whether or not the server had them. A row that points at any other has changed since.
+	 * and whether the server returned them. A row pointing elsewhere has changed since.
 	 */
-	readonly asked: ReadonlySet<string>;
+	readonly asked: ReadonlyMap<string, boolean>;
 }
 
 interface StoredRecord {
@@ -555,7 +555,7 @@ const MARGIN = 20;
 
 const EMPTY: readonly unknown[] = [];
 const NO_VIEWS: ReadonlySet<never> = new Set();
-const NO_KEYS: ReadonlySet<string> = new Set();
+const NO_KEYS: ReadonlyMap<string, boolean> = new Map();
 
 const isView = (read: Read<any, any>): read is View<any, any> => 'view' in read;
 
@@ -951,7 +951,7 @@ export function createStore(
 		const { compare, joins } = (entry.read as View<any, any>).view;
 		const rows = [...entry.span!.rows.values()].sort(compare);
 		if (joins.length === 0) return rows;
-		const confirmed = (entity: Entity<any>, id: string) => records.get(entity.name)?.get(id)?.value;
+		const confirmed = (entity: Entity<any>, id: string) => relatedRecord(entry, entity, id);
 		return rows.map((row) => joinRow(joins, row, confirmed));
 	}
 
@@ -974,9 +974,21 @@ export function createStore(
 		return joined;
 	}
 
+	/** An empty join hides older copies only in this window. Later edits still reach it. */
+	function relatedRecord(entry: Entry, entity: Entity<any>, id: string): unknown {
+		const record = records.get(entity.name)?.get(id);
+		if (
+			record &&
+			record.seq <= entry.baseSeq &&
+			entry.span!.asked.get(`${entity.name}\n${id}`) === false
+		)
+			return undefined;
+		return record?.value;
+	}
+
 	/** A record as `entry` shows it: the shared copy with every outstanding edit applied. */
 	function latest(entry: Entry, entity: Entity<any>, id: string): unknown {
-		let value = records.get(entity.name)?.get(id)?.value;
+		let value = relatedRecord(entry, entity, id);
 		for (const operation of operations) {
 			const { effect } = operation.write;
 			if (effect?.entity.name !== entity.name || operation.entityId !== id) continue;
@@ -1644,10 +1656,14 @@ export function createStore(
 			let asked = NO_KEYS;
 			if (joins.length > 0) {
 				// Related records join their own entities' shared records; a row keeps its own.
-				const keys = new Set<string>();
+				const keys = new Map<string, boolean>();
 				for (const row of rows)
 					for (const [name, entity, key] of joins) {
-						if (row[key] != null) keys.add(`${entity.name}\n${row[key]}`);
+						if (row[key] != null) {
+							const related = `${entity.name}\n${row[key]}`;
+							if (row[name] !== undefined || !keys.has(related))
+								keys.set(related, row[name] !== undefined);
+						}
 						if (row[name] !== undefined) put(entity, row[name]);
 					}
 				asked = keys;

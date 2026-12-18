@@ -254,6 +254,25 @@ describe('octane/data views with relations', () => {
 		expect(server.log).toEqual(['messages.inbox 0+24']);
 	});
 
+	it('keeps a missing author local to the refreshed window until a newer record arrives', async () => {
+		const server = chatServer();
+		const store = createDataStore({ transport: server.transport });
+		const list = store.read(inbox, undefined);
+		const other = store.read(inbox, { limit: 5 });
+		try {
+			await other.refresh();
+			await list.refresh();
+			server.users.delete('u0');
+			await list.refresh();
+			expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+			expect(authors(other)?.[0]).toBe('Ada');
+			receive(store, [{ put: User, value: { id: 'u0', name: 'New' } }]);
+			expect(authors(list)).toEqual(['New', 'Brook', 'New']);
+		} finally {
+			await store.dispose();
+		}
+	});
+
 	it('shows a record that arrives for a key that pointed at none', async () => {
 		const server = chatServer();
 		const store = createDataStore({ transport: server.transport });
