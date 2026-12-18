@@ -482,8 +482,9 @@ dependency that shows every edit at once is not built in.
   `restore: 'concurrent'` on a read or view when it must start one live
   request immediately, even if storage is slow. A valid cached value can show
   while that request runs, but a late restore cannot replace its accepted live
-  value. Refresh joins that initial request. If it fails, a valid cached value
-  can still show alongside the error. `persist: false` disables restoration.
+  value. Calling `refresh()` replaces the initial request. If the new request
+  fails, a valid cached value can still show alongside the error.
+  `persist: false` disables restoration.
 - Stale marks survive restarts: each tag and entity keeps when it was last
   marked.
 - A changed value saves once `delay` (default 50 ms) passes with no other

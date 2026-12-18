@@ -1023,6 +1023,26 @@ it.each(['feed event', 'confirmed write'])(
 	},
 );
 
+it('does not replace a refresh with a peer reload started before the call', async () => {
+	const env = await setup();
+	try {
+		const deliver = await env.delaySecond('feed event');
+		// Deliver the earlier event as the second replica starts its refresh.
+		deliver();
+		const fresh = env.reads[1]!.refresh();
+		await env.reloading();
+		const latest = env.requests.length - 1;
+		expect(latest).toBeGreaterThan(1);
+		await env.answer(1);
+		expect(env.snapshots()[1]!.refreshing).toBe(true);
+		await env.answer(latest);
+		await fresh;
+		await env.converged(latest);
+	} finally {
+		await env.dispose();
+	}
+});
+
 it('does not join a request from before the feed event, even if another replica still needs it', async () => {
 	const env = await setup();
 	try {

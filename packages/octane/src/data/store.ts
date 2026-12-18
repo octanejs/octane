@@ -15,7 +15,7 @@
  *   and the attempt's reply, failure or end removes it. It is never saved,
  *   seeded, or shared with another read.
  * - A cancellable load stops when its last fetching subscriber leaves, unless
- *   a `prefetch` or `refresh` joined that load. What it confirmed stays.
+ *   a `prefetch` or `refresh` is waiting for it. What it confirmed stays.
  * - Writes to a record its own create has not confirmed wait for that create.
  *   They are refused unsent if it is refused, and they carry the server's ID
  *   if the server assigned one.
@@ -267,7 +267,7 @@ export interface StoreInternals {
 	readonly persisted: Persistence | null;
 	/** Each feed's position when the server render that seeded this store began. */
 	readonly seeded: ReadonlyMap<string, string>;
-	invalidate(tags: readonly string[], after?: number): void;
+	invalidate(tags: readonly string[], after?: number, through?: number): void;
 	/** A feed changed an entity or replaced a particular read before its seed was adopted. */
 	invalidateSeeds(tags: Iterable<string>): void;
 	discardSeed(key: string): void;
@@ -488,7 +488,7 @@ export interface Entry {
 	span: Span | null;
 	/** A promise identifies the current restore, including when a live reader joins it. */
 	storage: 'unchecked' | 'checked' | Promise<void>;
-	/** A concurrent first read waits for availability while refresh still joins its live request. */
+	/** A concurrent first read can use a restored value. A refresh waits for a live result. */
 	startup: Startup | null;
 	/** The last projection of a read's value, so an unchanged one keeps its identity. */
 	projected: { base: unknown; parts: Map<unknown, unknown>; value: unknown } | null;
@@ -2057,10 +2057,16 @@ export function createStore(
 		entry: Entry,
 		after?: number,
 		refresh = false,
+		through = 0,
 	): Promise<void> | undefined {
 		const previous = pendingRefresh(entry);
 		if (previous) refresh = true;
-		if (!refresh && after !== undefined) {
+		if (refresh) {
+			// A feed's shared reload is a valid replacement only if the owner already
+			// had this refresh when the event arrived.
+			if (!previous || !entry.abort || entry.read.entities || previous.order.id > through)
+				after = undefined;
+		} else if (after !== undefined) {
 			const pending = entry.reloadAfter;
 			const fetching = hasDemand(entry);
 			// Entity edits can leave the original request date intact. A local change
@@ -2095,7 +2101,7 @@ export function createStore(
 		let next: Promise<void> | undefined;
 		if (refresh) {
 			// The prior transport might never acknowledge the abort.
-			next = load(entry, true);
+			next = load(entry, true, after);
 			previous?.replace(next);
 		} else if (hasDemand(entry)) {
 			void load(entry, false, after);
@@ -2110,11 +2116,12 @@ export function createStore(
 		return next;
 	}
 
-	function invalidate(tags: readonly string[], after?: number): void {
+	function invalidate(tags: readonly string[], after?: number, through?: number): void {
 		assertLive();
 		persisted?.invalidated(tags);
 		invalidateSeeds(tags);
-		for (const entry of entries.values()) if (affects(entry, tags)) invalidateEntry(entry, after);
+		for (const entry of entries.values())
+			if (affects(entry, tags)) invalidateEntry(entry, after, false, through);
 	}
 
 	function affects(entry: Entry, tags: Iterable<string>): boolean {

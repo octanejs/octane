@@ -346,7 +346,7 @@ function applyChanges(
 		for (const entry of held)
 			if (!entry.inflight && !overtaken(entry)) edit(entry, entity, id, value);
 	}
-	if (tags.length > 0) invalidate(tags, after);
+	if (tags.length > 0) invalidate(tags, after, through ?? 0);
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
 	if (names.size > 0) {
 		invalidateSeeds(names);
