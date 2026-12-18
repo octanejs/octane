@@ -780,4 +780,67 @@ describe('feed presets', () => {
 		stop();
 		await vi.waitFor(() => expect(topics.get('todos.changes')!.size).toBe(0));
 	});
+
+	it('removes its abort listener when a pushed feed stream ends normally or fails', async () => {
+		const controller = new AbortController();
+		const active = new Set<EventListenerOrEventListenerObject>();
+		const origAdd = controller.signal.addEventListener.bind(controller.signal);
+		const origRemove = controller.signal.removeEventListener.bind(controller.signal);
+		vi.spyOn(controller.signal, 'addEventListener').mockImplementation((type, listener, opts) => {
+			if (type === 'abort' && listener) active.add(listener);
+			return origAdd(type, listener, opts);
+		});
+		vi.spyOn(controller.signal, 'removeEventListener').mockImplementation(
+			(type, listener, opts) => {
+				if (type === 'abort' && listener) active.delete(listener);
+				return origRemove(type, listener, opts);
+			},
+		);
+
+		// 1. pubSubListener: consumer closes the iterator cleanly before signal aborts.
+		const unsub = vi.fn();
+		const pubSub = pubSubListener(() => unsub);
+		const psIter = pubSub({ name: 'todos.changes' }, controller.signal)[Symbol.asyncIterator]();
+		const first = await psIter.next();
+		expect(first.done).toBe(false);
+		expect(active.size).toBe(1);
+		await psIter.return?.();
+		expect(unsub).toHaveBeenCalledTimes(1);
+		expect(active.size).toBe(0);
+
+		// 2. webSocketListener: socket closes cleanly (code 1000) before signal aborts.
+		class ClosingSocket extends EventTarget {
+			close = vi.fn();
+			send = vi.fn();
+			constructor() {
+				super();
+				queueMicrotask(() => {
+					this.dispatchEvent(new Event('open'));
+					this.dispatchEvent(Object.assign(new Event('close'), { code: 1000 }));
+				});
+			}
+		}
+		const wsListener = webSocketListener('wss://app.test/feeds', {
+			WebSocket: ClosingSocket as unknown as typeof WebSocket,
+		});
+		const frames: unknown[] = [];
+		for await (const frame of wsListener({ name: 'todos.changes' }, controller.signal)) {
+			frames.push(frame);
+		}
+		expect(frames).toEqual([]);
+		expect(active.size).toBe(0);
+	});
+
+	it('does not start a pushed feed stream when the signal is already aborted', async () => {
+		const controller = new AbortController();
+		controller.abort();
+		const subscribe = vi.fn(() => () => {});
+		const pubSub = pubSubListener(subscribe);
+		const frames: unknown[] = [];
+		for await (const frame of pubSub({ name: 'todos.changes' }, controller.signal)) {
+			frames.push(frame);
+		}
+		expect(frames).toEqual([]);
+		expect(subscribe).not.toHaveBeenCalled();
+	});
 });
