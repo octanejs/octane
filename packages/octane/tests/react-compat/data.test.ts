@@ -332,7 +332,6 @@ describe('replicas of one owner', () => {
 			const channel = new MessageChannel();
 			owner.connect(channel.port1);
 			const store = createReplica(channel.port2, {
-				transport: () => Promise.reject(new Error('this tab did not share its owner')),
 				contracts: [todos, setDone],
 			});
 			dispose.push(() => {
@@ -374,7 +373,6 @@ describe('replicas of one owner', () => {
 		const channel = new MessageChannel();
 		owner.connect(channel.port1);
 		const store = createReplica(channel.port2, {
-			transport: () => Promise.reject(new Error('this tab did not share its owner')),
 			contracts: [todos, setDone],
 		});
 		dispose.push(() => {

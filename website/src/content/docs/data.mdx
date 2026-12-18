@@ -1754,7 +1754,7 @@ const persist = {
 	key,
 	journal: { writes: [addBook, setRead, removeBook], receipt },
 };
-createReplica(sharedOwner(partition), { transport, persist, contracts });
+createReplica(sharedOwner(partition), { account: partition, persist, contracts });
 ```
 
 The hand-written `contracts` list also runs into rule 4. The plugin doesn't
@@ -1769,7 +1769,7 @@ import { contracts, writes } from 'octane/data/manifest';
 import { receipt } from './contracts.data.ts';
 
 const persist = { storage, partition, key, journal: { writes, receipt } };
-createReplica(sharedOwner(partition), { transport, persist, contracts });
+createReplica(sharedOwner(partition), { account: partition, persist, contracts });
 ```
 
 <h2 id="ssr">Server rendering and hydration</h2>
@@ -2318,11 +2318,11 @@ any of these cases.
   the same module as the tab's own dedicated Worker instead. Its requests,
   feeds and cache still stay off the page's main thread, but that tab doesn't
   share them with the others.
-- The tab and the owner came from incompatible deploys. There's more on that
-  below.
-- The owner couldn't record the signed-in account. This can happen if
-  IndexedDB is unavailable in the worker.
-- The owner stopped responding and the tab couldn't start a replacement.
+- The owner accepted the tab, then stopped responding and the tab couldn't
+  start a replacement.
+
+If the owner refuses the build or cannot record the account, the tab's
+replica retires.
 
 Both sides use `contracts`. The replica needs the write declarations to show
 edits from other tabs as they happen. The owner checks the full list to make
@@ -2369,8 +2369,7 @@ as the demo faults [Shelf](#example) injects, write the worker module
 yourself and point `dataWorker` at it instead of `dataClient`. Give
 `serveDataOwner` the same options, and the build's `contracts`, so the worker
 can check what the server sends against your schemas. In the tab, pass
-`sharedOwner(account)` to `createReplica` with the store's options and the
-same `contracts`.
+`sharedOwner(account)` to `createReplica` with the same `contracts`.
 
 ```ts
 // data.worker.ts, built with `dataWorker: 'src/data.worker.ts'`
@@ -2383,13 +2382,29 @@ serveDataOwner({ transport: serverTransport(data), contracts });
 
 ```ts
 // store.ts
-import { createReplica, serverTransport, sharedOwner } from 'octane/data';
+import { createDataOwner, createReplica, serverTransport, sharedOwner } from 'octane/data';
 import { contracts } from 'octane/data/manifest';
 import { data } from './data.tsrx';
 
 export const openStore = (account: string) =>
-	createReplica(sharedOwner(account), { transport: serverTransport(data), contracts });
+	createReplica(sharedOwner(account), {
+		account,
+		contracts,
+		fallbackOwner: () => createDataOwner({ transport: serverTransport(data) }),
+	});
 ```
+
+When upgrading, move the replica's `transport` and `listen` into
+`createDataOwner` inside `fallbackOwner`. The old options are gone. Keep
+`persist` on the replica. Omit the factory to require a worker.
+
+You can pass a promise for a port or `null`. Pass the expected `account`
+when you open the replica. It can already show a seed and optimistic edits
+while it waits. Resolve with `null` only when local use is safe. Octane then
+calls the factory once and waits for the owner and any pending activation.
+Reads, writes and feeds wait for admission. A rejected promise, conflicting
+port, denied handshake or failed setup retires the replica. A worker that
+accepts the tab skips the factory.
 
 <h3 id="account-fencing">One account per browser, in every tab</h3>
 
@@ -2450,6 +2465,20 @@ host grants access with `owner.activate(account)` and revokes it with
 and calling `retire()` on a replica leaves the sign-in under the host's
 control.
 
+Use the same explicit fence in the fallback factory if the window needs
+this check too. Activate the owner from the backend's current account.
+If Alice queues a write while the worker starts and the fallback backend
+now serves Bob, the write rejects and Alice's replica retires. Open a new
+replica for Bob. Keep the backend in sync with later calls to `activate`.
+
+The factory receives an `AbortSignal` for the replica's lifetime. It
+aborts on setup failure, denied admission, retirement and disposal. If
+you watch auth changes in the factory, call
+`signal.addEventListener('abort', stopWatching, { once: true })` as soon
+as you subscribe. After async setup, check `signal.aborted` before
+subscribing. If several replicas share a watcher, stop it when the last
+one ends.
+
 Each grant has its own persistence partition. The owner erases the previous
 partition before publishing the new grant, which starts with an empty cache.
 Keep `activate` out of reach of the tabs. The host must authenticate which
@@ -2482,7 +2511,7 @@ builds can share the owner if their contracts agree. The first tab to connect
 supplies the owner's `contracts`, and the owner compares them when another tab
 joins: each contract's kind, name and `version`, each read's output schema
 shape, and the shape of each write's output and each feed's event. If they
-differ, the new tab runs with an ordinary store. A schema with a transform
+differ, the new tab's replica retires. A schema with a transform
 often can't describe its shape, so when a deploy changes what such a schema
 accepts or returns, change the contract's `version` too, and the old worker
 won't serve the new tabs. Once all the old tabs
