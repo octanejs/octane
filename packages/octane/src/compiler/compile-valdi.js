@@ -474,6 +474,23 @@ function forEachAssignmentBinding(pattern, visit) {
 	}
 }
 
+// Visits every identifier a node writes. Inside a function body, a var
+// initializer or a var for-in/of head also replaces a function declaration of
+// the same name without any assignment expression.
+function forEachWrittenBinding(node, visit) {
+	if (node.type === 'AssignmentExpression') forEachAssignmentBinding(node.left, visit);
+	else if (node.type === 'UpdateExpression') forEachAssignmentBinding(node.argument, visit);
+	else if (node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
+		const { left } = node;
+		if (left.type !== 'VariableDeclaration') forEachAssignmentBinding(left, visit);
+		else if (left.kind === 'var') forEachAssignmentBinding(left.declarations[0].id, visit);
+	} else if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+		for (const declaration of node.declarations) {
+			if (declaration.init != null) forEachAssignmentBinding(declaration.id, visit);
+		}
+	}
+}
+
 function hasParameter(fn, name) {
 	let found = false;
 	for (const parameter of fn.params) {
@@ -515,14 +532,7 @@ function validateComponentBindings(ast, state) {
 			throw valdiError(state, identifier, 'component bindings must not be reassigned.');
 		}
 	};
-	walk(ast, (node) => {
-		if (node.type === 'AssignmentExpression') forEachAssignmentBinding(node.left, assertStable);
-		else if (node.type === 'UpdateExpression')
-			forEachAssignmentBinding(node.argument, assertStable);
-		else if (node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
-			forEachAssignmentBinding(node.left, assertStable);
-		}
-	});
+	walk(ast, (node) => forEachWrittenBinding(node, assertStable));
 }
 
 function hasRenderTimeCalls(fn) {
@@ -791,12 +801,15 @@ function suppliedAttributeKind(expression, state) {
 function collectValueBindings(ast, state) {
 	const { lexical } = state;
 	const bindings = new WeakMap();
+	const writes = [];
+	const recordWrite = (id) => writes.push(id);
 	const record = (scope, name, initializer) => {
 		let locals = bindings.get(scope);
 		if (locals === undefined) bindings.set(scope, (locals = new Map()));
 		locals.set(name, { initializer, kind: undefined, resolving: false });
 	};
 	walk(ast, (node) => {
+		if (state.componentRuntime) forEachWrittenBinding(node, recordWrite);
 		if (state.componentRuntime && node.id) {
 			if (node.type === 'FunctionDeclaration') {
 				record(lexical.nodeScopes.get(node) ?? lexical.rootScope, node.id.name, node);
@@ -823,6 +836,14 @@ function collectValueBindings(ast, state) {
 			record(scope, name, declaration.init);
 		}
 	});
+	for (const id of writes) {
+		const scope = lexical.resolveBinding(
+			lexical.nodeScopes.get(id) ?? lexical.rootScope,
+			id.name,
+		)?.scope;
+		const binding = bindings.get(scope)?.get(id.name);
+		if (binding) binding.written = true;
+	}
 	return bindings;
 }
 
@@ -849,6 +870,53 @@ function templateFunction(expression, state, name) {
 	return binding.template;
 }
 
+// Follow only statically known local bindings, never runtime props or imported
+// factories. A known local function is always defined, so an optional call of
+// it is an ordinary call.
+function stableLocalValue(expression, state) {
+	const seen = new Set();
+	let node = expression;
+	for (;;) {
+		node = unwrap(node);
+		if (node?.type === 'ChainExpression') node = unwrap(node.expression);
+		if (node?.type !== 'Identifier' && node?.type !== 'JSXIdentifier') return node;
+		const binding = valueBinding(node, node.name, state);
+		if (!binding || binding.written || seen.has(binding)) return null;
+		seen.add(binding);
+		node = binding.initializer;
+	}
+}
+
+function recordDescriptorUse(expression, state) {
+	const fn = templateFunction(expression, state);
+	if (fn) {
+		state.descriptors.add(fn);
+		return;
+	}
+	// A JSX tag or export can come from a local factory. If its own return refers to a
+	// template function, classify that function as a descriptor as well. A
+	// nested descriptor cannot be registered by the module-level Valdi writer,
+	// and lowerRenderCallback diagnoses that instead of emitting a plain helper.
+	const value = stableLocalValue(expression, state);
+	if (value?.type !== 'CallExpression') return;
+	const factory = stableLocalValue(value.callee, state);
+	if (!FUNCTION_TYPES.has(factory?.type) || factory.async || factory.generator) return;
+	const recordReturn = (expression) => {
+		const returned = stableLocalValue(expression, state);
+		if (FUNCTION_TYPES.has(returned?.type) && hasOwnTemplate(returned.body)) {
+			state.descriptors.add(returned);
+		}
+	};
+	if (factory.body.type !== 'BlockStatement') {
+		recordReturn(factory.body);
+		return;
+	}
+	walk(factory.body, (node) => {
+		if (FUNCTION_TYPES.has(node.type)) return false;
+		if (node.type === 'ReturnStatement') recordReturn(node.argument);
+	});
+}
+
 function recordFunctionUse(node, state, called) {
 	const name = directlyCalledName(node);
 	if (name !== null) {
@@ -865,18 +933,17 @@ function recordFunctionUse(node, state, called) {
 		descriptor = node.declaration;
 	} else if (node.type === 'ExportNamedDeclaration' && !node.source && node.exportKind !== 'type') {
 		for (const entry of node.declaration?.declarations ?? node.specifiers ?? []) {
+			// A destructuring declarator exports parts of its initializer, not the value.
+			if (entry.id && entry.id.type !== 'Identifier') continue;
 			const local = unwrap(entry.local ?? entry.init);
-			if (entry.exportKind === 'type' || local?.type !== 'Identifier') continue;
-			const fn = templateFunction(local, state);
-			if (fn) state.descriptors.add(fn);
+			// collectComponents classifies an exported function initializer itself.
+			if (entry.exportKind === 'type' || FUNCTION_TYPES.has(local?.type)) continue;
+			recordDescriptorUse(local, state);
 		}
 	} else if (node.type === 'CallExpression' && importedHookName(node, state) === 'memo') {
 		descriptor = node.arguments[0];
 	}
-	if (descriptor) {
-		const fn = templateFunction(descriptor, state);
-		if (fn) state.descriptors.add(fn);
-	}
+	if (descriptor) recordDescriptorUse(descriptor, state);
 	if (Array.isArray(children)) {
 		for (const child of children) {
 			if (child?.type !== 'JSXExpressionContainer') continue;
