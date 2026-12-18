@@ -60,7 +60,7 @@ import {
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import { browserFence, type FenceRecord, type FenceStorage } from './fence.js';
 import { frameOrders, replicaFeed } from './feeds.js';
-import { frameArrival } from './transport.js';
+import { forwardFrameArrival, frameArrival } from './transport.js';
 import {
 	createStore,
 	DataRetiredError,
@@ -714,7 +714,10 @@ export function createDataOwner(options: {
 			lifetime,
 			transport: async (request, signal, preview) =>
 				transport(request, untilRetired(signal), preview, context),
-			listen: listen && ((request, signal) => listen(request, untilRetired(signal), context)),
+			listen:
+				listen &&
+				((request, signal) =>
+					listen(request, forwardFrameArrival(signal, untilRetired(signal)), context)),
 		};
 	}
 	/** The generation this owner serves, and the newest any owner has announced. */

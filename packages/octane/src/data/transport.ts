@@ -73,6 +73,13 @@ export function serverListener(
 
 const pushedFrames = new WeakMap<AbortSignal, (frame: FeedFrame) => FeedFrame>();
 
+/** @internal An account grant adds its lifetime to the listener's signal. */
+export function forwardFrameArrival(from: AbortSignal, to: AbortSignal): AbortSignal {
+	const arrive = pushedFrames.get(from);
+	if (arrive) pushedFrames.set(to, arrive);
+	return to;
+}
+
 /** @internal Order callback frames when they arrive, before earlier frames finish validating.
  * Other listeners deliver directly to the iterator. */
 export function frameArrival<T>(signal: AbortSignal, capture: () => T) {

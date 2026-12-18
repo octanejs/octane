@@ -20,6 +20,7 @@ import {
 	confirmedRefresh,
 	DataRetiredError,
 	entryKey,
+	frameTime,
 	internals,
 	ownerValidated,
 	pendingRefresh,
@@ -375,6 +376,10 @@ function applyChanges(
 					}
 					continue;
 				}
+				// receive() can replace a refresh before its owner request is sent,
+				// just as publish() can.
+				if (receivedAt === Infinity && entry.refresh?.id === Infinity && pendingRefresh(entry))
+					entry.refresh.publishedAt = frameTime();
 				rebase(entry, change.value, false, reload, 0, undefined, newer);
 				changed.push(entry);
 			} else {

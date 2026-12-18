@@ -1781,6 +1781,26 @@ describe('octane/data owner and replicas', () => {
 		expect(page.getSnapshot().value).toEqual(server.rows);
 	});
 
+	it('keeps an earlier page populated when a refreshed list selects its rows', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const store = createDataStore({ transport: held.transport });
+		try {
+			held.hold();
+			const prefetch = store.prefetch(todoPages, undefined);
+			await held.answered;
+			server.rows[0]!.title = 'Fresh';
+			await store.read(todos).refresh();
+			held.release();
+			await prefetch;
+			expect(store.read(todoPages, undefined).getSnapshot().value).toMatchObject([{ id: 'a' }]);
+			expect(store.read(todos).getSnapshot().value).toEqual(server.rows);
+		} finally {
+			held.release();
+			await store.dispose();
+		}
+	});
+
 	it('keeps a row removed by refresh out of an earlier local page', async () => {
 		const server = createServer();
 		const old = holdOneReply(server.transport);
@@ -1949,8 +1969,19 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
-	it.each(['local', 'owner', 'failure', 'retry failure', 'publish failure', 'late failure'])(
-		'waits for a fresh reply past queued broker events (%s)',
+	const brokerCases = [
+		'local',
+		'owner',
+		'fenced owner',
+		'fenced local',
+		'receive',
+		'failure',
+		'retry failure',
+		'publish failure',
+		'late failure',
+	];
+	it.each(brokerCases)(
+		'keeps queued broker events from answering a refresh or replacing newer values (%s)',
 		async (mode) => {
 			const validating = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
@@ -2004,12 +2035,22 @@ describe('octane/data owner and replicas', () => {
 				}),
 			};
 			let store: DataStore;
-			if (mode === 'owner') {
-				const owner = createDataOwner(options);
+			const fenced = mode.startsWith('fenced');
+			if (mode === 'owner' || mode === 'receive' || fenced) {
+				const owner = createDataOwner(
+					fenced
+						? { ...options, fence: 'explicit', fenceStorage: createMemoryFenceStorage() }
+						: options,
+				);
+				if (fenced) await owner.activate('alice');
 				const { port1, port2 } = new MessageChannel();
-				owner.connect(port1);
+				if (mode !== 'fenced local') owner.connect(port1);
 				closers.push(() => (owner.disconnect(port1), port1.close(), port2.close()));
-				store = createReplica(port2, { contracts: options.contracts });
+				store = createReplica(mode === 'fenced local' ? null : port2, {
+					contracts: options.contracts,
+					account: fenced ? 'alice' : undefined,
+					fallbackOwner: () => owner,
+				});
 			} else store = createDataStore(options);
 			const handle = store.read(count);
 			const stop = listen(store, counts).subscribe(() => {});
@@ -2022,7 +2063,10 @@ describe('octane/data owner and replicas', () => {
 				offline = mode.includes('failure');
 				held.hold();
 				const pending = handle.refresh();
-				await held.answered;
+				if (mode === 'receive') {
+					receive(store, [{ read: count, value: 3 }]);
+					await pending;
+				} else await held.answered;
 				const refusal =
 					mode === 'publish failure'
 						? expect(store.publish(count, undefined, NaN)).rejects.toThrow()
@@ -2038,7 +2082,7 @@ describe('octane/data owner and replicas', () => {
 						stale: true,
 						error: { code: 'offline' },
 					});
-				} else expect(handle.getSnapshot().value).toBe(2);
+				} else expect(handle.getSnapshot().value).toBe(mode === 'receive' ? 3 : 2);
 			} finally {
 				release.resolve();
 				held.release();

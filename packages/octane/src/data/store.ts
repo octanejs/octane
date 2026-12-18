@@ -1027,10 +1027,15 @@ export function createStore(
 		id: string,
 		value: unknown,
 		newer: (entry: Entry) => boolean,
+		held = true,
 	) {
-		const key = `${entity.name}\n${id}`;
-		for (const entry of selectors(key)) if (newer(entry)) return true;
-		for (const entry of selectors(key, joining)) if (newer(entry)) return true;
+		// A list can select rows without putting them in the shared table.
+		// Only a view covering the row can establish its absence.
+		if (held) {
+			const key = `${entity.name}\n${id}`;
+			for (const entry of selectors(key)) if (newer(entry)) return true;
+			for (const entry of selectors(key, joining)) if (newer(entry)) return true;
+		}
 		for (const entry of viewEntries(entity.name))
 			if ((entry.span!.rows.has(id) || (value !== null && inSpan(entry, value))) && newer(entry))
 				return true;
@@ -1606,7 +1611,7 @@ export function createStore(
 			const change = held?.change ?? removed.get(key);
 			const laterCopy =
 				(held && refreshing && held.seq > startedSeq) ||
-				(newer && hasNewerCopy(entity, id, record, newer));
+				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			if (!laterCopy && (!change || !predates(change, key)))
 				putRecord(entity, record, startedSeq, entry, later);
 			else if (!held) omitted = true;
