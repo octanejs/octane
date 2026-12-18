@@ -1984,9 +1984,12 @@ export function createReplica(
 			}
 			// A second freeze can leave work waiting after acceptance returns.
 			drain();
-			done = retireHere();
-			// A retired store takes no reply, so nothing waits on an owner that may be gone.
-			if (live) release();
+			try {
+				done = retireHere();
+			} finally {
+				// Unblock the cache clear even when a retirement subscriber throws.
+				if (live) release();
+			}
 		} else {
 			const connection = port;
 			port = null;
@@ -2020,8 +2023,11 @@ export function createReplica(
 		const admitted = grant ?? suspended;
 		if (admitted && !store.retired) {
 			if (!admitted.signOut) return store.dispose();
-			const signedOut = admitted.signOut();
-			return (retirement = Promise.all([signedOut, endWaiting('retire')]).then(() => {}));
+			// Keep the confirmation and the store's cached clear promise across subscriber errors.
+			retirement = admitted.signOut().then(retireHere);
+			retirement.catch(() => {});
+			endWaiting('retire');
+			return retirement;
 		}
 		// Save confirmed values first: the owner opens the cache lazily and must clear it.
 		return store.retired ? retireHere() : endWaiting('retire');

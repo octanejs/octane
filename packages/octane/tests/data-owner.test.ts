@@ -142,41 +142,63 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
-	it.each(['frozen', 'resuming'])('signs out an admitted local account while %s', async (phase) => {
-		const storage = createMemoryFenceStorage();
-		const connection = storage.connect('legacy', () => {});
-		const server = createServer();
-		const owner = createDataOwner({
-			transport: server.transport,
-			fence: true,
-			fenceStorage: { ...storage, connect: () => connection },
-		});
-		const options = { contracts, account: 'alice', fallbackOwner: () => owner };
-		const { persist, clear } = signOutCache();
-		const store = createReplica(null, { ...options, persist });
-		const peer = createReplica(null, options);
-		closers.push(
-			() => void store.dispose(),
-			() => void peer.dispose(),
-		);
-		await Promise.all([store.prefetch(todos, undefined), peer.prefetch(todos, undefined)]);
-		const record = await connection.transact();
-		const confirmation = Promise.withResolvers<typeof record>();
-		document.dispatchEvent(new Event('freeze'));
-		if (phase === 'resuming') {
-			vi.spyOn(connection, 'transact').mockReturnValueOnce(confirmation.promise);
-			document.dispatchEvent(new Event('resume'));
-		}
-		const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
-		await landed();
-		await store.retire();
-		expect(clear).toHaveBeenCalled();
-		expect(peer.retired).toBe(true);
-		expect((await connection.transact())?.account).toBeNull();
-		confirmation.resolve(record);
-		expect(await edit).toBeInstanceOf(DataRetiredError);
-		expect(writeCount(server.log)).toBe(0);
-	});
+	it.each(['frozen', 'resuming', 'frozen with a throwing subscriber'])(
+		'signs out an admitted local account while %s',
+		async (phase) => {
+			const storage = createMemoryFenceStorage();
+			const connection = storage.connect('legacy', () => {});
+			const server = createServer();
+			const owner = createDataOwner({
+				transport: server.transport,
+				fence: true,
+				fenceStorage: { ...storage, connect: () => connection },
+			});
+			const options = { contracts, account: 'alice', fallbackOwner: () => owner };
+			const { persist } = signOutCache();
+			const saved = vi.spyOn(persist.storage, 'commit');
+			const store = createReplica(null, { ...options, persist });
+			const peer = createReplica(null, options);
+			closers.push(
+				() => void store.dispose(),
+				() => void peer.dispose(),
+			);
+			await Promise.all([store.prefetch(todos, undefined), peer.prefetch(todos, undefined)]);
+			await vi.waitFor(() => expect(saved).toHaveBeenCalled());
+			const partition = saved.mock.calls[0]![0];
+			expect(await persist.storage.index(partition)).toHaveLength(1);
+			const record = await connection.transact();
+			const confirmation = Promise.withResolvers<typeof record>();
+			document.dispatchEvent(new Event('freeze'));
+			if (phase === 'resuming') {
+				vi.spyOn(connection, 'transact').mockReturnValueOnce(confirmation.promise);
+				document.dispatchEvent(new Event('resume'));
+			}
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			await landed();
+			if (phase === 'frozen with a throwing subscriber') {
+				const failure = new Error('subscriber failed');
+				closers.push(
+					store.read(todos).subscribe(
+						() => {
+							if (store.retired) throw failure;
+						},
+						{ fetch: false },
+					),
+				);
+				expect(() => store.retire()).toThrow(failure);
+				await vi.waitFor(async () =>
+					expect(await persist.storage.index(partition)).toHaveLength(0),
+				);
+			}
+			await store.retire();
+			expect(await persist.storage.index(partition)).toHaveLength(0);
+			expect(peer.retired).toBe(true);
+			expect((await connection.transact())?.account).toBeNull();
+			confirmation.resolve(record);
+			expect(await edit).toBeInstanceOf(DataRetiredError);
+			expect(writeCount(server.log)).toBe(0);
+		},
+	);
 
 	it.each(['retry', 'new sign-in'])('confirms a failed local sign-out after %s', async (mode) => {
 		const storage = createMemoryFenceStorage();
