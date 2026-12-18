@@ -594,10 +594,15 @@ dependency that shows every edit at once is not built in.
   handle activation errors and keep services unavailable until the grant
   is active.
 - The owner sends each write once. Other replicas show it from the moment it is
-  sent and settle it the same way. Equal reads in flight are one request,
-  except a replica's reload never joins a request that may predate it, and no
-  replica joins one that started before a write since confirmed, or settled as
-  applied. So a tab's first read after a write includes that write. A tab that
+  sent and settle it the same way. Equal reads in flight can share one request.
+  When a feed event or a confirmed write triggers a reload of a plain read,
+  replicas can share a request the owner started after the change. This
+  requires a value dated by the owner and no independent invalidation or
+  pending local update. Reads that select entities, including views, reload
+  separately because an edit can change a record without changing the
+  read's date. No replica joins a request
+  that started before a write since confirmed or settled as applied. So a
+  tab's first read after a write includes that write. A tab that
   opens a read with `fetch: false` after a write takes no value from another tab
   that was read before the write, unless the write leaves that read alone. One
   upstream connection serves every replica listening to a feed with the same

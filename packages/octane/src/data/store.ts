@@ -47,6 +47,7 @@ import {
 	type EntitySelection,
 	type DataRequest,
 	type Feed,
+	type FeedFrame,
 	type Listener,
 	type Read,
 	type Tags,
@@ -266,6 +267,7 @@ export interface StoreInternals {
 	readonly persisted: Persistence | null;
 	/** Each feed's position when the server render that seeded this store began. */
 	readonly seeded: ReadonlyMap<string, string>;
+	invalidate(tags: readonly string[], after?: number): void;
 	/** A feed changed an entity or replaced a particular read before its seed was adopted. */
 	invalidateSeeds(tags: Iterable<string>): void;
 	discardSeed(key: string): void;
@@ -339,7 +341,12 @@ export interface StoreInternals {
 	 * Reload `reload`, then notify the readers of `changed` and of every read a changed record
 	 * reached. A reply that predates this change to `names` is treated as overtaken.
 	 */
-	finish(reload: Set<Entry>, changed: readonly Entry[], names: ReadonlySet<string>): void;
+	finish(
+		reload: Set<Entry>,
+		changed: readonly Entry[],
+		names: ReadonlySet<string>,
+		after?: number,
+	): void;
 }
 
 /** @internal */
@@ -440,11 +447,18 @@ export interface Entry {
 	/**
 	 * The millisecond after this store last found the value outdated: a value another tab's request
 	 * started before then, even in the same millisecond, may be outdated too. A load sent since then
-	 * clears it once it lands, and its request's start orders the copies from there.
+	 * clears it once it lands. A dated peer value uses its own order but leaves
+	 * this limit in place for a later local replacement.
 	 */
 	invalidatedAt: number;
+	/** A peer read after this owner change can satisfy the reload even if it failed or paused. */
+	reloadAfter: number | undefined;
+	/** First millisecond a peer request can include this reader's local change. */
+	peerSince: number;
 	/** Store sequence when the load that produced `base` started. */
 	baseSeq: number;
+	/** Store sequence of the last explicit forget. Expiry does not count. */
+	forgetSeq: number;
 	error: unknown;
 	stale: boolean;
 	/** Whether an observer has seen `base`. A value loaded for a reader that had not mounted yet is not reloaded when it mounts. */
@@ -657,10 +671,11 @@ export function rewrite(value: unknown, replace: Map<unknown, unknown>): unknown
 
 /**
  * @internal When the shared owner's request behind a read's reply started, or
- * when the owner heard from a write's reply that it was applied. A replica
- * records it for each reply its owner gives it, and a load reads it from there.
+ * when the owner heard that a write was applied. A feed frame records the
+ * last start before it. A reload carries that bound on its own signal, so
+ * only the request for that change may join a later read.
  */
-export const requestTimes = new WeakMap<DataReply, number>();
+export const requestTimes = new WeakMap<DataReply | FeedFrame | AbortSignal, number>();
 
 /**
  * @internal Replies, previews and feed frames whose values the shared owner
@@ -707,7 +722,11 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 }
 
 /** @internal A replica forwards persistence and handles cancellation through its transport. */
-export function createStore(options: DataStoreOptions, forwarded?: PersistenceFactory): DataStore {
+export function createStore(
+	options: DataStoreOptions,
+	forwarded?: PersistenceFactory,
+	pausedReply?: (entry: Entry, value: unknown, at: number, signal: AbortSignal) => void,
+): DataStore {
 	if (options.persist) checkCacheKey(options.persist.key);
 	const { transport } = options;
 	const entries = new Map<string, Entry>();
@@ -1366,8 +1385,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		commitReached();
 	}
 
-	function reloadAll(reload: Set<Entry>): void {
-		for (const entry of reload) if (entries.get(entry.key) === entry) invalidateEntry(entry);
+	function reloadAll(reload: Set<Entry>, after?: number): void {
+		for (const entry of reload) if (entries.get(entry.key) === entry) invalidateEntry(entry, after);
 	}
 
 	/** Drop the confirmed value, so every later reader loads a new one. */
@@ -1538,6 +1557,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
 		entry.fetchedAt = hostDateNow() - age;
 		entry.requestedAt = undefined;
+		entry.peerSince = 0;
 		entry.baseSeq = startedSeq;
 		entry.stale = false;
 		entry.served = entry.subscribers.size > 0;
@@ -1781,7 +1801,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		}
 	}
 
-	function load(entry: Entry, refresh = false): Promise<void> {
+	function load(entry: Entry, refresh = false, after?: number): Promise<void> {
 		if (entry.inflight && !refresh && !restoringCache(entry)) return entry.inflight;
 		if (entry.startup?.pending) return entry.startup.promise;
 		let disk: Promise<void> | undefined;
@@ -1799,7 +1819,9 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		// receipt the owner looked up for another tab. Tabs order copies by the request's own start.
 		const startedAt = hostDateNow();
 		const attempt = (entry.attempt = startedSeq);
+		entry.reloadAfter = Number.isFinite(after) ? after : undefined;
 		const abort = (entry.abort = new AbortController());
+		if (after !== undefined) requestTimes.set(abort.signal, after);
 		const { read } = entry;
 		const current = () => !retired && entry.attempt === attempt;
 		let requestedAt: number | undefined;
@@ -1840,7 +1862,18 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			.then(
 				(value) => {
 					settled = true;
-					if (!current()) return;
+					if (!current()) {
+						// A pause during validation stops this load, but the shared value
+						// can still reach the same read as a peer update.
+						if (
+							after !== undefined &&
+							requestedAt !== undefined &&
+							!entry.inflight &&
+							entries.get(entry.key) === entry
+						)
+							pausedReply?.(entry, value, requestedAt, abort.signal);
+						return;
+					}
 					entry.preview = null;
 					const age = Math.max(0, hostDateNow() - Math.max(startedAt, requestedAt ?? 0));
 					let selected: EntitySelection[];
@@ -1857,6 +1890,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					adopt(entry, value, startedSeq, age, undefined, undefined, selected);
 					entry.requestedAt = requestedAt;
 					entry.invalidatedAt = 0;
+					entry.reloadAfter = undefined;
 					save(entry);
 				},
 				(error) => {
@@ -1893,7 +1927,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	}
 
 	/** Discard any load or restore in flight; returns the attempt that supersedes it. */
-	function supersede(entry: Entry): number {
+	function supersede(entry: Entry, pause = false): number {
 		if (typeof entry.storage === 'object') {
 			const retry =
 				!entry.hasBase &&
@@ -1903,13 +1937,40 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		stopStartup(entry);
 		entry.abort?.abort();
 		entry.abort = null;
+		// A pause still accepts the shared result.
+		if (!pause) entry.reloadAfter = undefined;
 		entry.preview = null;
 		fly(entry, null);
 		return (entry.attempt = ++sequence);
 	}
 
 	/** Discard any load in flight, since it may predate the change, and reload if observed. */
-	function invalidateEntry(entry: Entry): void {
+	function invalidateEntry(entry: Entry, after?: number): void {
+		if (after !== undefined) {
+			const pending = entry.reloadAfter;
+			const fetching = hasDemand(entry);
+			// Entity edits can leave the original request date intact. A local change
+			// has no owner date, so a fetching reader needs its own request.
+			const join =
+				entry.hasBase &&
+				entry.requestedAt !== undefined &&
+				(pending !== undefined || (!entry.inflight && !entry.stale));
+			if (entry.read.entities || (fetching && !join)) {
+				after = Infinity;
+			} else {
+				// A paused reader can still take a peer value. Keep the local time
+				// limit across owner events instead of dating it by their delivery.
+				if (pending === undefined && !fetching) {
+					const published = entry.requestedAt === undefined && entry.baseSeq > 0;
+					entry.peerSince = Math.max(
+						entry.peerSince,
+						entry.stale || entry.requestedAt === undefined ? entry.invalidatedAt : 0,
+						published ? entry.fetchedAt + 1 : 0,
+					);
+				}
+				after = Math.max(after, entry.requestedAt ?? 0, pending ?? 0);
+			}
+		}
 		entry.stale = true;
 		entry.invalidatedAt = hostDateNow() + 1;
 		if (restoringCache(entry)) return;
@@ -1918,12 +1979,21 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		// independently records staleness while its restore is outstanding.
 		if (!needsStorage(entry)) persisted?.mark(entry.key);
 		if (hasDemand(entry)) {
-			void load(entry);
+			void load(entry, false, after);
 		} else {
+			// A paused reader can take a peer's reload started before this tab heard the change.
+			entry.reloadAfter = Number.isFinite(after) ? after : undefined;
 			restoreCached(entry);
 			touch(entry);
 			idle(entry);
 		}
+	}
+
+	function invalidate(tags: readonly string[], after?: number): void {
+		assertLive();
+		persisted?.invalidated(tags);
+		invalidateSeeds(tags);
+		for (const entry of entries.values()) if (affects(entry, tags)) invalidateEntry(entry, after);
 	}
 
 	function affects(entry: Entry, tags: Iterable<string>): boolean {
@@ -2006,7 +2076,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 						if (!created.subscribers.delete(notify)) return;
 						if (retired) return;
 						if ((created.abort || created.startup?.pending) && unwanted(created)) {
-							supersede(created);
+							supersede(created, true);
 							restoreCached(created);
 							touch(created);
 						}
@@ -2032,7 +2102,10 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			fetchedAt: 0,
 			requestedAt: undefined,
 			invalidatedAt: 0,
+			reloadAfter: undefined,
+			peerSince: 0,
 			baseSeq: 0,
+			forgetSeq: 0,
 			error: undefined,
 			stale: false,
 			served: false,
@@ -2205,7 +2278,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			if (refreshed.has(entry)) continue;
 			if (unknown || affects(entry, viewTags(entry, own, tags, local))) reload.add(entry);
 		}
-		reloadAll(reload);
+		reloadAll(reload, reply && requestTimes.get(reply));
 		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);
 		collect();
 		if (durable.has(operation.write)) persisted!.unjournal(operation.id);
@@ -2570,10 +2643,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			return handle;
 		},
 		invalidate(tags) {
-			assertLive();
-			persisted?.invalidated(tags);
-			invalidateSeeds(tags);
-			for (const entry of entries.values()) if (affects(entry, tags)) invalidateEntry(entry);
+			invalidate(tags);
 		},
 		settle(operationId, confirmed, value) {
 			assertLive();
@@ -2592,6 +2662,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			}
 			const entry = entryFor(read, input);
 			const attempt = supersede(entry);
+			// An invalidation can interrupt validation before the new value gets its date.
+			entry.peerSince = hostDateNow() + 1;
 			// Taken now, as a load does: a write confirmed while this validates is newer.
 			const startedSeq = ++sequence;
 			const current = () => !retired && entry.attempt === attempt;
@@ -2604,6 +2676,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					(parsed) => {
 						if (!current()) return;
 						adopt(entry, parsed, startedSeq);
+						entry.peerSince = entry.fetchedAt + 1;
 						save(entry);
 					},
 					(error) => {
@@ -2636,7 +2709,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			discardSeed(key);
 			const entry = entries.get(key);
 			if (entry) {
-				supersede(entry);
+				entry.forgetSeq = supersede(entry);
+				entry.peerSince = hostDateNow() + 1;
 				entry.storage = 'checked';
 				forget(entry);
 				entry.error = undefined;
@@ -2681,6 +2755,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		dispose,
 		persisted,
 		seeded: new Map(parsed?.cursors),
+		invalidate,
 		invalidateSeeds,
 		discardSeed,
 		entries,
@@ -2711,6 +2786,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				// As old as another tab's request, which only the clock orders here.
 				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
 				adopt(entry, value, ++sequence, age, reload, undefined, undefined, predates);
+				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 				idle(entry);
 			}
 			entry.requestedAt = requestedAt;
@@ -2784,8 +2860,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			}
 			for (const entry of entries.values()) for (const notify of [...entry.subscribers]) notify();
 		},
-		finish(reload, changed, names) {
-			reloadAll(reload);
+		finish(reload, changed, names, after) {
+			reloadAll(reload, after);
 			// A pending reply can introduce a row this event already removed from the server,
 			// even if the current read or view has never held that row, so a reply that
 			// predates the change is overtaken. In-flight reads have already restarted.

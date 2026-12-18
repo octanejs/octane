@@ -1697,6 +1697,36 @@ describe('octane/data owner and replicas', () => {
 		expect(server.log.filter((entry) => entry === 'list')).toHaveLength(1);
 	});
 
+	it('takes a peer value when its own first load fails during validation', async () => {
+		const release = Promise.withResolvers<void>();
+		const validate = vi.fn(async (value: unknown) => {
+			await release.promise;
+			return { value: value as number };
+		});
+		const slow = read({
+			name: 'slow',
+			output: { '~standard': { version: 1, vendor: 'test', validate } },
+		});
+		const server = createServer();
+		let sent = false;
+		const [first, second] = tabs(async (request, signal) => {
+			if (request.name !== slow.name) return server.transport(request, signal);
+			if (sent) throw new Error('offline');
+			sent = true;
+			return { ok: true, value: 1 };
+		}, 2);
+		await second!.prefetch(firstTodo, undefined);
+		const shown = second!.read(slow);
+		closers.push(shown.subscribe(() => {}, { fetch: false }));
+		const loaded = first!.prefetch(slow, undefined);
+		await vi.waitFor(() => expect(validate).toHaveBeenCalledTimes(2));
+		await second!.prefetch(slow, undefined);
+		expect(shown.getSnapshot().status).toBe('error');
+		release.resolve();
+		await loaded;
+		await vi.waitFor(() => expect(shown.getSnapshot().value).toBe(1));
+	});
+
 	it('answers two tabs’ lookups of a receipt with one request, though a write is applied between them', async () => {
 		const receipt = read({
 			name: 'receipt',
@@ -6386,6 +6416,36 @@ describe('octane/data in a SharedWorker', () => {
 			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
 			expect(listen).toHaveBeenCalledTimes(2);
 			reply.resolve({ ok: true, value: [] });
+		});
+
+		it('marks a shared reload handed from a departing tab to a queued peer', async () => {
+			const reply = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>((_, __, preview) => {
+				preview!([]);
+				return reply.promise;
+			});
+			const owner = createDataOwner({ fence: 'explicit', transport });
+			await owner.activate('ada');
+			const first = tab(owner);
+			const peer = tab(owner);
+			const reload = { ...read, fresh: true, after: 1 };
+			first.send(reload);
+			await vi.waitFor(() => {
+				expect(transport).toHaveBeenCalledOnce();
+				expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+			});
+			peer.send(reload);
+			first.disconnect();
+			await vi.waitFor(() =>
+				expect(peer.postMessage).toHaveBeenCalledWith(expect.objectContaining({ t: 'preview' })),
+			);
+			expect(transport).toHaveBeenCalledOnce();
+			reply.resolve({ ok: true, value: [] });
+			await vi.waitFor(() =>
+				expect(peer.postMessage).toHaveBeenCalledWith(
+					expect.objectContaining({ t: 'reply', reload: expect.any(String) }),
+				),
+			);
 		});
 
 		it.each([true, 'explicit'] as const)(
