@@ -634,23 +634,37 @@ function deferredChildren(statements, state, origin) {
 
 // Only JSX in a result position makes a child template. An event callback
 // can also contain JSX, e.g. () => notify(<Message />).
-function isTemplateResult(expression) {
+function isTemplateResult(expression, state) {
 	const value = unwrap(expression);
+	if (value?.type === 'Identifier') {
+		const binding = valueBinding(value, value.name, state);
+		if (!binding || binding.written) return false;
+		if (binding.templateResult === undefined) {
+			// A cycle alone cannot prove JSX. Memoize shared chains of const aliases.
+			binding.templateResult = false;
+			binding.templateResult = isTemplateResult(binding.initializer, state);
+		}
+		return binding.templateResult;
+	}
 	if (value?.type === 'ConditionalExpression')
-		return isTemplateResult(value.consequent) || isTemplateResult(value.alternate);
+		return isTemplateResult(value.consequent, state) || isTemplateResult(value.alternate, state);
 	if (value?.type === 'LogicalExpression')
-		return isTemplateResult(value.left) || isTemplateResult(value.right);
-	if (value?.type === 'ArrayExpression') return value.elements.some(isTemplateResult);
+		return (
+			(value.operator !== '&&' && isTemplateResult(value.left, state)) ||
+			isTemplateResult(value.right, state)
+		);
+	if (value?.type === 'ArrayExpression')
+		return value.elements.some((element) => isTemplateResult(element, state));
 	return isTemplate(value);
 }
 
-function isChildTemplate(fn) {
-	if (!FUNCTION_TYPES.has(fn?.type) || fn.params.length) return false;
-	if (fn.body.type !== 'BlockStatement') return isTemplateResult(fn.body);
+function isChildTemplate(fn, state) {
+	if (fn.params.length || fn.async || fn.generator) return false;
+	if (fn.body.type !== 'BlockStatement') return isTemplateResult(fn.body, state);
 	let found = false;
 	walk(fn.body, (node) => {
 		if (found || FUNCTION_TYPES.has(node.type)) return false;
-		if (node.type === 'ReturnStatement') found = isTemplateResult(node.argument);
+		if (node.type === 'ReturnStatement') found = isTemplateResult(node.argument, state);
 	});
 	return found;
 }
@@ -671,9 +685,12 @@ function lowerChildValues(node, state, inline) {
 		return result;
 	}
 	if (isTemplate(node)) return deferredChildren(emitRenderable(node, state, []), state, node);
-	if (FUNCTION_TYPES.has(node.type) && hasOwnTemplate(node.body)) {
+	const isFunction = FUNCTION_TYPES.has(node.type);
+	const template =
+		isFunction && state.templateChildren && node !== inline && isChildTemplate(node, state);
+	if (isFunction && (template || hasOwnTemplate(node.body))) {
 		const fn = lowerRenderCallback(node, state);
-		if (!state.templateChildren || node === inline || !isChildTemplate(node)) return fn;
+		if (!template) return fn;
 		if (node.type === 'FunctionDeclaration') {
 			(state.templateDeclarations ??= new Set()).add(fn);
 			return fn;
@@ -699,7 +716,7 @@ function lowerChildValues(node, state, inline) {
 			result[key] = value;
 		}
 	}
-	if (hook === 'useCallback' && isChildTemplate(input)) {
+	if (hook === 'useCallback' && FUNCTION_TYPES.has(input?.type) && isChildTemplate(input, state)) {
 		return call(state, 'markValdiTemplate', [result], node);
 	}
 	return result;

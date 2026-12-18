@@ -96,6 +96,34 @@ describe.each([false, true])('Valdi template children in dev=%s', (dev) => {
 		expect([first, second, third].map((fn) => marked.has(fn))).toEqual([false, true, false]);
 	});
 
+	it('recognizes local JSX aliases without following shadowed names or circular bindings', () => {
+		const { render, module, marked } = fixture(
+			`import { useCallback } from 'octane';
+			function Outlet({ a, b, c, event }) @{ <view onTap={event}><a>{a}</a><b>{b}</b><c>{c}</c></view> }
+			export function Scene({ value, notify }) {
+				const child = <badge />;
+				const a = () => { const tile = <tile />; const alias = tile; return alias; };
+				const b = useCallback(() => { const title = <title value={value} />; return title; });
+				const event = () => {
+					if (false) { const x = y; const y = x; return x; }
+					const marker = <alert />;
+					const child = notify(marker);
+					return marker && child;
+				};
+				return <Outlet a={a} b={b} c={() => child} event={event} />;
+			}`,
+			dev,
+			7,
+		);
+		for (const value of [1, 2]) {
+			const [root] = render(module['Scene'], { value, notify: () => 'opened' });
+			expect(root.children.map((site) => site.children[0].tag)).toEqual(['tile', 'title', 'badge']);
+			expect(root.children[1].children[0].props['value']).toBe(value);
+			expect(marked.has(root.props['onTap'])).toBe(false);
+			expect(root.props['onTap']()).toBe('opened');
+		}
+	});
+
 	it('marks a hoisted template and memoized template but leaves an event callable alone', () => {
 		const input = `import { useCallback } from 'octane';
 			function Outlet({ first, second, event }) @{
