@@ -3228,6 +3228,8 @@ function collectChangingLocals(ast, analysis) {
 // created cannot always stand for them:
 // - `_octaneLateRead`: a capture initialized or assigned after the function, or
 //   assigned by another function at a time source order cannot place;
+// - `_octaneDeferredWrite`: an owner-local read of a binding another function can assign;
+//   moving a directive arm to a helper can snapshot it before a render-time call.
 // - `_octaneLateMembers`: a capture whose members may change (Strong only).
 //
 // `_octaneChanged` marks a declarator whose value changes while it renders.
@@ -3243,8 +3245,10 @@ function cacheStampFinder(ast, analysis, strong) {
 		const binding = resolveBinding(scope, node.name);
 		if (binding === null) return null;
 		const owner = nearestFunctionScope(binding.scope);
-		if (nearestFunctionScope(scope) === owner) return null;
 		const write = analysis.writes.get(binding);
+		if (nearestFunctionScope(scope) === owner) {
+			return write?.deferred ? { _octaneDeferredWrite: true } : null;
+		}
 		if (
 			(write !== undefined && (write.deferred || write.end > node.start)) ||
 			// The module finishes initializing before a component renders.
