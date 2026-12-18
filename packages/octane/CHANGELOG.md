@@ -1,5 +1,42 @@
 # octane
 
+## 0.42.0
+
+### Minor Changes
+
+- 757b984: Use `createOwnerPort(account, port)` from `octane/data` to bind an
+  app-supplied port to an account before passing it to `createReplica`.
+  Pass the port directly or through a promise. It supplies the account for
+  both the handshake and any fallback owner. With `fence: 'explicit'`, a
+  rejected account can no longer set the build for later replicas.
+- 66977ba: Expose `DataStore.retirementSignal` so callers can observe when a store retires or is disposed.
+- 6e4ca3f: Add `useIntersectionRatio(initialThresholds)` to `octane/dom`. Attach the returned
+  ref to one element and read its latest viewport intersection ratio in render.
+  The thresholds are fixed for the lifetime of the hook. The ratio is `null` until
+  the first observation.
+
+### Patch Changes
+
+- 9df5be0: With `fence: 'explicit'`, `owner.activate(account)` now ends the current grant
+  as soon as it is called. Before, a read, write or feed that a connected port
+  had already delivered could still run before activation finished. If the host
+  had switched its transport to the next account first, that request went out
+  with the next account's credentials. The work is now dropped, and the
+  replica that sent it is retired.
+
+  An activation started from inside the app's `persist` callback or its cache
+  key no longer leaves the previous account's cache open for the next account's
+  replicas.
+- 6c9097a: Keep directive arm reads of locals live when render-time calls can change them, so client rendering and hydration agree with server rendering.
+- f74c078: Fix source maps that could point past the end of a component file when another file was compiled first.
+- 7ccdaf2: Keep effect, Effect Event, imperative-handle and layout-measurement callbacks out of server bundles in custom hooks written in plain `.ts` and `.js` modules too, as 0.40.0 already does in components. The server never calls them, so a module they import, such as a Node-only CommonJS package that cannot load in a Cloudflare Worker, no longer ships with the server build. Using these hooks inside `cache()` still throws during server rendering.
+- 713c9c3: Fix Valdi TypeScript output for valid component prop spreads whose union types do not declare reserved fields.
+- 4dea5fe: Converge replicas when two tabs load the same read and the replies land in reverse order, whether the loads follow a feed invalidation, an explicit refresh or an aged value. A tab whose own load started first now takes the other tab's newer value once its load lands, instead of keeping the older value marked fresh.
+- e6d2b81: Keep bindings declared in nested setup blocks in scope when rendering a directive value on the client or server.
+- ce3c0e0: Universal Suspense now retries when a store read by suspended content changes.
+  Replacing a pending promise with ready content no longer waits for the old promise to settle.
+- 40fef25: Fix Valdi components declared alongside other bindings in one statement, such as `export const size = 2, Badge = () => <badge />;`. Each one is now registered as a component, so it renders through `<Badge />` from another module. Before, it compiled to a plain JSX helper, and a non-exported or `memo` one failed to compile.
+
 ## 0.41.0
 
 ### Minor Changes
