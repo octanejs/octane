@@ -1713,7 +1713,12 @@ export function slotHooks(source, id, options) {
 				edit.pos >= fn.start &&
 				(edit.end ?? edit.pos) <= fn.end,
 		);
-		const copy = applySourceEdits(source, [...edits, ...rename], fn.start, fn.end);
+		const copy = applySourceEdits(
+			source,
+			outsideDropped([...edits, ...rename], st.dropped),
+			fn.start,
+			fn.end,
+		);
 		st.edits.push({
 			pos: declaration.end,
 			text: declaration.type === 'FunctionDeclaration' ? `;${copy}` : `, ${name} = ${copy}`,

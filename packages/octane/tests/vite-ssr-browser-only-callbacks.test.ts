@@ -215,6 +215,30 @@ describe.each([
 	});
 });
 
+it('drops the callback inside a signal producer, whose server twin also stays valid', () => {
+	const source = `import { lazy, useEffect } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+export function useCount$() {
+	const count$ = signal$(0);
+	function read$() {
+		useEffect(() => {
+			const local$ = signal$(0);
+			const Preview = lazy(() => import('./preview.js'));
+			import('./plain.js').then(() => local$.set(Preview ? 1 : 0));
+		});
+		return count$.get();
+	}
+	return derived$(read$);
+}`;
+	const compile = (environment: 'client' | 'server') =>
+		slotHooks(source, '/src/count.js', { environment })!.code;
+	const server = compile('server');
+	expect(() => parseAst(server)).not.toThrow();
+	expect(server).not.toContain('./plain.js');
+	expect(server).not.toContain('./preview.js');
+	expect(compile('client')).toContain('./plain.js');
+});
+
 it('keeps a plain hook callback for a universal host, which runs effects in Node', () => {
 	const source = `import { useEffect } from 'octane';
 export function useScan() {
