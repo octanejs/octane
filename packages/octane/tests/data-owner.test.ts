@@ -429,6 +429,39 @@ describe('octane/data owner and replicas', () => {
 			await bob.dispose();
 		});
 
+		it('clears the local cache when an abort listener disposes its replica during sign-out', async () => {
+			const transport = vi.fn(createServer().transport);
+			const owner = createDataOwner({
+				transport,
+				fence: 'explicit',
+				fenceStorage: createMemoryFenceStorage(),
+			});
+			const { persist } = signOutCache();
+			const saved = vi.spyOn(persist.storage, 'commit');
+			await owner.activate('alice');
+			const store = createReplica(null, {
+				contracts,
+				account: 'alice',
+				persist,
+				fallbackOwner: () => owner,
+			});
+			closers.push(() => void store.dispose());
+			await store.prefetch(todos, undefined);
+			await vi.waitFor(() => expect(saved).toHaveBeenCalled());
+			const partition = saved.mock.calls[0]![0];
+			expect(await persist.storage.index(partition)).toHaveLength(1);
+
+			const reply = Promise.withResolvers<DataReply>();
+			transport.mockReturnValueOnce(reply.promise);
+			const loading = store.prefetch(firstTodo, undefined);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			transport.mock.calls[1]![1].onabort = () => void store.dispose();
+			await owner.activate(null);
+			reply.resolve({ ok: true, value: { todo: { id: 'a', title: 'Late', done: false } } });
+			await loading;
+			expect(await persist.storage.index(partition)).toHaveLength(0);
+		});
+
 		it('clears the revoked local cache even if a subscriber throws during retirement', async () => {
 			const owner = createDataOwner({
 				transport: createServer().transport,

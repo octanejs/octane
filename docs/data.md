@@ -679,8 +679,11 @@ dependency that shows every edit at once is not built in.
   account key. Its `generation` changes even when the same account signs in
   again. Compare generations only within one fence. An in-process
   `createDataHandler` transport passes it to handlers as `call.accountGrant`.
-  Other owners omit it. Octane never puts it in request data, cache keys or
-  journals, or sends it to a remote server.
+  On these calls, Octane reserves `accountGrant` and overrides any value
+  from the app's context, just as it does for `request` and `signal`.
+  Without an explicit grant, the app keeps its own `accountGrant` value.
+  Octane never puts the grant in request data, cache keys or journals, or
+  sends it to a remote server.
 - When the owner retires a grant, it aborts the `signal` of each pending
   read, write and feed with a `DataRetiredError` whose `cause` is
   `'grant-retired'`. Check `signal.reason.cause` after an abort to tell
