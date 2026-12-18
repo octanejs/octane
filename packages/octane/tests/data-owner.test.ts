@@ -41,7 +41,7 @@ import {
 	type StandardSchema,
 	type Transport,
 } from '../src/data/index.js';
-import { createDataHandler, type DataCall } from '../src/data/server.js';
+import { accountGrant, createDataHandler, type DataCall } from '../src/data/server.js';
 import {
 	addTodo,
 	createServer,
@@ -5073,17 +5073,85 @@ describe('octane/data in a SharedWorker', () => {
 		return store;
 	}
 
-	it('preserves an application’s own accountGrant outside explicit fences', async () => {
-		const context = () => ({ accountGrant: 'from the app' });
-		const handler = createDataHandler({ context }, (handle) => [
-			handle(todos, (_, call) => [{ id: 'a', title: call.accountGrant, done: false }]),
-		]);
-		const transport = handler.transport(new Request('https://app.test/data'));
-		const reply = await transport(
-			{ kind: 'read', name: todos.name, input: undefined },
-			new AbortController().signal,
-		);
-		expect(reply).toEqual({ ok: true, value: [{ id: 'a', title: 'from the app', done: false }] });
+	it.each(['bare', 'explicit'])(
+		'preserves the app’s accountGrant on a %s handler call',
+		async (mode) => {
+			const grant = mode === 'explicit' ? { account: 'ada', generation: 1 } : undefined;
+			const context = () => ({ accountGrant: null, title: 'from the app' });
+			const handler = createDataHandler({ context }, (handle) => [
+				handle(todos, (_, call) => {
+					expect(call.accountGrant).toBeNull();
+					expect(call[accountGrant]).toBe(grant);
+					return [{ id: 'a', title: call.title, done: false }];
+				}),
+			]);
+			const transport = handler.transport(new Request('https://app.test/data'));
+			const reply = await transport(
+				{ kind: 'read', name: todos.name, input: undefined },
+				new AbortController().signal,
+				undefined,
+				grant,
+			);
+			expect(reply).toEqual({ ok: true, value: [{ id: 'a', title: 'from the app', done: false }] });
+		},
+	);
+
+	it('blocks new local work started by an abort listener during sign-out', async () => {
+		const reply = Promise.withResolvers<DataReply>();
+		const transport = vi.fn<Transport>(() => reply.promise);
+		const source = vi.fn<Listener>(async function* () {
+			yield {};
+		});
+		const owner = createDataOwner({
+			transport,
+			listen: source,
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		await owner.activate('ada');
+		const store = replica(owner, 'local');
+		const loading = store.prefetch(todos, undefined);
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+		let edit: Promise<unknown> | undefined;
+		transport.mock.calls[0]![1].onabort = () => {
+			closers.push(listen(store, todoChanges).subscribe(() => {}));
+			edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+		};
+		await owner.activate(null);
+		reply.resolve({ ok: true, value: [] });
+		await loading;
+		expect(await edit).toBeInstanceOf(DataRetiredError);
+		expect(transport).toHaveBeenCalledOnce();
+		expect(source).not.toHaveBeenCalled();
+	});
+
+	it('does not abort a finished write or a closed feed connection on sign-out', async () => {
+		const late = vi.fn();
+		let connections = 0;
+		const owner = createDataOwner({
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+			async transport(_, signal) {
+				signal.addEventListener('abort', late, { once: true });
+				return { ok: true, value: undefined };
+			},
+			async *listen(_, signal) {
+				if (++connections === 1) {
+					signal.addEventListener('abort', late, { once: true });
+					yield {};
+					return;
+				}
+				yield {};
+				await new Promise((resolve) => signal.addEventListener('abort', resolve));
+			},
+		});
+		await owner.activate('ada');
+		const store = replica(owner, 'local');
+		await store.write(setDone, { id: 'a', done: true });
+		closers.push(listen(store, todoChanges).subscribe(() => {}));
+		await vi.waitFor(() => expect(connections).toBe(2));
+		await owner.activate(null);
+		expect(late).not.toHaveBeenCalled();
 	});
 
 	it.each(['port', 'local'])(
@@ -5123,8 +5191,8 @@ describe('octane/data in a SharedWorker', () => {
 			expect(await edit).toMatchObject({ name: 'DataRetiredError', operationId: call.operationId });
 			await replica(owner, mode).write(setDone, { id: 'new', done: true });
 			expect(dispatched).toEqual(['new']);
-			expect(call.accountGrant).toEqual({ account: 'ada', generation: 1 });
-			expect(Object.isFrozen(call.accountGrant)).toBe(true);
+			expect(call[accountGrant]).toEqual({ account: 'ada', generation: 1 });
+			expect(Object.isFrozen(call[accountGrant])).toBe(true);
 			expect(transport.mock.calls[1]![3]).toEqual({ account: 'ada', generation: 2 });
 		},
 	);
