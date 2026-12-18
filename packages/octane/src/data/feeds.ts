@@ -21,6 +21,7 @@ import {
 	entryKey,
 	internals,
 	ownerValidated,
+	requestTimes,
 	rewrite,
 	seedCursorKey,
 	selections,
@@ -112,7 +113,11 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 				const changes = feed.changes(event, params);
 				// The connection signal also aborts synchronously when the store retires.
 				if (signal.aborted) return;
-				receive(store, Array.isArray(changes) ? changes : [changes as never]);
+				applyChanges(
+					store,
+					Array.isArray(changes) ? changes : [changes as never],
+					requestTimes.get(frame),
+				);
 			} catch {
 				if (signal.aborted) return;
 				// An event the store cannot read or apply is one it missed.
@@ -255,12 +260,17 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
  * not validated, so pass only what a schema has already checked.
  */
 export function receive(store: DataStore, changes: readonly FeedChange[]): void {
+	applyChanges(store, changes);
+}
+
+function applyChanges(store: DataStore, changes: readonly FeedChange[], after?: number): void {
 	if (store.retired) throw new DataRetiredError();
 	const {
 		entries,
 		inflight,
 		holding,
 		persisted,
+		invalidate,
 		invalidateSeeds,
 		discardSeed,
 		viewed,
@@ -306,13 +316,13 @@ export function receive(store: DataStore, changes: readonly FeedChange[]): void 
 				reload.add(entry);
 		for (const entry of holding(entity, id)) if (!entry.inflight) edit(entry, entity, id, value);
 	}
-	if (tags.length > 0) store.invalidate(tags);
+	if (tags.length > 0) invalidate(tags, after);
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
 	if (names.size > 0) {
 		invalidateSeeds(names);
 		persisted?.invalidated([...names]);
 	}
-	finish(reload, changed, names);
+	finish(reload, changed, names, after);
 
 	/** Put or remove the record in a read the server ordered, which views do not cover. */
 	function edit(entry: Entry, entity: Entity<any>, id: string, value: unknown): void {

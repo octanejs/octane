@@ -5,6 +5,7 @@ import {
 	feed,
 	listen,
 	read,
+	write,
 	type DataReply,
 	type StandardSchema,
 } from '../src/data/index.js';
@@ -18,6 +19,9 @@ const output: StandardSchema<unknown, number> = {
 	},
 };
 
+const update = write({ name: 'update', input: output, invalidates: ['item'] });
+const marker = read({ name: 'marker', output, persist: false });
+
 /** `count` replicas of one owner, all live on a feed that invalidates `item`, all showing `0`. */
 async function setup(count = 2, fresh = 60_000) {
 	const item = read({ name: 'item', output, tags: ['item'], fresh, persist: false });
@@ -27,12 +31,13 @@ async function setup(count = 2, fresh = 60_000) {
 		covers: ['item'],
 		changes: () => ({ invalidates: ['item'] }),
 	});
-	const contracts = [item, changes];
+	const contracts = [item, changes, update, marker];
 	const change = Promise.withResolvers<void>();
 	const requests: Array<ReturnType<typeof Promise.withResolvers<DataReply>>> = [];
 	const owner = createDataOwner({
 		contracts,
-		transport() {
+		async transport({ name }) {
+			if (name !== item.name) return { ok: true, value: 1 };
 			const reply = Promise.withResolvers<DataReply>();
 			requests.push(reply);
 			return reply.promise;
@@ -104,8 +109,57 @@ async function setup(count = 2, fresh = 60_000) {
 		await Promise.all(stores.map((s) => s.prefetch(item, undefined)));
 		expect(requests).toHaveLength(sent);
 	};
-	return { stores, reads, requests, change, item, snapshots, answer, converged, dispose };
+	/** Each port delivers in order. The owner has both reloads when both markers return. */
+	const reloading = async () => {
+		await vi.waitFor(() => expect(snapshots().every((s) => s.refreshing)).toBe(true));
+		await Promise.all(stores.map((s) => s.prefetch(marker, undefined)));
+	};
+	return {
+		stores,
+		reads,
+		requests,
+		change,
+		item,
+		snapshots,
+		answer,
+		converged,
+		dispose,
+		reloading,
+		stopFirstFeed: stops[0]!,
+	};
 }
+
+it.each(['feed event', 'confirmed write'])('shares one reload after the same %s', async (cause) => {
+	const env = await setup();
+	try {
+		if (cause === 'feed event') env.change.resolve();
+		else await env.stores[0]!.write(update, 1);
+		await env.reloading();
+		expect(env.requests).toHaveLength(2);
+		await env.answer(1);
+		await env.converged(1);
+	} finally {
+		await env.dispose();
+	}
+});
+
+it('does not join a request from before the feed event, even if another replica still needs it', async () => {
+	const env = await setup();
+	try {
+		env.stopFirstFeed();
+		const old = env.reads[0]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+		env.change.resolve();
+		await env.reloading();
+		expect(env.requests).toHaveLength(3);
+		await env.answer(2);
+		env.requests[1]!.resolve({ ok: true, value: 1 });
+		await old;
+		await env.converged(2);
+	} finally {
+		await env.dispose();
+	}
+});
 
 it.each([
 	{ order: [1, 2], join: false },
@@ -119,7 +173,7 @@ it.each([
 	async ({ order, join }) => {
 		const env = await setup(order.length);
 		try {
-			env.change.resolve();
+			for (const store of env.stores) store.invalidate(['item']);
 			await vi.waitFor(() => expect(env.requests).toHaveLength(order.length + 1));
 			// A prefetch that joins a background reload still takes a newer shared value once it lands.
 			const joined = join ? env.stores.map((s) => s.prefetch(env.item, undefined)) : [];
@@ -137,7 +191,7 @@ it.each([
 it('takes the newest of several values shared during one background reload', async () => {
 	const env = await setup();
 	try {
-		env.change.resolve();
+		for (const store of env.stores) store.invalidate(['item']);
 		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
 		// The other replica's reload lands first, then it refreshes again and that lands too,
 		// while this one's reload, the oldest request, is still out.

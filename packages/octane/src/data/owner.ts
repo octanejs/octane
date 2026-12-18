@@ -22,8 +22,8 @@
  *   joins later starts from the newest.
  * - Equal reads in flight at once are one request, except that no replica
  *   joins one that started before a write the owner has since heard was
- *   applied, and a replica asking again for a read it asked for before, to
- *   reload it, joins none, since any may predate the change it reloads for.
+ *   applied. A reload joins only a request the owner started after the
+ *   feed event or write that prompted it. Other reloads join none.
  *   A replica already waiting on such a request keeps it. The newest read
  *   started for a key replaces the value of each replica that holds it, unless
  *   it started before a write that replica knows was applied and that affects
@@ -128,8 +128,9 @@ type ToOwner =
 			readonly t: 'request';
 			readonly id: number;
 			readonly request: DataRequest;
-			/** A reload: it must not join a request already in flight. */
+			/** A reload needs a new request unless the owner can order it after the change. */
 			readonly fresh: boolean;
+			readonly after?: number | undefined;
 			/** A write's receipt, which every tab asking for it shares. */
 			readonly receipt: boolean;
 			/** This tab saves the read's value, so the owner keeps its reply to save for it. */
@@ -217,6 +218,8 @@ type ToReplica =
 			readonly t: 'frame';
 			readonly id: number;
 			readonly frame: FeedFrame;
+			/** The last request start before the owner sent this frame to any replica. */
+			readonly after?: number;
 			/** A gap before the source opens. The feed key outlives this subscription's ID. */
 			readonly connecting?: string;
 			/** Both the joining replica and the opening source supplied a cursor. */
@@ -1111,8 +1114,11 @@ export function createDataOwner(options: {
 		return record?.generation ?? 0;
 	}
 
-	function sharedRead(key: string, { receipt, fresh }: Extract<ToOwner, { t: 'request' }>) {
-		return receipt ? receipts.get(key) : fresh ? undefined : reading.get(key);
+	function sharedRead(key: string, { receipt, fresh, after }: Extract<ToOwner, { t: 'request' }>) {
+		if (receipt) return receipts.get(key);
+		const pending = reading.get(key);
+		if (after !== undefined) return pending && asked.get(pending)!.at > after ? pending : undefined;
+		return fresh ? undefined : pending;
 	}
 
 	function request(from: OwnerPort, message: Extract<ToOwner, { t: 'request' }>): void {
@@ -1353,8 +1359,9 @@ export function createDataOwner(options: {
 						for (const pending of pendingFeeds.values())
 							if (pending.key === key) pending.missed = true;
 					}
+					const after = lastStart;
 					for (const [port, member] of current.members)
-						post(port, { t: 'frame', id: member, frame: opened, validated: checked });
+						post(port, { t: 'frame', id: member, frame: opened, validated: checked, after });
 				}
 			} catch (cause) {
 				error = cause;
@@ -1746,7 +1753,8 @@ export function createReplica(
 			const receipt = request.kind === 'read' && request.name === receiptName;
 			const saves = request.kind === 'read' && saved.has(request.name);
 			try {
-				send({ t: 'request', id, request, fresh, receipt, keep: saves });
+				const after = requestTimes.get(signal);
+				send({ t: 'request', id, request, fresh, receipt, keep: saves, after });
 			} catch (error) {
 				// Unless an answer or a refusal during the send took it, nothing asks it again.
 				if (replies.delete(id)) throw unsent(error, request);
@@ -2651,6 +2659,7 @@ export function createReplica(
 						replicaFeed(store, message.connecting)?.gap(message.resumed === true);
 						break;
 					}
+					if (message.after !== undefined) requestTimes.set(message.frame, message.after);
 					if (message.validated) trust(message.frame);
 					feeds.get(message.id)?.push(message.frame);
 					break;

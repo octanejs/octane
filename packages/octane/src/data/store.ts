@@ -47,6 +47,7 @@ import {
 	type EntitySelection,
 	type DataRequest,
 	type Feed,
+	type FeedFrame,
 	type Listener,
 	type Read,
 	type Tags,
@@ -259,6 +260,7 @@ export interface StoreInternals {
 	readonly persisted: Persistence | null;
 	/** Each feed's position when the server render that seeded this store began. */
 	readonly seeded: ReadonlyMap<string, string>;
+	invalidate(tags: readonly string[], after?: number): void;
 	/** A feed changed an entity or replaced a particular read before its seed was adopted. */
 	invalidateSeeds(tags: Iterable<string>): void;
 	discardSeed(key: string): void;
@@ -332,7 +334,12 @@ export interface StoreInternals {
 	 * Reload `reload`, then notify the readers of `changed` and of every read a changed record
 	 * reached. A reply that predates this change to `names` is treated as overtaken.
 	 */
-	finish(reload: Set<Entry>, changed: readonly Entry[], names: ReadonlySet<string>): void;
+	finish(
+		reload: Set<Entry>,
+		changed: readonly Entry[],
+		names: ReadonlySet<string>,
+		after?: number,
+	): void;
 }
 
 /** @internal */
@@ -650,10 +657,11 @@ export function rewrite(value: unknown, replace: Map<unknown, unknown>): unknown
 
 /**
  * @internal When the shared owner's request behind a read's reply started, or
- * when the owner heard from a write's reply that it was applied. A replica
- * records it for each reply its owner gives it, and a load reads it from there.
+ * when the owner heard that a write was applied. A feed frame records the
+ * last start before it. A reload carries that bound on its own signal, so
+ * only the request for that change may join a later read.
  */
-export const requestTimes = new WeakMap<DataReply, number>();
+export const requestTimes = new WeakMap<DataReply | FeedFrame | AbortSignal, number>();
 
 /**
  * @internal Replies, previews and feed frames whose values the shared owner
@@ -1359,8 +1367,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		commitReached();
 	}
 
-	function reloadAll(reload: Set<Entry>): void {
-		for (const entry of reload) if (entries.get(entry.key) === entry) invalidateEntry(entry);
+	function reloadAll(reload: Set<Entry>, after?: number): void {
+		for (const entry of reload) if (entries.get(entry.key) === entry) invalidateEntry(entry, after);
 	}
 
 	/** Drop the confirmed value, so every later reader loads a new one. */
@@ -1774,7 +1782,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		}
 	}
 
-	function load(entry: Entry, refresh = false): Promise<void> {
+	function load(entry: Entry, refresh = false, after?: number): Promise<void> {
 		if (entry.inflight && !refresh && !restoringCache(entry)) return entry.inflight;
 		if (entry.startup?.pending) return entry.startup.promise;
 		let disk: Promise<void> | undefined;
@@ -1793,6 +1801,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		const startedAt = hostDateNow();
 		const attempt = (entry.attempt = startedSeq);
 		const abort = (entry.abort = new AbortController());
+		if (after !== undefined) requestTimes.set(abort.signal, after);
 		const { read } = entry;
 		const current = () => !retired && entry.attempt === attempt;
 		let requestedAt: number | undefined;
@@ -1902,7 +1911,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	}
 
 	/** Discard any load in flight, since it may predate the change, and reload if observed. */
-	function invalidateEntry(entry: Entry): void {
+	function invalidateEntry(entry: Entry, after?: number): void {
 		entry.stale = true;
 		entry.invalidatedAt = hostDateNow() + 1;
 		if (restoringCache(entry)) return;
@@ -1911,12 +1920,19 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		// independently records staleness while its restore is outstanding.
 		if (!needsStorage(entry)) persisted?.mark(entry.key);
 		if (hasDemand(entry)) {
-			void load(entry);
+			void load(entry, false, after);
 		} else {
 			restoreCached(entry);
 			touch(entry);
 			idle(entry);
 		}
+	}
+
+	function invalidate(tags: readonly string[], after?: number): void {
+		assertLive();
+		persisted?.invalidated(tags);
+		invalidateSeeds(tags);
+		for (const entry of entries.values()) if (affects(entry, tags)) invalidateEntry(entry, after);
 	}
 
 	function affects(entry: Entry, tags: Iterable<string>): boolean {
@@ -2198,7 +2214,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			if (refreshed.has(entry)) continue;
 			if (unknown || affects(entry, viewTags(entry, own, tags, local))) reload.add(entry);
 		}
-		reloadAll(reload);
+		reloadAll(reload, reply && requestTimes.get(reply));
 		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);
 		collect();
 		if (durable.has(operation.write)) persisted!.unjournal(operation.id);
@@ -2552,10 +2568,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			return handle;
 		},
 		invalidate(tags) {
-			assertLive();
-			persisted?.invalidated(tags);
-			invalidateSeeds(tags);
-			for (const entry of entries.values()) if (affects(entry, tags)) invalidateEntry(entry);
+			invalidate(tags);
 		},
 		settle(operationId, confirmed, value) {
 			assertLive();
@@ -2667,6 +2680,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		retired: retiring.signal,
 		persisted,
 		seeded: new Map(parsed?.cursors),
+		invalidate,
 		invalidateSeeds,
 		discardSeed,
 		entries,
@@ -2770,8 +2784,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			}
 			for (const entry of entries.values()) for (const notify of [...entry.subscribers]) notify();
 		},
-		finish(reload, changed, names) {
-			reloadAll(reload);
+		finish(reload, changed, names, after) {
+			reloadAll(reload, after);
 			// A pending reply can introduce a row this event already removed from the server,
 			// even if the current read or view has never held that row, so a reply that
 			// predates the change is overtaken. In-flight reads have already restarted.
