@@ -1,5 +1,24 @@
 # @octanejs/vite-plugin
 
+## 0.9.4
+
+### Patch Changes
+
+- Updated dependencies [9df5be0]
+- Updated dependencies [757b984]
+- Updated dependencies [66977ba]
+- Updated dependencies [6c9097a]
+- Updated dependencies [6e4ca3f]
+- Updated dependencies [f74c078]
+- Updated dependencies [7ccdaf2]
+- Updated dependencies [713c9c3]
+- Updated dependencies [4dea5fe]
+- Updated dependencies [e6d2b81]
+- Updated dependencies [ce3c0e0]
+- Updated dependencies [40fef25]
+  - octane@0.42.0
+  - @octanejs/app-core@0.4.10
+
 ## 0.9.3
 
 ### Patch Changes
