@@ -304,10 +304,14 @@ child values, including values returned by `createValdiChildren`. The capability
 may be combined with `host-ref`; the adapter must implement each selected
 contract.
 
+A single spread of `props(...)` imported from `stylex/src/StyleX` on an intrinsic
+supplies its native `style`. Component spreads, shadowed imports and
+conflicting attributes keep their normal spread semantics.
+
 ABI 4 accepts `createContext`, `useContext`, `useSyncExternalStore`, `useEffect`,
 `useEffectEvent`, `useLinkedState`, `useId`, `useLayoutSnapshot`, `useLazyRef`,
 `flushSync`, `ErrorBoundary`, `Suspense`, and `lazy` from `octane`, in addition
-to the baseline hooks. Adapters may also export `useInitialValue` and `memo`.
+to the baseline hooks. Adapters may also export `useInitialValue`, `useReducer` and `memo`.
 Each initial value has a compiler-assigned hook slot. At module scope,
 `memo(Row)`, `const Row = memo(props => …)` and `export default memo(…)`
 wrap a registered descriptor. The adapter handles prop comparison.
@@ -408,6 +412,23 @@ Static components can use the ordinary writer. Components that can read or
 bind signals use `signalJsx`. A keyed row that declares a signal gets its
 own render scope. An `@try` boundary delegates rendering, pending output and
 recovery to the adapter. Put hooks in child components of boundary arms.
+
+### Template children in ABI 6 and 7
+
+Add `template-children` to the component runtime capabilities if the adapter
+implements both of these methods. With this capability, registration includes
+the authored component name for diagnostics.
+
+- `jsx.renderOnlyText(prototype, value)` receives a host text value at the
+  only direct child site of an intrinsic. A single site can still produce an
+  array or an empty value. With `signal-bindings`, implement the same method
+  on `signalJsx`. Modules using this method require ABI 6.
+- `markValdiTemplate(fn)` identifies a zero-argument JSX template passed as a
+  value. Return the same function without invoking it. The adapter decides
+  where to render it. Modules using this helper require ABI 7.
+
+The compiler checks the highest ABI the emitted module needs. Writers without
+this capability keep their existing text and callback handling.
 
 ### Synchronous JSX helpers in ABI 4
 

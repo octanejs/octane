@@ -15,6 +15,7 @@ export const VALDI_COMPONENT_RUNTIME = new Set([
 	'useEffect',
 	'useEffectEvent',
 	'useLinkedState',
+	'useReducer',
 	'useId',
 	'useInitialValue',
 	'memo',

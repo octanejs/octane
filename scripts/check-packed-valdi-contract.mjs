@@ -104,8 +104,26 @@ export async function checkPackedValdiContract(
 				);
 			}
 		}
+		// Renderer hosts can provide AbortSignal without opting into ES2021 globals.
+		// Keep DOM out of the separate compiler contract above.
+		await writeFile(consumer, "export * from 'octane/signals/renderer';");
+		const renderer = ts.createProgram([consumer], {
+			target: ts.ScriptTarget.ES2019,
+			module: ts.ModuleKind.ESNext,
+			moduleResolution: ts.ModuleResolutionKind.Bundler,
+			lib: ['lib.es2019.d.ts', 'lib.dom.d.ts'],
+			types: [],
+			strict: true,
+			noEmit: true,
+		});
+		assert.deepEqual(
+			ts
+				.getPreEmitDiagnostics(renderer)
+				.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n')),
+			[],
+		);
 		console.log(
-			`packed Valdi contract passed: TypeScript ${ts.version}, Bundler/NodeNext/Node10, no DOM or Node ambient types`,
+			`packed Valdi contract passed: TypeScript ${ts.version}, compiler without DOM or Node types (Bundler/NodeNext/Node10), signals renderer with ES2019 + DOM`,
 		);
 	} finally {
 		await rm(directory, { recursive: true, force: true });
