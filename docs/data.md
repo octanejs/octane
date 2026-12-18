@@ -178,6 +178,11 @@ Neither renderer's `use` accepts a read handle.
   This includes disposal and a replica whose owner never accepts it. The
   signal stays active if the replica reconnects or switches to a local owner
   and remains usable.
+- After retirement, `store.retirementSignal.reason` is a `DataRetiredError`.
+  Its `cause` is `'owner-lost'` if the replica ended because its owner stopped
+  answering or a heartbeat could not be sent. An explicit refusal, sign-out
+  or disposal never sets this cause. A new connection must verify the account
+  again.
 - Check `signal.aborted` before listening for `abort`. A listener added after
   retirement won't receive the event. If you keep a current store, clear it
   only if it still refers to the store whose signal aborted.
