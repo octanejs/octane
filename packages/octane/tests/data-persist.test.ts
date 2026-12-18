@@ -2,6 +2,7 @@
  * A store with `persist` saves confirmed values and starts from them after a
  * restart. Each test restarts by creating a second store over the same storage.
  */
+import { installTestClock } from 'octane/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPersistence } from '../src/data/persist.js';
 import { loading } from '../src/data/store.js';
@@ -1115,28 +1116,29 @@ describe('octane/data persistent cache', () => {
 		});
 
 		it('saves values that keep changing within ten quiet windows of the first', async () => {
-			const { storage, values } = counted();
-			const store = counting(storage, { delay: 30 });
-			const shown = await value<number>(store, count);
-			await vi.waitFor(() => expect(values()).toBe(1), { timeout: 1_000 });
-			// A new value every few milliseconds never leaves 30 ms of quiet.
-			const started = performance.now();
-			let last = started;
-			let longestGap = 0;
-			while (values() === 1 && performance.now() - started < 2_000) {
-				await shown.handle.refresh();
-				const now = performance.now();
-				longestGap = Math.max(longestGap, now - last);
-				last = now;
-				await new Promise((resolve) => setTimeout(resolve, 2));
+			const clock = installTestClock();
+			try {
+				const { storage, values, kept } = counted();
+				const store = counting(storage, { delay: 30 });
+				const first = kept();
+				const shown = await value<number>(store, count);
+				await clock.advance(30);
+				await first;
+				const capped = kept();
+				// A new value every 20 ms never leaves 30 ms of quiet.
+				for (let next = 0; next < 15; next++) {
+					await shown.handle.refresh();
+					await clock.advance(20);
+				}
+				// Saved by the cap, 300 ms after the first change, with the value shown then.
+				await capped;
+				expect(values()).toBe(2);
+				expect(await restored(storage)).toBe(16);
+				shown.stop();
+				await store.dispose();
+			} finally {
+				clock.uninstall();
 			}
-			expect(longestGap).toBeLessThan(30);
-			expect(values()).toBe(2);
-			// Saved by the cap, 300 ms after the first change, not after a quiet window.
-			expect(performance.now() - started).toBeGreaterThan(250);
-			expect(performance.now() - started).toBeLessThan(600);
-			shown.stop();
-			await store.dispose();
 		});
 
 		it.each([
