@@ -2553,6 +2553,11 @@ recover in either case.
 - **If a tab stops answering,** the owner releases the feed connections it
   held for that tab. Any writes the tab already sent can finish.
 
+If your app supplies the connection and the replica has to close, check
+`store.retirementSignal.reason?.cause`. A failed heartbeat sets it to
+`'owner-lost'`. You can then open a new connection and verify the account
+again. An explicit refusal or sign-out never sets this cause.
+
 <h3 id="cross-tab-cache">One cache for every tab</h3>
 
 With a `persist` function in the data client (or on `serveDataOwner`, in a

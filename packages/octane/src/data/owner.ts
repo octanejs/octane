@@ -2030,7 +2030,7 @@ export function createReplica(
 	// Retiring signs the account out in every tab. Until the owner confirms it, ask again:
 	// a sign-out must not be lost to a busy or restarting owner.
 	const retireHere = store.retire;
-	const disposeHere = store.dispose;
+	const disposeHere = inner.dispose;
 	// A failed or late port cannot prevent local shutdown.
 	function closePending(connection: OwnerPort | null | undefined) {
 		try {
@@ -2193,7 +2193,7 @@ export function createReplica(
 		port = null;
 		closePending(previous);
 		clearHostTimeout(beat);
-		if (ending || !fallbackOwner) return retired();
+		if (ending || !fallbackOwner) return retired(ending || unloaded ? undefined : 'owner-lost');
 		admission = 'pending';
 		waiting ??= new Set();
 		if (accepted) served = new Promise((resolve) => (decide = resolve));
@@ -2245,8 +2245,8 @@ export function createReplica(
 		}
 	}
 
-	/** The account was signed out, another signed in, or the tab was disposed: nothing more is shown. */
-	function retired() {
+	/** The replica has ended: nothing more is shown. */
+	function retired(cause?: 'owner-lost') {
 		const pending = waiting;
 		const connection = port;
 		ending = 'dispose';
@@ -2258,13 +2258,13 @@ export function createReplica(
 		if (pending || appBound) {
 			// Mark the store retired before closing a port that can call back synchronously.
 			try {
-				return disposeHere();
+				return disposeHere(cause);
 			} finally {
 				if (connection) closePending(connection);
 				release();
 			}
 		}
-		const done = disposeHere();
+		const done = disposeHere(cause);
 		release();
 		return done;
 	}
@@ -2289,7 +2289,7 @@ export function createReplica(
 	let accepted = false;
 	function lost() {
 		const reopened = port && opened.get(port)?.reopen?.();
-		if (!reopened) return accepted ? becomeLocal(false) : retired();
+		if (!reopened) return accepted ? becomeLocal(false) : retired('owner-lost');
 		inner.fence(true);
 		reconnecting = true;
 		connect(reopened);
@@ -2718,7 +2718,7 @@ export function createReplica(
 		waiting = new Set();
 	}
 	if (owner === null || direct) start(owner);
-	else void owner.then(start, retired).catch(reportPendingError);
+	else void owner.then(start, () => retired()).catch(reportPendingError);
 	return store;
 }
 

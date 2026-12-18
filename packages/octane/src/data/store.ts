@@ -160,8 +160,10 @@ class DependencyError extends UnsentError {
 	}
 }
 
-/** The store belonged to a grant that has ended, such as a signed-out account. */
+/** The store or its account grant has ended. */
 export class DataRetiredError extends Error {
+	/** A lost owner connection, or an owner aborting work for a revoked grant. */
+	declare cause?: 'owner-lost' | 'grant-retired';
 	/** The write's ID, when the server may have it: look up its receipt before sending it again. */
 	readonly operationId: string | undefined;
 	constructor(operationId?: string) {
@@ -171,10 +173,14 @@ export class DataRetiredError extends Error {
 	}
 }
 
+interface RetirementSignal extends AbortSignal {
+	readonly reason: DataRetiredError | undefined;
+}
+
 export interface DataStore {
 	readonly retired: boolean;
-	/** Aborts once when this store becomes retired, including on disposal. */
-	readonly retirementSignal: AbortSignal;
+	/** Aborts once on retirement. Only a failed owner heartbeat sets reason.cause to 'owner-lost'. */
+	readonly retirementSignal: RetirementSignal;
 	/** A read with no input; a view with no parameters shows its default window. */
 	read<O>(read: Read<void, O>): ReadHandle<O>;
 	read<R>(view: View<void, any, R>): ReadHandle<R[]>;
@@ -255,6 +261,7 @@ export interface StoreInternals {
 	readonly listen: Listener | undefined;
 	/** Aborts when the store retires. */
 	readonly retired: AbortSignal;
+	dispose(cause?: 'owner-lost'): Promise<void>;
 	/** Where feeds save their cursors, when the store persists. */
 	readonly persisted: Persistence | null;
 	/** Each feed's position when the server render that seeded this store began. */
@@ -2470,10 +2477,21 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		return current ? Promise.resolve() : (entry.wanted = load(entry));
 	}
 
-	function end(): void {
+	function dispose(cause?: 'owner-lost'): Promise<void> {
+		if (retirement) return retirement;
+		if (!disposal) {
+			disposal = persisted ? persisted.dispose() : Promise.resolve();
+			end(cause);
+		}
+		return disposal;
+	}
+
+	function end(cause?: 'owner-lost'): void {
 		if (retired) return;
 		retired = true;
-		retiring.abort(new DataRetiredError());
+		const reason = new DataRetiredError();
+		if (cause) reason.cause = cause;
+		retiring.abort(reason);
 		// Writes waiting on a create must settle too, or they would never end.
 		for (const operation of operations) operation.gate?.reject(new DataRetiredError());
 		operations = [];
@@ -2654,17 +2672,13 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			return retirement;
 		},
 		dispose() {
-			if (retirement) return retirement;
-			if (!disposal) {
-				disposal = persisted ? persisted.dispose() : Promise.resolve();
-				end();
-			}
-			return disposal;
+			return dispose();
 		},
 	};
 	internals.set(store, {
 		listen: options.listen,
 		retired: retiring.signal,
+		dispose,
 		persisted,
 		seeded: new Map(parsed?.cursors),
 		invalidateSeeds,

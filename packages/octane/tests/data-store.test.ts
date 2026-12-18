@@ -48,6 +48,8 @@ describe('octane/data store', () => {
 		expect(notifications).toEqual([true]);
 		expect(store.retirementSignal).toBe(signal);
 		expect(signal.aborted).toBe(true);
+		expect(signal.reason).toBeInstanceOf(DataRetiredError);
+		expect(signal.reason?.cause).not.toBe('owner-lost');
 		await cleanup;
 		await store.retire();
 		expect(notifications).toEqual([true]);

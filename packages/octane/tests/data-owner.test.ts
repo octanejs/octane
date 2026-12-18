@@ -748,7 +748,7 @@ describe('octane/data owner and replicas', () => {
 				store.read(todos);
 				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
 				await new Promise<void>((resolve) => postHostTask(resolve));
-				if (mode === 'rejected') verification.reject(new Error('verification failed'));
+				if (mode === 'rejected') verification.reject('owner-lost');
 				else {
 					if (mode === 'disposed') await store.dispose();
 					verification.resolve(port);
@@ -761,6 +761,7 @@ describe('octane/data owner and replicas', () => {
 				expect(error).toBeInstanceOf(DataRetiredError);
 				expect((error as DataRetiredError).operationId).toBeUndefined();
 				expect(store.retired).toBe(true);
+				expect(store.retirementSignal.reason?.cause).not.toBe('owner-lost');
 				await store.retire();
 				expect(local).not.toHaveBeenCalled();
 				expect(messages.map((m) => m.t)).not.toContain('request');
@@ -1029,7 +1030,7 @@ describe('octane/data owner and replicas', () => {
 			expect(list.getSnapshot().value).toEqual(rows);
 		});
 
-		it.each(['silent', 'failed ping', 'confirmed'])(
+		it.each(['silent', 'failed ping', 'refused', 'retired', 'confirmed'])(
 			'requires fresh confirmation after resume before app-supplied port fallback (%s)',
 			async (response) => {
 				const clock = installTestClock();
@@ -1046,8 +1047,14 @@ describe('octane/data owner and replicas', () => {
 					};
 				document.dispatchEvent(new Event('resume'));
 				if (response === 'confirmed') send({ t: 'live' });
+				if (response === 'refused' || response === 'retired') send({ t: response });
 				await clock.advance(20_000);
 				expect(store.retired).toBe(response !== 'confirmed');
+				const { reason } = store.retirementSignal;
+				if (response !== 'confirmed') expect(reason).toBeInstanceOf(DataRetiredError);
+				if (response === 'silent' || response === 'failed ping')
+					expect(reason?.cause).toBe('owner-lost');
+				else expect(reason?.cause).not.toBe('owner-lost');
 				expect(list.getSnapshot().value).toEqual(response === 'confirmed' ? rows : undefined);
 			},
 		);
@@ -4779,6 +4786,19 @@ describe('octane/data owners across builds and crashes', () => {
 		return { store, sent, live: () => reply({ data: { t: 'live' } }) };
 	}
 
+	it('reports the loss of an admitted owner when there is no fallback', async () => {
+		const clock = installTestClock();
+		closers.push(() => clock.uninstall());
+		const { store, live } = quietTab(false);
+		closers.push(() => void store.dispose());
+		live();
+		const signal = store.retirementSignal;
+		const observed = vi.fn(() => signal.reason?.cause);
+		signal.addEventListener('abort', observed);
+		await clock.advance(20_000);
+		expect(observed).toHaveReturnedWith('owner-lost');
+	});
+
 	it.each([false, true])(
 		'settles every write of a tab that signs out, though its worker stops answering first (journaled: %s)',
 		async (journaled) => {
@@ -5372,6 +5392,7 @@ describe('octane/data in a SharedWorker', () => {
 			await Promise.resolve();
 			await clock.advance(20_000);
 			expect(signal.aborted).toBe(account !== 'ada');
+			expect(signal.reason?.cause === 'owner-lost').toBe(!confirmed);
 			expect(onRetire).toHaveBeenCalledTimes(account === 'ada' ? 0 : 1);
 			await loading;
 			expect(store.retired).toBe(account !== 'ada');
