@@ -2773,6 +2773,7 @@ The store exposes `read`, `prefetch`, `write`, `form`, `invalidate`, `settle`,
 | Export              | What it is for                                                                                                                                                                                                                                                                                                         |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `createDataHandler` | Serve contracts. Options: `context`, `allowedOrigins`, `secret`, `grant`. `define` receives `handle` and [`defineHandler`](#define-handler), which also serves [contracts declared with their function](#served-contracts). Returns a `fetch`-style handler with `transport`, `serve`, `listen`, `accept` and `forms`. |
+| `accountGrant`      | In an in-process handler with `fence: 'explicit'`, use `call[accountGrant]` to read the verified account and generation. Otherwise it is `undefined`. When the grant ends, `call.signal` aborts. Check `call.signal.throwIfAborted()` after waiting for a connection and before sending work.                          |
 
 <h3 id="reference-bindings">octane/data/octane and octane/data/react</h3>
 
