@@ -81,6 +81,7 @@ function pushed(
 ): AsyncIterable<FeedFrame> {
 	return {
 		async *[Symbol.asyncIterator]() {
+			if (signal.aborted) return;
 			const queue: FeedFrame[] = [];
 			let wake = () => {};
 			let done = false;
@@ -91,9 +92,11 @@ function pushed(
 				failure = error;
 				wake();
 			};
-			signal.addEventListener('abort', () => end(), { once: true });
-			const stop = start((frame) => (queue.push(frame), wake()), end);
+			const onAbort = () => end();
+			signal.addEventListener('abort', onAbort, { once: true });
+			let stop: (() => void) | undefined;
 			try {
+				stop = start((frame) => (queue.push(frame), wake()), end);
 				while (true) {
 					if (queue.length > 0) yield queue.shift()!;
 					else if (done) {
@@ -102,7 +105,8 @@ function pushed(
 					} else await new Promise<void>((resolve) => (wake = resolve));
 				}
 			} finally {
-				stop();
+				signal.removeEventListener('abort', onAbort);
+				stop?.();
 			}
 		},
 	};
