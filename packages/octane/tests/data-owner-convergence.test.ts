@@ -207,6 +207,43 @@ it.each([
 	},
 );
 
+it.each([
+	{ cause: 'feed event', first: 'refresh' },
+	{ cause: 'feed event', first: 'failure' },
+	{ cause: 'confirmed write', first: 'refresh' },
+	{ cause: 'confirmed write', first: 'failure' },
+])(
+	'takes a newer refresh when a shared $cause reload fails ($first first)',
+	async ({ cause, first }) => {
+		const env = await setup();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		try {
+			if (cause === 'feed event') env.change.resolve();
+			else await env.stores[0]!.write(update, 1);
+			await env.reloading();
+			expect(env.requests).toHaveLength(2);
+			const fresh = env.reads[0]!.refresh();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+			const fail = () => env.requests[1]!.reject(new Error('offline'));
+			if (first === 'failure') {
+				fail();
+				await vi.waitFor(() => expect(env.snapshots()[1]!.error).toBeTruthy());
+			}
+			await env.answer(2);
+			await fresh;
+			if (first === 'refresh') {
+				await env.stores[1]!.read(marker).refresh();
+				fail();
+			}
+			await env.converged(2);
+			expect(env.snapshots()[1]!.error).toBeUndefined();
+		} finally {
+			now.mockRestore();
+			await env.dispose();
+		}
+	},
+);
+
 it.each(['feed event', 'confirmed write'])(
 	'does not undo a removal when a %s arrives late',
 	async (cause) => {

@@ -443,6 +443,8 @@ export interface Entry {
 	 * clears it once it lands, and its request's start orders the copies from there.
 	 */
 	invalidatedAt: number;
+	/** A failed shared reload can still be satisfied by a peer that read after this owner change. */
+	failedAfter: number | undefined;
 	/** Store sequence when the load that produced `base` started. */
 	baseSeq: number;
 	error: unknown;
@@ -1800,6 +1802,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		// receipt the owner looked up for another tab. Tabs order copies by the request's own start.
 		const startedAt = hostDateNow();
 		const attempt = (entry.attempt = startedSeq);
+		entry.failedAfter = undefined;
 		const abort = (entry.abort = new AbortController());
 		if (after !== undefined) requestTimes.set(abort.signal, after);
 		const { read } = entry;
@@ -1866,6 +1869,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					if (!current()) return;
 					entry.preview = null;
 					entry.error = error;
+					if (after !== undefined && Number.isFinite(after)) entry.failedAfter = after;
 				},
 			)
 			.then(finish);
@@ -1905,6 +1909,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		stopStartup(entry);
 		entry.abort?.abort();
 		entry.abort = null;
+		entry.failedAfter = undefined;
 		entry.preview = null;
 		fly(entry, null);
 		return (entry.attempt = ++sequence);
@@ -2055,6 +2060,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			fetchedAt: 0,
 			requestedAt: undefined,
 			invalidatedAt: 0,
+			failedAfter: undefined,
 			baseSeq: 0,
 			error: undefined,
 			stale: false,

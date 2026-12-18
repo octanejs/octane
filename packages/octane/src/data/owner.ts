@@ -2538,8 +2538,12 @@ export function createReplica(
 	) {
 		const at = requestedAt ?? hostDateNow();
 		const entry: Entry | undefined = inner.wireEntry(entryKey(name, input));
-		const older = () => (entry!.hasBase && at < readAt(entry!)) || at < entry!.invalidatedAt;
 		if (!entry || store.retired) return;
+		const older = () =>
+			(entry.hasBase && at < readAt(entry)) ||
+			(requestedAt !== undefined && entry.failedAfter !== undefined
+				? at <= entry.failedAfter
+				: at < entry.invalidatedAt);
 		const source = port;
 		if (entry.inflight) {
 			// This tab's own load may land older than this value: judge it by request date
@@ -2555,17 +2559,15 @@ export function createReplica(
 				return;
 			}
 			const current = inner.entries.get(entry.key);
+			if (port !== source || store.retired || current !== entry || current.inflight) return;
 			if (
-				port !== source ||
-				store.retired ||
-				current !== entry ||
-				current.inflight ||
-				current.invalidatedAt
+				current.failedAfter === undefined &&
+				(current.invalidatedAt || entry.requestedAt === undefined || entry.requestedAt < earliest)
 			)
 				return;
-			if (entry.requestedAt === undefined || entry.requestedAt < earliest) return;
 		}
 		if (older()) return;
+		const attempt = entry.attempt;
 		let parsed: unknown = raw;
 		if (!validated) {
 			try {
@@ -2574,17 +2576,19 @@ export function createReplica(
 				return;
 			}
 		}
-		// Another value or offer may have landed while this one was validated.
+		// A local publish during validation has no owner date to compare.
 		if (
 			port !== source ||
 			store.retired ||
 			entry.inflight ||
 			inner.entries.get(entry.key) !== entry ||
+			(entry.attempt !== attempt && entry.requestedAt === undefined) ||
 			older()
 		)
 			return;
 		if (outdated(entry, parsed, at)) return;
 		const reload = new Set<Entry>();
+		if (entry.failedAfter !== undefined) entry.invalidatedAt = 0;
 		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
 		inner.finish(reload, [entry], entry.names);
 	}
