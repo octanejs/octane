@@ -2502,7 +2502,7 @@ export function createReplica(
 		if (store.retired) return;
 		followed.add(op);
 		const operation = inner.operationFor(op, write, input, raw, 'pending', madeSeq);
-		operation.after = after ?? 0;
+		if (after !== undefined) operation.after = after;
 		inner.follow(operation);
 	}
 	/** Followed writes in order, so an outcome never overtakes its write. */

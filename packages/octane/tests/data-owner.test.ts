@@ -1760,6 +1760,31 @@ describe('octane/data owner and replicas', () => {
 		expect(handle.getSnapshot().value?.[0]?.title).toBe('Newer');
 	});
 
+	it('keeps a later confirmed edit from an owner that does not date its writes', async () => {
+		const owner = createDataOwner({ transport: createServer().transport });
+		const { port1, port2 } = new MessageChannel();
+		owner.connect(port1);
+		const store = createReplica(port2, replicaOptions);
+		const page = store.read({ ...todoPages, fresh: 60_000 }, undefined);
+		const stop = page.subscribe(() => {}, { fetch: false });
+		try {
+			await page.refresh();
+			const raw = { id: 'a', title: 'New' };
+			const value = { ...raw, title: 'Confirmed', done: false };
+			port1.postMessage({ t: 'write', op: 'edit', name: renameTodo.name, raw });
+			port1.postMessage({ t: 'outcome', op: 'edit', reply: { ok: true, value } });
+			await vi.waitFor(() =>
+				expect(page.getSnapshot()).toMatchObject({ value: [value], stale: false }),
+			);
+		} finally {
+			stop();
+			await store.dispose();
+			owner.disconnect(port1);
+			port1.close();
+			port2.close();
+		}
+	});
+
 	it('takes a later peer edit after a publication replaces a refresh', async () => {
 		const server = createServer();
 		const held = holdOneReply(server.transport);
