@@ -720,7 +720,14 @@ export const refreshes = new WeakMap<
 		sent: boolean;
 		order: RefreshOrder;
 		confirmed: RefreshOrder | null;
-		fallback?: { value: unknown; selected: EntitySelection[]; seq: number } | undefined;
+		fallback?:
+			| {
+					value: unknown;
+					selected: EntitySelection[];
+					seq: number;
+					newer: (entry: Entry) => boolean;
+			  }
+			| undefined;
 		replace(replacement?: Promise<void>): void;
 	}
 >();
@@ -999,12 +1006,19 @@ export function createStore(
 		return views.get(name) ?? NO_VIEWS;
 	}
 
-	// An owner can deliver an older request through a peer or a joined load.
-	// Only those older replies need to check the records of refreshed reads.
+	// Skip shared-record checks unless a refresh could have overtaken the value.
+	// The owner dates joined requests. Local loads use their sequence, restores zero.
 	let latestRefresh = 0;
-	function newerRefresh(at?: number) {
-		if (at === undefined || at >= latestRefresh) return;
-		return (other: Entry) => (confirmedRefresh(other)?.requestedAt ?? 0) > at;
+	let latestRefreshSeq = 0;
+	function newerRefresh(seq: number, at?: number) {
+		if (seq >= latestRefreshSeq && (at === undefined || at >= latestRefresh)) return;
+		return (other: Entry) => {
+			const order = confirmedRefresh(other);
+			if (!order) return false;
+			return at !== undefined && order.requestedAt !== undefined
+				? order.requestedAt > at
+				: order.start > seq;
+		};
 	}
 
 	/** Both a feed's record edit and a whole read can replace the same shared record. */
@@ -1573,8 +1587,9 @@ export function createStore(
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
-		newer?: (entry: Entry) => boolean,
+		order?: number | ((entry: Entry) => boolean),
 	): boolean {
+		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && startedSeq === entry.attempt;
@@ -1687,6 +1702,8 @@ export function createStore(
 		entry.requestedAt = undefined;
 		entry.peerSince = 0;
 		entry.baseSeq = startedSeq;
+		if (refresh && startedSeq >= entry.attempt)
+			latestRefreshSeq = Math.max(latestRefreshSeq, refresh.start);
 		entry.stale = false;
 		entry.served = entry.subscribers.size > 0;
 		entry.error = undefined;
@@ -2042,7 +2059,7 @@ export function createStore(
 						undefined,
 						selected,
 						undefined,
-						newerRefresh(requestedAt),
+						requestedAt,
 					);
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
@@ -2076,7 +2093,17 @@ export function createStore(
 					const { fallback } = pending;
 					if (fallback && entry.baseSeq <= fallback.seq) {
 						const { error } = entry;
-						adopt(entry, fallback.value, fallback.seq, 0, undefined, undefined, fallback.selected);
+						adopt(
+							entry,
+							fallback.value,
+							fallback.seq,
+							0,
+							undefined,
+							undefined,
+							fallback.selected,
+							undefined,
+							fallback.newer,
+						);
 						entry.stale = true;
 						entry.error = error;
 						save(entry);
@@ -3035,7 +3062,7 @@ export function createStore(
 					undefined,
 					undefined,
 					predates,
-					newer ?? newerRefresh(requestedAt),
+					newer ?? requestedAt,
 				);
 				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 				previous?.replace();

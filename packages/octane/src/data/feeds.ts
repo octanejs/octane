@@ -276,6 +276,32 @@ export function receive(store: DataStore, changes: readonly FeedChange[]): void 
 	applyChanges(store, changes, Infinity);
 }
 
+function predatesRefresh(
+	receivedAt: number,
+	frame: FrameOrder | undefined,
+	entry: Entry,
+	order = confirmedRefresh(entry),
+): boolean | undefined {
+	const through = frame ? frame.through : Infinity;
+	if (!order) return false;
+	if (order.start > receivedAt) return true;
+	// With no dispatched request, compare the publication and the owner's
+	// receipt of the frame. A clock tie cannot prove the frame is newer.
+	if (order.id === Infinity) {
+		if (frame?.at !== undefined && order.publishedAt !== undefined)
+			return (
+				frame.at < order.publishedAt || (frame.at === order.publishedAt && !!pendingRefresh(entry))
+			);
+		return !!frame && order === entry.refresh && !!pendingRefresh(entry);
+	}
+	if (through !== null) return through < order.id;
+}
+
+// A failed load may apply this frame later. Capture only its ordering metadata.
+function fallbackOrder(receivedAt: number, frame?: FrameOrder) {
+	return (entry: Entry) => predatesRefresh(receivedAt, frame, entry) ?? true;
+}
+
 function applyChanges(
 	store: DataStore,
 	changes: readonly FeedChange[],
@@ -304,22 +330,19 @@ function applyChanges(
 	const through = frame ? frame.through : Infinity;
 	function overtaken(entry: Entry, order = entry.refresh): boolean {
 		if (!order) return false;
-		if (order.start > receivedAt) return true;
-		// With no dispatched request, compare the publication and the owner's
-		// receipt of the frame. A clock tie cannot prove the frame is newer.
-		if (order.id === Infinity) {
-			if (frame?.at !== undefined && order.publishedAt !== undefined)
-				return (
-					frame.at < order.publishedAt ||
-					(frame.at === order.publishedAt && !!pendingRefresh(entry))
-				);
-			return !!frame && order === entry.refresh && !!pendingRefresh(entry);
-		}
-		if (through !== null) return through < order.id;
+		const older = predatesRefresh(receivedAt, frame, entry, order);
+		if (older !== undefined) return older;
 		// An older owner cannot order a frame against a refresh. Recheck only that read.
 		if (Math.max(order.start, order.finish) < entry.attempt) return false;
 		reload.add(entry);
-		return true;
+		// With no fetching observer there is no recheck. After the refresh finishes,
+		// show the update as stale so a later reader still checks it.
+		return (
+			!entry.paused ||
+			entry.subscribers.size > entry.paused ||
+			!!pendingRefresh(entry) ||
+			receivedAt < order.finish
+		);
 	}
 	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
 	for (const change of changes) {
@@ -347,6 +370,7 @@ function applyChanges(
 							value,
 							selected: selections(entry.read, value),
 							seq: Math.min(receivedAt, entry.attempt - 1),
+							newer: fallbackOrder(receivedAt, frame),
 						};
 					}
 					continue;

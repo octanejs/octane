@@ -1781,6 +1781,33 @@ describe('octane/data owner and replicas', () => {
 		expect(page.getSnapshot().value).toEqual(server.rows);
 	});
 
+	it('keeps a row removed by refresh out of an earlier local page', async () => {
+		const server = createServer();
+		const old = holdOneReply(server.transport);
+		const fresh = holdOneReply(old.transport);
+		const store = createDataStore({ transport: fresh.transport });
+		const page = store.read(todoPages, undefined);
+		try {
+			old.hold();
+			const prefetch = store.prefetch(todoPages, { limit: 1 });
+			await old.answered;
+			server.rows.length = 0;
+			fresh.hold();
+			const refresh = page.refresh();
+			await fresh.answered;
+			fresh.release();
+			old.release();
+			await refresh;
+			expect(page.getSnapshot().value).toEqual([]);
+			await prefetch;
+			expect(page.getSnapshot().value).toEqual([]);
+		} finally {
+			old.release();
+			fresh.release();
+			await store.dispose();
+		}
+	});
+
 	it.each(['peer list', 'joined prefetch', 'empty page'])(
 		'keeps refreshed records when an older %s arrives',
 		async (source) => {
@@ -2021,7 +2048,21 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
-	it.each(['local', 'error', 'wait', 'done', 'join', 'old', 'put', 'remove', 'delete', 'view'])(
+	const feedOrders = [
+		'local',
+		'error',
+		'wait',
+		'done',
+		'join',
+		'old',
+		'put',
+		'remove',
+		'delete',
+		'view',
+		'fallback',
+		'paused',
+	];
+	it.each(feedOrders)(
 		'keeps the latest successful value when a feed and refresh overlap (%s)',
 		async (order) => {
 			const validating = Promise.withResolvers<void>();
@@ -2064,7 +2105,7 @@ describe('octane/data owner and replicas', () => {
 			const owner = createDataOwner({ ...options, contracts });
 			const connect = () => {
 				const { port1, port2 } = new MessageChannel();
-				if (order === 'old') {
+				if (order === 'old' || order === 'paused') {
 					const post = port1.postMessage.bind(port1);
 					port1.postMessage = (message) => {
 						const data = typeof message === 'string' ? JSON.parse(message) : message;
@@ -2080,10 +2121,29 @@ describe('octane/data owner and replicas', () => {
 			const store = local ? createDataStore(options) : connect();
 			const handle =
 				order === 'view' || order === 'put' ? store.read(todoPages, undefined) : store.read(todos);
+			if (order === 'paused') {
+				closers.push(handle.subscribe(() => {}, { fetch: false }));
+				await handle.refresh();
+			}
 			const listener = order === 'join' ? connect() : store;
 			const stop = listen(listener, changes).subscribe(() => {});
 			try {
 				await validating.promise;
+				if (order === 'paused') {
+					release.resolve();
+					await vi.waitFor(() =>
+						expect(handle.getSnapshot()).toMatchObject({
+							value: [{ title: 'Earlier' }],
+							stale: true,
+						}),
+					);
+					expect(server.log).toEqual(['list']);
+					return;
+				}
+				if (order === 'fallback') {
+					await store.read(todoPages, undefined).refresh();
+					offline = true;
+				}
 				if (order === 'error') {
 					await handle.refresh();
 					expect(handle.getSnapshot().error).toBeDefined();
@@ -2124,11 +2184,15 @@ describe('octane/data owner and replicas', () => {
 				await landed();
 				if (order === 'delete')
 					expect(store.read(todoPages, undefined).getSnapshot().value).toEqual([]);
-				else if (offline) expect(handle.getSnapshot().value).toEqual(server.rows);
+				else if (order === 'put') expect(handle.getSnapshot().value).toEqual(server.rows);
 				else if (!finished && order !== 'old') expect(handle.getSnapshot().status).toBe('pending');
 				held.release();
 				await refresh;
 				expect(handle.getSnapshot().value).toEqual(server.rows);
+				if (order === 'fallback') {
+					expect(handle.getSnapshot().error).toBeDefined();
+					expect(store.read(todoPages, undefined).getSnapshot().value).toEqual(server.rows);
+				}
 				if (order === 'view') expect(store.read(todos).getSnapshot().value).toEqual(server.rows);
 			} finally {
 				held.release();
