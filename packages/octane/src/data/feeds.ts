@@ -29,6 +29,7 @@ import {
 	type DataStore,
 	type Entry,
 } from './store.js';
+import { frameArrival } from './transport.js';
 
 export interface FeedSnapshot {
 	/**
@@ -147,6 +148,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 	async function run(stop: AbortSignal): Promise<void> {
 		const connect = source.listen!;
 		const signal = AbortSignal.any([stop, source.retired]);
+		const arrival = frameArrival(signal, source.sequence);
 		if (!restored && source.persisted) {
 			const saved = await source.persisted.cursor(key);
 			if (signal.aborted) return;
@@ -168,7 +170,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 				for await (const frame of connect({ name: feed.name, params, cursor }, signal)) {
 					if (signal.aborted) break;
 					// Becoming live can itself notify an observer that calls refresh().
-					const receivedAt = source.sequence();
+					const receivedAt = arrival(frame);
 					let gap = frame.gap;
 					if (!live) {
 						live = true;
@@ -336,7 +338,16 @@ function applyChanges(
 			const key = entryKey(change.read.name, change.input);
 			const entry = entries.get(key);
 			if (entry) {
-				if (overtaken(entry)) continue;
+				if (overtaken(entry)) {
+					// An earlier frame cannot answer a refresh. Keep the last valid
+					// value in case the live request fails after the cursor advances.
+					const pending = pendingRefresh(entry);
+					if (pending && entry.abort && entry.baseSeq !== entry.attempt) {
+						const { value } = change;
+						pending.fallback = { value, selected: selections(entry.read, value) };
+					}
+					continue;
+				}
 				rebase(entry, change.value, false, reload, 0, undefined, newer);
 				changed.push(entry);
 			} else {

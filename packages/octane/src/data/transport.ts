@@ -71,6 +71,24 @@ export function serverListener(
 	};
 }
 
+const pushedFrames = new WeakMap<AbortSignal, (frame: FeedFrame) => FeedFrame>();
+
+/** @internal Order callback frames when they arrive, before earlier frames finish validating.
+ * Other listeners deliver directly to the iterator. */
+export function frameArrival<T>(signal: AbortSignal, capture: () => T) {
+	const queued = new WeakMap<FeedFrame, T>();
+	pushedFrames.set(signal, (frame) => {
+		if (queued.has(frame)) frame = { ...frame };
+		queued.set(frame, capture());
+		return frame;
+	});
+	return (frame: FeedFrame) => {
+		const arrival = queued.get(frame);
+		queued.delete(frame);
+		return arrival ?? capture();
+	};
+}
+
 /**
  * An async iterable over frames a callback source pushes. `start` begins the
  * connection and returns how to end it; it ends when the store aborts.
@@ -92,7 +110,8 @@ function pushed(
 				wake();
 			};
 			signal.addEventListener('abort', () => end(), { once: true });
-			const stop = start((frame) => (queue.push(frame), wake()), end);
+			const arrived = pushedFrames.get(signal);
+			const stop = start((frame) => (queue.push(arrived ? arrived(frame) : frame), wake()), end);
 			try {
 				while (true) {
 					if (queue.length > 0) yield queue.shift()!;

@@ -60,6 +60,7 @@ import {
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import { browserFence, type FenceRecord, type FenceStorage } from './fence.js';
 import { frameOrders, replicaFeed } from './feeds.js';
+import { frameArrival } from './transport.js';
 import {
 	createStore,
 	DataRetiredError,
@@ -1399,12 +1400,14 @@ export function createDataOwner(options: {
 		void (async () => {
 			let error: unknown;
 			try {
+				const arrival = frameArrival(current.abort.signal, () => {
+					reloads.readers++;
+					return { receivedAt: frameTime(), before: reloads };
+				});
 				for await (const raw of listen(payload, current.abort.signal)) {
 					if (current.abort.signal.aborted) return;
 					// Validated in order: the next frame waits for this one.
-					const receivedAt = frameTime();
-					const before = reloads;
-					before.readers++;
+					const { receivedAt, before } = arrival(raw);
 					let frame: FeedFrame;
 					try {
 						frame = await checkFrame(payload.name, raw);
@@ -2587,7 +2590,10 @@ export function createReplica(
 	/** A peer's value satisfies the pending change. Its request date orders later copies. */
 	function adoptPeer(entry: Entry, parsed: unknown, at: number, requestedAt?: number) {
 		const reload = new Set<Entry>();
-		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
+		// A peer list may be newer than this list but older than a refreshed view
+		// of the same records.
+		const newer = (other: Entry) => (other.refresh?.requestedAt ?? 0) > at;
+		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt, newer);
 		inner.finish(reload, [entry], entry.names);
 	}
 

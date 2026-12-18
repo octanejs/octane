@@ -22,6 +22,7 @@ import {
 	entity,
 	listen,
 	memoryStorage,
+	pubSubListener,
 	read,
 	receive,
 	serveDataOwner,
@@ -1759,6 +1760,50 @@ describe('octane/data owner and replicas', () => {
 		expect(handle.getSnapshot().value?.[0]?.title).toBe('Newer');
 	});
 
+	it('takes a later peer edit after a publication replaces a refresh', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [writer, peer] = tabs(held.transport, 2);
+		const page = peer!.read(todoPages, undefined);
+		closers.push(page.subscribe(() => {}, { fetch: false }));
+		await page.refresh();
+		held.hold();
+		const pending = peer!.read(todos).refresh();
+		try {
+			await held.answered;
+			await peer!.publish(todos, undefined, [{ ...server.rows[0]! }]);
+			await pending;
+		} finally {
+			held.release();
+		}
+		await writer!.write(renameTodo, { id: 'a', title: 'Later' });
+		await landed();
+		expect(page.getSnapshot().value).toEqual(server.rows);
+	});
+
+	it('keeps refreshed records when an older peer list arrives', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [other, peer] = tabs(held.transport, 2);
+		const list = peer!.read(todos);
+		const page = peer!.read(todoPages, undefined);
+		await list.refresh();
+		await page.refresh();
+		held.hold();
+		const earlier = other!.read(todos).refresh();
+		try {
+			await held.answered;
+			server.rows[0]!.title = 'Later';
+			await page.refresh();
+		} finally {
+			held.release();
+		}
+		await earlier;
+		await landed();
+		expect(page.getSnapshot().value).toEqual(server.rows);
+		expect(list.getSnapshot().value).toEqual(server.rows);
+	});
+
 	it('keeps a view refreshed after a write the peer announced late', async () => {
 		const server = createServer();
 		const write = holdOneReply(server.transport);
@@ -1849,6 +1894,85 @@ describe('octane/data owner and replicas', () => {
 				read.release();
 				stop();
 				leave();
+				await store.dispose();
+			}
+		},
+	);
+
+	it.each(['local', 'owner', 'failure'])(
+		'waits for a fresh reply past queued broker events (%s)',
+		async (mode) => {
+			const validating = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const applied = Promise.withResolvers<void>();
+			const subscribed = Promise.withResolvers<(event: unknown) => void>();
+			const count = read({ name: 'count', output: schema<number>(Number.isInteger) });
+			const counts = feed({
+				name: 'counts',
+				event: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						async validate(value: unknown) {
+							if (value === 0) {
+								validating.resolve();
+								await release.promise;
+							}
+							return { value: Number(value) };
+						},
+					},
+				},
+				covers: [],
+				changes(value) {
+					if (value === 0) return [];
+					applied.resolve();
+					return { read: count, value };
+				},
+			});
+			const held = holdOneReply(async () =>
+				mode === 'failure' ? { ok: false, code: 'offline' } : { ok: true, value: 2 },
+			);
+			const options = {
+				contracts: [count, counts],
+				transport: held.transport,
+				listen: pubSubListener((_, deliver) => {
+					subscribed.resolve(deliver);
+					return () => {};
+				}),
+			};
+			let store: DataStore;
+			if (mode === 'owner') {
+				const owner = createDataOwner(options);
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				closers.push(() => (owner.disconnect(port1), port1.close(), port2.close()));
+				store = createReplica(port2, { contracts: options.contracts });
+			} else store = createDataStore(options);
+			const handle = store.read(count);
+			const stop = listen(store, counts).subscribe(() => {});
+			try {
+				const deliver = await subscribed.promise;
+				deliver(0);
+				await validating.promise;
+				deliver(1);
+				held.hold();
+				const pending = handle.refresh();
+				await held.answered;
+				release.resolve();
+				await applied.promise;
+				held.release();
+				await pending;
+				if (mode === 'failure') {
+					expect(handle.getSnapshot()).toMatchObject({
+						value: 1,
+						stale: true,
+						error: { code: 'offline' },
+					});
+				} else expect(handle.getSnapshot().value).toBe(2);
+			} finally {
+				release.resolve();
+				held.release();
+				stop();
 				await store.dispose();
 			}
 		},

@@ -709,7 +709,7 @@ interface RefreshOrder {
 function predatesRefresh(write: Change | Operation | undefined, order: RefreshOrder): boolean {
 	return (
 		(write?.madeSeq ?? 0) < order.start ||
-		(write?.after !== undefined && write.after < (order.requestedAt ?? Infinity))
+		(write?.after !== undefined && write.after < (order.requestedAt ?? 0))
 	);
 }
 
@@ -719,6 +719,7 @@ export const refreshes = new WeakMap<
 	{
 		sent: boolean;
 		order: RefreshOrder;
+		fallback?: { value: unknown; selected: EntitySelection[] };
 		replace(replacement?: Promise<void>): void;
 	}
 >();
@@ -2024,7 +2025,17 @@ export function createStore(
 			if (refresh) {
 				// Only an adopted reply can supersede a feed that is still validating.
 				if (entry.baseSeq === attempt) entry.refresh!.finish = ++sequence;
-				else entry.refresh = null;
+				else {
+					entry.refresh = null;
+					const fallback = pendingRefresh(entry)?.fallback;
+					if (fallback) {
+						const { error } = entry;
+						adopt(entry, fallback.value, attempt - 1, 0, undefined, undefined, fallback.selected);
+						entry.stale = true;
+						entry.error = error;
+						save(entry);
+					}
+				}
 			}
 			if (startup?.pending && entry.wanted === done) entry.wanted = startup.promise;
 			fly(entry, null);
