@@ -691,11 +691,26 @@ export function rewrite(value: unknown, replace: Map<unknown, unknown>): unknown
  */
 export const requestTimes = new WeakMap<DataReply | FeedFrame | AbortSignal, number>();
 
+/** A publication can replace an unsent request, leaving no owner ID to order feed frames. */
+export function frameTime(): number {
+	return typeof performance === 'object' && Number.isFinite(performance.timeOrigin)
+		? performance.timeOrigin + hostNow()
+		: hostDateNow();
+}
+
 interface RefreshOrder {
+	publishedAt?: number;
 	start: number;
 	finish: number;
 	id: number;
 	requestedAt?: number;
+}
+
+function predatesRefresh(write: Change | Operation | undefined, order: RefreshOrder): boolean {
+	return (
+		(write?.madeSeq ?? 0) < order.start ||
+		(write?.after !== undefined && write.after < (order.requestedAt ?? Infinity))
+	);
 }
 
 /** @internal Refreshes always ask the owner for a new request. A replacement takes over the wait. */
@@ -1534,10 +1549,7 @@ export function createStore(
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && startedSeq === entry.attempt;
 		// A peer's announcement can arrive after a refresh even if its write started first.
-		const uncertain = ({ change }: StoredRecord) =>
-			refreshing &&
-			((change?.madeSeq ?? 0) < refresh.start ||
-				(change?.after !== undefined && change.after < (refresh.requestedAt ?? Infinity)));
+		const uncertain = ({ change }: StoredRecord) => refreshing && predatesRefresh(change, refresh);
 		let retry = false;
 		let kept = false;
 		let omitted = false;
@@ -2009,7 +2021,11 @@ export function createStore(
 		const done = refresh ? waitForRefresh(entry.refresh!, work, abort.signal) : work;
 		function finish(): void {
 			if (!current()) return;
-			if (refresh) entry.refresh!.finish = ++sequence;
+			if (refresh) {
+				// Only an adopted reply can supersede a feed that is still validating.
+				if (entry.baseSeq === attempt) entry.refresh!.finish = ++sequence;
+				else entry.refresh = null;
+			}
 			if (startup?.pending && entry.wanted === done) entry.wanted = startup.promise;
 			fly(entry, null);
 			entry.abort = null;
@@ -2223,6 +2239,9 @@ export function createStore(
 					// Two refreshes before dispatch can use the same new request.
 					const pending = pendingRefresh(current);
 					if (pending && !pending.sent) {
+						// A peer may already have started the reload shared by this feed change.
+						requestTimes.delete(current.abort!.signal);
+						current.reloadAfter = undefined;
 						pending.order.start = ++sequence;
 						return current.inflight!;
 					}
@@ -2317,20 +2336,29 @@ export function createStore(
 		const reload = new Set<Entry>();
 		const { effect } = write;
 		let local = false;
-		if (effect?.kind === 'remove') {
+		const record = effect && write.record && output !== undefined ? write.record(output) : null;
+		// A refresh may already have committed its rows when an older edit settles.
+		// Keep those rows and reload the affected reads to learn which change won.
+		const newer = (entry: Entry) => {
+			const order = entry.refresh;
+			return (
+				!!order &&
+				(order.finish > 0 || entry.baseSeq === entry.attempt || entry.baseSeq >= order.start) &&
+				predatesRefresh(operation, order)
+			);
+		};
+		const conflict =
+			effect &&
+			(record !== null || effect.kind === 'remove') &&
+			hasNewerCopy(effect.entity, operation.entityId, record, newer);
+		if (conflict) {
+			operations = operations.filter((item) => item !== operation);
+		} else if (effect?.kind === 'remove') {
 			deleteRecord(effect.entity, operation.entityId, reload);
 			local = true;
-		} else if (effect && write.record && output !== undefined) {
+		} else if (effect && record !== null) {
 			const created = effect.kind === 'create';
-			putRecord(
-				effect.entity,
-				write.record(output),
-				operation.settledSeq,
-				null,
-				reload,
-				created,
-				operation,
-			);
+			putRecord(effect.entity, record, operation.settledSeq, null, reload, created, operation);
 			local = true;
 		}
 		const refreshed = new Set<Entry>();
@@ -2346,6 +2374,7 @@ export function createStore(
 			if (
 				// A write may have read this value before refresh() was called in another tab.
 				// Let the refresh follow a new load instead of aborting it to validate the reply.
+				conflict ||
 				pendingRefresh(entry) ||
 				(overtaken &&
 					(entry.baseSeq <= dispatchedAt || entry.stale || entry.inflight || entry.span))
@@ -2848,7 +2877,10 @@ export function createStore(
 						idle(entry);
 					}
 				});
-			previous?.replace(waitForRefresh(previous.order, done));
+			if (previous) {
+				if (previous.order.id === Infinity) previous.order.publishedAt = frameTime();
+				previous.replace(waitForRefresh(previous.order, done));
+			}
 			fly(entry, done);
 			abort?.abort();
 			touch(entry);

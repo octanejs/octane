@@ -59,13 +59,14 @@ import {
 } from './contracts.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import { browserFence, type FenceRecord, type FenceStorage } from './fence.js';
-import { refreshIds, replicaFeed } from './feeds.js';
+import { frameOrders, replicaFeed } from './feeds.js';
 import {
 	createStore,
 	DataRetiredError,
 	entryKey,
 	internals,
 	selections,
+	frameTime,
 	requestTimes,
 	refreshes,
 	ownerValidated,
@@ -226,6 +227,7 @@ type ToReplica =
 			readonly after?: number;
 			/** The last reload or listen this port requested before the owner received the frame. */
 			readonly through?: number;
+			readonly receivedAt?: number;
 			/** A gap before the source opens. The feed key outlives this subscription's ID. */
 			readonly connecting?: string;
 			/** Both the joining replica and the opening source supplied a cursor. */
@@ -1400,6 +1402,7 @@ export function createDataOwner(options: {
 				for await (const raw of listen(payload, current.abort.signal)) {
 					if (current.abort.signal.aborted) return;
 					// Validated in order: the next frame waits for this one.
+					const receivedAt = frameTime();
 					const before = reloads;
 					before.readers++;
 					let frame: FeedFrame;
@@ -1428,6 +1431,7 @@ export function createDataOwner(options: {
 							frame: opened,
 							validated: checked,
 							after,
+							receivedAt,
 							through: before.ids.get(port) ?? 0,
 						});
 				}
@@ -2808,10 +2812,11 @@ export function createReplica(
 					}
 					if (message.after !== undefined) requestTimes.set(message.frame, message.after);
 					if (message.validated) trust(message.frame);
-					refreshIds.set(
-						message.frame,
-						message.through === undefined ? null : Math.max(previousOwner, message.through),
-					);
+					frameOrders.set(message.frame, {
+						at: message.receivedAt,
+						through:
+							message.through === undefined ? null : Math.max(previousOwner, message.through),
+					});
 					feeds.get(message.id)?.push(message.frame);
 					break;
 				case 'end':

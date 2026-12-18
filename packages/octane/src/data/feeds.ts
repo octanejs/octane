@@ -58,8 +58,10 @@ const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 type StoreFeed = FeedHandle & { readonly refreshOnReconnect: boolean; gap(resumed: boolean): void };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
-/** @internal The last request the owner saw before each frame. */
-export const refreshIds = new WeakMap<FeedFrame, number | null>();
+type FrameOrder = { through: number | null; at: number | undefined };
+
+/** @internal When the owner received the frame and the last request it had seen. */
+export const frameOrders = new WeakMap<FeedFrame, FrameOrder>();
 
 /** The replica can detect a reconnect and receive gaps before the first frame. */
 export function replicaFeed(store: DataStore, key: string): StoreFeed | undefined {
@@ -121,7 +123,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 					store,
 					Array.isArray(changes) ? changes : [changes as never],
 					receivedAt,
-					refreshIds.get(frame),
+					frameOrders.get(frame),
 					requestTimes.get(frame),
 				);
 			} catch {
@@ -275,7 +277,7 @@ function applyChanges(
 	store: DataStore,
 	changes: readonly FeedChange[],
 	receivedAt: number,
-	through: number | null = Infinity,
+	frame?: FrameOrder,
 	after?: number,
 ): void {
 	if (store.retired) throw new DataRetiredError();
@@ -296,12 +298,20 @@ function applyChanges(
 	const changed: Entry[] = [];
 	const names = new Set<string>();
 	const tags: string[] = [];
+	const through = frame ? frame.through : Infinity;
 	function overtaken(entry: Entry): boolean {
 		if (!entry.refresh) return false;
 		if (entry.refresh.start > receivedAt) return true;
-		// A publication can replace a refresh before dispatch. Keep out queued frames
-		// until it finishes; there is then no owner request to order later frames against.
-		if (entry.refresh.id === Infinity) return through !== Infinity && !!pendingRefresh(entry);
+		// With no dispatched request, compare the publication and the owner's
+		// receipt of the frame. A clock tie cannot prove the frame is newer.
+		if (entry.refresh.id === Infinity) {
+			if (frame?.at !== undefined && entry.refresh.publishedAt !== undefined)
+				return (
+					frame.at < entry.refresh.publishedAt ||
+					(frame.at === entry.refresh.publishedAt && !!pendingRefresh(entry))
+				);
+			return !!frame && !!pendingRefresh(entry);
+		}
 		if (through !== null) return through < entry.refresh.id;
 		// An older owner cannot order a frame against a refresh. Recheck only that read.
 		if (Math.max(entry.refresh.start, entry.refresh.finish) < entry.attempt) return false;
