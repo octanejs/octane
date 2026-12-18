@@ -299,9 +299,7 @@ interface Asking {
 	/** When it started. */
 	readonly at: number;
 	/** Each replica still waiting on it, with the ID it asked under. */
-	waiting: Array<readonly [OwnerPort, number]>;
-	/** Only a shared reload must exclude replicas that cancelled it from peer updates. */
-	cancelled: WeakSet<OwnerPort> | null;
+	waiting: Array<{ port: OwnerPort; id: number; active: boolean }>;
 	/** Whether a tab that asked saves the read's value. */
 	keep: boolean;
 	/** Aborts the transport once no replica waits. */
@@ -632,10 +630,8 @@ export function createDataOwner(options: {
 		}
 		for (const asking of flying) {
 			// A preview can still be iterating the old list when its delivery closes a port.
-			if (port && asking.waiting.some(([member]) => member === port)) {
-				asking.waiting = asking.waiting.filter(([member]) => member !== port);
-				asking.cancelled?.add(port);
-			}
+			if (port && asking.waiting.some((member) => member.port === port))
+				asking.waiting = asking.waiting.filter((member) => member.port !== port);
 			if (!asking.waiting.length && !keep.has(asking)) {
 				asking.detach();
 				abandoned.push(asking.abort);
@@ -1164,7 +1160,6 @@ export function createDataOwner(options: {
 				cacheKey,
 				at,
 				waiting: [],
-				cancelled: null,
 				keep: false,
 				abort: new AbortController(),
 				detach() {
@@ -1177,8 +1172,8 @@ export function createDataOwner(options: {
 			const show = (value: unknown, validated: boolean) => {
 				if (serving !== grant) return;
 				asking.preview = { value, validated };
-				for (const [port, member] of asking.waiting)
-					post(port, { t: 'preview', id: member, value, validated });
+				for (const { port, id } of asking.waiting)
+					post(port, { t: 'preview', id, value, validated });
 			};
 			const read = outputs.get(payload.name);
 			/** Whether the transport answered: an aborted receipt lookup it answered is still the write's outcome. */
@@ -1233,7 +1228,7 @@ export function createDataOwner(options: {
 						}
 						// A newer read has replaced this one; its value is the one to share.
 						if (newest.get(key) !== started) return;
-						// A cancelled reload must not undo a local publish or forget.
+						// A paused replica still takes peer updates, even after it stopped waiting.
 						const value: ToReplica = {
 							t: 'value',
 							name: payload.name,
@@ -1246,15 +1241,14 @@ export function createDataOwner(options: {
 						// Written once for them all; `exactBeside` holds a reply this owner proved with the input.
 						const send = sender(value, exactBeside.has(reply));
 						for (const port of replicas)
-							if (!asking.cancelled?.has(port) && !asking.waiting.some(([asker]) => asker === port))
-								send(port);
+							if (!asking.waiting.some((asker) => asker.port === port)) send(port);
 					},
 					() => {},
 				);
 			}
 			started.then(done, done);
 		}
-		waitForRead(shared, from, id, grant, keep, message.after);
+		waitForRead(shared, from, id, grant, keep);
 	}
 
 	// Keep reply callbacks out of the transport's scope so each replica's copy
@@ -1265,21 +1259,17 @@ export function createDataOwner(options: {
 		id: number,
 		grant: typeof serving,
 		keep?: boolean,
-		after?: number,
 	) {
 		const asking = asked.get(shared)!;
 		const { at, cacheKey } = asking;
-		if (after !== undefined) asking.cancelled ??= new WeakSet();
-		const waiter = [from, id] as const;
+		const waiter = { port: from, id, active: true };
 		asking.waiting.push(waiter);
 		asking.keep ||= !!keep;
 		if (asking.preview) post(from, { t: 'preview', id, ...asking.preview });
 		// A reload can cancel and rejoin the same request. Only the new ID needs the reply.
-		const current = () =>
-			serving === grant && (!asking.cancelled?.has(from) || asking.waiting.includes(waiter));
 		shared.then(
 			(reply) => {
-				if (!current()) return;
+				if (serving !== grant || !waiter.active) return;
 				post(from, {
 					t: 'reply',
 					id,
@@ -1290,7 +1280,7 @@ export function createDataOwner(options: {
 				});
 			},
 			(error) => {
-				if (current()) post(from, { t: 'failed', id, error });
+				if (serving === grant && waiter.active) post(from, { t: 'failed', id, error });
 			},
 		);
 	}
@@ -1298,10 +1288,10 @@ export function createDataOwner(options: {
 	/** A replica let go of the request it sent as `id`, which ends once no replica waits on it. */
 	function cancel(from: OwnerPort, id: number): void {
 		for (const asking of flying) {
-			const index = asking.waiting.findIndex(([port, member]) => port === from && member === id);
+			const index = asking.waiting.findIndex((member) => member.port === from && member.id === id);
 			if (index < 0) continue;
+			asking.waiting[index]!.active = false;
 			asking.waiting.splice(index, 1);
-			asking.cancelled?.add(from);
 			if (asking.waiting.length === 0 && !held(asking)) {
 				asking.detach();
 				asking.abort.abort();
@@ -1483,7 +1473,10 @@ export function createDataOwner(options: {
 							const { kind, name, input } = message.request;
 							const shared = sharedRead(`${kind}\n${entryKey(name, input)}`, message);
 							const asking = shared && asked.get(shared);
-							if (!asking || (!asking.waiting.some(([member]) => member === port) && !held(asking)))
+							if (
+								!asking ||
+								(!asking.waiting.some((member) => member.port === port) && !held(asking))
+							)
 								continue;
 							joining.set(tail, asking);
 						}
@@ -2554,8 +2547,8 @@ export function createReplica(
 		if (!entry || store.retired) return;
 		const older = () =>
 			(entry.hasBase && at < readAt(entry)) ||
-			(requestedAt !== undefined && entry.failedAfter !== undefined
-				? at <= entry.failedAfter
+			(requestedAt !== undefined && entry.reloadAfter !== undefined
+				? at <= entry.reloadAfter
 				: at < entry.invalidatedAt);
 		const source = port;
 		if (entry.inflight) {
@@ -2574,7 +2567,7 @@ export function createReplica(
 			const current = inner.entries.get(entry.key);
 			if (port !== source || store.retired || current !== entry || current.inflight) return;
 			if (
-				current.failedAfter === undefined &&
+				current.reloadAfter === undefined &&
 				(current.invalidatedAt || entry.requestedAt === undefined || entry.requestedAt < earliest)
 			)
 				return;
@@ -2602,7 +2595,7 @@ export function createReplica(
 			return;
 		if (outdated(entry, parsed, at)) return;
 		const reload = new Set<Entry>();
-		if (entry.failedAfter !== undefined) entry.invalidatedAt = 0;
+		if (entry.reloadAfter !== undefined) entry.invalidatedAt = 0;
 		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
 		inner.finish(reload, [entry], entry.names);
 	}

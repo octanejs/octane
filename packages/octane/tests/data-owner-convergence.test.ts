@@ -27,7 +27,14 @@ const list = read({ name: 'list', output: Todo.list, tags: ['item'], fresh: 60_0
 
 /** `count` replicas of one owner, all live on a feed that invalidates `item`, all showing `0`. */
 async function setup(count = 2, fresh = 60_000, itemOutput = output) {
-	const item = read({ name: 'item', output: itemOutput, tags: ['item'], fresh, persist: false });
+	const item = read({
+		name: 'item',
+		output: itemOutput,
+		tags: ['item'],
+		fresh,
+		persist: false,
+		cancel: true,
+	});
 	const changes = feed({
 		name: 'changes',
 		event: output,
@@ -158,6 +165,7 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output) {
 		reloading,
 		delaySecond,
 		stopFirstFeed: stops[0]!,
+		stopLastRead: stops.at(-1)!,
 	};
 }
 
@@ -249,6 +257,31 @@ it.each([
 			await env.stores[1]!.read(marker).refresh();
 			env.requests[pending]!.resolve({ ok: true, value: pending });
 			await env.converged(pending + 1);
+		} finally {
+			now.mockRestore();
+			await env.dispose();
+		}
+	},
+);
+
+it.each(['feed event', 'confirmed write'])(
+	'shows a paused reader the shared result after a late %s',
+	async (cause) => {
+		const env = await setup();
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			const resume = await env.delaySecond(cause);
+			now.mockReturnValue(start + 15);
+			resume();
+			await env.reloading();
+			expect(env.requests).toHaveLength(2);
+			env.stops.push(env.reads[1]!.subscribe(() => {}, { fetch: false }));
+			env.stopLastRead();
+			await env.stores[1]!.read(marker).refresh();
+			expect(env.snapshots()[1]!.refreshing).toBe(false);
+			await env.answer(1);
+			await env.converged(1);
 		} finally {
 			now.mockRestore();
 			await env.dispose();

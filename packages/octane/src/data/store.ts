@@ -443,8 +443,8 @@ export interface Entry {
 	 * clears it once it lands, and its request's start orders the copies from there.
 	 */
 	invalidatedAt: number;
-	/** A failed shared reload can still be satisfied by a peer that read after this owner change. */
-	failedAfter: number | undefined;
+	/** A peer read after this owner change can satisfy the reload even if it failed or paused. */
+	reloadAfter: number | undefined;
 	/** Store sequence when the load that produced `base` started. */
 	baseSeq: number;
 	error: unknown;
@@ -1802,7 +1802,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		// receipt the owner looked up for another tab. Tabs order copies by the request's own start.
 		const startedAt = hostDateNow();
 		const attempt = (entry.attempt = startedSeq);
-		entry.failedAfter = undefined;
+		entry.reloadAfter = Number.isFinite(after) ? after : undefined;
 		const abort = (entry.abort = new AbortController());
 		if (after !== undefined) requestTimes.set(abort.signal, after);
 		const { read } = entry;
@@ -1862,6 +1862,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					adopt(entry, value, startedSeq, age, undefined, undefined, selected);
 					entry.requestedAt = requestedAt;
 					entry.invalidatedAt = 0;
+					entry.reloadAfter = undefined;
 					save(entry);
 				},
 				(error) => {
@@ -1869,7 +1870,6 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					if (!current()) return;
 					entry.preview = null;
 					entry.error = error;
-					if (after !== undefined && Number.isFinite(after)) entry.failedAfter = after;
 				},
 			)
 			.then(finish);
@@ -1899,7 +1899,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	}
 
 	/** Discard any load or restore in flight; returns the attempt that supersedes it. */
-	function supersede(entry: Entry): number {
+	function supersede(entry: Entry, pause = false): number {
 		if (typeof entry.storage === 'object') {
 			const retry =
 				!entry.hasBase &&
@@ -1909,7 +1909,12 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		stopStartup(entry);
 		entry.abort?.abort();
 		entry.abort = null;
-		entry.failedAfter = undefined;
+		// A pause still accepts the shared result. A publish or forget supersedes it,
+		// including a peer request started in the same millisecond.
+		if (!pause && entry.reloadAfter !== undefined) {
+			if (entry.invalidatedAt) entry.invalidatedAt = hostDateNow() + 1;
+			entry.reloadAfter = undefined;
+		}
 		entry.preview = null;
 		fly(entry, null);
 		return (entry.attempt = ++sequence);
@@ -2034,7 +2039,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 						if (!created.subscribers.delete(notify)) return;
 						if (retired) return;
 						if ((created.abort || created.startup?.pending) && unwanted(created)) {
-							supersede(created);
+							supersede(created, true);
 							restoreCached(created);
 							touch(created);
 						}
@@ -2060,7 +2065,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			fetchedAt: 0,
 			requestedAt: undefined,
 			invalidatedAt: 0,
-			failedAfter: undefined,
+			reloadAfter: undefined,
 			baseSeq: 0,
 			error: undefined,
 			stale: false,
