@@ -1948,8 +1948,16 @@ export function createReplica(
 		replies.clear();
 		for (const item of pending) {
 			if (item.request.kind === 'write' && !refused) item.reject(new Error(LOST));
-			else
-				again(item.request, item.fresh, item.signal, item.preview).then(item.resolve, item.reject);
+			else {
+				try {
+					again(item.request, item.fresh, item.signal, item.preview).then(
+						item.resolve,
+						item.reject,
+					);
+				} catch (error) {
+					item.reject(error);
+				}
+			}
 		}
 		for (const feed of feeds.values()) feed.end(new Error(LOST));
 		// Persistence calls are asked again of whatever serves this tab now.

@@ -256,6 +256,31 @@ describe('octane/data owner and replicas', () => {
 			await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.done).toBe(true));
 		});
 
+		it('settles a sent write even when a retried read throws after an app-supplied port fails', async () => {
+			const clock = installTestClock();
+			closers.push(() => clock.uninstall());
+			const { verification, port, store, send, local } = pending();
+			verification.resolve(createOwnerPort('ada', port));
+			await verification.promise;
+			send({ t: 'live' });
+			const list = store.read(todos);
+			const loading = list.refresh();
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			await clock.advance(1);
+			const failure = new Error('offline');
+			local.mockImplementation(() => {
+				throw failure;
+			});
+			port.postMessage = () => {
+				throw new Error('closed');
+			};
+			await clock.advance(5_000);
+			await loading;
+			expect(list.getSnapshot().error).toBe(failure);
+			expect(await edit).toBeInstanceOf(DataUncertainError);
+			expect(local.mock.calls.map(([request]) => request.kind)).toEqual(['read']);
+		});
+
 		it.each(['retired', 'dispose', 'refused'])(
 			'closes a discarded app-supplied port once (%s)',
 			async (reason) => {
