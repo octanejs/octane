@@ -2262,6 +2262,8 @@ describe('octane/data owner and replicas', () => {
 		'join',
 		'old',
 		'put',
+		'shared put',
+		'shared removal',
 		'remove',
 		'delete',
 		'view',
@@ -2287,8 +2289,9 @@ describe('octane/data owner and replicas', () => {
 					},
 				},
 				changes: (value) => {
-					if (order === 'put') return { put: Todo, value: value[0]! };
-					if (order === 'remove' || order === 'delete') return { remove: Todo, id: 'a' };
+					if (order === 'put' || order === 'shared put') return { put: Todo, value: value[0]! };
+					if (order === 'remove' || order === 'delete' || order === 'shared removal')
+						return { remove: Todo, id: 'a' };
 					return { read: todos, value };
 				},
 				covers: [],
@@ -2323,10 +2326,13 @@ describe('octane/data owner and replicas', () => {
 				closers.push(() => (owner.disconnect(port1), port1.close(), port2.close()));
 				return createReplica(port2, { contracts });
 			};
-			const local = ['local', 'error', 'put', 'remove', 'delete', 'view'].includes(order);
+			const shared = order === 'shared put' || order === 'shared removal';
+			const local = shared || ['local', 'error', 'put', 'remove', 'delete', 'view'].includes(order);
 			const store = local ? createDataStore(options) : connect();
 			const handle =
-				order === 'view' || order === 'put' ? store.read(todoPages, undefined) : store.read(todos);
+				shared || order === 'view' || order === 'put'
+					? store.read(todoPages, undefined)
+					: store.read(todos);
 			if (order === 'paused') {
 				closers.push(handle.subscribe(() => {}, { fetch: false }));
 				await handle.refresh();
@@ -2380,6 +2386,16 @@ describe('octane/data owner and replicas', () => {
 				if (listener !== store) {
 					closers.push(listen(store, changes).subscribe(() => {}));
 					await landed();
+				}
+				if (shared) {
+					await store.prefetch(todos, undefined);
+					held.release();
+					await Promise.resolve();
+					release.resolve();
+					await refresh;
+					expect(handle.getSnapshot().value).toEqual(server.rows);
+					expect(store.read(todos).getSnapshot().value).toEqual(server.rows);
+					return;
 				}
 				const finished = ['done', 'remove', 'view'].includes(order);
 				if (finished) {

@@ -396,7 +396,8 @@ function applyChanges(
 		if (viewed(entity, id, value ?? undefined)) {
 			// A refresh may still return an empty join after this frame enters the table.
 			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
-			record(entity, id, value, reload, newer, arrival);
+			// Editing another holder would publish the rejected record back into the table.
+			if (!record(entity, id, value, reload, newer, arrival)) continue;
 		}
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight)

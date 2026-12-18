@@ -278,7 +278,7 @@ export interface StoreInternals {
 	holding(entity: Entity<any>, id: string): Entry[];
 	/** Whether a view holds the record `id`, or would show `value` or move its rows for it. */
 	viewed(entity: Entity<any>, id: string, value?: unknown): boolean;
-	/** Take a record into the views, newer than every load already started; `null` removes it. */
+	/** Apply a record or removal to the views. False means a newer copy supersedes the edit. */
 	record(
 		entity: Entity<any>,
 		id: string,
@@ -286,7 +286,7 @@ export interface StoreInternals {
 		reload: Set<Entry>,
 		overtaken: (entry: Entry) => boolean,
 		frame?: (entry: Entry) => boolean,
-	): void;
+	): boolean;
 	/**
 	 * Give a read a new confirmed value; `edited` keeps its load's age and sequence, for a value
 	 * changed in part, and otherwise it loaded `age` milliseconds ago, by the shared owner's
@@ -3079,10 +3079,11 @@ export function createStore(
 					(entry) => inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value)),
 				)),
 		record(entity, id, value, reload, newer, frame) {
-			if (hasNewerCopy(entity, id, value, newer)) return;
+			if (hasNewerCopy(entity, id, value, newer)) return false;
 			const seq = ++sequence;
 			if (value === null) deleteRecord(entity, id, reload);
 			else putRecord(entity, value, seq, null, reload, true, undefined, frame);
+			return true;
 		},
 		rebase(entry, value, edited, reload, age = 0, requestedAt, newer) {
 			if (edited) {
