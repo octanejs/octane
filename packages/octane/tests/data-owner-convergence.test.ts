@@ -26,12 +26,13 @@ const marker = read({ name: 'marker', output, persist: false });
 const list = read({ name: 'list', output: Todo.list, tags: ['item'], fresh: 60_000 });
 
 /** `count` replicas of one owner, all live on a feed that invalidates `item`, all showing `0`. */
-async function setup(count = 2, fresh = 60_000, itemOutput = output) {
+async function setup(count = 2, fresh = 60_000, itemOutput = output, expire = Infinity) {
 	const item = read({
 		name: 'item',
 		output: itemOutput,
 		tags: ['item'],
 		fresh,
+		expire,
 		persist: false,
 		cancel: true,
 	});
@@ -217,6 +218,35 @@ function holdValidation(target: number) {
 	};
 	return { itemOutput, release, validating };
 }
+
+it('takes a peer value when the previous value expires during validation', async ({
+	onTestFinished,
+}) => {
+	vi.useFakeTimers();
+	onTestFinished(() => {
+		vi.useRealTimers();
+	});
+	const { itemOutput, release, validating } = holdValidation(1);
+	const env = await setup(2, 10_000, itemOutput, 10_000);
+	try {
+		env.stops.push(env.reads[1]!.subscribe(() => {}, { fetch: false }));
+		env.stopLastRead();
+		vi.advanceTimersByTime(5_000);
+		const fresh = env.reads[0]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+		env.requests[1]!.resolve({ ok: true, value: 1 });
+		await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(2));
+		vi.advanceTimersByTime(5_000);
+		expect(env.snapshots()[1]!.value).toBeUndefined();
+		release.resolve();
+		await fresh;
+		await env.stores[1]!.read(marker).refresh();
+		expect(env.snapshots()[1]!.value).toBe(1);
+	} finally {
+		release.resolve();
+		await env.dispose();
+	}
+});
 
 it('keeps a read forgotten while validating a peer value after a failed reload', async () => {
 	const { itemOutput, release, validating } = holdValidation(2);

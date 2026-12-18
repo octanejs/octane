@@ -2598,7 +2598,7 @@ export function createReplica(
 				return;
 		}
 		if (older()) return;
-		const { baseSeq, hasBase } = entry;
+		const { attempt, baseSeq, hasBase } = entry;
 		let parsed: unknown = raw;
 		if (!validated) {
 			try {
@@ -2607,13 +2607,13 @@ export function createReplica(
 				return;
 			}
 		}
-		// A publish or forget during validation changes the base. A failed load leaves it alone.
+		// An explicit forget supersedes the attempt. Expiry only drops the old value.
 		if (
 			port !== source ||
 			store.retired ||
 			entry.inflight ||
 			inner.entries.get(entry.key) !== entry ||
-			(hasBase && !entry.hasBase) ||
+			(hasBase && !entry.hasBase && entry.attempt !== attempt) ||
 			(entry.baseSeq !== baseSeq && entry.requestedAt === undefined) ||
 			older()
 		)
