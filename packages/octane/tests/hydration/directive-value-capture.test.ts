@@ -60,6 +60,11 @@ const CASES: [name: string, setup: string, text: string][] = [
 		`const v = @if (!props.on) { <b>{later}</b> }; const later = 'later';`,
 		'',
 	],
+	[
+		'a local declared later and assigned again, read by an arm that does not render',
+		`const v = @if (!props.on) { <b>{later}</b> }; let later = 'later'; later = 'last';`,
+		'',
+	],
 	// The arm shares `n` with its handler, so it reads the binding when it renders.
 	[
 		'a local the arm writes',
