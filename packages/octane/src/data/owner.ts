@@ -2533,7 +2533,9 @@ export function createReplica(
 
 	/** A current, dated peer value already accounts for the last invalidation. */
 	const invalidatedAt = (entry: Entry) =>
-		entry.stale || entry.requestedAt === undefined ? entry.invalidatedAt : 0;
+		entry.stale || entry.requestedAt === undefined || entry.forgetSeq > entry.baseSeq
+			? entry.invalidatedAt
+			: 0;
 
 	/** A peer's value satisfies the pending change. Its request date orders later copies. */
 	function adoptPeer(entry: Entry, parsed: unknown, at: number, requestedAt?: number) {
@@ -2609,9 +2611,7 @@ export function createReplica(
 		const reload = () => wasReload || entry.reloadAfter !== undefined;
 		const older = () =>
 			(entry.hasBase && at < readAt(entry)) ||
-			(requestedAt !== undefined &&
-				at < entry.peerSince &&
-				(reload() || entry.forgetSeq > entry.baseSeq)) ||
+			(reload() && requestedAt !== undefined && at < entry.peerSince) ||
 			(requestedAt !== undefined && entry.reloadAfter !== undefined
 				? at <= entry.reloadAfter
 				: at < invalidatedAt(entry));

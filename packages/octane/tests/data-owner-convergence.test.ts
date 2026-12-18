@@ -476,21 +476,25 @@ it.each(['forget before delivery', 'forget during validation', 'publish', 'recei
 	},
 );
 
-it('takes an independent peer refresh started in the same millisecond as a publish', async () => {
-	const env = await setup();
-	const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
-	try {
-		await env.stores[1]!.publish(env.item, undefined, 1);
-		const fresh = env.reads[0]!.refresh();
-		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
-		env.requests[1]!.resolve({ ok: true, value: 2 });
-		await fresh;
-		await env.converged(2);
-	} finally {
-		now.mockRestore();
-		await env.dispose();
-	}
-});
+it.each(['publish', 'forget'])(
+	'takes an independent peer refresh started in the same millisecond as a %s',
+	async (edit) => {
+		const env = await setup();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		try {
+			if (edit === 'forget') await env.stores[1]!.forget(env.item, undefined);
+			else await env.stores[1]!.publish(env.item, undefined, 1);
+			const fresh = env.reads[0]!.refresh();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+			env.requests[1]!.resolve({ ok: true, value: 2 });
+			await fresh;
+			await env.converged(2);
+		} finally {
+			now.mockRestore();
+			await env.dispose();
+		}
+	},
+);
 
 it('takes a same-tick refresh shared by other readers when this reader has no feed', async () => {
 	const env = await setup(3);
