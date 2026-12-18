@@ -710,7 +710,11 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 }
 
 /** @internal A replica forwards persistence and handles cancellation through its transport. */
-export function createStore(options: DataStoreOptions, forwarded?: PersistenceFactory): DataStore {
+export function createStore(
+	options: DataStoreOptions,
+	forwarded?: PersistenceFactory,
+	pausedReply?: (entry: Entry, value: unknown, at: number) => void,
+): DataStore {
 	if (options.persist) checkCacheKey(options.persist.key);
 	const { transport } = options;
 	const entries = new Map<string, Entry>();
@@ -1845,7 +1849,19 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			.then(
 				(value) => {
 					settled = true;
-					if (!current()) return;
+					if (!current()) {
+						// A pause during validation stops this load, but the shared value
+						// can still reach the same read as a peer update.
+						if (
+							after !== undefined &&
+							entry.reloadAfter === after &&
+							requestedAt !== undefined &&
+							!entry.inflight &&
+							entries.get(entry.key) === entry
+						)
+							pausedReply?.(entry, value, requestedAt);
+						return;
+					}
 					entry.preview = null;
 					const age = Math.max(0, hostDateNow() - Math.max(startedAt, requestedAt ?? 0));
 					let selected: EntitySelection[];

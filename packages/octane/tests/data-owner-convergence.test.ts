@@ -170,6 +170,7 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output) {
 		delaySecond,
 		holdSecond,
 		stopFirstFeed: stops[0]!,
+		stopFirstRead: stops[count]!,
 		stopLastRead: stops.at(-1)!,
 	};
 }
@@ -309,21 +310,27 @@ it.each(['feed event', 'confirmed write'])(
 it.each([
 	{ cause: 'feed event', pause: 'in transit' },
 	{ cause: 'confirmed write', pause: 'in transit' },
+	{ cause: 'feed event', pause: 'last waiter' },
 	{ cause: 'feed event', pause: 'validating' },
 	{ cause: 'confirmed write', pause: 'validating' },
 ])('keeps a shared $cause reply when a reader pauses while $pause', async ({ cause, pause }) => {
 	const { itemOutput, release, validating } = holdValidation(42);
-	const env = await setup(2, 60_000, pause === 'in transit' ? output : itemOutput);
+	const env = await setup(2, 60_000, pause === 'validating' ? itemOutput : output);
 	try {
 		if (cause === 'feed event') env.change.resolve();
 		else await env.stores[0]!.write(update, 1);
 		await env.reloading();
 		expect(env.requests).toHaveLength(2);
 		env.stops.push(env.reads[1]!.subscribe(() => {}, { fetch: false }));
-		const resume = pause === 'in transit' ? env.holdSecond() : release.resolve;
+		if (pause === 'last waiter') {
+			env.stops.push(env.reads[0]!.subscribe(() => {}, { fetch: false }));
+			env.stopFirstRead();
+			await env.stores[0]!.read(marker).refresh();
+		}
+		const resume = pause === 'validating' ? release.resolve : env.holdSecond();
 		env.requests[1]!.resolve({ ok: true, value: 42 });
-		if (pause === 'in transit') await vi.waitFor(() => expect(env.snapshots()[0]!.value).toBe(42));
-		else await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(2));
+		if (pause === 'validating') await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(2));
+		else await vi.waitFor(() => expect(env.snapshots()[0]!.value).toBe(42));
 		env.stopLastRead();
 		resume();
 		await env.converged(42);
@@ -332,6 +339,39 @@ it.each([
 		await env.dispose();
 	}
 });
+
+it.each(['newer peer value', 'validation failure'])(
+	'lets a paused reader stop waiting for validation: %s',
+	async (outcome) => {
+		const { itemOutput, release, validating } = holdValidation(42);
+		const env = await setup(2, 60_000, itemOutput);
+		try {
+			env.change.resolve();
+			await env.reloading();
+			env.stops.push(env.reads[1]!.subscribe(() => {}, { fetch: false }));
+			env.requests[1]!.resolve({ ok: true, value: 42 });
+			await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(2));
+			env.stopLastRead();
+			if (outcome === 'newer peer value') {
+				const fresh = env.reads[0]!.refresh();
+				await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+				await env.answer(2);
+				await fresh;
+				await env.converged(2);
+				release.resolve();
+			} else release.reject(new Error('invalid'));
+			await env.stores[1]!.read(marker).refresh();
+			expect(env.snapshots()[1]).toMatchObject({
+				value: outcome === 'newer peer value' ? 2 : 0,
+				refreshing: false,
+				error: undefined,
+			});
+		} finally {
+			release.resolve();
+			await env.dispose();
+		}
+	},
+);
 
 it.each(['feed event', 'confirmed write'])(
 	'shows a paused reader the shared result after a late %s',

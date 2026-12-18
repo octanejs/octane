@@ -198,7 +198,7 @@ type ToReplica =
 			readonly id: number;
 			readonly reply: DataReply;
 			/** The read key for a shared reload that may reach a tab after it paused. */
-			readonly reload?: string;
+			readonly reload: string | null;
 			/**
 			 * When a read's request started, or the owner heard a write's reply: later than every
 			 * request started before it. An owner from an older build leaves it out.
@@ -1146,7 +1146,7 @@ export function createDataOwner(options: {
 					if (serving !== grant) return;
 					if (reply.ok) reading.clear();
 					const checked = validated.has(reply);
-					post(from, { t: 'reply', id, reply, at, validated: checked });
+					post(from, { t: 'reply', id, reply, at, reload: null, validated: checked });
 					if (serving === grant) others(from, { t: 'outcome', op, reply, at, validated: checked });
 				},
 				(error) => {
@@ -1283,9 +1283,7 @@ export function createDataOwner(options: {
 					id,
 					reply,
 					at,
-					...(reply.ok && asking.after !== undefined && asking.waiting.length > 1
-						? { reload: cacheKey }
-						: {}),
+					reload: reply.ok && asking.after !== undefined ? cacheKey : null,
 					kept: kept.get(cacheKey)?.has(at) === true,
 					validated: validated.has(reply),
 				});
@@ -2057,6 +2055,7 @@ export function createReplica(
 				(waiting ? deferredFeed : port ? viaOwner : listen)(request, signal),
 		},
 		forwarded,
+		(entry, parsed, at) => void value(entry, parsed, at, true),
 	);
 	const inner = internals.get(store)!;
 	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
@@ -2675,14 +2674,11 @@ export function createReplica(
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
 						if (message.validated) trust(message.reply);
 						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
-						if (message.reload !== undefined && message.reply.ok) {
+						// A reader that paused while its reply was in transit still takes peer updates.
+						if (!pending && message.reload != null && message.reply.ok) {
 							const entry = inner.entries.get(message.reload);
-							if (entry?.reloadAfter !== undefined) {
-								// A pause in transit left no waiter. A pause during validation
-								// has no request left to cancel. Either way the peer value stands.
-								if (!pending) void value(entry, message.reply.value, message.at, message.validated);
-								else if (entry.abort?.signal === pending.signal) entry.abort = null;
-							}
+							if (entry?.reloadAfter !== undefined)
+								void value(entry, message.reply.value, message.at, message.validated);
 						}
 						pending?.resolve(message.reply);
 					} else pending?.reject(message.error);
