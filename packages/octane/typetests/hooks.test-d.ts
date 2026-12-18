@@ -6,7 +6,7 @@ import {
 	useImperativeHandle,
 	useLinkedState,
 } from 'octane';
-import { useElementSize } from 'octane/dom';
+import { useElementSize, useIntersectionRatio } from 'octane/dom';
 import { useLinkedState as useServerLinkedState } from 'octane/server';
 import { useLinkedState as useUniversalLinkedState } from 'octane/universal';
 import type { Octane } from 'octane/jsx-runtime';
@@ -51,6 +51,16 @@ if (size) size.blockSize = 1;
 useElementSize('device-pixel-content-box');
 // @ts-expect-error Observation cannot trigger an authored callback.
 useElementSize('content-box', () => {});
+
+const [observe, ratio] = useIntersectionRatio([0, 0.5, 1] as const);
+const link: Octane.Ref<HTMLAnchorElement> = observe;
+const opacity: number = ratio ?? 1;
+// @ts-expect-error The first sample is asynchronous.
+const measuredRatio: number = ratio;
+// @ts-expect-error Observer options are not supported.
+useIntersectionRatio({ rootMargin: '10px' });
+// @ts-expect-error Observation cannot trigger an authored callback.
+useIntersectionRatio([0], () => {});
 
 useEffect(() => {});
 useEffect(() => () => {});

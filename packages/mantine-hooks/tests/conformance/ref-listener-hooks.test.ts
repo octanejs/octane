@@ -1,9 +1,28 @@
 import { describe, expect, it, vi } from 'vitest';
+import {
+	destroyIntersectionMocking,
+	mockIsIntersecting,
+	setupIntersectionMocking,
+} from '../../../intersection-observer/src/test-utils';
 import { mount, nextPaint } from '../_helpers';
 import { ElementSizes } from '../_fixtures/element-size.tsrx';
+import { IntersectionRatios } from '../_fixtures/intersection-ratio.tsrx';
 import { RefListenerHarness } from '../_fixtures/ref-listener-hooks.tsrx';
 
 describe('@octanejs/mantine-hooks callback ref listener lifecycle', () => {
+	it('matches octane/dom intersection ratios at viewport thresholds', ({ onTestFinished }) => {
+		setupIntersectionMocking(vi.fn);
+		onTestFinished(destroyIntersectionMocking);
+		const result = mount(IntersectionRatios, {});
+		onTestFinished(result.unmount);
+		const target = result.find('output');
+		expect(target.textContent).toBe('null:null');
+		for (const ratio of [0, 0.25, 0.5, 0.75, 1, 0]) {
+			mockIsIntersecting(target, ratio);
+			expect(target.textContent).toBe(`${ratio}:${ratio}`);
+		}
+	});
+
 	it('matches octane/dom border-box sizes after Mantine publishes its frame', async ({
 		onTestFinished,
 	}) => {
