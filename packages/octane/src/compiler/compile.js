@@ -4926,11 +4926,21 @@ function collectFreeIdentifiers(
 	freeWrites = null,
 	lateReads = null,
 	deferredReads = null,
+	assignedReads = null,
 ) {
 	const free = new Set();
 	const seen = new WeakSet();
 	walk(root, new Set(initiallyBound));
 	return free;
+
+	function read(reference, scope) {
+		const { name } = reference;
+		if (scope.has(name)) return;
+		free.add(name);
+		if (reference._octaneLateRead) lateReads?.add(name);
+		if (reference._octaneDeferredWrite) deferredReads?.add(name);
+		if (reference._octaneAssigned) assignedReads?.add(name);
+	}
 
 	/**
 	 * Walk the EXPRESSION positions inside a binding pattern: default
@@ -5052,11 +5062,7 @@ function collectFreeIdentifiers(
 		}
 
 		if (t === 'Identifier') {
-			if (!scope.has(n.name)) {
-				free.add(n.name);
-				if (n._octaneLateRead) lateReads?.add(n.name);
-				if (n._octaneDeferredWrite) deferredReads?.add(n.name);
-			}
+			read(n, scope);
 			return;
 		}
 
@@ -5073,11 +5079,7 @@ function collectFreeIdentifiers(
 					(tag.type === 'Identifier' || tag.type === 'JSXIdentifier') &&
 					typeof tag.name === 'string'
 				) {
-					if (!/^[a-z]/.test(tag.name) && !tag.name.includes('-') && !scope.has(tag.name)) {
-						free.add(tag.name);
-						if (tag._octaneLateRead) lateReads?.add(tag.name);
-						if (tag._octaneDeferredWrite) deferredReads?.add(tag.name);
-					}
+					if (!/^[a-z]/.test(tag.name) && !tag.name.includes('-')) read(tag, scope);
 				} else if (tag.type === 'MemberExpression' || tag.type === 'JSXMemberExpression') {
 					let o = tag;
 					while (o && (o.type === 'MemberExpression' || o.type === 'JSXMemberExpression')) {
@@ -5086,12 +5088,9 @@ function collectFreeIdentifiers(
 					if (
 						o &&
 						(o.type === 'Identifier' || o.type === 'JSXIdentifier') &&
-						typeof o.name === 'string' &&
-						!scope.has(o.name)
+						typeof o.name === 'string'
 					) {
-						free.add(o.name);
-						if (o._octaneLateRead) lateReads?.add(o.name);
-						if (o._octaneDeferredWrite) deferredReads?.add(o.name);
+						read(o, scope);
 					}
 				} else if (tag.type === 'JSXExpressionContainer') {
 					walk(tag.expression, scope);
@@ -16913,14 +16912,7 @@ function ssrCompileBodyWithMapTemps(
 		}
 	} else if (directCallKind === 'fragment') {
 		const subs = [];
-		const record = serverValueDirectiveFold(
-			ctx,
-			name,
-			subs,
-			cssHash,
-			false,
-			'html',
-		)(directCallRoot);
+		const record = serverValueDirectiveFold(ctx, name, subs, cssHash, 'html')(directCallRoot);
 		ctx.runtimeNeeded.add('createScopedValue');
 		directCall = {
 			subs,
@@ -25919,7 +25911,7 @@ function nativeReturnedJsxValue(
 		// their established head namespace; nested components remain opaque.
 		const fragment =
 			ctx.mode === 'server'
-				? serverValueDirectiveFold(ctx, name, inlinedSubs, cssHash, false, 'html')(node)
+				? serverValueDirectiveFold(ctx, name, inlinedSubs, cssHash, 'html')(node)
 				: lowerReturnJsx(node, ctx, inlinedSubs, cssHash);
 		value = inheritOriginLoc(
 			b.call(requireRuntimeForContext(ctx, 'nativeCreateScopedValue'), b.arrow([], fragment)),
@@ -27932,34 +27924,58 @@ function rejectUnownedValueDirective(node) {
 	);
 }
 
-// Lift a directive's control expression — `@if`'s test, `@for`'s iterable,
-// `@switch`'s discriminant — into a name the caller supplies, so the value is read
-// where the directive is WRITTEN rather than each time the compiled body runs.
-// `@try` has no control expression and needs no lift. Returns null when there is
-// nothing to lift; the rewrite is copy-on-write, per the parser-AST rule.
-function liftDirectiveControl(ctx, directive) {
-	const key =
-		directive.type === 'JSXIfExpression'
-			? 'test'
-			: directive.type === 'JSXForExpression'
-				? 'right'
-				: directive.type === 'JSXSwitchExpression'
-					? 'discriminant'
-					: null;
-	if (key === null) return null;
-	const value = directive[key];
-	if (value == null) return null;
-	// A literal is the same value whenever it is read, so inlining it keeps the
-	// output smaller with no change in meaning. An IDENTIFIER is not: a module
-	// `let` can be reassigned between the definition and the first render, and the
-	// client snapshots it into a hole at the definition site regardless. Leaving it
-	// inline here is precisely the divergence this lift exists to prevent.
-	if (value.type === 'Literal') return null;
-	const frozenName = allocCompilerName(ctx, `__c$${ctx.nextFragId++}`);
-	return {
-		directive: { ...directive, [key]: inheritOriginLoc(b.id(frozenName), value) },
-		entry: { name: frozenName, value },
+// Lift a directive's control expressions — `@if`'s test, `@for`'s iterable,
+// `@switch`'s discriminant and case tests — into names the caller supplies, so each
+// is read where the directive is WRITTEN rather than when the compiled body runs.
+// `@try` has no control expression and needs no lift. Adds a `{ name, value }` to
+// `entries` for each; the rewrite is copy-on-write, per the parser-AST rule.
+function liftDirectiveControls(ctx, directive, entries) {
+	const lift = (value) => {
+		// A literal is the same value whenever it is read, so inlining it keeps the
+		// output smaller with no change in meaning. An IDENTIFIER is not: a `let` can
+		// be reassigned between the definition and the first render, and the client
+		// snapshots it into a hole at the definition site regardless. Leaving it
+		// inline here is precisely the divergence this lift exists to prevent.
+		if (value == null || value.type === 'Literal') return value;
+		const name = allocCompilerName(ctx, `__c$${ctx.nextFragId++}`);
+		entries.push({ name, value });
+		return inheritOriginLoc(b.id(name), value);
 	};
+	switch (directive.type) {
+		case 'JSXIfExpression':
+			return { ...directive, test: lift(directive.test) };
+		case 'JSXForExpression':
+			return { ...directive, right: lift(directive.right) };
+		case 'JSXSwitchExpression':
+			return {
+				...directive,
+				discriminant: lift(directive.discriminant),
+				cases: (directive.cases || []).map((c) => ({ ...c, test: lift(c.test) })),
+			};
+		default:
+			return directive;
+	}
+}
+
+// The bodies that share one env tuple on the client (see unionEnv).
+function directiveBodies(directive, ctx) {
+	const body = (node, params = []) =>
+		node && { stmts: node.type === 'BlockStatement' ? node.body : [node], params };
+	switch (directive.type) {
+		case 'JSXIfExpression':
+			return [body(directive.consequent), body(directive.alternate)];
+		case 'JSXForExpression': {
+			const params = [directive.left.declarations[0].id];
+			if (directive.index) params.push(directive.index);
+			return [body(directive.body, params), body(directive.empty)];
+		}
+		case 'JSXSwitchExpression':
+			return directive.cases.map((c) => ({ stmts: c.consequent || [], params: [] }));
+		case 'JSXTryExpression':
+			return tryBodies(directive, ctx);
+		default:
+			return [body(directive)];
+	}
 }
 
 // Build the SERVER fold for a directive at value position: the directive body
@@ -27972,48 +27988,44 @@ function liftDirectiveControl(ctx, directive) {
 // own list so the sub can close over setup values; module-level statements pass
 // the hoisted-helper list, where a module-level directive's only possible
 // references already live.
-function serverValueDirectiveFold(
-	ctx,
-	name,
-	inlinedSubs,
-	cssHash,
-	freezeControl = false,
-	parentNs = 'opaque',
-) {
-	return (rawDirective) => {
-		// A module-level value is computed ONCE, where it is written. The client gets
-		// that for free — its fold lifts the control expression out as a hole
-		// evaluated at the definition site — but the server compiles the directive
-		// into a sub it calls per render, which would re-read the expression every
-		// time. Lift the same expression here so both sides freeze together, matching
-		// a plain `const v = cond ? <A/> : <B/>` and React's module-level elements.
-		const frozen = freezeControl ? liftDirectiveControl(ctx, rawDirective) : null;
-		const directive = frozen === null ? rawDirective : frozen.directive;
-		const preparedDirective = prepareSetupValueDirective(directive, ctx, name, parentNs);
+function serverValueDirectiveFold(ctx, name, inlinedSubs, cssHash, parentNs = 'opaque') {
+	return (directive) => {
+		// A directive's value is computed where it is written, like a plain
+		// `const v = cond ? <A/> : <B/>`. The client gets that for free — its fold
+		// evaluates the control expressions and copies what the arms read into holes
+		// at the definition site — but the server compiles the directive into a sub
+		// that runs when the value renders, after later setup has run. Pass the same
+		// inputs through the wrapper as an env array, so both sides read them together.
+		//
+		// Each entry is a name the sub binds plus the expression that supplies it at
+		// the call site: a lifted control expression supplies the value it froze, a
+		// capture supplies itself.
+		const envEntries = [];
+		const preparedDirective = liftDirectiveControls(
+			ctx,
+			prepareSetupValueDirective(directive, ctx, name, parentNs),
+			envEntries,
+		);
 		const wrapperName = allocCompilerName(ctx, `_sfrag$${ctx.nextFragId++}`);
 		// The sub is declared in the OWNING body, so it closes over that body's values
-		// lexically. A name introduced by an enclosing callback is not in scope there
-		// even though it is in scope at the call site, so those names ride an env
-		// array through the wrapper instead. Every other fold sees an empty set here
-		// and keeps its previous output exactly.
+		// lexically. A capture rides the env when that reads something else: a name an
+		// enclosing callback introduces is not in scope there, and a local the owner
+		// assigns again can change before the sub runs. But a copy would miss later
+		// writes to a binding the arms share, so there the client keeps its arms inline
+		// (see helperCaptures) and the sub reads every capture lexically, compiled in
+		// place when a callback introduces one.
 		const callbackScope = ctx._callbackScopeNames;
-		const shared = new Set();
-		const captures =
-			callbackScope == null || callbackScope.size === 0
-				? []
-				: [...collectFreeIdentifiers(b.block([preparedDirective]), [], null, shared, shared)]
-						.filter((identifier) => callbackScope.has(identifier))
-						.sort();
-		// A copy would miss later writes (see helperCaptures), so such a sub compiles
-		// in place, inside the callback.
-		const inPlace = captures.some((identifier) => shared.has(identifier));
-		// Each entry is a name the sub binds plus the expression that supplies it at
-		// the call site: a callback capture supplies itself, a lifted control
-		// expression supplies the value it froze.
-		const envEntries = inPlace
-			? []
-			: captures.map((identifier) => ({ name: identifier, value: b.id(identifier) }));
-		if (frozen !== null) envEntries.push(frozen.entry);
+		const shared =
+			unionEnv(ctx, directiveBodies(preparedDirective, ctx), ctx.mayHaveHoistedVars) === null;
+		const inPlace = shared && readsCallbackScope(preparedDirective, callbackScope);
+		if (!shared) {
+			const assigned = new Set();
+			const free = collectFreeIdentifiers(preparedDirective, [], null, null, null, null, assigned);
+			for (const identifier of [...free].sort()) {
+				if (callbackScope?.has(identifier) || assigned.has(identifier))
+					envEntries.push({ name: identifier, value: b.id(identifier) });
+			}
+		}
 		const env = envEntries.map((entry) => entry.name);
 		const subStmts = env.length
 			? [
@@ -28111,7 +28123,7 @@ function rewriteModuleJsxValues(node, ctx) {
 	// what stops the client's DOM helpers being emitted into a server module.
 	ctx._valueDirectiveLowering =
 		ctx.mode === 'server'
-			? serverValueDirectiveFold(ctx, 'module', ctx.hoistedHelpers, null, true)
+			? serverValueDirectiveFold(ctx, 'module', ctx.hoistedHelpers, null)
 			: (directive) =>
 					lowerHostFragment(
 						setupDirectiveFragment(prepareSetupValueDirective(directive, ctx, 'module')),
