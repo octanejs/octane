@@ -28,6 +28,7 @@
  * hydration markers instead of template/clone DOM code.
  */
 
+import { undefinedNode } from './undefined-node.js';
 import {
 	analyzeCss,
 	analyzeTsrx,
@@ -4525,7 +4526,7 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 		const init = b.call(
 			requireRuntimeForContext(ctx, readFree ? 'useMemo' : 'nativePuMemo'),
 			b.arrow([], withoutInferredMemoName(expression)),
-			immutable === undefined ? deps : b.conditional(immutableGuard(), deps, b.void0),
+			immutable === undefined ? deps : b.conditional(immutableGuard(), deps, undefinedNode()),
 			b.id(rawSlot),
 		);
 		return [
@@ -4553,7 +4554,7 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 		const { base } = allocAutoMemoCell(ctx, Math.max(1, dependencies.length) + 1);
 		const cache = ctx.currentAutoMemoCacheName;
 		const at = (offset) => b.member(b.id(cache), b.literal(base + offset), true);
-		const first = depNames.length ? b.id(depNames[0]) : b.void0;
+		const first = depNames.length ? b.id(depNames[0]) : undefinedNode();
 		const misses = [
 			readFree
 				? b.binary('!==', at(0), b.literal(true))
@@ -19425,8 +19426,8 @@ function projectForPatternSnapshot(node, key, ctx, snapshot) {
 	// Rest copies enumerable source properties into ordinary own data fields.
 	// A missing field may instead invoke an inherited getter with the complete
 	// record as its receiver. Keep that record and read it in the row as usual.
-	values[index] = b.conditional(own, b.member(record, b.literal(field), true), b.void0);
-	values.push(b.conditional(own, b.void0, record));
+	values[index] = b.conditional(own, b.member(record, b.literal(field), true), undefinedNode());
+	values.push(b.conditional(own, undefinedNode(), record));
 	fields.push(
 		b.prop(
 			'init',
@@ -19695,7 +19696,7 @@ function ssrEmitFor(node, ctx, name, inlinedSubs, parentNs, cssHash, componentNs
 					params,
 					b.block([
 						inheritOriginLoc(b.declaration(node.left.kind, [b.declarator(itemId, item)]), itemId),
-						b.const(record, b.array([b.void0, ...snapshot.values])),
+						b.const(record, b.array([undefinedNode(), ...snapshot.values])),
 						b.stmt(b.assignment('=', b.member(record, b.literal(0), true), explicitKey)),
 						b.return(record),
 					]),
@@ -21636,7 +21637,7 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 			inheritOriginLoc(b.let(hkName, memoCell('hooks')), node),
 			inheritOriginLoc(
 				b.if(
-					b.binary('===', b.id(hkName), b.void0),
+					b.binary('===', b.id(hkName), undefinedNode()),
 					b.stmt(
 						b.assignment(
 							'=',
@@ -22465,7 +22466,7 @@ export function collectDepPaths(expr, coarsenDepRoots, isModuleBound, methodDep,
 	};
 	const guarded = (node) => {
 		for (let guard = guards; guard !== null; guard = guard.parent) {
-			node = b.conditional(guard.test, node, b.void0);
+			node = b.conditional(guard.test, node, undefinedNode());
 		}
 		return node;
 	};
@@ -24838,7 +24839,9 @@ function replaceOwnReturns(node, names) {
 		if (FN_TYPES.has(n.type)) return n;
 		if (n.type === 'ReturnStatement') {
 			return b.block([
-				hkExprStmt(hkAssign(b.id(names.result), withoutInferredMemoName(n.argument ?? b.void0))),
+				hkExprStmt(
+					hkAssign(b.id(names.result), withoutInferredMemoName(n.argument ?? undefinedNode())),
+				),
 				{ type: 'BreakStatement', label: b.id(names.label) },
 			]);
 		}
@@ -24997,7 +25000,7 @@ function hookMemoComputeStatements(entry, ctx, target) {
 			// A finally clause can cancel a return with break/continue. Only a
 			// return that actually exits this label may retain its assigned value;
 			// ordinary function fallthrough must still produce undefined.
-			body: [...rewritten.body, hkExprStmt(hkAssign(b.id(names.result), b.void0))],
+			body: [...rewritten.body, hkExprStmt(hkAssign(b.id(names.result), undefinedNode()))],
 		}),
 		hkExprStmt(hkAssign(target, b.id(names.result))),
 	];
@@ -25831,7 +25834,9 @@ function compileReturnJsxFunction(node, ctx, options) {
 		node.id,
 		renderCall?.params ?? node.params,
 		b.block(
-			ctx.nativeReads ? wrapNativeReadScope(returnBody, b.void0, nativeReadNames(ctx)) : returnBody,
+			ctx.nativeReads
+				? wrapNativeReadScope(returnBody, undefinedNode(), nativeReadNames(ctx))
+				: returnBody,
 		),
 		false,
 		ctx.typescriptWeb ? node.typeParameters : undefined,
@@ -26508,7 +26513,7 @@ function compiledBodyParams(node) {
 		} else if (param.type === 'AssignmentPattern') {
 			binding = b.declarator(
 				param.left,
-				b.conditional(b.binary('===', argument(), b.void0), param.right, argument()),
+				b.conditional(b.binary('===', argument(), undefinedNode()), param.right, argument()),
 			);
 		} else {
 			binding = b.declarator(param, argument());
@@ -26554,7 +26559,8 @@ function renderCallScopeParam(node, ctx) {
 		return { params, scope: inheritOriginLoc(secondArgument(node), node) };
 	}
 	const scope = inheritOriginLoc(b.id(allocCompilerName(ctx, '__renderScope')), node);
-	const spare = (identifier) => inheritOriginLoc(b.assignment_pattern(identifier, b.void0), node);
+	const spare = (identifier) =>
+		inheritOriginLoc(b.assignment_pattern(identifier, undefinedNode()), node);
 	return {
 		params:
 			params.length === 0
@@ -28128,7 +28134,7 @@ function nativeValueFunction(node, authored, ctx) {
 		...node,
 		...(node.type === 'ArrowFunctionExpression' ? { expression: false } : null),
 		body: inheritOriginLoc(
-			b.block(wrapNativeReadScope(statements, b.void0, nativeReadNames(ctx))),
+			b.block(wrapNativeReadScope(statements, undefinedNode(), nativeReadNames(ctx))),
 			node.body,
 		),
 		_octaneNativeScope: true,
@@ -34487,10 +34493,6 @@ function tsrxExprNode(node, ctx, componentName, inlinedSubs, parentNs = 'html', 
 	return rewriteTsrxBlocks(keyed, ctx, componentName, inlinedSubs, parentNs, cssHash);
 }
 
-// Placeholder nodes for positional runtime-call arguments. Fresh per call —
-// origin stamping writes into loc-less nodes, so sharing one instance would
-// cross-stamp origins between statements.
-const undefinedNode = () => b.unary('void', b.literal(0));
 const nullNode = () => b.literal(null);
 
 // Optional positional arguments of a runtime writer whose parameters default to
@@ -42071,7 +42073,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 						leftDeclId,
 					),
 					...(snapshot.setup ? [snapshot.setup] : []),
-					b.stmt(b.assignment('=', cached, b.array([b.void0, ...snapshot.values]))),
+					b.stmt(b.assignment('=', cached, b.array([undefinedNode(), ...snapshot.values]))),
 					b.stmt(b.assignment('=', b.member(cached, b.literal(0), true), explicitKey)),
 					b.stmt(b.assignment('=', entry, cached)),
 					b.return(b.member(cached, b.literal(0), true)),

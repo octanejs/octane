@@ -7,6 +7,7 @@
  * erasure, and the single source-map print. It never enters the DOM planner or
  * constructs a universal renderer tree.
  */
+import { undefinedNode } from './undefined-node.js';
 import { builders as b, DIAGNOSTIC_CODES } from '@tsrx/core';
 import { parseModule } from '#octane/compiler-parser';
 import {
@@ -914,9 +915,7 @@ function encodedKeyExpression(state, prototype, keys, origin) {
 
 function keyExpression(state, prototype, keys, explicit, origin) {
 	const base =
-		keys.length === 0
-			? b.unary('void', b.literal(0))
-			: encodedKeyExpression(state, prototype, keys, origin);
+		keys.length === 0 ? undefinedNode() : encodedKeyExpression(state, prototype, keys, origin);
 	if (explicit === null) return withOrigin(base, origin);
 	return withOrigin(
 		b.conditional(
@@ -970,9 +969,7 @@ function mergedAttributes(entries, state, origin) {
 	const reserved = [];
 	if (!allowRef) reserved.push(refName);
 	if (!component) reserved.push(childrenName);
-	const defined = reserved.map((name) =>
-		b.binary('!==', b.id(name), b.unary('void', b.literal(0))),
-	);
+	const defined = reserved.map((name) => b.binary('!==', b.id(name), undefinedNode()));
 	const prelude = [
 		b.const(pattern, expression),
 		b.if(
@@ -1421,10 +1418,10 @@ function emitSignalTry(node, state, keys) {
 						prototype,
 						key,
 						arm(node.block),
-						node.pending ? arm(node.pending) : b.void0,
+						node.pending ? arm(node.pending) : undefinedNode(),
 						handler
 							? arm(handler.body, [handler.param, handler.resetParam].filter(Boolean))
-							: b.void0,
+							: undefinedNode(),
 					],
 					node,
 				),

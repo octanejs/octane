@@ -1,3 +1,4 @@
+import { undefinedNode } from './undefined-node.js';
 import { builders as b, strongHash } from '@tsrx/core';
 import { createLexicalAnalysis, isIdentifierReference } from './compile-universal.js';
 import {
@@ -998,7 +999,7 @@ export function lowerSignalDeclarations(ast, filename, options) {
 		if (listed !== undefined) {
 			// The site shifts each authored argument by one.
 			while (args.length <= CAPTURE_INDEX.get(trusted.factory))
-				args.push(inheritHookMemoOrigin(b.void0, node));
+				args.push(inheritHookMemoOrigin(undefinedNode(), node));
 			const methodHelper = () => trusted.helper(METHOD_DEP);
 			const elements = listed.map((dependency) => captureExpression(dependency, methodHelper));
 			if (revision !== null) elements.push({ ...revision });

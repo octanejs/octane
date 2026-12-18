@@ -1,4 +1,5 @@
 /** Only caller-authored primitive values can specialize a child program. */
+import { undefinedNode } from './undefined-node.js';
 import { builders as b } from '@tsrx/core';
 import { inheritHookMemoOrigin as origin } from './inline-hook-memo.js';
 
@@ -44,7 +45,8 @@ const OMIT = new Set([
 	'typeAnnotation',
 	'typeParameters',
 ]);
-const literal = (value, node) => origin(value === undefined ? b.void0 : b.literal(value), node);
+const literal = (value, node) =>
+	origin(value === undefined ? undefinedNode() : b.literal(value), node);
 const GENERIC = {
 	fold: (node) => node,
 	known: () => UNKNOWN,
