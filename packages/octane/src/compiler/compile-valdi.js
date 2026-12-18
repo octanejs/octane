@@ -942,10 +942,11 @@ function mergedAttributes(entries, state, origin) {
 		),
 	);
 	if (state.output === 'ts') {
-		// Reserved fields are optional even when the inferred spread type has
-		// none of them. Keep the runtime checks typed without adding properties.
+		// The merged object may have none of the reserved fields, so a spread
+		// union need not overlap this optional view. Inspect it through unknown
+		// without adding or asserting any required properties.
 		expression = b.ts_as(
-			expression,
+			b.ts_as(expression, b.ts_keyword_type('unknown', origin), origin),
 			b.ts_type_literal(
 				['key', 'ref', 'children'].map((name) => ({
 					...b.ts_property_signature(
