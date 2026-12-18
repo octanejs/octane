@@ -2399,9 +2399,11 @@ When upgrading, move the replica's `transport` and `listen` into
 `persist` on the replica. Omit the factory to require a worker.
 
 You can pass a promise for a port or `null`. Pass the expected `account`
-when you open the replica. It can already show a seed and optimistic edits
-while it waits. Resolve with `null` only when local use is safe. Octane then
-calls the factory once and waits for the owner and any pending activation.
+when you open the replica unless the promise always returns a port bound
+with [`createOwnerPort`](#account-fencing). The replica can show a seed
+and optimistic edits while it waits. Resolve with `null` only when local
+use is safe. Octane then calls the factory once and waits for the owner
+and any pending activation.
 Reads, writes and feeds wait for admission. A rejected promise, conflicting
 port, denied handshake or failed setup retires the replica. A worker that
 accepts the tab skips the factory.
@@ -2484,6 +2486,28 @@ partition before publishing the new grant, which starts with an empty cache.
 Keep `activate` out of reach of the tabs. The host must authenticate which
 account each port can join and keep one owner per grant.
 
+If your app supplies the connection, the host authenticates Ada, awaits
+`owner.activate('ada')` and passes one end of a message channel to
+`owner.connect`. In the tab, bind the other end after it arrives.
+
+```ts
+import { createOwnerPort, createReplica } from 'octane/data';
+
+const adaPort = createOwnerPort('ada', port);
+const store = createReplica(adaPort, { contracts });
+```
+
+Pass `adaPort` directly or through a promise. It supplies the account for
+the handshake and for any fallback owner. A mismatch retires the replica
+before queued work reaches the server. If the connection fails before
+confirmation, or while the tab waits for confirmation after a freeze,
+the replica retires without calling the fallback factory.
+
+`createOwnerPort` returns the same port and throws if you bind it to
+another account. Only the opening handshake sends the account. When Grace
+signs in, give her a fresh logical port at each end. If the app reuses the
+underlying transport, route Ada's late replies to Ada's port.
+
 By default, owners use IndexedDB to record the account and BroadcastChannel
 to announce changes. If one trusted host serves every window, it can keep
 the account record in memory instead.
@@ -2507,9 +2531,9 @@ after a generation changes.
 
 A SharedWorker can outlive the page that started it. After a deploy, someone
 opening the shelf might connect to a worker from the previous build. The two
-builds can share the owner if their contracts agree. The first tab to connect
-supplies the owner's `contracts`, and the owner compares them when another tab
-joins: each contract's kind, name and `version`, each read's output schema
+builds can share the owner if their contracts agree. The first tab served
+sets the build. With an explicit fence, the owner checks the account first.
+It compares each contract's kind, name and `version`, each read's output schema
 shape, and the shape of each write's output and each feed's event. If they
 differ, the new tab's replica retires. A schema with a transform
 often can't describe its shape, so when a deploy changes what such a schema
@@ -2733,6 +2757,7 @@ lost reply. You can also try it offline or with JavaScript turned off.
 | `autoBudget`               | A storage budget sized by the device's memory, data saver and quota.                                                                    |
 | `createDataOwner`          | An owner that serves replicas over message ports.                                                                                       |
 | `createMemoryFenceStorage` | Account records and change notifications in a single host.                                                                              |
+| `createOwnerPort`          | Bind the replica's end of an app-supplied connection to an account for the opening handshake.                                           |
 | `createReplica`            | A store whose requests and feeds go through an owner.                                                                                   |
 | `sharedOwner`              | Connect to the account's owner in the app's data worker: a SharedWorker, else the tab's own dedicated Worker, else `null`.              |
 | `serveDataOwner`           | Serve an owner to every tab that connects: what the data worker module calls.                                                           |

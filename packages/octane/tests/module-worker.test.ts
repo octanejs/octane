@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { compile } from 'octane/compiler';
+import { compile, type CompileSourceMap } from 'octane/compiler';
 import { prerender } from 'octane/static';
 import * as octaneWorker from 'octane/worker';
 import { transfer } from 'octane/worker';
-import { compileWorkerChunk } from '../src/compiler/compile.js';
+// @ts-expect-error -- this internal JavaScript entry has no declarations. Type its use below.
+import { compileWorkerChunk as compileWorkerChunkFixture } from '../src/compiler/compile.js';
 import { createDataOwner, createReplica, sharedOwner } from '../src/data/index.js';
 import { DATA_WORKER_PATH } from '../src/data/worker-path.js';
 import { flushSync, hydrateRoot, type Root } from '../src/index.js';
@@ -17,6 +18,12 @@ import {
 	collectReadableStream,
 	resetStreamRuntimeGlobals,
 } from './_server-stream.js';
+
+const compileWorkerChunk: (
+	source: string,
+	filename: string,
+	kind?: 'worker' | 'sharedWorker',
+) => { code: string; map: CompileSourceMap } = compileWorkerChunkFixture;
 
 // A file with both blocks. The worker export sorts its argument in place, so a
 // call that shared the page's array would show in the page's copy.
@@ -687,10 +694,14 @@ async function drain(stream: Stream) {
 	return values;
 }
 
+type WorkerBlock = Awaited<
+	ReturnType<NonNullable<Parameters<typeof workerRpc.serveWorkerCalls>[1]>>
+>;
+
 /** A page's host worker on this thread, which reaches `serveWorkerCalls` over a channel. */
 class ChannelWorker {
 	static started: ChannelWorker[] = [];
-	static block: Record<string, (...args: unknown[]) => unknown>;
+	static block: WorkerBlock;
 	port: MessagePort;
 	constructor() {
 		ChannelWorker.started.push(this);
@@ -1240,7 +1251,7 @@ export function Fail() @{
 			const client = loadCompiledFixtureSource<Seeded>(seededSource(call), {
 				id,
 				mode: 'client',
-				compileOptions: { hmr: false, dev: process.env.OCTANE_TEST_COMPILE_MODE !== 'prod' },
+				compileOptions: { hmr: false, dev: process.env['OCTANE_TEST_COMPILE_MODE'] !== 'prod' },
 				runtimeModules: {
 					'octane/internal/worker-rpc': workerRpc,
 					'./App.tsrx?octane-worker-url': { default: '/App.worker.js' },
@@ -1337,7 +1348,7 @@ export const api = { square, next, hold, release, seen, check, ask, ticks };
 
 /** The shared block as its worker loads it. */
 const sharedBlock = () =>
-	evaluateCompiledFixtureCode<Record<string, unknown>>(
+	evaluateCompiledFixtureCode<WorkerBlock>(
 		compileWorkerChunk(sharedSource, id, 'sharedWorker').code,
 		id,
 		'client',
@@ -1411,7 +1422,7 @@ class FakeSharedWorker {
 	static started: [string, unknown][] = [];
 	static hosts = new Map<string, { connect(port: MessagePort): void; end(): void }>();
 	static locks: Locks;
-	static runs = new Map<string, (scope: SharedScope, block: Record<string, unknown>) => void>();
+	static runs = new Map<string, (scope: SharedScope, block: WorkerBlock) => void>();
 	port: MessagePort;
 	constructor(url: string, options: { name: string }) {
 		FakeSharedWorker.started.push([url, options]);

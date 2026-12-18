@@ -1008,6 +1008,7 @@ describe('octane/data persistent cache', () => {
 			const many = Array.from({ length: 2_000 }, (_, i) => ({
 				id: `b${i}`,
 				title: `Ćwiczenia ${i} — 読書 ✓`,
+				read: false,
 			}));
 			const storage = memoryStorage();
 			try {

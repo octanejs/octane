@@ -391,14 +391,18 @@ describe('replicas of one owner', () => {
 		});
 		expect(view.container.querySelectorAll('[data-octane-toggle]')).toHaveLength(1);
 
-		await run(() => document.dispatchEvent(new Event('freeze')));
+		await run(() => {
+			document.dispatchEvent(new Event('freeze'));
+		});
 		await settle();
 		// Reads show nothing new: a snapshot reader shows it is waiting, and a suspending reader
 		// waits for the account instead of rendering without a value.
 		expect(text(view.container, '[data-octane-done]')).toBe('…');
 		expect(view.container.querySelector('[data-octane-error]')).toBeNull();
 
-		await run(() => document.dispatchEvent(new Event('resume')));
+		await run(() => {
+			document.dispatchEvent(new Event('resume'));
+		});
 		await vi.waitFor(async () => {
 			await settle();
 			expect(view.container.querySelectorAll('[data-octane-toggle]')).toHaveLength(1);
