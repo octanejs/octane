@@ -173,6 +173,14 @@ Neither renderer's `use` accepts a read handle.
   reloaded for its age by its first reader or by another `prefetch`, so a
   route that prefetches hydrates without loading, and a link prefetched on
   hover loads once. Once shown, a value older than `fresh` reloads.
+- `store.retirementSignal` is a read-only `AbortSignal`. It aborts once, as
+  soon as `store.retired` becomes true, even if cleanup is still pending.
+  This includes disposal and a replica whose owner never accepts it. The
+  signal stays active if the replica reconnects or switches to a local owner
+  and remains usable.
+- Check `signal.aborted` before listening for `abort`. A listener added after
+  retirement won't receive the event. If you keep a current store, clear it
+  only if it still refers to the store whose signal aborted.
 - `dispose()` ends one store locally, clears its memory immediately, flushes confirmed saves already queued after persistence has initialized, and preserves durable storage for another window or restart. A store disposed before initialization cancels its pending saves. A later `retire()` can still erase the account cache.
 - `retire()` clears memory at once, ignores late replies, and resolves once
   persistent storage is cleared. Later writes, invalidations and settlements
