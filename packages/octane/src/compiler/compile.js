@@ -27181,10 +27181,10 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 		} else if ((t === 'ForOfStatement' || t === 'JSXForExpression') && ctx._foldCtx) {
 			// FOLD a `@for`: the item/empty bodies are compiled component-side (closure);
 			// `items`, the item-body fn, the empty-body fn, and (for the dep-pure path)
-			// each dep value thread as `props.hN` holes. The key fn is already module-
-			// hoisted (no closure), so it stays a bare reference; `flags` is a
-			// constant. Normalize the raw JSXForExpression to the ForOfStatement shape
-			// makeForCall expects (same as normalizeChildren).
+			// each dep value thread as `props.hN` holes, as does a key fn that closes over
+			// the component. Any other key fn needs no closure, so it stays where it is;
+			// `flags` is a constant. Normalize the raw JSXForExpression to the
+			// ForOfStatement shape makeForCall expects (same as normalizeChildren).
 			const fc = ctx._foldCtx;
 			const forNode =
 				t === 'JSXForExpression'
@@ -27204,7 +27204,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 			const rec = makeForCall(forNode, ctx, fc.compInlinedSubs, fc.parentNs, fc.cssHash);
 			// See the `@else` claim above — the same rewrite happens here.
 			registerClauseOrigin(ctx, forNode.emptyKeyword, [rec.emptyHelper]);
-			if (rec.preparedKey && rec.inlineKey !== null) {
+			if (rec.inlineKey !== null && (rec.preparedKey || rec.keyCapturesParent)) {
 				const keyHole = `h${holeProps.length}`;
 				holeProps.push(objectProp(keyHole, rec.inlineKey));
 				rec.inlineKey = memberProps(keyHole, forNode);
@@ -42800,6 +42800,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 		keyHelper,
 		inlineKey: inlineKey ? keyFn : null,
 		preparedKey: snapshot !== null,
+		keyCapturesParent,
 		bodyHelper: itemHelperName,
 		inlineBody: rowLocals !== null && envNames === null,
 		signalSite,
