@@ -1930,12 +1930,8 @@ export function createStore(
 		stopStartup(entry);
 		entry.abort?.abort();
 		entry.abort = null;
-		// A pause still accepts the shared result. A publish or forget supersedes it,
-		// including a peer request started in the same millisecond.
-		if (!pause && entry.reloadAfter !== undefined) {
-			if (entry.invalidatedAt) entry.invalidatedAt = hostDateNow() + 1;
-			entry.reloadAfter = undefined;
-		}
+		// A pause still accepts the shared result.
+		if (!pause) entry.reloadAfter = undefined;
 		entry.preview = null;
 		fly(entry, null);
 		return (entry.attempt = ++sequence);

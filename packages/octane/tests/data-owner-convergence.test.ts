@@ -476,18 +476,41 @@ it.each(['forget before delivery', 'forget during validation', 'publish', 'recei
 	},
 );
 
-it.each(['publish', 'forget'])(
-	'takes an independent peer refresh started in the same millisecond as a %s',
-	async (edit) => {
+it.each([
+	['publish', 'none'],
+	['forget', 'none'],
+	['publish', 'feed'],
+	['forget', 'feed'],
+	['receive', 'feed'],
+	['publish', 'write'],
+	['forget', 'write'],
+	['receive', 'write'],
+])(
+	'takes an independent peer refresh started in the same millisecond as a %s (pending change: %s)',
+	async (edit, pending) => {
 		const env = await setup();
-		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
 		try {
+			if (pending !== 'none') {
+				env.stops.push(env.reads[1]!.subscribe(() => {}, { fetch: false }));
+				env.stopLastRead();
+				if (pending === 'feed') env.change.resolve();
+				else await env.stores[0]!.write(update, 1);
+				await vi.waitFor(() => expect(env.snapshots()[1]!.stale).toBe(true));
+				await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+				now.mockReturnValue(start + 15);
+			}
 			if (edit === 'forget') await env.stores[1]!.forget(env.item, undefined);
+			else if (edit === 'receive') receive(env.stores[1]!, [{ read: env.item, value: 1 }]);
 			else await env.stores[1]!.publish(env.item, undefined, 1);
+			const before = env.requests.length;
 			const fresh = env.reads[0]!.refresh();
-			await vi.waitFor(() => expect(env.requests).toHaveLength(2));
-			env.requests[1]!.resolve({ ok: true, value: 2 });
+			await vi.waitFor(() => expect(env.requests).toHaveLength(before + 1));
+			env.requests[before]!.resolve({ ok: true, value: 2 });
 			await fresh;
+			await env.stores[1]!.read(marker).refresh();
+			expect(env.snapshots()[1]!.value).toBe(2);
 			await env.converged(2);
 		} finally {
 			now.mockRestore();
