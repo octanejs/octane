@@ -1041,6 +1041,8 @@ export function createDataOwner(options: {
 		} catch {
 			return deny();
 		}
+		// A fence read can see a newer grant before its broadcast, even on denied admission.
+		if (record) announce(record.generation);
 		if (
 			activation !== activating ||
 			!record ||
@@ -1634,6 +1636,7 @@ export function createDataOwner(options: {
 				confirm: accountStore
 					? async () => {
 							const record = await accountStore.transact();
+							if (fence === 'explicit' && record) announce(record.generation);
 							return (
 								record?.generation === admitted && record.account === account && !record.pending
 							);

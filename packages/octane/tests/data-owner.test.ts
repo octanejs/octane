@@ -5197,6 +5197,42 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
+	it.each(['resume', 'admission'])(
+		'stops a pending write when %s sees a newer grant before its broadcast',
+		async (check) => {
+			const fenceStorage = createMemoryFenceStorage();
+			const connected = Promise.withResolvers<void>();
+			const dispatch = vi.fn();
+			const transport = vi.fn<Transport>(async (_, signal) => {
+				await connected.promise;
+				signal.throwIfAborted();
+				dispatch();
+				return { ok: true, value: undefined };
+			});
+			const owner = createDataOwner({
+				transport,
+				fence: 'explicit',
+				fenceStorage: { ...fenceStorage, connect: (mode) => fenceStorage.connect(mode, () => {}) },
+			});
+			await owner.activate('ada');
+			const store = replica(owner, 'local');
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+			if (check === 'resume') document.dispatchEvent(new Event('freeze'));
+			const peer = createDataOwner({ transport: unshared, fence: 'explicit', fenceStorage });
+			await peer.activate('ada');
+			expect(store.retired).toBe(false);
+			if (check === 'resume') document.dispatchEvent(new Event('resume'));
+			const checking = check === 'resume' ? store : replica(owner, 'local');
+			await vi.waitFor(() => expect(checking.retired).toBe(true));
+			connected.resolve();
+			await Promise.allSettled([transport.mock.results[0]!.value]);
+			expect(dispatch).not.toHaveBeenCalled();
+			expect(await edit).toBeInstanceOf(DataRetiredError);
+			expect(transport.mock.calls[0]![1].reason.cause).toBe('grant-retired');
+		},
+	);
+
 	it.each(['port', 'local'])(
 		'notifies each pending %s write independently when its sign-in ends',
 		async (mode) => {
