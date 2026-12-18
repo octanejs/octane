@@ -298,8 +298,10 @@ interface Asking {
 	readonly cacheKey: string;
 	/** When it started. */
 	readonly at: number;
-	/** Each replica still waiting on it, with the ID it asked under; the rest are told a read's value. */
+	/** Each replica still waiting on it, with the ID it asked under. */
 	waiting: Array<readonly [OwnerPort, number]>;
+	/** A replica that stopped waiting must not get the same reply as a peer update. */
+	cancelled: WeakSet<OwnerPort> | null;
 	/** Whether a tab that asked saves the read's value. */
 	keep: boolean;
 	/** Aborts the transport once no replica waits. */
@@ -630,8 +632,10 @@ export function createDataOwner(options: {
 		}
 		for (const asking of flying) {
 			// A preview can still be iterating the old list when its delivery closes a port.
-			if (port && asking.waiting.some(([member]) => member === port))
+			if (port && asking.waiting.some(([member]) => member === port)) {
 				asking.waiting = asking.waiting.filter(([member]) => member !== port);
+				(asking.cancelled ??= new WeakSet()).add(port);
+			}
 			if (!asking.waiting.length && !keep.has(asking)) {
 				asking.detach();
 				abandoned.push(asking.abort);
@@ -1160,6 +1164,7 @@ export function createDataOwner(options: {
 				cacheKey,
 				at,
 				waiting: [],
+				cancelled: null,
 				keep: false,
 				abort: new AbortController(),
 				detach() {
@@ -1228,7 +1233,7 @@ export function createDataOwner(options: {
 						}
 						// A newer read has replaced this one; its value is the one to share.
 						if (newest.get(key) !== started) return;
-						// Every replica holding this read takes the value; the ones that asked already have it.
+						// Only replicas that never asked for this request get its value as a peer update.
 						const value: ToReplica = {
 							t: 'value',
 							name: payload.name,
@@ -1241,7 +1246,8 @@ export function createDataOwner(options: {
 						// Written once for them all; `exactBeside` holds a reply this owner proved with the input.
 						const send = sender(value, exactBeside.has(reply));
 						for (const port of replicas)
-							if (!asking.waiting.some(([asker]) => asker === port)) send(port);
+							if (!asking.cancelled?.has(port) && !asking.waiting.some(([asker]) => asker === port))
+								send(port);
 					},
 					() => {},
 				);
@@ -1292,7 +1298,7 @@ export function createDataOwner(options: {
 			if (asking.waiting.length === 0 && !held(asking)) {
 				asking.detach();
 				asking.abort.abort();
-			}
+			} else (asking.cancelled ??= new WeakSet()).add(from);
 			return;
 		}
 	}

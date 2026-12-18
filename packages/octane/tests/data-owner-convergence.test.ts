@@ -208,6 +208,35 @@ it.each([
 );
 
 it.each([
+	{ cause: 'feed event', cancel: 'forget' },
+	{ cause: 'feed event', cancel: 'publish' },
+	{ cause: 'confirmed write', cancel: 'forget' },
+	{ cause: 'confirmed write', cancel: 'publish' },
+])('does not undo $cancel when a shared $cause reload lands', async ({ cause, cancel }) => {
+	const env = await setup();
+	const start = Date.now();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+	try {
+		// The request reaches the owner a millisecond later. The first tab cancels in that tick.
+		env.stops.push(env.reads[0]!.subscribe(() => now.mockReturnValue(start + 1)));
+		const resume = await env.delaySecond(cause);
+		resume();
+		await env.reloading();
+		expect(env.requests).toHaveLength(2);
+		const first = env.stores[0]!;
+		if (cancel === 'forget') await first.forget(env.item, undefined);
+		else await first.publish(env.item, undefined, 99);
+		await first.read(marker).refresh();
+		await env.answer(1);
+		await first.read(marker).refresh();
+		expect(env.snapshots().map((s) => s.value)).toEqual([cancel === 'forget' ? undefined : 99, 1]);
+	} finally {
+		now.mockRestore();
+		await env.dispose();
+	}
+});
+
+it.each([
 	{ cause: 'feed event', first: 'refresh' },
 	{ cause: 'feed event', first: 'failure' },
 	{ cause: 'confirmed write', first: 'refresh' },
