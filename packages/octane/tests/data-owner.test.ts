@@ -22,8 +22,11 @@ import {
 	entity,
 	listen,
 	memoryStorage,
+	pubSubListener,
 	read,
+	receive,
 	serveDataOwner,
+	serverListener,
 	sharedOwner,
 	feed,
 	write,
@@ -722,7 +725,13 @@ describe('octane/data owner and replicas', () => {
 					id,
 					reply: { ok: true, value: request.kind === 'read' ? rows : undefined },
 				});
-			await Promise.all([first, refresh, second]);
+			await Promise.all([first, second]);
+			// The confirmed writes invalidated the refresh before it could settle.
+			const replacement = messages.at(-1)!;
+			expect(replacement).toMatchObject({ t: 'request', request: { kind: 'read' }, fresh: true });
+			expect(replacement.id).not.toBe(requests[1]!.id);
+			send({ t: 'reply', id: replacement.id, reply: { ok: true, value: rows } });
+			await refresh;
 			expect(store.read(todos)).toBe(list);
 			expect(local).not.toHaveBeenCalled();
 		});
@@ -861,7 +870,7 @@ describe('octane/data owner and replicas', () => {
 			await new Promise<void>((resolve) => postHostTask(resolve));
 			stop();
 			const current = list.refresh();
-			await old;
+			await new Promise<void>((resolve) => postHostTask(resolve));
 			closers.push(feed.subscribe(() => {}));
 			const edit = store.write(setDone, { id: 'a', done: true });
 			verification.resolve(port);
@@ -875,8 +884,9 @@ describe('octane/data owner and replicas', () => {
 			send({ t: 'live' });
 			expect(messages.map((m) => m.t)).toEqual(['hello', 'offer', 'request', 'listen', 'request']);
 			send({ t: 'reply', id: messages[2]!.id, reply: { ok: true, value: [] } });
+			await Promise.all([old, current]);
 			send({ t: 'reply', id: messages[4]!.id, reply: { ok: true, value: undefined } });
-			await Promise.all([current, edit]);
+			await edit;
 		});
 
 		it('validates the original input and queues a structured clone for the transport', async () => {
@@ -1132,7 +1142,12 @@ describe('octane/data owner and replicas', () => {
 					id,
 					reply: { ok: true, value: request.kind === 'read' ? [] : undefined },
 				});
-			expect(await Promise.all([first, second])).toEqual([undefined, undefined]);
+			expect(await first).toBeUndefined();
+			const replacement = messages.at(-1)!;
+			expect(replacement).toMatchObject({ t: 'request', request: { kind: 'read' }, fresh: true });
+			expect(replacement.id).not.toBe(requests[1]!.id);
+			send({ t: 'reply', id: replacement.id, reply: { ok: true, value: [] } });
+			expect(await second).toBeUndefined();
 		});
 
 		it.each(['owner', 'local', 'subscriber error', 'save error'])(
@@ -1484,29 +1499,984 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
-	it('requests a fresh value when a tab replaces its first read before dispatch', async () => {
-		const server = createServer();
-		const release = Promise.withResolvers<void>();
-		const transport = vi.fn(server.transport).mockImplementationOnce(async (request, signal) => {
-			const reply = await server.transport(request, signal);
-			await release.promise;
-			return reply;
-		});
-		const [first, second] = tabs(transport, 2);
-		try {
-			closers.push(first!.read(todos).subscribe(() => {}));
-			await vi.waitFor(() => expect(server.log).toEqual(['list']));
+	it.each(['cold', 'subscribing'])(
+		'starts a new request when a %s tab asks for a refresh',
+		async (mode) => {
+			const server = createServer();
+			const release = Promise.withResolvers<void>();
+			const transport = vi.fn(server.transport).mockImplementationOnce(async (request, signal) => {
+				const reply = await server.transport(request, signal);
+				await release.promise;
+				return reply;
+			});
+			const [first, second] = tabs(transport, 2);
+			try {
+				closers.push(first!.read(todos).subscribe(() => {}));
+				await vi.waitFor(() => expect(server.log).toEqual(['list']));
+				server.rows[0]!.title = 'Atoll';
+				const handle = second!.read(todos);
+				if (mode === 'subscribing') closers.push(handle.subscribe(() => {}));
+				const refresh = handle.refresh();
+				await vi.waitFor(() => expect(handle.getSnapshot().value?.[0]?.title).toBe('Atoll'));
+				await refresh;
+				expect(server.log).toEqual(['list', 'list']);
+			} finally {
+				release.resolve();
+			}
+		},
+	);
+
+	it.each(['refresh', 'invalidate'])(
+		'keeps a refresh waiting across a later %s',
+		async (change) => {
+			const server = createServer();
+			const first = holdOneReply(server.transport);
+			const second = holdOneReply(first.transport);
+			const [store] = tabs(second.transport, 1);
+			const handle = store!.read({ ...todos, tags: ['list'] });
+			await handle.refresh();
+			const seen: string[] = [];
+			const finished = () => seen.push(handle.getSnapshot().value?.[0]?.title ?? 'pending');
+			first.hold();
+			const older = handle.refresh().then(finished);
+			await first.answered;
 			server.rows[0]!.title = 'Atoll';
-			const handle = second!.read(todos);
-			closers.push(handle.subscribe(() => {}));
-			const refresh = handle.refresh();
-			await vi.waitFor(() => expect(handle.getSnapshot().value?.[0]?.title).toBe('Atoll'));
-			await refresh;
+			second.hold();
+			const newer =
+				change === 'refresh' ? handle.refresh().then(finished) : store!.invalidate(['list']);
+			try {
+				await vi.waitFor(() => expect(server.log).toEqual(['list', 'list', 'list']));
+				first.release();
+				await store!.read(firstTodo).refresh();
+				expect(seen).toEqual([]);
+			} finally {
+				first.release();
+				second.release();
+			}
+			await Promise.all([older, newer]);
+			expect(seen).toEqual(change === 'refresh' ? ['Atoll', 'Atoll'] : ['Atoll']);
+		},
+	);
+
+	it.each(['refresh', 'prefetch'])(
+		'pins a refresh requested from a %s notification after its subscriber leaves',
+		async (from) => {
+			const server = createServer();
+			const store = createDataStore({ transport: server.transport });
+			closers.push(() => void store.dispose());
+			const list = { ...todos, cancel: true, fresh: from === 'refresh' ? Infinity : 0 };
+			const handle = store.read(list);
+			await handle.refresh();
+			server.rows[0]!.done = true;
+			let repeated: Promise<void> | undefined;
+			const stop = handle.subscribe(() => {
+				if (!handle.getSnapshot().refreshing) return;
+				repeated = handle.refresh();
+				if (from === 'refresh') stop();
+			});
+			const outer = from === 'refresh' ? handle.refresh() : store.prefetch(list, undefined);
+			if (from === 'refresh') expect(repeated).toBe(outer);
+			else stop();
+			expect(repeated).toBeDefined();
+			await Promise.all([outer, repeated]);
+			expect(handle.getSnapshot()).toMatchObject({
+				value: [{ done: true }],
+				refreshing: false,
+				stale: from === 'prefetch',
+			});
 			expect(server.log).toEqual(['list', 'list']);
+		},
+	);
+
+	it('keeps waiting when a subscriber publishes and prefetches during refresh', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const store = createDataStore({ transport: held.transport });
+		const handle = store.read(todos);
+		await handle.refresh();
+		const stop = handle.subscribe(() => {
+			if (!handle.getSnapshot().refreshing) return;
+			stop();
+			void store.publish(todos, undefined, server.rows);
+			void store.prefetch(todos, undefined);
+		});
+		let first: string | undefined;
+		const earlier = handle.refresh().then(() => (first = handle.getSnapshot().value?.[0]?.title));
+		held.hold();
+		server.rows[0]!.title = 'Newer';
+		const later = handle.refresh();
+		try {
+			await held.answered;
+			await landed();
+			expect(first).toBeUndefined();
 		} finally {
+			held.release();
+			await Promise.all([earlier, later]);
+			await store.dispose();
+		}
+		expect(first).toBe('Newer');
+	});
+
+	it('takes later feed events after publishing before refresh dispatch', async () => {
+		const server = createServer();
+		const [store] = tabs(server.transport, 1, async function* (_, signal) {
+			yield { event: { id: 'a', title: 'Later', done: false } };
+			if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
+		});
+		const list = store!.read(todos);
+		await list.refresh();
+		const pending = list.refresh();
+		await store!.publish(todos, undefined, [{ ...server.rows[0]!, title: 'Published' }]);
+		await pending;
+		expect(list.getSnapshot().value?.[0]?.title).toBe('Published');
+		closers.push(listen(store!, todoChanges).subscribe(() => {}));
+		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.title).toBe('Later'));
+	});
+
+	it('takes a newer frame while a publication replacing a refresh validates', async () => {
+		const publishing = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const count = read({
+			name: 'count',
+			output: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					async validate(raw: unknown) {
+						if (raw === 2) {
+							publishing.resolve();
+							await release.promise;
+						}
+						return { value: Number(raw) };
+					},
+				},
+			},
+		});
+		const changes = feed({
+			name: 'counts',
+			event: count.output,
+			changes: (value) => ({ read: count, value }),
+			covers: [],
+		});
+		const [store] = tabs(
+			async () => ({ ok: true, value: 1 }),
+			1,
+			async function* (_, signal) {
+				yield {};
+				await publishing.promise;
+				yield { event: 3 };
+				if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
+			},
+		);
+		const handle = store!.read(count);
+		closers.push(listen(store!, changes).subscribe(() => {}));
+		await handle.refresh();
+		const refresh = handle.refresh();
+		const publication = store!.publish(count, undefined, 2);
+		try {
+			await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(3));
+		} finally {
+			release.resolve();
+			await Promise.all([refresh, publication]);
+		}
+		expect(handle.getSnapshot().value).toBe(3);
+	});
+
+	it.each(['publish', 'refresh', 'refusal', 'write'])(
+		'keeps a refresh pending until its replacement validates (%s)',
+		async (last) => {
+			const checked = Promise.withResolvers<void>();
+			const output: StandardSchema<unknown, number> = {
+				'~standard': {
+					vendor: 'test',
+					version: 1,
+					async validate(raw) {
+						if (raw === 3) await checked.promise;
+						if (raw === 3 && last === 'refusal') return { issues: [{ message: 'invalid' }] };
+						return { value: Number(raw) };
+					},
+				},
+			};
+			const count = read({ name: 'count', output });
+			let n = 0;
+			const held = holdOneReply(async (request) => {
+				if (request.kind === 'write') {
+					const refreshed = [{ name: count.name, input: undefined, value: 3 }];
+					return { ok: true, value: undefined, refreshed };
+				}
+				return { ok: true, value: ++n };
+			});
+			const store = createDataStore({ transport: held.transport });
+			const handle = store.read(count);
+			await handle.refresh();
+			held.hold();
+			let seen: number | undefined;
+			const refresh = handle.refresh().then(() => (seen = handle.getSnapshot().value));
+			await held.answered;
+			const publication =
+				last === 'write'
+					? store.write(setAllDone, { done: true })
+					: store.publish(count, undefined, ++n);
+			const published = last === 'refusal' ? expect(publication).rejects.toThrow() : publication;
+			const accepts = last === 'publish' || last === 'write';
+			try {
+				if (last === 'write') await published;
+				if (accepts) held.release();
+				await landed();
+				expect(seen).toBeUndefined();
+				if (last === 'refresh') await handle.refresh();
+				else checked.resolve();
+				await vi.waitFor(() => expect(seen).toBe(accepts ? 3 : 4));
+			} finally {
+				checked.resolve();
+				held.release();
+				await Promise.all([published, refresh]);
+				await store.dispose();
+			}
+		},
+	);
+
+	it('does not let an earlier peer write answer a refresh with its old value', async () => {
+		const server = createServer();
+		const pending = holdOneReply(server.transport);
+		const held = holdOneReply(pending.transport);
+		const [writer, peer] = tabs(held.transport, 2);
+		const handle = peer!.read(todos);
+		await observed(writer!.read(todos));
+		await peer!.prefetch(todos, undefined);
+		pending.hold();
+		const edit = writer!.write(setAllDone, { done: true });
+		await pending.answered;
+		// A round trip ensures the peer has seen the write before it refreshes.
+		await peer!.read(firstTodo).refresh();
+		server.rows[0]!.title = 'Newer';
+		held.hold();
+		const refresh = handle.refresh();
+		await held.answered;
+		pending.release();
+		await edit;
+		await peer!.read(firstTodo).refresh();
+		held.release();
+		await refresh;
+		expect(handle.getSnapshot().value?.[0]?.title).toBe('Newer');
+	});
+
+	it('keeps a later confirmed edit from an owner that does not date its writes', async () => {
+		const owner = createDataOwner({ transport: createServer().transport });
+		const { port1, port2 } = new MessageChannel();
+		owner.connect(port1);
+		const store = createReplica(port2, replicaOptions);
+		const page = store.read({ ...todoPages, fresh: 60_000 }, undefined);
+		const stop = page.subscribe(() => {}, { fetch: false });
+		try {
+			await page.refresh();
+			const raw = { id: 'a', title: 'New' };
+			const value = { ...raw, title: 'Confirmed', done: false };
+			port1.postMessage({ t: 'write', op: 'edit', name: renameTodo.name, raw });
+			port1.postMessage({ t: 'outcome', op: 'edit', reply: { ok: true, value } });
+			await vi.waitFor(() =>
+				expect(page.getSnapshot()).toMatchObject({ value: [value], stale: false }),
+			);
+		} finally {
+			stop();
+			await store.dispose();
+			owner.disconnect(port1);
+			port1.close();
+			port2.close();
+		}
+	});
+
+	it('takes a later peer edit after a publication replaces a refresh', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [writer, peer] = tabs(held.transport, 2);
+		const page = peer!.read(todoPages, undefined);
+		closers.push(page.subscribe(() => {}, { fetch: false }));
+		await page.refresh();
+		held.hold();
+		const pending = peer!.read(todos).refresh();
+		try {
+			await held.answered;
+			await peer!.publish(todos, undefined, [{ ...server.rows[0]! }]);
+			await pending;
+		} finally {
+			held.release();
+		}
+		await writer!.write(renameTodo, { id: 'a', title: 'Later' });
+		await landed();
+		expect(page.getSnapshot().value).toEqual(server.rows);
+	});
+
+	it('keeps an earlier page populated when a refreshed list selects its rows', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const store = createDataStore({ transport: held.transport });
+		try {
+			held.hold();
+			const prefetch = store.prefetch(todoPages, undefined);
+			await held.answered;
+			server.rows[0]!.title = 'Fresh';
+			await store.read(todos).refresh();
+			held.release();
+			await prefetch;
+			expect(store.read(todoPages, undefined).getSnapshot().value).toMatchObject([{ id: 'a' }]);
+			expect(store.read(todos).getSnapshot().value).toEqual(server.rows);
+		} finally {
+			held.release();
+			await store.dispose();
+		}
+	});
+
+	it.each(['first', 'offset'])(
+		'keeps earlier rows when a refreshed offset page is empty (%s held)',
+		async (page) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			const first = store.read(todoPages, undefined);
+			const tail = store.read(todoPages, { offset: 40 });
+			try {
+				held.hold();
+				const earlier = page === 'first' ? store.prefetch(todoPages, undefined) : tail.refresh();
+				await held.answered;
+				await (page === 'first' ? tail : first).refresh();
+				held.release();
+				await earlier;
+				expect(first.getSnapshot().value).toEqual(server.rows);
+				expect(tail.getSnapshot().value).toEqual([]);
+				expect(server.log).toHaveLength(2);
+			} finally {
+				held.release();
+				await store.dispose();
+			}
+		},
+	);
+
+	it('keeps a row removed by refresh out of an earlier local page', async () => {
+		const server = createServer();
+		const old = holdOneReply(server.transport);
+		const fresh = holdOneReply(old.transport);
+		const store = createDataStore({ transport: fresh.transport });
+		const page = store.read(todoPages, undefined);
+		try {
+			old.hold();
+			const prefetch = store.prefetch(todoPages, { limit: 1 });
+			await old.answered;
+			server.rows.length = 0;
+			fresh.hold();
+			const refresh = page.refresh();
+			await fresh.answered;
+			fresh.release();
+			old.release();
+			await refresh;
+			expect(page.getSnapshot().value).toEqual([]);
+			await prefetch;
+			expect(page.getSnapshot().value).toEqual([]);
+		} finally {
+			old.release();
+			fresh.release();
+			await store.dispose();
+		}
+	});
+
+	it.each(['peer list', 'joined list', 'joined page', 'empty page'])(
+		'keeps refreshed records when an older %s arrives',
+		async (source) => {
+			const server = createServer();
+			const row = server.rows[0]!;
+			const empty = source === 'empty page';
+			const joinedPage = source === 'joined page';
+			const joins = joinedPage || source === 'joined list';
+			if (empty) server.rows.length = 0;
+			const held = holdOneReply(server.transport);
+			const [other, peer] = tabs(held.transport, 2);
+			const older = (store: DataStore) =>
+				empty || joinedPage ? store.read(todoPages, { limit: 1 }) : store.read(todos);
+			const current = joinedPage ? peer!.read(todos) : peer!.read(todoPages, undefined);
+			if (!joins) await older(peer!).refresh();
+			await current.refresh();
+			held.hold();
+			const earlier = older(other!).refresh();
+			let joined;
+			try {
+				await held.answered;
+				row.title = 'Later';
+				if (empty) server.rows.push(row);
+				await current.refresh();
+				if (joins) {
+					joined = joinedPage
+						? peer!.prefetch(todoPages, { limit: 1 })
+						: peer!.prefetch(todos, undefined);
+					// The owner has received the prefetch when this port's next read answers.
+					await peer!.read(read({ name: firstTodo.name, output: firstTodo.output })).refresh();
+				}
+			} finally {
+				held.release();
+			}
+			await Promise.all([earlier, joined]);
+			await landed();
+			expect(current.getSnapshot().value).toEqual(server.rows);
+			if (joinedPage) expect(older(peer!).getSnapshot().value).toMatchObject([{ id: row.id }]);
+			else expect(older(peer!).getSnapshot().value).toEqual(server.rows);
+		},
+	);
+
+	it('keeps a refresh current when its publication validates across an older joined page', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [other, peer] = tabs(held.transport, 2);
+		const release = Promise.withResolvers<void>();
+		const list = {
+			...todos,
+			output: {
+				'~standard': {
+					...todos.output['~standard'],
+					async validate(value: unknown) {
+						await release.promise;
+						return todos.output['~standard'].validate(value);
+					},
+				},
+			},
+		};
+		const current = peer!.read(list);
+		held.hold();
+		const earlier = other!.read(todoPages, undefined).refresh();
+		try {
+			await held.answered;
+			server.rows[0]!.title = 'New';
+			const refresh = current.refresh();
+			const publication = peer!.publish(list, undefined, [{ ...server.rows[0]! }]);
+			const joined = peer!.prefetch(todoPages, undefined);
+			await peer!.read(read({ name: firstTodo.name, output: firstTodo.output })).refresh();
+			held.release();
+			await Promise.all([earlier, joined]);
+			release.resolve();
+			await refresh;
+			expect(current.getSnapshot().value).toEqual(server.rows);
+			await publication;
+		} finally {
+			held.release();
 			release.resolve();
 		}
 	});
+
+	it('keeps a view refreshed after a write the peer announced late', async () => {
+		const server = createServer();
+		const write = holdOneReply(server.transport);
+		const read = holdOneReply(write.transport);
+		const [writer, peer] = tabs(read.transport, 2);
+		const page = peer!.read(todoPages, undefined);
+		await page.refresh();
+		write.hold();
+		const edit = writer!.write(renameTodo, { id: 'a', title: 'Earlier' });
+		await write.answered;
+		// Start the refresh before the peer's next turn delivers the write.
+		server.rows[0]!.title = 'Newer';
+		read.hold();
+		const refresh = page.refresh();
+		await read.answered;
+		write.release();
+		await edit;
+		await landed();
+		read.release();
+		await refresh;
+		expect(page.getSnapshot().value).toEqual(server.rows);
+	});
+
+	it('joins a replacement when an abort listener refreshes synchronously', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		let nested: Promise<void> | undefined;
+		const store = createDataStore({
+			transport(request, signal) {
+				signal.addEventListener('abort', () => (nested = handle.refresh()));
+				return held.transport(request, signal);
+			},
+		});
+		const handle = store.read(todos);
+		held.hold();
+		const first = handle.refresh();
+		try {
+			await held.answered;
+			server.rows[0]!.title = 'Atoll';
+			const next = handle.refresh();
+			expect(nested).toBe(next);
+			await Promise.all([first, next, nested]);
+			expect(handle.getSnapshot().value?.[0]?.title).toBe('Atoll');
+			expect(server.log).toEqual(['list', 'list']);
+		} finally {
+			held.release();
+			await store.dispose();
+		}
+	});
+
+	it.each(['write', 'simultaneous write', 'write to row b', 'full value', 'concurrent refresh'])(
+		'keeps a view and list current when a %s overlaps a refresh',
+		async (change) => {
+			const server = createServer();
+			const other = change === 'write to row b';
+			if (other) server.rows.push({ id: 'b', title: 'X', done: false });
+			const write = holdOneReply(server.transport);
+			const read = holdOneReply(write.transport);
+			const store = createDataStore({ transport: read.transport });
+			const list = store.read(todos);
+			const page = store.read(todoPages, undefined);
+			const stop = list.subscribe(() => {});
+			const leave = page.subscribe(() => {});
+			try {
+				await Promise.all([store.prefetch(todos, undefined), store.prefetch(todoPages, undefined)]);
+				let edit;
+				if (change === 'write' || change === 'simultaneous write' || other) {
+					write.hold();
+					edit = store.write(
+						renameTodo,
+						other ? { id: 'b', title: 'Y' } : { id: 'a', title: 'Earlier' },
+					);
+					await write.answered;
+				}
+				server.rows[0]!.title = 'Newer';
+				read.hold();
+				const refresh = page.refresh();
+				await read.answered;
+				if (change === 'write') {
+					write.release();
+					await edit;
+				} else if (other) {
+					// The write returned an older list. Let its validation overlap the page reply.
+					write.release();
+					for (let i = 0; i < 3; i++) await Promise.resolve();
+				} else if (change === 'simultaneous write') {
+					read.release();
+					write.release();
+				} else if (change === 'concurrent refresh') await list.refresh();
+				else receive(store, [{ read: todos, value: [{ ...server.rows[0]!, title: 'Earlier' }] }]);
+				read.release();
+				await refresh;
+				expect(page.getSnapshot().value).toEqual(server.rows);
+				if (change === 'concurrent refresh') expect(server.log).toHaveLength(4);
+			} finally {
+				write.release();
+				read.release();
+				stop();
+				leave();
+				await store.dispose();
+			}
+		},
+	);
+
+	it.each([false, true])('scopes an earlier patch to unrefreshed reads (done %s)', async (done) => {
+		const server = createServer();
+		const edit = holdOneReply(server.transport);
+		const fresh = holdOneReply(edit.transport);
+		const store = createDataStore({ transport: fresh.transport });
+		const list = store.read(todos);
+		const detail = store.read(firstTodo);
+		const stop = detail.subscribe(() => {}, { fetch: false });
+		try {
+			await list.refresh();
+			await store.prefetch(firstTodo, undefined);
+			edit.hold();
+			const pending = store.write(setDone, { id: 'a', done: true });
+			await edit.answered;
+			server.rows[0]!.done = done;
+			fresh.hold();
+			const refresh = list.refresh();
+			await fresh.answered;
+			fresh.release();
+			await Promise.resolve();
+			edit.release();
+			await refresh;
+			expect(list.getSnapshot().value).toEqual(server.rows);
+			await pending;
+			if (done) expect(detail.getSnapshot().value?.todo.done).toBe(true);
+		} finally {
+			stop();
+			fresh.release();
+			edit.release();
+			await store.dispose();
+		}
+	});
+
+	it('waits for a live reply when the server listener already read an earlier frame', async () => {
+		const count = read({ name: 'count', output: schema<number>(Number.isInteger) });
+		const events = feed({
+			name: 'counts',
+			event: count.output,
+			covers: [],
+			changes: (value) => ({ read: count, value }),
+		});
+		const delivered = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<IteratorResult<string>>();
+		const store = createDataStore({
+			transport: async () => ({ ok: true, value: 2 }),
+			listen: serverListener(() => ({
+				[Symbol.asyncIterator]() {
+					let sent = false;
+					return {
+						async next(): Promise<IteratorResult<string>> {
+							if (sent) return closed.promise;
+							sent = true;
+							return {
+								done: false,
+								get value() {
+									delivered.resolve();
+									return devalue.stringify({ event: 1 });
+								},
+							};
+						},
+					};
+				},
+			})),
+		});
+		const handle = store.read(count);
+		const stop = listen(store, events).subscribe(() => {});
+		try {
+			await delivered.promise;
+			await handle.refresh();
+			expect(handle.getSnapshot().value).toBe(2);
+		} finally {
+			stop();
+			closed.resolve({ done: true, value: undefined });
+			await store.dispose();
+		}
+	});
+
+	const brokerCases = [
+		'local',
+		'owner',
+		'fenced owner',
+		'fenced local',
+		'receive',
+		'failure',
+		'retry failure',
+		'publish failure',
+		'late failure',
+	];
+	it.each(brokerCases)(
+		'keeps queued broker events from answering a refresh or replacing newer values (%s)',
+		async (mode) => {
+			const validating = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const applied = Promise.withResolvers<void>();
+			const subscribed = Promise.withResolvers<(event: unknown) => void>();
+			const output = schema<number>(Number.isInteger);
+			const count = read({
+				name: 'count',
+				output: {
+					'~standard': {
+						...output['~standard'],
+						async validate(value: unknown) {
+							if (Number.isNaN(value)) await applied.promise;
+							return output['~standard'].validate(value);
+						},
+					},
+				},
+			});
+			const counts = feed({
+				name: 'counts',
+				event: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						async validate(value: unknown) {
+							if (value === 0) {
+								validating.resolve();
+								await release.promise;
+							}
+							return { value: Number(value) };
+						},
+					},
+				},
+				covers: [],
+				changes(value) {
+					if (value === 0) return [];
+					applied.resolve();
+					return { read: count, value };
+				},
+			});
+			let offline = false;
+			const held = holdOneReply(async () =>
+				offline ? { ok: false, code: 'offline' } : { ok: true, value: 2 },
+			);
+			const options = {
+				contracts: [count, counts],
+				transport: held.transport,
+				listen: pubSubListener((_, deliver) => {
+					subscribed.resolve(deliver);
+					return () => {};
+				}),
+			};
+			let store: DataStore;
+			const fenced = mode.startsWith('fenced');
+			if (mode === 'owner' || mode === 'receive' || fenced) {
+				const owner = createDataOwner(
+					fenced
+						? { ...options, fence: 'explicit', fenceStorage: createMemoryFenceStorage() }
+						: options,
+				);
+				if (fenced) await owner.activate('alice');
+				const { port1, port2 } = new MessageChannel();
+				if (mode !== 'fenced local') owner.connect(port1);
+				closers.push(() => (owner.disconnect(port1), port1.close(), port2.close()));
+				store = createReplica(mode === 'fenced local' ? null : port2, {
+					contracts: options.contracts,
+					account: fenced ? 'alice' : undefined,
+					fallbackOwner: () => owner,
+				});
+			} else store = createDataStore(options);
+			const handle = store.read(count);
+			const stop = listen(store, counts).subscribe(() => {});
+			try {
+				const deliver = await subscribed.promise;
+				deliver(0);
+				await validating.promise;
+				deliver(1);
+				if (mode === 'late failure') await handle.refresh();
+				offline = mode.includes('failure');
+				held.hold();
+				const pending = handle.refresh();
+				if (mode === 'receive') {
+					receive(store, [{ read: count, value: 3 }]);
+					await pending;
+				} else await held.answered;
+				const refusal =
+					mode === 'publish failure'
+						? expect(store.publish(count, undefined, NaN)).rejects.toThrow()
+						: undefined;
+				release.resolve();
+				await applied.promise;
+				if (mode === 'retry failure') await handle.refresh();
+				held.release();
+				await Promise.all([pending, refusal]);
+				if (offline) {
+					expect(handle.getSnapshot()).toMatchObject({
+						value: mode === 'late failure' ? 2 : 1,
+						stale: true,
+						error: { code: 'offline' },
+					});
+				} else expect(handle.getSnapshot().value).toBe(mode === 'receive' ? 3 : 2);
+			} finally {
+				release.resolve();
+				held.release();
+				stop();
+				await store.dispose();
+			}
+		},
+	);
+
+	const feedOrders = [
+		'local',
+		'error',
+		'wait',
+		'done',
+		'join',
+		'old',
+		'put',
+		'shared put',
+		'shared removal',
+		'remove',
+		'delete',
+		'view',
+		'fallback',
+		'fallback edit',
+		'fallback removal',
+		'paused',
+		'unobserved',
+	];
+	it.each(feedOrders)(
+		'keeps the latest successful value when a feed and refresh overlap (%s)',
+		async (order) => {
+			const validating = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const changes = feed({
+				name: 'lists',
+				event: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						async validate() {
+							validating.resolve();
+							await release.promise;
+							return { value: [{ id: 'a', title: 'Earlier', done: false }] };
+						},
+					},
+				},
+				changes: (value) => {
+					if (order === 'fallback edit' || order === 'fallback removal')
+						return [
+							{ read: todos, value },
+							order === 'fallback edit'
+								? { put: Todo, value: { ...value[0]!, title: 'Updated' } }
+								: { remove: Todo, id: 'a' },
+						];
+					if (order === 'put' || order === 'shared put') return { put: Todo, value: value[0]! };
+					if (order === 'remove' || order === 'delete' || order === 'shared removal')
+						return { remove: Todo, id: 'a' };
+					return { read: todos, value };
+				},
+				covers: [],
+			});
+			const server = createServer();
+			let offline = false;
+			const held = holdOneReply((request, signal) =>
+				offline
+					? Promise.resolve({ ok: false, code: 'offline' })
+					: server.transport(request, signal),
+			);
+			const options = {
+				transport: order === 'error' ? () => Promise.reject(Error('offline')) : held.transport,
+				listen: async function* (_: unknown, signal: AbortSignal) {
+					yield { event: {} };
+					if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
+				},
+			};
+			const contracts = [todos, changes];
+			const owner = createDataOwner({ ...options, contracts });
+			const connect = () => {
+				const { port1, port2 } = new MessageChannel();
+				if (order === 'old' || passive) {
+					const post = port1.postMessage.bind(port1);
+					port1.postMessage = (message) => {
+						const data = typeof message === 'string' ? JSON.parse(message) : message;
+						if (data.t === 'frame') delete data.through;
+						post(data);
+					};
+				}
+				owner.connect(port1);
+				closers.push(() => (owner.disconnect(port1), port1.close(), port2.close()));
+				return createReplica(port2, { contracts });
+			};
+			const passive = order === 'paused' || order === 'unobserved';
+			const shared = order === 'shared put' || order === 'shared removal';
+			const edited = order === 'fallback edit' || order === 'fallback removal';
+			const local =
+				edited || shared || ['local', 'error', 'put', 'remove', 'delete', 'view'].includes(order);
+			const store = local ? createDataStore(options) : connect();
+			const handle =
+				shared || order === 'view' || order === 'put'
+					? store.read(todoPages, undefined)
+					: store.read(todos);
+			if (order === 'paused') closers.push(handle.subscribe(() => {}, { fetch: false }));
+			if (passive) await handle.refresh();
+			const listener = order === 'join' ? connect() : store;
+			const stop = listen(listener, changes).subscribe(() => {});
+			try {
+				await validating.promise;
+				if (passive) {
+					release.resolve();
+					await vi.waitFor(() =>
+						expect(handle.getSnapshot()).toMatchObject({
+							value: [{ title: 'Earlier' }],
+							stale: true,
+						}),
+					);
+					expect(server.log).toEqual(['list']);
+					return;
+				}
+				if (edited) offline = true;
+				if (order === 'fallback') {
+					await store.read(todoPages, undefined).refresh();
+					offline = true;
+				}
+				if (order === 'error') {
+					await handle.refresh();
+					expect(handle.getSnapshot().error).toBeDefined();
+					release.resolve();
+					await vi.waitFor(() =>
+						expect(handle.getSnapshot()).toMatchObject({
+							value: [{ title: 'Earlier' }],
+							error: undefined,
+						}),
+					);
+					return;
+				}
+				if (order === 'delete' || order === 'view') {
+					await Promise.all([
+						store.prefetch(todos, undefined),
+						store.prefetch(todoPages, undefined),
+					]);
+					if (order === 'delete') server.rows.length = 0;
+					else server.rows[0]!.title = 'Newer';
+				}
+				if (order === 'put') {
+					await handle.refresh();
+					offline = true;
+				}
+				held.hold();
+				const refresh = handle.refresh();
+				await held.answered;
+				if (listener !== store) {
+					closers.push(listen(store, changes).subscribe(() => {}));
+					await landed();
+				}
+				if (shared) {
+					await store.prefetch(todos, undefined);
+					held.release();
+					await Promise.resolve();
+					release.resolve();
+					await refresh;
+					expect(handle.getSnapshot().value).toEqual(server.rows);
+					expect(store.read(todos).getSnapshot().value).toEqual(server.rows);
+					return;
+				}
+				const finished = ['done', 'remove', 'view'].includes(order);
+				if (finished) {
+					held.release();
+					await refresh;
+				}
+				release.resolve();
+				await landed();
+				if (order === 'delete')
+					expect(store.read(todoPages, undefined).getSnapshot().value).toEqual([]);
+				else if (order === 'put') expect(handle.getSnapshot().value).toEqual(server.rows);
+				else if (!finished && order !== 'old') expect(handle.getSnapshot().status).toBe('pending');
+				held.release();
+				await refresh;
+				if (edited) {
+					expect(handle.getSnapshot()).toMatchObject({
+						value: order === 'fallback edit' ? [{ title: 'Updated' }] : [],
+						error: { code: 'offline' },
+					});
+					return;
+				}
+				expect(handle.getSnapshot().value).toEqual(server.rows);
+				if (order === 'fallback') {
+					expect(handle.getSnapshot().error).toBeDefined();
+					expect(store.read(todoPages, undefined).getSnapshot().value).toEqual(server.rows);
+				}
+				if (order === 'view') expect(store.read(todos).getSnapshot().value).toEqual(server.rows);
+			} finally {
+				held.release();
+				stop();
+				if (listener !== store) await listener.dispose();
+				await store.dispose();
+			}
+		},
+	);
+
+	it.each(['refresh', 'feed'])(
+		'finishes a refresh replaced by another %s even if the transport ignores abort',
+		async (replacement) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			const handle = store.read(todos);
+			held.hold();
+			let first: string | undefined;
+			const earlier = handle.refresh().then(() => (first = handle.getSnapshot().value?.[0]?.title));
+			try {
+				await held.answered;
+				server.rows[0]!.title = 'Atoll';
+				if (replacement === 'feed') receive(store, [{ read: todos, value: server.rows }]);
+				else await handle.refresh();
+				await vi.waitFor(() => expect(first).toBe('Atoll'));
+			} finally {
+				held.release();
+				await earlier;
+				await store.dispose();
+			}
+		},
+	);
 
 	it('does not count the wait for its owner to connect against a read’s expiry', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
@@ -1869,6 +2839,32 @@ describe('octane/data owner and replicas', () => {
 			closers.push(handle.subscribe(() => {}, { fetch: false }));
 			return handle;
 		};
+
+		it('keeps a completed refresh when a peer write was announced mid-request', async () => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const owner = createDataOwner({ transport: held.transport });
+			const writer = busyTab(owner, { contracts }).store;
+			const peer = busyTab(owner, { contracts });
+			await observed(writer.read(todos));
+			await peer.store.prefetch(todos, undefined);
+			const handle = peer.store.read(todos);
+			peer.stopListening();
+			held.hold();
+			const edit = writer.write(setAllDone, { done: true });
+			await held.answered;
+			server.rows[0]!.title = 'Newer';
+			const refresh = handle.refresh();
+			await peer.hearNext(); // Write announcement.
+			await peer.hearNext(); // Refresh reply.
+			await refresh;
+			expect(handle.getSnapshot().value?.[0]?.title).toBe('Newer');
+			held.release();
+			await edit;
+			await peer.hearNext(); // Earlier write's reply.
+			await landed();
+			expect(handle.getSnapshot().value?.[0]?.title).toBe('Newer');
+		});
 
 		it.each([
 			['its own confirmed write', 'writer', false],
@@ -4735,6 +5731,45 @@ describe('octane/data owners across builds and crashes', () => {
 		expect(stores[2]!.retired).toBe(true);
 		expect(fallbackOwner).toHaveBeenCalledOnce();
 		expect(server.log).toEqual(['list', 'list']);
+	});
+
+	it('takes the first peer write after a worker restart in a paused view', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const server = createServer();
+		let owner = createDataOwner({ transport: server.transport });
+		const ports: MessagePort[] = [];
+		vi.stubGlobal(
+			'SharedWorker',
+			class extends EventTarget {
+				port: MessagePort;
+				constructor() {
+					super();
+					const { port1, port2 } = new MessageChannel();
+					ports.push(port1);
+					owner.connect(port1);
+					this.port = port2;
+					closers.push(() => (port1.close(), port2.close()));
+				}
+			},
+		);
+		const reader = createReplica(sharedOwner('ada'), replicaOptions);
+		const page = reader.read({ ...todoPages, fresh: 60_000 }, undefined);
+		closers.push(
+			() => void reader.dispose(),
+			page.subscribe(() => {}, { fetch: false }),
+		);
+		await page.refresh();
+		ports[0]!.close();
+		owner = createDataOwner({ transport: server.transport });
+		await vi.advanceTimersByTimeAsync(20_000);
+		await vi.waitFor(() => expect(ports).toHaveLength(2));
+
+		const writer = createReplica(sharedOwner('ada'), replicaOptions);
+		closers.push(() => void writer.dispose());
+		// Only the confirmed record includes this change.
+		server.rows[0]!.done = true;
+		await writer.write(renameTodo, { id: 'a', title: 'New' });
+		await vi.waitFor(() => expect(page.getSnapshot().value).toEqual(server.rows));
 	});
 
 	it('reconnects to a new owner when the worker stops answering, without sending a write twice', async () => {
