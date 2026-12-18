@@ -852,17 +852,21 @@ function templateFunction(expression, state, name) {
 	return binding.template;
 }
 
-// Follow only statically known local bindings, never runtime props or imported factories.
+// Follow only statically known local bindings, never runtime props or imported
+// factories. A known local function is always defined, so an optional call of
+// it is an ordinary call.
 function stableLocalValue(expression, state) {
-	let node = unwrap(expression);
 	const seen = new Set();
-	while (node?.type === 'Identifier' || node?.type === 'JSXIdentifier') {
+	let node = expression;
+	for (;;) {
+		node = unwrap(node);
+		if (node?.type === 'ChainExpression') node = unwrap(node.expression);
+		if (node?.type !== 'Identifier' && node?.type !== 'JSXIdentifier') return node;
 		const binding = valueBinding(node, node.name, state);
 		if (!binding || binding.written || seen.has(binding)) return null;
 		seen.add(binding);
-		node = unwrap(binding.initializer);
+		node = binding.initializer;
 	}
-	return node;
 }
 
 function recordDescriptorUse(expression, state) {
@@ -871,12 +875,12 @@ function recordDescriptorUse(expression, state) {
 		state.descriptors.add(fn);
 		return;
 	}
-	// A JSX tag can come from a local factory. If its own return refers to a
+	// A JSX tag or export can come from a local factory. If its own return refers to a
 	// template function, classify that function as a descriptor as well. A
 	// nested descriptor cannot be registered by the module-level Valdi writer,
 	// and lowerRenderCallback diagnoses that instead of emitting a plain helper.
 	const value = stableLocalValue(expression, state);
-	if (value?.type !== 'CallExpression' || value.optional) return;
+	if (value?.type !== 'CallExpression') return;
 	const factory = stableLocalValue(value.callee, state);
 	if (!FUNCTION_TYPES.has(factory?.type) || factory.async || factory.generator) return;
 	const recordReturn = (expression) => {
@@ -912,9 +916,9 @@ function recordFunctionUse(node, state, called) {
 	} else if (node.type === 'ExportNamedDeclaration' && !node.source && node.exportKind !== 'type') {
 		for (const entry of node.declaration?.declarations ?? node.specifiers ?? []) {
 			const local = unwrap(entry.local ?? entry.init);
-			if (entry.exportKind === 'type' || local?.type !== 'Identifier') continue;
-			const fn = templateFunction(local, state);
-			if (fn) state.descriptors.add(fn);
+			// collectComponents classifies an exported function initializer itself.
+			if (entry.exportKind === 'type' || FUNCTION_TYPES.has(local?.type)) continue;
+			recordDescriptorUse(local, state);
 		}
 	} else if (node.type === 'CallExpression' && importedHookName(node, state) === 'memo') {
 		descriptor = node.arguments[0];

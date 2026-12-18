@@ -111,7 +111,25 @@ describe('Valdi deferred child ownership', () => {
 			'const Badge = makeBadge();',
 			'<{Badge}/>',
 		],
-	])('rejects a factory-local component used as a tag (%s)', (_, factory, setup, tag) => {
+		[
+			'optional call',
+			'const makeBadge = () => () => <span/>;',
+			'const Badge = makeBadge?.();',
+			'<Badge/>',
+		],
+		[
+			'export declaration',
+			'function makeBadge() { function Badge() @{ <span/> } return Badge; }',
+			'export const Badge = makeBadge();',
+			'<view/>',
+		],
+		[
+			'export specifier',
+			'function makeBadge() { function Badge() @{ <span/> } return Badge; }',
+			'const Local = makeBadge(); export { Local as Badge };',
+			'<view/>',
+		],
+	])('rejects a factory-local component used as a tag or export (%s)', (_, factory, setup, tag) => {
 		const source = `${factory} ${setup} export function Scene() @{ ${tag} }`;
 		for (const output of ['js', 'ts'] as const) {
 			expect(() =>

@@ -310,6 +310,7 @@ describe.each([false, true])('Valdi component runtime in dev=%s', (dev) => {
 			 function replaceable() { return () => <unused/>; }
 			 replaceable = makeBadge;
 			 const First = makeBadge();
+			 export const Exported = makeBadge?.();
 			 const Second = replaceable();
 			 const row = makeRow();
 			 function redeclaredBadges() {
@@ -331,6 +332,7 @@ describe.each([false, true])('Valdi component runtime in dev=%s', (dev) => {
 			'badge',
 			'label',
 		]);
+		expect(render(module['Exported'], {})[0].tag).toBe('badge');
 	});
 
 	it('renders a local template body in a fragment and passes it as a callable prop', () => {
