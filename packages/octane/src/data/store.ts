@@ -712,10 +712,14 @@ interface RefreshOrder {
 	requestedAt?: number;
 }
 
-function predatesRefresh(write: Change | Operation | undefined, order: RefreshOrder): boolean {
+function predatesRefresh(
+	write: Change | Operation | undefined,
+	order: RefreshOrder | null,
+): boolean {
 	return (
-		(write?.madeSeq ?? 0) < order.start ||
-		(write?.after !== undefined && write.after < (order.requestedAt ?? 0))
+		!!order &&
+		((write?.madeSeq ?? 0) < order.start ||
+			(write?.after !== undefined && write.after < (order.requestedAt ?? 0)))
 	);
 }
 
@@ -980,15 +984,17 @@ export function createStore(
 		return joined;
 	}
 
+	function recordKey(entity: Entity<any>, id: string): string {
+		return `${entity.name}\n${id}`;
+	}
+
 	/** An empty join hides older copies only in this window. Later edits still reach it. */
 	function relatedRecord(entry: Entry, entity: Entity<any>, id: string): unknown {
 		const record = records.get(entity.name)?.get(id);
-		if (record && entry.span!.asked.get(`${entity.name}\n${id}`) === false) {
+		if (record && entry.span!.asked.get(recordKey(entity, id)) === false) {
 			const { origin } = record;
-			if (typeof origin === 'object') {
-				const order = confirmedRefresh(entry);
-				if (order && predatesRefresh(origin, order)) return undefined;
-			}
+			if (typeof origin === 'object' && predatesRefresh(origin, confirmedRefresh(entry)))
+				return undefined;
 			if (typeof origin === 'number' && entry.requestedAt !== undefined) {
 				if (origin <= entry.requestedAt) return undefined;
 			} else if (record.seq <= entry.baseSeq || (typeof origin === 'function' && origin(entry))) {
@@ -1019,8 +1025,7 @@ export function createStore(
 	function shows(operation: Operation, entry: Entry): boolean {
 		if (operation.status !== 'confirmed') return true;
 		if (entry.baseSeq >= operation.settledSeq) return false;
-		const order = operation.overtaken && confirmedRefresh(entry);
-		if (order && predatesRefresh(operation, order)) return false;
+		if (operation.overtaken && predatesRefresh(operation, confirmedRefresh(entry))) return false;
 		if (!entry.span) return true;
 		// A view reads the shared record, which may postdate the view's own load.
 		const record = records.get(operation.write.effect!.entity.name)?.get(operation.entityId);
@@ -1057,7 +1062,7 @@ export function createStore(
 		// A list can select rows without putting them in the shared table.
 		// Only a view covering the row can establish its absence.
 		if (held) {
-			const key = `${entity.name}\n${id}`;
+			const key = recordKey(entity, id);
 			for (const entry of selectors(key)) if (newer(entry)) return true;
 			for (const entry of selectors(key, joining)) if (newer(entry)) return true;
 		}
@@ -1196,7 +1201,7 @@ export function createStore(
 		for (const { entity, source } of selected) {
 			if (Array.isArray(source)) keys.push(entity.name);
 			for (const item of Array.isArray(source) ? source : [source])
-				keys.push(`${entity.name}\n${entity.id(item)}`);
+				keys.push(recordKey(entity, entity.id(item)));
 		}
 		return keys;
 	}
@@ -1247,7 +1252,7 @@ export function createStore(
 
 	/** Delete a record a confirmed write removed; views that counted it above their span reload. */
 	function deleteRecord(entity: Entity<any>, id: string, reload: Set<Entry>): void {
-		const key = `${entity.name}\n${id}`;
+		const key = recordKey(entity, id);
 		// Set anew, so one removed again is the last to be forgotten.
 		removed.delete(key);
 		removed.set(key, { seq: sequence, at: hostDateNow() });
@@ -1343,7 +1348,7 @@ export function createStore(
 			const related: string[] = [];
 			for (const row of rows as any[])
 				for (const [, entity, key] of joins)
-					if (row[key] != null) related.push(`${entity.name}\n${row[key]}`);
+					if (row[key] != null) related.push(recordKey(entity, row[key]));
 			const listed = entry.related;
 			if (related.length !== listed.length || related.some((key, at) => key !== listed[at]))
 				point(entry, related);
@@ -1381,7 +1386,7 @@ export function createStore(
 					unasked ||=
 						row[name] === undefined &&
 						row[key] != null &&
-						!span.asked.has(`${entity.name}\n${row[key]}`);
+						!span.asked.has(recordKey(entity, row[key]));
 		}
 		// A reload cannot fill the window, or bring a record an edit points at, until the server
 		// has the edits; each one that settles evaluates the view again.
@@ -1637,7 +1642,7 @@ export function createStore(
 		/** Share `record` unless a copy changed since is held; returns the copy that stands. */
 		const put = (entity: Entity<any>, record: unknown): unknown => {
 			const id = entity.id(record);
-			const key = `${entity.name}\n${id}`;
+			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
 			const laterCopy =
@@ -1685,7 +1690,7 @@ export function createStore(
 				for (const row of rows)
 					for (const [name, entity, key] of joins) {
 						if (row[key] != null) {
-							const related = `${entity.name}\n${row[key]}`;
+							const related = recordKey(entity, row[key]);
 							if (row[name] !== undefined || !keys.has(related))
 								keys.set(related, !refreshing || row[name] !== undefined);
 						}
@@ -1721,7 +1726,7 @@ export function createStore(
 						retry = true;
 					continue;
 				}
-				if (record.change && predates(record.change, `${of.name}\n${id}`)) {
+				if (record.change && predates(record.change, recordKey(of, id))) {
 					kept = true;
 					continue;
 				}
@@ -2206,11 +2211,12 @@ export function createStore(
 		entry.preview = null;
 		fly(entry, null);
 		entry.attempt = ++sequence;
-		return { attempt: entry.attempt, abort };
+		return abort;
 	}
 
 	function supersede(entry: Entry, pause = false): number {
-		const { attempt, abort } = detach(entry, false, pause);
+		const abort = detach(entry, false, pause);
+		const { attempt } = entry;
 		abort?.abort();
 		return attempt;
 	}
@@ -2257,7 +2263,7 @@ export function createStore(
 		entry.stale = true;
 		entry.invalidatedAt = hostDateNow() + 1;
 		if (!refresh && restoringCache(entry)) return;
-		const { abort } = detach(entry, refresh);
+		const abort = detach(entry, refresh);
 		// Marking an unread entry would persist a deletion. Tag invalidation
 		// independently records staleness while its restore is outstanding.
 		if (!needsStorage(entry) && typeof entry.storage !== 'object') persisted?.mark(entry.key);
@@ -2434,8 +2440,8 @@ export function createStore(
 	function assignId(operation: Operation, serverId: string): void {
 		const { entity } = operation.write.effect!;
 		const local = operation.entityId;
-		const localKey = `${entity.name}\n${local}`;
-		const serverKey = `${entity.name}\n${serverId}`;
+		const localKey = recordKey(entity, local);
+		const serverKey = recordKey(entity, serverId);
 		assigned.set(localKey, serverId);
 		for (const item of operations) {
 			if (item.write.effect?.entity.name !== entity.name || item.entityId !== local) continue;
@@ -2480,10 +2486,7 @@ export function createStore(
 		const record = effect && write.record && output !== undefined ? write.record(output) : null;
 		// A refresh may already have committed its rows when an older edit settles.
 		// Keep those rows and reload the affected reads to learn which change won.
-		const newer = (entry: Entry) => {
-			const order = confirmedRefresh(entry);
-			return !!order && predatesRefresh(operation, order);
-		};
+		const newer = (entry: Entry) => predatesRefresh(operation, confirmedRefresh(entry));
 		const conflict = effect && hasNewerCopy(effect.entity, operation.entityId, record, newer);
 		if (conflict) {
 			operation.overtaken = true;
@@ -2541,7 +2544,7 @@ export function createStore(
 								return undefined;
 							}
 							// As old as the write that carried it, whose own edit the server had applied.
-							const edited = effect && `${effect.entity.name}\n${operation.entityId}`;
+							const edited = effect && recordKey(effect.entity, operation.entityId);
 							const older = (change: Change, key: string) =>
 								operation.madeSeq < change.seq &&
 								change.seq !== operation.settledSeq &&
@@ -2716,7 +2719,7 @@ export function createStore(
 		const creates = effect?.kind === 'create';
 		let entityId = effect ? (creates ? id : effect.entity.id(input)) : '';
 		const serverId =
-			effect && !creates ? assigned.get(`${effect.entity.name}\n${entityId}`) : undefined;
+			effect && !creates ? assigned.get(recordKey(effect.entity, entityId)) : undefined;
 		if (serverId !== undefined) {
 			// The caller still holds the operation ID of a record the server has since named.
 			input = renameId(effect!.entity, input, entityId, serverId);
@@ -2802,7 +2805,7 @@ export function createStore(
 		// Writes to one entity are sent in submission order, so the last edit wins on the
 		// server too. After a write that failed to arrive, the next is still sent; after a
 		// refused create, writes to its record are refused unsent.
-		const queueKey = effect ? `${effect.entity.name}\n${operation.entityId}` : undefined;
+		const queueKey = effect ? recordKey(effect.entity, operation.entityId) : undefined;
 		const previous = queueKey === undefined ? undefined : queues.get(queueKey);
 		const sent = previous
 			? previous.then(dispatch, (error) => {
@@ -2975,7 +2978,8 @@ export function createStore(
 			}
 			const entry = entryFor(read, input);
 			const previous = pendingRefresh(entry);
-			const { attempt, abort } = detach(entry);
+			const abort = detach(entry);
+			const { attempt } = entry;
 			// An invalidation can interrupt validation before the new value gets its date.
 			entry.peerSince = hostDateNow() + 1;
 			// A replacement takes the same shared-record checks as a refresh reply.
@@ -3082,10 +3086,10 @@ export function createStore(
 		discardSeed,
 		entries,
 		inflight,
-		holding: (entity, id) => [...selectors(`${entity.name}\n${id}`)],
+		holding: (entity, id) => [...selectors(recordKey(entity, id))],
 		viewed: (entity, id, value) =>
 			!!records.get(entity.name)?.has(id) ||
-			joining.has(`${entity.name}\n${id}`) ||
+			joining.has(recordKey(entity, id)) ||
 			(value !== undefined &&
 				[...viewEntries(entity.name)].some(
 					// A record above a lower window moves every row in it.
@@ -3107,7 +3111,7 @@ export function createStore(
 				entry.stale = stale;
 			} else {
 				const previous = pendingRefresh(entry);
-				const { abort } = detach(entry);
+				const abort = detach(entry);
 				// As old as another tab's request, which only the clock orders here.
 				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
 				adopt(
@@ -3148,7 +3152,7 @@ export function createStore(
 			const { effect } = operation.write;
 			// Edits here to another tab's new record wait for its outcome, as they would there.
 			if (effect?.kind === 'create')
-				hold(operation, `${effect.entity.name}\n${operation.entityId}`, NEVER);
+				hold(operation, recordKey(effect.entity, operation.entityId), NEVER);
 			touchEdit(operation);
 		},
 		operation: (id) => operations.find((item) => item.id === id),
