@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+	createDataOwner,
 	createDataStore,
+	createReplica,
 	DataError,
 	entity,
 	memoryStorage,
@@ -272,6 +274,55 @@ describe('octane/data views with relations', () => {
 			await store.dispose();
 		}
 	});
+
+	it.each(['people', 'inbox'])(
+		'orders an empty join by the shared request (%s first)',
+		async (first) => {
+			const server = chatServer();
+			const old = holdOneReply(server.transport);
+			const fresh = holdOneReply(old.transport);
+			const owner = createDataOwner({ transport: fresh.transport });
+			const channels = [new MessageChannel(), new MessageChannel()];
+			const [other, peer] = channels.map(({ port1, port2 }) => {
+				owner.connect(port1);
+				return createReplica(port2, { contracts: [people, inbox, texts] });
+			});
+			const list = peer!.read(inbox, undefined);
+			try {
+				old.hold();
+				const earlier = other!.read(people, undefined).refresh();
+				await old.answered;
+				server.users.delete('u0');
+				fresh.hold();
+				const refresh = list.refresh();
+				await fresh.answered;
+				const joined = peer!.prefetch(people, undefined);
+				await peer!.read(texts, undefined).refresh();
+				if (first === 'people') {
+					old.release();
+					await joined;
+				}
+				fresh.release();
+				await refresh;
+				expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+				old.release();
+				await Promise.all([earlier, joined]);
+				expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+				server.users.set('u0', { id: 'u0', name: 'Later' });
+				await peer!.read(people, undefined).refresh();
+				expect(authors(list)).toEqual(['Later', 'Brook', 'Later']);
+			} finally {
+				old.release();
+				fresh.release();
+				await Promise.all([other!.dispose(), peer!.dispose()]);
+				for (const { port1, port2 } of channels) {
+					owner.disconnect(port1);
+					port1.close();
+					port2.close();
+				}
+			}
+		},
+	);
 
 	it('shows a record that arrives for a key that pointed at none', async () => {
 		const server = chatServer();

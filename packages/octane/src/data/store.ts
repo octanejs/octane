@@ -406,6 +406,8 @@ interface Span {
 
 interface StoredRecord {
 	readonly value: unknown;
+	/** Owner request start, which can predate a replica joining that request. */
+	readonly requestedAt: number | undefined;
 	/** Store sequence of the load or write that produced the value. */
 	readonly seq: number;
 	/** The last change a write or a feed made to the record, kept when a load brings a newer copy. */
@@ -979,7 +981,9 @@ export function createStore(
 		const record = records.get(entity.name)?.get(id);
 		if (
 			record &&
-			record.seq <= entry.baseSeq &&
+			(record.requestedAt !== undefined && entry.requestedAt !== undefined
+				? record.requestedAt <= entry.requestedAt
+				: record.seq <= entry.baseSeq) &&
 			entry.span!.asked.get(`${entity.name}\n${id}`) === false
 		)
 			return undefined;
@@ -1102,6 +1106,7 @@ export function createStore(
 		reload: Set<Entry>,
 		created = false,
 		write?: Operation,
+		requestedAt?: number,
 	): void {
 		let table = records.get(entity.name);
 		if (!table) records.set(entity.name, (table = new Map()));
@@ -1111,7 +1116,7 @@ export function createStore(
 		const change = source
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
-		table.set(id, { value, seq, change });
+		table.set(id, { value, seq, change, requestedAt });
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
 		const moved = old !== undefined || created;
@@ -1635,7 +1640,16 @@ export function createStore(
 					for (const selector of selectors(key))
 						if (newer(selector)) seq = Math.min(seq, selector.baseSeq);
 				}
-				putRecord(entity, record, seq, entry, later);
+				putRecord(
+					entity,
+					record,
+					seq,
+					entry,
+					later,
+					false,
+					undefined,
+					typeof order === 'number' ? order : undefined,
+				);
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
 				kept = true;
