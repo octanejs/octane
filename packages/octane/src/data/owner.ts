@@ -2554,7 +2554,7 @@ export function createReplica(
 
 	/** A paused reader may already have taken an earlier peer result for this change. */
 	function sharedValue(entry: Entry | undefined, raw: unknown, at?: number, validated?: boolean) {
-		if (!entry || at === undefined || at < entry.peerSince) return;
+		if (!entry || at === undefined) return;
 		if (
 			entry.reloadAfter !== undefined ||
 			(entry.hasBase && entry.requestedAt !== undefined && entry.requestedAt < at)
@@ -2578,8 +2578,9 @@ export function createReplica(
 		if (!entry || store.retired) return;
 		const older = () =>
 			(entry.hasBase && at < readAt(entry)) ||
+			(requestedAt !== undefined && at < entry.peerSince) ||
 			(requestedAt !== undefined && entry.reloadAfter !== undefined
-				? at <= entry.reloadAfter || at < entry.peerSince
+				? at <= entry.reloadAfter
 				: at < entry.invalidatedAt);
 		const source = port;
 		const { forgetSeq } = entry;

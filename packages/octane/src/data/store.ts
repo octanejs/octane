@@ -2661,6 +2661,7 @@ export function createStore(
 					(parsed) => {
 						if (!current()) return;
 						adopt(entry, parsed, startedSeq);
+						entry.peerSince = entry.fetchedAt + 1;
 						save(entry);
 					},
 					(error) => {
