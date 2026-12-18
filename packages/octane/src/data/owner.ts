@@ -2536,7 +2536,10 @@ export function createReplica(
 			// This tab's own load may land older than this value: judge it by request date
 			// once the load lands, as any other value held then is.
 			if (requestedAt === undefined) return;
-			const invalidatedAt = entry.invalidatedAt;
+			// A joined request can predate delivery to this tab. A new request can
+			// start in the invalidation millisecond even when a local change ruled out joining.
+			const after = entry.abort && requestTimes.get(entry.abort.signal);
+			const earliest = Math.min(entry.invalidatedAt - 1, after ?? Infinity);
 			try {
 				await entry.inflight;
 			} catch {
@@ -2551,9 +2554,7 @@ export function createReplica(
 				current.invalidatedAt
 			)
 				return;
-			// The owner orders requests within a millisecond, but invalidation uses the next millisecond.
-			// A completed reload supplies the more precise request date.
-			if (entry.requestedAt === undefined || entry.requestedAt < invalidatedAt - 1) return;
+			if (entry.requestedAt === undefined || entry.requestedAt < earliest) return;
 		}
 		if (older()) return;
 		let parsed: unknown = raw;

@@ -1912,6 +1912,16 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 
 	/** Discard any load in flight, since it may predate the change, and reload if observed. */
 	function invalidateEntry(entry: Entry, after?: number): void {
+		if (after !== undefined) {
+			// A late change cannot undo a newer invalidation or a locally published value.
+			// Only the owner orders starts within a millisecond.
+			const pending = entry.abort && requestTimes.get(entry.abort.signal);
+			after = Math.max(
+				after,
+				pending ?? entry.invalidatedAt,
+				entry.requestedAt ?? entry.fetchedAt + 1,
+			);
+		}
 		entry.stale = true;
 		entry.invalidatedAt = hostDateNow() + 1;
 		if (restoringCache(entry)) return;

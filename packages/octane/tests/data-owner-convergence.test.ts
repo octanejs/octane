@@ -56,9 +56,21 @@ async function setup(count = 2, fresh = 60_000) {
 	const fail = () => {
 		throw Error('Unexpected fallback');
 	};
-	const stores = channels.map(({ port1, port2 }) => {
+	let delayed: Promise<void> | undefined;
+	const stores = channels.map(({ port1, port2 }, i) => {
 		owner.connect(port1);
-		return createReplica(port2, { contracts, fallbackOwner: fail });
+		return createReplica(
+			{
+				postMessage: (message) => port2.postMessage(message),
+				addEventListener: (type, listener) =>
+					port2.addEventListener(type, async (event) => {
+						if (i === 1 && delayed) await delayed;
+						listener(event);
+					}),
+				start: () => port2.start(),
+			},
+			{ contracts, fallbackOwner: fail },
+		);
 	});
 	const stops: Array<() => void> = [];
 	const reads = stores.map((s) => s.read(item));
@@ -114,6 +126,15 @@ async function setup(count = 2, fresh = 60_000) {
 		await vi.waitFor(() => expect(snapshots().every((s) => s.refreshing)).toBe(true));
 		await Promise.all(stores.map((s) => s.prefetch(marker, undefined)));
 	};
+	/** Let the first tab start reloading before the second hears of the change. */
+	const delaySecond = async (cause: string) => {
+		const resume = Promise.withResolvers<void>();
+		delayed = resume.promise;
+		if (cause === 'feed event') change.resolve();
+		else await stores[0]!.write(update, 1);
+		await vi.waitFor(() => expect(requests).toHaveLength(2));
+		return resume.resolve;
+	};
 	return {
 		stores,
 		reads,
@@ -125,6 +146,7 @@ async function setup(count = 2, fresh = 60_000) {
 		converged,
 		dispose,
 		reloading,
+		delaySecond,
 		stopFirstFeed: stops[0]!,
 	};
 }
@@ -142,6 +164,42 @@ it.each(['feed event', 'confirmed write'])('shares one reload after the same %s'
 		await env.dispose();
 	}
 });
+
+it.each([
+	{ cause: 'feed event', publish: false },
+	{ cause: 'confirmed write', publish: false },
+	{ cause: 'feed event', publish: true },
+	{ cause: 'confirmed write', publish: true },
+])(
+	'takes a newer refresh during a late $cause reload (same-tick local publish: $publish)',
+	async ({ cause, publish }) => {
+		const env = await setup();
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			const resume = await env.delaySecond(cause);
+			// The late tab can join the first request unless it has published a newer value.
+			if (publish) await env.stores[1]!.publish(env.item, undefined, 2);
+			else now.mockReturnValue(start + 15);
+			resume();
+			await env.reloading();
+			const pending = publish ? 2 : 1;
+			expect(env.requests).toHaveLength(pending + 1);
+
+			// The first tab refreshes again. Its value reaches the second before the pending reply.
+			const fresh = env.reads[0]!.refresh();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(pending + 2));
+			await env.answer(pending + 1);
+			await fresh;
+			await env.stores[1]!.read(marker).refresh();
+			env.requests[pending]!.resolve({ ok: true, value: pending });
+			await env.converged(pending + 1);
+		} finally {
+			now.mockRestore();
+			await env.dispose();
+		}
+	},
+);
 
 it('does not join a request from before the feed event, even if another replica still needs it', async () => {
 	const env = await setup();
