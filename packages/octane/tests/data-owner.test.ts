@@ -1801,6 +1801,26 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
+	it('keeps earlier rows when a refreshed offset page is empty', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const store = createDataStore({ transport: held.transport });
+		const tail = store.read(todoPages, { offset: 40 });
+		try {
+			held.hold();
+			const earlier = store.prefetch(todoPages, undefined);
+			await held.answered;
+			await tail.refresh();
+			held.release();
+			await earlier;
+			expect(store.read(todoPages, undefined).getSnapshot().value).toEqual(server.rows);
+			expect(tail.getSnapshot().value).toEqual([]);
+		} finally {
+			held.release();
+			await store.dispose();
+		}
+	});
+
 	it('keeps a row removed by refresh out of an earlier local page', async () => {
 		const server = createServer();
 		const old = holdOneReply(server.transport);

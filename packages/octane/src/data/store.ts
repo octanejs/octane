@@ -1036,9 +1036,13 @@ export function createStore(
 			for (const entry of selectors(key)) if (newer(entry)) return true;
 			for (const entry of selectors(key, joining)) if (newer(entry)) return true;
 		}
-		for (const entry of viewEntries(entity.name))
-			if ((entry.span!.rows.has(id) || (value !== null && inSpan(entry, value))) && newer(entry))
+		for (const entry of viewEntries(entity.name)) {
+			const span = entry.span!;
+			// An empty offset page has no lower bound and says nothing about earlier rows.
+			if (span.start > 0 && span.first === null) continue;
+			if ((span.rows.has(id) || (value !== null && inSpan(entry, value))) && newer(entry))
 				return true;
+		}
 		return false;
 	}
 
