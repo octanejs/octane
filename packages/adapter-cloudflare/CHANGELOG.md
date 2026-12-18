@@ -1,5 +1,11 @@
 # @octanejs/adapter-cloudflare
 
+## 0.0.90
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.11
+
 ## 0.0.89
 
 ### Patch Changes
