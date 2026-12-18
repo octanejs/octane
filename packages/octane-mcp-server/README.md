@@ -57,12 +57,14 @@ maintainer tools):
 
 ## Tools (always available)
 
-The server initialization instructions are one orienting sentence plus a pointer
-to `octane_engineering_plan`, because they are injected into every session
-whether or not it touches Octane. The correctness, performance-evidence,
-self-review, and handoff requirements live in that tool response, so they stay
-reachable even on hosts that do not discover skills. Each tool description says
-when to call it.
+The server initialization instructions stay short, because they are injected
+into every session whether or not it touches Octane: one orienting sentence and
+a pointer to `octane_engineering_plan`. Outside the monorepo they also name the
+handoff checks, typechecking with `tsrx-tsc` and calling `octane_doctor`,
+because hosts that defer tool loading show an agent only tool names until it
+loads one. The correctness, performance-evidence, self-review, and handoff
+requirements live in that tool response, so they stay reachable even on hosts
+that do not discover skills. Each tool description says when to call it.
 
 ### `octane_engineering_plan`
 
@@ -139,6 +141,8 @@ fix, and a 0–100 score. Call it after changing code and before reporting the
 task done. `scope` is `changed` by default, which reports only what the change
 introduced against the merge base, or against `base` when given; `full` checks
 the whole project. `projectRoot` defaults to the server's working directory.
+An argument the tool does not define, such as `cwd` for `projectRoot`, is an
+error rather than ignored, so a misnamed path never checks another project.
 
 ```json
 { "scope": "changed" }

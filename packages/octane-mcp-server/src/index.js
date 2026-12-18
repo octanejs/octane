@@ -198,15 +198,16 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 
 export function instructionsFor(repoMode) {
 	// This text is injected into every session of every connected agent, whether
-	// or not it touches Octane, so it stays one orienting sentence plus one
-	// pointer. The gates themselves live in octane_engineering_plan, and each
-	// tool's own description says when to call it: that is where a model looks
-	// when it is actually deciding.
+	// or not it touches Octane, so it stays short. The gates themselves live in
+	// octane_engineering_plan, and each tool's own description says when to call
+	// it. Hosts that defer tool loading show an agent only tool names until it
+	// loads one, so outside the monorepo the handoff checks are named here too:
+	// an agent that never calls the plan still sees them.
 	const common =
 		"Octane is a compiler-first UI framework with React's programming model, so React habits are the main source of wrong changes here. Before creating or materially changing Octane code, call octane_engineering_plan: it returns the gates that apply and names the skills to load.";
 	return repoMode
 		? `${common} Inside this monorepo checkout it also returns the repository validation commands for the paths you changed.`
-		: common;
+		: `${common} Before reporting such a change done, typecheck with tsrx-tsc (plain tsc cannot read .tsrx) and call octane_doctor with scope 'changed'.`;
 }
 
 export function text(content) {
@@ -655,7 +656,9 @@ function registerUserTools(server, repoRoot, repoMode) {
 			title: 'Run octane doctor',
 			description:
 				"Check an Octane project's setup and code with octane doctor and return its JSON report: each finding with its fix, and a 0-100 score. Call after changing code and before reporting the task done, with scope 'changed' for the findings the change introduced. The octane-doctor skill explains the report.",
-			inputSchema: {
+			// Strict, so a misnamed project path is an error: dropped, it would leave
+			// doctor checking the server's cwd, possibly another project, instead.
+			inputSchema: z.strictObject({
 				scope: z
 					.enum(['changed', 'full'])
 					.default('changed')
@@ -671,7 +674,7 @@ function registerUserTools(server, repoRoot, repoMode) {
 					.optional()
 					.describe('Project to check. Defaults to the server cwd.'),
 				timeoutMs: z.number().int().positive().optional(),
-			},
+			}),
 		},
 		async (input) => {
 			const { code, stdout, stderr } = await runDoctor(repoRoot, input);
