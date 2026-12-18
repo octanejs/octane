@@ -589,7 +589,7 @@ dependency that shows every edit at once is not built in.
   handle activation errors and keep services unavailable until the grant
   is active.
 - The owner sends each write once. Other replicas show it from the moment it is
-  sent and settle it the same way. Equal reads in flight share one request.
+  sent and settle it the same way. Equal reads in flight can share one request.
   When a feed event or a confirmed write triggers a reload of a plain read,
   replicas can share a request the owner started after the change. This
   requires a value dated by the owner and no independent invalidation or

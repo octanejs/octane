@@ -2567,7 +2567,7 @@ export function createReplica(
 				return;
 		}
 		if (older()) return;
-		const attempt = entry.attempt;
+		const baseSeq = entry.baseSeq;
 		let parsed: unknown = raw;
 		if (!validated) {
 			try {
@@ -2576,13 +2576,13 @@ export function createReplica(
 				return;
 			}
 		}
-		// A local publish during validation has no owner date to compare.
+		// A local publish during validation has no owner date. A failed load leaves the base alone.
 		if (
 			port !== source ||
 			store.retired ||
 			entry.inflight ||
 			inner.entries.get(entry.key) !== entry ||
-			(entry.attempt !== attempt && entry.requestedAt === undefined) ||
+			(entry.baseSeq !== baseSeq && entry.requestedAt === undefined) ||
 			older()
 		)
 			return;
