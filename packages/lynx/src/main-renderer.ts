@@ -25,7 +25,13 @@ import type {
 	UniversalRenderable,
 	UniversalRenderContext,
 } from 'octane/universal/native';
-import { isContext, registerContext } from 'octane/internal/context';
+import {
+	cachedCallScope,
+	isContext,
+	registerContext,
+	setUniversalCacheScope,
+} from 'octane/internal/context';
+export { cache, cacheSignal } from 'octane/internal/context';
 import { createUniversalChildren, descriptorChildren } from 'octane/internal/universal-children';
 import { hasOwnSymbolFields } from './core/own-symbols.js';
 import { isLynxNativeResource } from './resource.js';
@@ -158,6 +164,9 @@ const FIRST_SCREEN_TEMPLATE_PROGRAMS = new WeakMap<
 >();
 
 function currentAttempt(): FirstScreenAttempt {
+	if (cachedCallScope === CURRENT_ATTEMPT) {
+		throw new Error('Lynx first-screen hooks cannot be used inside a cached function.');
+	}
 	if (CURRENT_ATTEMPT === null) {
 		throw new Error('Lynx first-screen hooks may only run while a component is rendering.');
 	}
@@ -1404,6 +1413,7 @@ export function renderLynxFirstScreen<Props>(
 		nextUniversalId: 1,
 		hostCount: 0,
 	};
+	const previousCache = setUniversalCacheScope(attempt);
 	CURRENT_ATTEMPT = attempt;
 	ACTIVE_FIRST_SCREEN_WARM_PLANS.length = 0;
 	FIRST_SCREEN_WARM_DEPTH = 0;
@@ -1426,6 +1436,7 @@ export function renderLynxFirstScreen<Props>(
 	} finally {
 		ACTIVE_FIRST_SCREEN_WARM_PLANS.length = 0;
 		FIRST_SCREEN_WARM_DEPTH = 0;
+		setUniversalCacheScope(previousCache);
 		CURRENT_ATTEMPT = null;
 	}
 
