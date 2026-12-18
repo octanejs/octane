@@ -68,7 +68,7 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output) {
 	const fail = () => {
 		throw Error('Unexpected fallback');
 	};
-	let delayed: Promise<void> | undefined;
+	const delayed = new Map<number, Promise<void>>();
 	const stores = channels.map(({ port1, port2 }, i) => {
 		owner.connect(port1);
 		return createReplica(
@@ -76,7 +76,8 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output) {
 				postMessage: (message) => port2.postMessage(message),
 				addEventListener: (type, listener) =>
 					port2.addEventListener(type, async (event) => {
-						if (i === 1 && delayed) await delayed;
+						const waiting = delayed.get(i);
+						if (waiting) await waiting;
 						const message = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
 						if (message.t === 'reply') received[i]!.push(message.reply.value);
 						listener(event);
@@ -140,14 +141,14 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output) {
 		await vi.waitFor(() => expect(snapshots().every((s) => s.refreshing)).toBe(true));
 		await Promise.all(stores.map((s) => s.prefetch(marker, undefined)));
 	};
-	const holdSecond = () => {
+	const holdDelivery = (index = 1) => {
 		const resume = Promise.withResolvers<void>();
-		delayed = resume.promise;
+		delayed.set(index, resume.promise);
 		return resume.resolve;
 	};
 	/** Let the first tab start reloading before the second hears of the change. */
 	const delaySecond = async (cause: string) => {
-		const resume = holdSecond();
+		const resume = holdDelivery();
 		if (cause === 'feed event') change.resolve();
 		else await stores[0]!.write(update, 1);
 		await vi.waitFor(() => expect(requests).toHaveLength(2));
@@ -168,7 +169,7 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output) {
 		dispose,
 		reloading,
 		delaySecond,
-		holdSecond,
+		holdDelivery,
 		stopFirstFeed: stops[0]!,
 		stopFirstRead: stops[count]!,
 		stopLastRead: stops.at(-1)!,
@@ -327,7 +328,7 @@ it.each([
 			env.stopFirstRead();
 			await env.stores[0]!.read(marker).refresh();
 		}
-		const resume = pause === 'validating' ? release.resolve : env.holdSecond();
+		const resume = pause === 'validating' ? release.resolve : env.holdDelivery();
 		env.requests[1]!.resolve({ ok: true, value: 42 });
 		if (pause === 'validating') await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(2));
 		else await vi.waitFor(() => expect(env.snapshots()[0]!.value).toBe(42));
@@ -350,7 +351,7 @@ it.each(['in transit', 'validating'])(
 			env.change.resolve();
 			await vi.waitFor(() => expect(env.requests).toHaveLength(2));
 			env.stops.push(env.reads[1]!.subscribe(() => {}, { fetch: false }));
-			const resume = pause === 'validating' ? release.resolve : env.holdSecond();
+			const resume = pause === 'validating' ? release.resolve : env.holdDelivery();
 			env.requests[1]!.resolve({ ok: true, value: 42 });
 			if (pause === 'validating')
 				await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(2));
@@ -402,6 +403,38 @@ it.each(['newer value before pause', 'newer value after pause', 'validation fail
 			expect(shown).not.toContain(42);
 		} finally {
 			release.resolve();
+			await env.dispose();
+		}
+	},
+);
+
+it.each(['feed event', 'confirmed write', 'feed burst'])(
+	'shows the shared result to a reader already paused before a late %s',
+	async (cause) => {
+		const env = await setup(3);
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			env.stops.push(env.reads[2]!.subscribe(() => {}, { fetch: false }));
+			env.stopLastRead();
+			const second = env.holdDelivery(1);
+			const paused = env.holdDelivery(2);
+			if (cause === 'confirmed write') await env.stores[0]!.write(update, 1);
+			else env.change.resolve(cause === 'feed burst' ? 3 : 1);
+			await vi.waitFor(() => expect(env.requests.length).toBeGreaterThan(1));
+			now.mockReturnValue(start + 15);
+			paused();
+			await vi.waitFor(() => expect(env.snapshots()[2]!.stale).toBe(true));
+			await env.stores[2]!.prefetch(marker, undefined);
+			const sent = env.requests.length;
+			second();
+			await vi.waitFor(() => expect(env.snapshots()[1]!.refreshing).toBe(true));
+			await env.stores[1]!.read(marker).refresh();
+			expect(env.requests).toHaveLength(sent);
+			await env.answer(sent - 1);
+			await env.converged(sent - 1);
+		} finally {
+			now.mockRestore();
 			await env.dispose();
 		}
 	},

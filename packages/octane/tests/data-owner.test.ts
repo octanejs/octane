@@ -6397,6 +6397,36 @@ describe('octane/data in a SharedWorker', () => {
 			reply.resolve({ ok: true, value: [] });
 		});
 
+		it('marks a shared reload handed from a departing tab to a queued peer', async () => {
+			const reply = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>((_, __, preview) => {
+				preview!([]);
+				return reply.promise;
+			});
+			const owner = createDataOwner({ fence: 'explicit', transport });
+			await owner.activate('ada');
+			const first = tab(owner);
+			const peer = tab(owner);
+			const reload = { ...read, fresh: true, after: 1 };
+			first.send(reload);
+			await vi.waitFor(() => {
+				expect(transport).toHaveBeenCalledOnce();
+				expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+			});
+			peer.send(reload);
+			first.disconnect();
+			await vi.waitFor(() =>
+				expect(peer.postMessage).toHaveBeenCalledWith(expect.objectContaining({ t: 'preview' })),
+			);
+			expect(transport).toHaveBeenCalledOnce();
+			reply.resolve({ ok: true, value: [] });
+			await vi.waitFor(() =>
+				expect(peer.postMessage).toHaveBeenCalledWith(
+					expect.objectContaining({ t: 'reply', reload: expect.any(String) }),
+				),
+			);
+		});
+
 		it.each([true, 'explicit'] as const)(
 			'drops an unanswered receipt when its last queued reader leaves with fence %s',
 			async (fence) => {

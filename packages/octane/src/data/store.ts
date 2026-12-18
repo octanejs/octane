@@ -1942,12 +1942,12 @@ export function createStore(
 			// Entity edits can leave the original request date intact. Local publishes
 			// and independent invalidations have no owner date. No pending request
 			// is safe in those cases, even if the replica forgot asking for this key.
-			const pending = entry.inflight && entry.reloadAfter;
+			const pending = entry.reloadAfter;
 			if (
 				entry.read.entities ||
 				!entry.hasBase ||
 				entry.requestedAt === undefined ||
-				((entry.inflight || entry.invalidatedAt || entry.stale) && pending == null)
+				((entry.inflight || entry.invalidatedAt || entry.stale) && pending === undefined)
 			) {
 				after = Infinity;
 			} else after = Math.max(after, entry.requestedAt, pending ?? 0);
@@ -1962,6 +1962,8 @@ export function createStore(
 		if (hasDemand(entry)) {
 			void load(entry, false, after);
 		} else {
+			// A paused reader can take a peer's reload started before this tab heard the change.
+			entry.reloadAfter = Number.isFinite(after) ? after : undefined;
 			restoreCached(entry);
 			touch(entry);
 			idle(entry);

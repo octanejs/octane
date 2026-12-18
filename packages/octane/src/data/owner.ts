@@ -302,8 +302,8 @@ interface Asking {
 	readonly at: number;
 	/** A reload can only join another reload for the same owner change. */
 	readonly after: number | undefined;
-	/** Whether two different tabs have waited on this request together. */
-	shared: boolean;
+	/** The first tab on a bounded reload, until a different tab joins, even across a handoff. */
+	sole: OwnerPort | null;
 	/** Each replica still waiting on it, with the ID it asked under. */
 	waiting: Array<{ port: OwnerPort; id: number; active: boolean }>;
 	/** Whether a tab that asked saves the read's value. */
@@ -1169,7 +1169,7 @@ export function createDataOwner(options: {
 				cacheKey,
 				at,
 				after: message.after,
-				shared: false,
+				sole: message.after === undefined ? null : from,
 				waiting: [],
 				keep: false,
 				abort: new AbortController(),
@@ -1273,8 +1273,7 @@ export function createDataOwner(options: {
 	) {
 		const asking = asked.get(shared)!;
 		const { at, cacheKey } = asking;
-		if (asking.after !== undefined && asking.waiting.some((w) => w.port !== from))
-			asking.shared = true;
+		if (asking.sole && asking.sole !== from) asking.sole = null;
 		const waiter = { port: from, id, active: true };
 		asking.waiting.push(waiter);
 		asking.keep ||= !!keep;
@@ -1288,7 +1287,7 @@ export function createDataOwner(options: {
 					id,
 					reply,
 					at,
-					reload: reply.ok && asking.shared ? cacheKey : null,
+					reload: reply.ok && asking.after !== undefined && !asking.sole ? cacheKey : null,
 					kept: kept.get(cacheKey)?.has(at) === true,
 					validated: validated.has(reply),
 				});
