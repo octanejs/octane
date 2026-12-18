@@ -1828,30 +1828,34 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
-	it.each(['peer list', 'joined prefetch', 'empty page'])(
+	it.each(['peer list', 'joined list', 'joined page', 'empty page'])(
 		'keeps refreshed records when an older %s arrives',
 		async (source) => {
 			const server = createServer();
 			const row = server.rows[0]!;
 			const empty = source === 'empty page';
+			const joinedPage = source === 'joined page';
+			const joins = joinedPage || source === 'joined list';
 			if (empty) server.rows.length = 0;
 			const held = holdOneReply(server.transport);
 			const [other, peer] = tabs(held.transport, 2);
-			const list = (store: DataStore) =>
-				empty ? store.read(todoPages, { limit: 1 }) : store.read(todos);
-			const page = peer!.read(todoPages, undefined);
-			if (source !== 'joined prefetch') await list(peer!).refresh();
-			await page.refresh();
+			const older = (store: DataStore) =>
+				empty || joinedPage ? store.read(todoPages, { limit: 1 }) : store.read(todos);
+			const current = joinedPage ? peer!.read(todos) : peer!.read(todoPages, undefined);
+			if (!joins) await older(peer!).refresh();
+			await current.refresh();
 			held.hold();
-			const earlier = list(other!).refresh();
+			const earlier = older(other!).refresh();
 			let joined;
 			try {
 				await held.answered;
 				row.title = 'Later';
 				if (empty) server.rows.push(row);
-				await page.refresh();
-				if (source === 'joined prefetch') {
-					joined = peer!.prefetch(todos, undefined);
+				await current.refresh();
+				if (joins) {
+					joined = joinedPage
+						? peer!.prefetch(todoPages, { limit: 1 })
+						: peer!.prefetch(todos, undefined);
 					// The owner has received the prefetch when this port's next read answers.
 					await peer!.read(read({ name: firstTodo.name, output: firstTodo.output })).refresh();
 				}
@@ -1860,8 +1864,9 @@ describe('octane/data owner and replicas', () => {
 			}
 			await Promise.all([earlier, joined]);
 			await landed();
-			expect(page.getSnapshot().value).toEqual(server.rows);
-			expect(list(peer!).getSnapshot().value).toEqual(server.rows);
+			expect(current.getSnapshot().value).toEqual(server.rows);
+			if (joinedPage) expect(older(peer!).getSnapshot().value).toMatchObject([{ id: row.id }]);
+			else expect(older(peer!).getSnapshot().value).toEqual(server.rows);
 		},
 	);
 

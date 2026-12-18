@@ -1612,9 +1612,16 @@ export function createStore(
 			const laterCopy =
 				(held && refreshing && held.seq > startedSeq) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
-			if (!laterCopy && (!change || !predates(change, key)))
-				putRecord(entity, record, startedSeq, entry, later);
-			else if (!held) omitted = true;
+			if (!laterCopy && (!change || !predates(change, key))) {
+				let seq = startedSeq;
+				// A joined page can introduce a row after a newer list selected it.
+				// Keep the row without projecting it over the list's confirmed copy.
+				if (!held && newer) {
+					for (const selector of selectors(key))
+						if (newer(selector)) seq = Math.min(seq, selector.baseSeq);
+				}
+				putRecord(entity, record, seq, entry, later);
+			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
 				kept = true;
 				if (uncertain(held)) retry = true;
