@@ -270,6 +270,7 @@ interface LocalGrant {
 	listen: Listener | undefined;
 	persist: PersistOptions | undefined;
 	signOut: (() => Promise<void>) | undefined;
+	confirm: (() => Promise<boolean>) | undefined;
 }
 
 const localOwners = new WeakMap<
@@ -1496,6 +1497,7 @@ export function createDataOwner(options: {
 	localOwners.set(owner, (account, signal, persist, accept, retire) => {
 		const register = () => {
 			if (signal.aborted) return;
+			const admitted = generation;
 			const members = (locals ??= new Set());
 			members.add(retire);
 			signal.addEventListener('abort', () => members.delete(retire), { once: true });
@@ -1504,6 +1506,14 @@ export function createDataOwner(options: {
 				listen,
 				persist: persist && persistOptions(persist, generation),
 				signOut: fence === 'explicit' ? undefined : signOut,
+				confirm: accountStore
+					? async () => {
+							const record = await accountStore.transact();
+							return (
+								record?.generation === admitted && record.account === account && !record.pending
+							);
+						}
+					: undefined,
 			});
 		};
 		if (!fence) return serving ? register() : retire();
@@ -1556,6 +1566,7 @@ export function createReplica(
 		...local
 	} = options;
 	let grant: LocalGrant | undefined;
+	let suspended: LocalGrant | undefined;
 	/** Undefined during verification, null for local use. A port still needs to accept us. */
 	let port: OwnerPort | null | undefined;
 	let waiting: Set<Offer | (() => void)> | undefined;
@@ -1682,7 +1693,7 @@ export function createReplica(
 				}
 			}
 		}
-		if (!waiting?.size) waiting = undefined;
+		if (!waiting?.size && (!suspended || ending)) waiting = undefined;
 		return failure;
 	}
 
@@ -1772,7 +1783,8 @@ export function createReplica(
 	let ending: 'dispose' | 'retire' | 'retry' | undefined;
 	let collect!: Parameters<PersistenceFactory>[0];
 	let inUse!: Parameters<PersistenceFactory>[1];
-	const ownPersistence = () => (own ??= createPersistence(grant!.persist!, collect, inUse));
+	const ownPersistence = () =>
+		(own ??= createPersistence((grant ?? suspended)!.persist!, collect, inUse));
 	// A skipped erase must not tell the caller that the durable copy is gone.
 	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
 	// Once this tab signs out, it asks the owner only to clear the account's cache.
@@ -2067,8 +2079,15 @@ export function createReplica(
 		if (accepted) served = new Promise((resolve) => (decide = resolve));
 		const ready = (active: LocalGrant) => {
 			if (ending) return;
-			grant = active;
-			if (!paused) accept();
+			// An admission read started before resume may already be stale.
+			if (active.confirm && freezes) {
+				suspended = active;
+				paused = frozen;
+				if (!frozen) void resumeLocal(active).catch(reportPendingError);
+			} else {
+				grant = active;
+				if (!paused) accept();
+			}
 			if (previous)
 				abandon(
 					(request, _, signal, preview) => transport(request, signal, preview),
@@ -2077,14 +2096,14 @@ export function createReplica(
 		};
 		const end = () => {
 			const done = retired();
-			return grant?.persist ? ownPersistence().clear() : done;
+			return (grant ?? suspended)?.persist ? ownPersistence().clear() : done;
 		};
 		const attach = (localOwner: DataOwner) => {
 			if (ending) return;
 			return localOwners.get(localOwner)!(account, inner.retired, local.persist, ready, end);
 		};
 		const failed = (error: unknown) => {
-			if (grant) throw error;
+			if (grant || suspended) throw error;
 			return retired();
 		};
 		try {
@@ -2161,6 +2180,16 @@ export function createReplica(
 	let stale = 0;
 	/** Between `freeze` and `resume`: an answer to what the tab asks then confirms nothing either. */
 	let frozen = false;
+	let freezes = 0;
+	async function resumeLocal(active: LocalGrant) {
+		const current = freezes;
+		const valid = await active.confirm!().catch(() => false);
+		if (ending || freezes !== current || suspended !== active) return;
+		if (!valid) return retired();
+		suspended = undefined;
+		grant = active;
+		accept();
+	}
 	const heartbeat = () => {
 		if (!port || store.retired) return;
 		if (unanswered >= 3) lost();
@@ -2179,6 +2208,14 @@ export function createReplica(
 			'freeze',
 			() => {
 				frozen = true;
+				freezes++;
+				if (grant?.confirm) {
+					suspended = grant;
+					grant = undefined;
+					waiting ??= new Set();
+					admission = 'pending';
+					served = new Promise((resolve) => (decide = resolve));
+				}
 				if (!port && !waiting) return;
 				if (waiting) paused = true;
 				inner.fence(true);
@@ -2193,6 +2230,7 @@ export function createReplica(
 				frozen = false;
 				if (paused) {
 					paused = false;
+					if (suspended) return void resumeLocal(suspended).catch(reportPendingError);
 					if (grant) return accept();
 				}
 				if (!port) return;

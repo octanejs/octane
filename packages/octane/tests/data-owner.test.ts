@@ -332,6 +332,98 @@ describe('octane/data owner and replicas', () => {
 			await bob.dispose();
 		});
 
+		it.each(['active', 'opening'])(
+			'rechecks the %s local grant on resume even if a peer notification has not arrived',
+			async (phase) => {
+				const server = createServer();
+				const storage = createMemoryFenceStorage();
+				const options = {
+					transport: server.transport,
+					fence: 'explicit' as const,
+					fenceStorage: storage,
+				};
+				const owner = createDataOwner({
+					...options,
+					fenceStorage: { ...storage, connect: (mode) => storage.connect(mode, () => {}) },
+				});
+				await owner.activate('alice');
+				const store = createReplica(null, {
+					contracts,
+					account: 'alice',
+					fallbackOwner: () => owner,
+				});
+				closers.push(() => void store.dispose());
+				const list = store.read(todos);
+				if (phase === 'active') await observed(list);
+				document.dispatchEvent(new Event('freeze'));
+				expect(list.getSnapshot().value).toBeUndefined();
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await landed();
+				const peer = createDataOwner(options);
+				// A new grant for the same account must also invalidate the queue.
+				await peer.activate(phase === 'active' ? 'bob' : 'alice');
+				document.dispatchEvent(new Event('resume'));
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+				expect(store.retired).toBe(true);
+				expect(writeCount(server.log)).toBe(0);
+			},
+		);
+
+		it('releases local work only after the latest resume verifies the grant', async () => {
+			const server = createServer();
+			const storage = createMemoryFenceStorage();
+			let delay: Promise<void> | undefined;
+			const owner = createDataOwner({
+				transport: server.transport,
+				fence: true,
+				fenceStorage: {
+					...storage,
+					connect(mode, notify) {
+						const connection = storage.connect(mode, notify);
+						return {
+							async transact(update) {
+								if (!update) await delay;
+								return connection.transact(update);
+							},
+						};
+					},
+				},
+			});
+			const store = createReplica(null, {
+				contracts,
+				account: 'alice',
+				fallbackOwner: () => owner,
+			});
+			closers.push(() => void store.dispose());
+			const list = store.read(todos);
+			await observed(list);
+			function resume() {
+				const reply = Promise.withResolvers<void>();
+				delay = reply.promise;
+				document.dispatchEvent(new Event('freeze'));
+				document.dispatchEvent(new Event('resume'));
+				return reply;
+			}
+			const first = resume();
+			const edit = store.write(setDone, { id: 'a', done: true });
+			const second = resume();
+			first.resolve();
+			await landed();
+			expect(list.getSnapshot().value).toBeUndefined();
+			expect(writeCount(server.log)).toBe(0);
+			second.resolve();
+			await edit;
+			expect(list.getSnapshot().value?.[0]?.done).toBe(true);
+			expect(writeCount(server.log)).toBe(1);
+
+			const failed = resume();
+			const rejected = store.write(setDone, { id: 'a', done: false }).catch((error) => error);
+			failed.reject(new Error('storage unavailable'));
+			expect(await rejected).toBeInstanceOf(DataRetiredError);
+			expect(store.retired).toBe(true);
+			expect(writeCount(server.log)).toBe(1);
+		});
+
 		it('stops the local queue when a transport starts another activation', async () => {
 			let switching: Promise<void> | undefined;
 			const server = createServer();

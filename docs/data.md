@@ -689,7 +689,10 @@ dependency that shows every edit at once is not built in.
   `namespace` for owners sharing a record and change it if generations reset.
   Octane includes it in cache partitions so old grants cannot reuse them.
 - A replica's reads show pending while its page is frozen. On `resume` it asks
-  the owner, and shows them again only once the account is confirmed.
+  the owner, and shows them again only once the account is confirmed. A
+  fenced local replica queues new work until a read of the fence confirms
+  the same account and generation. A changed grant or failed check retires
+  the replica.
 - A tab's `hello` carries its contract identity: each contract's kind and
   name, each contract's `version`, each read's output schema shape, whether
   each write has an output schema and its shape, and each feed's event schema
