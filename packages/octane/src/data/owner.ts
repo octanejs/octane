@@ -197,6 +197,8 @@ type ToReplica =
 			readonly t: 'reply';
 			readonly id: number;
 			readonly reply: DataReply;
+			/** The read key for a shared reload that may reach a tab after it paused. */
+			readonly reload?: string;
 			/**
 			 * When a read's request started, or the owner heard a write's reply: later than every
 			 * request started before it. An owner from an older build leaves it out.
@@ -1281,6 +1283,9 @@ export function createDataOwner(options: {
 					id,
 					reply,
 					at,
+					...(reply.ok && asking.after !== undefined && asking.waiting.length > 1
+						? { reload: cacheKey }
+						: {}),
 					kept: kept.get(cacheKey)?.has(at) === true,
 					validated: validated.has(reply),
 				});
@@ -2542,14 +2547,12 @@ export function createReplica(
 	 * it after a write that this one may lack.
 	 */
 	async function value(
-		name: string,
-		input: unknown,
+		entry: Entry | undefined,
 		raw: unknown,
 		requestedAt?: number,
 		validated?: boolean,
 	) {
 		const at = requestedAt ?? hostDateNow();
-		const entry: Entry | undefined = inner.wireEntry(entryKey(name, input));
 		if (!entry || store.retired) return;
 		const older = () =>
 			(entry.hasBase && at < readAt(entry)) ||
@@ -2563,8 +2566,7 @@ export function createReplica(
 			if (requestedAt === undefined) return;
 			// A joined request can predate delivery to this tab. A new request can
 			// start in the invalidation millisecond even when a local change ruled out joining.
-			const after = entry.abort && requestTimes.get(entry.abort.signal);
-			const earliest = Math.min(entry.invalidatedAt - 1, after ?? Infinity);
+			const earliest = Math.min(entry.invalidatedAt - 1, entry.reloadAfter ?? Infinity);
 			try {
 				await entry.inflight;
 			} catch {
@@ -2673,6 +2675,15 @@ export function createReplica(
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
 						if (message.validated) trust(message.reply);
 						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
+						if (message.reload !== undefined && message.reply.ok) {
+							const entry = inner.entries.get(message.reload);
+							if (entry?.reloadAfter !== undefined) {
+								// A pause in transit left no waiter. A pause during validation
+								// has no request left to cancel. Either way the peer value stands.
+								if (!pending) void value(entry, message.reply.value, message.at, message.validated);
+								else if (entry.abort?.signal === pending.signal) entry.abort = null;
+							}
+						}
 						pending?.resolve(message.reply);
 					} else pending?.reject(message.error);
 					break;
@@ -2695,7 +2706,12 @@ export function createReplica(
 					break;
 				case 'value':
 					if (message.kept) ownerKept(message.value, message.at!);
-					void value(message.name, message.input, message.value, message.at, message.validated);
+					void value(
+						inner.wireEntry(entryKey(message.name, message.input)),
+						message.value,
+						message.at,
+						message.validated,
+					);
 					break;
 				case 'offer':
 					void offered(message);

@@ -1926,7 +1926,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			// Entity edits can leave the original request date intact. Local publishes
 			// and independent invalidations have no owner date. No pending request
 			// is safe in those cases, even if the replica forgot asking for this key.
-			const pending = entry.abort && requestTimes.get(entry.abort.signal);
+			const pending = entry.inflight && entry.reloadAfter;
 			if (
 				entry.read.entities ||
 				!entry.hasBase ||

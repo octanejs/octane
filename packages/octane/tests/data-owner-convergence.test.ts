@@ -140,14 +140,18 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output) {
 		await vi.waitFor(() => expect(snapshots().every((s) => s.refreshing)).toBe(true));
 		await Promise.all(stores.map((s) => s.prefetch(marker, undefined)));
 	};
-	/** Let the first tab start reloading before the second hears of the change. */
-	const delaySecond = async (cause: string) => {
+	const holdSecond = () => {
 		const resume = Promise.withResolvers<void>();
 		delayed = resume.promise;
+		return resume.resolve;
+	};
+	/** Let the first tab start reloading before the second hears of the change. */
+	const delaySecond = async (cause: string) => {
+		const resume = holdSecond();
 		if (cause === 'feed event') change.resolve();
 		else await stores[0]!.write(update, 1);
 		await vi.waitFor(() => expect(requests).toHaveLength(2));
-		return resume.resolve;
+		return resume;
 	};
 	return {
 		stores,
@@ -164,6 +168,7 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output) {
 		dispose,
 		reloading,
 		delaySecond,
+		holdSecond,
 		stopFirstFeed: stops[0]!,
 		stopLastRead: stops.at(-1)!,
 	};
@@ -196,18 +201,24 @@ it('sends each tab one reply when a burst of feed events rejoins the same reload
 	}
 });
 
-it('keeps a read forgotten while validating a peer value after a failed reload', async () => {
+function holdValidation(target: number) {
 	const release = Promise.withResolvers<void>();
 	const validating = vi.fn(() => release.promise);
-	const env = await setup(2, 60_000, {
+	const itemOutput: typeof output = {
 		'~standard': {
 			...output['~standard'],
 			validate: async (value) => {
-				if (value === 2) await validating();
+				if (value === target) await validating();
 				return output['~standard'].validate(value);
 			},
 		},
-	});
+	};
+	return { itemOutput, release, validating };
+}
+
+it('keeps a read forgotten while validating a peer value after a failed reload', async () => {
+	const { itemOutput, release, validating } = holdValidation(2);
+	const env = await setup(2, 60_000, itemOutput);
 	try {
 		env.change.resolve();
 		await env.reloading();
@@ -294,6 +305,33 @@ it.each(['feed event', 'confirmed write'])(
 		}
 	},
 );
+
+it.each([
+	{ cause: 'feed event', pause: 'in transit' },
+	{ cause: 'confirmed write', pause: 'in transit' },
+	{ cause: 'feed event', pause: 'validating' },
+	{ cause: 'confirmed write', pause: 'validating' },
+])('keeps a shared $cause reply when a reader pauses while $pause', async ({ cause, pause }) => {
+	const { itemOutput, release, validating } = holdValidation(42);
+	const env = await setup(2, 60_000, pause === 'in transit' ? output : itemOutput);
+	try {
+		if (cause === 'feed event') env.change.resolve();
+		else await env.stores[0]!.write(update, 1);
+		await env.reloading();
+		expect(env.requests).toHaveLength(2);
+		env.stops.push(env.reads[1]!.subscribe(() => {}, { fetch: false }));
+		const resume = pause === 'in transit' ? env.holdSecond() : release.resolve;
+		env.requests[1]!.resolve({ ok: true, value: 42 });
+		if (pause === 'in transit') await vi.waitFor(() => expect(env.snapshots()[0]!.value).toBe(42));
+		else await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(2));
+		env.stopLastRead();
+		resume();
+		await env.converged(42);
+	} finally {
+		release.resolve();
+		await env.dispose();
+	}
+});
 
 it.each(['feed event', 'confirmed write'])(
 	'shows a paused reader the shared result after a late %s',
