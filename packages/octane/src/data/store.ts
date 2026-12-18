@@ -2648,6 +2648,8 @@ export function createStore(
 			}
 			const entry = entryFor(read, input);
 			const attempt = supersede(entry);
+			// An invalidation can interrupt validation before the new value gets its date.
+			entry.peerSince = hostDateNow() + 1;
 			// Taken now, as a load does: a write confirmed while this validates is newer.
 			const startedSeq = ++sequence;
 			const current = () => !retired && entry.attempt === attempt;

@@ -549,6 +549,39 @@ it.each(['empty', 'seeded'])(
 	},
 );
 
+it('keeps a paused read stale when a late change interrupts a newer publish', async () => {
+	const { itemOutput, release, validating } = holdValidation(99);
+	const env = await setup(3, 60_000, itemOutput);
+	const start = Date.now();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+	try {
+		const reader = env.stores[2]!;
+		env.stops.push(env.reads[2]!.subscribe(() => {}, { fetch: false }));
+		env.stopLastRead();
+		const paused = env.holdDelivery(2);
+		env.change.resolve();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+		now.mockReturnValue(start + 5);
+		const published = reader.publish(env.item, undefined, 99);
+		await vi.waitFor(() => expect(validating).toHaveBeenCalledOnce());
+		paused();
+		await reader.read(marker).refresh();
+		release.resolve();
+		await published;
+		await env.answer(1);
+		await reader.read(marker).refresh();
+		expect(env.snapshots()[2]).toMatchObject({ value: 0, stale: true });
+		env.stops.push(env.reads[2]!.subscribe(() => {}));
+		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+		env.requests[2]!.resolve({ ok: true, value: 99 });
+		await env.converged(99);
+	} finally {
+		release.resolve();
+		now.mockRestore();
+		await env.dispose();
+	}
+});
+
 it.each([
 	['invalidate', 'before'],
 	['publish', 'before'],
