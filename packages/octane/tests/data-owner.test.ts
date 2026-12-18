@@ -5733,6 +5733,45 @@ describe('octane/data owners across builds and crashes', () => {
 		expect(server.log).toEqual(['list', 'list']);
 	});
 
+	it('takes the first peer write after a worker restart in a paused view', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const server = createServer();
+		let owner = createDataOwner({ transport: server.transport });
+		const ports: MessagePort[] = [];
+		vi.stubGlobal(
+			'SharedWorker',
+			class extends EventTarget {
+				port: MessagePort;
+				constructor() {
+					super();
+					const { port1, port2 } = new MessageChannel();
+					ports.push(port1);
+					owner.connect(port1);
+					this.port = port2;
+					closers.push(() => (port1.close(), port2.close()));
+				}
+			},
+		);
+		const reader = createReplica(sharedOwner('ada'), replicaOptions);
+		const page = reader.read({ ...todoPages, fresh: 60_000 }, undefined);
+		closers.push(
+			() => void reader.dispose(),
+			page.subscribe(() => {}, { fetch: false }),
+		);
+		await page.refresh();
+		ports[0]!.close();
+		owner = createDataOwner({ transport: server.transport });
+		await vi.advanceTimersByTimeAsync(20_000);
+		await vi.waitFor(() => expect(ports).toHaveLength(2));
+
+		const writer = createReplica(sharedOwner('ada'), replicaOptions);
+		closers.push(() => void writer.dispose());
+		// Only the confirmed record includes this change.
+		server.rows[0]!.done = true;
+		await writer.write(renameTodo, { id: 'a', title: 'New' });
+		await vi.waitFor(() => expect(page.getSnapshot().value).toEqual(server.rows));
+	});
+
 	it('reconnects to a new owner when the worker stops answering, without sending a write twice', async () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		const server = createServer();

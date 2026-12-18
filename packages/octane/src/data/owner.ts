@@ -1169,7 +1169,9 @@ export function createDataOwner(options: {
 		if (payload.kind === 'write') {
 			// Posting to a port can retire the grant, even before the transport starts.
 			const op = payload.operationId!;
-			others(from, { t: 'write', op, name: payload.name, raw: payload.input, after: lastStart });
+			// A restarted owner may receive a write before any read. Date it after the old reads.
+			const after = lastStart || tick();
+			others(from, { t: 'write', op, name: payload.name, raw: payload.input, after });
 			if (serving !== grant) return;
 			transport(payload, new AbortController().signal).then(
 				async (raw) => {
