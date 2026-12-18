@@ -1,2 +1,3 @@
 export { useElementSize } from './dom/element-size.tsrx';
 export { useIntersectionRatio } from './dom/intersection-ratio.tsrx';
+export { useDocumentVisibility } from './dom/document-visibility.tsrx';

@@ -1,9 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mount, nextPaint } from '../_helpers';
 import { DebouncedValues } from '../_fixtures/debounced-value.tsrx';
+import { DocumentVisibility } from '../_fixtures/document-visibility.tsrx';
 import { CounterWithOmittedOptions, FetchHooks, StateHooks } from '../_fixtures/state-hooks.tsrx';
 
 describe('@octanejs/mantine-hooks state hooks', () => {
+	it('matches octane/dom visibility after mounting hidden and switching tabs', async ({
+		onTestFinished,
+	}) => {
+		const state = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+		onTestFinished(() => state.mockRestore());
+		const result = mount(DocumentVisibility, {});
+		onTestFinished(result.unmount);
+		await nextPaint();
+		expect(result.find('output').textContent).toBe('hidden:hidden');
+		for (const next of ['visible', 'hidden'] as const) {
+			state.mockReturnValue(next);
+			document.dispatchEvent(new Event('visibilitychange'));
+			await nextPaint();
+			expect(result.find('output').textContent).toBe(`${next}:${next}`);
+		}
+	});
+
 	it('matches Octane trailing values while keeping Mantine leading and controls independent', async ({
 		onTestFinished,
 	}) => {
