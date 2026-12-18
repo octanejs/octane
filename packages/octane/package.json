@@ -100,6 +100,7 @@
     "./hydration/streamed-signals": "./src/hydration/streamed-signals.ts",
     "./hydration/independent-strategies": "./src/hydration/independent-strategies.ts",
     "./behavior": "./src/behavior-root.ts",
+    "./dom": "./src/dom.ts",
     "./dom-bindings": "./src/dom-bindings.ts",
     "./dom-binding-program": "./src/dom-binding-program.ts",
     "./dom-binding-island": "./src/dom-binding-island.ts",
@@ -270,6 +271,11 @@
         "types": "./dist/behavior-root.d.ts",
         "node": "./dist/node/behavior-root.js",
         "default": "./dist/behavior-root.js"
+      },
+      "./dom": {
+        "types": "./dist/dom.d.ts",
+        "node": "./dist/node/dom.js",
+        "default": "./dist/dom.js"
       },
       "./dom-bindings": {
         "types": "./dist/dom-bindings.d.ts",
