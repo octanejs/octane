@@ -367,9 +367,7 @@ function componentShape(node, state) {
 		return { node, fn: declaration, name: declaration.id?.name, exportKind };
 	}
 	const item =
-		declaration?.type === 'VariableDeclaration' && declaration.declarations.length === 1
-			? declaration.declarations[0]
-			: undefined;
+		declaration?.type === 'VariableDeclaration' ? declaration.declarations[0] : undefined;
 	if (exportKind !== 'default' && item?.id.type !== 'Identifier') return null;
 	const initializer = item ? item.init : declaration;
 	const value = unwrap(initializer);
@@ -384,6 +382,25 @@ function componentShape(node, state) {
 	if (fn?.type !== 'FunctionExpression' && fn?.type !== 'ArrowFunctionExpression') return null;
 	// A default memo's inner name belongs to the function, never the module.
 	return { node, fn, name: item?.id.name, exportKind, binding: item?.id, initializer, memo };
+}
+
+// Any module-scope declarator can be a component, which is emitted as its own
+// `const`. One statement per declarator lets every pass apply the same rules;
+// the bindings and their order are unchanged.
+function splitDeclarators(ast) {
+	const body = ast.body.flatMap((node) => {
+		const declaration = node.type === 'ExportNamedDeclaration' ? node.declaration : node;
+		if (declaration?.type !== 'VariableDeclaration' || declaration.declarations.length < 2) {
+			return [node];
+		}
+		return declaration.declarations.map((declarator, index) => {
+			// The statement's leading comments document only its first declarator.
+			const comments = index === 0 ? null : { leadingComments: undefined };
+			const split = { ...declaration, ...comments, declarations: [declarator] };
+			return declaration === node ? split : { ...node, ...comments, declaration: split };
+		});
+	});
+	return body.length === ast.body.length ? ast : { ...ast, body };
 }
 
 function collectComponents(ast, state) {
@@ -1828,7 +1845,7 @@ export function compileValdi(
 	) {
 		throw new TypeError('Octane Valdi compiler requires a resolved Valdi renderer.');
 	}
-	const ast = parsedAst ?? parseModule(source, filename);
+	const ast = splitDeclarators(parsedAst ?? parseModule(source, filename));
 	const state = {
 		filename,
 		output: options.output,

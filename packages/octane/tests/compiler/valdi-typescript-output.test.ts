@@ -660,8 +660,10 @@ export function Scene(props: { value: number }) @{
 				Props: '/** @Component */\n/** @ViewModel */',
 				Context: '/** @Context */',
 				Scene: '/** @Component */',
+				size: '/** The badge size. */',
+				Badge: '',
 			};
-			const source = `${comments.Model}\nexport interface Model { label: string }\n${comments.Props}\nexport interface Props { model: Model }\n${comments.Context}\nexport class Context { constructor(public readonly name: string) {} }\n${comments.Scene}\nexport function Scene(props: Props) @{ <label value={props.model.label} /> }`;
+			const source = `${comments.Model}\nexport interface Model { label: string }\n${comments.Props}\nexport interface Props { model: Model }\n${comments.Context}\nexport class Context { constructor(public readonly name: string) {} }\n${comments.Scene}\nexport function Scene(props: Props) @{ <label value={props.model.label} /> }\n${comments.size}\nexport const size = 2, Badge = (props: Props) => <badge value={props.model.label} />;`;
 			const result = compile(source, '/src/Scene.tsrx', { renderer, hmr: false, output: 'ts' });
 			const parsed = ts.createSourceFile('scene.ts', result.code, ts.ScriptTarget.Latest, true);
 			for (const [name, expected] of Object.entries(comments)) {

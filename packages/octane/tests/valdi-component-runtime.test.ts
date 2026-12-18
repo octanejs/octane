@@ -202,6 +202,25 @@ describe.each([false, true])('Valdi component runtime in dev=%s', (dev) => {
 		expect(render(module['registry'].Empty, {})).toEqual([]);
 	});
 
+	it('registers every component declarator of a multi-declarator statement', () => {
+		const { module, render } = fixture(
+			`import { memo } from 'octane';
+			 export const count = 2, Label = (props) => <label value={props.value} />, Badge = memo(() => <badge />);
+			 const prefix = 'n', Local = (props) => <icon value={prefix + props.n} />;
+			 export function Scene() @{ <frame><Local n={count} /><Badge /></frame> }`,
+			dev,
+		);
+		expect(module['count']).toBe(2);
+		expect(render(module['Label'], { value: 'export' })).toMatchObject([
+			{ tag: 'label', props: { value: 'export' } },
+		]);
+		expect(render(module['Badge'], {})[0].tag).toBe('badge');
+		expect(render(module['Scene'], {})[0].children).toMatchObject([
+			{ tag: 'icon', props: { value: 'n2' } },
+			{ tag: 'badge' },
+		]);
+	});
+
 	it('resolves a computed identifier in its lexical scope', () => {
 		const { module, render } = fixture(
 			`function row() { return 'kept'; }
