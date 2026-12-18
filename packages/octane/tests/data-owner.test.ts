@@ -4695,6 +4695,7 @@ describe('octane/data owners across builds and crashes', () => {
 		const list = store.read(todos, undefined);
 		await observed(list);
 
+		const signal = store.retirementSignal;
 		// The worker stops answering, with a reload and a write in flight.
 		workers[0]!.hang = true;
 		const reload = list.refresh();
@@ -4705,6 +4706,7 @@ describe('octane/data owners across builds and crashes', () => {
 
 		await vi.waitFor(() => expect(workers).toHaveLength(2));
 		await reload;
+		expect(signal.aborted).toBe(false);
 		expect(list.getSnapshot().status).toBe('ready');
 		// The write may have reached the server before the crash, so it is uncertain, never resent.
 		expect(await write).toBeInstanceOf(DataUncertainError);
@@ -5094,10 +5096,15 @@ describe('octane/data in a SharedWorker', () => {
 				fallbackOwner,
 			});
 			closers.push(() => void store.dispose());
+			const signal = store.retirementSignal;
+			const onRetire = vi.fn();
+			signal.addEventListener('abort', onRetire);
 			const loading = store.read(todos).refresh();
 			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
 			await Promise.resolve();
 			await clock.advance(20_000);
+			expect(signal.aborted).toBe(account !== 'ada');
+			expect(onRetire).toHaveBeenCalledTimes(account === 'ada' ? 0 : 1);
 			await loading;
 			expect(store.retired).toBe(account !== 'ada');
 			expect(fallbackOwner).toHaveBeenCalledTimes(confirmed ? 1 : 0);

@@ -173,6 +173,8 @@ export class DataRetiredError extends Error {
 
 export interface DataStore {
 	readonly retired: boolean;
+	/** Aborts once when this store becomes retired, including on disposal. */
+	readonly retirementSignal: AbortSignal;
 	/** A read with no input; a view with no parameters shows its default window. */
 	read<O>(read: Read<void, O>): ReadHandle<O>;
 	read<R>(view: View<void, any, R>): ReadHandle<R[]>;
@@ -2502,6 +2504,9 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	const store: DataStore = {
 		get retired() {
 			return retired;
+		},
+		get retirementSignal() {
+			return retiring.signal;
 		},
 		read(read: Read<any, any>, input?: unknown) {
 			return retired ? RETIRED_HANDLE : entryFor(read, input).handle;

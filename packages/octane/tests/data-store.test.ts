@@ -38,6 +38,21 @@ async function observe<T>(handle: { getSnapshot(): { value: T | undefined }; sub
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('octane/data store', () => {
+	it.each(['retire', 'dispose'] as const)('signals retirement once when %s starts', async (end) => {
+		const store = createDataStore({ transport: createServer().transport });
+		const signal = store.retirementSignal;
+		const notifications: boolean[] = [];
+		signal.addEventListener('abort', () => notifications.push(store.retired));
+
+		const cleanup = store[end]();
+		expect(notifications).toEqual([true]);
+		expect(store.retirementSignal).toBe(signal);
+		expect(signal.aborted).toBe(true);
+		await cleanup;
+		await store.retire();
+		expect(notifications).toEqual([true]);
+	});
+
 	it('lets a paused reader follow a live reader without keeping its fetches active', async () => {
 		const server = createServer();
 		const store = createDataStore({ transport: server.transport });
