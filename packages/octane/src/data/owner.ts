@@ -298,6 +298,8 @@ interface Asking {
 	readonly cacheKey: string;
 	/** When it started. */
 	readonly at: number;
+	/** A reload can only join another reload for the same owner change. */
+	readonly after: number | undefined;
 	/** Each replica still waiting on it, with the ID it asked under. */
 	waiting: Array<{ port: OwnerPort; id: number; active: boolean }>;
 	/** Whether a tab that asked saves the read's value. */
@@ -1118,7 +1120,10 @@ export function createDataOwner(options: {
 	function sharedRead(key: string, { receipt, fresh, after }: Extract<ToOwner, { t: 'request' }>) {
 		if (receipt) return receipts.get(key);
 		const pending = reading.get(key);
-		if (after !== undefined) return pending && asked.get(pending)!.at > after ? pending : undefined;
+		if (after !== undefined && pending) {
+			const asking = asked.get(pending)!;
+			return asking.after === after && asking.at > after ? pending : undefined;
+		}
 		return fresh ? undefined : pending;
 	}
 
@@ -1159,6 +1164,7 @@ export function createDataOwner(options: {
 			const asking: Asking = {
 				cacheKey,
 				at,
+				after: message.after,
 				waiting: [],
 				keep: false,
 				abort: new AbortController(),

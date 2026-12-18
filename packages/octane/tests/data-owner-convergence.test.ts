@@ -265,6 +265,37 @@ it.each([
 );
 
 it.each(['feed event', 'confirmed write'])(
+	'does not keep an independent refresh alive for a late %s',
+	async (cause) => {
+		const env = await setup();
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			const resume = await env.delaySecond(cause);
+			const first = env.stores[0]!;
+			const fresh = env.reads[0]!.refresh();
+			now.mockReturnValue(start + 1);
+			await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+			resume();
+			await env.reloading();
+			await first.publish(env.item, undefined, 99);
+			await fresh;
+			await first.read(marker).refresh();
+			// The discarded refresh responds anyway. Its old value must not come back via the peer.
+			env.requests[2]!.resolve({ ok: true, value: 2 });
+			await first.read(marker).refresh();
+			expect(env.snapshots()[0]!.value).toBe(99);
+			expect(env.requests).toHaveLength(4);
+			env.requests[3]!.resolve({ ok: true, value: 99 });
+			await env.converged(99);
+		} finally {
+			now.mockRestore();
+			await env.dispose();
+		}
+	},
+);
+
+it.each(['feed event', 'confirmed write'])(
 	'shows a paused reader the shared result after a late %s',
 	async (cause) => {
 		const env = await setup();
