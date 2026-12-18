@@ -8,12 +8,13 @@ import { launchBrowser } from '../../../../../test-utils/playwright-browser.js';
 import { compile } from '../../../src/compiler/index.js';
 import type * as Runtime from '../../../src/index.js';
 import type { Deferred, EffectResize } from './effect-resize.tsrx';
-import type { Measured, MeasuredSibling, SnapshotResize } from './measurement.tsrx';
+import type { Measured, MeasuredSibling, Observed, SnapshotResize } from './measurement.tsrx';
 
 declare global {
 	interface Window {
 		OctaneLayoutSnapshot: Pick<typeof Runtime, 'createRoot' | 'createElement' | 'flushSync'> & {
 			Measured: typeof Measured;
+			Observed: typeof Observed;
 			Deferred: typeof Deferred;
 			EffectResize: typeof EffectResize;
 			MeasuredSibling: typeof MeasuredSibling;
@@ -36,7 +37,7 @@ async function bundle(mode: Mode): Promise<string> {
 		stdin: {
 			contents: `
 				export { createRoot, createElement, flushSync } from 'octane';
-				export { Measured, MeasuredSibling, SnapshotResize } from ${JSON.stringify(fixture)};
+				export { Measured, MeasuredSibling, Observed, SnapshotResize } from ${JSON.stringify(fixture)};
 				export { Deferred, EffectResize } from ${JSON.stringify(effectResize)};
 			`,
 			resolveDir: packageRoot,
@@ -171,6 +172,27 @@ function runSiblingScenario(page: Page, write: LayoutWrite): Promise<Observation
 
 describe.sequential('layout snapshots in Chromium at the next rendering opportunity', () => {
 	for (const mode of ['production', 'development'] as const) {
+		it(`follows logical box sizes between renders in Strong ${mode}`, async () => {
+			const { page, errors } = await openPage(mode);
+			try {
+				await page.evaluate(() => {
+					const { createRoot, Observed } = window.OctaneLayoutSnapshot;
+					createRoot(document.getElementById('root')!).render(Observed, {});
+					document.querySelector<HTMLElement>('section div')!.style.cssText =
+						'writing-mode:vertical-rl;width:90.5px;height:50px;padding:4px;border:1px solid';
+				});
+				const sizes = () => page.textContent('output');
+				await expect.poll(sizes).toBe('60:100.5 / 50:90.5');
+				await page.locator('section div').evaluate((el) => {
+					el.style.padding = '6px';
+				});
+				await expect.poll(sizes).toBe('64:104.5 / 50:90.5');
+				expect(errors).toEqual([]);
+			} finally {
+				await page.close();
+			}
+		});
+
 		for (const write of ['effect', 'cascade', 'snapshot'] as const) {
 			it(`publishes settled sibling geometry after ${write} writes in ${mode}`, async () => {
 				const { page, errors } = await openPage(mode);

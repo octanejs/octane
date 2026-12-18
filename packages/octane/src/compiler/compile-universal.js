@@ -405,6 +405,8 @@ const THREE_BUILTIN_CONSTRUCTORS = new Set([
 
 const UNIVERSAL_RUNTIME_IMPORTS = new Set([
 	'Activity',
+	'cache',
+	'cacheSignal',
 	'Children',
 	'descriptorChildren',
 	'createContext',

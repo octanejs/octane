@@ -2037,9 +2037,12 @@ an update. Suspense and hidden Activity boundaries keep entries for retries
 until the content becomes visible. The compiler still memoizes ordinary
 promise creations feeding `use()` independently.
 
-Universal renderers such as Ink and OpenTUI have their own render state.
-Calling an Octane client wrapper there behaves like calling it outside a DOM
-render. Without `window`, each call runs the wrapped function.
+Universal renderers such as Ink and OpenTUI share results within a render,
+across its Suspense retries and between roots in a Universal transition. In
+a browser, a transition preload can serve both DOM and Universal roots.
+Universal retries replay the whole root. A new reader outside a pending
+boundary in that root can reuse the same result until the boundary reveals.
+Without `window`, calls outside a render or Universal transition run uncached.
 
 ## Server `cache(fn)`
 
