@@ -1629,6 +1629,8 @@ export function createReplica(
 	 * still held unchanged when it is saved is not sent back.
 	 */
 	let kept = new WeakMap<object, number>();
+	// Deferred responses share an attempt guard; applying one advances it for the others.
+	let deferredAttempts: WeakMap<Promise<void>, { attempt: number }> | undefined;
 	const ownerKept = (value: unknown, at: number) => {
 		if (typeof value === 'object' && value !== null) kept.set(value, at);
 	};
@@ -2423,15 +2425,26 @@ export function createReplica(
 		const older = () => (entry!.hasBase && at < readAt(entry!)) || at < entry!.invalidatedAt;
 		if (!entry || store.retired) return;
 		const source = port;
+		let deferred: { attempt: number } | undefined;
 		if (entry.inflight) {
 			// A background reload after invalidation may land older than this value.
 			// Explicit refresh callers still receive the result of their own request.
-			if (requestedAt === undefined || !entry.invalidatedAt || entry.wanted === entry.inflight)
+			if (
+				requestedAt === undefined ||
+				!entry.invalidatedAt ||
+				entry.explicitRefresh === entry.inflight
+			)
 				return;
 			const invalidatedAt = entry.invalidatedAt;
-			const attempt = entry.attempt;
+			const flight = entry.inflight;
+			deferredAttempts ??= new WeakMap();
+			deferred = deferredAttempts.get(flight);
+			if (!deferred) {
+				deferred = { attempt: entry.attempt };
+				deferredAttempts.set(flight, deferred);
+			}
 			try {
-				await entry.inflight;
+				await flight;
 			} catch {
 				return;
 			}
@@ -2442,7 +2455,7 @@ export function createReplica(
 				!current ||
 				current.inflight ||
 				current !== entry ||
-				entry.attempt !== attempt ||
+				entry.attempt !== deferred.attempt ||
 				entry.invalidatedAt !== 0
 			)
 				return;
@@ -2465,12 +2478,14 @@ export function createReplica(
 			store.retired ||
 			entry.inflight ||
 			inner.entries.get(entry.key) !== entry ||
+			(deferred && entry.attempt !== deferred.attempt) ||
 			older()
 		)
 			return;
 		if (outdated(entry, parsed, at)) return;
 		const reload = new Set<Entry>();
 		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
+		if (deferred) deferred.attempt = entry.attempt;
 		inner.finish(reload, [entry], entry.names);
 	}
 

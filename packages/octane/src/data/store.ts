@@ -449,6 +449,8 @@ export interface Entry {
 	preview: { readonly value: unknown } | null;
 	/** The load a `prefetch` or a `refresh` waits on, which a read that cancels then leaves running. */
 	wanted: Promise<void> | null;
+	/** An explicit refresh, distinct from callers joining a background load. */
+	explicitRefresh: Promise<void> | null;
 	snapshot: ReadSnapshot<any> | null;
 	/** A view entry's span; null for a read and for a view with no value. */
 	span: Span | null;
@@ -1053,7 +1055,10 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			// A load, restore or publish in flight is demand: retention restarts when it lands.
 			clearHostTimeout(entry.keepTimer);
 			entry.keepTimer = undefined;
-		} else inflight.delete(entry);
+		} else {
+			entry.explicitRefresh = null;
+			inflight.delete(entry);
+		}
 	}
 
 	/** Delete a record a confirmed write removed; views that counted it above their span reload. */
@@ -1729,6 +1734,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			if (retired || entry.inflight !== flight) return;
 			entry.storage = 'checked';
 			const pinned = entry.wanted === done;
+			const explicit = entry.explicitRefresh === done;
 			const dropped = unwanted(entry);
 			fly(entry, null);
 			commitReached([entry]);
@@ -1737,6 +1743,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				const loading = load(entry);
 				// A caller that waited on the restore waits on the load it led to.
 				if (pinned) entry.wanted = loading;
+				if (explicit) entry.explicitRefresh = loading;
 				return loading;
 			}
 			if (hasDemand(entry) && isStale(entry)) void load(entry);
@@ -2007,13 +2014,14 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				refresh() {
 					if (retired) return NEVER;
 					const current = entryFor(read, input);
-					if (current.startup && current.inflight) return (current.wanted = current.inflight);
+					if (current.startup && current.inflight)
+						return (current.explicitRefresh = current.wanted = current.inflight);
 					if (!current.startup && typeof current.storage === 'object') {
 						current.stale = true;
-						return (current.wanted = load(current, true));
+						return (current.explicitRefresh = current.wanted = load(current, true));
 					}
 					invalidateEntry(current);
-					return (current.wanted = load(current));
+					return (current.explicitRefresh = current.wanted = load(current));
 				},
 			},
 			tags: tagsFor(read.tags, input),
@@ -2034,6 +2042,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			expireTimer: undefined,
 			preview: null,
 			wanted: null,
+			explicitRefresh: null,
 			snapshot: null,
 			span: null,
 			storage: 'unchecked',

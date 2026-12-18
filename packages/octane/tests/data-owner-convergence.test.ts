@@ -18,9 +18,15 @@ const output: StandardSchema<unknown, number> = {
 	},
 };
 
-it.each([{ order: [1, 2] }, { order: [2, 1] }])(
-	'converges after invalidation regardless of reply order $order',
-	async ({ order }) => {
+it.each([
+	{ order: [1, 2], joining: false, extraRefresh: false },
+	{ order: [2, 1], joining: false, extraRefresh: false },
+	{ order: [2, 3, 1], joining: false, extraRefresh: false },
+	{ order: [2, 1], joining: true, extraRefresh: false },
+	{ order: [2, 1], joining: false, extraRefresh: true },
+])(
+	'converges after invalidation regardless of reply order $order (joining=$joining, extra=$extraRefresh)',
+	async ({ order, joining, extraRefresh }) => {
 		const item = read({ name: 'item', output, tags: ['item'], fresh: 60_000, persist: false });
 		const changes = feed({
 			name: 'changes',
@@ -48,7 +54,7 @@ it.each([{ order: [1, 2] }, { order: [2, 1] }])(
 					);
 			},
 		});
-		const channels = [new MessageChannel(), new MessageChannel()];
+		const channels = order.map(() => new MessageChannel());
 		const fail = () => {
 			throw Error('Unexpected fallback');
 		};
@@ -61,7 +67,7 @@ it.each([{ order: [1, 2] }, { order: [2, 1] }])(
 			const feeds = stores.map((s) => listen(s, changes));
 			for (const f of feeds) stops.push(f.subscribe(() => {}));
 			await vi.waitFor(() =>
-				expect(feeds.map((f) => f.getSnapshot().status)).toEqual(['live', 'live']),
+				expect(feeds.map((f) => f.getSnapshot().status)).toEqual(order.map(() => 'live')),
 			);
 			const reads = stores.map((s) => s.read(item));
 			for (const r of reads) stops.push(r.subscribe(() => {}));
@@ -69,28 +75,38 @@ it.each([{ order: [1, 2] }, { order: [2, 1] }])(
 			await vi.waitFor(() => expect(requests).toHaveLength(1));
 			requests[0]!.resolve({ ok: true, value: 0 });
 			await vi.waitFor(() =>
-				expect(snapshots().map((s) => [s.value, s.refreshing])).toEqual([
-					[0, false],
-					[0, false],
-				]),
+				expect(snapshots().map((s) => [s.value, s.refreshing])).toEqual(
+					order.map(() => [0, false]),
+				),
 			);
 			change.resolve();
-			await vi.waitFor(() => expect(requests).toHaveLength(3));
+			await vi.waitFor(() => expect(requests).toHaveLength(order.length + 1));
+			const joined = joining ? stores.map((s) => s.prefetch(item, undefined)) : [];
 			for (const i of order) {
 				requests[i]!.resolve({ ok: true, value: i });
-				if (i === order[0])
+				if (i !== order.at(-1)) {
 					await vi.waitFor(() =>
 						expect(snapshots().some((s) => s.value === i && !s.refreshing)).toBe(true),
 					);
+					if (extraRefresh) {
+						const current = reads.find((r) => r.getSnapshot().value === i)!;
+						const refreshed = current.refresh();
+						await vi.waitFor(() => expect(requests).toHaveLength(4));
+						requests[3]!.resolve({ ok: true, value: 3 });
+						await refreshed;
+						// Allow the shared value to reach the replica whose reload remains pending.
+						await new Promise((resolve) => setTimeout(resolve, 20));
+					}
+				}
 			}
 			await vi.waitFor(() =>
-				expect(snapshots().map((s) => [s.value, s.stale, s.refreshing])).toEqual([
-					[2, false, false],
-					[2, false, false],
-				]),
+				expect(snapshots().map((s) => [s.value, s.stale, s.refreshing])).toEqual(
+					order.map(() => [order.length + (extraRefresh ? 1 : 0), false, false]),
+				),
 			);
+			await Promise.all(joined);
 			await Promise.all(stores.map((s) => s.prefetch(item, undefined)));
-			expect(requests).toHaveLength(3);
+			expect(requests).toHaveLength(order.length + 1 + (extraRefresh ? 1 : 0));
 		} finally {
 			for (const stop of stops) stop();
 			await Promise.all(stores.map((s) => s.dispose()));
