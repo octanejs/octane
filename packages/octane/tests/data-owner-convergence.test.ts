@@ -340,7 +340,33 @@ it.each([
 	}
 });
 
-it.each(['newer peer value', 'validation failure'])(
+it.each(['in transit', 'validating'])(
+	'does not revive an unshared reload cancelled while %s',
+	async (pause) => {
+		const { itemOutput, release, validating } = holdValidation(42);
+		const env = await setup(2, 60_000, pause === 'validating' ? itemOutput : output);
+		try {
+			env.stopFirstFeed();
+			env.change.resolve();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+			env.stops.push(env.reads[1]!.subscribe(() => {}, { fetch: false }));
+			const resume = pause === 'validating' ? release.resolve : env.holdSecond();
+			env.requests[1]!.resolve({ ok: true, value: 42 });
+			if (pause === 'validating')
+				await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(2));
+			else await vi.waitFor(() => expect(env.snapshots()[0]!.value).toBe(42));
+			env.stopLastRead();
+			resume();
+			await env.stores[1]!.read(marker).refresh();
+			expect(env.snapshots()[1]).toMatchObject({ value: 0, stale: true, refreshing: false });
+		} finally {
+			release.resolve();
+			await env.dispose();
+		}
+	},
+);
+
+it.each(['newer value before pause', 'newer value after pause', 'validation failure'])(
 	'lets a paused reader stop waiting for validation: %s',
 	async (outcome) => {
 		const { itemOutput, release, validating } = holdValidation(42);
@@ -348,24 +374,32 @@ it.each(['newer peer value', 'validation failure'])(
 		try {
 			env.change.resolve();
 			await env.reloading();
-			env.stops.push(env.reads[1]!.subscribe(() => {}, { fetch: false }));
+			const shown: unknown[] = [];
+			env.stops.push(
+				env.reads[1]!.subscribe(() => shown.push(env.snapshots()[1]!.value), { fetch: false }),
+			);
 			env.requests[1]!.resolve({ ok: true, value: 42 });
 			await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(2));
-			env.stopLastRead();
-			if (outcome === 'newer peer value') {
+			if (outcome !== 'newer value before pause') env.stopLastRead();
+			if (outcome !== 'validation failure') {
 				const fresh = env.reads[0]!.refresh();
 				await vi.waitFor(() => expect(env.requests).toHaveLength(3));
 				await env.answer(2);
 				await fresh;
+				if (outcome === 'newer value before pause') {
+					await env.stores[1]!.read(marker).refresh();
+					env.stopLastRead();
+				}
 				await env.converged(2);
 				release.resolve();
 			} else release.reject(new Error('invalid'));
 			await env.stores[1]!.read(marker).refresh();
 			expect(env.snapshots()[1]).toMatchObject({
-				value: outcome === 'newer peer value' ? 2 : 0,
+				value: outcome === 'validation failure' ? 0 : 2,
 				refreshing: false,
 				error: undefined,
 			});
+			expect(shown).not.toContain(42);
 		} finally {
 			release.resolve();
 			await env.dispose();

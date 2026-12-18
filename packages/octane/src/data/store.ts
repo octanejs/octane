@@ -713,7 +713,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 export function createStore(
 	options: DataStoreOptions,
 	forwarded?: PersistenceFactory,
-	pausedReply?: (entry: Entry, value: unknown, at: number) => void,
+	pausedReply?: (entry: Entry, value: unknown, at: number, signal: AbortSignal) => void,
 ): DataStore {
 	if (options.persist) checkCacheKey(options.persist.key);
 	const { transport } = options;
@@ -1859,7 +1859,7 @@ export function createStore(
 							!entry.inflight &&
 							entries.get(entry.key) === entry
 						)
-							pausedReply?.(entry, value, requestedAt);
+							pausedReply?.(entry, value, requestedAt, abort.signal);
 						return;
 					}
 					entry.preview = null;

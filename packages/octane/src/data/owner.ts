@@ -302,6 +302,8 @@ interface Asking {
 	readonly at: number;
 	/** A reload can only join another reload for the same owner change. */
 	readonly after: number | undefined;
+	/** Whether two different tabs have waited on this request together. */
+	shared: boolean;
 	/** Each replica still waiting on it, with the ID it asked under. */
 	waiting: Array<{ port: OwnerPort; id: number; active: boolean }>;
 	/** Whether a tab that asked saves the read's value. */
@@ -1167,6 +1169,7 @@ export function createDataOwner(options: {
 				cacheKey,
 				at,
 				after: message.after,
+				shared: false,
 				waiting: [],
 				keep: false,
 				abort: new AbortController(),
@@ -1270,6 +1273,8 @@ export function createDataOwner(options: {
 	) {
 		const asking = asked.get(shared)!;
 		const { at, cacheKey } = asking;
+		if (asking.after !== undefined && asking.waiting.some((w) => w.port !== from))
+			asking.shared = true;
 		const waiter = { port: from, id, active: true };
 		asking.waiting.push(waiter);
 		asking.keep ||= !!keep;
@@ -1283,7 +1288,7 @@ export function createDataOwner(options: {
 					id,
 					reply,
 					at,
-					reload: reply.ok && asking.after !== undefined ? cacheKey : null,
+					reload: reply.ok && asking.shared ? cacheKey : null,
 					kept: kept.get(cacheKey)?.has(at) === true,
 					validated: validated.has(reply),
 				});
@@ -2047,6 +2052,7 @@ export function createReplica(
 			};
 		},
 	});
+	const sharedReloads = new WeakSet<AbortSignal>();
 	const store = createStore(
 		{
 			...local,
@@ -2055,7 +2061,9 @@ export function createReplica(
 				(waiting ? deferredFeed : port ? viaOwner : listen)(request, signal),
 		},
 		forwarded,
-		(entry, parsed, at) => void value(entry, parsed, at, true),
+		(entry, parsed, at, signal) => {
+			if (sharedReloads.has(signal)) void value(entry, parsed, at, true);
+		},
 	);
 	const inner = internals.get(store)!;
 	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
@@ -2566,10 +2574,21 @@ export function createReplica(
 			// A joined request can predate delivery to this tab. A new request can
 			// start in the invalidation millisecond even when a local change ruled out joining.
 			const earliest = Math.min(entry.invalidatedAt - 1, entry.reloadAfter ?? Infinity);
+			// A paused reader need not wait for the cancelled reload's validator.
+			const signal = entry.reloadAfter !== undefined && entry.abort?.signal;
+			let release: (() => void) | undefined;
 			try {
-				await entry.inflight;
+				if (signal) {
+					const paused = new Promise<void>((resolve) => {
+						release = resolve;
+						signal.addEventListener('abort', release, { once: true });
+					});
+					await Promise.race([entry.inflight, paused]);
+				} else await entry.inflight;
 			} catch {
 				return;
+			} finally {
+				if (signal && release) signal.removeEventListener('abort', release);
 			}
 			const current = inner.entries.get(entry.key);
 			if (port !== source || store.retired || current !== entry || current.inflight) return;
@@ -2675,10 +2694,13 @@ export function createReplica(
 						if (message.validated) trust(message.reply);
 						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
 						// A reader that paused while its reply was in transit still takes peer updates.
-						if (!pending && message.reload != null && message.reply.ok) {
-							const entry = inner.entries.get(message.reload);
-							if (entry?.reloadAfter !== undefined)
-								void value(entry, message.reply.value, message.at, message.validated);
+						if (message.reload != null && message.reply.ok) {
+							if (pending) sharedReloads.add(pending.signal);
+							else {
+								const entry = inner.entries.get(message.reload);
+								if (entry?.reloadAfter !== undefined)
+									void value(entry, message.reply.value, message.at, message.validated);
+							}
 						}
 						pending?.resolve(message.reply);
 					} else pending?.reject(message.error);
