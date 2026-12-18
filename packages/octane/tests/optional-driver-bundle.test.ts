@@ -1349,7 +1349,7 @@ async function run(
 	const container = ownerDoc.createElement('div');
 	ownerDoc.body.append(container);
 	try {
-		return await app.run(container, scenario);
+		return await app['run'](container, scenario);
 	} finally {
 		container.remove();
 	}
@@ -1608,6 +1608,50 @@ export function run(container) {
 		const { retained, chunk } = await buildApp(CAPABILITIES_APP);
 		expect(OPTIONAL_DECLARATIONS.filter((name) => !retained.has(name))).toEqual([]);
 		expect(await run(chunk)).toEqual({ before: '0', after: '1', empty: true });
+	});
+
+	it('keeps explicitly slotted hooks in their keyed row when a parent capture changes', async () => {
+		// Use an isolated bundle: unrelated drivers can already install the row scope.
+		const { chunk } = await buildApp(`'use strong';
+import { createRoot, flushSync, useInitialValue } from 'octane';
+import { withSlot as callAt } from 'octane/internal/client';
+
+const site = Symbol('row');
+function rowAttrs(label, prefix) {
+	return { title: prefix + useInitialValue(label) };
+}
+
+function App(props) @{
+	<ul>
+		@for (const row of props.rows; key row.id) {
+			<li {...callAt(site, rowAttrs, row.label, props.prefix)}>{row.label as string}</li>
+		}
+	</ul>
+}
+
+export function run(container) {
+	const root = createRoot(container);
+	function render(rows, prefix) {
+		flushSync(() => root.render(App, { rows, prefix }));
+		return Array.from(container.querySelectorAll('li'), node => node.title);
+	}
+	const rows = [{ id: 1, label: 'A' }, { id: 2, label: 'B' }];
+	try {
+		return [
+			render(rows, 'first:'),
+			render(rows, 'next:'),
+			render([{ id: 2, label: 'new B' }, { id: 1, label: 'new A' }], 'last:'),
+		];
+	} finally {
+		root.unmount();
+	}
+}
+`);
+		expect(await run(chunk)).toEqual([
+			['first:A', 'first:B'],
+			['next:A', 'next:B'],
+			['last:B', 'last:A'],
+		]);
 	});
 
 	it('preserves direct and nested state when custom hooks first run during a later render', async () => {
