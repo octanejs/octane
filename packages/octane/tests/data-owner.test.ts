@@ -5602,6 +5602,56 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
+	it.each(['persist', 'key'] as const)(
+		'saves to the next account’s cache when the host activates it from the %s callback',
+		async (hook) => {
+			const storages = { alice: memoryStorage(), bob: memoryStorage() };
+			const commits = {
+				alice: vi.spyOn(storages.alice, 'commit'),
+				bob: vi.spyOn(storages.bob, 'commit'),
+			};
+			let switching: Promise<void> | undefined;
+			const activateBob = (account: string) => {
+				if (account === 'alice') switching ??= owner.activate('bob');
+			};
+			const persist = (account: string): PersistOptions => ({
+				storage: storages[account as keyof typeof storages],
+				partition: account,
+				key: 'a session secret of at least sixteen bytes',
+			});
+			const owner = createDataOwner({
+				transport: createServer().transport,
+				fence: 'explicit',
+				fenceStorage: createMemoryFenceStorage(),
+				persist(account) {
+					if (hook === 'persist') activateBob(account);
+					const options = persist(account);
+					return hook === 'key'
+						? { ...options, key: () => (activateBob(account), options.key as string) }
+						: options;
+				},
+			});
+			const open = (account: string) => {
+				const store = createReplica(createOwnerPort(account, appPort(owner)), {
+					contracts,
+					persist: persist(account),
+				});
+				closers.push(() => void store.dispose());
+				return store;
+			};
+			await owner.activate('alice');
+			const alice = open('alice');
+			closers.push(alice.read(todos).subscribe(() => {}));
+			await vi.waitFor(() => expect(switching).toBeDefined());
+			await switching;
+			await vi.waitFor(() => expect(alice.retired).toBe(true));
+
+			await observed(open('bob').read(todos));
+			await vi.waitFor(() => expect(commits.bob).toHaveBeenCalled());
+			expect(commits.alice).not.toHaveBeenCalled();
+		},
+	);
+
 	it.each([
 		['eviction', 'rejection'],
 		['eviction', 'error reply'],

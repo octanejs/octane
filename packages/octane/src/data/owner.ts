@@ -717,9 +717,10 @@ export function createDataOwner(options: {
 	/** Writes journaled through this owner and not yet settled, which are no tab's to recover. */
 	const journaled = new Set<string>();
 	function persistenceFor(): Persistence | null {
-		if (!persistence && serving && options.persist) {
-			persistence = createPersistence(
-				persistOptions(options.persist(serving.account ?? ''), generation),
+		const grant = serving;
+		if (!persistence && grant && options.persist) {
+			const cache = createPersistence(
+				persistOptions(options.persist(grant.account ?? ''), generation),
 				(key) => {
 					if (!saves.has(key)) return undefined;
 					const saving = saves.get(key);
@@ -728,6 +729,12 @@ export function createDataOwner(options: {
 				},
 				(key) => shown.has(key),
 			);
+			// The app's `persist` and its key can activate another grant, which must not get this cache.
+			if (serving !== grant) {
+				void cache.dispose();
+				return null;
+			}
+			persistence = cache;
 		}
 		return persistence;
 	}
