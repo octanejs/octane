@@ -502,7 +502,7 @@ export function createDataOwner(options: {
 	};
 	/** The replicas of the signed-in account. A replica of a retired one is never served again. */
 	const replicas = new Set<OwnerPort>();
-	let locals: Set<() => Promise<void>> | undefined;
+	let locals: Set<() => void | Promise<void>> | undefined;
 	function retireLocals() {
 		const current = locals;
 		locals = undefined;
@@ -1004,16 +1004,35 @@ export function createDataOwner(options: {
 	 * retired. `from` ended its own store when it asked, and hears last, once the
 	 * cache is erased, so its `retire()` resolves only then.
 	 */
-	function signOut(from?: OwnerPort): Promise<void> {
+	async function signOut(from?: OwnerPort): Promise<void> {
 		const current = serving;
+		const signedIn = generation;
 		if (from) leaving.add(from);
-		return (fence ? decide(null, generation) : Promise.resolve(0)).then(() => {
-			// Another sign-in retired the account first, and began erasing its cache.
-			if (serving !== current) return signingOut;
-			if (from) replicas.delete(from);
-			const cleared = retireAll();
-			return from ? cleared.catch(() => {}) : cleared;
-		});
+		while (serving === current) {
+			try {
+				await (fence ? decide(null, signedIn) : Promise.resolve(0));
+				break;
+			} catch (error) {
+				// A port retries from the tab. A local caller retries only the fence transaction.
+				if (from) throw error;
+				if (serving !== current) break;
+				await new Promise<void>((resolve) => {
+					const members = locals!;
+					const wake = () => {
+						clearHostTimeout(timer);
+						members.delete(wake);
+						resolve();
+					};
+					const timer = setHostTimeout(wake, SIGN_OUT_RETRY_MS);
+					members.add(wake);
+				});
+			}
+		}
+		// Another sign-in retired the account first, and began erasing its cache.
+		if (serving !== current) return signingOut;
+		if (from) replicas.delete(from);
+		const cleared = retireAll();
+		return from ? cleared.catch(() => {}) : cleared;
 	}
 
 	/**

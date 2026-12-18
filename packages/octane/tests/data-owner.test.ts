@@ -142,6 +142,43 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
+	it.each(['retry', 'new sign-in'])('confirms a failed local sign-out after %s', async (mode) => {
+		const storage = createMemoryFenceStorage();
+		const connection = storage.connect('legacy', () => {});
+		const transact = vi.spyOn(connection, 'transact');
+		const owner = createDataOwner({
+			transport: createServer().transport,
+			fence: true,
+			fenceStorage: { ...storage, connect: () => connection },
+		});
+		const open = async (account: string) => {
+			const store = createReplica(null, { contracts, account, fallbackOwner: () => owner });
+			closers.push(() => void store.dispose());
+			await store.write(setDone, { id: 'a', done: true });
+			return store;
+		};
+		const alice = await open('alice');
+		const peer = await open('alice');
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			transact.mockRejectedValueOnce(new Error('storage unavailable'));
+			const retiring = alice.retire().catch((error) => error);
+			expect(alice.retired).toBe(true);
+			await vi.advanceTimersByTimeAsync(4_999);
+			expect(peer.retired).toBe(false);
+			const bob = mode === 'new sign-in' ? await open('bob') : undefined;
+			if (!bob) await vi.advanceTimersByTimeAsync(1);
+			expect(await retiring).toBeUndefined();
+			expect(peer.retired).toBe(true);
+			expect(vi.getTimerCount()).toBe(0);
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect((await connection.transact())?.account).toBe(bob ? 'bob' : null);
+			if (bob) expect(bob.retired).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	function signOutCache() {
 		const storage = memoryStorage();
 		return {
