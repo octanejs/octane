@@ -748,6 +748,44 @@ If you combine refs, keep the array stable. Strong mode caches
 `ref={[ref, otherRef]}` when both refs are stable. In compatibility mode,
 use `useMemo(() => [ref, otherRef])` so each render doesn't restart observation.
 
+<h3 id="use-horizontal-overflow">
+	Check horizontal scroll extent with <code>useHorizontalOverflow</code>
+</h3>
+
+Attach the first ref to a scroller and the second to a table or wrapper whose
+box grows with the content. For example, make a wide table a named region
+that keyboard users can focus and scroll.
+
+```tsrx
+'use strong';
+
+import type { OctaneNode } from 'octane';
+import { useHorizontalOverflow } from 'octane/dom';
+
+export function Results({ children }: { children: OctaneNode }) @{
+	const [scroller, content, overflowing] = useHorizontalOverflow(1);
+	<div
+		ref={scroller}
+		style={{ overflowX: 'auto' }}
+		role={overflowing ? 'region' : undefined}
+		aria-label={overflowing ? 'Results' : undefined}
+		tabIndex={overflowing ? 0 : undefined}
+	>
+		<table ref={content}>{children}</table>
+	</div>
+}
+```
+
+The reading is `null` on the server and until both refs are attached and
+measured. It is `true` when the scroller's `scrollWidth - clientWidth` exceeds
+the initial tolerance in CSS pixels. The tolerance defaults to zero, must be
+finite and nonnegative, and stays fixed until remount.
+
+`useLayoutSnapshot` takes the first reading before paint with default timing.
+One `ResizeObserver` then follows the scroller's content box and the content
+element's border box. Changes in scroll extent that resize neither box can go
+unnoticed. Without `ResizeObserver`, measurements run only on layout commits.
+
 <h3 id="use-intersection-ratio">
 	Follow viewport intersection with <code>useIntersectionRatio</code>
 </h3>
@@ -2100,6 +2138,10 @@ handlers; return here when you have a specific problem to solve.
 			<li>
 				<code>useElementSize</code>
 				<span>Observe an element's logical size between commits (octane/dom).</span>
+			</li>
+			<li>
+				<code>useHorizontalOverflow</code>
+				<span>Check horizontal scroll extent against a fixed tolerance (octane/dom).</span>
 			</li>
 			<li>
 				<code>useIntersectionRatio</code>

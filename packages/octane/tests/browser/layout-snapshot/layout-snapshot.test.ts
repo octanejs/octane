@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launchBrowser } from '../../../../../test-utils/playwright-browser.js';
 import { compile } from '../../../src/compiler/index.js';
 import type * as Runtime from '../../../src/index.js';
+import type { Scroller } from '../../_fixtures/horizontal-overflow.tsrx';
 import type { ViewportSample } from '../../_fixtures/intersection-ratio.tsrx';
 import type { Deferred, EffectResize } from './effect-resize.tsrx';
 import type { Measured, MeasuredSibling, Observed, SnapshotResize } from './measurement.tsrx';
@@ -16,6 +17,7 @@ declare global {
 		OctaneLayoutSnapshot: Pick<typeof Runtime, 'createRoot' | 'createElement' | 'flushSync'> & {
 			Measured: typeof Measured;
 			Observed: typeof Observed;
+			Scroller: typeof Scroller;
 			ViewportSample: typeof ViewportSample;
 			Deferred: typeof Deferred;
 			EffectResize: typeof EffectResize;
@@ -40,6 +42,7 @@ async function bundle(mode: Mode): Promise<string> {
 			contents: `
 				export { createRoot, createElement, flushSync } from 'octane';
 				export { Measured, MeasuredSibling, Observed, SnapshotResize } from ${JSON.stringify(fixture)};
+				export { Scroller } from './tests/_fixtures/horizontal-overflow.tsrx';
 				export { ViewportSample } from './tests/_fixtures/intersection-ratio.tsrx';
 				export { Deferred, EffectResize } from ${JSON.stringify(effectResize)};
 			`,
@@ -175,6 +178,37 @@ function runSiblingScenario(page: Page, write: LayoutWrite): Promise<Observation
 
 describe.sequential('layout snapshots in Chromium at the next rendering opportunity', () => {
 	for (const mode of ['production', 'development'] as const) {
+		it(`measures horizontal overflow at commit and follows either box in Strong ${mode}`, async () => {
+			const { page, errors } = await openPage(mode);
+			try {
+				const initial = await page.evaluate(() => {
+					const { createRoot, flushSync, Scroller } = window.OctaneLayoutSnapshot;
+					flushSync(() =>
+						createRoot(document.getElementById('root')!).render(Scroller, { tolerance: 1 }),
+					);
+					return document.querySelector('section')!.getAttribute('tabindex');
+				});
+				expect(initial).toBe('0');
+				const viewport = page.locator('section');
+				const content = viewport.locator('div');
+				await content.evaluate((node: HTMLElement) => {
+					node.style.width = '101px';
+				});
+				await expect.poll(() => viewport.getAttribute('tabindex')).toBeNull();
+				await content.evaluate((node: HTMLElement) => {
+					node.style.width = '102px';
+				});
+				await expect.poll(() => viewport.getAttribute('tabindex')).toBe('0');
+				await viewport.evaluate((node: HTMLElement) => {
+					node.style.width = '102px';
+				});
+				await expect.poll(() => viewport.getAttribute('tabindex')).toBeNull();
+				expect(errors).toEqual([]);
+			} finally {
+				await page.close();
+			}
+		});
+
 		it(`follows logical box sizes between renders in Strong ${mode}`, async () => {
 			const { page, errors } = await openPage(mode);
 			try {
