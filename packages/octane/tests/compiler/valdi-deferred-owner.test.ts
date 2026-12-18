@@ -153,6 +153,17 @@ describe('Valdi deferred child ownership', () => {
 		expect(compile(source, '/Scene.tsrx', { renderer, hmr: false }).diagnostics).toEqual([]);
 	});
 
+	it('accepts a destructured export read from a factory-local JSX helper', () => {
+		const source = `function makeBadge() { function Badge() @{ <span/> } return Badge; }
+			export const { name, length: arity } = makeBadge();
+			export function Scene() @{ <label value={name} /> }`;
+		for (const output of ['js', 'ts'] as const) {
+			expect(compile(source, '/Scene.tsrx', { renderer, hmr: false, output }).diagnostics).toEqual(
+				[],
+			);
+		}
+	});
+
 	it('rejects a var that redeclares a factory-local JSX helper', () => {
 		const source = `function makeBadge() {
 				function Badge() @{ <span/> }

@@ -933,6 +933,8 @@ function recordFunctionUse(node, state, called) {
 		descriptor = node.declaration;
 	} else if (node.type === 'ExportNamedDeclaration' && !node.source && node.exportKind !== 'type') {
 		for (const entry of node.declaration?.declarations ?? node.specifiers ?? []) {
+			// A destructuring declarator exports parts of its initializer, not the value.
+			if (entry.id && entry.id.type !== 'Identifier') continue;
 			const local = unwrap(entry.local ?? entry.init);
 			// collectComponents classifies an exported function initializer itself.
 			if (entry.exportKind === 'type' || FUNCTION_TYPES.has(local?.type)) continue;
