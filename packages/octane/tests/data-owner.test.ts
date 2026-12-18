@@ -2273,6 +2273,8 @@ describe('octane/data owner and replicas', () => {
 		'delete',
 		'view',
 		'fallback',
+		'fallback edit',
+		'fallback removal',
 		'paused',
 	];
 	it.each(feedOrders)(
@@ -2294,6 +2296,13 @@ describe('octane/data owner and replicas', () => {
 					},
 				},
 				changes: (value) => {
+					if (order === 'fallback edit' || order === 'fallback removal')
+						return [
+							{ read: todos, value },
+							order === 'fallback edit'
+								? { put: Todo, value: { ...value[0]!, title: 'Updated' } }
+								: { remove: Todo, id: 'a' },
+						];
 					if (order === 'put' || order === 'shared put') return { put: Todo, value: value[0]! };
 					if (order === 'remove' || order === 'delete' || order === 'shared removal')
 						return { remove: Todo, id: 'a' };
@@ -2332,7 +2341,9 @@ describe('octane/data owner and replicas', () => {
 				return createReplica(port2, { contracts });
 			};
 			const shared = order === 'shared put' || order === 'shared removal';
-			const local = shared || ['local', 'error', 'put', 'remove', 'delete', 'view'].includes(order);
+			const edited = order === 'fallback edit' || order === 'fallback removal';
+			const local =
+				edited || shared || ['local', 'error', 'put', 'remove', 'delete', 'view'].includes(order);
 			const store = local ? createDataStore(options) : connect();
 			const handle =
 				shared || order === 'view' || order === 'put'
@@ -2357,6 +2368,7 @@ describe('octane/data owner and replicas', () => {
 					expect(server.log).toEqual(['list']);
 					return;
 				}
+				if (edited) offline = true;
 				if (order === 'fallback') {
 					await store.read(todoPages, undefined).refresh();
 					offline = true;
@@ -2415,6 +2427,13 @@ describe('octane/data owner and replicas', () => {
 				else if (!finished && order !== 'old') expect(handle.getSnapshot().status).toBe('pending');
 				held.release();
 				await refresh;
+				if (edited) {
+					expect(handle.getSnapshot()).toMatchObject({
+						value: order === 'fallback edit' ? [{ title: 'Updated' }] : [],
+						error: { code: 'offline' },
+					});
+					return;
+				}
 				expect(handle.getSnapshot().value).toEqual(server.rows);
 				if (order === 'fallback') {
 					expect(handle.getSnapshot().error).toBeDefined();

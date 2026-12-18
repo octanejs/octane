@@ -300,6 +300,7 @@ export interface StoreInternals {
 		age?: number,
 		requestedAt?: number,
 		newer?: (entry: Entry) => boolean,
+		frame?: (entry: Entry) => boolean,
 	): void;
 	/**
 	 * A read's confirmed value as its load returned it, and when the request that read it started;
@@ -1618,6 +1619,7 @@ export function createStore(
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
 		order?: number | ((entry: Entry) => boolean),
+		frame?: (entry: Entry) => boolean,
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
@@ -1653,7 +1655,7 @@ export function createStore(
 					later,
 					false,
 					undefined,
-					typeof order === 'number' ? order : undefined,
+					typeof order === 'number' ? order : frame,
 				);
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
@@ -2152,6 +2154,7 @@ export function createStore(
 							undefined,
 							fallback.selected,
 							undefined,
+							fallback.newer,
 							fallback.newer,
 						);
 						entry.stale = true;
@@ -3091,7 +3094,7 @@ export function createStore(
 			else putRecord(entity, value, seq, null, reload, true, undefined, frame);
 			return true;
 		},
-		rebase(entry, value, edited, reload, age = 0, requestedAt, newer) {
+		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame) {
 			if (edited) {
 				// The rest of the value is as old, and as stale, as before, and of the same request.
 				const { stale } = entry;
@@ -3113,6 +3116,7 @@ export function createStore(
 					undefined,
 					predates,
 					newer ?? requestedAt,
+					frame,
 				);
 				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 				previous?.replace();

@@ -380,7 +380,8 @@ function applyChanges(
 				// A direct replacement has no owner reply date, just like publish().
 				if (receivedAt === Infinity && pendingRefresh(entry))
 					entry.refresh!.publishedAt = frameTime();
-				rebase(entry, change.value, false, reload, 0, undefined, newer);
+				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
+				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival);
 				changed.push(entry);
 			} else {
 				discardSeed(key);
@@ -400,13 +401,26 @@ function applyChanges(
 			if (!record(entity, id, value, reload, newer, arrival)) continue;
 		}
 		// A load in flight may predate the change, whether or not its value will select the record.
-		for (const entry of inflight)
+		for (const entry of inflight) {
+			if (!entry.read.entities) continue;
+			const pending = pendingRefresh(entry);
 			if (
-				entry.read.entities &&
-				(!entry.hasBase || entry.names.has(entity.name)) &&
-				!overtaken(entry)
+				entry.hasBase &&
+				!entry.names.has(entity.name) &&
+				!pending?.fallback?.selected.some((item) => item.entity.name === entity.name)
 			)
-				reload.add(entry);
+				continue;
+			const older = overtaken(entry);
+			if (!older) reload.add(entry);
+			// Later edits belong to the saved value if the refresh fails.
+			if (
+				pending &&
+				(pending.fallback || (older && entry.hasBase)) &&
+				entry.baseSeq !== entry.attempt &&
+				!overtaken(entry, pending.confirmed)
+			)
+				edit(entry, entity, id, value, pending);
+		}
 		for (const entry of held)
 			if (!entry.inflight && !overtaken(entry)) edit(entry, entity, id, value);
 	}
@@ -419,14 +433,25 @@ function applyChanges(
 	finish(reload, changed, names, after);
 
 	/** Put or remove the record in a read the server ordered, which views do not cover. */
-	function edit(entry: Entry, entity: Entity<any>, id: string, value: unknown): void {
+	function edit(
+		entry: Entry,
+		entity: Entity<any>,
+		id: string,
+		value: unknown,
+		pending?: ReturnType<typeof pendingRefresh>,
+	): void {
+		const saved = pending?.fallback;
+		const base = saved ? saved.value : entry.base;
 		const replace = new Map<unknown, unknown>();
-		for (const { entity: selected, source } of selections(entry.read, entry.base)) {
+		for (const { entity: selected, source } of saved?.selected ?? selections(entry.read, base)) {
 			if (selected.name !== entity.name) continue;
 			if (!Array.isArray(source)) {
 				if (entity.id(source) !== id) continue;
 				// A single selected record has no shape for "absent", so the read reloads.
-				if (value === null) return void reload.add(entry);
+				if (value === null) {
+					if (!pending) reload.add(entry);
+					return;
+				}
 				replace.set(source, value);
 				continue;
 			}
@@ -438,7 +463,17 @@ function applyChanges(
 			replace.set(source, next);
 		}
 		if (replace.size === 0) return;
-		rebase(entry, rewrite(entry.base, replace), true, reload);
+		const edited = rewrite(base, replace);
+		if (pending) {
+			pending.fallback = {
+				value: edited,
+				selected: selections(entry.read, edited),
+				seq: saved?.seq ?? entry.baseSeq,
+				newer: saved?.newer ?? frameOrder(receivedAt, frame),
+			};
+			return;
+		}
+		rebase(entry, edited, true, reload);
 		changed.push(entry);
 	}
 }
