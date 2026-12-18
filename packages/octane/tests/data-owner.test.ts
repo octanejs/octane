@@ -5652,7 +5652,7 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
-	/** Alice's owner with her cache saved, whose next fence record fails when asked. */
+	/** Alice's owner with her cache saved, whose next fence record can fail or wait. */
 	async function aliceCached(saving?: Promise<void>, local = false) {
 		const backing = memoryStorage();
 		const commit = vi.fn(async (...args: Parameters<typeof backing.commit>) => {
@@ -5666,7 +5666,7 @@ describe('octane/data in a SharedWorker', () => {
 		});
 		const fence = createMemoryFenceStorage();
 		const failure = new Error('fence unavailable');
-		let fail = false;
+		let beforeRecord: (() => Promise<void>) | undefined;
 		const owner = createDataOwner({
 			transport: createServer().transport,
 			fence: 'explicit',
@@ -5676,11 +5676,10 @@ describe('octane/data in a SharedWorker', () => {
 					const connection = fence.connect(mode, notify);
 					return {
 						transact(update) {
-							if (update && fail) {
-								fail = false;
-								return Promise.reject(failure);
-							}
-							return connection.transact(update);
+							const before = update && beforeRecord;
+							if (!before) return connection.transact(update);
+							beforeRecord = undefined;
+							return before().then(() => connection.transact(update));
 						},
 					};
 				},
@@ -5704,8 +5703,41 @@ describe('octane/data in a SharedWorker', () => {
 		await vi.waitFor(() => expect(commit).toHaveBeenCalled());
 		const partition = commit.mock.calls[0]![0];
 		const saved = () => backing.index(partition).then((index) => index.length);
-		return { owner, saved, failure, failNextRecord: () => (fail = true) };
+		return {
+			owner,
+			saved,
+			failure,
+			failNextRecord: () => (beforeRecord = () => Promise.reject(failure)),
+			holdNextRecord: (until: Promise<void>) => (beforeRecord = () => until),
+		};
 	}
+
+	it('answers a retired port’s sign-out only once activation has erased the cache', async () => {
+		const { owner, saved, holdNextRecord } = await aliceCached();
+		await vi.waitFor(async () => expect(await saved()).toBe(1));
+		let receive!: Parameters<OwnerPort['addEventListener']>[1];
+		const heard: unknown[] = [];
+		owner.connect({
+			postMessage: (message) => heard.push(message),
+			addEventListener: (_, listener) => (receive = listener),
+		});
+		receive({ data: { t: 'hello', account: 'alice', identity: contractIdentity(contracts) } });
+		await vi.waitFor(() => expect(heard).toContainEqual({ t: 'live' }));
+		const recording = Promise.withResolvers<void>();
+		holdNextRecord(recording.promise);
+		const activation = owner.activate('bob');
+		expect(heard).toContainEqual({ t: 'retired' });
+		heard.length = 0;
+		receive({ data: { t: 'retire' } });
+		await landed();
+		// Bob is not yet recorded as pending, so Alice's cache is still there.
+		expect(heard).toEqual([]);
+		expect(await saved()).toBe(1);
+		recording.resolve();
+		await vi.waitFor(() => expect(heard).toEqual([{ t: 'retired' }]));
+		expect(await saved()).toBe(0);
+		await activation;
+	});
 
 	it('keeps the recorded account’s cache when activation cannot record the next one', async () => {
 		const { owner, saved, failure, failNextRecord } = await aliceCached();
