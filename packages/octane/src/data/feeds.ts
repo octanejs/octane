@@ -376,10 +376,9 @@ function applyChanges(
 					}
 					continue;
 				}
-				// receive() can replace a refresh before its owner request is sent,
-				// just as publish() can.
-				if (receivedAt === Infinity && entry.refresh?.id === Infinity && pendingRefresh(entry))
-					entry.refresh.publishedAt = frameTime();
+				// A direct replacement has no owner reply date, just like publish().
+				if (receivedAt === Infinity && pendingRefresh(entry))
+					entry.refresh!.publishedAt = frameTime();
 				rebase(entry, change.value, false, reload, 0, undefined, newer);
 				changed.push(entry);
 			} else {

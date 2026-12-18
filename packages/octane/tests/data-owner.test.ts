@@ -1890,6 +1890,45 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
+	it('keeps a refresh current when its publication validates across an older joined page', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [other, peer] = tabs(held.transport, 2);
+		const release = Promise.withResolvers<void>();
+		const list = {
+			...todos,
+			output: {
+				'~standard': {
+					...todos.output['~standard'],
+					async validate(value: unknown) {
+						await release.promise;
+						return todos.output['~standard'].validate(value);
+					},
+				},
+			},
+		};
+		const current = peer!.read(list);
+		held.hold();
+		const earlier = other!.read(todoPages, undefined).refresh();
+		try {
+			await held.answered;
+			server.rows[0]!.title = 'New';
+			const refresh = current.refresh();
+			const publication = peer!.publish(list, undefined, [{ ...server.rows[0]! }]);
+			const joined = peer!.prefetch(todoPages, undefined);
+			await peer!.read(read({ name: firstTodo.name, output: firstTodo.output })).refresh();
+			held.release();
+			await Promise.all([earlier, joined]);
+			release.resolve();
+			await refresh;
+			expect(current.getSnapshot().value).toEqual(server.rows);
+			await publication;
+		} finally {
+			held.release();
+			release.resolve();
+		}
+	});
+
 	it('keeps a view refreshed after a write the peer announced late', async () => {
 		const server = createServer();
 		const write = holdOneReply(server.transport);

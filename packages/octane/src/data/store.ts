@@ -1015,9 +1015,8 @@ export function createStore(
 		return (other: Entry) => {
 			const order = confirmedRefresh(other);
 			if (!order) return false;
-			return at !== undefined && order.requestedAt !== undefined
-				? order.requestedAt > at
-				: order.start > seq;
+			const time = order.requestedAt ?? order.publishedAt;
+			return at !== undefined && time !== undefined ? time > at : order.start > seq;
 		};
 	}
 
@@ -1718,8 +1717,10 @@ export function createStore(
 		entry.requestedAt = undefined;
 		entry.peerSince = 0;
 		entry.baseSeq = startedSeq;
-		if (refresh && startedSeq >= entry.attempt)
+		if (refresh && startedSeq >= entry.attempt) {
 			latestRefreshSeq = Math.max(latestRefreshSeq, refresh.start);
+			latestRefresh = Math.max(latestRefresh, refresh.requestedAt ?? refresh.publishedAt ?? 0);
+		}
 		entry.stale = false;
 		entry.served = entry.subscribers.size > 0;
 		entry.error = undefined;
@@ -2062,10 +2063,7 @@ export function createStore(
 						}
 						throw error;
 					}
-					if (refresh && requestedAt !== undefined) {
-						entry.refresh!.requestedAt = requestedAt;
-						latestRefresh = Math.max(latestRefresh, requestedAt);
-					}
+					if (refresh && requestedAt !== undefined) entry.refresh!.requestedAt = requestedAt;
 					const kept = adopt(
 						entry,
 						value,
@@ -2939,8 +2937,8 @@ export function createStore(
 			const { attempt, abort } = detach(entry);
 			// An invalidation can interrupt validation before the new value gets its date.
 			entry.peerSince = hostDateNow() + 1;
-			// Taken now, as a load does: a write confirmed while this validates is newer.
-			const startedSeq = ++sequence;
+			// A replacement takes the same shared-record checks as a refresh reply.
+			const startedSeq = previous ? attempt : ++sequence;
 			const current = () => !retired && entry.attempt === attempt;
 			let refused = false;
 			let reason: unknown;
@@ -2950,7 +2948,8 @@ export function createStore(
 				.then(
 					(parsed) => {
 						if (!current()) return;
-						adopt(entry, parsed, startedSeq);
+						const kept = adopt(entry, parsed, startedSeq);
+						if (previous && kept) return void invalidateEntry(entry);
 						entry.peerSince = entry.fetchedAt + 1;
 						save(entry);
 					},
@@ -2975,7 +2974,7 @@ export function createStore(
 					}
 				});
 			if (previous) {
-				if (previous.order.id === Infinity) previous.order.publishedAt = frameTime();
+				previous.order.publishedAt = frameTime();
 				previous.replace(waitForRefresh(entry, done, previous));
 			}
 			fly(entry, done);
