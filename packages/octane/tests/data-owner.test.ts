@@ -5652,14 +5652,18 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
-	it('signs in after a failed activation only once the revoked cache is erased', async () => {
+	/** Alice's owner with her cache saved, whose next fence record fails when asked. */
+	async function aliceCached(saving?: Promise<void>, local = false) {
 		const backing = memoryStorage();
-		const saving = Promise.withResolvers<void>();
 		const commit = vi.fn(async (...args: Parameters<typeof backing.commit>) => {
-			await saving.promise;
+			await saving;
 			return backing.commit(...args);
 		});
-		const storage = { ...backing, commit };
+		const persist = (account: string) => ({
+			storage: { ...backing, commit },
+			partition: account,
+			key: 'a session secret of at least sixteen bytes',
+		});
 		const fence = createMemoryFenceStorage();
 		const failure = new Error('fence unavailable');
 		let fail = false;
@@ -5681,34 +5685,59 @@ describe('octane/data in a SharedWorker', () => {
 					};
 				},
 			},
-			persist: (account) => ({
-				storage,
-				partition: account,
-				key: 'a session secret of at least sixteen bytes',
-			}),
+			persist,
 		});
 		await owner.activate('alice');
-		const alice = createReplica(createOwnerPort('alice', appPort(owner)), {
-			contracts,
-			persist: { storage, partition: 'alice', key: 'a session secret of at least sixteen bytes' },
-		});
+		const alice = local
+			? createReplica(null, {
+					contracts,
+					account: 'alice',
+					persist: persist('alice'),
+					fallbackOwner: () => owner,
+				})
+			: createReplica(createOwnerPort('alice', appPort(owner)), {
+					contracts,
+					persist: persist('alice'),
+				});
 		closers.push(() => void alice.dispose());
 		await observed(alice.read(todos));
 		await vi.waitFor(() => expect(commit).toHaveBeenCalled());
 		const partition = commit.mock.calls[0]![0];
+		const saved = () => backing.index(partition).then((index) => index.length);
+		return { owner, saved, failure, failNextRecord: () => (fail = true) };
+	}
 
-		fail = true;
-		const failed = expect(owner.activate('bob')).rejects.toBe(failure);
-		let signedIn = false;
-		const retry = owner.activate('bob').then(() => (signedIn = true));
-		await landed();
-		// Alice's save is still being written: Bob must not be signed in before it is erased.
-		expect(signedIn).toBe(false);
-		saving.resolve();
-		await failed;
-		await retry;
-		expect(await backing.index(partition)).toHaveLength(0);
+	it('keeps the recorded account’s cache when activation cannot record the next one', async () => {
+		const { owner, saved, failure, failNextRecord } = await aliceCached();
+		await vi.waitFor(async () => expect(await saved()).toBe(1));
+		failNextRecord();
+		await expect(owner.activate('bob')).rejects.toBe(failure);
+		expect(await saved()).toBe(1);
+		await owner.activate('bob');
+		expect(await saved()).toBe(0);
 	});
+
+	it.each(['port', 'local'])(
+		'signs in after a failed activation only once a %s replica’s revoked cache is erased',
+		async (mode) => {
+			const saving = Promise.withResolvers<void>();
+			const { owner, saved, failure, failNextRecord } = await aliceCached(
+				saving.promise,
+				mode === 'local',
+			);
+			failNextRecord();
+			const failed = expect(owner.activate('bob')).rejects.toBe(failure);
+			let signedIn = false;
+			const retry = owner.activate('bob').then(() => (signedIn = true));
+			await landed();
+			// Alice's save is still being written: Bob must not be signed in before it is erased.
+			expect(signedIn).toBe(false);
+			saving.resolve();
+			await failed;
+			await retry;
+			expect(await saved()).toBe(0);
+		},
+	);
 
 	it.each([
 		['eviction', 'rejection'],
@@ -6492,6 +6521,24 @@ describe('octane/data in a SharedWorker', () => {
 				expect(writer.postMessage).not.toHaveBeenCalled();
 			},
 		);
+
+		it('renews a port registration during activation', async () => {
+			const owner = createDataOwner({ fence: 'explicit', transport: unshared });
+			await owner.activate('ada');
+			const peer = tab(owner);
+			await vi.waitFor(() => expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+
+			const renewal = owner.activate('ada');
+			peer.hello();
+			await renewal;
+			await vi.waitFor(() =>
+				expect(peer.postMessage.mock.calls.flat()).toEqual([
+					{ t: 'live' },
+					{ t: 'retired' },
+					{ t: 'live' },
+				]),
+			);
+		});
 
 		it('lets a rejected port retry admission after activation without replaying its edit', async () => {
 			const server = createServer();

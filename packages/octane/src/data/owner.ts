@@ -1333,9 +1333,8 @@ export function createDataOwner(options: {
 	}
 
 	let activating: Promise<void> = Promise.resolve();
-	/** The grant being served, and whether this owner opened its cache. */
-	const servedGrant = () =>
-		serving && { account: serving.account, generation, cached: persistence !== null };
+	/** The grant being served, and the cache this owner opened for it. */
+	const servedGrant = () => serving && { account: serving.account, generation, cache: persistence };
 	const owner: DataOwner = {
 		activate(account) {
 			if (fence !== 'explicit')
@@ -1343,20 +1342,30 @@ export function createDataOwner(options: {
 			const settled = activating.catch(() => {});
 			const activation = settled.then(async () => {
 				let previous: string | null = null;
-				const pending = await accountStore!.transact((current) => {
-					previous = current?.account ?? null;
-					return { account, generation: (current?.generation ?? 0) + 1, pending: true };
-				});
+				let pending: FenceRecord | undefined;
+				try {
+					pending = await accountStore!.transact((current) => {
+						previous = current?.account ?? null;
+						return { account, generation: (current?.generation ?? 0) + 1, pending: true };
+					});
+				} catch (error) {
+					// Nothing was recorded, so the grant retired at the call keeps its cache: only close it.
+					await replaced?.cache?.dispose().catch(() => {});
+					throw error;
+				}
 				const next = pending!.generation;
 				// A superseded activation must not adopt the winner as a fresh owner.
 				bound = { account, generation: next };
 				announced = Math.max(announced, next);
 				try {
+					// Erased only now that the next grant is recorded as pending.
+					await replaced?.cache?.clear();
 					// An earlier activation may have signed in since this call retired the grant.
-					const last = servedGrant() ?? replaced;
-					const prior = last?.account === previous && last.generation === next - 1 && last.cached;
-					if (serving) await retireAll();
+					const chained = servedGrant();
+					if (chained) await retireAll();
 					await retiring;
+					const last = chained ?? replaced;
+					const prior = last?.cache && last.account === previous && last.generation === next - 1;
 					if (previous && options.persist && !prior) {
 						await createPersistence(
 							persistOptions(options.persist(previous), next - 1),
@@ -1377,15 +1386,17 @@ export function createDataOwner(options: {
 					throw error;
 				}
 			});
-			// The next activation follows this one, and must find the grant retired here erased,
-			// even when this one fails first.
+			// The next activation follows this one, and must not start while the retirement begun
+			// here still runs, even when this one fails first.
 			activating = activation.catch(async (error) => {
 				await retiring.catch(() => {});
 				throw error;
 			});
 			// The host can switch its transport to the next account as it calls this, while a
-			// port's or a local replica's queue is still draining: retire the grant now.
+			// port's or a local replica's queue is still draining: retire the grant now. This
+			// owner's cache of it is erased once the next grant is recorded as pending.
 			const replaced = servedGrant();
+			persistence = null;
 			const retiring = new Promise<void>((resolve) =>
 				resolve(serving ? retireAll() : locals?.size ? retireLocals() : undefined),
 			);
