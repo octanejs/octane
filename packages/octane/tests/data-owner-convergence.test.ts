@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import {
 	createDataOwner,
+	createDataStore,
 	createReplica,
 	feed,
 	listen,
@@ -157,6 +158,14 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output, expire = In
 	};
 	return {
 		stores,
+		hydrate(seed: string) {
+			const channel = new MessageChannel();
+			channels.push(channel);
+			owner.connect(channel.port1);
+			const store = createReplica(channel.port2, { contracts, fallbackOwner: fail, seed });
+			stores.push(store);
+			reads.push(store.read(item));
+		},
 		reads,
 		requests,
 		received,
@@ -187,6 +196,35 @@ it.each(['feed event', 'confirmed write'])('shares one reload after the same %s'
 		await env.answer(1);
 		await env.converged(1);
 	} finally {
+		await env.dispose();
+	}
+});
+
+it('takes a newer refresh after a paused reader accepts a seed rendered after a write', async () => {
+	const env = await setup();
+	const server = createDataStore({ transport: async () => ({ ok: true, value: 1 }) });
+	const start = Date.now();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+	try {
+		for (const r of env.reads) env.stops.push(r.subscribe(() => {}, { fetch: false }));
+		env.stopFirstRead();
+		env.stopLastRead();
+		await env.stores[0]!.write(update, 1);
+		await vi.waitFor(() => expect(env.snapshots()[1]!.stale).toBe(true));
+		now.mockReturnValue(start + 1_000);
+		await server.prefetch(env.item, undefined);
+		now.mockReturnValue(start + 2_000);
+		const fresh = env.reads[0]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+		now.mockReturnValue(start + 3_000);
+		env.hydrate(server.dehydrate());
+		await vi.waitFor(() => expect(env.snapshots().map((s) => s.value)).toEqual([0, 1, 1]));
+		env.requests[1]!.resolve({ ok: true, value: 2 });
+		await fresh;
+		await env.converged(2);
+	} finally {
+		now.mockRestore();
+		await server.dispose();
 		await env.dispose();
 	}
 });

@@ -2514,6 +2514,14 @@ export function createReplica(
 	/** When the request that read what a read holds started, which orders it among tabs' copies. */
 	const readAt = (entry: Entry) => entry.requestedAt ?? entry.fetchedAt;
 
+	/** A peer's value satisfies the pending change. Its request date orders later copies. */
+	function adoptPeer(entry: Entry, parsed: unknown, at: number, requestedAt?: number) {
+		const reload = new Set<Entry>();
+		if (entry.reloadAfter !== undefined) entry.invalidatedAt = 0;
+		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
+		inner.finish(reload, [entry], entry.names);
+	}
+
 	/**
 	 * Take a value another replica holds, if it was read later than the one held
 	 * here and than this tab last found it outdated, such as by a write it
@@ -2540,10 +2548,8 @@ export function createReplica(
 		}
 		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry) return;
 		if (at <= readAt(entry) || at < entry.invalidatedAt || outdated(entry, parsed, at)) return;
-		const reload = new Set<Entry>();
 		// Saved as of when it loaded, so the owner orders it after an erase or a newer value.
-		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), at);
-		inner.finish(reload, [entry], entry.names);
+		adoptPeer(entry, parsed, at, at);
 	}
 
 	/**
@@ -2620,10 +2626,7 @@ export function createReplica(
 		)
 			return;
 		if (outdated(entry, parsed, at)) return;
-		const reload = new Set<Entry>();
-		if (entry.reloadAfter !== undefined) entry.invalidatedAt = 0;
-		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
-		inner.finish(reload, [entry], entry.names);
+		adoptPeer(entry, parsed, at, requestedAt);
 	}
 
 	/** Use `next` as this tab's owner: introduce the tab, and hear only that owner from now on. */
