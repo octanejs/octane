@@ -1913,14 +1913,18 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	/** Discard any load in flight, since it may predate the change, and reload if observed. */
 	function invalidateEntry(entry: Entry, after?: number): void {
 		if (after !== undefined) {
-			// A late change cannot undo a newer invalidation or a locally published value.
-			// Only the owner orders starts within a millisecond.
+			// Entity edits can leave the original request date intact. Local publishes
+			// and independent invalidations have no owner date. No pending request
+			// is safe in those cases, even if the replica forgot asking for this key.
 			const pending = entry.abort && requestTimes.get(entry.abort.signal);
-			after = Math.max(
-				after,
-				pending ?? entry.invalidatedAt,
-				entry.requestedAt ?? entry.fetchedAt + 1,
-			);
+			if (
+				entry.read.entities ||
+				!entry.hasBase ||
+				entry.requestedAt === undefined ||
+				((entry.inflight || entry.invalidatedAt || entry.stale) && pending == null)
+			) {
+				after = Infinity;
+			} else after = Math.max(after, entry.requestedAt, pending ?? 0);
 		}
 		entry.stale = true;
 		entry.invalidatedAt = hostDateNow() + 1;

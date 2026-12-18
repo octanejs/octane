@@ -590,9 +590,12 @@ dependency that shows every edit at once is not built in.
   is active.
 - The owner sends each write once. Other replicas show it from the moment it is
   sent and settle it the same way. Equal reads in flight share one request.
-  When a feed event or a confirmed write triggers a reload, a replica can
-  join a request the owner started after that change. Other reloads, such as
-  an explicit `refresh()`, start a new request. No replica joins a request
+  When a feed event or a confirmed write triggers a reload of a plain read,
+  replicas can share a request the owner started after the change. This
+  requires a value dated by the owner and no independent invalidation or
+  pending local update. Reads that select entities, including views, reload
+  separately because an edit can change a record without changing the
+  read's date. No replica joins a request
   that started before a write since confirmed or settled as applied. So a
   tab's first read after a write includes that write. A tab that
   opens a read with `fetch: false` after a write takes no value from another tab

@@ -5,10 +5,12 @@ import {
 	feed,
 	listen,
 	read,
+	receive,
 	write,
 	type DataReply,
 	type StandardSchema,
 } from '../src/data/index.js';
+import { Todo } from './_data-todos.js';
 
 const output: StandardSchema<unknown, number> = {
 	'~standard': {
@@ -21,6 +23,7 @@ const output: StandardSchema<unknown, number> = {
 
 const update = write({ name: 'update', input: output, invalidates: ['item'] });
 const marker = read({ name: 'marker', output, persist: false });
+const list = read({ name: 'list', output: Todo.list, tags: ['item'], fresh: 60_000 });
 
 /** `count` replicas of one owner, all live on a feed that invalidates `item`, all showing `0`. */
 async function setup(count = 2, fresh = 60_000) {
@@ -31,15 +34,16 @@ async function setup(count = 2, fresh = 60_000) {
 		covers: ['item'],
 		changes: () => ({ invalidates: ['item'] }),
 	});
-	const contracts = [item, changes, update, marker];
+	const contracts = [item, changes, update, marker, list];
 	const change = Promise.withResolvers<void>();
 	const requests: Array<ReturnType<typeof Promise.withResolvers<DataReply>>> = [];
+	const lists: typeof requests = [];
 	const owner = createDataOwner({
 		contracts,
 		async transport({ name }) {
-			if (name !== item.name) return { ok: true, value: 1 };
+			if (name !== item.name && name !== list.name) return { ok: true, value: 1 };
 			const reply = Promise.withResolvers<DataReply>();
-			requests.push(reply);
+			(name === list.name ? lists : requests).push(reply);
 			return reply.promise;
 		},
 		async *listen(_, signal) {
@@ -139,6 +143,8 @@ async function setup(count = 2, fresh = 60_000) {
 		stores,
 		reads,
 		requests,
+		lists,
+		stops,
 		change,
 		item,
 		snapshots,
@@ -196,6 +202,34 @@ it.each([
 			await env.converged(pending + 1);
 		} finally {
 			now.mockRestore();
+			await env.dispose();
+		}
+	},
+);
+
+it.each(['feed event', 'confirmed write'])(
+	'does not undo a removal when a %s arrives late',
+	async (cause) => {
+		const env = await setup();
+		try {
+			const rows = [{ id: 'a', title: 'Beach', done: false }];
+			const reads = env.stores.map((s) => s.read(list));
+			for (const r of reads) env.stops.push(r.subscribe(() => {}));
+			await vi.waitFor(() => expect(env.lists).toHaveLength(1));
+			env.lists[0]!.resolve({ ok: true, value: rows });
+			await vi.waitFor(() => expect(reads.map((r) => r.getSnapshot().value)).toEqual([rows, rows]));
+
+			const resume = await env.delaySecond(cause);
+			await vi.waitFor(() => expect(env.lists).toHaveLength(2));
+			receive(env.stores[1]!, [{ remove: Todo, id: 'a' }]);
+			expect(reads[1]!.getSnapshot().value).toEqual([]);
+			resume();
+			await env.reloading();
+			expect(env.lists).toHaveLength(3);
+			env.lists[1]!.resolve({ ok: true, value: rows });
+			env.lists[2]!.resolve({ ok: true, value: [] });
+			await vi.waitFor(() => expect(reads.map((r) => r.getSnapshot().value)).toEqual([[], []]));
+		} finally {
 			await env.dispose();
 		}
 	},

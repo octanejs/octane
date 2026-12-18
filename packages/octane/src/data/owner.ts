@@ -22,8 +22,8 @@
  *   joins later starts from the newest.
  * - Equal reads in flight at once are one request, except that no replica
  *   joins one that started before a write the owner has since heard was
- *   applied. A reload joins only a request the owner started after the
- *   feed event or write that prompted it. Other reloads join none.
+ *   applied. A plain read can share a reload after a feed event or write
+ *   when the owner can order the request after every relevant change.
  *   A replica already waiting on such a request keeps it. The newest read
  *   started for a key replaces the value of each replica that holds it, unless
  *   it started before a write that replica knows was applied and that affects
@@ -130,6 +130,7 @@ type ToOwner =
 			readonly request: DataRequest;
 			/** A reload needs a new request unless the owner can order it after the change. */
 			readonly fresh: boolean;
+			/** A strict lower bound on start time, if a reload can join another request. */
 			readonly after?: number | undefined;
 			/** A write's receipt, which every tab asking for it shares. */
 			readonly receipt: boolean;
@@ -1754,7 +1755,15 @@ export function createReplica(
 			const saves = request.kind === 'read' && saved.has(request.name);
 			try {
 				const after = requestTimes.get(signal);
-				send({ t: 'request', id, request, fresh, receipt, keep: saves, after });
+				send({
+					t: 'request',
+					id,
+					request,
+					fresh: fresh || after !== undefined,
+					receipt,
+					keep: saves,
+					after: after === Infinity ? undefined : after,
+				});
 			} catch (error) {
 				// Unless an answer or a refusal during the send took it, nothing asks it again.
 				if (replies.delete(id)) throw unsent(error, request);
