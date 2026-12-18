@@ -343,6 +343,8 @@ describe('@octanejs/mcp-server helpers', () => {
 			const instructions = client.getInstructions();
 			expect(instructions).toContain('octane_engineering_plan');
 			expect(instructions.length).toBeLessThan(600);
+			// The monorepo typechecks with octane-tsc through its validation commands.
+			expect(instructions).not.toContain('tsrx-tsc');
 
 			const tools = await client.listTools();
 			expect(tools.tools.map((tool) => tool.name)).toContain('octane_engineering_plan');
@@ -357,6 +359,21 @@ describe('@octanejs/mcp-server helpers', () => {
 		} finally {
 			await client.close();
 			await server.close();
+		}
+	});
+
+	it('names the typecheck and doctor handoff at initialization outside the monorepo', async () => {
+		// Hosts that defer tool loading show only tool names, so an agent that
+		// never calls octane_engineering_plan must still see these two checks.
+		const { client, close } = await connectUserServer();
+		try {
+			const instructions = client.getInstructions();
+			expect(instructions).toContain('octane_engineering_plan');
+			expect(instructions).toContain('typecheck with tsrx-tsc');
+			expect(instructions).toContain("octane_doctor with scope 'changed'");
+			expect(instructions.length).toBeLessThan(600);
+		} finally {
+			await close();
 		}
 	});
 
@@ -726,6 +743,24 @@ describe('octane_doctor', () => {
 			});
 			expect(missing.isError).toBe(true);
 			expect(missing.content[0].text).toContain('no merge base of HEAD and `no-such-branch`');
+		} finally {
+			await close();
+		}
+	});
+
+	it('rejects a misnamed project path instead of checking the server cwd', async () => {
+		const root = await bareProject();
+		const { client, close } = await connectUserServer();
+		try {
+			for (const name of ['cwd', 'root']) {
+				const result = await client.callTool({
+					name: 'octane_doctor',
+					arguments: { scope: 'full', [name]: root },
+				});
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain('Unrecognized key');
+				expect(result.content[0].text).toContain(`"${name}"`);
+			}
 		} finally {
 			await close();
 		}
