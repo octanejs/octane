@@ -678,15 +678,21 @@ dependency that shows every edit at once is not built in.
   feed listener, including for local replicas. Its `account` is the verified
   account key. Its `generation` changes even when the same account signs in
   again. Compare generations only within one fence. An in-process
-  `createDataHandler` transport passes it to handlers as `call.accountGrant`.
-  Other owners omit it. Octane never puts it in request data, cache keys or
-  journals, or sends it to a remote server.
+  `createDataHandler` transport passes it to handlers as `call[accountGrant]`.
+  Import the `accountGrant` symbol from `octane/data/server`. Without an
+  explicit grant, `call[accountGrant]` is `undefined`. The app's own
+  `call.accountGrant` property is independent of this symbol.
+  Octane never puts the grant in request data, cache keys or journals, or
+  sends it to a remote server.
 - When the owner retires a grant, it aborts the `signal` of each pending
   read, write and feed with a `DataRetiredError` whose `cause` is
   `'grant-retired'`. Check `signal.reason.cause` after an abort to tell
   this apart from a read or feed losing its last observer or its local
   replica closing. An earlier cancellation keeps its original reason.
   Writes have independent signals and survive the loss of a replica.
+  A signal can abort after the work finishes. Remove custom abort listeners
+  in a `finally` block when a request settles or a feed connection closes.
+  Even a one-time listener stays registered until it fires or you remove it.
   After waiting for a connection, check `signal.throwIfAborted()` and verify
   that the connection belongs to the captured sign-in before dispatch.
   A service that can switch logins independently must check the login itself.
