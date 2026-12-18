@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launchBrowser } from '../../../../../test-utils/playwright-browser.js';
 import { compile } from '../../../src/compiler/index.js';
 import type * as Runtime from '../../../src/index.js';
-import type { Sample } from '../../_fixtures/intersection-ratio.tsrx';
+import type { ViewportSample } from '../../_fixtures/intersection-ratio.tsrx';
 import type { Deferred, EffectResize } from './effect-resize.tsrx';
 import type { Measured, MeasuredSibling, Observed, SnapshotResize } from './measurement.tsrx';
 
@@ -16,7 +16,7 @@ declare global {
 		OctaneLayoutSnapshot: Pick<typeof Runtime, 'createRoot' | 'createElement' | 'flushSync'> & {
 			Measured: typeof Measured;
 			Observed: typeof Observed;
-			Sample: typeof Sample;
+			ViewportSample: typeof ViewportSample;
 			Deferred: typeof Deferred;
 			EffectResize: typeof EffectResize;
 			MeasuredSibling: typeof MeasuredSibling;
@@ -40,7 +40,7 @@ async function bundle(mode: Mode): Promise<string> {
 			contents: `
 				export { createRoot, createElement, flushSync } from 'octane';
 				export { Measured, MeasuredSibling, Observed, SnapshotResize } from ${JSON.stringify(fixture)};
-				export { Sample } from './tests/_fixtures/intersection-ratio.tsrx';
+				export { ViewportSample } from './tests/_fixtures/intersection-ratio.tsrx';
 				export { Deferred, EffectResize } from ${JSON.stringify(effectResize)};
 			`,
 			resolveDir: packageRoot,
@@ -200,21 +200,23 @@ describe.sequential('layout snapshots in Chromium at the next rendering opportun
 			const { page, errors } = await openPage(mode);
 			try {
 				await page.evaluate(() => {
-					const { createRoot, Sample } = window.OctaneLayoutSnapshot;
-					createRoot(document.getElementById('root')!).render(Sample, { thresholds: [0, 0.5, 1] });
+					const { createRoot, ViewportSample } = window.OctaneLayoutSnapshot;
+					createRoot(document.getElementById('root')!).render(ViewportSample, {});
 					document.querySelector<HTMLElement>('section div')!.style.cssText =
 						'position:fixed;top:-110px;left:0;width:100px;height:100px';
 				});
-				const ratio = () => page.textContent('output');
-				await expect.poll(ratio).toBe('0');
+				const sample = () => page.textContent('output');
+				await expect.poll(sample).toBe('0:false');
 				for (const [top, expected] of [
-					['-50px', '0.5'],
-					['0px', '1'],
+					['-100px', '0:true'],
+					['-50px', '0.5:true'],
+					['0px', '1:true'],
+					['-110px', '0:false'],
 				]) {
 					await page.locator('section div').evaluate((el, y) => {
 						el.style.top = y;
 					}, top);
-					await expect.poll(ratio).toBe(expected);
+					await expect.poll(sample).toBe(expected);
 				}
 				expect(errors).toEqual([]);
 			} finally {
