@@ -5554,6 +5554,224 @@ describe('octane/data in a SharedWorker', () => {
 		expect(peer.messages.some((message) => message.op === 'first')).toBe(false);
 	});
 
+	it.each(['write', 'read'] as const)(
+		'sends no %s a port delivered under the old grant once the host activates another account',
+		async (kind) => {
+			// The host gives its transport the new account's credentials as it calls activate.
+			let account = 'alice';
+			const sent: string[] = [];
+			const owner = createDataOwner({
+				fence: 'explicit',
+				fenceStorage: createMemoryFenceStorage(),
+				transport: async (request) => {
+					sent.push(`${request.kind} as ${account}`);
+					return { ok: true, value: kind === 'read' ? [] : true };
+				},
+			});
+			await owner.activate('alice');
+			let receive!: Parameters<OwnerPort['addEventListener']>[1];
+			const heard: { t: string; id?: number }[] = [];
+			owner.connect({
+				postMessage: (message) => heard.push(message as (typeof heard)[number]),
+				addEventListener: (_, listener) => (receive = listener),
+			});
+			receive({ data: { t: 'hello', account: 'alice', identity: contractIdentity(contracts) } });
+			await vi.waitFor(() => expect(heard).toContainEqual({ t: 'live' }));
+			const send = (id: number) =>
+				receive({
+					data: {
+						t: 'request',
+						id,
+						request:
+							kind === 'write'
+								? { kind, name: setDone.name, input: { id: 'a', done: true }, operationId: `${id}` }
+								: { kind, name: todos.name },
+						fresh: true,
+					},
+				});
+			send(1);
+			await vi.waitFor(() =>
+				expect(heard).toContainEqual(expect.objectContaining({ t: 'reply', id: 1 })),
+			);
+			send(2);
+			account = 'bob';
+			await owner.activate('bob');
+			await landed();
+			expect(sent).toEqual([`${kind} as alice`]);
+			expect(heard).toContainEqual({ t: 'retired' });
+			expect(heard.some((message) => message.id === 2)).toBe(false);
+		},
+	);
+
+	it.each(['persist', 'key'] as const)(
+		'saves to the next account’s cache when the host activates it from the %s callback',
+		async (hook) => {
+			const storages = { alice: memoryStorage(), bob: memoryStorage() };
+			const commits = {
+				alice: vi.spyOn(storages.alice, 'commit'),
+				bob: vi.spyOn(storages.bob, 'commit'),
+			};
+			let switching: Promise<void> | undefined;
+			const activateBob = (account: string) => {
+				if (account === 'alice') switching ??= owner.activate('bob');
+			};
+			const persist = (account: string): PersistOptions => ({
+				storage: storages[account as keyof typeof storages],
+				partition: account,
+				key: 'a session secret of at least sixteen bytes',
+			});
+			const owner = createDataOwner({
+				transport: createServer().transport,
+				fence: 'explicit',
+				fenceStorage: createMemoryFenceStorage(),
+				persist(account) {
+					if (hook === 'persist') activateBob(account);
+					const options = persist(account);
+					return hook === 'key'
+						? { ...options, key: () => (activateBob(account), options.key as string) }
+						: options;
+				},
+			});
+			const open = (account: string) => {
+				const store = createReplica(createOwnerPort(account, appPort(owner)), {
+					contracts,
+					persist: persist(account),
+				});
+				closers.push(() => void store.dispose());
+				return store;
+			};
+			await owner.activate('alice');
+			const alice = open('alice');
+			closers.push(alice.read(todos).subscribe(() => {}));
+			await vi.waitFor(() => expect(switching).toBeDefined());
+			await switching;
+			await vi.waitFor(() => expect(alice.retired).toBe(true));
+
+			await observed(open('bob').read(todos));
+			await vi.waitFor(() => expect(commits.bob).toHaveBeenCalled());
+			expect(commits.alice).not.toHaveBeenCalled();
+		},
+	);
+
+	/** Alice's owner with her cache saved, whose next fence record can fail or wait. */
+	async function aliceCached(saving?: Promise<void>, local = false) {
+		const backing = memoryStorage();
+		const commit = vi.fn(async (...args: Parameters<typeof backing.commit>) => {
+			await saving;
+			return backing.commit(...args);
+		});
+		const persist = (account: string) => ({
+			storage: { ...backing, commit },
+			partition: account,
+			key: 'a session secret of at least sixteen bytes',
+		});
+		const fence = createMemoryFenceStorage();
+		const failure = new Error('fence unavailable');
+		let beforeRecord: (() => Promise<void>) | undefined;
+		const owner = createDataOwner({
+			transport: createServer().transport,
+			fence: 'explicit',
+			fenceStorage: {
+				...fence,
+				connect(mode, notify) {
+					const connection = fence.connect(mode, notify);
+					return {
+						transact(update) {
+							const before = update && beforeRecord;
+							if (!before) return connection.transact(update);
+							beforeRecord = undefined;
+							return before().then(() => connection.transact(update));
+						},
+					};
+				},
+			},
+			persist,
+		});
+		await owner.activate('alice');
+		const alice = local
+			? createReplica(null, {
+					contracts,
+					account: 'alice',
+					persist: persist('alice'),
+					fallbackOwner: () => owner,
+				})
+			: createReplica(createOwnerPort('alice', appPort(owner)), {
+					contracts,
+					persist: persist('alice'),
+				});
+		closers.push(() => void alice.dispose());
+		await observed(alice.read(todos));
+		await vi.waitFor(() => expect(commit).toHaveBeenCalled());
+		const partition = commit.mock.calls[0]![0];
+		const saved = () => backing.index(partition).then((index) => index.length);
+		return {
+			owner,
+			saved,
+			failure,
+			failNextRecord: () => (beforeRecord = () => Promise.reject(failure)),
+			holdNextRecord: (until: Promise<void>) => (beforeRecord = () => until),
+		};
+	}
+
+	it('answers a retired port’s sign-out only once activation has erased the cache', async () => {
+		const { owner, saved, holdNextRecord } = await aliceCached();
+		await vi.waitFor(async () => expect(await saved()).toBe(1));
+		let receive!: Parameters<OwnerPort['addEventListener']>[1];
+		const heard: unknown[] = [];
+		owner.connect({
+			postMessage: (message) => heard.push(message),
+			addEventListener: (_, listener) => (receive = listener),
+		});
+		receive({ data: { t: 'hello', account: 'alice', identity: contractIdentity(contracts) } });
+		await vi.waitFor(() => expect(heard).toContainEqual({ t: 'live' }));
+		const recording = Promise.withResolvers<void>();
+		holdNextRecord(recording.promise);
+		const activation = owner.activate('bob');
+		expect(heard).toContainEqual({ t: 'retired' });
+		heard.length = 0;
+		receive({ data: { t: 'retire' } });
+		await landed();
+		// Bob is not yet recorded as pending, so Alice's cache is still there.
+		expect(heard).toEqual([]);
+		expect(await saved()).toBe(1);
+		recording.resolve();
+		await vi.waitFor(() => expect(heard).toEqual([{ t: 'retired' }]));
+		expect(await saved()).toBe(0);
+		await activation;
+	});
+
+	it('keeps the recorded account’s cache when activation cannot record the next one', async () => {
+		const { owner, saved, failure, failNextRecord } = await aliceCached();
+		await vi.waitFor(async () => expect(await saved()).toBe(1));
+		failNextRecord();
+		await expect(owner.activate('bob')).rejects.toBe(failure);
+		expect(await saved()).toBe(1);
+		await owner.activate('bob');
+		expect(await saved()).toBe(0);
+	});
+
+	it.each(['port', 'local'])(
+		'signs in after a failed activation only once a %s replica’s revoked cache is erased',
+		async (mode) => {
+			const saving = Promise.withResolvers<void>();
+			const { owner, saved, failure, failNextRecord } = await aliceCached(
+				saving.promise,
+				mode === 'local',
+			);
+			failNextRecord();
+			const failed = expect(owner.activate('bob')).rejects.toBe(failure);
+			let signedIn = false;
+			const retry = owner.activate('bob').then(() => (signedIn = true));
+			await landed();
+			// Alice's save is still being written: Bob must not be signed in before it is erased.
+			expect(signedIn).toBe(false);
+			saving.resolve();
+			await failed;
+			await retry;
+			expect(await saved()).toBe(0);
+		},
+	);
+
 	it.each([
 		['eviction', 'rejection'],
 		['eviction', 'error reply'],
@@ -6336,6 +6554,24 @@ describe('octane/data in a SharedWorker', () => {
 				expect(writer.postMessage).not.toHaveBeenCalled();
 			},
 		);
+
+		it('renews a port registration during activation', async () => {
+			const owner = createDataOwner({ fence: 'explicit', transport: unshared });
+			await owner.activate('ada');
+			const peer = tab(owner);
+			await vi.waitFor(() => expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+
+			const renewal = owner.activate('ada');
+			peer.hello();
+			await renewal;
+			await vi.waitFor(() =>
+				expect(peer.postMessage.mock.calls.flat()).toEqual([
+					{ t: 'live' },
+					{ t: 'retired' },
+					{ t: 'live' },
+				]),
+			);
+		});
 
 		it('lets a rejected port retry admission after activation without replaying its edit', async () => {
 			const server = createServer();

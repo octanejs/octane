@@ -261,7 +261,10 @@ export interface DataOwner {
 	connect(port: OwnerPort): void;
 	/** Permanently detach the owner's end of a lost connection. Reconnect with a new port. */
 	disconnect(port: OwnerPort): void;
-	/** In explicit-fence mode, activate or revoke an account from trusted host code. */
+	/**
+	 * In explicit-fence mode, activate or revoke an account from trusted host code. The current
+	 * grant ends when this is called: none of its work reaches the transport or listener after.
+	 */
 	activate(account: string | null): Promise<void>;
 }
 
@@ -715,9 +718,10 @@ export function createDataOwner(options: {
 	/** Writes journaled through this owner and not yet settled, which are no tab's to recover. */
 	const journaled = new Set<string>();
 	function persistenceFor(): Persistence | null {
-		if (!persistence && serving && options.persist) {
-			persistence = createPersistence(
-				persistOptions(options.persist(serving.account ?? ''), generation),
+		const grant = serving;
+		if (!persistence && grant && options.persist) {
+			const cache = createPersistence(
+				persistOptions(options.persist(grant.account ?? ''), generation),
 				(key) => {
 					if (!saves.has(key)) return undefined;
 					const saving = saves.get(key);
@@ -726,6 +730,12 @@ export function createDataOwner(options: {
 				},
 				(key) => shown.has(key),
 			);
+			// The app's `persist` and its key can activate another grant, which must not get this cache.
+			if (serving !== grant) {
+				void cache.dispose();
+				return null;
+			}
+			persistence = cache;
 		}
 		return persistence;
 	}
@@ -857,18 +867,27 @@ export function createDataOwner(options: {
 		);
 	}
 
-	/** Every replica of the account hears it is retired, and nothing in flight reaches one. */
-	function retireAll(source?: 'peer'): Promise<void> {
+	/**
+	 * Every replica of the account hears it is retired, and nothing in flight reaches one.
+	 * `recorded`: whether an activation recorded the next grant, which this cache waits for.
+	 */
+	function retireAll(source?: 'peer', recorded?: Promise<boolean>): Promise<void> {
 		// A silent replica may still share a read. Capture this grant's requests
 		// before notifying ports or aborting transports, which can reenter the owner.
 		const retiring = [...flying];
 		// Signing out, or another account signing in, leaves nothing of this one on the device,
 		// even a cache no tab opened here. Under an explicit fence, activation clears the grant
 		// it replaces, so only a cache opened here is cleared. Opening one calls the app's
-		// `persist`, which fails the clear, not the retirement, if it throws.
-		let clearing = new Promise<void>((resolve) =>
-			resolve((fence === 'explicit' ? persistence : persistenceFor())?.clear()),
-		);
+		// `persist`, which fails the clear, not the retirement, if it throws. An activation that
+		// cannot record the next grant only closes the cache: its account is still the recorded one.
+		let clearing = new Promise<void>((resolve) => {
+			const cache = fence === 'explicit' ? persistence : persistenceFor();
+			resolve(
+				recorded
+					? recorded.then((next) => (next ? cache?.clear() : cache?.dispose()))
+					: cache?.clear(),
+			);
+		});
 		if (locals?.size) clearing = Promise.all([clearing, retireLocals()]).then(() => {});
 		const cleared = clearing.catch(() => {});
 		// After every erase begun so far: a later sign-out's can settle before an earlier one's.
@@ -1324,26 +1343,37 @@ export function createDataOwner(options: {
 	}
 
 	let activating: Promise<void> = Promise.resolve();
+	/** The grant being served, and the cache this owner opened for it. */
+	const servedGrant = () => serving && { account: serving.account, generation, cache: persistence };
 	const owner: DataOwner = {
 		activate(account) {
 			if (fence !== 'explicit')
 				return Promise.reject(new Error('octane/data: activate requires an explicit fence'));
 			const settled = activating.catch(() => {});
+			let record!: (recorded: boolean) => void;
+			const recorded = new Promise<boolean>((resolve) => (record = resolve));
 			const activation = settled.then(async () => {
 				let previous: string | null = null;
-				const pending = await accountStore!.transact((current) => {
-					previous = current?.account ?? null;
-					return { account, generation: (current?.generation ?? 0) + 1, pending: true };
-				});
+				let pending: FenceRecord | undefined;
+				try {
+					pending = await accountStore!.transact((current) => {
+						previous = current?.account ?? null;
+						return { account, generation: (current?.generation ?? 0) + 1, pending: true };
+					});
+				} finally {
+					record(pending !== undefined);
+				}
 				const next = pending!.generation;
 				// A superseded activation must not adopt the winner as a fresh owner.
 				bound = { account, generation: next };
 				announced = Math.max(announced, next);
 				try {
-					const prior =
-						serving?.account === previous && generation === next - 1 ? persistence : null;
-					if (serving) await retireAll();
-					if (localCleanup) await localCleanup;
+					// An earlier activation may have signed in since this call retired the grant.
+					const chained = servedGrant();
+					if (chained) await retireAll();
+					await retiring;
+					const last = chained ?? replaced;
+					const prior = last?.cache && last.account === previous && last.generation === next - 1;
 					if (previous && options.persist && !prior) {
 						await createPersistence(
 							persistOptions(options.persist(previous), next - 1),
@@ -1364,11 +1394,23 @@ export function createDataOwner(options: {
 					throw error;
 				}
 			});
-			activating = activation;
-			// A local transport can switch accounts while its queue is draining.
-			const localCleanup = locals?.size ? retireLocals() : undefined;
-			localCleanup?.catch(() => {});
-			return activation;
+			// The next activation follows this one, and must not start while the retirement begun
+			// here still runs, even when this one fails first.
+			activating = activation.catch(async (error) => {
+				await retiring.catch(() => {});
+				throw error;
+			});
+			// The host can switch its transport to the next account as it calls this, while a
+			// port's or a local replica's queue is still draining: retire the grant now. This
+			// owner's cache of it is erased once the next grant is recorded as pending.
+			const replaced = servedGrant();
+			const retiring = new Promise<void>((resolve) =>
+				resolve(
+					serving ? retireAll(undefined, recorded) : locals?.size ? retireLocals() : undefined,
+				),
+			);
+			retiring.catch(() => {});
+			return activating;
 		},
 		disconnect(port) {
 			if (closed.has(port)) return;
