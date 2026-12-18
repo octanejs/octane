@@ -682,10 +682,11 @@ dependency that shows every edit at once is not built in.
   Other owners omit it. Octane never puts it in request data, cache keys or
   journals, or sends it to a remote server.
 - When the owner retires a grant, it aborts the `signal` of each pending
-  read, write and feed with a `DataRetiredError`. A read or feed can also
-  stop when it loses its last observer or its local replica ends. The error
-  tells you that the work ended. Peers may still be signed in. Writes
-  share a signal for the sign-in and survive the loss of a replica.
+  read, write and feed with a `DataRetiredError` whose `cause` is
+  `'grant-retired'`. Check `signal.reason.cause` after an abort to tell
+  this apart from a read or feed losing its last observer or its local
+  replica closing. An earlier cancellation keeps its original reason.
+  Writes have independent signals and survive the loss of a replica.
   After waiting for a connection, check `signal.throwIfAborted()` and verify
   that the connection belongs to the captured sign-in before dispatch.
   A service that can switch logins independently must check the login itself.

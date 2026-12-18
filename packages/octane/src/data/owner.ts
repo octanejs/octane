@@ -46,7 +46,6 @@
  */
 import {
 	parse,
-	type AccountGrant,
 	type Feed,
 	type FeedFrame,
 	type FeedRequest,
@@ -666,16 +665,21 @@ export function createDataOwner(options: {
 	let serving: {
 		readonly account: string | null;
 		readonly ready: Promise<number>;
-		readonly context?: AccountGrant;
-		readonly writes?: AbortController;
-	} | null = fence ? null : { account: null, ready: Promise.resolve(0) };
-	function explicitGrant(account: string, generation: number) {
+		readonly transport: Transport;
+		readonly listen: Listener | undefined;
+		readonly lifetime?: AbortController;
+	} | null = fence ? null : { account: null, ready: Promise.resolve(0), transport, listen };
+	function explicitGrant(account: string, generation: number): NonNullable<typeof serving> {
+		const context = Object.freeze({ account, generation });
+		const lifetime = new AbortController();
+		const untilRetired = (operation: AbortSignal) => AbortSignal.any([lifetime.signal, operation]);
 		return {
 			account,
 			ready: Promise.resolve(generation),
-			context: Object.freeze({ account, generation }),
-			// Writes survive the loss of their replica. Only retirement cancels them.
-			writes: new AbortController(),
+			lifetime,
+			transport: (request, signal, preview) =>
+				transport(request, untilRetired(signal), preview, context),
+			listen: listen && ((request, signal) => listen(request, untilRetired(signal), context)),
 		};
 	}
 	/** The generation this owner serves, and the newest any owner has announced. */
@@ -901,12 +905,22 @@ export function createDataOwner(options: {
 					: cache?.clear(),
 			);
 		});
+		// Stop serving before callbacks can reenter. Retirement must win over cancellation
+		// by a local store or a port that disconnects as soon as it hears the news.
+		const grant = serving;
+		serving = null;
+		generation = 0;
+		if (grant?.lifetime) {
+			const reason = new DataRetiredError();
+			reason.cause = 'grant-retired';
+			grant.lifetime.abort(reason);
+		}
 		if (locals?.size) clearing = Promise.all([clearing, retireLocals()]).then(() => {});
 		const cleared = clearing.catch(() => {});
 		// After every erase begun so far: a later sign-out's can settle before an earlier one's.
 		signingOut = signingOut.then(() => cleared);
-		if (serving) {
-			const { account } = serving;
+		if (grant) {
+			const { account } = grant;
 			const after = (unerased.get(account) ?? Promise.resolve()).then(() => cleared);
 			unerased.set(account, after);
 			void after.then(() => unerased.get(account) === after && unerased.delete(account));
@@ -921,12 +935,7 @@ export function createDataOwner(options: {
 		journaled.clear();
 		receipts.clear();
 		recovering = false;
-		const writes = serving?.writes;
-		const reason = writes && new DataRetiredError();
-		serving = null;
-		generation = 0;
-		writes?.abort(reason);
-		for (const upstream of upstreams.values()) upstream.abort.abort(reason);
+		for (const upstream of upstreams.values()) upstream.abort.abort();
 		upstreams.clear();
 		reading.clear();
 		newest.clear();
@@ -942,12 +951,12 @@ export function createDataOwner(options: {
 			}
 		}
 		replicas.clear();
+		for (const port of heard.keys()) release(port);
 		for (const asking of retiring) {
 			asking.waiting.length = 0;
 			asking.detach();
-			asking.abort.abort(reason);
+			asking.abort.abort();
 		}
-		for (const port of heard.keys()) release(port);
 		if (failure) throw failure.error;
 		return clearing;
 	}
@@ -1022,7 +1031,8 @@ export function createDataOwner(options: {
 	function join(account: string, accept: () => void, deny: () => void): Promise<void> {
 		if (serving && serving.account !== account) retireAll();
 		// An abort listener may already have joined the new account during retirement.
-		if (serving?.account !== account) serving = { account, ready: decide(account) };
+		if (serving?.account !== account)
+			serving = { account, ready: decide(account), transport, listen };
 		const current = serving;
 		return current.ready.then(
 			(recorded) => {
@@ -1101,13 +1111,13 @@ export function createDataOwner(options: {
 	function request(from: OwnerPort, message: Extract<ToOwner, { t: 'request' }>): void {
 		const { id, request: payload, receipt, keep } = message;
 		const grant = serving!;
+		const { transport } = grant;
 		if (payload.kind === 'write') {
 			// Posting to a port can retire the grant, even before the transport starts.
 			const op = payload.operationId!;
 			others(from, { t: 'write', op, name: payload.name, raw: payload.input });
 			if (serving !== grant) return;
-			const signal = grant.writes?.signal ?? new AbortController().signal;
-			transport(payload, signal, undefined, grant.context).then(
+			transport(payload, new AbortController().signal).then(
 				async (raw) => {
 					// Before the reply is validated: a read that starts meanwhile already includes the write.
 					const at = tick();
@@ -1157,7 +1167,7 @@ export function createDataOwner(options: {
 			const started = (shared = Promise.resolve()
 				.then(() => {
 					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
-					const preview = (raw: unknown) => {
+					return transport(payload, asking.abort.signal, (raw) => {
 						if (!validating || !read || payload.kind !== 'read') return show(raw, false);
 						// Only an object can be marked as validated: the tab validates any other value itself.
 						asking.previewing = asking.previewing
@@ -1167,8 +1177,7 @@ export function createDataOwner(options: {
 									? show(value, true)
 									: show(raw, false),
 							);
-					};
-					return transport(payload, asking.abort.signal, preview, grant.context);
+					});
 				})
 				.then((reply) => {
 					replied = true;
@@ -1279,6 +1288,7 @@ export function createDataOwner(options: {
 		{ id, request: payload, replicaKey, reconnecting }: Extract<ToOwner, { t: 'listen' }>,
 		missedFrame: boolean,
 	): void {
+		const { listen } = serving!;
 		if (!listen) {
 			sendTo(from, {
 				t: 'end',
@@ -1320,7 +1330,7 @@ export function createDataOwner(options: {
 		void (async () => {
 			let error: unknown;
 			try {
-				for await (const raw of listen(payload, current.abort.signal, serving!.context)) {
+				for await (const raw of listen(payload, current.abort.signal)) {
 					if (current.abort.signal.aborted) return;
 					// Validated in order: the next frame waits for this one.
 					const frame = await checkFrame(payload.name, raw);
@@ -1582,21 +1592,13 @@ export function createDataOwner(options: {
 		const register = () => {
 			if (signal.aborted) return;
 			const admitted = generation;
-			const { context, writes } = serving!;
+			const { transport, listen } = serving!;
 			const members = (locals ??= new Set());
 			members.add(retire);
 			signal.addEventListener('abort', () => members.delete(retire), { once: true });
 			accept({
-				transport: context
-					? (request, operation, preview) =>
-							transport(
-								request,
-								request.kind === 'write' ? writes!.signal : AbortSignal.any([operation, signal]),
-								preview,
-								context,
-							)
-					: transport,
-				listen: context && listen ? (request, signal) => listen(request, signal, context) : listen,
+				transport,
+				listen,
 				persist: persist && persistOptions(persist, generation),
 				signOut: fence === 'explicit' ? undefined : signOut,
 				confirm: accountStore

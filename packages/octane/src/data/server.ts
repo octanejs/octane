@@ -320,7 +320,7 @@ export function createDataHandler<C extends object = {}>(
 			...context,
 			request,
 			signal,
-			accountGrant,
+			...(accountGrant && { accountGrant }),
 			operationId,
 			read: (read, input) => run('read', read.name, input, call) as Promise<any>,
 		};
