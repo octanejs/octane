@@ -39639,7 +39639,7 @@ function autoMemoDependencyOrderKey(original) {
 	return astStructuralKey(node);
 }
 
-function collectAutoMemoDependencyExpressions(nodes, templateControlFlow = false) {
+function collectAutoMemoDependencyExpressions(nodes) {
 	const dependencies = new Set();
 	const dependencyNodes = new Map();
 	const dependencyOrder = new Map();
@@ -39690,7 +39690,7 @@ function collectAutoMemoDependencyExpressions(nodes, templateControlFlow = false
 		if (isInvariantLiteral(node)) return;
 		// Render-body locals belong to the receiving scope. A flat enclosing
 		// guard cannot reference them or evaluate their setup before rendering.
-		if (templateControlFlow && node.type === 'JSXCodeBlock' && node.body?.length > 0) {
+		if (node.type === 'JSXCodeBlock' && node.body?.length > 0) {
 			safe = false;
 			return;
 		}
@@ -39704,19 +39704,18 @@ function collectAutoMemoDependencyExpressions(nodes, templateControlFlow = false
 			node.type === 'LogicalExpression' ||
 			node.type === 'ConditionalExpression' ||
 			node.type === 'ChainExpression' ||
-			(templateControlFlow &&
-				(node.type === 'JSXIfExpression' ||
-					node.type === 'JSXForExpression' ||
-					node.type === 'JSXSwitchExpression' ||
-					node.type === 'JSXTryExpression' ||
-					node.type === 'IfStatement' ||
-					node.type === 'ForStatement' ||
-					node.type === 'ForOfStatement' ||
-					node.type === 'ForInStatement' ||
-					node.type === 'SwitchStatement' ||
-					node.type === 'TryStatement' ||
-					node.type === 'WhileStatement' ||
-					node.type === 'DoWhileStatement')) ||
+			node.type === 'JSXIfExpression' ||
+			node.type === 'JSXForExpression' ||
+			node.type === 'JSXSwitchExpression' ||
+			node.type === 'JSXTryExpression' ||
+			node.type === 'IfStatement' ||
+			node.type === 'ForStatement' ||
+			node.type === 'ForOfStatement' ||
+			node.type === 'ForInStatement' ||
+			node.type === 'SwitchStatement' ||
+			node.type === 'TryStatement' ||
+			node.type === 'WhileStatement' ||
+			node.type === 'DoWhileStatement' ||
 			((node.type === 'MemberExpression' ||
 				node.type === 'OptionalMemberExpression' ||
 				node.type === 'CallExpression' ||
@@ -39897,7 +39896,7 @@ function hydrateChildrenCaptures(node, children, ctx) {
 	const binding = lexical.resolveBinding(lexical.nodeScopes.get(tag), tag.name);
 	if (binding?.scope !== lexical.rootScope || binding.importSource?.value !== 'octane')
 		return undefined;
-	const plan = collectAutoMemoDependencyExpressions(children, true);
+	const plan = collectAutoMemoDependencyExpressions(children);
 	if (!plan.safe || mapCallbackCapturesLexicalReceiver(children)) return null;
 	const free = collectFreeIdentifiers(children, []);
 	const local = collectSubtreeBindings(children, new Set());
@@ -40888,10 +40887,7 @@ function makeCompCall(
 					? memoCallee.stableHookfulChild.captures
 					: memoCallee.autoMemoCaptures || [];
 				const deps = new Set(calleeCaptures);
-				const callsiteDeps = collectAutoMemoDependencyExpressions(
-					propDependencyNodes,
-					renderBlockPropNodes.length > 0,
-				);
+				const callsiteDeps = collectAutoMemoDependencyExpressions(propDependencyNodes);
 				for (const dependency of callsiteDeps.dependencies) deps.add(dependency);
 				let depsSafe =
 					callsiteDeps.safe &&
@@ -41049,7 +41045,7 @@ function makeCompCall(
 					// Body reads are deferred until insertion. Witness own data leaves
 					// without invoking hidden accessors; deeper paths keep ordinary entry
 					// semantics rather than evaluating a possibly absent receiver here.
-					const bodyDeps = collectAutoMemoDependencyExpressions(renderBlockPropNodes, true);
+					const bodyDeps = collectAutoMemoDependencyExpressions(renderBlockPropNodes);
 					for (const [key, dependency] of bodyDeps.dependencyNodes) {
 						const member = unwrapTsExpr(dependency);
 						if (member.type !== 'MemberExpression') continue;

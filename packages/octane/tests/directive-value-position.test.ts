@@ -813,3 +813,54 @@ export function App(props: { rows: any[] }) @{
 		});
 	});
 });
+
+// A production build checks what a call site reads before it renders the component
+// again. A directive reads names of its own, and reads the rest only in the arm
+// that renders, so neither can be checked from the call site.
+describe.each([true, false])('a directive as a component prop (dev: %s)', (dev) => {
+	it.each([
+		[
+			'the row of a @for',
+			'@for (const item of props.items; key item) { <li>{item as string}</li> }',
+			{ items: ['a', 'b'] },
+			'ab',
+			{ items: ['b', 'c'] },
+			'bc',
+		],
+		[
+			'a local of an arm',
+			`@if (props.user) { const label = props.user.name; <li>{label as string}</li> }`,
+			{ user: { name: 'a' } },
+			'a',
+			{ user: { name: 'b' } },
+			'b',
+		],
+		[
+			'a value its condition guards',
+			'@if (props.user) { <li>{props.user.name as string}</li> } @else { <li>nobody</li> }',
+			{ user: null },
+			'nobody',
+			{ user: { name: 'b' } },
+			'b',
+		],
+		[
+			'a local of a block inside an element',
+			`<li>@{ const label = props.user.name; <b>{label as string}</b> }</li>`,
+			{ user: { name: 'a' } },
+			'a',
+			{ user: { name: 'b' } },
+			'b',
+		],
+	])('renders and updates %s', (_, value, first, firstText, second, secondText) => {
+		const { App } = loadCompiledFixtureSource<any>(
+			`function List(props: { rows: unknown }) @{ <ul>{props.rows}</ul> }
+			export function App(props: any) @{ <List rows={${value}} /> }`,
+			{ id: 'directive-prop.tsrx', mode: 'client', compileOptions: { dev, hmr: false } },
+		);
+		const result = mount(App, first);
+		expect(result.find('ul').textContent).toBe(firstText);
+		result.update(App, second);
+		expect(result.find('ul').textContent).toBe(secondText);
+		result.unmount();
+	});
+});
