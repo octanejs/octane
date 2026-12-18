@@ -119,6 +119,7 @@ import {
 	INITIAL_VALUE_HOOKS,
 	NATIVE_SIGNAL_HOOK_NAMES,
 	REF_HOOKS,
+	SERVER_UNCALLED_ARGUMENT,
 	SPREAD_PATH_SLOT_HOOKS,
 } from './hook-names.js';
 export { HOOK_NAMES } from './hook-names.js';
@@ -24514,21 +24515,6 @@ const NUMERIC_HOOK_SLOT_POSITION = {
 	useFormState: 3,
 	useOptimistic: 2,
 	useSignal$: 1,
-};
-
-// The argument a server hook never calls: effects, Effect Events and layout
-// measurements do not run during a server render, and an imperative handle has
-// no instance to fill. The call stays, so the hook still rejects use inside
-// `cache()`; dropping the function keeps what it imports out of the server
-// bundle, where it may be unable to load at all.
-const SERVER_UNCALLED_ARGUMENT = {
-	useEffect: 0,
-	useLayoutEffect: 0,
-	useInsertionEffect: 0,
-	useEffectEvent: 0,
-	useLayoutSnapshot: 0,
-	useTrackedLayoutSnapshot: 0,
-	useImperativeHandle: 1,
 };
 
 function withTrailingHookSlot(call, name, slot, numeric, ctx) {
