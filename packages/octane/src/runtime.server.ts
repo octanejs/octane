@@ -8,6 +8,11 @@ import {
 	requestCache,
 	readRequest,
 } from './function-cache.js';
+import {
+	enableUniversalCache,
+	readUniversalCache,
+	universalCacheScope,
+} from './universal-cache.js';
 import { getStoreData, type Store } from './store.js';
 export { trustHTML, type TrustedHTML } from './trusted-html.js';
 export { readNativeDomStyle, readNativeDomProps } from './signals/read-protocol.js';
@@ -8716,9 +8721,12 @@ export function withSlot<T>(sym: ServerHookSlot, fn: (...a: any[]) => T, ...args
 
 /** Share results across this request's components, discovery and retries. */
 export function cache<F extends (...args: never[]) => unknown>(fn: F): F {
+	enableUniversalCache();
 	return ((...args: never[]) => {
-		const storage = requestCache();
-		return storage ? readRequest(storage, fn, args) : fn.apply(null, args);
+		// Server-resolved shared modules can also run in a Universal host.
+		const storage = requestCache(!universalCacheScope);
+		if (storage) return readRequest(storage, fn, args);
+		return universalCacheScope ? readUniversalCache(fn, args) : fn.apply(null, args);
 	}) as F;
 }
 

@@ -667,10 +667,8 @@ Keep the measurement synchronous and free of writes and resource setup. An
 oscillating measurement reaches the update depth limit. Use this hook in the DOM
 renderer (or a universal renderer that implements layout snapshots).
 
-To follow resizes between commits, set up a native `ResizeObserver` in an
-effect and disconnect it during cleanup. Update state in the observer callback
-to request another measurement before paint. Posting a task or scheduling
-another animation frame can leave the UI one frame behind.
+To follow an element's size between commits, use
+[`useElementSize`](#use-element-size) instead.
 
 To measure only when particular values change, use
 `useTrackedLayoutSnapshot(measure, options, inputs?)`. It measures in the same
@@ -713,6 +711,42 @@ commit, so the new-state capture includes the settled value. Until the frame,
 the snapshot keeps its previous value, so `flushSync` no longer waits for it.
 `setLayoutSnapshotTiming('commit')` switches back; snapshots still waiting then
 measure with the next commit.
+
+<h3 id="use-element-size">
+	Follow an element's size with <code>useElementSize</code>
+</h3>
+
+Use `useElementSize` from `octane/dom` when content, fonts, or CSS can resize an
+element without a component render. Attach the returned ref to one element.
+
+```tsrx
+'use strong';
+
+import { useElementSize } from 'octane/dom';
+
+export function Preview() @{
+	const [ref, size] = useElementSize('border-box');
+	<section>
+		<div ref={ref}>Preview content</div>
+		<output>{size ? `Block size: ${size.blockSize}px` : 'Not measured'}</output>
+	</section>
+}
+```
+
+Choose `'content-box'` or `'border-box'`. The result contains the first
+fragment's logical `inlineSize` and `blockSize` in CSS pixels, not necessarily
+width and height. Equal measurements keep the same result. Avoid using it to
+resize the observed element itself.
+
+The size starts as `null` on the server and client. It stays `null` until
+`ResizeObserver` reports the requested box, including when observation is
+unavailable. Zero is a measurement. Detaching the ref disconnects the observer;
+a new target or box waits for its own measurement. For a synchronous measurement
+at commit, use [`useLayoutSnapshot`](#use-layout-snapshot).
+
+If you combine refs, keep the array stable. Strong mode caches
+`ref={[ref, otherRef]}` when both refs are stable. In compatibility mode,
+use `useMemo(() => [ref, otherRef])` so each render doesn't restart observation.
 
 <h3 id="layout-phases">
 	Batch layout reads and writes with <code>readLayout</code> and <code>writeLayout</code>
@@ -1938,6 +1972,10 @@ handlers; return here when you have a specific problem to solve.
 			<li>
 				<code>useLayoutSnapshot</code>
 				<span>Render from a committed layout measurement before paint.</span>
+			</li>
+			<li>
+				<code>useElementSize</code>
+				<span>Observe an element's logical size between commits (octane/dom).</span>
 			</li>
 			<li>
 				<code>useTrackedLayoutSnapshot</code>
