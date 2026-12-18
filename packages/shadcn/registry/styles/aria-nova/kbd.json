@@ -12,7 +12,7 @@
     }
   ],
   "dependencies": [
-    "@octanejs/aria@0.0.91",
+    "@octanejs/aria@0.0.92",
     "cn"
   ],
   "registryDependencies": [

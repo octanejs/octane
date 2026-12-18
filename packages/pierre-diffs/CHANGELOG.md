@@ -1,5 +1,25 @@
 # @octanejs/pierre-diffs
 
+## 0.0.29
+
+### Patch Changes
+
+- Updated dependencies [25a0d89]
+- Updated dependencies [a134f8b]
+- Updated dependencies [a50d23d]
+- Updated dependencies [b3f05d0]
+- Updated dependencies [40d25b0]
+- Updated dependencies [f8684fe]
+- Updated dependencies [d2982b3]
+- Updated dependencies [f315423]
+- Updated dependencies [f40566a]
+- Updated dependencies [3f8fea3]
+- Updated dependencies [05a193b]
+- Updated dependencies [5bcb1ba]
+- Updated dependencies [5c588c9]
+- Updated dependencies [de1e767]
+  - octane@0.43.0
+
 ## 0.0.28
 
 ### Patch Changes
