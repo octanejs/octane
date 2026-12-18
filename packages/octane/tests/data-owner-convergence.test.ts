@@ -18,8 +18,8 @@ const output: StandardSchema<unknown, number> = {
 	},
 };
 
-/** Two replicas of one owner, both live on a feed that invalidates `item`, both showing `0`. */
-async function setup() {
+/** `count` replicas of one owner, all live on a feed that invalidates `item`, all showing `0`. */
+async function setup(count = 2) {
 	const item = read({ name: 'item', output, tags: ['item'], fresh: 60_000, persist: false });
 	const changes = feed({
 		name: 'changes',
@@ -47,7 +47,7 @@ async function setup() {
 				);
 		},
 	});
-	const channels = [new MessageChannel(), new MessageChannel()];
+	const channels = Array.from({ length: count }, () => new MessageChannel());
 	const fail = () => {
 		throw Error('Unexpected fallback');
 	};
@@ -71,16 +71,13 @@ async function setup() {
 		const feeds = stores.map((s) => listen(s, changes));
 		for (const f of feeds) stops.push(f.subscribe(() => {}));
 		await vi.waitFor(() =>
-			expect(feeds.map((f) => f.getSnapshot().status)).toEqual(['live', 'live']),
+			expect(feeds.map((f) => f.getSnapshot().status)).toEqual(stores.map(() => 'live')),
 		);
 		for (const r of reads) stops.push(r.subscribe(() => {}));
 		await vi.waitFor(() => expect(requests).toHaveLength(1));
 		requests[0]!.resolve({ ok: true, value: 0 });
 		await vi.waitFor(() =>
-			expect(snapshots().map((s) => [s.value, s.refreshing])).toEqual([
-				[0, false],
-				[0, false],
-			]),
+			expect(snapshots().map((s) => [s.value, s.refreshing])).toEqual(stores.map(() => [0, false])),
 		);
 	} catch (error) {
 		await dispose();
@@ -96,13 +93,12 @@ async function setup() {
 		});
 		return shown;
 	};
-	/** Both replicas settle on `value`, fresh, and neither asks again. */
+	/** Every replica settles on `value`, fresh, and none asks again. */
 	const converged = async (value: number) => {
 		await vi.waitFor(() =>
-			expect(snapshots().map((s) => [s.value, s.stale, s.refreshing])).toEqual([
-				[value, false, false],
-				[value, false, false],
-			]),
+			expect(snapshots().map((s) => [s.value, s.stale, s.refreshing])).toEqual(
+				stores.map(() => [value, false, false]),
+			),
 		);
 		const sent = requests.length;
 		await Promise.all(stores.map((s) => s.prefetch(item, undefined)));
@@ -116,19 +112,22 @@ it.each([
 	{ order: [2, 1], join: false },
 	{ order: [1, 2], join: true },
 	{ order: [2, 1], join: true },
+	// The first reply is not the newest request, so the owner shares none until the newest lands.
+	{ order: [2, 3, 1], join: false },
 ])(
 	'converges after invalidation regardless of reply order $order (prefetch joined: $join)',
 	async ({ order, join }) => {
-		const env = await setup();
+		const env = await setup(order.length);
 		try {
 			env.change.resolve();
-			await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+			await vi.waitFor(() => expect(env.requests).toHaveLength(order.length + 1));
 			// A prefetch that joins a background reload still takes a newer shared value once it lands.
 			const joined = join ? env.stores.map((s) => s.prefetch(env.item, undefined)) : [];
-			await env.answer(order[0]!);
-			env.requests[order[1]!]!.resolve({ ok: true, value: order[1]! });
+			for (const i of order.slice(0, -1)) await env.answer(i);
+			const last = order.at(-1)!;
+			env.requests[last]!.resolve({ ok: true, value: last });
 			await Promise.all(joined);
-			await env.converged(2);
+			await env.converged(order.length);
 		} finally {
 			await env.dispose();
 		}
