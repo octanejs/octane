@@ -2406,7 +2406,7 @@ export function createReplica(
 	}
 
 	/**
-	 * Take a value another replica loaded, for a read held here and not loading,
+	 * Take a value another replica loaded, for a read held here or after a background reload,
 	 * unless what is held was read by a request that started later, or this tab
 	 * found the read outdated after this one started, or opened it after a write
 	 * that this one may lack.
@@ -2421,7 +2421,36 @@ export function createReplica(
 		const at = requestedAt ?? hostDateNow();
 		const entry: Entry | undefined = inner.wireEntry(entryKey(name, input));
 		const older = () => (entry!.hasBase && at < readAt(entry!)) || at < entry!.invalidatedAt;
-		if (!entry || entry.inflight || store.retired || older()) return;
+		if (!entry || store.retired) return;
+		const source = port;
+		if (entry.inflight) {
+			// A background reload after invalidation may land older than this value.
+			// Explicit refresh callers still receive the result of their own request.
+			if (requestedAt === undefined || !entry.invalidatedAt || entry.wanted === entry.inflight)
+				return;
+			const invalidatedAt = entry.invalidatedAt;
+			const attempt = entry.attempt;
+			try {
+				await entry.inflight;
+			} catch {
+				return;
+			}
+			const current = inner.entries.get(entry.key);
+			if (
+				port !== source ||
+				store.retired ||
+				!current ||
+				current.inflight ||
+				current !== entry ||
+				entry.attempt !== attempt ||
+				entry.invalidatedAt !== 0
+			)
+				return;
+			// The owner orders requests within a millisecond, but invalidation uses the next millisecond.
+			// A completed reload supplies the more precise request date.
+			if (entry.requestedAt === undefined || entry.requestedAt < invalidatedAt - 1) return;
+		}
+		if (older()) return;
 		let parsed: unknown = raw;
 		if (!validated) {
 			try {
@@ -2431,7 +2460,13 @@ export function createReplica(
 			}
 		}
 		// Another value or offer may have landed while this one was validated.
-		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry || older())
+		if (
+			port !== source ||
+			store.retired ||
+			entry.inflight ||
+			inner.entries.get(entry.key) !== entry ||
+			older()
+		)
 			return;
 		if (outdated(entry, parsed, at)) return;
 		const reload = new Set<Entry>();
