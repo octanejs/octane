@@ -14,6 +14,7 @@ import {
 	createDataOwner,
 	createDataStore,
 	createMemoryFenceStorage,
+	createOwnerPort,
 	createReplica,
 	DataError,
 	DataRetiredError,
@@ -910,6 +911,112 @@ describe('octane/data owner and replicas', () => {
 			await edit;
 			expect(list.getSnapshot().value?.[0]?.done).toBe(true);
 		});
+
+		it('settles a sent write even when a retried read throws after an app-supplied port fails', async () => {
+			const clock = installTestClock();
+			closers.push(() => clock.uninstall());
+			const { verification, port, store, send, local } = pending();
+			verification.resolve(createOwnerPort('ada', port));
+			await verification.promise;
+			send({ t: 'live' });
+			const list = store.read(todos);
+			const loading = list.refresh();
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			await clock.advance(1);
+			const failure = new Error('offline');
+			local.mockImplementation(() => {
+				throw failure;
+			});
+			port.postMessage = () => {
+				throw new Error('closed');
+			};
+			await clock.advance(5_000);
+			await loading;
+			expect(list.getSnapshot().error).toBe(failure);
+			expect(await edit).toBeInstanceOf(DataUncertainError);
+			expect(local.mock.calls.map(([request]) => request.kind)).toEqual(['read']);
+		});
+
+		it.each(['retired', 'dispose', 'refused'])(
+			'closes a discarded app-supplied port once (%s)',
+			async (reason) => {
+				const { verification, port, store, send } = pending();
+				verification.resolve(createOwnerPort('ada', port));
+				await verification.promise;
+				if (reason === 'refused') send({ t: 'refused' });
+				else {
+					send({ t: 'live' });
+					if (reason === 'retired') send({ t: 'retired' });
+					else {
+						vi.mocked(port.close!).mockImplementation(() => {
+							send({ t: 'retired' });
+							throw new Error('close failed');
+						});
+						expect(() => store.dispose()).toThrow('close failed');
+						expect(store.retired).toBe(true);
+					}
+				}
+				expect(port.close).toHaveBeenCalledOnce();
+				await store.dispose();
+				expect(port.close).toHaveBeenCalledOnce();
+			},
+		);
+
+		it('ignores a delayed app-supplied port reply even if a freeze subscriber throws', async () => {
+			const clock = installTestClock();
+			closers.push(() => clock.uninstall());
+			const { verification, store, port, send, rows } = pending();
+			const list = store.read(todos);
+			verification.resolve(createOwnerPort('ada', port));
+			await verification.promise;
+			send({ t: 'live' });
+			await clock.advance(5_000);
+			const failure = new Error('freeze subscriber');
+			const stop = list.subscribe(
+				() => {
+					throw failure;
+				},
+				{ fetch: false },
+			);
+			const report = (event: ErrorEvent) => {
+				if (event.error === failure) event.preventDefault();
+			};
+			window.addEventListener('error', report);
+			try {
+				document.dispatchEvent(new Event('freeze'));
+			} finally {
+				stop();
+				window.removeEventListener('error', report);
+			}
+			document.dispatchEvent(new Event('resume'));
+			send({ t: 'live' });
+			expect(list.getSnapshot().status).toBe('pending');
+			send({ t: 'live' });
+			expect(list.getSnapshot().value).toEqual(rows);
+		});
+
+		it.each(['silent', 'failed ping', 'confirmed'])(
+			'requires fresh confirmation after resume before app-supplied port fallback (%s)',
+			async (response) => {
+				const clock = installTestClock();
+				closers.push(() => clock.uninstall());
+				const { verification, store, port, send, rows } = pending();
+				const list = store.read(todos);
+				verification.resolve(createOwnerPort('ada', port));
+				await verification.promise;
+				send({ t: 'live' });
+				document.dispatchEvent(new Event('freeze'));
+				if (response === 'failed ping')
+					port.postMessage = () => {
+						throw new Error('closed');
+					};
+				document.dispatchEvent(new Event('resume'));
+				if (response === 'confirmed') send({ t: 'live' });
+				await clock.advance(20_000);
+				expect(store.retired).toBe(response !== 'confirmed');
+				expect(list.getSnapshot().value).toEqual(response === 'confirmed' ? rows : undefined);
+			},
+		);
 
 		it.each(['publish', 'seed', 'failed save'])(
 			'saves confirmed values when a resume subscriber disposes the replica (%s)',
@@ -4906,6 +5013,135 @@ describe('octane/data in a SharedWorker', () => {
 			for (const deliver of held.splice(0)) deliver();
 			await new Promise((resolve) => setImmediate(resolve));
 		}
+	});
+
+	function appPort(owner: DataOwner) {
+		const { port1, port2 } = new MessageChannel();
+		owner.connect(port1);
+		closers.push(() => {
+			owner.disconnect(port1);
+			port1.close();
+			port2.close();
+		});
+		return port2;
+	}
+
+	it.each(['direct', 'promised'])(
+		'accepts a %s app-supplied port only for the active account',
+		async (mode) => {
+			const server = createServer();
+			const owner = createDataOwner({ transport: server.transport, fence: 'explicit' });
+			await owner.activate('ada');
+			function open(account: string, build = contracts) {
+				const port = createOwnerPort(account, appPort(owner));
+				const store = createReplica(mode === 'direct' ? port : Promise.resolve(port), {
+					contracts: build,
+				});
+				closers.push(() => void store.dispose());
+				return store;
+			}
+
+			const stale = open('grace', [setDone]);
+			await expect(stale.write(setDone, { id: 'a', done: true })).rejects.toBeInstanceOf(
+				DataRetiredError,
+			);
+			expect(stale.retired).toBe(true);
+			expect(server.log).toEqual([]);
+
+			const active = open('ada');
+			await active.write(setDone, { id: 'a', done: true });
+			expect(server.log).toEqual(['setDone true']);
+		},
+	);
+
+	it.each([
+		['direct', 'timeout', 'unconfirmed'],
+		['promised', 'timeout', 'unconfirmed'],
+		['direct', 'failed ping', 'unconfirmed'],
+		['direct', 'timeout', 'ada'],
+		['promised', 'failed ping', 'ada'],
+		['promised', 'failed ping', 'grace'],
+	])(
+		'requires both owners to admit the app-supplied port for fallback (%s, %s, %s)',
+		async (mode, failure, account) => {
+			const clock = installTestClock();
+			closers.push(() => clock.uninstall());
+			const local = createServer();
+			const fallback = createDataOwner({
+				transport: local.transport,
+				fence: 'explicit',
+				fenceStorage: createMemoryFenceStorage(),
+			});
+			const confirmed = account !== 'unconfirmed';
+			await fallback.activate(confirmed ? account : 'ada');
+			const fallbackOwner = vi.fn(() => fallback);
+			let reply!: (event: { data: unknown }) => void;
+			const port = createOwnerPort('ada', {
+				addEventListener: (_, listener) => (reply = listener),
+				postMessage: vi.fn((message: unknown) => {
+					const { t } = message as { t: string };
+					if (failure === 'failed ping' && t === 'ping') throw new Error('closed');
+					if (confirmed && t === 'hello') reply({ data: { t: 'live' } });
+				}),
+				close: vi.fn(() => {
+					reply({ data: { t: 'retired' } });
+					throw new Error('closed');
+				}),
+			});
+			const store = createReplica(mode === 'promised' ? Promise.resolve(port) : port, {
+				contracts,
+				fallbackOwner,
+			});
+			closers.push(() => void store.dispose());
+			const loading = store.read(todos).refresh();
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			await Promise.resolve();
+			await clock.advance(20_000);
+			await loading;
+			expect(store.retired).toBe(account !== 'ada');
+			expect(fallbackOwner).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+			expect(port.close).toHaveBeenCalledOnce();
+			if (account === 'ada') {
+				expect(await edit).toBeInstanceOf(DataUncertainError);
+				expect(local.log).toEqual(['list']);
+			} else {
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+				if (!confirmed)
+					expect(port.postMessage).not.toHaveBeenCalledWith(
+						expect.objectContaining({ t: 'request' }),
+					);
+				expect(local.log).toEqual([]);
+			}
+		},
+	);
+
+	it.each(['direct', 'promised'])(
+		'rejects a conflicting %s app-supplied port before hello',
+		async (mode) => {
+			const port = createOwnerPort('ada', { postMessage: vi.fn(), addEventListener() {} });
+			const store = createReplica(mode === 'direct' ? port : Promise.resolve(port), {
+				contracts,
+				account: 'grace',
+			});
+			await Promise.resolve();
+			expect(store.retired).toBe(true);
+			expect(port.postMessage).not.toHaveBeenCalled();
+		},
+	);
+
+	it('keeps a promised port bound to its original account before the handshake', async () => {
+		const server = createServer();
+		const owner = createDataOwner({ transport: server.transport, fence: 'explicit' });
+		await owner.activate('ada');
+		const supplied = appPort(owner);
+		const port = createOwnerPort('grace', supplied);
+		const store = createReplica(Promise.resolve(port), replicaOptions);
+		closers.push(() => void store.dispose());
+		expect(() => createOwnerPort('ada', supplied)).toThrow(/new port/);
+		await expect(store.write(setDone, { id: 'a', done: true })).rejects.toBeInstanceOf(
+			DataRetiredError,
+		);
+		expect(server.log).toEqual([]);
 	});
 
 	it.each(['same', 'replacement'])(

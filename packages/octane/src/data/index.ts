@@ -12,6 +12,7 @@ export { listen, receive } from './feeds.js';
 export {
 	contractIdentity,
 	createDataOwner,
+	createOwnerPort,
 	createReplica,
 	serveDataOwner,
 	sharedOwner,
