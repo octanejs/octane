@@ -25,10 +25,11 @@
  *   applied, and a replica asking again for a read it asked for before, to
  *   reload it, joins none, since any may predate the change it reloads for.
  *   A replica already waiting on such a request keeps it. The newest read
- *   started for a key replaces the value of each replica that holds it and is
- *   not loading it itself, unless it started before a write that replica knows
- *   was applied and that affects the read; an older one finishing later does
- *   not, and its value is never saved over the newer one's.
+ *   started for a key replaces the value of each replica that holds it, unless
+ *   it started before a write that replica knows was applied and that affects
+ *   the read; an older one finishing later does not, and its value is never
+ *   saved over the newer one's. A replica loading the read itself takes the
+ *   newer of the two once its own load lands.
  * - A read's value crosses to a tab once. Where the tab's validator returns the
  *   value it was given, the owner saves its own copy of it and the tab sends
  *   none back.
@@ -2429,10 +2430,10 @@ export function createReplica(
 	}
 
 	/**
-	 * Take a value another replica loaded, for a read held here and not loading,
-	 * unless what is held was read by a request that started later, or this tab
-	 * found the read outdated after this one started, or opened it after a write
-	 * that this one may lack.
+	 * Take a value another replica loaded, for a read held here, or once this tab's
+	 * own load of it lands, unless what is held was read by a request that started
+	 * later, or this tab found the read outdated after this one started, or opened
+	 * it after a write that this one may lack.
 	 */
 	async function value(
 		name: string,
@@ -2444,7 +2445,32 @@ export function createReplica(
 		const at = requestedAt ?? hostDateNow();
 		const entry: Entry | undefined = inner.wireEntry(entryKey(name, input));
 		const older = () => (entry!.hasBase && at < readAt(entry!)) || at < entry!.invalidatedAt;
-		if (!entry || entry.inflight || store.retired || older()) return;
+		if (!entry || store.retired) return;
+		const source = port;
+		if (entry.inflight) {
+			// This tab's own load may land older than this value: judge it by request date
+			// once the load lands, as any other value held then is.
+			if (requestedAt === undefined) return;
+			const invalidatedAt = entry.invalidatedAt;
+			try {
+				await entry.inflight;
+			} catch {
+				return;
+			}
+			const current = inner.entries.get(entry.key);
+			if (
+				port !== source ||
+				store.retired ||
+				current !== entry ||
+				current.inflight ||
+				current.invalidatedAt
+			)
+				return;
+			// The owner orders requests within a millisecond, but invalidation uses the next millisecond.
+			// A completed reload supplies the more precise request date.
+			if (entry.requestedAt === undefined || entry.requestedAt < invalidatedAt - 1) return;
+		}
+		if (older()) return;
 		let parsed: unknown = raw;
 		if (!validated) {
 			try {
@@ -2454,7 +2480,13 @@ export function createReplica(
 			}
 		}
 		// Another value or offer may have landed while this one was validated.
-		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry || older())
+		if (
+			port !== source ||
+			store.retired ||
+			entry.inflight ||
+			inner.entries.get(entry.key) !== entry ||
+			older()
+		)
 			return;
 		if (outdated(entry, parsed, at)) return;
 		const reload = new Set<Entry>();
