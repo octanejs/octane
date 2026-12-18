@@ -17,6 +17,7 @@
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
 import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
 import {
+	confirmedRefresh,
 	DataRetiredError,
 	entryKey,
 	internals,
@@ -320,9 +321,7 @@ function applyChanges(
 		reload.add(entry);
 		return true;
 	}
-	// The reply can already be in the record table while the load finishes.
-	const newer = (entry: Entry) =>
-		(!entry.inflight || entry.baseSeq === entry.attempt) && overtaken(entry);
+	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
 	for (const change of changes) {
 		if ('invalidates' in change) {
 			tags.push(...change.invalidates);
@@ -342,12 +341,7 @@ function applyChanges(
 					// An earlier frame cannot answer a refresh. Keep the last valid
 					// value in case the live request fails after the cursor advances.
 					const pending = pendingRefresh(entry);
-					if (
-						pending &&
-						entry.abort &&
-						entry.baseSeq !== entry.attempt &&
-						!overtaken(entry, pending.confirmed)
-					) {
+					if (pending && entry.baseSeq !== entry.attempt && !overtaken(entry, pending.confirmed)) {
 						const { value } = change;
 						pending.fallback = {
 							value,

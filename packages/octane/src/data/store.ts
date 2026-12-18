@@ -731,6 +731,15 @@ export function pendingRefresh(entry: Entry) {
 	return key && refreshes.get(key);
 }
 
+/** @internal A reply enters the shared table before the load finishes. Until then
+ * another pending refresh still protects the last confirmed value. */
+export function confirmedRefresh(entry: Entry) {
+	const order = entry.refresh;
+	if (!order || order.finish || entry.baseSeq === entry.attempt || entry.baseSeq >= order.start)
+		return order;
+	return pendingRefresh(entry)?.confirmed ?? null;
+}
+
 function waitForRefresh(
 	entry: Entry,
 	work: Promise<void>,
@@ -995,7 +1004,7 @@ export function createStore(
 	let latestRefresh = 0;
 	function newerRefresh(at?: number) {
 		if (at === undefined || at >= latestRefresh) return;
-		return (other: Entry) => (other.refresh?.requestedAt ?? 0) > at;
+		return (other: Entry) => (confirmedRefresh(other)?.requestedAt ?? 0) > at;
 	}
 
 	/** Both a feed's record edit and a whole read can replace the same shared record. */
@@ -2388,12 +2397,8 @@ export function createStore(
 		// A refresh may already have committed its rows when an older edit settles.
 		// Keep those rows and reload the affected reads to learn which change won.
 		const newer = (entry: Entry) => {
-			const order = entry.refresh;
-			return (
-				!!order &&
-				(order.finish > 0 || entry.baseSeq === entry.attempt || entry.baseSeq >= order.start) &&
-				predatesRefresh(operation, order)
-			);
+			const order = confirmedRefresh(entry);
+			return !!order && predatesRefresh(operation, order);
 		};
 		const conflict =
 			effect &&
@@ -2468,6 +2473,7 @@ export function createStore(
 								undefined,
 								undefined,
 								older,
+								newer,
 							);
 							save(entry);
 							// A write whose own tags reach the read may have changed those records too.

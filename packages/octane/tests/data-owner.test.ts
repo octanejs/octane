@@ -1868,10 +1868,12 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
-	it.each(['write', 'simultaneous write', 'full value', 'concurrent refresh'])(
+	it.each(['write', 'simultaneous write', 'write to row b', 'full value', 'concurrent refresh'])(
 		'keeps a view and list current when a %s overlaps a refresh',
 		async (change) => {
 			const server = createServer();
+			const other = change === 'write to row b';
+			if (other) server.rows.push({ id: 'b', title: 'X', done: false });
 			const write = holdOneReply(server.transport);
 			const read = holdOneReply(write.transport);
 			const store = createDataStore({ transport: read.transport });
@@ -1882,9 +1884,12 @@ describe('octane/data owner and replicas', () => {
 			try {
 				await Promise.all([store.prefetch(todos, undefined), store.prefetch(todoPages, undefined)]);
 				let edit;
-				if (change === 'write' || change === 'simultaneous write') {
+				if (change === 'write' || change === 'simultaneous write' || other) {
 					write.hold();
-					edit = store.write(renameTodo, { id: 'a', title: 'Earlier' });
+					edit = store.write(
+						renameTodo,
+						other ? { id: 'b', title: 'Y' } : { id: 'a', title: 'Earlier' },
+					);
 					await write.answered;
 				}
 				server.rows[0]!.title = 'Newer';
@@ -1894,6 +1899,10 @@ describe('octane/data owner and replicas', () => {
 				if (change === 'write') {
 					write.release();
 					await edit;
+				} else if (other) {
+					// The write returned an older list. Let its validation overlap the page reply.
+					write.release();
+					for (let i = 0; i < 3; i++) await Promise.resolve();
 				} else if (change === 'simultaneous write') {
 					read.release();
 					write.release();
@@ -1913,14 +1922,26 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
-	it.each(['local', 'owner', 'failure', 'replacement failure', 'failure after success'])(
+	it.each(['local', 'owner', 'failure', 'retry failure', 'publish failure', 'late failure'])(
 		'waits for a fresh reply past queued broker events (%s)',
 		async (mode) => {
 			const validating = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
 			const applied = Promise.withResolvers<void>();
 			const subscribed = Promise.withResolvers<(event: unknown) => void>();
-			const count = read({ name: 'count', output: schema<number>(Number.isInteger) });
+			const output = schema<number>(Number.isInteger);
+			const count = read({
+				name: 'count',
+				output: {
+					'~standard': {
+						...output['~standard'],
+						async validate(value: unknown) {
+							if (Number.isNaN(value)) await applied.promise;
+							return output['~standard'].validate(value);
+						},
+					},
+				},
+			});
 			const counts = feed({
 				name: 'counts',
 				event: {
@@ -1970,19 +1991,23 @@ describe('octane/data owner and replicas', () => {
 				deliver(0);
 				await validating.promise;
 				deliver(1);
-				if (mode === 'failure after success') await handle.refresh();
+				if (mode === 'late failure') await handle.refresh();
 				offline = mode.includes('failure');
 				held.hold();
 				const pending = handle.refresh();
 				await held.answered;
+				const refusal =
+					mode === 'publish failure'
+						? expect(store.publish(count, undefined, NaN)).rejects.toThrow()
+						: undefined;
 				release.resolve();
 				await applied.promise;
-				if (mode === 'replacement failure') await handle.refresh();
+				if (mode === 'retry failure') await handle.refresh();
 				held.release();
-				await pending;
+				await Promise.all([pending, refusal]);
 				if (offline) {
 					expect(handle.getSnapshot()).toMatchObject({
-						value: mode === 'failure after success' ? 2 : 1,
+						value: mode === 'late failure' ? 2 : 1,
 						stale: true,
 						error: { code: 'offline' },
 					});
@@ -2022,7 +2047,12 @@ describe('octane/data owner and replicas', () => {
 				covers: [],
 			});
 			const server = createServer();
-			const held = holdOneReply(server.transport);
+			let offline = false;
+			const held = holdOneReply((request, signal) =>
+				offline
+					? Promise.resolve({ ok: false, code: 'offline' })
+					: server.transport(request, signal),
+			);
 			const options = {
 				transport: order === 'error' ? () => Promise.reject(Error('offline')) : held.transport,
 				listen: async function* (_: unknown, signal: AbortSignal) {
@@ -2048,7 +2078,8 @@ describe('octane/data owner and replicas', () => {
 			};
 			const local = ['local', 'error', 'put', 'remove', 'delete', 'view'].includes(order);
 			const store = local ? createDataStore(options) : connect();
-			const handle = order === 'view' ? store.read(todoPages, undefined) : store.read(todos);
+			const handle =
+				order === 'view' || order === 'put' ? store.read(todoPages, undefined) : store.read(todos);
 			const listener = order === 'join' ? connect() : store;
 			const stop = listen(listener, changes).subscribe(() => {});
 			try {
@@ -2073,6 +2104,10 @@ describe('octane/data owner and replicas', () => {
 					if (order === 'delete') server.rows.length = 0;
 					else server.rows[0]!.title = 'Newer';
 				}
+				if (order === 'put') {
+					await handle.refresh();
+					offline = true;
+				}
 				held.hold();
 				const refresh = handle.refresh();
 				await held.answered;
@@ -2080,7 +2115,7 @@ describe('octane/data owner and replicas', () => {
 					closers.push(listen(store, changes).subscribe(() => {}));
 					await landed();
 				}
-				const finished = ['done', 'put', 'remove', 'view'].includes(order);
+				const finished = ['done', 'remove', 'view'].includes(order);
 				if (finished) {
 					held.release();
 					await refresh;
@@ -2089,6 +2124,7 @@ describe('octane/data owner and replicas', () => {
 				await landed();
 				if (order === 'delete')
 					expect(store.read(todoPages, undefined).getSnapshot().value).toEqual([]);
+				else if (offline) expect(handle.getSnapshot().value).toEqual(server.rows);
 				else if (!finished && order !== 'old') expect(handle.getSnapshot().status).toBe('pending');
 				held.release();
 				await refresh;
