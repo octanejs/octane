@@ -92,6 +92,91 @@ describe('Valdi deferred child ownership', () => {
 		);
 	});
 
+	it.each([
+		[
+			'function declaration',
+			'function makeBadge() { function Badge() @{ <span/> } return Badge; }',
+			'const Badge = makeBadge();',
+			'<Badge/>',
+		],
+		[
+			'const alias',
+			'const makeBadge = () => { const badge = () => <span/>; return badge; };',
+			'const Local = makeBadge(); const Badge = Local;',
+			'<Badge/>',
+		],
+		[
+			'computed tag',
+			'const makeBadge = () => () => <span/>;',
+			'const Badge = makeBadge();',
+			'<{Badge}/>',
+		],
+		[
+			'optional call',
+			'const makeBadge = () => () => <span/>;',
+			'const Badge = makeBadge?.();',
+			'<Badge/>',
+		],
+		[
+			'export declaration',
+			'function makeBadge() { function Badge() @{ <span/> } return Badge; }',
+			'export const Badge = makeBadge();',
+			'<view/>',
+		],
+		[
+			'export specifier',
+			'function makeBadge() { function Badge() @{ <span/> } return Badge; }',
+			'const Local = makeBadge(); export { Local as Badge };',
+			'<view/>',
+		],
+	])('rejects a factory-local component used as a tag or export (%s)', (_, factory, setup, tag) => {
+		const source = `${factory} ${setup} export function Scene() @{ ${tag} }`;
+		for (const output of ['js', 'ts'] as const) {
+			expect(() =>
+				compile(source, '/Scene.tsrx', { renderer, hmr: false, strong: true, output }),
+			).toThrow(/nested component declarations/);
+		}
+	});
+
+	it('accepts a factory returning a module-level descriptor', () => {
+		const source = `function Badge() @{ <span/> }
+			function makeBadge() { return Badge; }
+			const Component = makeBadge();
+			export function Scene() @{ <Component/> }`;
+		expect(compile(source, '/Scene.tsrx', { renderer, hmr: false }).diagnostics).toEqual([]);
+	});
+
+	it('accepts a factory-local JSX helper when called as an ordinary function', () => {
+		const source = `function makeRow() { function row() @{ <span/> } return row; }
+			const row = makeRow();
+			export function Scene() @{ <view>{row()}</view> }`;
+		expect(compile(source, '/Scene.tsrx', { renderer, hmr: false }).diagnostics).toEqual([]);
+	});
+
+	it('accepts a destructured export read from a factory-local JSX helper', () => {
+		const source = `function makeBadge() { function Badge() @{ <span/> } return Badge; }
+			export const { name, length: arity } = makeBadge();
+			export function Scene() @{ <label value={name} /> }`;
+		for (const output of ['js', 'ts'] as const) {
+			expect(compile(source, '/Scene.tsrx', { renderer, hmr: false, output }).diagnostics).toEqual(
+				[],
+			);
+		}
+	});
+
+	it('rejects a var that redeclares a factory-local JSX helper', () => {
+		const source = `function makeBadge() {
+				function Badge() @{ <span/> }
+				var Badge = () => null;
+				return Badge;
+			}
+			const Badge = makeBadge();
+			export function Scene() @{ <Badge/> }`;
+		expect(() => compile(source, '/Scene.tsrx', { renderer, hmr: false })).toThrow(
+			/helper bindings must not be reassigned/,
+		);
+	});
+
 	it('rejects calling a tagged descriptor through a const alias', () => {
 		const source = `function row() { return <label/>; }
 			const Row = row;
