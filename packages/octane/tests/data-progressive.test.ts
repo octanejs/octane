@@ -439,19 +439,13 @@ describe('octane/data progressive reads through a shared owner', () => {
 		for (const close of closers.splice(0)) close();
 	});
 
-	/** An owner over `transport`, and `count` tabs sharing it; with `local`, the last is of another build. */
-	function tabs(transport: Transport, count: number, local?: Transport): DataStore[] {
+	/** An owner over `transport`, and `count` tabs sharing it. */
+	function tabs(transport: Transport, count: number): DataStore[] {
 		const owner = createDataOwner({ transport });
-		return Array.from({ length: count }, (_, index) => {
+		return Array.from({ length: count }, () => {
 			const channel = new MessageChannel();
 			owner.connect(channel.port1);
-			const other = local !== undefined && index === count - 1;
-			const store = createReplica(channel.port2, {
-				transport: other
-					? local
-					: () => Promise.reject(new Error('this tab did not share its owner')),
-				contracts: other ? [search] : [search, lookup],
-			});
+			const store = createReplica(channel.port2, { contracts: [search, lookup] });
 			closers.push(() => {
 				void store.retire();
 				channel.port1.close();
@@ -563,12 +557,14 @@ describe('octane/data progressive reads through a shared owner', () => {
 		expect(server.calls).toHaveLength(0);
 	});
 
-	it('shows previews and stops loads through its own transport once the owner refuses the tab', async () => {
-		const server = catalog();
+	it('shows previews and stops loads through a fallback owner', async () => {
 		const local = catalog();
-		// The first tab's build sets the owner's contracts; the second is of another build.
-		const [, other] = tabs(server.transport, 2, local.transport);
-		const found = other!.read(search, { q: 'fern' });
+		const store = createReplica(Promise.resolve(null), {
+			contracts: [search],
+			fallbackOwner: () => createDataOwner({ transport: local.transport }),
+		});
+		closers.push(() => void store.dispose());
+		const found = store.read(search, { q: 'fern' });
 		const stop = found.subscribe(() => {});
 		const request = await local.call(0);
 		request.preview(shelf(['Fern Atlas']));

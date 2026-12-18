@@ -9,7 +9,13 @@
  */
 import type { Feed, Read, Write } from '../data/contracts.js';
 import type { DataClient, OpenDataStoreOptions } from '../data/data-client.js';
-import { createReplica, serveDataOwner, sharedOwner, type DataOwner } from '../data/owner.js';
+import {
+	createDataOwner,
+	createReplica,
+	serveDataOwner,
+	sharedOwner,
+	type DataOwner,
+} from '../data/owner.js';
 import type { DataStore } from '../data/store.js';
 
 export { __setDataWorker } from '../data/owner.js';
@@ -35,8 +41,8 @@ export function openDataClient(
 ): DataStore {
 	return createReplica(sharedOwner(account), {
 		...options,
-		transport: client.transport,
-		listen: client.listen,
+		account,
+		fallbackOwner: () => createDataOwner({ transport: client.transport, listen: client.listen }),
 		persist: client.persist?.(account),
 		contracts,
 	});

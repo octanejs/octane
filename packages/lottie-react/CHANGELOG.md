@@ -1,5 +1,15 @@
 # @octanejs/lottie-react
 
+## 0.0.25
+
+### Patch Changes
+
+- Updated dependencies [d759cc8]
+- Updated dependencies [044319f]
+- Updated dependencies [a388990]
+- Updated dependencies [816a1c3]
+  - octane@0.41.0
+
 ## 0.0.24
 
 ### Patch Changes

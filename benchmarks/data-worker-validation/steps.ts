@@ -5,12 +5,7 @@
 import { createReplica, memoryStorage, type DataStore, type ReadHandle } from 'octane/data';
 import { KEY, PARTITION, rows, type Row } from './contracts.ts';
 
-const never = () => new Promise<never>(() => {});
 const replicaOptions = {
-	transport: never,
-	listen: () => {
-		throw new Error('the tab did not share its owner');
-	},
 	contracts: [rows],
 	persist: { storage: memoryStorage(), partition: PARTITION, key: KEY },
 };

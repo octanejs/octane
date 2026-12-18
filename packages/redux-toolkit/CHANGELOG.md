@@ -1,5 +1,16 @@
 # @octanejs/redux-toolkit
 
+## 0.1.88
+
+### Patch Changes
+
+- Updated dependencies [d759cc8]
+- Updated dependencies [044319f]
+- Updated dependencies [a388990]
+- Updated dependencies [816a1c3]
+  - octane@0.41.0
+  - @octanejs/redux@0.1.90
+
 ## 0.1.87
 
 ### Patch Changes

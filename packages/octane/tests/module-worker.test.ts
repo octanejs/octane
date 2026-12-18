@@ -4,7 +4,7 @@ import { prerender } from 'octane/static';
 import * as octaneWorker from 'octane/worker';
 import { transfer } from 'octane/worker';
 import { compileWorkerChunk } from '../src/compiler/compile.js';
-import { createDataOwner, createReplica, sharedOwner, type Transport } from '../src/data/index.js';
+import { createDataOwner, createReplica, sharedOwner } from '../src/data/index.js';
 import { DATA_WORKER_PATH } from '../src/data/worker-path.js';
 import { flushSync, hydrateRoot, type Root } from '../src/index.js';
 import * as workerRpc from '../src/internal/worker-rpc.js';
@@ -1825,8 +1825,7 @@ async function openDataTab(host = BUILT, build?: string) {
 
 /** A tab's data store for the scope, which reads only through the data worker's owner. */
 async function expectReplicaServed() {
-	const unshared: Transport = () => Promise.reject(new Error('the store did not share its owner'));
-	const store = createReplica(sharedOwner('alice'), { transport: unshared, contracts: [todos] });
+	const store = createReplica(sharedOwner('alice'), { contracts: [todos] });
 	try {
 		const list = store.read(todos, undefined);
 		const unsubscribe = list.subscribe(() => {});
