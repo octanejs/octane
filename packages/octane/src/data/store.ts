@@ -400,7 +400,7 @@ interface Span {
 	readonly rows: Map<string, unknown>;
 	/**
 	 * For a view with relations, the related records its load's rows pointed at, by `name\nid`,
-	 * and whether the server returned them. A row pointing elsewhere has changed since.
+	 * with false for a join missing from an explicit refresh. A row pointing elsewhere has changed since.
 	 */
 	readonly asked: ReadonlyMap<string, boolean>;
 }
@@ -1681,7 +1681,7 @@ export function createStore(
 						if (row[key] != null) {
 							const related = `${entity.name}\n${row[key]}`;
 							if (row[name] !== undefined || !keys.has(related))
-								keys.set(related, row[name] !== undefined);
+								keys.set(related, !refreshing || row[name] !== undefined);
 						}
 						if (row[name] !== undefined) put(entity, row[name]);
 					}
@@ -2497,14 +2497,15 @@ export function createStore(
 			// gives no ordering between them, so reload rather than publishing an older value.
 			// Another tab may have sent its write before this refresh but announced it during the load.
 			const overtaken =
-				attemptOf(entry) > dispatchedAt || (entry.refresh?.finish ?? 0) > dispatchedAt;
+				attemptOf(entry) > dispatchedAt ||
+				(entry.refresh && Math.max(entry.refresh.finish, entry.refresh.start) > operation.madeSeq);
 			if (
 				// A write may have read this value before refresh() was called in another tab.
 				// Let the refresh follow a new load instead of aborting it to validate the reply.
 				conflict ||
 				pendingRefresh(entry) ||
 				(overtaken &&
-					(entry.baseSeq <= dispatchedAt || entry.stale || entry.inflight || entry.span))
+					(entry.baseSeq <= operation.madeSeq || entry.stale || entry.inflight || entry.span))
 			) {
 				reload.add(entry);
 				continue;
@@ -3146,7 +3147,7 @@ export function createStore(
 		sequence: () => sequence,
 		operationFor,
 		confirm(operation, reply, output) {
-			confirm(operation, reply, output, operation.madeSeq);
+			confirm(operation, reply, output);
 			touchEdit(operation);
 		},
 		remove(operation) {
