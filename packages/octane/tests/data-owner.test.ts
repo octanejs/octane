@@ -8045,7 +8045,11 @@ describe('octane/data in a SharedWorker', () => {
 		}
 	});
 
-	/** A replica on a port that hands each sign-out request to `retire`. */
+	/**
+	 * A replica on a port that hands each sign-out request to `retire`. Its tests count every
+	 * timer, so they advance time synchronously: during an await, a tab an earlier test left
+	 * running can add its next heartbeat to their fake timers.
+	 */
 	function signingOut(retire: (answer: (message: unknown) => void) => void) {
 		let receive!: (event: { data: unknown }) => void;
 		const answer = (data: unknown) => receive({ data });
@@ -8072,7 +8076,7 @@ describe('octane/data in a SharedWorker', () => {
 				const { store } = signingOut((answer) => (retires++, answer({ t: reply })));
 				await store.retire();
 				for (let step = 0; step < 3; step++) {
-					await vi.advanceTimersByTimeAsync(5_000);
+					vi.advanceTimersByTime(5_000);
 					expect(vi.getTimerCount()).toBe(0);
 				}
 				expect(retires).toBe(1);
@@ -8082,7 +8086,7 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
-	it('keeps asking the owner to confirm a sign-out after a request fails', async () => {
+	it('keeps asking the owner to confirm a sign-out after a request fails', () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		try {
 			const failure = new Error('port unavailable');
@@ -8092,7 +8096,7 @@ describe('octane/data in a SharedWorker', () => {
 			});
 			void store.retire();
 			expect(() => vi.advanceTimersByTime(5_000)).toThrow(failure);
-			await vi.advanceTimersByTimeAsync(5_000);
+			vi.advanceTimersByTime(5_000);
 			expect(retires).toBe(3);
 			answer({ t: 'retired' });
 			expect(vi.getTimerCount()).toBe(0);
@@ -8101,7 +8105,7 @@ describe('octane/data in a SharedWorker', () => {
 		}
 	});
 
-	it('asks again when retire() follows a failed sign-out request, without doubling the retries', async () => {
+	it('asks again when retire() follows a failed sign-out request, without doubling the retries', () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		try {
 			const failure = new Error('port unavailable');
@@ -8112,7 +8116,7 @@ describe('octane/data in a SharedWorker', () => {
 			expect(() => store.retire()).toThrow(failure);
 			void store.retire();
 			expect(retires).toBe(2);
-			await vi.advanceTimersByTimeAsync(5_000);
+			vi.advanceTimersByTime(5_000);
 			expect(retires).toBe(3);
 			answer({ t: 'retired' });
 			expect(vi.getTimerCount()).toBe(0);
