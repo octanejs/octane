@@ -504,24 +504,71 @@ dependency that shows every edit at once is not built in.
   came when a structured clone keeps it unchanged. A write's input and seeds
   are validated in the tab, since its optimistic edit and hydration use them
   in the same task, as is everything when the owner has no `contracts`.
-- `createReplica(owner, { ...storeOptions, contracts })` takes an ordinary
-  store's options plus `contracts`, every read, write and feed the app uses.
-  It renders, evaluates views and shows its own edits in the same task. It
-  carries on as a local store, with its own `transport`, `listen` and
-  `persist`, when `owner` is `null`, its worker fails to load, the owner refuses its build, cannot record
-  the account, or is lost and cannot be reopened.
+- `createReplica(connection, { contracts, account?, fallbackOwner?, seed?, seedAge?, form?, persist?, feeds? })`
+  returns a store immediately. `contracts` lists every read, write and feed
+  the app uses. The replica captures the account when it opens. A direct
+  `sharedOwner(account)` port can supply it. Pass `account` explicitly if
+  the connection might be a promise or `null` and either owner is fenced.
+  Octane rejects a conflicting port before sending the handshake.
 - To show a seed and optimistic edits while you verify a session, pass
-  `createReplica` a `Promise<OwnerPort | null>`. Set your own verification
-  deadline. Resolve with a port for the owner, or with `null` only after you
-  verify local use. Reject on failure to end the replica. A port must accept
-  the replica before it can send work. The usual local fallbacks still apply.
+  a `Promise<OwnerPort | null>`. Set your own verification deadline.
+  Resolve with a port, or with `null` only after you verify local use.
+  Promised connections and direct ports with a captured account hold work
+  in the replica until the owner accepts. A direct port without an account
+  sends requests after the handshake message. A fenced owner rejects it.
+  A rejected promise or denied handshake retires the replica without
+  calling the factory. A successful worker connection skips it too.
+- On `null`, a worker load failure, or loss of an admitted owner that cannot
+  be reopened, Octane calls `fallbackOwner(signal)` once. Return a
+  `createDataOwner(...)` result or a promise for one. Octane checks the
+  captured account directly and waits for any pending activation. A missing
+  factory, setup failure, missing fenced account or denied grant retires the
+  replica. When admitted, the replica uses the owner's handlers locally.
   Until then, the replica keeps requests and feed subscriptions in memory in
   the order they reach the transport or listener, after any store dependencies.
   Keep inputs stable. The replica uses `structuredClone` for work that waits.
-  Disposal discards unsent work. If `retire()` ends a waiting replica,
+  Disposal discards unsent work. If `retire()` ends a replica awaiting
+  verification, a promised port's acceptance or local setup,
   sign-out cannot be confirmed. That call and later calls to `retire()`
   return the same rejected promise. If disposal, failed verification or the
   owner already ended the replica, `retire()` only cleans up.
+- To migrate, remove `transport` and `listen` from the replica options in
+  the same upgrade. There is no implicit local transport. Move both into
+  `fallbackOwner: () => createDataOwner({ transport, listen })` for an
+  unfenced store. Keep `persist` on the replica. Omit the factory to require
+  a worker. For explicit fencing, use trusted backend state in both places.
+
+  ```ts
+  const store = createReplica(workerPortPromise, {
+    contracts,
+    account: session.account,
+    fallbackOwner: async (signal) => {
+      const backend = await openWindowBackend(signal);
+      signal.throwIfAborted();
+      const owner = createDataOwner({
+        transport: backend.transport,
+        listen: backend.listen,
+        fence: 'explicit',
+        fenceStorage: backend.fenceStorage,
+      });
+      const stop = backend.watchAccount((next) => owner.activate(next));
+      signal.addEventListener('abort', stop, { once: true });
+      await owner.activate(backend.currentAccount());
+      return owner;
+    },
+  });
+  ```
+
+  If Alice queues a write and the backend now serves Bob, the write rejects
+  with `DataRetiredError`. Open a fresh replica for Bob. Never activate from
+  the replica's account. Keep the backend and its grant in sync. If the app
+  watches auth, subscribe during setup and serialize changes with activation.
+  The factory's `AbortSignal` fires on setup failure, denial, retirement
+  and disposal. Use it to stop a watcher owned by this replica. Check it
+  after async setup before starting the watcher. For a shared backend, stop
+  watching when the last consumer leaves. The app's `watchAccount` must
+  handle activation errors and keep services unavailable until the grant
+  is active.
 - The owner sends each write once. Other replicas show it from the moment it is
   sent and settle it the same way. Equal reads in flight are one request,
   except a replica's reload never joins a request that may predate it, and no
@@ -565,7 +612,7 @@ dependency that shows every edit at once is not built in.
   replicas of `name` share: the owner's requests, feeds and persistence stay
   off the page's thread, but each tab has its own owner, as each has its own
   store without one. It returns `null` where neither can start. A worker that
-  fails to load makes each of its replicas a local store; a dedicated worker
+  fails to load lets each replica try its fallback owner. A dedicated worker
   that stops answering is terminated and replaced. In a production build, the
   data worker is one file holding the modules it imports, so it starts with
   one request. The file keeps its name across deploys, so serve it to be
@@ -588,8 +635,7 @@ dependency that shows every edit at once is not built in.
   requests that other replicas still use. Writes, saves and sign-out requests
   the owner received before closure still go through the usual account checks.
 - `retire()` on a legacy-fenced replica signs its account out in every tab and repeats the
-  request every 5 seconds until the owner confirms, or the tab carries on as a
-  local store. A sign-out records only if
+  request every 5 seconds until the owner confirms. A sign-out records only if
   its generation is still current, so it never undoes a newer sign-in.
 - The tab that calls `retire()` ends at once, without waiting for the owner:
   its writes still waiting reject with `DataRetiredError`, and none still
@@ -643,12 +689,15 @@ dependency that shows every edit at once is not built in.
   `namespace` for owners sharing a record and change it if generations reset.
   Octane includes it in cache partitions so old grants cannot reuse them.
 - A replica's reads show pending while its page is frozen. On `resume` it asks
-  the owner, and shows them again only once the account is confirmed.
+  the owner, and shows them again only once the account is confirmed. A
+  fenced local replica queues new work until a read of the fence confirms
+  the same account and generation. A changed grant or failed check retires
+  the replica.
 - A tab's `hello` carries its contract identity: each contract's kind and
   name, each contract's `version`, each read's output schema shape, whether
   each write has an output schema and its shape, and each feed's event schema
-  shape. The first build served sets the owner's;
-  a tab of another build is refused and carries on as a local store.
+  shape. The first build served sets the owner's contract identity. A tab
+  of an incompatible build is refused and retired.
 - Tabs and owners check on each other every 5 seconds. After three unanswered
   pings, a tab fences its reads, reopens the worker and asks the new owner
   for each unanswered read. The tab rejects unanswered writes sent to the
@@ -677,7 +726,11 @@ dependency that shows every edit at once is not built in.
   feed cursors, clear), so tabs share one cache and one budget; only the first
   tab to recover the journal after a restart gets its entries. Signing out, or
   another account signing in, clears the cache. A replica uses its own
-  `persist` only once it is a local store.
+  `persist` only once it is a local store. The local owner's fence scopes
+  this partition just as it scopes a worker's partition. Local replicas
+  manage their own caches and requests. For coordinated persistence across
+  replicas, use a shared worker. Configure the owner's `persist` too if it
+  must clear the previous grant's cache after the local replica detaches.
 - The cache keeps a read's value from the newest request the owner made for
   it. A reply to an older request that lands later shows in the tab that asked
   for it, and is not saved over the newer value. Once `forget()` erases a read,
