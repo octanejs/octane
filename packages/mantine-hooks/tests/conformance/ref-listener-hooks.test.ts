@@ -6,10 +6,25 @@ import {
 } from '../../../intersection-observer/src/test-utils';
 import { mount, nextPaint } from '../_helpers';
 import { ElementSizes } from '../_fixtures/element-size.tsrx';
-import { IntersectionRatios } from '../_fixtures/intersection-ratio.tsrx';
+import { IntersectionFlags, IntersectionRatios } from '../_fixtures/intersection-ratio.tsrx';
 import { RefListenerHarness } from '../_fixtures/ref-listener-hooks.tsrx';
 
 describe('@octanejs/mantine-hooks callback ref listener lifecycle', () => {
+	it('distinguishes viewport contact from exclusion at ratio zero', ({ onTestFinished }) => {
+		setupIntersectionMocking(vi.fn);
+		onTestFinished(destroyIntersectionMocking);
+		const result = mount(IntersectionFlags, {});
+		onTestFinished(result.unmount);
+		const target = result.find('output');
+		expect(target.textContent).toBe('null:null');
+		for (const inside of [false, true, false]) {
+			// Numeric zero meets the zero threshold. Boolean false means outside.
+			mockIsIntersecting(target, inside ? 0 : false);
+			expect(target.getAttribute('data-ratio')).toBe('0');
+			expect(target.textContent).toBe(`${inside}:${inside}`);
+		}
+	});
+
 	it('matches octane/dom intersection ratios at viewport thresholds', ({ onTestFinished }) => {
 		setupIntersectionMocking(vi.fn);
 		onTestFinished(destroyIntersectionMocking);

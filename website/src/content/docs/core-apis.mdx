@@ -782,6 +782,37 @@ element already has a ref, use `ref={[existingRef, enabled ? ref : null]}` in
 Strong mode. Keep the ref array stable in compatibility mode as described
 [above](#use-element-size).
 
+<h3 id="use-is-intersecting">
+	Check for viewport contact with <code>useIsIntersecting</code>
+</h3>
+
+`useIsIntersecting()` from `octane/dom` returns a ref for one element and
+the latest native `isIntersecting` flag at threshold zero. An element touching
+the viewport edge can report `true` even when its intersection ratio is zero.
+Use [`useIntersectionRatio`](#use-intersection-ratio) for a minimum fraction
+greater than zero.
+
+```tsrx
+'use strong';
+
+import { useDocumentVisibility, useIsIntersecting, useReducedMotion } from 'octane/dom';
+
+export function Illustration() @{
+	const [ref, intersects] = useIsIntersecting();
+	const visibility = useDocumentVisibility();
+	const reduced = useReducedMotion();
+	const animate = intersects === true && visibility === 'visible' && reduced === false;
+	<img ref={ref} width={320} height={200} src={animate ? '/orbit.gif' : '/orbit.png'} alt="" />
+}
+```
+
+The flag is `null` on the server, before the first observation, after
+detaching the ref or when `IntersectionObserver` is unavailable. An initial
+`false` is a valid reading. Reattaching waits for a fresh sample.
+
+If the browser delivers multiple records together, the hook keeps the last.
+Viewport contact alone doesn't tell you whether anyone saw the element.
+
 <h3 id="use-document-visibility">
 	Read the current document's visibility with <code>useDocumentVisibility</code>
 </h3>
@@ -2073,6 +2104,12 @@ handlers; return here when you have a specific problem to solve.
 			<li>
 				<code>useIntersectionRatio</code>
 				<span>Sample one element's viewport intersection at fixed thresholds (octane/dom).</span>
+			</li>
+			<li>
+				<code>useIsIntersecting</code>
+				<span>
+					Check if an element intersects the viewport, including edge contact (octane/dom).
+				</span>
 			</li>
 			<li>
 				<code>useDocumentVisibility</code>
