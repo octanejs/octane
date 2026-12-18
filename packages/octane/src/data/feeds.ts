@@ -301,22 +301,22 @@ function applyChanges(
 	const names = new Set<string>();
 	const tags: string[] = [];
 	const through = frame ? frame.through : Infinity;
-	function overtaken(entry: Entry): boolean {
-		if (!entry.refresh) return false;
-		if (entry.refresh.start > receivedAt) return true;
+	function overtaken(entry: Entry, order = entry.refresh): boolean {
+		if (!order) return false;
+		if (order.start > receivedAt) return true;
 		// With no dispatched request, compare the publication and the owner's
 		// receipt of the frame. A clock tie cannot prove the frame is newer.
-		if (entry.refresh.id === Infinity) {
-			if (frame?.at !== undefined && entry.refresh.publishedAt !== undefined)
+		if (order.id === Infinity) {
+			if (frame?.at !== undefined && order.publishedAt !== undefined)
 				return (
-					frame.at < entry.refresh.publishedAt ||
-					(frame.at === entry.refresh.publishedAt && !!pendingRefresh(entry))
+					frame.at < order.publishedAt ||
+					(frame.at === order.publishedAt && !!pendingRefresh(entry))
 				);
-			return !!frame && !!pendingRefresh(entry);
+			return !!frame && order === entry.refresh && !!pendingRefresh(entry);
 		}
-		if (through !== null) return through < entry.refresh.id;
+		if (through !== null) return through < order.id;
 		// An older owner cannot order a frame against a refresh. Recheck only that read.
-		if (Math.max(entry.refresh.start, entry.refresh.finish) < entry.attempt) return false;
+		if (Math.max(order.start, order.finish) < entry.attempt) return false;
 		reload.add(entry);
 		return true;
 	}
@@ -342,9 +342,18 @@ function applyChanges(
 					// An earlier frame cannot answer a refresh. Keep the last valid
 					// value in case the live request fails after the cursor advances.
 					const pending = pendingRefresh(entry);
-					if (pending && entry.abort && entry.baseSeq !== entry.attempt) {
+					if (
+						pending &&
+						entry.abort &&
+						entry.baseSeq !== entry.attempt &&
+						!overtaken(entry, pending.confirmed)
+					) {
 						const { value } = change;
-						pending.fallback = { value, selected: selections(entry.read, value) };
+						pending.fallback = {
+							value,
+							selected: selections(entry.read, value),
+							seq: Math.min(receivedAt, entry.attempt - 1),
+						};
 					}
 					continue;
 				}

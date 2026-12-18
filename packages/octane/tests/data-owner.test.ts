@@ -1781,28 +1781,42 @@ describe('octane/data owner and replicas', () => {
 		expect(page.getSnapshot().value).toEqual(server.rows);
 	});
 
-	it('keeps refreshed records when an older peer list arrives', async () => {
-		const server = createServer();
-		const held = holdOneReply(server.transport);
-		const [other, peer] = tabs(held.transport, 2);
-		const list = peer!.read(todos);
-		const page = peer!.read(todoPages, undefined);
-		await list.refresh();
-		await page.refresh();
-		held.hold();
-		const earlier = other!.read(todos).refresh();
-		try {
-			await held.answered;
-			server.rows[0]!.title = 'Later';
+	it.each(['peer list', 'joined prefetch', 'empty page'])(
+		'keeps refreshed records when an older %s arrives',
+		async (source) => {
+			const server = createServer();
+			const row = server.rows[0]!;
+			const empty = source === 'empty page';
+			if (empty) server.rows.length = 0;
+			const held = holdOneReply(server.transport);
+			const [other, peer] = tabs(held.transport, 2);
+			const list = (store: DataStore) =>
+				empty ? store.read(todoPages, { limit: 1 }) : store.read(todos);
+			const page = peer!.read(todoPages, undefined);
+			if (source !== 'joined prefetch') await list(peer!).refresh();
 			await page.refresh();
-		} finally {
-			held.release();
-		}
-		await earlier;
-		await landed();
-		expect(page.getSnapshot().value).toEqual(server.rows);
-		expect(list.getSnapshot().value).toEqual(server.rows);
-	});
+			held.hold();
+			const earlier = list(other!).refresh();
+			let joined;
+			try {
+				await held.answered;
+				row.title = 'Later';
+				if (empty) server.rows.push(row);
+				await page.refresh();
+				if (source === 'joined prefetch') {
+					joined = peer!.prefetch(todos, undefined);
+					// The owner has received the prefetch when this port's next read answers.
+					await peer!.read(read({ name: firstTodo.name, output: firstTodo.output })).refresh();
+				}
+			} finally {
+				held.release();
+			}
+			await Promise.all([earlier, joined]);
+			await landed();
+			expect(page.getSnapshot().value).toEqual(server.rows);
+			expect(list(peer!).getSnapshot().value).toEqual(server.rows);
+		},
+	);
 
 	it('keeps a view refreshed after a write the peer announced late', async () => {
 		const server = createServer();
@@ -1899,7 +1913,7 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
-	it.each(['local', 'owner', 'failure'])(
+	it.each(['local', 'owner', 'failure', 'replacement failure', 'failure after success'])(
 		'waits for a fresh reply past queued broker events (%s)',
 		async (mode) => {
 			const validating = Promise.withResolvers<void>();
@@ -1929,8 +1943,9 @@ describe('octane/data owner and replicas', () => {
 					return { read: count, value };
 				},
 			});
+			let offline = false;
 			const held = holdOneReply(async () =>
-				mode === 'failure' ? { ok: false, code: 'offline' } : { ok: true, value: 2 },
+				offline ? { ok: false, code: 'offline' } : { ok: true, value: 2 },
 			);
 			const options = {
 				contracts: [count, counts],
@@ -1955,16 +1970,19 @@ describe('octane/data owner and replicas', () => {
 				deliver(0);
 				await validating.promise;
 				deliver(1);
+				if (mode === 'failure after success') await handle.refresh();
+				offline = mode.includes('failure');
 				held.hold();
 				const pending = handle.refresh();
 				await held.answered;
 				release.resolve();
 				await applied.promise;
+				if (mode === 'replacement failure') await handle.refresh();
 				held.release();
 				await pending;
-				if (mode === 'failure') {
+				if (offline) {
 					expect(handle.getSnapshot()).toMatchObject({
-						value: 1,
+						value: mode === 'failure after success' ? 2 : 1,
 						stale: true,
 						error: { code: 'offline' },
 					});

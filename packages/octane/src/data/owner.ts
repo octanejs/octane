@@ -2590,10 +2590,7 @@ export function createReplica(
 	/** A peer's value satisfies the pending change. Its request date orders later copies. */
 	function adoptPeer(entry: Entry, parsed: unknown, at: number, requestedAt?: number) {
 		const reload = new Set<Entry>();
-		// A peer list may be newer than this list but older than a refreshed view
-		// of the same records.
-		const newer = (other: Entry) => (other.refresh?.requestedAt ?? 0) > at;
-		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt, newer);
+		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
 		inner.finish(reload, [entry], entry.names);
 	}
 

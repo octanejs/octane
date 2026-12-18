@@ -719,7 +719,8 @@ export const refreshes = new WeakMap<
 	{
 		sent: boolean;
 		order: RefreshOrder;
-		fallback?: { value: unknown; selected: EntitySelection[] };
+		confirmed: RefreshOrder | null;
+		fallback?: { value: unknown; selected: EntitySelection[]; seq: number } | undefined;
 		replace(replacement?: Promise<void>): void;
 	}
 >();
@@ -731,12 +732,23 @@ export function pendingRefresh(entry: Entry) {
 }
 
 function waitForRefresh(
-	order: RefreshOrder,
+	entry: Entry,
 	work: Promise<void>,
+	previous?: ReturnType<typeof pendingRefresh>,
 	signal?: AbortSignal,
 ): Promise<void> {
 	return new Promise<void>((resolve, reject) => {
-		refreshes.set(signal ?? work, { order, sent: !signal, replace: resolve });
+		// A replacement inherits the last successful boundary and any frame
+		// waiting behind it. Only success may discard that frame.
+		const confirmed = previous ? previous.confirmed : entry.refresh;
+		if (signal) entry.refresh = { start: entry.attempt, finish: 0, id: Infinity };
+		refreshes.set(signal ?? work, {
+			order: entry.refresh!,
+			sent: !signal,
+			replace: resolve,
+			confirmed,
+			fallback: previous?.fallback,
+		});
 		work.then(resolve, reject);
 	});
 }
@@ -976,6 +988,14 @@ export function createStore(
 
 	function viewEntries(name: string): ReadonlySet<Entry> {
 		return views.get(name) ?? NO_VIEWS;
+	}
+
+	// An owner can deliver an older request through a peer or a joined load.
+	// Only those older replies need to check the records of refreshed reads.
+	let latestRefresh = 0;
+	function newerRefresh(at?: number) {
+		if (at === undefined || at >= latestRefresh) return;
+		return (other: Entry) => (other.refresh?.requestedAt ?? 0) > at;
 	}
 
 	/** Both a feed's record edit and a whole read can replace the same shared record. */
@@ -1561,9 +1581,8 @@ export function createStore(
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
 			const laterCopy =
-				held &&
-				((refreshing && held.seq > startedSeq) ||
-					(newer && hasNewerCopy(entity, id, record, newer)));
+				(held && refreshing && held.seq > startedSeq) ||
+				(newer && hasNewerCopy(entity, id, record, newer));
 			if (!laterCopy && (!change || !predates(change, key)))
 				putRecord(entity, record, startedSeq, entry, later);
 			else if (!held) omitted = true;
@@ -1617,7 +1636,7 @@ export function createStore(
 			// An older copy inside this span that the server left out has changed since.
 			for (const [id, record] of records.get(of.name) ?? []) {
 				if (loaded.has(id) || !inSpan(entry, record.value)) continue;
-				if (record.seq >= startedSeq) {
+				if (record.seq >= startedSeq || (newer && hasNewerCopy(of, id, record.value, newer))) {
 					if (uncertain(record)) retry = true;
 					continue;
 				}
@@ -1910,7 +1929,12 @@ export function createStore(
 		}
 	}
 
-	function load(entry: Entry, refresh = false, after?: number): Promise<void> {
+	function load(
+		entry: Entry,
+		refresh = false,
+		after?: number,
+		previous?: ReturnType<typeof pendingRefresh>,
+	): Promise<void> {
 		if (entry.inflight && !refresh && !restoringCache(entry)) return entry.inflight;
 		if (entry.startup?.pending) return entry.startup.promise;
 		let disk: Promise<void> | undefined;
@@ -1996,8 +2020,21 @@ export function createStore(
 						}
 						throw error;
 					}
-					if (refresh && requestedAt !== undefined) entry.refresh!.requestedAt = requestedAt;
-					const kept = adopt(entry, value, startedSeq, age, undefined, undefined, selected);
+					if (refresh && requestedAt !== undefined) {
+						entry.refresh!.requestedAt = requestedAt;
+						latestRefresh = Math.max(latestRefresh, requestedAt);
+					}
+					const kept = adopt(
+						entry,
+						value,
+						startedSeq,
+						age,
+						undefined,
+						undefined,
+						selected,
+						undefined,
+						newerRefresh(requestedAt),
+					);
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
 					if (refresh && kept) {
@@ -2018,19 +2055,19 @@ export function createStore(
 				},
 			)
 			.then(finish);
-		if (refresh) entry.refresh = { start: startedSeq, finish: 0, id: Infinity };
-		const done = refresh ? waitForRefresh(entry.refresh!, work, abort.signal) : work;
+		const done = refresh ? waitForRefresh(entry, work, previous, abort.signal) : work;
 		function finish(): void {
 			if (!current()) return;
 			if (refresh) {
 				// Only an adopted reply can supersede a feed that is still validating.
 				if (entry.baseSeq === attempt) entry.refresh!.finish = ++sequence;
 				else {
-					entry.refresh = null;
-					const fallback = pendingRefresh(entry)?.fallback;
-					if (fallback) {
+					const pending = pendingRefresh(entry)!;
+					entry.refresh = pending.confirmed;
+					const { fallback } = pending;
+					if (fallback && entry.baseSeq <= fallback.seq) {
 						const { error } = entry;
-						adopt(entry, fallback.value, attempt - 1, 0, undefined, undefined, fallback.selected);
+						adopt(entry, fallback.value, fallback.seq, 0, undefined, undefined, fallback.selected);
 						entry.stale = true;
 						entry.error = error;
 						save(entry);
@@ -2134,7 +2171,7 @@ export function createStore(
 		let next: Promise<void> | undefined;
 		if (refresh) {
 			// The prior transport might never acknowledge the abort.
-			next = load(entry, true, after);
+			next = load(entry, true, after, previous);
 			previous?.replace(next);
 		} else if (hasDemand(entry)) {
 			void load(entry, false, after);
@@ -2890,7 +2927,7 @@ export function createStore(
 				});
 			if (previous) {
 				if (previous.order.id === Infinity) previous.order.publishedAt = frameTime();
-				previous.replace(waitForRefresh(previous.order, done));
+				previous.replace(waitForRefresh(entry, done, previous));
 			}
 			fly(entry, done);
 			abort?.abort();
@@ -2983,7 +3020,17 @@ export function createStore(
 				const { abort } = detach(entry);
 				// As old as another tab's request, which only the clock orders here.
 				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
-				adopt(entry, value, ++sequence, age, reload, undefined, undefined, predates, newer);
+				adopt(
+					entry,
+					value,
+					++sequence,
+					age,
+					reload,
+					undefined,
+					undefined,
+					predates,
+					newer ?? newerRefresh(requestedAt),
+				);
 				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 				previous?.replace();
 				abort?.abort();
