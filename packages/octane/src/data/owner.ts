@@ -662,9 +662,26 @@ export function createDataOwner(options: {
 	}
 
 	/** The account being served, once its generation is recorded; `null` once retired. */
-	let serving: { readonly account: string | null; readonly ready: Promise<number> } | null = fence
-		? null
-		: { account: null, ready: Promise.resolve(0) };
+	let serving: {
+		readonly account: string | null;
+		readonly ready: Promise<number>;
+		readonly transport: Transport;
+		readonly listen: Listener | undefined;
+		readonly lifetime?: AbortController;
+	} | null = fence ? null : { account: null, ready: Promise.resolve(0), transport, listen };
+	function explicitGrant(account: string, generation: number): NonNullable<typeof serving> {
+		const context = Object.freeze({ account, generation });
+		const lifetime = new AbortController();
+		const untilRetired = (operation: AbortSignal) => AbortSignal.any([lifetime.signal, operation]);
+		return {
+			account,
+			ready: Promise.resolve(generation),
+			lifetime,
+			transport: (request, signal, preview) =>
+				transport(request, untilRetired(signal), preview, context),
+			listen: listen && ((request, signal) => listen(request, untilRetired(signal), context)),
+		};
+	}
 	/** The generation this owner serves, and the newest any owner has announced. */
 	let generation = 0;
 	let announced = 0;
@@ -888,12 +905,22 @@ export function createDataOwner(options: {
 					: cache?.clear(),
 			);
 		});
+		// Stop serving before callbacks can reenter. Retirement must win over cancellation
+		// by a local store or a port that disconnects as soon as it hears the news.
+		const grant = serving;
+		serving = null;
+		generation = 0;
+		if (grant?.lifetime) {
+			const reason = new DataRetiredError();
+			reason.cause = 'grant-retired';
+			grant.lifetime.abort(reason);
+		}
 		if (locals?.size) clearing = Promise.all([clearing, retireLocals()]).then(() => {});
 		const cleared = clearing.catch(() => {});
 		// After every erase begun so far: a later sign-out's can settle before an earlier one's.
 		signingOut = signingOut.then(() => cleared);
-		if (serving) {
-			const { account } = serving;
+		if (grant) {
+			const { account } = grant;
 			const after = (unerased.get(account) ?? Promise.resolve()).then(() => cleared);
 			unerased.set(account, after);
 			void after.then(() => unerased.get(account) === after && unerased.delete(account));
@@ -908,8 +935,6 @@ export function createDataOwner(options: {
 		journaled.clear();
 		receipts.clear();
 		recovering = false;
-		serving = null;
-		generation = 0;
 		for (const upstream of upstreams.values()) upstream.abort.abort();
 		upstreams.clear();
 		reading.clear();
@@ -997,7 +1022,7 @@ export function createDataOwner(options: {
 			await retireAll();
 		if (activation !== activating || announced > record.generation) return deny();
 		bound ??= { account, generation: record.generation };
-		serving ??= { account, ready: Promise.resolve(record.generation) };
+		serving ??= explicitGrant(account, record.generation);
 		generation = record.generation;
 		accept();
 	}
@@ -1006,7 +1031,8 @@ export function createDataOwner(options: {
 	function join(account: string, accept: () => void, deny: () => void): Promise<void> {
 		if (serving && serving.account !== account) retireAll();
 		// An abort listener may already have joined the new account during retirement.
-		if (serving?.account !== account) serving = { account, ready: decide(account) };
+		if (serving?.account !== account)
+			serving = { account, ready: decide(account), transport, listen };
 		const current = serving;
 		return current.ready.then(
 			(recorded) => {
@@ -1084,7 +1110,8 @@ export function createDataOwner(options: {
 
 	function request(from: OwnerPort, message: Extract<ToOwner, { t: 'request' }>): void {
 		const { id, request: payload, receipt, keep } = message;
-		const grant = serving;
+		const grant = serving!;
+		const { transport } = grant;
 		if (payload.kind === 'write') {
 			// Posting to a port can retire the grant, even before the transport starts.
 			const op = payload.operationId!;
@@ -1261,6 +1288,7 @@ export function createDataOwner(options: {
 		{ id, request: payload, replicaKey, reconnecting }: Extract<ToOwner, { t: 'listen' }>,
 		missedFrame: boolean,
 	): void {
+		const { listen } = serving!;
 		if (!listen) {
 			sendTo(from, {
 				t: 'end',
@@ -1388,7 +1416,7 @@ export function createDataOwner(options: {
 					});
 					if (announced > next) throw new DataRetiredError();
 					generation = next;
-					serving = account === null ? null : { account, ready: Promise.resolve(next) };
+					serving = account === null ? null : explicitGrant(account, next);
 				} catch (error) {
 					await decide(null, next);
 					throw error;
@@ -1564,6 +1592,7 @@ export function createDataOwner(options: {
 		const register = () => {
 			if (signal.aborted) return;
 			const admitted = generation;
+			const { transport, listen } = serving!;
 			const members = (locals ??= new Set());
 			members.add(retire);
 			signal.addEventListener('abort', () => members.delete(retire), { once: true });

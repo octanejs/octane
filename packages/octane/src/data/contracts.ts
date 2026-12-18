@@ -730,6 +730,12 @@ export type DataReply =
 			readonly issues?: ReadonlyArray<SchemaIssue> | undefined;
 	  };
 
+/** A verified sign-in, local to an explicit owner's fence. Never part of the request on the wire. */
+export interface AccountGrant {
+	readonly account: string;
+	readonly generation: number;
+}
+
 /**
  * Carries one request to wherever its handler runs. Resolving with a reply is
  * definitive. Rejecting means the outcome is unknown: a write may have landed.
@@ -743,6 +749,7 @@ export type Transport = (
 	request: DataRequest,
 	signal: AbortSignal,
 	preview?: (value: unknown) => void,
+	accountGrant?: AccountGrant,
 ) => Promise<DataReply>;
 
 /** A request to listen to a feed, from just after `cursor` when the store has one. */
@@ -769,4 +776,8 @@ export interface FeedFrame {
  * Opens one connection to a feed. Frames arrive in order until the iterable
  * ends or throws; the store then connects again, from its cursor.
  */
-export type Listener = (request: FeedRequest, signal: AbortSignal) => AsyncIterable<FeedFrame>;
+export type Listener = (
+	request: FeedRequest,
+	signal: AbortSignal,
+	accountGrant?: AccountGrant,
+) => AsyncIterable<FeedFrame>;
