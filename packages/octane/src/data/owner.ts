@@ -662,56 +662,25 @@ export function createDataOwner(options: {
 		readonly ready: Promise<number>;
 		readonly transport: Transport;
 		readonly listen: Listener | undefined;
-		readonly retire?: () => void;
+		readonly lifetime?: AbortController;
 	} | null = fence ? null : { account: null, ready: Promise.resolve(0), transport, listen };
 	function explicitGrant(account: string, generation: number): NonNullable<typeof serving> {
 		const context = Object.freeze({ account, generation });
-		const pending = new Set<() => void>();
-		let retired: DataRetiredError | undefined;
-		// An abort listener can ask a local replica for more work before it closes.
-		// Track only live calls: a long-lived grant must not retain their listeners.
-		function begin(operation: AbortSignal) {
-			if (retired) throw retired;
+		const lifetime = new AbortController();
+		function untilRetired(operation: AbortSignal) {
+			// An abort listener can ask a local replica for more work before it closes.
+			lifetime.signal.throwIfAborted();
 			operation.throwIfAborted();
-			const controller = new AbortController();
-			function release() {
-				pending.delete(stop);
-				operation.removeEventListener('abort', stop);
-			}
-			function stop() {
-				release();
-				controller.abort(retired ?? operation.reason);
-			}
-			pending.add(stop);
-			operation.addEventListener('abort', stop, { once: true });
-			return { signal: controller.signal, release };
+			// Mark sibling signals aborted before any of their callbacks can dispatch.
+			return AbortSignal.any([lifetime.signal, operation]);
 		}
 		return {
 			account,
 			ready: Promise.resolve(generation),
-			retire() {
-				retired = new DataRetiredError();
-				retired.cause = 'grant-retired';
-				for (const stop of pending) stop();
-			},
-			async transport(request, signal, preview) {
-				const call = begin(signal);
-				try {
-					return await transport(request, call.signal, preview, context);
-				} finally {
-					call.release();
-				}
-			},
-			listen:
-				listen &&
-				async function* (request, signal) {
-					const call = begin(signal);
-					try {
-						yield* listen(request, call.signal, context);
-					} finally {
-						call.release();
-					}
-				},
+			lifetime,
+			transport: async (request, signal, preview) =>
+				transport(request, untilRetired(signal), preview, context),
+			listen: listen && ((request, signal) => listen(request, untilRetired(signal), context)),
 		};
 	}
 	/** The generation this owner serves, and the newest any owner has announced. */
@@ -945,7 +914,11 @@ export function createDataOwner(options: {
 		const grant = serving;
 		serving = null;
 		generation = 0;
-		grant?.retire?.();
+		if (grant?.lifetime) {
+			const reason = new DataRetiredError();
+			reason.cause = 'grant-retired';
+			grant.lifetime.abort(reason);
+		}
 		if (revoke)
 			clearing = Promise.all([clearing, ...revoke.map(async (retire) => retire())]).then(() => {});
 		const cleared = clearing.catch(() => {});

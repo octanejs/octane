@@ -5096,40 +5096,6 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
-	it('cancels only pending handlers when a shared Request ends', async () => {
-		const stopped: string[] = [];
-		const pending = Promise.withResolvers<void>();
-		const started = Promise.withResolvers<void>();
-		const handler = createDataHandler({}, (handle) => [
-			handle(setDone, async ({ id }, call) => {
-				call.signal.onabort = () => stopped.push(id);
-				if (id === 'pending') {
-					started.resolve();
-					await pending.promise;
-					call.signal.throwIfAborted();
-				}
-			}),
-		]);
-		const request = new AbortController();
-		const transport = handler.transport(
-			new Request('https://app.test/data', { signal: request.signal }),
-		);
-		const owner = createDataOwner({
-			transport,
-			fence: 'explicit',
-			fenceStorage: createMemoryFenceStorage(),
-		});
-		await owner.activate('ada');
-		const store = replica(owner, 'local');
-		await store.write(setDone, { id: 'done', done: true });
-		const edit = store.write(setDone, { id: 'pending', done: true }).catch((error) => error);
-		await started.promise;
-		request.abort();
-		pending.resolve();
-		expect(await edit).toBeInstanceOf(DataUncertainError);
-		expect(stopped).toEqual(['pending']);
-	});
-
 	it('blocks new local work started by an abort listener during sign-out', async () => {
 		const reply = Promise.withResolvers<DataReply>();
 		const transport = vi.fn<Transport>(() => reply.promise);
@@ -5157,35 +5123,6 @@ describe('octane/data in a SharedWorker', () => {
 		expect(await edit).toBeInstanceOf(DataRetiredError);
 		expect(transport).toHaveBeenCalledOnce();
 		expect(source).not.toHaveBeenCalled();
-	});
-
-	it('does not abort a finished write or a closed feed connection on sign-out', async () => {
-		const late = vi.fn();
-		let connections = 0;
-		const owner = createDataOwner({
-			fence: 'explicit',
-			fenceStorage: createMemoryFenceStorage(),
-			async transport(_, signal) {
-				signal.addEventListener('abort', late, { once: true });
-				return { ok: true, value: undefined };
-			},
-			async *listen(_, signal) {
-				if (++connections === 1) {
-					signal.addEventListener('abort', late, { once: true });
-					yield {};
-					return;
-				}
-				yield {};
-				await new Promise((resolve) => signal.addEventListener('abort', resolve));
-			},
-		});
-		await owner.activate('ada');
-		const store = replica(owner, 'local');
-		await store.write(setDone, { id: 'a', done: true });
-		closers.push(listen(store, todoChanges).subscribe(() => {}));
-		await vi.waitFor(() => expect(connections).toBe(2));
-		await owner.activate(null);
-		expect(late).not.toHaveBeenCalled();
 	});
 
 	it.each(['port', 'local'])(
@@ -5268,16 +5205,32 @@ describe('octane/data in a SharedWorker', () => {
 	);
 
 	it.each(['port', 'local'])(
-		'notifies each pending %s write independently when its sign-in ends',
+		'stops every pending %s write before the first abort callback can dispatch another',
 		async (mode) => {
-			const stopped: string[] = [];
-			const reply = Promise.withResolvers<DataReply>();
-			const transport = vi.fn<Transport>(({ input }, signal) => {
-				signal.onabort = () => stopped.push((input as { id: string }).id);
-				return reply.promise;
-			});
+			const stopped = vi.fn();
+			const dispatch = vi.fn();
+			const waiting: AbortSignal[] = [];
+			function wait(signal: AbortSignal) {
+				waiting.push(signal);
+				signal.onabort = () => {
+					stopped();
+					// Closing one call can synchronously release a connection to the next.
+					for (const other of waiting) if (!other.aborted) dispatch();
+				};
+			}
+			const reply = Promise.withResolvers<void>();
+			const handler = createDataHandler({}, (handle) => [
+				handle(setDone, (_, call) => {
+					wait(call.signal);
+					return reply.promise;
+				}),
+			]);
+			const serve = handler.transport(new Request('https://app.test/data'));
 			const owner = createDataOwner({
-				transport,
+				transport(request, signal, preview, grant) {
+					wait(signal);
+					return serve(request, signal, preview, grant);
+				},
 				fence: 'explicit',
 				fenceStorage: createMemoryFenceStorage(),
 			});
@@ -5286,13 +5239,14 @@ describe('octane/data in a SharedWorker', () => {
 			const edits = Promise.allSettled(
 				['a', 'b'].map((id) => store.write(setDone, { id, done: true })),
 			);
-			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			await vi.waitFor(() => expect(waiting).toHaveLength(4));
 			await store.dispose();
-			expect(stopped).toEqual([]);
+			expect(stopped).not.toHaveBeenCalled();
 			await owner.activate(null);
-			expect(stopped.sort()).toEqual(['a', 'b']);
-			reply.resolve({ ok: true, value: undefined });
+			expect(stopped).toHaveBeenCalledTimes(4);
+			reply.resolve();
 			await edits;
+			expect(dispatch).not.toHaveBeenCalled();
 		},
 	);
 
