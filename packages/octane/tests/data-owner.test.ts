@@ -13,6 +13,7 @@ import {
 	contractIdentity,
 	createDataOwner,
 	createDataStore,
+	createMemoryFenceStorage,
 	createReplica,
 	DataError,
 	DataRetiredError,
@@ -4448,6 +4449,108 @@ describe('octane/data in a SharedWorker', () => {
 		}
 	});
 
+	it.each(['same', 'replacement'])(
+		'retires both replicas and ignores late replies when the %s owner switches accounts in memory',
+		async (host) => {
+			vi.stubGlobal('indexedDB', undefined);
+			vi.stubGlobal('BroadcastChannel', undefined);
+			const late = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>((_, _signal, show) => {
+				show!([{ id: 'a', title: 'Alice', done: false }]);
+				return late.promise;
+			});
+			const fenceStorage = createMemoryFenceStorage();
+			const make = () => createDataOwner({ transport, fence: 'explicit', fenceStorage });
+			const owner = make();
+			serveTabs(owner);
+			const open = (account: string) => {
+				const store = createReplica(sharedOwner(account), replicaOptions);
+				closers.push(() => void store.dispose());
+				return { store, handle: store.read(todos) };
+			};
+			await owner.activate('alice');
+			const alice = open('alice');
+			const peer = open('alice');
+			for (const tab of [alice, peer])
+				expect((await observed(tab.handle))()[0]!.title).toBe('Alice');
+
+			const next = host === 'same' ? owner : make();
+			await next.activate('bob');
+			await vi.waitFor(() => expect(alice.store.retired && peer.store.retired).toBe(true));
+			serveTabs(next);
+			const value = [{ id: 'a', title: 'Bob', done: false }];
+			transport.mockResolvedValue({ ok: true, value });
+			const bob = open('bob');
+			const list = await observed(bob.handle);
+			expect(list()).toEqual(value);
+			late.resolve({ ok: true, value: [{ id: 'a', title: 'Late Alice', done: false }] });
+			await landed();
+			expect(alice.handle.getSnapshot().value).toBeUndefined();
+			expect(peer.handle.getSnapshot().value).toBeUndefined();
+			expect(list()).toEqual(value);
+		},
+	);
+
+	it('admits only the winning owner when memory grants for the same account overlap', async () => {
+		const fenceStorage = createMemoryFenceStorage();
+		const make = () =>
+			createDataOwner({ transport: createServer().transport, fence: 'explicit', fenceStorage });
+		const owners = [make(), make()];
+		const results = await Promise.allSettled(owners.map((owner) => owner.activate('alice')));
+		const tabs = owners.map((owner) => {
+			serveTabs(owner);
+			const store = createReplica(sharedOwner('alice'), replicaOptions);
+			closers.push(() => void store.dispose());
+			return store;
+		});
+		await vi.waitFor(() => expect(tabs.filter((tab) => tab.retired)).toHaveLength(1));
+		const live = tabs.find((tab) => !tab.retired)!;
+		expect(results[tabs.indexOf(live)]!.status).toBe('fulfilled');
+		expect((await observed(live.read(todos)))()[0]!.title).toBe('Tides');
+	});
+
+	it('restores a grant only from the same memory fence, even when caches and account names match', async () => {
+		const storage = memoryStorage();
+		const commit = vi.spyOn(storage, 'commit');
+		const persist = () => ({
+			storage,
+			partition: 'alice',
+			key: 'a session secret of at least sixteen bytes',
+			budget: 4096,
+			delay: 0,
+		});
+		const fenceStorage = createMemoryFenceStorage();
+		const options = { fence: 'explicit', fenceStorage, persist, transport: unshared } as const;
+		const open = (owner: DataOwner) => {
+			serveTabs(owner);
+			const store = createReplica(sharedOwner('alice'), { ...replicaOptions, persist: persist() });
+			closers.push(() => void store.dispose());
+			return store;
+		};
+		const first = createDataOwner({ ...options, transport: createServer().transport });
+		await first.activate('alice');
+		const tab = open(first);
+		await observed(tab.read(todos));
+		await vi.waitFor(() => expect(commit).toHaveBeenCalled());
+		await tab.dispose();
+
+		const legacy = open(
+			createDataOwner({ ...options, fence: true, transport: createServer().transport }),
+		);
+		await observed(legacy.read(todos));
+		await legacy.retire();
+		const restored = open(createDataOwner(options));
+		expect((await observed(restored.read(todos)))()[0]!.title).toBe('Tides');
+		const separate = createDataOwner({ ...options, fenceStorage: createMemoryFenceStorage() });
+		await separate.activate('alice');
+		const cold = open(separate).read(todos);
+		closers.push(cold.subscribe(() => {}));
+		await vi.waitFor(() => expect(cold.getSnapshot().status).toBe('error'));
+		expect(cold.getSnapshot().value).toBeUndefined();
+		await separate.activate(null);
+		expect(restored.retired).toBe(false);
+	});
+
 	it('admits only the account explicitly activated by trusted owner code, including after logout', async () => {
 		const server = createServer();
 		const owner = createDataOwner({ transport: server.transport, fence: 'explicit' });
@@ -5963,34 +6066,40 @@ describe('octane/data in a SharedWorker', () => {
 		expect((await observed(newer.lookup))()).toEqual({ applied: true });
 	});
 
-	it('retires other waiters and stops their read if a retirement notification throws', async () => {
-		const reply = Promise.withResolvers<DataReply>();
-		const transport = vi.fn<Transport>((_, _signal, show) => {
-			show!([]);
-			return reply.promise;
-		});
-		const owner = createDataOwner({ fence: 'explicit', transport });
-		const ports = serveTabs(owner);
-		await owner.activate('ada');
-		const tab = () => {
-			const store = createReplica(sharedOwner('ada'), replicaOptions);
-			closers.push(() => void store.dispose());
-			return store;
-		};
-		await observed(tab().read(todos));
-		const peer = tab();
-		const handle = peer.read(todos);
-		await observed(handle);
-		const error = new Error('port failed');
-		vi.spyOn(ports[0]!, 'postMessage').mockImplementationOnce(() => {
-			throw error;
-		});
-		await expect(owner.activate(null)).rejects.toBe(error);
-		expect(transport.mock.calls[0]![1].aborted).toBe(true);
-		reply.resolve({ ok: true, value: [] });
-		await vi.waitFor(() => expect(peer.retired).toBe(true));
-		expect(handle.getSnapshot().value).toBeUndefined();
-	});
+	it.each(['local', 'peer'])(
+		'retires other waiters and stops their read if a %s retirement notification throws',
+		async (source) => {
+			const reply = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>((_, _signal, show) => {
+				show!([]);
+				return reply.promise;
+			});
+			const fenceStorage = source === 'peer' ? createMemoryFenceStorage() : undefined;
+			const make = () => createDataOwner({ fence: 'explicit', transport, fenceStorage });
+			const owner = make();
+			const ports = serveTabs(owner);
+			await owner.activate('ada');
+			const tab = () => {
+				const store = createReplica(sharedOwner('ada'), replicaOptions);
+				closers.push(() => void store.dispose());
+				return store;
+			};
+			await observed(tab().read(todos));
+			const peer = tab();
+			const handle = peer.read(todos);
+			await observed(handle);
+			const error = new Error('port failed');
+			vi.spyOn(ports[0]!, 'postMessage').mockImplementationOnce(() => {
+				throw error;
+			});
+			if (source === 'local') await expect(owner.activate(null)).rejects.toBe(error);
+			else await make().activate(null);
+			expect(transport.mock.calls[0]![1].aborted).toBe(true);
+			reply.resolve({ ok: true, value: [] });
+			await vi.waitFor(() => expect(peer.retired).toBe(true));
+			expect(handle.getSnapshot().value).toBeUndefined();
+		},
+	);
 
 	it('keeps the new account’s reply for saving even when retired reads finish late', async () => {
 		const storage = memoryStorage();

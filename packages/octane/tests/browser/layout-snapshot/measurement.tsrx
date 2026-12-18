@@ -1,6 +1,20 @@
 'use strong';
 
 import { useLayoutSnapshot, useRef } from 'octane';
+import { useElementSize } from 'octane/dom';
+
+export function Observed() @{
+	const [borderRef, border] = useElementSize('border-box');
+	const [contentRef, content] = useElementSize('content-box');
+	<section>
+		<div ref={[borderRef, contentRef]} />
+		<output>
+			{border && content
+				? `${border.inlineSize}:${border.blockSize} / ${content.inlineSize}:${content.blockSize}`
+				: 'unknown'}
+		</output>
+	</section>
+}
 
 export interface MeasurementProps {
 	width: number;

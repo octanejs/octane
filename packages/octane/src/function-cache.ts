@@ -87,7 +87,10 @@ export function requestCache(allowAsync = true): Cache | undefined {
 	// A bound callback can restore another request (or no request at all)
 	// while a render is on the stack. Only storage-less passes use current.
 	const request = context.storage?.getStore() ?? context.current;
-	if (request && request.entries !== null) return (request.entries ??= new WeakMap());
+	if (request && request.entries !== null) {
+		if (!request.entries) request.entries = new WeakMap();
+		return request.entries;
+	}
 }
 
 function callRequestFunction(fn: Fn, args: unknown[]): unknown {
