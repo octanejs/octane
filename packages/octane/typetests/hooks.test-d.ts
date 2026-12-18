@@ -9,6 +9,7 @@ import {
 import {
 	useDocumentVisibility,
 	useElementSize,
+	useHorizontalOverflow,
 	useIntersectionRatio,
 	useIsIntersecting,
 	useReducedMotion,
@@ -65,6 +66,15 @@ if (size) size.blockSize = 1;
 useElementSize('device-pixel-content-box');
 // @ts-expect-error Observation cannot trigger an authored callback.
 useElementSize('content-box', () => {});
+
+const [scroller, content, overflowing] = useHorizontalOverflow();
+const viewportRef: Octane.Ref<HTMLDivElement> = scroller;
+const tableRef: Octane.Ref<HTMLTableElement> = content;
+const overflows: boolean | null = overflowing;
+// @ts-expect-error The initial tolerance is numeric.
+useHorizontalOverflow(() => 1);
+// @ts-expect-error There is no resize callback.
+useHorizontalOverflow(1, () => {});
 
 const [observe, ratio] = useIntersectionRatio([0, 0.5, 1] as const);
 const link: Octane.Ref<HTMLAnchorElement> = observe;
