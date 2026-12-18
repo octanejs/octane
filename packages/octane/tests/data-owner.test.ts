@@ -2276,6 +2276,7 @@ describe('octane/data owner and replicas', () => {
 		'fallback edit',
 		'fallback removal',
 		'paused',
+		'unobserved',
 	];
 	it.each(feedOrders)(
 		'keeps the latest successful value when a feed and refresh overlap (%s)',
@@ -2328,7 +2329,7 @@ describe('octane/data owner and replicas', () => {
 			const owner = createDataOwner({ ...options, contracts });
 			const connect = () => {
 				const { port1, port2 } = new MessageChannel();
-				if (order === 'old' || order === 'paused') {
+				if (order === 'old' || passive) {
 					const post = port1.postMessage.bind(port1);
 					port1.postMessage = (message) => {
 						const data = typeof message === 'string' ? JSON.parse(message) : message;
@@ -2340,6 +2341,7 @@ describe('octane/data owner and replicas', () => {
 				closers.push(() => (owner.disconnect(port1), port1.close(), port2.close()));
 				return createReplica(port2, { contracts });
 			};
+			const passive = order === 'paused' || order === 'unobserved';
 			const shared = order === 'shared put' || order === 'shared removal';
 			const edited = order === 'fallback edit' || order === 'fallback removal';
 			const local =
@@ -2349,15 +2351,13 @@ describe('octane/data owner and replicas', () => {
 				shared || order === 'view' || order === 'put'
 					? store.read(todoPages, undefined)
 					: store.read(todos);
-			if (order === 'paused') {
-				closers.push(handle.subscribe(() => {}, { fetch: false }));
-				await handle.refresh();
-			}
+			if (order === 'paused') closers.push(handle.subscribe(() => {}, { fetch: false }));
+			if (passive) await handle.refresh();
 			const listener = order === 'join' ? connect() : store;
 			const stop = listen(listener, changes).subscribe(() => {});
 			try {
 				await validating.promise;
-				if (order === 'paused') {
+				if (passive) {
 					release.resolve();
 					await vi.waitFor(() =>
 						expect(handle.getSnapshot()).toMatchObject({

@@ -339,10 +339,7 @@ function applyChanges(
 		// With no fetching observer there is no recheck. After the refresh finishes,
 		// show the update as stale so a later reader still checks it.
 		return (
-			!entry.paused ||
-			entry.subscribers.size > entry.paused ||
-			!!pendingRefresh(entry) ||
-			receivedAt < order.finish
+			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
 		);
 	}
 	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
