@@ -369,6 +369,40 @@ describe('octane/data owner and replicas', () => {
 			await bob.dispose();
 		});
 
+		it('clears the revoked local cache even if a subscriber throws during retirement', async () => {
+			const owner = createDataOwner({
+				transport: createServer().transport,
+				fence: 'explicit',
+				fenceStorage: createMemoryFenceStorage(),
+			});
+			const { persist } = signOutCache();
+			const saved = vi.spyOn(persist.storage, 'commit');
+			await owner.activate('alice');
+			const store = createReplica(null, {
+				contracts,
+				account: 'alice',
+				persist,
+				fallbackOwner: () => owner,
+			});
+			const list = store.read(todos);
+			await observed(list);
+			await vi.waitFor(() => expect(saved).toHaveBeenCalled());
+			const partition = saved.mock.calls[0]![0];
+			expect(await persist.storage.index(partition)).toHaveLength(1);
+			const error = new Error('subscriber failed');
+			closers.push(
+				list.subscribe(
+					() => {
+						if (store.retired) throw error;
+					},
+					{ fetch: false },
+				),
+			);
+			await expect(owner.activate('bob')).rejects.toBe(error);
+			expect(store.retired).toBe(true);
+			expect(await persist.storage.index(partition)).toHaveLength(0);
+		});
+
 		it.each(['notice before resume', 'notice after resume', 'opening'])(
 			'retires a frozen local replica and clears the revoked grant (%s)',
 			async (phase) => {

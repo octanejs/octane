@@ -2136,9 +2136,12 @@ export function createReplica(
 		}
 	}
 
-	function revokeLocal() {
-		const done = retired();
-		return (grant ?? suspended)?.persist ? ownPersistence().clear() : done;
+	async function revokeLocal() {
+		try {
+			await retired();
+		} finally {
+			if ((grant ?? suspended)?.persist) await ownPersistence().clear();
+		}
 	}
 
 	/** The account was signed out, another signed in, or the tab was disposed: nothing more is shown. */
