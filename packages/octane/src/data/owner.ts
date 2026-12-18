@@ -28,9 +28,8 @@
  *   started for a key replaces the value of each replica that holds it, unless
  *   it started before a write that replica knows was applied and that affects
  *   the read; an older one finishing later does not, and its value is never
- *   saved over the newer one's. A replica loading the read itself keeps its
- *   own value, unless it is reloading after finding the read outdated: it then
- *   takes the newer of the two once its reload lands.
+ *   saved over the newer one's. A replica loading the read itself takes the
+ *   newer of the two once its own load lands.
  * - A read's value crosses to a tab once. Where the tab's validator returns the
  *   value it was given, the owner saves its own copy of it and the tab sends
  *   none back.
@@ -2431,10 +2430,10 @@ export function createReplica(
 	}
 
 	/**
-	 * Take a value another replica loaded, for a read held here, or once a reload
-	 * this tab sent after finding the read outdated lands, unless what is held was
-	 * read by a request that started later, or this tab found the read outdated
-	 * after this one started, or opened it after a write that this one may lack.
+	 * Take a value another replica loaded, for a read held here, or once this tab's
+	 * own load of it lands, unless what is held was read by a request that started
+	 * later, or this tab found the read outdated after this one started, or opened
+	 * it after a write that this one may lack.
 	 */
 	async function value(
 		name: string,
@@ -2449,9 +2448,9 @@ export function createReplica(
 		if (!entry || store.retired) return;
 		const source = port;
 		if (entry.inflight) {
-			// A reload after this tab found the read outdated may land older than this value:
-			// judge it by request date once the reload lands, as any other value held then is.
-			if (requestedAt === undefined || !entry.invalidatedAt) return;
+			// This tab's own load may land older than this value: judge it by request date
+			// once the load lands, as any other value held then is.
+			if (requestedAt === undefined) return;
 			const invalidatedAt = entry.invalidatedAt;
 			try {
 				await entry.inflight;

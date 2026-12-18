@@ -19,8 +19,8 @@ const output: StandardSchema<unknown, number> = {
 };
 
 /** `count` replicas of one owner, all live on a feed that invalidates `item`, all showing `0`. */
-async function setup(count = 2) {
-	const item = read({ name: 'item', output, tags: ['item'], fresh: 60_000, persist: false });
+async function setup(count = 2, fresh = 60_000) {
+	const item = read({ name: 'item', output, tags: ['item'], fresh, persist: false });
 	const changes = feed({
 		name: 'changes',
 		event: output,
@@ -104,7 +104,7 @@ async function setup(count = 2) {
 		await Promise.all(stores.map((s) => s.prefetch(item, undefined)));
 		expect(requests).toHaveLength(sent);
 	};
-	return { stores, reads, requests, change, item, answer, converged, dispose };
+	return { stores, reads, requests, change, item, snapshots, answer, converged, dispose };
 }
 
 it.each([
@@ -147,6 +147,26 @@ it('takes the newest of several values shared during one background reload', asy
 		expect(await env.answer(3)).toBe(other);
 		env.requests[1]!.resolve({ ok: true, value: 1 });
 		await env.converged(3);
+	} finally {
+		await env.dispose();
+	}
+});
+
+it('converges when two replicas reload an aged read and the replies land in reverse order', async () => {
+	// Nothing is fresh, so each prefetch reloads for age alone, with no invalidation.
+	const env = await setup(2, 0);
+	try {
+		const reloading = env.stores.map((s) => s.prefetch(env.item, undefined));
+		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+		await env.answer(2);
+		env.requests[1]!.resolve({ ok: true, value: 1 });
+		await Promise.all(reloading);
+		await vi.waitFor(() =>
+			expect(env.snapshots().map((s) => [s.value, s.refreshing])).toEqual([
+				[2, false],
+				[2, false],
+			]),
+		);
 	} finally {
 		await env.dispose();
 	}
