@@ -2113,13 +2113,15 @@ export function createReplica(
 					unloaded && !accepted,
 				);
 		};
-		const end = () => {
-			const done = retired();
-			return (grant ?? suspended)?.persist ? ownPersistence().clear() : done;
-		};
 		const attach = (localOwner: DataOwner) => {
 			if (ending) return;
-			return localOwners.get(localOwner)!(account, inner.retired, local.persist, ready, end);
+			return localOwners.get(localOwner)!(
+				account,
+				inner.retired,
+				local.persist,
+				ready,
+				revokeLocal,
+			);
 		};
 		const failed = (error: unknown) => {
 			if (grant || suspended) throw error;
@@ -2132,6 +2134,11 @@ export function createReplica(
 		} catch (error) {
 			return failed(error);
 		}
+	}
+
+	function revokeLocal() {
+		const done = retired();
+		return (grant ?? suspended)?.persist ? ownPersistence().clear() : done;
 	}
 
 	/** The account was signed out, another signed in, or the tab was disposed: nothing more is shown. */
@@ -2202,9 +2209,11 @@ export function createReplica(
 	let freezes = 0;
 	async function resumeLocal(active: LocalGrant) {
 		const current = freezes;
-		const valid = await active.confirm!().catch(() => false);
+		const valid = await active.confirm!().catch(() => undefined);
 		if (ending || freezes !== current || suspended !== active) return;
-		if (!valid) return retired();
+		// A failed read cannot authorize erasing the session.
+		if (valid === undefined) return retired();
+		if (!valid) return revokeLocal();
 		suspended = undefined;
 		grant = active;
 		accept();

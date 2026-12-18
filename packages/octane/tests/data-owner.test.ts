@@ -369,8 +369,8 @@ describe('octane/data owner and replicas', () => {
 			await bob.dispose();
 		});
 
-		it.each(['active', 'opening'])(
-			'rechecks the %s local grant on resume even if a peer notification has not arrived',
+		it.each(['notice before resume', 'notice after resume', 'opening'])(
+			'retires a frozen local replica and clears the revoked grant (%s)',
 			async (phase) => {
 				const server = createServer();
 				const storage = createMemoryFenceStorage();
@@ -379,30 +379,52 @@ describe('octane/data owner and replicas', () => {
 					fence: 'explicit' as const,
 					fenceStorage: storage,
 				};
+				const { persist } = signOutCache();
+				const saved = vi.spyOn(persist.storage, 'commit');
+				let deliver!: () => void;
 				const owner = createDataOwner({
 					...options,
-					fenceStorage: { ...storage, connect: (mode) => storage.connect(mode, () => {}) },
+					fenceStorage: {
+						...storage,
+						connect: (mode, notify) =>
+							storage.connect(mode, (generation) => {
+								deliver = () => notify(generation);
+							}),
+					},
 				});
 				await owner.activate('alice');
 				const store = createReplica(null, {
 					contracts,
+					persist,
 					account: 'alice',
 					fallbackOwner: () => owner,
 				});
 				closers.push(() => void store.dispose());
 				const list = store.read(todos);
-				if (phase === 'active') await observed(list);
+				if (phase !== 'opening') {
+					await observed(list);
+					await vi.waitFor(() => expect(saved).toHaveBeenCalled());
+					expect(await persist.storage.index(saved.mock.calls[0]![0])).toHaveLength(1);
+				}
+				const partition = saved.mock.calls[0]?.[0];
 				document.dispatchEvent(new Event('freeze'));
 				expect(list.getSnapshot().value).toBeUndefined();
 				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
 				await landed();
 				const peer = createDataOwner(options);
 				// A new grant for the same account must also invalidate the queue.
-				await peer.activate(phase === 'active' ? 'bob' : 'alice');
+				await peer.activate(phase === 'opening' ? 'alice' : 'bob');
+				if (phase === 'notice before resume') deliver();
 				document.dispatchEvent(new Event('resume'));
 				expect(await edit).toBeInstanceOf(DataRetiredError);
 				expect(store.retired).toBe(true);
 				expect(writeCount(server.log)).toBe(0);
+				if (phase !== 'notice before resume') deliver();
+				if (partition !== undefined) {
+					await vi.waitFor(async () =>
+						expect(await persist.storage.index(partition)).toHaveLength(0),
+					);
+				}
 			},
 		);
 
@@ -426,8 +448,10 @@ describe('octane/data owner and replicas', () => {
 					},
 				},
 			});
+			const { persist, clear } = signOutCache();
 			const store = createReplica(null, {
 				contracts,
+				persist,
 				account: 'alice',
 				fallbackOwner: () => owner,
 			});
@@ -458,6 +482,8 @@ describe('octane/data owner and replicas', () => {
 			failed.reject(new Error('storage unavailable'));
 			expect(await rejected).toBeInstanceOf(DataRetiredError);
 			expect(store.retired).toBe(true);
+			await store.dispose();
+			expect(clear).not.toHaveBeenCalled();
 			expect(writeCount(server.log)).toBe(1);
 		});
 
