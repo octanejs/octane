@@ -6,7 +6,7 @@ import {
 	useImperativeHandle,
 	useLinkedState,
 } from 'octane';
-import { useElementSize, useIntersectionRatio } from 'octane/dom';
+import { useDocumentVisibility, useElementSize, useIntersectionRatio } from 'octane/dom';
 import { useLinkedState as useServerLinkedState } from 'octane/server';
 import { useLinkedState as useUniversalLinkedState } from 'octane/universal';
 import type { Octane } from 'octane/jsx-runtime';
@@ -61,6 +61,12 @@ const measuredRatio: number = ratio;
 useIntersectionRatio({ rootMargin: '10px' });
 // @ts-expect-error Observation cannot trigger an authored callback.
 useIntersectionRatio([0], () => {});
+
+const visibility: 'visible' | 'hidden' | null = useDocumentVisibility();
+// @ts-expect-error Server rendering and initial hydration have no document reading.
+const knownVisibility: 'visible' | 'hidden' = useDocumentVisibility();
+// @ts-expect-error Visibility changes cannot trigger an authored callback.
+useDocumentVisibility(() => {});
 
 useEffect(() => {});
 useEffect(() => () => {});

@@ -782,6 +782,36 @@ element already has a ref, use `ref={[existingRef, enabled ? ref : null]}` in
 Strong mode. Keep the ref array stable in compatibility mode as described
 [above](#use-element-size).
 
+<h3 id="use-document-visibility">
+	Read the current document's visibility with <code>useDocumentVisibility</code>
+</h3>
+
+Use `useDocumentVisibility` from `octane/dom` to render from the current
+window's document. The hook takes no arguments. Portals into another document
+still read the originating window's visibility.
+
+```tsrx
+'use strong';
+
+import { useDocumentVisibility } from 'octane/dom';
+
+export function Indicator() @{
+	const visibility = useDocumentVisibility();
+	<span style={{ animationPlayState: visibility === 'visible' ? 'running' : 'paused' }}>
+		Working…
+	</span>
+}
+```
+
+The result is `'visible'` or `'hidden'` on a client-only mount. It is `null`
+on the server, during the first hydration render or when visibility is
+unavailable. Hydration updates to the browser's reading without waiting for
+a change event. The example pauses while visibility is unknown.
+
+This is a snapshot. Intermediate transitions can be skipped. A visible
+document doesn't tell you whether an element intersects the viewport or
+whether anyone saw it.
+
 <h3 id="layout-phases">
 	Batch layout reads and writes with <code>readLayout</code> and <code>writeLayout</code>
 </h3>
@@ -2014,6 +2044,10 @@ handlers; return here when you have a specific problem to solve.
 			<li>
 				<code>useIntersectionRatio</code>
 				<span>Sample one element's viewport intersection at fixed thresholds (octane/dom).</span>
+			</li>
+			<li>
+				<code>useDocumentVisibility</code>
+				<span>Read the current document's visibility (octane/dom).</span>
 			</li>
 			<li>
 				<code>useTrackedLayoutSnapshot</code>
