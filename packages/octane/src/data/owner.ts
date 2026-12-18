@@ -1825,7 +1825,7 @@ export function createReplica(
 								throw error;
 							}
 						})
-					: grant
+					: grant || (suspended && op === 'clear')
 						? (ownPersistence() as any)[op](...args)
 						: persistAsk(op, args, retry),
 		);
@@ -1969,7 +1969,7 @@ export function createReplica(
 		const live = !store.retired;
 		let failure;
 		try {
-			if (admission !== 'pending' && live) saveMarked();
+			if (admission !== 'pending' && !suspended && live) saveMarked();
 		} catch (error) {
 			failure = { error };
 		}
@@ -2017,9 +2017,10 @@ export function createReplica(
 			}
 			return retirement;
 		}
-		if (grant && !store.retired) {
-			if (!grant.signOut) return store.dispose();
-			const signedOut = grant.signOut();
+		const admitted = grant ?? suspended;
+		if (admitted && !store.retired) {
+			if (!admitted.signOut) return store.dispose();
+			const signedOut = admitted.signOut();
 			return (retirement = Promise.all([signedOut, endWaiting('retire')]).then(() => {}));
 		}
 		// Save confirmed values first: the owner opens the cache lazily and must clear it.
@@ -2244,7 +2245,8 @@ export function createReplica(
 					suspended = grant;
 					grant = undefined;
 					waiting ??= new Set();
-					admission = 'pending';
+					// A previously admitted grant can still sign out while work is paused.
+					admission = undefined;
 					served = new Promise((resolve) => (decide = resolve));
 				}
 				if (!port && !waiting) return;
