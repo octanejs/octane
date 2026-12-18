@@ -16799,7 +16799,7 @@ function ssrCompileBodyWithMapTemps(
 	// against this body's scope and the helper lands in this body's inlinedSubs.
 	const lowerBodyValueDirective = serverValueDirectiveFold(ctx, name, inlinedSubs, cssHash);
 	const preparedStatements = workingStatements.map((statement) =>
-		lowerSetupValueDirectives(statement, lowerBodyValueDirective),
+		lowerSetupValueDirectives(statement, lowerBodyValueDirective, ctx),
 	);
 	// Publish the fold for value-position JSX lowering (attribute values,
 	// expression-container children, children of an element that is itself a
@@ -21408,7 +21408,7 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 			cssHash,
 		);
 	const preparedStatements = workingStatements.map((statement) =>
-		lowerSetupValueDirectives(statement, lowerBodyValueDirective),
+		lowerSetupValueDirectives(statement, lowerBodyValueDirective, ctx),
 	);
 	// Value-position JSX lowering (attribute values, expression-container children,
 	// children of an element that is itself a value) runs deep inside planJsx and
@@ -21439,7 +21439,7 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 		const sinks = [...mountCallbackSinks.values()];
 		const lowered = lowerSetupStatements(
 			sinks.map((sink) =>
-				lowerSetupValueDirectives(b.const(sink.name, sink.arrow), lowerBodyValueDirective),
+				lowerSetupValueDirectives(b.const(sink.name, sink.arrow), lowerBodyValueDirective, ctx),
 			),
 		);
 		mountCallbackSinks = new Map(
@@ -21556,7 +21556,7 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 		const prevTemplateHookSlots = ctx._templateHookSlots;
 		ctx._templateHookSlots = (expression) =>
 			rewriteHookCalls(
-				lowerSetupValueDirectives(expression, lowerBodyValueDirective),
+				lowerSetupValueDirectives(expression, lowerBodyValueDirective, ctx),
 				ctx,
 				name,
 				options?.localHookSlots === true,
@@ -25663,7 +25663,7 @@ function compileReturnJsxFunction(node, ctx, options) {
 					return nativeCalculation.map((statement) =>
 						rewriteJsxValues(
 							rewriteHookCalls(
-								lowerSetupValueDirectives(statement, lowerBodyValueDirective),
+								lowerSetupValueDirectives(statement, lowerBodyValueDirective, ctx),
 								ctx,
 								name,
 							),
@@ -25678,7 +25678,7 @@ function compileReturnJsxFunction(node, ctx, options) {
 			const prepared =
 				s.type === 'ReturnStatement' && s.argument && isJsxNode(s.argument)
 					? s
-					: lowerSetupValueDirectives(s, lowerBodyValueDirective);
+					: lowerSetupValueDirectives(s, lowerBodyValueDirective, ctx);
 			// Same hook handling as the `@{}` path: base hooks take a trailing hook slot,
 			// custom hooks are wrapped in withSlot (unified across both component forms).
 			const h = rewriteHookCalls(prepared, ctx, name);
@@ -27830,17 +27830,52 @@ const JSX_CHILDREN_BEARING_TYPES = new Set([
 // replace only compiler-owned directive children with a renderable fragment.
 // Nested functions are separate lexical owners; lowering them with the outer
 // component's helper list would strand callback params outside their scope.
-function lowerSetupValueDirectives(node, lowerDirective) {
-	return visit(node, false);
+function lowerSetupValueDirectives(node, lowerDirective, ctx) {
+	let lexical;
+	return visit(node, false, false);
+
+	function fold(current, nestedScope) {
+		if (!nestedScope) return lowerDirective(current);
+		lexical ??= createLexicalAnalysis(node);
+		let scope = lexical.nodeScopes.get(current);
+		let names;
+		while (scope != null && scope !== lexical.rootScope) {
+			if (scope.bindings.size > 0) {
+				names ??= new Set();
+				for (const name of scope.bindings) names.add(name);
+			}
+			scope = scope.parent;
+		}
+		if (names === undefined) return lowerDirective(current);
+
+		// The helpers may leave this block even though the descriptor is built
+		// inside it. Reuse the capture path (including in-place mutable helpers).
+		const previousLocals = ctx.currentComponentLocals;
+		const previousScope = ctx._callbackScopeNames;
+		const locals = new Set(previousLocals);
+		const captures = new Set(previousScope);
+		for (const name of names) {
+			locals.add(name);
+			captures.add(name);
+		}
+		ctx.currentComponentLocals = locals;
+		ctx._callbackScopeNames = captures;
+		try {
+			return lowerDirective(current);
+		} finally {
+			ctx.currentComponentLocals = previousLocals;
+			ctx._callbackScopeNames = previousScope;
+		}
+	}
 
 	// `jsxChild` tracks whether `current` sits in JSX child position, which is the
 	// only place the lowered descriptor still has to print as a `{…}` container.
-	function visit(current, jsxChild) {
+	function visit(current, jsxChild, nestedScope) {
 		if (current == null || typeof current !== 'object') return current;
 		if (Array.isArray(current)) {
 			let out = current;
 			for (let index = 0; index < current.length; index++) {
-				const value = visit(current[index], jsxChild);
+				const value = visit(current[index], jsxChild, nestedScope);
 				if (value !== current[index]) {
 					if (out === current) out = current.slice();
 					out[index] = value;
@@ -27850,7 +27885,7 @@ function lowerSetupValueDirectives(node, lowerDirective) {
 		}
 		if (isFunctionNode(current)) return current;
 		if (SETUP_VALUE_DIRECTIVE_TYPES.has(current.type)) {
-			const lowered = lowerDirective(current);
+			const lowered = fold(current, nestedScope);
 			// At every other position the directive IS the expression — an
 			// initializer, an attribute value, a call argument. Wrapping those in a
 			// JSXExpressionContainer prints a bare `{expr}`, which is a block
@@ -27858,10 +27893,21 @@ function lowerSetupValueDirectives(node, lowerDirective) {
 			return jsxChild ? b.jsx_expression_container(lowered, current) : lowered;
 		}
 		const childrenAreJsx = JSX_CHILDREN_BEARING_TYPES.has(current.type);
+		const introducesScope =
+			current.type === 'BlockStatement' ||
+			current.type === 'CatchClause' ||
+			current.type === 'ForStatement' ||
+			current.type === 'ForInStatement' ||
+			current.type === 'ForOfStatement' ||
+			current.type === 'SwitchStatement';
 		let out = current;
 		for (const key in current) {
 			if (key === 'loc' || key === 'start' || key === 'end' || key === 'metadata') continue;
-			const value = visit(current[key], childrenAreJsx && key === 'children');
+			const value = visit(
+				current[key],
+				childrenAreJsx && key === 'children',
+				nestedScope || introducesScope,
+			);
 			if (value !== current[key]) {
 				if (out === current) out = { ...current };
 				out[key] = value;
@@ -28219,7 +28265,7 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 	// with this body's helper list would hoist its arms to a scope where the
 	// callback's params do not exist.
 	const lower = ctx._valueDirectiveLowering;
-	if (lower != null) node = lowerSetupValueDirectives(node, lower);
+	if (lower != null) node = lowerSetupValueDirectives(node, lower, ctx);
 	return mapAst(node, (n) => {
 		const t = n && n.type;
 		if (isFunctionNode(n) && n.body?.type === 'JSXCodeBlock') {
@@ -28658,7 +28704,7 @@ function lowerInspectableJsxChild(child, ctx) {
 	if (child && child.type === 'JSXCodeBlock' && (child.body?.length ?? 0) === 0) {
 		return lowerJsxChild(child, ctx);
 	}
-	const prepared = lowerSetupValueDirectives(child, fold);
+	const prepared = lowerSetupValueDirectives(child, fold, ctx);
 	const t = prepared && prepared.type;
 	if (
 		t === 'JSXText' ||
