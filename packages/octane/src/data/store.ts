@@ -1859,7 +1859,6 @@ export function createStore(
 						// can still reach the same read as a peer update.
 						if (
 							after !== undefined &&
-							entry.reloadAfter === after &&
 							requestedAt !== undefined &&
 							!entry.inflight &&
 							entries.get(entry.key) === entry

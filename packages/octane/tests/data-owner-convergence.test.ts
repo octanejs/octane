@@ -71,6 +71,7 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output, expire = In
 		throw Error('Unexpected fallback');
 	};
 	const delayed = new Map<number, Promise<void>>();
+	let delayedValues: Promise<void> | undefined;
 	const connect = ({ port1, port2 }: MessageChannel, i: number, seed?: string) => {
 		owner.connect(port1);
 		return createReplica(
@@ -81,6 +82,7 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output, expire = In
 						const waiting = delayed.get(i);
 						if (waiting) await waiting;
 						const message = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+						if (message.t === 'value' && delayedValues) await delayedValues;
 						if (message.t === 'reply') received[i]!.push(message.reply.value);
 						listener(event);
 					}),
@@ -181,6 +183,11 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output, expire = In
 		reloading,
 		delaySecond,
 		holdDelivery,
+		holdPeerValues() {
+			const resume = Promise.withResolvers<void>();
+			delayedValues = resume.promise;
+			return resume.resolve;
+		},
 		stopFirstFeed: stops[0]!,
 		stopFirstRead: stops[count]!,
 		stopLastRead: stops.at(-1)!,
@@ -419,6 +426,43 @@ it.each([
 		await env.dispose();
 	}
 });
+
+it.each(['in transit', 'validating'])(
+	'keeps a newer shared reply after a paused reader takes an earlier peer value while %s',
+	async (pause) => {
+		const { itemOutput, release, validating } = holdValidation(2);
+		const env = await setup(3, 60_000, pause === 'validating' ? itemOutput : output);
+		try {
+			const second = env.holdDelivery(1);
+			const third = env.holdDelivery(2);
+			const peers = env.holdPeerValues();
+			env.change.resolve();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+			await env.answer(1);
+			second();
+			third();
+			await vi.waitFor(() =>
+				expect(env.snapshots().map((s) => s.refreshing)).toEqual([false, true, true]),
+			);
+			peers();
+			await Promise.all(env.stores.slice(1).map((s) => s.read(marker).refresh()));
+			expect(env.requests).toHaveLength(3);
+			env.stops.push(env.reads[2]!.subscribe(() => {}, { fetch: false }));
+			const resume = pause === 'validating' ? release.resolve : env.holdDelivery(2);
+			env.requests[2]!.resolve({ ok: true, value: 2 });
+			if (pause === 'validating')
+				await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(3));
+			else await vi.waitFor(() => expect(env.snapshots()[1]!.value).toBe(2));
+			env.stopLastRead();
+			await vi.waitFor(() => expect(env.snapshots()[2]!.value).toBe(1));
+			resume();
+			await env.converged(2);
+		} finally {
+			release.resolve();
+			await env.dispose();
+		}
+	},
+);
 
 it.each(['in transit', 'validating'])(
 	'does not revive an unshared reload cancelled while %s',

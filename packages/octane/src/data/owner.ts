@@ -2061,7 +2061,7 @@ export function createReplica(
 		},
 		forwarded,
 		(entry, parsed, at, signal) => {
-			if (sharedReloads.has(signal)) void value(entry, parsed, at, true);
+			if (sharedReloads.has(signal)) sharedValue(entry, parsed, at, true);
 		},
 	);
 	const inner = internals.get(store)!;
@@ -2552,6 +2552,16 @@ export function createReplica(
 		adoptPeer(entry, parsed, at, at);
 	}
 
+	/** A paused reader may already have taken an earlier peer result for this change. */
+	function sharedValue(entry: Entry | undefined, raw: unknown, at?: number, validated?: boolean) {
+		if (!entry || at === undefined || at < entry.peerSince) return;
+		if (
+			entry.reloadAfter !== undefined ||
+			(entry.hasBase && entry.requestedAt !== undefined && entry.requestedAt < at)
+		)
+			void value(entry, raw, at, validated);
+	}
+
 	/**
 	 * Take a value another replica loaded, for a read held here, or once this tab's
 	 * own load of it lands, unless what is held was read by a request that started
@@ -2699,11 +2709,13 @@ export function createReplica(
 						// A reader that paused while its reply was in transit still takes peer updates.
 						if (message.reload != null && message.reply.ok) {
 							if (pending) sharedReloads.add(pending.signal);
-							else {
-								const entry = inner.entries.get(message.reload);
-								if (entry?.reloadAfter !== undefined)
-									void value(entry, message.reply.value, message.at, message.validated);
-							}
+							else
+								sharedValue(
+									inner.entries.get(message.reload),
+									message.reply.value,
+									message.at,
+									message.validated,
+								);
 						}
 						pending?.resolve(message.reply);
 					} else pending?.reject(message.error);
