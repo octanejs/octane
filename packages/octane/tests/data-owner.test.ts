@@ -1710,6 +1710,29 @@ describe('octane/data owner and replicas', () => {
 		expect(handle.getSnapshot().value?.[0]?.title).toBe('Newer');
 	});
 
+	it('keeps a view refreshed after a write the peer announced late', async () => {
+		const server = createServer();
+		const write = holdOneReply(server.transport);
+		const read = holdOneReply(write.transport);
+		const [writer, peer] = tabs(read.transport, 2);
+		const page = peer!.read(todoPages, undefined);
+		await page.refresh();
+		write.hold();
+		const edit = writer!.write(renameTodo, { id: 'a', title: 'Earlier' });
+		await write.answered;
+		// Start the refresh before the peer's next turn delivers the write.
+		server.rows[0]!.title = 'Newer';
+		read.hold();
+		const refresh = page.refresh();
+		await read.answered;
+		write.release();
+		await edit;
+		await landed();
+		read.release();
+		await refresh;
+		expect(page.getSnapshot().value).toEqual(server.rows);
+	});
+
 	it('joins a replacement when an abort listener refreshes synchronously', async () => {
 		const server = createServer();
 		const held = holdOneReply(server.transport);

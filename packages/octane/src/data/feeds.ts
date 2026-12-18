@@ -21,6 +21,7 @@ import {
 	entryKey,
 	internals,
 	ownerValidated,
+	pendingRefresh,
 	requestTimes,
 	rewrite,
 	seedCursorKey,
@@ -298,13 +299,18 @@ function applyChanges(
 	function overtaken(entry: Entry): boolean {
 		if (!entry.refresh) return false;
 		if (entry.refresh.start > receivedAt) return true;
+		// A publication can replace a refresh before dispatch. Keep out queued frames
+		// until it finishes; there is then no owner request to order later frames against.
+		if (entry.refresh.id === Infinity) return through !== Infinity && !!pendingRefresh(entry);
 		if (through !== null) return through < entry.refresh.id;
 		// An older owner cannot order a frame against a refresh. Recheck only that read.
 		if (Math.max(entry.refresh.start, entry.refresh.finish) < entry.attempt) return false;
 		reload.add(entry);
 		return true;
 	}
-	const newer = (entry: Entry) => !entry.inflight && overtaken(entry);
+	// The reply can already be in the record table while the load finishes.
+	const newer = (entry: Entry) =>
+		(!entry.inflight || entry.baseSeq === entry.attempt) && overtaken(entry);
 	for (const change of changes) {
 		if ('invalidates' in change) {
 			tags.push(...change.invalidates);

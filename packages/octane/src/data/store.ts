@@ -421,6 +421,7 @@ interface Change {
 	readonly at: number;
 	/** A write dispatched after a refresh may safely supersede the record it read. */
 	readonly madeSeq?: number;
+	readonly after?: number | undefined;
 }
 
 interface Startup {
@@ -511,6 +512,8 @@ export interface Operation {
 	status: 'pending' | 'uncertain' | 'confirmed';
 	/** Store sequence when the write was made here, then when it was sent, or announced by another tab. */
 	madeSeq: number;
+	/** The last owner request start before a peer write was sent. Older owners supply no proof. */
+	after?: number;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
 	settledSeq: number;
 }
@@ -692,6 +695,7 @@ interface RefreshOrder {
 	start: number;
 	finish: number;
 	id: number;
+	requestedAt?: number;
 }
 
 /** @internal Refreshes always ask the owner for a new request. A replacement takes over the wait. */
@@ -704,8 +708,8 @@ export const refreshes = new WeakMap<
 	}
 >();
 
-/** Loads have an abort signal. A publication that takes over the refresh has only its validation. */
-function pendingRefresh(entry: Entry) {
+/** @internal Loads have an abort signal. A publication that takes over the refresh has only its validation. */
+export function pendingRefresh(entry: Entry) {
 	const key = entry.abort?.signal ?? entry.inflight;
 	return key && refreshes.get(key);
 }
@@ -1018,14 +1022,16 @@ export function createStore(
 		source: Entry | null,
 		reload: Set<Entry>,
 		created = false,
-		madeSeq = 0,
+		write?: Operation,
 	): void {
 		let table = records.get(entity.name);
 		if (!table) records.set(entity.name, (table = new Map()));
 		const id = entity.id(value);
 		const old = table.get(id);
 		if (old && old.seq > seq) return;
-		const change = source ? old?.change : { seq, at: hostDateNow(), madeSeq };
+		const change = source
+			? old?.change
+			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
 		table.set(id, { value, seq, change });
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
@@ -1142,11 +1148,7 @@ export function createStore(
 			// A load, restore or publish in flight is demand: retention restarts when it lands.
 			clearHostTimeout(entry.keepTimer);
 			entry.keepTimer = undefined;
-		} else {
-			// A refresh replaced before dispatch has no owner request to order later frames against.
-			if (entry.refresh?.id === Infinity) entry.refresh.id = 0;
-			inflight.delete(entry);
-		}
+		} else inflight.delete(entry);
 	}
 
 	/** Delete a record a confirmed write removed; views that counted it above their span reload. */
@@ -1531,8 +1533,11 @@ export function createStore(
 		const later = reload ?? new Set();
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && startedSeq === entry.attempt;
-		const uncertain = (record: StoredRecord) =>
-			refreshing && (record.change?.madeSeq ?? 0) < refresh.start;
+		// A peer's announcement can arrive after a refresh even if its write started first.
+		const uncertain = ({ change }: StoredRecord) =>
+			refreshing &&
+			((change?.madeSeq ?? 0) < refresh.start ||
+				(change?.after !== undefined && change.after < (refresh.requestedAt ?? Infinity)));
 		let retry = false;
 		let kept = false;
 		let omitted = false;
@@ -1978,6 +1983,7 @@ export function createStore(
 						}
 						throw error;
 					}
+					if (refresh && requestedAt !== undefined) entry.refresh!.requestedAt = requestedAt;
 					const kept = adopt(entry, value, startedSeq, age, undefined, undefined, selected);
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
@@ -2323,7 +2329,7 @@ export function createStore(
 				null,
 				reload,
 				created,
-				operation.madeSeq,
+				operation,
 			);
 			local = true;
 		}

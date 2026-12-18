@@ -250,7 +250,13 @@ type ToReplica =
 	/** A value another replica holds, which the owner passes on as it came. */
 	| Offer
 	/** Another replica sent a write. */
-	| { readonly t: 'write'; readonly op: string; readonly name: string; readonly raw: unknown }
+	| {
+			readonly t: 'write';
+			readonly op: string;
+			readonly name: string;
+			readonly raw: unknown;
+			readonly after?: number;
+	  }
 	/** How a write another replica sent ended: its reply, or uncertain. */
 	| {
 			readonly t: 'outcome';
@@ -1157,7 +1163,7 @@ export function createDataOwner(options: {
 		if (payload.kind === 'write') {
 			// Posting to a port can retire the grant, even before the transport starts.
 			const op = payload.operationId!;
-			others(from, { t: 'write', op, name: payload.name, raw: payload.input });
+			others(from, { t: 'write', op, name: payload.name, raw: payload.input, after: lastStart });
 			if (serving !== grant) return;
 			transport(payload, new AbortController().signal).then(
 				async (raw) => {
@@ -2476,13 +2482,18 @@ export function createReplica(
 	const identity = contractIdentity(contracts);
 
 	/** Show another replica's write, once its input validates here. */
-	async function follow(op: string, name: string, raw: unknown, madeSeq: number) {
+	async function follow(
+		{ op, name, raw, after }: Extract<ToReplica, { t: 'write' }>,
+		madeSeq: number,
+	) {
 		const write = byName.get(name);
 		if (!write || store.retired) return;
 		const input = await parse(write.input, raw);
 		if (store.retired) return;
 		followed.add(op);
-		inner.follow(inner.operationFor(op, write, input, raw, 'pending', madeSeq));
+		const operation = inner.operationFor(op, write, input, raw, 'pending', madeSeq);
+		operation.after = after ?? 0;
+		inner.follow(operation);
 	}
 	/** Followed writes in order, so an outcome never overtakes its write. */
 	let following: Promise<unknown> = Promise.resolve();
@@ -2822,7 +2833,7 @@ export function createReplica(
 				case 'write': {
 					// Dated now: this tab can confirm a removal while the input validates.
 					const madeSeq = inner.sequence();
-					inOrder(() => follow(message.op, message.name, message.raw, madeSeq));
+					inOrder(() => follow(message, madeSeq));
 					break;
 				}
 				case 'outcome':
