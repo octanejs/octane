@@ -6336,6 +6336,24 @@ describe('octane/data in a SharedWorker', () => {
 			},
 		);
 
+		it('renews a port registration during activation', async () => {
+			const owner = createDataOwner({ fence: 'explicit', transport: unshared });
+			await owner.activate('ada');
+			const peer = tab(owner);
+			await vi.waitFor(() => expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+
+			const renewal = owner.activate('ada');
+			peer.hello();
+			await renewal;
+			await vi.waitFor(() =>
+				expect(peer.postMessage.mock.calls.flat()).toEqual([
+					{ t: 'live' },
+					{ t: 'retired' },
+					{ t: 'live' },
+				]),
+			);
+		});
+
 		it('lets a rejected port retry admission after activation without replaying its edit', async () => {
 			const server = createServer();
 			const owner = createDataOwner({ fence: 'explicit', transport: server.transport });

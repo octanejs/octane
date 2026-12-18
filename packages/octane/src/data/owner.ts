@@ -714,9 +714,14 @@ export function createDataOwner(options: {
 	/** Writes journaled through this owner and not yet settled, which are no tab's to recover. */
 	const journaled = new Set<string>();
 	function persistenceFor(): Persistence | null {
-		if (!persistence && serving && options.persist) {
-			persistence = createPersistence(
-				persistOptions(options.persist(serving.account ?? ''), generation),
+		const grant = serving;
+		if (!persistence && grant && options.persist) {
+			// Both the configuration and the key can call back into the owner.
+			const current = generation;
+			const configured = persistOptions(options.persist(grant.account ?? ''), current);
+			if (serving !== grant) return null;
+			const cache = createPersistence(
+				configured,
 				(key) => {
 					if (!saves.has(key)) return undefined;
 					const saving = saves.get(key);
@@ -725,6 +730,11 @@ export function createDataOwner(options: {
 				},
 				(key) => shown.has(key),
 			);
+			if (serving !== grant) {
+				void cache.dispose();
+				return null;
+			}
+			persistence = cache;
 		}
 		return persistence;
 	}
@@ -1327,23 +1337,29 @@ export function createDataOwner(options: {
 		activate(account) {
 			if (fence !== 'explicit')
 				return Promise.reject(new Error('octane/data: activate requires an explicit fence'));
+			const cache = persistence;
+			const cachedGeneration = generation;
 			const settled = activating.catch(() => {});
 			const activation = settled.then(async () => {
 				let previous: string | null = null;
-				const pending = await accountStore!.transact((current) => {
-					previous = current?.account ?? null;
-					return { account, generation: (current?.generation ?? 0) + 1, pending: true };
-				});
+				let pending: FenceRecord | undefined;
+				try {
+					pending = await accountStore!.transact((current) => {
+						previous = current?.account ?? null;
+						return { account, generation: (current?.generation ?? 0) + 1, pending: true };
+					});
+				} catch (error) {
+					await cache?.dispose();
+					throw error;
+				}
 				const next = pending!.generation;
 				// A superseded activation must not adopt the winner as a fresh owner.
 				bound = { account, generation: next };
 				announced = Math.max(announced, next);
 				try {
-					const prior =
-						serving?.account === previous && generation === next - 1 ? persistence : null;
-					if (serving) await retireAll();
-					if (localCleanup) await localCleanup;
-					if (previous && options.persist && !prior) {
+					if (cache) await cache.clear();
+					if (cleanup) await cleanup;
+					if (previous && options.persist && (!cache || cachedGeneration !== next - 1)) {
 						await createPersistence(
 							persistOptions(options.persist(previous), next - 1),
 							() => undefined,
@@ -1356,6 +1372,7 @@ export function createDataOwner(options: {
 						return { account, generation: next };
 					});
 					if (announced > next) throw new DataRetiredError();
+					if (activation !== activating) return;
 					generation = next;
 					serving = account === null ? null : { account, ready: Promise.resolve(next) };
 				} catch (error) {
@@ -1364,9 +1381,10 @@ export function createDataOwner(options: {
 				}
 			});
 			activating = activation;
-			// A local transport can switch accounts while its queue is draining.
-			const localCleanup = locals?.size ? retireLocals() : undefined;
-			localCleanup?.catch(() => {});
+			// Retire replicas now, but erase the owner's cache only after recording the pending grant.
+			persistence = null;
+			const cleanup = serving ? new Promise<void>((resolve) => resolve(retireAll())) : undefined;
+			cleanup?.catch(() => {});
 			return activation;
 		},
 		disconnect(port) {
