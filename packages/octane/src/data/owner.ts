@@ -1253,45 +1253,44 @@ export function createDataOwner(options: {
 				);
 			}
 			started.then(done, done);
-			answerRead(started, asking, grant);
 		}
-		const asking = asked.get(shared)!;
-		if (!flying.has(asking)) {
-			// A receipt can be replayed after the original request settled.
-			answerRead(shared, asking, grant, [[from, id]]);
-			return;
-		}
-		if (message.after !== undefined) asking.cancelled ??= new WeakSet();
-		asking.waiting.push([from, id]);
-		asking.keep ||= !!keep;
-		if (asking.preview) post(from, { t: 'preview', id, ...asking.preview });
+		waitForRead(shared, from, id, grant, keep, message.after);
 	}
 
-	/** A reload can rejoin the same request. Reply only to IDs still waiting when it lands. */
-	function answerRead(
+	// Keep reply callbacks out of the transport's scope so each replica's copy
+	// of the input and its encoded key can be collected while the read runs.
+	function waitForRead(
 		shared: Promise<DataReply>,
-		asking: Asking,
+		from: OwnerPort,
+		id: number,
 		grant: typeof serving,
-		replay?: Asking['waiting'],
+		keep?: boolean,
+		after?: number,
 	) {
+		const asking = asked.get(shared)!;
 		const { at, cacheKey } = asking;
+		if (after !== undefined) asking.cancelled ??= new WeakSet();
+		const waiter = [from, id] as const;
+		asking.waiting.push(waiter);
+		asking.keep ||= !!keep;
+		if (asking.preview) post(from, { t: 'preview', id, ...asking.preview });
+		// A reload can cancel and rejoin the same request. Only the new ID needs the reply.
+		const current = () =>
+			serving === grant && (!asking.cancelled?.has(from) || asking.waiting.includes(waiter));
 		shared.then(
 			(reply) => {
-				for (const [from, id] of replay ?? asking.waiting) {
-					if (serving !== grant) return;
-					post(from, {
-						t: 'reply',
-						id,
-						reply,
-						at,
-						kept: kept.get(cacheKey)?.has(at) === true,
-						validated: validated.has(reply),
-					});
-				}
+				if (!current()) return;
+				post(from, {
+					t: 'reply',
+					id,
+					reply,
+					at,
+					kept: kept.get(cacheKey)?.has(at) === true,
+					validated: validated.has(reply),
+				});
 			},
 			(error) => {
-				for (const [from, id] of replay ?? asking.waiting)
-					if (serving === grant) post(from, { t: 'failed', id, error });
+				if (current()) post(from, { t: 'failed', id, error });
 			},
 		);
 	}
@@ -1302,10 +1301,11 @@ export function createDataOwner(options: {
 			const index = asking.waiting.findIndex(([port, member]) => port === from && member === id);
 			if (index < 0) continue;
 			asking.waiting.splice(index, 1);
+			asking.cancelled?.add(from);
 			if (asking.waiting.length === 0 && !held(asking)) {
 				asking.detach();
 				asking.abort.abort();
-			} else asking.cancelled?.add(from);
+			}
 			return;
 		}
 	}
