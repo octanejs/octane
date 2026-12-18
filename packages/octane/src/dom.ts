@@ -1,2 +1,3 @@
+export { useReducedMotion } from './dom/reduced-motion.tsrx';
 export { useElementSize } from './dom/element-size.tsrx';
 export { useIntersectionRatio } from './dom/intersection-ratio.tsrx';
