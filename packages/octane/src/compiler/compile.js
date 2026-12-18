@@ -14341,6 +14341,13 @@ function compileInternal(
 		for (const sp of node.specifiers || []) {
 			if (sp.importKind === 'type') continue;
 			if (sp.local && sp.local.name) ctx.importedNames.add(sp.local.name);
+			// Host adapters may supply already-slotted hook calls under a local alias.
+			if (
+				node.source.value === 'octane/internal/client' &&
+				(sp.imported?.name ?? sp.imported?.value) === 'withSlot'
+			) {
+				(ctx.withSlotLocals ??= new Set()).add(sp.local.name);
+			}
 			if (
 				(node.source.value.startsWith('./') || node.source.value.startsWith('../')) &&
 				sp.local?.name
@@ -42316,7 +42323,12 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 		let ambientCandidates = null;
 		const seenDeps = new Set();
 		for (const name of free) {
-			if (HOOK_NAMES.has(name) || name === 'use' || name === 'useContext') {
+			if (
+				HOOK_NAMES.has(name) ||
+				name === 'use' ||
+				name === 'useContext' ||
+				ctx.withSlotLocals?.has(name)
+			) {
 				hasHook = true;
 			}
 			if (rowLocals.has(name)) {

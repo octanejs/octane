@@ -10,6 +10,7 @@ import {
 	useDocumentVisibility,
 	useElementSize,
 	useIntersectionRatio,
+	useIsIntersecting,
 	useReducedMotion,
 } from 'octane/dom';
 import { useLinkedState as useServerLinkedState } from 'octane/server';
@@ -74,6 +75,16 @@ const measuredRatio: number = ratio;
 useIntersectionRatio({ rootMargin: '10px' });
 // @ts-expect-error Observation cannot trigger an authored callback.
 useIntersectionRatio([0], () => {});
+
+const [track, intersects] = useIsIntersecting();
+const host: Octane.Ref<HTMLDivElement> = track;
+const inside: boolean | null = intersects;
+// @ts-expect-error The first reading is asynchronous.
+const knownIntersection: boolean = intersects;
+// @ts-expect-error Only viewport intersection at threshold zero is supported.
+useIsIntersecting({ threshold: 0.5 });
+// @ts-expect-error The hook does not take a change handler.
+useIsIntersecting(() => {});
 
 const visibility: 'visible' | 'hidden' | null = useDocumentVisibility();
 // @ts-expect-error Server rendering and initial hydration have no document reading.

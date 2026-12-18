@@ -4,3 +4,9 @@ import type { RefCallback } from 'octane';
 export declare function useIntersectionRatio(
 	initialThresholds: readonly number[],
 ): readonly [ref: RefCallback<Element>, ratio: number | null];
+
+/** Observe one element for viewport intersection, including contact at the edge. */
+export declare function useIsIntersecting(): readonly [
+	ref: RefCallback<Element>,
+	isIntersecting: boolean | null,
+];

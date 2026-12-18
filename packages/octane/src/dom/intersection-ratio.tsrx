@@ -18,22 +18,39 @@ export function useIntersectionRatio(initialThresholds: readonly number[]) {
 		return values;
 	});
 	const [ratio, setRatio] = useState<number | null>(null);
-	const ref = useCallback((element: Element | null) => {
-		if (!element || typeof IntersectionObserver !== 'function') return;
-		let active = true;
-		const observer = new IntersectionObserver(
-			(entries) => {
-				const latest = entries[entries.length - 1];
-				if (active && latest) setRatio(latest.intersectionRatio);
-			},
-			{ threshold },
-		);
-		observer.observe(element);
-		return () => {
-			active = false;
-			observer.disconnect();
-			setRatio(null);
-		};
-	});
+	const ref = useCallback((element: Element | null) =>
+		observe(element, threshold, 'intersectionRatio', setRatio),
+	);
 	return [ref, ratio] as const;
+}
+
+export function useIsIntersecting() {
+	const [inside, setInside] = useState<boolean | null>(null);
+	const ref = useCallback((element: Element | null) =>
+		observe(element, 0, 'isIntersecting', setInside),
+	);
+	return [ref, inside] as const;
+}
+
+function observe<K extends 'intersectionRatio' | 'isIntersecting'>(
+	element: Element | null,
+	threshold: number | number[],
+	field: K,
+	publish: (value: IntersectionObserverEntry[K] | null) => void,
+) {
+	if (!element || typeof IntersectionObserver !== 'function') return;
+	let active = true;
+	const observer = new IntersectionObserver(
+		(entries) => {
+			const latest = entries[entries.length - 1];
+			if (active && latest) publish(latest[field]);
+		},
+		{ threshold },
+	);
+	observer.observe(element);
+	return () => {
+		active = false;
+		observer.disconnect();
+		publish(null);
+	};
 }
