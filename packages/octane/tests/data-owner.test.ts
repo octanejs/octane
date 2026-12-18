@@ -1827,25 +1827,30 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
-	it('keeps earlier rows when a refreshed offset page is empty', async () => {
-		const server = createServer();
-		const held = holdOneReply(server.transport);
-		const store = createDataStore({ transport: held.transport });
-		const tail = store.read(todoPages, { offset: 40 });
-		try {
-			held.hold();
-			const earlier = store.prefetch(todoPages, undefined);
-			await held.answered;
-			await tail.refresh();
-			held.release();
-			await earlier;
-			expect(store.read(todoPages, undefined).getSnapshot().value).toEqual(server.rows);
-			expect(tail.getSnapshot().value).toEqual([]);
-		} finally {
-			held.release();
-			await store.dispose();
-		}
-	});
+	it.each(['first', 'offset'])(
+		'keeps earlier rows when a refreshed offset page is empty (%s held)',
+		async (page) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			const first = store.read(todoPages, undefined);
+			const tail = store.read(todoPages, { offset: 40 });
+			try {
+				held.hold();
+				const earlier = page === 'first' ? store.prefetch(todoPages, undefined) : tail.refresh();
+				await held.answered;
+				await (page === 'first' ? tail : first).refresh();
+				held.release();
+				await earlier;
+				expect(first.getSnapshot().value).toEqual(server.rows);
+				expect(tail.getSnapshot().value).toEqual([]);
+				expect(server.log).toHaveLength(2);
+			} finally {
+				held.release();
+				await store.dispose();
+			}
+		},
+	);
 
 	it('keeps a row removed by refresh out of an earlier local page', async () => {
 		const server = createServer();

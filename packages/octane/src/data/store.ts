@@ -407,8 +407,8 @@ interface Span {
 
 interface StoredRecord {
 	readonly value: unknown;
-	/** Owner request start, or a feed's arrival order when validation overlapped a load. */
-	readonly origin: number | ((entry: Entry) => boolean) | undefined;
+	/** Owner request start, write dispatch, or feed arrival order. */
+	readonly origin: number | Change | ((entry: Entry) => boolean) | undefined;
 	/** Store sequence of the load or write that produced the value. */
 	readonly seq: number;
 	/** The last change a write or a feed made to the record, kept when a load brings a newer copy. */
@@ -982,6 +982,10 @@ export function createStore(
 		const record = records.get(entity.name)?.get(id);
 		if (record && entry.span!.asked.get(`${entity.name}\n${id}`) === false) {
 			const { origin } = record;
+			if (typeof origin === 'object') {
+				const order = confirmedRefresh(entry);
+				if (order && predatesRefresh(origin, order)) return undefined;
+			}
 			if (typeof origin === 'number' && entry.requestedAt !== undefined) {
 				if (origin <= entry.requestedAt) return undefined;
 			} else if (record.seq <= entry.baseSeq || (typeof origin === 'function' && origin(entry))) {
@@ -1117,7 +1121,7 @@ export function createStore(
 		const change = source
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
-		table.set(id, { value, seq, change, origin });
+		table.set(id, { value, seq, change, origin: write ? change : origin });
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
 		const moved = old !== undefined || created;
@@ -1707,7 +1711,8 @@ export function createStore(
 			for (const [id, record] of records.get(of.name) ?? []) {
 				if (loaded.has(id) || !inSpan(entry, record.value)) continue;
 				if (record.seq >= startedSeq || (newer && hasNewerCopy(of, id, record.value, newer))) {
-					if (uncertain(record)) retry = true;
+					if (uncertain(record) && (entry.span.start === 0 || entry.span.first !== null))
+						retry = true;
 					continue;
 				}
 				if (record.change && predates(record.change, `${of.name}\n${id}`)) {

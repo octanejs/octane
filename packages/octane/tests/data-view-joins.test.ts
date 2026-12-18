@@ -277,6 +277,35 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
+	it('keeps an empty join when an earlier write confirms during refresh', async () => {
+		const server = chatServer();
+		const edit = holdOneReply(server.transport);
+		const load = holdOneReply(edit.transport);
+		const store = createDataStore({ transport: load.transport });
+		const list = store.read(inbox, undefined);
+		try {
+			await list.refresh();
+			edit.hold();
+			const rename = store.write(renameUser, { id: 'u0', name: 'Earlier' });
+			await edit.answered;
+			server.users.delete('u0');
+			load.hold();
+			const refresh = list.refresh();
+			await load.answered;
+			edit.release();
+			await rename;
+			load.release();
+			await refresh;
+			expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+			await store.write(renameUser, { id: 'u0', name: 'Later' });
+			expect(authors(list)).toEqual(['Later', 'Brook', 'Later']);
+		} finally {
+			edit.release();
+			load.release();
+			await store.dispose();
+		}
+	});
+
 	it('keeps an empty join when an older feed record validates during refresh', async () => {
 		const server = chatServer();
 		const held = holdOneReply(server.transport);
