@@ -4924,6 +4924,7 @@ function collectFreeIdentifiers(
 	ignoreNodes = null,
 	freeWrites = null,
 	lateReads = null,
+	deferredReads = null,
 ) {
 	const free = new Set();
 	const seen = new WeakSet();
@@ -5053,6 +5054,7 @@ function collectFreeIdentifiers(
 			if (!scope.has(n.name)) {
 				free.add(n.name);
 				if (n._octaneLateRead) lateReads?.add(n.name);
+				if (n._octaneDeferredWrite) deferredReads?.add(n.name);
 			}
 			return;
 		}
@@ -5073,6 +5075,7 @@ function collectFreeIdentifiers(
 					if (!/^[a-z]/.test(tag.name) && !tag.name.includes('-') && !scope.has(tag.name)) {
 						free.add(tag.name);
 						if (tag._octaneLateRead) lateReads?.add(tag.name);
+						if (tag._octaneDeferredWrite) deferredReads?.add(tag.name);
 					}
 				} else if (tag.type === 'MemberExpression' || tag.type === 'JSXMemberExpression') {
 					let o = tag;
@@ -5087,6 +5090,7 @@ function collectFreeIdentifiers(
 					) {
 						free.add(o.name);
 						if (o._octaneLateRead) lateReads?.add(o.name);
+						if (o._octaneDeferredWrite) deferredReads?.add(o.name);
 					}
 				} else if (tag.type === 'JSXExpressionContainer') {
 					walk(tag.expression, scope);
@@ -38871,16 +38875,22 @@ function helperCaptures(
 			if (declaration.declare !== true) collectBindings(pattern, scope);
 		});
 	}
-	const free = collectFreeIdentifiers(b.block(stmts), scope, null, shared, shared);
+	const deferred = checkShared ? new Set() : null;
+	const free = collectFreeIdentifiers(b.block(stmts), scope, null, shared, shared, deferred);
 	const env = [];
+	let hasDeferredCapture = false;
 	for (const n of free) {
 		if (!locals.has(n) && !(branchVars && ctx.currentHoistedVars?.has(n)) && !/^__pu\$\d+$/.test(n))
 			continue;
 		// A copy would miss later writes: the helper assigns this binding, or a
 		// callback in it reads the binding after other code assigns it.
 		if (shared?.has(n)) return null;
+		if (deferred?.has(n)) hasDeferredCapture = true;
 		env.push(n);
 	}
+	// An arm can call code that writes a captured local before reading it.
+	// Keep those reads lexical without changing arms that only read the local.
+	if (hasDeferredCapture && containsRenderCall(stmts)) return null;
 	env.sort();
 	return env;
 }
