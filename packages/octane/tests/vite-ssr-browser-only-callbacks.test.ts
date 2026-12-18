@@ -3,21 +3,39 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { build } from 'vite';
+import { build, parseAst } from 'vite';
 import { octane } from 'octane/compiler/vite';
+import { slotHooks } from '../src/compiler/slot-hooks.js';
 
 // Effects, Effect Events, imperative handles and layout measurements never run
 // during a server render, so nothing they import belongs in the server bundle.
 // A module reached only from one of them can be unable to load on the server at
 // all: a Node-only CommonJS dependency stopped a Cloudflare Worker from starting
 // (octanejs/octane#3691). Each callback below imports its own module, so a
-// bundle that keeps any one of them names that module.
-const BROWSER_ONLY = ['effect', 'layout', 'insertion', 'handle', 'event', 'measure', 'tracked'];
+// bundle that keeps any one of them names that module. `plain` is imported by a
+// custom hook in a plain module, which a separate compiler pass slots.
+const BROWSER_ONLY = [
+	'effect',
+	'layout',
+	'insertion',
+	'handle',
+	'event',
+	'measure',
+	'tracked',
+	'plain',
+];
 
 const files = {
 	...Object.fromEntries(
 		BROWSER_ONLY.map((name) => [`${name}.ts`, `export const value = '${name}';`]),
 	),
+	'scan.ts': `import { useEffect } from 'octane';
+export function useScan(label: string) {
+	useEffect(() => {
+		import('./plain.ts');
+	});
+	return label.toUpperCase();
+}`,
 	'App.tsrx': `import {
 	cache,
 	useEffect,
@@ -30,8 +48,10 @@ const files = {
 	useState,
 	useTrackedLayoutSnapshot,
 } from 'octane';
+import { useScan } from './scan.ts';
 
 export function Scanner(props: { label: string }) @{
+	const label = useScan(props.label);
 	const handle = useRef<{ load(): Promise<unknown> } | null>(null);
 	const [status, setStatus] = useState('idle');
 	const onScan = useEffectEvent(() => {
@@ -63,7 +83,7 @@ export function Scanner(props: { label: string }) @{
 		{ initial: 0 },
 		[props.label],
 	);
-	<p>{\`\${props.label}:\${status}:\${width}x\${height}\`}</p>
+	<p>{\`\${label}:\${status}:\${width}x\${height}\`}</p>
 }
 
 const readCached = cache(() => {
@@ -143,7 +163,7 @@ describe('browser-only hook callbacks in a production SSR build', () => {
 
 	it('still renders the component on the server', () => {
 		expect(server.renderToStaticMarkup(server.Scanner, { label: 'device' }).html).toBe(
-			'<p>device:idle:0x0</p>',
+			'<p>DEVICE:idle:0x0</p>',
 		);
 	});
 
@@ -152,4 +172,82 @@ describe('browser-only hook callbacks in a production SSR build', () => {
 			/Minified Octane error #377/,
 		);
 	});
+});
+
+// The plain-module pass edits source text and emits no source map, so a stack
+// trace from a plain hook module points at its authored lines only while every
+// line stays where it was written.
+describe.each([
+	['LF', '\n'],
+	['CRLF', '\r\n'],
+])('a plain hook module on the server (%s)', (_, newline) => {
+	const source = [
+		"import { lazy, useEffect, useLayoutEffect } from 'octane';",
+		"import { signal$ } from 'octane/signals';",
+		'export function useScan(route, label) {',
+		'	useLayoutEffect(() => route.usePreload());',
+		'	useEffect(() => {',
+		'		const count$ = signal$(0);',
+		"		const Preview = lazy(() => import('./preview.js'));",
+		"		import('./plain.js').then(() => count$.set(Preview ? 1 : 0));",
+		'	});',
+		"	if (!label) throw new Error('missing label');",
+		'	return label;',
+		'}',
+	].join(newline);
+	const compile = (environment: 'client' | 'server') =>
+		slotHooks(source, '/src/scan.js', { environment })!.code;
+
+	it('drops the callback and keeps each later line where it was written', () => {
+		const code = compile('server');
+		expect(() => parseAst(code)).not.toThrow();
+		expect(code).not.toContain('./plain.js');
+		expect(code).not.toContain('./preview.js');
+		const line = (text: string) =>
+			text.split(newline).findIndex((row) => row.includes('missing label'));
+		expect(line(code)).toBe(line(source));
+	});
+
+	it('keeps the callback for the browser', () => {
+		const code = compile('client');
+		expect(code).toContain('./plain.js');
+		expect(code).toContain('./preview.js');
+	});
+});
+
+it('drops the callback inside a signal producer, whose server twin also stays valid', () => {
+	const source = `import { lazy, useEffect } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+export function useCount$() {
+	const count$ = signal$(0);
+	function read$() {
+		useEffect(() => {
+			const local$ = signal$(0);
+			const Preview = lazy(() => import('./preview.js'));
+			import('./plain.js').then(() => local$.set(Preview ? 1 : 0));
+		});
+		return count$.get();
+	}
+	return derived$(read$);
+}`;
+	const compile = (environment: 'client' | 'server') =>
+		slotHooks(source, '/src/count.js', { environment })!.code;
+	const server = compile('server');
+	expect(() => parseAst(server)).not.toThrow();
+	expect(server).not.toContain('./plain.js');
+	expect(server).not.toContain('./preview.js');
+	expect(compile('client')).toContain('./plain.js');
+});
+
+it('keeps a plain hook callback for a universal host, which runs effects in Node', () => {
+	const source = `import { useEffect } from 'octane';
+export function useScan() {
+	useEffect(() => {
+		import('./plain.js');
+	});
+}`;
+	const renderer = { id: 'terminal', target: 'universal' as const };
+	expect(slotHooks(source, '/src/scan.js', { environment: 'server', renderer })!.code).toContain(
+		'./plain.js',
+	);
 });
