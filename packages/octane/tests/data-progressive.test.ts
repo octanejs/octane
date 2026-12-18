@@ -505,6 +505,26 @@ describe('octane/data progressive reads through a shared owner', () => {
 		expect(server.calls).toHaveLength(1);
 	});
 
+	it('shows a paused reader the initial value another tab finished loading', async () => {
+		const server = catalog();
+		const [first, second] = tabs(server.transport, 2);
+		const one = first!.read(search, { q: 'fern' });
+		const two = second!.read(search, { q: 'fern' });
+		one.subscribe(() => {}, { fetch: false });
+		const stop = one.subscribe(() => {});
+		two.subscribe(() => {});
+		const request = await server.call(0);
+		request.preview(shelf(['Fern Atlas']));
+		await vi.waitFor(() => expect(titles(two)).toEqual(['Fern Atlas']));
+		stop();
+		const marker = first!.prefetch(lookup, { q: 'marker' });
+		(await server.call(1)).finish(shelf([]));
+		await marker;
+		request.finish(shelf(['Tree Ferns']));
+		await Promise.all([loaded(one), loaded(two)]);
+		expect(titles(one)).toEqual(['Tree Ferns']);
+	});
+
 	it('keeps the owner’s request while one tab waits on it, and stops it when the last lets go', async () => {
 		const server = catalog();
 		const [first, second] = tabs(server.transport, 2);

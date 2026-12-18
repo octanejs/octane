@@ -26,8 +26,8 @@ const marker = read({ name: 'marker', output, persist: false });
 const list = read({ name: 'list', output: Todo.list, tags: ['item'], fresh: 60_000 });
 
 /** `count` replicas of one owner, all live on a feed that invalidates `item`, all showing `0`. */
-async function setup(count = 2, fresh = 60_000) {
-	const item = read({ name: 'item', output, tags: ['item'], fresh, persist: false });
+async function setup(count = 2, fresh = 60_000, itemOutput = output) {
+	const item = read({ name: 'item', output: itemOutput, tags: ['item'], fresh, persist: false });
 	const changes = feed({
 		name: 'changes',
 		event: output,
@@ -35,11 +35,12 @@ async function setup(count = 2, fresh = 60_000) {
 		changes: () => ({ invalidates: ['item'] }),
 	});
 	const contracts = [item, changes, update, marker, list];
-	const change = Promise.withResolvers<void>();
+	const change = Promise.withResolvers<number | void>();
+	const received = Array.from({ length: count }, () => [] as unknown[]);
 	const requests: Array<ReturnType<typeof Promise.withResolvers<DataReply>>> = [];
 	const lists: typeof requests = [];
 	const owner = createDataOwner({
-		contracts,
+		contracts: itemOutput === output ? contracts : undefined,
 		async transport({ name }) {
 			if (name !== item.name && name !== list.name) return { ok: true, value: 1 };
 			const reply = Promise.withResolvers<DataReply>();
@@ -48,8 +49,8 @@ async function setup(count = 2, fresh = 60_000) {
 		},
 		async *listen(_, signal) {
 			yield {};
-			await change.promise;
-			yield { event: 1 };
+			const events = (await change.promise) ?? 1;
+			for (let event = 1; event <= events; event++) yield { event };
 			if (!signal.aborted)
 				await new Promise<void>((done) =>
 					signal.addEventListener('abort', () => done(), { once: true }),
@@ -69,6 +70,8 @@ async function setup(count = 2, fresh = 60_000) {
 				addEventListener: (type, listener) =>
 					port2.addEventListener(type, async (event) => {
 						if (i === 1 && delayed) await delayed;
+						const message = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+						if (message.t === 'reply') received[i]!.push(message.reply.value);
 						listener(event);
 					}),
 				start: () => port2.start(),
@@ -143,6 +146,7 @@ async function setup(count = 2, fresh = 60_000) {
 		stores,
 		reads,
 		requests,
+		received,
 		lists,
 		stops,
 		change,
@@ -167,6 +171,51 @@ it.each(['feed event', 'confirmed write'])('shares one reload after the same %s'
 		await env.answer(1);
 		await env.converged(1);
 	} finally {
+		await env.dispose();
+	}
+});
+
+it('sends each tab one reply when a burst of feed events rejoins the same reload', async () => {
+	const env = await setup();
+	try {
+		env.change.resolve(3);
+		await env.reloading();
+		env.requests.at(-1)!.resolve({ ok: true, value: 42 });
+		await env.converged(42);
+		expect(env.received.map((values) => values.filter((v) => v === 42))).toEqual([[42], [42]]);
+	} finally {
+		await env.dispose();
+	}
+});
+
+it('keeps a read forgotten while validating a peer value after a failed reload', async () => {
+	const release = Promise.withResolvers<void>();
+	const validating = vi.fn(() => release.promise);
+	const env = await setup(2, 60_000, {
+		'~standard': {
+			...output['~standard'],
+			validate: async (value) => {
+				if (value === 2) await validating();
+				return output['~standard'].validate(value);
+			},
+		},
+	});
+	try {
+		env.change.resolve();
+		await env.reloading();
+		const fresh = env.reads[0]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+		env.requests[1]!.reject(new Error('offline'));
+		await vi.waitFor(() => expect(env.snapshots()[1]!.error).toBeTruthy());
+		env.requests[2]!.resolve({ ok: true, value: 2 });
+		await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(2));
+		await env.stores[1]!.forget(env.item, undefined);
+		release.resolve();
+		await fresh;
+		await env.stores[1]!.read(marker).refresh();
+		expect(env.snapshots().map((s) => s.value)).toEqual([2, undefined]);
+	} finally {
+		release.resolve();
 		await env.dispose();
 	}
 });

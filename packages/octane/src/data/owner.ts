@@ -300,7 +300,7 @@ interface Asking {
 	readonly at: number;
 	/** Each replica still waiting on it, with the ID it asked under. */
 	waiting: Array<readonly [OwnerPort, number]>;
-	/** A replica that stopped waiting must not get the same reply as a peer update. */
+	/** Only a shared reload must exclude replicas that cancelled it from peer updates. */
 	cancelled: WeakSet<OwnerPort> | null;
 	/** Whether a tab that asked saves the read's value. */
 	keep: boolean;
@@ -634,7 +634,7 @@ export function createDataOwner(options: {
 			// A preview can still be iterating the old list when its delivery closes a port.
 			if (port && asking.waiting.some(([member]) => member === port)) {
 				asking.waiting = asking.waiting.filter(([member]) => member !== port);
-				(asking.cancelled ??= new WeakSet()).add(port);
+				asking.cancelled?.add(port);
 			}
 			if (!asking.waiting.length && !keep.has(asking)) {
 				asking.detach();
@@ -1233,7 +1233,7 @@ export function createDataOwner(options: {
 						}
 						// A newer read has replaced this one; its value is the one to share.
 						if (newest.get(key) !== started) return;
-						// Only replicas that never asked for this request get its value as a peer update.
+						// A cancelled reload must not undo a local publish or forget.
 						const value: ToReplica = {
 							t: 'value',
 							name: payload.name,
@@ -1253,38 +1253,45 @@ export function createDataOwner(options: {
 				);
 			}
 			started.then(done, done);
+			answerRead(started, asking, grant);
 		}
-		waitForRead(shared, from, id, grant, keep);
-	}
-
-	// Keep reply callbacks out of the transport's scope so each replica's copy
-	// of the input and its encoded key can be collected while the read runs.
-	function waitForRead(
-		shared: Promise<DataReply>,
-		from: OwnerPort,
-		id: number,
-		grant: typeof serving,
-		keep?: boolean,
-	) {
 		const asking = asked.get(shared)!;
-		const { at, cacheKey } = asking;
+		if (!flying.has(asking)) {
+			// A receipt can be replayed after the original request settled.
+			answerRead(shared, asking, grant, [[from, id]]);
+			return;
+		}
+		if (message.after !== undefined) asking.cancelled ??= new WeakSet();
 		asking.waiting.push([from, id]);
 		asking.keep ||= !!keep;
 		if (asking.preview) post(from, { t: 'preview', id, ...asking.preview });
+	}
+
+	/** A reload can rejoin the same request. Reply only to IDs still waiting when it lands. */
+	function answerRead(
+		shared: Promise<DataReply>,
+		asking: Asking,
+		grant: typeof serving,
+		replay?: Asking['waiting'],
+	) {
+		const { at, cacheKey } = asking;
 		shared.then(
 			(reply) => {
-				if (serving !== grant) return;
-				post(from, {
-					t: 'reply',
-					id,
-					reply,
-					at,
-					kept: kept.get(cacheKey)?.has(at) === true,
-					validated: validated.has(reply),
-				});
+				for (const [from, id] of replay ?? asking.waiting) {
+					if (serving !== grant) return;
+					post(from, {
+						t: 'reply',
+						id,
+						reply,
+						at,
+						kept: kept.get(cacheKey)?.has(at) === true,
+						validated: validated.has(reply),
+					});
+				}
 			},
 			(error) => {
-				if (serving === grant) post(from, { t: 'failed', id, error });
+				for (const [from, id] of replay ?? asking.waiting)
+					if (serving === grant) post(from, { t: 'failed', id, error });
 			},
 		);
 	}
@@ -1298,7 +1305,7 @@ export function createDataOwner(options: {
 			if (asking.waiting.length === 0 && !held(asking)) {
 				asking.detach();
 				asking.abort.abort();
-			} else (asking.cancelled ??= new WeakSet()).add(from);
+			} else asking.cancelled?.add(from);
 			return;
 		}
 	}
@@ -2573,7 +2580,7 @@ export function createReplica(
 				return;
 		}
 		if (older()) return;
-		const baseSeq = entry.baseSeq;
+		const { baseSeq, hasBase } = entry;
 		let parsed: unknown = raw;
 		if (!validated) {
 			try {
@@ -2582,12 +2589,13 @@ export function createReplica(
 				return;
 			}
 		}
-		// A local publish during validation has no owner date. A failed load leaves the base alone.
+		// A publish or forget during validation changes the base. A failed load leaves it alone.
 		if (
 			port !== source ||
 			store.retired ||
 			entry.inflight ||
 			inner.entries.get(entry.key) !== entry ||
+			(hasBase && !entry.hasBase) ||
 			(entry.baseSeq !== baseSeq && entry.requestedAt === undefined) ||
 			older()
 		)
