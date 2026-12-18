@@ -4117,6 +4117,85 @@ describe('octane/data replies validated by the owner', () => {
 		return { stores, read: onPage, calls };
 	}
 
+	async function meetingTab(
+		meeting: Read<void, { start: unknown }>,
+		transport: Transport,
+		explicit = false,
+	) {
+		const owner = createDataOwner({
+			transport,
+			contracts: [meeting],
+			fence: explicit ? 'explicit' : false,
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		if (explicit) await owner.activate('ada');
+		const { port1, port2 } = new MessageChannel();
+		owner.connect(port1);
+		const store = createReplica(port2, { contracts: [meeting], account: 'ada' });
+		closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+		return store.read(meeting);
+	}
+
+	it.each([false, true])(
+		'applies the same output transform once to an in-process read (explicit fence: %s)',
+		async (explicit) => {
+			const meeting = startSchema((start) => start + 'Z', [], 'handler');
+			const handler = createDataHandler({}, (handle) => [
+				handle(meeting, () => ({ start: '2026-11-24T10:00:00' })),
+			]);
+			const here = await meetingTab(
+				meeting,
+				(payload, signal, preview, grant) =>
+					handler.transport(new Request('https://app.test/data', { signal }))(
+						payload,
+						signal,
+						preview,
+						grant,
+					),
+				explicit,
+			);
+			expect((await observed(here))().start).toBe('2026-11-24T10:00:00Z');
+		},
+	);
+
+	it('checks an in-process read against a different owner schema with the same name', async () => {
+		const remote = startSchema((start) => start + 'Z', [], 'handler');
+		const meeting = startSchema((start) => new Date(start), [], 'owner');
+		const handler = createDataHandler({}, (handle) => [
+			handle(remote, () => ({ start: '2026-11-24T10:00:00' })),
+		]);
+		const here = await meetingTab(meeting, handler.transport(new Request('https://app.test/data')));
+		expect((await observed(here))().start).toEqual(new Date('2026-11-24T10:00:00Z'));
+	});
+
+	it('checks an in-process read again if a wrapper edits a nested field', async () => {
+		const meeting = startSchema((start) => new Date(start), [], 'handler');
+		const handler = createDataHandler({}, (handle) => [
+			handle(meeting, () => ({ start: '2026-11-24T10:00:00Z' })),
+		]);
+		const serve = handler.transport(new Request('https://app.test/data'));
+		const here = await meetingTab(meeting, (payload, signal) => {
+			const pending = serve(payload, signal);
+			void pending.then((reply) => {
+				if (reply.ok) (reply.value as { start: unknown }).start = '2026-11-25T10:00:00Z';
+			});
+			return pending;
+		});
+		expect((await observed(here))().start).toEqual(new Date('2026-11-25T10:00:00Z'));
+	});
+
+	it('checks a reply from a different in-process read even with the same schema', async () => {
+		const meeting = startSchema((start) => start + '!', [], 'handler');
+		const handler = createDataHandler({}, (handle) => [handle(meeting, () => ({ start: 'Now' }))]);
+		const serve = handler.transport(new Request('https://app.test/data'));
+		const earlier = serve(
+			{ kind: 'read', name: meeting.name, input: undefined },
+			new AbortController().signal,
+		);
+		const here = await meetingTab(meeting, () => earlier);
+		expect((await observed(here))().start).toBe('Now!!');
+	});
+
 	it('adopts a reply the owner validated with the same build’s schema, without validating it on the page', async () => {
 		const {
 			stores,

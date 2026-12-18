@@ -752,6 +752,14 @@ export type Transport = (
 	accountGrant?: AccountGrant,
 ) => Promise<DataReply>;
 
+/** @internal A single owner request can claim its handler’s untouched, validated reply. */
+export interface LocalRead {
+	output: StandardSchema | undefined;
+	reply: DataReply | undefined;
+	value: unknown;
+}
+export const localReads = /* @__PURE__ */ new WeakMap<DataRequest, LocalRead>();
+
 /** A request to listen to a feed, from just after `cursor` when the store has one. */
 export interface FeedRequest {
 	readonly name: string;

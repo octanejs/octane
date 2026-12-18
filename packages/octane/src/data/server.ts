@@ -8,6 +8,7 @@ import * as devalue from 'devalue';
 import { encodeReply } from './codec.js';
 import {
 	DataError,
+	localReads,
 	parse,
 	served,
 	type AccountGrant,
@@ -16,6 +17,7 @@ import {
 	type Feed,
 	type FeedFrame,
 	type FeedRequest,
+	type LocalRead,
 	type Read,
 	type Served,
 	type Transport,
@@ -293,6 +295,7 @@ export function createDataHandler<C extends object = {}>(
 		name: unknown,
 		input: unknown,
 		call: C & DataCall,
+		local?: LocalRead,
 	): Promise<unknown> {
 		const handler = typeof name === 'string' ? byName.get(name) : undefined;
 		if (!handler || handler.contract.kind !== kind) throw new DataError('not_found');
@@ -300,7 +303,11 @@ export function createDataHandler<C extends object = {}>(
 		const parsed = contract.input ? await parse(contract.input, input) : undefined;
 		const output = await handler.run(parsed, call);
 		if (!contract.output) return output;
-		if (kind === 'read') return parse(contract.output, output);
+		if (kind === 'read') {
+			const schema = contract.output;
+			if (local) local.output = schema;
+			return parse(schema, output);
+		}
 		try {
 			return await parse(contract.output, output);
 		} catch (cause) {
@@ -372,6 +379,7 @@ export function createDataHandler<C extends object = {}>(
 		server?: ServerCallContext,
 		grant?: AccountGrant,
 		signal = server?.signal,
+		local?: LocalRead,
 	): Promise<DataReply> {
 		try {
 			const operationId = payload.kind === 'write' ? String(payload.operationId ?? '') : '';
@@ -380,7 +388,23 @@ export function createDataHandler<C extends object = {}>(
 			if (payload.kind === 'position') {
 				return { ok: true, value: await position(payload.name, payload.input, call) };
 			}
-			const value = await run(payload.kind, payload.name, payload.input, call);
+			let value = await run(payload.kind, payload.name, payload.input, call, local);
+			if (local) {
+				// A wrapper can edit even a nested field once it sees the value. The
+				// owner may reuse validation only if it is the first to read it.
+				local.value = value;
+				return (local.reply = {
+					ok: true,
+					get value() {
+						local.reply = undefined;
+						return value;
+					},
+					set value(next) {
+						local.reply = undefined;
+						value = next;
+					},
+				});
+			}
 			if (payload.kind !== 'write' || !Array.isArray(payload.refresh)) return { ok: true, value };
 			// The write has committed. A read that fails here is left for the client to reload.
 			const refreshed = [];
@@ -556,10 +580,18 @@ export function createDataHandler<C extends object = {}>(
 	return Object.assign(serve, {
 		transport:
 			(request: Request): Transport =>
-			(payload, signal, _, grant) =>
-				grant
-					? answer(payload, request, undefined, grant, AbortSignal.any([request.signal, signal]))
-					: answer(payload, request),
+			(payload, signal, _, grant) => {
+				const local = localReads.get(payload);
+				if (local) localReads.delete(payload);
+				return answer(
+					payload,
+					request,
+					undefined,
+					grant,
+					grant && AbortSignal.any([request.signal, signal]),
+					local,
+				);
+			},
 		forms,
 		// As over HTTP: a server call carries only plain data.
 		serve: async (request: string, call: ServerCallContext) => {

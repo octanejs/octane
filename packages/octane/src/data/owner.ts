@@ -45,11 +45,13 @@
  *   reaches one.
  */
 import {
+	localReads,
 	parse,
 	type Feed,
 	type FeedFrame,
 	type FeedRequest,
 	type Listener,
+	type LocalRead,
 	type Read,
 	type Transport,
 	type StandardSchema,
@@ -419,10 +421,18 @@ export function createDataOwner(options: {
 		return true;
 	};
 	/** A read's reply as the tabs should take it: validated here, where the value survives the trip. */
-	const check = async (name: string, reply: DataReply, input: unknown): Promise<DataReply> => {
+	const check = async (
+		name: string,
+		reply: DataReply,
+		input: unknown,
+		local?: LocalRead,
+	): Promise<DataReply> => {
 		const read = outputs.get(name);
 		if (!validating || !read || !reply.ok) return reply;
-		const value = await parsed(read.output, reply.value);
+		const value =
+			local?.reply === reply && local.output === read.output && Object.is(local.value, reply.value)
+				? local.value
+				: await parsed(read.output, reply.value);
 		const checked = value === NOT ? null : survives({ ...reply, value }, [value], input);
 		if (!checked) return reply;
 		validated.add(checked);
@@ -1171,9 +1181,14 @@ export function createDataOwner(options: {
 			const read = outputs.get(payload.name);
 			/** Whether the transport answered: an aborted receipt lookup it answered is still the write's outcome. */
 			let replied = false;
+			let local: LocalRead | undefined;
 			const started = (shared = Promise.resolve()
 				.then(() => {
 					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
+					if (validating && read && payload.kind === 'read') {
+						local = { output: undefined, reply: undefined, value: undefined };
+						localReads.set(payload, local);
+					}
 					return transport(payload, asking.abort.signal, (raw) => {
 						if (!validating || !read || payload.kind !== 'read') return show(raw, false);
 						// Only an object can be marked as validated: the tab validates any other value itself.
@@ -1188,7 +1203,7 @@ export function createDataOwner(options: {
 				})
 				.then((reply) => {
 					replied = true;
-					return check(payload.name, reply, payload.input);
+					return check(payload.name, reply, payload.input, local);
 				}));
 			asked.set(started, asking);
 			flying.add(asking);
