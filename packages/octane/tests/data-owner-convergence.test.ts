@@ -486,7 +486,7 @@ it.each(['newer value before pause', 'newer value after pause', 'validation fail
 	},
 );
 
-it.each(['feed event', 'confirmed write', 'feed burst'])(
+it.each(['feed event', 'confirmed write', 'feed burst', 'feed event after a peer refresh'])(
 	'shows the shared result to a reader already paused before a late %s',
 	async (cause) => {
 		const env = await setup(3);
@@ -495,11 +495,21 @@ it.each(['feed event', 'confirmed write', 'feed burst'])(
 		try {
 			env.stops.push(env.reads[2]!.subscribe(() => {}, { fetch: false }));
 			env.stopLastRead();
+			if (cause === 'feed event after a peer refresh') {
+				env.stores[2]!.invalidate(['item']);
+				now.mockReturnValue(start + 5);
+				const refresh = env.reads[0]!.refresh();
+				await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+				await env.answer(1);
+				await refresh;
+				await env.converged(1);
+			}
+			const before = env.requests.length;
 			const second = env.holdDelivery(1);
 			const paused = env.holdDelivery(2);
 			if (cause === 'confirmed write') await env.stores[0]!.write(update, 1);
 			else env.change.resolve(cause === 'feed burst' ? 3 : 1);
-			await vi.waitFor(() => expect(env.requests.length).toBeGreaterThan(1));
+			await vi.waitFor(() => expect(env.requests.length).toBeGreaterThan(before));
 			now.mockReturnValue(start + 15);
 			paused();
 			await vi.waitFor(() => expect(env.snapshots()[2]!.stale).toBe(true));

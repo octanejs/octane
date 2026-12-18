@@ -2517,7 +2517,7 @@ export function createReplica(
 	/** A peer's value satisfies the pending change. Its request date orders later copies. */
 	function adoptPeer(entry: Entry, parsed: unknown, at: number, requestedAt?: number) {
 		const reload = new Set<Entry>();
-		if (entry.reloadAfter !== undefined) entry.invalidatedAt = 0;
+		if (requestedAt !== undefined || entry.reloadAfter !== undefined) entry.invalidatedAt = 0;
 		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
 		inner.finish(reload, [entry], entry.names);
 	}
