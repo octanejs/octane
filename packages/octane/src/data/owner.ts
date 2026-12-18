@@ -2566,6 +2566,7 @@ export function createReplica(
 				? at <= entry.reloadAfter
 				: at < entry.invalidatedAt);
 		const source = port;
+		const { forgetSeq } = entry;
 		if (entry.inflight) {
 			// This tab's own load may land older than this value: judge it by request date
 			// once the load lands, as any other value held then is.
@@ -2598,7 +2599,7 @@ export function createReplica(
 				return;
 		}
 		if (older()) return;
-		const { attempt, baseSeq, hasBase } = entry;
+		const { baseSeq } = entry;
 		let parsed: unknown = raw;
 		if (!validated) {
 			try {
@@ -2607,13 +2608,13 @@ export function createReplica(
 				return;
 			}
 		}
-		// An explicit forget supersedes the attempt. Expiry only drops the old value.
+		// A local publish or forget supersedes a peer value being validated.
 		if (
 			port !== source ||
 			store.retired ||
 			entry.inflight ||
 			inner.entries.get(entry.key) !== entry ||
-			(hasBase && !entry.hasBase && entry.attempt !== attempt) ||
+			entry.forgetSeq !== forgetSeq ||
 			(entry.baseSeq !== baseSeq && entry.requestedAt === undefined) ||
 			older()
 		)

@@ -447,6 +447,8 @@ export interface Entry {
 	reloadAfter: number | undefined;
 	/** Store sequence when the load that produced `base` started. */
 	baseSeq: number;
+	/** Store sequence of the last explicit forget. Expiry does not count. */
+	forgetSeq: number;
 	error: unknown;
 	stale: boolean;
 	/** Whether an observer has seen `base`. A value loaded for a reader that had not mounted yet is not reloaded when it mounts. */
@@ -2085,6 +2087,7 @@ export function createStore(
 			invalidatedAt: 0,
 			reloadAfter: undefined,
 			baseSeq: 0,
+			forgetSeq: 0,
 			error: undefined,
 			stale: false,
 			served: false,
@@ -2674,7 +2677,7 @@ export function createStore(
 			discardSeed(key);
 			const entry = entries.get(key);
 			if (entry) {
-				supersede(entry);
+				entry.forgetSeq = supersede(entry);
 				entry.storage = 'checked';
 				forget(entry);
 				entry.error = undefined;
