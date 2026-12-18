@@ -59,7 +59,7 @@ import {
 } from './contracts.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import { browserFence, type FenceRecord, type FenceStorage } from './fence.js';
-import { replicaFeed } from './feeds.js';
+import { refreshIds, replicaFeed } from './feeds.js';
 import {
 	createStore,
 	DataRetiredError,
@@ -67,6 +67,7 @@ import {
 	internals,
 	selections,
 	requestTimes,
+	refreshes,
 	ownerValidated,
 	UnsentError,
 	validatedReplies,
@@ -223,6 +224,8 @@ type ToReplica =
 			readonly frame: FeedFrame;
 			/** The last request start before the owner sent this frame to any replica. */
 			readonly after?: number;
+			/** The last reload or listen this port requested before the owner received the frame. */
+			readonly through?: number;
 			/** A gap before the source opens. The feed key outlives this subscription's ID. */
 			readonly connecting?: string;
 			/** Both the joining replica and the opening source supplied a cursor. */
@@ -528,6 +531,12 @@ export function createDataOwner(options: {
 	 */
 	const reading = new Map<string, Promise<DataReply>>();
 	const upstreams = new Map<string, Upstream>();
+	// A validation holds the request IDs it started with. Copy only on an overlapping request.
+	let reloads = { ids: new Map<OwnerPort, number>(), readers: 0 };
+	function heardThrough(port: OwnerPort, id: number): void {
+		if (reloads.readers) reloads = { ids: new Map(reloads.ids), readers: 0 };
+		reloads.ids.set(port, id);
+	}
 	const asked = new WeakMap<Promise<DataReply>, Asking>();
 	/** The requests that have not ended, where a replica letting go of one finds it. */
 	const flying = new Set<Asking>();
@@ -621,6 +630,7 @@ export function createDataOwner(options: {
 	function release(port?: OwnerPort): void {
 		if (port) {
 			replicas.delete(port);
+			reloads.ids.delete(port);
 			heard.delete(port);
 			queued.get(port)?.forEach((_, tail) => {
 				pendingFeeds.delete(tail);
@@ -659,6 +669,7 @@ export function createDataOwner(options: {
 			if (replicas.has(port) && hostDateNow() - at <= HEARTBEAT_MS * 3) continue;
 			heard.delete(port);
 			replicas.delete(port);
+			reloads.ids.delete(port);
 			// Its writes keep going; what it listened to stops, and connects again if it wakes.
 			for (const upstream of upstreams.values()) {
 				const id = upstream.members.get(port);
@@ -1167,6 +1178,7 @@ export function createDataOwner(options: {
 			);
 			return;
 		}
+		if (message.fresh && !receipt) heardThrough(from, id);
 		/** The key a tab saves the read under. */
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
@@ -1352,6 +1364,8 @@ export function createDataOwner(options: {
 			cursor: payload.cursor,
 			connecting: true,
 		};
+		// A resumed port may have been swept. Only later frames follow this subscription.
+		heardThrough(from, id);
 		current.members.set(from, id);
 		if (!upstream) upstreams.set(key, current);
 		const { cursor } = current;
@@ -1380,7 +1394,14 @@ export function createDataOwner(options: {
 				for await (const raw of listen(payload, current.abort.signal)) {
 					if (current.abort.signal.aborted) return;
 					// Validated in order: the next frame waits for this one.
-					const frame = await checkFrame(payload.name, raw);
+					const before = reloads;
+					before.readers++;
+					let frame: FeedFrame;
+					try {
+						frame = await checkFrame(payload.name, raw);
+					} finally {
+						before.readers--;
+					}
 					if (current.abort.signal.aborted) return;
 					if (frame.cursor !== undefined) current.cursor = frame.cursor;
 					const checked = validated.has(frame);
@@ -1395,7 +1416,14 @@ export function createDataOwner(options: {
 					}
 					const after = lastStart;
 					for (const [port, member] of current.members)
-						post(port, { t: 'frame', id: member, frame: opened, validated: checked, after });
+						post(port, {
+							t: 'frame',
+							id: member,
+							frame: opened,
+							validated: checked,
+							after,
+							through: before.ids.get(port) ?? 0,
+						});
 				}
 			} catch (cause) {
 				error = cause;
@@ -1773,6 +1801,8 @@ export function createReplica(
 		new Promise<DataReply>((resolve, reject) => {
 			if (signal.aborted) return reject(signal.reason);
 			const id = ++next;
+			const refresh = refreshes.get(signal);
+			if (refresh) refresh.order.id = id;
 			replies.set(id, { request, fresh, signal, preview, resolve, reject });
 			signal.addEventListener(
 				'abort',
@@ -1861,7 +1891,7 @@ export function createReplica(
 		let fresh = false;
 		if (request.kind !== 'write') {
 			const key = `${request.kind}\n${entryKey(request.name, request.input)}`;
-			fresh = askedFor.delete(key);
+			fresh = askedFor.delete(key) || refreshes.has(signal);
 			askedFor.add(key);
 			if (askedFor.size > 512) askedFor.delete(askedFor.values().next().value!);
 		}
@@ -2343,12 +2373,14 @@ export function createReplica(
 	 * not answer. Once it does, settle each write left uncertain by its receipt.
 	 */
 	let reconnecting = false;
+	let previousOwner = 0;
 	let accepted = false;
 	function lost() {
 		const reopened = port && opened.get(port)?.reopen?.();
 		if (!reopened) return accepted ? becomeLocal(false) : retired('owner-lost');
 		inner.fence(true);
 		reconnecting = true;
+		previousOwner = next;
 		connect(reopened);
 		abandon(ask, false);
 	}
@@ -2765,6 +2797,10 @@ export function createReplica(
 					}
 					if (message.after !== undefined) requestTimes.set(message.frame, message.after);
 					if (message.validated) trust(message.frame);
+					refreshIds.set(
+						message.frame,
+						message.through === undefined ? null : Math.max(previousOwner, message.through),
+					);
 					feeds.get(message.id)?.push(message.frame);
 					break;
 				case 'end':

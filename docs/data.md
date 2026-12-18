@@ -113,6 +113,13 @@ Neither renderer's `use` accepts a read handle.
 - Describing or snapshotting a read does no network work. By default,
   subscribing, prefetching and refreshing can start a load. Readers of one
   entry share it. Inputs are compared by value.
+- `handle.refresh()` waits for a load that starts after the call or a newer
+  value that replaces it, such as a full update from a feed. A request already
+  running in this tab or another tab cannot satisfy it. If a later refresh
+  replaces the load, both calls wait for the replacement. A saved value can
+  appear in the meantime. Check the snapshot for errors after the promise resolves.
+  Journal receipts are the exception. Tabs share one outcome for each write
+  so they all settle it the same way.
 - `handle.subscribe(notify, { fetch: false })` observes the same entry while
   pausing automatic fetches for that subscriber. The store can restore a saved
   value and deliver updates from other subscribers, writes, feeds, `publish()`,
@@ -133,8 +140,8 @@ Neither renderer's `use` accepts a read handle.
   showing that value. A preview takes no pending edit, shares no record, and
   is never saved or dehydrated. Previews of a superseded load are ignored.
 - A read with `cancel: true` aborts its load when its last fetching subscriber
-  leaves or pauses, unless a `prefetch()` or `refresh()` joined that load,
-  which then runs to its end. The confirmed value stays available.
+  leaves or pauses, unless a `prefetch()` or `refresh()` is waiting for it.
+  The confirmed value stays available.
 - A write is sent once. A transport rejection after dispatch leaves it
   uncertain (`DataUncertainError`), with its edit shown, until
   `settle(operationId, confirmed, value?)` names the outcome. A write known

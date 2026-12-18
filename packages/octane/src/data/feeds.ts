@@ -57,6 +57,9 @@ const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 type StoreFeed = FeedHandle & { readonly refreshOnReconnect: boolean; gap(resumed: boolean): void };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
+/** @internal The last request the owner saw before each frame. */
+export const refreshIds = new WeakMap<FeedFrame, number | null>();
+
 /** The replica can detect a reconnect and receive gaps before the first frame. */
 export function replicaFeed(store: DataStore, key: string): StoreFeed | undefined {
 	return handles.get(store)?.get(key);
@@ -102,7 +105,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		if (!store.retired) store.invalidate(feed.covers);
 	}
 
-	async function apply(frame: FeedFrame, signal: AbortSignal): Promise<void> {
+	async function apply(frame: FeedFrame, signal: AbortSignal, receivedAt: number): Promise<void> {
 		if (signal.aborted) return;
 		if ('event' in frame && !(frame.id !== undefined && seen.has(frame.id))) {
 			try {
@@ -116,6 +119,8 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 				applyChanges(
 					store,
 					Array.isArray(changes) ? changes : [changes as never],
+					receivedAt,
+					refreshIds.get(frame),
 					requestTimes.get(frame),
 				);
 			} catch {
@@ -159,6 +164,8 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			try {
 				for await (const frame of connect({ name: feed.name, params, cursor }, signal)) {
 					if (signal.aborted) break;
+					// Becoming live can itself notify an observer that calls refresh().
+					const receivedAt = source.sequence();
 					let gap = frame.gap;
 					if (!live) {
 						live = true;
@@ -198,7 +205,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 						set(LIVE);
 					}
 					if (gap && !signal.aborted) missed();
-					await apply(frame, signal);
+					await apply(frame, signal, receivedAt);
 				}
 			} catch (cause) {
 				error = cause;
@@ -260,10 +267,16 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
  * not validated, so pass only what a schema has already checked.
  */
 export function receive(store: DataStore, changes: readonly FeedChange[]): void {
-	applyChanges(store, changes);
+	applyChanges(store, changes, Infinity);
 }
 
-function applyChanges(store: DataStore, changes: readonly FeedChange[], after?: number): void {
+function applyChanges(
+	store: DataStore,
+	changes: readonly FeedChange[],
+	receivedAt: number,
+	through: number | null = Infinity,
+	after?: number,
+): void {
 	if (store.retired) throw new DataRetiredError();
 	const {
 		entries,
@@ -282,6 +295,16 @@ function applyChanges(store: DataStore, changes: readonly FeedChange[], after?: 
 	const changed: Entry[] = [];
 	const names = new Set<string>();
 	const tags: string[] = [];
+	function overtaken(entry: Entry): boolean {
+		if (!entry.refresh) return false;
+		if (entry.refresh.start > receivedAt) return true;
+		if (through !== null) return through < entry.refresh.id;
+		// An older owner cannot order a frame against a refresh. Recheck only that read.
+		if (Math.max(entry.refresh.start, entry.refresh.finish) < entry.attempt) return false;
+		reload.add(entry);
+		return true;
+	}
+	const newer = (entry: Entry) => !entry.inflight && overtaken(entry);
 	for (const change of changes) {
 		if ('invalidates' in change) {
 			tags.push(...change.invalidates);
@@ -297,7 +320,8 @@ function applyChanges(store: DataStore, changes: readonly FeedChange[], after?: 
 			const key = entryKey(change.read.name, change.input);
 			const entry = entries.get(key);
 			if (entry) {
-				rebase(entry, change.value, false, reload);
+				if (overtaken(entry)) continue;
+				rebase(entry, change.value, false, reload, 0, undefined, newer);
 				changed.push(entry);
 			} else {
 				discardSeed(key);
@@ -309,12 +333,18 @@ function applyChanges(store: DataStore, changes: readonly FeedChange[], after?: 
 		const entity = 'put' in change ? change.put : change.remove;
 		const id = 'put' in change ? entity.id(change.value) : change.id;
 		names.add(entity.name);
-		if (viewed(entity, id, value ?? undefined)) record(entity, id, value, reload);
+		const held = holding(entity, id);
+		if (viewed(entity, id, value ?? undefined)) record(entity, id, value, reload, newer);
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight)
-			if (entry.read.entities && (!entry.hasBase || entry.names.has(entity.name)))
+			if (
+				entry.read.entities &&
+				(!entry.hasBase || entry.names.has(entity.name)) &&
+				!overtaken(entry)
+			)
 				reload.add(entry);
-		for (const entry of holding(entity, id)) if (!entry.inflight) edit(entry, entity, id, value);
+		for (const entry of held)
+			if (!entry.inflight && !overtaken(entry)) edit(entry, entity, id, value);
 	}
 	if (tags.length > 0) invalidate(tags, after);
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
