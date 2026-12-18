@@ -2569,7 +2569,7 @@ export function createReplica(
 		const older = () =>
 			(entry.hasBase && at < readAt(entry)) ||
 			(requestedAt !== undefined && entry.reloadAfter !== undefined
-				? at <= entry.reloadAfter
+				? at <= entry.reloadAfter || at < entry.peerSince
 				: at < entry.invalidatedAt);
 		const source = port;
 		const { forgetSeq } = entry;

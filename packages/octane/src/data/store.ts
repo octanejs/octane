@@ -445,6 +445,8 @@ export interface Entry {
 	invalidatedAt: number;
 	/** A peer read after this owner change can satisfy the reload even if it failed or paused. */
 	reloadAfter: number | undefined;
+	/** First millisecond a peer request can include this reader's local change. */
+	peerSince: number;
 	/** Store sequence when the load that produced `base` started. */
 	baseSeq: number;
 	/** Store sequence of the last explicit forget. Expiry does not count. */
@@ -1547,6 +1549,7 @@ export function createStore(
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
 		entry.fetchedAt = hostDateNow() - age;
 		entry.requestedAt = undefined;
+		entry.peerSince = 0;
 		entry.baseSeq = startedSeq;
 		entry.stale = false;
 		entry.served = entry.subscribers.size > 0;
@@ -1941,23 +1944,32 @@ export function createStore(
 	/** Discard any load in flight, since it may predate the change, and reload if observed. */
 	function invalidateEntry(entry: Entry, after?: number): void {
 		if (after !== undefined) {
-			// Entity edits can leave the original request date intact. Local publishes
-			// and independent invalidations have no owner date. No pending request
-			// is safe in those cases, even if the replica forgot asking for this key.
 			const pending = entry.reloadAfter;
-			// A paused reader can take a dated peer value without joining a request.
-			// A seed or an expired value is safe; a local publish or forget isn't.
-			const passive =
-				!hasDemand(entry) &&
-				entry.forgetSeq <= entry.baseSeq &&
-				(entry.baseSeq === 0 || entry.requestedAt !== undefined);
+			// Entity edits can leave the original request date intact. A local change
+			// has no owner date, so a fetching reader needs its own request.
+			const join =
+				entry.hasBase &&
+				entry.requestedAt !== undefined &&
+				(pending !== undefined || (!entry.invalidatedAt && !entry.stale));
 			if (
 				entry.read.entities ||
-				(!passive && (!entry.hasBase || entry.requestedAt === undefined)) ||
-				((entry.inflight || entry.invalidatedAt || entry.stale) && pending === undefined)
+				(entry.inflight && pending === undefined) ||
+				(hasDemand(entry) && !join)
 			) {
 				after = Infinity;
-			} else after = Math.max(after, entry.requestedAt ?? 0, pending ?? 0);
+			} else {
+				// A paused reader can still take a peer value. Keep the local time
+				// limit across owner events instead of dating it by their delivery.
+				if (pending === undefined && !hasDemand(entry)) {
+					const published = entry.requestedAt === undefined && entry.baseSeq > 0;
+					entry.peerSince = Math.max(
+						entry.peerSince,
+						entry.invalidatedAt,
+						published ? entry.fetchedAt + 1 : 0,
+					);
+				}
+				after = Math.max(after, entry.requestedAt ?? 0, pending ?? 0);
+			}
 		}
 		entry.stale = true;
 		entry.invalidatedAt = hostDateNow() + 1;
@@ -2091,6 +2103,7 @@ export function createStore(
 			requestedAt: undefined,
 			invalidatedAt: 0,
 			reloadAfter: undefined,
+			peerSince: 0,
 			baseSeq: 0,
 			forgetSeq: 0,
 			error: undefined,
@@ -2683,6 +2696,7 @@ export function createStore(
 			const entry = entries.get(key);
 			if (entry) {
 				entry.forgetSeq = supersede(entry);
+				entry.peerSince = hostDateNow() + 1;
 				entry.storage = 'checked';
 				forget(entry);
 				entry.error = undefined;

@@ -549,6 +549,55 @@ it.each(['empty', 'seeded'])(
 	},
 );
 
+it.each([
+	['invalidate', 'before'],
+	['publish', 'before'],
+	['forget', 'before'],
+	['invalidate', 'same tick'],
+	['publish', 'same tick'],
+	['forget', 'same tick'],
+	['invalidate', 'after'],
+	['publish', 'after'],
+	['forget', 'after'],
+])('orders a paused reader’s local %s (%s) against a shared reload', async (edit, when) => {
+	const env = await setup(3);
+	const start = Date.now();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+	try {
+		const reader = env.stores[2]!;
+		env.stops.push(env.reads[2]!.subscribe(() => {}, { fetch: false }));
+		env.stopLastRead();
+		const change = async () => {
+			if (edit === 'publish') await reader.publish(env.item, undefined, 99);
+			else if (edit === 'forget') await reader.forget(env.item, undefined);
+			else reader.invalidate(['item']);
+		};
+		if (when === 'before') await change();
+		now.mockReturnValue(start + 1);
+		const paused = env.holdDelivery(2);
+		const second = await env.delaySecond('confirmed write');
+		if (when === 'after') now.mockReturnValue(start + 2);
+		if (when !== 'before') await change();
+		now.mockReturnValue(start + 15);
+		paused();
+		await reader.read(marker).refresh();
+		second();
+		await vi.waitFor(() => expect(env.snapshots()[1]!.refreshing).toBe(true));
+		await env.stores[1]!.read(marker).refresh();
+		expect(env.requests).toHaveLength(2);
+		await env.answer(1);
+		await reader.read(marker).refresh();
+		if (when === 'before') await env.converged(1);
+		else
+			expect(env.snapshots()[2]!.value).toBe(
+				edit === 'publish' ? 99 : edit === 'forget' ? undefined : 0,
+			);
+	} finally {
+		now.mockRestore();
+		await env.dispose();
+	}
+});
+
 it.each(['feed event', 'confirmed write', 'feed burst', 'feed event after a peer refresh'])(
 	'shows the shared result to a reader already paused before a late %s',
 	async (cause) => {
