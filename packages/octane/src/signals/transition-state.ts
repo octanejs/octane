@@ -107,7 +107,7 @@ export interface PendingSlotLike {
 export type PendingHold =
 	| PendingSlotLike
 	| {
-			readonly ref: WeakRef<PendingSlotLike>;
+			readonly ref: { deref(): PendingSlotLike | undefined };
 			readonly observers: GraphOwner['observers'];
 	  };
 

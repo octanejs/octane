@@ -9,7 +9,7 @@ import type { WritableSignal } from './types.js';
 // Universal has its own Action lifetime, not the DOM's pending-signal host.
 // Keep the scope here so the store need not know which renderer created it.
 type Cell = Pick<WritableSignal<unknown>, 'set'>;
-type HeldCell = Cell | { ref: WeakRef<Cell>; observers: GraphOwner['observers'] };
+type HeldCell = Cell | { ref: { deref(): Cell | undefined }; observers: GraphOwner['observers'] };
 export interface StoreAction {
 	storeWrites?: HeldCell[] | undefined;
 }
