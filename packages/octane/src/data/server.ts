@@ -556,10 +556,18 @@ export function createDataHandler<C extends object = {}>(
 	return Object.assign(serve, {
 		transport:
 			(request: Request): Transport =>
-			(payload, signal, _, grant) =>
-				grant
-					? answer(payload, request, undefined, grant, AbortSignal.any([request.signal, signal]))
-					: answer(payload, request),
+			(payload, signal, _, grant) => {
+				if (!grant) return answer(payload, request);
+				const source = AbortSignal.any([request.signal, signal]);
+				if (source.aborted) return answer(payload, request, undefined, grant, source);
+				// A shared Request can outlive many calls. Detach each handler when its reply settles.
+				const active = new AbortController();
+				const stop = () => active.abort(source.reason);
+				source.addEventListener('abort', stop, { once: true });
+				return answer(payload, request, undefined, grant, active.signal).finally(() =>
+					source.removeEventListener('abort', stop),
+				);
+			},
 		forms,
 		// As over HTTP: a server call carries only plain data.
 		serve: async (request: string, call: ServerCallContext) => {

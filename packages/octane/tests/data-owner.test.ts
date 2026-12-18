@@ -5096,6 +5096,40 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
+	it('cancels only pending handlers when a shared Request ends', async () => {
+		const stopped: string[] = [];
+		const pending = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<void>();
+		const handler = createDataHandler({}, (handle) => [
+			handle(setDone, async ({ id }, call) => {
+				call.signal.onabort = () => stopped.push(id);
+				if (id === 'pending') {
+					started.resolve();
+					await pending.promise;
+					call.signal.throwIfAborted();
+				}
+			}),
+		]);
+		const request = new AbortController();
+		const transport = handler.transport(
+			new Request('https://app.test/data', { signal: request.signal }),
+		);
+		const owner = createDataOwner({
+			transport,
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		await owner.activate('ada');
+		const store = replica(owner, 'local');
+		await store.write(setDone, { id: 'done', done: true });
+		const edit = store.write(setDone, { id: 'pending', done: true }).catch((error) => error);
+		await started.promise;
+		request.abort();
+		pending.resolve();
+		expect(await edit).toBeInstanceOf(DataUncertainError);
+		expect(stopped).toEqual(['pending']);
+	});
+
 	it('blocks new local work started by an abort listener during sign-out', async () => {
 		const reply = Promise.withResolvers<DataReply>();
 		const transport = vi.fn<Transport>(() => reply.promise);
