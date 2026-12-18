@@ -2555,6 +2555,7 @@ export function createReplica(
 		}
 		if (!entry?.hasBase || entry.inflight || store.retired || at === readAt(entry)) return;
 		if (at < readAt(entry)) return offer(entry);
+		const { forgetSeq } = entry;
 		let parsed: unknown = value;
 		if (!validated) {
 			try {
@@ -2563,7 +2564,13 @@ export function createReplica(
 				return;
 			}
 		}
-		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry) return;
+		if (
+			store.retired ||
+			entry.inflight ||
+			inner.entries.get(entry.key) !== entry ||
+			entry.forgetSeq !== forgetSeq
+		)
+			return;
 		if (at <= readAt(entry) || at < entry.invalidatedAt || outdated(entry, parsed, at)) return;
 		// Saved as of when it loaded, so the owner orders it after an erase or a newer value.
 		adoptPeer(entry, parsed, at, at);
@@ -2598,7 +2605,9 @@ export function createReplica(
 		const reload = () => wasReload || entry.reloadAfter !== undefined;
 		const older = () =>
 			(entry.hasBase && at < readAt(entry)) ||
-			(reload() && requestedAt !== undefined && at < entry.peerSince) ||
+			(requestedAt !== undefined &&
+				at < entry.peerSince &&
+				(reload() || entry.forgetSeq > entry.baseSeq)) ||
 			(requestedAt !== undefined && entry.reloadAfter !== undefined
 				? at <= entry.reloadAfter
 				: at < entry.invalidatedAt);
@@ -2651,9 +2660,8 @@ export function createReplica(
 			store.retired ||
 			entry.inflight ||
 			inner.entries.get(entry.key) !== entry ||
-			(reload() &&
-				(entry.forgetSeq !== forgetSeq ||
-					(entry.baseSeq !== baseSeq && entry.requestedAt === undefined))) ||
+			entry.forgetSeq !== forgetSeq ||
+			(reload() && entry.baseSeq !== baseSeq && entry.requestedAt === undefined) ||
 			older()
 		)
 			return;

@@ -435,6 +435,45 @@ it.each([
 	}
 });
 
+it.each(['before delivery', 'during validation'])(
+	'keeps a paused read forgotten %s of an independent peer refresh',
+	async (when) => {
+		const { itemOutput, release, validating } = holdValidation(2);
+		const env = await setup(2, 60_000, itemOutput);
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			const reader = env.stores[1]!;
+			env.stops.push(env.reads[1]!.subscribe(() => {}, { fetch: false }));
+			env.stopLastRead();
+			const peers = env.holdPeerValues();
+			const resume = await env.delaySecond('feed event');
+			await env.answer(1);
+			const fresh = env.reads[0]!.refresh();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+			now.mockReturnValue(start + 15);
+			resume();
+			await vi.waitFor(() => expect(env.snapshots()[1]!.stale).toBe(true));
+			peers();
+			await vi.waitFor(() => expect(env.snapshots()[1]!.value).toBe(1));
+			if (when === 'before delivery') await reader.forget(env.item, undefined);
+			env.requests[2]!.resolve({ ok: true, value: 2 });
+			if (when === 'during validation') {
+				await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(2));
+				await reader.forget(env.item, undefined);
+			}
+			release.resolve();
+			await fresh;
+			await reader.read(marker).refresh();
+			expect(env.snapshots()[1]!.value).toBeUndefined();
+		} finally {
+			now.mockRestore();
+			release.resolve();
+			await env.dispose();
+		}
+	},
+);
+
 it('takes an independent peer refresh started in the same millisecond as a publish', async () => {
 	const env = await setup();
 	const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
