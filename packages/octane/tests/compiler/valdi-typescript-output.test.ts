@@ -152,6 +152,19 @@ export function Scene(props: { Component: FunctionComponent<{ children?: OctaneN
 			expect(typecheck(result.code, '', {}, COMPONENT_ADAPTER)).toEqual([]);
 		});
 
+		it('type-checks component props spread from a union without reserved fields', () => {
+			parser.javascript = parserName === 'javascript';
+			const result = compile(
+				`type Size = { width: 1 } | { width: 2 };
+function Badge(props: Size & { label: string }) @{ <label value={props.label} /> }
+export function Scene({ size }: { size: Size }) @{ <Badge {...size} label="Ready" /> }`,
+				'/src/Scene.tsrx',
+				componentOptions,
+			);
+			expect(result.diagnostics).toEqual([]);
+			expect(typecheck(result.code, '', {}, COMPONENT_ADAPTER)).toEqual([]);
+		});
+
 		it('checks explicit memo props, comparator arguments and a plain TypeScript hook', () => {
 			parser.javascript = parserName === 'javascript';
 			const hooks = compile(

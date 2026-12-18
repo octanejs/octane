@@ -69,8 +69,14 @@ import {
 } from '../profiling.js';
 import { ELEMENT_TAG } from '../runtime-tags.js';
 import { STREAM_RETRY_PROP } from '../stream-protocol.js';
-import { setNativeAdoptionResolver, NativeAdoptionMiss } from '../signals/read-protocol.js';
-import { SIGNAL_SCOPE_DERIVED_USED } from '../signals/signal-flags.js';
+import {
+	beginNativeWriteGuard,
+	endNativeWriteGuard,
+	setNativeAdoptionResolver,
+	NativeAdoptionMiss,
+} from '../signals/read-protocol.js';
+import { storeActions } from '../store.js';
+import { SIGNAL_SCOPE_DERIVED_USED, STORE_HYDRATION_USED } from '../signals/signal-flags.js';
 import { type beginNativeEventBatch, endNativeEventBatch } from '../signals/native-read-events.js';
 import {
 	currentSignalOwner,
@@ -147,7 +153,6 @@ import {
 	EFFECT_EVENT_ACTIONS_USED,
 	CATCH_ARM_ENABLED,
 	ROOT_SIGNAL_OPTIONS,
-	STORE_HYDRATION_USED,
 	WARM_EVER,
 	BRANCH_SLOTS_USED,
 	enableBranchSlots,
@@ -936,11 +941,15 @@ export function renderBlockInner(block: Block): true | undefined {
 	let profileThrown: unknown;
 	let renderCompleted = false;
 	let renderRetry = false;
+	let storeGuard: boolean | undefined;
 	try {
 		// Setup can throw too, if only by exhausting the native stack. The finally
 		// must still restore this render's state before a caller catches the error.
 		if (keepsTransition !== null) CUE_RENDERS.push(block);
 		if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.beginRender(block);
+		// A store from another renderer can be written before the first
+		// use(store) enables the DOM read driver in this very render.
+		else if (storeActions) storeGuard = beginNativeWriteGuard();
 		if (NATIVE_BLOCK_RETRIES) NATIVE_BLOCK_RETRIES.get(block)?.clear();
 		const out = (block.body as (p: any, s: Scope, e: any) => unknown)(
 			block.props,
@@ -1079,6 +1088,7 @@ export function renderBlockInner(block: Block): true | undefined {
 					ROOT_SUSPENSE ? isSuspenseException(profileThrown) : false,
 				);
 		} finally {
+			if (storeGuard !== undefined) endNativeWriteGuard(storeGuard);
 			if (keepsTransition !== null) {
 				CUE_RENDERS.pop();
 				keepsTransition.keep(block, keptDeferred, keptEpoch);

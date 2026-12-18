@@ -5,8 +5,7 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 import { isSuspenseException } from './use.js';
-import { STORE_HYDRATION_USED as STORE_USED } from '../capability-flags.js';
-import { STORE_SCOPE } from '../store.js';
+import { isStoreOwner } from '../store.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
 import { postHostTask } from '../host-task.js';
@@ -14,7 +13,7 @@ import { __profileSchedule, __profileCount, ProfileCounter } from '../profiling.
 import { hasNativeReadCapture } from '../signals/native-read-client.js';
 import type { NativeReadWitness } from '../signals/native-read-collector.js';
 import { type PendingHost, registerPendingHost } from '../signals/transition-state.js';
-import { signalPendingEntry } from '../signals/signal-flags.js';
+import { signalPendingEntry, STORE_HYDRATION_USED as STORE_USED } from '../signals/signal-flags.js';
 import { installRendererSignalActions } from '#octane/signal-actions/renderer';
 import type {
 	HookSlot,
@@ -422,10 +421,7 @@ export function installPendingSignalHost(): void {
 			// even late host subscriptions alive until they unsubscribe.
 			const owner = slot.node.owner;
 			const hold =
-				STORE_USED &&
-				!owner.seedable &&
-				owner.scopeKey === STORE_SCOPE &&
-				typeof WeakRef === 'function'
+				STORE_USED && isStoreOwner(owner) && typeof WeakRef === 'function'
 					? { ref: new WeakRef(slot), observers: owner.observers }
 					: slot;
 			(root.signals ??= []).push(hold);

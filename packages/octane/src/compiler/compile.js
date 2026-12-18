@@ -28,6 +28,7 @@
  * hydration markers instead of template/clone DOM code.
  */
 
+import { undefinedNode } from './undefined-node.js';
 import {
 	analyzeCss,
 	analyzeTsrx,
@@ -3952,12 +3953,13 @@ function autoCalculationOf(expression, selfName, componentLocals, ctx, immutable
 	return { init, deps, immutableProjection, literal };
 }
 
-// The single-name `const` declarator a calculation can replace, or null.
+// The single-name `const` declarator a calculation can replace, or null. A value
+// this render changes after computing it must be computed again by the next one.
 function calculationDeclarator(stmt) {
 	if (stmt.type !== 'VariableDeclaration' || stmt.kind !== 'const') return null;
 	if (stmt.declarations?.length !== 1) return null;
 	const decl = stmt.declarations[0];
-	if (!decl || decl.id?.type !== 'Identifier' || !decl.init) return null;
+	if (!decl || decl.id?.type !== 'Identifier' || !decl.init || decl._octaneChanged) return null;
 	return decl;
 }
 
@@ -4524,7 +4526,7 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 		const init = b.call(
 			requireRuntimeForContext(ctx, readFree ? 'useMemo' : 'nativePuMemo'),
 			b.arrow([], withoutInferredMemoName(expression)),
-			immutable === undefined ? deps : b.conditional(immutableGuard(), deps, b.void0),
+			immutable === undefined ? deps : b.conditional(immutableGuard(), deps, undefinedNode()),
 			b.id(rawSlot),
 		);
 		return [
@@ -4552,7 +4554,7 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 		const { base } = allocAutoMemoCell(ctx, Math.max(1, dependencies.length) + 1);
 		const cache = ctx.currentAutoMemoCacheName;
 		const at = (offset) => b.member(b.id(cache), b.literal(base + offset), true);
-		const first = depNames.length ? b.id(depNames[0]) : b.void0;
+		const first = depNames.length ? b.id(depNames[0]) : undefinedNode();
 		const misses = [
 			readFree
 				? b.binary('!==', at(0), b.literal(true))
@@ -5070,6 +5072,7 @@ function collectFreeIdentifiers(
 				) {
 					if (!/^[a-z]/.test(tag.name) && !tag.name.includes('-') && !scope.has(tag.name)) {
 						free.add(tag.name);
+						if (tag._octaneLateRead) lateReads?.add(tag.name);
 					}
 				} else if (tag.type === 'MemberExpression' || tag.type === 'JSXMemberExpression') {
 					let o = tag;
@@ -5083,6 +5086,7 @@ function collectFreeIdentifiers(
 						!scope.has(o.name)
 					) {
 						free.add(o.name);
+						if (o._octaneLateRead) lateReads?.add(o.name);
 					}
 				} else if (tag.type === 'JSXExpressionContainer') {
 					walk(tag.expression, scope);
@@ -19422,8 +19426,8 @@ function projectForPatternSnapshot(node, key, ctx, snapshot) {
 	// Rest copies enumerable source properties into ordinary own data fields.
 	// A missing field may instead invoke an inherited getter with the complete
 	// record as its receiver. Keep that record and read it in the row as usual.
-	values[index] = b.conditional(own, b.member(record, b.literal(field), true), b.void0);
-	values.push(b.conditional(own, b.void0, record));
+	values[index] = b.conditional(own, b.member(record, b.literal(field), true), undefinedNode());
+	values.push(b.conditional(own, undefinedNode(), record));
 	fields.push(
 		b.prop(
 			'init',
@@ -19692,7 +19696,7 @@ function ssrEmitFor(node, ctx, name, inlinedSubs, parentNs, cssHash, componentNs
 					params,
 					b.block([
 						inheritOriginLoc(b.declaration(node.left.kind, [b.declarator(itemId, item)]), itemId),
-						b.const(record, b.array([b.void0, ...snapshot.values])),
+						b.const(record, b.array([undefinedNode(), ...snapshot.values])),
 						b.stmt(b.assignment('=', b.member(record, b.literal(0), true), explicitKey)),
 						b.return(record),
 					]),
@@ -21633,7 +21637,7 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 			inheritOriginLoc(b.let(hkName, memoCell('hooks')), node),
 			inheritOriginLoc(
 				b.if(
-					b.binary('===', b.id(hkName), b.void0),
+					b.binary('===', b.id(hkName), undefinedNode()),
 					b.stmt(
 						b.assignment(
 							'=',
@@ -22462,7 +22466,7 @@ export function collectDepPaths(expr, coarsenDepRoots, isModuleBound, methodDep,
 	};
 	const guarded = (node) => {
 		for (let guard = guards; guard !== null; guard = guard.parent) {
-			node = b.conditional(guard.test, node, b.void0);
+			node = b.conditional(guard.test, node, undefinedNode());
 		}
 		return node;
 	};
@@ -24516,15 +24520,35 @@ const NUMERIC_HOOK_SLOT_POSITION = {
 	useSignal$: 1,
 };
 
+// The argument a server hook never calls: effects, Effect Events and layout
+// measurements do not run during a server render, and an imperative handle has
+// no instance to fill. The call stays, so the hook still rejects use inside
+// `cache()`; dropping the function keeps what it imports out of the server
+// bundle, where it may be unable to load at all.
+const SERVER_UNCALLED_ARGUMENT = {
+	useEffect: 0,
+	useLayoutEffect: 0,
+	useInsertionEffect: 0,
+	useEffectEvent: 0,
+	useLayoutSnapshot: 0,
+	useTrackedLayoutSnapshot: 0,
+	useImperativeHandle: 1,
+};
+
 function withTrailingHookSlot(call, name, slot, numeric, ctx) {
 	const out = [...call.arguments];
-	if (
-		name === 'useState' &&
-		out.length === 0 &&
+	const octaneHook =
 		call._octaneHookRuntimeImportedHook === undefined &&
 		ctx._universalRuntimeUnit == null &&
-		!ctx.runtimeImportRoutes?.some((route) => route.imported?.has(name))
-	) {
+		!ctx.runtimeImportRoutes?.some((route) => route.imported?.has(name));
+	const uncalled = ctx.mode === 'server' ? SERVER_UNCALLED_ARGUMENT[name] : undefined;
+	const fn = uncalled === undefined ? null : out[uncalled];
+	// Only a function literal: evaluating any other expression could have effects.
+	if (octaneHook && (fn?.type === 'ArrowFunctionExpression' || fn?.type === 'FunctionExpression')) {
+		const dropped = ssrVoid(fn);
+		out[uncalled] = ctx.typescriptWeb ? b.ts_as(dropped, b.ts_keyword_type('any')) : dropped;
+	}
+	if (name === 'useState' && out.length === 0 && octaneHook) {
 		// Omitting the initializer uses the public T | undefined overload.
 		// The generated trailing slot requires the initialized overload.
 		out.push(ssrVoid(call));
@@ -24815,7 +24839,9 @@ function replaceOwnReturns(node, names) {
 		if (FN_TYPES.has(n.type)) return n;
 		if (n.type === 'ReturnStatement') {
 			return b.block([
-				hkExprStmt(hkAssign(b.id(names.result), withoutInferredMemoName(n.argument ?? b.void0))),
+				hkExprStmt(
+					hkAssign(b.id(names.result), withoutInferredMemoName(n.argument ?? undefinedNode())),
+				),
 				{ type: 'BreakStatement', label: b.id(names.label) },
 			]);
 		}
@@ -24974,7 +25000,7 @@ function hookMemoComputeStatements(entry, ctx, target) {
 			// A finally clause can cancel a return with break/continue. Only a
 			// return that actually exits this label may retain its assigned value;
 			// ordinary function fallthrough must still produce undefined.
-			body: [...rewritten.body, hkExprStmt(hkAssign(b.id(names.result), b.void0))],
+			body: [...rewritten.body, hkExprStmt(hkAssign(b.id(names.result), undefinedNode()))],
 		}),
 		hkExprStmt(hkAssign(target, b.id(names.result))),
 	];
@@ -25808,7 +25834,9 @@ function compileReturnJsxFunction(node, ctx, options) {
 		node.id,
 		renderCall?.params ?? node.params,
 		b.block(
-			ctx.nativeReads ? wrapNativeReadScope(returnBody, b.void0, nativeReadNames(ctx)) : returnBody,
+			ctx.nativeReads
+				? wrapNativeReadScope(returnBody, undefinedNode(), nativeReadNames(ctx))
+				: returnBody,
 		),
 		false,
 		ctx.typescriptWeb ? node.typeParameters : undefined,
@@ -25982,7 +26010,8 @@ function hasJsxSpreadAttribute(node) {
 }
 
 // A Strong template owns this entire render scope. Ref/spread configs retain
-// Fragment's inspectable descriptor boundary and its ref lifecycle.
+// Fragment's inspectable descriptor boundary and its ref lifecycle, and a body
+// that shares a capture (see helperCaptures) retains the closures built there.
 function isStrongKeyedFragment(node, ctx) {
 	if (
 		!ctx?.strongRenderValues ||
@@ -25992,7 +26021,11 @@ function isStrongKeyedFragment(node, ctx) {
 	)
 		return false;
 	const attrs = node.attributes || node.openingElement?.attributes || [];
-	return attrs.length === 1 && hasJsxAttribute(node, 'key');
+	return (
+		attrs.length === 1 &&
+		hasJsxAttribute(node, 'key') &&
+		(!ctx.currentComponentLocals || helperCaptures(ctx, node.children || [], [], true) !== null)
+	);
 }
 
 // Reuse a component scope, keeping the whole body (including setup and try
@@ -26480,7 +26513,7 @@ function compiledBodyParams(node) {
 		} else if (param.type === 'AssignmentPattern') {
 			binding = b.declarator(
 				param.left,
-				b.conditional(b.binary('===', argument(), b.void0), param.right, argument()),
+				b.conditional(b.binary('===', argument(), undefinedNode()), param.right, argument()),
 			);
 		} else {
 			binding = b.declarator(param, argument());
@@ -26526,7 +26559,8 @@ function renderCallScopeParam(node, ctx) {
 		return { params, scope: inheritOriginLoc(secondArgument(node), node) };
 	}
 	const scope = inheritOriginLoc(b.id(allocCompilerName(ctx, '__renderScope')), node);
-	const spare = (identifier) => inheritOriginLoc(b.assignment_pattern(identifier, b.void0), node);
+	const spare = (identifier) =>
+		inheritOriginLoc(b.assignment_pattern(identifier, undefinedNode()), node);
 	return {
 		params:
 			params.length === 0
@@ -27204,7 +27238,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 				: forNode.right;
 			holeProps.push(objectProp(itemsHole, rewriteJsxValues(itemsValue, ctx)));
 			rec.itemsExpr = memberProps(itemsHole, forNode.right);
-			if (!mapCall) {
+			if (!mapCall || rec.inlineBody) {
 				const bodyHole = `h${holeProps.length}`;
 				holeProps.push(objectProp(bodyHole, b.id(rec.bodyHelper)));
 				rec.bodyHelper = `props.${bodyHole}`;
@@ -27485,8 +27519,9 @@ function lowerHostFragment(
 	cssHash = null,
 	immediateRenderedOutput = false,
 ) {
-	const holeProps = [];
+	let holeProps = [];
 	const directiveCalls = { ifCalls: [], forCalls: [], switchCalls: [], tryCalls: [] };
+	const firstSub = compInlinedSubs?.length;
 	// extractFragment reads `ctx._foldCtx` for any directive child it folds (and to
 	// route helper defs into the component). Save/restore so it never leaks.
 	const prevFold = ctx._foldCtx;
@@ -27506,6 +27541,18 @@ function lowerHostFragment(
 			: null;
 	const rendererEl = extractFragmentRoot(node, ctx, holeProps, parentNs);
 	ctx._foldCtx = prevFold;
+	// The owner's body is outside the callback this is written in. A helper that
+	// closes over the callback's bindings moves in place, into the hole it fills.
+	const inPlace = new Map();
+	for (const sub of compInlinedSubs?.splice(firstSub) ?? []) {
+		if (readsCallbackScope(sub, ctx._callbackScopeNames))
+			inPlace.set(sub.id.name, functionExpressionFromDeclaration(sub));
+		else compInlinedSubs.push(sub);
+	}
+	if (inPlace.size > 0)
+		holeProps = mapAst(holeProps, (value) =>
+			value.type === 'Identifier' ? inPlace.get(value.name) : null,
+		);
 	const fragName = `_frag$${ctx.nextFragId++}`;
 	// The synthetic fragment renderer shell maps to the fragment's root node.
 	const synthFn = inheritOriginLoc(
@@ -27914,16 +27961,22 @@ function serverValueDirectiveFold(
 		// array through the wrapper instead. Every other fold sees an empty set here
 		// and keeps its previous output exactly.
 		const callbackScope = ctx._callbackScopeNames;
+		const shared = new Set();
+		const captures =
+			callbackScope == null || callbackScope.size === 0
+				? []
+				: [...collectFreeIdentifiers(b.block([preparedDirective]), [], null, shared, shared)]
+						.filter((identifier) => callbackScope.has(identifier))
+						.sort();
+		// A copy would miss later writes (see helperCaptures), so such a sub compiles
+		// in place, inside the callback.
+		const inPlace = captures.some((identifier) => shared.has(identifier));
 		// Each entry is a name the sub binds plus the expression that supplies it at
 		// the call site: a callback capture supplies itself, a lifted control
 		// expression supplies the value it froze.
-		const envEntries =
-			callbackScope == null || callbackScope.size === 0
-				? []
-				: [...collectFreeIdentifiers(b.block([preparedDirective]), new Set())]
-						.filter((identifier) => callbackScope.has(identifier))
-						.sort()
-						.map((identifier) => ({ name: identifier, value: b.id(identifier) }));
+		const envEntries = inPlace
+			? []
+			: captures.map((identifier) => ({ name: identifier, value: b.id(identifier) }));
 		if (frozen !== null) envEntries.push(frozen.entry);
 		const env = envEntries.map((entry) => entry.name);
 		const subStmts = env.length
@@ -27948,7 +28001,7 @@ function serverValueDirectiveFold(
 			// retained in the extracted client template inherits the renderer's range.
 			requiresTemplateNormalization(preparedDirective, parentNs, true, ctx),
 		);
-		inlinedSubs.push(sub.fn);
+		if (!inPlace) inlinedSubs.push(sub.fn);
 		ctx.hoistedHelpers.push(
 			inheritOriginLoc(
 				b.function_declaration(
@@ -27973,7 +28026,8 @@ function serverValueDirectiveFold(
 		// The wrapper call stands where the directive was authored, and every printed
 		// node needs an origin (assertNodeLocs). Inside a component body the enclosing
 		// statement supplied one; a module-level statement does not.
-		const descriptorProps = [b.prop('init', b.id('body'), b.id(sub.fnName))];
+		const body = inPlace ? functionExpressionFromDeclaration(sub.fn) : b.id(sub.fnName);
+		const descriptorProps = [b.prop('init', b.id('body'), body)];
 		if (env.length) {
 			// Built HERE, at the call site, where the callback's names are in scope.
 			descriptorProps.push(
@@ -28080,7 +28134,7 @@ function nativeValueFunction(node, authored, ctx) {
 		...node,
 		...(node.type === 'ArrowFunctionExpression' ? { expression: false } : null),
 		body: inheritOriginLoc(
-			b.block(wrapNativeReadScope(statements, b.void0, nativeReadNames(ctx))),
+			b.block(wrapNativeReadScope(statements, undefinedNode(), nativeReadNames(ctx))),
 			node.body,
 		),
 		_octaneNativeScope: true,
@@ -34439,10 +34493,6 @@ function tsrxExprNode(node, ctx, componentName, inlinedSubs, parentNs = 'html', 
 	return rewriteTsrxBlocks(keyed, ctx, componentName, inlinedSubs, parentNs, cssHash);
 }
 
-// Placeholder nodes for positional runtime-call arguments. Fresh per call —
-// origin stamping writes into loc-less nodes, so sharing one instance would
-// cross-stamp origins between statements.
-const undefinedNode = () => b.unary('void', b.literal(0));
 const nullNode = () => b.literal(null);
 
 // Optional positional arguments of a runtime writer whose parameters default to
@@ -38802,18 +38852,18 @@ function makePortalCall(callNode, ctx, componentName, inlinedSubs, parentNs, css
 // component's locals, extended per enclosing hoisted helper (see
 // hoistBodyHelper). `__pu$N` parallel-use temps are compiler-generated
 // component-body locals minted AFTER collectComponentLocals ran, so they are
-// matched by name shape. Keep the helper inline when it needs a writable
-// capture or has no component context.
+// matched by name shape. Keep the helper inline when it shares a capture with
+// other code or has no component context.
 function helperCaptures(
 	ctx,
 	stmts,
 	params,
-	checkWrites = false,
+	checkShared = false,
 	branchVars = false,
 	locals = ctx.currentComponentLocals,
 ) {
 	if (!locals) return null;
-	const freeWrites = checkWrites ? new Set() : null;
+	const shared = checkShared ? new Set() : null;
 	const scope = new Set();
 	for (const p of params || []) collectBindings(p, scope);
 	if (branchVars && ctx.mayHaveHoistedVars) {
@@ -38821,13 +38871,14 @@ function helperCaptures(
 			if (declaration.declare !== true) collectBindings(pattern, scope);
 		});
 	}
-	const free = collectFreeIdentifiers(b.block(stmts), scope, null, freeWrites);
+	const free = collectFreeIdentifiers(b.block(stmts), scope, null, shared, shared);
 	const env = [];
 	for (const n of free) {
 		if (!locals.has(n) && !(branchVars && ctx.currentHoistedVars?.has(n)) && !/^__pu\$\d+$/.test(n))
 			continue;
-		// An inline helper keeps the writable binding shared with other closures.
-		if (freeWrites?.has(n)) return null;
+		// A copy would miss later writes: the helper assigns this binding, or a
+		// callback in it reads the binding after other code assigns it.
+		if (shared?.has(n)) return null;
 		env.push(n);
 	}
 	env.sort();
@@ -40789,7 +40840,8 @@ function makeCompCall(
 				!containsAutoMemoUnsafeStructure([node], ctx) &&
 				!containsImportedMemberRead(node, ctx.importedNames)
 			) {
-				const free = collectFreeIdentifiers(node, []);
+				const lateReads = new Set();
+				const free = collectFreeIdentifiers(node, [], null, null, lateReads);
 				const calleeCaptures = stableHookful
 					? memoCallee.stableHookfulChild.captures
 					: memoCallee.autoMemoCaptures || [];
@@ -40857,7 +40909,10 @@ function makeCompCall(
 						// A local laundering a ref or live-import member read (see
 						// collectAutoMemoLocalHazards) — its per-render value is not a
 						// complete witness, so the site keeps ordinary entry semantics.
-						ctx.currentAutoMemoLocalHazards?.has(name) === true
+						ctx.currentAutoMemoLocalHazards?.has(name) === true ||
+						// Nor does a value stand for a binding a callback reads after other
+						// code assigns it.
+						(lateReads.has(name) && ctx.currentComponentLocals.has(name))
 					) {
 						depsSafe = false;
 					} else if (ctx.currentComponentLocals.has(name) || ctx.importedNames.has(name)) {
@@ -42018,7 +42073,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 						leftDeclId,
 					),
 					...(snapshot.setup ? [snapshot.setup] : []),
-					b.stmt(b.assignment('=', cached, b.array([b.void0, ...snapshot.values]))),
+					b.stmt(b.assignment('=', cached, b.array([undefinedNode(), ...snapshot.values]))),
 					b.stmt(b.assignment('=', b.member(cached, b.literal(0), true), explicitKey)),
 					b.stmt(b.assignment('=', entry, cached)),
 					b.return(b.member(cached, b.literal(0), true)),
@@ -42182,7 +42237,9 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 	let autoMemoDeps = null;
 	let autoMemoWitnesses = [];
 	let autoMemoContextAware = false;
-	if (rowLocals && !opaqueVarCapture) {
+	// An inline row closes over this render's bindings, so no value can stand for
+	// them: every survivor runs the new body.
+	if (rowLocals && envNames !== null && !opaqueVarCapture) {
 		const bodyScope = new Set([itemName]);
 		if (node.index) bodyScope.add(node.index.name);
 		// A destructured header runs in the item helper's synthesized prologue, so
@@ -42702,6 +42759,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 		inlineKey: inlineKey ? keyFn : null,
 		preparedKey: snapshot !== null,
 		bodyHelper: itemHelperName,
+		inlineBody: rowLocals !== null && envNames === null,
 		signalSite,
 		selectionHelper: signalSite === null ? (keyedSelection?.helper ?? null) : null,
 		hasPerItemEventClosure,

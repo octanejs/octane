@@ -1,5 +1,40 @@
 # @octanejs/react-map-gl
 
+## 0.0.64
+
+### Patch Changes
+
+- Updated dependencies [d759cc8]
+- Updated dependencies [044319f]
+- Updated dependencies [a388990]
+- Updated dependencies [816a1c3]
+  - octane@0.41.0
+
+## 0.0.63
+
+### Patch Changes
+
+- Updated dependencies [d73df87]
+- Updated dependencies [63185c3]
+- Updated dependencies [b04e337]
+- Updated dependencies [4267728]
+- Updated dependencies [a5d07b2]
+- Updated dependencies [cfc1798]
+- Updated dependencies [cfc1798]
+- Updated dependencies [f782515]
+- Updated dependencies [2d23087]
+- Updated dependencies [878e5dc]
+- Updated dependencies [8e860a4]
+- Updated dependencies [9e8d1eb]
+- Updated dependencies [7694844]
+- Updated dependencies [5ee98cb]
+- Updated dependencies [906f9c2]
+- Updated dependencies [df0d905]
+- Updated dependencies [4257523]
+- Updated dependencies [121c104]
+- Updated dependencies [76227f7]
+  - octane@0.40.0
+
 ## 0.0.62
 
 ### Patch Changes

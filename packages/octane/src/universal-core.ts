@@ -31,6 +31,18 @@ import {
 	__profileTrackComponent,
 } from './profiling.js';
 import { getRendererHostFlusher } from './renderer-bridge.js';
+import type { Cache } from './function-cache.js';
+import {
+	cachedCallScope,
+	captureUniversalCache,
+	finishUniversalCacheCommit,
+	holdUniversalCache,
+	pending as pendingCaches,
+	releaseUniversalCache,
+	setUniversalCacheScope,
+	trackUniversalCacheCommit,
+	universalCacheBatch,
+} from './universal-cache.js';
 import { createUniversalChildren } from './universal-children.js';
 import { resolveLazyDefaultProps } from './shared-value-helpers.js';
 import {
@@ -56,6 +68,8 @@ import {
 import { isSignalHandle, isThenable } from './signals/handle-protocol.js';
 import { normalizeClass } from './class-names.js';
 import { createNativeReadCollector } from './signals/native-read-collector.js';
+import { getStoreData, isStoreOwner, storeActions, type Store, type StoreAction } from './store.js';
+import { STORE_HYDRATION_USED as STORE_USED } from './signals/signal-flags.js';
 import type { NativeReadSource, NativeReadSubscription } from './signals/read-protocol.js';
 import { installUniversalLocalHook } from './signals/local-hook.js';
 import {
@@ -1819,6 +1833,9 @@ interface SuspendedReplayIndex {
 
 interface SuspendedMemoReplay {
 	readonly entries: readonly SuspendedMemoEntry[];
+	// Displacing a root hides its cache until the same replay is revived.
+	// A committed fallback never publishes its private entries.
+	readonly publicCache?: Cache | undefined;
 	readonly component: UniversalComponent<any>;
 	readonly props: any;
 	transitionBatches: ReadonlySet<UniversalTransitionBatch>;
@@ -1830,6 +1847,7 @@ interface SuspendedMemoReplay {
 	asyncWorkQueued: boolean;
 	// A displaced replay can miss its settlement; reviving it resubscribes.
 	readonly wakeables: readonly PromiseLike<unknown>[];
+	listener?: SuspenseRetry;
 }
 
 interface OwnerIdentityPathNode<T> {
@@ -1881,7 +1899,7 @@ interface UniversalTransitionUpdate {
 type UniversalHookUpdateQueue = KernelUniversalHookUpdateQueue<UniversalTransitionBatch>;
 type AppliedUniversalHookUpdates = KernelAppliedUniversalHookUpdates<UniversalTransitionBatch>;
 
-interface UniversalTransitionBatch {
+interface UniversalTransitionBatch extends StoreAction {
 	readonly updates: Map<UniversalOwnerRecord, Map<unknown, UniversalTransitionUpdate>>;
 	readonly roots: Set<UniversalRootImpl<any, any>>;
 	pendingActions: number;
@@ -2077,17 +2095,12 @@ class UniversalSuspendedAttemptImpl implements UniversalSuspendedAttempt {
 		readonly transitionBatches: ReadonlySet<UniversalTransitionBatch>,
 		readonly transitionRender: boolean,
 		readonly bridgeContextReads: ReadonlyMap<UniversalContext<any>, unknown> | null,
-	) {
-		resumeOnSettle(thenable, () => this.settle());
-	}
+	) {}
+
+	readonly listener = new SuspenseRetry(() => this.root.finishSuspension(this, true));
 
 	get status(): 'suspended' | 'aborted' {
 		return this.state;
-	}
-
-	private settle(): void {
-		if (this.state !== 'suspended') return;
-		this.root.finishSuspension(this, true);
 	}
 
 	abort(preserveTransitions = false): void {
@@ -3272,18 +3285,25 @@ interface NativeReadState {
  */
 export function enableUniversalNativeReads(abi = 1): void {
 	if (abi !== 1) throw new TypeError(`Unsupported universal native-read ABI ${String(abi)}.`);
-	if (NATIVE_READS !== null) return;
+	if (SIGNAL_HOST_BINDING !== null) return;
 	HOST_BINDING_SUPPORT = UNIVERSAL_HOST_BINDING_SUPPORT;
 	SIGNAL_HOST_BINDING = signalHostBinding;
 	SIGNAL_PROP_BINDING = signalPropBinding;
 	SIGNAL_HANDLER_PROP_ERROR = signalHandlerPropError;
-	TRACK_NATIVE_READS = trackNativeReads;
 	installUniversalLocalHook(universalLocalHook);
+	ensureNativeReads();
+}
+
+// Store-only readers don't need the host signal-binding adapter.
+function ensureNativeReads() {
+	if (NATIVE_READS !== null) return NATIVE_READS;
+	TRACK_NATIVE_READS = trackNativeReads;
 	NATIVE_READS = createNativeReadCollector((owner, source, version) => {
 		const draft = owner as DraftOwner;
 		const reads = (draft.nativeReads ??= new Map());
 		if (!reads.has(source)) reads.set(source, version);
 	});
+	return NATIVE_READS;
 }
 
 // The cleanup of a local hook keys its own insertion effect: one symbol per
@@ -3317,6 +3337,18 @@ function releaseNativeReads(state: NativeReadState): void {
 	state.subscriptions.clear();
 }
 
+// A pending thenable may outlive the entire tree. Detach its ping on
+// wake, displacement or abort so it doesn't retain the abandoned attempt.
+class SuspenseRetry {
+	readonly ping = () => this.retry?.();
+
+	constructor(private retry: (() => void) | null) {}
+
+	release(): void {
+		this.retry = null;
+	}
+}
+
 function trackNativeReads(owner: DraftOwner): void {
 	const reads = owner.nativeReads;
 	if (reads === null && !owner.hooks.has(NATIVE_READ_STATE_SLOT)) return;
@@ -3340,7 +3372,19 @@ function trackNativeReads(owner: DraftOwner): void {
 				if (!subscriptions.has(source)) {
 					subscriptions.set(
 						source,
-						source.subscribe(() => state.notify()),
+						source.subscribe(() => {
+							// A committed DOM write must not rejoin an older async
+							// Universal action. Our own publishes have an active batch.
+							if (
+								STORE_USED &&
+								UNIVERSAL_TRANSITION_DEPTH === 0 &&
+								UNIVERSAL_ASYNC_TRANSITION_COUNT > 0 &&
+								source.node &&
+								isStoreOwner(source.node.owner)
+							)
+								publishUrgentUniversalUpdate(state.notify, undefined);
+							else state.notify();
+						}),
 					);
 				}
 				// A write between this render and its commit missed the subscription.
@@ -3396,7 +3440,8 @@ function executeOwner<T>(owner: DraftOwner, build: () => T, initialRenderCount =
 				: null;
 		let didThrow = false;
 		let thrown: unknown;
-		const nativeReads = component === null ? null : NATIVE_READS;
+		const nativeReads =
+			component === null ? null : (NATIVE_READS ?? (storeActions ? ensureNativeReads() : null));
 		let readToken = -1;
 		if (nativeReads !== null) {
 			owner.nativeReads = null;
@@ -7106,6 +7151,9 @@ function collectSuspendedMemos(attempt: RenderAttempt): readonly SuspendedMemoEn
 }
 
 function currentAttempt(): RenderAttempt {
+	if (cachedCallScope && cachedCallScope === CURRENT_ATTEMPT?.replayEntries) {
+		throw new Error('Universal hooks cannot be used inside a cached function.');
+	}
 	if (CURRENT_ATTEMPT === null) {
 		throw new Error('Universal hooks may only run while a universal component is rendering.');
 	}
@@ -7245,6 +7293,7 @@ function tickUniversalTransitionCount(delta: number): void {
 function settleUniversalTransitionBatch(batch: UniversalTransitionBatch): void {
 	if (batch.settled) return;
 	batch.settled = true;
+	releaseUniversalCache(batch);
 	if (ACTIVE_UNIVERSAL_TRANSITION_BATCH === batch) ACTIVE_UNIVERSAL_TRANSITION_BATCH = null;
 	if (IN_FLIGHT_UNIVERSAL_TRANSITION_BATCH === batch) {
 		IN_FLIGHT_UNIVERSAL_TRANSITION_BATCH = null;
@@ -7321,6 +7370,26 @@ function queueUniversalTransitionPromotion(batch: UniversalTransitionBatch): voi
 		return;
 	}
 	batch.promotionScheduled = true;
+	// Publish before choosing a root: a store can be the only update, and its
+	// native-read subscribers need to join this batch, not an urgent render.
+	const writes = storeActions && batch.storeWrites;
+	if (!writes) return scheduleUniversalPromotion(batch);
+	batch.storeWrites = undefined;
+	const previous = ACTIVE_UNIVERSAL_TRANSITION_BATCH;
+	ACTIVE_UNIVERSAL_TRANSITION_BATCH = batch;
+	UNIVERSAL_TRANSITION_DEPTH++;
+	try {
+		storeActions!.publish(writes);
+	} finally {
+		UNIVERSAL_TRANSITION_DEPTH--;
+		ACTIVE_UNIVERSAL_TRANSITION_BATCH = previous;
+		// Signals drains every subscriber before rethrowing a host error.
+		// A failed subscriber cannot strand the other readers' updates.
+		scheduleUniversalPromotion(batch);
+	}
+}
+
+function scheduleUniversalPromotion(batch: UniversalTransitionBatch): void {
 	const firstOwner = batch.updates.keys().next().value as UniversalOwnerRecord | undefined;
 	const promote = () => {
 		batch.promotionScheduled = false;
@@ -9198,10 +9267,14 @@ export function lazy<C extends UniversalComponent<any>>(
 	return wrapper as C;
 }
 
-export function use<T>(usable: UniversalContext<T> | PromiseLike<T>): T {
+export function use<T>(usable: UniversalContext<T> | PromiseLike<T> | Store<T, never>): T {
 	currentDraftOwner();
 	if ((usable as UniversalContext<T>)?.$$kind === CONTEXT_TAG) {
 		return useContext(usable as UniversalContext<T>);
+	}
+	if (STORE_USED) {
+		const store = getStoreData<T>(usable);
+		if (store) return store.read();
 	}
 	const thenable = usable as UniversalTrackedThenable<T>;
 	if (thenable.status === 'fulfilled') return thenable.value as T;
@@ -9258,17 +9331,22 @@ export function useDebugValue(): void {}
 export function startTransition(fn: () => void | Promise<unknown>): void {
 	if (typeof fn !== 'function') throw new TypeError('startTransition expected a function.');
 	tickUniversalTransitionCount(+1);
-	const parentBatch = ACTIVE_UNIVERSAL_TRANSITION_BATCH;
+	// Native reads inherit the publishing batch's priority. A subscriber that
+	// starts a new Action must not add writes to that already drained batch.
+	const previous = ACTIVE_UNIVERSAL_TRANSITION_BATCH;
+	const parentBatch = previous?.promotionScheduled ? null : previous;
 	const pendingBatch = IN_FLIGHT_UNIVERSAL_TRANSITION_BATCH;
 	const batch = parentBatch ?? pendingBatch ?? createUniversalTransitionBatch();
 	const ownsBatch = parentBatch === null && pendingBatch === null;
 	batch.pendingSignals++;
+	const previousBatch = universalCacheBatch;
+	const previousCache = setUniversalCacheScope(batch, batch);
 	ACTIVE_UNIVERSAL_TRANSITION_BATCH = batch;
 	UNIVERSAL_TRANSITION_DEPTH++;
 	let result: void | Promise<unknown>;
 	let then: ((resolve: () => void, reject: () => void) => unknown) | null = null;
 	try {
-		result = fn();
+		result = storeActions ? storeActions.run(batch, fn) : fn();
 		if ((result !== null && typeof result === 'object') || typeof result === 'function') {
 			const candidate = (result as any).then;
 			if (typeof candidate === 'function') then = candidate;
@@ -9286,7 +9364,8 @@ export function startTransition(fn: () => void | Promise<unknown>): void {
 		}
 		throw error;
 	} finally {
-		ACTIVE_UNIVERSAL_TRANSITION_BATCH = parentBatch;
+		setUniversalCacheScope(previousCache, previousBatch);
+		ACTIVE_UNIVERSAL_TRANSITION_BATCH = previous;
 		UNIVERSAL_TRANSITION_DEPTH--;
 	}
 	if (ownsBatch) batch.closed = true;
@@ -10689,6 +10768,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			SCHEDULED_UNIVERSAL_ROOTS.delete(this);
 		}
 		replay.active = true;
+		if (replay.publicCache) pendingCaches.set(replay.entries, replay.publicCache);
 		replay.asyncWorkQueued = false;
 		if (!resubscribe) {
 			this.queueReplay(replay);
@@ -10698,10 +10778,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		// retries an observed settlement a macrotask later, as any re-suspended
 		// retry does; queueing at once would loop with an owner that aborts every
 		// re-suspension, such as a DOM host boundary projecting a root suspension.
-		this.awaitingReplay = replay;
-		for (const wakeable of replay.wakeables) {
-			resumeOnSettle(wakeable, () => this.queueReplay(replay));
-		}
+		this.awaitReplay(replay);
 	}
 
 	reviveDisplacedReplay(
@@ -11144,9 +11221,11 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		for (const batch of this.awaitingReplay?.transitionBatches ?? []) batches.add(batch);
 		for (const batch of this.queuedReplay?.transitionBatches ?? []) batches.add(batch);
 		for (const batch of this.rootRetryAttempt?.transitionBatches ?? []) batches.add(batch);
-		if (this.awaitingReplay !== null) this.awaitingReplay.active = false;
-		if (this.queuedReplay !== null) this.queuedReplay.active = false;
-		this.awaitingReplay = null;
+		this.stopAwaitingReplay();
+		if (this.queuedReplay !== null) {
+			pendingCaches.delete(this.queuedReplay.entries);
+			this.queuedReplay.active = false;
+		}
 		this.queuedReplay = null;
 		this.rootRetryAttempt = null;
 		if (preserveTransitions) this.requeueTransitionBatches(batches);
@@ -11203,6 +11282,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 						this.ensureScheduledTransitionWork();
 					}
 				} finally {
+					// A pre-ACK rejection requeues the same replay.
+					if (!replay.active) pendingCaches.delete(replay.entries);
 					replay.asyncWorkQueued = false;
 				}
 			});
@@ -11222,6 +11303,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				false,
 			);
 		} catch (error) {
+			pendingCaches.delete(replay.entries);
 			const batches = new Set(replay.transitionBatches);
 			for (const batch of this.takeScheduledTransitionBatches()) batches.add(batch);
 			this.finishTransitionBatches(batches);
@@ -11236,9 +11318,13 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 
 	private queueReplay(replay: SuspendedMemoReplay): void {
 		if (!replay.active || this.unmounted) return;
-		if (this.awaitingReplay === replay) this.awaitingReplay = null;
+		if (this.awaitingReplay === replay) {
+			replay.listener?.release();
+			this.awaitingReplay = null;
+		}
 		if (this.queuedReplay === replay) return;
 		if (this.queuedReplay !== null) {
+			pendingCaches.delete(this.queuedReplay.entries);
 			this.queuedReplay.active = false;
 			this.finishTransitionBatches(this.queuedReplay.transitionBatches);
 		}
@@ -11286,14 +11372,29 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		}
 	}
 
+	private stopAwaitingReplay(): void {
+		const replay = this.awaitingReplay;
+		if (replay === null) return;
+		replay.active = false;
+		replay.listener?.release();
+		if (replay.publicCache) pendingCaches.delete(replay.entries);
+		this.awaitingReplay = null;
+	}
+
+	private awaitReplay(replay: SuspendedMemoReplay): void {
+		this.awaitingReplay = replay;
+		const listener = (replay.listener = new SuspenseRetry(() => this.queueReplay(replay)));
+		for (const wakeable of replay.wakeables) resumeOnSettle(wakeable, listener.ping);
+	}
+
 	private publishLocalReplay(
 		thenables: readonly PromiseLike<unknown>[],
 		entries: readonly SuspendedMemoEntry[],
 		component: UniversalComponent<any>,
 		props: any,
 	): void {
-		if (this.awaitingReplay !== null) this.awaitingReplay.active = false;
-		const replay: SuspendedMemoReplay = {
+		this.stopAwaitingReplay();
+		this.awaitReplay({
 			entries,
 			component,
 			props,
@@ -11303,11 +11404,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			active: true,
 			asyncWorkQueued: false,
 			wakeables: thenables,
-		};
-		this.awaitingReplay = replay;
-		for (const thenable of thenables) {
-			resumeOnSettle(thenable, () => this.queueReplay(replay));
-		}
+		});
 	}
 
 	private suspend(
@@ -11330,6 +11427,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			bridgeContextReads,
 		);
 		this.suspended = attempt;
+		resumeOnSettle(thenable, attempt.listener.ping);
 		if (!transitionRender && this.bridge !== null) {
 			this.urgentBoundarySuspension = attempt;
 			const releaseProjection = () => {
@@ -11353,9 +11451,12 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		if (schedule && this.urgentBoundarySuspension === attempt) {
 			this.urgentBoundarySuspension = null;
 		}
-		if (this.suspended === attempt) this.suspended = null;
-		else if (this.rootRetryAttempt !== attempt) return;
+		if (this.suspended === attempt) {
+			this.suspended = null;
+			attempt.listener.release();
+		} else if (this.rootRetryAttempt !== attempt) return;
 		if (!schedule || this.unmounted) {
+			releaseUniversalCache(attempt.replayEntries);
 			if (this.rootRetryAttempt === attempt) {
 				this.rootRetryAttempt = null;
 				if (this.queuedReplay !== null) this.queuedReplay.active = false;
@@ -11380,6 +11481,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		this.rootRetryAttempt = attempt;
 		this.queueReplay({
 			entries: attempt.replayEntries,
+			publicCache: pendingCaches.get(attempt.replayEntries),
 			component: attempt.component,
 			props: attempt.props,
 			transitionBatches: attempt.transitionBatches,
@@ -11599,6 +11701,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
 		CURRENT_UNIVERSAL_WARM = null;
 		CURRENT_UNIVERSAL_WARM_CLAIMS = null;
+		const previousBatch = universalCacheBatch;
+		const previousCache = setUniversalCacheScope(attempt.replayEntries);
 		CURRENT_ATTEMPT = attempt;
 		CURRENT_OWNER = owner;
 		let nodes: BlueprintNode[];
@@ -11628,6 +11732,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			ACTIVE_UNIVERSAL_WARM_PLANS.push(...previousWarmPlans);
 			CURRENT_UNIVERSAL_WARM = previousWarm;
 			CURRENT_UNIVERSAL_WARM_CLAIMS = previousWarmClaims;
+			setUniversalCacheScope(previousCache, previousBatch);
 			CURRENT_ATTEMPT = previousAttempt;
 			CURRENT_OWNER = previousOwner;
 		}
@@ -11852,6 +11957,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					!scheduledUrgent && (bridgeReplay.transitionRender || scheduledTransitions.size !== 0),
 				);
 			} catch (error) {
+				pendingCaches.delete(bridgeReplay.entries);
 				this.finishTransitionBatches(transitions);
 				throw error;
 			}
@@ -12079,11 +12185,19 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
 		CURRENT_UNIVERSAL_WARM = null;
 		CURRENT_UNIVERSAL_WARM_CLAIMS = null;
+		const previousBatch = universalCacheBatch;
+		const previousCache = setUniversalCacheScope(
+			attempt.replayEntries,
+			ACTIVE_UNIVERSAL_TRANSITION_BATCH ??
+				(attempt.transitionBatches.size ? attempt.transitionBatches.values().next().value : null),
+		);
 		CURRENT_ATTEMPT = attempt;
 		CURRENT_OWNER = attempt.owner;
 		UNIVERSAL_SLICE = slice;
 		try {
-			return run();
+			const result = run();
+			if (attempt.retryThenables.size) captureUniversalCache(attempt.replayEntries);
+			return result;
 		} catch (thrown) {
 			const error = firstUniversalSliceError(slice, 0, thrown);
 			// Replay ordinals count only drafted children, so an attempt that adopted
@@ -12092,6 +12206,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			const suspendedMemos = attempt.retainedCount !== 0 ? [] : collectSuspendedMemos(attempt);
 			this.discardDraftOwners(attempt.owners);
 			if (error instanceof UniversalSuspense) {
+				holdUniversalCache(attempt.replayEntries, suspendedMemos, true);
 				return this.suspend(
 					error.thenable,
 					component,
@@ -12109,6 +12224,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			ACTIVE_UNIVERSAL_WARM_PLANS.push(...previousWarmPlans);
 			CURRENT_UNIVERSAL_WARM = previousWarm;
 			CURRENT_UNIVERSAL_WARM_CLAIMS = previousWarmClaims;
+			setUniversalCacheScope(previousCache, previousBatch);
 			CURRENT_ATTEMPT = previousAttempt;
 			CURRENT_OWNER = previousOwner;
 			UNIVERSAL_SLICE = previousSlice;
@@ -12132,6 +12248,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				children: nodes,
 			};
 			const transaction = this.createTransaction(rootBlueprint, attempt, component, props);
+			trackUniversalCacheCommit(attempt.replayEntries, transaction);
 			this.pending = transaction;
 			return transaction;
 		} catch (error) {
@@ -14143,6 +14260,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		);
 		const retryThenables = [...attempt.retryThenables];
 		const retryMemos = retryThenables.length === 0 ? ([] as const) : collectSuspendedMemos(attempt);
+		if (retryThenables.length) holdUniversalCache(attempt.replayEntries, retryMemos, false);
 
 		const refDetaches: {
 			record: LogicalRecord;
@@ -14801,6 +14919,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 
 	finish(transaction: UniversalRootPendingTransaction): void {
 		if (this.pending === transaction) {
+			if (transaction.status === 'committed' || !this.hasAsyncTransport()) {
+				finishUniversalCacheCommit(transaction);
+			}
 			this.pending = null;
 			if (transaction.status === 'committed') {
 				const request = this.request;

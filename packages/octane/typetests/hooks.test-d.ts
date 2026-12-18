@@ -6,6 +6,7 @@ import {
 	useImperativeHandle,
 	useLinkedState,
 } from 'octane';
+import { useElementSize } from 'octane/dom';
 import { useLinkedState as useServerLinkedState } from 'octane/server';
 import { useLinkedState as useUniversalLinkedState } from 'octane/universal';
 import type { Octane } from 'octane/jsx-runtime';
@@ -38,6 +39,18 @@ useDebouncedValue({ query }, 250);
 useDebouncedValue(query, 250, { leading: true });
 // @ts-expect-error Numeric compiler slots are not an authored key.
 useDebouncedValue(query, 250, 1);
+
+const [measure, size] = useElementSize('border-box');
+const target: Octane.Ref<HTMLDivElement> = measure;
+const height: number | undefined = size?.blockSize;
+// @ts-expect-error The first sample is not available during render on mount.
+size.inlineSize;
+// @ts-expect-error Measurements are read-only.
+if (size) size.blockSize = 1;
+// @ts-expect-error Only logical border and content boxes are supported.
+useElementSize('device-pixel-content-box');
+// @ts-expect-error Observation cannot trigger an authored callback.
+useElementSize('content-box', () => {});
 
 useEffect(() => {});
 useEffect(() => () => {});

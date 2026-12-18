@@ -81,6 +81,7 @@ import {
 import {
 	NATIVE_PRODUCER_PUBLICATION_USED,
 	SIGNAL_SCOPE_DERIVED_USED,
+	STORE_HYDRATION_USED as STORE_USED,
 	signalPendingEntry,
 } from '../signals/signal-flags.js';
 import type { NativeSignalManifest } from '../signals/native-read-seeds.js';
@@ -184,7 +185,6 @@ import {
 	CATCH_ARM_ENABLED,
 	HOOK_CELLS_USED,
 	COMMIT_ERROR_REPORTED,
-	STORE_HYDRATION_USED as STORE_USED,
 	STORE_SYNC_ENABLED,
 	markStoreSyncEnabled,
 	CONTEXT_USED,

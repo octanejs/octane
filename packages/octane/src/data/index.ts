@@ -12,11 +12,13 @@ export { listen, receive } from './feeds.js';
 export {
 	contractIdentity,
 	createDataOwner,
+	createOwnerPort,
 	createReplica,
 	serveDataOwner,
 	sharedOwner,
 } from './owner.js';
 export type { DataOwner, OwnerPort } from './owner.js';
+export { createMemoryFenceStorage, type FenceRecord, type FenceStorage } from './fence.js';
 export { defineDataClient } from './data-client.js';
 export type { DataClient, OpenDataStoreOptions } from './data-client.js';
 export { pages } from './pages.js';

@@ -11,6 +11,7 @@ import { owningBlock } from './branches.js';
 import { registerHookCleanup } from './hooks.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
 import { CONTEXT_USED, markContextUsed, SCOPE_CTX_VALUES_USED } from '../capability-flags.js';
+import { STORE_HYDRATION_USED as STORE_USED } from '../signals/signal-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	CONTEXT_TAG,
@@ -42,6 +43,7 @@ import {
 } from './drivers.js';
 import {
 	beginNativeReadScope,
+	enableNativeReadCollection,
 	endNativeReadScope,
 	beginNativeReadWitness,
 	finishNativeReadWitness,
@@ -565,6 +567,8 @@ export function useImpl<T>(
 		const store = getStoreData<T>(usable);
 		if (store) {
 			if (CURRENT_BLOCK === null) throw new Error(formatClientError(362));
+			// A store created by another renderer need not have enabled DOM reads.
+			if (STORE_USED) enableNativeReadCollection();
 			const value = store.read();
 			// A portal suspends DOM adoption, but it still renders the snapshot.
 			if (hydrating) bindHydratingStore(store.value$);

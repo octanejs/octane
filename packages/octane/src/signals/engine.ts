@@ -990,7 +990,7 @@ export function createSeededOwnerScope(scopeKey: string, seed: ScopeSeed): Owner
 }
 
 /** A private, non-serializable scope for local hooks and stores. */
-export function createLocalScope(scopeKey: string): OwnerScope {
+export function createLocalScope(scopeKey: string): OwnerScope & Pick<GraphOwner, 'observers'> {
 	return new ScopeImpl(scopeKey, false, undefined, 0);
 }
 

@@ -1,5 +1,112 @@
 # octane
 
+## 0.41.0
+
+### Minor Changes
+
+- d759cc8: Pass `fenceStorage: createMemoryFenceStorage()` to a fenced data owner to
+  manage accounts in a single host without IndexedDB or BroadcastChannel.
+  Hosts can also supply their own `FenceStorage`. Browser defaults stay the same.
+- 044319f: Move `createReplica`'s `transport` and `listen` options into `fallbackOwner: () => createDataOwner({ transport, listen })`. Pass `account` up front for fenced owners. Both worker and local owners check it before queued work runs. A denied handshake retires the replica without falling back.
+- a388990: Use `const [ref, size] = useElementSize('border-box')` from `octane/dom` to follow
+  an element's logical size in Strong mode without a layout effect. Attach the ref
+  to one element. The size is `null` until the first observation.
+- 816a1c3: Support `cache(fn)` and `cacheSignal()` in Universal renderers. Siblings and
+  Suspense retries can reuse results without a DOM. A transition preload can
+  also serve both DOM and Universal roots.
+
+## 0.40.0
+
+### Minor Changes
+
+- a5d07b2: Call `owner.disconnect(port)` when a replica loses its port permanently. The
+  owner releases that replica's reads and feed subscriptions and keeps requests
+  that other replicas still use. If you implement `DataOwner` yourself, add the
+  `disconnect` method.
+- 878e5dc: Tell apart the `octane/data` writes a server may have from those it never got.
+  A shared tab whose port cannot send a write, such as one whose input cannot be
+  cloned, now rolls its edit back and rejects with a `DataError` whose `code` is
+  `'unsent'`; it used to reject with `DataUncertainError` and keep the edit on
+  screen. A write still pending when its store is retired or disposed still
+  rejects with `DataRetiredError`, which now has an `operationId` when the server
+  may have the write, so the app can look up its receipt before sending it again.
+- 8e860a4: Use `useDebouncedValue(query, 250)` to render the first value immediately and then
+  wait for 250 ms of quiet before publishing the latest value. It works in Strong
+  mode without an effect, a callback, or manual timer cleanup.
+- 7694844: Add `propSlot`, which lets a component take one of its props as a child.
+  Declare `Object.assign(Root, { Input: propSlot(Root, 'input') })`, and
+  `<ActionItem action={action}><ActionItem.Input message={id} /></ActionItem>`
+  compiles to `<ActionItem action={action} input={{ message: id }}>`. TypeScript
+  infers the slot's attributes from the parent's, and checks them where they are
+  written.
+- 4257523: **Breaking:** Experimental shared stores now use `createStore(initial)` and
+  `store.set(value)` on both client and server. Replace `store.update(value)` with
+  `store.set(value)`. Reads with `use(store)` are unchanged.
+
+  The reducer overload is gone. If you dispatched actions, move the reducer to
+  the state owner and pass the resulting value to `set`. Don't pass an updater
+  function: the store saves functions as values.
+- 76227f7: Universal renderers with `signal-bindings` now support `createStore(initial)`,
+  `use(store)` and `store.set(value)`. A DOM root and a Universal root can read
+  the same store. Unmounting either root leaves the other subscribed.
+
+### Patch Changes
+
+- d73df87: A handler inside a directive arm now reads a component local's current value
+  when another function writes it, or when setup declares it after the arm. This
+  covers `@if`/`@else`, `@switch`, `@try`, `@for` rows and `@empty`, Activity,
+  `.map` rows, and callback-owned arms. Before, these handlers read the value the
+  local had when the arm rendered. The same applies to closures passed to an
+  auto-memoized child and to a Strong keyed `Fragment`.
+- 63185c3: Stop caching a value that the render computing it then changes. `const rows = build(props.items); rows.push('extra');` reused the first render's array, so every later render added another `'extra'`. It happened with and without `"use strong"`, in development and production. The same applied to sorting the value, writing or deleting a property, passing it to a helper whose result is unused, changing one of its parts in a loop, and changing it through an alias. A change made in an event handler or an effect still keeps the cached value.
+- b04e337: Keep `octane/data` cursor lists on one chain of pages. `loadMore()` joins a
+  page's retry instead of restarting it, and joins a refresh even from the
+  notification that starts it. When a replacement page fails and the page before
+  it then names another, the list follows the new cursor. A snapshot read before
+  the list has followed a new cursor no longer mixes the old pages with the new,
+  and a page whose entity selector throws during a refresh no longer leaves the
+  list refreshing forever.
+- 4267728: Resolve a saved form's submission, and reset the form, when its submit button is
+  removed or changed while the write is pending. Before, `submit()` could reject
+  although the server had applied the write.
+- cfc1798: Show a tab its own write in the first read it makes after that write succeeds.
+
+  With a shared data owner, equal reads in flight share one request. A tab that
+  saved a write and then loaded a read for the first time could join a request
+  another tab had started before the write, and show the old value as current.
+  Once a write is confirmed, or an uncertain one is settled as applied, the owner
+  now starts a new request for the next tab that asks. Tabs already waiting keep
+  the request they joined.
+- cfc1798: In `octane/data` with a shared owner, a reader that subscribes with
+  `fetch: false` after a write is no longer shown a value from before that write
+  as current. This happened when another tab's older request answered, or another
+  tab offered an older server render. A value the write does not affect still
+  reaches the reader.
+- f782515: `octane/data`: keep a confirmed edit in a view when another write's older reply arrives late.
+
+  A write's reply can bring views the server read before a second write changed one
+  of their records. If the first reply arrived last, the old record came back, a
+  record the second write added was dropped, and the view reported itself as
+  current. The store now compares when the reply's write was sent with when the
+  record was changed, and keeps the newer one. Where the late write's own
+  `invalidates` tags reach the view, the write may have changed that record too, so
+  the view asks the server once if the two disagree. Replies and values from other
+  tabs are ordered the same way.
+- 2d23087: In `octane/data`, a deleted record no longer returns to a view when a value read
+  before the deletion arrives after it. The value can be a refresh, the lists in
+  another write's reply, a value another tab loaded, or a server render's seed.
+  The view takes the rest of that value, then reloads once, in case the record was
+  added back.
+- 9e8d1eb: Keep a value a component builds up to date when its callback reads something setup writes afterwards. In a `"use strong"` module, `const value = { read: () => label }; label = props.label;` passed the first render's callback to a child for good, and so did `data.label = props.label`, a write through an alias or a helper, and a later `var`. A call such as `make(() => label)` had the same problem without `"use strong"`.
+- 5ee98cb: When a transition mounts a component that suspends on the initial value of
+  `useDeferredValue`, Octane can now show the final content as soon as it is
+  ready without waiting for the initial content to load.
+- 906f9c2: Keep effect, Effect Event, imperative-handle and layout-measurement callbacks out of server bundles again. The server never calls them, so a module they import, such as a Node-only CommonJS package that cannot load in a Cloudflare Worker, no longer ships with the server build. Using these hooks inside `cache()` still throws during server rendering.
+- df0d905: Share the result of `cache(fn)` across roots updated by the same urgent event, even when the event handler did not preload it.
+- 121c104: Keep Strong callback refs in an array attached when an unrelated render follows
+  a change to a captured ref's `current` value. Cleanup now reads the latest value
+  when the ref detaches instead of running early.
+
 ## 0.39.1
 
 ### Patch Changes

@@ -51,6 +51,9 @@ values for offline use, and can share one owner across tabs.
 Import `createStore` from `octane/signals/client` and read it with `use` from
 `octane`. The server compiler redirects the factory to `octane/signals/server`.
 Use that entry directly in uncompiled server code.
+For Universal renderers with `signal-bindings`, the compiler redirects the same
+import to `octane/signals/universal`. DOM and Universal components can read the
+same store instance with `use(store)`.
 Each component subscribes to the stores it reads, including in a condition or loop.
 
 ```tsx
@@ -145,6 +148,12 @@ skips the function body.
 A fallback or hidden Activity can keep results for its own retries. A later
 independent update can fetch fresh data after the work commits. Ordinary
 promise reads still use Octane's existing compiler optimizations.
+
+Universal renderers support the same `cache` and `cacheSignal` imports. Siblings
+and Suspense retries can reuse results even without a DOM. To preload a result
+for multiple roots, call the cached function in the transition that updates
+them. In Node, calling it outside a render or a Universal transition runs the
+function each time.
 
 On the server, each render gets its own cache. Siblings and Suspense retries
 can share the same promise without sharing it with another request or sending

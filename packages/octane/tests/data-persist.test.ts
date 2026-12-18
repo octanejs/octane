@@ -1008,6 +1008,7 @@ describe('octane/data persistent cache', () => {
 			const many = Array.from({ length: 2_000 }, (_, i) => ({
 				id: `b${i}`,
 				title: `Ćwiczenia ${i} — 読書 ✓`,
+				read: false,
 			}));
 			const storage = memoryStorage();
 			try {
@@ -2412,7 +2413,7 @@ describe('octane/data live updates and cache lifecycle', () => {
 		expect(() => createDataStore({ transport, persist })).toThrow(/at least 16 bytes/);
 		// A tab with an owner, which keeps no cache of its own until it has to.
 		const { port1, port2 } = new MessageChannel();
-		expect(() => createReplica(port2, { transport, persist, contracts: [shelf] })).toThrow(
+		expect(() => createReplica(port2, { persist, contracts: [shelf] })).toThrow(
 			/at least 16 bytes/,
 		);
 		port1.close();
@@ -2957,13 +2958,12 @@ describe('octane/data persistence through a shared owner', () => {
 		owner: DataOwner,
 		tabStorage: PersistentStorage,
 		list = contracts,
-		transport: (request: DataRequest) => Promise<DataReply> = () =>
-			Promise.reject(new Error('this tab did not share its owner')),
+		transport?: (request: DataRequest) => Promise<DataReply>,
 	) {
 		const channel = new MessageChannel();
 		owner.connect(channel.port1);
 		const store = createReplica(channel.port2, {
-			transport,
+			fallbackOwner: transport && (() => createDataOwner({ transport })),
 			persist: cache(tabStorage, 'ada', { journal }),
 			contracts: list,
 		});
@@ -3042,7 +3042,6 @@ describe('octane/data persistence through a shared owner', () => {
 			start: () => channel.port2.start(),
 		};
 		const store = createReplica(port, {
-			transport: () => Promise.reject(new Error('this tab did not share its owner')),
 			persist: cache(memoryStorage(), 'ada', { journal }),
 			contracts,
 		});
@@ -3196,7 +3195,7 @@ describe('octane/data persistence through a shared owner', () => {
 		const tabStorage = memoryStorage();
 		const first = server(books());
 		const store = createReplica(null, {
-			transport: first.transport,
+			fallbackOwner: () => createDataOwner({ transport: first.transport }),
 			persist: cache(tabStorage, 'ada', { journal }),
 			contracts,
 		});
@@ -3219,7 +3218,6 @@ describe('octane/data persistence through a shared owner', () => {
 		process.on('unhandledRejection', unhandled);
 		closing.push(() => process.off('unhandledRejection', unhandled));
 		const store = createReplica(channel.port2, {
-			transport: () => Promise.reject(new Error('this tab did not share its owner')),
 			persist: cache(memoryStorage(), 'ada', { journal }),
 			contracts,
 		});
@@ -3260,7 +3258,6 @@ describe('octane/data persistence through a shared owner', () => {
 		return {
 			open() {
 				const store = createReplica(sharedOwner('ada')!, {
-					transport: () => Promise.reject(new Error('this tab did not share its owner')),
 					persist: cache(memoryStorage(), 'ada', { journal }),
 					contracts,
 				});
@@ -3351,15 +3348,14 @@ describe('octane/data persistence through a shared owner', () => {
 		expect(remote.log).not.toContain('read receipt');
 	});
 
-	it('keeps a cache of its own in a tab the owner refuses', async () => {
+	it('never opens the local cache in a tab the owner refuses', async () => {
 		const storage = memoryStorage();
 		const tabStorage = memoryStorage();
 		const first = server(books());
 		const owner = ownerOver(storage, first);
 		await value(tab(owner, tabStorage), count);
 		const other = tab(owner, tabStorage, [shelf, count], first.transport);
-		await value(other, shelf);
-		await saved();
-		expect(listPartitions(tabStorage).length).toBeGreaterThan(0);
+		await vi.waitFor(() => expect(other.retired).toBe(true));
+		expect(listPartitions(tabStorage)).toHaveLength(0);
 	});
 });

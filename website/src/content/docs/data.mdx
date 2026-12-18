@@ -1754,7 +1754,7 @@ const persist = {
 	key,
 	journal: { writes: [addBook, setRead, removeBook], receipt },
 };
-createReplica(sharedOwner(partition), { transport, persist, contracts });
+createReplica(sharedOwner(partition), { account: partition, persist, contracts });
 ```
 
 The hand-written `contracts` list also runs into rule 4. The plugin doesn't
@@ -1769,7 +1769,7 @@ import { contracts, writes } from 'octane/data/manifest';
 import { receipt } from './contracts.data.ts';
 
 const persist = { storage, partition, key, journal: { writes, receipt } };
-createReplica(sharedOwner(partition), { transport, persist, contracts });
+createReplica(sharedOwner(partition), { account: partition, persist, contracts });
 ```
 
 <h2 id="ssr">Server rendering and hydration</h2>
@@ -2318,11 +2318,11 @@ any of these cases.
   the same module as the tab's own dedicated Worker instead. Its requests,
   feeds and cache still stay off the page's main thread, but that tab doesn't
   share them with the others.
-- The tab and the owner came from incompatible deploys. There's more on that
-  below.
-- The owner couldn't record the signed-in account. This can happen if
-  IndexedDB is unavailable in the worker.
-- The owner stopped responding and the tab couldn't start a replacement.
+- The owner accepted the tab, then stopped responding and the tab couldn't
+  start a replacement.
+
+If the owner refuses the build or cannot record the account, the tab's
+replica retires.
 
 Both sides use `contracts`. The replica needs the write declarations to show
 edits from other tabs as they happen. The owner checks the full list to make
@@ -2369,8 +2369,7 @@ as the demo faults [Shelf](#example) injects, write the worker module
 yourself and point `dataWorker` at it instead of `dataClient`. Give
 `serveDataOwner` the same options, and the build's `contracts`, so the worker
 can check what the server sends against your schemas. In the tab, pass
-`sharedOwner(account)` to `createReplica` with the store's options and the
-same `contracts`.
+`sharedOwner(account)` to `createReplica` with the same `contracts`.
 
 ```ts
 // data.worker.ts, built with `dataWorker: 'src/data.worker.ts'`
@@ -2383,13 +2382,31 @@ serveDataOwner({ transport: serverTransport(data), contracts });
 
 ```ts
 // store.ts
-import { createReplica, serverTransport, sharedOwner } from 'octane/data';
+import { createDataOwner, createReplica, serverTransport, sharedOwner } from 'octane/data';
 import { contracts } from 'octane/data/manifest';
 import { data } from './data.tsrx';
 
 export const openStore = (account: string) =>
-	createReplica(sharedOwner(account), { transport: serverTransport(data), contracts });
+	createReplica(sharedOwner(account), {
+		account,
+		contracts,
+		fallbackOwner: () => createDataOwner({ transport: serverTransport(data) }),
+	});
 ```
+
+When upgrading, move the replica's `transport` and `listen` into
+`createDataOwner` inside `fallbackOwner`. The old options are gone. Keep
+`persist` on the replica. Omit the factory to require a worker.
+
+You can pass a promise for a port or `null`. Pass the expected `account`
+when you open the replica unless the promise always returns a port bound
+with [`createOwnerPort`](#account-fencing). The replica can show a seed
+and optimistic edits while it waits. Resolve with `null` only when local
+use is safe. Octane then calls the factory once and waits for the owner
+and any pending activation.
+Reads, writes and feeds wait for admission. A rejected promise, conflicting
+port, denied handshake or failed setup retires the replica. A worker that
+accepts the tab skips the factory.
 
 <h3 id="account-fencing">One account per browser, in every tab</h3>
 
@@ -2450,20 +2467,75 @@ host grants access with `owner.activate(account)` and revokes it with
 and calling `retire()` on a replica leaves the sign-in under the host's
 control.
 
+Use the same explicit fence in the fallback factory if the window needs
+this check too. Activate the owner from the backend's current account.
+If Alice queues a write while the worker starts and the fallback backend
+now serves Bob, the write rejects and Alice's replica retires. Open a new
+replica for Bob. Keep the backend in sync with later calls to `activate`.
+
+The factory receives an `AbortSignal` for the replica's lifetime. It
+aborts on setup failure, denied admission, retirement and disposal. If
+you watch auth changes in the factory, call
+`signal.addEventListener('abort', stopWatching, { once: true })` as soon
+as you subscribe. After async setup, check `signal.aborted` before
+subscribing. If several replicas share a watcher, stop it when the last
+one ends.
+
 Each grant has its own persistence partition. The owner erases the previous
 partition before publishing the new grant, which starts with an empty cache.
 Keep `activate` out of reach of the tabs. The host must authenticate which
 account each port can join and keep one owner per grant.
 
+If your app supplies the connection, the host authenticates Ada, awaits
+`owner.activate('ada')` and passes one end of a message channel to
+`owner.connect`. In the tab, bind the other end after it arrives.
+
+```ts
+import { createOwnerPort, createReplica } from 'octane/data';
+
+const adaPort = createOwnerPort('ada', port);
+const store = createReplica(adaPort, { contracts });
+```
+
+Pass `adaPort` directly or through a promise. It supplies the account for
+the handshake and for any fallback owner. A mismatch retires the replica
+before queued work reaches the server. If the connection fails before
+confirmation, or while the tab waits for confirmation after a freeze,
+the replica retires without calling the fallback factory.
+
+`createOwnerPort` returns the same port and throws if you bind it to
+another account. Only the opening handshake sends the account. When Grace
+signs in, give her a fresh logical port at each end. If the app reuses the
+underlying transport, route Ada's late replies to Ada's port.
+
+By default, owners use IndexedDB to record the account and BroadcastChannel
+to announce changes. If one trusted host serves every window, it can keep
+the account record in memory instead.
+
+```ts
+import { createDataOwner, createMemoryFenceStorage } from 'octane/data';
+
+const fenceStorage = createMemoryFenceStorage();
+const owner = createDataOwner({ transport, fence: 'explicit', fenceStorage });
+await owner.activate('alice');
+```
+
+Reuse the same `fenceStorage` if you replace the owner. A new instance
+starts signed out and cannot read or clear the old instance's cache or
+journal. Sign out before discarding the instance if you need to erase that
+data. Separate workers or processes need shared storage. A custom
+`FenceStorage` must update the record atomically and notify other owners
+after a generation changes.
+
 <h3 id="cross-tab-builds">Different deploys, and crashes</h3>
 
 A SharedWorker can outlive the page that started it. After a deploy, someone
 opening the shelf might connect to a worker from the previous build. The two
-builds can share the owner if their contracts agree. The first tab to connect
-supplies the owner's `contracts`, and the owner compares them when another tab
-joins: each contract's kind, name and `version`, each read's output schema
+builds can share the owner if their contracts agree. The first tab served
+sets the build. With an explicit fence, the owner checks the account first.
+It compares each contract's kind, name and `version`, each read's output schema
 shape, and the shape of each write's output and each feed's event. If they
-differ, the new tab runs with an ordinary store. A schema with a transform
+differ, the new tab's replica retires. A schema with a transform
 often can't describe its shape, so when a deploy changes what such a schema
 accepts or returns, change the contract's `version` too, and the old worker
 won't serve the new tabs. Once all the old tabs
@@ -2661,34 +2733,36 @@ lost reply. You can also try it offline or with JavaScript turned off.
 
 <h3 id="reference-data">octane/data</h3>
 
-| Export               | What it is for                                                                                                                          |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `read`               | Describe a read: `name`, `input`, `output`, `entities`, `tags`, `fresh`, `keep`, `expire`, `persist`, `cancel`, `version`.              |
-| `write`              | Describe a write: `creates`, `patches` or `removes` an entity, with `draft`, `serverId`, `record`, `form`, `invalidates` and `version`. |
-| `entity`             | Name a record type and its key, so every read holding a record shares its fields.                                                       |
-| `view`               | Describe a list by a rule over an entity: `where`, `order`, `limit`, `max`, and `with` to join related records.                         |
-| `feed`               | Describe server events and the `changes` each one makes, with the reads it `covers` and a `version`.                                    |
-| `DataError`          | A definitive refusal, with `code`, `data` and `issues`.                                                                                 |
-| `createDataStore`    | Create a store: `transport`, `seed`, `seedAge`, `form`, `persist`, `listen`, `feeds`.                                                   |
-| `DataUncertainError` | A write whose outcome is unknown; settle it by `operationId`.                                                                           |
-| `DataRetiredError`   | Thrown by a retired store, with the `operationId` of a write the server may have.                                                       |
-| `httpTransport`      | Send requests to a handler mounted at a URL.                                                                                            |
-| `serverTransport`    | Send requests through a `module server` function that calls `handler.serve`.                                                            |
-| `serverListener`     | Listen to feeds through a `module server` function that calls `handler.listen`.                                                         |
-| `webSocketListener`  | Listen to feeds over a WebSocket served by `handler.accept`, or an existing socket service.                                             |
-| `pubSubListener`     | Listen to feeds through a message broker the page already uses.                                                                         |
-| `listen`             | Listen to a feed from plain code; returns a handle with `getSnapshot` and `subscribe`.                                                  |
-| `receive`            | Apply changes from your own subscription, as a feed event would.                                                                        |
-| `pages`              | Read a view, or a read that returns a cursor, a page at a time from plain code.                                                         |
-| `indexedDBStorage`   | Persistent storage in IndexedDB.                                                                                                        |
-| `memoryStorage`      | Storage in memory, for tests and hosts without persistent storage.                                                                      |
-| `autoBudget`         | A storage budget sized by the device's memory, data saver and quota.                                                                    |
-| `createDataOwner`    | An owner that serves replicas over message ports.                                                                                       |
-| `createReplica`      | A store whose requests and feeds go through an owner.                                                                                   |
-| `sharedOwner`        | Connect to the account's owner in the app's data worker: a SharedWorker, else the tab's own dedicated Worker, else `null`.              |
-| `serveDataOwner`     | Serve an owner to every tab that connects: what the data worker module calls.                                                           |
-| `defineDataClient`   | Declare the app's data client, `{ transport, listen?, persist? }`, as the default export of the module `dataClient` names.              |
-| `contractIdentity`   | What `createReplica` compares to tell whether two builds can share an owner; `octane/data/manifest` exports it as `identity`.           |
+| Export                     | What it is for                                                                                                                          |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`                     | Describe a read: `name`, `input`, `output`, `entities`, `tags`, `fresh`, `keep`, `expire`, `persist`, `cancel`, `version`.              |
+| `write`                    | Describe a write: `creates`, `patches` or `removes` an entity, with `draft`, `serverId`, `record`, `form`, `invalidates` and `version`. |
+| `entity`                   | Name a record type and its key, so every read holding a record shares its fields.                                                       |
+| `view`                     | Describe a list by a rule over an entity: `where`, `order`, `limit`, `max`, and `with` to join related records.                         |
+| `feed`                     | Describe server events and the `changes` each one makes, with the reads it `covers` and a `version`.                                    |
+| `DataError`                | A definitive refusal, with `code`, `data` and `issues`.                                                                                 |
+| `createDataStore`          | Create a store: `transport`, `seed`, `seedAge`, `form`, `persist`, `listen`, `feeds`.                                                   |
+| `DataUncertainError`       | A write whose outcome is unknown; settle it by `operationId`.                                                                           |
+| `DataRetiredError`         | Thrown by a retired store, with the `operationId` of a write the server may have.                                                       |
+| `httpTransport`            | Send requests to a handler mounted at a URL.                                                                                            |
+| `serverTransport`          | Send requests through a `module server` function that calls `handler.serve`.                                                            |
+| `serverListener`           | Listen to feeds through a `module server` function that calls `handler.listen`.                                                         |
+| `webSocketListener`        | Listen to feeds over a WebSocket served by `handler.accept`, or an existing socket service.                                             |
+| `pubSubListener`           | Listen to feeds through a message broker the page already uses.                                                                         |
+| `listen`                   | Listen to a feed from plain code; returns a handle with `getSnapshot` and `subscribe`.                                                  |
+| `receive`                  | Apply changes from your own subscription, as a feed event would.                                                                        |
+| `pages`                    | Read a view, or a read that returns a cursor, a page at a time from plain code.                                                         |
+| `indexedDBStorage`         | Persistent storage in IndexedDB.                                                                                                        |
+| `memoryStorage`            | Storage in memory, for tests and hosts without persistent storage.                                                                      |
+| `autoBudget`               | A storage budget sized by the device's memory, data saver and quota.                                                                    |
+| `createDataOwner`          | An owner that serves replicas over message ports.                                                                                       |
+| `createMemoryFenceStorage` | Account records and change notifications in a single host.                                                                              |
+| `createOwnerPort`          | Bind the replica's end of an app-supplied connection to an account for the opening handshake.                                           |
+| `createReplica`            | A store whose requests and feeds go through an owner.                                                                                   |
+| `sharedOwner`              | Connect to the account's owner in the app's data worker: a SharedWorker, else the tab's own dedicated Worker, else `null`.              |
+| `serveDataOwner`           | Serve an owner to every tab that connects: what the data worker module calls.                                                           |
+| `defineDataClient`         | Declare the app's data client, `{ transport, listen?, persist? }`, as the default export of the module `dataClient` names.              |
+| `contractIdentity`         | What `createReplica` compares to tell whether two builds can share an owner; `octane/data/manifest` exports it as `identity`.           |
 
 The store exposes `read`, `prefetch`, `write`, `form`, `invalidate`, `settle`,
 `publish`, `forget`, `retire`, `dispose` and `dehydrate`. You can check the

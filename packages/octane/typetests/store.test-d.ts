@@ -2,6 +2,11 @@ import { use } from 'octane';
 import { createStore, type Store } from 'octane/signals/client';
 import { createStore as createServerStore } from 'octane/signals/server';
 import { use as useServer } from 'octane/server';
+import { use as useNative } from 'octane/universal/native';
+import {
+	createStore as createNativeStore,
+	type Store as NativeStore,
+} from 'octane/signals/universal';
 
 const serverStore = createServerStore('A');
 serverStore.set('B');
@@ -20,6 +25,10 @@ createStore(0, (value: number, delta: number) => value + delta);
 const counter: Store<number> = createStore(0);
 const total: number = use(counter);
 const serverTotal: number = useServer(counter);
+const nativeTotal: number = useNative(counter);
+const nativeStore: NativeStore<number> = createNativeStore(1);
+const domTotal: number = use(nativeStore);
+const promised: Promise<number> = useNative(createNativeStore(Promise.resolve(1)));
 counter.set(2);
 // @ts-expect-error The replacement must match the stored value.
 counter.set('2');
