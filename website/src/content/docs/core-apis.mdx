@@ -748,6 +748,40 @@ If you combine refs, keep the array stable. Strong mode caches
 `ref={[ref, otherRef]}` when both refs are stable. In compatibility mode,
 use `useMemo(() => [ref, otherRef])` so each render doesn't restart observation.
 
+<h3 id="use-intersection-ratio">
+	Follow viewport intersection with <code>useIntersectionRatio</code>
+</h3>
+
+Use `useIntersectionRatio` from `octane/dom` to render from the latest fraction
+of one element intersecting the viewport. Attach the ref only while you need
+the measurement.
+
+```tsrx
+'use strong';
+
+import { useIntersectionRatio } from 'octane/dom';
+
+export function Accessory({ enabled }: { enabled: boolean }) @{
+	const [ref, ratio] = useIntersectionRatio([0, 0.25, 0.5, 0.75, 1]);
+	const opacity = enabled ? (ratio ?? 1) : undefined;
+	<div ref={enabled ? ref : null} style={{ opacity }}>
+		Accessory
+	</div>
+}
+```
+
+Pass an array of finite numbers from 0 to 1. The hook copies it once per
+mount. Later changes are ignored, even when you reattach the ref. The browser
+reports an initial sample and then changes in intersection or threshold
+crossings. The ratio can fall between thresholds and can stay unchanged while
+the element moves. It doesn't tell you whether someone saw the element.
+
+The ratio is `null` on the server, until the first observation, after detaching,
+or if `IntersectionObserver` is unavailable. Zero is a valid sample. If the
+element already has a ref, use `ref={[existingRef, enabled ? ref : null]}` in
+Strong mode. Keep the ref array stable in compatibility mode as described
+[above](#use-element-size).
+
 <h3 id="layout-phases">
 	Batch layout reads and writes with <code>readLayout</code> and <code>writeLayout</code>
 </h3>
@@ -1976,6 +2010,10 @@ handlers; return here when you have a specific problem to solve.
 			<li>
 				<code>useElementSize</code>
 				<span>Observe an element's logical size between commits (octane/dom).</span>
+			</li>
+			<li>
+				<code>useIntersectionRatio</code>
+				<span>Sample one element's viewport intersection at fixed thresholds (octane/dom).</span>
 			</li>
 			<li>
 				<code>useTrackedLayoutSnapshot</code>
