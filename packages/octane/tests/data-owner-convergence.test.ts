@@ -435,9 +435,9 @@ it.each([
 	}
 });
 
-it.each(['before delivery', 'during validation'])(
-	'keeps a paused read forgotten %s of an independent peer refresh',
-	async (when) => {
+it.each(['forget before delivery', 'forget during validation', 'publish', 'receive'])(
+	'keeps a newer local change after a late feed and an independent peer refresh (%s)',
+	async (edit) => {
 		const { itemOutput, release, validating } = holdValidation(2);
 		const env = await setup(2, 60_000, itemOutput);
 		const start = Date.now();
@@ -451,21 +451,23 @@ it.each(['before delivery', 'during validation'])(
 			await env.answer(1);
 			const fresh = env.reads[0]!.refresh();
 			await vi.waitFor(() => expect(env.requests).toHaveLength(3));
-			now.mockReturnValue(start + 15);
+			if (edit.startsWith('forget')) now.mockReturnValue(start + 15);
 			resume();
 			await vi.waitFor(() => expect(env.snapshots()[1]!.stale).toBe(true));
 			peers();
 			await vi.waitFor(() => expect(env.snapshots()[1]!.value).toBe(1));
-			if (when === 'before delivery') await reader.forget(env.item, undefined);
+			if (edit === 'forget before delivery') await reader.forget(env.item, undefined);
+			if (edit === 'publish') await reader.publish(env.item, undefined, 99);
+			if (edit === 'receive') receive(reader, [{ read: env.item, value: 99 }]);
 			env.requests[2]!.resolve({ ok: true, value: 2 });
-			if (when === 'during validation') {
+			if (edit === 'forget during validation') {
 				await vi.waitFor(() => expect(validating).toHaveBeenCalledTimes(2));
 				await reader.forget(env.item, undefined);
 			}
 			release.resolve();
 			await fresh;
 			await reader.read(marker).refresh();
-			expect(env.snapshots()[1]!.value).toBeUndefined();
+			expect(env.snapshots()[1]!.value).toBe(edit.startsWith('forget') ? undefined : 99);
 		} finally {
 			now.mockRestore();
 			release.resolve();
@@ -540,7 +542,7 @@ it.each(['forget', 'invalidate'])(
 	},
 );
 
-it.for(['in transit', 'validating', 'forget', 'publish', 'expiry'])(
+it.for(['in transit', 'validating', 'forget', 'publish', 'receive', 'expiry'])(
 	'orders a shared reply after a paused reader takes an earlier peer value (%s)',
 	async (pause, { onTestFinished }) => {
 		const { itemOutput, release, validating } = holdValidation(2);
@@ -569,12 +571,13 @@ it.for(['in transit', 'validating', 'forget', 'publish', 'expiry'])(
 			await Promise.all(env.stores.slice(1).map((s) => s.read(marker).refresh()));
 			expect(env.requests).toHaveLength(3);
 			env.stops.push(env.reads[2]!.subscribe(() => {}, { fetch: false }));
-			if (pause === 'forget' || pause === 'publish') {
+			if (pause === 'forget' || pause === 'publish' || pause === 'receive') {
 				// Once the owner hears the cancellation, it sends the result as a peer value.
 				const reader = env.stores[2]!;
 				env.stopLastRead();
 				await vi.waitFor(() => expect(env.snapshots()[2]!.value).toBe(1));
 				if (pause === 'forget') await reader.forget(env.item, undefined);
+				else if (pause === 'receive') receive(reader, [{ read: env.item, value: 99 }]);
 				else await reader.publish(env.item, undefined, 99);
 				await reader.read(marker).refresh();
 				await env.answer(2);

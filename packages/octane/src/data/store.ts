@@ -440,7 +440,8 @@ export interface Entry {
 	/**
 	 * The millisecond after this store last found the value outdated: a value another tab's request
 	 * started before then, even in the same millisecond, may be outdated too. A load sent since then
-	 * clears it once it lands, and its request's start orders the copies from there.
+	 * clears it once it lands. A dated peer value uses its own order but leaves
+	 * this limit in place for a later local replacement.
 	 */
 	invalidatedAt: number;
 	/** A peer read after this owner change can satisfy the reload even if it failed or paused. */
@@ -1950,7 +1951,7 @@ export function createStore(
 			const join =
 				entry.hasBase &&
 				entry.requestedAt !== undefined &&
-				(pending !== undefined || (!entry.inflight && !entry.invalidatedAt && !entry.stale));
+				(pending !== undefined || (!entry.inflight && !entry.stale));
 			if (entry.read.entities || (fetching && !join)) {
 				after = Infinity;
 			} else {
@@ -1960,7 +1961,7 @@ export function createStore(
 					const published = entry.requestedAt === undefined && entry.baseSeq > 0;
 					entry.peerSince = Math.max(
 						entry.peerSince,
-						entry.invalidatedAt,
+						entry.stale || entry.requestedAt === undefined ? entry.invalidatedAt : 0,
 						published ? entry.fetchedAt + 1 : 0,
 					);
 				}
@@ -2775,6 +2776,7 @@ export function createStore(
 				// As old as another tab's request, which only the clock orders here.
 				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
 				adopt(entry, value, ++sequence, age, reload, undefined, undefined, predates);
+				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 				idle(entry);
 			}
 			entry.requestedAt = requestedAt;

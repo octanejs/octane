@@ -2531,10 +2531,14 @@ export function createReplica(
 	/** When the request that read what a read holds started, which orders it among tabs' copies. */
 	const readAt = (entry: Entry) => entry.requestedAt ?? entry.fetchedAt;
 
+	/** A current, dated peer value already accounts for the last invalidation. */
+	const invalidatedAt = (entry: Entry) =>
+		entry.stale || entry.requestedAt === undefined ? entry.invalidatedAt : 0;
+
 	/** A peer's value satisfies the pending change. Its request date orders later copies. */
 	function adoptPeer(entry: Entry, parsed: unknown, at: number, requestedAt?: number) {
 		const reload = new Set<Entry>();
-		if (requestedAt !== undefined || entry.reloadAfter !== undefined) entry.invalidatedAt = 0;
+		entry.reloadAfter = undefined;
 		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
 		inner.finish(reload, [entry], entry.names);
 	}
@@ -2571,7 +2575,7 @@ export function createReplica(
 			entry.forgetSeq !== forgetSeq
 		)
 			return;
-		if (at <= readAt(entry) || at < entry.invalidatedAt || outdated(entry, parsed, at)) return;
+		if (at <= readAt(entry) || at < invalidatedAt(entry) || outdated(entry, parsed, at)) return;
 		// Saved as of when it loaded, so the owner orders it after an erase or a newer value.
 		adoptPeer(entry, parsed, at, at);
 	}
@@ -2610,7 +2614,7 @@ export function createReplica(
 				(reload() || entry.forgetSeq > entry.baseSeq)) ||
 			(requestedAt !== undefined && entry.reloadAfter !== undefined
 				? at <= entry.reloadAfter
-				: at < entry.invalidatedAt);
+				: at < invalidatedAt(entry));
 		const source = port;
 		const { forgetSeq } = entry;
 		if (entry.inflight) {
@@ -2619,7 +2623,7 @@ export function createReplica(
 			if (requestedAt === undefined) return;
 			// A joined request can predate delivery to this tab. A new request can
 			// start in the invalidation millisecond even when a local change ruled out joining.
-			const earliest = Math.min(entry.invalidatedAt - 1, entry.reloadAfter ?? Infinity);
+			const earliest = Math.min(invalidatedAt(entry) - 1, entry.reloadAfter ?? Infinity);
 			// A paused reader need not wait for the cancelled reload's validator.
 			const signal = entry.reloadAfter !== undefined && entry.abort?.signal;
 			let release: (() => void) | undefined;
@@ -2640,7 +2644,7 @@ export function createReplica(
 			if (port !== source || store.retired || current !== entry || current.inflight) return;
 			if (
 				current.reloadAfter === undefined &&
-				(current.invalidatedAt || entry.requestedAt === undefined || entry.requestedAt < earliest)
+				(invalidatedAt(current) || entry.requestedAt === undefined || entry.requestedAt < earliest)
 			)
 				return;
 		}
