@@ -518,6 +518,8 @@ export interface Operation {
 	madeSeq: number;
 	/** The last owner request start before a peer write was sent. Older owners supply no proof. */
 	after?: number;
+	/** At confirmation a refreshed read already held a newer copy. */
+	overtaken?: boolean;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
 	settledSeq: number;
 }
@@ -1017,6 +1019,8 @@ export function createStore(
 	function shows(operation: Operation, entry: Entry): boolean {
 		if (operation.status !== 'confirmed') return true;
 		if (entry.baseSeq >= operation.settledSeq) return false;
+		const order = operation.overtaken && confirmedRefresh(entry);
+		if (order && predatesRefresh(operation, order)) return false;
 		if (!entry.span) return true;
 		// A view reads the shared record, which may postdate the view's own load.
 		const record = records.get(operation.write.effect!.entity.name)?.get(operation.entityId);
@@ -2482,7 +2486,7 @@ export function createStore(
 		};
 		const conflict = effect && hasNewerCopy(effect.entity, operation.entityId, record, newer);
 		if (conflict) {
-			operations = operations.filter((item) => item !== operation);
+			operation.overtaken = true;
 		} else if (effect?.kind === 'remove') {
 			deleteRecord(effect.entity, operation.entityId, reload);
 			local = true;

@@ -2064,18 +2064,21 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
-	it('keeps a refreshed list when an earlier patch confirms without a record', async () => {
+	it.each([false, true])('scopes an earlier patch to unrefreshed reads (done %s)', async (done) => {
 		const server = createServer();
 		const edit = holdOneReply(server.transport);
 		const fresh = holdOneReply(edit.transport);
 		const store = createDataStore({ transport: fresh.transport });
 		const list = store.read(todos);
+		const detail = store.read(firstTodo);
+		const stop = detail.subscribe(() => {}, { fetch: false });
 		try {
 			await list.refresh();
+			await store.prefetch(firstTodo, undefined);
 			edit.hold();
 			const pending = store.write(setDone, { id: 'a', done: true });
 			await edit.answered;
-			server.rows[0]!.done = false;
+			server.rows[0]!.done = done;
 			fresh.hold();
 			const refresh = list.refresh();
 			await fresh.answered;
@@ -2085,7 +2088,9 @@ describe('octane/data owner and replicas', () => {
 			await refresh;
 			expect(list.getSnapshot().value).toEqual(server.rows);
 			await pending;
+			if (done) expect(detail.getSnapshot().value?.todo.done).toBe(true);
 		} finally {
+			stop();
 			fresh.release();
 			edit.release();
 			await store.dispose();
