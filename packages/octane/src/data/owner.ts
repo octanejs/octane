@@ -1377,7 +1377,12 @@ export function createDataOwner(options: {
 					throw error;
 				}
 			});
-			activating = activation;
+			// The next activation follows this one, and must find the grant retired here erased,
+			// even when this one fails first.
+			activating = activation.catch(async (error) => {
+				await retiring.catch(() => {});
+				throw error;
+			});
 			// The host can switch its transport to the next account as it calls this, while a
 			// port's or a local replica's queue is still draining: retire the grant now.
 			const replaced = servedGrant();
@@ -1385,7 +1390,7 @@ export function createDataOwner(options: {
 				resolve(serving ? retireAll() : locals?.size ? retireLocals() : undefined),
 			);
 			retiring.catch(() => {});
-			return activation;
+			return activating;
 		},
 		disconnect(port) {
 			if (closed.has(port)) return;

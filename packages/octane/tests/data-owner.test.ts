@@ -5652,6 +5652,64 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
+	it('signs in after a failed activation only once the revoked cache is erased', async () => {
+		const backing = memoryStorage();
+		const saving = Promise.withResolvers<void>();
+		const commit = vi.fn(async (...args: Parameters<typeof backing.commit>) => {
+			await saving.promise;
+			return backing.commit(...args);
+		});
+		const storage = { ...backing, commit };
+		const fence = createMemoryFenceStorage();
+		const failure = new Error('fence unavailable');
+		let fail = false;
+		const owner = createDataOwner({
+			transport: createServer().transport,
+			fence: 'explicit',
+			fenceStorage: {
+				...fence,
+				connect(mode, notify) {
+					const connection = fence.connect(mode, notify);
+					return {
+						transact(update) {
+							if (update && fail) {
+								fail = false;
+								return Promise.reject(failure);
+							}
+							return connection.transact(update);
+						},
+					};
+				},
+			},
+			persist: (account) => ({
+				storage,
+				partition: account,
+				key: 'a session secret of at least sixteen bytes',
+			}),
+		});
+		await owner.activate('alice');
+		const alice = createReplica(createOwnerPort('alice', appPort(owner)), {
+			contracts,
+			persist: { storage, partition: 'alice', key: 'a session secret of at least sixteen bytes' },
+		});
+		closers.push(() => void alice.dispose());
+		await observed(alice.read(todos));
+		await vi.waitFor(() => expect(commit).toHaveBeenCalled());
+		const partition = commit.mock.calls[0]![0];
+
+		fail = true;
+		const failed = expect(owner.activate('bob')).rejects.toBe(failure);
+		let signedIn = false;
+		const retry = owner.activate('bob').then(() => (signedIn = true));
+		await landed();
+		// Alice's save is still being written: Bob must not be signed in before it is erased.
+		expect(signedIn).toBe(false);
+		saving.resolve();
+		await failed;
+		await retry;
+		expect(await backing.index(partition)).toHaveLength(0);
+	});
+
 	it.each([
 		['eviction', 'rejection'],
 		['eviction', 'error reply'],
