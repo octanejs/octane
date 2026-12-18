@@ -5553,6 +5553,55 @@ describe('octane/data in a SharedWorker', () => {
 		expect(peer.messages.some((message) => message.op === 'first')).toBe(false);
 	});
 
+	it.each(['write', 'read'] as const)(
+		'sends no %s a port delivered under the old grant once the host activates another account',
+		async (kind) => {
+			// The host gives its transport the new account's credentials as it calls activate.
+			let account = 'alice';
+			const sent: string[] = [];
+			const owner = createDataOwner({
+				fence: 'explicit',
+				fenceStorage: createMemoryFenceStorage(),
+				transport: async (request) => {
+					sent.push(`${request.kind} as ${account}`);
+					return { ok: true, value: kind === 'read' ? [] : true };
+				},
+			});
+			await owner.activate('alice');
+			let receive!: Parameters<OwnerPort['addEventListener']>[1];
+			const heard: { t: string; id?: number }[] = [];
+			owner.connect({
+				postMessage: (message) => heard.push(message as (typeof heard)[number]),
+				addEventListener: (_, listener) => (receive = listener),
+			});
+			receive({ data: { t: 'hello', account: 'alice', identity: contractIdentity(contracts) } });
+			await vi.waitFor(() => expect(heard).toContainEqual({ t: 'live' }));
+			const send = (id: number) =>
+				receive({
+					data: {
+						t: 'request',
+						id,
+						request:
+							kind === 'write'
+								? { kind, name: setDone.name, input: { id: 'a', done: true }, operationId: `${id}` }
+								: { kind, name: todos.name },
+						fresh: true,
+					},
+				});
+			send(1);
+			await vi.waitFor(() =>
+				expect(heard).toContainEqual(expect.objectContaining({ t: 'reply', id: 1 })),
+			);
+			send(2);
+			account = 'bob';
+			await owner.activate('bob');
+			await landed();
+			expect(sent).toEqual([`${kind} as alice`]);
+			expect(heard).toContainEqual({ t: 'retired' });
+			expect(heard.some((message) => message.id === 2)).toBe(false);
+		},
+	);
+
 	it.each([
 		['eviction', 'rejection'],
 		['eviction', 'error reply'],

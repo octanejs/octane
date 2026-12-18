@@ -659,7 +659,10 @@ dependency that shows every edit at once is not built in.
 - With `fence: 'explicit'`, only trusted code holding the owner can change the
   account. `activate(account)` signs in and `activate(null)` signs out.
   Activation starts a new generation, clears the previous generation's cache,
-  and grants access only after cleanup succeeds. A replica can only join the
+  and grants access only after cleanup succeeds. The previous grant ends when
+  `activate` is called, so the host can switch its backend to the next account
+  first: no read, write or feed its replicas queued reaches the backend after
+  the call. A replica can only join the
   active grant. Its `retire()` and raw cache-clear messages cannot revoke or
   erase peers.
 - The default explicit fence uses a separate IndexedDB database and

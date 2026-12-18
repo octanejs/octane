@@ -260,7 +260,10 @@ export interface DataOwner {
 	connect(port: OwnerPort): void;
 	/** Permanently detach the owner's end of a lost connection. Reconnect with a new port. */
 	disconnect(port: OwnerPort): void;
-	/** In explicit-fence mode, activate or revoke an account from trusted host code. */
+	/**
+	 * In explicit-fence mode, activate or revoke an account from trusted host code. The current
+	 * grant ends when this is called: none of its work reaches the transport or listener after.
+	 */
 	activate(account: string | null): Promise<void>;
 }
 
@@ -1323,6 +1326,9 @@ export function createDataOwner(options: {
 	}
 
 	let activating: Promise<void> = Promise.resolve();
+	/** The grant being served, and whether this owner opened its cache. */
+	const servedGrant = () =>
+		serving && { account: serving.account, generation, cached: persistence !== null };
 	const owner: DataOwner = {
 		activate(account) {
 			if (fence !== 'explicit')
@@ -1339,10 +1345,11 @@ export function createDataOwner(options: {
 				bound = { account, generation: next };
 				announced = Math.max(announced, next);
 				try {
-					const prior =
-						serving?.account === previous && generation === next - 1 ? persistence : null;
+					// An earlier activation may have signed in since this call retired the grant.
+					const last = servedGrant() ?? replaced;
+					const prior = last?.account === previous && last.generation === next - 1 && last.cached;
 					if (serving) await retireAll();
-					if (localCleanup) await localCleanup;
+					await retiring;
 					if (previous && options.persist && !prior) {
 						await createPersistence(
 							persistOptions(options.persist(previous), next - 1),
@@ -1364,9 +1371,13 @@ export function createDataOwner(options: {
 				}
 			});
 			activating = activation;
-			// A local transport can switch accounts while its queue is draining.
-			const localCleanup = locals?.size ? retireLocals() : undefined;
-			localCleanup?.catch(() => {});
+			// The host can switch its transport to the next account as it calls this, while a
+			// port's or a local replica's queue is still draining: retire the grant now.
+			const replaced = servedGrant();
+			const retiring = new Promise<void>((resolve) =>
+				resolve(serving ? retireAll() : locals?.size ? retireLocals() : undefined),
+			);
+			retiring.catch(() => {});
 			return activation;
 		},
 		disconnect(port) {
