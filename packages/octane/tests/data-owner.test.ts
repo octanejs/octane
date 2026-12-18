@@ -3917,7 +3917,7 @@ describe('octane/data replies validated by the owner', () => {
 	class Start {
 		constructor(readonly at: string) {}
 	}
-	function startSchema(
+	function startSchema<Input = void>(
 		into: (at: string) => unknown,
 		calls: string[],
 		label: string,
@@ -3936,21 +3936,21 @@ describe('octane/data replies validated by the owner', () => {
 				},
 			},
 		};
-		return read({ name: 'meeting', output, version: '1', persist });
+		return read<{ start: unknown }, Input>({ name: 'meeting', output, version: '1', persist });
 	}
 
 	/**
 	 * An owner serving `count` tabs of one build. The owner and the tabs each
 	 * hold their own copy of the build's contracts, as a worker and its pages do.
 	 */
-	function served(
+	function served<Input = void>(
 		reply: unknown,
 		into: (at: string) => unknown,
 		options: { count?: number; ownerVersion?: string } = {},
 	) {
 		const calls: string[] = [];
-		const onPage = startSchema(into, calls, 'page');
-		const inWorker = startSchema(into, calls, 'worker');
+		const onPage = startSchema<Input>(into, calls, 'page');
+		const inWorker = startSchema<Input>(into, calls, 'worker');
 		const ownerRead =
 			options.ownerVersion === undefined
 				? inWorker
@@ -4010,7 +4010,7 @@ describe('octane/data replies validated by the owner', () => {
 
 	it('gives the value to another tab holding a read whose input JSON would change, such as a Date', async () => {
 		let hour = 10;
-		const { stores, read: meeting } = served(
+		const { stores, read: meeting } = served<{ on: Date }>(
 			() => ({ start: `2026-11-24T${hour++}:00:00Z` }),
 			(at) => at,
 			{ count: 2 },
