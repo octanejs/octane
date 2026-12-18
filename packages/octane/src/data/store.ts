@@ -1945,14 +1945,19 @@ export function createStore(
 			// and independent invalidations have no owner date. No pending request
 			// is safe in those cases, even if the replica forgot asking for this key.
 			const pending = entry.reloadAfter;
+			// A paused reader can take a dated peer value without joining a request.
+			// A seed or an expired value is safe; a local publish or forget isn't.
+			const passive =
+				!hasDemand(entry) &&
+				entry.forgetSeq <= entry.baseSeq &&
+				(entry.baseSeq === 0 || entry.requestedAt !== undefined);
 			if (
 				entry.read.entities ||
-				!entry.hasBase ||
-				entry.requestedAt === undefined ||
+				(!passive && (!entry.hasBase || entry.requestedAt === undefined)) ||
 				((entry.inflight || entry.invalidatedAt || entry.stale) && pending === undefined)
 			) {
 				after = Infinity;
-			} else after = Math.max(after, entry.requestedAt, pending ?? 0);
+			} else after = Math.max(after, entry.requestedAt ?? 0, pending ?? 0);
 		}
 		entry.stale = true;
 		entry.invalidatedAt = hostDateNow() + 1;

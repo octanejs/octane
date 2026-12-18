@@ -71,7 +71,7 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output, expire = In
 		throw Error('Unexpected fallback');
 	};
 	const delayed = new Map<number, Promise<void>>();
-	const stores = channels.map(({ port1, port2 }, i) => {
+	const connect = ({ port1, port2 }: MessageChannel, i: number, seed?: string) => {
 		owner.connect(port1);
 		return createReplica(
 			{
@@ -86,9 +86,10 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output, expire = In
 					}),
 				start: () => port2.start(),
 			},
-			{ contracts, fallbackOwner: fail },
+			{ contracts, fallbackOwner: fail, seed },
 		);
-	});
+	};
+	const stores = channels.map((channel, i) => connect(channel, i));
 	const stops: Array<() => void> = [];
 	const reads = stores.map((s) => s.read(item));
 	const snapshots = () => reads.map((r) => r.getSnapshot());
@@ -158,11 +159,11 @@ async function setup(count = 2, fresh = 60_000, itemOutput = output, expire = In
 	};
 	return {
 		stores,
-		hydrate(seed: string) {
+		addReplica(seed?: string) {
 			const channel = new MessageChannel();
 			channels.push(channel);
-			owner.connect(channel.port1);
-			const store = createReplica(channel.port2, { contracts, fallbackOwner: fail, seed });
+			received.push([]);
+			const store = connect(channel, stores.length, seed);
 			stores.push(store);
 			reads.push(store.read(item));
 		},
@@ -217,7 +218,7 @@ it('takes a newer refresh after a paused reader accepts a seed rendered after a 
 		const fresh = env.reads[0]!.refresh();
 		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
 		now.mockReturnValue(start + 3_000);
-		env.hydrate(server.dehydrate());
+		env.addReplica(server.dehydrate());
 		await vi.waitFor(() => expect(env.snapshots().map((s) => s.value)).toEqual([0, 1, 1]));
 		env.requests[1]!.resolve({ ok: true, value: 2 });
 		await fresh;
@@ -481,6 +482,68 @@ it.each(['newer value before pause', 'newer value after pause', 'validation fail
 			expect(shown).not.toContain(42);
 		} finally {
 			release.resolve();
+			await env.dispose();
+		}
+	},
+);
+
+it('takes a shared reload when a paused value expires before the change arrives', async ({
+	onTestFinished,
+}) => {
+	vi.useFakeTimers();
+	onTestFinished(() => {
+		vi.useRealTimers();
+	});
+	const env = await setup(3, 10_000, output, 10_000);
+	try {
+		env.stops.push(env.reads[2]!.subscribe(() => {}, { fetch: false }));
+		env.stopLastRead();
+		vi.advanceTimersByTime(5_000);
+		const paused = env.holdDelivery(2);
+		env.change.resolve();
+		await vi.waitFor(() =>
+			expect(env.snapshots().map((s) => s.refreshing)).toEqual([true, true, false]),
+		);
+		await env.stores[1]!.read(marker).refresh();
+		vi.advanceTimersByTime(5_000);
+		expect(env.snapshots()[2]!.value).toBeUndefined();
+		paused();
+		await env.stores[2]!.read(marker).refresh();
+		expect(env.requests).toHaveLength(2);
+		await env.answer(1);
+		await env.converged(1);
+	} finally {
+		await env.dispose();
+	}
+});
+
+it.each(['empty', 'seeded'])(
+	'shows a shared reload to a paused %s reader without a previous owner request',
+	async (initial) => {
+		const env = await setup();
+		const server = createDataStore({ transport: async () => ({ ok: true, value: 0 }) });
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			await server.prefetch(env.item, undefined);
+			env.addReplica(initial === 'seeded' ? server.dehydrate() : undefined);
+			env.stops.push(env.reads[2]!.subscribe(() => {}, { fetch: false }));
+			await env.stores[2]!.read(marker).refresh();
+			expect(env.snapshots()[2]!.value).toBe(initial === 'seeded' ? 0 : undefined);
+			const paused = env.holdDelivery(2);
+			const second = await env.delaySecond('confirmed write');
+			now.mockReturnValue(start + 15);
+			paused();
+			await env.stores[2]!.read(marker).refresh();
+			second();
+			await vi.waitFor(() => expect(env.snapshots()[1]!.refreshing).toBe(true));
+			await env.stores[1]!.read(marker).refresh();
+			expect(env.requests).toHaveLength(2);
+			env.requests[1]!.resolve({ ok: true, value: 42 });
+			await env.converged(42);
+		} finally {
+			now.mockRestore();
+			await server.dispose();
 			await env.dispose();
 		}
 	},
