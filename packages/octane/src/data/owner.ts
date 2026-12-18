@@ -507,11 +507,6 @@ export function createDataOwner(options: {
 	/** The replicas of the signed-in account. A replica of a retired one is never served again. */
 	const replicas = new Set<OwnerPort>();
 	let locals: Set<() => void | Promise<void>> | undefined;
-	function retireLocals() {
-		const current = locals;
-		locals = undefined;
-		return Promise.all(Array.from(current!, async (retire) => retire())).then(() => {});
-	}
 	/**
 	 * Reads in flight, by wire key, so equal reads share one request. Emptied whenever the owner
 	 * hears a write was applied, before any tab does: these requests may predate it, and a tab
@@ -672,12 +667,18 @@ export function createDataOwner(options: {
 	function explicitGrant(account: string, generation: number): NonNullable<typeof serving> {
 		const context = Object.freeze({ account, generation });
 		const lifetime = new AbortController();
-		const untilRetired = (operation: AbortSignal) => AbortSignal.any([lifetime.signal, operation]);
+		function untilRetired(operation: AbortSignal) {
+			// An abort listener can ask a local replica for more work before it closes.
+			lifetime.signal.throwIfAborted();
+			operation.throwIfAborted();
+			// Mark sibling signals aborted before any of their callbacks can dispatch.
+			return AbortSignal.any([lifetime.signal, operation]);
+		}
 		return {
 			account,
 			ready: Promise.resolve(generation),
 			lifetime,
-			transport: (request, signal, preview) =>
+			transport: async (request, signal, preview) =>
 				transport(request, untilRetired(signal), preview, context),
 			listen: listen && ((request, signal) => listen(request, untilRetired(signal), context)),
 		};
@@ -892,6 +893,9 @@ export function createDataOwner(options: {
 		// A silent replica may still share a read. Capture this grant's requests
 		// before notifying ports or aborting transports, which can reenter the owner.
 		const retiring = [...flying];
+		// An abort listener can dispose a local replica and unregister its cache cleanup.
+		const revoke = locals?.size ? [...locals] : null;
+		locals = undefined;
 		// Signing out, or another account signing in, leaves nothing of this one on the device,
 		// even a cache no tab opened here. Under an explicit fence, activation clears the grant
 		// it replaces, so only a cache opened here is cleared. Opening one calls the app's
@@ -915,7 +919,8 @@ export function createDataOwner(options: {
 			reason.cause = 'grant-retired';
 			grant.lifetime.abort(reason);
 		}
-		if (locals?.size) clearing = Promise.all([clearing, retireLocals()]).then(() => {});
+		if (revoke)
+			clearing = Promise.all([clearing, ...revoke.map(async (retire) => retire())]).then(() => {});
 		const cleared = clearing.catch(() => {});
 		// After every erase begun so far: a later sign-out's can settle before an earlier one's.
 		signingOut = signingOut.then(() => cleared);
@@ -1009,6 +1014,8 @@ export function createDataOwner(options: {
 		} catch {
 			return deny();
 		}
+		// A fence read can see a newer grant before its broadcast, even on denied admission.
+		if (record) announce(record.generation);
 		if (
 			activation !== activating ||
 			!record ||
@@ -1433,9 +1440,7 @@ export function createDataOwner(options: {
 			// owner's cache of it is erased once the next grant is recorded as pending.
 			const replaced = servedGrant();
 			const retiring = new Promise<void>((resolve) =>
-				resolve(
-					serving ? retireAll(undefined, recorded) : locals?.size ? retireLocals() : undefined,
-				),
+				resolve(serving || locals?.size ? retireAll(undefined, recorded) : undefined),
 			);
 			retiring.catch(() => {});
 			return activating;
@@ -1604,6 +1609,7 @@ export function createDataOwner(options: {
 				confirm: accountStore
 					? async () => {
 							const record = await accountStore.transact();
+							if (fence === 'explicit' && record) announce(record.generation);
 							return (
 								record?.generation === admitted && record.account === account && !record.pending
 							);

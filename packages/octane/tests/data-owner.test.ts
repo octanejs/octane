@@ -41,7 +41,7 @@ import {
 	type StandardSchema,
 	type Transport,
 } from '../src/data/index.js';
-import { createDataHandler, type DataCall } from '../src/data/server.js';
+import { accountGrant, createDataHandler, type DataCall } from '../src/data/server.js';
 import {
 	addTodo,
 	createServer,
@@ -427,6 +427,39 @@ describe('octane/data owner and replicas', () => {
 			await bob.prefetch(list, undefined);
 			expect(bob.read(list).getSnapshot().value?.[0]?.title).toBe('Bob');
 			await bob.dispose();
+		});
+
+		it('clears the local cache when an abort listener disposes its replica during sign-out', async () => {
+			const transport = vi.fn(createServer().transport);
+			const owner = createDataOwner({
+				transport,
+				fence: 'explicit',
+				fenceStorage: createMemoryFenceStorage(),
+			});
+			const { persist } = signOutCache();
+			const saved = vi.spyOn(persist.storage, 'commit');
+			await owner.activate('alice');
+			const store = createReplica(null, {
+				contracts,
+				account: 'alice',
+				persist,
+				fallbackOwner: () => owner,
+			});
+			closers.push(() => void store.dispose());
+			await store.prefetch(todos, undefined);
+			await vi.waitFor(() => expect(saved).toHaveBeenCalled());
+			const partition = saved.mock.calls[0]![0];
+			expect(await persist.storage.index(partition)).toHaveLength(1);
+
+			const reply = Promise.withResolvers<DataReply>();
+			transport.mockReturnValueOnce(reply.promise);
+			const loading = store.prefetch(firstTodo, undefined);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			transport.mock.calls[1]![1].onabort = () => void store.dispose();
+			await owner.activate(null);
+			reply.resolve({ ok: true, value: { todo: { id: 'a', title: 'Late', done: false } } });
+			await loading;
+			expect(await persist.storage.index(partition)).toHaveLength(0);
 		});
 
 		it('clears the revoked local cache even if a subscriber throws during retirement', async () => {
@@ -5040,17 +5073,56 @@ describe('octane/data in a SharedWorker', () => {
 		return store;
 	}
 
-	it('preserves an application’s own accountGrant outside explicit fences', async () => {
-		const context = () => ({ accountGrant: 'from the app' });
-		const handler = createDataHandler({ context }, (handle) => [
-			handle(todos, (_, call) => [{ id: 'a', title: call.accountGrant, done: false }]),
-		]);
-		const transport = handler.transport(new Request('https://app.test/data'));
-		const reply = await transport(
-			{ kind: 'read', name: todos.name, input: undefined },
-			new AbortController().signal,
-		);
-		expect(reply).toEqual({ ok: true, value: [{ id: 'a', title: 'from the app', done: false }] });
+	it.each(['bare', 'explicit'])(
+		'preserves the app’s accountGrant on a %s handler call',
+		async (mode) => {
+			const grant = mode === 'explicit' ? { account: 'ada', generation: 1 } : undefined;
+			const context = () => ({ accountGrant: null, title: 'from the app' });
+			const handler = createDataHandler({ context }, (handle) => [
+				handle(todos, (_, call) => {
+					expect(call.accountGrant).toBeNull();
+					expect(call[accountGrant]).toBe(grant);
+					return [{ id: 'a', title: call.title, done: false }];
+				}),
+			]);
+			const transport = handler.transport(new Request('https://app.test/data'));
+			const reply = await transport(
+				{ kind: 'read', name: todos.name, input: undefined },
+				new AbortController().signal,
+				undefined,
+				grant,
+			);
+			expect(reply).toEqual({ ok: true, value: [{ id: 'a', title: 'from the app', done: false }] });
+		},
+	);
+
+	it('blocks new local work started by an abort listener during sign-out', async () => {
+		const reply = Promise.withResolvers<DataReply>();
+		const transport = vi.fn<Transport>(() => reply.promise);
+		const source = vi.fn<Listener>(async function* () {
+			yield {};
+		});
+		const owner = createDataOwner({
+			transport,
+			listen: source,
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		await owner.activate('ada');
+		const store = replica(owner, 'local');
+		const loading = store.prefetch(todos, undefined);
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+		let edit: Promise<unknown> | undefined;
+		transport.mock.calls[0]![1].onabort = () => {
+			closers.push(listen(store, todoChanges).subscribe(() => {}));
+			edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+		};
+		await owner.activate(null);
+		reply.resolve({ ok: true, value: [] });
+		await loading;
+		expect(await edit).toBeInstanceOf(DataRetiredError);
+		expect(transport).toHaveBeenCalledOnce();
+		expect(source).not.toHaveBeenCalled();
 	});
 
 	it.each(['port', 'local'])(
@@ -5090,23 +5162,75 @@ describe('octane/data in a SharedWorker', () => {
 			expect(await edit).toMatchObject({ name: 'DataRetiredError', operationId: call.operationId });
 			await replica(owner, mode).write(setDone, { id: 'new', done: true });
 			expect(dispatched).toEqual(['new']);
-			expect(call.accountGrant).toEqual({ account: 'ada', generation: 1 });
-			expect(Object.isFrozen(call.accountGrant)).toBe(true);
+			expect(call[accountGrant]).toEqual({ account: 'ada', generation: 1 });
+			expect(Object.isFrozen(call[accountGrant])).toBe(true);
 			expect(transport.mock.calls[1]![3]).toEqual({ account: 'ada', generation: 2 });
 		},
 	);
 
-	it.each(['port', 'local'])(
-		'notifies each pending %s write independently when its sign-in ends',
-		async (mode) => {
-			const stopped: string[] = [];
-			const reply = Promise.withResolvers<DataReply>();
-			const transport = vi.fn<Transport>(({ input }, signal) => {
-				signal.onabort = () => stopped.push((input as { id: string }).id);
-				return reply.promise;
+	it.each(['resume', 'admission'])(
+		'stops a pending write when %s sees a newer grant before its broadcast',
+		async (check) => {
+			const fenceStorage = createMemoryFenceStorage();
+			const connected = Promise.withResolvers<void>();
+			const dispatch = vi.fn();
+			const transport = vi.fn<Transport>(async (_, signal) => {
+				await connected.promise;
+				signal.throwIfAborted();
+				dispatch();
+				return { ok: true, value: undefined };
 			});
 			const owner = createDataOwner({
 				transport,
+				fence: 'explicit',
+				fenceStorage: { ...fenceStorage, connect: (mode) => fenceStorage.connect(mode, () => {}) },
+			});
+			await owner.activate('ada');
+			const store = replica(owner, 'local');
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+			if (check === 'resume') document.dispatchEvent(new Event('freeze'));
+			const peer = createDataOwner({ transport: unshared, fence: 'explicit', fenceStorage });
+			await peer.activate('ada');
+			expect(store.retired).toBe(false);
+			if (check === 'resume') document.dispatchEvent(new Event('resume'));
+			const checking = check === 'resume' ? store : replica(owner, 'local');
+			await vi.waitFor(() => expect(checking.retired).toBe(true));
+			connected.resolve();
+			await Promise.allSettled([transport.mock.results[0]!.value]);
+			expect(dispatch).not.toHaveBeenCalled();
+			expect(await edit).toBeInstanceOf(DataRetiredError);
+			expect(transport.mock.calls[0]![1].reason.cause).toBe('grant-retired');
+		},
+	);
+
+	it.each(['port', 'local'])(
+		'stops every pending %s write before the first abort callback can dispatch another',
+		async (mode) => {
+			const stopped = vi.fn();
+			const dispatch = vi.fn();
+			const waiting: AbortSignal[] = [];
+			function wait(signal: AbortSignal) {
+				waiting.push(signal);
+				signal.onabort = () => {
+					stopped();
+					// Closing one call can synchronously release a connection to the next.
+					for (const other of waiting) if (!other.aborted) dispatch();
+				};
+			}
+			const reply = Promise.withResolvers<void>();
+			const handler = createDataHandler({}, (handle) => [
+				handle(setDone, (_, call) => {
+					wait(call.signal);
+					return reply.promise;
+				}),
+			]);
+			const serve = handler.transport(new Request('https://app.test/data'));
+			const owner = createDataOwner({
+				transport(request, signal, preview, grant) {
+					wait(signal);
+					return serve(request, signal, preview, grant);
+				},
 				fence: 'explicit',
 				fenceStorage: createMemoryFenceStorage(),
 			});
@@ -5115,13 +5239,14 @@ describe('octane/data in a SharedWorker', () => {
 			const edits = Promise.allSettled(
 				['a', 'b'].map((id) => store.write(setDone, { id, done: true })),
 			);
-			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			await vi.waitFor(() => expect(waiting).toHaveLength(4));
 			await store.dispose();
-			expect(stopped).toEqual([]);
+			expect(stopped).not.toHaveBeenCalled();
 			await owner.activate(null);
-			expect(stopped.sort()).toEqual(['a', 'b']);
-			reply.resolve({ ok: true, value: undefined });
+			expect(stopped).toHaveBeenCalledTimes(4);
+			reply.resolve();
 			await edits;
+			expect(dispatch).not.toHaveBeenCalled();
 		},
 	);
 
