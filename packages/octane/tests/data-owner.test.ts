@@ -2196,9 +2196,10 @@ describe('octane/data owner and replicas', () => {
 			held[0]!();
 			await older;
 			await new Promise((resolve) => setTimeout(resolve, 50));
-			// The older reply, finishing last, does not take the second tab back.
+			// The older reply, finishing last, does not take the second tab back, and the first
+			// tab takes the newer value once its own older reply lands.
 			expect(two()[0]!.title).toBe('Atoll');
-			expect(one()[0]!.title).toBe('Tides');
+			expect(one()[0]!.title).toBe('Atoll');
 			// Nor does it take the cache back: the next session starts from the newer value.
 			expect(await restoredTitle()).toBe('Atoll');
 

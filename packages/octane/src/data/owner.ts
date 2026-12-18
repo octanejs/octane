@@ -25,10 +25,12 @@
  *   applied, and a replica asking again for a read it asked for before, to
  *   reload it, joins none, since any may predate the change it reloads for.
  *   A replica already waiting on such a request keeps it. The newest read
- *   started for a key replaces the value of each replica that holds it and is
- *   not loading it itself, unless it started before a write that replica knows
- *   was applied and that affects the read; an older one finishing later does
- *   not, and its value is never saved over the newer one's.
+ *   started for a key replaces the value of each replica that holds it, unless
+ *   it started before a write that replica knows was applied and that affects
+ *   the read; an older one finishing later does not, and its value is never
+ *   saved over the newer one's. A replica loading the read itself keeps its
+ *   own value, unless it is reloading after finding the read outdated: it then
+ *   takes the newer of the two once its reload lands.
  * - A read's value crosses to a tab once. Where the tab's validator returns the
  *   value it was given, the owner saves its own copy of it and the tab sends
  *   none back.
@@ -2406,10 +2408,10 @@ export function createReplica(
 	}
 
 	/**
-	 * Take a value another replica loaded, for a read held here or after a background reload,
-	 * unless what is held was read by a request that started later, or this tab
-	 * found the read outdated after this one started, or opened it after a write
-	 * that this one may lack.
+	 * Take a value another replica loaded, for a read held here, or once a reload
+	 * this tab sent after finding the read outdated lands, unless what is held was
+	 * read by a request that started later, or this tab found the read outdated
+	 * after this one started, or opened it after a write that this one may lack.
 	 */
 	async function value(
 		name: string,
@@ -2424,12 +2426,10 @@ export function createReplica(
 		if (!entry || store.retired) return;
 		const source = port;
 		if (entry.inflight) {
-			// A background reload after invalidation may land older than this value.
-			// Explicit refresh callers still receive the result of their own request.
-			if (requestedAt === undefined || !entry.invalidatedAt || entry.wanted === entry.inflight)
-				return;
+			// A reload after this tab found the read outdated may land older than this value:
+			// judge it by request date once the reload lands, as any other value held then is.
+			if (requestedAt === undefined || !entry.invalidatedAt) return;
 			const invalidatedAt = entry.invalidatedAt;
-			const attempt = entry.attempt;
 			try {
 				await entry.inflight;
 			} catch {
@@ -2439,11 +2439,9 @@ export function createReplica(
 			if (
 				port !== source ||
 				store.retired ||
-				!current ||
-				current.inflight ||
 				current !== entry ||
-				entry.attempt !== attempt ||
-				entry.invalidatedAt !== 0
+				current.inflight ||
+				current.invalidatedAt
 			)
 				return;
 			// The owner orders requests within a millisecond, but invalidation uses the next millisecond.
