@@ -65,6 +65,16 @@ const CASES: [name: string, setup: string, text: string][] = [
 		`const v = @if (!props.on) { <b>{later}</b> }; let later = 'later'; later = 'last';`,
 		'',
 	],
+	[
+		'a var declared again later',
+		`var m = 'first'; const v = @if (props.on) { <b>{m}</b> }; var m = 'again';`,
+		'first',
+	],
+	[
+		'the var of a loop',
+		`const v: unknown[] = []; for (var id of ['a', 'b']) v.push(@if (props.on) { <b key={id}>{id}</b> });`,
+		'ab',
+	],
 	// The arm shares `n` with its handler, so it reads the binding when it renders.
 	[
 		'a local the arm writes',
