@@ -404,7 +404,7 @@ interface Span {
 	readonly rows: Map<string, unknown>;
 	/**
 	 * For a view with relations, the related records its load's rows pointed at, by `name\nid`,
-	 * with false for a join missing from an explicit refresh. A row pointing elsewhere has changed since.
+	 * with false for a join missing from the reply. A row pointing elsewhere has changed since.
 	 */
 	readonly asked: ReadonlyMap<string, boolean>;
 }
@@ -412,7 +412,7 @@ interface Span {
 interface StoredRecord {
 	readonly value: unknown;
 	/** Owner request start, write dispatch, or feed arrival order. */
-	readonly origin: number | Change | ((entry: Entry) => boolean) | undefined;
+	readonly origin: number | WriteOrder | ((entry: Entry) => boolean) | undefined;
 	/** Store sequence of the load or write that produced the value. */
 	readonly seq: number;
 	/** The last change a write or a feed made to the record, kept when a load brings a newer copy. */
@@ -423,9 +423,12 @@ interface StoredRecord {
  * When this store confirmed a change to a record, or its removal: its sequence then, and the
  * time, which orders other tabs' values.
  */
-interface Change {
+interface Change extends WriteOrder {
 	readonly seq: number;
 	readonly at: number;
+}
+
+interface WriteOrder {
 	/** A write dispatched after a refresh may safely supersede the record it read. */
 	readonly madeSeq?: number;
 	readonly after?: number | undefined;
@@ -1003,8 +1006,12 @@ export function createStore(
 		const record = records.get(entity.name)?.get(id);
 		if (record && entry.span!.asked.get(recordKey(entity, id)) === false) {
 			const { origin } = record;
-			if (typeof origin === 'object' && predatesRefresh(origin, confirmedRefresh(entry)))
-				return undefined;
+			if (typeof origin === 'object') {
+				// Two refreshes can share an attempt that began before the second call.
+				const start = Math.max(entry.baseSeq, confirmedRefresh(entry)?.start ?? 0);
+				if ((origin.madeSeq ?? 0) < start) return undefined;
+				if (origin.after !== undefined && origin.after < (entry.requestedAt ?? 0)) return undefined;
+			}
 			if (typeof origin === 'number' && entry.requestedAt !== undefined) {
 				if (origin <= entry.requestedAt) return undefined;
 			} else if (record.seq <= entry.baseSeq || (typeof origin === 'function' && origin(entry))) {
@@ -1652,7 +1659,7 @@ export function createStore(
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
 		order?: number | ((entry: Entry) => boolean),
-		frame?: (entry: Entry) => boolean,
+		origin: StoredRecord['origin'] = typeof order === 'number' ? order : undefined,
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
@@ -1680,16 +1687,7 @@ export function createStore(
 					for (const selector of selectors(key))
 						if (newer(selector)) seq = Math.min(seq, selector.baseSeq);
 				}
-				putRecord(
-					entity,
-					record,
-					seq,
-					entry,
-					later,
-					false,
-					undefined,
-					typeof order === 'number' ? order : frame,
-				);
+				putRecord(entity, record, seq, entry, later, false, undefined, origin);
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
 				kept = true;
@@ -1710,13 +1708,15 @@ export function createStore(
 			let asked = NO_KEYS;
 			if (joins.length > 0) {
 				// Related records join their own entities' shared records; a row keeps its own.
+				// Only a load or a dated peer reply orders an empty join against shared rows.
+				const dated = (startedSeq > 0 && startedSeq === entry.attempt) || typeof order === 'number';
 				const keys = new Map<string, boolean>();
 				for (const row of rows)
 					for (const [name, entity, key] of joins) {
 						if (row[key] != null) {
 							const related = recordKey(entity, row[key]);
 							if (row[name] !== undefined || !keys.has(related))
-								keys.set(related, !refreshing || row[name] !== undefined);
+								keys.set(related, !dated || row[name] !== undefined);
 						}
 						if (row[name] !== undefined) put(entity, row[name]);
 					}
@@ -2612,6 +2612,7 @@ export function createStore(
 								undefined,
 								older,
 								newer,
+								{ madeSeq: operation.madeSeq, after: operation.after },
 							);
 							save(entry);
 							// A write whose own tags reach the read may have changed those records too.

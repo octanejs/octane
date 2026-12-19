@@ -48,7 +48,14 @@ const inbox = view({
 /** The same records with no relation. */
 const texts = view({ name: 'messages.texts', of: Message, order: [['sent', 'asc']], limit: 3 });
 /** Dropped soon after its last reader leaves. */
-const people = view({ name: 'users.all', of: User, order: [['name', 'asc']], limit: 10, keep: 20 });
+const people = view({
+	name: 'users.all',
+	of: User,
+	order: [['name', 'asc']],
+	limit: 10,
+	keep: 20,
+	tags: ['directory'],
+});
 
 const renameUser = write({
 	name: 'users.rename',
@@ -56,6 +63,12 @@ const renameUser = write({
 	output: schema<UserRow>(isUser),
 	patches: User,
 	record: (user) => user,
+});
+const updateDirectory = write({
+	name: 'users.update',
+	input: schema<UserRow>(isUser),
+	output: schema<UserRow>(isUser),
+	invalidates: ['directory'],
 });
 const removeUser = write({
 	name: 'users.remove',
@@ -112,6 +125,10 @@ function chatServer() {
 			const user = { id: input.id, name: input.name.trim() };
 			users.set(user.id, user);
 			return { ...user };
+		}),
+		handle(updateDirectory, (input) => {
+			users.set(input.id, input);
+			return input;
 		}),
 		handle(removeUser, (input) => {
 			log.push(`remove ${input.id}`);
@@ -258,16 +275,17 @@ describe('octane/data views with relations', () => {
 		expect(server.log).toEqual(['messages.inbox 0+24']);
 	});
 
-	it('keeps a missing author local to the refreshed window until a newer record arrives', async () => {
+	it.each(['prefetch', 'refresh'])('keeps a missing author local on %s', async (load) => {
 		const server = chatServer();
 		const store = createDataStore({ transport: server.transport });
 		const list = store.read(inbox, undefined);
 		const other = store.read(inbox, { limit: 5 });
 		try {
-			await other.refresh();
-			await list.refresh();
+			await store.prefetch(inbox, { limit: 5 });
+			if (load === 'refresh') await list.refresh();
 			server.users.delete('u0');
-			await list.refresh();
+			if (load === 'refresh') await list.refresh();
+			else await store.prefetch(inbox, undefined);
 			expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
 			expect(authors(other)?.[0]).toBe('Ada');
 			receive(store, [{ put: User, value: { id: 'u0', name: 'New' } }]);
@@ -277,16 +295,19 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
-	it('keeps an empty join when an earlier write confirms during refresh', async () => {
+	it.each([renameUser, updateDirectory])('keeps a join empty after older $name', async (update) => {
 		const server = chatServer();
 		const edit = holdOneReply(server.transport);
 		const load = holdOneReply(edit.transport);
 		const store = createDataStore({ transport: load.transport });
 		const list = store.read(inbox, undefined);
+		const directory = store.read(people, undefined);
+		const stop = directory.subscribe(() => {});
 		try {
+			await store.prefetch(people, undefined);
 			await list.refresh();
 			edit.hold();
-			const rename = store.write(renameUser, { id: 'u0', name: 'Earlier' });
+			const rename = store.write(update, { id: 'u0', name: 'Earlier' });
 			await edit.answered;
 			server.users.delete('u0');
 			load.hold();
@@ -294,12 +315,16 @@ describe('octane/data views with relations', () => {
 			await load.answered;
 			edit.release();
 			await rename;
+			await vi.waitFor(() =>
+				expect(directory.getSnapshot().value).toContainEqual({ id: 'u0', name: 'Earlier' }),
+			);
 			load.release();
 			await refresh;
 			expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
-			await store.write(renameUser, { id: 'u0', name: 'Later' });
-			expect(authors(list)).toEqual(['Later', 'Brook', 'Later']);
+			await store.write(update, { id: 'u0', name: 'Later' });
+			await vi.waitFor(() => expect(authors(list)).toEqual(['Later', 'Brook', 'Later']));
 		} finally {
+			stop();
 			edit.release();
 			load.release();
 			await store.dispose();
