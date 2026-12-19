@@ -3001,6 +3001,48 @@ describe('octane/data feeds across restarts', () => {
 		},
 	);
 
+	it('restores both reads updated by one shared feed event as fresh', async () => {
+		const storage = memoryStorage();
+		const persist = cache(storage, 'ada');
+		const remote = server(books());
+		const log = history();
+		const owner = createDataOwner({
+			transport: remote.transport,
+			listen: log.listener,
+			persist: () => persist,
+		});
+		const reads = [shelf, unread];
+		const replicas = await Promise.all(
+			reads.map(async (contract) => {
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				const store = createReplica(port2, { persist, contracts: [...reads, bookChanges] });
+				const shown = await value<Book[]>(store, contract);
+				const events = listen(store, bookChanges);
+				stops.push(
+					events.subscribe(() => {}),
+					shown.stop,
+					() => port1.close(),
+				);
+				await vi.waitFor(() => expect(events.getSnapshot().status).toBe('live'));
+				return { store, shown };
+			}),
+		);
+		log.publish({ ...books()[0]!, title: 'New' });
+		for (const { shown } of replicas)
+			await vi.waitFor(() => expect(shown.handle.getSnapshot().value?.[0]?.title).toBe('New'));
+		await Promise.all(replicas.map(({ store }) => store.dispose()));
+		await saved();
+
+		const next = createDataStore({ transport: remote.transport, persist });
+		for (const handle of [next.read(shelf), next.read(unread, undefined)]) {
+			stops.push(handle.subscribe(() => {}, { fetch: false }));
+			await vi.waitFor(() => expect(handle.getSnapshot().value?.[0]?.title).toBe('New'));
+			expect(handle.getSnapshot().stale).toBe(false);
+		}
+		await next.dispose();
+	});
+
 	it('restores stale a saved value that missed an event because it was not in memory', async () => {
 		const storage = memoryStorage();
 		const feedLog = history();

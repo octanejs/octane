@@ -732,7 +732,7 @@ export function createDataOwner(options: {
 	 */
 	const newestSaved = new Map<string, number>();
 	/** The owner clock orders invalidations against saves still queued in other replicas. */
-	const invalidated = new Map<string | null, { at: number; source: WeakRef<OwnerPort> }>();
+	const invalidated = new Map<string | null, { at: number; sources: WeakSet<OwnerPort> }>();
 	const erasing = new Map<string, Erasure>();
 	/** The same for a value no request read, by the clock tabs date it with. */
 	const erased = new Map<string, number>();
@@ -781,7 +781,7 @@ export function createDataOwner(options: {
 			const marked = (tag: string | null) => {
 				const mark = invalidated.get(tag);
 				// The source already checked its queued saves. An edit there can keep its request date.
-				return mark !== undefined && mark.at >= at && mark.source.deref() !== source;
+				return mark !== undefined && mark.at >= at && (!source || !mark.sources.has(source));
 			};
 			if (marked(null) || stored.tags.some(marked))
 				saving = { ...saving, stored: { ...stored, stale: true } };
@@ -882,8 +882,21 @@ export function createDataOwner(options: {
 			save(p, key, saving, null);
 		};
 		if (op === 'invalidated') {
-			const mark = { at: tick(), source: new WeakRef(port) };
-			for (const tag of args[0] as readonly (string | null)[]) invalidated.set(tag, mark);
+			// Replicas can report the same owner event on either side of a save.
+			// Mark it once and remember which replicas applied it.
+			const [tags, event] = args as [readonly (string | null)[], number?];
+			const at = event ?? tick();
+			const changed = tags.filter((tag) => {
+				const previous = invalidated.get(tag);
+				if (previous && previous.at >= at) {
+					if (previous.at === at) previous.sources.add(port);
+					return false;
+				}
+				invalidated.set(tag, { at, sources: new WeakSet([port]) });
+				return true;
+			});
+			if (changed.length) p.invalidated(changed);
+			return;
 		}
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
 		if (op === 'unjournal') journaled.delete(key);
@@ -1414,7 +1427,7 @@ export function createDataOwner(options: {
 						for (const pending of pendingFeeds.values())
 							if (pending.key === key) pending.missed = true;
 					}
-					const after = lastStart;
+					const after = options.persist && 'event' in frame ? tick() : lastStart;
 					for (const [port, member] of current.members)
 						post(port, { t: 'frame', id: member, frame: opened, validated: checked, after });
 				}
@@ -2051,14 +2064,15 @@ export function createReplica(
 			journal: (write) => persistAsk('journal', [write]),
 			unjournal: (id) => persistTell('unjournal', [id]),
 			recover: () => persistAsk('recover', []),
-			invalidated(tags) {
+			invalidated(tags, at) {
 				invalidateSaves(released, tags);
 				// Disposal can disconnect the port or close the local cache in this same turn.
 				if (ending) return;
 				try {
 					if (grant) ownPersistence().invalidated(tags);
-					else if (port && accepted) send({ t: 'persist', id: 0, op: 'invalidated', args: [tags] });
-					else persistTell('invalidated', [tags]);
+					else if (port && accepted)
+						send({ t: 'persist', id: 0, op: 'invalidated', args: [tags, at] });
+					else persistTell('invalidated', [tags, at]);
 				} catch (error) {
 					// A failed send must not skip invalidation of the replica's live reads.
 					reportPendingError(error);

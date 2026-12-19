@@ -217,7 +217,7 @@ export interface Persistence {
 	 */
 	recover(): Promise<Array<Journaled & { order: [number, number]; input?: unknown }>>;
 	/** Values saved before now that hold one of these tags are restored stale. */
-	invalidated(tags: readonly (string | null)[]): void;
+	invalidated(tags: readonly (string | null)[], at?: number): void;
 	/** The cursor a feed last saved, by its key; null when there is none. */
 	cursor(key: string): Promise<string | null>;
 	/** Save a feed's cursor, after every value already marked to save. */
