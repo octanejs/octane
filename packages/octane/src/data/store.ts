@@ -409,7 +409,14 @@ interface Span {
 	readonly asked: ReadonlyMap<string, boolean>;
 }
 
+interface LocalOrder {
+	readonly seq: number;
+	readonly publishedAt: number;
+}
+
 interface StoredRecord {
+	/** The list that published this row can leave memory while a view still holds it. */
+	readonly localOrder: LocalOrder | undefined;
 	readonly value: unknown;
 	/** Owner request start, write dispatch, or feed arrival order. */
 	readonly origin: number | Change | ((entry: Entry) => boolean) | undefined;
@@ -461,8 +468,8 @@ export interface Entry {
 	 * undefined for a value from anywhere else, which `fetchedAt` dates.
 	 */
 	requestedAt: number | undefined;
-	/** Start of the local publication that supplied this base. */
-	publishedAt: number | undefined;
+	/** Local load or publication that supplied this base without an owner request. */
+	localOrder: LocalOrder | undefined;
 	/**
 	 * The millisecond after this store last found the value outdated: a value another tab's request
 	 * started before then, even in the same millisecond, may be outdated too. A load sent since then
@@ -521,7 +528,7 @@ export interface Operation {
 	status: 'pending' | 'uncertain' | 'confirmed';
 	/** Store sequence when the write was made here, then when it was sent, or announced by another tab. */
 	madeSeq: number;
-	/** The last owner request start before a peer write was sent. Older owners supply no proof. */
+	/** Owner order of the write's dispatch, when available. */
 	after?: number;
 	/** Dispatch time for comparison with local publications, which have no owner request. */
 	sentAt: number | undefined;
@@ -1036,16 +1043,25 @@ export function createStore(
 		if (retired) throw new DataRetiredError();
 	}
 
+	function predatesValue(
+		operation: Operation,
+		order: LocalOrder | undefined,
+		origin: StoredRecord['origin'],
+	): boolean {
+		// A joined request can be older than this tab's load.
+		if (typeof origin === 'number' && operation.after !== undefined)
+			return operation.after < origin;
+		return (
+			!!order &&
+			(operation.madeSeq < order.seq ||
+				(operation.sentAt !== undefined && operation.sentAt <= order.publishedAt))
+		);
+	}
+
 	function predatesRead(operation: Operation, entry: Entry): boolean {
 		return (
 			predatesRefresh(operation, confirmedRefresh(entry)) ||
-			(entry.requestedAt !== undefined &&
-				(operation.after !== undefined
-					? operation.after < entry.requestedAt
-					: operation.madeSeq < entry.baseSeq)) ||
-			(entry.publishedAt !== undefined &&
-				(operation.madeSeq < entry.baseSeq ||
-					(operation.sentAt !== undefined && operation.sentAt <= entry.publishedAt)))
+			predatesValue(operation, entry.localOrder, entry.requestedAt)
 		);
 	}
 
@@ -1165,7 +1181,13 @@ export function createStore(
 		const change = source
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
-		table.set(id, { value, seq, change, origin: write ? change : origin });
+		table.set(id, {
+			value,
+			seq,
+			change,
+			origin: write ? change : origin,
+			localOrder: source?.localOrder,
+		});
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
 		const moved = old !== undefined || created;
@@ -1678,6 +1700,7 @@ export function createStore(
 		order?: number | ((entry: Entry) => boolean),
 		frame?: (entry: Entry) => boolean,
 	): boolean {
+		if (entry.localOrder?.seq !== startedSeq) entry.localOrder = undefined;
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
 		const refresh = entry.refresh;
@@ -1810,7 +1833,6 @@ export function createStore(
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
 		entry.fetchedAt = hostDateNow() - age;
 		entry.requestedAt = undefined;
-		entry.publishedAt = undefined;
 		entry.peerSince = 0;
 		entry.baseSeq = startedSeq;
 		if (refresh && startedSeq >= entry.attempt) {
@@ -2189,6 +2211,7 @@ export function createStore(
 						throw error;
 					}
 					if (refresh && requestedAt !== undefined) entry.refresh!.requestedAt = requestedAt;
+					if (requestedAt === undefined) entry.localOrder = { seq: startedSeq, publishedAt: 0 };
 					const kept = adopt(
 						entry,
 						value,
@@ -2479,7 +2502,7 @@ export function createStore(
 			names: new Set(),
 			fetchedAt: 0,
 			requestedAt: undefined,
-			publishedAt: undefined,
+			localOrder: undefined,
 			invalidatedAt: 0,
 			reloadAfter: undefined,
 			peerSince: 0,
@@ -2561,7 +2584,11 @@ export function createStore(
 		// A refresh may already have committed its rows when an older edit settles.
 		// Keep those rows and reload the affected reads to learn which change won.
 		const newer = (entry: Entry) => predatesRead(operation, entry);
-		const conflict = effect && hasNewerCopy(effect.entity, operation.entityId, record, newer);
+		const held = effect && records.get(effect.entity.name)?.get(operation.entityId);
+		const conflict =
+			effect &&
+			((held && predatesValue(operation, held.localOrder, held.origin)) ||
+				hasNewerCopy(effect.entity, operation.entityId, record, newer));
 		if (conflict) {
 			operation.overtaken = true;
 		} else if (effect?.kind === 'remove') {
@@ -3087,8 +3114,8 @@ export function createStore(
 				.then(
 					(parsed) => {
 						if (!current()) return;
+						entry.localOrder = { seq: startedSeq, publishedAt };
 						const kept = adopt(entry, parsed, startedSeq);
-						entry.publishedAt = publishedAt;
 						if (previous && kept) return void invalidateEntry(entry);
 						entry.peerSince = entry.fetchedAt + 1;
 						save(entry);
@@ -3220,11 +3247,10 @@ export function createStore(
 		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame) {
 			if (edited) {
 				// The rest of the value is as old, and as stale, as before, and of the same request.
-				const { stale, publishedAt } = entry;
+				const { stale } = entry;
 				({ requestedAt } = entry);
 				adopt(entry, value, entry.baseSeq, hostDateNow() - entry.fetchedAt, reload);
 				entry.stale = stale;
-				entry.publishedAt = publishedAt;
 			} else {
 				const previous = pendingRefresh(entry);
 				const abort = detach(entry);

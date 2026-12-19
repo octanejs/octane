@@ -217,6 +217,8 @@ type ToReplica =
 			readonly reload: string | null;
 			/** A joined read must check any entity names discovered by its reply. */
 			readonly joined?: boolean;
+			/** Owner order of a write's dispatch, as announced to peers. */
+			readonly after?: number;
 			/**
 			 * When a read's request started, or the owner heard a write's reply: later than every
 			 * request started before it. An owner from an older build leaves it out.
@@ -1254,8 +1256,8 @@ export function createDataOwner(options: {
 		if (payload.kind === 'write') {
 			// Posting to a port can retire the grant, even before the transport starts.
 			const op = payload.operationId!;
-			// A restarted owner may receive a write before any read. Date it after the old reads.
-			const after = lastStart || tick();
+			// Order bundled reads by dispatch even when two writes settle in reverse order.
+			const after = tick();
 			others(from, {
 				t: 'write',
 				op,
@@ -1273,7 +1275,7 @@ export function createDataOwner(options: {
 					if (serving !== grant) return;
 					if (reply.ok) reading.clear();
 					const checked = validated.has(reply);
-					post(from, { t: 'reply', id, reply, at, reload: null, validated: checked });
+					post(from, { t: 'reply', id, reply, at, after, reload: null, validated: checked });
 					if (serving === grant) others(from, { t: 'outcome', op, reply, at, validated: checked });
 				},
 				(error) => {
@@ -2968,6 +2970,10 @@ export function createReplica(
 					if (message.t === 'reply') {
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
 						if (message.joined) invalidatedReads.set(message.reply, message.at!);
+						if (message.after !== undefined && pending?.request.kind === 'write') {
+							const operation = inner.operation(pending.request.operationId!);
+							if (operation) operation.after = message.after;
+						}
 						if (message.validated) trust(message.reply);
 						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
 						// A reader that paused while its reply was in transit still takes peer updates.
