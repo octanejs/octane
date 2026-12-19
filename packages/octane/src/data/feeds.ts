@@ -425,7 +425,7 @@ function applyChanges(
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
 	if (names.size > 0) {
 		invalidateSeeds(names);
-		persisted?.invalidated([...names]);
+		persisted?.invalidated([...names], after);
 	}
 	finish(reload, changed, names, after);
 
