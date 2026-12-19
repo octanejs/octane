@@ -415,7 +415,9 @@ interface StoredRecord {
 	readonly value: unknown;
 	/** Owner request start, write dispatch, or feed arrival order. */
 	readonly origin: number | WriteOrder | ((entry: Entry) => boolean) | undefined;
-	/** Store sequence of the load or write that produced the value. */
+	/** Local order of the newest source that observed this value. */
+	readonly seen: number;
+	/** Store sequence when the load started or the write settled. */
 	readonly seq: number;
 	/** The last change a write or a feed made to the record, kept when a load brings a newer copy. */
 	readonly change: Change | undefined;
@@ -1008,18 +1010,21 @@ export function createStore(
 		const record = records.get(entity.name)?.get(id);
 		const span = entry.span!;
 		if (!record || span.asked.get(recordKey(entity, id)) !== false) return record?.value;
-		const { origin } = record;
-		const write = typeof origin === 'object' ? origin : undefined;
-		let at = typeof origin === 'number' ? origin : write?.after;
-		let start = span.write?.after ?? entry.requestedAt;
-		// Replicas can join a request that started before their own local load.
-		if (at === undefined || start === undefined) {
-			if (typeof origin === 'function' && origin(entry)) return undefined;
-			at = write?.madeSeq ?? record.seq;
-			start = span.write?.madeSeq ?? Math.max(entry.baseSeq, confirmedRefresh(entry)?.start ?? 0);
-		}
+		if (typeof record.origin === 'function' && record.origin(entry)) return undefined;
+		const start =
+			span.write?.madeSeq ?? Math.max(entry.baseSeq, confirmedRefresh(entry)?.start ?? 0);
+		const order = recordOrder(record, start, span.write?.after ?? entry.requestedAt);
 		// A peer's announcement can carry the order of the last read before its write.
-		return at > start || (at === start && write && !span.write) ? record.value : undefined;
+		const later = order > 0 || (order === 0 && typeof record.origin === 'object' && !span.write);
+		return later ? record.value : undefined;
+	}
+
+	/** Replicas can join a request that started before their own local load. */
+	function recordOrder(record: StoredRecord, start: number, at?: number) {
+		const { origin } = record;
+		const date =
+			typeof origin === 'number' ? origin : typeof origin === 'object' ? origin.after : undefined;
+		return date !== undefined && at !== undefined ? date - at : record.seen - start;
 	}
 
 	/** A record as `entry` shows it: the shared copy with every outstanding edit applied. */
@@ -1149,7 +1154,19 @@ export function createStore(
 		const change = source
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
-		table.set(id, { value, seq, change, origin: write ? change : origin });
+		if (write) origin = change;
+		let seen = typeof origin === 'object' ? (origin.madeSeq ?? seq) : seq;
+		// Settling a write still advances seq, even if a later load saw the same record.
+		if (
+			old &&
+			typeof origin === 'object' &&
+			recordOrder(old, seen, origin.after) > 0 &&
+			(sameRow(old.value, value) || sameWireValue(old.value, value))
+		) {
+			origin = old.origin;
+			seen = old.seen;
+		}
+		table.set(id, { value, seq, change, origin, seen });
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
 		const moved = old !== undefined || created;

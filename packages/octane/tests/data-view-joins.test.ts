@@ -396,6 +396,43 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
+	it.each([renameUser, updateDirectory])('keeps a later author on equal $name', async (update) => {
+		const server = chatServer();
+		const edit = holdOneReply(server.transport);
+		const store = createDataStore({ transport: edit.transport });
+		const directory = store.read(people, undefined);
+		const stop = directory.subscribe(() => {});
+		const list = store.read(inbox, undefined);
+		try {
+			await store.prefetch(people, undefined);
+			const user = { id: 'u0', name: 'New' };
+			// A second change makes the bundled directory reply observable when it lands.
+			server.users.set('u2', { id: 'u2', name: 'Cyrus' });
+			edit.hold();
+			const rename = store.write(update, user);
+			await edit.answered;
+			server.users.delete('u0');
+			await store.prefetch(inbox, undefined);
+			server.users.set('u0', user);
+			await store.prefetch(inbox, { limit: 5 });
+			expect(authors(list)).toEqual(['New', 'Brook', 'New']);
+			server.users.delete('u0');
+			await store.prefetch(inbox, { limit: 1 });
+			edit.release();
+			await rename;
+			if (update === updateDirectory)
+				await vi.waitFor(() =>
+					expect(directory.getSnapshot().value).toContainEqual({ id: 'u2', name: 'Cyrus' }),
+				);
+			expect(authors(list)).toEqual(['New', 'Brook', 'New']);
+			expect(authors(store.read(inbox, { limit: 1 }))).toEqual([undefined]);
+		} finally {
+			stop();
+			edit.release();
+			await store.dispose();
+		}
+	});
+
 	it('keeps an empty join when an older feed record validates during refresh', async () => {
 		const server = chatServer();
 		const held = holdOneReply(server.transport);
