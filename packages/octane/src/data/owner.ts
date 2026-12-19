@@ -2383,16 +2383,16 @@ export function createReplica(
 		if (!port || store.retired) return;
 		if (unanswered >= 3) lost();
 		if (!port) return;
+		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 		unanswered++;
 		owed++;
 		try {
 			send({ t: 'ping' });
 		} catch (error) {
 			// A synchronous reply can surface a subscriber error after a successful send.
-			if (!appBound || !unanswered) throw error;
+			if (!unanswered) throw error;
 			return lost();
 		}
-		if (port) beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 	};
 
 	// A tab frozen in the background may have missed a sign-out: it shows nothing it held

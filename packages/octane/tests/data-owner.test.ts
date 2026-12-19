@@ -1108,6 +1108,23 @@ describe('octane/data owner and replicas', () => {
 			},
 		);
 
+		it('keeps checking the owner after a synchronous ping reply surfaces a subscriber error', async () => {
+			const clock = installTestClock();
+			closers.push(() => clock.uninstall());
+			const { resume, store, port, send, messages } = pending();
+			const failure = new Error('subscriber failed');
+			const stop = await resume(store.read(todos), () => {
+				throw failure;
+			});
+			vi.spyOn(port, 'postMessage').mockImplementationOnce(() => send({ t: 'live' }));
+			await expect(clock.advance(5_000)).rejects.toBe(failure);
+			stop();
+			expect(store.retired).toBe(false);
+			messages.length = 0;
+			await clock.advance(5_000);
+			expect(messages).toContainEqual({ t: 'ping' });
+		});
+
 		it('starts queued and later work when a resume subscriber throws', async () => {
 			const { resume, store, port, messages, send } = pending();
 			const list = store.read(todos);
@@ -4816,16 +4833,16 @@ describe('octane/data owners across builds and crashes', () => {
 		return { store, sent, live: () => reply({ data: { t: 'live' } }) };
 	}
 
-	it('reports the loss of an admitted owner when there is no fallback', async () => {
+	it.each(['silence', 'failed ping'])('reports admitted owner loss (%s)', async (loss) => {
 		const clock = installTestClock();
 		closers.push(() => clock.uninstall());
-		const { store, live } = quietTab(false);
+		const { store, live } = quietTab(false, loss === 'failed ping' ? 'ping' : undefined);
 		closers.push(() => void store.dispose());
 		live();
 		const signal = store.retirementSignal;
 		const observed = vi.fn(() => signal.reason?.cause);
 		signal.addEventListener('abort', observed);
-		await clock.advance(20_000);
+		await clock.advance(loss === 'failed ping' ? 5_000 : 20_000);
 		expect(observed).toHaveReturnedWith('owner-lost');
 	});
 
