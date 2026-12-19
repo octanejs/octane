@@ -270,6 +270,29 @@ describe('octane/data store', () => {
 		expect(list.getSnapshot().value!.map((todo) => todo.id)).toEqual([optimistic.id]);
 	});
 
+	it('drops a confirmed draft missing from a newer list', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const store = createDataStore({ transport: held.transport });
+		const list = store.read({ ...todos, fresh: Infinity });
+		try {
+			await list.refresh();
+			held.hold();
+			const add = store.write(addTodo, { title: 'Gone' });
+			await held.answered;
+			server.rows.pop();
+			await list.refresh();
+			expect(list.getSnapshot().value?.[1]?.title).toBe('Gone');
+			held.release();
+			await add;
+			expect(list.getSnapshot().value).toEqual(server.rows);
+			expect(store.dehydrate()).not.toContain('Gone');
+		} finally {
+			held.release();
+			await store.dispose();
+		}
+	});
+
 	it('removes only the rejected edit and keeps newer server data', async () => {
 		const server = createServer();
 		const store = createDataStore({ transport: server.transport });

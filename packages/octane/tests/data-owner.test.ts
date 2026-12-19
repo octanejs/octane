@@ -1815,6 +1815,58 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
+	it.each(['announced', 'late', 'without refresh'])(
+		'keeps a published row after an earlier peer edit (%s)',
+		async (order) => {
+			const announced = order === 'announced';
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const [writer, peer] = tabs(held.transport, 2);
+			const page = peer!.read({ ...todoPages, fresh: Infinity }, undefined);
+			const list = peer!.read({ ...todos, fresh: Infinity });
+			closers.push(page.subscribe(() => {}, { fetch: false }));
+			await page.refresh();
+			held.hold();
+			const edit = writer!.write(renameTodo, { id: 'a', title: 'Earlier' });
+			await held.answered;
+			if (announced)
+				await vi.waitFor(() => expect(page.getSnapshot().value?.[0]?.title).toBe('Earlier'));
+			server.rows[0]!.title = 'Newer';
+			const refresh = order === 'without refresh' ? undefined : list.refresh();
+			await peer!.publish(todos, undefined, [{ ...server.rows[0]! }]);
+			await refresh;
+			if (announced) expect(list.getSnapshot().value?.[0]?.title).toBe('Earlier');
+			held.release();
+			await edit;
+			// A round trip delivers the outcome without selecting the shared row again.
+			await peer!.read({ ...firstTodo, entities: undefined }).refresh();
+			expect(list.getSnapshot().value).toEqual(server.rows);
+			expect(page.getSnapshot().value).toEqual(server.rows);
+		},
+	);
+
+	it('keeps a newer prefetch when a peer write returns an earlier list', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [writer, peer] = tabs(held.transport, 2);
+		const list = { ...todos, tags: ['list'], fresh: Infinity };
+		await Promise.all([writer!.prefetch(list, undefined), peer!.prefetch(list, undefined)]);
+		const stop = writer!.read(list).subscribe(() => {});
+		held.hold();
+		const edit = writer!.write(setAllDone, { done: false });
+		await held.answered;
+		stop();
+		server.rows[0]!.done = true;
+		peer!.invalidate(['list']);
+		await peer!.prefetch(list, undefined);
+		expect(peer!.read(list).getSnapshot().value).toEqual(server.rows);
+		held.release();
+		await edit;
+		await peer!.read({ ...firstTodo, entities: undefined }).refresh();
+		await peer!.prefetch(list, undefined);
+		expect(peer!.read(list).getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+	});
+
 	it('takes a later peer edit after a publication replaces a refresh', async () => {
 		const server = createServer();
 		const held = holdOneReply(server.transport);

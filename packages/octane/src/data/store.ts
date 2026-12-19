@@ -461,6 +461,8 @@ export interface Entry {
 	 * undefined for a value from anywhere else, which `fetchedAt` dates.
 	 */
 	requestedAt: number | undefined;
+	/** Start of the local publication that supplied this base. */
+	publishedAt: number | undefined;
 	/**
 	 * The millisecond after this store last found the value outdated: a value another tab's request
 	 * started before then, even in the same millisecond, may be outdated too. A load sent since then
@@ -521,6 +523,8 @@ export interface Operation {
 	madeSeq: number;
 	/** The last owner request start before a peer write was sent. Older owners supply no proof. */
 	after?: number;
+	/** Dispatch time for comparison with local publications, which have no owner request. */
+	sentAt: number | undefined;
 	/** At confirmation a refreshed read already held a newer copy. */
 	overtaken?: boolean;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
@@ -1032,10 +1036,26 @@ export function createStore(
 		if (retired) throw new DataRetiredError();
 	}
 
+	function predatesRead(operation: Operation, entry: Entry): boolean {
+		return (
+			predatesRefresh(operation, confirmedRefresh(entry)) ||
+			(entry.publishedAt !== undefined &&
+				(operation.madeSeq < entry.baseSeq ||
+					(operation.sentAt !== undefined && operation.sentAt <= entry.publishedAt)))
+		);
+	}
+
 	function shows(operation: Operation, entry: Entry): boolean {
 		if (operation.status !== 'confirmed') return true;
 		if (entry.baseSeq >= operation.settledSeq) return false;
-		if (operation.overtaken && predatesRefresh(operation, confirmedRefresh(entry))) return false;
+		// A conflicting row is shared by every view, even one loaded before the edit.
+		if (operation.overtaken && entry.span) return false;
+		// A list can omit a created row without selecting its ID.
+		if (
+			(operation.overtaken || operation.write.effect?.kind === 'create') &&
+			predatesRead(operation, entry)
+		)
+			return false;
 		if (!entry.span) return true;
 		// A view reads the shared record, which may postdate the view's own load.
 		const record = records.get(operation.write.effect!.entity.name)?.get(operation.entityId);
@@ -1786,6 +1806,7 @@ export function createStore(
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
 		entry.fetchedAt = hostDateNow() - age;
 		entry.requestedAt = undefined;
+		entry.publishedAt = undefined;
 		entry.peerSince = 0;
 		entry.baseSeq = startedSeq;
 		if (refresh && startedSeq >= entry.attempt) {
@@ -2454,6 +2475,7 @@ export function createStore(
 			names: new Set(),
 			fetchedAt: 0,
 			requestedAt: undefined,
+			publishedAt: undefined,
 			invalidatedAt: 0,
 			reloadAfter: undefined,
 			peerSince: 0,
@@ -2514,12 +2536,7 @@ export function createStore(
 	}
 
 	/** A confirmed write refreshes the reads it returned and marks the rest it affects stale. */
-	function confirm(
-		operation: Operation,
-		reply?: DataReply & { ok: true },
-		output?: unknown,
-		dispatchedAt = sequence,
-	): void {
+	function confirm(operation: Operation, reply?: DataReply & { ok: true }, output?: unknown): void {
 		const { write } = operation;
 		if (write.effect?.kind === 'create' && write.serverId) {
 			if (output === undefined) {
@@ -2539,7 +2556,7 @@ export function createStore(
 		const record = effect && write.record && output !== undefined ? write.record(output) : null;
 		// A refresh may already have committed its rows when an older edit settles.
 		// Keep those rows and reload the affected reads to learn which change won.
-		const newer = (entry: Entry) => predatesRefresh(operation, confirmedRefresh(entry));
+		const newer = (entry: Entry) => predatesRead(operation, entry);
 		const conflict = effect && hasNewerCopy(effect.entity, operation.entityId, record, newer);
 		if (conflict) {
 			operation.overtaken = true;
@@ -2560,7 +2577,9 @@ export function createStore(
 			// gives no ordering between them, so reload rather than publishing an older value.
 			// Another tab may have sent its write before this refresh but announced it during the load.
 			const overtaken =
-				attemptOf(entry) > dispatchedAt ||
+				attemptOf(entry) > operation.madeSeq ||
+				(operation.after !== undefined && operation.after < (entry.requestedAt ?? 0)) ||
+				newer(entry) ||
 				(entry.refresh && Math.max(entry.refresh.finish, entry.refresh.start) > operation.madeSeq);
 			if (
 				// A write may have read this value before refresh() was called in another tab.
@@ -2793,6 +2812,7 @@ export function createStore(
 			gate: null,
 			status,
 			madeSeq,
+			sentAt: undefined,
 			settledSeq: 0,
 		};
 	}
@@ -2829,9 +2849,8 @@ export function createStore(
 			? persisted!.journal({ id, name: write.name, raw: operation.raw })
 			: null;
 
-		let dispatchedAt = 0;
 		const deliver = () => {
-			dispatchedAt = operation.madeSeq = sequence;
+			operation.madeSeq = sequence;
 			const own = tagsFor(write.invalidates, operation.input);
 			const tags = writeTags(write, own);
 			const refresh: { name: string; input: unknown }[] = [];
@@ -2884,11 +2903,11 @@ export function createStore(
 							: reply.value;
 				} catch (error) {
 					// The server applied the write; only its reply is unreadable.
-					if (!retired) confirm(operation, reply, undefined, dispatchedAt);
+					if (!retired) confirm(operation, reply);
 					throw error;
 				}
 				if (retired) throw new DataRetiredError(id);
-				confirm(operation, reply, output, dispatchedAt);
+				confirm(operation, reply, output);
 				if (write.serverId || settlesLocally(write)) touchEdit(operation);
 				return output;
 			},
@@ -3055,6 +3074,7 @@ export function createStore(
 			entry.peerSince = hostDateNow() + 1;
 			// A replacement takes the same shared-record checks as a refresh reply.
 			const startedSeq = previous ? attempt : ++sequence;
+			const publishedAt = frameTime();
 			const current = () => !retired && entry.attempt === attempt;
 			let refused = false;
 			let reason: unknown;
@@ -3065,6 +3085,7 @@ export function createStore(
 					(parsed) => {
 						if (!current()) return;
 						const kept = adopt(entry, parsed, startedSeq);
+						entry.publishedAt = publishedAt;
 						if (previous && kept) return void invalidateEntry(entry);
 						entry.peerSince = entry.fetchedAt + 1;
 						save(entry);
@@ -3090,7 +3111,7 @@ export function createStore(
 					}
 				});
 			if (previous) {
-				previous.order.publishedAt = frameTime();
+				previous.order.publishedAt = publishedAt;
 				previous.replace(waitForRefresh(entry, done, previous));
 			}
 			fly(entry, done);

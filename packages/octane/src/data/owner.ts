@@ -274,6 +274,7 @@ type ToReplica =
 			readonly name: string;
 			readonly raw: unknown;
 			readonly after?: number;
+			readonly sentAt?: number;
 	  }
 	/** How a write another replica sent ended: its reply, or uncertain. */
 	| {
@@ -1255,7 +1256,14 @@ export function createDataOwner(options: {
 			const op = payload.operationId!;
 			// A restarted owner may receive a write before any read. Date it after the old reads.
 			const after = lastStart || tick();
-			others(from, { t: 'write', op, name: payload.name, raw: payload.input, after });
+			others(from, {
+				t: 'write',
+				op,
+				name: payload.name,
+				raw: payload.input,
+				after,
+				sentAt: frameTime(),
+			});
 			if (serving !== grant) return;
 			transport(payload, new AbortController().signal).then(
 				async (raw) => {
@@ -2618,7 +2626,7 @@ export function createReplica(
 
 	/** Show another replica's write, once its input validates here. */
 	async function follow(
-		{ op, name, raw, after }: Extract<ToReplica, { t: 'write' }>,
+		{ op, name, raw, after, sentAt }: Extract<ToReplica, { t: 'write' }>,
 		madeSeq: number,
 	) {
 		const write = byName.get(name);
@@ -2628,6 +2636,7 @@ export function createReplica(
 		followed.add(op);
 		const operation = inner.operationFor(op, write, input, raw, 'pending', madeSeq);
 		if (after !== undefined) operation.after = after;
+		operation.sentAt = sentAt;
 		inner.follow(operation);
 	}
 	/** Followed writes in order, so an outcome never overtakes its write. */
