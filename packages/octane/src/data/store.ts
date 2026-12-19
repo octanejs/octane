@@ -415,7 +415,7 @@ interface StoredRecord {
 	readonly value: unknown;
 	/** Owner request start, write dispatch, or feed arrival order. */
 	origin: number | WriteOrder | ((entry: Entry) => boolean) | undefined;
-	/** Local order of the newest source that observed this value. */
+	/** Local order of the newest source that saw the record present. */
 	seen: number;
 	/** Store sequence when the load started or the write settled. */
 	readonly seq: number;
@@ -1145,24 +1145,31 @@ export function createStore(
 		created = false,
 		write?: Operation,
 		origin?: StoredRecord['origin'],
-	): void {
+	): unknown {
 		let table = records.get(entity.name);
 		if (!table) records.set(entity.name, (table = new Map()));
 		const id = entity.id(value);
 		const old = table.get(id);
-		if (old && old.seq > seq) return;
+		if (old && old.seq > seq) return value;
 		const change = source
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
 		if (write) origin = change;
 		let seen = typeof origin === 'object' ? (origin.madeSeq ?? seq) : seq;
-		// Settling a write still advances seq, even if a later load saw the same record.
-		if (
-			old &&
-			write &&
-			recordOrder(old, seen, write.after) > 0 &&
-			(sameRow(old.value, value) || sameWireValue(old.value, value))
-		) {
+		// A write settling now may predate the read that filled a missing join.
+		// Keep that evidence of presence. If the values disagree, recheck the
+		// affected reads: dispatch alone cannot say when the server made the edit.
+		if (old && typeof origin === 'object' && recordOrder(old, seen, origin.after) > 0) {
+			const key = recordKey(entity, id);
+			for (const entry of selectors(key, joining)) {
+				if (entry.span!.asked.get(key) !== false || relatedRecord(entry, entity, id) === undefined)
+					continue;
+				if (!sameRow(old.value, value) && !sameWireValue(old.value, value)) {
+					value = old.value;
+					reach(entity.name, id, reload);
+				}
+				break;
+			}
 			origin = old.origin;
 			seen = old.seen;
 		}
@@ -1180,6 +1187,7 @@ export function createStore(
 				reload.add(entry);
 			}
 		}
+		return value;
 	}
 
 	/** Delete a record from the shared table and from every view's index. */
@@ -1194,11 +1202,11 @@ export function createStore(
 	 * Have the next commit reach every read that can show a record: its holders, its entity's
 	 * views, and the views with a row that points at it.
 	 */
-	function reach(name: string, id: string): void {
+	function reach(name: string, id: string, reads = reached): void {
 		const key = `${name}\n${id}`;
-		for (const entry of selectors(key)) reached.add(entry);
-		for (const entry of selectors(key, joining)) reached.add(entry);
-		for (const entry of viewEntries(name)) reached.add(entry);
+		for (const entry of selectors(key)) reads.add(entry);
+		for (const entry of selectors(key, joining)) reads.add(entry);
+		for (const entry of viewEntries(name)) reads.add(entry);
 	}
 
 	/** Save again the views holding a row that points at a record whose confirmed copy changed. */
@@ -1697,9 +1705,8 @@ export function createStore(
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
-			const observation = held ? recordOrder(held, seen, at) : 0;
 			const laterCopy =
-				(held && (held.seq > startedSeq || observation > 0)) ||
+				(held && refreshing && held.seq > startedSeq) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			if (!laterCopy && (!change || !predates(change, key))) {
 				let seq = startedSeq;
@@ -1709,13 +1716,17 @@ export function createStore(
 					for (const selector of selectors(key))
 						if (newer(selector)) seq = Math.min(seq, selector.baseSeq);
 				}
-				putRecord(entity, record, seq, entry, later, false, undefined, origin);
+				const shared = putRecord(entity, record, seq, entry, later, false, undefined, origin);
+				if (shared !== record) {
+					kept = true;
+					return shared;
+				}
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
 				kept = true;
 				if (uncertain(held)) retry = true;
 				return held.value;
-			} else if (observation < 0) {
+			} else if (recordOrder(held, seen, at) < 0) {
 				// A later read confirmed the settled value. Its joins may now show it.
 				held.origin = origin;
 				held.seen = seen;
@@ -1772,11 +1783,7 @@ export function createStore(
 			// An older copy inside this span that the server left out has changed since.
 			for (const [id, record] of records.get(of.name) ?? []) {
 				if (loaded.has(id) || !inSpan(entry, record.value)) continue;
-				if (
-					record.seq >= startedSeq ||
-					recordOrder(record, seen, at) > 0 ||
-					(newer && hasNewerCopy(of, id, record.value, newer))
-				) {
+				if (record.seq >= startedSeq || (newer && hasNewerCopy(of, id, record.value, newer))) {
 					if (uncertain(record) && (entry.span.start === 0 || entry.span.first !== null))
 						retry = true;
 					continue;
@@ -2584,7 +2591,7 @@ export function createStore(
 			local = true;
 		}
 		const refreshed = new Set<Entry>();
-		const pending: Promise<() => Entry | undefined>[] = [];
+		const pending: Promise<(rechecks: Set<Entry>) => Entry | undefined>[] = [];
 		for (const item of reply?.refreshed ?? []) {
 			const entry = wireEntry(entryKey(item.name, item.input));
 			if (!entry) continue;
@@ -2621,7 +2628,7 @@ export function createStore(
 				Promise.resolve()
 					.then(() => (ownerValidated(reply) ? item.value : parse(entry.read.output, item.value)))
 					.then(
-						(value) => () => {
+						(value) => (rechecks: Set<Entry>) => {
 							if (!current()) return undefined;
 							if (overtaken) {
 								// The feed can echo this write before its reply arrives.
@@ -2639,7 +2646,7 @@ export function createStore(
 								value,
 								startedSeq,
 								0,
-								undefined,
+								rechecks,
 								undefined,
 								undefined,
 								older,
@@ -2648,7 +2655,7 @@ export function createStore(
 							);
 							save(entry);
 							// A write whose own tags reach the read may have changed those records too.
-							if (kept && affects(entry, own)) {
+							if (kept && !rechecks.has(entry) && affects(entry, own)) {
 								if (entry.span) entry.span.omitted = true;
 								else invalidateEntry(entry);
 							}
@@ -2664,7 +2671,9 @@ export function createStore(
 		// One reply is one server transaction: adopt every value, then notify.
 		if (pending.length > 0) {
 			void Promise.all(pending).then((commits) => {
-				const adopted = commits.map((adopt) => adopt());
+				const rechecks = new Set<Entry>();
+				const adopted = commits.map((adopt) => adopt(rechecks));
+				reloadAll(rechecks, reply && requestTimes.get(reply));
 				commitReached(adopted.filter((entry): entry is Entry => entry !== undefined));
 			});
 		}

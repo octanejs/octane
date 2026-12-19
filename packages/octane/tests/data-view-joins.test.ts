@@ -398,9 +398,10 @@ describe('octane/data views with relations', () => {
 
 	it.each([
 		[renameUser, 'New'],
+		[renameUser, 'Old'],
 		[updateDirectory, 'New'],
 		[updateDirectory, 'Old'],
-	] as const)('keeps later authors after $0.name returns $1', async (update, name) => {
+	] as const)('keeps later authors after write %# returns $1', async (update, name) => {
 		const server = chatServer();
 		const edit = holdOneReply(server.transport);
 		const store = createDataStore({ transport: edit.transport });
@@ -419,7 +420,8 @@ describe('octane/data views with relations', () => {
 			await store.prefetch(inbox, undefined);
 			server.users.set('u0', user);
 			await store.prefetch(inbox, { limit: 5 });
-			expect(authors(list)).toEqual(['New', 'Brook', 'New']);
+			const pending = update === renameUser ? name : user.name;
+			expect(authors(list)).toEqual([pending, 'Brook', pending]);
 			if (name === user.name) {
 				server.users.delete('u0');
 				await store.prefetch(inbox, { limit: 1 });
