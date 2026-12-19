@@ -1019,11 +1019,14 @@ export function createStore(
 		return later ? record.value : undefined;
 	}
 
+	function ownerOrder(origin: StoredRecord['origin']) {
+		if (typeof origin === 'object') return origin.after;
+		return typeof origin === 'number' ? origin : undefined;
+	}
+
 	/** Replicas can join a request that started before their own local load. */
 	function recordOrder(record: StoredRecord, start: number, at?: number) {
-		const { origin } = record;
-		const date =
-			typeof origin === 'number' ? origin : typeof origin === 'object' ? origin.after : undefined;
+		const date = ownerOrder(record.origin);
 		return date !== undefined && at !== undefined ? date - at : record.seen - start;
 	}
 
@@ -1156,22 +1159,19 @@ export function createStore(
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
 		if (write) origin = change;
 		let seen = typeof origin === 'object' ? (origin.madeSeq ?? seq) : seq;
-		// A write settling now may predate the read that filled a missing join.
-		// Keep that evidence of presence. If the values disagree, recheck the
-		// affected reads: dispatch alone cannot say when the server made the edit.
-		if (old && typeof origin === 'object' && recordOrder(old, seen, origin.after) > 0) {
-			const key = recordKey(entity, id);
-			for (const entry of selectors(key, joining)) {
-				if (entry.span!.asked.get(key) !== false || relatedRecord(entry, entity, id) === undefined)
-					continue;
-				if (!sameRow(old.value, value) && !sameWireValue(old.value, value)) {
+		// Settlement and observation can arrive in opposite orders. An identical
+		// copy retains its newest observation, even before a joined window arrives.
+		if (old && recordOrder(old, seen, ownerOrder(origin)) > 0) {
+			const same = sameRow(old.value, value) || sameWireValue(old.value, value);
+			if (same || joining.has(recordKey(entity, id))) {
+				if (!same) {
+					// Only the server can order an edit against a concurrent read.
+					if (typeof origin === 'object') reach(entity.name, id, reload);
 					value = old.value;
-					reach(entity.name, id, reload);
 				}
-				break;
+				origin = old.origin;
+				seen = old.seen;
 			}
-			origin = old.origin;
-			seen = old.seen;
 		}
 		table.set(id, { value, seq, change, origin, seen });
 		reach(entity.name, id);
@@ -1690,7 +1690,7 @@ export function createStore(
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const write = typeof origin === 'object' ? origin : undefined;
 		const seen = write?.madeSeq ?? startedSeq;
-		const at = typeof origin === 'number' ? origin : write?.after;
+		const at = ownerOrder(origin);
 		const later = reload ?? new Set();
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && startedSeq === entry.attempt;
@@ -1706,7 +1706,7 @@ export function createStore(
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
 			const laterCopy =
-				(held && refreshing && held.seq > startedSeq) ||
+				(held && held.seq > startedSeq) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			if (!laterCopy && (!change || !predates(change, key))) {
 				let seq = startedSeq;
@@ -1722,7 +1722,7 @@ export function createStore(
 					return shared;
 				}
 			} else if (!held) omitted = true;
-			else if (!sameWireValue(held.value, record)) {
+			else if (!sameRow(held.value, record) && !sameWireValue(held.value, record)) {
 				kept = true;
 				if (uncertain(held)) retry = true;
 				return held.value;

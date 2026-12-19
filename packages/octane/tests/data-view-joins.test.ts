@@ -442,28 +442,68 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
-	it('shows an author confirmed by a refresh after an earlier edit settles', async () => {
+	it.each([renameUser, updateDirectory])(
+		'keeps an author confirmed after $name',
+		async (update) => {
+			const server = chatServer();
+			const edit = holdOneReply(server.transport);
+			const load = holdOneReply(edit.transport);
+			const store = createDataStore({ transport: load.transport });
+			const directory = store.read(people, undefined);
+			const stop = directory.subscribe(() => {});
+			const stopOther = store.read(inbox, { limit: 5 }).subscribe(() => {});
+			const user = { id: 'u0', name: 'New' };
+			try {
+				await store.prefetch(people, undefined);
+				await store.prefetch(inbox, { limit: 5 });
+				edit.hold();
+				const rename = store.write(update, user);
+				await edit.answered;
+				server.users.delete('u0');
+				await store.prefetch(inbox, undefined);
+				server.users.set('u0', user);
+				load.hold();
+				const fresh =
+					update === renameUser ? directory.refresh() : store.prefetch(inbox, { limit: 5 });
+				await load.answered;
+				edit.release();
+				await rename;
+				await vi.waitFor(() => expect(directory.getSnapshot().value).toContainEqual(user));
+				load.release();
+				await fresh;
+				expect(authors(store.read(inbox, undefined))).toEqual(['New', 'Brook', 'New']);
+			} finally {
+				stopOther();
+				stop();
+				edit.release();
+				load.release();
+				await store.dispose();
+			}
+		},
+	);
+
+	it('keeps the newer author when a missing join is still loading', async () => {
 		const server = chatServer();
 		const edit = holdOneReply(server.transport);
 		const load = holdOneReply(edit.transport);
 		const store = createDataStore({ transport: load.transport });
-		const user = { id: 'u0', name: 'New' };
+		const list = store.read(inbox, undefined);
 		try {
-			await store.prefetch(people, undefined);
+			await store.prefetch(inbox, undefined);
 			edit.hold();
-			const rename = store.write(renameUser, user);
+			const rename = store.write(renameUser, { id: 'u0', name: 'Old' });
 			await edit.answered;
 			server.users.delete('u0');
-			await store.prefetch(inbox, undefined);
-			server.users.set('u0', user);
 			load.hold();
-			const fresh = store.read(people, undefined).refresh();
+			const fresh = list.refresh();
 			await load.answered;
+			server.users.set('u0', { id: 'u0', name: 'New' });
+			await store.prefetch(people, undefined);
 			edit.release();
 			await rename;
 			load.release();
 			await fresh;
-			expect(authors(store.read(inbox, undefined))).toEqual(['New', 'Brook', 'New']);
+			expect(authors(list)).toEqual(['New', 'Brook', 'New']);
 		} finally {
 			edit.release();
 			load.release();
@@ -564,6 +604,31 @@ describe('octane/data views with relations', () => {
 			}
 		},
 	);
+
+	it('keeps a confirmed author when a replica joins an older directory request', async () => {
+		const server = chatServer();
+		const load = holdOneReply(server.transport);
+		const { first, second, dispose } = chatReplicas(load.transport);
+		const list = second.read(inbox, undefined);
+		try {
+			load.hold();
+			const earlier = first.prefetch(people, undefined);
+			await load.answered;
+			server.users.delete('u0');
+			await second.prefetch(inbox, undefined);
+			server.users.set('u0', { id: 'u0', name: 'Ada' });
+			await second.prefetch(inbox, { limit: 5 });
+			expect(authors(list)).toEqual(['Ada', 'Brook', 'Ada']);
+			const joined = second.prefetch(people, undefined);
+			await second.prefetch(texts, undefined);
+			load.release();
+			await Promise.all([earlier, joined]);
+			expect(authors(list)).toEqual(['Ada', 'Brook', 'Ada']);
+		} finally {
+			load.release();
+			await dispose();
+		}
+	});
 
 	it('shows a later edit even when its writer joins the shared inbox request last', async () => {
 		const server = chatServer();
