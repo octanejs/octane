@@ -3032,7 +3032,7 @@ describe('octane/data feeds across restarts', () => {
 		},
 	);
 
-	it('restores both reads updated by one shared feed event as fresh', async () => {
+	it('restores both reads as fresh when one replica applies shared events later', async () => {
 		const storage = memoryStorage();
 		const persist = cache(storage, 'ada');
 		const remote = server(books());
@@ -3059,7 +3059,17 @@ describe('octane/data feeds across restarts', () => {
 				return { store, shown };
 			}),
 		);
-		log.publish({ ...books()[0]!, title: 'New' });
+		const validate = Promise.withResolvers<{ value: Book }>();
+		vi.spyOn(bookChanges.event['~standard'], 'validate').mockReturnValueOnce(validate.promise);
+		const first = { ...books()[0]!, title: 'First' };
+		log.publish(first);
+		log.publish({ ...first, title: 'New' });
+		await vi.waitFor(() =>
+			expect(
+				replicas.some(({ shown }) => shown.handle.getSnapshot().value?.[0]?.title === 'New'),
+			).toBe(true),
+		);
+		validate.resolve({ value: first });
 		for (const { shown } of replicas)
 			await vi.waitFor(() => expect(shown.handle.getSnapshot().value?.[0]?.title).toBe('New'));
 		await Promise.all(replicas.map(({ store }) => store.dispose()));

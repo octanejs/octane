@@ -326,6 +326,7 @@ interface Asking {
 interface OwnerMark {
 	at: number;
 	previous: number;
+	earlier: number;
 	late: number;
 	sources: WeakMap<OwnerPort, { applied: number; missed: number }>;
 }
@@ -898,24 +899,28 @@ export function createDataOwner(options: {
 				const mark: OwnerMark = invalidated.get(tag) ?? {
 					at: -Infinity,
 					previous: -Infinity,
+					earlier: -Infinity,
 					late: -Infinity,
 					sources: new WeakMap(),
 				};
 				// A newer partial edit does not prove any replica saw this late event.
-				if (at < mark.at) {
+				if (at < mark.at && at !== mark.previous) {
 					mark.late = Math.max(mark.late, at);
 					return true;
 				}
 				const newer = at > mark.at;
 				if (newer) {
+					mark.earlier = mark.previous;
 					mark.previous = mark.at;
 					mark.at = at;
 					invalidated.set(tag, mark);
 				}
 				// A partial edit here cannot supersede a peer change this port missed.
 				const seen = mark.sources.get(port);
-				if (seen?.applied !== at) {
-					const missed = seen?.applied === mark.previous ? seen.missed : mark.previous;
+				if (!seen || seen.applied < at) {
+					// A slower replica can still be acknowledging the preceding shared event.
+					const previous = at === mark.at ? mark.previous : mark.earlier;
+					const missed = seen?.applied === previous ? seen.missed : previous;
 					mark.sources.set(port, { applied: at, missed });
 				}
 				return newer;
