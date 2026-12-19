@@ -1039,6 +1039,10 @@ export function createStore(
 	function predatesRead(operation: Operation, entry: Entry): boolean {
 		return (
 			predatesRefresh(operation, confirmedRefresh(entry)) ||
+			(entry.requestedAt !== undefined &&
+				(operation.after !== undefined
+					? operation.after < entry.requestedAt
+					: operation.madeSeq < entry.baseSeq)) ||
 			(entry.publishedAt !== undefined &&
 				(operation.madeSeq < entry.baseSeq ||
 					(operation.sentAt !== undefined && operation.sentAt <= entry.publishedAt)))
@@ -2578,7 +2582,6 @@ export function createStore(
 			// Another tab may have sent its write before this refresh but announced it during the load.
 			const overtaken =
 				attemptOf(entry) > operation.madeSeq ||
-				(operation.after !== undefined && operation.after < (entry.requestedAt ?? 0)) ||
 				newer(entry) ||
 				(entry.refresh && Math.max(entry.refresh.finish, entry.refresh.start) > operation.madeSeq);
 			if (
@@ -3217,10 +3220,11 @@ export function createStore(
 		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame) {
 			if (edited) {
 				// The rest of the value is as old, and as stale, as before, and of the same request.
-				const { stale } = entry;
+				const { stale, publishedAt } = entry;
 				({ requestedAt } = entry);
 				adopt(entry, value, entry.baseSeq, hostDateNow() - entry.fetchedAt, reload);
 				entry.stale = stale;
+				entry.publishedAt = publishedAt;
 			} else {
 				const previous = pendingRefresh(entry);
 				const abort = detach(entry);

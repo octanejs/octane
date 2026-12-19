@@ -1815,11 +1815,12 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
-	it.each(['announced', 'late', 'without refresh'])(
+	it.each(['announced', 'late', 'without refresh', 'partial edit'])(
 		'keeps a published row after an earlier peer edit (%s)',
 		async (order) => {
 			const announced = order === 'announced';
 			const server = createServer();
+			if (order === 'partial edit') server.rows.push({ id: 'b', title: 'Waves', done: false });
 			const held = holdOneReply(server.transport);
 			const [writer, peer] = tabs(held.transport, 2);
 			const page = peer!.read({ ...todoPages, fresh: Infinity }, undefined);
@@ -1833,8 +1834,12 @@ describe('octane/data owner and replicas', () => {
 				await vi.waitFor(() => expect(page.getSnapshot().value?.[0]?.title).toBe('Earlier'));
 			server.rows[0]!.title = 'Newer';
 			const refresh = order === 'without refresh' ? undefined : list.refresh();
-			await peer!.publish(todos, undefined, [{ ...server.rows[0]! }]);
+			await peer!.publish(todos, undefined, structuredClone(server.rows));
 			await refresh;
+			if (order === 'partial edit') {
+				server.rows[1]!.done = true;
+				receive(peer!, [{ put: Todo, value: { ...server.rows[1]! } }]);
+			}
 			if (announced) expect(list.getSnapshot().value?.[0]?.title).toBe('Earlier');
 			held.release();
 			await edit;
@@ -1845,27 +1850,49 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
-	it('keeps a newer prefetch when a peer write returns an earlier list', async () => {
-		const server = createServer();
-		const held = holdOneReply(server.transport);
-		const [writer, peer] = tabs(held.transport, 2);
-		const list = { ...todos, tags: ['list'], fresh: Infinity };
-		await Promise.all([writer!.prefetch(list, undefined), peer!.prefetch(list, undefined)]);
-		const stop = writer!.read(list).subscribe(() => {});
-		held.hold();
-		const edit = writer!.write(setAllDone, { done: false });
-		await held.answered;
-		stop();
-		server.rows[0]!.done = true;
-		peer!.invalidate(['list']);
-		await peer!.prefetch(list, undefined);
-		expect(peer!.read(list).getSnapshot().value).toEqual(server.rows);
-		held.release();
-		await edit;
-		await peer!.read({ ...firstTodo, entities: undefined }).refresh();
-		await peer!.prefetch(list, undefined);
-		expect(peer!.read(list).getSnapshot()).toMatchObject({ value: server.rows, stale: false });
-	});
+	it.each(['list', 'list and record'])(
+		'keeps a newer prefetch when a peer write returns an earlier %s',
+		async (result) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const [writer, peer] = tabs(held.transport, 2);
+			const list = { ...todos, tags: ['list'], fresh: Infinity };
+			await Promise.all([writer!.prefetch(list, undefined), peer!.prefetch(list, undefined)]);
+			const page =
+				result === 'list and record'
+					? peer!.read({ ...todoPages, fresh: Infinity }, undefined)
+					: undefined;
+			const writerPage = page && writer!.read({ ...todoPages, fresh: Infinity }, undefined);
+			if (page) await Promise.all([page.refresh(), writerPage!.refresh()]);
+			const stop = writer!.read(list).subscribe(() => {});
+			held.hold();
+			const edit = page
+				? writer!.write(renameTodo, { id: 'a', title: 'Earlier' })
+				: writer!.write(setAllDone, { done: false });
+			await held.answered;
+			stop();
+			if (page) server.rows[0]!.title = 'Newer';
+			else server.rows[0]!.done = true;
+			peer!.invalidate(['list']);
+			await peer!.prefetch(list, undefined);
+			if (page) await vi.waitFor(() => expect(writer!.dehydrate()).toContain('Newer'));
+			else expect(peer!.read(list).getSnapshot().value).toEqual(server.rows);
+			held.release();
+			await edit;
+			await peer!.read({ ...firstTodo, entities: undefined }).refresh();
+			if (page) {
+				expect(page.getSnapshot().value).toEqual(server.rows);
+				expect(writerPage!.getSnapshot().value).toEqual(server.rows);
+			}
+			await peer!.prefetch(list, undefined);
+			expect(peer!.read(list).getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			if (page) {
+				await writer!.write(renameTodo, { id: 'a', title: 'Later' });
+				await peer!.read({ ...firstTodo, entities: undefined }).refresh();
+				expect(page.getSnapshot().value).toEqual(server.rows);
+			}
+		},
+	);
 
 	it('takes a later peer edit after a publication replaces a refresh', async () => {
 		const server = createServer();
