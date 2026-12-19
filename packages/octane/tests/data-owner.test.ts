@@ -5621,6 +5621,9 @@ describe('octane/data in a SharedWorker', () => {
 					constructor() {
 						channels.push(this);
 					}
+					close() {
+						this.onmessage = null;
+					}
 					postMessage(data: number) {
 						if (delivered)
 							for (const channel of channels) if (channel !== this) channel.onmessage?.({ data });
@@ -6217,6 +6220,9 @@ describe('octane/data in a SharedWorker', () => {
 				constructor() {
 					channels.push(this);
 				}
+				close() {
+					this.onmessage = null;
+				}
 				postMessage(data: number) {
 					for (const channel of channels)
 						if (channel !== this) notifications.push(() => channel.onmessage?.({ data }));
@@ -6267,6 +6273,9 @@ describe('octane/data in a SharedWorker', () => {
 				onmessage: ((event: { data: number }) => void) | null = null;
 				constructor() {
 					channels.push(this);
+				}
+				close() {
+					this.onmessage = null;
 				}
 				postMessage(data: number) {
 					for (const channel of channels)

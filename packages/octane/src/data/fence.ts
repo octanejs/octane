@@ -64,11 +64,25 @@ export function createMemoryFenceStorage(): FenceStorage {
 	};
 }
 
+let discardedChannels: FinalizationRegistry<BroadcastChannel> | undefined;
+
+function closeDiscardedChannel(channel: BroadcastChannel) {
+	channel.close();
+}
+
+// The browser roots a channel with a listener. Its handler must not also root the owner.
+function browserListener(peer: { notify: (generation: number) => void }) {
+	const ref = new WeakRef(peer);
+	return ({ data }: MessageEvent<number>) => ref.deref()?.notify(data);
+}
+
 /** Keep the existing database and channel names so older workers see the same grants. */
 export const browserFence: FenceStorage['connect'] = (mode, notify) => {
 	const suffix = mode === 'explicit' ? '-explicit' : '';
 	const channel = new BroadcastChannel(`octane-data:account${suffix}`);
-	channel.onmessage = ({ data }) => notify(data);
+	const peer = { channel, notify };
+	channel.onmessage = browserListener(peer);
+	(discardedChannels ??= new FinalizationRegistry(closeDiscardedChannel)).register(peer, channel);
 	return {
 		async transact(update) {
 			const opening = indexedDB.open(`octane-data-account${suffix}`, 1);
@@ -82,7 +96,9 @@ export const browserFence: FenceStorage['connect'] = (mode, notify) => {
 				const next = update(current);
 				if (next) store.put(next, 0);
 				await done(transaction);
-				if (next && next.generation !== current?.generation) channel.postMessage(next.generation);
+				// An in-flight write keeps its peer alive through the broadcast.
+				if (next && next.generation !== current?.generation)
+					peer.channel.postMessage(next.generation);
 				return next ?? current;
 			} finally {
 				database.close();
