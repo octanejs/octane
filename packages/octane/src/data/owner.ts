@@ -1830,7 +1830,7 @@ export function createReplica(
 					id,
 					request,
 					// Older owners still honor fresh without understanding the marker.
-					fresh: fresh || after !== undefined || !!invalidated,
+					fresh: fresh || after !== undefined || invalidated !== undefined,
 					invalidated: invalidated === Infinity ? undefined : invalidated,
 					receipt,
 					keep: saves,
@@ -2825,12 +2825,7 @@ export function createReplica(
 					replies.delete(message.id);
 					if (message.t === 'reply') {
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
-						// An older owner can join an untagged entity read but cannot tell us it joined.
-						if (
-							message.joined ??
-							(pending && !pending.fresh && invalidatedReads.get(pending.signal) === 0)
-						)
-							invalidatedReads.set(message.reply, message.at ?? 0);
+						if (message.joined) invalidatedReads.set(message.reply, message.at!);
 						if (message.validated) trust(message.reply);
 						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
 						// A reader that paused while its reply was in transit still takes peer updates.
