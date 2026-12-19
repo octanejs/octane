@@ -78,6 +78,7 @@ import {
 import {
 	createPersistence,
 	invalidateSaves,
+	saveTime,
 	schemaShape,
 	shape,
 	type Persistence,
@@ -776,8 +777,7 @@ export function createDataOwner(options: {
 	): void {
 		if (saving && !saving.stored.stale && invalidated.size) {
 			const { stored } = saving;
-			// Without a request date, a wall-clock tie is ambiguous, as it is for an erase.
-			const at = saving.requestedAt ?? stored.savedAt;
+			const at = saveTime(saving);
 			const marked = (tag: string | null) => {
 				const mark = invalidated.get(tag);
 				// The source already checked its queued saves. An edit there can keep its request date.
@@ -895,7 +895,7 @@ export function createDataOwner(options: {
 				invalidated.set(tag, { at, sources: new WeakSet([port]) });
 				return true;
 			});
-			if (changed.length) p.invalidated(changed);
+			if (changed.length) p.invalidated(changed, at);
 			return;
 		}
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
@@ -2065,11 +2065,11 @@ export function createReplica(
 			unjournal: (id) => persistTell('unjournal', [id]),
 			recover: () => persistAsk('recover', []),
 			invalidated(tags, at) {
-				invalidateSaves(released, tags);
+				invalidateSaves(released, tags, at);
 				// Disposal can disconnect the port or close the local cache in this same turn.
 				if (ending) return;
 				try {
-					if (grant) ownPersistence().invalidated(tags);
+					if (grant) ownPersistence().invalidated(tags, at);
 					else if (port && accepted)
 						send({ t: 'persist', id: 0, op: 'invalidated', args: [tags, at] });
 					else persistTell('invalidated', [tags, at]);

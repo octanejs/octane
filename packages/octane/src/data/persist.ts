@@ -809,8 +809,8 @@ export function createPersistence(
 			writing = forgetting.catch(() => {});
 			return forgetting;
 		},
-		invalidated(tags) {
-			invalidateSaves(collected, tags);
+		invalidated(tags, at) {
+			invalidateSaves(collected, tags, at);
 			void ready.then(() => {
 				if (cleared) return;
 				// A later invalidation must outrank earlier saves, even in the same millisecond.
@@ -857,15 +857,21 @@ export function createPersistence(
 	};
 }
 
+/** Without a request date, a wall-clock tie is ambiguous, as it is for an erase. */
+export function saveTime(saving: Saving): number {
+	return saving.requestedAt ?? saving.stored.savedAt;
+}
+
 /** Flush dates queued values after this mark. An evicted read cannot supply a stale replacement. */
 export function invalidateSaves(
 	saves: Map<string, Saving | null | undefined>,
 	tags: readonly (string | null)[],
+	at?: number,
 ): void {
 	if (!saves.size || !tags.length) return;
 	const affected = new Set(tags);
 	for (const [key, saving] of saves) {
-		if (!saving || saving.stored.stale) continue;
+		if (!saving || saving.stored.stale || (at !== undefined && saveTime(saving) > at)) continue;
 		if (affected.has(null) || saving.stored.tags.some((tag) => affected.has(tag)))
 			saves.set(key, { ...saving, stored: { ...saving.stored, stale: true } });
 	}

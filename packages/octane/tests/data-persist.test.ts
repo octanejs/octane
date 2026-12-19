@@ -1234,34 +1234,59 @@ describe('octane/data persistent cache', () => {
 			},
 		);
 
-		it.each(['before', 'after'])(
-			'orders an evicted read started %s another replica invalidates its tag',
-			async (when) => {
+		it.each([
+			{ read: 'before', save: 'after' },
+			{ read: 'after', save: 'after' },
+			{ read: 'after', save: 'before' },
+		])(
+			'orders a read started $read a peer change and saved $save its notice',
+			async ({ read, save }) => {
 				const page = hold();
 				vi.spyOn(Date, 'now').mockReturnValue(Date.now());
 				const storage = memoryStorage();
 				const persist = cache(storage, 'ada');
+				const arrived = Promise.withResolvers<void>();
+				const validate = Promise.withResolvers<{ value: number }>();
+				const event = schema<number>(() => true);
+				vi.spyOn(event['~standard'], 'validate').mockImplementation(() => {
+					arrived.resolve();
+					return validate.promise;
+				});
+				const changes = feed({
+					name: 'books',
+					covers: ['books'],
+					event,
+					changes: () => ({ invalidates: ['books'] }),
+				});
 				const owner = createDataOwner({
 					transport: server(books()).transport,
+					listen: async function* () {
+						yield { event: 3 };
+					},
 					persist: () => persist,
 				});
 				const connect = ({ port1, port2 }: MessageChannel) => {
 					owner.connect(port1);
-					return createReplica(port2, { persist, contracts: [tagged, secret] });
+					return createReplica(port2, { persist, contracts: [tagged, secret, changes] });
 				};
 				const a = new MessageChannel();
 				const b = new MessageChannel();
 				const reader = connect(a);
 				const peer = connect(b);
-				const load = async () => {
-					await reader.prefetch(tagged, undefined);
-					page.timers(10);
-				};
-				if (when === 'before') await load();
-				peer.invalidate(['books']);
-				// The peer's round trip ensures the mark reaches the owner before disposal sends the save.
+				if (read === 'after') {
+					stops.push(listen(peer, changes).subscribe(() => {}));
+					await arrived.promise;
+				}
+				await reader.prefetch(tagged, undefined);
+				page.timers(10);
+				if (save === 'before') {
+					page.tasks();
+					await reader.prefetch(secret, undefined);
+				}
+				if (read === 'before') peer.invalidate(['books']);
+				else validate.resolve({ value: 3 });
+				// Round trips let the owner receive each message while save tasks are held.
 				await peer.prefetch(secret, undefined);
-				if (when === 'after') await load();
 				await reader.dispose();
 				await peer.dispose();
 				page.end();
@@ -1269,7 +1294,7 @@ describe('octane/data persistent cache', () => {
 				await vi.waitFor(() => expect(listPartitions(storage)).toHaveLength(2));
 				a.port1.close();
 				b.port1.close();
-				await expectSaved(storage, 3, when === 'before');
+				await expectSaved(storage, 3, read === 'before');
 			},
 		);
 
