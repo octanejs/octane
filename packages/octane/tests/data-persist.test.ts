@@ -295,7 +295,7 @@ describe('octane/data persistent cache', () => {
 		},
 	);
 
-	it('can restore a cached value while a required live read is already running', async () => {
+	it('can restore a cached value while a refresh replaces a running live read', async () => {
 		const storage = memoryStorage();
 		const before = createDataStore({
 			transport: server(books()).transport,
@@ -306,7 +306,8 @@ describe('octane/data persistent cache', () => {
 		await before.dispose();
 		const disk = Promise.withResolvers<void>();
 		const live = Promise.withResolvers<DataReply>();
-		const transport = vi.fn(() => live.promise);
+		const older = Promise.withResolvers<DataReply>();
+		const transport = vi.fn(() => live.promise).mockImplementationOnce(() => older.promise);
 		const delayed = {
 			...storage,
 			index: async (partition: string) => {
@@ -326,6 +327,7 @@ describe('octane/data persistent cache', () => {
 		await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
 		const refresh = handle.refresh();
 		const waiting = loading(store, handle);
+		older.resolve({ ok: true, value: books().slice(0, 1) });
 		disk.resolve();
 		await waiting;
 		await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual(books()));
@@ -333,7 +335,7 @@ describe('octane/data persistent cache', () => {
 		live.resolve({ ok: true, value: [] });
 		await refresh;
 		await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual([]));
-		expect(transport).toHaveBeenCalledTimes(1);
+		expect(transport).toHaveBeenCalledTimes(2);
 		stop();
 		await store.dispose();
 	});

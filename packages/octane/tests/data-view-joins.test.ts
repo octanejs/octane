@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+	createDataOwner,
 	createDataStore,
+	createReplica,
 	DataError,
 	entity,
+	feed,
+	listen,
 	memoryStorage,
 	pages,
 	receive,
@@ -253,6 +257,158 @@ describe('octane/data views with relations', () => {
 		expect(authors(list)).toEqual([undefined, 'Brooklyn', undefined]);
 		expect(server.log).toEqual(['messages.inbox 0+24']);
 	});
+
+	it('keeps a missing author local to the refreshed window until a newer record arrives', async () => {
+		const server = chatServer();
+		const store = createDataStore({ transport: server.transport });
+		const list = store.read(inbox, undefined);
+		const other = store.read(inbox, { limit: 5 });
+		try {
+			await other.refresh();
+			await list.refresh();
+			server.users.delete('u0');
+			await list.refresh();
+			expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+			expect(authors(other)?.[0]).toBe('Ada');
+			receive(store, [{ put: User, value: { id: 'u0', name: 'New' } }]);
+			expect(authors(list)).toEqual(['New', 'Brook', 'New']);
+		} finally {
+			await store.dispose();
+		}
+	});
+
+	it('keeps an empty join when an earlier write confirms during refresh', async () => {
+		const server = chatServer();
+		const edit = holdOneReply(server.transport);
+		const load = holdOneReply(edit.transport);
+		const store = createDataStore({ transport: load.transport });
+		const list = store.read(inbox, undefined);
+		try {
+			await list.refresh();
+			edit.hold();
+			const rename = store.write(renameUser, { id: 'u0', name: 'Earlier' });
+			await edit.answered;
+			server.users.delete('u0');
+			load.hold();
+			const refresh = list.refresh();
+			await load.answered;
+			edit.release();
+			await rename;
+			load.release();
+			await refresh;
+			expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+			await store.write(renameUser, { id: 'u0', name: 'Later' });
+			expect(authors(list)).toEqual(['Later', 'Brook', 'Later']);
+		} finally {
+			edit.release();
+			load.release();
+			await store.dispose();
+		}
+	});
+
+	it('keeps an empty join when an older feed record validates during refresh', async () => {
+		const server = chatServer();
+		const held = holdOneReply(server.transport);
+		const validating = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const applied = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'users',
+			covers: [],
+			event: {
+				'~standard': {
+					...User.one['~standard'],
+					async validate(raw: unknown) {
+						validating.resolve();
+						await release.promise;
+						return User.one['~standard'].validate(raw);
+					},
+				},
+			},
+			changes(value) {
+				applied.resolve();
+				return { put: User, value };
+			},
+		});
+		const store = createDataStore({
+			transport: held.transport,
+			async *listen(_, signal) {
+				yield { event: { id: 'u0', name: 'Old' } };
+				if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
+			},
+		});
+		const list = store.read(inbox, undefined);
+		await list.refresh();
+		const stop = listen(store, updates).subscribe(() => {});
+		try {
+			await validating.promise;
+			server.users.delete('u0');
+			held.hold();
+			const refresh = list.refresh();
+			await held.answered;
+			release.resolve();
+			await applied.promise;
+			held.release();
+			await refresh;
+			expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+			receive(store, [{ put: User, value: { id: 'u0', name: 'Later' } }]);
+			expect(authors(list)).toEqual(['Later', 'Brook', 'Later']);
+		} finally {
+			release.resolve();
+			held.release();
+			stop();
+			await store.dispose();
+		}
+	});
+
+	it.each(['people', 'inbox'])(
+		'orders an empty join by the shared request (%s first)',
+		async (first) => {
+			const server = chatServer();
+			const old = holdOneReply(server.transport);
+			const fresh = holdOneReply(old.transport);
+			const owner = createDataOwner({ transport: fresh.transport });
+			const channels = [new MessageChannel(), new MessageChannel()];
+			const [other, peer] = channels.map(({ port1, port2 }) => {
+				owner.connect(port1);
+				return createReplica(port2, { contracts: [people, inbox, texts] });
+			});
+			const list = peer!.read(inbox, undefined);
+			try {
+				old.hold();
+				const earlier = other!.read(people, undefined).refresh();
+				await old.answered;
+				server.users.delete('u0');
+				fresh.hold();
+				const refresh = list.refresh();
+				await fresh.answered;
+				const joined = peer!.prefetch(people, undefined);
+				await peer!.read(texts, undefined).refresh();
+				if (first === 'people') {
+					old.release();
+					await joined;
+				}
+				fresh.release();
+				await refresh;
+				expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+				old.release();
+				await Promise.all([earlier, joined]);
+				expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+				server.users.set('u0', { id: 'u0', name: 'Later' });
+				await peer!.read(people, undefined).refresh();
+				expect(authors(list)).toEqual(['Later', 'Brook', 'Later']);
+			} finally {
+				old.release();
+				fresh.release();
+				await Promise.all([other!.dispose(), peer!.dispose()]);
+				for (const { port1, port2 } of channels) {
+					owner.disconnect(port1);
+					port1.close();
+					port2.close();
+				}
+			}
+		},
+	);
 
 	it('shows a record that arrives for a key that pointed at none', async () => {
 		const server = chatServer();
