@@ -642,6 +642,7 @@ describe('octane/data owner and replicas', () => {
 		function pending(
 			declared: Parameters<typeof createReplica>[1]['contracts'] = contracts,
 			persist?: PersistOptions,
+			account?: string,
 		) {
 			const verification = Promise.withResolvers<OwnerPort | null>();
 			const messages: { t: string; id: number; request: DataRequest; fresh: boolean }[] = [];
@@ -660,6 +661,7 @@ describe('octane/data owner and replicas', () => {
 			const store = createReplica(verification.promise, {
 				...replicaOptions,
 				contracts: declared,
+				account,
 				fallbackOwner: () => createDataOwner({ transport: local }),
 				persist,
 				seed: devalue.stringify({ reads: [{ name: todos.name, age: 0, value: rows }] }),
@@ -1030,14 +1032,23 @@ describe('octane/data owner and replicas', () => {
 			expect(list.getSnapshot().value).toEqual(rows);
 		});
 
-		it.each(['silent', 'failed ping', 'refused', 'retired', 'confirmed'])(
-			'requires fresh confirmation after resume before app-supplied port fallback (%s)',
-			async (response) => {
+		it.each([
+			['bound', 'silent'],
+			['bound', 'failed ping'],
+			['raw', 'failed ping'],
+			['raw', 'confirmed'],
+			['bound', 'refused'],
+			['bound', 'retired'],
+			['bound', 'confirmed'],
+		])(
+			'requires fresh confirmation after resume before app-supplied port fallback (%s, %s)',
+			async (mode, response) => {
 				const clock = installTestClock();
 				closers.push(() => clock.uninstall());
-				const { verification, store, port, send, rows } = pending();
+				const { verification, store, port, send, rows } =
+					mode === 'raw' ? pending(contracts, undefined, 'ada') : pending();
 				const list = store.read(todos);
-				verification.resolve(createOwnerPort('ada', port));
+				verification.resolve(mode === 'raw' ? port : createOwnerPort('ada', port));
 				await verification.promise;
 				send({ t: 'live' });
 				document.dispatchEvent(new Event('freeze'));
@@ -1050,6 +1061,7 @@ describe('octane/data owner and replicas', () => {
 				if (response === 'refused' || response === 'retired') send({ t: response });
 				await clock.advance(20_000);
 				expect(store.retired).toBe(response !== 'confirmed');
+				expect(port.close).toHaveBeenCalledOnce();
 				const { reason } = store.retirementSignal;
 				if (response !== 'confirmed') expect(reason).toBeInstanceOf(DataRetiredError);
 				if (response === 'silent' || response === 'failed ping')
