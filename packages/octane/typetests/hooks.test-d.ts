@@ -10,6 +10,7 @@ import {
 	useDocumentVisibility,
 	useElementSize,
 	useHorizontalOverflow,
+	useHorizontalScrollEdges,
 	useIntersectionRatio,
 	useIsIntersecting,
 	useReducedMotion,
@@ -75,6 +76,17 @@ const overflows: boolean | null = overflowing;
 useHorizontalOverflow(() => 1);
 // @ts-expect-error There is no resize callback.
 useHorizontalOverflow(1, () => {});
+
+const [rail, railContent, edges] = useHorizontalScrollEdges();
+const railRef: Octane.Ref<HTMLUListElement> = rail;
+const itemRef: Octane.Ref<HTMLLIElement> = railContent;
+const next: boolean | undefined = edges?.canScrollEnd;
+// @ts-expect-error Edge readings are read-only.
+if (edges) edges.canScrollStart = true;
+// @ts-expect-error There is no scroll callback.
+useHorizontalScrollEdges(() => {});
+// @ts-expect-error A reading does not carry scroll commands.
+edges?.scrollEnd();
 
 const [observe, ratio] = useIntersectionRatio([0, 0.5, 1] as const);
 const link: Octane.Ref<HTMLAnchorElement> = observe;

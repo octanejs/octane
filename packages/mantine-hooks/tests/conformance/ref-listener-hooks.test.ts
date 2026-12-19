@@ -7,9 +7,47 @@ import {
 import { mount, nextPaint } from '../_helpers';
 import { ElementSizes } from '../_fixtures/element-size.tsrx';
 import { IntersectionFlags, IntersectionRatios } from '../_fixtures/intersection-ratio.tsrx';
+import { ScrollEdges } from '../_fixtures/scroll-edges.tsrx';
 import { RefListenerHarness } from '../_fixtures/ref-listener-hooks.tsrx';
 
 describe('@octanejs/mantine-hooks callback ref listener lifecycle', () => {
+	it.for(['ltr', 'rtl'])(
+		'matches useScroller at fractional %s edges',
+		async (direction, { onTestFinished }) => {
+			vi.stubGlobal(
+				'ResizeObserver',
+				class {
+					observe() {}
+					disconnect() {}
+				},
+			);
+			const result = mount(ScrollEdges, {});
+			onTestFinished(() => {
+				result.unmount();
+				vi.unstubAllGlobals();
+			});
+			await nextPaint();
+			const viewport = result.find('div') as HTMLElement;
+			viewport.style.direction = direction;
+			Object.defineProperty(viewport, 'clientWidth', { value: 100 });
+			Object.defineProperty(viewport, 'scrollWidth', { value: 110 });
+			for (const [position, expected] of [
+				[-2, 'false:true'],
+				[1, 'false:true'],
+				[1.5, 'true:true'],
+				[8.5, 'true:true'],
+				[9, 'true:false'],
+				[12, 'true:false'],
+			] as const) {
+				viewport.scrollLeft = direction === 'rtl' ? -position : position;
+				viewport.dispatchEvent(new Event('scroll'));
+				await nextPaint();
+				expect(result.find('output').textContent).toBe(expected);
+				expect(result.find('span').textContent).toBe(expected);
+			}
+		},
+	);
+
 	it('distinguishes viewport contact from exclusion at ratio zero', ({ onTestFinished }) => {
 		setupIntersectionMocking(vi.fn);
 		onTestFinished(destroyIntersectionMocking);
