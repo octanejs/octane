@@ -2833,7 +2833,8 @@ export function createStore(
 					if (mark.seq <= seq && mark.at === undefined) mark.at = at;
 		},
 		beforeInvalidation(tag, at) {
-			const mark = invalidations?.get(tag) ?? forgotten;
+			// A paused peer cannot retry. Only reject a known change.
+			const mark = invalidations?.get(tag);
 			return !!mark && (mark.at === undefined ? at < mark.local + 1 : at <= mark.at);
 		},
 		entries,

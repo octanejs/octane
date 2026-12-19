@@ -2555,12 +2555,22 @@ export function createReplica(
 	 * A value this tab already holds as current answers that itself: the write would have marked
 	 * it stale. A read it had not opened by then, or restored marked stale, does not.
 	 */
-	const outdated = (entry: Entry, value: unknown, at: number) =>
-		(!entry.hasBase || entry.stale) &&
-		[...entry.tags, ...selections(entry.read, value).map(({ entity }) => entity.name)].some(
-			(tag) =>
-				at < (applied.get(tag) ?? 0) || (invalidation !== 0 && inner.beforeInvalidation(tag, at)),
+	const outdated = (entry: Entry, value: unknown, at: number) => {
+		const pending = !entry.hasBase || entry.stale;
+		if (!pending && (!invalidation || !entry.read.entities)) return false;
+		return [...entry.tags, ...selections(entry.read, value).map(({ entity }) => entity.name)].some(
+			(tag) => {
+				if (pending && at < (applied.get(tag) ?? 0)) return true;
+				// A held read already dates changes to names it knows. The owner's marker
+				// may arrive after a later request from a different port.
+				return (
+					invalidation !== 0 &&
+					inner.beforeInvalidation(tag, at) &&
+					(!entry.hasBase || (!entry.names.has(tag) && !entry.tags.includes(tag)))
+				);
+			},
 		);
+	};
 
 	/** When the request that read what a read holds started, which orders it among tabs' copies. */
 	const readAt = (entry: Entry) => entry.requestedAt ?? entry.fetchedAt;

@@ -2306,30 +2306,45 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
-	it('lets a cold paused tab take only peer reads started after invalidation in the same millisecond', async () => {
-		const clock = installTestClock();
-		closers.push(() => clock.uninstall());
-		const server = createServer();
-		const held = holdOneReply(server.transport);
-		const [a, b] = tabs(held.transport, 2);
-		const list = { ...todos, tags: ['list'], fresh: Infinity };
-		held.hold();
-		const first = a!.prefetch(list, undefined);
-		await held.answered;
-		b!.invalidate(['list']);
-		const handle = b!.read(list);
-		closers.push(handle.subscribe(() => {}, { fetch: false }));
-		const barrier = b!.read({ ...firstTodo, entities: undefined });
-		await barrier.refresh();
-		held.release();
-		await first;
-		await barrier.refresh();
-		expect(handle.getSnapshot().value).toBeUndefined();
-		server.rows[0]!.title = 'Waves';
-		await a!.read(list).refresh();
-		await barrier.refresh();
-		expect(handle.getSnapshot().value?.[0]?.title).toBe('Waves');
-	});
+	it.each(['tag', 'new entity', 'unrelated'])(
+		'orders a paused tab’s peer reads around an invalidation in the same millisecond (%s)',
+		async (change) => {
+			const clock = installTestClock();
+			closers.push(() => clock.uninstall());
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const [a, b] = tabs(held.transport, 2);
+			const list = {
+				...todos,
+				tags: ['list'],
+				fresh: Infinity,
+				entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+			};
+			if (change === 'new entity') await b!.publish(list, undefined, []);
+			held.hold();
+			const first = a!.prefetch(list, undefined);
+			await held.answered;
+			b!.invalidate(
+				change === 'unrelated'
+					? Array.from({ length: 513 }, (_, i) => `project:${i}`)
+					: [change === 'tag' ? 'list' : 'todo'],
+			);
+			const handle = b!.read(list);
+			closers.push(handle.subscribe(() => {}, { fetch: false }));
+			const barrier = b!.read({ ...firstTodo, entities: undefined });
+			await barrier.refresh();
+			held.release();
+			await first;
+			await barrier.refresh();
+			expect(handle.getSnapshot().value?.[0]?.title).toBe(
+				change === 'unrelated' ? 'Tides' : undefined,
+			);
+			server.rows[0]!.title = 'Waves';
+			await a!.read(list).refresh();
+			await barrier.refresh();
+			expect(handle.getSnapshot().value?.[0]?.title).toBe('Waves');
+		},
+	);
 
 	it('keeps an edit that waits for its reload when an older list lands in another read', async () => {
 		const server = createServer();
