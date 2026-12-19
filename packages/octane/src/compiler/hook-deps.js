@@ -3231,8 +3231,9 @@ function collectChangingLocals(ast, analysis) {
 // - `_octaneDeferredWrite`: an owner-local read of a binding another function can assign;
 //   moving a directive arm to a helper can snapshot it before a render-time call.
 // - `_octaneAssigned`: an owner-local read of a binding that is assigned again; a
-//   directive value that renders later copies it where the value is written. Not one
-//   declared further down: reading it there would throw, even for an idle arm.
+//   directive value that renders later copies it where the value is written. Not a
+//   `let` declared further down: reading it there would throw, even for an idle arm.
+//   Every `var` counts: it can be read anywhere, and a loop or a repeat assigns it.
 // - `_octaneLateMembers`: a capture whose members may change (Strong only).
 //
 // `_octaneChanged` marks a declarator whose value changes while it renders.
@@ -3240,6 +3241,9 @@ function cacheStampFinder(ast, analysis, strong) {
 	const changing = strong ? collectChangingLocals(ast, analysis) : new Set();
 	const changed = collectChangedDeclarators(analysis);
 	const initializedAt = initializationEnds(analysis);
+	const vars = new Set();
+	for (const { bindings, kind } of analysis.declarators)
+		if (kind === 'var') for (const { binding } of bindings) vars.add(binding);
 	return (node) => {
 		if (changed.has(node)) return { _octaneChanged: true };
 		// A component tag reads its binding as an identifier does.
@@ -3250,11 +3254,12 @@ function cacheStampFinder(ast, analysis, strong) {
 		const owner = nearestFunctionScope(binding.scope);
 		const write = analysis.writes.get(binding);
 		if (nearestFunctionScope(scope) === owner) {
-			if (write === undefined) return null;
-			return {
-				_octaneAssigned: !(initializedAt.get(binding) > node.start),
-				_octaneDeferredWrite: write.deferred,
-			};
+			const assigned =
+				vars.has(binding) || (write !== undefined && !(initializedAt.get(binding) > node.start));
+			const deferred = write !== undefined && write.deferred;
+			return assigned || deferred
+				? { _octaneAssigned: assigned, _octaneDeferredWrite: deferred }
+				: null;
 		}
 		if (
 			(write !== undefined && (write.deferred || write.end > node.start)) ||
