@@ -1991,7 +1991,7 @@ export function createStore(
 
 	function invalidate(tags: readonly string[], after?: number): void {
 		assertLive();
-		persisted?.invalidated(tags);
+		persisted?.invalidated(tags, after);
 		invalidateSeeds(tags);
 		for (const entry of entries.values()) if (affects(entry, tags)) invalidateEntry(entry, after);
 	}
@@ -2269,7 +2269,7 @@ export function createStore(
 		const own = tagsFor(write.invalidates, operation.input);
 		const tags = writeTags(write, own);
 		// Saved values no entry holds now are marked too, for the session that restores them.
-		persisted?.invalidated(tags);
+		persisted?.invalidated(tags, reply && requestTimes.get(reply));
 		applied?.(tags, reply);
 		for (const entry of entries.values()) {
 			// A first load of a read that selects entities has no value yet to say which ones,
