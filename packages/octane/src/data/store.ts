@@ -271,6 +271,8 @@ export interface StoreInternals {
 	/** A feed changed an entity or replaced a particular read before its seed was adopted. */
 	invalidateSeeds(tags: Iterable<string>): void;
 	discardSeed(key: string): void;
+	dateInvalidations(seq: number, at: number | undefined, oldest: number): boolean;
+	beforeInvalidation(tag: string, at: number): boolean;
 	readonly entries: ReadonlyMap<string, Entry>;
 	/** The reads with a load, restore or publish in flight. */
 	readonly inflight: ReadonlySet<Entry>;
@@ -686,6 +688,9 @@ export const validatedReplies = new WeakSet<object>();
 export const ownerValidated = (value: unknown): boolean =>
 	typeof value === 'object' && value !== null && validatedReplies.has(value);
 
+/** @internal The owner start a request must follow, or the actual start of a joined reply. */
+export const invalidatedReads = new WeakMap<AbortSignal | DataReply, number>();
+
 /** How a store saves: its own persistence, or one a replica forwards to its owner. */
 export type PersistenceFactory = (
 	collect: (key: string) => Saving | null | undefined,
@@ -726,6 +731,7 @@ export function createStore(
 	options: DataStoreOptions,
 	forwarded?: PersistenceFactory,
 	pausedReply?: (entry: Entry, value: unknown, at: number, signal: AbortSignal) => void,
+	onInvalidate?: (seq: number) => void,
 ): DataStore {
 	if (options.persist) checkCacheKey(options.persist.key);
 	const { transport } = options;
@@ -781,6 +787,9 @@ export function createStore(
 	const touched = new Map<string, number>();
 	let operations: Operation[] = [];
 	let sequence = 0;
+	// A read can discover an entity name only after its reply validates.
+	type Invalidation = { seq: number; at: number | undefined; local: number; until: number };
+	let invalidations: Map<string, Invalidation> | undefined;
 	let retired = false;
 	/** Reads show nothing until the account is confirmed, as a retired store's do. */
 	let fenced: { readonly lifted: Promise<void>; lift(): void } | null = null;
@@ -1081,7 +1090,21 @@ export function createStore(
 			// A load, restore or publish in flight is demand: retention restarts when it lands.
 			clearHostTimeout(entry.keepTimer);
 			entry.keepTimer = undefined;
-		} else inflight.delete(entry);
+		} else if (inflight.delete(entry) && invalidations) trimInvalidations();
+	}
+
+	function trimInvalidations() {
+		const history = invalidations!;
+		if (history.values().next().value?.until === Infinity) return;
+		// Keep exact names until every local read that could discover them has settled.
+		let oldest = Infinity;
+		for (const entry of inflight)
+			if (entry.abort && entry.read.entities) oldest = Math.min(oldest, entry.attempt);
+		for (const [tag, mark] of history) {
+			if (mark.until >= oldest) break;
+			history.delete(tag);
+		}
+		if (!history.size) invalidations = undefined;
 	}
 
 	/** Delete a record a confirmed write removed; views that counted it above their span reload. */
@@ -1822,9 +1845,19 @@ export function createStore(
 		entry.reloadAfter = Number.isFinite(after) ? after : undefined;
 		const abort = (entry.abort = new AbortController());
 		if (after !== undefined) requestTimes.set(abort.signal, after);
+		else if (forwarded && invalidations) {
+			let afterTag: number | undefined;
+			for (const tag of entry.tags) {
+				const mark = invalidations.get(tag);
+				if (mark) afterTag = Math.max(afterTag ?? 0, mark.at ?? Infinity);
+			}
+			if (afterTag !== undefined || entry.read.entities)
+				invalidatedReads.set(abort.signal, afterTag ?? 0);
+		}
 		const { read } = entry;
 		const current = () => !retired && entry.attempt === attempt;
 		let requestedAt: number | undefined;
+		let joinedAt: number | undefined;
 		/** How many previews the attempt has sent, and which of them is shown. */
 		let sent = 0;
 		let shown = 0;
@@ -1857,6 +1890,7 @@ export function createStore(
 			.then((reply) => {
 				if (!reply.ok) throw new DataError(reply.code, reply.data, reply.issues);
 				requestedAt = requestTimes.get(reply);
+				if (invalidations) joinedAt = invalidatedReads.get(reply);
 				return ownerValidated(reply) ? reply.value : parse(read.output, reply.value);
 			})
 			.then(
@@ -1879,6 +1913,24 @@ export function createStore(
 					let selected: EntitySelection[];
 					try {
 						selected = selections(read, value);
+						if (!current()) return;
+						if (
+							invalidations &&
+							selected.some(({ entity }) => {
+								const mark = invalidations!.get(entity.name);
+								return (
+									mark &&
+									(mark.seq > startedSeq ||
+										(joinedAt !== undefined && joinedAt <= (mark.at ?? Infinity)))
+								);
+							})
+						) {
+							const pinned = entry.wanted === done;
+							invalidateEntry(entry, Infinity);
+							if (pinned && !retired && entries.get(entry.key) === entry)
+								return (entry.wanted = load(entry, false, Infinity));
+							return;
+						}
 					} catch (error) {
 						// No records changed. Finish the failed read before rejecting its callers.
 						if (current()) {
@@ -2576,6 +2628,7 @@ export function createStore(
 		selecting.clear();
 		joining.clear();
 		inflight.clear();
+		invalidations = undefined;
 		reached.clear();
 		seeds.clear();
 		staleSeedTags = undefined;
@@ -2643,6 +2696,23 @@ export function createStore(
 			return handle;
 		},
 		invalidate(tags) {
+			assertLive();
+			if (tags.length && (forwarded || inflight.size)) {
+				const seq = ++sequence;
+				const mark = {
+					seq,
+					at: undefined,
+					local: hostDateNow(),
+					until: forwarded ? Infinity : seq,
+				};
+				invalidations ??= new Map();
+				for (const tag of tags) {
+					invalidations.delete(tag);
+					invalidations.set(tag, mark);
+				}
+				trimInvalidations();
+				onInvalidate?.(mark.seq);
+			}
 			invalidate(tags);
 		},
 		settle(operationId, confirmed, value) {
@@ -2758,6 +2828,26 @@ export function createStore(
 		invalidate,
 		invalidateSeeds,
 		discardSeed,
+		dateInvalidations(seq, at, oldest) {
+			if (!invalidations) return false;
+			let waiting = false;
+			let retain = invalidations.size;
+			for (const mark of invalidations.values()) {
+				if (mark.seq > seq) return true;
+				// An older owner cannot signal completion. Keep its latest batch and recent tags.
+				if (at === undefined && (retain-- <= 512 || mark.seq === seq)) continue;
+				mark.at ??= at;
+				// A joined reply may still be validating even after the owner sent it.
+				if ((mark.at ?? 0) < oldest) mark.until = Math.min(mark.until, sequence);
+				else waiting = true;
+			}
+			trimInvalidations();
+			return waiting;
+		},
+		beforeInvalidation(tag, at) {
+			const mark = invalidations?.get(tag);
+			return !!mark && (mark.at === undefined ? at < mark.local + 1 : at <= mark.at);
+		},
 		entries,
 		inflight,
 		holding: (entity, id) => [...selectors(`${entity.name}\n${id}`)],

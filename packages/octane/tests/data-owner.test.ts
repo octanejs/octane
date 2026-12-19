@@ -2262,6 +2262,89 @@ describe('octane/data owner and replicas', () => {
 		expect(page()[0]!.title).toBe('Estuary');
 	});
 
+	it.each([
+		{ before: 'list', after: 'other', expected: 'Tides' },
+		{ before: 'todo', after: 'other', expected: 'Tides' },
+		{ before: '', after: 'list', expected: 'Waves' },
+		{ before: '', after: 'todo', expected: 'Waves' },
+		{ before: 'list', after: 'list', expected: 'Waves', fail: true },
+	])(
+		'shares only eligible requests when a cold tab invalidates $before before and $after after a read',
+		async ({ before, after, expected, fail }) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const [a, b] = tabs(held.transport, 2);
+			const list = { ...todos, tags: ['list'], fresh: Infinity };
+			// A reply on this port confirms the owner saw the preceding messages.
+			const barrier = () => b!.read({ ...firstTodo, entities: undefined }).refresh();
+			if (before) {
+				b!.invalidate([before]);
+				await barrier();
+			}
+			held.hold();
+			const first = a!.prefetch(list, undefined);
+			await held.answered;
+			server.rows[0]!.title = 'Waves';
+			if (fail) {
+				const post = vi.spyOn(MessagePort.prototype, 'postMessage').mockImplementationOnce(() => {
+					throw new Error('port failed');
+				});
+				try {
+					b!.invalidate(['list']);
+				} finally {
+					post.mockRestore();
+				}
+			} else b!.invalidate([after, ...Array.from({ length: 512 }, (_, i) => `project:${i}`)]);
+			const next = b!.prefetch(list, undefined);
+			await barrier();
+			held.release();
+			await next;
+			const result = b!.read(list).getSnapshot();
+			expect(result.stale).toBe(false);
+			expect(result.value![0]!.title).toBe(expected);
+			await first;
+		},
+	);
+
+	it.each(['tag', 'new entity', 'unrelated'])(
+		'orders a paused tab’s peer reads around an invalidation in the same millisecond (%s)',
+		async (change) => {
+			const clock = installTestClock();
+			closers.push(() => clock.uninstall());
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const [a, b] = tabs(held.transport, 2);
+			const list = {
+				...todos,
+				tags: ['list'],
+				fresh: Infinity,
+				entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+			};
+			if (change === 'new entity') await b!.publish(list, undefined, []);
+			held.hold();
+			const first = a!.prefetch(list, undefined);
+			await held.answered;
+			b!.invalidate([
+				change === 'tag' ? 'list' : change === 'new entity' ? 'todo' : 'other',
+				...Array.from({ length: 512 }, (_, i) => `project:${i}`),
+			]);
+			const handle = b!.read(list);
+			closers.push(handle.subscribe(() => {}, { fetch: false }));
+			const barrier = b!.read({ ...firstTodo, entities: undefined });
+			await barrier.refresh();
+			held.release();
+			await first;
+			await barrier.refresh();
+			expect(handle.getSnapshot().value?.[0]?.title).toBe(
+				change === 'unrelated' ? 'Tides' : undefined,
+			);
+			server.rows[0]!.title = 'Waves';
+			await a!.read(list).refresh();
+			await barrier.refresh();
+			expect(handle.getSnapshot().value?.[0]?.title).toBe('Waves');
+		},
+	);
+
 	it('keeps an edit that waits for its reload when an older list lands in another read', async () => {
 		const server = createServer();
 		server.rows.push({ id: 'b', title: 'Waves', done: false });
