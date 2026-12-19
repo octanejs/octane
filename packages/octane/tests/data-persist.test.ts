@@ -158,6 +158,26 @@ function server(books: Book[], applied = new Set<string>()) {
 	};
 }
 
+function delayedChange(tag: string) {
+	const arrived = Promise.withResolvers<void>();
+	const validate = Promise.withResolvers<{ value: number }>();
+	const event = schema<number>(() => true);
+	vi.spyOn(event['~standard'], 'validate').mockImplementation(() => {
+		arrived.resolve();
+		return validate.promise;
+	});
+	const changes = feed({
+		name: tag,
+		covers: [tag],
+		event,
+		changes: () => ({ invalidates: [tag] }),
+	});
+	const listener: Listener = async function* () {
+		yield { event: 3 };
+	};
+	return { arrived, validate, changes, listener };
+}
+
 const books = (): Book[] => [
 	{ id: 'a', title: 'Kindred', read: false },
 	{ id: 'b', title: 'Piranesi', read: false },
@@ -1245,24 +1265,10 @@ describe('octane/data persistent cache', () => {
 				vi.spyOn(Date, 'now').mockReturnValue(Date.now());
 				const storage = memoryStorage();
 				const persist = cache(storage, 'ada');
-				const arrived = Promise.withResolvers<void>();
-				const validate = Promise.withResolvers<{ value: number }>();
-				const event = schema<number>(() => true);
-				vi.spyOn(event['~standard'], 'validate').mockImplementation(() => {
-					arrived.resolve();
-					return validate.promise;
-				});
-				const changes = feed({
-					name: 'books',
-					covers: ['books'],
-					event,
-					changes: () => ({ invalidates: ['books'] }),
-				});
+				const { arrived, validate, changes, listener } = delayedChange('books');
 				const owner = createDataOwner({
 					transport: server(books()).transport,
-					listen: async function* () {
-						yield { event: 3 };
-					},
+					listen: listener,
 					persist: () => persist,
 				});
 				const connect = ({ port1, port2 }: MessageChannel) => {
@@ -3150,30 +3156,62 @@ describe('octane/data persistence through a shared owner', () => {
 		return store;
 	}
 
-	it('does not let a partial edit hide a peer change missed by an evicted read', async () => {
-		const storage = memoryStorage();
-		const remote = server(books());
-		const owner = ownerOver(storage, remote);
-		const editor = tab(owner, memoryStorage());
-		const peer = tab(owner, memoryStorage());
-		const list = { ...shelf, keep: 0 };
-		const shown = await value<Book[]>(editor, list);
-		remote.books[0]!.read = true;
-		peer.invalidate(['book']);
-		await peer.prefetch(count, undefined);
-		remote.books[1]!.read = true;
-		receive(editor, [{ put: Book, value: remote.books[1]! }]);
-		shown.stop();
-		await vi.waitFor(() => expect(shown.handle.getSnapshot().status).toBe('pending'));
-		await Promise.all([editor.dispose(), peer.dispose()]);
-		await saved();
+	it.each(['before edit', 'queued', 'committed'])(
+		'does not let a partial edit hide a peer change missed by an evicted read (%s)',
+		async (when) => {
+			const storage = memoryStorage();
+			const remote = server(books());
+			const { arrived, validate, changes, listener } = delayedChange('book');
+			const owner = createDataOwner({
+				transport: remote.transport,
+				persist: () => cache(storage, 'ada'),
+				listen: listener,
+			});
+			const editor = tab(owner, memoryStorage());
+			const peer = tab(owner, memoryStorage());
+			const list = { ...shelf, keep: 0 };
+			const shown = await value<Book[]>(editor, list);
+			remote.books[0]!.read = true;
+			if (when === 'before edit') {
+				peer.invalidate(['book']);
+				await peer.prefetch(count, undefined);
+			} else {
+				stops.push(listen(peer, changes).subscribe(() => {}));
+				await arrived.promise;
+			}
+			const tasks: Array<() => void> = [];
+			if (when === 'queued')
+				vi.stubGlobal('scheduler', { postTask: (task: () => void) => tasks.push(task) });
+			remote.books[1]!.read = true;
+			receive(editor, [{ put: Book, value: remote.books[1]! }]);
+			shown.stop();
+			await vi.waitFor(() => expect(shown.handle.getSnapshot().status).toBe('pending'));
+			if (when === 'committed') {
+				const probe = createDataStore({
+					transport: remote.transport,
+					persist: cache(storage, 'ada'),
+				});
+				const handle = probe.read(shelf);
+				stops.push(handle.subscribe(() => {}, { fetch: false }));
+				await vi.waitFor(() => expect(handle.getSnapshot().value?.[1]?.read).toBe(true));
+				await probe.dispose();
+			}
+			if (when !== 'before edit') {
+				validate.resolve({ value: 3 });
+				await peer.prefetch(secret, undefined);
+			}
+			await Promise.all([editor.dispose(), peer.dispose()]);
+			vi.unstubAllGlobals();
+			for (const task of tasks) task();
+			await saved();
 
-		const next = createDataStore({ transport: remote.transport, persist: cache(storage, 'ada') });
-		await next.prefetch(shelf, undefined);
-		await next.prefetch(shelf, undefined);
-		expect(next.read(shelf).getSnapshot().value).toEqual(remote.books);
-		await next.dispose();
-	});
+			const next = createDataStore({ transport: remote.transport, persist: cache(storage, 'ada') });
+			await next.prefetch(shelf, undefined);
+			await next.prefetch(shelf, undefined);
+			expect(next.read(shelf).getSnapshot().value).toEqual(remote.books);
+			await next.dispose();
+		},
+	);
 
 	it.each(['feed edit', 'write reply'])(
 		'restores a replica’s %s without reloading',

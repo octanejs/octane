@@ -326,6 +326,7 @@ interface Asking {
 interface OwnerMark {
 	at: number;
 	previous: number;
+	late: number;
 	sources: WeakMap<OwnerPort, { applied: number; missed: number }>;
 }
 
@@ -788,7 +789,7 @@ export function createDataOwner(options: {
 				const mark = invalidated.get(tag);
 				if (!mark || mark.at < at) return false;
 				const seen = source && mark.sources.get(source);
-				return seen?.applied !== mark.at || seen.missed >= at;
+				return mark.late >= at || seen?.applied !== mark.at || seen.missed >= at;
 			};
 			if (marked(null) || stored.tags.some(marked))
 				saving = { ...saving, stored: { ...stored, stale: true } };
@@ -894,13 +895,23 @@ export function createDataOwner(options: {
 			const [tags, event] = args as [readonly (string | null)[], number?];
 			const at = event ?? tick();
 			const changed = tags.filter((tag) => {
-				const previous = invalidated.get(tag);
-				if (previous && previous.at > at) return false;
-				const newer = previous?.at !== at;
-				const mark: OwnerMark = newer
-					? { at, previous: previous?.at ?? -Infinity, sources: previous?.sources ?? new WeakMap() }
-					: previous;
-				if (newer) invalidated.set(tag, mark);
+				const mark: OwnerMark = invalidated.get(tag) ?? {
+					at: -Infinity,
+					previous: -Infinity,
+					late: -Infinity,
+					sources: new WeakMap(),
+				};
+				// A newer partial edit does not prove any replica saw this late event.
+				if (at < mark.at) {
+					mark.late = Math.max(mark.late, at);
+					return true;
+				}
+				const newer = at > mark.at;
+				if (newer) {
+					mark.previous = mark.at;
+					mark.at = at;
+					invalidated.set(tag, mark);
+				}
 				// A partial edit here cannot supersede a peer change this port missed.
 				const seen = mark.sources.get(port);
 				if (seen?.applied !== at) {
