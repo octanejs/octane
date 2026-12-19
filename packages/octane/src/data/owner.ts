@@ -2312,7 +2312,7 @@ export function createReplica(
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
 		port = null;
-		if (pending || appBound) {
+		if (pending || appBound || cause === 'owner-lost') {
 			// Mark the store retired before closing a port that can call back synchronously.
 			try {
 				return disposeHere(cause);
@@ -2383,16 +2383,16 @@ export function createReplica(
 		if (!port || store.retired) return;
 		if (unanswered >= 3) lost();
 		if (!port) return;
+		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 		unanswered++;
 		owed++;
 		try {
 			send({ t: 'ping' });
 		} catch (error) {
 			// A synchronous reply can surface a subscriber error after a successful send.
-			if (!appBound || !unanswered) throw error;
+			if (!unanswered) throw error;
 			return lost();
 		}
-		if (port) beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 	};
 
 	// A tab frozen in the background may have missed a sign-out: it shows nothing it held
@@ -2403,7 +2403,7 @@ export function createReplica(
 			'freeze',
 			() => {
 				frozen = true;
-				if (appBound && port) accepted = false;
+				if (port && !opened.get(port)?.reopen) accepted = false;
 				freezes++;
 				if (grant?.confirm) {
 					suspended = grant;
@@ -2702,7 +2702,7 @@ export function createReplica(
 						stale--;
 						break;
 					}
-					if (paused || (appBound && frozen)) return;
+					if (paused || (frozen && !binding?.reopen)) return;
 					accepted = true;
 					accept();
 					if (reconnecting) {
