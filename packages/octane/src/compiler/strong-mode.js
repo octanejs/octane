@@ -1771,6 +1771,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		staticPrimitiveValue,
 		ambientPropertyKey,
 		isGlobalObject,
+		scheduler: renderPolicy.scheduler,
+		argumentAt,
 		fetchFunction,
 		hookOf: (state) => importedHook(rootState(state)?.callee, moduleScope),
 	});
@@ -6244,7 +6246,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 							: updaterSetters.length !== 0
 								? 0
 								: -1;
-				const asynchronousCall = hook === null && statePolicy.enterCall(node, callee, scope);
+				const deferredCallbacks = hook === null ? statePolicy.enterCall(node, callee, scope) : null;
 				// A known array method runs its callback now; in render (or inside derived$), so does the callback.
 				const arrayCallbackIndex =
 					hook === null &&
@@ -6342,13 +6344,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						);
 					}
 					if (insidePureCallback && executionPhase === 'render') {
-						statePolicy.checkPureCall(callee, scope);
+						statePolicy.checkPureCall(callee, scope, deferredCallbacks !== null);
 					}
-					if (asynchronousCall && currentEffect === null) {
+					if (deferredCallbacks !== null && currentEffect === null) {
 						const enclosingDerived = insideDerivedCallback;
 						insideDerivedCallback = false;
 						try {
-							for (const argument of node.arguments ?? []) {
+							for (const argument of deferredCallbacks) {
 								const value = unwrap(argument);
 								if (!FUNCTION_TYPES.has(value?.type)) {
 									visitCallable(callableValue(argument, scope), value, 'deferred');
@@ -6515,11 +6517,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						if (promiseContinuation) effectPolicy.continuation(callee.object);
 						else if (immediate === 'yield') effectPolicy.continuation(null);
 						try {
-							for (const argument of node.arguments ?? [])
+							for (const argument of deferredCallbacks ?? node.arguments ?? [])
 								visitCallable(
 									callableValue(argument, scope),
 									unwrap(argument),
-									immediate ? executionPhase : asynchronousCall ? 'deferred' : 'event',
+									immediate ? executionPhase : deferredCallbacks !== null ? 'deferred' : 'event',
 								);
 						} finally {
 							effectOwnsWrites = beforeOwnsWrites;

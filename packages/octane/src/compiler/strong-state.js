@@ -121,6 +121,8 @@ const STALE_REDUCER_MESSAGE =
  *   staticPrimitiveValue: (node: any, scope: any) => any,
  *   ambientPropertyKey: (node: any, scope: any) => any,
  *   isGlobalObject: (node: any, scope: any) => boolean,
+ *   scheduler: (node: any, scope: any) => any,
+ *   argumentAt: (args: any[], position: number) => any,
  *   fetchFunction: (node: any, scope: any) => boolean,
  *   hookOf: (call: any) => string | null,
  * }} api
@@ -136,6 +138,8 @@ export function createStrongStatePolicy(api) {
 		staticPrimitiveValue,
 		ambientPropertyKey,
 		isGlobalObject,
+		scheduler,
+		argumentAt,
 		fetchFunction,
 		hookOf,
 	} = api;
@@ -153,15 +157,13 @@ export function createStrongStatePolicy(api) {
 
 	// Timers and promise continuations run after the current task. Other
 	// callbacks have an unknown invocation time and stay synchronous callbacks.
-	function isAsynchronousCall(callee, scope) {
+	function asynchronousCallbackCount(callee, scope) {
 		const node = unwrap(callee);
-		if (unshadowed(node, scope, TIMER_GLOBALS) !== null) return true;
-		if (node?.type !== 'MemberExpression') return false;
+		if (node?.type === 'Identifier') return scheduler(node, scope) !== null ? 1 : 0;
+		if (node?.type !== 'MemberExpression') return 0;
 		const key = ambientPropertyKey(node, scope);
-		return (
-			PROMISE_CONTINUATIONS.has(key) ||
-			(TIMER_GLOBALS.has(key) && isGlobalObject(node.object, scope))
-		);
+		if (PROMISE_CONTINUATIONS.has(key)) return key === 'then' ? 2 : 1;
+		return TIMER_GLOBALS.has(key) && isGlobalObject(node.object, scope) ? 1 : 0;
 	}
 
 	// A signal setter belongs to no state, so only callers that accept it opt in.
@@ -211,12 +213,17 @@ export function createStrongStatePolicy(api) {
 	return {
 		/** Mark inline callbacks of a timer or promise continuation before they are visited. */
 		enterCall(node, callee, scope) {
-			if (!isAsynchronousCall(callee, scope)) return false;
-			for (const argument of node.arguments ?? []) {
+			const count = asynchronousCallbackCount(callee, scope);
+			if (count === 0) return null;
+			const callbacks = [];
+			for (let i = 0; i < count; i++) {
+				const argument = argumentAt(node.arguments, i);
+				if (argument === null) continue;
+				callbacks.push(argument);
 				const value = unwrap(argument);
 				if (FUNCTIONS.has(value?.type)) asynchronousCallbacks.add(value);
 			}
-			return true;
+			return callbacks;
 		},
 
 		isAsynchronousCallback(node) {
@@ -243,10 +250,10 @@ export function createStrongStatePolicy(api) {
 		},
 
 		/** Report provable side effects that the render checks do not cover. */
-		checkPureCall(callee, scope) {
+		checkPureCall(callee, scope, asynchronousCall) {
 			if (fetchFunction(callee, scope))
 				report(STRONG_IMPURE_UPDATER, unwrap(callee), FETCH_MESSAGE);
-			else if (isAsynchronousCall(callee, scope)) {
+			else if (asynchronousCall) {
 				report(STRONG_IMPURE_UPDATER, unwrap(callee), SCHEDULE_MESSAGE);
 			}
 		},

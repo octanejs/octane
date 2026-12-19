@@ -344,6 +344,8 @@ export function createStrongRenderPolicy({
 			}
 		},
 
+		scheduler,
+
 		/**
 		 * Checks a call the visitor has proven runs during render, including in a
 		 * lazy initializer. Those may capture a clock or random value, but a render
