@@ -1153,7 +1153,7 @@ export function createStore(
 		if (!table) records.set(entity.name, (table = new Map()));
 		const id = entity.id(value);
 		const old = table.get(id);
-		if (old && old.seq > seq) return value;
+		if (!source && old && old.seq > seq) return value;
 		const change = source
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
@@ -1673,7 +1673,7 @@ export function createStore(
 	 * `reload` collects views that a change to shared records left unable to place their rows.
 	 * `predates` says whether `value` was read before a change to the record `key` names, and so
 	 * may lack it. Returns whether such a record was kept where `value` has another or none.
-	 * A refresh needs a retry only if the record might predate its call.
+	 * A retry means the request and a concurrent change cannot be ordered.
 	 */
 	function adopt(
 		entry: Entry,
@@ -1686,7 +1686,7 @@ export function createStore(
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
 		order?: number | ((entry: Entry) => boolean),
 		origin: StoredRecord['origin'] = typeof order === 'number' ? order : undefined,
-	): boolean {
+	): boolean | 'retry' {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const write = typeof origin === 'object' ? origin : undefined;
 		const seen = write?.madeSeq ?? startedSeq;
@@ -1705,8 +1705,11 @@ export function createStore(
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
+			// Joining an older request can give its rows a later local sequence.
+			const laterOwnerRead =
+				typeof held?.origin === 'number' && typeof origin === 'number' && held.origin < origin;
 			const laterCopy =
-				(held && held.seq > startedSeq) ||
+				(held && held.seq > startedSeq && !(laterOwnerRead && joining.has(key))) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			if (!laterCopy && (!change || !predates(change, key))) {
 				let seq = startedSeq;
@@ -1725,6 +1728,12 @@ export function createStore(
 			else if (!sameRow(held.value, record) && !sameWireValue(held.value, record)) {
 				kept = true;
 				if (uncertain(held)) retry = true;
+				// A write settled while this read ran. Its dispatch cannot order
+				// conflicting values for a join the read would have restored.
+				if (!write && typeof held.origin === 'object' && recordOrder(held, seen, at) < 0) {
+					for (const window of selectors(key, joining))
+						if (window.span!.asked.get(key) === false) retry = true;
+				}
 				return held.value;
 			} else if (recordOrder(held, seen, at) < 0) {
 				// A later read confirmed the settled value. Its joins may now show it.
@@ -1843,7 +1852,7 @@ export function createStore(
 			}, entry.read.expire - age);
 		}
 		collect();
-		return refreshing ? retry || omitted : kept;
+		return retry ? 'retry' : refreshing ? omitted : kept;
 	}
 
 	function invalidateSeeds(tags: Iterable<string>): void {
@@ -2216,9 +2225,10 @@ export function createStore(
 					);
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
-					if (refresh && kept) {
+					if (kept === 'retry' || (refresh && kept)) {
 						// This also checks any missing rows; the view need not schedule another load.
 						if (entry.span) entry.span.reloaded = true;
+						if (!refresh) return invalidateEntry(entry, undefined, true);
 						return void invalidateEntry(entry);
 					}
 					entry.requestedAt = requestedAt;

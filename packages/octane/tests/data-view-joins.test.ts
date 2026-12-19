@@ -442,9 +442,13 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
-	it.each([renameUser, updateDirectory])(
-		'keeps an author confirmed after $name',
-		async (update) => {
+	it.each([
+		[renameUser, 'New'],
+		[updateDirectory, 'New'],
+		[updateDirectory, 'Old'],
+	] as const)(
+		'shows the author confirmed by a later read after edit %# returned $1',
+		async (update, name) => {
 			const server = chatServer();
 			const edit = holdOneReply(server.transport);
 			const load = holdOneReply(edit.transport);
@@ -457,7 +461,8 @@ describe('octane/data views with relations', () => {
 				await store.prefetch(people, undefined);
 				await store.prefetch(inbox, { limit: 5 });
 				edit.hold();
-				const rename = store.write(update, user);
+				const edited = { ...user, name };
+				const rename = store.write(update, edited);
 				await edit.answered;
 				server.users.delete('u0');
 				await store.prefetch(inbox, undefined);
@@ -468,10 +473,11 @@ describe('octane/data views with relations', () => {
 				await load.answered;
 				edit.release();
 				await rename;
-				await vi.waitFor(() => expect(directory.getSnapshot().value).toContainEqual(user));
+				await vi.waitFor(() => expect(directory.getSnapshot().value).toContainEqual(edited));
 				load.release();
 				await fresh;
 				expect(authors(store.read(inbox, undefined))).toEqual(['New', 'Brook', 'New']);
+				expect(authors(store.read(inbox, { limit: 5 }))?.[0]).toBe('New');
 			} finally {
 				stopOther();
 				stop();
@@ -605,27 +611,38 @@ describe('octane/data views with relations', () => {
 		},
 	);
 
-	it('keeps a confirmed author when a replica joins an older directory request', async () => {
+	it.each(['Ada', 'New'])('keeps %s after joining an older directory request', async (name) => {
 		const server = chatServer();
-		const load = holdOneReply(server.transport);
+		const old = holdOneReply(server.transport);
+		const load = holdOneReply(old.transport);
 		const { first, second, dispose } = chatReplicas(load.transport);
 		const list = second.read(inbox, undefined);
 		try {
-			load.hold();
+			old.hold();
 			const earlier = first.prefetch(people, undefined);
-			await load.answered;
+			await old.answered;
 			server.users.delete('u0');
 			await second.prefetch(inbox, undefined);
-			server.users.set('u0', { id: 'u0', name: 'Ada' });
-			await second.prefetch(inbox, { limit: 5 });
-			expect(authors(list)).toEqual(['Ada', 'Brook', 'Ada']);
+			server.users.set('u0', { id: 'u0', name });
+			load.hold();
+			const fresh = second.prefetch(inbox, { limit: 5 });
+			await load.answered;
+			if (name === 'Ada') {
+				load.release();
+				await fresh;
+				expect(authors(list)).toEqual([name, 'Brook', name]);
+			}
 			const joined = second.prefetch(people, undefined);
 			await second.prefetch(texts, undefined);
-			load.release();
+			old.release();
 			await Promise.all([earlier, joined]);
-			expect(authors(list)).toEqual(['Ada', 'Brook', 'Ada']);
+			load.release();
+			await fresh;
+			expect(authors(list)).toEqual([name, 'Brook', name]);
+			expect(authors(second.read(inbox, { limit: 5 }))?.[0]).toBe(name);
 		} finally {
 			load.release();
+			old.release();
 			await dispose();
 		}
 	});
