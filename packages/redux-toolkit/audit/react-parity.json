@@ -53,7 +53,7 @@
         {
           "path": "packages/redux-toolkit/tests/differential/parity.test.ts",
           "role": "test",
-          "sha256": "513300427acae5fb4fd35f32ee1e13e5c06b24c8ae644d09a112e0b683efe9fe",
+          "sha256": "cc8da822d37e59528a2237e73e5013bed581e38aed1a8c2a91cb4e1a305a9d28",
           "cases": [
             {
               "id": "differential:redux-toolkit-query",
@@ -76,6 +76,11 @@
           "path": "packages/redux-toolkit/tests/_fixtures/rtk-query.tsrx",
           "role": "support",
           "sha256": "d3e992f2cf827720ae9b67d7f57906215f3a2f7b3cc4dd002aeff6374fc2dbc6"
+        },
+        {
+          "path": "packages/redux-toolkit/tests/_helpers.ts",
+          "role": "support",
+          "sha256": "ef7880879b919f241a6c6ddc4fc9239630d69ddf9edd75ad30b1a5c55d03b0f7"
         },
         {
           "path": "packages/redux-toolkit/tests/differential/_setup.ts",
