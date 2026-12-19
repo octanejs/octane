@@ -42,6 +42,8 @@ const INTL_SERVICES = new Set([
 ]);
 const DATE = { kind: 'date' };
 const CRYPTO = { kind: 'crypto' };
+const IMPURE = { kind: 'impure' };
+const RANDOM_CRYPTO = { kind: 'impure', message: STRONG_RANDOM_ID_MESSAGE };
 const REGEXP = { kind: 'regexp' };
 // Platform schedulers. Registering the callback is itself a side effect, even
 // though the callback runs later.
@@ -58,7 +60,7 @@ const SCHEDULERS = new Map(
 /**
  * Render determinism and side-effect rules that share the Strong visitor's phases
  * and lexical scopes. `visit` observes every visited node to remember proven
- * Date, Intl, crypto and scheduler values by their declaring scope; the other
+ * built-in values and methods by their declaring scope; the other
  * hooks run only where the visitor has already established a synchronous render
  * phase. Nothing here annotates the parser tree or changes emitted code.
  */
@@ -76,7 +78,7 @@ export function createStrongRenderPolicy({
 }) {
 	const values = new WeakMap();
 	const keys = [];
-	// Most modules declare no Date, Intl, crypto or scheduler values; skip their scope walks.
+	// Skip scope walks until the first known value is recorded.
 	let recorded = 0;
 	let moduleFormatters = 0;
 
@@ -206,6 +208,22 @@ export function createStrongRenderPolicy({
 		};
 	}
 
+	function impureMethod(member, name, scope) {
+		if (
+			(name === 'random' && unshadowed(member.object, scope, 'Math')) ||
+			(name === 'now' &&
+				(unshadowed(member.object, scope, 'Date') ||
+					unshadowed(member.object, scope, 'performance')))
+		)
+			return IMPURE;
+		if (
+			RANDOM_CRYPTO_METHODS.has(name) &&
+			(unshadowed(member.object, scope, 'crypto') || aliasValue(member.object, scope) === CRYPTO)
+		)
+			return RANDOM_CRYPTO;
+		return null;
+	}
+
 	function classify(expression, scope) {
 		const value = unwrap(expression);
 		if (value?.type === 'NewExpression' && unshadowed(value.callee, scope, 'Date')) return DATE;
@@ -215,6 +233,10 @@ export function createStrongRenderPolicy({
 		// at module scope is reported wherever render uses it, including via aliases.
 		if (intl !== null) return { ...intl, module: scope === moduleScope };
 		if (unshadowed(value, scope, 'crypto')) return CRYPTO;
+		if (value?.type === 'MemberExpression') {
+			const method = impureMethod(value, propertyName(value, scope), scope);
+			if (method !== null) return method;
+		}
 		return scheduler(value, scope) ?? aliasValue(value, scope);
 	}
 
@@ -298,15 +320,16 @@ export function createStrongRenderPolicy({
 		// after an event, and a replay there formats the same way.
 		call(node, callee, scope, checkLocale) {
 			const member = unwrap(callee);
+			if (member?.type === 'Identifier') {
+				const method = unshadowed(member, scope, 'Date') ? IMPURE : aliasValue(member, scope);
+				if (method?.kind === 'impure') reportImpureCall(member, method.message);
+				return;
+			}
 			const name = propertyName(member, scope);
 			if (typeof name !== 'string') return;
-			if (RANDOM_CRYPTO_METHODS.has(name)) {
-				if (
-					unshadowed(member.object, scope, 'crypto') ||
-					aliasValue(member.object, scope) === CRYPTO
-				) {
-					reportImpureCall(member, STRONG_RANDOM_ID_MESSAGE);
-				}
+			const method = impureMethod(member, name, scope);
+			if (method !== null) {
+				reportImpureCall(member, method.message);
 				return;
 			}
 			if (!checkLocale) return;
