@@ -119,7 +119,7 @@ type ToOwner =
 	/** Drop only this replica; its account and other replicas remain live. */
 	| { readonly t: 'disconnect' }
 	/** Is the account still signed in? Asked by a tab resuming from being frozen. */
-	| { readonly t: 'ping' }
+	| { readonly t: 'ping'; readonly progress?: boolean }
 	/** A call to the account's persistence, which the owner alone writes; `id` 0 wants no answer. */
 	| {
 			readonly t: 'persist';
@@ -184,9 +184,14 @@ interface Offer {
 
 /** What an owner sends a replica. */
 type ToReplica =
-	| { readonly t: 'invalidated'; readonly id: number; readonly at: number }
+	| {
+			readonly t: 'invalidated';
+			readonly id: number;
+			readonly at: number;
+			readonly oldest: number | null;
+	  }
 	/** The account is signed in; this replica may show what it holds. */
-	| { readonly t: 'live' }
+	| { readonly t: 'live'; readonly at?: number; readonly oldest?: number | null }
 	/** The account was signed out, or another signed in: show nothing more. */
 	| { readonly t: 'retired' }
 	/** This tab cannot share the owner: its build's contracts differ, or the account cannot be recorded. */
@@ -539,6 +544,8 @@ export function createDataOwner(options: {
 	const asked = new WeakMap<Promise<DataReply>, Asking>();
 	/** The requests that have not ended, where a replica letting go of one finds it. */
 	const flying = new Set<Asking>();
+	// Requests enter flying in start order and leave when answered or detached.
+	const oldest = () => flying.values().next().value?.at ?? null;
 	/**
 	 * When the last read or erase started, or the last write's reply came: each is later than
 	 * every one before it, so they have an order, by a fraction of a millisecond in a burst, so a
@@ -1556,7 +1563,7 @@ export function createDataOwner(options: {
 				}
 				if (message.t === 'request') request(port, message);
 				else if (message.t === 'invalidate')
-					post(port, { t: 'invalidated', id: message.id, at: lastStart });
+					post(port, { t: 'invalidated', id: message.id, at: lastStart, oldest: oldest() });
 				else if (message.t === 'cancel') cancel(port, message.id);
 				else if (message.t === 'listen') subscribe(port, message, missedFrame);
 				else if (message.t === 'unlisten') unsubscribe(port, message.id);
@@ -1567,7 +1574,11 @@ export function createDataOwner(options: {
 				} else if (message.t === 'retire') {
 					const tell = () => (leaving.delete(port), sendTo(port, RETIRED));
 					void signOut(port).then(tell);
-				} else if (message.t === 'ping') sendTo(port, { t: 'live' });
+				} else if (message.t === 'ping')
+					sendTo(
+						port,
+						message.progress ? { t: 'live', at: lastStart, oldest: oldest() } : { t: 'live' },
+					);
 				else if (message.t === 'persist') {
 					const current = serving;
 					const erasing = unerased.get(current.account);
@@ -1740,6 +1751,9 @@ export function createReplica(
 	let paused = false;
 	let next = 0;
 	let invalidation = 0;
+	let checking = 0;
+	let progress = false;
+	let validatingPeers = 0;
 	/** Requests the owner has not answered, so a new owner can be asked again. */
 	const replies = new Map<
 		number,
@@ -1810,13 +1824,13 @@ export function createReplica(
 			const saves = request.kind === 'read' && saved.has(request.name);
 			try {
 				const after = requestTimes.get(signal);
-				const invalidated = !fresh && invalidation ? invalidatedReads.get(signal) : undefined;
+				const invalidated = !fresh ? invalidatedReads.get(signal) : undefined;
 				send({
 					t: 'request',
 					id,
 					request,
 					// Older owners still honor fresh without understanding the marker.
-					fresh: fresh || after !== undefined || invalidated !== undefined,
+					fresh: fresh || after !== undefined || !!invalidated,
 					invalidated: invalidated === Infinity ? undefined : invalidated,
 					receipt,
 					keep: saves,
@@ -2104,7 +2118,9 @@ export function createReplica(
 		},
 		(seq) => {
 			invalidation = seq;
-			if (waiting) waiting.add(markInvalidation);
+			progress = true;
+			if (!port && grant) dateInvalidations(seq, 0);
+			else if (waiting) waiting.add(markInvalidation);
 			else markInvalidation();
 		},
 	);
@@ -2283,6 +2299,7 @@ export function createReplica(
 		if (accepted) served = new Promise((resolve) => (decide = resolve));
 		const ready = (active: LocalGrant) => {
 			if (ending) return;
+			if (invalidation) dateInvalidations(invalidation, 0);
 			// An admission read started before resume may already be stale.
 			if (active.confirm && freezes) {
 				suspended = active;
@@ -2413,7 +2430,8 @@ export function createReplica(
 		unanswered++;
 		owed++;
 		try {
-			send({ t: 'ping' });
+			checking = progress ? invalidation : 0;
+			send(checking ? { t: 'ping', progress: true } : { t: 'ping' });
 		} catch (error) {
 			// A synchronous reply can surface a subscriber error after a successful send.
 			if (!appBound || !unanswered) throw error;
@@ -2544,6 +2562,10 @@ export function createReplica(
 			if (applied.size > 512) applied.delete(applied.keys().next().value!);
 		}
 	});
+	function dateInvalidations(id: number, at: number | undefined, oldest?: number | null) {
+		progress = inner.dateInvalidations(id, at, validatingPeers ? 0 : (oldest ?? Infinity));
+		if (!progress && at !== undefined) invalidation = 0;
+	}
 	function markInvalidation() {
 		// Without an acknowledgement, a matching invalidation requires a fresh request.
 		try {
@@ -2599,7 +2621,12 @@ export function createReplica(
 		let entry = inner.wireEntry(key);
 		// A load under way may finish older than the offer: judge the offer once it lands.
 		if (entry?.inflight) {
-			await entry.inflight;
+			validatingPeers++;
+			try {
+				await entry.inflight;
+			} finally {
+				validatingPeers--;
+			}
 			entry = inner.wireEntry(key);
 		}
 		if (!entry?.hasBase || entry.inflight || store.retired || at === readAt(entry)) return;
@@ -2607,10 +2634,13 @@ export function createReplica(
 		const { forgetSeq } = entry;
 		let parsed: unknown = value;
 		if (!validated) {
+			validatingPeers++;
 			try {
 				parsed = await parse(entry.read.output, value);
 			} catch {
 				return;
+			} finally {
+				validatingPeers--;
 			}
 		}
 		if (
@@ -2670,6 +2700,7 @@ export function createReplica(
 			// A paused reader need not wait for the cancelled reload's validator.
 			const signal = entry.reloadAfter !== undefined && entry.abort?.signal;
 			let release: (() => void) | undefined;
+			validatingPeers++;
 			try {
 				if (signal) {
 					const paused = new Promise<void>((resolve) => {
@@ -2681,6 +2712,7 @@ export function createReplica(
 			} catch {
 				return;
 			} finally {
+				validatingPeers--;
 				if (signal && release) signal.removeEventListener('abort', release);
 			}
 			const current = inner.entries.get(entry.key);
@@ -2695,10 +2727,13 @@ export function createReplica(
 		const { baseSeq } = entry;
 		let parsed: unknown = raw;
 		if (!validated) {
+			validatingPeers++;
 			try {
 				parsed = await parse(entry.read.output, raw);
 			} catch {
 				return;
+			} finally {
+				validatingPeers--;
 			}
 		}
 		// A local publish or forget supersedes a peer value being validated.
@@ -2730,6 +2765,8 @@ export function createReplica(
 			return;
 		}
 		port = next;
+		checking = 0;
+		progress = !!invalidation;
 		unanswered = 0;
 		binding?.failed?.(() => port === next && becomeLocal(true));
 		if (port !== next) return;
@@ -2747,6 +2784,10 @@ export function createReplica(
 						break;
 					}
 					if (paused || (appBound && frozen)) return;
+					if (!owed && checking) {
+						dateInvalidations(checking, message.at, message.oldest);
+						checking = 0;
+					}
 					accepted = true;
 					accept();
 					if (reconnecting) {
@@ -2776,7 +2817,7 @@ export function createReplica(
 					retired();
 					break;
 				case 'invalidated':
-					inner.dateInvalidations(message.id, message.at);
+					dateInvalidations(message.id, message.at, message.oldest);
 					break;
 				case 'reply':
 				case 'failed': {
@@ -2784,7 +2825,12 @@ export function createReplica(
 					replies.delete(message.id);
 					if (message.t === 'reply') {
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
-						if (message.joined) invalidatedReads.set(message.reply, message.at!);
+						// An older owner can join an untagged entity read but cannot tell us it joined.
+						if (
+							message.joined ??
+							(pending && !pending.fresh && invalidatedReads.get(pending.signal) === 0)
+						)
+							invalidatedReads.set(message.reply, message.at ?? 0);
 						if (message.validated) trust(message.reply);
 						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
 						// A reader that paused while its reply was in transit still takes peer updates.

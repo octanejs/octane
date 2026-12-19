@@ -271,7 +271,7 @@ export interface StoreInternals {
 	/** A feed changed an entity or replaced a particular read before its seed was adopted. */
 	invalidateSeeds(tags: Iterable<string>): void;
 	discardSeed(key: string): void;
-	dateInvalidations(seq: number, at: number): void;
+	dateInvalidations(seq: number, at: number | undefined, oldest: number): boolean;
 	beforeInvalidation(tag: string, at: number): boolean;
 	readonly entries: ReadonlyMap<string, Entry>;
 	/** The reads with a load, restore or publish in flight. */
@@ -788,10 +788,8 @@ export function createStore(
 	let operations: Operation[] = [];
 	let sequence = 0;
 	// A read can discover an entity name only after its reply validates.
-	type Invalidation = { seq: number; at: number | undefined; local: number };
+	type Invalidation = { seq: number; at: number | undefined; local: number; until: number };
 	let invalidations: Map<string, Invalidation> | undefined;
-	// A cold tab cannot rule out an older request when a tag has fallen out of history.
-	let forgotten: Invalidation | undefined;
 	let retired = false;
 	/** Reads show nothing until the account is confirmed, as a retired store's do. */
 	let fenced: { readonly lifted: Promise<void>; lift(): void } | null = null;
@@ -1097,15 +1095,13 @@ export function createStore(
 
 	function trimInvalidations() {
 		const history = invalidations!;
-		const keep = forwarded ? 512 : 0;
-		if (history.size <= keep) return;
+		if (history.values().next().value?.until === Infinity) return;
 		// Keep exact names until every local read that could discover them has settled.
 		let oldest = Infinity;
 		for (const entry of inflight)
 			if (entry.abort && entry.read.entities) oldest = Math.min(oldest, entry.attempt);
 		for (const [tag, mark] of history) {
-			if (history.size <= keep || mark.seq > oldest) break;
-			if (forwarded) forgotten = mark;
+			if (mark.until >= oldest) break;
 			history.delete(tag);
 		}
 		if (!history.size) invalidations = undefined;
@@ -1852,7 +1848,7 @@ export function createStore(
 		else if (forwarded && invalidations) {
 			let afterTag: number | undefined;
 			for (const tag of entry.tags) {
-				const mark = invalidations.get(tag) ?? forgotten;
+				const mark = invalidations.get(tag);
 				if (mark) afterTag = Math.max(afterTag ?? 0, mark.at ?? Infinity);
 			}
 			if (afterTag !== undefined || entry.read.entities)
@@ -1921,7 +1917,7 @@ export function createStore(
 						if (
 							invalidations &&
 							selected.some(({ entity }) => {
-								const mark = invalidations!.get(entity.name) ?? forgotten;
+								const mark = invalidations!.get(entity.name);
 								return (
 									mark &&
 									(mark.seq > startedSeq ||
@@ -2702,7 +2698,13 @@ export function createStore(
 		invalidate(tags) {
 			assertLive();
 			if (tags.length && (forwarded || inflight.size)) {
-				const mark = { seq: ++sequence, at: undefined, local: hostDateNow() };
+				const seq = ++sequence;
+				const mark = {
+					seq,
+					at: undefined,
+					local: hostDateNow(),
+					until: forwarded ? Infinity : seq,
+				};
 				invalidations ??= new Map();
 				for (const tag of tags) {
 					invalidations.delete(tag);
@@ -2826,14 +2828,23 @@ export function createStore(
 		invalidate,
 		invalidateSeeds,
 		discardSeed,
-		dateInvalidations(seq, at) {
-			if (forgotten && forgotten.seq <= seq && forgotten.at === undefined) forgotten.at = at;
-			if (invalidations)
-				for (const mark of invalidations.values())
-					if (mark.seq <= seq && mark.at === undefined) mark.at = at;
+		dateInvalidations(seq, at, oldest) {
+			if (!invalidations) return false;
+			let waiting = false;
+			let retain = invalidations.size;
+			for (const mark of invalidations.values()) {
+				if (mark.seq > seq) return true;
+				// An older owner cannot signal completion. Keep its latest batch and recent tags.
+				if (at === undefined && (retain-- <= 512 || mark.seq === seq)) continue;
+				mark.at ??= at;
+				// A joined reply may still be validating even after the owner sent it.
+				if ((mark.at ?? 0) < oldest) mark.until = Math.min(mark.until, sequence);
+				else waiting = true;
+			}
+			trimInvalidations();
+			return waiting;
 		},
 		beforeInvalidation(tag, at) {
-			// A paused peer cannot retry. Only reject a known change.
 			const mark = invalidations?.get(tag);
 			return !!mark && (mark.at === undefined ? at < mark.local + 1 : at <= mark.at);
 		},

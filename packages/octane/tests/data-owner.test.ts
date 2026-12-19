@@ -2294,7 +2294,7 @@ describe('octane/data owner and replicas', () => {
 				} finally {
 					post.mockRestore();
 				}
-			} else b!.invalidate([after]);
+			} else b!.invalidate([after, ...Array.from({ length: 512 }, (_, i) => `project:${i}`)]);
 			const next = b!.prefetch(list, undefined);
 			await barrier();
 			held.release();
@@ -2324,11 +2324,10 @@ describe('octane/data owner and replicas', () => {
 			held.hold();
 			const first = a!.prefetch(list, undefined);
 			await held.answered;
-			b!.invalidate(
-				change === 'unrelated'
-					? Array.from({ length: 513 }, (_, i) => `project:${i}`)
-					: [change === 'tag' ? 'list' : 'todo'],
-			);
+			b!.invalidate([
+				change === 'tag' ? 'list' : change === 'new entity' ? 'todo' : 'other',
+				...Array.from({ length: 512 }, (_, i) => `project:${i}`),
+			]);
 			const handle = b!.read(list);
 			closers.push(handle.subscribe(() => {}, { fetch: false }));
 			const barrier = b!.read({ ...firstTodo, entities: undefined });
