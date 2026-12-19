@@ -533,7 +533,7 @@ export function createDataOwner(options: {
 	/** The requests that have not ended, where a replica letting go of one finds it. */
 	const flying = new Set<Asking>();
 	/**
-	 * When the last read or erase started, or the last write's reply came: each is later than
+	 * When the last read, erase, invalidation or write reply arrived: each is later than
 	 * every one before it, so they have an order, by a fraction of a millisecond in a burst, so a
 	 * tab can compare it with its own clock.
 	 */
@@ -731,6 +731,8 @@ export function createDataOwner(options: {
 	 * an erase that succeeded or that a value saved since was not older than.
 	 */
 	const newestSaved = new Map<string, number>();
+	/** The owner clock orders invalidations against saves still queued in other replicas. */
+	const invalidated = new Map<string | null, number>();
 	const erasing = new Map<string, Erasure>();
 	/** The same for a value no request read, by the clock tabs date it with. */
 	const erased = new Map<string, number>();
@@ -765,6 +767,17 @@ export function createDataOwner(options: {
 			persistence = cache;
 		}
 		return persistence;
+	}
+	function save(p: Persistence, key: string, saving: Saving | null): void {
+		if (saving && !saving.stored.stale && invalidated.size) {
+			const { stored } = saving;
+			// Without a request date, a wall-clock tie is ambiguous, as it is for an erase.
+			const at = saving.requestedAt ?? stored.savedAt;
+			const marked = (tag: string | null) => (invalidated.get(tag) ?? -Infinity) >= at;
+			if (marked(null) || stored.tags.some(marked))
+				saving = { ...saving, stored: { ...stored, stale: true } };
+		}
+		p.mark(key, saving);
 	}
 	function persist(port: OwnerPort, { id, op, args }: Extract<ToOwner, { t: 'persist' }>): void {
 		if (!replicas.has(port) && (op === 'restore' || op === 'recover' || op === 'cursor')) return;
@@ -824,7 +837,7 @@ export function createDataOwner(options: {
 				newestSaved.set(key, Math.max(newestSaved.get(key) ?? 0, pending.mark));
 				erased.set(key, Math.max(erased.get(key) ?? 0, pending.wall));
 			}
-			return p.mark(key, saving);
+			return save(p, key, saving);
 		}
 		// An erase outranks every value loaded before it: no tab saves one back, such as a reply
 		// landing later or a value it took from an offer sent before the erase.
@@ -856,8 +869,12 @@ export function createDataOwner(options: {
 			)
 				return;
 			if (at !== undefined) newestSaved.set(key, at);
-			p.mark(key, saving);
+			save(p, key, saving);
 		};
+		if (op === 'invalidated') {
+			const at = tick();
+			for (const tag of args[0] as readonly (string | null)[]) invalidated.set(tag, at);
+		}
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
 		if (op === 'unjournal') journaled.delete(key);
 		if (op === 'recover') {
@@ -940,6 +957,7 @@ export function createDataOwner(options: {
 		}
 		persistence = null;
 		newestSaved.clear();
+		invalidated.clear();
 		erasing.clear();
 		erased.clear();
 		kept.clear();

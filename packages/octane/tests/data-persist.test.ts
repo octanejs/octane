@@ -1164,12 +1164,12 @@ describe('octane/data persistent cache', () => {
 		});
 
 		const tagged = { ...count, keep: 10, fresh: 60_000, tags: ['books'] };
-		async function expectStale(storage: PersistentStorage, value: number) {
+		async function expectSaved(storage: PersistentStorage, value: number, stale = true) {
 			const next = counting(storage, {});
 			const handle = next.read(tagged, undefined);
 			const stop = handle.subscribe(() => {}, { fetch: false });
 			await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(value));
-			expect(handle.getSnapshot().stale).toBe(true);
+			expect(handle.getSnapshot().stale).toBe(stale);
 			stop();
 			await next.dispose();
 		}
@@ -1191,7 +1191,7 @@ describe('octane/data persistent cache', () => {
 			await store.dispose();
 			page.end();
 
-			await expectStale(storage, 1);
+			await expectSaved(storage, 1);
 		});
 
 		it.each(['local', 'replica', 'owner'])(
@@ -1229,7 +1229,46 @@ describe('octane/data persistent cache', () => {
 				await saving;
 				channel?.port1.close();
 
-				await expectStale(storage, 3);
+				await expectSaved(storage, 3);
+			},
+		);
+
+		it.each(['before', 'after'])(
+			'orders an evicted read started %s another replica invalidates its tag',
+			async (when) => {
+				const page = hold();
+				vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+				const storage = memoryStorage();
+				const persist = cache(storage, 'ada');
+				const owner = createDataOwner({
+					transport: server(books()).transport,
+					persist: () => persist,
+				});
+				const connect = ({ port1, port2 }: MessageChannel) => {
+					owner.connect(port1);
+					return createReplica(port2, { persist, contracts: [tagged, secret] });
+				};
+				const a = new MessageChannel();
+				const b = new MessageChannel();
+				const reader = connect(a);
+				const peer = connect(b);
+				const load = async () => {
+					await reader.prefetch(tagged, undefined);
+					page.timers(10);
+				};
+				if (when === 'before') await load();
+				peer.invalidate(['books']);
+				// The peer's round trip ensures the mark reaches the owner before disposal sends the save.
+				await peer.prefetch(secret, undefined);
+				if (when === 'after') await load();
+				await reader.dispose();
+				await peer.dispose();
+				page.end();
+				page.tasks();
+				await vi.waitFor(() => expect(listPartitions(storage)).toHaveLength(2));
+				a.port1.close();
+				b.port1.close();
+				await expectSaved(storage, 3, when === 'before');
 			},
 		);
 
