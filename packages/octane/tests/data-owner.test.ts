@@ -2262,24 +2262,30 @@ describe('octane/data owner and replicas', () => {
 		expect(page()[0]!.title).toBe('Estuary');
 	});
 
-	it.each(['before', 'after', 'unrelated', 'failed post'])(
-		'shares only eligible requests when a cold tab invalidates a tag (%s)',
-		async (timing) => {
+	it.each([
+		{ before: 'list', after: 'other', expected: 'Tides' },
+		{ before: 'todo', after: 'other', expected: 'Tides' },
+		{ before: '', after: 'list', expected: 'Waves' },
+		{ before: '', after: 'todo', expected: 'Waves' },
+		{ before: 'list', after: 'list', expected: 'Waves', fail: true },
+	])(
+		'shares only eligible requests when a cold tab invalidates $before before and $after after a read',
+		async ({ before, after, expected, fail }) => {
 			const server = createServer();
 			const held = holdOneReply(server.transport);
 			const [a, b] = tabs(held.transport, 2);
 			const list = { ...todos, tags: ['list'], fresh: Infinity };
 			// A reply on this port confirms the owner saw the preceding messages.
 			const barrier = () => b!.read({ ...firstTodo, entities: undefined }).refresh();
-			if (timing === 'before' || timing === 'failed post') {
-				b!.invalidate(['list']);
+			if (before) {
+				b!.invalidate([before]);
 				await barrier();
 			}
 			held.hold();
 			const first = a!.prefetch(list, undefined);
 			await held.answered;
 			server.rows[0]!.title = 'Waves';
-			if (timing === 'failed post') {
+			if (fail) {
 				const post = vi.spyOn(MessagePort.prototype, 'postMessage').mockImplementationOnce(() => {
 					throw new Error('port failed');
 				});
@@ -2288,16 +2294,14 @@ describe('octane/data owner and replicas', () => {
 				} finally {
 					post.mockRestore();
 				}
-			} else if (timing !== 'before') b!.invalidate([timing === 'after' ? 'list' : 'other']);
+			} else b!.invalidate([after]);
 			const next = b!.prefetch(list, undefined);
 			await barrier();
 			held.release();
 			await next;
 			const result = b!.read(list).getSnapshot();
 			expect(result.stale).toBe(false);
-			expect(result.value![0]!.title).toBe(
-				timing === 'after' || timing === 'failed post' ? 'Waves' : 'Tides',
-			);
+			expect(result.value![0]!.title).toBe(expected);
 			await first;
 		},
 	);

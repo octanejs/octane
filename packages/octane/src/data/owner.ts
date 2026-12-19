@@ -133,7 +133,8 @@ type ToOwner =
 			readonly request: DataRequest;
 			/** A reload needs a new request unless the owner can order it after the change. */
 			readonly fresh: boolean;
-			readonly invalidated?: number;
+			/** Latest matching tag change, or zero when only the reply can identify affected entities. */
+			readonly invalidated?: number | undefined;
 			/** A strict lower bound on start time, if a reload can join another request. */
 			readonly after?: number | undefined;
 			/** A write's receipt, which every tab asking for it shares. */
@@ -203,6 +204,8 @@ type ToReplica =
 			readonly reply: DataReply;
 			/** The read key for a shared reload that may reach a tab after it paused. */
 			readonly reload: string | null;
+			/** The last local invalidation before the request this port joined. */
+			readonly through?: number | null;
 			/**
 			 * When a read's request started, or the owner heard a write's reply: later than every
 			 * request started before it. An owner from an older build leaves it out.
@@ -541,8 +544,23 @@ export function createDataOwner(options: {
 	 * tab can compare it with its own clock.
 	 */
 	let lastStart = 0;
-	const invalidations = new WeakMap<OwnerPort, { id: number; at: number }>();
 	const tick = () => (lastStart = Math.max(lastStart + 2 ** -10, hostDateNow()));
+	const invalidations = new WeakMap<
+		OwnerPort,
+		{ id: number; pending: WeakMap<Promise<DataReply>, number> }
+	>();
+	function markInvalidation(port: OwnerPort, id: number) {
+		let mark = invalidations.get(port);
+		if (!mark) invalidations.set(port, (mark = { id: 0, pending: new WeakMap() }));
+		// Date each joinable request once, by the last invalidation before it started.
+		for (const work of reading.values())
+			if (!mark.pending.has(work)) mark.pending.set(work, mark.id);
+		mark.id = id;
+	}
+	function heardBefore(port: OwnerPort, work: Promise<DataReply>) {
+		const mark = invalidations.get(port);
+		return mark?.pending.get(work) ?? mark?.id ?? 0;
+	}
 	/** The newest read started for each wire key: only its value is told to the others. */
 	const newest = new Map<string, Promise<DataReply>>();
 	/** Receipts looked up, by wire key, so every tab settles a write by the same answer. */
@@ -1145,10 +1163,8 @@ export function createDataOwner(options: {
 			const asking = asked.get(pending)!;
 			return asking.after === after && asking.at > after ? pending : undefined;
 		}
-		if (invalidated && pending) {
-			const mark = invalidations.get(port);
-			if (mark?.id === invalidated && asked.get(pending)!.at > mark.at) return pending;
-		}
+		if (invalidated !== undefined && pending && heardBefore(port, pending) >= invalidated)
+			return pending;
 		return fresh ? undefined : pending;
 	}
 
@@ -1184,6 +1200,8 @@ export function createDataOwner(options: {
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
 		let shared = sharedRead(from, key, message);
+		const through =
+			shared && message.invalidated !== undefined ? heardBefore(from, shared) : undefined;
 		if (!shared) {
 			const at = tick();
 			const asking: Asking = {
@@ -1288,7 +1306,7 @@ export function createDataOwner(options: {
 			}
 			started.then(done, done);
 		}
-		waitForRead(shared, from, id, grant, keep);
+		waitForRead(shared, from, id, grant, keep, through);
 	}
 
 	// Keep reply callbacks out of the transport's scope so each replica's copy
@@ -1299,6 +1317,7 @@ export function createDataOwner(options: {
 		id: number,
 		grant: typeof serving,
 		keep?: boolean,
+		through?: number,
 	) {
 		const asking = asked.get(shared)!;
 		const { at, cacheKey } = asking;
@@ -1316,6 +1335,7 @@ export function createDataOwner(options: {
 					id,
 					reply,
 					at,
+					through: through ?? null,
 					reload: reply.ok && sharedReload(asking) ? cacheKey : null,
 					kept: kept.get(cacheKey)?.has(at) === true,
 					validated: validated.has(reply),
@@ -1552,8 +1572,7 @@ export function createDataOwner(options: {
 					watch(port);
 				}
 				if (message.t === 'request') request(port, message);
-				else if (message.t === 'invalidate')
-					invalidations.set(port, { id: message.id, at: lastStart });
+				else if (message.t === 'invalidate') markInvalidation(port, message.id);
 				else if (message.t === 'cancel') cancel(port, message.id);
 				else if (message.t === 'listen') subscribe(port, message, missedFrame);
 				else if (message.t === 'unlisten') unsubscribe(port, message.id);
@@ -1807,14 +1826,13 @@ export function createReplica(
 			const saves = request.kind === 'read' && saved.has(request.name);
 			try {
 				const after = requestTimes.get(signal);
-				const invalidated =
-					!fresh && invalidation && invalidatedReads.has(signal) ? invalidation : 0;
+				const invalidated = !fresh && invalidation ? invalidatedReads.get(signal) : undefined;
 				send({
 					t: 'request',
 					id,
 					request,
 					// Older owners still honor fresh without understanding the marker.
-					fresh: fresh || after !== undefined || invalidated > 0,
+					fresh: fresh || after !== undefined || invalidated !== undefined,
 					invalidated,
 					receipt,
 					keep: saves,
@@ -2099,6 +2117,12 @@ export function createReplica(
 		forwarded,
 		(entry, parsed, at, signal) => {
 			if (sharedReloads.has(signal)) sharedValue(entry, parsed, at, true);
+		},
+		(tags, seq) => {
+			rememberChange(tags);
+			invalidation = seq;
+			if (waiting) waiting.add(markInvalidation);
+			else markInvalidation();
 		},
 	);
 	const inner = internals.get(store)!;
@@ -2539,21 +2563,11 @@ export function createReplica(
 	}
 	inner.onConfirm(rememberChange);
 	function markInvalidation() {
-		// If posting fails, the owner cannot match the new ID and must honor fresh.
+		// A missed marker leaves the owner's sequence behind the required one.
 		try {
 			send({ t: 'invalidate', id: invalidation });
 		} catch {}
 	}
-	const invalidateHere = store.invalidate;
-	store.invalidate = (tags) => {
-		if (tags.length && !store.retired) {
-			rememberChange(tags);
-			invalidation = ++next;
-			if (waiting) waiting.add(markInvalidation);
-			else markInvalidation();
-		}
-		invalidateHere(tags);
-	};
 	/**
 	 * Whether `value`, read by a request that started at `at`, may lack a write that affects it.
 	 * A value this tab already holds as current answers that itself: the write would have marked
@@ -2774,6 +2788,7 @@ export function createReplica(
 					replies.delete(message.id);
 					if (message.t === 'reply') {
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
+						if (message.through != null) invalidatedReads.set(message.reply, message.through);
 						if (message.validated) trust(message.reply);
 						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
 						// A reader that paused while its reply was in transit still takes peer updates.

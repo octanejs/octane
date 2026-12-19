@@ -686,8 +686,8 @@ export const validatedReplies = new WeakSet<object>();
 export const ownerValidated = (value: unknown): boolean =>
 	typeof value === 'object' && value !== null && validatedReplies.has(value);
 
-/** @internal First requests that can join only after this tab's invalidation. */
-export const invalidatedReads = new WeakSet<AbortSignal>();
+/** @internal The invalidation a request must follow, or the last one a joined reply follows. */
+export const invalidatedReads = new WeakMap<AbortSignal | DataReply, number>();
 
 /** How a store saves: its own persistence, or one a replica forwards to its owner. */
 export type PersistenceFactory = (
@@ -729,6 +729,7 @@ export function createStore(
 	options: DataStoreOptions,
 	forwarded?: PersistenceFactory,
 	pausedReply?: (entry: Entry, value: unknown, at: number, signal: AbortSignal) => void,
+	onInvalidate?: (tags: readonly string[], seq: number) => void,
 ): DataStore {
 	if (options.persist) checkCacheKey(options.persist.key);
 	const { transport } = options;
@@ -787,8 +788,7 @@ export function createStore(
 	// A read can discover an entity name only after its reply validates.
 	let invalidations: Map<string, number> | undefined;
 	let forgottenInvalidation = 0;
-	const invalidatedSince = (tag: string, seq: number) =>
-		(invalidations!.get(tag) ?? forgottenInvalidation) > seq;
+	const invalidatedAt = (tag: string) => invalidations!.get(tag) ?? forgottenInvalidation;
 	let retired = false;
 	/** Reads show nothing until the account is confirmed, as a retired store's do. */
 	let fenced: { readonly lifted: Promise<void>; lift(): void } | null = null;
@@ -1830,11 +1830,15 @@ export function createStore(
 		entry.reloadAfter = Number.isFinite(after) ? after : undefined;
 		const abort = (entry.abort = new AbortController());
 		if (after !== undefined) requestTimes.set(abort.signal, after);
-		else if (forwarded && invalidations && entry.tags.some((tag) => invalidatedSince(tag, 0)))
-			invalidatedReads.add(abort.signal);
+		else if (forwarded && invalidations) {
+			let required = 0;
+			for (const tag of entry.tags) required = Math.max(required, invalidatedAt(tag));
+			if (required || entry.read.entities) invalidatedReads.set(abort.signal, required);
+		}
 		const { read } = entry;
 		const current = () => !retired && entry.attempt === attempt;
 		let requestedAt: number | undefined;
+		let through = startedSeq;
 		/** How many previews the attempt has sent, and which of them is shown. */
 		let sent = 0;
 		let shown = 0;
@@ -1867,6 +1871,7 @@ export function createStore(
 			.then((reply) => {
 				if (!reply.ok) throw new DataError(reply.code, reply.data, reply.issues);
 				requestedAt = requestTimes.get(reply);
+				if (invalidations) through = Math.min(through, invalidatedReads.get(reply) ?? through);
 				return ownerValidated(reply) ? reply.value : parse(read.output, reply.value);
 			})
 			.then(
@@ -1892,7 +1897,7 @@ export function createStore(
 						if (!current()) return;
 						if (
 							invalidations &&
-							selected.some(({ entity }) => invalidatedSince(entity.name, startedSeq))
+							selected.some(({ entity }) => invalidatedAt(entity.name) > through)
 						) {
 							const pinned = entry.wanted === done;
 							invalidateEntry(entry, Infinity);
@@ -2679,6 +2684,7 @@ export function createStore(
 						invalidations.delete(oldest);
 					}
 				}
+				onInvalidate?.(tags, seq);
 			}
 			invalidate(tags);
 		},
