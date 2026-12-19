@@ -5,14 +5,23 @@
  */
 export type SearchRecord = Readonly<Record<string, unknown>>;
 
+// Avoid a syntax error for ordinary text. JSON.parse still decides validity.
+const JSON_START = /^\s*(?:[-0-9"{\[]|true|false|null)/;
+
+function tryParseJSON(value: string): unknown {
+	if (JSON_START.test(value)) {
+		try {
+			return JSON.parse(value);
+		} catch {}
+	}
+	return undefined;
+}
+
 export function parseSearch(searchStr: string): SearchRecord {
 	const out: Record<string, unknown> = {};
 	for (const [key, raw] of new URLSearchParams(searchStr)) {
-		let value: unknown = raw;
-		try {
-			value = JSON.parse(raw);
-		} catch {}
-		out[key] = value;
+		const value = tryParseJSON(raw);
+		out[key] = value === undefined ? raw : value;
 	}
 	return out;
 }
@@ -22,14 +31,8 @@ export function stringifySearch(search: SearchRecord): string {
 	for (const key of Object.keys(search)) {
 		const value = search[key];
 		if (value === undefined) continue;
-		if (typeof value === 'string') {
-			let json = false;
-			try {
-				JSON.parse(value);
-				json = true;
-			} catch {}
-			params.set(key, json ? JSON.stringify(value) : value);
-		} else params.set(key, JSON.stringify(value));
+		const plain = typeof value === 'string' && tryParseJSON(value) === undefined;
+		params.set(key, plain ? value : JSON.stringify(value));
 	}
 	const str = params.toString();
 	return str ? '?' + str : '';
