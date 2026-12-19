@@ -2306,6 +2306,31 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
+	it('lets a cold paused tab take only peer reads started after invalidation in the same millisecond', async () => {
+		const clock = installTestClock();
+		closers.push(() => clock.uninstall());
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [a, b] = tabs(held.transport, 2);
+		const list = { ...todos, tags: ['list'], fresh: Infinity };
+		held.hold();
+		const first = a!.prefetch(list, undefined);
+		await held.answered;
+		b!.invalidate(['list']);
+		const handle = b!.read(list);
+		closers.push(handle.subscribe(() => {}, { fetch: false }));
+		const barrier = b!.read({ ...firstTodo, entities: undefined });
+		await barrier.refresh();
+		held.release();
+		await first;
+		await barrier.refresh();
+		expect(handle.getSnapshot().value).toBeUndefined();
+		server.rows[0]!.title = 'Waves';
+		await a!.read(list).refresh();
+		await barrier.refresh();
+		expect(handle.getSnapshot().value?.[0]?.title).toBe('Waves');
+	});
+
 	it('keeps an edit that waits for its reload when an older list lands in another read', async () => {
 		const server = createServer();
 		server.rows.push({ id: 'b', title: 'Waves', done: false });

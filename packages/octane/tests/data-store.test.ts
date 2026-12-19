@@ -1224,7 +1224,7 @@ describe('octane/data server-assigned IDs and server transactions', () => {
 			const first = store.prefetch(list, undefined);
 			await held.answered;
 			server.rows[0]!.title = 'Waves';
-			store.invalidate([tag]);
+			store.invalidate([tag, ...Array.from({ length: 513 }, (_, i) => `project:${i}`)]);
 			const next = store.prefetch(list, undefined);
 			held.release();
 			await next;
