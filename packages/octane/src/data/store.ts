@@ -365,7 +365,8 @@ interface SeedEntry {
 /**
  * The part of a view's full order an entry holds: every record from `first` to
  * `last` in that order, where `first` sits at position `start`. A null `last`
- * means the window reaches the end of the list; `first` is null only at the top.
+ * means the window reaches the end of the list. A null `first` means the span
+ * starts at the top or, when `start` is positive, holds no records.
  */
 interface Span {
 	readonly start: number;
@@ -935,10 +936,10 @@ export function createStore(
 
 	function inSpan(entry: Entry, value: unknown): boolean {
 		const { where, compare } = (entry.read as View<any, any>).view;
-		const { first, last } = entry.span!;
+		const { start, first, last } = entry.span!;
 		return (
 			where(value, entry.input) &&
-			(first === null || compare(first, value) <= 0) &&
+			(start === 0 || (first !== null && compare(first, value) <= 0)) &&
 			(last === null || compare(value, last) <= 0)
 		);
 	}
