@@ -435,7 +435,7 @@ export function createPersistence(
 	 * Changed values collected on the host task after they changed, as they were before the
 	 * quiet window, while they wait for it: a read evicted in the meantime is saved, not removed.
 	 */
-	const collected = new Map<string, Saving | null | undefined>();
+	const collected = new SaveQueue();
 	let collecting = false;
 	const delay = Math.max(0, options.delay ?? 50);
 	let writing: Promise<void> = Promise.resolve();
@@ -524,7 +524,7 @@ export function createPersistence(
 			postHostTask(() => {
 				collecting = false;
 				if (cleared || closing) return;
-				for (const key of dirty) collected.set(key, collect(key));
+				for (const key of dirty) collected.collect(key, collect(key));
 				dirty.clear();
 			});
 		}
@@ -577,7 +577,7 @@ export function createPersistence(
 		// A key marked again since it was collected is collected afresh: its value is newer.
 		// Disposal can end the source store while a prior key is encrypting.
 		const saves = keys.map((key) =>
-			closing?.has(key) ? closing.get(key) : dirty.has(key) ? collect(key) : collected.get(key),
+			closing?.has(key) ? closing.get(key) : dirty.has(key) ? collect(key) : collected.value(key),
 		);
 		collected.clear();
 		dirty.clear();
@@ -730,11 +730,11 @@ export function createPersistence(
 		},
 		mark(key, saving) {
 			if (saving === undefined) dirty.add(key);
-			else collected.set(key, saving);
+			else collected.collect(key, saving);
 			scheduleValues();
 		},
 		release(key) {
-			if (dirty.delete(key)) collected.set(key, collect(key));
+			if (dirty.delete(key)) collected.collect(key, collect(key));
 		},
 		discard(key, revision) {
 			void ready.then(async () => {
@@ -810,7 +810,7 @@ export function createPersistence(
 			return forgetting;
 		},
 		invalidated(tags, at) {
-			invalidateSaves(collected, tags, at);
+			collected.invalidate(tags, at);
 			void ready.then(() => {
 				if (cleared) return;
 				// A later invalidation must outrank earlier saves, even in the same millisecond.
@@ -834,7 +834,7 @@ export function createPersistence(
 				stop();
 				return writing;
 			}
-			closing ??= new Map([...collected, ...[...dirty].map((key) => [key, collect(key)] as const)]);
+			closing ??= new Map([...dirty].map((key) => [key, collect(key)] as const));
 			const finishing = writing.then(() => flush(false)).finally(stop);
 			writing = finishing.catch(() => {});
 			return finishing;
@@ -862,18 +862,52 @@ export function saveTime(saving: Saving): number {
 	return saving.requestedAt ?? saving.stored.savedAt;
 }
 
-/** Flush dates queued values after this mark. An evicted read cannot supply a stale replacement. */
-export function invalidateSaves(
-	saves: Map<string, Saving | null | undefined>,
-	tags: readonly (string | null)[],
-	at?: number,
-): void {
-	if (!saves.size || !tags.length) return;
-	const affected = new Set(tags);
-	for (const [key, saving] of saves) {
-		if (!saving || saving.stored.stale || (at !== undefined && saveTime(saving) > at)) continue;
-		if (affected.has(null) || saving.stored.tags.some((tag) => affected.has(tag)))
-			saves.set(key, { ...saving, stored: { ...saving.stored, stale: true } });
+type SaveMark = { order: number; at: number; earlier: SaveMark | undefined };
+
+/** Check a snapshot against changes since collection without visiting other queued reads. */
+export class SaveQueue extends Map<string, { saving: Saving | null | undefined; order: number }> {
+	private order = 0;
+	private readonly marks = new Map<string | null, SaveMark>();
+
+	collect(key: string, saving: Saving | null | undefined): void {
+		this.set(key, { saving, order: this.order });
+	}
+
+	invalidate(tags: readonly (string | null)[], at = Infinity): void {
+		if (!this.size) return;
+		const order = ++this.order;
+		for (const tag of tags) {
+			// A delayed event can have an earlier cutoff than a mark already in this batch.
+			let earlier = this.marks.get(tag);
+			while (earlier && earlier.at <= at) earlier = earlier.earlier;
+			this.marks.set(tag, { order, at, earlier });
+		}
+	}
+
+	value(key: string): Saving | null | undefined {
+		const { saving, order } = this.get(key)!;
+		if (!saving || saving.stored.stale || order === this.order) return saving;
+		const at = saveTime(saving);
+		const marked = (tag: string | null) => {
+			for (let mark = this.marks.get(tag); mark && mark.order > order; mark = mark.earlier) {
+				if (mark.at >= at) return true;
+			}
+			return false;
+		};
+		return marked(null) || saving.stored.tags.some(marked)
+			? { ...saving, stored: { ...saving.stored, stale: true } }
+			: saving;
+	}
+
+	override delete(key: string): boolean {
+		const deleted = super.delete(key);
+		if (deleted && !this.size) this.marks.clear();
+		return deleted;
+	}
+
+	override clear(): void {
+		super.clear();
+		this.marks.clear();
 	}
 }
 

@@ -3150,6 +3150,31 @@ describe('octane/data persistence through a shared owner', () => {
 		return store;
 	}
 
+	it('does not let a partial edit hide a peer change missed by an evicted read', async () => {
+		const storage = memoryStorage();
+		const remote = server(books());
+		const owner = ownerOver(storage, remote);
+		const editor = tab(owner, memoryStorage());
+		const peer = tab(owner, memoryStorage());
+		const list = { ...shelf, keep: 0 };
+		const shown = await value<Book[]>(editor, list);
+		remote.books[0]!.read = true;
+		peer.invalidate(['book']);
+		await peer.prefetch(count, undefined);
+		remote.books[1]!.read = true;
+		receive(editor, [{ put: Book, value: remote.books[1]! }]);
+		shown.stop();
+		await vi.waitFor(() => expect(shown.handle.getSnapshot().status).toBe('pending'));
+		await Promise.all([editor.dispose(), peer.dispose()]);
+		await saved();
+
+		const next = createDataStore({ transport: remote.transport, persist: cache(storage, 'ada') });
+		await next.prefetch(shelf, undefined);
+		await next.prefetch(shelf, undefined);
+		expect(next.read(shelf).getSnapshot().value).toEqual(remote.books);
+		await next.dispose();
+	});
+
 	it.each(['feed edit', 'write reply'])(
 		'restores a replica’s %s without reloading',
 		async (change) => {

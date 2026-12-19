@@ -77,7 +77,7 @@ import {
 } from './store.js';
 import {
 	createPersistence,
-	invalidateSaves,
+	SaveQueue,
 	saveTime,
 	schemaShape,
 	shape,
@@ -321,6 +321,12 @@ interface Asking {
 	preview: { readonly value: unknown; readonly validated: boolean } | null;
 	/** The previews still being validated, which go out in the order they came. */
 	previewing: Promise<void>;
+}
+
+interface OwnerMark {
+	at: number;
+	previous: number;
+	sources: WeakMap<OwnerPort, { applied: number; missed: number }>;
 }
 
 /** The erases of one key under way, which outrank every value loaded before the latest. */
@@ -733,7 +739,7 @@ export function createDataOwner(options: {
 	 */
 	const newestSaved = new Map<string, number>();
 	/** The owner clock orders invalidations against saves still queued in other replicas. */
-	const invalidated = new Map<string | null, { at: number; sources: WeakSet<OwnerPort> }>();
+	const invalidated = new Map<string | null, OwnerMark>();
 	const erasing = new Map<string, Erasure>();
 	/** The same for a value no request read, by the clock tabs date it with. */
 	const erased = new Map<string, number>();
@@ -780,8 +786,9 @@ export function createDataOwner(options: {
 			const at = saveTime(saving);
 			const marked = (tag: string | null) => {
 				const mark = invalidated.get(tag);
-				// The source already checked its queued saves. An edit there can keep its request date.
-				return mark !== undefined && mark.at >= at && (!source || !mark.sources.has(source));
+				if (!mark || mark.at < at) return false;
+				const seen = source && mark.sources.get(source);
+				return seen?.applied !== mark.at || seen.missed >= at;
 			};
 			if (marked(null) || stored.tags.some(marked))
 				saving = { ...saving, stored: { ...stored, stale: true } };
@@ -888,12 +895,19 @@ export function createDataOwner(options: {
 			const at = event ?? tick();
 			const changed = tags.filter((tag) => {
 				const previous = invalidated.get(tag);
-				if (previous && previous.at >= at) {
-					if (previous.at === at) previous.sources.add(port);
-					return false;
+				if (previous && previous.at > at) return false;
+				const newer = previous?.at !== at;
+				const mark: OwnerMark = newer
+					? { at, previous: previous?.at ?? -Infinity, sources: previous?.sources ?? new WeakMap() }
+					: previous;
+				if (newer) invalidated.set(tag, mark);
+				// A partial edit here cannot supersede a peer change this port missed.
+				const seen = mark.sources.get(port);
+				if (seen?.applied !== at) {
+					const missed = seen?.applied === mark.previous ? seen.missed : mark.previous;
+					mark.sources.set(port, { applied: at, missed });
 				}
-				invalidated.set(tag, { at, sources: new WeakSet([port]) });
-				return true;
+				return newer;
 			});
 			if (changed.length) p.invalidated(changed, at);
 			return;
@@ -2039,11 +2053,11 @@ export function createReplica(
 		}
 	}
 	/** Marked values collected before their reads were evicted, for the next flush. */
-	const released = new Map<string, ReturnType<Parameters<PersistenceFactory>[0]>>();
+	const released = new SaveQueue();
 	const forwarded: PersistenceFactory = (collectSaving, keyInUse) => {
 		collect = (key) => {
 			if (!released.has(key)) return collectSaving(key);
-			const saving = released.get(key);
+			const saving = released.value(key);
 			released.delete(key);
 			return saving;
 		};
@@ -2057,7 +2071,7 @@ export function createReplica(
 				released.delete(key);
 			},
 			release(key) {
-				if (marked.has(key)) released.set(key, collectSaving(key));
+				if (marked.has(key)) released.collect(key, collectSaving(key));
 				else own?.release(key);
 			},
 			discard: (key, revision) => persistTell('discard', [key, revision]),
@@ -2065,7 +2079,7 @@ export function createReplica(
 			unjournal: (id) => persistTell('unjournal', [id]),
 			recover: () => persistAsk('recover', []),
 			invalidated(tags, at) {
-				invalidateSaves(released, tags, at);
+				released.invalidate(tags, at);
 				// Disposal can disconnect the port or close the local cache in this same turn.
 				if (ending) return;
 				try {
