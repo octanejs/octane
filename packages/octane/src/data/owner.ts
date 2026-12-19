@@ -77,6 +77,7 @@ import {
 } from './store.js';
 import {
 	createPersistence,
+	invalidateSaves,
 	schemaShape,
 	shape,
 	type Persistence,
@@ -725,7 +726,6 @@ export function createDataOwner(options: {
 	const unerased = new Map<string | null, Promise<void>>();
 	/** Tabs signing out, which hear they are retired only once their cache is erased. */
 	const leaving = new Set<OwnerPort>();
-	const saves = new Map<string, Saving | null>();
 	/**
 	 * Before when no request's value of each key is saved: the newest saved one's start, or that of
 	 * an erase that succeeded or that a value saved since was not older than.
@@ -754,12 +754,7 @@ export function createDataOwner(options: {
 		if (!persistence && grant && options.persist) {
 			const cache = createPersistence(
 				persistOptions(options.persist(grant.account ?? ''), generation),
-				(key) => {
-					if (!saves.has(key)) return undefined;
-					const saving = saves.get(key);
-					saves.delete(key);
-					return saving;
-				},
+				() => undefined,
 				(key) => shown.has(key),
 			);
 			// The app's `persist` and its key can activate another grant, which must not get this cache.
@@ -829,7 +824,7 @@ export function createDataOwner(options: {
 				newestSaved.set(key, Math.max(newestSaved.get(key) ?? 0, pending.mark));
 				erased.set(key, Math.max(erased.get(key) ?? 0, pending.wall));
 			}
-			return (saves.set(key, saving), p.mark(key));
+			return p.mark(key, saving);
 		}
 		// An erase outranks every value loaded before it: no tab saves one back, such as a reply
 		// landing later or a value it took from an offer sent before the erase.
@@ -861,8 +856,7 @@ export function createDataOwner(options: {
 			)
 				return;
 			if (at !== undefined) newestSaved.set(key, at);
-			saves.set(key, saving);
-			p.mark(key);
+			p.mark(key, saving);
 		};
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
 		if (op === 'unjournal') journaled.delete(key);
@@ -945,7 +939,6 @@ export function createDataOwner(options: {
 			void after.then(() => unerased.get(account) === after && unerased.delete(account));
 		}
 		persistence = null;
-		saves.clear();
 		newestSaved.clear();
 		erasing.clear();
 		erased.clear();
@@ -2024,12 +2017,25 @@ export function createReplica(
 			},
 			release(key) {
 				if (marked.has(key)) released.set(key, collectSaving(key));
+				else own?.release(key);
 			},
 			discard: (key, revision) => persistTell('discard', [key, revision]),
 			journal: (write) => persistAsk('journal', [write]),
 			unjournal: (id) => persistTell('unjournal', [id]),
 			recover: () => persistAsk('recover', []),
-			invalidated: (tags) => persistTell('invalidated', [tags]),
+			invalidated(tags) {
+				invalidateSaves(released, tags);
+				// Disposal can disconnect the port or close the local cache in this same turn.
+				if (ending) return;
+				try {
+					if (grant) ownPersistence().invalidated(tags);
+					else if (port && accepted) send({ t: 'persist', id: 0, op: 'invalidated', args: [tags] });
+					else persistTell('invalidated', [tags]);
+				} catch (error) {
+					// A failed send must not skip invalidation of the replica's live reads.
+					reportPendingError(error);
+				}
+			},
 			cursor: (key) => persistAsk('cursor', [key]),
 			keepCursor: (key, cursor) => persistTell('keepCursor', [key, cursor]),
 			async forget(key) {

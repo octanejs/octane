@@ -201,8 +201,8 @@ export type Saving = {
 export interface Persistence {
 	/** The saved value for `key`, unless it was saved for another shape of `read`. */
 	restore(key: string, read: PersistedRead): Promise<(Stored & { revision: string }) | undefined>;
-	/** Save `key` in the next host task; `collect` reads its value then, and `null` deletes it. */
-	mark(key: string): void;
+	/** Save a collected value, or collect it in the next host task. Null deletes it. */
+	mark(key: string, saving?: Saving | null): void;
 	/** Collect `key`'s marked value now, before its read is evicted, so it is saved, not deleted. */
 	release(key: string): void;
 	/** Drop a saved value that failed validation or expired. */
@@ -728,8 +728,9 @@ export function createPersistence(
 				return undefined;
 			}
 		},
-		mark(key) {
-			dirty.add(key);
+		mark(key, saving) {
+			if (saving === undefined) dirty.add(key);
+			else collected.set(key, saving);
 			scheduleValues();
 		},
 		release(key) {
@@ -809,16 +810,7 @@ export function createPersistence(
 			return forgetting;
 		},
 		invalidated(tags) {
-			// Flush dates collected values after this mark. An evicted read can
-			// no longer supply a stale replacement, even when disposal flushes it.
-			if (collected.size && tags.length) {
-				const affected = new Set(tags);
-				for (const [key, saving] of collected) {
-					if (!saving || saving.stored.stale) continue;
-					if (affected.has(null) || saving.stored.tags.some((tag) => affected.has(tag)))
-						collected.set(key, { ...saving, stored: { ...saving.stored, stale: true } });
-				}
-			}
+			invalidateSaves(collected, tags);
 			void ready.then(() => {
 				if (cleared) return;
 				// A later invalidation must outrank earlier saves, even in the same millisecond.
@@ -863,6 +855,20 @@ export function createPersistence(
 			return clearing;
 		},
 	};
+}
+
+/** Flush dates queued values after this mark. An evicted read cannot supply a stale replacement. */
+export function invalidateSaves(
+	saves: Map<string, Saving | null | undefined>,
+	tags: readonly (string | null)[],
+): void {
+	if (!saves.size || !tags.length) return;
+	const affected = new Set(tags);
+	for (const [key, saving] of saves) {
+		if (!saving || saving.stored.stale) continue;
+		if (affected.has(null) || saving.stored.tags.some((tag) => affected.has(tag)))
+			saves.set(key, { ...saving, stored: { ...saving.stored, stale: true } });
+	}
 }
 
 const expired = (meta: StoredMeta, now: number) => meta.expiresAt !== null && meta.expiresAt <= now;

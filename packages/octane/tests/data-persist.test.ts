@@ -1163,11 +1163,22 @@ describe('octane/data persistent cache', () => {
 			await store.dispose();
 		});
 
+		const tagged = { ...count, keep: 10, fresh: 60_000, tags: ['books'] };
+		async function expectStale(storage: PersistentStorage, value: number) {
+			const next = counting(storage, {});
+			const handle = next.read(tagged, undefined);
+			const stop = handle.subscribe(() => {}, { fetch: false });
+			await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(value));
+			expect(handle.getSnapshot().stale).toBe(true);
+			stop();
+			await next.dispose();
+		}
+
 		it.each(['flush', 'dispose'])('keeps an evicted value stale across %s', async (finish) => {
 			const page = hold();
 			const { storage, kept } = counted();
 			const store = counting(storage, { delay: 100 });
-			const tagged = { ...count, keep: 10, fresh: 60_000, tags: ['books'] };
+
 			await store.prefetch(tagged, undefined);
 			page.timers(10);
 			store.invalidate(['books']);
@@ -1180,14 +1191,47 @@ describe('octane/data persistent cache', () => {
 			await store.dispose();
 			page.end();
 
-			const next = counting(storage, {});
-			const handle = next.read(tagged, undefined);
-			const stop = handle.subscribe(() => {}, { fetch: false });
-			await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(1));
-			expect(handle.getSnapshot().stale).toBe(true);
-			stop();
-			await next.dispose();
+			await expectStale(storage, 1);
 		});
+
+		it.each(['local', 'replica', 'owner'])(
+			'keeps an evicted replica read stale when the %s save is delayed',
+			async (queue) => {
+				const page = hold();
+				const { storage, kept } = counted();
+				const persist = cache(storage, 'ada', { delay: 100 });
+				const remote = server(books());
+				const channel = queue === 'local' ? null : new MessageChannel();
+				const owner = createDataOwner({ transport: remote.transport, persist: () => persist });
+				if (channel) owner.connect(channel.port1);
+				const store = createReplica(channel?.port2 ?? null, {
+					fallbackOwner: () => owner,
+					persist,
+					contracts: [tagged, secret],
+				});
+				await store.prefetch(tagged, undefined);
+				const saving = kept();
+				if (queue !== 'replica') page.tasks();
+				if (queue === 'local') page.tasks();
+				page.timers(10);
+				store.invalidate(['books']);
+				if (queue === 'replica') {
+					await Promise.resolve();
+					page.tasks();
+				}
+				if (channel) {
+					// A round trip lets the owner receive the mark while its save task waits.
+					await store.prefetch(secret, undefined);
+					page.tasks();
+				}
+				await store.dispose();
+				page.end();
+				await saving;
+				channel?.port1.close();
+
+				await expectStale(storage, 3);
+			},
+		);
 
 		it('keeps and saves a prefetched value whose storage answers after its keep time', async () => {
 			const page = hold();
