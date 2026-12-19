@@ -20,6 +20,7 @@ import {
 	listen,
 	memoryStorage as createMemoryStorage,
 	read,
+	receive,
 	sharedOwner,
 	view,
 	write,
@@ -3081,6 +3082,34 @@ describe('octane/data persistence through a shared owner', () => {
 		closing.push(() => (channel.port1.close(), channel.port2.close()));
 		return store;
 	}
+
+	it.each(['feed edit', 'write reply'])(
+		'restores a replica’s %s without reloading',
+		async (change) => {
+			vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+			const storage = memoryStorage();
+			const remote = server(books());
+			const store = tab(ownerOver(storage, remote), memoryStorage());
+			const shown = await value<Book[]>(store, shelf);
+			if (change === 'feed edit') {
+				receive(store, [{ put: Book, value: { ...books()[0]!, read: true } }]);
+			} else {
+				await store.write(setRead, { id: 'a', read: true });
+			}
+			await saved();
+			expect(shown.handle.getSnapshot().value?.[0]?.read).toBe(true);
+			shown.stop();
+			await store.dispose();
+
+			const next = createDataStore({ transport: remote.transport, persist: cache(storage, 'ada') });
+			const handle = next.read(shelf);
+			const stop = handle.subscribe(() => {}, { fetch: false });
+			await vi.waitFor(() => expect(handle.getSnapshot().value?.[0]?.read).toBe(true));
+			expect(handle.getSnapshot().stale).toBe(false);
+			stop();
+			await next.dispose();
+		},
+	);
 
 	it('restores the same cached read for concurrent offline replicas without fetching', async () => {
 		const storage = memoryStorage();

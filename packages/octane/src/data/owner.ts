@@ -732,7 +732,7 @@ export function createDataOwner(options: {
 	 */
 	const newestSaved = new Map<string, number>();
 	/** The owner clock orders invalidations against saves still queued in other replicas. */
-	const invalidated = new Map<string | null, number>();
+	const invalidated = new Map<string | null, { at: number; source: WeakRef<OwnerPort> }>();
 	const erasing = new Map<string, Erasure>();
 	/** The same for a value no request read, by the clock tabs date it with. */
 	const erased = new Map<string, number>();
@@ -768,12 +768,21 @@ export function createDataOwner(options: {
 		}
 		return persistence;
 	}
-	function save(p: Persistence, key: string, saving: Saving | null): void {
+	function save(
+		p: Persistence,
+		key: string,
+		saving: Saving | null,
+		source: OwnerPort | null,
+	): void {
 		if (saving && !saving.stored.stale && invalidated.size) {
 			const { stored } = saving;
 			// Without a request date, a wall-clock tie is ambiguous, as it is for an erase.
 			const at = saving.requestedAt ?? stored.savedAt;
-			const marked = (tag: string | null) => (invalidated.get(tag) ?? -Infinity) >= at;
+			const marked = (tag: string | null) => {
+				const mark = invalidated.get(tag);
+				// The source already checked its queued saves. An edit there can keep its request date.
+				return mark !== undefined && mark.at >= at && mark.source.deref() !== source;
+			};
 			if (marked(null) || stored.tags.some(marked))
 				saving = { ...saving, stored: { ...stored, stale: true } };
 		}
@@ -837,7 +846,7 @@ export function createDataOwner(options: {
 				newestSaved.set(key, Math.max(newestSaved.get(key) ?? 0, pending.mark));
 				erased.set(key, Math.max(erased.get(key) ?? 0, pending.wall));
 			}
-			return save(p, key, saving);
+			return save(p, key, saving, port);
 		}
 		// An erase outranks every value loaded before it: no tab saves one back, such as a reply
 		// landing later or a value it took from an offer sent before the erase.
@@ -869,11 +878,12 @@ export function createDataOwner(options: {
 			)
 				return;
 			if (at !== undefined) newestSaved.set(key, at);
-			save(p, key, saving);
+			// The save waited here during the erase, outside its replica's queue.
+			save(p, key, saving, null);
 		};
 		if (op === 'invalidated') {
-			const at = tick();
-			for (const tag of args[0] as readonly (string | null)[]) invalidated.set(tag, at);
+			const mark = { at: tick(), source: new WeakRef(port) };
+			for (const tag of args[0] as readonly (string | null)[]) invalidated.set(tag, mark);
 		}
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
 		if (op === 'unjournal') journaled.delete(key);
