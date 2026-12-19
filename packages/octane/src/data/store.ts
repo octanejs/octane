@@ -414,9 +414,9 @@ interface Span {
 interface StoredRecord {
 	readonly value: unknown;
 	/** Owner request start, write dispatch, or feed arrival order. */
-	readonly origin: number | WriteOrder | ((entry: Entry) => boolean) | undefined;
+	origin: number | WriteOrder | ((entry: Entry) => boolean) | undefined;
 	/** Local order of the newest source that observed this value. */
-	readonly seen: number;
+	seen: number;
 	/** Store sequence when the load started or the write settled. */
 	readonly seq: number;
 	/** The last change a write or a feed made to the record, kept when a load brings a newer copy. */
@@ -1159,8 +1159,8 @@ export function createStore(
 		// Settling a write still advances seq, even if a later load saw the same record.
 		if (
 			old &&
-			typeof origin === 'object' &&
-			recordOrder(old, seen, origin.after) > 0 &&
+			write &&
+			recordOrder(old, seen, write.after) > 0 &&
 			(sameRow(old.value, value) || sameWireValue(old.value, value))
 		) {
 			origin = old.origin;
@@ -1680,6 +1680,9 @@ export function createStore(
 		origin: StoredRecord['origin'] = typeof order === 'number' ? order : undefined,
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
+		const write = typeof origin === 'object' ? origin : undefined;
+		const seen = write?.madeSeq ?? startedSeq;
+		const at = typeof origin === 'number' ? origin : write?.after;
 		const later = reload ?? new Set();
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && startedSeq === entry.attempt;
@@ -1694,8 +1697,9 @@ export function createStore(
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
+			const observation = held ? recordOrder(held, seen, at) : 0;
 			const laterCopy =
-				(held && refreshing && held.seq > startedSeq) ||
+				(held && (held.seq > startedSeq || observation > 0)) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			if (!laterCopy && (!change || !predates(change, key))) {
 				let seq = startedSeq;
@@ -1711,6 +1715,12 @@ export function createStore(
 				kept = true;
 				if (uncertain(held)) retry = true;
 				return held.value;
+			} else if (observation < 0) {
+				// A later read confirmed the settled value. Its joins may now show it.
+				held.origin = origin;
+				held.seen = seen;
+				reach(entity.name, id);
+				saveJoined(entity.name, id);
 			}
 			return record;
 		};
@@ -1751,7 +1761,7 @@ export function createStore(
 				more: false,
 				rows: new Map(),
 				asked,
-				write: typeof origin === 'object' ? origin : undefined,
+				write,
 			};
 			const loaded = new Set<string>();
 			for (const row of rows) {
@@ -1762,7 +1772,11 @@ export function createStore(
 			// An older copy inside this span that the server left out has changed since.
 			for (const [id, record] of records.get(of.name) ?? []) {
 				if (loaded.has(id) || !inSpan(entry, record.value)) continue;
-				if (record.seq >= startedSeq || (newer && hasNewerCopy(of, id, record.value, newer))) {
+				if (
+					record.seq >= startedSeq ||
+					recordOrder(record, seen, at) > 0 ||
+					(newer && hasNewerCopy(of, id, record.value, newer))
+				) {
 					if (uncertain(record) && (entry.span.start === 0 || entry.span.first !== null))
 						retry = true;
 					continue;

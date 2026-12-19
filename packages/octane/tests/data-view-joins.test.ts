@@ -396,7 +396,11 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
-	it.each([renameUser, updateDirectory])('keeps a later author on equal $name', async (update) => {
+	it.each([
+		[renameUser, 'New'],
+		[updateDirectory, 'New'],
+		[updateDirectory, 'Old'],
+	] as const)('keeps later authors after $0.name returns $1', async (update, name) => {
 		const server = chatServer();
 		const edit = holdOneReply(server.transport);
 		const store = createDataStore({ transport: edit.transport });
@@ -409,15 +413,17 @@ describe('octane/data views with relations', () => {
 			// A second change makes the bundled directory reply observable when it lands.
 			server.users.set('u2', { id: 'u2', name: 'Cyrus' });
 			edit.hold();
-			const rename = store.write(update, user);
+			const rename = store.write(update, { ...user, name });
 			await edit.answered;
 			server.users.delete('u0');
 			await store.prefetch(inbox, undefined);
 			server.users.set('u0', user);
 			await store.prefetch(inbox, { limit: 5 });
 			expect(authors(list)).toEqual(['New', 'Brook', 'New']);
-			server.users.delete('u0');
-			await store.prefetch(inbox, { limit: 1 });
+			if (name === user.name) {
+				server.users.delete('u0');
+				await store.prefetch(inbox, { limit: 1 });
+			}
 			edit.release();
 			await rename;
 			if (update === updateDirectory)
@@ -425,10 +431,40 @@ describe('octane/data views with relations', () => {
 					expect(directory.getSnapshot().value).toContainEqual({ id: 'u2', name: 'Cyrus' }),
 				);
 			expect(authors(list)).toEqual(['New', 'Brook', 'New']);
-			expect(authors(store.read(inbox, { limit: 1 }))).toEqual([undefined]);
+			expect(authors(store.read(inbox, { limit: 5 }))?.[0]).toBe('New');
+			if (name === user.name) expect(authors(store.read(inbox, { limit: 1 }))).toEqual([undefined]);
 		} finally {
 			stop();
 			edit.release();
+			await store.dispose();
+		}
+	});
+
+	it('shows an author confirmed by a refresh after an earlier edit settles', async () => {
+		const server = chatServer();
+		const edit = holdOneReply(server.transport);
+		const load = holdOneReply(edit.transport);
+		const store = createDataStore({ transport: load.transport });
+		const user = { id: 'u0', name: 'New' };
+		try {
+			await store.prefetch(people, undefined);
+			edit.hold();
+			const rename = store.write(renameUser, user);
+			await edit.answered;
+			server.users.delete('u0');
+			await store.prefetch(inbox, undefined);
+			server.users.set('u0', user);
+			load.hold();
+			const fresh = store.read(people, undefined).refresh();
+			await load.answered;
+			edit.release();
+			await rename;
+			load.release();
+			await fresh;
+			expect(authors(store.read(inbox, undefined))).toEqual(['New', 'Brook', 'New']);
+		} finally {
+			edit.release();
+			load.release();
 			await store.dispose();
 		}
 	});
