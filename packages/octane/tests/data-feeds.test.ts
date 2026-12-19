@@ -179,6 +179,23 @@ describe('feeds', () => {
 		expect(server.log.length).toBe(loads);
 	});
 
+	it('updates and removes every occurrence of a record in a selected list', async () => {
+		const { server, store } = setup();
+		const a = server.rows[0]!;
+		const b = { ...a, id: 'b' };
+		const c = { ...a, id: 'c' };
+		server.rows.push(b, a, c);
+		const list = await observed(store.read(todos, undefined));
+		const renamed = { ...a, title: 'Atoll' };
+
+		receive(store, [{ put: Todo, value: renamed }]);
+		const updated = list();
+		receive(store, [{ remove: Todo, id: a.id }]);
+
+		expect(updated).toEqual([renamed, b, renamed, c]);
+		expect(list()).toEqual([b, c]);
+	});
+
 	it("puts a new record into a view's window and takes a removed one out of every list", async () => {
 		const { server, store, connections } = setup();
 		const list = await observed(store.read(todos, undefined));
