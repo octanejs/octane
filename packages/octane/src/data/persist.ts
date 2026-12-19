@@ -809,6 +809,16 @@ export function createPersistence(
 			return forgetting;
 		},
 		invalidated(tags) {
+			// Flush dates collected values after this mark. An evicted read can
+			// no longer supply a stale replacement, even when disposal flushes it.
+			if (collected.size && tags.length) {
+				const affected = new Set(tags);
+				for (const [key, saving] of collected) {
+					if (!saving || saving.stored.stale) continue;
+					if (affected.has(null) || saving.stored.tags.some((tag) => affected.has(tag)))
+						collected.set(key, { ...saving, stored: { ...saving.stored, stale: true } });
+				}
+			}
 			void ready.then(() => {
 				if (cleared) return;
 				// A later invalidation must outrank earlier saves, even in the same millisecond.

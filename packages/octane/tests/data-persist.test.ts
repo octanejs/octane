@@ -1163,6 +1163,32 @@ describe('octane/data persistent cache', () => {
 			await store.dispose();
 		});
 
+		it.each(['flush', 'dispose'])('keeps an evicted value stale across %s', async (finish) => {
+			const page = hold();
+			const { storage, kept } = counted();
+			const store = counting(storage, { delay: 100 });
+			const tagged = { ...count, keep: 10, fresh: 60_000, tags: ['books'] };
+			await store.prefetch(tagged, undefined);
+			page.timers(10);
+			store.invalidate(['books']);
+			if (finish === 'flush') {
+				const saving = kept();
+				page.timers(90);
+				page.tasks();
+				await saving;
+			}
+			await store.dispose();
+			page.end();
+
+			const next = counting(storage, {});
+			const handle = next.read(tagged, undefined);
+			const stop = handle.subscribe(() => {}, { fetch: false });
+			await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(1));
+			expect(handle.getSnapshot().stale).toBe(true);
+			stop();
+			await next.dispose();
+		});
+
 		it('keeps and saves a prefetched value whose storage answers after its keep time', async () => {
 			const page = hold();
 			const { storage, values, kept } = counted();
