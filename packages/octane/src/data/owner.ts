@@ -1830,7 +1830,7 @@ export function createReplica(
 					id,
 					request,
 					// Older owners still honor fresh without understanding the marker.
-					fresh: fresh || after !== undefined || invalidated !== undefined,
+					fresh: fresh || after !== undefined || !!invalidated,
 					invalidated: invalidated === Infinity ? undefined : invalidated,
 					receipt,
 					keep: saves,
