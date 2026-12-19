@@ -407,6 +407,8 @@ interface Span {
 	 * with false for a join missing from the reply. A row pointing elsewhere has changed since.
 	 */
 	readonly asked: ReadonlyMap<string, boolean>;
+	/** A bundled window was requested when its write went out, before the reply arrived. */
+	readonly write: WriteOrder | undefined;
 }
 
 interface StoredRecord {
@@ -522,7 +524,7 @@ export interface Operation {
 	status: 'pending' | 'uncertain' | 'confirmed';
 	/** Store sequence when the write was made here, then when it was sent, or announced by another tab. */
 	madeSeq: number;
-	/** The last owner request start before a peer write was sent. Older owners supply no proof. */
+	/** Owner order of the write's dispatch, when available. */
 	after?: number;
 	/** At confirmation a refreshed read already held a newer copy. */
 	overtaken?: boolean;
@@ -1004,21 +1006,20 @@ export function createStore(
 	/** An empty join hides older copies only in this window. Later edits still reach it. */
 	function relatedRecord(entry: Entry, entity: Entity<any>, id: string): unknown {
 		const record = records.get(entity.name)?.get(id);
-		if (record && entry.span!.asked.get(recordKey(entity, id)) === false) {
-			const { origin } = record;
-			if (typeof origin === 'object') {
-				// Two refreshes can share an attempt that began before the second call.
-				const start = Math.max(entry.baseSeq, confirmedRefresh(entry)?.start ?? 0);
-				if ((origin.madeSeq ?? 0) < start) return undefined;
-				if (origin.after !== undefined && origin.after < (entry.requestedAt ?? 0)) return undefined;
-			}
-			if (typeof origin === 'number' && entry.requestedAt !== undefined) {
-				if (origin <= entry.requestedAt) return undefined;
-			} else if (record.seq <= entry.baseSeq || (typeof origin === 'function' && origin(entry))) {
-				return undefined;
-			}
+		const span = entry.span!;
+		if (!record || span.asked.get(recordKey(entity, id)) !== false) return record?.value;
+		const { origin } = record;
+		const write = typeof origin === 'object' ? origin : undefined;
+		let at = typeof origin === 'number' ? origin : write?.after;
+		let start = span.write?.after ?? entry.requestedAt;
+		// Replicas can join a request that started before their own local load.
+		if (at === undefined || start === undefined) {
+			if (typeof origin === 'function' && origin(entry)) return undefined;
+			at = write?.madeSeq ?? record.seq;
+			start = span.write?.madeSeq ?? Math.max(entry.baseSeq, confirmedRefresh(entry)?.start ?? 0);
 		}
-		return record?.value;
+		// A peer's announcement can carry the order of the last read before its write.
+		return at > start || (at === start && write && !span.write) ? record.value : undefined;
 	}
 
 	/** A record as `entry` shows it: the shared copy with every outstanding edit applied. */
@@ -1708,15 +1709,13 @@ export function createStore(
 			let asked = NO_KEYS;
 			if (joins.length > 0) {
 				// Related records join their own entities' shared records; a row keeps its own.
-				// Only a load or a dated peer reply orders an empty join against shared rows.
-				const dated = (startedSeq > 0 && startedSeq === entry.attempt) || typeof order === 'number';
 				const keys = new Map<string, boolean>();
 				for (const row of rows)
 					for (const [name, entity, key] of joins) {
 						if (row[key] != null) {
 							const related = recordKey(entity, row[key]);
 							if (row[name] !== undefined || !keys.has(related))
-								keys.set(related, !dated || row[name] !== undefined);
+								keys.set(related, row[name] !== undefined);
 						}
 						if (row[name] !== undefined) put(entity, row[name]);
 					}
@@ -1735,6 +1734,7 @@ export function createStore(
 				more: false,
 				rows: new Map(),
 				asked,
+				write: typeof origin === 'object' ? origin : undefined,
 			};
 			const loaded = new Set<string>();
 			for (const row of rows) {
@@ -1951,6 +1951,7 @@ export function createStore(
 					more: false,
 					rows: new Map(),
 					asked: entry.span.asked,
+					write: undefined,
 				};
 				index(entry);
 			}
@@ -2832,7 +2833,7 @@ export function createStore(
 
 		let dispatchedAt = 0;
 		const deliver = () => {
-			dispatchedAt = operation.madeSeq = sequence;
+			dispatchedAt = operation.madeSeq = ++sequence;
 			const own = tagsFor(write.invalidates, operation.input);
 			const tags = writeTags(write, own);
 			const refresh: { name: string; input: unknown }[] = [];

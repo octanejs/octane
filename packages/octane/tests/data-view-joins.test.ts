@@ -40,6 +40,7 @@ const Message = entity('message', schema<MessageRow>(isMessage));
 
 const inbox = view({
 	name: 'messages.inbox',
+	tags: ['inbox'],
 	of: Message,
 	with: { author: [User, 'authorId'] },
 	order: [['sent', 'asc']],
@@ -69,6 +70,11 @@ const updateDirectory = write({
 	input: schema<UserRow>(isUser),
 	output: schema<UserRow>(isUser),
 	invalidates: ['directory'],
+});
+const updateInbox = write({
+	name: 'messages.update',
+	input: schema<MessageRow>(isMessage),
+	invalidates: ['inbox'],
 });
 const removeUser = write({
 	name: 'users.remove',
@@ -130,6 +136,9 @@ function chatServer() {
 			users.set(input.id, input);
 			return input;
 		}),
+		handle(updateInbox, (input) => {
+			messages.set(input.id, input);
+		}),
 		handle(removeUser, (input) => {
 			log.push(`remove ${input.id}`);
 			users.delete(input.id);
@@ -178,6 +187,27 @@ const quiet = () => new Promise((resolve) => setTimeout(resolve, 10));
 type InboxRow = MessageRow & { readonly author?: UserRow };
 const authors = (handle: ReadHandle<InboxRow[]>) =>
 	handle.getSnapshot().value?.map((row) => row.author?.name);
+
+function chatReplicas(transport: Transport) {
+	const owner = createDataOwner({ transport });
+	const channels = [new MessageChannel(), new MessageChannel()];
+	const replicas = channels.map(({ port1, port2 }) => {
+		owner.connect(port1);
+		return createReplica(port2, { contracts: [people, inbox, texts, renameUser] });
+	});
+	return {
+		first: replicas[0]!,
+		second: replicas[1]!,
+		async dispose() {
+			await Promise.all(replicas.map((replica) => replica.dispose()));
+			for (const { port1, port2 } of channels) {
+				owner.disconnect(port1);
+				port1.close();
+				port2.close();
+			}
+		},
+	};
+}
 
 describe('octane/data views with relations', () => {
 	it('shows each row with the record its key points at, from one request', async () => {
@@ -295,6 +325,41 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
+	it('keeps a missing author through hydration and a bundled inbox update', async () => {
+		const server = chatServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(people, undefined);
+		server.users.delete('u0');
+		server.users.delete('u1');
+		await rendering.prefetch(inbox, undefined);
+		const edit = holdOneReply(server.transport);
+		const client = createDataStore({ transport: edit.transport, seed: rendering.dehydrate() });
+		const directory = client.read(people, undefined);
+		const list = client.read(inbox, undefined);
+		const stop = list.subscribe(() => {});
+		try {
+			expect(directory.getSnapshot().value?.[0]?.name).toBe('Ada');
+			expect.soft(authors(list)).toEqual([undefined, undefined, undefined]);
+			edit.hold();
+			const update = client.write(updateInbox, {
+				id: 'm0',
+				authorId: 'u0',
+				sent: 0,
+				text: 'Edited',
+			});
+			await edit.answered;
+			await client.write(renameUser, { id: 'u1', name: 'Later' });
+			edit.release();
+			await update;
+			await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.text).toBe('Edited'));
+			expect(authors(list)).toEqual([undefined, 'Later', undefined]);
+		} finally {
+			edit.release();
+			stop();
+			await Promise.all([rendering.dispose(), client.dispose()]);
+		}
+	});
+
 	it.each([renameUser, updateDirectory])('keeps a join empty after older $name', async (update) => {
 		const server = chatServer();
 		const edit = holdOneReply(server.transport);
@@ -392,23 +457,18 @@ describe('octane/data views with relations', () => {
 			const server = chatServer();
 			const old = holdOneReply(server.transport);
 			const fresh = holdOneReply(old.transport);
-			const owner = createDataOwner({ transport: fresh.transport });
-			const channels = [new MessageChannel(), new MessageChannel()];
-			const [other, peer] = channels.map(({ port1, port2 }) => {
-				owner.connect(port1);
-				return createReplica(port2, { contracts: [people, inbox, texts] });
-			});
-			const list = peer!.read(inbox, undefined);
+			const { first: other, second: peer, dispose } = chatReplicas(fresh.transport);
+			const list = peer.read(inbox, undefined);
 			try {
 				old.hold();
-				const earlier = other!.read(people, undefined).refresh();
+				const earlier = other.read(people, undefined).refresh();
 				await old.answered;
 				server.users.delete('u0');
 				fresh.hold();
 				const refresh = list.refresh();
 				await fresh.answered;
-				const joined = peer!.prefetch(people, undefined);
-				await peer!.read(texts, undefined).refresh();
+				const joined = peer.prefetch(people, undefined);
+				await peer.read(texts, undefined).refresh();
 				if (first === 'people') {
 					old.release();
 					await joined;
@@ -420,20 +480,46 @@ describe('octane/data views with relations', () => {
 				await Promise.all([earlier, joined]);
 				expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
 				server.users.set('u0', { id: 'u0', name: 'Later' });
-				await peer!.read(people, undefined).refresh();
+				await peer.read(people, undefined).refresh();
 				expect(authors(list)).toEqual(['Later', 'Brook', 'Later']);
 			} finally {
 				old.release();
 				fresh.release();
-				await Promise.all([other!.dispose(), peer!.dispose()]);
-				for (const { port1, port2 } of channels) {
-					owner.disconnect(port1);
-					port1.close();
-					port2.close();
-				}
+				await dispose();
 			}
 		},
 	);
+
+	it('shows a later edit even when its writer joins the shared inbox request last', async () => {
+		const server = chatServer();
+		server.users.delete('u0');
+		const load = holdOneReply(server.transport);
+		const edit = holdOneReply(load.transport);
+		const { first, second, dispose } = chatReplicas(edit.transport);
+		try {
+			load.hold();
+			const earlier = first.prefetch(inbox, undefined);
+			await load.answered;
+			edit.hold();
+			const rename = second.write(renameUser, { id: 'u0', name: 'Later' });
+			await edit.answered;
+			const joined = second.prefetch(inbox, undefined);
+			// Ensure the owner has received the joined request before releasing the inbox.
+			await second.prefetch(texts, undefined);
+			load.release();
+			await Promise.all([earlier, joined]);
+			edit.release();
+			await rename;
+			for (const replica of [second, first])
+				await vi.waitFor(() =>
+					expect(authors(replica.read(inbox, undefined))).toEqual(['Later', 'Brook', 'Later']),
+				);
+		} finally {
+			load.release();
+			edit.release();
+			await dispose();
+		}
+	});
 
 	it('shows a record that arrives for a key that pointed at none', async () => {
 		const server = chatServer();
