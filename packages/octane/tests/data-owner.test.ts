@@ -2262,6 +2262,46 @@ describe('octane/data owner and replicas', () => {
 		expect(page()[0]!.title).toBe('Estuary');
 	});
 
+	it.each(['before', 'after', 'unrelated', 'failed post'])(
+		'shares only eligible requests when a cold tab invalidates a tag (%s)',
+		async (timing) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const [a, b] = tabs(held.transport, 2);
+			const list = { ...todos, tags: ['list'], fresh: Infinity };
+			// A reply on this port confirms the owner saw the preceding messages.
+			const barrier = () => b!.read({ ...firstTodo, entities: undefined }).refresh();
+			if (timing === 'before' || timing === 'failed post') {
+				b!.invalidate(['list']);
+				await barrier();
+			}
+			held.hold();
+			const first = a!.prefetch(list, undefined);
+			await held.answered;
+			server.rows[0]!.title = 'Waves';
+			if (timing === 'failed post') {
+				const post = vi.spyOn(MessagePort.prototype, 'postMessage').mockImplementationOnce(() => {
+					throw new Error('port failed');
+				});
+				try {
+					b!.invalidate(['list']);
+				} finally {
+					post.mockRestore();
+				}
+			} else if (timing !== 'before') b!.invalidate([timing === 'after' ? 'list' : 'other']);
+			const next = b!.prefetch(list, undefined);
+			await barrier();
+			held.release();
+			await next;
+			const result = b!.read(list).getSnapshot();
+			expect(result.stale).toBe(false);
+			expect(result.value![0]!.title).toBe(
+				timing === 'after' || timing === 'failed post' ? 'Waves' : 'Tides',
+			);
+			await first;
+		},
+	);
+
 	it('keeps an edit that waits for its reload when an older list lands in another read', async () => {
 		const server = createServer();
 		server.rows.push({ id: 'b', title: 'Waves', done: false });

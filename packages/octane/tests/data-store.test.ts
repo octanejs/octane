@@ -18,6 +18,7 @@ import {
 	addTodo,
 	createServer,
 	firstTodo,
+	holdOneReply,
 	isTodo,
 	removeTodo,
 	schema,
@@ -1211,6 +1212,29 @@ describe('octane/data server-assigned IDs and server transactions', () => {
 		store.invalidate(['project']);
 		await vi.waitFor(() => expect(loads).toHaveLength(7));
 	});
+
+	it.each(['todo', 'other'])(
+		'checks %s against entities discovered by a pending read',
+		async (tag) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			const list = { ...todos, fresh: Infinity };
+			held.hold();
+			const first = store.prefetch(list, undefined);
+			await held.answered;
+			server.rows[0]!.title = 'Waves';
+			store.invalidate([tag]);
+			const next = store.prefetch(list, undefined);
+			held.release();
+			await next;
+			const result = store.read(list).getSnapshot();
+			expect(result.stale).toBe(false);
+			expect(result.value![0]!.title).toBe(tag === 'todo' ? 'Waves' : 'Tides');
+			await first;
+			await store.dispose();
+		},
+	);
 
 	it('invalidates and refreshes only the reads a write computes tags for from its input', async () => {
 		const project = read({

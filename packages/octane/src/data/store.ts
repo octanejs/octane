@@ -686,6 +686,9 @@ export const validatedReplies = new WeakSet<object>();
 export const ownerValidated = (value: unknown): boolean =>
 	typeof value === 'object' && value !== null && validatedReplies.has(value);
 
+/** @internal First requests that can join only after this tab's invalidation. */
+export const invalidatedReads = new WeakSet<AbortSignal>();
+
 /** How a store saves: its own persistence, or one a replica forwards to its owner. */
 export type PersistenceFactory = (
 	collect: (key: string) => Saving | null | undefined,
@@ -781,6 +784,11 @@ export function createStore(
 	const touched = new Map<string, number>();
 	let operations: Operation[] = [];
 	let sequence = 0;
+	// A read can discover an entity name only after its reply validates.
+	let invalidations: Map<string, number> | undefined;
+	let forgottenInvalidation = 0;
+	const invalidatedSince = (tag: string, seq: number) =>
+		(invalidations!.get(tag) ?? forgottenInvalidation) > seq;
 	let retired = false;
 	/** Reads show nothing until the account is confirmed, as a retired store's do. */
 	let fenced: { readonly lifted: Promise<void>; lift(): void } | null = null;
@@ -1822,6 +1830,8 @@ export function createStore(
 		entry.reloadAfter = Number.isFinite(after) ? after : undefined;
 		const abort = (entry.abort = new AbortController());
 		if (after !== undefined) requestTimes.set(abort.signal, after);
+		else if (forwarded && invalidations && entry.tags.some((tag) => invalidatedSince(tag, 0)))
+			invalidatedReads.add(abort.signal);
 		const { read } = entry;
 		const current = () => !retired && entry.attempt === attempt;
 		let requestedAt: number | undefined;
@@ -1879,6 +1889,17 @@ export function createStore(
 					let selected: EntitySelection[];
 					try {
 						selected = selections(read, value);
+						if (!current()) return;
+						if (
+							invalidations &&
+							selected.some(({ entity }) => invalidatedSince(entity.name, startedSeq))
+						) {
+							const pinned = entry.wanted === done;
+							invalidateEntry(entry, Infinity);
+							if (pinned && !retired && entries.get(entry.key) === entry)
+								return (entry.wanted = load(entry, false, Infinity));
+							return;
+						}
 					} catch (error) {
 						// No records changed. Finish the failed read before rejecting its callers.
 						if (current()) {
@@ -2576,6 +2597,7 @@ export function createStore(
 		selecting.clear();
 		joining.clear();
 		inflight.clear();
+		invalidations = undefined;
 		reached.clear();
 		seeds.clear();
 		staleSeedTags = undefined;
@@ -2643,6 +2665,21 @@ export function createStore(
 			return handle;
 		},
 		invalidate(tags) {
+			assertLive();
+			if (tags.length && (forwarded || inflight.size)) {
+				const seq = ++sequence;
+				invalidations ??= new Map();
+				for (const tag of tags) {
+					invalidations.delete(tag);
+					invalidations.set(tag, seq);
+					// Older attempts must retry if their name may have fallen out of history.
+					if (invalidations.size > 512) {
+						const [oldest, at] = invalidations.entries().next().value!;
+						forgottenInvalidation = at;
+						invalidations.delete(oldest);
+					}
+				}
+			}
 			invalidate(tags);
 		},
 		settle(operationId, confirmed, value) {
