@@ -1789,6 +1789,51 @@ describe('octane/data persistent cache', () => {
 		await vi.waitFor(() => expect(remote.log).toEqual(['read count']));
 	});
 
+	it.each([
+		{ tag: 'book', title: 'New', reads: 2 },
+		{ tag: 'unrelated', title: 'Kindred', reads: 1 },
+	])('checks $tag invalidation during saved-list validation', async ({ tag, title, reads }) => {
+		const persist = cache(memoryStorage(), 'ada');
+		const remote = server(books());
+		const before = createDataStore({ transport: remote.transport, persist });
+		await before.prefetch(shelf, undefined);
+		await before.dispose();
+
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const restored = {
+			...shelf,
+			fresh: Infinity,
+			output: {
+				'~standard': {
+					...bookList['~standard'],
+					async validate(value: unknown) {
+						entered.resolve();
+						await release.promise;
+						return bookList['~standard'].validate(value);
+					},
+				},
+			},
+		};
+		const after = createDataStore({ transport: remote.transport, persist });
+		try {
+			const pending = after.prefetch(restored, undefined);
+			await entered.promise;
+			remote.books[0]!.title = 'New';
+			after.invalidate([tag]);
+			release.resolve();
+			await pending;
+			await after.prefetch(restored, undefined);
+			const snapshot = after.read(restored).getSnapshot();
+			expect(snapshot.value?.find((book) => book.id === 'a')?.title).toBe(title);
+			expect(snapshot.stale).toBe(false);
+			expect(remote.log).toEqual(Array(reads).fill('read shelf'));
+		} finally {
+			release.resolve();
+			await after.dispose();
+		}
+	});
+
 	it('restores stale only the saved inputs whose computed tag was invalidated', async () => {
 		const storage = memoryStorage();
 		const tally = read({
