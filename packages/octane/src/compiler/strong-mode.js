@@ -139,6 +139,9 @@ const FETCH_BINDING = { kind: 'fetch' };
 const SIGNAL_SETTER_BINDING = { kind: 'setter', state: null, signal: true };
 // Array callbacks receive (item, index, array) or (accumulator, item, index, array).
 const ARRAY_CALLBACK_ARGUMENTS = [OTHER_BINDING, OTHER_BINDING, OTHER_BINDING, OTHER_BINDING];
+// Promise supplies both functions, so defaults for resolve and reject never run.
+const PROMISE_RESOLVER = { kind: 'constant', value: TRUTHY_VALUE, primitive: UNKNOWN_PRIMITIVE };
+const EXECUTOR_ARGUMENTS = [PROMISE_RESOLVER, PROMISE_RESOLVER];
 const AMBIENT_GLOBAL_BINDINGS = new Map(
 	[
 		'window',
@@ -2138,6 +2141,21 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		edges.add(calleeFn);
 	}
 
+	function markSynchronousCall(callee, scope, phase) {
+		const local = phase === 'event' && currentDeferredLocalCallback !== null;
+		if (callee?.type === 'Identifier' && (phase === 'render' || local)) {
+			syncCallIdentifiers.add(callee);
+			if (currentDeferredLocalCallback !== null) {
+				const target = resolve(scope, callee.name);
+				if (target?.kind === 'callback') {
+					recordLocalHelperCallEdge(currentDeferredLocalCallback, target.node);
+				}
+			}
+		} else if (local && FUNCTION_TYPES.has(callee?.type) && !callee.async && !callee.generator) {
+			syncInlineCallbacks.add(callee);
+		}
+	}
+
 	function isComponentOrHookScope(scope) {
 		for (let current = scope; current && current !== moduleScope; current = current.parent) {
 			if (current.kind === 'function') return current.componentOrHookScope === true;
@@ -3209,10 +3227,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		return phase;
 	}
 
-	function visitExpressionList(expressions, scope, phase) {
+	function visitExpressionList(expressions, scope, phase, executor = null) {
 		let executionPhase = phase;
 		for (const expression of expressions ?? []) {
-			visit(expression, scope, executionPhase);
+			visit(expression, scope, executionPhase, true, expression === executor);
 			executionPhase = phaseAfter(expression, executionPhase);
 		}
 		return executionPhase;
@@ -5619,17 +5637,23 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		}
 	}
 
-	function visit(node, scope, phase, readAccess = true) {
+	function visit(node, scope, phase, readAccess = true, isExecutor = false) {
 		if (node == null || typeof node !== 'object') return;
 		if (Array.isArray(node)) {
 			for (const child of node) visit(child, scope, phase);
 			return;
 		}
 		if (TRANSPARENT_EXPRESSIONS.has(node.type)) {
-			visit(node.expression, scope, phase, readAccess);
+			visit(node.expression, scope, phase, readAccess, isExecutor);
 			return;
 		}
 		if (node.type?.startsWith('TS')) return;
+		// Only result positions can supply the executor. Its body runs after the
+		// arguments evaluate, so avoid visiting it here as an escaped callback.
+		if (isExecutor) {
+			markSynchronousCall(node, scope, phase);
+			if (phase === 'render' && FUNCTION_TYPES.has(node.type) && !node.generator) return;
+		}
 		templatePolicy.visit(node, scope, readAccess);
 		renderPolicy.visit(node, scope);
 
@@ -5871,7 +5895,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				let consequentFlow = before;
 				if ((branches & 1) !== 0) {
 					if (guards !== undefined) effectPolicy.guard(node.test, true);
-					visit(node.consequent, scope, branchPhase);
+					visit(node.consequent, scope, branchPhase, true, isExecutor);
 					if (guards !== undefined) {
 						effectPolicy.restoreGuards(guards);
 						consequentFlow = effectPolicy.saveFlow();
@@ -5880,7 +5904,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 				if ((branches & 2) !== 0) {
 					if (guards !== undefined) effectPolicy.guard(node.test, false);
-					visit(node.alternate, scope, branchPhase);
+					visit(node.alternate, scope, branchPhase, true, isExecutor);
 					if (guards !== undefined) effectPolicy.restoreGuards(guards);
 				}
 				if (before !== undefined) {
@@ -5891,7 +5915,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				return;
 			}
 			case 'LogicalExpression':
-				visit(node.left, scope, phase);
+				visit(node.left, scope, phase, true, isExecutor && node.operator !== '&&');
 				const logicalBranches = logicalExpressionBranches(node, scope);
 				if ((logicalBranches & 2) !== 0) {
 					const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
@@ -5899,7 +5923,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						currentEffect === null || node.operator === '??'
 							? undefined
 							: effectPolicy.guard(node.left, node.operator === '&&');
-					visit(node.right, scope, phaseAfter(node.left, phase));
+					visit(node.right, scope, phaseAfter(node.left, phase), true, isExecutor);
 					if (guards !== undefined) effectPolicy.restoreGuards(guards);
 					// The right operand may not run.
 					if (before !== undefined && (logicalBranches & 1) !== 0) {
@@ -5912,7 +5936,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				visit(node.right, scope, phaseAfter(node.left, phase));
 				return;
 			case 'SequenceExpression':
-				visitExpressionList(node.expressions, scope, phase);
+				visitExpressionList(
+					node.expressions,
+					scope,
+					phase,
+					isExecutor ? node.expressions.at(-1) : null,
+				);
 				return;
 			case 'ArrayExpression':
 				visitExpressionList(node.elements, scope, phase);
@@ -6181,28 +6210,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					wrapped?.kind === 'callback' && (hook === 'memo' || hasRenderOutput(wrapped.node))
 						? wrapped
 						: null;
-				if (!FUNCTION_TYPES.has(callee?.type)) {
-					if (
-						(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null)) &&
-						callee?.type === 'Identifier'
-					) {
-						syncCallIdentifiers.add(callee);
-						if (currentDeferredLocalCallback !== null) {
-							const target = resolve(scope, callee.name);
-							if (target?.kind === 'callback') {
-								recordLocalHelperCallEdge(currentDeferredLocalCallback, target.node);
-							}
-						}
-					}
-					visit(node.callee, scope, phase);
-				} else if (
-					phase === 'event' &&
-					currentDeferredLocalCallback !== null &&
-					callee.async !== true &&
-					callee.generator !== true
-				) {
-					syncInlineCallbacks.add(callee);
-				}
+				markSynchronousCall(callee, scope, phase);
+				if (!FUNCTION_TYPES.has(callee?.type)) visit(node.callee, scope, phase);
 				if (
 					node.optional === true
 						? definitelyNullishOptionalValue(node.callee, scope)
@@ -6293,20 +6302,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 									!LAYOUT_SNAPSHOT_HOOKS.has(hook)))
 						) {
 							syncCallIdentifiers.add(unwrappedArg);
-						} else if (index === deferredArrayCallbackIndex && unwrappedArg != null) {
-							if (unwrappedArg.type === 'Identifier') {
-								syncCallIdentifiers.add(unwrappedArg);
-								const target = resolve(scope, unwrappedArg.name);
-								if (target?.kind === 'callback') {
-									recordLocalHelperCallEdge(currentDeferredLocalCallback, target.node);
-								}
-							} else if (
-								FUNCTION_TYPES.has(unwrappedArg.type) &&
-								unwrappedArg.async !== true &&
-								unwrappedArg.generator !== true
-							) {
-								syncInlineCallbacks.add(unwrappedArg);
-							}
+						} else if (index === deferredArrayCallbackIndex) {
+							markSynchronousCall(unwrappedArg, scope, 'event');
 						}
 						visit(argument, scope, executionPhase);
 					}
@@ -6609,11 +6606,24 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					callee.async !== true &&
 					callee.generator !== true;
 				if (!FUNCTION_TYPES.has(callee?.type)) visit(node.callee, scope, phase);
+				const executor =
+					callee?.type === 'Identifier' && callee.name === 'Promise' && binding === null
+						? node.arguments?.[0]
+						: null;
 				const executionPhase = visitExpressionList(
 					node.arguments,
 					scope,
 					phaseAfter(node.callee, phase),
+					executor,
 				);
+				if (executor && phase === 'render') {
+					visitCallable(
+						callableValue(executor, scope),
+						unwrap(executor),
+						executionPhase,
+						EXECUTOR_ARGUMENTS,
+					);
+				}
 				if (
 					executionPhase === 'render' &&
 					currentFunctionChecksImpureCalls &&

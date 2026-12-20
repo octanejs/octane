@@ -802,3 +802,75 @@ export function App(props) @{
 		);
 	});
 });
+
+describe('Strong Promise executors', () => {
+	it('checks inline and named executors during render', () => {
+		expectStrongError(
+			`export function App() {
+  new Promise(resolve => setTimeout(resolve, 100));
+  return <p />;
+}`,
+			'/src/App.tsrx',
+			RENDER_SIDE_EFFECT,
+		);
+		expectStrongError(
+			`${IMPORTS}export function App() {
+  const [count, setCount] = useState(0);
+  const run = resolve => { setCount(1); resolve(); };
+  new Promise(run);
+  return <p>{count}</p>;
+}`,
+			'/src/App.tsrx',
+			RENDER_STATE_UPDATE,
+		);
+	});
+
+	it('supplies both resolver functions and allows synchronous local assignments', () => {
+		expectStrongValid(
+			`export function App() {
+  let value = 0;
+  const run = (resolve, reject = Date.now()) => { value++; resolve(); };
+  function start() { return new Promise(run); }
+  start();
+  new Promise((resolve = Date.now()) => { value++; resolve(); });
+  return <p>{value}</p>;
+}`,
+			'/src/App.tsrx',
+		);
+	});
+
+	it('recognizes only the result of a compound expression as the synchronous executor', () => {
+		const source = `export function App({ flag, fallback, register }) {
+  let count = 0;
+  function run(resolve) { count++; resolve(); }
+  new Promise(flag ? run : fallback ?? (0, resolve => { count++; resolve(); }));
+  return <p>{count}</p>;
+}`;
+		expectStrongValid(source, '/src/App.tsrx');
+		expectStrongError(
+			source.replace('(0,', '(register(run),'),
+			'/src/App.tsrx',
+			'OCTANE_STRONG_LOCAL_REASSIGNMENT',
+		);
+		expectStrongError(
+			source.replace('resolve => { count++;', 'resolve => { Date.now();'),
+			'/src/App.tsrx',
+			RENDER_IMPURE_CALL,
+		);
+	});
+
+	it('does not move deferred work, events or shadowed constructors into render', () => {
+		expectStrongValid(
+			`export function App({ request }) {
+  new Promise(resolve => resolve(1)).then(() => Date.now());
+  new Promise(async resolve => { await request; resolve(Date.now()); });
+  return <button onClick={() => new Promise(resolve => resolve(Date.now()))} />;
+}
+export function Other({ Promise }) {
+  new Promise(() => Date.now());
+  return <p />;
+}`,
+			'/src/App.tsrx',
+		);
+	});
+});
