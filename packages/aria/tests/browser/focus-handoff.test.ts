@@ -72,10 +72,10 @@ describe.each(['Radix', 'Aria'])('%s editor', (editor) => {
 			await expect.poll(focused).toBe('Save');
 			const save = await page.evaluateHandle(() => document.activeElement);
 			await enter();
-			await expect.poll(focused).toBe('Cancel');
+			await expect.poll(focused).toBe('Saving');
 			await settle();
 			if (outcome === 'cancel') {
-				await enter();
+				await page.keyboard.press('Escape');
 				await expect.poll(focused).toBe('Save');
 				expect(await save.evaluate((button) => document.activeElement === button)).toBe(true);
 			}

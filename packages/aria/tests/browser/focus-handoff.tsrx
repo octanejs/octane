@@ -12,15 +12,14 @@ function Steps({ radix, close }: { radix: boolean; close: () => void }) @{
 	const [pending, start] = useTransition();
 	// A pending replacement leaves the editor mounted and can still be cancelled.
 	const label = reviewing ? use(review.promise) : null;
+	const cancel = (event: KeyboardEvent) => {
+		if (pending && event.key === 'Escape') {
+			event.preventDefault();
+			setReviewing(false);
+		}
+	};
 	const editor = (
-		<button
-			onClick={() => {
-				if (pending) setReviewing(false);
-				else start(() => setReviewing(true));
-			}}
-		>
-			{pending ? 'Cancel' : 'Save'}
-		</button>
+		<button onClick={() => start(() => setReviewing(true))}>{pending ? 'Saving' : 'Save'}</button>
 	);
 
 	@if (label) {
@@ -28,7 +27,10 @@ function Steps({ radix, close }: { radix: boolean; close: () => void }) @{
 			<button onClick={close}>{label as string}</button>
 		</FocusScope>
 	} @else if (radix) {
-		<Dialog.Content onCloseAutoFocus={(event: Event) => event.preventDefault()}>
+		<Dialog.Content
+			onEscapeKeyDown={cancel}
+			onCloseAutoFocus={(event: Event) => event.preventDefault()}
+		>
 			<Dialog.Title>Editor</Dialog.Title>
 			<Dialog.Description>Review or dismiss</Dialog.Description>
 			{editor}
@@ -36,8 +38,10 @@ function Steps({ radix, close }: { radix: boolean; close: () => void }) @{
 		</Dialog.Content>
 	} @else {
 		<FocusScope contain autoFocus>
-			{editor}
-			<button onClick={close}>Dismiss</button>
+			<div onKeyDown={cancel}>
+				{editor}
+				<button onClick={close}>Dismiss</button>
+			</div>
 		</FocusScope>
 	}
 }
