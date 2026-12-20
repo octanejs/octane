@@ -5244,7 +5244,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		// Async callbacks return a Promise, even when their resolved value is a function.
 		if (currentFunctionIsAsync) return;
 		let value = unwrap(argument);
-		const selected = effectPolicy.narrowCleanup(value, scope, resolveScope);
+		const selected = effectPolicy.narrowCleanup(value, scope, resolveScope, currentFunction);
 		if (selected) ({ value, scope } = selected);
 		if (value == null) return effectPolicy.cleanup(currentEffect, []);
 		if (value.type === 'CallExpression') {

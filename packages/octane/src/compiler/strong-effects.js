@@ -1634,7 +1634,7 @@ export function createStrongEffectPolicy({
 		guard: pushGuard,
 		// Resolve a guard that cannot skip this cleanup before flattening
 		// callback choices, so nested conditions retain their own alternatives.
-		narrowCleanup(value, scope, resolveScope) {
+		narrowCleanup(value, scope, resolveScope, setup) {
 			if (!flow.resources) return null;
 			let selected = null;
 			for (let depth = 0; value && depth < 8; depth++) {
@@ -1645,11 +1645,10 @@ export function createStrongEffectPolicy({
 					const binding = bindingOf(value);
 					const init = stableInit(binding);
 					if (init && !varInitialized(binding, value)) {
-						// A direct read before a local var initializer yields undefined.
-						if (
-							value.end <= init.start &&
-							functionScopeOf(binding.scope) === functionScopeOf(nodeScopes.get(value))
-						)
+						// Only infer undefined before a declaration in setup's own
+						// statement list. A loop may have already run its initializer.
+						const region = varRegions.get(declarator(binding).decl);
+						if (value.end <= init.start && region && region[1] === setup.body.end)
 							return { value: null, scope };
 						break;
 					}

@@ -2675,6 +2675,7 @@ export function useTicker(tick, enabled) {
 		'return timer ? () => clearInterval(timer) : () => {};',
 		'return timer ? timer && (() => clearInterval(timer)) : undefined;',
 		'var stop = timer && (() => clearInterval(timer)); return stop;',
+		'for (let i = 0; i < 2; i++) { if (i === 1) return stop; var stop = () => clearInterval(timer); } return () => clearInterval(timer);',
 		'const stop = () => clearInterval(timer); const cleanup = timer ? stop : undefined; { const stop = () => {}; return cleanup; }',
 		'return timer == null ? undefined : () => clearInterval(timer);',
 		'if (enabled) return () => clearInterval(timer); if (!enabled) return () => clearTimeout(timer);',
