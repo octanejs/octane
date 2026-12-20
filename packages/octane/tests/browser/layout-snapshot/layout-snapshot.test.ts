@@ -8,6 +8,7 @@ import { launchBrowser } from '../../../../../test-utils/playwright-browser.js';
 import { compile } from '../../../src/compiler/index.js';
 import type * as Runtime from '../../../src/index.js';
 import type { Scroller } from '../../_fixtures/horizontal-overflow.tsrx';
+import type { Rail } from '../../_fixtures/horizontal-scroll-edges.tsrx';
 import type { ViewportSample } from '../../_fixtures/intersection-ratio.tsrx';
 import type { Deferred, EffectResize } from './effect-resize.tsrx';
 import type { Measured, MeasuredSibling, Observed, SnapshotResize } from './measurement.tsrx';
@@ -18,6 +19,7 @@ declare global {
 			Measured: typeof Measured;
 			Observed: typeof Observed;
 			Scroller: typeof Scroller;
+			Rail: typeof Rail;
 			ViewportSample: typeof ViewportSample;
 			Deferred: typeof Deferred;
 			EffectResize: typeof EffectResize;
@@ -43,6 +45,7 @@ async function bundle(mode: Mode): Promise<string> {
 				export { createRoot, createElement, flushSync } from 'octane';
 				export { Measured, MeasuredSibling, Observed, SnapshotResize } from ${JSON.stringify(fixture)};
 				export { Scroller } from './tests/_fixtures/horizontal-overflow.tsrx';
+				export { Rail } from './tests/_fixtures/horizontal-scroll-edges.tsrx';
 				export { ViewportSample } from './tests/_fixtures/intersection-ratio.tsrx';
 				export { Deferred, EffectResize } from ${JSON.stringify(effectResize)};
 			`,
@@ -178,6 +181,50 @@ function runSiblingScenario(page: Page, write: LayoutWrite): Promise<Observation
 
 describe.sequential('layout snapshots in Chromium at the next rendering opportunity', () => {
 	for (const mode of ['production', 'development'] as const) {
+		it(`updates edges on commit, scroll and content growth in Strong ${mode}`, async () => {
+			const { page, errors } = await openPage(mode);
+			try {
+				const root = await page.evaluateHandle(() => {
+					const { createRoot } = window.OctaneLayoutSnapshot;
+					return createRoot(document.getElementById('root')!);
+				});
+				const render = (width: number, observeContent = false) =>
+					root.evaluate(
+						(app, props) => {
+							const { Rail, flushSync } = window.OctaneLayoutSnapshot;
+							flushSync(() => app.render(Rail, props));
+							return document.querySelector('output')!.textContent;
+						},
+						{ width, observeContent },
+					);
+				expect(await render(120)).toBe('false:true');
+				const viewport = page.locator('section > div');
+				const edges = () => page.locator('output').textContent();
+				await viewport.evaluate((el) => {
+					el.scrollLeft = 20;
+				});
+				await expect.poll(edges).toBe('true:false');
+				expect(await render(140)).toBe('true:true');
+				await viewport.evaluate((el) => {
+					el.scrollLeft = 40;
+				});
+				await expect.poll(edges).toBe('true:false');
+
+				expect(await render(140, true)).toBe('true:false');
+				await viewport.locator('div').evaluate((el: HTMLElement) => {
+					el.style.width = '160px';
+				});
+				await expect.poll(edges).toBe('true:true');
+				await viewport.evaluate((el: HTMLElement) => {
+					el.style.width = '120px';
+				});
+				await expect.poll(edges).toBe('true:false');
+				expect(errors).toEqual([]);
+			} finally {
+				await page.close();
+			}
+		});
+
 		it(`measures horizontal overflow at commit and follows either box in Strong ${mode}`, async () => {
 			const { page, errors } = await openPage(mode);
 			try {
