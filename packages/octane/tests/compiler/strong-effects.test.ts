@@ -2869,6 +2869,22 @@ export function useTicker(tick, enabled, other) {
 		expect(errors(wrong)).toEqual([LEAK]);
 	});
 
+	it('ignores unreachable duplicate breaks but keeps reachable fallthrough', () => {
+		const source = component(`const { mode, enabled, tick } = props;
+    useEffect(() => { const id = setInterval(tick, 1);
+      switch (mode) {
+        case 1: return () => { ${stop} };
+        case 1: if (enabled) break; break;
+        case 2: break;
+      }
+      return () => { if (mode !== 1) ${stop} };
+    });`);
+		accepts(source);
+		const falling = source.replace(`case 1: return`, `case 1: if (enabled) return`);
+		rejects(falling, LEAK);
+		expect(errors(falling)).toEqual([LEAK]);
+	});
+
 	it('does not rule out a switch entry using a later var initializer', () => {
 		const source = component(`useEffect(() => {
       switch (late) { case undefined: setInterval(props.tick, 1); break; }

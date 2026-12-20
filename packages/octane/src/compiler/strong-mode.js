@@ -4990,6 +4990,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function recordJump(node) {
 		if (currentEffect === null) return;
 		const flow = effectPolicy.saveFlow();
+		if (flow.unreachableCase) return;
 		const label = node.label?.name ?? null;
 		// A jump skips every target between it and the one it names: it never
 		// reaches the code after them. Only a labeled jump can name a block.

@@ -629,6 +629,7 @@ export function createStrongEffectPolicy({
 		}
 		return {
 			resources: resources === other ? resources : undefined,
+			unreachableCase: left.unreachableCase && right.unreachableCase,
 			possible: left.possible === right.possible ? left.possible : undefined,
 			afterExit: left.afterExit === right.afterExit ? left.afterExit : undefined,
 			segment: left.segment === right.segment ? left.segment : ++segments,
@@ -1052,6 +1053,7 @@ export function createStrongEffectPolicy({
 		flow = {
 			segment: ++segments,
 			resources: flow.resources,
+			unreachableCase: flow.unreachableCase,
 			possible: flow.possible,
 			controllers: expression == null ? null : requestControllers(expression),
 		};
