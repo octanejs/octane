@@ -923,7 +923,7 @@ export function flushTransitionActionBatch(batch: TransitionActionBatch): void {
 		const store = STORE_USED && root.storeWrite !== undefined;
 		if (root.suspended || store) wakeBatchHolders(root, store && syncFlush);
 	}
-	if (transitionBatchReady(root)) scheduleTransitionBatch(root);
+	if (transitionBatchReady(root)) scheduleTransitionBatch(root, true);
 }
 /**
  * True while a deferred swap schedules its block or retries the update
@@ -1029,7 +1029,7 @@ export function retryTransitionBatch(
 	try {
 		if (render && transitionBatchReady(batch)) {
 			if (TRANSITION_CELL_HARVEST !== null) reapplyTransitionMemoCells();
-			scheduleTransitionBatch(batch);
+			scheduleTransitionBatch(batch, false);
 		}
 		if (fall) queueTransitionFall(batch, undefined);
 	} finally {
@@ -1644,7 +1644,7 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 					try {
 						for (const batch of transaction.batches) {
 							const root = rootTransitionBatch(batch);
-							if (transitionBatchReady(root)) scheduleTransitionBatch(root, owner);
+							if (transitionBatchReady(root)) scheduleTransitionBatch(root, false, owner);
 						}
 					} finally {
 						TRANSITION_DEPTH--;
@@ -3066,7 +3066,7 @@ function drainQueue(): { err: any } | null {
 				block.pendingMode === 'transition'
 			) {
 				sliceArmed = true;
-				sliceStartedAt = TRANSITION_ROOT_DRIVER.beginSlice(0);
+				sliceStartedAt = TRANSITION_ROOT_DRIVER.beginSlice(block);
 			}
 			// An update to a block inside a SUSPENSE-HIDDEN subtree (its boundary's
 			// committed host content is hidden while the fallback shows) must retry

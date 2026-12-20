@@ -5,3 +5,4 @@ export { useDocumentVisibility } from './dom/document-visibility.tsrx';
 export { useHorizontalOverflow } from './dom/horizontal-overflow.tsrx';
 export { useHorizontalScrollEdges } from './dom/horizontal-scroll-edges.tsrx';
 export { useClientSize } from './dom/client-size.tsrx';
+export { useWindowScrolledPast } from './dom/window-scrolled-past.tsrx';
