@@ -5009,7 +5009,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			const alternateExits = node.alternate != null && branchAlwaysExits(node.alternate);
 			if (consequentExits !== alternateExits) return consequentExits ? alternate : consequent;
 		}
-		return effectPolicy.joinFlow(consequent, alternate);
+		return effectPolicy.joinBranches(consequent, alternate);
 	}
 
 	function visitEffect(node, scope, snapshot = false) {
@@ -5241,13 +5241,18 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	// A returned value is cleanup unless it is provably not callable. The effect
 	// policy inspects visible cleanup bodies; any other value stays opaque.
-	function markEffectCleanup(argument, scope) {
-		// Async callbacks return a Promise, even when their resolved value is a function.
-		if (currentFunctionIsAsync) return;
+	function describeCleanup(argument, scope, live, known) {
 		let value = unwrap(argument);
-		const selected = effectPolicy.narrowCleanup(value, scope, resolveScope, currentFunction);
+		const selected = effectPolicy.narrowCleanup(
+			value,
+			scope,
+			resolveScope,
+			currentFunction,
+			live,
+			known,
+		);
 		if (selected) ({ value, scope } = selected);
-		if (value == null) return effectPolicy.cleanup(currentEffect, []);
+		if (value == null) return { functions: [] };
 		if (value.type === 'CallExpression') {
 			const callback = callableValue(value.callee, scope);
 			const callbacks =
@@ -5256,27 +5261,29 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				callbacks.length > 0 &&
 				callbacks.every((value) => value?.kind === 'callback' && value.node.async)
 			)
-				return effectPolicy.cleanup(currentEffect, []);
+				return { functions: [] };
 		}
 		let callback = callableValue(value, scope);
 		if (callback === null && isCallableValue(callShapes.get(value)))
 			callback = callShapes.get(value);
 		if (callback === null) {
-			return effectPolicy.cleanup(
-				currentEffect,
-				staticExpressionValue(value, scope) === UNKNOWN_VALUE ? null : [],
-			);
+			return { functions: staticExpressionValue(value, scope) === UNKNOWN_VALUE ? null : [] };
 		}
-		const functions = cleanupFunctions(callback, []);
-		effectPolicy.cleanup(
-			currentEffect,
-			functions,
-			callback.kind === 'callback-choice' && callback.complete && callback.value !== TRUTHY_VALUE,
-			argument,
-		);
-		if (callback.kind === 'callback-choice' && !callback.complete) {
-			effectPolicy.cleanup(currentEffect, null);
-		}
+		return {
+			value,
+			functions: cleanupFunctions(callback, []),
+			nullable:
+				callback.kind === 'callback-choice' && callback.complete && callback.value !== TRUTHY_VALUE,
+			opaque: callback.kind === 'callback-choice' && !callback.complete,
+		};
+	}
+
+	function markEffectCleanup(argument, scope) {
+		// Async callbacks return a Promise, even when their resolved value is a function.
+		if (currentFunctionIsAsync) return;
+		const describe = (live, known) => describeCleanup(argument, scope, live, known);
+		const { functions, value } = effectPolicy.cleanup(currentEffect, describe, argument);
+		if (!functions?.length) return;
 		// Cleanup is a lifecycle callback of the commit, so flushSync is checked
 		// there. Its state updates stay valid, as in an event handler, so it gets
 		// its own phase rather than setup's.
@@ -5937,14 +5944,16 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if ((logicalBranches & 2) !== 0) {
 					const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
 					const guards =
-						currentEffect === null || node.operator === '??'
+						currentEffect === null
 							? undefined
-							: effectPolicy.guard(node.left, node.operator === '&&');
+							: node.operator === '??'
+								? effectPolicy.guardNullish(node.left)
+								: effectPolicy.guard(node.left, node.operator === '&&');
 					visit(node.right, scope, phaseAfter(node.left, phase), true, isExecutor);
 					if (guards !== undefined) effectPolicy.restoreGuards(guards);
 					// The right operand may not run.
 					if (before !== undefined && (logicalBranches & 1) !== 0) {
-						effectPolicy.restoreFlow(effectPolicy.joinFlow(before, effectPolicy.saveFlow()));
+						effectPolicy.restoreFlow(effectPolicy.joinBranches(before, effectPolicy.saveFlow()));
 					}
 				}
 				return;
