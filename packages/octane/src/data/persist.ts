@@ -719,18 +719,10 @@ export function createPersistence(
 				revisions.set(seen, revision);
 				touched.add(name);
 				schedule();
-				return {
-					...stored,
-					// Output validation can await after storage returns, so check marks when used.
-					get stale() {
-						return (
-							stored.stale ||
-							(marks.get(null) ?? 0) > stored.at ||
-							stored.tags.some((tag) => (marks.get(tag) ?? 0) > stored.at)
-						);
-					},
-					revision,
-				};
+				const marked =
+					(marks.get(null) ?? 0) > stored.at ||
+					stored.tags.some((tag) => (marks.get(tag) ?? 0) > stored.at);
+				return { ...stored, stale: marked || stored.stale, revision };
 			} catch {
 				if (currentRevision(name, revision)) forget(name);
 				return undefined;
