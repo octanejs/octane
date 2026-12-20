@@ -2753,97 +2753,67 @@ describe('interruptible transitions', () => {
 		expect(container.querySelector('#parent-query')!.textContent).toBe('wrapped');
 	});
 
-	it('reuses paused work for a bailed memoized row before updating rows in the same @for', async () => {
-		useVirtualClock();
-		let controls!: IntraForControls;
-		const rowCounts = new Array<number>(16).fill(0);
-		let urgentSnapshot: {
-			urgent: string | null;
-			label: string | null;
-			status: string | null;
-		} | null = null;
-		let sentUrgent = false;
-
-		const { container } = mount(IntraForMixedListApp, {
-			memoCount: 8,
-			updateCount: 16,
-			workMs: 2,
-			expose: (c) => (controls = c),
-			onRowRender: (id, label) => {
-				if (label !== 'next') return;
-				rowCounts[id]++;
-				if (!sentUrgent && id === 0) {
-					sentUrgent = true;
-					postTask(() => {
-						controls.setUrgent('fast');
-						queueMicrotask(() => {
-							urgentSnapshot = {
-								urgent: container.querySelector('#intra-memo-urgent')!.textContent,
-								label: container.querySelector('#intra-label')!.textContent,
-								status: container.querySelector('#intra-status')!.textContent,
-							};
+	it.each(['before', 'after', 'props', 'move', 'replace'] as const)(
+		'keeps the completed @for prefix across urgent row edits (%s)',
+		async (position) => {
+			useVirtualClock();
+			let controls!: IntraForControls;
+			const rowCounts = new Array<number>(16).fill(0);
+			const during: unknown[] = [];
+			const { container } = mount(IntraForMixedListApp, {
+				memoCount: 4,
+				updateCount: 16,
+				workMs: 2,
+				memoAfter: position !== 'before',
+				changeTail: position === 'before' || position === 'after' ? undefined : position,
+				expose: (c) => (controls = c),
+				onRowRender: (id, label) => {
+					if (label !== 'next') return;
+					rowCounts[id]++;
+					if ((id === 0 || id === 9) && rowCounts[id] === 1) {
+						postTask(() => {
+							controls.setUrgent('edit' + id);
+							queueMicrotask(() =>
+								during.push([
+									edited().textContent,
+									edited().getAttribute('data-label'),
+									container.querySelector('#intra-label')!.textContent,
+									container.querySelector('#intra-status')!.textContent,
+									labels(),
+								]),
+							);
 						});
-					});
-				}
-			},
-		});
+					}
+				},
+			});
+			const edited = () => container.querySelector('#intra-memo-urgent')!;
+			const labels = () =>
+				Array.from(
+					container.querySelectorAll('#intra-rows li[data-update-id]'),
+					(row) => row.textContent,
+				);
+			const original = edited();
+			const initial = rowCounts.map((_, i) => 'init:' + i);
 
-		controls.startLabel('next');
-		await waitFor(
-			() =>
-				container.querySelector('#intra-status')!.textContent === 'idle' &&
-				container.querySelector('#intra-label')!.textContent === 'next',
-		);
+			controls.startLabel('next');
+			await waitFor(
+				() =>
+					container.querySelector('#intra-status')!.textContent === 'idle' &&
+					container.querySelector('#intra-label')!.textContent === 'next',
+			);
 
-		expect(urgentSnapshot).toEqual({ urgent: 'fast', label: 'init', status: 'pending' });
-		expect(container.querySelector('#intra-memo-urgent')!.textContent).toBe('fast');
-		expect(container.querySelectorAll('#intra-rows li[data-update-id]')[15]!.textContent).toBe(
-			'next:15',
-		);
-		expect(rowCounts).toEqual(new Array<number>(16).fill(1));
-	});
-
-	it('preempts when an urgent edit targets a memoized row after the deferred prefix yield point', async () => {
-		let controls!: IntraForControls;
-		const rowCounts = new Array<number>(16).fill(0);
-		let urgentSnapshot: { urgent: string | null; label: string | null } | null = null;
-		let sentUrgent = false;
-
-		const { container } = mount(IntraForMixedListApp, {
-			memoCount: 4,
-			updateCount: 16,
-			workMs: 2,
-			memoAfter: true,
-			expose: (c) => (controls = c),
-			onRowRender: (id, label) => {
-				if (label !== 'after') return;
-				rowCounts[id]++;
-				if (!sentUrgent && id === 0) {
-					sentUrgent = true;
-					postTask(() => {
-						controls.setUrgent('late');
-						queueMicrotask(() => {
-							urgentSnapshot = {
-								urgent: container.querySelector('#intra-memo-urgent')!.textContent,
-								label: container.querySelector('#intra-label')!.textContent,
-							};
-						});
-					});
-				}
-			},
-		});
-
-		controls.startLabel('after');
-		await waitFor(
-			() =>
-				container.querySelector('#intra-status')!.textContent === 'idle' &&
-				container.querySelector('#intra-label')!.textContent === 'after',
-		);
-
-		expect(urgentSnapshot).toEqual({ urgent: 'late', label: 'init' });
-		expect(rowCounts[0]).toBeGreaterThanOrEqual(2);
-		expect(container.querySelector('#intra-memo-urgent')!.textContent).toBe('late');
-	});
+			expect(during).toEqual([
+				['edit0', 'init', 'init', 'pending', initial],
+				['edit9', 'init', 'init', 'pending', initial],
+			]);
+			expect(labels()).toEqual(rowCounts.map((_, i) => 'next:' + i));
+			expect(edited() === original).toBe(position !== 'replace');
+			expect(edited().textContent).toBe(position === 'replace' ? 'm0' : 'edit9');
+			expect(edited().getAttribute('data-label')).toBe(position === 'props' ? 'next' : 'init');
+			if (position === 'move') expect(edited()).toBe(container.querySelector('li:last-child'));
+			expect(rowCounts).toEqual(new Array<number>(16).fill(1));
+		},
+	);
 
 	it('preempts intra-@for reuse when the list structurally reorders around the bailed row', async () => {
 		let controls!: IntraForControls;
@@ -3383,13 +3353,15 @@ describe('interruptible transitions', () => {
 		expect(container.querySelector('#unkeyed-rows li:last-child')!.textContent).toBe('keyed:5');
 	});
 
-	it('preempts intra-@for reuse when the @for sits inside an enclosing @try/@catch error boundary', async () => {
+	it.each([false, true])('preempts intra-@for inside @catch (memoAfter=%s)', async (memoAfter) => {
+		useVirtualClock();
 		let controls!: IntraForControls;
 		const rowCounts = new Array<number>(16).fill(0);
 		let urgentSnapshot: { urgent: string | null; label: string | null } | null = null;
 		let sentUrgent = false;
 
 		const { container } = mount(IntraForTryBoundaryApp, {
+			memoAfter,
 			updateCount: 16,
 			workMs: 2,
 			expose: (c) => (controls = c),
