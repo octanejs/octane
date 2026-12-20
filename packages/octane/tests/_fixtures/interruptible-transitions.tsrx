@@ -1552,11 +1552,16 @@ export interface IntraForControls {
 
 const IntraForMemoRow = memo(function IntraForMemoRow(props: {
 	id: number;
+	label?: string | undefined;
 	exposeSet?: ((fn: (v: string) => void) => void) | undefined;
 }) @{
 	const [urgent, setUrgent] = useState('m0');
 	if (props.exposeSet !== undefined) props.exposeSet(setUrgent);
-	<li data-memo-id={String(props.id)} id={props.id === 0 ? 'intra-memo-urgent' : undefined}>
+	<li
+		data-label={props.label}
+		data-memo-id={String(props.id)}
+		id={props.id === 0 ? 'intra-memo-urgent' : undefined}
+	>
 		{props.id === 0 ? (urgent as string) : `m:${props.id}`}
 	</li>
 });
@@ -1577,6 +1582,7 @@ export function IntraForMixedListApp(props: {
 	updateCount: number;
 	workMs: number;
 	memoAfter?: boolean | undefined;
+	changeTail?: 'props' | 'move' | 'replace' | undefined;
 	expose: (controls: IntraForControls) => void;
 	onRowRender?: ((id: number, label: string) => void) | undefined;
 }) @{
@@ -1596,6 +1602,10 @@ export function IntraForMixedListApp(props: {
 		id,
 		updating: true,
 	}));
+	if (state.label !== 'init') {
+		if (props.changeTail === 'move') memoItems.reverse();
+		if (props.changeTail === 'replace') memoItems[0]!.key = 'replacement';
+	}
 	const items = state.reorder
 		? [memoItems[0]!, updateItems[0]!, ...memoItems.slice(1), ...updateItems.slice(1)]
 		: props.memoAfter
@@ -1618,7 +1628,11 @@ export function IntraForMixedListApp(props: {
 						onRowRender={props.onRowRender}
 					/>
 				} @else {
-					<IntraForMemoRow id={item.id} exposeSet={item.id === 0 ? stableExpose : undefined} />
+					<IntraForMemoRow
+						label={props.changeTail === 'props' ? state.label : 'init'}
+						id={item.id}
+						exposeSet={item.id === 0 ? stableExpose : undefined}
+					/>
 				}
 			}
 		</ul>
@@ -1712,6 +1726,7 @@ export function KeyedPrefixEdgeApp(props: {
 
 export function IntraForTryBoundaryApp(props: {
 	updateCount: number;
+	memoAfter: boolean;
 	workMs: number;
 	expose: (controls: IntraForControls) => void;
 	onRowRender?: ((id: number, label: string) => void) | undefined;
@@ -1730,6 +1745,7 @@ export function IntraForTryBoundaryApp(props: {
 			updating: true,
 		})),
 	];
+	if (props.memoAfter) items.push(items.shift()!);
 	props.expose({
 		startLabel: (next: string) => start(() => setLabel(next)),
 		setUrgent: (v: string) => urgentRef.current?.(v),

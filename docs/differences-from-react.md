@@ -1746,10 +1746,13 @@ inside `<Suspense>` (updates, mounts, and hidden-reveal replays), `@try`/`@pendi
 `<ErrorBoundary>`/`@catch`, and `<Activity>`
 (offscreen hidden prerendering, updates inside hidden subtrees, hiding, and revealing) —
 when its ~5 ms slice expires (or `navigator.scheduling.isInputPending()` signals
-waiting input), committing atomically only once the full pass finishes. An urgent
-update, controlled input, `flushSync`, or newer transition targeting the same root
-rolls back the paused transaction cleanly and lets urgent work commit immediately
-before resuming or restarting the transition; a single atomic component body (or a
+waiting input), committing atomically only once the full pass finishes. Urgent
+edits can commit without restarting a paused DOM transition when their work is
+disjoint. For example, while a keyed `@for` is still matching keys from the
+start of the list, a component in a row it hasn't reached yet can update.
+The transition keeps the completed rows and reconciles the rest against the
+latest committed state. Overlapping urgent work, `flushSync`, or a superseding
+transition rolls back the paused transaction. A single atomic component body (or a
 hydration pass) still runs to completion within its slice, and a
 5 s starvation deadline finishes a repeatedly-yielded pass.
 
