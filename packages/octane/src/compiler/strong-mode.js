@@ -1756,6 +1756,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	});
 	const effectPolicy = createStrongEffectPolicy({
 		ast,
+		optionalChainCanSkip,
 		analysis: strongHookAnalysis.analysis,
 		callNames: strongHookAnalysis.callNames,
 		report,
@@ -3434,6 +3435,14 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				renderPolicy.predeclareSchedulers(body.body, functionScope);
 				const executionPhase = visitStatements(body.body, functionScope, phase);
 				if (body.render) visit(body.render, functionScope, executionPhase);
+				if (
+					currentEffect?.acquisitions.length &&
+					!currentEffect.snapshot &&
+					effectCallbackIsCurrent(currentEffect.callback) &&
+					!branchAlwaysExits(body)
+				) {
+					markEffectCleanup(null, functionScope);
+				}
 			} else {
 				visit(body, functionScope, phase);
 				// An expression body returns its value, so it can supply the cleanup
@@ -5234,8 +5243,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function markEffectCleanup(argument, scope) {
 		// Async callbacks return a Promise, even when their resolved value is a function.
 		if (currentFunctionIsAsync) return;
-		const value = unwrap(argument);
-		if (value == null) return;
+		let value = unwrap(argument);
+		const selected = effectPolicy.narrowCleanup(value, scope, resolveScope, currentFunction);
+		if (selected) ({ value, scope } = selected);
+		if (value == null) return effectPolicy.cleanup(currentEffect, []);
 		if (value.type === 'CallExpression') {
 			const callback = callableValue(value.callee, scope);
 			const callbacks =
@@ -5244,19 +5255,23 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				callbacks.length > 0 &&
 				callbacks.every((value) => value?.kind === 'callback' && value.node.async)
 			)
-				return;
+				return effectPolicy.cleanup(currentEffect, []);
 		}
 		let callback = callableValue(value, scope);
 		if (callback === null && isCallableValue(callShapes.get(value)))
 			callback = callShapes.get(value);
 		if (callback === null) {
-			if (staticExpressionValue(value, scope) === UNKNOWN_VALUE) {
-				effectPolicy.cleanup(currentEffect, null);
-			}
-			return;
+			return effectPolicy.cleanup(
+				currentEffect,
+				staticExpressionValue(value, scope) === UNKNOWN_VALUE ? null : [],
+			);
 		}
 		const functions = cleanupFunctions(callback, []);
-		effectPolicy.cleanup(currentEffect, functions);
+		effectPolicy.cleanup(
+			currentEffect,
+			functions,
+			callback.kind === 'callback-choice' && callback.complete && callback.value !== TRUTHY_VALUE,
+		);
 		if (callback.kind === 'callback-choice' && !callback.complete) {
 			effectPolicy.cleanup(currentEffect, null);
 		}
@@ -6062,6 +6077,17 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (node.handler != null && phase === 'render' && currentFunctionChecksRenderReads) {
 					checkTryJsx(node.block);
 				}
+				const enclosingOverride = currentEffect?.overridesReturn;
+				if (
+					currentEffect &&
+					node.finalizer &&
+					effectCallbackIsCurrent(currentEffect.callback) &&
+					branchAlwaysExits(node.finalizer) &&
+					statementCompletions(node.finalizer).has('return')
+				) {
+					// The finalizer replaces returns from both the try and catch blocks.
+					currentEffect.overridesReturn = true;
+				}
 				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
 				visit(node.block, scope, phase);
 				// In an async function, catch runs synchronously only if the try block can
@@ -6088,6 +6114,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					visit(node.handler, scope, handlerPhase);
 				}
 				if (before !== undefined && node.finalizer != null) {
+					currentEffect.overridesReturn = enclosingOverride;
 					// finally can follow the block, the handler, or a throw part way
 					// through either, but only normal completion reaches what follows.
 					const completed = effectPolicy.saveFlow();
