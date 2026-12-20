@@ -2170,6 +2170,75 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
+	it.each([false, true])(
+		'keeps a stream update received during refresh when an earlier feed validates last (offline %s)',
+		async (offline) => {
+			const count = read({
+				name: 'count',
+				output: schema<number>(Number.isInteger),
+				fresh: Infinity,
+			});
+			const validating = Promise.withResolvers<void>();
+			const updated = Promise.withResolvers<void>();
+			const closed = Promise.withResolvers<void>();
+			let live = 2;
+			const held = holdOneReply(async () =>
+				offline ? { ok: false, code: 'offline' } : { ok: true, value: live },
+			);
+			const events = feed({
+				name: 'counts',
+				params: count.output,
+				covers: [],
+				event: {
+					'~standard': {
+						...count.output['~standard'],
+						async validate(value: unknown) {
+							if (value === 1) {
+								validating.resolve();
+								await updated.promise;
+							}
+							return count.output['~standard'].validate(value);
+						},
+					},
+				},
+				changes(value) {
+					if (value === 3) updated.resolve();
+					else held.release();
+					return { read: count, value };
+				},
+			});
+			const store = createDataStore({
+				transport: held.transport,
+				listen: serverListener(async function* (request) {
+					yield devalue.stringify({ event: devalue.parse(request).params });
+					await closed.promise;
+				}),
+			});
+			const handle = store.read(count);
+			const stop = listen(store, events, 1).subscribe(() => {});
+			try {
+				await validating.promise;
+				held.hold();
+				const pending = handle.refresh();
+				await held.answered;
+				live = 3;
+				closers.push(listen(store, events, live).subscribe(() => {}));
+				await pending;
+				expect(handle.getSnapshot()).toMatchObject({
+					value: 3,
+					stale: offline,
+					error: offline ? { code: 'offline' } : undefined,
+				});
+			} finally {
+				stop();
+				updated.resolve();
+				held.release();
+				closed.resolve();
+				await store.dispose();
+			}
+		},
+	);
+
 	const queuedEvents = [
 		'stream',
 		'live stream',

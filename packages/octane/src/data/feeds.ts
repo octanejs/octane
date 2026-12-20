@@ -387,6 +387,8 @@ function applyChanges(
 					continue;
 				}
 				if (older || uncertain) {
+					// Another feed may have validated a frame from this attempt first.
+					if (older && pending?.fallback?.seq === entry.attempt) continue;
 					// An earlier frame cannot answer a refresh. Keep the last valid
 					// value in case the live request fails after the cursor advances.
 					if (
