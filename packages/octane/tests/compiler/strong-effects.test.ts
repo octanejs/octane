@@ -2709,6 +2709,14 @@ export function useTicker(tick, enabled) {
 		'if (false) clearInterval(timer);',
 		'return; clearInterval(timer);',
 		'tick(enabled && clearInterval(timer));',
+		'return [enabled && clearInterval(timer)];',
+		'return { value: enabled ? clearInterval(timer) : null };',
+		'return `done: ${enabled && clearInterval(timer)}`;',
+		'new Set([enabled && clearInterval(timer)]);',
+		'tick[enabled && clearInterval(timer)];',
+		'tick?.(clearInterval(timer));',
+		'tick?.notify(clearInterval(timer));',
+		'tick?.[clearInterval(timer)];',
 		'if (timer != null && enabled) clearInterval(timer);',
 		'function stop(id, active) { if (active) clearInterval(id); } stop(timer, enabled);',
 	])('rejects an always-returned cleanup that can skip disposal: %s', (body) => {
@@ -2725,6 +2733,12 @@ export function useTicker(tick, enabled) {
 		'if (false) return; clearInterval(timer);',
 		'function stop(id, active) { if (active) clearInterval(id); } stop(timer, true);',
 		'function stop() { if (enabled) return; } stop(clearInterval(timer));',
+		'return { [clearInterval(timer)]: enabled && tick() };',
+		'(tick?.notify)(clearInterval(timer));',
+		'const stop = () => clearInterval(timer); stop?.();',
+		'clearInterval?.(timer);',
+		'globalThis?.clearInterval(timer);',
+		'if (tick) tick?.(clearInterval(timer)); else clearInterval(timer);',
 		'try { if (enabled) return; } finally { clearInterval(timer); }',
 	])('accepts a matching release on every cleanup path: %s', (body) => {
 		accepts(ticker(`return () => { ${body} };`));

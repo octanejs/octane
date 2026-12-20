@@ -282,7 +282,7 @@ function unwrap(node) {
 	return value;
 }
 
-function optionalChainCanSkip(node) {
+function optionalChainCanSkip(node, present) {
 	let current = node;
 	while (current != null) {
 		// Grouping ends a chain before an outer call or property access evaluates.
@@ -292,8 +292,9 @@ function optionalChainCanSkip(node) {
 			continue;
 		}
 		if (current.type !== 'CallExpression' && current.type !== 'MemberExpression') return false;
-		if (current.optional === true) return true;
-		current = current.type === 'CallExpression' ? current.callee : current.object;
+		const target = current.type === 'CallExpression' ? current.callee : current.object;
+		if (current.optional === true && !present?.(target)) return true;
+		current = target;
 	}
 	return false;
 }

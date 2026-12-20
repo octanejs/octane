@@ -129,7 +129,7 @@ function functionScopeOf(scope) {
 /**
  * @param {object} config
  * @param {object} config.analysis Shared lexical analysis from analyzeStrongHookBindings.
- * @param {(node: object) => boolean} config.optionalChainCanSkip
+ * @param {(node: object, present?: (target: object) => boolean) => boolean} config.optionalChainCanSkip
  * @param {Map<object, string>} config.callNames Canonical Octane names for authored calls.
  * @param {(code: string, node: object, message: string) => void} config.report
  */
@@ -815,7 +815,8 @@ export function createStrongEffectPolicy({
 				node.type === 'IfStatement' ||
 				node.type === 'ConditionalExpression' ||
 				node.type === 'LogicalExpression' ||
-				node.type === 'ReturnStatement'
+				node.type === 'ReturnStatement' ||
+				node.optional === true
 			)
 				branched = true;
 			if (node.type === 'AssignmentExpression') {
@@ -963,6 +964,26 @@ export function createStrongEffectPolicy({
 		budget ??= { remaining: 64 };
 		if (--budget.remaining < 0) return true;
 		let missedReturn = false;
+		function canSkip(operation, path) {
+			return optionalChainCanSkip(operation, (target) => {
+				const node = unwrap(target);
+				const key = keyOf(node);
+				if (key === 'g:window') return true;
+				if (key !== null && (key === acquisition.handle || key === acquisition.target)) return true;
+				if (
+					node.type === 'Identifier' &&
+					acquisition.signal &&
+					controllerOf(bindingOf(node)) === acquisition.signal
+				)
+					return true;
+				// A matching platform release method exists on the live resource.
+				if (target === operation.callee && released(acquisition, scan(operation), record))
+					return true;
+				return (
+					functionOf(node) !== null || excludesResources(node, false, undefined, path, resources)
+				);
+			});
+		}
 		function branch(test, yes, no, path) {
 			const value = liveCondition(test, acquisition);
 			if (value !== UNKNOWN) return walk(value ? yes : no, path);
@@ -980,15 +1001,34 @@ export function createStrongEffectPolicy({
 		function walk(node, path) {
 			node = unwrap(node);
 			if (path === undefined || !node || FUNCTIONS.has(node.type)) return path;
+			if (Array.isArray(node)) {
+				for (const child of node) {
+					path = walk(child, path);
+					if (path === undefined) break;
+				}
+				return path;
+			}
 			switch (node.type) {
 				case 'BlockStatement':
+					return walk(node.body, path);
 				case 'SequenceExpression':
+				case 'TemplateLiteral':
+					return walk(node.expressions, path);
+				case 'TaggedTemplateExpression':
+					return walk(node.quasi, walk(node.tag, path));
+				case 'ArrayExpression':
+					return walk(node.elements, path);
+				case 'ObjectExpression':
+					return walk(node.properties, path);
+				case 'Property':
+					return walk(node.value, node.computed ? walk(node.key, path) : path);
+				case 'MemberExpression':
+					path = walk(node.object, path);
+					return node.computed && !canSkip(node, path) ? walk(node.property, path) : path;
+				case 'NewExpression':
+					return walk(node.arguments, walk(node.callee, path));
 				case 'VariableDeclaration':
-					for (const child of node.body ?? node.expressions ?? node.declarations) {
-						path = walk(child, path);
-						if (path === undefined) break;
-					}
-					return path;
+					return walk(node.declarations, path);
 				case 'VariableDeclarator':
 					return walk(node.init, path);
 				case 'ExpressionStatement':
@@ -1024,7 +1064,8 @@ export function createStrongEffectPolicy({
 				}
 				case 'CallExpression': {
 					path = walk(node.callee, path);
-					for (const arg of node.arguments) path = walk(arg, path);
+					if (canSkip(node, path)) return path;
+					path = walk(node.arguments, path);
 					if (path === undefined) return path;
 					const child = cleanup.calls?.get(node);
 					if (child)
