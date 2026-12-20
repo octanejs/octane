@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mount, nextPaint } from '../_helpers';
+import { ScrollHeader } from '../_fixtures/window-scrolled-past.tsrx';
 import { MediaMatch } from '../_fixtures/media-query.tsrx';
 import { ReducedMotion } from '../_fixtures/reduced-motion.tsrx';
 import {
@@ -10,6 +11,23 @@ import {
 } from '../_fixtures/slot-regression-hooks.tsrx';
 
 describe('@octanejs/mantine-hooks compiler slot regressions', () => {
+	it('matches two strict predicates on the settled useWindowScroll position', async ({
+		onTestFinished,
+	}) => {
+		vi.stubGlobal('scrollY', 450);
+		onTestFinished(() => vi.unstubAllGlobals());
+		const result = mount(ScrollHeader, {});
+		onTestFinished(result.unmount);
+		await nextPaint();
+		expect(result.find('output').textContent).toBe('true:true:450');
+		for (const y of [0, 301, 300, 1, 0]) {
+			vi.stubGlobal('scrollY', y);
+			window.dispatchEvent(new Event('scroll'));
+			await nextPaint();
+			expect(result.find('output').textContent).toBe(`${y > 0}:${y > 300}:${y}`);
+		}
+	});
+
 	it('keeps useMove LTR when the direction argument is omitted', async () => {
 		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
 			callback(0);

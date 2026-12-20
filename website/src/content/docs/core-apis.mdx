@@ -865,6 +865,35 @@ content element's border box. For a row of uniformly sized items, the second
 ref can watch one item. Changes to scroll extent or direction without a
 commit, scroll or observed resize can go unnoticed.
 
+<h3 id="use-window-scrolled-past">
+	Show a header border with <code>useWindowScrolledPast</code>
+</h3>
+
+Read whether the current window's vertical scroll position is strictly greater
+than a threshold in CSS pixels. At the threshold the result is `false`.
+
+```tsrx
+'use strong';
+
+import { useWindowScrolledPast } from 'octane/dom';
+
+export function Header({ sticky }: { sticky: boolean }) @{
+	const pastTop = useWindowScrolledPast(sticky ? 0 : null);
+	<header className={pastTop === true ? 'bordered' : ''}>Home</header>
+}
+```
+
+Pass a finite, nonnegative number, including a fraction, or `null` to stop
+listening. Invalid thresholds throw a `RangeError`. The result is `null` when
+disabled, on the server and during the first hydration render. A client mount,
+hydration reconciliation or a threshold change reads the current position
+without waiting for another scroll.
+
+Each enabled call listens for window scrolls and checks the boolean without
+throttling. Scrolling on the same side of the threshold leaves the snapshot
+unchanged. Programmatic scroll and restored positions count too. Use this for
+current appearance, never to infer user intent or count crossings.
+
 <h3 id="use-intersection-ratio">
 	Follow viewport intersection with <code>useIntersectionRatio</code>
 </h3>
@@ -2266,6 +2295,10 @@ handlers; return here when you have a specific problem to solve.
 			<li>
 				<code>useHorizontalScrollEdges</code>
 				<span>Read which horizontal scroll directions are available (octane/dom).</span>
+			</li>
+			<li>
+				<code>useWindowScrolledPast</code>
+				<span>Check if the window has scrolled past a vertical threshold (octane/dom).</span>
 			</li>
 			<li>
 				<code>useIntersectionRatio</code>

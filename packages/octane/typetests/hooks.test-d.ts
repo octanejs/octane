@@ -16,6 +16,7 @@ import {
 	useIsIntersecting,
 	useMediaQuery,
 	useReducedMotion,
+	useWindowScrolledPast,
 } from 'octane/dom';
 import { useLinkedState as useServerLinkedState } from 'octane/server';
 import { useLinkedState as useUniversalLinkedState } from 'octane/universal';
@@ -58,6 +59,15 @@ const knownMatch: boolean = useMediaQuery('print');
 useMediaQuery(() => 'print');
 // @ts-expect-error There is no listener argument.
 useMediaQuery('print', () => {});
+
+const past: boolean | null = useWindowScrolledPast(300);
+useWindowScrolledPast(null);
+// @ts-expect-error — the server position is unknown.
+const knownPast: boolean = useWindowScrolledPast(0);
+// @ts-expect-error — a threshold is required.
+useWindowScrolledPast();
+// @ts-expect-error — no callback on crossing.
+useWindowScrolledPast(0, () => {});
 
 const reduced: boolean | null = useReducedMotion();
 // @ts-expect-error Server rendering and initial hydration have no preference reading.
