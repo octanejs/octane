@@ -3066,7 +3066,7 @@ function drainQueue(): { err: any } | null {
 				block.pendingMode === 'transition'
 			) {
 				sliceArmed = true;
-				sliceStartedAt = TRANSITION_ROOT_DRIVER.beginSlice(0);
+				sliceStartedAt = TRANSITION_ROOT_DRIVER.beginSlice(block);
 			}
 			// An update to a block inside a SUSPENSE-HIDDEN subtree (its boundary's
 			// committed host content is hidden while the fallback shows) must retry

@@ -522,6 +522,7 @@ export let CONSUMED_TRANSITION_BLOCKS: Map<Block, number> | null = null;
 
 /** Render a ready batch's blocks at transition priority. */
 export function clearFlushedTransitions(): void {
+	SLICE_STARTS = null;
 	FLUSHED_TRANSITION_BATCHES.length = 0;
 	CONSUMED_TRANSITION_BLOCKS = null;
 }
@@ -548,6 +549,7 @@ export function scheduleTransitionBatch(
 	}
 	for (const block of batch.blocks) {
 		if (block.disposed || (owner !== undefined && block.idState.renderOwner !== owner)) continue;
+		SLICE_STARTS?.delete(block);
 		scheduleRender(block);
 		// A block already queued for its pending cue keeps this update for the task.
 		if (TRANSITION_TASK_DRIVER) TRANSITION_TASK_DRIVER.upgrade(block, 'transition');
@@ -1207,6 +1209,7 @@ function holdsBatchHook(batch: TransitionActionBatch, block: Block): boolean {
  * pending until the new request commits; an urgent one ends it.
  */
 export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): void {
+	if (owner.current !== null) SLICE_STARTS?.delete(owner.current);
 	const previous = rootRequestBatch(owner);
 	const batch = render && isTransitionUpdateContext() ? transitionActionBatchForUpdate() : null;
 	owner.requestBatch = batch;
@@ -1289,6 +1292,9 @@ interface PausedTransition {
 	contextMutated: boolean;
 }
 
+// Rollback discards the transaction, but its queued updates still have the
+// original deadline. A new batch or root request gets a fresh start instead.
+let SLICE_STARTS: WeakMap<Block, number> | null = null;
 let PAUSED_TRANSITIONS: Map<RootRenderOwner, PausedTransition> | null = null;
 let DEFERRED_HIDDEN_REVEALS: WeakMap<TrySlot, PendingHiddenReveal> | null = null;
 let PENDING_PAUSED_REVEAL: PendingHiddenReveal | null = null;
@@ -1681,14 +1687,12 @@ function hasPendingHostInput(): boolean {
 	return hostScheduling !== null && hostScheduling.isInputPending!();
 }
 
-export function beginTransitionSlice(
-	startedAt: number,
-	existingBailed: Set<Block> | null = null,
-): number {
+export function beginTransitionSlice(origin: Block | null, paused?: PausedTransition): number {
 	const now = sliceNow();
-	const start = startedAt === 0 ? now : startedAt;
+	const start = paused?.startedAt ?? (origin === null ? now : (SLICE_STARTS?.get(origin) ?? now));
+	if (!paused && origin !== null) SLICE_STARTS?.delete(origin);
 	SLICE_UNWIND.length = 0;
-	SLICE_BAILED_BLOCKS = existingBailed;
+	SLICE_BAILED_BLOCKS = paused?.bailedBlocks ?? null;
 	sliceStartCtxEpoch = EPOCH_CELL.value;
 	inhibitedYielded = false;
 	if (now - start >= SLICE_EXPIRATION_MS) {
@@ -2035,6 +2039,8 @@ export function finishTransitionSlice(
 		flushSliceUnwind(work);
 		const txIndex = ROOT_RENDER_TRANSACTIONS.indexOf(transaction);
 		if (txIndex !== -1) ROOT_RENDER_TRANSACTIONS.splice(txIndex, 1);
+		if (transaction.batches !== null)
+			(SLICE_STARTS ??= new WeakMap()).set(effectiveOrigin, startedAt);
 		parkPausedTransition({
 			owner,
 			transaction,
@@ -2191,7 +2197,7 @@ export function resumePausedTransitions(
 		const prevWarmEpisode = CURRENT_WARM_EPISODE;
 		setCurrentWarmEpisode(paused.warmEpisode);
 		setTransitionOrigin(paused.origin);
-		beginTransitionSlice(paused.startedAt, paused.bailedBlocks);
+		beginTransitionSlice(paused.origin, paused);
 		let uncaughtRoot: Block | null = null;
 		let yieldedPaused = false;
 		try {
@@ -2232,6 +2238,7 @@ export function resumePausedTransitions(
 				parkPausedTransition(paused);
 				yieldedPaused = true;
 			} else {
+				SLICE_STARTS?.delete(paused.origin);
 				const suspended = tx.holders !== null;
 				discardSliceTasks(SLICE_UNWIND, 0, suspended);
 				discardSliceTasks(paused.work, 0, suspended);

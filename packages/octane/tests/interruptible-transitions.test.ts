@@ -250,6 +250,52 @@ describe('interruptible transitions', () => {
 		});
 	});
 
+	it.each(['retry', 'replace while paused', 'replace after rollback'])(
+		'keeps the five-second limit for the same transition only (%s)',
+		async (mode) => {
+			let now = 0;
+			vi.spyOn(performance, 'now').mockImplementation(() => (now += 0.01));
+			let controls!: SlicedListControls;
+			let attempts = 0;
+			const observed: string[] = [];
+			const { container } = mount(SlicedTransitionApp, {
+				count: 16,
+				workMs: 2,
+				expose: (c) => (controls = c),
+				onRowRender: (id) => {
+					if (id !== 0) return;
+					const attempt = ++attempts;
+					postTask(() => {
+						observed.push(container.querySelector('#query')!.textContent!);
+						// Two unrelated edits, each less than five seconds apart.
+						if (attempt > 2) return;
+						now += 2600;
+						if (attempt === 2 && mode === 'replace while paused') {
+							controls.startQuery('new');
+						} else {
+							controls.setUrgent(String(attempt));
+							if (attempt === 2 && mode === 'replace after rollback')
+								queueMicrotask(() => controls.startQuery('new'));
+						}
+					});
+				},
+			});
+			controls.startQuery('old');
+			const final = mode === 'retry' ? 'old' : 'new';
+			await waitFor(
+				() => observed.length >= 3 && container.querySelector('#status')!.textContent === 'idle',
+			);
+			// Only the expired retry must finish before the next host task.
+			expect(observed).toEqual(['', '', mode === 'retry' ? 'old' : '']);
+			expect((container.querySelector('#search') as HTMLInputElement).value).toBe(
+				mode === 'replace while paused' ? '1' : '2',
+			);
+			expect(Array.from(container.querySelectorAll('li'), (row) => row.textContent)).toEqual(
+				Array.from({ length: 16 }, (_, id) => `${final}:${id}`),
+			);
+		},
+	);
+
 	it('supersedes a paused transition with a newer startTransition without committing stale work', async () => {
 		let controls!: SlicedListControls;
 		const commits: Array<{ input: string; query: string; pending: boolean; rows: number }> = [];

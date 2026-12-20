@@ -2965,7 +2965,7 @@ export function attemptHiddenReveal(
 		!inFlush &&
 		!deferringStagedRevealEffects;
 	const sliceStartedAt =
-		TRANSITION_ROOT_DRIVER && sliceArmed ? TRANSITION_ROOT_DRIVER.beginSlice(0) : 0;
+		TRANSITION_ROOT_DRIVER && sliceArmed ? TRANSITION_ROOT_DRIVER.beginSlice(null) : 0;
 	const previousReplay = RESUME_REPLAY;
 	if (reason === 'retry') RESUME_REPLAY = true;
 	let yielded = false;
