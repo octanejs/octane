@@ -1736,6 +1736,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		const object = ambientReference(node, scope);
 		return object === GLOBAL_OBJECT_BINDING || object === AMBIENT_GLOBAL_BINDINGS.get('window');
 	}
+	// Module aliases must see hoisted bindings that shadow a global.
+	predeclareHoistedVars(ast, moduleScope);
 	const renderPolicy = createStrongRenderPolicy({
 		ast,
 		moduleScope,
@@ -1823,7 +1825,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			scope.mutableNames.set(name, true);
 		}
 	}
-	predeclareHoistedVars(ast, moduleScope);
 
 	function report(code, node, message, suggestions = [], severity = 'error') {
 		if (insidePureCallback) {
@@ -2578,23 +2579,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function unshadowedGlobal(node, scope, name) {
 		const value = unwrap(node);
 		return value?.type === 'Identifier' && value.name === name && resolve(scope, name) === null;
-	}
-
-	function impureStandardCall(callee, scope) {
-		if (unshadowedGlobal(callee, scope, 'Date')) return true;
-		if (callee?.type !== 'MemberExpression') return false;
-		const object = unwrap(callee.object);
-		if (
-			object?.type !== 'Identifier' ||
-			(object.name !== 'Date' && object.name !== 'Math' && object.name !== 'performance') ||
-			resolve(scope, object.name) !== null
-		) {
-			return false;
-		}
-		const property = callee.computed
-			? staticPrimitiveValue(callee.property, scope)
-			: callee.property?.name;
-		return object.name === 'Math' ? property === 'random' : property === 'now';
 	}
 
 	function reportEffectEventCall(node) {
@@ -6448,7 +6432,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				)
 					reportFlushSync(callee, executionPhase);
 				if (executionPhase === 'render' && currentFunctionChecksImpureCalls) {
-					if (impureStandardCall(callee, scope)) reportImpureCall(callee);
 					renderPolicy.call(node, callee, scope, !insidePureCallback);
 				}
 				// Lazy initializers skip the impure-call checks above but still run in

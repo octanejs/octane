@@ -786,6 +786,49 @@ One `ResizeObserver` then follows the scroller's content box and the content
 element's border box. Changes in scroll extent that resize neither box can go
 unnoticed. Without `ResizeObserver`, measurements run only on layout commits.
 
+<h3 id="use-horizontal-scroll-edges">
+	Show more content with <code>useHorizontalScrollEdges</code>
+</h3>
+
+Use the two flags to render scroll hints or disable previous and next buttons.
+The first ref goes on the scroller. Attach the optional second ref to an
+element whose width follows the content, such as a table or a row of cards.
+
+```tsrx
+'use strong';
+
+import type { OctaneNode } from 'octane';
+import { useHorizontalScrollEdges } from 'octane/dom';
+
+export function Cards({ children }: { children: OctaneNode }) @{
+	const [scroller, content, edges] = useHorizontalScrollEdges();
+	<section>
+		<div ref={scroller} style={{ overflowX: 'auto' }} role="region" aria-label="Cards" tabIndex={0}>
+			<div ref={content} style={{ display: 'flex', width: 'max-content' }}>
+				{children}
+			</div>
+		</div>
+		@if (edges?.canScrollEnd) {
+			<p>Scroll for more cards</p>
+		}
+	</section>
+}
+```
+
+The reading is `null` on the server, before measurement and after scroller
+detach. For horizontal writing, `canScrollStart` looks left in LTR and right
+in RTL. `canScrollEnd` looks the other way. Each is true when more than one
+CSS pixel remains in that direction. Both can be false even with a small
+scroll range. Use [`useHorizontalOverflow`](#use-horizontal-overflow) to
+decide whether the content fits.
+
+`useLayoutSnapshot` measures on component commits, before paint with the
+default timing. A passive listener follows scrolling. When available, one
+`ResizeObserver` also watches the scroller's content box and the optional
+content element's border box. For a row of uniformly sized items, the second
+ref can watch one item. Changes to scroll extent or direction without a
+commit, scroll or observed resize can go unnoticed.
+
 <h3 id="use-intersection-ratio">
 	Follow viewport intersection with <code>useIntersectionRatio</code>
 </h3>
@@ -2142,6 +2185,10 @@ handlers; return here when you have a specific problem to solve.
 			<li>
 				<code>useHorizontalOverflow</code>
 				<span>Check horizontal scroll extent against a fixed tolerance (octane/dom).</span>
+			</li>
+			<li>
+				<code>useHorizontalScrollEdges</code>
+				<span>Read which horizontal scroll directions are available (octane/dom).</span>
 			</li>
 			<li>
 				<code>useIntersectionRatio</code>
