@@ -748,6 +748,42 @@ If you combine refs, keep the array stable. Strong mode caches
 `ref={[ref, otherRef]}` when both refs are stable. In compatibility mode,
 use `useMemo(() => [ref, otherRef])` so each render doesn't restart observation.
 
+<h3 id="use-client-size">
+	Read an element's client dimensions with <code>useClientSize</code>
+</h3>
+
+Use `useClientSize` from `octane/dom` when a calculation needs the browser's
+`clientWidth` and `clientHeight`. For an ordinary scroll container these are
+integer CSS pixels along the physical axes. They include padding and exclude
+borders and the space taken up by scrollbars. CSS transforms do not scale them.
+
+```tsrx
+'use strong';
+
+import { useClientSize } from 'octane/dom';
+
+export function ImagePreview({ src, alt }: { src: string; alt: string }) @{
+	const [viewport, size] = useClientSize();
+	<figure>
+		<div ref={viewport} style={{ height: '20rem', overflow: 'auto' }}>
+			<img src={src} alt={alt} />
+		</div>
+		<figcaption>{size ? `Viewport ${size.width} × ${size.height} px` : ''}</figcaption>
+	</figure>
+}
+```
+
+The read-only size is `null` on the server, before measurement and after
+detach. Zero is a valid width or height. Equal readings keep the same object.
+Attach the ref to one element and avoid sizing that element from the reading.
+
+`useLayoutSnapshot` reads both dimensions on component commits, before paint
+with the default timing. Between commits, `ResizeObserver` watches the content
+box. A padding change that leaves that box unchanged can go unnoticed until
+the next commit. Without `ResizeObserver`, only commits trigger measurements.
+Even an unchanged reading can force layout after a DOM write. If logical box
+sizes suffice, [`useElementSize`](#use-element-size) avoids these commit-time reads.
+
 <h3 id="use-horizontal-overflow">
 	Check horizontal scroll extent with <code>useHorizontalOverflow</code>
 </h3>
@@ -2181,6 +2217,10 @@ handlers; return here when you have a specific problem to solve.
 			<li>
 				<code>useElementSize</code>
 				<span>Observe an element's logical size between commits (octane/dom).</span>
+			</li>
+			<li>
+				<code>useClientSize</code>
+				<span>Read an element's client width and height (octane/dom).</span>
 			</li>
 			<li>
 				<code>useHorizontalOverflow</code>
