@@ -233,23 +233,24 @@ export function createStrongEffectPolicy({
 
 	// A canonical source key for a receiver, handle, or handler. Stable aliases
 	// resolve to what they alias, so `const el = ref.current` names `ref.current`.
-	function keyOf(expression, depth = 0) {
+	function keyOf(expression, checkInit = false, depth = 0) {
 		const node = unwrap(expression);
 		if (node?.type === 'Identifier') {
 			const binding = bindingOf(node);
 			if (binding === undefined) return null;
 			if (binding === null) return GLOBAL_OBJECTS.has(node.name) ? 'g:window' : `g:${node.name}`;
+			if (checkInit && !varInitialized(binding, node)) return null;
 			// A helper parameter names the argument of the call being visited.
 			const argument = !binding.reassigned && depth < 8 ? frameArgument(binding) : null;
 			if (argument !== null) {
-				const key = keyOf(argument, depth + 1);
+				const key = keyOf(argument, checkInit, depth + 1);
 				if (key !== null) return key;
 			}
 			if (!binding.reassigned && depth < 8) {
 				const info = declarator(binding);
 				const init = info === null ? null : unwrap(info.decl.init);
 				if (init?.type === 'Identifier' || init?.type === 'MemberExpression') {
-					const base = keyOf(init, depth + 1);
+					const base = keyOf(init, checkInit, depth + 1);
 					if (base !== null) return info.path.length === 0 ? base : memberKey(base, info.path[0]);
 				}
 			}
@@ -257,7 +258,7 @@ export function createStrongEffectPolicy({
 		}
 		if (node?.type === 'MemberExpression') {
 			const property = memberName(node);
-			const object = property === null ? null : keyOf(node.object, depth);
+			const object = property === null ? null : keyOf(node.object, checkInit, depth);
 			return object === null ? null : memberKey(object, property);
 		}
 		return null;
@@ -673,7 +674,7 @@ export function createStrongEffectPolicy({
 				// truthiness. Strict comparisons exclude just one nullish value.
 				if (equal !== truthy && (left == null || literal == null)) {
 					const subject = unwrap(left == null ? node.right : node.left);
-					const presence = keyOf(subject);
+					const presence = keyOf(subject, true);
 					const absent = left == null ? left : literal;
 					const loose = node.operator === '==' || node.operator === '!=';
 					const local = subject.type === 'Identifier' ? bindingOf(subject) : null;
@@ -743,7 +744,7 @@ export function createStrongEffectPolicy({
 		if (truthy || node?.type !== 'Identifier' || bindingOf(node)?.reassigned) return false;
 		const source = aliasedValue(node, live !== null);
 		if (source === null) return false;
-		const key = keyOf(node);
+		const key = keyOf(node, live !== null);
 		for (let r = live ?? flow.resources; r; r = r.previous) {
 			if (r.acquisition.handle != null && r.acquisition.node === source) return true;
 			if (key !== null && r.acquisition.target === key) return true;
@@ -954,8 +955,8 @@ export function createStrongEffectPolicy({
 			return false;
 		if (node.type === 'BinaryExpression' && ['==', '===', '!=', '!=='].includes(node.operator)) {
 			const equal = node.operator === '==' || node.operator === '===';
-			const a = keyOf(node.left);
-			const b = keyOf(node.right);
+			const a = keyOf(node.left, true);
+			const b = keyOf(node.right, true);
 			if (
 				acquisition.kind === 'property' &&
 				acquisition.handler &&
@@ -995,7 +996,7 @@ export function createStrongEffectPolicy({
 			return optionalChainCanSkip(operation, (target) => {
 				const node = unwrap(target);
 				if (!aliasedValue(node, true)) return false;
-				const key = keyOf(node);
+				const key = keyOf(node, true);
 				if (key === 'g:window') return true;
 				if (key !== null && (key === acquisition.handle || key === acquisition.target)) return true;
 				let defined = false;
@@ -1349,7 +1350,7 @@ export function createStrongEffectPolicy({
 		trackResource(record, {
 			kind: 'property',
 			node: left,
-			handler: keyOf(node.right),
+			handler: keyOf(node.right, true),
 			handle: keyOf(left),
 			target: global ? 'g:window' : keyOf(left.object),
 		});

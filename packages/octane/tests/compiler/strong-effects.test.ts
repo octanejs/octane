@@ -2775,6 +2775,8 @@ export function useTicker(tick, enabled) {
     return () => { if (socket.readyState !== WebSocket.CLOSED) socket.close(); };`,
 		`window.onresize = tick;
     return () => { if (window.onresize === tick) window.onresize = null; };`,
+		`window.onresize = tick;
+    return () => { var current = tick; const owns = window.onresize === current; if (owns) window.onresize = null; };`,
 		`if (!enabled) return; const id = setInterval(tick, 1000);
     return () => { if (enabled) clearInterval(id); };`,
 		`if (tick == null) return; const id = setInterval(tick, 1000);
@@ -2791,6 +2793,10 @@ export function useTicker(tick, enabled) {
     return () => { if (props.enabled) observer.disconnect(); };`,
 		`window.onresize = props.tick;
     return () => { if (props.enabled) window.onresize = null; };`,
+		`window.onresize = props.tick;
+    return () => { const early = later; var later = props.tick; const owns = window.onresize === early; if (owns) window.onresize = null; };`,
+		`window.onresize = props.tick;
+    return () => { function reset(obj) { if (obj?.tick === window.onresize) window.onresize = null; } reset(later); var later = props; };`,
 		`const socket = new EventSource('/feed');
     return () => { if (socket.readyState === EventSource.CLOSED) socket.close(); };`,
 	])('rejects a cleanup that can leave its platform resource live: %s', (body) => {
