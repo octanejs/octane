@@ -2719,6 +2719,10 @@ export function useTicker(tick, enabled) {
 		'tick?.[clearInterval(timer)];',
 		'if (tick !== null) tick?.(clearInterval(timer)); else clearInterval(timer);',
 		'function stop(fn) { fn?.(clearInterval(timer)); } stop(undefined);',
+		'const early = target; var target = {}; early?.[clearInterval(timer)];',
+		'const early = active; var active = true; if (early) clearInterval(timer);',
+		'function stop(fn) { fn?.(clearInterval(timer)); } stop(notify); var notify = () => {};',
+		'const early = stop; var stop = () => clearInterval(timer); early?.();',
 		'if (timer != null && enabled) clearInterval(timer);',
 		'function stop(id, active) { if (active) clearInterval(id); } stop(timer, enabled);',
 	])('rejects an always-returned cleanup that can skip disposal: %s', (body) => {
@@ -2747,6 +2751,7 @@ export function useTicker(tick, enabled) {
 		'function stop(fn) { fn?.(clearInterval(timer)); } stop(() => {});',
 		'function stop(fn) { fn?.(clearInterval(timer)); } function notify() {} stop(notify);',
 		'const target = {}; target?.[clearInterval(timer)];',
+		'var target = {}; const alias = target; alias?.[clearInterval(timer)];',
 		'try { if (enabled) return; } finally { clearInterval(timer); }',
 	])('accepts a matching release on every cleanup path: %s', (body) => {
 		accepts(ticker(`return () => { ${body} };`));

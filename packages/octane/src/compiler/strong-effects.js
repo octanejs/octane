@@ -741,7 +741,8 @@ export function createStrongEffectPolicy({
 			if (equal) truthy = !truthy;
 		}
 		if (truthy || node?.type !== 'Identifier' || bindingOf(node)?.reassigned) return false;
-		const source = aliasedValue(node);
+		const source = aliasedValue(node, live !== null);
+		if (source === null) return false;
 		const key = keyOf(node);
 		for (let r = live ?? flow.resources; r; r = r.previous) {
 			if (r.acquisition.handle != null && r.acquisition.node === source) return true;
@@ -930,19 +931,18 @@ export function createStrongEffectPolicy({
 
 	// On the path still owing a release, the signal isn't aborted, a
 	// connection isn't closed, and an installed property still has its handler.
-	function liveCondition(test, acquisition) {
-		const node = unwrap(test);
+	function liveCondition(test, acquisition, depth = 0) {
+		const node = aliasedValue(test, true);
+		if (!node || depth > 8) return UNKNOWN;
 		if (node.type === 'UnaryExpression' && node.operator === '!') {
-			const value = liveCondition(node.argument, acquisition);
+			const value = liveCondition(node.argument, acquisition, depth + 1);
 			return value === UNKNOWN ? UNKNOWN : !value;
 		}
-		if (node.type === 'Identifier' && !varInitialized(bindingOf(node), node)) return UNKNOWN;
-		const source = aliasedValue(node);
 		if (
-			functionOf(source) ||
-			source.type === 'ObjectExpression' ||
-			source.type === 'ArrayExpression' ||
-			source.type === 'NewExpression'
+			functionOf(node) ||
+			node.type === 'ObjectExpression' ||
+			node.type === 'ArrayExpression' ||
+			node.type === 'NewExpression'
 		)
 			return true;
 		if (
@@ -994,6 +994,7 @@ export function createStrongEffectPolicy({
 		function canSkip(operation, path) {
 			return optionalChainCanSkip(operation, (target) => {
 				const node = unwrap(target);
+				if (!aliasedValue(node, true)) return false;
 				const key = keyOf(node);
 				if (key === 'g:window') return true;
 				if (key !== null && (key === acquisition.handle || key === acquisition.target)) return true;
@@ -1182,13 +1183,17 @@ export function createStrongEffectPolicy({
 	}
 
 	// Resolve a value through stable aliases and the arguments of helpers being visited.
-	function aliasedValue(expression, depth = 0) {
+	function aliasedValue(expression, checkInit = false, depth = 0) {
 		const node = unwrap(expression);
-		if (node?.type !== 'Identifier' || depth > 8) return node;
+		if (node?.type !== 'Identifier') return node;
+		if (depth > 8) return checkInit ? null : node;
 		const binding = bindingOf(node);
 		if (binding == null || binding.reassigned) return node;
+		// Each alias or argument captures its value at the read, even if
+		// the last binding in the chain has been initialized by cleanup.
+		if (checkInit && !varInitialized(binding, node)) return null;
 		const source = frameArgument(binding) ?? stableInit(binding);
-		return source === null ? node : aliasedValue(source, depth + 1);
+		return source === null ? node : aliasedValue(source, checkInit, depth + 1);
 	}
 
 	function captureOf(expression) {
