@@ -689,14 +689,21 @@ export function createStrongEffectPolicy({
 
 	// A repeated guard or a check for an absent handle can make an apparent
 	// exit impossible. Narrow only the resource proof, never the async guards.
-	function excludesResources(test, truthy, tokens = guardTokens(test, truthy, null)) {
+	function excludesResources(
+		test,
+		truthy,
+		tokens = guardTokens(test, truthy, null),
+		known = guards,
+		live = null,
+	) {
 		for (const token of tokens ?? []) {
 			if (token.controller || token.binding?.reassigned) continue;
-			for (let g = guards; g; g = g.next) {
+			for (let g = known; g; g = g.next) {
 				if (
 					g.token.binding === token.binding &&
 					g.token.key === token.key &&
-					g.token.segment === token.segment &&
+					// Only a stable binding keeps its setup value across cleanup.
+					(g.token.segment === token.segment || (live && token.binding)) &&
 					g.token.truthy !== token.truthy
 				)
 					return true;
@@ -717,7 +724,7 @@ export function createStrongEffectPolicy({
 		if (truthy || node?.type !== 'Identifier' || bindingOf(node)?.reassigned) return false;
 		const source = aliasedValue(node);
 		const key = keyOf(node);
-		for (let r = flow.resources; r; r = r.previous) {
+		for (let r = live ?? flow.resources; r; r = r.previous) {
 			if (r.acquisition.handle != null && r.acquisition.node === source) return true;
 			if (key !== null && r.acquisition.target === key) return true;
 		}
@@ -796,6 +803,7 @@ export function createStrongEffectPolicy({
 		const enclosingFrames = frames;
 		if (outer !== null) frames = outer;
 		if (framed) frames = { parameters, args, next: frames };
+		let branched = false;
 		const visit = (node) => {
 			if (node == null || typeof node !== 'object') return;
 			if (Array.isArray(node)) {
@@ -803,6 +811,13 @@ export function createStrongEffectPolicy({
 				return;
 			}
 			if (FUNCTIONS.has(node.type) || node.type === 'ClassBody') return;
+			if (
+				node.type === 'IfStatement' ||
+				node.type === 'ConditionalExpression' ||
+				node.type === 'LogicalExpression' ||
+				node.type === 'ReturnStatement'
+			)
+				branched = true;
 			if (node.type === 'AssignmentExpression') {
 				const left = unwrap(node.left);
 				if (node.operator === '=' && left?.type === 'Identifier') {
@@ -823,7 +838,14 @@ export function createStrongEffectPolicy({
 				const callee = unwrap(node.callee);
 				const inline = functionOf(callee);
 				if (inline !== null && inline !== fn && inline.async !== true && !inline.generator) {
-					mergeCleanup(result, scan(inline, node.arguments ?? []));
+					const child = scan(inline, node.arguments ?? []);
+					mergeCleanup(result, child);
+					// Only a completed scan has a body. Don't link back to a
+					// partial cached result when helpers call one another.
+					if (child.body) {
+						branched = true;
+						(result.calls ??= new Map()).set(node, child);
+					}
 				}
 				const name = globalFunction(callee);
 				if (
@@ -866,12 +888,19 @@ export function createStrongEffectPolicy({
 					}
 				}
 			}
+			// A path check scans one operation after walking its operands.
+			if (node === fn && (node.type === 'CallExpression' || node.type === 'AssignmentExpression'))
+				return;
 			for (const key in node) {
 				if (!SKIP_KEYS.has(key) && !key.startsWith('_octane')) visit(node[key]);
 			}
 		};
 		try {
 			visit(FUNCTIONS.has(fn.type) ? fn.body : fn);
+			if (branched && FUNCTIONS.has(fn.type)) {
+				result.body = fn.body;
+				result.frames = frames;
+			}
 		} finally {
 			frames = enclosingFrames;
 			activeScans.delete(fn);
@@ -879,16 +908,153 @@ export function createStrongEffectPolicy({
 		return result;
 	}
 
+	// On the path still owing a release, the signal isn't aborted, a
+	// connection isn't closed, and an installed property still has its handler.
+	function liveCondition(test, acquisition) {
+		const node = unwrap(test);
+		if (node.type === 'UnaryExpression' && node.operator === '!') {
+			const value = liveCondition(node.argument, acquisition);
+			return value === UNKNOWN ? UNKNOWN : !value;
+		}
+		if (functionOf(node)) return true;
+		if (
+			acquisition.signal &&
+			node.type === 'MemberExpression' &&
+			memberName(node) === 'aborted' &&
+			signalController(node.object) === acquisition.signal
+		)
+			return false;
+		if (node.type === 'BinaryExpression' && ['==', '===', '!=', '!=='].includes(node.operator)) {
+			const equal = node.operator === '==' || node.operator === '===';
+			const a = keyOf(node.left);
+			const b = keyOf(node.right);
+			if (
+				acquisition.kind === 'property' &&
+				acquisition.handler &&
+				acquisition.handle &&
+				((a === acquisition.handle && b === acquisition.handler) ||
+					(b === acquisition.handle && a === acquisition.handler))
+			)
+				return equal;
+			const receiver = acquisition.target ?? acquisition.handle;
+			if (receiver && (a === receiver + '.readyState' || b === receiver + '.readyState')) {
+				const left = a === receiver + '.readyState';
+				const other = left ? b : a;
+				const state = aliasedValue(left ? node.left : node.right);
+				const connection = aliasedValue(state?.object);
+				const type = connection?.type === 'NewExpression' && globalFunction(connection.callee);
+				if (
+					(type === 'WebSocket' || type === 'EventSource') &&
+					(other === `g:${type}.CLOSED` || other === receiver + '.CLOSED')
+				)
+					return !equal;
+			}
+		}
+		return staticValue(node);
+	}
+
+	// Follow only paths still holding this resource. Undefined means none
+	// continue. If both arms continue, retain just their common entry guards.
+	function covers(acquisition, cleanup, record, resources, entry, budget) {
+		if (!released(acquisition, cleanup, record)) return false;
+		if (!cleanup.body) return true;
+		// Shared helpers can form a diamond at every call. Bound replays for
+		// one acquisition and retain the aggregate match beyond that limit.
+		budget ??= { remaining: 64 };
+		if (--budget.remaining < 0) return true;
+		let missedReturn = false;
+		function branch(test, yes, no, path) {
+			const value = liveCondition(test, acquisition);
+			if (value !== UNKNOWN) return walk(value ? yes : no, path);
+			function arm(node, truthy) {
+				const tokens = guardTokens(test, truthy, null);
+				if (excludesResources(test, truthy, tokens, path, resources)) return undefined;
+				let guarded = path;
+				for (const token of tokens ?? []) guarded = { token, next: guarded };
+				return walk(node, guarded);
+			}
+			const left = arm(yes, true);
+			const right = arm(no, false);
+			return left === undefined ? right : right === undefined ? left : path;
+		}
+		function walk(node, path) {
+			node = unwrap(node);
+			if (path === undefined || !node || FUNCTIONS.has(node.type)) return path;
+			switch (node.type) {
+				case 'BlockStatement':
+				case 'SequenceExpression':
+				case 'VariableDeclaration':
+					for (const child of node.body ?? node.expressions ?? node.declarations) {
+						path = walk(child, path);
+						if (path === undefined) break;
+					}
+					return path;
+				case 'VariableDeclarator':
+					return walk(node.init, path);
+				case 'ExpressionStatement':
+					return walk(node.expression, path);
+				case 'Identifier':
+				case 'Literal':
+					return path;
+				case 'UnaryExpression':
+				case 'SpreadElement':
+					return walk(node.argument, path);
+				case 'BinaryExpression':
+					return walk(node.right, walk(node.left, path));
+				case 'AssignmentExpression':
+					path = walk(node.right, walk(node.left, path));
+					break;
+				case 'ReturnStatement':
+					if (walk(node.argument, path) !== undefined) missedReturn = true;
+					return undefined;
+				case 'IfStatement':
+				case 'ConditionalExpression':
+					path = walk(node.test, path);
+					return path === undefined
+						? path
+						: branch(node.test, node.consequent, node.alternate, path);
+				case 'LogicalExpression': {
+					path = walk(node.left, path);
+					if (path === undefined) return path;
+					if (node.operator === '??')
+						return staticValue(node.left) == null ? walk(node.right, path) : path;
+					return node.operator === '&&'
+						? branch(node.left, node.right, null, path)
+						: branch(node.left, null, node.right, path);
+				}
+				case 'CallExpression': {
+					path = walk(node.callee, path);
+					for (const arg of node.arguments) path = walk(arg, path);
+					if (path === undefined) return path;
+					const child = cleanup.calls?.get(node);
+					if (child)
+						return covers(acquisition, child, record, resources, path, budget) ? undefined : path;
+					break;
+				}
+			}
+			// Keep the aggregate scan for control flow we don't model.
+			return released(acquisition, scan(node), record) ? undefined : path;
+		}
+		const enclosingFrames = frames;
+		frames = cleanup.frames;
+		try {
+			return walk(cleanup.body, entry) === undefined && !missedReturn;
+		} finally {
+			frames = enclosingFrames;
+		}
+	}
+
 	// Keep the aggregate proof for async writes and conditional acquisitions.
 	// A resource already live on entry to a return needs that particular cleanup.
 	function cleanupOf(record) {
 		const result = emptyCleanup();
-		for (const { fn, outer, resources } of record.cleanups) {
+		for (const { fn, outer, resources, guards } of record.cleanups) {
 			const cleanup = scan(fn, null, outer);
 			mergeCleanup(result, cleanup);
-			if (record.cleanups.length > 1) {
+			if (cleanup.body || record.cleanups.length > 1) {
 				for (let r = resources; r; r = r.previous) {
-					if (!released(r.acquisition, cleanup, record)) r.acquisition.uncovered = true;
+					if (!covers(r.acquisition, cleanup, record, resources, guards))
+						r.acquisition.uncovered = true;
 				}
 			}
 		}
@@ -1096,6 +1262,7 @@ export function createStrongEffectPolicy({
 		trackResource(record, {
 			kind: 'property',
 			node: left,
+			handler: keyOf(node.right),
 			handle: keyOf(left),
 			target: global ? 'g:window' : keyOf(left.object),
 		});
@@ -1719,7 +1886,7 @@ export function createStrongEffectPolicy({
 						: call.arguments;
 					outer = { parameters: parametersOf(fn), args, next: outer };
 				}
-				record.cleanups.push({ fn: callback.node, outer, resources });
+				record.cleanups.push({ fn: callback.node, outer, resources, guards });
 			}
 		},
 		acquire,

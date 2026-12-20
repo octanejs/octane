@@ -2701,10 +2701,79 @@ export function useTicker(tick, enabled) {
 		);
 	});
 
-	it('reports only the resource left live by an alternative cleanup', () => {
-		const source = ticker(`window.addEventListener('resize', tick);
-    if (enabled) return () => { clearInterval(timer); window.removeEventListener('resize', tick); };
-    return () => clearInterval(timer);`);
+	it.each([
+		'if (enabled) clearInterval(timer);',
+		'if (!enabled) return; clearInterval(timer);',
+		'return enabled && clearInterval(timer);',
+		'enabled ? clearInterval(timer) : tick();',
+		'if (false) clearInterval(timer);',
+		'return; clearInterval(timer);',
+		'tick(enabled && clearInterval(timer));',
+		'if (timer != null && enabled) clearInterval(timer);',
+		'function stop(id, active) { if (active) clearInterval(id); } stop(timer, enabled);',
+	])('rejects an always-returned cleanup that can skip disposal: %s', (body) => {
+		const source = ticker(`return () => { ${body} };`);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it.each([
+		'if (enabled) return clearTimeout(timer); clearInterval(timer);',
+		'clearInterval(timer); if (!enabled) return;',
+		'if (enabled) clearInterval(timer); if (!enabled) clearTimeout(timer);',
+		'if (timer == null) return; clearInterval(timer);',
+		'if (false) return; clearInterval(timer);',
+		'function stop(id, active) { if (active) clearInterval(id); } stop(timer, true);',
+		'function stop() { if (enabled) return; } stop(clearInterval(timer));',
+		'try { if (enabled) return; } finally { clearInterval(timer); }',
+	])('accepts a matching release on every cleanup path: %s', (body) => {
+		accepts(ticker(`return () => { ${body} };`));
+	});
+
+	it('terminates when synchronous cleanup helpers call each other', () => {
+		const source = ticker(`function a() { if (enabled) b(); else clearInterval(timer); }
+    function b() { if (enabled) a(); else clearInterval(timer); }
+    return () => a();`);
+		expect(errors(source)).toEqual([]);
+	});
+
+	it.each([
+		`const c = new AbortController();
+    window.addEventListener('resize', tick, {signal: c.signal});
+    return () => { if (enabled) c.abort(); else window.removeEventListener('resize', tick); };`,
+		`const c = new AbortController();
+    window.addEventListener('resize', tick, {signal: c.signal});
+    return () => { if (!c.signal.aborted) c.abort(); };`,
+		`const socket = new WebSocket('/feed');
+    return () => { if (socket.readyState !== WebSocket.CLOSED) socket.close(); };`,
+		`window.onresize = tick;
+    return () => { if (window.onresize === tick) window.onresize = null; };`,
+		`if (!enabled) return; const id = setInterval(tick, 1000);
+    return () => { if (enabled) clearInterval(id); };`,
+	])('accepts disposal while the effect still owns the resource: %s', (body) => {
+		accepts(component(`const { tick, enabled } = props; useEffect(() => { ${body} });`));
+	});
+
+	it.each([
+		`const c = new AbortController();
+    window.addEventListener('resize', props.tick, {signal: c.signal});
+    return () => { if (props.enabled) c.abort(); };`,
+		`const observer = new ResizeObserver(props.tick);
+    return () => { if (props.enabled) observer.disconnect(); };`,
+		`window.onresize = props.tick;
+    return () => { if (props.enabled) window.onresize = null; };`,
+		`const socket = new EventSource('/feed');
+    return () => { if (socket.readyState === EventSource.CLOSED) socket.close(); };`,
+	])('rejects a cleanup that can leave its platform resource live: %s', (body) => {
+		rejects(component(`useEffect(() => { ${body} });`), LEAK);
+	});
+
+	it.each([
+		`if (enabled) return () => { clearInterval(timer); window.removeEventListener('resize', tick); };
+    return () => clearInterval(timer);`,
+		`return () => { clearInterval(timer); if (enabled) window.removeEventListener('resize', tick); };`,
+	])('reports only the resource left live on an alternative path: %s', (body) => {
+		const source = ticker(`window.addEventListener('resize', tick); ${body}`);
 		for (const mode of ['client', 'server'] as const) {
 			expect(() => compile(source, '/src/ticker.tsrx', { strong: true, mode })).toThrow(LEAK);
 		}
