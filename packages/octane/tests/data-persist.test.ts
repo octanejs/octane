@@ -225,6 +225,23 @@ async function everything(storage: PersistentStorage, partition: string) {
 /** Wait until the store has written what it queued. */
 const saved = () => new Promise((resolve) => setTimeout(resolve, 20));
 
+/** `contract` with an output validator that waits for `release`, once it has `entered`. */
+function heldValidation<C extends { output: StandardSchema<unknown, any> }>(contract: C) {
+	const entered = Promise.withResolvers<void>();
+	const released = Promise.withResolvers<void>();
+	const standard = contract.output['~standard'];
+	const validate = async (value: unknown) => {
+		entered.resolve();
+		await released.promise;
+		return standard.validate(value);
+	};
+	return {
+		contract: { ...contract, output: { '~standard': { ...standard, validate } } } as C,
+		entered: entered.promise,
+		release: () => released.resolve(),
+	};
+}
+
 async function value<T>(store: ReturnType<typeof createDataStore>, contract: any, input?: any) {
 	const handle = store.read(contract, input) as ReadHandle<T>;
 	const stop = handle.subscribe(() => {});
@@ -3167,6 +3184,58 @@ describe('octane/data persistence through a shared owner', () => {
 		closing.push(() => (channel.port1.close(), channel.port2.close()));
 		return store;
 	}
+
+	describe.each([
+		['a store', false],
+		['a tab of a shared owner', true],
+	] as const)('while %s validates a saved value', (_, shared) => {
+		/** A new session over what an earlier one saved of `contract`, held as it validates it. */
+		async function restoring<C extends typeof shelf | typeof unread>(contract: C) {
+			const storage = memoryStorage();
+			const remote = server(books());
+			const { transport } = remote;
+			const before = createDataStore({ transport, persist: cache(storage, 'ada') });
+			await before.prefetch(contract as typeof shelf, undefined);
+			await before.dispose();
+			remote.log.length = 0;
+
+			const held = heldValidation(contract);
+			const store = shared
+				? tab(ownerOver(storage, remote), storage, [held.contract] as any)
+				: createDataStore({ transport, persist: cache(storage, 'ada') });
+			stops.push(held.release, () => void store.dispose());
+			const restored = store.prefetch(held.contract as typeof shelf, undefined);
+			await held.entered;
+			const snapshot = () => store.read(held.contract as typeof shelf).getSnapshot();
+			return { store, remote, held, restored, snapshot };
+		}
+
+		it.each([
+			{ name: 'shelf', contract: shelf },
+			{ name: 'unread', contract: unread },
+		])('reloads $name after an invalidation of its entity', async ({ contract }) => {
+			const { store, remote, held, restored, snapshot } = await restoring(contract);
+			remote.books[0]!.title = 'New';
+			store.invalidate(['book']);
+			held.release();
+			await restored;
+			expect(snapshot()).toMatchObject({ stale: true });
+			await store.prefetch(held.contract as typeof shelf, undefined);
+			expect(snapshot()).toMatchObject({ stale: false });
+			expect(snapshot().value![0]).toMatchObject({ id: 'a', title: 'New' });
+			expect(remote.log).toEqual([`read ${contract.name}`]);
+		});
+
+		it('keeps the value after an invalidation of another tag', async () => {
+			const { store, remote, held, restored, snapshot } = await restoring(shelf);
+			store.invalidate(['other']);
+			held.release();
+			await restored;
+			await store.prefetch(held.contract, undefined);
+			expect(snapshot()).toMatchObject({ stale: false });
+			expect(remote.log).toEqual([]);
+		});
+	});
 
 	it.each(['before edit', 'queued', 'committed'])(
 		'does not let a partial edit hide a peer change missed by an evicted read (%s)',
