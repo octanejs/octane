@@ -789,6 +789,26 @@ describe('Strong Promise executors', () => {
 		);
 	});
 
+	it('recognizes only the result of a compound expression as the synchronous executor', () => {
+		const source = `export function App({ flag, fallback, register }) {
+  let count = 0;
+  function run(resolve) { count++; resolve(); }
+  new Promise(flag ? run : fallback ?? (0, resolve => { count++; resolve(); }));
+  return <p>{count}</p>;
+}`;
+		expectStrongValid(source, '/src/App.tsrx');
+		expectStrongError(
+			source.replace('(0,', '(register(run),'),
+			'/src/App.tsrx',
+			'OCTANE_STRONG_LOCAL_REASSIGNMENT',
+		);
+		expectStrongError(
+			source.replace('resolve => { count++;', 'resolve => { Date.now();'),
+			'/src/App.tsrx',
+			RENDER_IMPURE_CALL,
+		);
+	});
+
 	it('does not move deferred work, events or shadowed constructors into render', () => {
 		expectStrongValid(
 			`export function App({ request }) {

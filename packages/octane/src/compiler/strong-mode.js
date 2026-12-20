@@ -3241,10 +3241,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		return phase;
 	}
 
-	function visitExpressionList(expressions, scope, phase) {
+	function visitExpressionList(expressions, scope, phase, executor = null) {
 		let executionPhase = phase;
 		for (const expression of expressions ?? []) {
-			visit(expression, scope, executionPhase);
+			visit(expression, scope, executionPhase, true, expression === executor);
 			executionPhase = phaseAfter(expression, executionPhase);
 		}
 		return executionPhase;
@@ -5650,17 +5650,23 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		}
 	}
 
-	function visit(node, scope, phase, readAccess = true) {
+	function visit(node, scope, phase, readAccess = true, isExecutor = false) {
 		if (node == null || typeof node !== 'object') return;
 		if (Array.isArray(node)) {
 			for (const child of node) visit(child, scope, phase);
 			return;
 		}
 		if (TRANSPARENT_EXPRESSIONS.has(node.type)) {
-			visit(node.expression, scope, phase, readAccess);
+			visit(node.expression, scope, phase, readAccess, isExecutor);
 			return;
 		}
 		if (node.type?.startsWith('TS')) return;
+		// Only result positions can supply the executor. Its body runs after the
+		// arguments evaluate, so avoid visiting it here as an escaped callback.
+		if (isExecutor) {
+			markSynchronousCall(node, scope, phase);
+			if (phase === 'render' && FUNCTION_TYPES.has(node.type) && !node.generator) return;
+		}
 		templatePolicy.visit(node, scope, readAccess);
 		renderPolicy.visit(node, scope);
 
@@ -5901,7 +5907,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				let consequentFlow = before;
 				if ((branches & 1) !== 0) {
 					if (guards !== undefined) effectPolicy.guard(node.test, true);
-					visit(node.consequent, scope, branchPhase);
+					visit(node.consequent, scope, branchPhase, true, isExecutor);
 					if (guards !== undefined) {
 						effectPolicy.restoreGuards(guards);
 						consequentFlow = effectPolicy.saveFlow();
@@ -5910,7 +5916,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 				if ((branches & 2) !== 0) {
 					if (guards !== undefined) effectPolicy.guard(node.test, false);
-					visit(node.alternate, scope, branchPhase);
+					visit(node.alternate, scope, branchPhase, true, isExecutor);
 					if (guards !== undefined) effectPolicy.restoreGuards(guards);
 				}
 				if (before !== undefined) {
@@ -5921,7 +5927,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				return;
 			}
 			case 'LogicalExpression':
-				visit(node.left, scope, phase);
+				visit(node.left, scope, phase, true, isExecutor && node.operator !== '&&');
 				const logicalBranches = logicalExpressionBranches(node, scope);
 				if ((logicalBranches & 2) !== 0) {
 					const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
@@ -5929,7 +5935,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						currentEffect === null || node.operator === '??'
 							? undefined
 							: effectPolicy.guard(node.left, node.operator === '&&');
-					visit(node.right, scope, phaseAfter(node.left, phase));
+					visit(node.right, scope, phaseAfter(node.left, phase), true, isExecutor);
 					if (guards !== undefined) effectPolicy.restoreGuards(guards);
 					// The right operand may not run.
 					if (before !== undefined && (logicalBranches & 1) !== 0) {
@@ -5942,7 +5948,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				visit(node.right, scope, phaseAfter(node.left, phase));
 				return;
 			case 'SequenceExpression':
-				visitExpressionList(node.expressions, scope, phase);
+				visitExpressionList(
+					node.expressions,
+					scope,
+					phase,
+					isExecutor ? node.expressions.at(-1) : null,
+				);
 				return;
 			case 'ArrayExpression':
 				visitExpressionList(node.elements, scope, phase);
@@ -6606,20 +6617,18 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (!FUNCTION_TYPES.has(callee?.type)) visit(node.callee, scope, phase);
 				const executor =
 					callee?.type === 'Identifier' && callee.name === 'Promise' && binding === null
-						? unwrap(node.arguments?.[0])
+						? node.arguments?.[0]
 						: null;
-				if (executor) markSynchronousCall(executor, scope, phase);
 				const executionPhase = visitExpressionList(
-					phase === 'render' && FUNCTION_TYPES.has(executor?.type) && !executor.generator
-						? node.arguments.slice(1)
-						: node.arguments,
+					node.arguments,
 					scope,
 					phaseAfter(node.callee, phase),
+					executor,
 				);
 				if (executor && phase === 'render') {
 					visitCallable(
 						callableValue(executor, scope),
-						executor,
+						unwrap(executor),
 						executionPhase,
 						EXECUTOR_ARGUMENTS,
 					);
