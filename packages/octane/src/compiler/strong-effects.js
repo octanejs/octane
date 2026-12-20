@@ -667,8 +667,27 @@ export function createStrongEffectPolicy({
 		if (node?.type === 'BinaryExpression' && ['===', '!==', '==', '!='].includes(node.operator)) {
 			const left = staticValue(node.left);
 			const literal = typeof left === 'boolean' ? left : staticValue(node.right);
-			if (typeof literal !== 'boolean') return tokens;
 			const equal = node.operator === '===' || node.operator === '==';
+			if (typeof literal !== 'boolean') {
+				// Presence proves an optional operand runs, without proving
+				// truthiness. Strict comparisons exclude just one nullish value.
+				if (equal !== truthy && (left == null || literal == null)) {
+					const subject = unwrap(left == null ? node.right : node.left);
+					const presence = keyOf(subject);
+					const absent = left == null ? left : literal;
+					const loose = node.operator === '==' || node.operator === '!=';
+					const local = subject.type === 'Identifier' ? bindingOf(subject) : null;
+					if (presence !== null && !local?.reassigned)
+						(tokens ??= []).push({
+							presence,
+							local,
+							notNull: loose || absent === null,
+							defined: loose || absent === undefined,
+							segment: flow.segment,
+						});
+				}
+				return tokens;
+			}
 			return guardTokens(
 				typeof left === 'boolean' ? node.right : node.left,
 				equal === truthy ? literal : !literal,
@@ -697,7 +716,7 @@ export function createStrongEffectPolicy({
 		live = null,
 	) {
 		for (const token of tokens ?? []) {
-			if (token.controller || token.binding?.reassigned) continue;
+			if (token.controller || token.presence || token.binding?.reassigned) continue;
 			for (let g = known; g; g = g.next) {
 				if (
 					g.token.binding === token.binding &&
@@ -917,7 +936,15 @@ export function createStrongEffectPolicy({
 			const value = liveCondition(node.argument, acquisition);
 			return value === UNKNOWN ? UNKNOWN : !value;
 		}
-		if (functionOf(node)) return true;
+		if (node.type === 'Identifier' && !varInitialized(bindingOf(node), node)) return UNKNOWN;
+		const source = aliasedValue(node);
+		if (
+			functionOf(source) ||
+			source.type === 'ObjectExpression' ||
+			source.type === 'ArrayExpression' ||
+			source.type === 'NewExpression'
+		)
+			return true;
 		if (
 			acquisition.signal &&
 			node.type === 'MemberExpression' &&
@@ -970,6 +997,19 @@ export function createStrongEffectPolicy({
 				const key = keyOf(node);
 				if (key === 'g:window') return true;
 				if (key !== null && (key === acquisition.handle || key === acquisition.target)) return true;
+				let defined = false;
+				let notNull = false;
+				for (let g = path; g; g = g.next) {
+					if (g.token.presence !== key) continue;
+					if (
+						g.token.segment !== flow.segment &&
+						!(g.token.local && g.token.local === bindingOf(node))
+					)
+						continue;
+					defined ||= g.token.defined;
+					notNull ||= g.token.notNull;
+					if (defined && notNull) return true;
+				}
 				if (
 					node.type === 'Identifier' &&
 					acquisition.signal &&
@@ -979,9 +1019,10 @@ export function createStrongEffectPolicy({
 				// A matching platform release method exists on the live resource.
 				if (target === operation.callee && released(acquisition, scan(operation), record))
 					return true;
-				return (
-					functionOf(node) !== null || excludesResources(node, false, undefined, path, resources)
-				);
+				const value = liveCondition(node, acquisition);
+				return value !== UNKNOWN
+					? value != null
+					: excludesResources(node, false, undefined, path, resources);
 			});
 		}
 		function branch(test, yes, no, path) {

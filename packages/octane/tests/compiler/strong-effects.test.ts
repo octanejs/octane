@@ -2717,6 +2717,8 @@ export function useTicker(tick, enabled) {
 		'tick?.(clearInterval(timer));',
 		'tick?.notify(clearInterval(timer));',
 		'tick?.[clearInterval(timer)];',
+		'if (tick !== null) tick?.(clearInterval(timer)); else clearInterval(timer);',
+		'function stop(fn) { fn?.(clearInterval(timer)); } stop(undefined);',
 		'if (timer != null && enabled) clearInterval(timer);',
 		'function stop(id, active) { if (active) clearInterval(id); } stop(timer, enabled);',
 	])('rejects an always-returned cleanup that can skip disposal: %s', (body) => {
@@ -2739,6 +2741,12 @@ export function useTicker(tick, enabled) {
 		'clearInterval?.(timer);',
 		'globalThis?.clearInterval(timer);',
 		'if (tick) tick?.(clearInterval(timer)); else clearInterval(timer);',
+		'if (tick != null) tick?.(clearInterval(timer)); else clearInterval(timer);',
+		'if (null == tick) return clearInterval(timer); tick?.[clearInterval(timer)];',
+		'if (tick !== null && tick !== undefined) tick?.(clearInterval(timer)); else clearInterval(timer);',
+		'function stop(fn) { fn?.(clearInterval(timer)); } stop(() => {});',
+		'function stop(fn) { fn?.(clearInterval(timer)); } function notify() {} stop(notify);',
+		'const target = {}; target?.[clearInterval(timer)];',
 		'try { if (enabled) return; } finally { clearInterval(timer); }',
 	])('accepts a matching release on every cleanup path: %s', (body) => {
 		accepts(ticker(`return () => { ${body} };`));
@@ -2764,6 +2772,8 @@ export function useTicker(tick, enabled) {
     return () => { if (window.onresize === tick) window.onresize = null; };`,
 		`if (!enabled) return; const id = setInterval(tick, 1000);
     return () => { if (enabled) clearInterval(id); };`,
+		`if (tick == null) return; const id = setInterval(tick, 1000);
+    return () => tick?.(clearInterval(id));`,
 	])('accepts disposal while the effect still owns the resource: %s', (body) => {
 		accepts(component(`const { tick, enabled } = props; useEffect(() => { ${body} });`));
 	});
