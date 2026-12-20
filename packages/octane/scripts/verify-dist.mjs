@@ -121,8 +121,10 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 	'./data/manifest': [],
 	'./data/client': [],
 	'./dom': [
+		'useMediaQuery',
 		'useReducedMotion',
 		'useElementSize',
+		'useClientSize',
 		'useIntersectionRatio',
 		'useIsIntersecting',
 		'useHorizontalOverflow',

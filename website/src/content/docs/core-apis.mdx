@@ -748,6 +748,42 @@ If you combine refs, keep the array stable. Strong mode caches
 `ref={[ref, otherRef]}` when both refs are stable. In compatibility mode,
 use `useMemo(() => [ref, otherRef])` so each render doesn't restart observation.
 
+<h3 id="use-client-size">
+	Read an element's client dimensions with <code>useClientSize</code>
+</h3>
+
+Use `useClientSize` from `octane/dom` when a calculation needs the browser's
+`clientWidth` and `clientHeight`. For an ordinary scroll container these are
+integer CSS pixels along the physical axes. They include padding and exclude
+borders and the space taken up by scrollbars. CSS transforms do not scale them.
+
+```tsrx
+'use strong';
+
+import { useClientSize } from 'octane/dom';
+
+export function ImagePreview({ src, alt }: { src: string; alt: string }) @{
+	const [viewport, size] = useClientSize();
+	<figure>
+		<div ref={viewport} style={{ height: '20rem', overflow: 'auto' }}>
+			<img src={src} alt={alt} />
+		</div>
+		<figcaption>{size ? `Viewport ${size.width} × ${size.height} px` : ''}</figcaption>
+	</figure>
+}
+```
+
+The read-only size is `null` on the server, before measurement and after
+detach. Zero is a valid width or height. Equal readings keep the same object.
+Attach the ref to one element and avoid sizing that element from the reading.
+
+`useLayoutSnapshot` reads both dimensions on component commits, before paint
+with the default timing. Between commits, `ResizeObserver` watches the content
+box. A padding change that leaves that box unchanged can go unnoticed until
+the next commit. Without `ResizeObserver`, only commits trigger measurements.
+Even an unchanged reading can force layout after a DOM write. If logical box
+sizes suffice, [`useElementSize`](#use-element-size) avoids these commit-time reads.
+
 <h3 id="use-horizontal-overflow">
 	Check horizontal scroll extent with <code>useHorizontalOverflow</code>
 </h3>
@@ -1597,6 +1633,39 @@ for the component model, or the
 [full Octane View Transitions guide](https://github.com/octanejs/octane/blob/main/docs/view-transitions.md)
 for class maps, shared elements, and Octane's complete API.
 
+<h3 id="use-media-query">
+	Read a media query with <code>useMediaQuery</code>
+</h3>
+
+Use `useMediaQuery` from `octane/dom` when a media query changes which
+content to render. For styling alone, use CSS.
+
+```tsrx
+'use strong';
+
+import { useMediaQuery } from 'octane/dom';
+
+export function Gallery({ photos }: { photos: string[] }) @{
+	const wide = useMediaQuery(photos.length ? '(min-width: 48rem)' : null);
+	<ul>
+		@for (const title of photos.slice(0, wide ? 12 : 6)) {
+			<li>{title}</li>
+		}
+	</ul>
+}
+```
+
+The result is a boolean for the current window. It is `null` on the server,
+during the first hydration render or when `matchMedia` is unavailable. A
+client-only mount reads the match immediately. Use `matches ?? serverValue`
+to keep a server-provided fallback, or wait for a known match before selecting
+a media source.
+
+Pass a CSS media query string without the `@media` prefix. Changing the string
+switches the subscription even if the two queries currently agree. Pass
+`null` to stop listening and return `null`. For the reduced-motion
+preference, use [`useReducedMotion`](#use-reduced-motion).
+
 <h3 id="use-reduced-motion">
 	Respect the motion preference with <code>useReducedMotion</code>
 </h3>
@@ -2175,12 +2244,20 @@ handlers; return here when you have a specific problem to solve.
 				<span>Render from a committed layout measurement before paint.</span>
 			</li>
 			<li>
+				<code>useMediaQuery</code>
+				<span>Read a CSS media query in the current window (octane/dom).</span>
+			</li>
+			<li>
 				<code>useReducedMotion</code>
 				<span>Read the reduced-motion preference (octane/dom).</span>
 			</li>
 			<li>
 				<code>useElementSize</code>
 				<span>Observe an element's logical size between commits (octane/dom).</span>
+			</li>
+			<li>
+				<code>useClientSize</code>
+				<span>Read an element's client width and height (octane/dom).</span>
 			</li>
 			<li>
 				<code>useHorizontalOverflow</code>

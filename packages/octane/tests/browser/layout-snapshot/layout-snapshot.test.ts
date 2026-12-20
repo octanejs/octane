@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launchBrowser } from '../../../../../test-utils/playwright-browser.js';
 import { compile } from '../../../src/compiler/index.js';
 import type * as Runtime from '../../../src/index.js';
+import type { ClientArea } from '../../_fixtures/client-size.tsrx';
 import type { Scroller } from '../../_fixtures/horizontal-overflow.tsrx';
 import type { Rail } from '../../_fixtures/horizontal-scroll-edges.tsrx';
 import type { ViewportSample } from '../../_fixtures/intersection-ratio.tsrx';
@@ -18,6 +19,7 @@ declare global {
 		OctaneLayoutSnapshot: Pick<typeof Runtime, 'createRoot' | 'createElement' | 'flushSync'> & {
 			Measured: typeof Measured;
 			Observed: typeof Observed;
+			ClientArea: typeof ClientArea;
 			Scroller: typeof Scroller;
 			Rail: typeof Rail;
 			ViewportSample: typeof ViewportSample;
@@ -44,6 +46,7 @@ async function bundle(mode: Mode): Promise<string> {
 			contents: `
 				export { createRoot, createElement, flushSync } from 'octane';
 				export { Measured, MeasuredSibling, Observed, SnapshotResize } from ${JSON.stringify(fixture)};
+				export { ClientArea } from './tests/_fixtures/client-size.tsrx';
 				export { Scroller } from './tests/_fixtures/horizontal-overflow.tsrx';
 				export { Rail } from './tests/_fixtures/horizontal-scroll-edges.tsrx';
 				export { ViewportSample } from './tests/_fixtures/intersection-ratio.tsrx';
@@ -181,6 +184,43 @@ function runSiblingScenario(page: Page, write: LayoutWrite): Promise<Observation
 
 describe.sequential('layout snapshots in Chromium at the next rendering opportunity', () => {
 	for (const mode of ['production', 'development'] as const) {
+		it(`reads physical client dimensions on commits and content-box resizes in Strong ${mode}`, async () => {
+			const { page, errors } = await openPage(mode);
+			try {
+				await page.addStyleTag({
+					content: `section > div {
+						width: 100.25px; height: 40.75px; border: 4px solid;
+						transform: scale(2); writing-mode: vertical-rl;
+					}`,
+				});
+				const commits = await page.evaluate(() => {
+					const { createRoot, flushSync, ClientArea } = window.OctaneLayoutSnapshot;
+					const app = createRoot(document.getElementById('root')!);
+					return [10, 12].map((padding) => {
+						flushSync(() => app.render(ClientArea, { padding }));
+						return document.querySelector('output')!.textContent;
+					});
+				});
+				expect(commits).toEqual(['120:61', '124:65']);
+				const target = page.locator('section > div');
+				const reading = () => page.locator('output').textContent();
+				await target.evaluate((el: HTMLElement) => {
+					el.style.writingMode = 'horizontal-tb';
+					el.style.width = '150px';
+				});
+				await expect.poll(reading).toBe('174:65');
+				const withGutter = await target.evaluate((el: HTMLElement) => {
+					el.style.overflowY = 'scroll';
+					el.style.scrollbarGutter = 'stable';
+					return `${el.clientWidth}:${el.clientHeight}`;
+				});
+				await expect.poll(reading).toBe(withGutter);
+				expect(errors).toEqual([]);
+			} finally {
+				await page.close();
+			}
+		});
+
 		it(`updates edges on commit, scroll and content growth in Strong ${mode}`, async () => {
 			const { page, errors } = await openPage(mode);
 			try {

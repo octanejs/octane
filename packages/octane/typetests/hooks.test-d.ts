@@ -7,12 +7,14 @@ import {
 	useLinkedState,
 } from 'octane';
 import {
+	useClientSize,
 	useDocumentVisibility,
 	useElementSize,
 	useHorizontalOverflow,
 	useHorizontalScrollEdges,
 	useIntersectionRatio,
 	useIsIntersecting,
+	useMediaQuery,
 	useReducedMotion,
 } from 'octane/dom';
 import { useLinkedState as useServerLinkedState } from 'octane/server';
@@ -48,6 +50,15 @@ useDebouncedValue(query, 250, { leading: true });
 // @ts-expect-error Numeric compiler slots are not an authored key.
 useDebouncedValue(query, 250, 1);
 
+const desktop: boolean | null = useMediaQuery('(min-width: 60rem)');
+useMediaQuery(null);
+// @ts-expect-error A disabled or unavailable query has no boolean reading.
+const knownMatch: boolean = useMediaQuery('print');
+// @ts-expect-error A query cannot be a function.
+useMediaQuery(() => 'print');
+// @ts-expect-error There is no listener argument.
+useMediaQuery('print', () => {});
+
 const reduced: boolean | null = useReducedMotion();
 // @ts-expect-error Server rendering and initial hydration have no preference reading.
 const knownPreference: boolean = useReducedMotion();
@@ -67,6 +78,16 @@ if (size) size.blockSize = 1;
 useElementSize('device-pixel-content-box');
 // @ts-expect-error Observation cannot trigger an authored callback.
 useElementSize('content-box', () => {});
+
+const [measureClient, client] = useClientSize();
+const clientRef: Octane.Ref<HTMLDivElement> = measureClient;
+const clientWidth: number | undefined = client?.width;
+// @ts-expect-error The first reading can be null.
+client.height;
+// @ts-expect-error Measurements are read-only.
+if (client) client.width = 1;
+// @ts-expect-error There is no resize callback or configuration.
+useClientSize(() => {});
 
 const [scroller, content, overflowing] = useHorizontalOverflow();
 const viewportRef: Octane.Ref<HTMLDivElement> = scroller;
