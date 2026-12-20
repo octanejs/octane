@@ -4977,6 +4977,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		if (target === null) return flow;
 		jumpTargets = target.next;
 		const flows = continuesExit ? [...target.breaks, ...target.continues] : target.breaks;
+		if (target.loop !== true) {
+			for (const exit of flows) flow = flow === null ? exit : effectPolicy.joinBranches(flow, exit);
+			return flow;
+		}
 		if (flows.length === 0) return flow;
 		return flow === null
 			? flows.reduce(effectPolicy.joinFlow)
@@ -4986,6 +4990,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function recordJump(node) {
 		if (currentEffect === null) return;
 		const flow = effectPolicy.saveFlow();
+		if (flow.unreachableCase) return;
 		const label = node.label?.name ?? null;
 		// A jump skips every target between it and the one it names: it never
 		// reaches the code after them. Only a labeled jump can name a block.
@@ -4995,7 +5000,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					? target.loop === true || (target.loop === false && node.type === 'BreakStatement')
 					: target.labels?.includes(label) === true;
 			if (own) {
-				(node.type === 'ContinueStatement' ? target.continues : target.breaks).push(flow);
+				if (node.type === 'ContinueStatement') target.continues.push(flow);
+				else target.breaks.push(target.loop === true ? flow : effectPolicy.breakFlow());
 				return;
 			}
 		}
@@ -6181,16 +6187,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				let fallthroughPhase = null;
 				// Each case starts from the switch, or also from the case falling into it.
 				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
-				const exits = [];
+				const entries = before && effectPolicy.switchEntries(node, currentEffect);
+				const saved = before && effectPolicy.saveGuards();
+				let falling, cases;
 				const switchTarget = enterJumpTarget(false);
 				for (const branch of branches) {
-					if (before !== undefined) {
-						effectPolicy.restoreFlow(
-							fallthroughPhase === null
-								? before
-								: effectPolicy.joinFlow(before, effectPolicy.saveFlow()),
-						);
-					}
+					if (before) cases = effectPolicy.enterCase(before, entries.get(branch), falling, cases);
 					if (currentFunctionIsAsync && searchPhase !== 'deferred' && alwaysAwaits(branch.test)) {
 						searchPhase = 'deferred';
 					}
@@ -6211,22 +6213,23 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						last?.type === 'ThrowStatement'
 							? null
 							: executionPhase;
-					// return, throw, and continue never reach the statement after the switch.
-					if (
-						before !== undefined &&
-						last?.type !== 'ReturnStatement' &&
-						last?.type !== 'ThrowStatement' &&
-						last?.type !== 'ContinueStatement' &&
-						(fallthroughPhase === null || branch === branches[branches.length - 1])
-					) {
-						exits.push(effectPolicy.saveFlow());
+					if (before) {
+						effectPolicy.restoreGuards(saved);
+						// Breaks are recorded at the jump. Only normal completions
+						// enter the next arm (including from inside a nested block).
+						if (!statementsCompletions(branch.consequent).has('normal')) cases = undefined;
+						falling = cases && effectPolicy.saveFlow();
 					}
 				}
-				if (before !== undefined) {
-					if (!branches.some((branch) => branch.test == null)) exits.push(before);
-					const jumped = exitJumpTarget(switchTarget, null);
-					if (jumped !== null) exits.push(jumped);
-					if (exits.length !== 0) effectPolicy.restoreFlow(exits.reduce(effectPolicy.joinFlow));
+				if (before) {
+					if (entries.has(null)) {
+						effectPolicy.enterCase(before, entries.get(null));
+						switchTarget.breaks.push(effectPolicy.saveFlow());
+						effectPolicy.restoreGuards(saved);
+					}
+					if (falling) switchTarget.breaks.push(falling);
+					const joined = exitJumpTarget(switchTarget, null);
+					if (joined) effectPolicy.leaveSwitch(before, joined, node, switchTarget.breaks);
 				}
 				return;
 			}
