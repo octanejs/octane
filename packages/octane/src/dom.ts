@@ -1,4 +1,4 @@
-export { useReducedMotion } from './dom/reduced-motion.tsrx';
+export { useMediaQuery, useReducedMotion } from './dom/media-query.tsrx';
 export { useElementSize } from './dom/element-size.tsrx';
 export { useIntersectionRatio, useIsIntersecting } from './dom/intersection-ratio.tsrx';
 export { useDocumentVisibility } from './dom/document-visibility.tsrx';

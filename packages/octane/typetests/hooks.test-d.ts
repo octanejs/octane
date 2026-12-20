@@ -14,6 +14,7 @@ import {
 	useHorizontalScrollEdges,
 	useIntersectionRatio,
 	useIsIntersecting,
+	useMediaQuery,
 	useReducedMotion,
 } from 'octane/dom';
 import { useLinkedState as useServerLinkedState } from 'octane/server';
@@ -48,6 +49,15 @@ useDebouncedValue({ query }, 250);
 useDebouncedValue(query, 250, { leading: true });
 // @ts-expect-error Numeric compiler slots are not an authored key.
 useDebouncedValue(query, 250, 1);
+
+const desktop: boolean | null = useMediaQuery('(min-width: 60rem)');
+useMediaQuery(null);
+// @ts-expect-error A disabled or unavailable query has no boolean reading.
+const knownMatch: boolean = useMediaQuery('print');
+// @ts-expect-error A query cannot be a function.
+useMediaQuery(() => 'print');
+// @ts-expect-error There is no listener argument.
+useMediaQuery('print', () => {});
 
 const reduced: boolean | null = useReducedMotion();
 // @ts-expect-error Server rendering and initial hydration have no preference reading.

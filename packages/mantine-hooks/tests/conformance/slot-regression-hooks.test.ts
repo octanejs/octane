@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mount, nextPaint } from '../_helpers';
+import { MediaMatch } from '../_fixtures/media-query.tsrx';
 import { ReducedMotion } from '../_fixtures/reduced-motion.tsrx';
 import {
 	MediaQueryOmittedOptionsHarness,
@@ -53,23 +54,27 @@ describe('@octanejs/mantine-hooks compiler slot regressions', () => {
 		vi.unstubAllGlobals();
 	});
 
-	it('matches octane/dom reduced motion with omitted options as the preference changes', async ({
-		onTestFinished,
-	}) => {
-		const media = Object.assign(new EventTarget(), { matches: true });
-		vi.stubGlobal('matchMedia', () => media);
-		onTestFinished(() => vi.unstubAllGlobals());
-		const result = mount(ReducedMotion, {});
-		onTestFinished(result.unmount);
-		await nextPaint();
-		expect(result.find('output').textContent).toBe('true:true');
-		for (const matches of [false, true]) {
-			media.matches = matches;
-			media.dispatchEvent(Object.assign(new Event('change'), { matches }));
+	it.for([
+		{ name: 'media query', sample: MediaMatch },
+		{ name: 'reduced motion', sample: ReducedMotion },
+	])(
+		'matches octane/dom $name with omitted options as the match changes',
+		async ({ sample }, { onTestFinished }) => {
+			const media = Object.assign(new EventTarget(), { matches: true });
+			vi.stubGlobal('matchMedia', () => media);
+			onTestFinished(() => vi.unstubAllGlobals());
+			const result = mount(sample, {});
+			onTestFinished(result.unmount);
 			await nextPaint();
-			expect(result.find('output').textContent).toBe(`${matches}:${matches}`);
-		}
-	});
+			expect(result.find('output').textContent).toBe('true:true');
+			for (const matches of [false, true]) {
+				media.matches = matches;
+				media.dispatchEvent(Object.assign(new Event('change'), { matches }));
+				await nextPaint();
+				expect(result.find('output').textContent).toBe(`${matches}:${matches}`);
+			}
+		},
+	);
 
 	it('tracks the document without a ref, switches to the node, and restores document tracking', async () => {
 		const result = mount(MouseLifecycleHarness, { attached: false });
