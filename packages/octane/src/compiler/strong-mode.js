@@ -5001,7 +5001,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		}
 	}
 
-	function joinBranchFlows(node, branches, consequent, alternate) {
+	function joinBranchFlows(node, branches, consequent, alternate, before) {
 		if (branches === 1) return consequent;
 		if (branches === 2) return alternate;
 		if (node.type === 'IfStatement') {
@@ -5009,7 +5009,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			const alternateExits = node.alternate != null && branchAlwaysExits(node.alternate);
 			if (consequentExits !== alternateExits) return consequentExits ? alternate : consequent;
 		}
-		return effectPolicy.joinBranches(consequent, alternate);
+		return effectPolicy.joinBranches(consequent, alternate, node.test, before);
 	}
 
 	function visitEffect(node, scope, snapshot = false) {
@@ -5933,7 +5933,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 				if (before !== undefined) {
 					effectPolicy.restoreFlow(
-						joinBranchFlows(node, branches, consequentFlow, effectPolicy.saveFlow()),
+						joinBranchFlows(node, branches, consequentFlow, effectPolicy.saveFlow(), before),
 					);
 				}
 				return;

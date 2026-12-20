@@ -2717,6 +2717,7 @@ export function useTicker(tick, enabled, other) {
 		'return other ? () => clearInterval(id) : undefined;',
 		'return () => { if (other && id != null) clearInterval(id); };',
 		'return () => { if (enabled) return; clearInterval(id); };',
+		'if (!enabled) { if (other) return; } return () => { if (!other) clearInterval(id); };',
 	])('requires cleanup on the path acquiring a conditional timer: %s', (body) => {
 		const source = maybeTicker(body);
 		rejects(source, LEAK);
@@ -2730,6 +2731,9 @@ export function useTicker(tick, enabled, other) {
 		'const active = enabled; return () => { if (active) clearInterval(id); };',
 		'if (other) return () => clearInterval(id); clearInterval(id);',
 		'{ if (enabled) return () => clearInterval(id); }',
+		'{ if (enabled) return () => clearInterval(id); } if (other) return;',
+		'{ if (enabled) return () => clearInterval(id); } if (other) { if (tick) return; }',
+		'if (enabled) { if (other) return () => clearInterval(id); } return () => { if (!other) clearInterval(id); };',
 		'if (enabled && other) return () => clearInterval(id); if (enabled && !other) return () => clearTimeout(id);',
 		'return () => { if (id == null) return; clearInterval(id); };',
 		'const second = !enabled ? setInterval(tick, 500) : null; return enabled ? () => clearInterval(id) : () => clearInterval(second);',

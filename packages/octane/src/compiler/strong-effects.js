@@ -637,9 +637,17 @@ export function createStrongEffectPolicy({
 
 	// A branch-specific acquisition must not prove that any other handle
 	// exists. Keep the tails lost at a conditional join as separate obligations.
-	function joinBranches(left, right) {
+	function joinBranches(left, right, test, before) {
 		const joined = joinFlow(left, right);
 		if (left === right) return joined;
+		if (test && left.afterExit !== right.afterExit && joined.segment === before.segment) {
+			// The common prefix still holds. Facts added by an inner return
+			// apply only if the acquisition or exit identifies the outer arm.
+			joined.afterExit = {
+				token: { fork: test, yes: left.afterExit, no: right.afterExit, common: before.afterExit },
+				next: before.afterExit,
+			};
+		}
 		if (left.possible === right.possible && left.resources === right.resources) return joined;
 		const possible = new Set();
 		for (const branch of [left, right]) {
@@ -897,9 +905,10 @@ export function createStrongEffectPolicy({
 		const consequentExits = exits(statement.consequent);
 		const alternateExits = statement.alternate != null && exits(statement.alternate);
 		if (consequentExits === alternateExits) return;
-		pushGuard(statement.test, !consequentExits);
+		const saved = pushGuard(statement.test, !consequentExits);
 		// A fallthrough can outlive this block's lexical guard stack.
-		if (flow.resources || flow.possible) flow = { ...flow, afterExit: guards };
+		if (flow.resources || flow.possible)
+			flow = { ...flow, afterExit: withGuards(flow.afterExit, guards, saved) };
 	}
 
 	// A yield resumes in a later segment, protected only by its own request.
@@ -1269,8 +1278,24 @@ export function createStrongEffectPolicy({
 	// (or accepted disjunction) can constrain the remaining operand once
 	// the acquisition tells us which side of the other test we took.
 	function acquisitionPath(live) {
-		const exit = withGuards(guards, flow.afterExit);
+		let exit = withGuards(guards, flow.afterExit);
 		let known = withGuards(exit, live.guards);
+		function refine(path, end) {
+			for (let g = path; g && g !== end; g = g.next) {
+				const { fork, yes, no, common } = g.token;
+				if (!fork) continue;
+				const arm = excludesResources(fork, false, undefined, known, live)
+					? yes
+					: excludesResources(fork, true, undefined, known, live)
+						? no
+						: common;
+				if (arm === common) continue;
+				exit = withGuards(exit, arm, common);
+				known = withGuards(known, arm, common);
+				refine(arm, common);
+			}
+		}
+		refine(flow.afterExit);
 		for (let g = exit; g; g = g.next) {
 			const { test, truthy } = g.token;
 			if (!test) continue;
@@ -1286,10 +1311,11 @@ export function createStrongEffectPolicy({
 		return known;
 	}
 
-	function withGuards(path, extra) {
-		if (!path) return extra ?? null;
-		let combined = path;
-		for (let g = extra; g && g !== path; g = g.next) combined = { token: g.token, next: combined };
+	function withGuards(path, extra, end) {
+		if (!path && !end) return extra ?? null;
+		let combined = path ?? null;
+		for (let g = extra; g && g !== path && g !== end; g = g.next)
+			combined = { token: g.token, next: combined };
 		return combined;
 	}
 
