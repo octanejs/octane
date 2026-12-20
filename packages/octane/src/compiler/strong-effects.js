@@ -383,7 +383,7 @@ export function createStrongEffectPolicy({
 					varRegions.set(decl, [start ?? decl.end, end]);
 				}
 			};
-			const visit = (node) => {
+			const visit = (node, enclosingEnd) => {
 				if (node == null || typeof node !== 'object') return;
 				if (Array.isArray(node)) {
 					for (const child of node) visit(child);
@@ -396,8 +396,12 @@ export function createStrongEffectPolicy({
 							? node.body
 							: null;
 				if (list !== null) {
+					// A bare block in a statement list must complete before its
+					// siblings run. Don't extend through an if, loop or label.
+					const end = enclosingEnd ?? node.end;
 					for (const statement of list) {
-						mark(statement, node.type === 'Program' ? node.start : null, node.end);
+						mark(statement, node.type === 'Program' ? node.start : null, end);
+						visit(statement, statement.type === 'BlockStatement' ? end : undefined);
 					}
 				}
 				if (node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
@@ -406,7 +410,8 @@ export function createStrongEffectPolicy({
 					mark(node.init, null, node.end);
 				}
 				for (const key in node) {
-					if (!SKIP_KEYS.has(key) && !key.startsWith('_octane')) visit(node[key]);
+					if (node[key] !== list && !SKIP_KEYS.has(key) && !key.startsWith('_octane'))
+						visit(node[key]);
 				}
 			};
 			visit(ast);
