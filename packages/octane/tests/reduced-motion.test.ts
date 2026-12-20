@@ -42,7 +42,7 @@ it.each(['modern', 'legacy'])('reads and subscribes to one %s media query list',
 it('hydrates from null and reads the preference without waiting for a change', () => {
 	const match = vi.fn(() => Object.assign(new EventTarget(), { matches: true }));
 	vi.stubGlobal('matchMedia', match);
-	const dom = loadServerFixture('packages/octane/src/dom/reduced-motion.tsrx');
+	const dom = loadServerFixture('packages/octane/src/dom/media-query.tsrx');
 	const server = loadServerFixture('packages/octane/tests/_fixtures/reduced-motion.tsrx', {
 		runtimeModules: { 'octane/dom': dom },
 	});
