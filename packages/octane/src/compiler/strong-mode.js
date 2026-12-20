@@ -3219,7 +3219,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	function visitStatements(statements, scope, phase) {
-		renderPolicy.predeclareSchedulers(statements, scope);
 		let executionPhase = phase;
 		const guards = currentEffect === null ? undefined : effectPolicy.saveGuards();
 		for (const statement of statements ?? []) {
@@ -3414,6 +3413,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 			}
 			if (body?.type === 'BlockStatement' || body?.type === 'JSXCodeBlock') {
+				renderPolicy.predeclareSchedulers(body.body, functionScope);
 				const executionPhase = visitStatements(body.body, functionScope, phase);
 				if (body.render) visit(body.render, functionScope, executionPhase);
 			} else {
@@ -5856,6 +5856,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			case 'JSXCodeBlock': {
 				if (node.type === 'JSXCodeBlock') hasNestedCodeBlock = true;
 				const block = createScope(scope, 'block', node.body ?? []);
+				renderPolicy.predeclareSchedulers(node.body, block);
 				const executionPhase = visitStatements(node.body, block, phase);
 				if (node.render) visit(node.render, block, executionPhase);
 				return;
@@ -6082,6 +6083,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					const caseScope = createScope(scope, 'function', branch.consequent ?? []);
 					if (isComponentOrHookScope(scope)) caseScope.componentOrHookScope = true;
 					predeclareHoistedVars(branch.consequent, caseScope);
+					renderPolicy.predeclareSchedulers(branch.consequent, caseScope);
 					visitStatements(branch.consequent, caseScope, searchPhase);
 				}
 				return;
@@ -6095,6 +6097,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				const branches = node.cases ?? [];
 				const switchScope = createScope(scope, 'block');
 				for (const branch of branches) predeclareStatements(branch.consequent, switchScope);
+				// All cases share one lexical scope, including names shadowed by later cases.
+				for (const branch of branches)
+					renderPolicy.predeclareSchedulers(branch.consequent, switchScope);
 
 				let searchPhase = initialPhase;
 				for (const branch of branches) {

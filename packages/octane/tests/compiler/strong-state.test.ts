@@ -636,6 +636,20 @@ describe('Strong stale deferred state updates', () => {
 			`export function A() { const [n, setN] = useState(0); function click() { later(() => setN(n + 1), 500); } const start = setTimeout; const later = start; return <b onClick={click}>{n}</b>; }`,
 		],
 		[
+			'a timer alias initialized in a later switch case',
+			`export function A({ kind }) {
+  const [n, setN] = useState(0);
+  return <b onClick={() => {
+    let run;
+    switch (kind) {
+      case 1: run = () => later(() => setN(n + 1));
+      default: const later = setTimeout;
+    }
+    run?.();
+  }}>{n}</b>;
+}`,
+		],
+		[
 			'a later timer alias with a local platform object and computed key',
 			`export function A({ register }) { const [n, setN] = useState(0); return <b onClick={() => { const tick = () => later(() => setN(n + 1)); const host = globalThis; const key = 'setTimeout'; const later = host[key]; register(tick); }}>{n}</b>; }`,
 		],
