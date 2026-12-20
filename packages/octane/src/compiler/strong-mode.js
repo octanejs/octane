@@ -1747,6 +1747,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		resolveScope,
 		unwrap,
 		staticPrimitiveValue,
+		ambientPropertyKey,
 		isReassigned,
 		isGlobalObject,
 	});
@@ -1772,7 +1773,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		callableValue,
 		staticPrimitiveValue,
 		ambientPropertyKey,
-		isGlobalObject,
+		scheduler: renderPolicy.scheduler,
+		argumentAt,
 		fetchFunction,
 		hookOf: (state) => importedHook(rootState(state)?.callee, moduleScope),
 	});
@@ -3411,6 +3413,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 			}
 			if (body?.type === 'BlockStatement' || body?.type === 'JSXCodeBlock') {
+				renderPolicy.predeclareSchedulers(body.body, functionScope);
 				const executionPhase = visitStatements(body.body, functionScope, phase);
 				if (body.render) visit(body.render, functionScope, executionPhase);
 			} else {
@@ -5853,6 +5856,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			case 'JSXCodeBlock': {
 				if (node.type === 'JSXCodeBlock') hasNestedCodeBlock = true;
 				const block = createScope(scope, 'block', node.body ?? []);
+				renderPolicy.predeclareSchedulers(node.body, block);
 				const executionPhase = visitStatements(node.body, block, phase);
 				if (node.render) visit(node.render, block, executionPhase);
 				return;
@@ -6079,6 +6083,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					const caseScope = createScope(scope, 'function', branch.consequent ?? []);
 					if (isComponentOrHookScope(scope)) caseScope.componentOrHookScope = true;
 					predeclareHoistedVars(branch.consequent, caseScope);
+					renderPolicy.predeclareSchedulers(branch.consequent, caseScope);
 					visitStatements(branch.consequent, caseScope, searchPhase);
 				}
 				return;
@@ -6092,6 +6097,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				const branches = node.cases ?? [];
 				const switchScope = createScope(scope, 'block');
 				for (const branch of branches) predeclareStatements(branch.consequent, switchScope);
+				// All cases share one lexical scope, including names shadowed by later cases.
+				for (const branch of branches)
+					renderPolicy.predeclareSchedulers(branch.consequent, switchScope);
 
 				let searchPhase = initialPhase;
 				for (const branch of branches) {
@@ -6228,7 +6236,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 							: updaterSetters.length !== 0
 								? 0
 								: -1;
-				const asynchronousCall = hook === null && statePolicy.enterCall(node, callee, scope);
+				const deferredCallbacks = hook === null ? statePolicy.enterCall(node, callee, scope) : null;
 				// A known array method runs its callback now; in render (or inside derived$), so does the callback.
 				const arrayCallbackIndex =
 					hook === null &&
@@ -6326,13 +6334,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						);
 					}
 					if (insidePureCallback && executionPhase === 'render') {
-						statePolicy.checkPureCall(callee, scope);
+						statePolicy.checkPureCall(callee, scope, deferredCallbacks !== null);
 					}
-					if (asynchronousCall && currentEffect === null) {
+					if (deferredCallbacks !== null && currentEffect === null) {
 						const enclosingDerived = insideDerivedCallback;
 						insideDerivedCallback = false;
 						try {
-							for (const argument of node.arguments ?? []) {
+							for (const argument of deferredCallbacks) {
 								const value = unwrap(argument);
 								if (!FUNCTION_TYPES.has(value?.type)) {
 									visitCallable(callableValue(argument, scope), value, 'deferred');
@@ -6498,11 +6506,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						if (promiseContinuation) effectPolicy.continuation(callee.object);
 						else if (immediate === 'yield') effectPolicy.continuation(null);
 						try {
-							for (const argument of node.arguments ?? [])
+							for (const argument of deferredCallbacks ?? node.arguments ?? [])
 								visitCallable(
 									callableValue(argument, scope),
 									unwrap(argument),
-									immediate ? executionPhase : asynchronousCall ? 'deferred' : 'event',
+									immediate ? executionPhase : deferredCallbacks !== null ? 'deferred' : 'event',
 								);
 						} finally {
 							effectOwnsWrites = beforeOwnsWrites;
