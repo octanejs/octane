@@ -2784,6 +2784,100 @@ export function useTicker(tick, enabled, other) {
 		expect(errors(source)).toEqual([LEAK]);
 	});
 
+	const switchTicker = (cases: string, exit: string) =>
+		component(`const { mode, enabled, tick } = props;
+    useEffect(() => { let id; switch (mode) { ${cases} } ${exit} });`);
+	const start = 'id = setInterval(tick, 1);';
+	const one = `case 1: ${start} break;`;
+	const stop = 'clearInterval(id);';
+
+	it.each([
+		[one, `if (enabled) return () => { ${stop} };`],
+		[one, `return () => { if (mode === 2) ${stop} };`],
+		[`case 2: ${one}`, `return () => { if (mode === 1) ${stop} };`],
+		[`case 1: break; default: ${start}`, `return () => { if (mode === 1) ${stop} };`],
+		[`case 1: ${start} case 2: if (enabled) return;`, `return () => { ${stop} };`],
+		[`case 1: ${start} if (enabled) break; return () => { ${stop} };`, ''],
+		[one, `return () => { switch (mode) { case 2: ${stop} } };`],
+		[one, `switch (mode) { case 2: return () => { ${stop} }; }`],
+		[one, `return () => { switch (mode) { case 1: if (enabled) break; ${stop} } };`],
+		[`case "1": ${start}`, `return () => { if (mode === 1) ${stop} };`],
+		[one, `return () => { if (mode === true) ${stop} };`],
+		[`case 1: ${start} break; default: ${start}`, `return () => { if (mode === 1) ${stop} };`],
+		[`case 1: if (!enabled) break; case 2: ${start}`, `return () => { if (enabled) ${stop} };`],
+	])('requires cleanup on each acquiring switch path: %s %s', (cases, exit) => {
+		const source = switchTicker(cases, exit);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it.each([
+		[one, `if (mode === 1) return () => { ${stop} };`],
+		[one, `return () => { if (id != null) ${stop} };`],
+		[`case 2: ${one}`, `return () => { if (mode === 1 || mode === 2) ${stop} };`],
+		[
+			`case 1: break; default: ${start} break; case 2: break;`,
+			`return () => { if (mode !== 1 && mode !== 2) ${stop} };`,
+		],
+		[`case 1: ${start} case 2: return () => { ${stop} };`, ''],
+		[one, `return () => { switch (mode) { case 1: case 2: ${stop} } };`],
+		[one, `switch (mode) { case 1: return () => { ${stop} }; }`],
+		[one, `switch (mode) { case 1: return () => { ${stop} }; case 2: break; }`],
+		[`${one} default: return;`, `return () => { if (mode === 1) ${stop} };`],
+		[
+			`case 1: if (!enabled) break; case 2: ${start}`,
+			`return () => { if (mode === 2 || (mode === 1 && enabled)) ${stop} };`,
+		],
+		[`case null: ${start}`, `return () => { if (mode == null) ${stop} };`],
+		[`case enabled: ${start}`, `return () => { if (mode === enabled) ${stop} };`],
+		[`case enabled: ${start}`, `return () => { if (enabled === mode) ${stop} };`],
+		[one, `return () => { if (mode) ${stop} };`],
+		[
+			`case 1: case 2: if (!enabled) break; case 3: ${start}`,
+			`return () => { if (mode === 3 || enabled) ${stop} };`,
+		],
+		[`case 1: break; ${one}`, ''],
+		[one, `return () => { switch (mode) { case (clearInterval(id), 2): break; } };`],
+		[`case 2: ${one}`, `return () => { if (mode === 1) ${stop} else if (mode === 2) ${stop} };`],
+	])('allows skipping cleanup on non-acquiring switch paths: %s %s', (cases, exit) => {
+		accepts(switchTicker(cases, exit));
+	});
+
+	it.each([
+		`state.mode = 2; if (state.mode === 1) return () => { ${stop} };`,
+		`return () => { state.mode = 2; if (state.mode === 1) ${stop} };`,
+	])('does not assume a written selector still names the acquiring case: %s', (exit) => {
+		const source = component(`const { mode, tick } = props;
+    useEffect(() => { let id; const state = { mode }; switch (state.mode) { case 1: ${start} ${exit} } });`);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it('does not rule out a switch entry using a later var initializer', () => {
+		const source = component(`useEffect(() => {
+      switch (late) { case undefined: setInterval(props.tick, 1); break; }
+      var late = "ready";
+    });`);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it('reports only the listener skipped on fallthrough from the timer case', () => {
+		const source = switchTicker(
+			`case 1: ${start} case 2: window.addEventListener("resize", tick);`,
+			`return () => { if (mode === 1) ${stop} else window.removeEventListener("resize", tick); };`,
+		);
+		for (const mode of ['client', 'server'] as const)
+			expect(() => compile(source, '/src/ticker.tsrx', { strong: true, mode })).toThrow(LEAK);
+		expect(() => slotHooks(source, '/src/ticker.ts', { strong: true })).toThrow(LEAK);
+		const { diagnostics } = compileToVolarMappings(source, '/src/ticker.tsrx', { strong: true });
+		const lines = source.split('\n');
+		const index = lines.findIndex((line) => line.includes('window.addEventListener'));
+		expect(diagnostics.filter((item) => item.code === LEAK)).toMatchObject([
+			{ start: { line: index + 1, column: lines[index].indexOf('window.addEventListener') } },
+		]);
+	});
+
 	it('reports only the independently acquired resource left live', () => {
 		const source = maybeTicker(`if (other) window.addEventListener('resize', tick);
     return () => { if (enabled) { clearInterval(id); window.removeEventListener('resize', tick); } };`);

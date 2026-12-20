@@ -272,19 +272,20 @@ export function createStrongEffectPolicy({
 		return `${object}.${property}`;
 	}
 
-	function staticValue(expression, depth = 0) {
+	function staticValue(expression, depth = 0, checkInit = false) {
 		const node = unwrap(expression);
 		if (node?.type === 'Literal') return node.value;
 		if (node?.type === 'Identifier') {
 			const binding = bindingOf(node);
 			if (node.name === 'undefined' && binding === null) return undefined;
 			if (depth >= 8 || binding == null) return UNKNOWN;
+			if (checkInit && !varInitialized(binding, node)) return UNKNOWN;
 			// A helper parameter holds the argument of the call being visited.
-			return staticValue(frameArgument(binding) ?? stableInit(binding), depth + 1);
+			return staticValue(frameArgument(binding) ?? stableInit(binding), depth + 1, checkInit);
 		}
 		if (node?.type === 'UnaryExpression') {
 			if (node.operator === 'void') return undefined;
-			const argument = staticValue(node.argument, depth);
+			const argument = staticValue(node.argument, depth, checkInit);
 			if (argument === UNKNOWN) return UNKNOWN;
 			if (node.operator === '!') return !argument;
 			if (node.operator === '-' && typeof argument === 'number') return -argument;
@@ -721,11 +722,14 @@ export function createStrongEffectPolicy({
 				const subject = unwrap(left === UNKNOWN ? node.left : node.right);
 				const value = left === UNKNOWN ? literal : left;
 				const loose = node.operator === '==' || node.operator === '!=';
-				const key = value === UNKNOWN ? null : keyOf(subject, true);
+				const other = value === UNKNOWN ? stableKey(node.right) : null;
+				if (value === UNKNOWN && !other) return tokens;
+				const key = keyOf(subject, true);
 				const local = subject.type === 'Identifier' ? bindingOf(subject) : null;
 				if (key === null || local?.reassigned) return tokens;
 				(tokens ??= []).push({
 					comparison: key,
+					other,
 					value: loose && value == null ? null : value,
 					loose,
 					matches: equal === truthy,
@@ -743,11 +747,21 @@ export function createStrongEffectPolicy({
 				}
 				return tokens;
 			}
-			return guardTokens(
-				typeof left === 'boolean' ? node.right : node.left,
-				equal === truthy ? literal : !literal,
-				tokens,
-			);
+			const subject = typeof left === 'boolean' ? node.right : node.left;
+			const first = tokens?.length ?? 0;
+			tokens = guardTokens(subject, equal === truthy ? literal : !literal, tokens);
+			const comparison = stableKey(subject);
+			if (comparison && (node.operator === '===' || node.operator === '!==')) {
+				// A non-boolean label may be truthy without being strictly true.
+				for (let i = first; i < (tokens?.length ?? 0); i++) tokens[i].booleanTest = true;
+				(tokens ??= []).push({
+					comparison,
+					value: literal,
+					matches: equal === truthy,
+					loose: false,
+				});
+			}
+			return tokens;
 		}
 		if (node?.type === 'Identifier') {
 			const binding = bindingOf(node);
@@ -762,26 +776,128 @@ export function createStrongEffectPolicy({
 	}
 
 	function writtenGuard(key, live) {
+		return key && (live?.setup?.properties.has(key) || live?.cleanup?.properties.has(key));
+	}
+
+	function stableKey(node) {
+		return bindingOf(unwrap(node))?.reassigned ? null : keyOf(node, true);
+	}
+
+	// Direct entry uses strict equality. Default (or no match) excludes
+	// every label, including those after default. A duplicate can only fall in.
+	function switchEntries(node, record) {
+		const entries = new Map();
+		const seen = new Set();
+		const misses = [];
+		const input = staticValue(node.discriminant, 0, true);
+		const written = (key) =>
+			key?.includes('.') &&
+			record?.callback?.kind === 'callback' &&
+			scan(record.callback.node).properties.has(key);
+		let fallback = null;
+		for (const branch of node.cases) {
+			if (!branch.test) {
+				fallback = branch;
+				continue;
+			}
+			const value = staticValue(branch.test, 0, true);
+			if (value !== UNKNOWN && seen.has(value)) continue;
+			if (input !== UNKNOWN && seen.has(input)) continue;
+			if (value !== UNKNOWN) seen.add(value);
+			const subject = input === UNKNOWN ? node.discriminant : branch.test;
+			const literal = input === UNKNOWN ? value : input;
+			const key = stableKey(subject);
+			const other = literal === UNKNOWN ? stableKey(branch.test) : null;
+			const tokens = [];
+			if (key !== null && (literal !== UNKNOWN || other) && !written(key) && !written(other)) {
+				const match = {
+					comparison: key,
+					value: literal,
+					other,
+					matches: true,
+					loose: false,
+					label: true,
+				};
+				tokens.push(match);
+				misses.push({ ...match, matches: false });
+				if (literal !== UNKNOWN) {
+					guardTokens(subject, Boolean(literal), tokens);
+					if (typeof literal !== 'boolean')
+						for (let i = 1; i < tokens.length; i++) tokens[i].nonBoolean = true;
+				}
+			}
+			if (input === UNKNOWN || value === UNKNOWN || input === value)
+				entries.set(branch, { node, branch, tokens });
+		}
+		if (input === UNKNOWN || !seen.has(input))
+			entries.set(fallback, { node, branch: fallback, tokens: misses });
+		return entries;
+	}
+
+	function casePath(path, cases) {
+		return { token: { cases }, next: path };
+	}
+
+	function everyCase(cases, excludes) {
+		for (let arm = cases; arm; arm = arm.next) if (!excludes(arm)) return false;
+		return true;
+	}
+
+	function caseGuards(arm) {
+		if (arm.guards) return arm.guards;
+		let path = null;
+		for (const token of arm.tokens) path = { token, next: path };
+		return (arm.guards = path);
+	}
+
+	function conflictingComparisons(a, b) {
+		if (a.other || b.other)
+			return a.other === b.other && a.loose === b.loose && a.matches !== b.matches;
+		if (a.loose === b.loose && a.value === b.value) return a.matches !== b.matches;
+		if (!a.loose && !b.loose) return a.matches && b.matches;
+		const loose = a.loose ? a : b;
+		const exact = a.loose ? b : a;
 		return (
-			key &&
-			live?.conditional &&
-			(live.setup.properties.has(key) || live.cleanup?.properties.has(key))
+			loose.value === null &&
+			!exact.loose &&
+			exact.matches &&
+			(exact.value == null) !== loose.matches
 		);
 	}
 
 	function contradicts(tokens, known, live) {
-		for (const token of tokens ?? []) {
-			if (token.controller || token.presence || token.binding?.reassigned) continue;
-			// Don't carry a property test across a visible write in setup or cleanup.
-			if (writtenGuard(token.key ?? token.comparison, live)) continue;
-			for (let g = known; g; g = g.next) {
+		if (!tokens?.length) return false;
+		for (let g = known; g; g = g.next) {
+			if (g.token.cases) {
+				// Earlier guards can rule out some entries to a shared arm.
+				const tests = g.token.cases.next ? [...tokens] : tokens;
+				if (tests !== tokens)
+					for (let p = known; p; p = p.next)
+						if (p.token.comparison || p.token.binding || p.token.key) tests.push(p.token);
+				if (everyCase(g.token.cases, (arm) => contradicts(tests, caseGuards(arm), live)))
+					return true;
+				continue;
+			}
+			for (const token of tokens) {
+				if (token.controller || token.presence || token.binding?.reassigned) continue;
+				if ((token.booleanTest && g.token.nonBoolean) || (token.nonBoolean && g.token.booleanTest))
+					continue;
+				// Don't carry a property test across a visible write in setup or cleanup.
+				if (writtenGuard(token.key ?? token.comparison, live) || writtenGuard(token.other, live))
+					continue;
 				if (token.comparison) {
 					if (
-						live?.conditional &&
+						token.other &&
+						token.other === g.token.comparison &&
+						token.comparison === g.token.other &&
+						token.loose === g.token.loose &&
+						token.matches !== g.token.matches
+					)
+						return true;
+					if (
+						(live?.conditional || g.token.label || token.label) &&
 						g.token.comparison === token.comparison &&
-						g.token.loose === token.loose &&
-						g.token.value === token.value &&
-						g.token.matches !== token.matches
+						conflictingComparisons(g.token, token)
 					)
 						return true;
 					continue;
@@ -814,6 +930,17 @@ export function createStrongEffectPolicy({
 		return false;
 	}
 
+	function excludedCase(arm, known, live) {
+		for (let g = known; g; g = g.next) {
+			if (
+				g.token.cases?.node === arm.node &&
+				everyCase(g.token.cases, (other) => other.branch !== arm.branch)
+			)
+				return true;
+		}
+		return contradicts(arm.tokens, known, live);
+	}
+
 	function nullableChoice(node) {
 		if (node?.type !== 'ConditionalExpression') return null;
 		if (staticValue(node.alternate) == null)
@@ -839,6 +966,15 @@ export function createStrongEffectPolicy({
 			truthy = !truthy;
 		}
 		if (live && node?.type === 'LogicalExpression' && node.operator !== '??') {
+			for (let g = known; g; g = g.next) {
+				if (
+					g.token.cases?.next &&
+					everyCase(g.token.cases, (arm) =>
+						excludesResources(node, truthy, undefined, caseGuards(arm), live),
+					)
+				)
+					return true;
+			}
 			const excluded = (part) => excludesResources(part, truthy, undefined, known, live);
 			return (node.operator === '&&') === truthy
 				? excluded(node.left) || excluded(node.right)
@@ -907,7 +1043,7 @@ export function createStrongEffectPolicy({
 		if (consequentExits === alternateExits) return;
 		const saved = pushGuard(statement.test, !consequentExits);
 		// A fallthrough can outlive this block's lexical guard stack.
-		if (flow.resources || flow.possible)
+		if (flow.resources || flow.possible || flow.afterExit)
 			flow = { ...flow, afterExit: withGuards(flow.afterExit, guards, saved) };
 	}
 
@@ -976,6 +1112,7 @@ export function createStrongEffectPolicy({
 			if (FUNCTIONS.has(node.type) || node.type === 'ClassBody') return;
 			if (
 				node.type === 'IfStatement' ||
+				node.type === 'SwitchStatement' ||
 				node.type === 'ConditionalExpression' ||
 				node.type === 'LogicalExpression' ||
 				node.type === 'ReturnStatement' ||
@@ -1129,11 +1266,13 @@ export function createStrongEffectPolicy({
 	function covers(acquisition, cleanup, record, resources, entry, site, budget) {
 		if (!released(acquisition, cleanup, record)) return false;
 		if (!cleanup.body) return true;
+		if (!resources.conditional && cleanup.properties.size) resources = { ...resources, cleanup };
 		// Shared helpers can form a diamond at every call. Bound replays for
 		// one acquisition and retain the aggregate match beyond that limit.
 		budget ??= { remaining: 64 };
 		if (--budget.remaining < 0) return true;
 		let missedReturn = false;
+		let breaks;
 		function canSkip(operation, path) {
 			return optionalChainCanSkip(operation, (target) => {
 				const node = unwrap(target);
@@ -1196,6 +1335,37 @@ export function createStrongEffectPolicy({
 			switch (node.type) {
 				case 'BlockStatement':
 					return walk(node.body, path);
+				case 'SwitchStatement': {
+					path = walk(node.discriminant, path);
+					if (path === undefined) return path;
+					const entries = switchEntries(node);
+					const reachable = (arm) => arm && !excludedCase(arm, path, resources);
+					// Search evaluates the tests in order, skipping default. Only
+					// the prefix through the first possible match always runs.
+					for (const branch of node.cases) {
+						if (!branch.test) continue;
+						path = walk(branch.test, path);
+						if (path === undefined) return path;
+						if (reachable(entries.get(branch))) break;
+					}
+					const outer = breaks;
+					breaks = [];
+					if (reachable(entries.get(null))) breaks.push(path);
+					let falling;
+					for (const branch of node.cases) {
+						const arm = entries.get(branch);
+						if (reachable(arm)) falling = falling === undefined ? casePath(path, arm) : path;
+						falling = walk(branch.consequent, falling);
+					}
+					if (falling !== undefined) breaks.push(falling);
+					const next = breaks.length > 1 ? path : breaks[0];
+					breaks = outer;
+					return next;
+				}
+				case 'BreakStatement':
+					if (!breaks || node.label) return path;
+					breaks.push(path);
+					return undefined;
 				case 'SequenceExpression':
 				case 'TemplateLiteral':
 					return walk(node.expressions, path);
@@ -1297,6 +1467,8 @@ export function createStrongEffectPolicy({
 		}
 		refine(flow.afterExit);
 		for (let g = exit; g; g = g.next) {
+			if (g.token.cases && everyCase(g.token.cases, (arm) => excludedCase(arm, live.guards, live)))
+				return undefined;
 			const { test, truthy } = g.token;
 			if (!test) continue;
 			const excluded = (node) => excludesResources(node, truthy, undefined, known, live);
@@ -1488,6 +1660,7 @@ export function createStrongEffectPolicy({
 
 	// Persistent tails let branches share the resources acquired before the split.
 	function trackResource(record, acquisition) {
+		if (flow.unreachableCase) return;
 		const index = record.acquisitions.push(acquisition);
 		if (flow.resources === null) return;
 		const resource = { acquisition, index, previous: flow.resources, guards };
@@ -2094,6 +2267,58 @@ export function createStrongEffectPolicy({
 		},
 		joinFlow,
 		joinBranches,
+		switchEntries,
+		breakFlow() {
+			return { ...flow, afterExit: withGuards(flow.afterExit, guards) };
+		},
+		leaveSwitch(before, joined, node, exits) {
+			// A sole surviving arm still owes cleanup under its case guards.
+			if (joined.resources && joined.resources !== before.resources) {
+				const { resources, possible } = joinBranches(before, joined);
+				joined = { ...joined, resources, possible };
+			}
+			if (!joined.afterExit && joined.segment === before.segment) {
+				let afterExit = before.afterExit;
+				// A second switch can return cleanup for earlier acquisitions.
+				// Only its remaining entries reach the following statement.
+				if (before.possible) {
+					const remaining = new Map();
+					for (const exit of exits) {
+						let g = exit.afterExit;
+						while (g && g.token.cases?.node !== node) g = g.next;
+						if (!g) {
+							remaining.clear();
+							break;
+						}
+						for (let arm = g.token.cases; arm; arm = arm.next) remaining.set(arm.branch, arm);
+					}
+					let cases;
+					for (const arm of remaining.values()) cases = { ...arm, next: cases };
+					if (cases) afterExit = casePath(afterExit, cases);
+				}
+				joined = { ...joined, afterExit };
+			}
+			flow = joined;
+		},
+		enterCase(before, direct, falling, previous) {
+			// An early break can restrict entry from the previous label without
+			// restricting a direct jump to this one.
+			if (previous && falling.afterExit && !falling.afterExit.token.cases) {
+				let end = falling.afterExit;
+				while (end && !end.token.cases) end = end.next;
+				let next;
+				for (let arm = previous; arm; arm = arm.next)
+					next = { ...arm, next, guards: withGuards(caseGuards(arm), falling.afterExit, end) };
+				previous = next;
+			}
+			const cases = direct ? { ...direct, next: previous } : previous;
+			flow = falling ? (direct ? joinBranches(before, falling) : falling) : before;
+			if (cases) {
+				guards = casePath(guards, cases);
+				flow = { ...flow, afterExit: casePath(flow.afterExit, cases) };
+			} else flow = { ...flow, unreachableCase: true, resources: null, possible: undefined };
+			return cases;
+		},
 		// A loop body that yields may start after its previous iteration's yield.
 		enterLoopBody(body) {
 			if (containsAwait(body)) continue_(null);
