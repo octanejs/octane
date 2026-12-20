@@ -2232,6 +2232,7 @@ describe('octane/data owner and replicas', () => {
 				await validating.promise;
 				held.hold();
 				const pending = handle.refresh();
+				if (reply === 'late failure') void handle.refresh();
 				await held.answered;
 				live = [after];
 				closers.push(listen(store, events, 'second').subscribe(() => {}));

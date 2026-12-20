@@ -350,7 +350,7 @@ function applyChanges(
 		const failed = entry.failedRefresh;
 		if (
 			failed &&
-			entry.baseSeq >= failed.start &&
+			(entry.baseSeq === entry.attempt || entry.baseSeq >= failed.start) &&
 			predatesRefresh(receivedAt, frame, entry, failed)
 		)
 			return true;
