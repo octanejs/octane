@@ -1642,7 +1642,18 @@ export function createStrongEffectPolicy({
 					// Resolve a stored choice where it was declared, before any shadowing.
 					scope = resolveScope(scope, value.name);
 					if (!scope) break;
-					value = stableInitOf(value);
+					const binding = bindingOf(value);
+					const init = stableInit(binding);
+					if (init && !varInitialized(binding, value)) {
+						// A direct read before a local var initializer yields undefined.
+						if (
+							value.end <= init.start &&
+							functionScopeOf(binding.scope) === functionScopeOf(nodeScopes.get(value))
+						)
+							return { value: null, scope };
+						break;
+					}
+					value = init;
 					continue;
 				}
 				if (value.type === 'ConditionalExpression') {
