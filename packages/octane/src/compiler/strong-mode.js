@@ -1756,6 +1756,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	});
 	const effectPolicy = createStrongEffectPolicy({
 		ast,
+		optionalChainCanSkip,
 		analysis: strongHookAnalysis.analysis,
 		callNames: strongHookAnalysis.callNames,
 		report,
@@ -3434,6 +3435,14 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				renderPolicy.predeclareSchedulers(body.body, functionScope);
 				const executionPhase = visitStatements(body.body, functionScope, phase);
 				if (body.render) visit(body.render, functionScope, executionPhase);
+				if (
+					currentEffect?.acquisitions.length &&
+					!currentEffect.snapshot &&
+					effectCallbackIsCurrent(currentEffect.callback) &&
+					!branchAlwaysExits(body)
+				) {
+					markEffectCleanup(null, functionScope);
+				}
 			} else {
 				visit(body, functionScope, phase);
 				// An expression body returns its value, so it can supply the cleanup
@@ -5235,7 +5244,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		// Async callbacks return a Promise, even when their resolved value is a function.
 		if (currentFunctionIsAsync) return;
 		const value = unwrap(argument);
-		if (value == null) return;
+		if (value == null) return effectPolicy.cleanup(currentEffect, []);
 		if (value.type === 'CallExpression') {
 			const callback = callableValue(value.callee, scope);
 			const callbacks =
@@ -5244,19 +5253,25 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				callbacks.length > 0 &&
 				callbacks.every((value) => value?.kind === 'callback' && value.node.async)
 			)
-				return;
+				return effectPolicy.cleanup(currentEffect, []);
 		}
 		let callback = callableValue(value, scope);
 		if (callback === null && isCallableValue(callShapes.get(value)))
 			callback = callShapes.get(value);
 		if (callback === null) {
-			if (staticExpressionValue(value, scope) === UNKNOWN_VALUE) {
-				effectPolicy.cleanup(currentEffect, null);
-			}
-			return;
+			return effectPolicy.cleanup(
+				currentEffect,
+				staticExpressionValue(value, scope) === UNKNOWN_VALUE ? null : [],
+			);
 		}
 		const functions = cleanupFunctions(callback, []);
-		effectPolicy.cleanup(currentEffect, functions);
+		effectPolicy.cleanup(
+			currentEffect,
+			functions,
+			callback.kind === 'callback-choice' && callback.complete && callback.value !== TRUTHY_VALUE
+				? value
+				: null,
+		);
 		if (callback.kind === 'callback-choice' && !callback.complete) {
 			effectPolicy.cleanup(currentEffect, null);
 		}
@@ -6061,6 +6076,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			case 'TryStatement': {
 				if (node.handler != null && phase === 'render' && currentFunctionChecksRenderReads) {
 					checkTryJsx(node.block);
+				}
+				if (
+					currentEffect &&
+					node.finalizer &&
+					effectCallbackIsCurrent(currentEffect.callback) &&
+					statementCompletions(node.finalizer).has('return')
+				) {
+					// The finalizer can replace a cleanup (or a bare return) from the try block.
+					currentEffect.overridesReturn = true;
 				}
 				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
 				visit(node.block, scope, phase);

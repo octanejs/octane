@@ -2638,6 +2638,69 @@ export function App(props) {
 });
 
 describe('Strong effect resource cleanup', () => {
+	const ticker = (body: string) =>
+		`import { useEffect } from 'octane';
+export function useTicker(tick, enabled) {
+  useEffect(() => {
+    const timer = setInterval(tick, 1000);
+    ${body}
+  });
+}`;
+
+	it.each([
+		'if (enabled) return () => clearInterval(timer);',
+		'if (!enabled) return; return () => clearInterval(timer);',
+		'return enabled ? () => clearInterval(timer) : undefined;',
+		'return enabled && (() => clearInterval(timer));',
+		'if (enabled) return () => clearInterval(timer); return () => {};',
+	])('requires cleanup on each exit after acquiring an interval: %s', (body) => {
+		const source = ticker(body);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it.each([
+		'if (true) return () => clearInterval(timer);',
+		'if (timer != null) return () => clearInterval(timer);',
+		'return timer && (() => clearInterval(timer));',
+		'if (enabled) return () => clearInterval(timer); if (!enabled) return () => clearTimeout(timer);',
+		'try { if (enabled) return; } finally { return () => clearInterval(timer); }',
+		'if (!enabled) { clearInterval(timer); return; } return () => clearInterval(timer);',
+		'return enabled ? () => clearInterval(timer) : () => clearTimeout(timer);',
+	])('accepts an interval released on every reachable exit: %s', (body) => {
+		accepts(ticker(body));
+	});
+
+	it('keeps guarded acquisitions with their own cleanup', () => {
+		accepts(
+			component(`useEffect(() => {
+  if (!props.enabled) return;
+  if (props.poll) {
+    const id = setInterval(props.tick, 1000);
+    return () => clearInterval(id);
+  }
+  window.addEventListener('resize', props.tick);
+  if (props.enabled) return () => window.removeEventListener('resize', props.tick);
+});`),
+		);
+	});
+
+	it('reports only the resource left live by an alternative cleanup', () => {
+		const source = ticker(`window.addEventListener('resize', tick);
+    if (enabled) return () => { clearInterval(timer); window.removeEventListener('resize', tick); };
+    return () => clearInterval(timer);`);
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, '/src/ticker.tsrx', { strong: true, mode })).toThrow(LEAK);
+		}
+		expect(() => slotHooks(source, '/src/ticker.ts', { strong: true })).toThrow(LEAK);
+		const diagnostics = compileToVolarMappings(source, '/src/ticker.tsrx', {
+			strong: true,
+		}).diagnostics;
+		expect(diagnostics.filter((item) => item.code === LEAK)).toMatchObject([
+			{ start: { line: 5, column: 4 } },
+		]);
+	});
+
 	const app = (setup: string) => `
 import { useState, useEffect, useLayoutEffect, useEffectEvent, useRef } from 'octane';
 export function App(props) @{
@@ -2658,6 +2721,10 @@ export function App(props) @{
 	});
 
 	it.each([
+		[
+			'a handler property cleared on only one setup exit',
+			`useEffect(() => { window.onresize = props.tick; if (props.enabled) return () => { window.onresize = null; }; });`,
+		],
 		[
 			'a window listener',
 			`useEffect(() => { window.addEventListener('resize', () => setWidth(window.innerWidth)); });`,
@@ -2963,6 +3030,10 @@ export function App(props) @{
 		[
 			'optional listener calls',
 			`useEffect(() => { const onResize = () => setWidth(1); window?.addEventListener('resize', onResize); return () => window?.removeEventListener('resize', onResize); });`,
+		],
+		[
+			'an optional listener with guarded cleanup',
+			`useEffect(() => { const node = element.current; node?.addEventListener('click', props.tick); if (node) return () => node.removeEventListener('click', props.tick); });`,
 		],
 		[
 			'a conditional removal',

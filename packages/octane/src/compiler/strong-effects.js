@@ -129,10 +129,17 @@ function functionScopeOf(scope) {
 /**
  * @param {object} config
  * @param {object} config.analysis Shared lexical analysis from analyzeStrongHookBindings.
+ * @param {(node: object) => boolean} config.optionalChainCanSkip
  * @param {Map<object, string>} config.callNames Canonical Octane names for authored calls.
  * @param {(code: string, node: object, message: string) => void} config.report
  */
-export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
+export function createStrongEffectPolicy({
+	ast,
+	analysis,
+	callNames,
+	optionalChainCanSkip,
+	report,
+}) {
 	const { nodeScopes, declarators, functions } = analysis;
 	let declaratorInfo = null;
 	let functionNodes = null;
@@ -593,7 +600,14 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 	// joined code runs in a new segment, so earlier guards no longer hold.
 	function joinFlow(left, right) {
 		if (left === right) return left;
+		let resources = left.resources;
+		let other = right.resources;
+		while (resources && other && resources !== other) {
+			if (resources.index > other.index) resources = resources.previous;
+			else other = other.previous;
+		}
 		return {
+			resources: resources === other ? resources : undefined,
 			segment: left.segment === right.segment ? left.segment : ++segments,
 			controllers: sharedControllers(left.controllers, right.controllers),
 		};
@@ -664,13 +678,53 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 			if (binding) (tokens ??= []).push({ binding, truthy, segment: flow.segment });
 		} else if (!truthy && node?.type === 'MemberExpression' && memberName(node) === 'aborted') {
 			return liveSignalGuards(node, tokens);
+		} else if (node?.type === 'MemberExpression') {
+			const key = keyOf(node);
+			if (key !== null) (tokens ??= []).push({ key, truthy, segment: flow.segment });
 		}
 		return tokens;
+	}
+
+	// A repeated guard or a check for an absent handle can make an apparent
+	// exit impossible. Narrow only the resource proof, never the async guards.
+	function excludesResources(test, truthy, tokens) {
+		for (const token of tokens ?? []) {
+			if (token.controller || token.binding?.reassigned) continue;
+			for (let g = guards; g; g = g.next) {
+				if (
+					g.token.binding === token.binding &&
+					g.token.key === token.key &&
+					g.token.segment === token.segment &&
+					g.token.truthy !== token.truthy
+				)
+					return true;
+			}
+		}
+		let node = unwrap(test);
+		while (node?.type === 'UnaryExpression' && node.operator === '!') {
+			node = unwrap(node.argument);
+			truthy = !truthy;
+		}
+		if (node?.type === 'BinaryExpression' && ['==', '===', '!=', '!=='].includes(node.operator)) {
+			const equal = node.operator === '==' || node.operator === '===';
+			if (staticValue(node.right) == null) node = unwrap(node.left);
+			else if (staticValue(node.left) == null) node = unwrap(node.right);
+			else return false;
+			if (equal) truthy = !truthy;
+		}
+		if (truthy || node?.type !== 'Identifier') return false;
+		const source = aliasedValue(node);
+		for (let r = flow.resources; r; r = r.previous) {
+			if (r.acquisition.handle != null && r.acquisition.node === source) return true;
+		}
+		return false;
 	}
 
 	function pushGuard(test, truthy) {
 		const saved = guards;
 		const tokens = guardTokens(test, truthy, null);
+		if (flow.resources && excludesResources(test, truthy, tokens))
+			flow = { ...flow, resources: undefined };
 		if (tokens !== null) for (const token of tokens) guards = { token, next: guards };
 		return saved;
 	}
@@ -688,6 +742,7 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 	function continue_(expression) {
 		flow = {
 			segment: ++segments,
+			resources: flow.resources,
 			controllers: expression == null ? null : requestControllers(expression),
 		};
 	}
@@ -703,7 +758,7 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 			removed: [],
 			cleared: new Set(),
 			disposed: new Set(),
-			properties: new Set(),
+			properties: new Map(),
 		};
 	}
 
@@ -717,7 +772,7 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 		result.removed.push(...child.removed);
 		for (const value of child.cleared) result.cleared.add(value);
 		for (const value of child.disposed) result.disposed.add(value);
-		for (const value of child.properties) result.properties.add(value);
+		for (const [key, node] of child.properties) result.properties.set(key, node);
 	}
 
 	// A helper called from cleanup is scanned with its call's arguments, so its
@@ -754,11 +809,11 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 						if (values === undefined) result.flags.set(binding, (values = new Set()));
 						values.add(value === UNKNOWN ? UNKNOWN : Boolean(value));
 					} else if (binding === null) {
-						result.properties.add(keyOf(left));
+						result.properties.set(keyOf(left), left);
 					}
 				} else if (left?.type === 'MemberExpression') {
 					const key = keyOf(left);
-					if (key !== null) result.properties.add(key);
+					if (key !== null) result.properties.set(key, left);
 				}
 			} else if (node.type === 'CallExpression') {
 				const callee = unwrap(node.callee);
@@ -820,13 +875,19 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 		return result;
 	}
 
-	// Cleanup returned on any path counts. Paths that return none usually exit
-	// before starting work; this is a bounded proof, not a path-sensitive one.
+	// Keep the aggregate proof for async writes and conditional acquisitions.
+	// A resource already live on entry to a return needs that particular cleanup.
 	function cleanupOf(record) {
 		const result = emptyCleanup();
-		record.cleanupFunctions.forEach((fn, index) => {
-			mergeCleanup(result, scan(fn, null, record.cleanupFrames[index]));
-		});
+		for (const { fn, outer, resources } of record.cleanups) {
+			const cleanup = scan(fn, null, outer);
+			mergeCleanup(result, cleanup);
+			if (record.cleanups.length > 1) {
+				for (let r = resources; r; r = r.previous) {
+					if (!released(r.acquisition, cleanup, record)) r.acquisition.uncovered = true;
+				}
+			}
+		}
 		return result;
 	}
 
@@ -963,17 +1024,24 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 		return refs().owners.get(node) ?? null;
 	}
 
+	// Persistent tails let branches share the resources acquired before the split.
+	function trackResource(record, acquisition) {
+		const index = record.acquisitions.push(acquisition);
+		if (optionalChainCanSkip(acquisition.node)) return;
+		flow = { ...flow, resources: { acquisition, index, previous: flow.resources } };
+	}
+
 	function acquire(record, node) {
 		const callee = unwrap(node.callee);
 		const name = globalFunction(callee);
 		if (name === 'setInterval') {
-			record.acquisitions.push({ kind: 'interval', node, handle: ownerKey(node) });
+			trackResource(record, { kind: 'interval', node, handle: ownerKey(node) });
 			return;
 		}
 		if (name === 'setTimeout' || name === 'requestAnimationFrame') {
 			const reschedules = rescheduleKeys(node, name);
 			if (reschedules !== null) {
-				record.acquisitions.push({ kind: 'loop', node, handle: ownerKey(node), reschedules });
+				trackResource(record, { kind: 'loop', node, handle: ownerKey(node), reschedules });
 			}
 			return;
 		}
@@ -987,7 +1055,7 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 					? keyOf(callee.object)
 					: undefined;
 		if (target !== undefined) {
-			record.acquisitions.push({
+			trackResource(record, {
 				kind: 'listener',
 				node,
 				target,
@@ -1001,13 +1069,13 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 		if (callee?.type !== 'MemberExpression') return;
 		const method = memberName(callee);
 		if (method === 'watchPosition' && keyOf(callee.object) === 'g:navigator.geolocation') {
-			record.acquisitions.push({ kind: 'watch', node, handle: ownerKey(node) });
+			trackResource(record, { kind: 'watch', node, handle: ownerKey(node) });
 		}
 	}
 
 	function construct(record, node) {
 		const kind = platformConstructor(node);
-		if (kind !== null) record.acquisitions.push({ kind, node, handle: ownerKey(node) });
+		if (kind !== null) trackResource(record, { kind, node, handle: ownerKey(node) });
 	}
 
 	// `target.onresize = handler`, or the window's global `onresize = handler`,
@@ -1021,7 +1089,7 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 		if (name === null || !/^on[a-z]+$/.test(name)) return;
 		if (!global && !platformTarget(left.object)) return;
 		if (staticValue(node.right) === null || staticValue(node.right) === undefined) return;
-		record.acquisitions.push({
+		trackResource(record, {
 			kind: 'property',
 			node: left,
 			handle: keyOf(left),
@@ -1089,7 +1157,9 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 				);
 			case 'property':
 				return (
-					(acquisition.handle !== null && cleanup.properties.has(acquisition.handle)) ||
+					(acquisition.handle !== null &&
+						cleanup.properties.has(acquisition.handle) &&
+						cleanup.properties.get(acquisition.handle) !== acquisition.node) ||
 					(acquisition.target !== null && cleanup.disposed.has(acquisition.target))
 				);
 			case 'interval':
@@ -1528,8 +1598,7 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 		enterEffect(record) {
 			record.continuations = [];
 			record.acquisitions = [];
-			record.cleanupFunctions = [];
-			record.cleanupFrames = [];
+			record.cleanups = [];
 			record.opaqueCleanup = false;
 			record.setupScopes = new Set();
 			const saved = { flow, guards };
@@ -1586,7 +1655,19 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 		},
 		// A cleanup returned through local helper calls closes over their
 		// parameters, so it is scanned with each call's arguments.
-		cleanup(record, callbacks) {
+		cleanup(record, callbacks, nullable = null) {
+			const resources = flow.resources;
+			if (resources) {
+				const choice = nullable && aliasedValue(nullable);
+				const skipped =
+					choice?.type === 'LogicalExpression' && choice.operator === '&&'
+						? !excludesResources(choice.left, false, guardTokens(choice.left, false, null))
+						: nullable !== null;
+				if (callbacks?.length === 0 || skipped) {
+					for (let r = resources; r; r = r.previous) r.acquisition.uncovered = true;
+				}
+				flow = { ...flow, resources: undefined };
+			}
 			if (callbacks === null) {
 				record.opaqueCleanup = true;
 				return;
@@ -1601,8 +1682,7 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 						: call.arguments;
 					outer = { parameters: parametersOf(fn), args, next: outer };
 				}
-				record.cleanupFunctions.push(callback.node);
-				record.cleanupFrames.push(outer);
+				record.cleanups.push({ fn: callback.node, outer, resources });
 			}
 		},
 		acquire,
@@ -1611,7 +1691,7 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 		finishEffect(record, asyncCallback) {
 			if (record.continuations.length === 0 && record.acquisitions.length === 0) return;
 			const cleanup = cleanupOf(record);
-			const hasCleanup = record.cleanupFunctions.length !== 0 || record.opaqueCleanup;
+			const hasCleanup = record.cleanups.length !== 0 || record.opaqueCleanup;
 			for (const write of record.continuations) {
 				if (protectedWrite(write, cleanup, record)) continue;
 				report(
@@ -1623,7 +1703,16 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 				);
 			}
 			for (const acquisition of record.acquisitions) {
-				if (released(acquisition, cleanup, record)) continue;
+				if (released(acquisition, cleanup, record)) {
+					if (
+						!acquisition.uncovered ||
+						record.overridesReturn ||
+						record.callback?.kind !== 'callback'
+					)
+						continue;
+					// An exit can release its resource immediately instead of returning cleanup.
+					if (released(acquisition, scan(record.callback.node), record)) continue;
+				}
 				report(
 					STRONG_EFFECT_RESOURCE_LEAK,
 					acquisition.node,
