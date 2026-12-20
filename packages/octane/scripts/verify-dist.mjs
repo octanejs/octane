@@ -126,6 +126,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'useIntersectionRatio',
 		'useIsIntersecting',
 		'useHorizontalOverflow',
+		'useHorizontalScrollEdges',
 		'useDocumentVisibility',
 	],
 	'./router': [
