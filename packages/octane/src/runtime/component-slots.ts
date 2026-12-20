@@ -2201,7 +2201,7 @@ export function saveInterruptedRows(tx: RootRenderTransaction): void {
 
 function replayInterruptedRow(block: Block, props: any): boolean {
 	const tx = ROOT_RENDER_TRANSACTION;
-	if (!TRANSITION_JOURNAL || tx?.batches?.length !== 1) return false;
+	if (hydrating || !TRANSITION_JOURNAL || tx?.batches?.length !== 1) return false;
 	const row = interruptedRows!.get(tx.batches[0])?.get(block);
 	if (
 		!row ||
@@ -2246,7 +2246,7 @@ export function tryMemoBail(block: Block, comp: any, props: any): boolean {
 			: compare(block.props, props)
 		: shallowEqualProps(block.props, props);
 	if (!equal) {
-		if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && interruptedRows && !compare)
+		if (TRANSITION_ROOT_DRIVER && interruptedRows && !compare)
 			return replayInterruptedRow(block, props);
 		return false;
 	}

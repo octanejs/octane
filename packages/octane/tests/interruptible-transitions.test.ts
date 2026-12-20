@@ -101,9 +101,12 @@ function burnMs(ms: number): void {
 // yield points and can expire a transition outright. Tests that assert where a
 // slice yields run on this clock instead: it advances 0.01 ms per read, so the
 // burn loops, and therefore every yield point, depend only on the work done.
-function useVirtualClock(): void {
+function useVirtualClock(): (ms: number) => void {
 	let now = 0;
 	vi.spyOn(performance, 'now').mockImplementation(() => (now += 0.01));
+	return (ms) => {
+		now += ms;
+	};
 }
 
 function nextTask(): Promise<void> {
@@ -251,10 +254,11 @@ describe('interruptible transitions', () => {
 		});
 	});
 
-	it.each([false, true])(
-		'keeps completed rows through edits in their parent (first row uses draft: %s)',
-		async (changesFirst) => {
-			useVirtualClock();
+	it.each(['same props', 'changed first row', 'expired deadline'])(
+		'keeps completed rows through edits in their parent (%s)',
+		async (mode) => {
+			const changesFirst = mode === 'changed first row';
+			const advanceClock = useVirtualClock();
 			let start!: (page: string) => void;
 			const calls = new Array<number>(18).fill(0);
 			const snapshots: unknown[] = [];
@@ -269,6 +273,7 @@ describe('interruptible transitions', () => {
 							input.value += 'x';
 							input.dispatchEvent(new Event('input', { bubbles: true }));
 							snapshots.push([echo.textContent, status.textContent, rows()]);
+							if (mode === 'expired deadline' && id === 9) advanceClock(5000);
 						});
 					}
 				},
