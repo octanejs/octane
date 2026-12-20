@@ -54,6 +54,7 @@ const SCHEDULERS = new Map(
 		'requestIdleCallback',
 	].map((name) => [name, { kind: 'scheduler', name }]),
 );
+const SCHEDULER_HOST = { kind: 'scheduler-host' };
 
 /**
  * Render determinism and side-effect rules that share the Strong visitor's phases
@@ -71,6 +72,7 @@ export function createStrongRenderPolicy({
 	resolveScope,
 	unwrap,
 	staticPrimitiveValue,
+	ambientPropertyKey,
 	isReassigned,
 	isGlobalObject,
 }) {
@@ -104,7 +106,7 @@ export function createStrongRenderPolicy({
 
 	// An unshadowed scheduler, read directly, from `window` or `globalThis`, or
 	// through an unreassigned alias of either.
-	function scheduler(expression, scope) {
+	function scheduler(expression, scope, memberKey) {
 		const value = unwrap(expression);
 		if (value?.type === 'Identifier') {
 			const known = SCHEDULERS.get(value.name);
@@ -112,10 +114,27 @@ export function createStrongRenderPolicy({
 			const alias = aliasValue(value, scope);
 			return alias?.kind === 'scheduler' ? alias : null;
 		}
-		const name = propertyName(value, scope);
-		return typeof name === 'string' && SCHEDULERS.has(name) && isGlobalObject(value.object, scope)
-			? SCHEDULERS.get(name)
+		if (value?.type !== 'MemberExpression') return null;
+		const key = value.computed ? aliasValue(value.property, scope) : null;
+		const name = typeof key === 'string' ? key : (memberKey ?? ambientPropertyKey(value, scope));
+		const known = SCHEDULERS.get(name);
+		if (known === undefined) return null;
+		return isGlobalObject(value.object, scope) || aliasValue(value.object, scope) === SCHEDULER_HOST
+			? known
 			: null;
+	}
+
+	// A forward scheduler alias can itself depend on earlier local aliases of
+	// the global object and the property key. Neither is callable.
+	function schedulerInput(expression, scope) {
+		const value = unwrap(expression);
+		if (value?.type === 'Identifier') {
+			const alias = aliasValue(value, scope);
+			if (alias === SCHEDULER_HOST || typeof alias === 'string') return alias;
+			if (isGlobalObject(value, scope)) return SCHEDULER_HOST;
+		}
+		if (value?.type === 'Literal' && SCHEDULERS.has(value.value)) return value.value;
+		return scheduler(value, scope);
 	}
 
 	function isDate(expression, scope) {
@@ -351,7 +370,7 @@ export function createStrongRenderPolicy({
 		predeclareSchedulers(statements, scope) {
 			for (const statement of statements ?? []) {
 				if (statement.type === 'VariableDeclaration')
-					recordDeclaration(statement, scope, scheduler);
+					recordDeclaration(statement, scope, schedulerInput);
 			}
 		},
 

@@ -1745,6 +1745,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		resolveScope,
 		unwrap,
 		staticPrimitiveValue,
+		ambientPropertyKey,
 		isReassigned,
 		isGlobalObject,
 	});
@@ -1770,7 +1771,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		callableValue,
 		staticPrimitiveValue,
 		ambientPropertyKey,
-		isGlobalObject,
 		scheduler: renderPolicy.scheduler,
 		argumentAt,
 		fetchFunction,

@@ -120,8 +120,7 @@ const STALE_REDUCER_MESSAGE =
  *   callableValue: (node: any, scope: any) => any,
  *   staticPrimitiveValue: (node: any, scope: any) => any,
  *   ambientPropertyKey: (node: any, scope: any) => any,
- *   isGlobalObject: (node: any, scope: any) => boolean,
- *   scheduler: (node: any, scope: any) => any,
+ *   scheduler: (node: any, scope: any, memberKey?: any) => any,
  *   argumentAt: (args: any[], position: number) => any,
  *   fetchFunction: (node: any, scope: any) => boolean,
  *   hookOf: (call: any) => string | null,
@@ -137,7 +136,6 @@ export function createStrongStatePolicy(api) {
 		callableValue,
 		staticPrimitiveValue,
 		ambientPropertyKey,
-		isGlobalObject,
 		scheduler,
 		argumentAt,
 		fetchFunction,
@@ -159,11 +157,9 @@ export function createStrongStatePolicy(api) {
 	// callbacks have an unknown invocation time and stay synchronous callbacks.
 	function asynchronousCallbackCount(callee, scope) {
 		const node = unwrap(callee);
-		if (node?.type === 'Identifier') return scheduler(node, scope) !== null ? 1 : 0;
-		if (node?.type !== 'MemberExpression') return 0;
-		const key = ambientPropertyKey(node, scope);
+		const key = node?.type === 'MemberExpression' ? ambientPropertyKey(node, scope) : null;
 		if (PROMISE_CONTINUATIONS.has(key)) return key === 'then' ? 2 : 1;
-		return TIMER_GLOBALS.has(key) && isGlobalObject(node.object, scope) ? 1 : 0;
+		return scheduler(node, scope, key) !== null ? 1 : 0;
 	}
 
 	// A signal setter belongs to no state, so only callers that accept it opt in.
