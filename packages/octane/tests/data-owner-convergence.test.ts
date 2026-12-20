@@ -1023,6 +1023,55 @@ it.each(['feed event', 'confirmed write'])(
 	},
 );
 
+it('does not replace a refresh with a peer reload started before the call', async () => {
+	const env = await setup();
+	try {
+		const deliver = await env.delaySecond('feed event');
+		// Deliver the earlier event as the second replica starts its refresh.
+		deliver();
+		const fresh = env.reads[1]!.refresh();
+		await env.reloading();
+		const latest = env.requests.length - 1;
+		expect(latest).toBeGreaterThan(1);
+		await env.answer(1);
+		expect(env.snapshots()[1]!.refreshing).toBe(true);
+		await env.answer(latest);
+		await fresh;
+		await env.converged(latest);
+	} finally {
+		await env.dispose();
+	}
+});
+
+it('starts a new request when a subscriber refreshes during a shared reload', async () => {
+	const env = await setup();
+	try {
+		const reader = env.stores[1]!;
+		const item = env.reads[1]!;
+		const other = reader.read({ ...marker, tags: ['item'], fresh: 60_000 });
+		await other.refresh();
+		let second: Promise<void> | undefined;
+		env.stops.push(
+			other.subscribe(() => {
+				if (other.getSnapshot().refreshing) second ??= item.refresh();
+			}),
+		);
+		const first = item.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+		const deliver = env.holdDelivery();
+		env.change.resolve();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+		deliver();
+		await vi.waitFor(() => expect(second).toBeDefined());
+		await vi.waitFor(() => expect(env.requests).toHaveLength(4));
+		await env.answer(3);
+		await Promise.all([first, second]);
+		expect(item.getSnapshot().value).toBe(3);
+	} finally {
+		await env.dispose();
+	}
+});
+
 it('does not join a request from before the feed event, even if another replica still needs it', async () => {
 	const env = await setup();
 	try {

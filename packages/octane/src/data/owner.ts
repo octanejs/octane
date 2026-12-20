@@ -59,7 +59,8 @@ import {
 } from './contracts.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import { browserFence, type FenceRecord, type FenceStorage } from './fence.js';
-import { replicaFeed } from './feeds.js';
+import { frameOrders, replicaFeed } from './feeds.js';
+import { forwardFrameArrival, frameArrival } from './transport.js';
 import {
 	createStore,
 	DataRetiredError,
@@ -67,7 +68,9 @@ import {
 	internals,
 	invalidatedReads,
 	selections,
+	frameTime,
 	requestTimes,
+	refreshes,
 	ownerValidated,
 	UnsentError,
 	validatedReplies,
@@ -78,6 +81,8 @@ import {
 } from './store.js';
 import {
 	createPersistence,
+	SaveQueue,
+	saveTime,
 	schemaShape,
 	shape,
 	type Persistence,
@@ -236,6 +241,9 @@ type ToReplica =
 			readonly frame: FeedFrame;
 			/** The last request start before the owner sent this frame to any replica. */
 			readonly after?: number;
+			/** The last reload or listen this port requested before the owner received the frame. */
+			readonly through?: number;
+			readonly receivedAt?: number;
 			/** A gap before the source opens. The feed key outlives this subscription's ID. */
 			readonly connecting?: string;
 			/** Both the joining replica and the opening source supplied a cursor. */
@@ -260,7 +268,13 @@ type ToReplica =
 	/** A value another replica holds, which the owner passes on as it came. */
 	| Offer
 	/** Another replica sent a write. */
-	| { readonly t: 'write'; readonly op: string; readonly name: string; readonly raw: unknown }
+	| {
+			readonly t: 'write';
+			readonly op: string;
+			readonly name: string;
+			readonly raw: unknown;
+			readonly after?: number;
+	  }
 	/** How a write another replica sent ended: its reply, or uncertain. */
 	| {
 			readonly t: 'outcome';
@@ -332,6 +346,14 @@ interface Asking {
 	preview: { readonly value: unknown; readonly validated: boolean } | null;
 	/** The previews still being validated, which go out in the order they came. */
 	previewing: Promise<void>;
+}
+
+interface OwnerMark {
+	at: number;
+	previous: number;
+	earlier: number;
+	late: number;
+	sources: WeakMap<OwnerPort, { applied: number; missed: number }>;
 }
 
 /** The erases of one key under way, which outrank every value loaded before the latest. */
@@ -541,13 +563,19 @@ export function createDataOwner(options: {
 	 */
 	const reading = new Map<string, Promise<DataReply>>();
 	const upstreams = new Map<string, Upstream>();
+	// A validation holds the request IDs it started with. Copy only on an overlapping request.
+	let reloads = { ids: new Map<OwnerPort, number>(), readers: 0 };
+	function heardThrough(port: OwnerPort, id: number): void {
+		if (reloads.readers) reloads = { ids: new Map(reloads.ids), readers: 0 };
+		reloads.ids.set(port, id);
+	}
 	const asked = new WeakMap<Promise<DataReply>, Asking>();
 	/** The requests that have not ended, where a replica letting go of one finds it. */
 	const flying = new Set<Asking>();
 	// Requests enter flying in start order and leave when answered or detached.
 	const oldest = () => flying.values().next().value?.at ?? null;
 	/**
-	 * When the last read or erase started, or the last write's reply came: each is later than
+	 * When the last read, erase, invalidation or write reply arrived: each is later than
 	 * every one before it, so they have an order, by a fraction of a millisecond in a burst, so a
 	 * tab can compare it with its own clock.
 	 */
@@ -636,6 +664,7 @@ export function createDataOwner(options: {
 	function release(port?: OwnerPort): void {
 		if (port) {
 			replicas.delete(port);
+			reloads.ids.delete(port);
 			heard.delete(port);
 			queued.get(port)?.forEach((_, tail) => {
 				pendingFeeds.delete(tail);
@@ -674,6 +703,7 @@ export function createDataOwner(options: {
 			if (replicas.has(port) && hostDateNow() - at <= HEARTBEAT_MS * 3) continue;
 			heard.delete(port);
 			replicas.delete(port);
+			reloads.ids.delete(port);
 			// Its writes keep going; what it listened to stops, and connects again if it wakes.
 			for (const upstream of upstreams.values()) {
 				const id = upstream.members.get(port);
@@ -709,7 +739,10 @@ export function createDataOwner(options: {
 			lifetime,
 			transport: async (request, signal, preview) =>
 				transport(request, untilRetired(signal), preview, context),
-			listen: listen && ((request, signal) => listen(request, untilRetired(signal), context)),
+			listen:
+				listen &&
+				((request, signal) =>
+					listen(request, forwardFrameArrival(signal, untilRetired(signal)), context)),
 		};
 	}
 	/** The generation this owner serves, and the newest any owner has announced. */
@@ -740,12 +773,13 @@ export function createDataOwner(options: {
 	const unerased = new Map<string | null, Promise<void>>();
 	/** Tabs signing out, which hear they are retired only once their cache is erased. */
 	const leaving = new Set<OwnerPort>();
-	const saves = new Map<string, Saving | null>();
 	/**
 	 * Before when no request's value of each key is saved: the newest saved one's start, or that of
 	 * an erase that succeeded or that a value saved since was not older than.
 	 */
 	const newestSaved = new Map<string, number>();
+	/** The owner clock orders invalidations against saves still queued in other replicas. */
+	const invalidated = new Map<string | null, OwnerMark>();
 	const erasing = new Map<string, Erasure>();
 	/** The same for a value no request read, by the clock tabs date it with. */
 	const erased = new Map<string, number>();
@@ -769,12 +803,7 @@ export function createDataOwner(options: {
 		if (!persistence && grant && options.persist) {
 			const cache = createPersistence(
 				persistOptions(options.persist(grant.account ?? ''), generation),
-				(key) => {
-					if (!saves.has(key)) return undefined;
-					const saving = saves.get(key);
-					saves.delete(key);
-					return saving;
-				},
+				() => undefined,
 				(key) => shown.has(key),
 			);
 			// The app's `persist` and its key can activate another grant, which must not get this cache.
@@ -785,6 +814,26 @@ export function createDataOwner(options: {
 			persistence = cache;
 		}
 		return persistence;
+	}
+	function save(
+		p: Persistence,
+		key: string,
+		saving: Saving | null,
+		source: OwnerPort | null,
+	): void {
+		if (saving && !saving.stored.stale && invalidated.size) {
+			const { stored } = saving;
+			const at = saveTime(saving);
+			const marked = (tag: string | null) => {
+				const mark = invalidated.get(tag);
+				if (!mark || mark.at < at) return false;
+				const seen = source && mark.sources.get(source);
+				return mark.late >= at || seen?.applied !== mark.at || seen.missed >= at;
+			};
+			if (marked(null) || stored.tags.some(marked))
+				saving = { ...saving, stored: { ...stored, stale: true } };
+		}
+		p.mark(key, saving);
 	}
 	function persist(port: OwnerPort, { id, op, args }: Extract<ToOwner, { t: 'persist' }>): void {
 		if (!replicas.has(port) && (op === 'restore' || op === 'recover' || op === 'cursor')) return;
@@ -844,7 +893,7 @@ export function createDataOwner(options: {
 				newestSaved.set(key, Math.max(newestSaved.get(key) ?? 0, pending.mark));
 				erased.set(key, Math.max(erased.get(key) ?? 0, pending.wall));
 			}
-			return (saves.set(key, saving), p.mark(key));
+			return save(p, key, saving, port);
 		}
 		// An erase outranks every value loaded before it: no tab saves one back, such as a reply
 		// landing later or a value it took from an offer sent before the erase.
@@ -876,9 +925,47 @@ export function createDataOwner(options: {
 			)
 				return;
 			if (at !== undefined) newestSaved.set(key, at);
-			saves.set(key, saving);
-			p.mark(key);
+			// The save waited here during the erase, outside its replica's queue.
+			save(p, key, saving, null);
 		};
+		if (op === 'invalidated') {
+			// Replicas can report the same owner event on either side of a save.
+			// Mark it once and remember which replicas applied it.
+			const [tags, event] = args as [readonly (string | null)[], number?];
+			const at = event ?? tick();
+			const changed = tags.filter((tag) => {
+				const mark: OwnerMark = invalidated.get(tag) ?? {
+					at: -Infinity,
+					previous: -Infinity,
+					earlier: -Infinity,
+					late: -Infinity,
+					sources: new WeakMap(),
+				};
+				// A newer partial edit does not prove any replica saw this late event.
+				if (at < mark.at && at !== mark.previous) {
+					mark.late = Math.max(mark.late, at);
+					return true;
+				}
+				const newer = at > mark.at;
+				if (newer) {
+					mark.earlier = mark.previous;
+					mark.previous = mark.at;
+					mark.at = at;
+					invalidated.set(tag, mark);
+				}
+				// A partial edit here cannot supersede a peer change this port missed.
+				const seen = mark.sources.get(port);
+				if (!seen || seen.applied < at) {
+					// A slower replica can still be acknowledging the preceding shared event.
+					const previous = at === mark.at ? mark.previous : mark.earlier;
+					const missed = seen?.applied === previous ? seen.missed : previous;
+					mark.sources.set(port, { applied: at, missed });
+				}
+				return newer;
+			});
+			if (changed.length) p.invalidated(changed, at);
+			return;
+		}
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
 		if (op === 'unjournal') journaled.delete(key);
 		if (op === 'recover') {
@@ -960,8 +1047,8 @@ export function createDataOwner(options: {
 			void after.then(() => unerased.get(account) === after && unerased.delete(account));
 		}
 		persistence = null;
-		saves.clear();
 		newestSaved.clear();
+		invalidated.clear();
 		erasing.clear();
 		erased.clear();
 		kept.clear();
@@ -1166,7 +1253,9 @@ export function createDataOwner(options: {
 		if (payload.kind === 'write') {
 			// Posting to a port can retire the grant, even before the transport starts.
 			const op = payload.operationId!;
-			others(from, { t: 'write', op, name: payload.name, raw: payload.input });
+			// A restarted owner may receive a write before any read. Date it after the old reads.
+			const after = lastStart || tick();
+			others(from, { t: 'write', op, name: payload.name, raw: payload.input, after });
 			if (serving !== grant) return;
 			transport(payload, new AbortController().signal).then(
 				async (raw) => {
@@ -1187,6 +1276,7 @@ export function createDataOwner(options: {
 			);
 			return;
 		}
+		if (message.fresh && !receipt) heardThrough(from, id);
 		/** The key a tab saves the read under. */
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
@@ -1375,6 +1465,8 @@ export function createDataOwner(options: {
 			cursor: payload.cursor,
 			connecting: true,
 		};
+		// A resumed port may have been swept. Only later frames follow this subscription.
+		heardThrough(from, id);
 		current.members.set(from, id);
 		if (!upstream) upstreams.set(key, current);
 		const { cursor } = current;
@@ -1400,10 +1492,20 @@ export function createDataOwner(options: {
 		void (async () => {
 			let error: unknown;
 			try {
+				const arrival = frameArrival(current.abort.signal, () => {
+					reloads.readers++;
+					return { receivedAt: frameTime(), before: reloads };
+				});
 				for await (const raw of listen(payload, current.abort.signal)) {
 					if (current.abort.signal.aborted) return;
 					// Validated in order: the next frame waits for this one.
-					const frame = await checkFrame(payload.name, raw);
+					const { receivedAt, before } = arrival(raw);
+					let frame: FeedFrame;
+					try {
+						frame = await checkFrame(payload.name, raw);
+					} finally {
+						before.readers--;
+					}
 					if (current.abort.signal.aborted) return;
 					if (frame.cursor !== undefined) current.cursor = frame.cursor;
 					const checked = validated.has(frame);
@@ -1416,9 +1518,17 @@ export function createDataOwner(options: {
 						for (const pending of pendingFeeds.values())
 							if (pending.key === key) pending.missed = true;
 					}
-					const after = lastStart;
+					const after = options.persist && 'event' in frame ? tick() : lastStart;
 					for (const [port, member] of current.members)
-						post(port, { t: 'frame', id: member, frame: opened, validated: checked, after });
+						post(port, {
+							t: 'frame',
+							id: member,
+							frame: opened,
+							validated: checked,
+							after,
+							receivedAt,
+							through: before.ids.get(port) ?? 0,
+						});
 				}
 			} catch (cause) {
 				error = cause;
@@ -1806,6 +1916,8 @@ export function createReplica(
 		new Promise<DataReply>((resolve, reject) => {
 			if (signal.aborted) return reject(signal.reason);
 			const id = ++next;
+			const refresh = refreshes.get(signal);
+			if (refresh) refresh.order.id = id;
 			replies.set(id, { request, fresh, signal, preview, resolve, reject });
 			signal.addEventListener(
 				'abort',
@@ -1897,7 +2009,7 @@ export function createReplica(
 		let fresh = false;
 		if (request.kind !== 'write') {
 			const key = `${request.kind}\n${entryKey(request.name, request.input)}`;
-			fresh = askedFor.delete(key);
+			fresh = askedFor.delete(key) || refreshes.has(signal);
 			askedFor.add(key);
 			if (askedFor.size > 512) askedFor.delete(askedFor.values().next().value!);
 		}
@@ -2041,11 +2153,11 @@ export function createReplica(
 		}
 	}
 	/** Marked values collected before their reads were evicted, for the next flush. */
-	const released = new Map<string, ReturnType<Parameters<PersistenceFactory>[0]>>();
+	const released = new SaveQueue();
 	const forwarded: PersistenceFactory = (collectSaving, keyInUse) => {
 		collect = (key) => {
 			if (!released.has(key)) return collectSaving(key);
-			const saving = released.get(key);
+			const saving = released.value(key);
 			released.delete(key);
 			return saving;
 		};
@@ -2059,13 +2171,27 @@ export function createReplica(
 				released.delete(key);
 			},
 			release(key) {
-				if (marked.has(key)) released.set(key, collectSaving(key));
+				if (marked.has(key)) released.collect(key, collectSaving(key));
+				else own?.release(key);
 			},
 			discard: (key, revision) => persistTell('discard', [key, revision]),
 			journal: (write) => persistAsk('journal', [write]),
 			unjournal: (id) => persistTell('unjournal', [id]),
 			recover: () => persistAsk('recover', []),
-			invalidated: (tags) => persistTell('invalidated', [tags]),
+			invalidated(tags, at) {
+				released.invalidate(tags, at);
+				// Disposal can disconnect the port or close the local cache in this same turn.
+				if (ending) return;
+				try {
+					if (grant) ownPersistence().invalidated(tags, at);
+					else if (port && accepted)
+						send({ t: 'persist', id: 0, op: 'invalidated', args: [tags, at] });
+					else persistTell('invalidated', [tags, at]);
+				} catch (error) {
+					// A failed send must not skip invalidation of the replica's live reads.
+					reportPendingError(error);
+				}
+			},
 			cursor: (key) => persistAsk('cursor', [key]),
 			keepCursor: (key, cursor) => persistTell('keepCursor', [key, cursor]),
 			async forget(key) {
@@ -2356,7 +2482,7 @@ export function createReplica(
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
 		port = null;
-		if (pending || appBound) {
+		if (pending || appBound || cause === 'owner-lost') {
 			// Mark the store retired before closing a port that can call back synchronously.
 			try {
 				return disposeHere(cause);
@@ -2387,12 +2513,14 @@ export function createReplica(
 	 * not answer. Once it does, settle each write left uncertain by its receipt.
 	 */
 	let reconnecting = false;
+	let previousOwner = 0;
 	let accepted = false;
 	function lost() {
 		const reopened = port && opened.get(port)?.reopen?.();
 		if (!reopened) return accepted ? becomeLocal(false) : retired('owner-lost');
 		inner.fence(true);
 		reconnecting = true;
+		previousOwner = next;
 		connect(reopened);
 		abandon(ask, false);
 	}
@@ -2427,6 +2555,7 @@ export function createReplica(
 		if (!port || store.retired) return;
 		if (unanswered >= 3) lost();
 		if (!port) return;
+		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 		unanswered++;
 		owed++;
 		try {
@@ -2434,10 +2563,9 @@ export function createReplica(
 			send(checking ? { t: 'ping', progress: true } : { t: 'ping' });
 		} catch (error) {
 			// A synchronous reply can surface a subscriber error after a successful send.
-			if (!appBound || !unanswered) throw error;
+			if (!unanswered) throw error;
 			return lost();
 		}
-		if (port) beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 	};
 
 	// A tab frozen in the background may have missed a sign-out: it shows nothing it held
@@ -2448,7 +2576,7 @@ export function createReplica(
 			'freeze',
 			() => {
 				frozen = true;
-				if (appBound && port) accepted = false;
+				if (port && !opened.get(port)?.reopen) accepted = false;
 				freezes++;
 				if (grant?.confirm) {
 					suspended = grant;
@@ -2489,13 +2617,18 @@ export function createReplica(
 	const identity = contractIdentity(contracts);
 
 	/** Show another replica's write, once its input validates here. */
-	async function follow(op: string, name: string, raw: unknown, madeSeq: number) {
+	async function follow(
+		{ op, name, raw, after }: Extract<ToReplica, { t: 'write' }>,
+		madeSeq: number,
+	) {
 		const write = byName.get(name);
 		if (!write || store.retired) return;
 		const input = await parse(write.input, raw);
 		if (store.retired) return;
 		followed.add(op);
-		inner.follow(inner.operationFor(op, write, input, raw, 'pending', madeSeq));
+		const operation = inner.operationFor(op, write, input, raw, 'pending', madeSeq);
+		if (after !== undefined) operation.after = after;
+		inner.follow(operation);
 	}
 	/** Followed writes in order, so an outcome never overtakes its write. */
 	let following: Promise<unknown> = Promise.resolve();
@@ -2783,7 +2916,7 @@ export function createReplica(
 						stale--;
 						break;
 					}
-					if (paused || (appBound && frozen)) return;
+					if (paused || (frozen && !binding?.reopen)) return;
 					if (!owed && checking) {
 						dateInvalidations(checking, message.at, message.oldest);
 						checking = 0;
@@ -2854,6 +2987,11 @@ export function createReplica(
 					}
 					if (message.after !== undefined) requestTimes.set(message.frame, message.after);
 					if (message.validated) trust(message.frame);
+					frameOrders.set(message.frame, {
+						at: message.receivedAt,
+						through:
+							message.through === undefined ? null : Math.max(previousOwner, message.through),
+					});
 					feeds.get(message.id)?.push(message.frame);
 					break;
 				case 'end':
@@ -2875,7 +3013,7 @@ export function createReplica(
 				case 'write': {
 					// Dated now: this tab can confirm a removal while the input validates.
 					const madeSeq = inner.sequence();
-					inOrder(() => follow(message.op, message.name, message.raw, madeSeq));
+					inOrder(() => follow(message, madeSeq));
 					break;
 				}
 				case 'outcome':
