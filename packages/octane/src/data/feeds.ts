@@ -346,6 +346,14 @@ function applyChanges(
 	}
 
 	function overtaken(entry: Entry, order = entry.refresh): boolean {
+		// A value pulled during a refresh keeps its order even if the request fails.
+		const failed = entry.failedRefresh;
+		if (
+			failed &&
+			entry.baseSeq >= failed.start &&
+			predatesRefresh(receivedAt, frame, entry, failed)
+		)
+			return true;
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
 		if (older !== undefined) return older;
@@ -356,6 +364,18 @@ function applyChanges(
 		// show the update as stale so a later reader still checks it.
 		return (
 			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
+		);
+	}
+	function canUpdateFallback(
+		entry: Entry,
+		pending: NonNullable<ReturnType<typeof pendingRefresh>>,
+		older: boolean,
+	) {
+		// Another feed may have validated a frame from this attempt first.
+		return (
+			entry.baseSeq !== entry.attempt &&
+			(!older || pending.fallback?.seq !== entry.attempt) &&
+			!overtaken(entry, pending.confirmed)
 		);
 	}
 	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
@@ -387,14 +407,12 @@ function applyChanges(
 					continue;
 				}
 				if (older || uncertain) {
-					// Another feed may have validated a frame from this attempt first.
-					if (older && pending?.fallback?.seq === entry.attempt) continue;
 					// An earlier frame cannot answer a refresh. Keep the last valid
 					// value in case the live request fails after the cursor advances.
 					if (
 						pending &&
 						!pulledDuring(pending.confirmed) &&
-						(uncertain || (entry.baseSeq !== entry.attempt && !overtaken(entry, pending.confirmed)))
+						(uncertain || canUpdateFallback(entry, pending, older))
 					) {
 						const { value } = change;
 						if (uncertain && changes.length > 1) (deferred ??= new Set()).add(entry);
@@ -454,8 +472,7 @@ function applyChanges(
 			if (
 				pending &&
 				(pending.fallback || (older && entry.hasBase)) &&
-				entry.baseSeq !== entry.attempt &&
-				!overtaken(entry, pending.confirmed)
+				canUpdateFallback(entry, pending, older)
 			)
 				edit(entry, entity, id, value, pending);
 		}

@@ -2170,68 +2170,87 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
-	it.each([false, true])(
-		'keeps a stream update received during refresh when an earlier feed validates last (offline %s)',
-		async (offline) => {
-			const count = read({
-				name: 'count',
-				output: schema<number>(Number.isInteger),
-				fresh: Infinity,
-			});
+	it.each(
+		['list', 'put', 'remove'].flatMap((change) =>
+			['success', 'failure', 'late failure'].map((reply) => [change, reply]),
+		),
+	)(
+		'keeps a stream update received during refresh when an earlier feed validates last (%s, %s)',
+		async (change, reply) => {
+			const list = read({ name: 'list', output: Todo.list, fresh: Infinity });
+			const before = { id: 'a', title: 'Before', done: false };
+			const after = { ...before, title: 'After' };
 			const validating = Promise.withResolvers<void>();
 			const updated = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const applied = Promise.withResolvers<void>();
 			const closed = Promise.withResolvers<void>();
-			let live = 2;
+			const offline = reply !== 'success';
+			let live = change === 'remove' ? [] : [before];
 			const held = holdOneReply(async () =>
 				offline ? { ok: false, code: 'offline' } : { ok: true, value: live },
 			);
 			const events = feed({
-				name: 'counts',
-				params: count.output,
+				name: 'rows',
+				params: schema<string>((value) => typeof value === 'string'),
 				covers: [],
 				event: {
 					'~standard': {
-						...count.output['~standard'],
+						...Todo.one['~standard'],
 						async validate(value: unknown) {
-							if (value === 1) {
+							const result = await Todo.one['~standard'].validate(value);
+							if (!result.issues && result.value.title === before.title) {
 								validating.resolve();
-								await updated.promise;
+								await release.promise;
 							}
-							return count.output['~standard'].validate(value);
+							return result;
 						},
 					},
 				},
 				changes(value) {
-					if (value === 3) updated.resolve();
-					else held.release();
-					return { read: count, value };
+					if (value.title === after.title) updated.resolve();
+					else {
+						applied.resolve();
+						if (change === 'put') return { put: Todo, value };
+						if (change === 'remove') return { remove: Todo, id: value.id };
+					}
+					return { read: list, value: [value] };
 				},
 			});
 			const store = createDataStore({
 				transport: held.transport,
 				listen: serverListener(async function* (request) {
-					yield devalue.stringify({ event: devalue.parse(request).params });
+					yield devalue.stringify({
+						event: devalue.parse(request).params === 'first' ? before : after,
+					});
 					await closed.promise;
 				}),
 			});
-			const handle = store.read(count);
-			const stop = listen(store, events, 1).subscribe(() => {});
+			const handle = store.read(list);
+			closers.push(listen(store, events, 'first').subscribe(() => {}));
 			try {
 				await validating.promise;
 				held.hold();
 				const pending = handle.refresh();
 				await held.answered;
-				live = 3;
-				closers.push(listen(store, events, live).subscribe(() => {}));
+				live = [after];
+				closers.push(listen(store, events, 'second').subscribe(() => {}));
+				await updated.promise;
+				if (reply === 'late failure') {
+					held.release();
+					await pending;
+				}
+				release.resolve();
+				await applied.promise;
+				held.release();
 				await pending;
 				expect(handle.getSnapshot()).toMatchObject({
-					value: 3,
+					value: [after],
 					stale: offline,
 					error: offline ? { code: 'offline' } : undefined,
 				});
 			} finally {
-				stop();
-				updated.resolve();
+				release.resolve();
 				held.release();
 				closed.resolve();
 				await store.dispose();
