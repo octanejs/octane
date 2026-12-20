@@ -629,7 +629,7 @@ export function createStrongEffectPolicy({
 		}
 		return {
 			resources: resources === other ? resources : undefined,
-			unreachableCase: left.unreachableCase && right.unreachableCase,
+			unreachableEntry: left.unreachableEntry && right.unreachableEntry,
 			possible: left.possible === right.possible ? left.possible : undefined,
 			afterExit: left.afterExit === right.afterExit ? left.afterExit : undefined,
 			segment: left.segment === right.segment ? left.segment : ++segments,
@@ -664,6 +664,35 @@ export function createStrongEffectPolicy({
 		}
 		if (possible.size) joined.possible = possible;
 		return joined;
+	}
+
+	// Entry facts are for resource coverage only. They do not protect
+	// asynchronous writes or imply that a later iteration will run.
+	function firstIteration(node) {
+		if (node.type === 'DoWhileStatement') return { runs: true };
+		const list = unwrap(node.right);
+		const empty = (value) => value?.type === 'ArrayExpression' && !value.elements.length;
+		if (empty(list)) return { runs: false };
+		if (
+			node.type === 'ForOfStatement' &&
+			list?.type === 'ArrayExpression' &&
+			list.elements.some((item) => item?.type !== 'SpreadElement')
+		)
+			return { runs: true };
+		let test = node.test;
+		let truthy = true;
+		if (list?.type === 'ConditionalExpression') {
+			const yes = empty(list.consequent);
+			const no = empty(list.alternate);
+			if (yes && no) return { runs: false };
+			if (yes || no) {
+				test = list.test;
+				truthy = no;
+			}
+		}
+		const value = staticValue(test, 0, true);
+		if (value !== UNKNOWN && Boolean(value) !== truthy) return { runs: false };
+		return { test, truthy };
 	}
 
 	function containsAwait(node) {
@@ -1053,7 +1082,7 @@ export function createStrongEffectPolicy({
 		flow = {
 			segment: ++segments,
 			resources: flow.resources,
-			unreachableCase: flow.unreachableCase,
+			unreachableEntry: flow.unreachableEntry,
 			possible: flow.possible,
 			controllers: expression == null ? null : requestControllers(expression),
 		};
@@ -1275,6 +1304,8 @@ export function createStrongEffectPolicy({
 		if (--budget.remaining < 0) return true;
 		let missedReturn = false;
 		let breaks;
+		let loop;
+		let testing = false;
 		function canSkip(operation, path) {
 			return optionalChainCanSkip(operation, (target) => {
 				const node = unwrap(target);
@@ -1324,9 +1355,12 @@ export function createStrongEffectPolicy({
 			const right = arm(no, false);
 			return left === undefined ? right : right === undefined ? left : path;
 		}
-		function walk(node, path) {
+		function walk(node, path, labels) {
 			node = unwrap(node);
 			if (path === undefined || !node || FUNCTIONS.has(node.type)) return path;
+			// A previous handle's release cannot dispose of this acquisition.
+			if (cleanup === resources.setup && !testing && node.end <= acquisition.node.start)
+				return path;
 			if (Array.isArray(node)) {
 				for (const child of node) {
 					path = walk(child, path);
@@ -1337,6 +1371,37 @@ export function createStrongEffectPolicy({
 			switch (node.type) {
 				case 'BlockStatement':
 					return walk(node.body, path);
+				case 'LabeledStatement':
+					(labels ??= []).push(node.label.name);
+					return walk(node.body, path, labels);
+				case 'ForStatement':
+				case 'ForInStatement':
+				case 'ForOfStatement':
+				case 'WhileStatement':
+				case 'DoWhileStatement': {
+					// For immediate disposal, follow the iteration that acquired
+					// the resource. A continue skips the rest of that iteration.
+					if (cleanup !== resources.setup) break;
+					const inside =
+						node.body.start <= acquisition.node.start && acquisition.node.end <= node.body.end;
+					if (!inside && !loop) break;
+					const outer = breaks;
+					const runs = inside || firstIteration(node).runs;
+					if (runs === false) return path;
+					breaks = runs ? [] : [path];
+					loop = { labels, breaks, continues: [], outer: loop };
+					const normal = walk(node.body, path);
+					if (normal !== undefined) loop.continues.push(normal);
+					const next = loop.continues.length > 1 ? path : loop.continues[0];
+					testing = true;
+					const tested = walk(node.test, walk(node.update, next));
+					testing = false;
+					if (tested !== undefined) breaks.push(tested);
+					const result = breaks.length > 1 ? path : breaks[0];
+					breaks = outer;
+					loop = loop.outer;
+					return result;
+				}
 				case 'SwitchStatement': {
 					path = walk(node.discriminant, path);
 					if (path === undefined) return path;
@@ -1365,9 +1430,20 @@ export function createStrongEffectPolicy({
 					return next;
 				}
 				case 'BreakStatement':
-					if (!breaks || node.label) return path;
-					breaks.push(path);
+				case 'ContinueStatement': {
+					let target = loop;
+					if (node.label)
+						while (target && !target.labels?.includes(node.label.name)) target = target.outer;
+					const exits =
+						node.type === 'ContinueStatement'
+							? target?.continues
+							: node.label
+								? target?.breaks
+								: breaks;
+					if (!exits) return path;
+					exits.push(path);
 					return undefined;
+				}
 				case 'SequenceExpression':
 				case 'TemplateLiteral':
 					return walk(node.expressions, path);
@@ -1450,7 +1526,7 @@ export function createStrongEffectPolicy({
 	// (or accepted disjunction) can constrain the remaining operand once
 	// the acquisition tells us which side of the other test we took.
 	function acquisitionPath(live) {
-		let exit = exitGuards();
+		let exit = withGuards(exitGuards(), live.remaining);
 		let known = withGuards(exit, live.guards);
 		function refine(path, end) {
 			for (let g = path; g && g !== end; g = g.next) {
@@ -1668,7 +1744,7 @@ export function createStrongEffectPolicy({
 
 	// Persistent tails let branches share the resources acquired before the split.
 	function trackResource(record, acquisition) {
-		if (flow.unreachableCase) return;
+		if (flow.unreachableEntry) return;
 		const index = record.acquisitions.push(acquisition);
 		if (flow.resources === null) return;
 		const resource = { acquisition, index, previous: flow.resources, guards };
@@ -2275,8 +2351,43 @@ export function createStrongEffectPolicy({
 		},
 		joinFlow,
 		joinBranches,
+		joinLoop(target, node) {
+			const { before } = target;
+			let body = flow;
+			// Skipping the loop cannot undo an early return after an inner
+			// acquisition. Keep those exits specific to resources from the body.
+			if (
+				body.possible &&
+				body.possible !== before.possible &&
+				body.afterExit &&
+				body.afterExit !== before.afterExit
+			) {
+				const possible = new Set();
+				// A jump carrying the same obligation already covers the wider
+				// path. Cloning it at each nested loop would multiply checks.
+				for (const r of body.possible) {
+					const carries = (exit) => exit.possible?.has(r);
+					let shared = carries(before);
+					for (let t = target; t && !shared; t = t.next)
+						shared = t.breaks.some(carries) || t.continues.some(carries);
+					possible.add(
+						shared
+							? r
+							: { ...r, remaining: withGuards(r.remaining, body.afterExit, before.afterExit) },
+					);
+				}
+				body = { ...body, possible };
+			}
+			const joined = joinBranches(before, body);
+			// A non-empty literal array guarantees a for-of iteration. In
+			// particular, a jump to an outer label skipped this normal exit.
+			if (body.afterExit && node.type === 'ForOfStatement' && firstIteration(node).runs)
+				return { ...joined, afterExit: body.afterExit };
+			return joined;
+		},
 		switchEntries,
-		breakFlow() {
+		jumpFlow() {
+			if (!guards) return flow;
 			return { ...flow, afterExit: withGuards(flow.afterExit, guards) };
 		},
 		leaveSwitch(before, joined, node, exits) {
@@ -2324,12 +2435,23 @@ export function createStrongEffectPolicy({
 			if (cases) {
 				guards = casePath(guards, cases);
 				flow = { ...flow, afterExit: casePath(flow.afterExit, cases) };
-			} else flow = { ...flow, unreachableCase: true, resources: null, possible: undefined };
+			} else flow = { ...flow, unreachableEntry: true, resources: null, possible: undefined };
 			return cases;
 		},
 		// A loop body that yields may start after its previous iteration's yield.
-		enterLoopBody(body) {
-			if (containsAwait(body)) continue_(null);
+		enterLoopBody(node) {
+			const postTest = node.type === 'DoWhileStatement';
+			if (containsAwait(node.body) || containsAwait(postTest ? node.test : node.update))
+				continue_(null);
+			const { runs, test, truthy } = firstIteration(node);
+			if (runs === false) {
+				flow = { ...flow, unreachableEntry: true, resources: null, possible: undefined };
+				return;
+			}
+			let afterExit = flow.afterExit;
+			for (const token of guardTokens(test, truthy, null) ?? [])
+				afterExit = { token, next: afterExit };
+			if (afterExit !== flow.afterExit) flow = { ...flow, afterExit };
 		},
 		saveGuards() {
 			return guards;

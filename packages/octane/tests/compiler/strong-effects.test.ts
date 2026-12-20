@@ -2869,6 +2869,119 @@ export function useTicker(tick, enabled, other) {
 		expect(errors(wrong)).toEqual([LEAK]);
 	});
 
+	const loopTicker = (loop: string, exit: string) =>
+		component(`const { mode, enabled, tick } = props;
+    useEffect(() => { let id;
+      ${loop}
+      ${exit}
+    });`);
+	const continuing = `switch (mode) { case 1: ${start} continue; }`;
+
+	it.each([
+		`do { ${continuing} } while (false);`,
+		`while (enabled && !id) { ${continuing} break; }`,
+		`for (let i = 0; i < 1; i++) { ${continuing} }`,
+		`for (const item of [1]) { ${continuing} }`,
+		`for (const key in { a: 1 }) { ${continuing} }`,
+		`for (const item of [1]) { do { ${continuing} } while (false); }`,
+		`outer: do { for (const item of [1]) {
+       switch (mode) { case 1: ${start} continue outer; }
+     } } while (false);`,
+	])('retains resources across a switch continue: %s', (loop) => {
+		accepts(loopTicker(loop, `if (mode === 1) return () => { ${stop} };`));
+		accepts(loopTicker(loop, `return () => { if (id != null) ${stop} };`));
+		const wrong = loopTicker(loop, `return () => { if (mode !== 1) ${stop} };`);
+		rejects(wrong, LEAK);
+		expect(errors(wrong)).toEqual([LEAK]);
+	});
+
+	it.each([
+		`while (false) { ${continuing} }`,
+		`for (; false;) { ${continuing} }`,
+		`for (const item of []) { ${continuing} }`,
+		`for (const item of enabled ? [1] : []) { ${continuing} }`,
+		`while (enabled && !id) { ${continuing} break; }`,
+		`for (let i = 0; i < 1; i++, clearInterval(id)) { ${continuing} }`,
+	])('allows skipped iterations and disposal in the loop update: %s', (loop) => {
+		accepts(loopTicker(loop, `return () => { if (enabled) ${stop} };`));
+	});
+
+	it.each([
+		[`if (enabled) continue; ${stop}`, 'enabled'],
+		[`if (enabled) { ${stop} continue; }`, '!enabled'],
+	])('counts an immediate release only on paths that reach it: %s', (body, live) => {
+		const loop = `do { switch (mode) { case 1: ${start} ${body} } } while (false);`;
+		accepts(loopTicker(loop, `return () => { if (${live}) ${stop} };`));
+		const wrong = loopTicker(loop, `return () => { if (!(${live})) ${stop} };`);
+		rejects(wrong, LEAK);
+		expect(errors(wrong)).toEqual([LEAK]);
+	});
+
+	it('does not credit a previous release or one skipped by a labeled continue', () => {
+		const loop = `${stop}
+      outer: inner: for (let i = 0; i < 1; i++) {
+        switch (mode) { case 1: ${start} continue outer; }
+        ${stop}
+      }`;
+		const source = loopTicker(loop, `return () => { if (enabled) ${stop} };`);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it('retains an early cleanup after a nested loop and a jump past the inner loop', () => {
+		accepts(
+			loopTicker(
+				`for (let i = 0; i < 1; i++) {
+        do { ${continuing} } while (false);
+        if (id) return () => { ${stop} };
+      }`,
+				'',
+			),
+		);
+		const loop = `outer: for (let i = 0; i < 1; i++) {
+        ${start}
+        for (const item of [1]) { switch (mode) { case 1: continue outer; } }
+        ${stop}
+      }`;
+		accepts(loopTicker(loop, `return () => { if (mode === 1) ${stop} };`));
+		rejects(loopTicker(loop, `return () => { if (mode !== 1) ${stop} };`), LEAK);
+	});
+
+	it.each([
+		`for (const item of [1]) { ${stop} continue outer; }`,
+		`while (false) { continue outer; } ${stop} continue outer;`,
+	])('checks reachable inner iterations for immediate disposal: %s', (body) => {
+		const loop = `outer: for (const item of [1]) { switch (mode) { case 1: ${start} ${body} } }`;
+		const exit = `return () => { if (enabled) ${stop} };`;
+		accepts(loopTicker(loop, exit));
+		rejects(loopTicker(loop.replace(stop, ''), exit), LEAK);
+	});
+
+	it('preserves guards and obligations established before entering a loop', () => {
+		const loop = `${start} switch (mode) { case 1: return () => { ${stop} }; }
+      while (enabled) { break; }`;
+		accepts(loopTicker(loop, `return () => { if (mode !== 1) ${stop} };`));
+		rejects(loopTicker(loop, `return () => { if (enabled) ${stop} };`), LEAK);
+	});
+
+	it('reports the continued listener without blaming the independently released timer', () => {
+		const source = loopTicker(
+			`${start} do {
+        switch (mode) { case 1: window.addEventListener('resize', tick); continue; }
+      } while (false);`,
+			`return () => { ${stop} if (enabled) window.removeEventListener('resize', tick); };`,
+		);
+		for (const mode of ['client', 'server'] as const)
+			expect(() => compile(source, '/src/ticker.tsrx', { strong: true, mode })).toThrow(LEAK);
+		expect(() => slotHooks(source, '/src/ticker.ts', { strong: true })).toThrow(LEAK);
+		const { diagnostics } = compileToVolarMappings(source, '/src/ticker.tsrx', { strong: true });
+		const lines = source.split('\n');
+		const index = lines.findIndex((line) => line.includes('window.addEventListener'));
+		expect(diagnostics.filter((item) => item.code === LEAK)).toMatchObject([
+			{ start: { line: index + 1, column: lines[index].indexOf('window.addEventListener') } },
+		]);
+	});
+
 	it('ignores unreachable duplicate breaks but keeps reachable fallthrough', () => {
 		const source = component(`const { mode, enabled, tick } = props;
     useEffect(() => { const id = setInterval(tick, 1);
