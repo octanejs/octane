@@ -1261,7 +1261,7 @@ export function discardHeldRoot(owner: RootRenderOwner): void {
 // appending remaining child/list continuations to SLICE_UNWIND in DFS pre-order.
 // Reversing SLICE_UNWIND onto a LIFO work stack preserves exact DFS pre-order
 // across slices. No live DOM, committed hook cells, effects, or refs publish
-// until the final slice finishes (#2043). Any urgent or superseding update for
+// until the final slice finishes (#2043). An overlapping or superseding update for
 // the same root preempts the paused slice by rolling back its RootRenderTransaction
 // and re-queueing its origins and transition falls.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1430,75 +1430,94 @@ function logTouchesSubtree(log: any[] | null, root: Block, subtree: Block): bool
 				break;
 			default:
 				// Conservatively reject JOURNAL_EVENT_OWNER or any unattributed journal
-				// entry that could touch the bailed subtree.
+				// entry that could touch the urgent subtree.
 				return true;
 		}
 	}
 	return false;
 }
 
-function workTouchesSubtree(work: SliceTask[], root: Block, subtree: Block): boolean {
+const enum SliceOverlap {
+	None,
+	UnvisitedRow,
+	Conflict,
+}
+
+function sliceWorkOverlap(
+	work: SliceTask[],
+	root: Block,
+	subtree: Block,
+	overlap = SliceOverlap.None,
+): SliceOverlap {
 	for (let i = 0; i < work.length; i++) {
 		const item = work[i];
 		if (typeof item === 'number') continue;
 		if (typeof item === 'function') {
 			const target = SLICE_TASK_TARGETS?.get(item);
-			if (target === undefined) return true;
+			if (target === undefined) return SliceOverlap.Conflict;
 			if (Array.isArray(target)) {
-				if (workTouchesSubtree(target, root, subtree)) return true;
+				overlap = sliceWorkOverlap(target, root, subtree, overlap);
+				if (overlap === SliceOverlap.Conflict) return overlap;
 			} else if ('__kind' in target) {
 				if (target.__kind === 'forRange') {
-					if (blockInSubtree(target.owner, root)) return true;
+					if (blockInSubtree(target.owner, root)) return SliceOverlap.Conflict;
 					const row = findRowInForSlot(root, subtree, target.slot);
-					if (row !== null && row.itemIndex >= target.from) return true;
+					if (row !== null && row.itemIndex >= target.from) {
+						if (row !== root || overlap !== SliceOverlap.None) return SliceOverlap.Conflict;
+						overlap = SliceOverlap.UnvisitedRow;
+					}
 				} else if (target.__kind === 'forBlockSlot') {
-					if (findRowInForSlot(root, subtree, target) !== null) return true;
+					if (findRowInForSlot(root, subtree, target) !== null) return SliceOverlap.Conflict;
 				}
 			} else if (blockOverlaps(target as Block, root)) {
-				return true;
+				return SliceOverlap.Conflict;
 			}
 		} else if (blockOverlaps(item as Block, root)) {
-			return true;
+			return SliceOverlap.Conflict;
 		}
 	}
-	return false;
+	return overlap;
 }
 
-function findBailedDescendant(paused: PausedTransition, urgentRoot: Block): Block | null {
-	const bailedBlocks = paused.bailedBlocks;
+function findUntouchedDescendant(
+	paused: PausedTransition,
+	urgentRoot: Block,
+	allowUnvisited: boolean,
+): Block | null {
 	const subtree = paused.subtreeRoot;
-	if (
-		bailedBlocks === null ||
-		bailedBlocks.size === 0 ||
-		paused.contextMutated ||
-		!blockIsAncestorOf(subtree, urgentRoot)
-	)
-		return null;
+	if (paused.contextMutated || !blockIsAncestorOf(subtree, urgentRoot)) return null;
 	let bailed: Block | null = null;
+	let row: Block | null = null;
 	for (let p: Block | null = urgentRoot; p !== null && p !== subtree; p = p.parentBlock) {
-		if (bailedBlocks.has(p)) bailed = p;
+		if (paused.bailedBlocks?.has(p)) bailed = p;
+		if (allowUnvisited && p.forSlot && p !== urgentRoot) row = p;
 	}
-	if (bailed === null || bailed.disposed) return null;
+	// A prefix continuation hasn't read the remaining keys or written their
+	// rows yet. It will reconcile those rows from the latest committed state,
+	// even if the suffix turns out to move or replace the edited row.
+	const untouched = bailed ?? row;
+	if (untouched === null || untouched.disposed) return null;
+	const expected = bailed === null ? SliceOverlap.UnvisitedRow : SliceOverlap.None;
+	if (sliceWorkOverlap(paused.work, untouched, subtree) !== expected) return null;
 	const tx = paused.transaction;
 	if (tx.retired !== null && tx.retired.size !== 0) {
 		for (const retired of tx.retired) {
-			if (blockOverlaps(retired, bailed)) return null;
+			if (blockOverlaps(retired, untouched)) return null;
 		}
 	}
-	if (logTouchesSubtree(tx.log, bailed, subtree)) return null;
-	if (workTouchesSubtree(paused.work, bailed, subtree)) return null;
-	return bailed;
+	if (logTouchesSubtree(tx.log, untouched, subtree)) return null;
+	return untouched;
 }
 
 function isSafeArmedBlock(
 	other: Block,
 	urgentRoot: Block,
 	subtree: Block,
-	bailed: Block | null,
+	untouched: Block | null,
 ): boolean {
 	return (
 		!blockOverlaps(urgentRoot, other) ||
-		(bailed !== null && blockInSubtree(other, subtree) && blockIsAncestorOf(other, bailed))
+		(untouched !== null && blockInSubtree(other, subtree) && blockIsAncestorOf(other, untouched))
 	);
 }
 
@@ -1535,10 +1554,10 @@ function canBypassPausedEntry(
 				: visibilityOwner.block;
 	if (urgentRoot === null) return false;
 	const subtree = paused.subtreeRoot;
-	let bailed: Block | null = null;
+	let untouched: Block | null = null;
 	if (blockOverlaps(urgentRoot, subtree)) {
-		bailed = findBailedDescendant(paused, urgentRoot);
-		if (bailed === null) return false;
+		untouched = findUntouchedDescendant(paused, urgentRoot, visibilityOwner === null);
+		if (untouched === null) return false;
 	}
 	if (paused.deferredSameRoot !== null) {
 		for (let k = 0; k < paused.deferredSameRoot.length; k++) {
@@ -1550,17 +1569,17 @@ function canBypassPausedEntry(
 		if (
 			batch.hook !== null &&
 			batch.hook.tentative &&
-			!isSafeArmedBlock(batch.hook.block, urgentRoot, subtree, bailed)
+			!isSafeArmedBlock(batch.hook.block, urgentRoot, subtree, untouched)
 		)
 			return false;
 		if (batch.hooks !== null) {
 			for (const hook of batch.hooks) {
-				if (hook.tentative && !isSafeArmedBlock(hook.block, urgentRoot, subtree, bailed))
+				if (hook.tentative && !isSafeArmedBlock(hook.block, urgentRoot, subtree, untouched))
 					return false;
 			}
 		}
 		for (let j = 0; j < batch.blocks.length; j++) {
-			if (!isSafeArmedBlock(batch.blocks[j], urgentRoot, subtree, bailed)) return false;
+			if (!isSafeArmedBlock(batch.blocks[j], urgentRoot, subtree, untouched)) return false;
 		}
 	}
 	for (let k = 0; k < TRANSITION_QUEUE.length; k++) {
@@ -1570,10 +1589,10 @@ function canBypassPausedEntry(
 		FLUSHED_TRANSITION_BATCHES.length !== 0 &&
 		(hasQueuedTransitionCells(block) ||
 			(urgentRoot !== block && hasQueuedTransitionCells(urgentRoot)) ||
-			(bailed !== null &&
-				bailed !== block &&
-				bailed !== urgentRoot &&
-				hasQueuedTransitionCells(bailed)))
+			(untouched !== null &&
+				untouched !== block &&
+				untouched !== urgentRoot &&
+				hasQueuedTransitionCells(untouched)))
 	)
 		return false;
 	return true;
