@@ -404,16 +404,20 @@ interface Span {
 	readonly rows: Map<string, unknown>;
 	/**
 	 * For a view with relations, the related records its load's rows pointed at, by `name\nid`,
-	 * with false for a join missing from an explicit refresh. A row pointing elsewhere has changed since.
+	 * with false for a join missing from the reply. A row pointing elsewhere has changed since.
 	 */
 	readonly asked: ReadonlyMap<string, boolean>;
+	/** A bundled window was requested when its write went out, before the reply arrived. */
+	readonly write: WriteOrder | undefined;
 }
 
 interface StoredRecord {
 	readonly value: unknown;
 	/** Owner request start, write dispatch, or feed arrival order. */
-	readonly origin: number | Change | ((entry: Entry) => boolean) | undefined;
-	/** Store sequence of the load or write that produced the value. */
+	origin: number | WriteOrder | ((entry: Entry) => boolean) | undefined;
+	/** Local order of the newest source that saw the record present. */
+	seen: number;
+	/** Store sequence when the load started or the write settled. */
 	readonly seq: number;
 	/** The last change a write or a feed made to the record, kept when a load brings a newer copy. */
 	readonly change: Change | undefined;
@@ -423,9 +427,12 @@ interface StoredRecord {
  * When this store confirmed a change to a record, or its removal: its sequence then, and the
  * time, which orders other tabs' values.
  */
-interface Change {
+interface Change extends WriteOrder {
 	readonly seq: number;
 	readonly at: number;
+}
+
+interface WriteOrder {
 	/** A write dispatched after a refresh may safely supersede the record it read. */
 	readonly madeSeq?: number;
 	readonly after?: number | undefined;
@@ -519,7 +526,7 @@ export interface Operation {
 	status: 'pending' | 'uncertain' | 'confirmed';
 	/** Store sequence when the write was made here, then when it was sent, or announced by another tab. */
 	madeSeq: number;
-	/** The last owner request start before a peer write was sent. Older owners supply no proof. */
+	/** Owner order of the write's dispatch, when available. */
 	after?: number;
 	/** At confirmation a refreshed read already held a newer copy. */
 	overtaken?: boolean;
@@ -1001,17 +1008,26 @@ export function createStore(
 	/** An empty join hides older copies only in this window. Later edits still reach it. */
 	function relatedRecord(entry: Entry, entity: Entity<any>, id: string): unknown {
 		const record = records.get(entity.name)?.get(id);
-		if (record && entry.span!.asked.get(recordKey(entity, id)) === false) {
-			const { origin } = record;
-			if (typeof origin === 'object' && predatesRefresh(origin, confirmedRefresh(entry)))
-				return undefined;
-			if (typeof origin === 'number' && entry.requestedAt !== undefined) {
-				if (origin <= entry.requestedAt) return undefined;
-			} else if (record.seq <= entry.baseSeq || (typeof origin === 'function' && origin(entry))) {
-				return undefined;
-			}
-		}
-		return record?.value;
+		const span = entry.span!;
+		if (!record || span.asked.get(recordKey(entity, id)) !== false) return record?.value;
+		if (typeof record.origin === 'function' && record.origin(entry)) return undefined;
+		const start =
+			span.write?.madeSeq ?? Math.max(entry.baseSeq, confirmedRefresh(entry)?.start ?? 0);
+		const order = recordOrder(record, start, span.write?.after ?? entry.requestedAt);
+		// A peer's announcement can carry the order of the last read before its write.
+		const later = order > 0 || (order === 0 && typeof record.origin === 'object' && !span.write);
+		return later ? record.value : undefined;
+	}
+
+	function ownerOrder(origin: StoredRecord['origin']) {
+		if (typeof origin === 'object') return origin.after;
+		return typeof origin === 'number' ? origin : undefined;
+	}
+
+	/** Replicas can join a request that started before their own local load. */
+	function recordOrder(record: StoredRecord, start: number, at?: number) {
+		const date = ownerOrder(record.origin);
+		return date !== undefined && at !== undefined ? date - at : record.seen - start;
 	}
 
 	/** A record as `entry` shows it: the shared copy with every outstanding edit applied. */
@@ -1132,16 +1148,32 @@ export function createStore(
 		created = false,
 		write?: Operation,
 		origin?: StoredRecord['origin'],
-	): void {
+	): unknown {
 		let table = records.get(entity.name);
 		if (!table) records.set(entity.name, (table = new Map()));
 		const id = entity.id(value);
 		const old = table.get(id);
-		if (old && old.seq > seq) return;
+		if (!source && old && old.seq > seq) return value;
 		const change = source
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
-		table.set(id, { value, seq, change, origin: write ? change : origin });
+		if (write) origin = change;
+		let seen = typeof origin === 'object' ? (origin.madeSeq ?? seq) : seq;
+		// Settlement and observation can arrive in opposite orders. An identical
+		// copy retains its newest observation, even before a joined window arrives.
+		if (old && recordOrder(old, seen, ownerOrder(origin)) > 0) {
+			const same = sameRow(old.value, value) || sameWireValue(old.value, value);
+			if (same || joining.has(recordKey(entity, id))) {
+				if (!same) {
+					// Only the server can order an edit against a concurrent read.
+					if (typeof origin === 'object') reach(entity.name, id, reload);
+					value = old.value;
+				}
+				origin = old.origin;
+				seen = old.seen;
+			}
+		}
+		table.set(id, { value, seq, change, origin, seen });
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
 		const moved = old !== undefined || created;
@@ -1155,6 +1187,7 @@ export function createStore(
 				reload.add(entry);
 			}
 		}
+		return value;
 	}
 
 	/** Delete a record from the shared table and from every view's index. */
@@ -1169,11 +1202,11 @@ export function createStore(
 	 * Have the next commit reach every read that can show a record: its holders, its entity's
 	 * views, and the views with a row that points at it.
 	 */
-	function reach(name: string, id: string): void {
+	function reach(name: string, id: string, reads = reached): void {
 		const key = `${name}\n${id}`;
-		for (const entry of selectors(key)) reached.add(entry);
-		for (const entry of selectors(key, joining)) reached.add(entry);
-		for (const entry of viewEntries(name)) reached.add(entry);
+		for (const entry of selectors(key)) reads.add(entry);
+		for (const entry of selectors(key, joining)) reads.add(entry);
+		for (const entry of viewEntries(name)) reads.add(entry);
 	}
 
 	/** Save again the views holding a row that points at a record whose confirmed copy changed. */
@@ -1640,7 +1673,7 @@ export function createStore(
 	 * `reload` collects views that a change to shared records left unable to place their rows.
 	 * `predates` says whether `value` was read before a change to the record `key` names, and so
 	 * may lack it. Returns whether such a record was kept where `value` has another or none.
-	 * A refresh needs a retry only if the record might predate its call.
+	 * A retry means the request and a concurrent change cannot be ordered.
 	 */
 	function adopt(
 		entry: Entry,
@@ -1652,9 +1685,12 @@ export function createStore(
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
 		order?: number | ((entry: Entry) => boolean),
-		frame?: (entry: Entry) => boolean,
-	): boolean {
+		origin: StoredRecord['origin'] = typeof order === 'number' ? order : undefined,
+	): boolean | 'retry' {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
+		const write = typeof origin === 'object' ? origin : undefined;
+		const seen = write?.madeSeq ?? startedSeq;
+		const at = ownerOrder(origin);
 		const later = reload ?? new Set();
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && startedSeq === entry.attempt;
@@ -1669,8 +1705,11 @@ export function createStore(
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
+			// Joining an older request can give its rows a later local sequence.
+			const laterOwnerRead =
+				typeof held?.origin === 'number' && typeof origin === 'number' && held.origin < origin;
 			const laterCopy =
-				(held && refreshing && held.seq > startedSeq) ||
+				(held && held.seq > startedSeq && !(laterOwnerRead && joining.has(key))) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			if (!laterCopy && (!change || !predates(change, key))) {
 				let seq = startedSeq;
@@ -1680,21 +1719,28 @@ export function createStore(
 					for (const selector of selectors(key))
 						if (newer(selector)) seq = Math.min(seq, selector.baseSeq);
 				}
-				putRecord(
-					entity,
-					record,
-					seq,
-					entry,
-					later,
-					false,
-					undefined,
-					typeof order === 'number' ? order : frame,
-				);
+				const shared = putRecord(entity, record, seq, entry, later, false, undefined, origin);
+				if (shared !== record) {
+					kept = true;
+					return shared;
+				}
 			} else if (!held) omitted = true;
-			else if (!sameWireValue(held.value, record)) {
+			else if (!sameRow(held.value, record) && !sameWireValue(held.value, record)) {
 				kept = true;
 				if (uncertain(held)) retry = true;
+				// A write settled while this read ran. Its dispatch cannot order
+				// conflicting values for a join the read would have restored.
+				if (!write && typeof held.origin === 'object' && recordOrder(held, seen, at) < 0) {
+					for (const window of selectors(key, joining))
+						if (window.span!.asked.get(key) === false) retry = true;
+				}
 				return held.value;
+			} else if (recordOrder(held, seen, at) < 0) {
+				// A later read confirmed the settled value. Its joins may now show it.
+				held.origin = origin;
+				held.seen = seen;
+				reach(entity.name, id);
+				saveJoined(entity.name, id);
 			}
 			return record;
 		};
@@ -1716,7 +1762,7 @@ export function createStore(
 						if (row[key] != null) {
 							const related = recordKey(entity, row[key]);
 							if (row[name] !== undefined || !keys.has(related))
-								keys.set(related, !refreshing || row[name] !== undefined);
+								keys.set(related, row[name] !== undefined);
 						}
 						if (row[name] !== undefined) put(entity, row[name]);
 					}
@@ -1735,6 +1781,7 @@ export function createStore(
 				more: false,
 				rows: new Map(),
 				asked,
+				write,
 			};
 			const loaded = new Set<string>();
 			for (const row of rows) {
@@ -1805,7 +1852,7 @@ export function createStore(
 			}, entry.read.expire - age);
 		}
 		collect();
-		return refreshing ? retry || omitted : kept;
+		return retry ? 'retry' : refreshing ? omitted : kept;
 	}
 
 	function invalidateSeeds(tags: Iterable<string>): void {
@@ -1951,6 +1998,7 @@ export function createStore(
 					more: false,
 					rows: new Map(),
 					asked: entry.span.asked,
+					write: undefined,
 				};
 				index(entry);
 			}
@@ -2177,9 +2225,10 @@ export function createStore(
 					);
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
-					if (refresh && kept) {
+					if (kept === 'retry' || (refresh && kept)) {
 						// This also checks any missing rows; the view need not schedule another load.
 						if (entry.span) entry.span.reloaded = true;
+						if (!refresh) return invalidateEntry(entry, undefined, true);
 						return void invalidateEntry(entry);
 					}
 					entry.requestedAt = requestedAt;
@@ -2552,7 +2601,7 @@ export function createStore(
 			local = true;
 		}
 		const refreshed = new Set<Entry>();
-		const pending: Promise<() => Entry | undefined>[] = [];
+		const pending: Promise<(rechecks: Set<Entry>) => Entry | undefined>[] = [];
 		for (const item of reply?.refreshed ?? []) {
 			const entry = wireEntry(entryKey(item.name, item.input));
 			if (!entry) continue;
@@ -2589,7 +2638,7 @@ export function createStore(
 				Promise.resolve()
 					.then(() => (ownerValidated(reply) ? item.value : parse(entry.read.output, item.value)))
 					.then(
-						(value) => () => {
+						(value) => (rechecks: Set<Entry>) => {
 							if (!current()) return undefined;
 							if (overtaken) {
 								// The feed can echo this write before its reply arrives.
@@ -2607,15 +2656,16 @@ export function createStore(
 								value,
 								startedSeq,
 								0,
-								undefined,
+								rechecks,
 								undefined,
 								undefined,
 								older,
 								newer,
+								{ madeSeq: operation.madeSeq, after: operation.after },
 							);
 							save(entry);
 							// A write whose own tags reach the read may have changed those records too.
-							if (kept && affects(entry, own)) {
+							if (kept && !rechecks.has(entry) && affects(entry, own)) {
 								if (entry.span) entry.span.omitted = true;
 								else invalidateEntry(entry);
 							}
@@ -2631,7 +2681,9 @@ export function createStore(
 		// One reply is one server transaction: adopt every value, then notify.
 		if (pending.length > 0) {
 			void Promise.all(pending).then((commits) => {
-				const adopted = commits.map((adopt) => adopt());
+				const rechecks = new Set<Entry>();
+				const adopted = commits.map((adopt) => adopt(rechecks));
+				reloadAll(rechecks, reply && requestTimes.get(reply));
 				commitReached(adopted.filter((entry): entry is Entry => entry !== undefined));
 			});
 		}
@@ -2831,7 +2883,7 @@ export function createStore(
 
 		let dispatchedAt = 0;
 		const deliver = () => {
-			dispatchedAt = operation.madeSeq = sequence;
+			dispatchedAt = operation.madeSeq = ++sequence;
 			const own = tagsFor(write.invalidates, operation.input);
 			const tags = writeTags(write, own);
 			const refresh: { name: string; input: unknown }[] = [];
