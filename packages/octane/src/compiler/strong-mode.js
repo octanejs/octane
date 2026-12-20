@@ -5272,6 +5272,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			currentEffect,
 			functions,
 			callback.kind === 'callback-choice' && callback.complete && callback.value !== TRUTHY_VALUE,
+			argument,
 		);
 		if (callback.kind === 'callback-choice' && !callback.complete) {
 			effectPolicy.cleanup(currentEffect, null);

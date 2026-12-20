@@ -150,6 +150,7 @@ export function createStrongEffectPolicy({
 	// Arguments of the local calls being visited, so a signal passed to a helper
 	// parameter still identifies its AbortController.
 	let frames = null;
+	let cleanupSites = null;
 	let parameterLists = null;
 	const scans = new WeakMap();
 	const activeScans = new Set();
@@ -411,6 +412,17 @@ export function createStrongEffectPolicy({
 			visit(ast);
 		}
 		const region = varRegions.get(info.decl);
+		// A closure reads an outer var when invoked. Use the setup exit or
+		// helper call in the owning function, regardless of declaration order.
+		// Reads that copied a value in that same function keep their own site.
+		if (cleanupSites && functionScopeOf(nodeScopes.get(reference)) !== binding.scope) {
+			for (let site = cleanupSites; site; site = site.next) {
+				if (functionScopeOf(nodeScopes.get(site.node)) === binding.scope) {
+					reference = site.node;
+					break;
+				}
+			}
+		}
 		return region !== undefined && reference.start >= region[0] && reference.end <= region[1];
 	}
 
@@ -984,7 +996,7 @@ export function createStrongEffectPolicy({
 
 	// Follow only paths still holding this resource. Undefined means none
 	// continue. If both arms continue, retain just their common entry guards.
-	function covers(acquisition, cleanup, record, resources, entry, budget) {
+	function covers(acquisition, cleanup, record, resources, entry, site, budget) {
 		if (!released(acquisition, cleanup, record)) return false;
 		if (!cleanup.body) return true;
 		// Shared helpers can form a diamond at every call. Bound replays for
@@ -1112,7 +1124,9 @@ export function createStrongEffectPolicy({
 					if (path === undefined) return path;
 					const child = cleanup.calls?.get(node);
 					if (child)
-						return covers(acquisition, child, record, resources, path, budget) ? undefined : path;
+						return covers(acquisition, child, record, resources, path, node, budget)
+							? undefined
+							: path;
 					break;
 				}
 			}
@@ -1121,9 +1135,11 @@ export function createStrongEffectPolicy({
 		}
 		const enclosingFrames = frames;
 		frames = cleanup.frames;
+		cleanupSites = { node: site, next: cleanupSites };
 		try {
 			return walk(cleanup.body, entry) === undefined && !missedReturn;
 		} finally {
+			cleanupSites = cleanupSites.next;
 			frames = enclosingFrames;
 		}
 	}
@@ -1132,12 +1148,12 @@ export function createStrongEffectPolicy({
 	// A resource already live on entry to a return needs that particular cleanup.
 	function cleanupOf(record) {
 		const result = emptyCleanup();
-		for (const { fn, outer, resources, guards } of record.cleanups) {
+		for (const { fn, outer, resources, guards, site } of record.cleanups) {
 			const cleanup = scan(fn, null, outer);
 			mergeCleanup(result, cleanup);
 			if (cleanup.body || record.cleanups.length > 1) {
 				for (let r = resources; r; r = r.previous) {
-					if (!covers(r.acquisition, cleanup, record, resources, guards))
+					if (!covers(r.acquisition, cleanup, record, resources, guards, site))
 						r.acquisition.uncovered = true;
 				}
 			}
@@ -1952,7 +1968,7 @@ export function createStrongEffectPolicy({
 		},
 		// A cleanup returned through local helper calls closes over their
 		// parameters, so it is scanned with each call's arguments.
-		cleanup(record, callbacks, nullable = false) {
+		cleanup(record, callbacks, nullable = false, site = null) {
 			const resources = record.overridesReturn ? undefined : flow.resources;
 			if (resources) {
 				if (callbacks?.length === 0 || nullable) {
@@ -1974,7 +1990,7 @@ export function createStrongEffectPolicy({
 						: call.arguments;
 					outer = { parameters: parametersOf(fn), args, next: outer };
 				}
-				record.cleanups.push({ fn: callback.node, outer, resources, guards });
+				record.cleanups.push({ fn: callback.node, outer, resources, guards, site });
 			}
 		},
 		acquire,

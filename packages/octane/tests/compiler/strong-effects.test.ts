@@ -2777,6 +2777,10 @@ export function useTicker(tick, enabled) {
     return () => { if (window.onresize === tick) window.onresize = null; };`,
 		`window.onresize = tick;
     return () => { var current = tick; const owns = window.onresize === current; if (owns) window.onresize = null; };`,
+		`function reset() { if (window.onresize === current) window.onresize = null; }
+    window.onresize = tick; var current = tick; return reset;`,
+		`window.onresize = tick;
+    return () => { function reset() { if (window.onresize === current) window.onresize = null; } var current = tick; reset(); };`,
 		`if (!enabled) return; const id = setInterval(tick, 1000);
     return () => { if (enabled) clearInterval(id); };`,
 		`if (tick == null) return; const id = setInterval(tick, 1000);
@@ -2797,6 +2801,8 @@ export function useTicker(tick, enabled) {
     return () => { const early = later; var later = props.tick; const owns = window.onresize === early; if (owns) window.onresize = null; };`,
 		`window.onresize = props.tick;
     return () => { function reset(obj) { if (obj?.tick === window.onresize) window.onresize = null; } reset(later); var later = props; };`,
+		`window.onresize = props.tick;
+    return () => { reset(); var current = props.tick; function reset() { if (window.onresize === current) window.onresize = null; } };`,
 		`const socket = new EventSource('/feed');
     return () => { if (socket.readyState === EventSource.CLOSED) socket.close(); };`,
 	])('rejects a cleanup that can leave its platform resource live: %s', (body) => {
