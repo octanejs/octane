@@ -70,10 +70,16 @@ function closeDiscardedChannel(channel: BroadcastChannel) {
 	channel.close();
 }
 
-// The browser roots a channel with a listener. Its handler must not also root the owner.
-function browserListener(peer: { notify: (generation: number) => void }) {
-	const ref = new WeakRef(peer);
-	return ({ data }: MessageEvent<number>) => ref.deref()?.notify(data);
+/**
+ * The browser keeps a listening channel alive, so its handler must not hold the
+ * owner. Bind this instead of returning a closure: minifiers inline a closure's
+ * factory into `browserFence`, where the handler would share a scope with `peer`.
+ */
+function notifyPeer(
+	ref: WeakRef<{ notify: (generation: number) => void }>,
+	{ data }: MessageEvent<number>,
+) {
+	ref.deref()?.notify(data);
 }
 
 /** Keep the existing database and channel names so older workers see the same grants. */
@@ -81,7 +87,7 @@ export const browserFence: FenceStorage['connect'] = (mode, notify) => {
 	const suffix = mode === 'explicit' ? '-explicit' : '';
 	const channel = new BroadcastChannel(`octane-data:account${suffix}`);
 	const peer = { channel, notify };
-	channel.onmessage = browserListener(peer);
+	channel.onmessage = notifyPeer.bind(null, new WeakRef(peer));
 	(discardedChannels ??= new FinalizationRegistry(closeDiscardedChannel)).register(peer, channel);
 	return {
 		async transact(update) {

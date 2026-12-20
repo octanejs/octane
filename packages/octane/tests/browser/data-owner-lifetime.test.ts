@@ -1,18 +1,26 @@
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build, type Rolldown } from 'vite';
 import { expect, it } from 'vitest';
 import { launchBrowser } from '../../../../test-utils/playwright-browser.js';
 import type * as Data from '../../src/data/index.js';
 
-it('collects discarded browser owners without losing broadcasts to a live replica', async () => {
-	const { outputFiles } = await build({
-		entryPoints: [fileURLToPath(new URL('../../src/data/index.ts', import.meta.url))],
-		bundle: true,
-		write: false,
-		format: 'iife',
-		globalName: 'OctaneData',
+// Terser inlines helpers into their callers, so a channel's handler can end up
+// sharing a scope with the owner it must not keep alive.
+it.each([false, 'terser'] as const)('keeps only live owners (minify: %s)', async (minify) => {
+	const [{ output }] = (await build({
+		configFile: false,
+		logLevel: 'silent',
 		define: { 'process.env.NODE_ENV': '"production"' },
-	});
+		build: {
+			write: false,
+			minify,
+			lib: {
+				entry: fileURLToPath(new URL('../../src/data/index.ts', import.meta.url)),
+				formats: ['iife'],
+				name: 'OctaneData',
+			},
+		},
+	})) as Rolldown.RolldownOutput[];
 	const browser = await launchBrowser({ headless: true });
 	try {
 		const page = await browser.newPage();
@@ -20,7 +28,7 @@ it('collects discarded browser owners without losing broadcasts to a live replic
 			route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }),
 		);
 		await page.goto('http://127.0.0.1/');
-		await page.addScriptTag({ content: outputFiles[0].text });
+		await page.addScriptTag({ content: output[0].code });
 		const state = await page.evaluateHandle(async () => {
 			const { createDataOwner, createReplica, createOwnerPort, read } = (
 				window as unknown as { OctaneData: typeof Data }
