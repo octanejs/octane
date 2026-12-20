@@ -529,6 +529,7 @@ export function clearFlushedTransitions(): void {
 
 export function scheduleTransitionBatch(
 	batch: TransitionActionBatch,
+	fresh: boolean,
 	owner?: RootRenderOwner,
 ): void {
 	if (batch.blocks.length === 0) return;
@@ -549,7 +550,8 @@ export function scheduleTransitionBatch(
 	}
 	for (const block of batch.blocks) {
 		if (block.disposed || (owner !== undefined && block.idState.renderOwner !== owner)) continue;
-		SLICE_STARTS?.delete(block);
+		// Only newly ready work supersedes the previous attempt's deadline.
+		if (fresh) SLICE_STARTS?.delete(block);
 		scheduleRender(block);
 		// A block already queued for its pending cue keeps this update for the task.
 		if (TRANSITION_TASK_DRIVER) TRANSITION_TASK_DRIVER.upgrade(block, 'transition');
