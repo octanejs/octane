@@ -66,6 +66,7 @@ import {
 	DataRetiredError,
 	entryKey,
 	internals,
+	invalidatedReads,
 	selections,
 	frameTime,
 	requestTimes,
@@ -116,12 +117,14 @@ type ToOwner =
 			/** The tab reads a message sent as JSON text, which an earlier one does not. */
 			readonly text?: true;
 	  }
+	/** Date a local invalidation without invalidating any other replica. */
+	| { readonly t: 'invalidate'; readonly id: number }
 	/** Sign the account out, in every tab. */
 	| { readonly t: 'retire' }
 	/** Drop only this replica; its account and other replicas remain live. */
 	| { readonly t: 'disconnect' }
 	/** Is the account still signed in? Asked by a tab resuming from being frozen. */
-	| { readonly t: 'ping' }
+	| { readonly t: 'ping'; readonly progress?: boolean }
 	/** A call to the account's persistence, which the owner alone writes; `id` 0 wants no answer. */
 	| {
 			readonly t: 'persist';
@@ -135,6 +138,8 @@ type ToOwner =
 			readonly request: DataRequest;
 			/** A reload needs a new request unless the owner can order it after the change. */
 			readonly fresh: boolean;
+			/** Latest matching tag change, or zero when only the reply can identify affected entities. */
+			readonly invalidated?: number | undefined;
 			/** A strict lower bound on start time, if a reload can join another request. */
 			readonly after?: number | undefined;
 			/** A write's receipt, which every tab asking for it shares. */
@@ -184,8 +189,14 @@ interface Offer {
 
 /** What an owner sends a replica. */
 type ToReplica =
+	| {
+			readonly t: 'invalidated';
+			readonly id: number;
+			readonly at: number;
+			readonly oldest: number | null;
+	  }
 	/** The account is signed in; this replica may show what it holds. */
-	| { readonly t: 'live' }
+	| { readonly t: 'live'; readonly at?: number; readonly oldest?: number | null }
 	/** The account was signed out, or another signed in: show nothing more. */
 	| { readonly t: 'retired' }
 	/** This tab cannot share the owner: its build's contracts differ, or the account cannot be recorded. */
@@ -204,6 +215,8 @@ type ToReplica =
 			readonly reply: DataReply;
 			/** The read key for a shared reload that may reach a tab after it paused. */
 			readonly reload: string | null;
+			/** A joined read must check any entity names discovered by its reply. */
+			readonly joined?: boolean;
 			/**
 			 * When a read's request started, or the owner heard a write's reply: later than every
 			 * request started before it. An owner from an older build leaves it out.
@@ -559,6 +572,8 @@ export function createDataOwner(options: {
 	const asked = new WeakMap<Promise<DataReply>, Asking>();
 	/** The requests that have not ended, where a replica letting go of one finds it. */
 	const flying = new Set<Asking>();
+	// Requests enter flying in start order and leave when answered or detached.
+	const oldest = () => flying.values().next().value?.at ?? null;
 	/**
 	 * When the last read, erase, invalidation or write reply arrived: each is later than
 	 * every one before it, so they have an order, by a fraction of a millisecond in a burst, so a
@@ -1216,13 +1231,18 @@ export function createDataOwner(options: {
 		return asking.after !== undefined && !asking.sole;
 	}
 
-	function sharedRead(key: string, { receipt, fresh, after }: Extract<ToOwner, { t: 'request' }>) {
+	function sharedRead(
+		key: string,
+		{ receipt, fresh, after, invalidated }: Extract<ToOwner, { t: 'request' }>,
+	) {
 		if (receipt) return receipts.get(key);
 		const pending = reading.get(key);
 		if (after !== undefined && pending) {
 			const asking = asked.get(pending)!;
 			return asking.after === after && asking.at > after ? pending : undefined;
 		}
+		if (invalidated !== undefined && pending && asked.get(pending)!.at > invalidated)
+			return pending;
 		return fresh ? undefined : pending;
 	}
 
@@ -1261,6 +1281,7 @@ export function createDataOwner(options: {
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
 		let shared = sharedRead(key, message);
+		const joined = !!shared && message.invalidated !== undefined;
 		if (!shared) {
 			const at = tick();
 			const asking: Asking = {
@@ -1365,7 +1386,7 @@ export function createDataOwner(options: {
 			}
 			started.then(done, done);
 		}
-		waitForRead(shared, from, id, grant, keep);
+		waitForRead(shared, from, id, grant, joined, keep);
 	}
 
 	// Keep reply callbacks out of the transport's scope so each replica's copy
@@ -1375,6 +1396,7 @@ export function createDataOwner(options: {
 		from: OwnerPort,
 		id: number,
 		grant: typeof serving,
+		joined: boolean,
 		keep?: boolean,
 	) {
 		const asking = asked.get(shared)!;
@@ -1393,6 +1415,7 @@ export function createDataOwner(options: {
 					id,
 					reply,
 					at,
+					joined,
 					reload: reply.ok && sharedReload(asking) ? cacheKey : null,
 					kept: kept.get(cacheKey)?.has(at) === true,
 					validated: validated.has(reply),
@@ -1649,6 +1672,8 @@ export function createDataOwner(options: {
 					watch(port);
 				}
 				if (message.t === 'request') request(port, message);
+				else if (message.t === 'invalidate')
+					post(port, { t: 'invalidated', id: message.id, at: lastStart, oldest: oldest() });
 				else if (message.t === 'cancel') cancel(port, message.id);
 				else if (message.t === 'listen') subscribe(port, message, missedFrame);
 				else if (message.t === 'unlisten') unsubscribe(port, message.id);
@@ -1659,7 +1684,11 @@ export function createDataOwner(options: {
 				} else if (message.t === 'retire') {
 					const tell = () => (leaving.delete(port), sendTo(port, RETIRED));
 					void signOut(port).then(tell);
-				} else if (message.t === 'ping') sendTo(port, { t: 'live' });
+				} else if (message.t === 'ping')
+					sendTo(
+						port,
+						message.progress ? { t: 'live', at: lastStart, oldest: oldest() } : { t: 'live' },
+					);
 				else if (message.t === 'persist') {
 					const current = serving;
 					const erasing = unerased.get(current.account);
@@ -1831,6 +1860,10 @@ export function createReplica(
 	let admission: 'pending' | 'handoff' | undefined;
 	let paused = false;
 	let next = 0;
+	let invalidation = 0;
+	let checking = 0;
+	let progress = false;
+	let validatingPeers = 0;
 	/** Requests the owner has not answered, so a new owner can be asked again. */
 	const replies = new Map<
 		number,
@@ -1903,11 +1936,14 @@ export function createReplica(
 			const saves = request.kind === 'read' && saved.has(request.name);
 			try {
 				const after = requestTimes.get(signal);
+				const invalidated = !fresh ? invalidatedReads.get(signal) : undefined;
 				send({
 					t: 'request',
 					id,
 					request,
-					fresh: fresh || after !== undefined,
+					// Older owners still honor fresh without understanding the marker.
+					fresh: fresh || after !== undefined || !!invalidated,
+					invalidated: invalidated === Infinity ? undefined : invalidated,
 					receipt,
 					keep: saves,
 					after: after === Infinity ? undefined : after,
@@ -2206,6 +2242,13 @@ export function createReplica(
 		(entry, parsed, at, signal) => {
 			if (sharedReloads.has(signal)) sharedValue(entry, parsed, at, true);
 		},
+		(seq) => {
+			invalidation = seq;
+			progress = true;
+			if (!port && grant) dateInvalidations(seq, 0);
+			else if (waiting) waiting.add(markInvalidation);
+			else markInvalidation();
+		},
 	);
 	const inner = internals.get(store)!;
 	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
@@ -2382,6 +2425,7 @@ export function createReplica(
 		if (accepted) served = new Promise((resolve) => (decide = resolve));
 		const ready = (active: LocalGrant) => {
 			if (ending) return;
+			if (invalidation) dateInvalidations(invalidation, 0);
 			// An admission read started before resume may already be stale.
 			if (active.confirm && freezes) {
 				suspended = active;
@@ -2515,7 +2559,8 @@ export function createReplica(
 		unanswered++;
 		owed++;
 		try {
-			send({ t: 'ping' });
+			checking = progress ? invalidation : 0;
+			send(checking ? { t: 'ping', progress: true } : { t: 'ping' });
 		} catch (error) {
 			// A synchronous reply can surface a subscriber error after a successful send.
 			if (!unanswered) throw error;
@@ -2650,16 +2695,37 @@ export function createReplica(
 			if (applied.size > 512) applied.delete(applied.keys().next().value!);
 		}
 	});
+	function dateInvalidations(id: number, at: number | undefined, oldest?: number | null) {
+		progress = inner.dateInvalidations(id, at, validatingPeers ? 0 : (oldest ?? Infinity));
+		if (!progress && at !== undefined) invalidation = 0;
+	}
+	function markInvalidation() {
+		// Without an acknowledgement, a matching invalidation requires a fresh request.
+		try {
+			send({ t: 'invalidate', id: invalidation });
+		} catch {}
+	}
 	/**
 	 * Whether `value`, read by a request that started at `at`, may lack a write that affects it.
 	 * A value this tab already holds as current answers that itself: the write would have marked
 	 * it stale. A read it had not opened by then, or restored marked stale, does not.
 	 */
-	const outdated = (entry: Entry, value: unknown, at: number) =>
-		(!entry.hasBase || entry.stale) &&
-		[...entry.tags, ...selections(entry.read, value).map(({ entity }) => entity.name)].some(
-			(tag) => at < (applied.get(tag) ?? 0),
+	const outdated = (entry: Entry, value: unknown, at: number) => {
+		const pending = !entry.hasBase || entry.stale;
+		if (!pending && (!invalidation || !entry.read.entities)) return false;
+		return [...entry.tags, ...selections(entry.read, value).map(({ entity }) => entity.name)].some(
+			(tag) => {
+				if (pending && at < (applied.get(tag) ?? 0)) return true;
+				// A held read already dates changes to names it knows. The owner's marker
+				// may arrive after a later request from a different port.
+				return (
+					invalidation !== 0 &&
+					inner.beforeInvalidation(tag, at) &&
+					(!entry.hasBase || (!entry.names.has(tag) && !entry.tags.includes(tag)))
+				);
+			},
 		);
+	};
 
 	/** When the request that read what a read holds started, which orders it among tabs' copies. */
 	const readAt = (entry: Entry) => entry.requestedAt ?? entry.fetchedAt;
@@ -2688,7 +2754,12 @@ export function createReplica(
 		let entry = inner.wireEntry(key);
 		// A load under way may finish older than the offer: judge the offer once it lands.
 		if (entry?.inflight) {
-			await entry.inflight;
+			validatingPeers++;
+			try {
+				await entry.inflight;
+			} finally {
+				validatingPeers--;
+			}
 			entry = inner.wireEntry(key);
 		}
 		if (!entry?.hasBase || entry.inflight || store.retired || at === readAt(entry)) return;
@@ -2696,10 +2767,13 @@ export function createReplica(
 		const { forgetSeq } = entry;
 		let parsed: unknown = value;
 		if (!validated) {
+			validatingPeers++;
 			try {
 				parsed = await parse(entry.read.output, value);
 			} catch {
 				return;
+			} finally {
+				validatingPeers--;
 			}
 		}
 		if (
@@ -2759,6 +2833,7 @@ export function createReplica(
 			// A paused reader need not wait for the cancelled reload's validator.
 			const signal = entry.reloadAfter !== undefined && entry.abort?.signal;
 			let release: (() => void) | undefined;
+			validatingPeers++;
 			try {
 				if (signal) {
 					const paused = new Promise<void>((resolve) => {
@@ -2770,6 +2845,7 @@ export function createReplica(
 			} catch {
 				return;
 			} finally {
+				validatingPeers--;
 				if (signal && release) signal.removeEventListener('abort', release);
 			}
 			const current = inner.entries.get(entry.key);
@@ -2784,10 +2860,13 @@ export function createReplica(
 		const { baseSeq } = entry;
 		let parsed: unknown = raw;
 		if (!validated) {
+			validatingPeers++;
 			try {
 				parsed = await parse(entry.read.output, raw);
 			} catch {
 				return;
+			} finally {
+				validatingPeers--;
 			}
 		}
 		// A local publish or forget supersedes a peer value being validated.
@@ -2819,6 +2898,8 @@ export function createReplica(
 			return;
 		}
 		port = next;
+		checking = 0;
+		progress = !!invalidation;
 		unanswered = 0;
 		binding?.failed?.(() => port === next && becomeLocal(true));
 		if (port !== next) return;
@@ -2836,6 +2917,10 @@ export function createReplica(
 						break;
 					}
 					if (paused || (frozen && !binding?.reopen)) return;
+					if (!owed && checking) {
+						dateInvalidations(checking, message.at, message.oldest);
+						checking = 0;
+					}
 					accepted = true;
 					accept();
 					if (reconnecting) {
@@ -2864,12 +2949,16 @@ export function createReplica(
 					}
 					retired();
 					break;
+				case 'invalidated':
+					dateInvalidations(message.id, message.at, message.oldest);
+					break;
 				case 'reply':
 				case 'failed': {
 					const pending = replies.get(message.id);
 					replies.delete(message.id);
 					if (message.t === 'reply') {
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
+						if (message.joined) invalidatedReads.set(message.reply, message.at!);
 						if (message.validated) trust(message.reply);
 						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
 						// A reader that paused while its reply was in transit still takes peer updates.
