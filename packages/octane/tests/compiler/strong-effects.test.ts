@@ -2653,6 +2653,12 @@ export function useTicker(tick, enabled) {
 		'return enabled ? () => clearInterval(timer) : undefined;',
 		'return enabled && (() => clearInterval(timer));',
 		'if (enabled) return () => clearInterval(timer); return () => {};',
+		'if (!timer) tick(); if (enabled) return () => clearInterval(timer);',
+		'return timer ? enabled && (() => clearInterval(timer)) : undefined;',
+		'if (!enabled) return; try {} finally { return () => clearInterval(timer); }',
+		'try { return () => clearInterval(timer); } finally { if (enabled) return; }',
+		'try { return () => clearInterval(timer); } finally { return; }',
+		'try { return; } finally { if (enabled) return () => clearInterval(timer); }',
 	])('requires cleanup on each exit after acquiring an interval: %s', (body) => {
 		const source = ticker(body);
 		rejects(source, LEAK);
@@ -2663,8 +2669,14 @@ export function useTicker(tick, enabled) {
 		'if (true) return () => clearInterval(timer);',
 		'if (timer != null) return () => clearInterval(timer);',
 		'return timer && (() => clearInterval(timer));',
+		'return timer ? () => clearInterval(timer) : undefined;',
+		'return timer ? () => clearInterval(timer) : () => {};',
+		'return timer ? timer && (() => clearInterval(timer)) : undefined;',
+		'const stop = () => clearInterval(timer); const cleanup = timer ? stop : undefined; { const stop = () => {}; return cleanup; }',
+		'return timer == null ? undefined : () => clearInterval(timer);',
 		'if (enabled) return () => clearInterval(timer); if (!enabled) return () => clearTimeout(timer);',
 		'try { if (enabled) return; } finally { return () => clearInterval(timer); }',
+		'try { try { return; } finally { return; } } finally { return () => clearInterval(timer); }',
 		'if (!enabled) { clearInterval(timer); return; } return () => clearInterval(timer);',
 		'return enabled ? () => clearInterval(timer) : () => clearTimeout(timer);',
 	])('accepts an interval released on every reachable exit: %s', (body) => {
@@ -3034,6 +3046,14 @@ export function App(props) @{
 		[
 			'an optional listener with guarded cleanup',
 			`useEffect(() => { const node = element.current; node?.addEventListener('click', props.tick); if (node) return () => node.removeEventListener('click', props.tick); });`,
+		],
+		[
+			'a null check after installing an event listener',
+			`useEffect(() => { const node = element.current; node.addEventListener('click', props.tick); if (!node) return; return () => node.removeEventListener('click', props.tick); });`,
+		],
+		[
+			'a null check after assigning an event handler',
+			`useEffect(() => { const node = element.current; node.onclick = props.tick; if (node == null) return; return () => { node.onclick = null; }; });`,
 		],
 		[
 			'a conditional removal',

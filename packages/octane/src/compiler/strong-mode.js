@@ -5243,7 +5243,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function markEffectCleanup(argument, scope) {
 		// Async callbacks return a Promise, even when their resolved value is a function.
 		if (currentFunctionIsAsync) return;
-		const value = unwrap(argument);
+		let value = unwrap(argument);
+		const selected = effectPolicy.narrowCleanup(value, scope, resolveScope);
+		if (selected) ({ value, scope } = selected);
 		if (value == null) return effectPolicy.cleanup(currentEffect, []);
 		if (value.type === 'CallExpression') {
 			const callback = callableValue(value.callee, scope);
@@ -5268,9 +5270,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		effectPolicy.cleanup(
 			currentEffect,
 			functions,
-			callback.kind === 'callback-choice' && callback.complete && callback.value !== TRUTHY_VALUE
-				? value
-				: null,
+			callback.kind === 'callback-choice' && callback.complete && callback.value !== TRUTHY_VALUE,
 		);
 		if (callback.kind === 'callback-choice' && !callback.complete) {
 			effectPolicy.cleanup(currentEffect, null);
@@ -6077,13 +6077,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (node.handler != null && phase === 'render' && currentFunctionChecksRenderReads) {
 					checkTryJsx(node.block);
 				}
+				const enclosingOverride = currentEffect?.overridesReturn;
 				if (
 					currentEffect &&
 					node.finalizer &&
 					effectCallbackIsCurrent(currentEffect.callback) &&
+					branchAlwaysExits(node.finalizer) &&
 					statementCompletions(node.finalizer).has('return')
 				) {
-					// The finalizer can replace a cleanup (or a bare return) from the try block.
+					// The finalizer replaces returns from both the try and catch blocks.
 					currentEffect.overridesReturn = true;
 				}
 				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
@@ -6112,6 +6114,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					visit(node.handler, scope, handlerPhase);
 				}
 				if (before !== undefined && node.finalizer != null) {
+					currentEffect.overridesReturn = enclosingOverride;
 					// finally can follow the block, the handler, or a throw part way
 					// through either, but only normal completion reaches what follows.
 					const completed = effectPolicy.saveFlow();

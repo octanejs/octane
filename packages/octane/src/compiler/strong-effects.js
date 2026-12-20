@@ -600,8 +600,10 @@ export function createStrongEffectPolicy({
 	// joined code runs in a new segment, so earlier guards no longer hold.
 	function joinFlow(left, right) {
 		if (left === right) return left;
-		let resources = left.resources;
-		let other = right.resources;
+		// null is an impossible or completed path. Unlike an empty list
+		// (undefined), it cannot invalidate the sibling's acquisitions.
+		let resources = left.resources === null ? right.resources : left.resources;
+		let other = right.resources === null ? left.resources : right.resources;
 		while (resources && other && resources !== other) {
 			if (resources.index > other.index) resources = resources.previous;
 			else other = other.previous;
@@ -687,7 +689,7 @@ export function createStrongEffectPolicy({
 
 	// A repeated guard or a check for an absent handle can make an apparent
 	// exit impossible. Narrow only the resource proof, never the async guards.
-	function excludesResources(test, truthy, tokens) {
+	function excludesResources(test, truthy, tokens = guardTokens(test, truthy, null)) {
 		for (const token of tokens ?? []) {
 			if (token.controller || token.binding?.reassigned) continue;
 			for (let g = guards; g; g = g.next) {
@@ -712,10 +714,12 @@ export function createStrongEffectPolicy({
 			else return false;
 			if (equal) truthy = !truthy;
 		}
-		if (truthy || node?.type !== 'Identifier') return false;
+		if (truthy || node?.type !== 'Identifier' || bindingOf(node)?.reassigned) return false;
 		const source = aliasedValue(node);
+		const key = keyOf(node);
 		for (let r = flow.resources; r; r = r.previous) {
 			if (r.acquisition.handle != null && r.acquisition.node === source) return true;
+			if (key !== null && r.acquisition.target === key) return true;
 		}
 		return false;
 	}
@@ -724,7 +728,7 @@ export function createStrongEffectPolicy({
 		const saved = guards;
 		const tokens = guardTokens(test, truthy, null);
 		if (flow.resources && excludesResources(test, truthy, tokens))
-			flow = { ...flow, resources: undefined };
+			flow = { ...flow, resources: null };
 		if (tokens !== null) for (const token of tokens) guards = { token, next: guards };
 		return saved;
 	}
@@ -1027,7 +1031,7 @@ export function createStrongEffectPolicy({
 	// Persistent tails let branches share the resources acquired before the split.
 	function trackResource(record, acquisition) {
 		const index = record.acquisitions.push(acquisition);
-		if (optionalChainCanSkip(acquisition.node)) return;
+		if (flow.resources === null || optionalChainCanSkip(acquisition.node)) return;
 		flow = { ...flow, resources: { acquisition, index, previous: flow.resources } };
 	}
 
@@ -1628,6 +1632,34 @@ export function createStrongEffectPolicy({
 			guards = saved;
 		},
 		guard: pushGuard,
+		// Resolve a guard that cannot skip this cleanup before flattening
+		// callback choices, so nested conditions retain their own alternatives.
+		narrowCleanup(value, scope, resolveScope) {
+			if (!flow.resources) return null;
+			let selected = null;
+			for (let depth = 0; value && depth < 8; depth++) {
+				if (value.type === 'Identifier') {
+					// Resolve a stored choice where it was declared, before any shadowing.
+					scope = resolveScope(scope, value.name);
+					if (!scope) break;
+					value = stableInitOf(value);
+					continue;
+				}
+				if (value.type === 'ConditionalExpression') {
+					if (excludesResources(value.test, false)) value = unwrap(value.consequent);
+					else if (excludesResources(value.test, true)) value = unwrap(value.alternate);
+					else break;
+				} else if (
+					value.type === 'LogicalExpression' &&
+					value.operator === '&&' &&
+					excludesResources(value.left, false)
+				)
+					value = unwrap(value.right);
+				else break;
+				selected = { value, scope };
+			}
+			return selected;
+		},
 		statementGuard,
 		enterCall(fn, args) {
 			const saved = frames;
@@ -1655,18 +1687,13 @@ export function createStrongEffectPolicy({
 		},
 		// A cleanup returned through local helper calls closes over their
 		// parameters, so it is scanned with each call's arguments.
-		cleanup(record, callbacks, nullable = null) {
-			const resources = flow.resources;
+		cleanup(record, callbacks, nullable = false) {
+			const resources = record.overridesReturn ? undefined : flow.resources;
 			if (resources) {
-				const choice = nullable && aliasedValue(nullable);
-				const skipped =
-					choice?.type === 'LogicalExpression' && choice.operator === '&&'
-						? !excludesResources(choice.left, false, guardTokens(choice.left, false, null))
-						: nullable !== null;
-				if (callbacks?.length === 0 || skipped) {
+				if (callbacks?.length === 0 || nullable) {
 					for (let r = resources; r; r = r.previous) r.acquisition.uncovered = true;
 				}
-				flow = { ...flow, resources: undefined };
+				flow = { ...flow, resources: null };
 			}
 			if (callbacks === null) {
 				record.opaqueCleanup = true;
@@ -1704,12 +1731,7 @@ export function createStrongEffectPolicy({
 			}
 			for (const acquisition of record.acquisitions) {
 				if (released(acquisition, cleanup, record)) {
-					if (
-						!acquisition.uncovered ||
-						record.overridesReturn ||
-						record.callback?.kind !== 'callback'
-					)
-						continue;
+					if (!acquisition.uncovered || record.callback?.kind !== 'callback') continue;
 					// An exit can release its resource immediately instead of returning cleanup.
 					if (released(acquisition, scan(record.callback.node), record)) continue;
 				}
