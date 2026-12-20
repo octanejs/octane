@@ -716,6 +716,8 @@ export function frameTime(): number {
 
 interface RefreshOrder {
 	recheck: boolean;
+	/** Receipt of the saved feed value, independent of the attempt that adopts it. */
+	fallbackFrame?: { receivedAt: number; through: number | null } | undefined;
 	/** Protect this reply from frames pulled during its recheck, even after another failure. */
 	failedRecheck?: RefreshOrder;
 	finishedAt?: number;
@@ -787,6 +789,7 @@ function waitForRefresh(
 				finish: 0,
 				id: Infinity,
 				recheck: !!(previous?.order.finish || previous?.order.recheck),
+				fallbackFrame: previous?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame,
 			};
 		refreshes.set(signal ?? work, {
 			order: entry.refresh!,
@@ -2286,6 +2289,7 @@ export function createStore(
 		order.finish = ++sequence;
 		order.finishedAt = frameTime();
 		if (entry.baseSeq !== entry.attempt) return false;
+		order.fallbackFrame = undefined;
 		entry.failedRefresh = null;
 		if (
 			fallback?.seq !== entry.attempt ||

@@ -2172,7 +2172,10 @@ describe('octane/data owner and replicas', () => {
 
 	it.each(
 		['list', 'put', 'remove'].flatMap((change) =>
-			['success', 'failure', 'late failure'].map((reply) => [change, reply]),
+			['success', 'failure', 'late failure', 'replacement', 'retry'].map((reply) => [
+				change,
+				reply,
+			]),
 		),
 	)(
 		'keeps a stream update received during refresh when an earlier feed validates last (%s, %s)',
@@ -2237,9 +2240,11 @@ describe('octane/data owner and replicas', () => {
 				live = [after];
 				closers.push(listen(store, events, 'second').subscribe(() => {}));
 				await updated.promise;
-				if (reply === 'late failure') {
+				if (reply === 'replacement') void handle.refresh();
+				if (reply === 'late failure' || reply === 'retry') {
 					held.release();
 					await pending;
+					if (reply === 'retry') await handle.refresh();
 				}
 				release.resolve();
 				await applied.promise;
@@ -2289,6 +2294,7 @@ describe('octane/data owner and replicas', () => {
 		'retry failure',
 		'publish failure',
 		'late failure',
+		'queued failure',
 	];
 	it.each(queuedEvents)(
 		'keeps queued feed events from answering a refresh or replacing newer values (%s)',
@@ -2431,7 +2437,7 @@ describe('octane/data owner and replicas', () => {
 				await validating.promise;
 				if (mode !== 'live stream') deliver(1);
 				if (mode.includes('buffered')) deliver(-1);
-				if (recheck) deliver(2);
+				if (recheck || mode === 'queued failure') deliver(2);
 				if (mode === 'late failure') await handle.refresh();
 				offline = mode.includes('failure');
 				held.hold();
@@ -2449,6 +2455,10 @@ describe('octane/data owner and replicas', () => {
 						: mode.endsWith('publish stream')
 							? store.publish(count, undefined, 3)
 							: undefined;
+				if (mode === 'queued failure') {
+					held.release();
+					await pending;
+				}
 				release.resolve();
 				await applied.promise;
 				if (mode === 'retry failure') await handle.refresh();
@@ -2456,14 +2466,14 @@ describe('octane/data owner and replicas', () => {
 					await (mode.startsWith('late') ? pulled.promise : second.promise);
 					await handle.refresh();
 				}
-				if (recheck) await second.promise;
+				if (recheck || mode === 'queued failure') await second.promise;
 				held.release();
 				if (mode.includes('before retry')) retry = handle.refresh();
 				await Promise.all([pending, publication]);
 				await retry;
 				if (offline) {
 					expect(handle.getSnapshot()).toMatchObject({
-						value: confirmed ? 3 : mode === 'late failure' ? 2 : 1,
+						value: confirmed ? 3 : mode === 'late failure' || mode === 'queued failure' ? 2 : 1,
 						stale: true,
 						error: { code: 'offline' },
 					});

@@ -346,12 +346,13 @@ function applyChanges(
 	}
 
 	function overtaken(entry: Entry, order = entry.refresh): boolean {
-		// A value pulled during a refresh keeps its order even if the request fails.
-		const failed = entry.failedRefresh;
+		// Validation can finish out of order across feeds. Equal receipts still
+		// apply in stream order, including after a replacement or failed load.
+		const saved = entry.refresh?.fallbackFrame ?? entry.failedRefresh?.fallbackFrame;
 		if (
-			failed &&
-			(entry.baseSeq === entry.attempt || entry.baseSeq >= failed.start) &&
-			predatesRefresh(receivedAt, frame, entry, failed)
+			saved &&
+			(receivedAt < saved.receivedAt ||
+				(through !== null && saved.through !== null && through < saved.through))
 		)
 			return true;
 		if (!order) return false;
@@ -364,18 +365,6 @@ function applyChanges(
 		// show the update as stale so a later reader still checks it.
 		return (
 			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
-		);
-	}
-	function canUpdateFallback(
-		entry: Entry,
-		pending: NonNullable<ReturnType<typeof pendingRefresh>>,
-		older: boolean,
-	) {
-		// Another feed may have validated a frame from this attempt first.
-		return (
-			entry.baseSeq !== entry.attempt &&
-			(!older || pending.fallback?.seq !== entry.attempt) &&
-			!overtaken(entry, pending.confirmed)
 		);
 	}
 	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
@@ -412,7 +401,7 @@ function applyChanges(
 					if (
 						pending &&
 						!pulledDuring(pending.confirmed) &&
-						(uncertain || canUpdateFallback(entry, pending, older))
+						(uncertain || (entry.baseSeq !== entry.attempt && !overtaken(entry, pending.confirmed)))
 					) {
 						const { value } = change;
 						if (uncertain && changes.length > 1) (deferred ??= new Set()).add(entry);
@@ -422,6 +411,7 @@ function applyChanges(
 							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
 							newer: frameOrder(receivedAt, frame),
 						};
+						pending.order.fallbackFrame = { receivedAt, through: frame?.through ?? null };
 					}
 					continue;
 				}
@@ -435,6 +425,7 @@ function applyChanges(
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
 				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival);
 				if (fallback) {
+					failedRefresh.fallbackFrame = { receivedAt, through: frame?.through ?? null };
 					entry.error = error;
 					entry.stale = true;
 				}
@@ -472,7 +463,8 @@ function applyChanges(
 			if (
 				pending &&
 				(pending.fallback || (older && entry.hasBase)) &&
-				canUpdateFallback(entry, pending, older)
+				entry.baseSeq !== entry.attempt &&
+				!overtaken(entry, pending.confirmed)
 			)
 				edit(entry, entity, id, value, pending);
 		}

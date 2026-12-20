@@ -460,9 +460,11 @@ dependency that shows every edit at once is not built in.
   the error, even if validation finishes later.
 - A server stream can buffer events. If `serverListener` pulls a full update
   during a refresh and it disagrees with the reply, the store rechecks the
-  read once. Another disagreement leaves the recheck's value stale. If a
-  publication replaces the refresh or validation finishes after the refresh,
-  a disagreement marks the value stale and fetching subscribers reload it.
+  read once. Another disagreement leaves the recheck's value stale.
+  A successful refresh or publication started after the store processed the
+  event supersedes it. If the event finishes validation after a publication
+  takes over or after the refresh finishes, a disagreement marks the value
+  stale and fetching subscribers reload it.
   The stream does not report when it queued a frame. The store treats a
   frame first pulled after the refresh finishes as a later event. If the owner
   and replica clocks tie and the request ID cannot establish order, the replica
