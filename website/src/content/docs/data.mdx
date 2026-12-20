@@ -605,7 +605,11 @@ stop(); // The last subscriber leaving starts the `keep` timer.
   you can call to stop. To [pause fetching](#pause-fetching) for this
   subscriber, use `subscribe(notify, { fetch: false })`. Stop and subscribe
   again with `fetch: true` or omit the option to resume.
-- `refresh()` starts a reload now and resolves when it settles.
+- `refresh()` waits for a load that starts after you call it or a newer
+  value that replaces it. It skips requests already running in any tab.
+  The previous value can stay on screen while you wait. Check the snapshot
+  for errors afterward. Tabs still share the receipt for a journaled write
+  so they agree on its outcome.
 
 Suppose you `prefetch` a page's data when someone hovers over its link.
 When they click, the first reader can use that value even if it's already

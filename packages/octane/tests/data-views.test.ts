@@ -766,6 +766,19 @@ describe('octane/data views', () => {
 		expect(titles(marks)).toEqual(['Book 00', 'Book 01', 'Book 02']);
 	});
 
+	it('keeps earlier rows when a later page is empty, and clears them when the first page is empty', async () => {
+		const server = libraryServer(1);
+		const store = createDataStore({ transport: server.transport });
+		const first = store.read(library, undefined);
+		await store.prefetch(library, undefined);
+		await store.prefetch(library, { offset: 40 });
+		expect(titles(first)).toEqual(['Book 00']);
+
+		server.books.clear();
+		await first.refresh();
+		expect(titles(first)).toEqual([]);
+	});
+
 	it('shows an empty window past the end of the list, through edits', async () => {
 		const server = libraryServer();
 		const store = createDataStore({ transport: server.transport });

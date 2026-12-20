@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { mount, settle } from '../_helpers';
+import { afterAll, describe, expect, it } from 'vitest';
+import { mount, outliveSubscriptionSync, settle } from '../_helpers';
 import {
 	InfiniteApp,
 	LazyMutationApp,
@@ -16,6 +16,8 @@ async function unmountAndSettle(result: { unmount(): void }): Promise<void> {
 	// queued animation frame race environment teardown under a loaded CI shard.
 	await settle();
 }
+
+afterAll(outliveSubscriptionSync);
 
 describe('RTK Query generated hooks', () => {
 	it('keeps two calls to the same endpoint isolated and updates their data', async () => {

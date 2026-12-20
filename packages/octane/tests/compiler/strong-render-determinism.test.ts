@@ -52,6 +52,56 @@ function messageOf(source: string, filename: string, code: string): string {
 	return diagnostic!.message;
 }
 
+describe('Strong render calls through aliases', () => {
+	it('rejects a local clock alias at the call that computes a key', () => {
+		const source = `export function App() {
+  const read = Date.now;
+  return <p key={read()} />;
+}`;
+		expectStrongError(source, '/src/App.tsrx', RENDER_IMPURE_CALL);
+		expect(messageOf(source, '/src/App.tsrx', RENDER_IMPURE_CALL)).toContain('stable ID');
+	});
+
+	it.each(['Math.random', "performance['now']", 'crypto.randomUUID'])(
+		'follows a module alias of %s through a local copy',
+		(method) => {
+			expectStrongError(
+				`export function App() {
+  const read = sample;
+  return <p>{read()}</p>;
+}
+const sample = ${method};`,
+				'/src/App.tsrx',
+				RENDER_IMPURE_CALL,
+			);
+		},
+	);
+
+	it('resolves hoisted module bindings before classifying aliases', () => {
+		expectStrongValid(
+			`if (true) { var Date = { now: () => 1 }; }
+const read = Date.now;
+export function App() { return <p>{read()}</p>; }`,
+			'/src/App.tsrx',
+		);
+	});
+
+	it('allows lazy and deferred calls, shadowing and reassignment', () => {
+		expectStrongValid(
+			`${IMPORTS}const read = Date.now;
+export function App({ Math }) {
+  const [time, setTime] = useState(() => read());
+  const sample = Math.random;
+  let clock = Date.now;
+  clock = () => 1;
+  return <button onClick={() => setTime(read())}>{time}{sample()}{clock()}</button>;
+}
+export function Other({ read }) { return <p>{read()}</p>; }`,
+			'/src/App.tsrx',
+		);
+	});
+});
+
 describe('Strong render-phase array callbacks', () => {
 	it.each([
 		['map', 'items.map((item) => item.value * Math.random())'],
