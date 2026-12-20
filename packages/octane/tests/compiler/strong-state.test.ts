@@ -237,6 +237,10 @@ describe('Strong pure updaters and reducers', () => {
 			'scheduling via an alias in an updater',
 			`const enqueue = queueMicrotask; export function A({ log }) { const [n, setN] = useState(0); return <b onClick={() => setN(p => { enqueue(log); return p + 1; })}>{n}</b>; }`,
 		],
+		[
+			'scheduling in an updater through an alias declared after the handler',
+			`export function A({ log }) { const [n, setN] = useState(0); const click = () => setN(p => { enqueue(log); return p + 1; }); const enqueue = queueMicrotask; return <b onClick={click}>{n}</b>; }`,
+		],
 	])('rejects the rewrite %s', (_label, body) => {
 		expect(rejected(body)).toBe(IMPURE_UPDATER);
 	});
@@ -626,6 +630,10 @@ describe('Strong stale deferred state updates', () => {
 		[
 			'a local timer alias',
 			`export function A() { const [n, setN] = useState(0); const later = setTimeout; return <b onClick={() => later(() => setN(n + 1), 500)}>{n}</b>; }`,
+		],
+		[
+			'a timer alias declared after the handler',
+			`export function A() { const [n, setN] = useState(0); function click() { later(() => setN(n + 1), 500); } const start = setTimeout; const later = start; return <b onClick={click}>{n}</b>; }`,
 		],
 		[
 			'a named callback passed to a module timer alias',

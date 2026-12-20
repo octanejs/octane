@@ -3235,6 +3235,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	function visitStatements(statements, scope, phase) {
+		renderPolicy.predeclareSchedulers(statements, scope);
 		let executionPhase = phase;
 		const guards = currentEffect === null ? undefined : effectPolicy.saveGuards();
 		for (const statement of statements ?? []) {
