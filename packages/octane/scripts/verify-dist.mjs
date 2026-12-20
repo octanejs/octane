@@ -123,6 +123,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 	'./dom': [
 		'useReducedMotion',
 		'useElementSize',
+		'useClientSize',
 		'useIntersectionRatio',
 		'useIsIntersecting',
 		'useHorizontalOverflow',

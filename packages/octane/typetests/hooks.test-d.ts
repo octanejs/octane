@@ -7,6 +7,7 @@ import {
 	useLinkedState,
 } from 'octane';
 import {
+	useClientSize,
 	useDocumentVisibility,
 	useElementSize,
 	useHorizontalOverflow,
@@ -67,6 +68,16 @@ if (size) size.blockSize = 1;
 useElementSize('device-pixel-content-box');
 // @ts-expect-error Observation cannot trigger an authored callback.
 useElementSize('content-box', () => {});
+
+const [measureClient, client] = useClientSize();
+const clientRef: Octane.Ref<HTMLDivElement> = measureClient;
+const clientWidth: number | undefined = client?.width;
+// @ts-expect-error The first reading can be null.
+client.height;
+// @ts-expect-error Measurements are read-only.
+if (client) client.width = 1;
+// @ts-expect-error There is no resize callback or configuration.
+useClientSize(() => {});
 
 const [scroller, content, overflowing] = useHorizontalOverflow();
 const viewportRef: Octane.Ref<HTMLDivElement> = scroller;
