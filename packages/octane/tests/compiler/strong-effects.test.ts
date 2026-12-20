@@ -2957,6 +2957,26 @@ export function useTicker(tick, enabled, other) {
 		rejects(loopTicker(loop.replace(stop, ''), exit), LEAK);
 	});
 
+	it.each(['for (const item of [1])', 'while (1)', 'for (; 1;)'])(
+		'does not invent a skipped iteration after cleanup is returned: %s',
+		(header) => {
+			const acquire = `do { ${continuing} } while (false);`;
+			const cleanup = `return () => { ${stop} };`;
+			accepts(loopTicker(acquire, `${header} { ${cleanup} }`));
+			accepts(loopTicker(start, `${header} { ${cleanup} }`));
+			rejects(loopTicker(acquire, `${header} { if (enabled) break; ${cleanup} }`), LEAK);
+		},
+	);
+
+	it('still requires cleanup when an iterable might be empty', () => {
+		const source = loopTicker(
+			`do { ${continuing} } while (false);`,
+			`for (const item of [...props.items]) { return () => { ${stop} }; }`,
+		);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
 	it('preserves guards and obligations established before entering a loop', () => {
 		const loop = `${start} switch (mode) { case 1: return () => { ${stop} }; }
       while (enabled) { break; }`;

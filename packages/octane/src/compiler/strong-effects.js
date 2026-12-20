@@ -692,6 +692,7 @@ export function createStrongEffectPolicy({
 		}
 		const value = staticValue(test, 0, true);
 		if (value !== UNKNOWN && Boolean(value) !== truthy) return { runs: false };
+		if (!list && (!test || value !== UNKNOWN)) return { runs: true };
 		return { test, truthy };
 	}
 
@@ -2354,6 +2355,12 @@ export function createStrongEffectPolicy({
 		joinLoop(target, node) {
 			const { before } = target;
 			let body = flow;
+			// A guaranteed first iteration cannot leave a skipped resource
+			// path. Preserve the usual intersection for async cancellation.
+			if (firstIteration(node).runs) {
+				const { segment, controllers } = joinFlow(before, body);
+				return { ...body, segment, controllers };
+			}
 			// Skipping the loop cannot undo an early return after an inner
 			// acquisition. Keep those exits specific to resources from the body.
 			if (
@@ -2378,12 +2385,7 @@ export function createStrongEffectPolicy({
 				}
 				body = { ...body, possible };
 			}
-			const joined = joinBranches(before, body);
-			// A non-empty literal array guarantees a for-of iteration. In
-			// particular, a jump to an outer label skipped this normal exit.
-			if (body.afterExit && node.type === 'ForOfStatement' && firstIteration(node).runs)
-				return { ...joined, afterExit: body.afterExit };
-			return joined;
+			return joinBranches(before, body);
 		},
 		switchEntries,
 		jumpFlow() {
