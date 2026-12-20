@@ -44,6 +44,59 @@ function SlowRow(props: SlowRowProps) @{
 	<li data-id={String(props.id)}>{`${props.label}:${props.id}`}</li>
 }
 
+const MemoSlowRow = memo(SlowRow);
+const baseStyle = { color: 'blue' };
+
+function StyledRow(props: SlowRowProps) @{
+	burn(props.workMs);
+	props.onRender?.(props.id, props.label);
+	<li
+		style={{ ...baseStyle, marginTop: props.label === 'new' ? 8 : 2 }}
+	>{`${props.label}:${props.id}`}</li>
+}
+const MemoStyledRow = memo(StyledRow);
+
+function StatefulRow(props: SlowRowProps) @{
+	const [suffix, setSuffix] = useState('');
+	burn(props.workMs);
+	props.onRender?.(props.id, props.label);
+	<li onClick={() => setSuffix('x')}>{`${props.label}${suffix}:${props.id}`}</li>
+}
+const MemoStatefulRow = memo(StatefulRow);
+
+export function SharedOwnerApp(props: {
+	start: (setPage: (page: string) => void) => void;
+	onRender: SlowRowProps['onRender'];
+	changesFirst?: boolean;
+	mode?: string;
+}) @{
+	const Row =
+		props.mode === 'style' ? MemoStyledRow : props.mode === 'state' ? MemoStatefulRow : MemoSlowRow;
+	const [draft, setDraft] = useState('');
+	const [page, setPage] = useState('old');
+	const [pending, start] = useTransition();
+	props.start((value) => start(() => setPage(value)));
+
+	<section>
+		<input
+			value={draft}
+			onInput={(event: Event) => setDraft((event.currentTarget as HTMLInputElement).value)}
+		/>
+		<span>{draft as string}</span>
+		<b>{pending ? 'pending' : page}</b>
+		<ul>
+			@for (const id of Array.from({ length: 18 }, (_, i) => i); key id) {
+				<Row
+					id={id}
+					label={props.changesFirst && id === 0 ? page + draft : page}
+					workMs={2}
+					onRender={props.onRender}
+				/>
+			}
+		</ul>
+	</section>
+}
+
 interface SlowForListProps {
 	items: Array<{ id: number; label: string }>;
 	workMs: number;
