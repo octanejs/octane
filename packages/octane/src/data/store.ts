@@ -273,7 +273,7 @@ export interface StoreInternals {
 		through?: number,
 		deferred?: Set<Entry>,
 	): void;
-	/** A feed changed an entity or replaced a particular read before its seed was adopted. */
+	/** Tags changed before the seeds and saved values that may hold them were adopted. */
 	invalidateSeeds(tags: Iterable<string>): void;
 	discardSeed(key: string): void;
 	dateInvalidations(seq: number, at: number | undefined, oldest: number): boolean;
@@ -862,6 +862,8 @@ export function createStore(
 	const seeds = new Map<string, SeedEntry>();
 	let staleSeedTags: Set<string> | undefined;
 	let seedsStale = false;
+	/** For each saved value being restored, the tags invalidated since it was asked for. */
+	const restoring = new Set<Set<string>>();
 	/** Created records' operation IDs, by entity, mapped to the IDs their servers assigned. */
 	const assigned = new Map<string, string>();
 	const parsed = options.seed
@@ -1829,6 +1831,7 @@ export function createStore(
 	}
 
 	function invalidateSeeds(tags: Iterable<string>): void {
+		for (const invalidated of restoring) for (const tag of tags) invalidated.add(tag);
 		if (seeds.size === 0) return;
 		staleSeedTags ??= new Set();
 		for (const tag of tags) staleSeedTags.add(tag);
@@ -1943,7 +1946,10 @@ export function createStore(
 		if (typeof entry.storage === 'object') return entry.storage;
 		const current = () =>
 			!retired && entries.get(entry.key) === entry && entry.storage === disk && !entry.hasBase;
-		const disk = persisted!.restore(entry.key, persistedRead(entry.read)).then(async (stored) => {
+		const invalidated = new Set<string>();
+		restoring.add(invalidated);
+		const restored = persisted!.restore(entry.key, persistedRead(entry.read));
+		const disk = restored.then(async (stored) => {
 			if (!stored || !current()) return;
 			const age = Math.max(0, hostDateNow() - stored.savedAt);
 			let value: unknown;
@@ -1959,7 +1965,7 @@ export function createStore(
 			if (!current()) return;
 			const reload = new Set<Entry>();
 			const error = entry.error;
-			const stale = entry.stale;
+			let stale = entry.stale;
 			// A saved value not marked stale since was saved after any removal, and holds what came back.
 			adopt(entry, value, 0, age, reload, undefined, undefined, () => stored.stale);
 			entry.error = error;
@@ -1974,6 +1980,8 @@ export function createStore(
 				};
 				index(entry);
 			}
+			// Only the adopted value names its entities, and storage answered before it validated.
+			stale ||= affects(entry, invalidated);
 			// A concurrent contract still owes its first live read when fetching resumes.
 			entry.stale =
 				stale || stored.stale || (entry.read.restore === 'concurrent' && restoringCache(entry));
@@ -1982,6 +1990,8 @@ export function createStore(
 			if (stale && !stored.stale) persisted!.mark(entry.key);
 			reloadAll(reload);
 		});
+		const settled = () => void restoring.delete(invalidated);
+		disk.then(settled, settled);
 		entry.storage = disk;
 		return disk;
 	}
