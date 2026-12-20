@@ -456,6 +456,18 @@ dependency that shows every edit at once is not built in.
 - One connection per store, feed and parameters, open while observed and
   closed when the last observer leaves or the store retires.
 - Frames apply in order. Event IDs seen recently (256 per feed) apply once.
+  An event received before a failed refresh can supply a stale value alongside
+  the error, even if validation finishes later.
+- A server stream can buffer events. If `serverListener` pulls a full update
+  during a refresh and it disagrees with the reply, the store rechecks the
+  read once. Another disagreement leaves the recheck's value stale. If a
+  publication replaces the refresh or validation finishes after the refresh,
+  a disagreement marks the value stale and fetching subscribers reload it.
+  The stream does not report when it queued a frame. The store treats a
+  frame first pulled after the refresh finishes as a later event. If the owner
+  and replica clocks tie and the request ID cannot establish order, the replica
+  uses its receipt order. Delayed validation at the owner can then make a
+  buffered update appear newer than a reply or error.
 - The store resumes from the last cursor, which a persistent store saves with
   the values it covers. On a gap frame, an event that fails validation, or a
   cursorless connection returning after a live one dropped, every read in

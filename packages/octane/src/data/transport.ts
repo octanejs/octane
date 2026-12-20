@@ -68,10 +68,14 @@ export function serverListener(
 		const arrived = pushedFrames.get(signal);
 		for await (const text of await send(sent(request), { signal })) {
 			const frame = decodeReply(text) as FeedFrame;
+			pulledFrames.add(frame);
 			yield arrived ? arrived(frame) : frame;
 		}
 	};
 }
+
+/** @internal A pull tells us when the listener read the frame, not when it was queued. */
+export const pulledFrames = new WeakSet<FeedFrame>();
 
 const pushedFrames = new WeakMap<AbortSignal, (frame: FeedFrame) => FeedFrame>();
 

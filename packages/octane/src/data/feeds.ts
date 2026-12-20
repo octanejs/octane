@@ -26,12 +26,13 @@ import {
 	pendingRefresh,
 	requestTimes,
 	rewrite,
+	sameWireValue,
 	seedCursorKey,
 	selections,
 	type DataStore,
 	type Entry,
 } from './store.js';
-import { frameArrival } from './transport.js';
+import { frameArrival, pulledFrames } from './transport.js';
 
 export interface FeedSnapshot {
 	/**
@@ -128,6 +129,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 					receivedAt,
 					frameOrders.get(frame),
 					requestTimes.get(frame),
+					pulledFrames.has(frame),
 				);
 			} catch {
 				if (signal.aborted) return;
@@ -309,6 +311,7 @@ function applyChanges(
 	receivedAt: number,
 	frame?: FrameOrder,
 	after?: number,
+	pulled = false,
 ): void {
 	if (store.retired) throw new DataRetiredError();
 	const {
@@ -326,9 +329,22 @@ function applyChanges(
 	} = internals.get(store)!;
 	const reload = new Set<Entry>();
 	const changed: Entry[] = [];
+	let deferred: Set<Entry> | undefined;
 	const names = new Set<string>();
 	const tags: string[] = [];
 	const through = frame ? frame.through : Infinity;
+	function pulledDuring(order: Entry['refresh'] | undefined): boolean {
+		// Owner validation can delay delivery. On a clock tie, rely on the
+		// owner request ID and the order observed by the replica.
+		return (
+			pulled &&
+			!!order &&
+			(receivedAt < order.finish ||
+				(through !== null && order.id !== Infinity && through < order.id) ||
+				(frame?.at !== undefined && order.finishedAt !== undefined && frame.at < order.finishedAt))
+		);
+	}
+
 	function overtaken(entry: Entry, order = entry.refresh): boolean {
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
@@ -359,26 +375,49 @@ function applyChanges(
 			const key = entryKey(change.read.name, change.input);
 			const entry = entries.get(key);
 			if (entry) {
-				if (overtaken(entry)) {
+				const older = overtaken(entry);
+				const pending = pendingRefresh(entry);
+				// A server stream can queue events outside the listener. Even a
+				// frame pulled during the request may have arrived before it.
+				const uncertain = pulled && !older && pending;
+				if (pulledDuring((pending?.confirmed ?? entry.refresh)?.failedRecheck)) continue;
+				if (!older && pulledDuring(entry.refresh)) {
+					// Validation outlasted the reply. Recheck a disagreement.
+					if (!sameWireValue(entry.base, change.value)) reload.add(entry);
+					continue;
+				}
+				if (older || uncertain) {
 					// An earlier frame cannot answer a refresh. Keep the last valid
 					// value in case the live request fails after the cursor advances.
-					const pending = pendingRefresh(entry);
-					if (pending && entry.baseSeq !== entry.attempt && !overtaken(entry, pending.confirmed)) {
+					if (
+						pending &&
+						!pulledDuring(pending.confirmed) &&
+						(uncertain || (entry.baseSeq !== entry.attempt && !overtaken(entry, pending.confirmed)))
+					) {
 						const { value } = change;
+						if (uncertain && changes.length > 1) (deferred ??= new Set()).add(entry);
 						pending.fallback = {
 							value,
 							selected: selections(entry.read, value),
-							seq: Math.min(receivedAt, entry.attempt - 1),
+							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
 							newer: frameOrder(receivedAt, frame),
 						};
 					}
 					continue;
 				}
 				// A direct replacement has no owner reply date, just like publish().
-				if (receivedAt === Infinity && pendingRefresh(entry))
-					entry.refresh!.publishedAt = frameTime();
+				if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
 				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
+				const { error, failedRefresh } = entry;
+				const fallback =
+					error !== undefined &&
+					failedRefresh &&
+					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
 				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival);
+				if (fallback) {
+					entry.error = error;
+					entry.stale = true;
+				}
 				changed.push(entry);
 			} else {
 				discardSeed(key);
@@ -421,7 +460,10 @@ function applyChanges(
 		for (const entry of held)
 			if (!entry.inflight && !overtaken(entry)) edit(entry, entity, id, value);
 	}
-	if (tags.length > 0) invalidate(tags, after, through ?? 0);
+	// The live request checks deferred values. Edits and tags from the same
+	// frame must not cancel that request or its recheck.
+	if (deferred) for (const entry of deferred) reload.delete(entry);
+	if (tags.length > 0) invalidate(tags, after, through ?? 0, deferred);
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
 	if (names.size > 0) {
 		invalidateSeeds(names);

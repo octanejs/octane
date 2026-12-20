@@ -267,7 +267,12 @@ export interface StoreInternals {
 	readonly persisted: Persistence | null;
 	/** Each feed's position when the server render that seeded this store began. */
 	readonly seeded: ReadonlyMap<string, string>;
-	invalidate(tags: readonly string[], after?: number, through?: number): void;
+	invalidate(
+		tags: readonly string[],
+		after?: number,
+		through?: number,
+		deferred?: Set<Entry>,
+	): void;
 	/** A feed changed an entity or replaced a particular read before its seed was adopted. */
 	invalidateSeeds(tags: Iterable<string>): void;
 	discardSeed(key: string): void;
@@ -483,6 +488,8 @@ export interface Entry {
 	attempt: number;
 	/** The latest call sharing a refresh, its reply, and the request the replica sent. */
 	refresh: RefreshOrder | null;
+	/** A late event may supply a fallback but cannot erase this failure. */
+	failedRefresh: RefreshOrder | null;
 	inflight: Promise<void> | null;
 	abort: AbortController | null;
 	keepTimer: unknown | undefined;
@@ -606,7 +613,7 @@ function sameRow(a: unknown, b: unknown): boolean {
 }
 
 /** Compare confirmed read outputs only when a bundled refresh and a newer full value raced. */
-function sameWireValue(a: unknown, b: unknown): boolean {
+export function sameWireValue(a: unknown, b: unknown): boolean {
 	if (Object.is(a, b)) return true;
 	try {
 		return devalue.stringify(a) === devalue.stringify(b);
@@ -708,6 +715,10 @@ export function frameTime(): number {
 }
 
 interface RefreshOrder {
+	recheck: boolean;
+	/** Protect this reply from frames pulled during its recheck, even after another failure. */
+	failedRecheck?: RefreshOrder;
+	finishedAt?: number;
 	publishedAt?: number;
 	start: number;
 	finish: number;
@@ -770,7 +781,13 @@ function waitForRefresh(
 		// A replacement inherits the last successful boundary and any frame
 		// waiting behind it. Only success may discard that frame.
 		const confirmed = previous ? previous.confirmed : entry.refresh;
-		if (signal) entry.refresh = { start: entry.attempt, finish: 0, id: Infinity };
+		if (signal)
+			entry.refresh = {
+				start: entry.attempt,
+				finish: 0,
+				id: Infinity,
+				recheck: !!(previous?.order.finish || previous?.order.recheck),
+			};
 		refreshes.set(signal ?? work, {
 			order: entry.refresh!,
 			sent: !signal,
@@ -2180,32 +2197,48 @@ export function createStore(
 					if (refresh && kept) {
 						// This also checks any missing rows; the view need not schedule another load.
 						if (entry.span) entry.span.reloaded = true;
-						return void invalidateEntry(entry);
+						if (pendingRefresh(entry)!.fallback?.seq !== attempt)
+							return void invalidateEntry(entry);
+						// A shared row can make the adopted value match the disputed frame.
+						// Keep the conflict for the stream's bounded recheck.
+						entry.stale = true;
 					}
 					entry.requestedAt = requestedAt;
 					entry.invalidatedAt = 0;
 					entry.reloadAfter = undefined;
 					save(entry);
+					finish();
 				},
 				(error) => {
 					settled = true;
 					if (!current()) return;
 					entry.preview = null;
 					entry.error = error;
+					finish();
 				},
-			)
-			.then(finish);
+			);
 		const done = refresh ? waitForRefresh(entry, work, previous, abort.signal) : work;
 		function finish(): void {
 			if (!current()) return;
 			if (refresh) {
 				// Only an adopted reply can supersede a feed that is still validating.
-				if (entry.baseSeq === attempt) entry.refresh!.finish = ++sequence;
-				else {
-					const pending = pendingRefresh(entry)!;
+				const pending = pendingRefresh(entry)!;
+				const { fallback } = pending;
+				const disputed = finishOrder(entry, pending);
+				if (entry.baseSeq === attempt) {
+					// A replacement of an already finished load is itself the recheck.
+					// Another conflict leaves that reply stale without extending the wait.
+					if (disputed && !pending.order.recheck) {
+						pending.confirmed = pending.order;
+						pending.fallback = undefined;
+						return void invalidateEntry(entry);
+					}
+				} else {
+					entry.failedRefresh = pending.order;
 					entry.refresh = pending.confirmed;
-					const { fallback } = pending;
-					if (fallback && entry.baseSeq <= fallback.seq) {
+					if (pending.order.recheck) pending.confirmed!.failedRecheck = pending.order;
+					// A recheck and its replacements already have a confirmed reply.
+					if (!pending.order.recheck && fallback && entry.baseSeq <= fallback.seq) {
 						const { error } = entry;
 						adopt(
 							entry,
@@ -2246,6 +2279,22 @@ export function createStore(
 			void disk!.then(restored, restored);
 		}
 		return done;
+	}
+
+	/** Record when a request or publication settled, even if an owner is still validating frames. */
+	function finishOrder(entry: Entry, { order, fallback } = pendingRefresh(entry)!): boolean {
+		order.finish = ++sequence;
+		order.finishedAt = frameTime();
+		if (entry.baseSeq !== entry.attempt) return false;
+		entry.failedRefresh = null;
+		if (
+			fallback?.seq !== entry.attempt ||
+			(!entry.stale && sameWireValue(entry.base, fallback.value))
+		)
+			return false;
+		entry.stale = true;
+		save(entry);
+		return true;
 	}
 
 	/** Install a replacement before calling abort: a transport can call refresh() from its listener. */
@@ -2338,12 +2387,18 @@ export function createStore(
 		return next;
 	}
 
-	function invalidate(tags: readonly string[], after?: number, through?: number): void {
+	function invalidate(
+		tags: readonly string[],
+		after?: number,
+		through?: number,
+		deferred?: Set<Entry>,
+	): void {
 		assertLive();
 		persisted?.invalidated(tags, after);
 		invalidateSeeds(tags);
 		for (const entry of entries.values())
-			if (affects(entry, tags)) invalidateEntry(entry, after, false, through);
+			if (!deferred?.has(entry) && affects(entry, tags))
+				invalidateEntry(entry, after, false, through);
 	}
 
 	function affects(entry: Entry, tags: Iterable<string>): boolean {
@@ -2464,6 +2519,7 @@ export function createStore(
 			served: false,
 			attempt: 0,
 			refresh: null,
+			failedRefresh: null,
 			inflight: null,
 			abort: null,
 			keepTimer: undefined,
@@ -3068,27 +3124,30 @@ export function createStore(
 						if (previous && kept) return void invalidateEntry(entry);
 						entry.peerSince = entry.fetchedAt + 1;
 						save(entry);
+						finish();
 					},
 					(error) => {
 						refused = true;
 						reason = error;
 						// A newer value exists, so what memory holds is stale; storage keeps its copy.
 						if (current() && entry.hasBase) entry.stale = true;
+						finish();
 					},
-				)
-				.then(() => {
-					if (!current()) return;
-					// A refused publication cannot satisfy a refresh it replaced.
-					if (refused && previous) return void invalidateEntry(entry);
-					fly(entry, null);
-					commitReached([entry]);
-					// A refused value leaves an observer the load it superseded.
-					if (hasDemand(entry) && (!entry.hasBase || entry.stale)) void load(entry);
-					else {
-						restoreCached(entry);
-						idle(entry);
-					}
-				});
+				);
+			function finish(): void {
+				if (!current()) return;
+				// A refused publication cannot satisfy a refresh it replaced.
+				if (refused && previous) return void invalidateEntry(entry);
+				if (previous) finishOrder(entry);
+				fly(entry, null);
+				commitReached([entry]);
+				// A refused value leaves an observer the load it superseded.
+				if (hasDemand(entry) && (!entry.hasBase || entry.stale)) void load(entry);
+				else {
+					restoreCached(entry);
+					idle(entry);
+				}
+			}
 			if (previous) {
 				previous.order.publishedAt = frameTime();
 				previous.replace(waitForRefresh(entry, done, previous));
@@ -3196,10 +3255,11 @@ export function createStore(
 		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame) {
 			if (edited) {
 				// The rest of the value is as old, and as stale, as before, and of the same request.
-				const { stale } = entry;
+				const { stale, error } = entry;
 				({ requestedAt } = entry);
 				adopt(entry, value, entry.baseSeq, hostDateNow() - entry.fetchedAt, reload);
 				entry.stale = stale;
+				entry.error = error;
 			} else {
 				const previous = pendingRefresh(entry);
 				const abort = detach(entry);
@@ -3218,6 +3278,7 @@ export function createStore(
 					frame,
 				);
 				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
+				if (previous) finishOrder(entry, previous);
 				previous?.replace();
 				abort?.abort();
 				idle(entry);

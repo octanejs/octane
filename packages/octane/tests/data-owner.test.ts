@@ -2170,7 +2170,27 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
-	const brokerCases = [
+	const queuedEvents = [
+		'stream',
+		'live stream',
+		'busy stream',
+		'adopted stream',
+		'adopted publish stream',
+		'recheck stream',
+		'late recheck stream',
+		'buffered recheck stream',
+		'late buffered recheck stream',
+		'replaced buffered recheck stream',
+		'late replaced buffered recheck stream',
+		'late before retry buffered recheck stream',
+		'late during retry buffered recheck stream',
+		'late after retry buffered recheck stream',
+		'owner stream',
+		'owner tied recheck stream',
+		'owner delayed stream',
+		'owner delayed receive stream',
+		'owner delayed failure stream',
+		'publish stream',
 		'local',
 		'owner',
 		'fenced owner',
@@ -2181,21 +2201,42 @@ describe('octane/data owner and replicas', () => {
 		'publish failure',
 		'late failure',
 	];
-	it.each(brokerCases)(
-		'keeps queued broker events from answering a refresh or replacing newer values (%s)',
+	it.each(queuedEvents)(
+		'keeps queued feed events from answering a refresh or replacing newer values (%s)',
 		async (mode) => {
+			const recheck = mode.endsWith('recheck stream');
+			if (mode === 'owner tied recheck stream') {
+				const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+				closers.push(() => now.mockRestore());
+			}
+			const rechecking = Promise.withResolvers<void>();
+			const second = Promise.withResolvers<void>();
+			const pulled = Promise.withResolvers<void>();
+			let pending: Promise<void>;
+			let retry: Promise<void> | undefined;
 			const validating = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
-			const applied = Promise.withResolvers<void>();
+			let applied = Promise.withResolvers<void>();
 			const subscribed = Promise.withResolvers<(event: unknown) => void>();
 			const output = schema<number>(Number.isInteger);
 			const count = read({
 				name: 'count',
+				fresh: Infinity,
+				...(mode.startsWith('adopted') && {
+					entities(value: number) {
+						// Replace the request as soon as its reply enters the store.
+						if (value === 3)
+							queueMicrotask(() => {
+								retry = handle.refresh();
+							});
+						return [];
+					},
+				}),
 				output: {
 					'~standard': {
 						...output['~standard'],
 						async validate(value: unknown) {
-							if (Number.isNaN(value)) await applied.promise;
+							if (Number.isNaN(value) || value === 3) await applied.promise;
 							return output['~standard'].validate(value);
 						},
 					},
@@ -2211,6 +2252,21 @@ describe('octane/data owner and replicas', () => {
 							if (value === 0) {
 								validating.resolve();
 								await release.promise;
+							} else if (value === -1) {
+								// Keep the second update buffered until the recheck starts.
+								held.release();
+								await rechecking.promise;
+							} else if (recheck && value === 2) {
+								pulled.resolve();
+								held.release();
+								await (mode.startsWith('late') ? pending : rechecking.promise);
+								if (mode.includes('during retry')) retry = handle.refresh();
+								if (mode.includes('after retry')) await handle.refresh();
+							} else if (mode.startsWith('owner delayed')) {
+								if (mode === 'owner delayed receive stream')
+									receive(store, [{ read: count, value: 3 }]);
+								held.release();
+								await pending;
 							}
 							return { value: Number(value) };
 						},
@@ -2218,26 +2274,51 @@ describe('octane/data owner and replicas', () => {
 				},
 				covers: [],
 				changes(value) {
-					if (value === 0) return [];
+					if (value <= 0) return [];
+					if (value === 2) second.resolve();
 					applied.resolve();
 					return { read: count, value };
 				},
 			});
+			const confirmed = recheck || mode.startsWith('adopted');
+			let live = confirmed ? 3 : 2;
 			let offline = false;
-			const held = holdOneReply(async () =>
-				offline ? { ok: false, code: 'offline' } : { ok: true, value: 2 },
-			);
+			const held = holdOneReply(async () => {
+				const value = live;
+				if (recheck && offline) {
+					rechecking.resolve();
+					await (mode.startsWith('late') && !retry ? pulled.promise : second.promise);
+				}
+				if (mode === 'busy stream' && value === 3) {
+					// Another event disagrees with the recheck before it can finish.
+					const deliver = await subscribed.promise;
+					applied = Promise.withResolvers<void>();
+					deliver(++live);
+					await applied.promise;
+				}
+				return offline ? { ok: false, code: 'offline' } : { ok: true, value };
+			});
 			const options = {
 				contracts: [count, counts],
 				transport: held.transport,
-				listen: pubSubListener((_, deliver) => {
-					subscribed.resolve(deliver);
-					return () => {};
-				}),
+				listen: mode.endsWith('stream')
+					? serverListener(
+							(_, options) =>
+								new ReadableStream<string>({
+									start(controller) {
+										subscribed.resolve((event) => controller.enqueue(devalue.stringify({ event })));
+										options!.signal!.addEventListener('abort', () => controller.close());
+									},
+								}),
+						)
+					: pubSubListener((_, deliver) => {
+							subscribed.resolve(deliver);
+							return () => {};
+						}),
 			};
 			let store: DataStore;
 			const fenced = mode.startsWith('fenced');
-			if (mode === 'owner' || mode === 'receive' || fenced) {
+			if (mode.startsWith('owner') || mode === 'receive' || fenced) {
 				const owner = createDataOwner(
 					fenced
 						? { ...options, fence: 'explicit', fenceStorage: createMemoryFenceStorage() }
@@ -2259,35 +2340,129 @@ describe('octane/data owner and replicas', () => {
 				const deliver = await subscribed.promise;
 				deliver(0);
 				await validating.promise;
-				deliver(1);
+				if (mode !== 'live stream') deliver(1);
+				if (mode.includes('buffered')) deliver(-1);
+				if (recheck) deliver(2);
 				if (mode === 'late failure') await handle.refresh();
 				offline = mode.includes('failure');
 				held.hold();
-				const pending = handle.refresh();
+				pending = handle.refresh();
 				if (mode === 'receive') {
 					receive(store, [{ read: count, value: 3 }]);
 					await pending;
 				} else await held.answered;
-				const refusal =
+				if (confirmed) offline = true;
+				if (mode === 'live stream' || mode === 'busy stream') live = 3;
+				if (mode === 'live stream') deliver(live);
+				const publication =
 					mode === 'publish failure'
 						? expect(store.publish(count, undefined, NaN)).rejects.toThrow()
-						: undefined;
+						: mode.endsWith('publish stream')
+							? store.publish(count, undefined, 3)
+							: undefined;
 				release.resolve();
 				await applied.promise;
 				if (mode === 'retry failure') await handle.refresh();
+				if (mode.includes('replaced')) {
+					await (mode.startsWith('late') ? pulled.promise : second.promise);
+					await handle.refresh();
+				}
+				if (recheck) await second.promise;
 				held.release();
-				await Promise.all([pending, refusal]);
+				if (mode.includes('before retry')) retry = handle.refresh();
+				await Promise.all([pending, publication]);
+				await retry;
 				if (offline) {
 					expect(handle.getSnapshot()).toMatchObject({
-						value: mode === 'late failure' ? 2 : 1,
+						value: confirmed ? 3 : mode === 'late failure' ? 2 : 1,
 						stale: true,
 						error: { code: 'offline' },
 					});
-				} else expect(handle.getSnapshot().value).toBe(mode === 'receive' ? 3 : 2);
+				} else if (mode === 'busy stream' || mode === 'publish stream') {
+					expect(handle.getSnapshot()).toMatchObject({ value: 3, stale: true });
+				} else expect(handle.getSnapshot().value).toBe(mode.includes('receive') ? 3 : live);
+				if (mode === 'busy stream' || mode === 'publish stream' || recheck) {
+					deliver(5);
+					await vi.waitFor(() =>
+						expect(handle.getSnapshot()).toMatchObject({
+							value: 5,
+							stale: false,
+							error: undefined,
+						}),
+					);
+				}
 			} finally {
 				release.resolve();
 				held.release();
 				stop();
+				await store.dispose();
+			}
+		},
+	);
+
+	it.each([
+		[true, 'record'],
+		[false, 'record'],
+		[true, 'shared record'],
+		[false, 'shared record'],
+		[true, 'tag'],
+		[false, 'tag'],
+	] as const)(
+		'bounds a recheck for a stream update with another change (list first %s, %s)',
+		async (first, change) => {
+			const shared = change === 'shared record';
+			const list = read({ name: 'list', output: Todo.list, tags: ['items'], fresh: Infinity });
+			const other = { ...list, name: 'other' };
+			const row = (title: string) => ({ id: 'a', title, done: false });
+			let applied = Promise.withResolvers<void>();
+			const events = feed({
+				name: 'rows',
+				covers: [],
+				event: Todo.one,
+				changes(value) {
+					const changes = [
+						{ read: list, value: [value] },
+						change === 'tag' ? { invalidates: ['items'] } : { put: Todo, value },
+					];
+					applied.resolve();
+					return first ? changes : changes.reverse();
+				},
+			});
+			let updates!: ReadableStreamDefaultController<string>;
+			const stream = new ReadableStream<string>({
+				start(controller) {
+					updates = controller;
+				},
+			});
+			let current = 1;
+			const store = createDataStore({
+				listen: serverListener(() => stream),
+				async transport(request) {
+					if (request.name !== list.name) return { ok: true, value: [row('0')] };
+					const value = [row(String(current++))];
+					if (current <= 4) {
+						applied = Promise.withResolvers<void>();
+						updates.enqueue(devalue.stringify({ event: row(String(current)) }));
+						await applied.promise;
+					}
+					return { ok: true, value };
+				},
+			});
+			const handle = store.read(list);
+			const stop = listen(store, events).subscribe(() => {});
+			try {
+				if (shared) await store.prefetch(todoPages, undefined);
+				if (change === 'tag') await store.prefetch(other, undefined);
+				await handle.refresh();
+				if (change === 'tag') expect(store.read(other).getSnapshot().stale).toBe(true);
+				expect(current - 1).toBe(2);
+				expect(handle.getSnapshot()).toMatchObject({
+					value: [row(shared ? '3' : '2')],
+					stale: true,
+				});
+			} finally {
+				stop();
+				updates.close();
 				await store.dispose();
 			}
 		},
@@ -2414,7 +2589,8 @@ describe('octane/data owner and replicas', () => {
 					await vi.waitFor(() =>
 						expect(handle.getSnapshot()).toMatchObject({
 							value: [{ title: 'Earlier' }],
-							error: undefined,
+							stale: true,
+							error: { message: 'offline' },
 						}),
 					);
 					return;

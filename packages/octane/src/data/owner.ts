@@ -60,7 +60,7 @@ import {
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import { browserFence, type FenceRecord, type FenceStorage } from './fence.js';
 import { frameOrders, replicaFeed } from './feeds.js';
-import { forwardFrameArrival, frameArrival } from './transport.js';
+import { forwardFrameArrival, frameArrival, pulledFrames } from './transport.js';
 import {
 	createStore,
 	DataRetiredError,
@@ -243,6 +243,7 @@ type ToReplica =
 			readonly after?: number;
 			/** The last reload or listen this port requested before the owner received the frame. */
 			readonly through?: number;
+			readonly pulled?: boolean;
 			readonly receivedAt?: number;
 			/** A gap before the source opens. The feed key outlives this subscription's ID. */
 			readonly connecting?: string;
@@ -1528,6 +1529,7 @@ export function createDataOwner(options: {
 							after,
 							receivedAt,
 							through: before.ids.get(port) ?? 0,
+							pulled: pulledFrames.has(raw),
 						});
 				}
 			} catch (cause) {
@@ -2987,6 +2989,7 @@ export function createReplica(
 					}
 					if (message.after !== undefined) requestTimes.set(message.frame, message.after);
 					if (message.validated) trust(message.frame);
+					if (message.pulled) pulledFrames.add(message.frame);
 					frameOrders.set(message.frame, {
 						at: message.receivedAt,
 						through:
