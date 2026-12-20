@@ -2853,6 +2853,22 @@ export function useTicker(tick, enabled, other) {
 		expect(errors(source)).toEqual([LEAK]);
 	});
 
+	it.each([
+		`return () => { if (mode !== 1) ${stop} };`,
+		`return mode !== 1 ? () => { ${stop} } : undefined;`,
+		`if (mode !== 1) return () => { ${stop} };`,
+	])('checks a pre-existing timer only on surviving switch paths: %s', (exit) => {
+		const source = component(`const { mode, tick } = props;
+    useEffect(() => { const id = setInterval(tick, 1);
+      switch (mode) { case 1: return () => { ${stop} }; case 2: break; }
+      ${exit}
+    });`);
+		accepts(source);
+		const wrong = source.replace('mode !== 1', 'mode === 1');
+		rejects(wrong, LEAK);
+		expect(errors(wrong)).toEqual([LEAK]);
+	});
+
 	it('does not rule out a switch entry using a later var initializer', () => {
 		const source = component(`useEffect(() => {
       switch (late) { case undefined: setInterval(props.tick, 1); break; }

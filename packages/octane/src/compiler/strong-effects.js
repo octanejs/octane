@@ -1027,7 +1027,7 @@ export function createStrongEffectPolicy({
 	function pushGuard(test, truthy) {
 		const saved = guards;
 		const tokens = guardTokens(test, truthy, null);
-		if (flow.resources && excludesResources(test, truthy, tokens))
+		if (flow.resources && excludesResources(test, truthy, tokens, exitGuards()))
 			flow = { ...flow, resources: null, possible: undefined };
 		// Check these predicates once at the exit against each acquisition.
 		if (flow.possible) guards = { token: { test, truthy }, next: guards };
@@ -1448,7 +1448,7 @@ export function createStrongEffectPolicy({
 	// (or accepted disjunction) can constrain the remaining operand once
 	// the acquisition tells us which side of the other test we took.
 	function acquisitionPath(live) {
-		let exit = withGuards(guards, flow.afterExit);
+		let exit = exitGuards();
 		let known = withGuards(exit, live.guards);
 		function refine(path, end) {
 			for (let g = path; g && g !== end; g = g.next) {
@@ -1481,6 +1481,12 @@ export function createStrongEffectPolicy({
 			}
 		}
 		return known;
+	}
+
+	// A case that already returned cannot reach a later cleanup, even
+	// when the resource was acquired before entering the switch.
+	function exitGuards() {
+		return withGuards(guards, flow.afterExit);
 	}
 
 	function withGuards(path, extra, end) {
@@ -2281,7 +2287,7 @@ export function createStrongEffectPolicy({
 				let afterExit = before.afterExit;
 				// A second switch can return cleanup for earlier acquisitions.
 				// Only its remaining entries reach the following statement.
-				if (before.possible) {
+				if (before.possible || before.resources) {
 					const remaining = new Map();
 					for (const exit of exits) {
 						let g = exit.afterExit;
@@ -2339,8 +2345,9 @@ export function createStrongEffectPolicy({
 		},
 		// Resolve a guard that cannot skip this cleanup before flattening
 		// callback choices, so nested conditions retain their own alternatives.
-		narrowCleanup(value, scope, resolveScope, setup, live = null, known = guards) {
+		narrowCleanup(value, scope, resolveScope, setup, live = null, known) {
 			if (!flow.resources && !live) return null;
+			if (known === undefined) known = exitGuards();
 			const excludes = (test, truthy) => excludesResources(test, truthy, undefined, known, live);
 			let selected = null;
 			for (let depth = 0; value && depth < 8; depth++) {
@@ -2438,7 +2445,7 @@ export function createStrongEffectPolicy({
 					fn: callback.node,
 					outer: cleanupFrame(callback),
 					resources,
-					guards,
+					guards: resources ? exitGuards() : guards,
 					site,
 				});
 			}
