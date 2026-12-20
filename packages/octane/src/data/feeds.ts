@@ -61,7 +61,7 @@ const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 type StoreFeed = FeedHandle & { readonly refreshOnReconnect: boolean; gap(resumed: boolean): void };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
-type FrameOrder = { through: number | null; at: number | undefined };
+type FrameOrder = { through: number | null; at: number | undefined; feedAt: number | undefined };
 
 /** @internal When the owner received the frame and the last request it had seen. */
 export const frameOrders = new WeakMap<FeedFrame, FrameOrder>();
@@ -378,7 +378,7 @@ function applyChanges(
 				if (receivedAt === Infinity && pendingRefresh(entry))
 					entry.refresh!.publishedAt = frameTime();
 				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
-				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival);
+				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival, frame?.feedAt);
 				changed.push(entry);
 			} else {
 				discardSeed(key);
