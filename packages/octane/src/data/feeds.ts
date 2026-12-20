@@ -348,7 +348,7 @@ function applyChanges(
 	function overtaken(entry: Entry, order = entry.refresh): boolean {
 		// Validation can finish out of order across feeds. Equal receipts still
 		// apply in stream order, including after a replacement or failed load.
-		const saved = entry.refresh?.fallbackFrame ?? entry.failedRefresh?.fallbackFrame;
+		const saved = pendingRefresh(entry)?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame;
 		if (
 			saved &&
 			(receivedAt < saved.receivedAt ||

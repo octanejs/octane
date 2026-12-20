@@ -2172,10 +2172,9 @@ describe('octane/data owner and replicas', () => {
 
 	it.each(
 		['list', 'put', 'remove'].flatMap((change) =>
-			['success', 'failure', 'late failure', 'replacement', 'retry'].map((reply) => [
-				change,
-				reply,
-			]),
+			['success', 'failure', 'late failure', 'replacement', 'retry', 'after receive'].map(
+				(reply) => [change, reply],
+			),
 		),
 	)(
 		'keeps a stream update received during refresh when an earlier feed validates last (%s, %s)',
@@ -2184,7 +2183,7 @@ describe('octane/data owner and replicas', () => {
 			const before = { id: 'a', title: 'Before', done: false };
 			const after = { ...before, title: 'After' };
 			const validating = Promise.withResolvers<void>();
-			const updated = Promise.withResolvers<void>();
+			let updated = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
 			const applied = Promise.withResolvers<void>();
 			const closed = Promise.withResolvers<void>();
@@ -2220,8 +2219,9 @@ describe('octane/data owner and replicas', () => {
 					return { read: list, value: [value] };
 				},
 			});
+			const initial = holdOneReply(held.transport);
 			const store = createDataStore({
-				transport: held.transport,
+				transport: initial.transport,
 				listen: serverListener(async function* (request) {
 					yield devalue.stringify({
 						event: devalue.parse(request).params === 'first' ? before : after,
@@ -2230,8 +2230,18 @@ describe('octane/data owner and replicas', () => {
 				}),
 			});
 			const handle = store.read(list);
-			closers.push(listen(store, events, 'first').subscribe(() => {}));
 			try {
+				if (reply === 'after receive') {
+					initial.hold();
+					const refresh = handle.refresh();
+					await initial.answered;
+					closers.push(listen(store, events, 'initial').subscribe(() => {}));
+					await updated.promise;
+					receive(store, [{ read: list, value: [before] }]);
+					await refresh;
+					updated = Promise.withResolvers<void>();
+				}
+				closers.push(listen(store, events, 'first').subscribe(() => {}));
 				await validating.promise;
 				held.hold();
 				const pending = handle.refresh();
@@ -2241,7 +2251,7 @@ describe('octane/data owner and replicas', () => {
 				closers.push(listen(store, events, 'second').subscribe(() => {}));
 				await updated.promise;
 				if (reply === 'replacement') void handle.refresh();
-				if (reply === 'late failure' || reply === 'retry') {
+				if (reply === 'late failure' || reply === 'retry' || reply === 'after receive') {
 					held.release();
 					await pending;
 					if (reply === 'retry') await handle.refresh();
@@ -2257,6 +2267,7 @@ describe('octane/data owner and replicas', () => {
 				});
 			} finally {
 				release.resolve();
+				initial.release();
 				held.release();
 				closed.resolve();
 				await store.dispose();
