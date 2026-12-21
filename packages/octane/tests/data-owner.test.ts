@@ -2171,11 +2171,13 @@ describe('octane/data owner and replicas', () => {
 	});
 
 	it.each(
-		['list', 'put', 'remove', 'list during refresh'].flatMap((change) =>
-			['success', 'failure', 'late failure', 'replacement', 'retry', 'after receive'].map(
-				(reply) => [change, reply],
-			),
-		),
+		['list', 'put', 'remove', 'list during refresh']
+			.flatMap((change) =>
+				['success', 'failure', 'late failure', 'replacement', 'retry', 'after receive'].map(
+					(reply) => [change, reply],
+				),
+			)
+			.concat([['owner', 'success']]),
 	)(
 		'keeps a stream update received during refresh when an earlier feed validates last (%s, %s)',
 		async (change, reply) => {
@@ -2220,15 +2222,31 @@ describe('octane/data owner and replicas', () => {
 				},
 			});
 			const initial = holdOneReply(held.transport);
-			const store = createDataStore({
+			const both = change === 'owner' ? Promise.withResolvers<void>() : null;
+			const options = {
 				transport: initial.transport,
 				listen: serverListener(async function* (request) {
-					yield devalue.stringify({
-						event: devalue.parse(request).params === 'first' ? before : after,
-					});
+					const first = devalue.parse(request).params === 'first';
+					if (both) {
+						if (first) await both.promise;
+						else {
+							both.resolve();
+							await validating.promise;
+						}
+					}
+					yield devalue.stringify({ event: first ? before : after });
 					await closed.promise;
 				}),
-			});
+			};
+			let store: DataStore;
+			if (both) {
+				const contracts = [list, events];
+				const owner = createDataOwner({ ...options, contracts });
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				closers.push(() => (owner.disconnect(port1), port1.close(), port2.close()));
+				store = createReplica(port2, { contracts });
+			} else store = createDataStore(options);
 			const handle = store.read(list);
 			try {
 				if (reply === 'after receive') {
@@ -2242,15 +2260,16 @@ describe('octane/data owner and replicas', () => {
 					updated = Promise.withResolvers<void>();
 				}
 				held.hold();
-				let pending = change === 'list during refresh' ? handle.refresh() : undefined;
+				let pending = both || change === 'list during refresh' ? handle.refresh() : undefined;
 				if (pending) await held.answered;
 				closers.push(listen(store, events, 'first').subscribe(() => {}));
+				if (both) closers.push(listen(store, events, 'second').subscribe(() => {}));
 				await validating.promise;
 				pending ??= handle.refresh();
 				if (reply === 'late failure') void handle.refresh();
 				await held.answered;
 				live = [after];
-				closers.push(listen(store, events, 'second').subscribe(() => {}));
+				if (!both) closers.push(listen(store, events, 'second').subscribe(() => {}));
 				await updated.promise;
 				if (reply === 'replacement') void handle.refresh();
 				if (reply === 'late failure' || reply === 'retry' || reply === 'after receive') {

@@ -717,7 +717,8 @@ export function frameTime(): number {
 interface RefreshOrder {
 	recheck: boolean;
 	/** Receipt of the saved feed value, independent of the attempt that adopts it. */
-	fallbackFrame?: { receivedAt: number; through: number | null } | undefined;
+	fallbackFrame?:
+		{ receivedAt: number; through: number | null; ordinal: number | undefined } | undefined;
 	/** Protect this reply from frames pulled during its recheck, even after another failure. */
 	failedRecheck?: RefreshOrder;
 	finishedAt?: number;

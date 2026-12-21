@@ -62,7 +62,7 @@ const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 type StoreFeed = FeedHandle & { readonly refreshOnReconnect: boolean; gap(resumed: boolean): void };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
-type FrameOrder = { through: number | null; at: number | undefined };
+type FrameOrder = { through: number | null; at: number | undefined; ordinal: number | undefined };
 
 /** @internal When the owner received the frame and the last request it had seen. */
 export const frameOrders = new WeakMap<FeedFrame, FrameOrder>();
@@ -346,15 +346,22 @@ function applyChanges(
 	}
 
 	function overtaken(entry: Entry, order = entry.refresh): boolean {
-		// Validation can finish out of order across feeds. Equal receipts still
-		// apply in stream order, including after a replacement or failed load.
+		// Between the same two requests, prefer the owner's pre-validation
+		// order. A replacement owner has a new request boundary.
 		const saved = pendingRefresh(entry)?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame;
-		if (
-			saved &&
-			(receivedAt < saved.receivedAt ||
-				(through !== null && saved.through !== null && through < saved.through))
-		)
-			return true;
+		if (saved) {
+			if (
+				through === saved.through &&
+				frame?.ordinal !== undefined &&
+				saved.ordinal !== undefined
+			) {
+				if (frame.ordinal < saved.ordinal) return true;
+			} else if (
+				receivedAt < saved.receivedAt ||
+				(through !== null && saved.through !== null && through < saved.through)
+			)
+				return true;
+		}
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
 		if (older !== undefined) return older;
@@ -411,7 +418,11 @@ function applyChanges(
 							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
 							newer: frameOrder(receivedAt, frame),
 						};
-						pending.order.fallbackFrame = { receivedAt, through: frame?.through ?? null };
+						pending.order.fallbackFrame = {
+							receivedAt,
+							through: frame?.through ?? null,
+							ordinal: frame?.ordinal,
+						};
 					}
 					continue;
 				}
@@ -425,7 +436,11 @@ function applyChanges(
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
 				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival);
 				if (fallback) {
-					failedRefresh.fallbackFrame = { receivedAt, through: frame?.through ?? null };
+					failedRefresh.fallbackFrame = {
+						receivedAt,
+						through: frame?.through ?? null,
+						ordinal: frame?.ordinal,
+					};
 					entry.error = error;
 					entry.stale = true;
 				}
