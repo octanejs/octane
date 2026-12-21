@@ -471,7 +471,10 @@ function applyChanges(
 				}
 				// Select before taking over the live request. A selector may start
 				// a newer refresh or deliver a replacement of its own.
-				const at = receivedAt === Infinity ? sequence() : receivedAt;
+				// Earlier queued edits may have applied since receipt. Date shared
+				// rows just before selection, but keep the frame's original order.
+				const selectingAt = sequence();
+				const at = receivedAt === Infinity ? selectingAt : receivedAt;
 				const { attempt, baseSeq } = entry;
 				const start = pending?.order.start;
 				const { value } = change;
@@ -485,7 +488,7 @@ function applyChanges(
 				if (entry.attempt !== attempt || pending?.order.start !== start) {
 					if (!entry.abort) continue;
 					pending = pendingRefresh(entry);
-					if (pending) seq = at;
+					if (pending) seq = selectingAt;
 				} else if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
 				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 				const { error, failedRefresh } = entry;

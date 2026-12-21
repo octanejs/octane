@@ -407,7 +407,7 @@ describe('feeds', () => {
 		await store.dispose();
 	});
 
-	it.each(['older put', 'queued reply', 'queued failure'])(
+	it.each(['older put', 'queued put then list', 'queued reply', 'queued failure'])(
 		'orders shared rows when selection starts a refresh (%s)',
 		async (mode) => {
 			const rows = (title: string) => [{ id: 'a', title, done: false }];
@@ -423,11 +423,16 @@ describe('feeds', () => {
 			});
 			const ready = Promise.withResolvers<(item: TodoItem) => void>();
 			const reply = Promise.withResolvers<DataReply>();
+			const replaced = Promise.withResolvers<void>();
 			const edits = feed({
 				name: 'edits',
 				event: Todo.one,
 				covers: [],
 				changes(value) {
+					if (value.title === 'feed') {
+						replaced.resolve();
+						return { read: list, value: [value] };
+					}
 					reply.resolve({ ok: false, code: 'offline' });
 					return { put: Todo, value };
 				},
@@ -437,7 +442,7 @@ describe('feeds', () => {
 				async transport(request) {
 					if (request.name === todoPages.name) return { ok: true, value: rows('initial') };
 					if (++loads > 1 || mode === 'queued failure') return { ok: false, code: 'offline' };
-					return mode === 'older put' ? reply.promise : { ok: true, value: rows('reply') };
+					return mode === 'queued reply' ? { ok: true, value: rows('reply') } : reply.promise;
 				},
 				listen: pubSubListener((_, deliver) => {
 					ready.resolve(deliver);
@@ -449,13 +454,16 @@ describe('feeds', () => {
 			const handle = store.read(list);
 			const stop = listen(store, edits).subscribe(() => {});
 			const push = await ready.promise;
-			if (mode === 'older put') push(rows('older')[0]!);
+			if (mode === 'older put' || mode === 'queued put then list') push(rows('older')[0]!);
 			else {
 				store.read(todos);
 				void handle.refresh();
 				receive(store, [{ read: todos, value: rows('older') }]);
 			}
-			receive(store, [{ read: list, value: rows('feed') }]);
+			if (mode === 'queued put then list') {
+				push(rows('feed')[0]!);
+				await replaced.promise;
+			} else receive(store, [{ read: list, value: rows('feed') }]);
 			expect(page.getSnapshot().value).toEqual(rows('feed'));
 			await pending;
 			const expected = rows(mode === 'queued reply' ? 'reply' : 'feed');
