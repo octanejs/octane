@@ -719,16 +719,17 @@ export function createStrongEffectPolicy({
 	// Only count a simple unit stride. Other tests may admit another iteration.
 	function loopCounter(node, test) {
 		if (test?.type !== 'BinaryExpression') return null;
+		const update = unwrap(node.update);
 		const step = unwrap(
-			node.update?.expressions?.find((expr) => expr.type === 'UpdateExpression') ??
-				node.update ??
+			update?.expressions?.find((expr) => unwrap(expr)?.type === 'UpdateExpression') ??
+				update ??
 				test.left,
 		);
 		if (step?.type !== 'UpdateExpression') return null;
 		const delta = step.operator === '++' ? 1 : -1;
 		if (!(delta > 0 ? ['<', '<='] : ['>', '>=']).includes(test.operator)) return null;
 		const binding = bindingOf(step.argument);
-		if (!binding || (node.update && bindingOf(test.left) !== binding)) return null;
+		if (!binding || (node.update && bindingOf(unwrap(test.left)) !== binding)) return null;
 		const write = analysis.writes.get(binding);
 		if (write?.end !== step.end || write.deferred || write.sites) return null;
 		const start = staticValue(declarator(binding)?.decl.init, 0, true);
@@ -2001,10 +2002,20 @@ export function createStrongEffectPolicy({
 			}
 			const normal = walk(cleanup.body ?? cleanup.writeBody, entry);
 			if (!helper) return normal === undefined && !missedReturn;
-			// A single surviving helper exit can establish a guard in its caller.
+			// Each call gets fresh locals. Export only assignments visible
+			// in the caller, and only from a single surviving exit.
 			if (normal !== undefined) returns.push(normal);
-			repeat.next = returns.length > 1 ? entry : returns[0];
-			return repeat.next === undefined;
+			repeat.next = entry;
+			if (returns.length === 1) {
+				for (let g = returns[0]; g && g !== entry; g = g.next) {
+					const binding = g.token.assigned;
+					if (!binding) continue;
+					let scope = nodeScopes.get(site);
+					while (scope && scope !== binding.scope) scope = scope.parent;
+					if (scope) repeat.next = { token: g.token, next: repeat.next };
+				}
+			}
+			return returns.length === 0;
 		} finally {
 			cleanupSites = cleanupSites.next;
 			frames = enclosingFrames;
