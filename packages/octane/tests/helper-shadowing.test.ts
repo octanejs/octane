@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { compile } from 'octane/compiler';
 import ts from 'typescript';
 import { mount } from './_helpers';
@@ -21,6 +21,87 @@ import {
 // user's state setter).
 
 describe('helper shadowing — user bindings named after runtime helpers', () => {
+	it('keeps host refs out of authored event closures', () => {
+		const { Card } = loadCompiledFixtureSource(
+			`
+'use strong'
+declare const _m1: unknown;
+const _b = { b: 'authored' };
+const _n = 'pending';
+const _m1$1 = 'also authored';
+export function Card({ ref, report, label }) @{
+	<button ref={ref} onClick={() => report([typeof _m1, _b.b, _m1$1, _n])}>{label as string}</button>
+}
+`,
+			{
+				id: 'host-ref-shadowing.tsrx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: process.env.OCTANE_TEST_COMPILE_MODE !== 'prod' },
+			},
+		);
+		const reads: unknown[] = [];
+		const report = (values: unknown) => reads.push(values);
+		const released: string[] = [];
+		const props = (label: string) => ({
+			label,
+			report,
+			ref: () => () => {
+				released.push(label);
+			},
+		});
+		const r = mount(Card, props('first'));
+		try {
+			r.click('button');
+			r.update(Card, props('second'));
+			r.click('button');
+			expect(r.find('button').textContent).toBe('second');
+			const expected = ['undefined', 'authored', 'also authored', 'pending'];
+			expect(reads).toEqual([expected, expected]);
+			expect(released).toEqual(['first']);
+		} finally {
+			r.unmount();
+		}
+		expect(released).toEqual(['first', 'second']);
+	});
+
+	it.each([
+		['_r', 'export function Card({ _r }) @{ <button ref={_r}/> }'],
+		['_v', 'export function Card({ _v, ...rest }) @{ <button {...rest} ref={_v}/> }'],
+	])('can replace a host ref supplied by a prop named %s', (name, source) => {
+		const { Card } = loadCompiledFixtureSource(source, {
+			id: 'ref-prop-shadowing.tsrx',
+			mode: 'client',
+		});
+		const first = { current: null };
+		const second = { current: null };
+		const r = mount(Card, { [name]: first });
+		try {
+			r.update(Card, { [name]: second });
+			expect(first.current).toBeNull();
+			expect(second.current).toBe(r.find('button'));
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('preserves a global referenced only as a JSX member tag', () => {
+		const { Card, Item } = loadCompiledFixtureSource(
+			`
+export function Item() @{ <span>authored</span> }
+export function Card() @{ <article><_b.Item /></article> }
+`,
+			{ id: 'jsx-name-shadowing.tsrx', mode: 'client' },
+		);
+		vi.stubGlobal('_b', { Item });
+		try {
+			const r = mount(Card);
+			expect(r.find('article').textContent).toBe('authored');
+			r.unmount();
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it('preserves authored names alongside both event-registration initializers', () => {
 		const { Bubble, Capture } = loadCompiledFixtureSource(
 			`
