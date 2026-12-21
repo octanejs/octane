@@ -2182,6 +2182,7 @@ describe('octane/data owner and replicas', () => {
 				['pushed', 'success'],
 				['pushed', 'after success'],
 				['mixed', 'matching success'],
+				['mixed', 'after success'],
 				['edited put', 'updates after failure'],
 				['replica', 'failure'],
 				['edited rows', 'failure'],

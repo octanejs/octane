@@ -405,8 +405,11 @@ function applyChanges(
 				// frame pulled during the request may have arrived before it.
 				const uncertain = pulled && !older && pending;
 				if (pulledDuring((pending?.confirmed ?? entry.refresh)?.failedRecheck)) continue;
-				if (!older && pulledDuring(entry.refresh)) {
-					// Validation outlasted the reply. Recheck a disagreement.
+				if (order && !older && pulledDuring(entry.refresh)) {
+					// Even a frame confirmed by the reply can supersede an earlier
+					// push that is still validating.
+					order.fallbackFrame = fallbackFrame();
+					order.lastEdit = undefined;
 					if (!sameWireValue(entry.base, change.value)) reload.add(entry);
 					continue;
 				}
