@@ -2180,6 +2180,7 @@ describe('octane/data owner and replicas', () => {
 			.concat([
 				['owner', 'success'],
 				['pushed', 'success'],
+				['pushed', 'after success'],
 				['edited put', 'updates after failure'],
 				['replica', 'failure'],
 				['edited rows', 'failure'],
@@ -2198,12 +2199,13 @@ describe('octane/data owner and replicas', () => {
 			const before = { id: separate ? 'b' : 'a', title: 'Before', done: false };
 			const after = { ...before, id: 'a', title: 'After' };
 			const validating = Promise.withResolvers<void>();
+			const settled = Promise.withResolvers<void>();
 			let updated = Promise.withResolvers<void>();
 			const seeded = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
 			const applied = Promise.withResolvers<void>();
 			const closed = Promise.withResolvers<void>();
-			const offline = reply !== 'success';
+			const offline = !reply.endsWith('success');
 			let live = change === 'remove' ? [] : [before];
 			const held = holdOneReply(async () =>
 				offline ? { ok: false, code: 'offline' } : { ok: true, value: live },
@@ -2221,6 +2223,9 @@ describe('octane/data owner and replicas', () => {
 							if (!result.issues && result.value.title === before.title) {
 								validating.resolve();
 								await release.promise;
+							} else if (reply === 'after success') {
+								seeded.resolve();
+								await settled.promise;
 							} else if (!result.issues && change === 'replica') {
 								// A class instance cannot cross the port. Delay the replica's
 								// validation until it has applied the earlier frame.
@@ -2329,6 +2334,12 @@ describe('octane/data owner and replicas', () => {
 					await pending;
 				}
 				if (!both) closers.push(listen(store, events, 'second').subscribe(() => {}));
+				if (reply === 'after success') {
+					await seeded.promise;
+					held.release();
+					await pending;
+					settled.resolve();
+				}
 				await updated.promise;
 				if (reply === 'replacement') void handle.refresh();
 				if (reply === 'late failure' || reply === 'retry' || reply === 'after receive') {
@@ -2346,6 +2357,7 @@ describe('octane/data owner and replicas', () => {
 					error: offline && reply !== 'updates after failure' ? { code: 'offline' } : undefined,
 				});
 			} finally {
+				settled.resolve();
 				release.resolve();
 				initial.release();
 				held.release();

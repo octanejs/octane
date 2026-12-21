@@ -362,14 +362,14 @@ function applyChanges(
 	}
 
 	let editing: string | undefined;
-	function overtaken(entry: Entry, order = entry.refresh): boolean {
+	function overtaken(entry: Entry, order = entry.refresh, key = editing): boolean {
 		const saved = pendingRefresh(entry)?.order ?? entry.failedRefresh ?? entry.refresh;
 		if (earlier(saved?.fallbackFrame)) return true;
 		// A replacement would undo every later edit. An edit can only undo
 		// another edit of the same record.
 		if (saved?.fallbackEdits) {
-			if (editing !== undefined) {
-				if (earlier(saved.fallbackEdits.get(editing))) return true;
+			if (key !== undefined) {
+				if (earlier(saved.fallbackEdits.get(key))) return true;
 			} else {
 				for (const edit of saved.fallbackEdits.values()) {
 					if (!earlier(edit)) continue;
@@ -391,7 +391,7 @@ function applyChanges(
 			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
 		);
 	}
-	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
+	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
 	let arrival: ((entry: Entry) => boolean) | undefined;
 	for (const change of changes) {
 		if ('invalidates' in change) {
@@ -450,10 +450,9 @@ function applyChanges(
 					failedRefresh &&
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
 				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival);
-				// A pushed frame can replace the request directly. Keep its
-				// receipt too, until an earlier validator can no longer win.
-				const saved =
-					entry.failedRefresh ?? pending?.order ?? (entry.refresh?.fallbackFrame && entry.refresh);
+				// A pushed frame can replace the request directly or finish
+				// validating after it. Keep its receipt in both cases.
+				const saved = entry.failedRefresh ?? pending?.order ?? entry.refresh;
 				if (saved && receivedAt !== Infinity) {
 					saved.fallbackFrame = fallbackFrame();
 					saved.fallbackEdits = undefined;
@@ -550,8 +549,7 @@ function applyChanges(
 		const edited = rewrite(base, replace);
 		// An earlier whole value must not undo an edit to the saved one,
 		// even if the failed request already adopted it.
-		const order =
-			pending?.order ?? entry.failedRefresh ?? (entry.refresh?.fallbackFrame && entry.refresh);
+		const order = pending?.order ?? entry.failedRefresh ?? entry.refresh;
 		if (order && receivedAt !== Infinity)
 			(order.fallbackEdits ??= new Map()).set(editing!, fallbackFrame());
 		if (pending) {

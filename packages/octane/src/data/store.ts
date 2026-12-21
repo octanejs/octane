@@ -281,7 +281,7 @@ export interface StoreInternals {
 	readonly entries: ReadonlyMap<string, Entry>;
 	/** The reads with a load, restore or publish in flight. */
 	readonly inflight: ReadonlySet<Entry>;
-	/** The reads, other than views, whose confirmed value selects the record `id`. */
+	/** The reads, other than views, whose confirmed value selects the record `key`. */
 	holding(key: string): Entry[];
 	/** Whether a view holds the record `id`, or would show `value` or move its rows for it. */
 	viewed(entity: Entity<any>, id: string, value?: unknown): boolean;
@@ -291,7 +291,7 @@ export interface StoreInternals {
 		id: string,
 		value: unknown,
 		reload: Set<Entry>,
-		overtaken: (entry: Entry) => boolean,
+		overtaken: (entry: Entry, key?: string) => boolean,
 		frame?: (entry: Entry) => boolean,
 	): boolean;
 	/**
@@ -306,7 +306,7 @@ export interface StoreInternals {
 		reload: Set<Entry>,
 		age?: number,
 		requestedAt?: number,
-		newer?: (entry: Entry) => boolean,
+		newer?: (entry: Entry, key?: string) => boolean,
 		frame?: (entry: Entry) => boolean,
 	): void;
 	/**
@@ -1098,15 +1098,15 @@ export function createStore(
 		entity: Entity<any>,
 		id: string,
 		value: unknown,
-		newer: (entry: Entry) => boolean,
+		newer: (entry: Entry, key?: string) => boolean,
 		held = true,
 	) {
 		// A list can select rows without putting them in the shared table.
 		// Only a view covering the row can establish its absence.
 		if (held) {
 			const key = recordKey(entity, id);
-			for (const entry of selectors(key)) if (newer(entry)) return true;
-			for (const entry of selectors(key, joining)) if (newer(entry)) return true;
+			for (const entry of selectors(key)) if (newer(entry, key)) return true;
+			for (const entry of selectors(key, joining)) if (newer(entry, key)) return true;
 		}
 		for (const entry of viewEntries(entity.name)) {
 			const span = entry.span!;
@@ -1683,7 +1683,7 @@ export function createStore(
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
-		order?: number | ((entry: Entry) => boolean),
+		order?: number | ((entry: Entry, key?: string) => boolean),
 		frame?: (entry: Entry) => boolean,
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
@@ -1710,7 +1710,7 @@ export function createStore(
 				// Keep the row without projecting it over the list's confirmed copy.
 				if (!held && newer) {
 					for (const selector of selectors(key))
-						if (newer(selector)) seq = Math.min(seq, selector.baseSeq);
+						if (newer(selector, key)) seq = Math.min(seq, selector.baseSeq);
 				}
 				putRecord(
 					entity,
