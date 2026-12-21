@@ -2905,6 +2905,15 @@ export function useTicker(tick, enabled, other) {
 		`for (id of props.items) { ${stop} ${start} }`,
 		`for (id in props.items) { ${stop} ${start} }`,
 		`${start} for (id of [1]) {}`,
+		`for (const item of [1]) { ${start} id = null; }`,
+		`do { ${start} id = null; } while (false);`,
+		`for (let i = 0; i < 1; i++) { ${start} id = null; }`,
+		`${start} for (const item of [1]) { ${start} }`,
+		`${start} for (const item of props.items) { if (enabled) id = null; }`,
+		`let i = 0; while ((id = setInterval(tick, 1)) && i++ < 1) {}`,
+		`const lose = () => { id = null; }; for (const item of props.items) { ${start} lose(); ${stop} }`,
+		`const lose = () => { if (enabled) ${stop} id = null; }; for (const item of [1]) { ${start} lose(); }`,
+		`for (const item of props.items) { if (item === 1) ${stop} ${start} if (item !== 1) ${stop} }`,
 		`${start} for (const item of [1]) { for (id of [1]) {} }`,
 		`outer: for (const item of props.items) { for (const x of [1]) { ${start} continue outer; } }`,
 		`for (const item of props.items) { if (item) ${stop} ${start} if (!item) ${stop} }`,
@@ -2940,6 +2949,13 @@ export function useTicker(tick, enabled, other) {
 		`${start} ${stop} for (id of [1]) {}`,
 		`${start} for (id of []) {}`,
 		`${start} for (id of [id]) {}`,
+		`${start} for (const item of [1]) { ${stop} ${start} }`,
+		`${start} for (const item of []) { id = null; }`,
+		`${start} while (false) { id = null; }`,
+		`const end = () => { ${stop} id = null; }; for (const item of props.items) { ${start} end(); }`,
+		`function end() { try { return; } finally { ${stop} } } for (const item of props.items) { ${start} end(); }`,
+		`const lose = value => { value = null; }; for (const item of [1]) { ${start} lose(id); }`,
+		`for (const item of props.items) { if (mode === 1) ${stop} ${start} if (mode !== 1) ${stop} }`,
 		`${start} for (id in {}) {}`,
 		`if (enabled) ${start} for (id of enabled ? [] : [1]) {}`,
 		`for (const item of props.items) { id ??= setInterval(tick, 1); }`,
@@ -2971,6 +2987,7 @@ export function useTicker(tick, enabled, other) {
 		).replace('let id;', '');
 		rejects(source, LEAK);
 		accepts(source.replace('props.items', '[1]'));
+		rejects(source.replace('props.items', '[1]').replace(start, `${start} var id = null;`), LEAK);
 		rejects(
 			loopTicker(`${start} for (var id of [1]) {}`, `return () => { ${stop} };`).replace(
 				'let id;',
