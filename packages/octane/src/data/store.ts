@@ -2078,6 +2078,7 @@ export function createStore(
 		refresh = false,
 		after?: number,
 		previous?: ReturnType<typeof pendingRefresh>,
+		requestAfter = after,
 	): Promise<void> {
 		if (entry.inflight && !refresh && !restoringCache(entry)) return entry.inflight;
 		if (entry.startup?.pending) return entry.startup.promise;
@@ -2098,7 +2099,7 @@ export function createStore(
 		const attempt = (entry.attempt = startedSeq);
 		entry.reloadAfter = Number.isFinite(after) ? after : undefined;
 		const abort = (entry.abort = new AbortController());
-		if (after !== undefined) requestTimes.set(abort.signal, after);
+		if (requestAfter !== undefined) requestTimes.set(abort.signal, requestAfter);
 		else if (forwarded && invalidations) {
 			let afterTag: number | undefined;
 			for (const tag of entry.tags) {
@@ -2391,8 +2392,10 @@ export function createStore(
 		if (!needsStorage(entry) && typeof entry.storage !== 'object') persisted?.mark(entry.key);
 		let next: Promise<void> | undefined;
 		if (refresh) {
+			// A delayed write can order the replacement request, but not a peer
+			// value that may already have been sent before the refresh.
+			next = load(entry, true, through === undefined ? undefined : after, previous, after);
 			// The prior transport might never acknowledge the abort.
-			next = load(entry, true, after, previous);
 			previous?.replace(next);
 		} else if (hasDemand(entry)) {
 			void load(entry, false, after);

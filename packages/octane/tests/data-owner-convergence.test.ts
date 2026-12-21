@@ -1041,6 +1041,27 @@ it('shares the replacement for a refresh already running when a write commits', 
 	}
 });
 
+it('does not hide a failed refresh with a peer value from before the call', async () => {
+	const env = await setup();
+	try {
+		const values = env.holdPeerValues();
+		const deliver = await env.delaySecond('confirmed write');
+		await env.answer(1);
+		const fresh = env.reads[1]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+		deliver();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(4));
+		values();
+		env.requests[3]!.reject(new Error('offline'));
+		await fresh;
+		await env.stores[1]!.read(marker).refresh();
+		expect(env.snapshots()[1]).toMatchObject({ value: 0, stale: true });
+		expect(env.snapshots()[1]!.error).toBeTruthy();
+	} finally {
+		await env.dispose();
+	}
+});
+
 it('does not replace a refresh with a peer reload started before the call', async () => {
 	const env = await setup();
 	try {
