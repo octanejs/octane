@@ -2654,6 +2654,12 @@ export function createStore(
 			putRecord(effect.entity, record, operation.settledSeq, null, reload, created, operation);
 			local = true;
 		}
+		// A bundled refresh can abort a read whose listener opens another seed.
+		const own = tagsFor(write.invalidates, operation.input);
+		if (seeds.size > 0) {
+			for (const tag of own) conflictSeed(tag);
+			if (effect) conflictSeed(effect.entity.name, local && effect.kind === 'remove');
+		}
 		const refreshed = new Set<Entry>();
 		const pending: Promise<() => Entry | undefined>[] = [];
 		for (const item of reply?.refreshed ?? []) {
@@ -2738,12 +2744,7 @@ export function createStore(
 				commitReached(adopted.filter((entry): entry is Entry => entry !== undefined));
 			});
 		}
-		const own = tagsFor(write.invalidates, operation.input);
 		const tags = writeTags(write, own);
-		if (seeds.size > 0) {
-			for (const tag of own) conflictSeed(tag);
-			if (effect) conflictSeed(effect.entity.name, local && effect.kind === 'remove');
-		}
 		// Saved values no entry holds now are marked too, for the session that restores them.
 		persisted?.invalidated(tags, reply && requestTimes.get(reply));
 		applied?.(tags, reply);
