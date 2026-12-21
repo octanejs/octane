@@ -739,6 +739,9 @@ function predatesRefresh(
 	);
 }
 
+/** A suspended reader can still need the restore after a prefetch rejects. */
+const suspended = new WeakSet<Promise<void>>();
+
 /** Prefetch callers can follow a replacement without asking the owner for a fresh request. */
 const prefetches = new WeakMap<
 	Promise<void>,
@@ -1940,8 +1943,20 @@ export function createStore(
 			!hasDemand(entry) &&
 			waiting !== null &&
 			entry.wanted !== waiting &&
+			!suspended.has(waiting) &&
+			!(typeof entry.storage === 'object' && suspended.has(entry.storage)) &&
 			!pendingRefresh(entry)
 		);
+	}
+
+	function release(entry: Entry): void {
+		if (retired) return;
+		if ((entry.abort || entry.startup?.pending) && unwanted(entry)) {
+			supersede(entry, true);
+			restoreCached(entry);
+			touch(entry);
+		}
+		idle(entry);
 	}
 
 	/**
@@ -2062,8 +2077,9 @@ export function createStore(
 			entry.storage = 'checked';
 			entry.startup = null;
 		}
-		commitReached([entry]);
+		// A throwing subscriber must not strand readers after the final answer.
 		if (wake) startup.wake();
+		commitReached([entry]);
 	}
 
 	/** Superseding an attempt must release its readers before abort listeners can replace the entry. */
@@ -2085,16 +2101,18 @@ export function createStore(
 		// A subscriber can replace the request as it starts.
 		const work = entry.inflight ?? started;
 		// A saved value can wake a suspended reader without waiting for a live replacement.
-		if (firstValue && entry.startup?.pending) {
+		if (firstValue && typeof entry.storage === 'object') {
 			entry.wanted = work;
-			return entry.startup.promise;
+			const first = entry.startup?.pending ? entry.startup.promise : undefined;
+			suspended.add(first ?? entry.storage);
+			return first ?? work;
 		}
 		return pin(entry, work);
 	}
 
 	function pin(entry: Entry, work: Promise<void>): Promise<void> {
 		entry.wanted = work;
-		if (!entry.abort || pendingRefresh(entry)) return work;
+		if (typeof entry.storage !== 'object' && (!entry.abort || pendingRefresh(entry))) return work;
 		const waiting = prefetches.get(work);
 		if (waiting) return waiting.promise;
 		let replace!: (next: Promise<void>) => void;
@@ -2117,7 +2135,7 @@ export function createStore(
 		if (entry.startup?.pending) return entry.startup.promise;
 		let disk: Promise<void> | undefined;
 		if (needsStorage(entry) || typeof entry.storage === 'object') {
-			if (!refresh && entry.read.restore !== 'concurrent') return restore(entry);
+			if (mode === 'subscribe' && entry.read.restore !== 'concurrent') return restore(entry);
 			disk = restoreValue(entry);
 			let wake!: () => void;
 			const promise = new Promise<void>((resolve) => (wake = resolve));
@@ -2221,7 +2239,7 @@ export function createStore(
 						// No records changed. Finish the failed read before rejecting its callers.
 						if (current()) {
 							entry.error = error === undefined ? new Error('Entity selection failed') : error;
-							finish();
+							finish(true);
 						}
 						throw error;
 					}
@@ -2259,11 +2277,28 @@ export function createStore(
 					if (!current()) return;
 					entry.preview = null;
 					entry.error = error;
-					finish();
+					// A failed live replacement is not final while storage can still supply a value.
+					const waiting = startup?.pending && !startup.restored && prefetches.get(done);
+					if (!waiting) return finish();
+					// Invalidation can reenter during notification, but a throw must reject the
+					// live wait rather than leave a caller pinned to storage.
+					prefetches.set(startup.promise, waiting);
+					try {
+						finish();
+					} catch (error) {
+						if (entry.wanted === startup.promise) {
+							entry.wanted = null;
+							release(entry);
+						}
+						throw error;
+					} finally {
+						prefetches.delete(startup.promise);
+					}
+					if (startup.pending) waiting.replace(pin(entry, startup.promise));
 				},
 			);
 		const done = refresh ? waitForRefresh(entry, work, previous, abort.signal) : work;
-		function finish(): void {
+		function finish(rejected = false): void {
 			if (!current()) return;
 			if (refresh) {
 				// Only an adopted reply can supersede a feed that is still validating.
@@ -2303,14 +2338,16 @@ export function createStore(
 					}
 				}
 			}
-			if (startup?.pending && entry.wanted === done) entry.wanted = startup.promise;
+			if (startup?.pending && entry.wanted === done)
+				entry.wanted = rejected ? null : startup.promise;
 			fly(entry, null);
 			entry.abort = null;
 			if (startup) {
 				startup.live = true;
 				finishStartup(entry, startup);
 			} else commitReached([entry]);
-			idle(entry);
+			if (rejected && startup?.pending) release(entry);
+			else idle(entry);
 		}
 		fly(entry, done);
 		// Invalidation notifies after handing waiting callers to the replacement.
@@ -2379,7 +2416,8 @@ export function createStore(
 		through = 0,
 	): Promise<void> | undefined {
 		const previous = pendingRefresh(entry);
-		const waiting = entry.inflight && prefetches.get(entry.inflight);
+		const work = entry.inflight ?? entry.startup?.promise;
+		const waiting = work && prefetches.get(work);
 		if (previous) refresh = true;
 		if (refresh) {
 			// A feed's shared reload is a valid replacement only if the owner already
@@ -2423,7 +2461,8 @@ export function createStore(
 				// A subscriber can throw or invalidate again. Transfer the wait before notifying.
 				const next = load(entry, refresh ? 'refresh' : 'replace-prefetch', after, previous);
 				previous?.replace(next);
-				waiting?.replace(next);
+				// Pin a refresh before it can fail and lose its last subscriber during restore.
+				waiting?.replace(refresh && entry.startup?.pending ? pin(entry, next) : next);
 				touch(entry);
 				return next;
 			}
@@ -2530,13 +2569,7 @@ export function createStore(
 					if (!created.hasBase || created.stale || aged) void load(created);
 					return () => {
 						if (!created.subscribers.delete(notify)) return;
-						if (retired) return;
-						if ((created.abort || created.startup?.pending) && unwanted(created)) {
-							supersede(created, true);
-							restoreCached(created);
-							touch(created);
-						}
-						idle(created);
+						release(created);
 					};
 				},
 				refresh() {
