@@ -2184,10 +2184,12 @@ describe('octane/data owner and replicas', () => {
 				['mixed', 'matching success'],
 				['mixed', 'after success'],
 				['put', 'omitted success'],
+				['put', 'removed success'],
 				['remove', 'omitted success'],
 				['remove', 'omitted after success'],
 				['put', 'shared failure'],
 				['edited put', 'updates after failure'],
+				['edited put', 'saved two rows'],
 				['replica', 'failure'],
 				['edited rows', 'failure'],
 				['edited rows', 'failed before edit'],
@@ -2201,10 +2203,13 @@ describe('octane/data owner and replicas', () => {
 		async (change, reply) => {
 			const edited = change.startsWith('edited');
 			const omitted = reply.startsWith('omitted');
+			const removed = reply === 'removed success';
 			const disputed = reply === 'omitted after success';
 			const list = { ...todos, fresh: Infinity };
 			const afterFailure = reply === 'updates after failure';
-			const separate = change === 'edited rows' || afterFailure;
+			const compatible = afterFailure || reply === 'saved two rows';
+			const separate = change === 'edited rows' || compatible;
+			const crossed = edited && !separate ? Promise.withResolvers<void>() : null;
 			const before = { id: separate ? 'b' : 'a', title: 'Before', done: false };
 			const after = { ...before, id: 'a', title: 'After' };
 			const validating = Promise.withResolvers<void>();
@@ -2217,7 +2222,7 @@ describe('octane/data owner and replicas', () => {
 			const offline = !reply.endsWith('success');
 			let live = disputed
 				? [{ ...before, title: 'Initial' }]
-				: omitted || change === 'remove'
+				: omitted || removed || change === 'remove'
 					? []
 					: [change === 'mixed' ? after : before];
 			const held = holdOneReply(async ({ name }) =>
@@ -2237,20 +2242,25 @@ describe('octane/data owner and replicas', () => {
 						...Todo.one['~standard'],
 						async validate(value: unknown) {
 							const result = await Todo.one['~standard'].validate(value);
-							if (!result.issues && result.value.title === before.title) {
+							if (result.issues) return result;
+							const first = result.value.title === before.title;
+							// A class instance forces replica validation. Cross the
+							// delivery order of two streams on opposite sides of the port.
+							if (!revalidate && (first ? crossed : change === 'replica')) {
+								revalidate = true;
+								class Row {}
+								return { value: Object.assign(new Row(), result.value) };
+							}
+							if (crossed && result.value.title === 'Initial') {
+								crossed.resolve();
+								await validating.promise;
+							} else if (first) {
 								validating.resolve();
 								await release.promise;
 							} else if (reply.endsWith('after success')) {
 								seeded.resolve();
 								await settled.promise;
-							} else if (!result.issues && change === 'replica') {
-								// A class instance cannot cross the port. Delay the replica's
-								// validation until it has applied the earlier frame.
-								if (!revalidate) {
-									revalidate = true;
-									class Row {}
-									return { value: Object.assign(new Row(), result.value) };
-								}
+							} else if (change === 'replica') {
 								release.resolve();
 								await applied.promise;
 							}
@@ -2261,16 +2271,24 @@ describe('octane/data owner and replicas', () => {
 				changes(value) {
 					if (value.title === after.title) {
 						updated.resolve();
+						if (removed)
+							return [
+								{ read: list, value: [value] },
+								{ remove: Todo, id: value.id },
+							];
 						if (omitted) return { read: list, value: [] };
 						if (separate || change === 'edited put') return { put: Todo, value };
 						if (change === 'edited remove') return { remove: Todo, id: value.id };
 					} else if (value.title === before.title) {
 						applied.resolve();
-						if (afterFailure) return { read: list, value: [after, before] };
+						if (compatible) return { read: list, value: [after, before] };
 						if (separate || change === 'put') return { put: Todo, value };
 						if (change === 'remove') return { remove: Todo, id: value.id };
 					}
-					if (value.title === 'Initial') seeded.resolve();
+					if (value.title === 'Initial') {
+						seeded.resolve();
+						if (compatible) return { read: list, value: [{ ...value, id: 'a' }] };
+					}
 					return { read: list, value: separate ? [{ ...value, id: 'a' }, value] : [value] };
 				},
 			});
@@ -2319,7 +2337,7 @@ describe('octane/data owner and replicas', () => {
 			} else store = createDataStore(options);
 			const handle = store.read(list);
 			const page =
-				omitted || reply === 'shared failure'
+				omitted || removed || reply === 'shared failure'
 					? store.read({ ...todoPages, fresh: Infinity })
 					: undefined;
 			try {
@@ -2353,15 +2371,16 @@ describe('octane/data owner and replicas', () => {
 				}
 				if (edited) {
 					closers.push(listen(store, events, 'initial').subscribe(() => {}));
-					await seeded.promise;
+					await (crossed ?? seeded).promise;
 				}
 				closers.push(listen(store, events, 'first').subscribe(() => {}));
 				if (both) closers.push(listen(store, events, 'second').subscribe(() => {}));
 				await validating.promise;
+				if (crossed) await seeded.promise;
 				pending ??= handle.refresh();
 				if (reply === 'late failure') void handle.refresh();
 				await held.answered;
-				live = omitted ? [] : [after];
+				live = omitted || removed ? [] : [after];
 				if (reply === 'failed before edit') {
 					held.release();
 					await pending;
@@ -2391,7 +2410,7 @@ describe('octane/data owner and replicas', () => {
 				await pending;
 				if (page)
 					expect(page.getSnapshot()).toMatchObject({
-						value: change === 'remove' ? [] : [omitted ? before : after],
+						value: removed || change === 'remove' ? [] : [omitted ? before : after],
 						stale: false,
 					});
 				if (disputed) {
@@ -2399,7 +2418,11 @@ describe('octane/data owner and replicas', () => {
 					return;
 				}
 				expect(handle.getSnapshot()).toMatchObject({
-					value: separate ? [after, before] : omitted || change === 'edited remove' ? [] : [after],
+					value: separate
+						? [after, before]
+						: omitted || removed || change === 'edited remove'
+							? []
+							: [after],
 					stale: offline && !afterFailure,
 					error: offline && !afterFailure ? { code: 'offline' } : undefined,
 				});
