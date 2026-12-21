@@ -1900,10 +1900,13 @@ export function createStore(
 		}
 		const reload = new Set<Entry>();
 		adopt(entry, value, 0, age, reload, bounds);
-		entry.stale ||=
+		entry.stale =
 			seed.stale === true ||
 			seedsStale ||
+			entry.stale ||
 			(invalidated !== undefined && affects(entry, invalidated));
+		// A stale seed already loads on first use. Don't cancel that load from evaluate().
+		if (entry.span?.omitted) entry.span.reloaded = true;
 		save(entry);
 		seededHere?.(entry, entryKey(entry.read.name, wireInput(entry)));
 		// A seed is adopted while a render asks for its read.
@@ -3306,6 +3309,7 @@ export function createStore(
 					newer ?? requestedAt,
 					frame,
 				);
+				if (!entry.span && entry.stale && hasDemand(entry)) reload.add(entry);
 				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 				if (previous) finishOrder(entry, previous);
 				previous?.replace();

@@ -1141,6 +1141,24 @@ describe('octane/data server-ordered reads', () => {
 		},
 	);
 
+	it('waits for a seeded library to reload rows omitted by a newer empty window', async () => {
+		const server = libraryServer(1);
+		const all = { ...library, fresh: Infinity };
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(all, undefined);
+		const store = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		await rendering.retire();
+
+		const book = server.books.get('b0')!;
+		book.starred = false;
+		book.title = 'Revised';
+		await store.prefetch(bookmarks, undefined);
+		await store.prefetch(all, undefined);
+		expect(titles(store.read(all))).toEqual(['Revised']);
+		expect(titles(store.read(bookmarks))).toEqual([]);
+		await store.retire();
+	});
+
 	it('rechecks a search seed that conflicts with a newer empty window and a saved book', async () => {
 		const server = libraryServer(1);
 		const persist = {
