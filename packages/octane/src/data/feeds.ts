@@ -299,10 +299,19 @@ function predatesRefresh(
 		return !!frame && order === entry.refresh && !!pendingRefresh(entry);
 	}
 	if (through !== null) return through < order.id;
-	// A hidden link must not veto a later frame from an older owner.
-	// Validation may delay delivery, so check the owner's receipt too.
-	if (displaced && order.finish && receivedAt >= order.finish && !pendingRefresh(entry))
-		return frame?.at !== undefined && order.finishedAt !== undefined && frame.at < order.finishedAt;
+	// The owner may have received the frame while its reply was in transit.
+	// Its request start is dated to the millisecond; recheck a tie or missing date.
+	if (
+		displaced &&
+		frame?.at !== undefined &&
+		order.finish &&
+		receivedAt >= order.finish &&
+		!pendingRefresh(entry)
+	) {
+		if (order.finishedAt !== undefined && frame.at >= order.finishedAt) return false;
+		if (order.requestedAt !== undefined && Math.floor(frame.at) !== Math.floor(order.requestedAt))
+			return frame.at < order.requestedAt;
+	}
 }
 
 // A failed load may apply this frame later. Capture only its ordering metadata.
@@ -399,10 +408,13 @@ function applyChanges(
 		// An older owner cannot order a frame against a refresh. Recheck only that read.
 		if (Math.max(order.start, order.finish) < entry.attempt) return false;
 		reload.add(entry);
-		// With no fetching observer there is no recheck. After the refresh finishes,
-		// show the update as stale so a later reader still checks it.
+		// An ambiguous frame cannot restore a hidden link. An unobserved
+		// visible read can show the update as stale until the next reader.
 		return (
-			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
+			displaced ||
+			entry.subscribers.size > entry.paused ||
+			!!pendingRefresh(entry) ||
+			receivedAt < order.finish
 		);
 	}
 	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);

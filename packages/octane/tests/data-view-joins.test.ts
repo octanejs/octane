@@ -390,11 +390,14 @@ describe('octane/data views with relations', () => {
 	});
 
 	it.each([
-		['put', false],
-		['read', false],
-		['put', true],
-		['read', true],
-	] as const)('orders %s from an older owner (delayed: %s)', async (kind, delayed) => {
+		['put', 'after'],
+		['read', 'after'],
+		['put', 'before'],
+		['read', 'before'],
+		['put', 'in transit'],
+		['put', 'undated'],
+	] as const)('orders %s from an older owner (%s)', async (kind, timing) => {
+		const delayed = timing === 'before' || timing === 'undated';
 		const server = chatServer();
 		const held = holdOneReply(server.transport);
 		const roster = read({ name: 'users.list', output: User.list });
@@ -422,10 +425,15 @@ describe('octane/data views with relations', () => {
 		const post = port1.postMessage.bind(port1);
 		port1.postMessage = (message) => {
 			const data = typeof message === 'string' ? JSON.parse(message) : message;
+			// A legacy owner can see the frame while its reply is still in transit,
+			// then finish validating the frame after the replica adopts the reply.
+			if (timing === 'in transit' && data.t === 'reply') data.at = 1;
 			if (data.t === 'frame') {
 				delete data.through;
-				// Validation can finish after a refresh even though the owner saw the frame first.
-				if (delayed) data.receivedAt = 1;
+				delete data.ordinal;
+				if (timing === 'before') data.receivedAt = 1;
+				if (timing === 'in transit') data.receivedAt = 2;
+				if (timing === 'undated') delete data.receivedAt;
 			}
 			post(data);
 		};
@@ -459,6 +467,11 @@ describe('octane/data views with relations', () => {
 			const expected = delayed ? undefined : 'Bea';
 			expect(users.getSnapshot().value?.find((user) => user.id === 'u1')?.name).toBe(expected);
 			expect(authors(list)?.[1]).toBe(expected);
+			if (timing === 'undated') {
+				await vi.waitFor(() =>
+					expect(server.log).toEqual(['messages.inbox 0+24', 'messages.inbox 0+24']),
+				);
+			}
 		} finally {
 			held.release();
 			server.release();
