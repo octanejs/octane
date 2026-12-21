@@ -442,6 +442,124 @@ describe('octane/data persistent cache', () => {
 		await store.dispose();
 	});
 
+	it.each(['waiting', 'join', 'replace'])(
+		'keeps a saved value when a refused publication interrupts restore (%s)',
+		async (mode) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(count, undefined);
+			await before.dispose();
+
+			const offline = () => Promise.reject(new Error('offline'));
+			const store = createDataStore({ transport: offline, persist });
+			const started = Promise.withResolvers<void>();
+			const held = Promise.withResolvers<{ value: number }>();
+			vi.spyOn(count.output['~standard'], 'validate').mockImplementationOnce(() => {
+				started.resolve();
+				return held.promise;
+			});
+			const stop = store.read(count).subscribe(() => {});
+			let waiting = mode === 'join' ? undefined : store.prefetch(count, undefined);
+			await started.promise;
+			if (mode === 'replace') void store.publish(count, undefined, 9);
+			const publication = store.publish(count, undefined, null);
+			waiting ??= store.prefetch(count, undefined);
+			await expect(publication).rejects.toThrow();
+			held.resolve({ value: 3 });
+			await waiting;
+			stop();
+			await store.dispose();
+
+			const reopened = createDataStore({ transport: offline, persist });
+			await reopened.prefetch(count, undefined);
+			expect(reopened.read(count).getSnapshot().value).toBe(3);
+			await reopened.dispose();
+		},
+	);
+
+	it.each(['invalidate', 'refuse'])(
+		'loads for an active reader without waiting for interrupted storage (%s)',
+		async (action) => {
+			const key = Promise.withResolvers<string>();
+			const store = createDataStore({
+				transport: server(books()).transport,
+				persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+			});
+			const contract = { ...count, tags: ['books'] };
+			const handle = store.read(contract);
+			const stop = handle.subscribe(() => {});
+			const publication = store.publish(contract, undefined, null);
+			if (action === 'invalidate') store.invalidate(['books']);
+			await expect(publication).rejects.toThrow();
+			await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(3));
+			key.resolve(KEY);
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each(['refresh', 'refuse', 'during refresh'])(
+		'wakes a reader joining publication as soon as storage supplies a value (%s)',
+		async (action) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(count, undefined);
+			await before.dispose();
+
+			const reply = Promise.withResolvers<DataReply>();
+			const store = createDataStore({ transport: () => reply.promise, persist });
+			const handle = store.read(count);
+			if (action === 'during refresh') void handle.refresh();
+			const publication = store.publish(count, undefined, null);
+			const reader = loading(store, handle);
+			if (action === 'refresh') void handle.refresh();
+			await expect(publication).rejects.toThrow();
+			await reader;
+			if (handle.getSnapshot().status === 'pending') await loading(store, handle);
+			expect(handle.getSnapshot().value).toBe(3);
+			reply.resolve({ ok: true, value: 4 });
+			await store.dispose();
+		},
+	);
+
+	it('keeps prefetch waiting for storage if a refused publication replaces a refresh', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const before = createDataStore({ transport: server(books()).transport, persist });
+		await before.prefetch(count, undefined);
+		await before.dispose();
+
+		const key = Promise.withResolvers<string>();
+		const store = createDataStore({
+			transport: () => Promise.reject(new Error('offline')),
+			persist: { ...persist, key: () => key.promise },
+		});
+		const handle = store.read(count);
+		const refresh = handle.refresh();
+		const publication = store.publish(count, undefined, null);
+		const waiting = store.prefetch(count, undefined).then(() => handle.getSnapshot());
+		await expect(publication).rejects.toThrow();
+		await refresh;
+		key.resolve(KEY);
+		expect(await waiting).toMatchObject({ value: 3 });
+		await store.dispose();
+	});
+
+	it('a prefetch joining publication during refresh follows a newer full value', async () => {
+		const live = Promise.withResolvers<DataReply>();
+		const store = createDataStore({ transport: () => live.promise });
+		const refresh = store.read(count).refresh();
+		const held = Promise.withResolvers<{ value: number }>();
+		vi.spyOn(count.output['~standard'], 'validate').mockReturnValueOnce(held.promise);
+		const publication = store.publish(count, undefined, 1);
+		const waiting = store.prefetch(count, undefined);
+		receive(store, [{ read: count, value: 2 }]);
+		await Promise.all([refresh, waiting]);
+		expect(store.read(count).getSnapshot().value).toBe(2);
+		held.resolve({ value: 1 });
+		await publication;
+		await store.dispose();
+	});
+
 	it('can restore a cached value while a refresh replaces a running live read', async () => {
 		const storage = memoryStorage();
 		const before = createDataStore({
