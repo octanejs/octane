@@ -363,14 +363,17 @@ for (const mode of ['client', 'server'] as const) {
 }
 
 for (const mode of ['render', 'hydrate'] as const) {
-	it(`preserves the lexical receiver and arguments inside a keyed Fragment (${mode})`, () => {
+	it.each(['strong', 'compat'])(`keyed %s receivers and arguments (${mode})`, (policy) => {
+		// Only compat exposes the render call. A nested function owns its own inputs in Strong.
+		const strong = policy === 'strong';
+		const read = "this === receiver ? arguments[0].label : 'wrong receiver'";
 		const source = `
-			'use strong';
+			${strong ? "'use strong';" : ''}
 			import { Fragment } from 'octane';
 			export function View(props) @{
-				const receiver = this;
+				const receiver = ${strong ? 'props' : 'this'};
 				<Fragment key={props.id}>
-					<output>{(this === receiver ? arguments[0].label : 'wrong receiver') as string}</output>
+					<output>{(${strong ? `(function () { return ${read}; }).call(receiver, props)` : read}) as string}</output>
 				</Fragment>
 			}
 		`;

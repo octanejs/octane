@@ -7123,6 +7123,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	if (hasNestedCodeBlock) {
 		diagnostics.push(...strongLocalityDiagnostics(ast, source, filename, isReassigned, hookNames));
 	}
+	templatePolicy.checkRendererScope(
+		strongHookAnalysis.analysis.functions,
+		renderRoots,
+		hookNamedRoots,
+	);
 	templatePolicy.finish();
 	const stateDiagnostic = (code, node, message) => diagnostic(code, filename, node, message);
 	diagnostics.push(

@@ -1536,6 +1536,16 @@ A `flushSync` call that runs during render, including in render callbacks, updat
 
 **Category.** Performance. **Doctor.** advisory.
 
+<h4 id="octane-strong-renderer-scope">
+	<code>OCTANE_STRONG_RENDERER_SCOPE</code>
+</h4>
+
+A template or recognized component accepts extra or rest parameters, reads its implicit `arguments` or `this`, binds or references `__s`, `__block` or `__extra`, or calls direct `eval`. These can expose private renderer inputs, including through deferred handlers.
+
+**Replacement.** Accept one props parameter and destructure values from it. Object rest inside props is supported. Alias conflicting prop names. Use ordinary functions for helpers or handlers that need their own arguments or receiver.
+
+**Category.** Bugs. **Doctor.** opt-in-only.
+
 <h4 id="octane-strong-element-api">
 	<code>OCTANE_STRONG_ELEMENT_API</code>
 </h4>
