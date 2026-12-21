@@ -48,10 +48,12 @@ const MemoSlowRow = memo(SlowRow);
 const baseStyle = { color: 'blue' };
 
 function StyledRow(props: SlowRowProps) @{
+	// An overlapping declaration in the spread requires a whole-style write.
+	const style = props.id === 8 ? { ...baseStyle, marginTop: 1 } : baseStyle;
 	burn(props.workMs);
 	props.onRender?.(props.id, props.label);
 	<li
-		style={{ ...baseStyle, marginTop: props.label === 'new' ? 8 : 2 }}
+		style={{ ...style, marginTop: props.label === 'new' ? 8 : 2 }}
 	>{`${props.label}:${props.id}`}</li>
 }
 const MemoStyledRow = memo(StyledRow);
@@ -70,7 +72,7 @@ export function SharedOwnerApp(props: {
 	changesFirst?: boolean;
 	mode?: string;
 }) @{
-	const Row =
+	const DefaultRow =
 		props.mode === 'style' ? MemoStyledRow : props.mode === 'state' ? MemoStatefulRow : MemoSlowRow;
 	const [draft, setDraft] = useState('');
 	const [page, setPage] = useState('old');
@@ -86,6 +88,8 @@ export function SharedOwnerApp(props: {
 		<b>{pending ? 'pending' : page}</b>
 		<ul>
 			@for (const id of Array.from({ length: 18 }, (_, i) => i); key id) {
+				const Row =
+					props.mode === 'mixed styles' && (id === 1 || id === 8) ? MemoStyledRow : DefaultRow;
 				<Row
 					id={id}
 					label={props.changesFirst && id === 0 ? page + draft : page}
