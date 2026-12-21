@@ -1714,14 +1714,19 @@ export function createStore(
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
-			// putRecord already keeps a newer shared copy without comparing its wire value.
-			const covered =
-				checkWindows && (!held || held.seq <= startedSeq) && newerWindow(entity.name, id, record);
 			const laterCopy =
-				covered ||
 				(held && refreshing && held.seq > startedSeq) ||
+				(requestedAt !== undefined &&
+					typeof held?.origin === 'number' &&
+					held.origin > requestedAt) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
-			if (!laterCopy && (!change || !predates(change, key))) {
+			// A newer copy wins outright. A newer window alone only rules out sharing this row.
+			const covered =
+				!laterCopy &&
+				checkWindows &&
+				(!held || held.seq <= startedSeq) &&
+				newerWindow(entity.name, id, record);
+			if (!laterCopy && !covered && (!change || !predates(change, key))) {
 				let seq = startedSeq;
 				// A joined page can introduce a row after a newer list selected it.
 				// Keep the row without projecting it over the list's confirmed copy.
