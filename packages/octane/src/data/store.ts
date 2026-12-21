@@ -440,7 +440,7 @@ interface StoredRecord {
 	/** Store sequence of the load or write that produced the value. */
 	readonly seq: number;
 	/** The last change a write or a feed made to the record, kept when a load brings a newer copy. */
-	readonly change: Change | undefined;
+	change: Change | undefined;
 }
 
 /**
@@ -1234,8 +1234,11 @@ export function createStore(
 	};
 
 	// Owner validation may deliver a frame after a later refresh has already started.
-	function requestedAfter(order: RefreshOrder | null | undefined, boundary: FeedBoundary): boolean {
-		return !!order && order.id !== Infinity && order.id > boundary.through;
+	function requestedAfter(
+		order: RefreshOrder | null | undefined,
+		boundary: FeedBoundary | Change,
+	): boolean {
+		return !!order && order.id !== Infinity && 'through' in boundary && order.id > boundary.through;
 	}
 
 	/** A disputed record affects only the holders without their own newer reply. */
@@ -1305,6 +1308,15 @@ export function createStore(
 				check(entry);
 		if (disputedAt === undefined) return false;
 		for (const entry of missed) if (needsCheck(entry)) reload.add(entry);
+		// A matching put still orders older write replies and saved feed
+		// values. Date it at receipt without moving the confirmed row.
+		if (
+			!adopting &&
+			previous &&
+			(!previous.change || previous.change.seq < disputedAt.seq) &&
+			sameWireValue(previous.value, value)
+		)
+			previous.change = disputedAt;
 		// Keeping the shared copy does not advance its sequence. Protect it
 		// from earlier requests only if their replies actually select it.
 		// Only a record edit fences peer replies. A whole-list frame can
@@ -1795,7 +1807,7 @@ export function createStore(
 
 	/**
 	 * `reload` collects views that a change to shared records left unable to place their rows.
-	 * `predates` says whether `value` was read before a change to the record `key` names, and so
+	 * `older` says whether `value` was read before a change to the record `key` names, and so
 	 * may lack it. Returns whether such a record was kept where `value` has another or none.
 	 * A refresh needs a retry only if the record might predate its call.
 	 */
@@ -1807,7 +1819,7 @@ export function createStore(
 		reload?: Set<Entry>,
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
-		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
+		older?: (change: Change, key: string) => boolean,
 		order?: number | NewerCopy,
 		frame?: (entry: Entry) => boolean,
 	): boolean {
@@ -1815,6 +1827,10 @@ export function createStore(
 		const later = reload ?? new Set();
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && startedSeq === entry.attempt;
+		const predates =
+			older ??
+			((change: Change) =>
+				startedSeq < change.seq && !(refreshing && requestedAfter(refresh, change)));
 		let retry = false;
 		let kept = false;
 		let omitted = false;

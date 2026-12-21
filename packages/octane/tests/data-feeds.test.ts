@@ -483,6 +483,7 @@ describe('feeds', () => {
 		change: (value: TodoItem) => FeedChange | FeedChange[],
 		transport: Transport,
 		shared = false,
+		additional?: Listener,
 	) {
 		const sent = Promise.withResolvers<void>();
 		const closed = Promise.withResolvers<void>();
@@ -507,16 +508,19 @@ describe('feeds', () => {
 				return change(value);
 			},
 		});
+		const stream = serverListener(async function* () {
+			yield devalue.stringify({ event: { ...current, title: 'Earlier' } });
+			await closed.promise;
+		});
+		const listenTo: Listener = (request, signal) =>
+			(additional && request.name !== events.name ? additional : stream)(request, signal);
 		const options = {
 			async transport(...args: Parameters<Transport>) {
 				sent.resolve();
 				await validating.promise;
 				return transport(...args);
 			},
-			listen: serverListener(async function* () {
-				yield devalue.stringify({ event: { ...current, title: 'Earlier' } });
-				await closed.promise;
-			}),
+			listen: listenTo,
 		};
 		function replica() {
 			const contracts = [events, todoPages];
@@ -720,6 +724,14 @@ describe('feeds', () => {
 		},
 	);
 
+	const items = read({
+		name: todos.name,
+		output: todos.output,
+		entities: (rows) => (rows.length ? Todo.from(rows) : []),
+		tags: ['filter'],
+		fresh: Infinity,
+	});
+
 	it('keeps a matching shared row when an older list first selects it', async () => {
 		const pending = Promise.withResolvers<void>();
 		let requests = 0;
@@ -736,12 +748,6 @@ describe('feeds', () => {
 		try {
 			store.read(other);
 			const page = store.read({ ...todoPages, fresh: Infinity });
-			const items = read({
-				name: todos.name,
-				output: todos.output,
-				entities: (rows) => (rows.length ? Todo.from(rows) : []),
-				fresh: Infinity,
-			});
 			await store.publish(items, undefined, []);
 			const list = store.read(items);
 			const refreshed = page.refresh();
@@ -759,7 +765,70 @@ describe('feeds', () => {
 		}
 	});
 
-	it.each(['local put', 'owner put', 'owner remove'])(
+	it.each(['write reply', 'failed refresh fallback'])(
+		'keeps a matching buffered put ahead of an older %s',
+		async (mode) => {
+			const earlier = { ...current, title: 'Earlier' };
+			const pending = Promise.withResolvers<void>();
+			const { listener, connections } = scripted();
+			const { store, start, apply, dispose, sent } = buffered(
+				() => ({ put: Todo, value: current }),
+				async ({ kind, name }) => {
+					if (name === todoPages.name) return { ok: true, value: [current] };
+					await pending.promise;
+					if (kind !== 'write') return { ok: false, code: 'offline' };
+					return {
+						ok: true,
+						value: undefined,
+						refreshed: [{ name: items.name, input: undefined, value: [earlier] }],
+					};
+				},
+				false,
+				listener,
+			);
+			const page = store.read({ ...todoPages, fresh: Infinity });
+			const list = store.read(items);
+			try {
+				const first = page.refresh();
+				await sent;
+				let slow: Promise<unknown> | undefined;
+				if (mode === 'write reply') {
+					await store.publish(items, undefined, []);
+					stops.push(list.subscribe(() => {}));
+					const update = write({ name: 'update', input: addTodo.input, invalidates: ['filter'] });
+					slow = store.write(update, { title: 'New' });
+				} else {
+					const saved = feed({
+						name: 'saved',
+						covers: [],
+						event: Todo.one,
+						changes: (value) => ({ read: items, value: [value] }),
+					});
+					const feedHandle = listen(store, saved);
+					stops.push(
+						feedHandle.subscribe(() => {
+							if (feedHandle.getSnapshot().status === 'live') slow = list.refresh();
+						}),
+					);
+					connections[0]!.send({ event: earlier });
+					await settle();
+				}
+				start();
+				await first;
+				await apply();
+				pending.resolve();
+				await slow;
+				await settle();
+				expect(page.getSnapshot()).toMatchObject({ value: [current], stale: false });
+				expect(list.getSnapshot().value).toEqual([current]);
+			} finally {
+				pending.resolve();
+				await dispose();
+			}
+		},
+	);
+
+	it.each(['local put', 'owner put', 'owner remove', 'owner matching put'])(
 		'rechecks a buffered %s without cancelling a later refresh',
 		async (mode) => {
 			const pending = Promise.withResolvers<void>();
@@ -769,7 +838,9 @@ describe('feeds', () => {
 			let requests = 0;
 			const { store, sent, start, apply, dispose } = buffered(
 				(value) =>
-					mode === 'owner remove' ? { remove: Todo, id: value.id } : { put: Todo, value },
+					mode === 'owner remove'
+						? { remove: Todo, id: value.id }
+						: { put: Todo, value: mode === 'owner matching put' ? current : value },
 				async () => {
 					if (++requests === 1) return { ok: true, value: [current] };
 					if (requests > 2) return { ok: false, code: 'offline' };
