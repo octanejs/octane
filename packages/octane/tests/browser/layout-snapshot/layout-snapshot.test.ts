@@ -12,7 +12,13 @@ import type { Scroller } from '../../_fixtures/horizontal-overflow.tsrx';
 import type { Rail } from '../../_fixtures/horizontal-scroll-edges.tsrx';
 import type { ViewportSample } from '../../_fixtures/intersection-ratio.tsrx';
 import type { Deferred, EffectResize } from './effect-resize.tsrx';
-import type { Measured, MeasuredSibling, Observed, SnapshotResize } from './measurement.tsrx';
+import type {
+	Measured,
+	MeasuredSibling,
+	Observed,
+	Mailbox,
+	SnapshotResize,
+} from './measurement.tsrx';
 
 declare global {
 	interface Window {
@@ -26,6 +32,7 @@ declare global {
 			Deferred: typeof Deferred;
 			EffectResize: typeof EffectResize;
 			MeasuredSibling: typeof MeasuredSibling;
+			Mailbox: typeof Mailbox;
 			SnapshotResize: typeof SnapshotResize;
 		};
 	}
@@ -45,7 +52,7 @@ async function bundle(mode: Mode): Promise<string> {
 		stdin: {
 			contents: `
 				export { createRoot, createElement, flushSync } from 'octane';
-				export { Measured, MeasuredSibling, Observed, SnapshotResize } from ${JSON.stringify(fixture)};
+				export { Measured, MeasuredSibling, Observed, Mailbox, SnapshotResize } from ${JSON.stringify(fixture)};
 				export { ClientArea } from './tests/_fixtures/client-size.tsrx';
 				export { Scroller } from './tests/_fixtures/horizontal-overflow.tsrx';
 				export { Rail } from './tests/_fixtures/horizontal-scroll-edges.tsrx';
@@ -339,6 +346,40 @@ describe.sequential('layout snapshots in Chromium at the next rendering opportun
 					}, top);
 					await expect.poll(sample).toBe(expected);
 				}
+				expect(errors).toEqual([]);
+			} finally {
+				await page.close();
+			}
+		});
+
+		it(`reports alternating layout snapshots inside flushSync in ${mode}`, async () => {
+			const { page, errors } = await openPage(mode);
+			try {
+				const result = await page.evaluate(async () => {
+					const { createRoot, flushSync, Mailbox } = window.OctaneLayoutSnapshot;
+					const container = document.getElementById('root')!;
+					const root = createRoot(container);
+					let failure = '';
+					try {
+						flushSync(() => root.render(Mailbox, { reserve: false }));
+					} catch (error) {
+						failure = String(error);
+					}
+					await new Promise((resolve) => setTimeout(resolve, 0));
+					root.unmount();
+
+					const stable = createRoot(container);
+					flushSync(() => stable.render(Mailbox, { reserve: true }));
+					const height = container.firstElementChild?.firstElementChild?.clientHeight;
+					stable.unmount();
+					return { failure, height };
+				});
+				expect(result.failure).toMatch(
+					mode === 'development'
+						? /useLayoutSnapshot in ScrollPane.*did not converge/
+						: /Minified Octane error #1/,
+				);
+				expect(result.height).toBe(160);
 				expect(errors).toEqual([]);
 			} finally {
 				await page.close();
