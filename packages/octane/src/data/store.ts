@@ -289,7 +289,7 @@ export interface StoreInternals {
 		id: string,
 		value: unknown,
 		newer: (entry: Entry) => boolean,
-	): boolean | 'superseded';
+	): boolean | 'delayed' | 'superseded';
 	/** Apply a record or removal to the views. False means a newer copy supersedes the edit. */
 	record(
 		entity: Entity<any>,
@@ -3297,22 +3297,23 @@ export function createStore(
 		viewed(entity, id, value, newer) {
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
-			if (joining.has(key)) return true;
-			if (held && (!recovering.has(key) || viewEntries(entity.name).size)) return true;
+			// Even when another view needs the record, a displaced join can
+			// reject the frame or need its arrival order to keep an empty join.
+			let delayed = false;
+			for (const entry of selectors(key, recovering)) {
+				if (!newer(entry)) continue;
+				if (held && held.seq <= entry.baseSeq && !entry.span!.asked.has(key)) continue;
+				if (relatedRecord(entry, entity, id) !== undefined) return 'superseded';
+				delayed = true;
+			}
+			if (held || joining.has(key)) return delayed ? 'delayed' : true;
 			if (value !== null) {
 				// A record above a lower window moves every row in it.
 				for (const entry of viewEntries(entity.name))
-					if (inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value))) return true;
+					if (inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value)))
+						return delayed ? 'delayed' : true;
 			}
-			// A displaced link accepts a feed row, but does not order unrelated
-			// loads. Ignore a delayed frame that predates the link's refresh.
-			for (const entry of selectors(key, recovering)) {
-				if (!newer(entry)) continue;
-				if (!held) return false;
-				if (held.seq <= entry.baseSeq && !entry.span!.asked.has(key)) continue;
-				if (relatedRecord(entry, entity, id) !== undefined) return 'superseded';
-			}
-			return recovering.has(key);
+			return !delayed && recovering.has(key);
 		},
 		record(entity, id, value, reload, newer, frame) {
 			if (hasNewerCopy(entity, id, value, newer)) return false;
