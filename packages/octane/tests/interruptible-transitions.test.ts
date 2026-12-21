@@ -301,18 +301,49 @@ describe('interruptible transitions', () => {
 			expect(rows()).toEqual(expected('new', 'xx'));
 			expect(container.querySelector('li')).toBe(first);
 			expect(margins()).toEqual(styles('8px'));
-			const expectedCalls = calls.map(() => 1);
-			if (changesFirst) expectedCalls[0] = 3;
-			if (mixed) {
-				expectedCalls[1] = 3;
-				expectedCalls[8] = 2;
-			}
-			expect(calls).toEqual(expectedCalls);
+			if (mixed) expect(container.querySelectorAll('li')[8].style.paddingTop).toBe('7px');
+			expect(calls).toEqual(calls.map((_, id) => (changesFirst && id === 0 ? 3 : 1)));
 
 			start('old');
 			await waitFor(() => status.textContent === 'old');
 			expect(rows()).toEqual(expected('old', 'xx'));
 			expect(margins()).toEqual(styles('2px'));
+			if (mixed) expect(container.querySelectorAll('li')[8].style.paddingTop).toBe('');
+		},
+	);
+
+	it.each([false, true])(
+		'retries style-only and interleaved writes (superseded: %s)',
+		async (replace) => {
+			useVirtualClock();
+			let start!: (page: string) => void;
+			const calls = new Array<number>(18).fill(0);
+			const { container } = mount(SharedOwnerApp, {
+				mode: 'nested styles',
+				start: (fn) => (start = fn),
+				onRender: (id, label) => {
+					if (label !== 'new' || ++calls[id] !== 1) return;
+					if (id === 3 || id === 9)
+						postTask(() => {
+							const input = container.querySelector('input')!;
+							input.value += 'x';
+							input.dispatchEvent(new Event('input', { bubbles: true }));
+							if (replace && id === 9) start('last');
+						});
+				},
+			});
+			start('new');
+			const page = replace ? 'last' : 'new';
+			await waitFor(() => container.querySelector('b')!.textContent === page);
+			expect(container.querySelector('span')!.textContent).toBe('xx');
+			if (!replace) expect(calls).toEqual(new Array(18).fill(1));
+			const rows = container.querySelectorAll('li');
+			expect(rows.length).toBe(18);
+			rows.forEach((li, id) => {
+				expect(li.title).toBe(id % 2 ? page : '');
+				expect(li.style.marginTop).toBe(replace ? '2px' : '8px');
+				expect(li.querySelector('div')!.style.marginTop).toBe(li.style.marginTop);
+			});
 		},
 	);
 
