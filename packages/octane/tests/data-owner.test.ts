@@ -2103,7 +2103,10 @@ describe('octane/data owner and replicas', () => {
 			const held = holdOneReply(server.transport);
 			const [first, second] = tabs(held.transport, 2);
 			const page = second!.read({ ...todoPages, fresh: Infinity }, undefined);
-			closers.push(page.subscribe(() => {}, { fetch: false }), held.release);
+			closers.push(
+				page.subscribe(() => {}, { fetch: false }),
+				held.release,
+			);
 			await page.refresh();
 			const stop = bundled ? second!.read(todos).subscribe(() => {}) : undefined;
 			if (bundled) await second!.prefetch(todos, undefined);
