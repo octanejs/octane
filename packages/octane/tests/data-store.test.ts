@@ -7,6 +7,7 @@ import {
 	feed,
 	httpTransport,
 	listen,
+	pubSubListener,
 	receive,
 	read,
 	view,
@@ -585,9 +586,11 @@ describe('octane/data store', () => {
 		}
 	});
 
-	it.each([false, true])(
-		'orders an evicted row against a validating feed (offline: %s)',
-		async (offline) => {
+	it.each(['refresh', 'offline', 'put', 'remove', 'fallback'])(
+		'orders an evicted row against a validating feed (%s)',
+		async (scenario) => {
+			const offline = scenario === 'offline' || scenario === 'fallback';
+			const direct = scenario === 'put' || scenario === 'remove';
 			const clock = installTestClock();
 			const server = createServer();
 			const held = holdOneReply((request, signal) =>
@@ -613,6 +616,7 @@ describe('octane/data store', () => {
 				},
 				changes(value) {
 					applied.resolve();
+					if (scenario === 'remove') return { remove: Todo, id: value.id };
 					return { put: Todo, value };
 				},
 			});
@@ -626,17 +630,24 @@ describe('octane/data store', () => {
 			const list = store.read({ ...todos, fresh: Infinity });
 			await store.prefetch(todos, undefined);
 			const page = { ...todoPages, keep: 10 };
-			if (!offline) await store.prefetch(page, undefined);
+			if (scenario === 'refresh') await store.prefetch(page, undefined);
 			const stop = listen(store, updates).subscribe(() => {});
 			try {
 				await validating.promise;
 				server.rows[0].title = 'Latest';
-				held.hold();
-				const pending = list.refresh();
-				await held.answered;
+				let pending;
+				if (!direct) {
+					held.hold();
+					pending = list.refresh();
+					await held.answered;
+				}
+				if (direct || scenario === 'fallback') {
+					await store.read(page).refresh();
+					await clock.advance(10);
+				}
 				release.resolve();
 				await applied.promise;
-				if (offline) await store.prefetch(page, undefined);
+				if (scenario === 'offline') await store.prefetch(page, undefined);
 				await clock.advance(10);
 				held.release();
 				await pending;
@@ -647,6 +658,51 @@ describe('octane/data store', () => {
 			}
 		},
 	);
+
+	it.each(['put', 'list'])('applies a queued edit after a %s', async (first) => {
+		const clock = installTestClock();
+		let deliver!: (value: TodoItem) => void;
+		const store = createDataStore({
+			transport: createServer().transport,
+			listen: pubSubListener((_, send) => {
+				deliver = send;
+				return () => {};
+			}),
+		});
+		const applied = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'queued',
+			covers: [],
+			event: {
+				'~standard': {
+					...Todo.one['~standard'],
+					async validate(value) {
+						if ((value as TodoItem).title === 'Second') await clock.advance(10);
+						return Todo.one['~standard'].validate(value);
+					},
+				},
+			},
+			changes(value) {
+				if (value.title === 'Second') applied.resolve();
+				else if (first === 'list') return { read: todos, input: undefined, value: [value] };
+				return { put: Todo, value };
+			},
+		});
+		await store.prefetch(todos, undefined);
+		await store.prefetch(firstTodo, undefined);
+		await store.prefetch({ ...todoPages, keep: 10 }, undefined);
+		const stop = listen(store, updates).subscribe(() => {});
+		try {
+			deliver({ id: 'a', title: 'First', done: false });
+			deliver({ id: 'a', title: 'Second', done: false });
+			await applied.promise;
+			expect(store.read(todos).getSnapshot().value?.[0].title).toBe('Second');
+			expect(store.read(firstTodo).getSnapshot().value?.todo.title).toBe('Second');
+		} finally {
+			stop();
+			clock.uninstall();
+		}
+	});
 
 	it('keeps a newer row when a delayed list refresh lands after view eviction', async () => {
 		const clock = installTestClock();
