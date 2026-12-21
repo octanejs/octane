@@ -16,6 +16,7 @@ import {
 	blockSubtreeDisposed,
 	discardSubtreeRefAttachesFrom,
 	attachRef,
+	commitRef,
 	type FragmentInstance,
 } from './refs.js';
 import { DISCRETE_EVENTS } from '../event-names.js';
@@ -4549,7 +4550,7 @@ export function drainQueuedRefDetaches(): void {
 		try {
 			REF_CALLBACK_DEPTH++;
 			try {
-				attachRef(q[i], null, q[i + 1]);
+				commitRef(q[i], null, q[i + 1]);
 			} finally {
 				REF_CALLBACK_DEPTH--;
 			}
@@ -4614,7 +4615,7 @@ export function drainQueuedRefAttaches(): void {
 			if (NATIVE_READ_PUBLICATIONS) NATIVE_READ_PUBLICATIONS.forgetUnpublishedRef(r.el);
 			REF_CALLBACK_DEPTH++;
 			try {
-				attachRef(r.ref, r.el, undefined, r.block);
+				commitRef(r.ref, r.el, undefined, r.block);
 			} finally {
 				REF_CALLBACK_DEPTH--;
 			}
@@ -6403,7 +6404,7 @@ export function hideActivityRefs(activity: ActivitySlot): void {
 			try {
 				REF_CALLBACK_DEPTH++;
 				try {
-					attachRef(connected, null, entry.el);
+					commitRef(connected, null, entry.el);
 				} finally {
 					REF_CALLBACK_DEPTH--;
 				}

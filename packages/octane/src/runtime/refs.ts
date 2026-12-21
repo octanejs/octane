@@ -5,6 +5,7 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './signal-owners.js';
+import type { OpaqueRef } from '../jsx-runtime.js';
 import { __profileCount, ProfileCounter } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import type {
@@ -32,6 +33,7 @@ import {
 } from './drivers.js';
 import { markNonRootCapture, FRAGMENT_REFS, enableFragmentRefs } from '../capability-flags.js';
 import {
+	DOM_ROOT_DISPOSERS,
 	journalRootProperty,
 	refAttachQueue,
 	attachLiveFragmentRef,
@@ -280,7 +282,21 @@ export function discardSubtreeRefAttachesFrom(
 const refCleanups = new WeakMap<(el: any) => unknown, WeakMap<object, () => void>>();
 const refLastCleanupTarget = new WeakMap<(el: any) => unknown, object>();
 
+// Only package-owned bindings can issue tokens. Neither the token nor a
+// queued ref contains the callback, and there is no exported resolver.
+let opaqueRefs: WeakMap<OpaqueRef, (el: Element | null) => void | (() => void)> | null = null;
+
+export function createOpaqueRef(attach: (el: Element) => void | (() => void)): OpaqueRef {
+	// Starting from a plain object lets frozen tokens share a hidden class.
+	const token: OpaqueRef = Object.freeze(Object.setPrototypeOf({}, null));
+	(opaqueRefs ??= new WeakMap()).set(token, (el) => {
+		if (el !== null) return attach(el);
+	});
+	return token;
+}
+
 interface ArrayRefAttachment {
+	host?: boolean;
 	cleanups: (() => void)[];
 	detached: boolean;
 }
@@ -309,6 +325,7 @@ const attachArrayRefLeaf = function attachArrayRefLeaf(
 	}
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCount(ProfileCounter.REF_ATTACH);
+	if (opaqueRefs && attachment.host) ref = opaqueRefs.get(ref) ?? ref;
 	let cleanup: unknown;
 	const detach = () => {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
@@ -365,8 +382,31 @@ export function attachRef(
 	prevTarget?: Element | FragmentInstance | null,
 	block?: Block | null,
 ): void {
+	commitRef(ref, el, prevTarget, block, false);
+}
+
+export function commitRef(
+	ref: any,
+	el: Element | FragmentInstance | null,
+	prevTarget?: Element | FragmentInstance | null,
+	block?: Block | null,
+	owned = true,
+): void {
 	if (ref == null) return;
 	const target = el ?? prevTarget;
+	// Scope-less helpers and Fragments cannot activate an opaque DOM ref.
+	const host =
+		!!opaqueRefs &&
+		owned &&
+		(target as Element | null)?.nodeType === 1 &&
+		(el === null || DOM_ROOT_DISPOSERS.has(block?.idState?.renderOwner?.current!));
+	if (opaqueRefs && !host && Array.isArray(ref)) {
+		// A reentrant raw call must not replace a live receipt, even before
+		// iteration reaches a token. Inspecting the array early would run getters.
+		const state = arrayRefStates?.get(ref);
+		const receipt = target == null ? state?.last : state?.targets.get(target);
+		if (receipt?.host && !receipt.detached) return;
+	}
 	const activity = target == null || !activityRefState ? undefined : activityRefState.get(target);
 	if (activity !== undefined) {
 		if (el !== null) {
@@ -377,7 +417,7 @@ export function attachRef(
 			if (activity.connected === ref) activity.connected = null;
 		}
 	}
-	applyRefValue(ref, el, prevTarget, block);
+	applyRefValue(ref, el, prevTarget, block, host);
 }
 
 // A named function expression, as signalRetrySlot is: its array recursion alone
@@ -387,8 +427,10 @@ export const applyRefValue = function applyRefValue(
 	el: object | null,
 	prevTarget?: object | null,
 	block?: Block | null,
+	host = false,
 ): void {
 	if (ref == null) return;
+	if (opaqueRefs && host) ref = opaqueRefs.get(ref) ?? ref;
 	if (
 		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
 		__OCTANE_PROFILE_ENABLED__ &&
@@ -427,7 +469,8 @@ export const applyRefValue = function applyRefValue(
 				state = { targets: new WeakMap(), last: undefined };
 				(arrayRefStates ??= new WeakMap()).set(ref, state);
 			}
-			const attachment = { cleanups: [], detached: false };
+			const attachment: ArrayRefAttachment = { cleanups: [], detached: false };
+			if (opaqueRefs && host) attachment.host = true;
 			state.targets.set(el, attachment);
 			state.last = attachment;
 			// Only an array that begins while its host is active owns a prefix.
@@ -438,7 +481,11 @@ export const applyRefValue = function applyRefValue(
 			return;
 		}
 		const attachment = prevTarget == null ? state?.last : state?.targets.get(prevTarget);
-		if (attachment?.detached) return;
+		// A fresh outer array can reach a live receipt recursively. Even if
+		// the latest target has detached, an older one may still be live.
+		// Never replay a known array on a raw detach without its own receipt.
+		if (attachment?.detached || (opaqueRefs && !host && state && (!attachment || attachment.host)))
+			return;
 		if (attachment) attachment.detached = true;
 		// Release every owner after a cleanup failure, keeping update-depth errors fatal.
 		let error: unknown;
@@ -448,7 +495,7 @@ export const applyRefValue = function applyRefValue(
 			for (let i = 0; i < (cleanups?.length ?? ref.length); i++) {
 				try {
 					if (cleanups) cleanups[i]();
-					else applyRefValue(ref[i], el, prevTarget);
+					else applyRefValue(ref[i], el, prevTarget, block, host);
 				} catch (caught) {
 					if (caught instanceof MaximumUpdateDepthError) throw caught;
 					if (!failed) {
