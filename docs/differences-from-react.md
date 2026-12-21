@@ -1756,9 +1756,11 @@ transition rolls back the paused transaction. If the parent owns both an input
 and the list, it renders again over the latest edit. On a retry of the same
 transition, Octane can reuse staged binding updates from completed, props-only
 `memo` rows with shallowly equal inputs. Rows with hooks, context reads, or
-custom comparators still render normally. A separate style write owned by
-a row makes that row render again. Siblings can still reuse their binding
-updates. Unrecognized writes and snapshots prevent saving rows from that attempt.
+custom comparators still render normally. When an eligible row queues
+separate style writes, Octane can replay them in order with its other
+bindings. This requires a fixed-size binding cache and a contiguous set
+of writes owned by the row. Unrecognized writes and snapshots prevent
+saving rows from that attempt.
 A single atomic component body (or a
 hydration pass) still runs to completion within its slice, and a
 5 s starvation deadline finishes a repeatedly-yielded pass.
