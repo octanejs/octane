@@ -21,9 +21,11 @@ import {
 	holdOneReply,
 	isTodo,
 	removeTodo,
+	renameTodo,
 	schema,
 	setDone,
 	Todo,
+	todoPages,
 	todos,
 	type TodoItem,
 } from './_data-todos.js';
@@ -834,6 +836,53 @@ describe('octane/data server render and hydration', () => {
 		const saved = client.write(setDone, { id: 'a', done: true });
 		expect(list.getSnapshot().value![0].done).toBe(true);
 		await saved;
+	});
+
+	it('does not restore a feed removal from an unopened seeded page', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(todoPages, undefined);
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		await client.prefetch(todos, undefined);
+		server.rows.length = 0;
+		receive(client, [{ remove: Todo, id: 'a' }]);
+
+		const page = client.read(todoPages);
+		expect(page.getSnapshot().value ?? []).toEqual([]);
+		await client.prefetch(todoPages, undefined);
+		expect(page.getSnapshot().value).toEqual([]);
+		await client.retire();
+		await rendering.retire();
+	});
+
+	it('does not restore a removed row from an unopened seeded list', async () => {
+		const server = createServer();
+		const client = createDataStore({
+			transport: server.transport,
+			seed: await serverRender(server),
+		});
+		await client.write(removeTodo, { id: 'a' });
+
+		await client.prefetch(todos, undefined);
+		expect(client.read(todos).getSnapshot().value).toEqual([]);
+		await client.retire();
+	});
+
+	it('does not replay an older confirmed edit over a newer row in a seeded detail', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.publish(firstTodo, undefined, { todo: { ...server.rows[0]!, title: 'C' } });
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		await client.prefetch(todos, undefined);
+		await client.write(renameTodo, { id: 'a', title: 'B' });
+		server.rows[0]!.title = 'C';
+		await client.prefetch(todoPages, undefined);
+
+		const detail = { ...firstTodo, fresh: Infinity };
+		await client.prefetch(detail, undefined);
+		expect(client.read(detail).getSnapshot().value?.todo.title).toBe('C');
+		await client.retire();
+		await rendering.retire();
 	});
 
 	it('hydrates a route that prefetches its reads without loading them again', async () => {

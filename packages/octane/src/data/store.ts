@@ -861,6 +861,8 @@ export function createStore(
 	const entries = new Map<string, Entry>();
 	const seeds = new Map<string, SeedEntry>();
 	let staleSeedTags: Set<string> | undefined;
+	// Live results can supersede a seed even when no row remains (an empty window or join).
+	let seedConflicts: Map<string, 'all' | 'reads'> | undefined;
 	let seedsStale = false;
 	/** For each saved value being restored, the tags invalidated since it was asked for. */
 	const restoring = new Set<Set<string>>();
@@ -1806,6 +1808,8 @@ export function createStore(
 		entry.base = value;
 		entry.hasBase = true;
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
+		if (startedSeq > 0 && seeds.size > 0)
+			for (const name of entry.names) (seedConflicts ??= new Map()).set(name, 'all');
 		entry.fetchedAt = hostDateNow() - age;
 		entry.requestedAt = undefined;
 		entry.peerSince = 0;
@@ -1838,7 +1842,10 @@ export function createStore(
 	}
 
 	function discardSeed(key: string): void {
-		if (seeds.delete(key) && seeds.size === 0) staleSeedTags = undefined;
+		if (seeds.delete(key) && seeds.size === 0) {
+			staleSeedTags = undefined;
+			seedConflicts = undefined;
+		}
 	}
 
 	let seededHere: ((entry: Entry, wireKey: string) => void) | undefined;
@@ -1851,6 +1858,7 @@ export function createStore(
 		const seed = seeds.get(entry.key);
 		if (!seed) return;
 		const invalidated = staleSeedTags;
+		const conflicts = seedConflicts;
 		discardSeed(entry.key);
 		const age = seed.age + seedAge + Math.max(0, hostNow() - seedTime);
 		if (!Number.isFinite(age) || age < 0 || age >= entry.read.expire) return;
@@ -1886,8 +1894,17 @@ export function createStore(
 		} catch {
 			return;
 		}
+		const selected = selections(entry.read, value);
+		for (const { entity } of selected) {
+			const conflict = conflicts?.get(entity.name);
+			if (touched.has(entity.name) || conflict === 'all' || (conflict && !isView(entry.read))) {
+				// A saved copy could be just as old. Wait for the ordinary live load.
+				entry.storage = 'checked';
+				return;
+			}
+		}
 		const reload = new Set<Entry>();
-		adopt(entry, value, 0, age, reload, bounds);
+		adopt(entry, value, 0, age, reload, bounds, selected);
 		entry.stale =
 			seed.stale === true ||
 			seedsStale ||
@@ -2621,6 +2638,9 @@ export function createStore(
 			putRecord(effect.entity, record, operation.settledSeq, null, reload, created, operation);
 			local = true;
 		}
+		// Only views can reconstruct a locally settled write from the shared table.
+		if (effect && seeds.size > 0 && (!local || !seedConflicts?.has(effect.entity.name)))
+			(seedConflicts ??= new Map()).set(effect.entity.name, local ? 'reads' : 'all');
 		const refreshed = new Set<Entry>();
 		const pending: Promise<() => Entry | undefined>[] = [];
 		for (const item of reply?.refreshed ?? []) {
@@ -3019,6 +3039,7 @@ export function createStore(
 		reached.clear();
 		seeds.clear();
 		staleSeedTags = undefined;
+		seedConflicts = undefined;
 		forms.clear();
 		for (const entry of entries.values()) {
 			stopStartup(entry);
