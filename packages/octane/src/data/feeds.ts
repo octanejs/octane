@@ -63,7 +63,12 @@ const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 type StoreFeed = FeedHandle & { readonly refreshOnReconnect: boolean; gap(resumed: boolean): void };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
-type FrameOrder = { through: number | null; at: number | undefined; ordinal: number | undefined };
+type FrameOrder = {
+	through: number | null;
+	at: number | undefined;
+	before: number | undefined;
+	ordinal: number | undefined;
+};
 
 /** @internal When the owner received the frame and the last request it had seen. */
 export const frameOrders = new WeakMap<FeedFrame, FrameOrder>();
@@ -318,13 +323,13 @@ function overlaps(
 }
 
 // A failed load may apply this frame later. Capture only its ordering metadata.
-function frameOrder(receivedAt: number, frame?: FrameOrder, pulled = false, after = 0): NewerCopy {
+function frameOrder(receivedAt: number, frame?: FrameOrder, pulled = false): NewerCopy {
 	let boundary: { seq: number; at: number } | undefined;
 	return (entry, _key, dispute) => {
 		const order = confirmedRefresh(entry);
 		if (predatesRefresh(receivedAt, frame, entry, order) ?? true) return true;
 		if (!pulled || !overlaps(receivedAt, frame, order)) return false;
-		dispute?.(entry, (boundary ??= { seq: receivedAt, at: after }));
+		dispute?.(entry, (boundary ??= { seq: receivedAt, at: frame?.before ?? 0 }));
 		return true;
 	};
 }
@@ -418,7 +423,7 @@ function applyChanges(
 		// A buffered record edit can outlast a refresh of any list or view
 		// sharing the row. Recheck it before replacing that confirmed copy.
 		if (!pulledDuring(order)) return false;
-		dispute?.(entry, (boundary ??= { seq: receivedAt, at: after ?? 0 }));
+		dispute?.(entry, (boundary ??= { seq: receivedAt, at: frame?.before ?? 0 }));
 		return true;
 	};
 	let arrival: ((entry: Entry) => boolean) | undefined;
@@ -467,7 +472,7 @@ function applyChanges(
 							value,
 							selected: selections(entry.read, value),
 							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
-							newer: (fallbackOrder ??= frameOrder(receivedAt, frame, pulled, after)),
+							newer: (fallbackOrder ??= frameOrder(receivedAt, frame, pulled)),
 						};
 						pending.order.fallbackFrame = fallbackFrame();
 					}
@@ -606,7 +611,7 @@ function applyChanges(
 					saved?.keys ??
 					(value === null && saved ? new Set(selectionKeys(saved.selected)) : undefined),
 				seq: saved?.seq ?? entry.baseSeq,
-				newer: saved?.newer ?? frameOrder(receivedAt, frame, pulled, after),
+				newer: saved?.newer ?? frameOrder(receivedAt, frame, pulled),
 			};
 			return;
 		}

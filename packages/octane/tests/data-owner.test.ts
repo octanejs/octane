@@ -2938,6 +2938,111 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
+	it.each(['older', 'newer'] as const)(
+		'fences an %s peer reply against a delayed whole-list frame at frame arrival',
+		async (timing) => {
+			const current = { id: 'a', title: 'Current', done: false };
+			const earlier = { id: 'a', title: 'Earlier', done: false };
+			const newer = { id: 'a', title: 'Newer', done: false };
+			const other = { ...todos, name: 'other', fresh: Infinity };
+			const page = { ...todoPages, fresh: Infinity };
+			const items = read({
+				name: 'items',
+				output: Todo.list,
+				entities: (rows) => (rows.length ? Todo.from(rows) : []),
+				fresh: Infinity,
+			});
+			const validating = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const closed = Promise.withResolvers<void>();
+			const pageStarted = Promise.withResolvers<void>();
+			const pageRelease = Promise.withResolvers<void>();
+			const peerStarted = Promise.withResolvers<void>();
+			const peerRelease = Promise.withResolvers<void>();
+			const events = feed({
+				name: 'delayed-list',
+				covers: [],
+				event: {
+					'~standard': {
+						...Todo.one['~standard'],
+						async validate(value: unknown) {
+							validating.resolve();
+							await release.promise;
+							return Todo.one['~standard'].validate(value);
+						},
+					},
+				},
+				changes: () => ({ read: other, value: [earlier] }),
+			});
+			const contracts = [page, items, other, events];
+			const owner = createDataOwner({
+				contracts,
+				async transport({ name }) {
+					if (name === page.name) {
+						pageStarted.resolve();
+						await pageRelease.promise;
+						return { ok: true, value: [current] };
+					}
+					if (name === items.name) {
+						peerStarted.resolve();
+						await peerRelease.promise;
+						return { ok: true, value: [timing === 'older' ? earlier : newer] };
+					}
+					return { ok: true, value: [current] };
+				},
+				listen: serverListener(async function* () {
+					yield devalue.stringify({ event: earlier });
+					await closed.promise;
+				}),
+			});
+			const connect = () => {
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				closers.push(() => (owner.disconnect(port1), port1.close(), port2.close()));
+				return createReplica(port2, { contracts });
+			};
+			const tabA = connect();
+			const tabB = connect();
+			tabA.read(other);
+			await tabA.publish(items, undefined, []);
+			const pageRefresh = tabA.read(page, undefined).refresh();
+			await pageStarted.promise;
+			let peerRefresh: Promise<void> | undefined;
+			if (timing === 'older') {
+				peerRefresh = tabB.read(items).refresh();
+				await peerStarted.promise;
+			}
+			const stop = listen(tabA, events).subscribe(() => {});
+			try {
+				await validating.promise;
+				pageRelease.resolve();
+				await pageRefresh;
+				if (timing === 'newer') {
+					peerRefresh = tabB.read(items).refresh();
+					await peerStarted.promise;
+				}
+				release.resolve();
+				await vi.waitFor(() =>
+					expect(tabA.read(other).getSnapshot()).toMatchObject({ value: [current], stale: true }),
+				);
+				peerRelease.resolve();
+				await peerRefresh;
+				const expected = timing === 'older' ? current : newer;
+				await vi.waitFor(() =>
+					expect(tabA.read(items).getSnapshot()).toMatchObject({ value: [expected], stale: false }),
+				);
+				expect(tabA.read(page, undefined).getSnapshot().value).toEqual([expected]);
+			} finally {
+				pageRelease.resolve();
+				peerRelease.resolve();
+				release.resolve();
+				closed.resolve();
+				stop();
+				await Promise.all([tabA.dispose(), tabB.dispose()]);
+			}
+		},
+	);
+
 	it.each(['refresh', 'feed'])(
 		'finishes a refresh replaced by another %s even if the transport ignores abort',
 		async (replacement) => {

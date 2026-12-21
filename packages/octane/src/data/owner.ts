@@ -241,6 +241,8 @@ type ToReplica =
 			readonly frame: FeedFrame;
 			/** The last request start before the owner sent this frame to any replica. */
 			readonly after?: number;
+			/** The last request start before the owner received the frame. */
+			readonly before?: number;
 			/** The last reload or listen this port requested before the owner received the frame. */
 			readonly through?: number;
 			readonly pulled?: boolean;
@@ -1498,12 +1500,17 @@ export function createDataOwner(options: {
 			try {
 				const arrival = frameArrival(current.abort.signal, () => {
 					reloads.readers++;
-					return { receivedAt: frameTime(), ordinal: ++frameOrdinal, before: reloads };
+					return {
+						receivedAt: frameTime(),
+						ordinal: ++frameOrdinal,
+						before: reloads,
+						beforeAt: lastStart,
+					};
 				});
 				for await (const raw of listen(payload, current.abort.signal)) {
 					if (current.abort.signal.aborted) return;
 					// Validated in order: the next frame waits for this one.
-					const { receivedAt, ordinal, before } = arrival(raw);
+					const { receivedAt, ordinal, before, beforeAt } = arrival(raw);
 					let frame: FeedFrame;
 					try {
 						frame = await checkFrame(payload.name, raw);
@@ -1530,6 +1537,7 @@ export function createDataOwner(options: {
 							frame: opened,
 							validated: checked,
 							after,
+							before: beforeAt,
 							receivedAt,
 							ordinal,
 							through: before.ids.get(port) ?? 0,
@@ -2997,6 +3005,7 @@ export function createReplica(
 					if (message.pulled) pulledFrames.add(message.frame);
 					frameOrders.set(message.frame, {
 						at: message.receivedAt,
+						before: message.before,
 						ordinal: message.ordinal,
 						through:
 							message.through === undefined ? null : Math.max(previousOwner, message.through),

@@ -1294,14 +1294,15 @@ export function createStore(
 		for (const entry of missed) if (needsCheck(entry)) reload.add(entry);
 		// Keeping the shared copy does not advance its sequence. Protect it
 		// from earlier requests only if their replies actually select it.
-		// Only a record edit fences peer replies. A whole-list frame can
-		// finish validation after a newer peer request has already started.
-		if (previous && (inflight.size || (!adopting && disputedAt.at))) {
+		// The owner can also have requests in flight on other replicas.
+		if (previous && (inflight.size || disputedAt.at)) {
 			const prior = previous.protectedThrough;
-			if (!prior || prior.seq < disputedAt.seq)
-				previous.protectedThrough = adopting
-					? { seq: disputedAt.seq, at: prior?.at ?? 0 }
-					: disputedAt;
+			if (!prior) previous.protectedThrough = disputedAt;
+			else if (prior.seq < disputedAt.seq || prior.at < disputedAt.at)
+				previous.protectedThrough = {
+					seq: Math.max(prior.seq, disputedAt.seq),
+					at: Math.max(prior.at, disputedAt.at),
+				};
 		}
 		return true;
 	}
