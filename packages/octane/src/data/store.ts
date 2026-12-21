@@ -1676,16 +1676,22 @@ export function createStore(
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
-		order?: number | ((entry: Entry) => boolean),
+		order?: number | 'load' | ((entry: Entry) => boolean),
 		frame?: (entry: Entry) => boolean,
 	): boolean {
-		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
+		const requestedAt = typeof order === 'number' ? order : undefined;
+		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, requestedAt);
+		// Only loads, restores and owner-dated replies have a request order. A bundled
+		// write or feed has its own conflict rules and may be dated at delivery.
+		const checkWindows =
+			requestedAt !== undefined ||
+			(startedSeq < sequence && (order === 'load' || startedSeq === 0));
 		// A later window can establish a row's absence without leaving a shared record.
 		function newerWindow(name: string, id: string, record: unknown) {
 			for (const other of viewEntries(name)) {
 				const later =
-					typeof order === 'number' && other.requestedAt !== undefined
-						? other.requestedAt > order
+					requestedAt !== undefined && other.requestedAt !== undefined
+						? other.requestedAt > requestedAt
 						: other.baseSeq > startedSeq;
 				if (later && covers(other, id, record)) return true;
 			}
@@ -1707,9 +1713,7 @@ export function createStore(
 			const change = held?.change ?? removed.get(key);
 			// putRecord already keeps a newer shared copy without comparing its wire value.
 			const covered =
-				(startedSeq < sequence || typeof order === 'number') &&
-				(!held || held.seq <= startedSeq) &&
-				newerWindow(entity.name, id, record);
+				checkWindows && (!held || held.seq <= startedSeq) && newerWindow(entity.name, id, record);
 			const laterCopy =
 				covered ||
 				(held && refreshing && held.seq > startedSeq) ||
@@ -1722,16 +1726,7 @@ export function createStore(
 					for (const selector of selectors(key))
 						if (newer(selector)) seq = Math.min(seq, selector.baseSeq);
 				}
-				putRecord(
-					entity,
-					record,
-					seq,
-					entry,
-					later,
-					false,
-					undefined,
-					typeof order === 'number' ? order : frame,
-				);
+				putRecord(entity, record, seq, entry, later, false, undefined, requestedAt ?? frame);
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
 				// The older cached copy may not match the newer window's filter. Recheck it.
@@ -1836,7 +1831,7 @@ export function createStore(
 			latestRefreshSeq = Math.max(latestRefreshSeq, refresh.start);
 			latestRefresh = Math.max(latestRefresh, refresh.requestedAt ?? refresh.publishedAt ?? 0);
 		}
-		entry.stale = omitted;
+		entry.stale = checkWindows && omitted;
 		entry.served = entry.subscribers.size > 0;
 		entry.error = undefined;
 		// A mounted reader must stop seeing the value at `expire`, not at its next change.
@@ -2228,7 +2223,7 @@ export function createStore(
 						undefined,
 						selected,
 						undefined,
-						requestedAt,
+						requestedAt ?? 'load',
 					);
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
@@ -2712,8 +2707,8 @@ export function createStore(
 								newer,
 							);
 							save(entry);
-							// Recheck a conflict during validation or a record the write's tags may have changed.
-							if (kept && (entry.stale || affects(entry, own))) {
+							// A write whose own tags reach the read may have changed those records too.
+							if (kept && affects(entry, own)) {
 								if (entry.span) entry.span.omitted = true;
 								else invalidateEntry(entry);
 							}
