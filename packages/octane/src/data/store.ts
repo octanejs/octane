@@ -1924,7 +1924,7 @@ export function createStore(
 	 * Start an entry from the server's value. Hydration is synchronous, so a
 	 * validator that answers asynchronously, or rejects, leaves an ordinary load.
 	 */
-	function adoptSeed(entry: Entry, seed: SeedEntry): void {
+	function adoptSeed(entry: Entry, seed: SeedEntry): true | undefined {
 		const invalidated = staleSeedTags;
 		discardSeed(entry.key);
 		const { version = '' } = seed;
@@ -1965,6 +1965,7 @@ export function createStore(
 		}
 		const reload = new Set<Entry>();
 		adopt(entry, value, 0, age, reload, bounds);
+		if (reportData) reportData('seed_accepted');
 		entry.stale =
 			seed.stale === true ||
 			seedsStale ||
@@ -1973,6 +1974,7 @@ export function createStore(
 		seededHere?.(entry, entryKey(entry.read.name, wireInput(entry)));
 		// A seed is adopted while a render asks for its read.
 		if (reload.size > 0) queueMicrotask(() => !retired && reloadAll(reload));
+		return true;
 	}
 
 	/**
@@ -2650,9 +2652,9 @@ export function createStore(
 		entries.set(key, created);
 		handles.set(created.handle, created);
 		const seed = seeds.get(key);
-		if (seed) adoptSeed(created, seed);
-		if (reportData)
-			reportData(!seed ? 'seed_absent' : created.hasBase ? 'seed_accepted' : 'seed_rejected');
+		if (seed) {
+			if (!adoptSeed(created, seed) && reportData) reportData('seed_rejected');
+		} else if (reportData) reportData('seed_absent');
 		idle(created);
 		return created;
 	}

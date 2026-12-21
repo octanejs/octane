@@ -234,8 +234,9 @@ does not interrupt other observers or the store.
 - `restore_started` counts attempts to read persistent storage. A saved value
   can be `restore_adopted` (even if stale) or `restore_superseded` (the entry
   no longer needs it). `restore_unavailable` means no value came back or the
-  value expired or failed validation. `restore_failed` means the restore
-  promise rejected, for example because a replica could not reach its owner.
+  value expired or failed validation. It includes storage adapter errors that
+  the cache treats as a miss. `restore_failed` means the restore promise
+  rejected, for example because a replica could not reach its owner.
 - `load_started` counts live read attempts, including refreshes. Joining an
   attempt does not count again.
 - `read_dispatched` counts calls to a store or owner's read transport,

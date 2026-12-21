@@ -4100,6 +4100,27 @@ describe('octane/data owner and replicas', () => {
 			return store;
 		}
 
+		it('reports seed adoption even when offering the value to the owner throws', () => {
+			const failure = new Error('offer failed');
+			const events: DataEvent[] = [];
+			closers.push(observeData((event) => events.push(event)));
+			let receive!: (event: { data: unknown }) => void;
+			const store = createReplica(
+				{
+					addEventListener: (_, listener) => (receive = listener),
+					postMessage(message) {
+						if ((message as { t: string }).t === 'offer') throw failure;
+					},
+				},
+				{ ...options, seed: seedOf('Tides', 0) },
+			);
+			closers.push(() => void store.dispose());
+			receive({ data: { t: 'live' } });
+			expect(() => store.read(list)).toThrow(failure);
+			expect(store.read(list).getSnapshot().value?.[0]?.title).toBe('Tides');
+			expect(events).toEqual(['seed_accepted']);
+		});
+
 		it('does not show or share a seed from a different list version', async () => {
 			const server = createServer();
 			const owner = createDataOwner({ transport: server.transport });
@@ -4108,10 +4129,13 @@ describe('octane/data owner and replicas', () => {
 			await rendering.publish({ ...list, version: 'archived' }, undefined, [
 				{ id: 'a', title: 'Archived', done: true },
 			]);
+			const events: DataEvent[] = [];
+			closers.push(observeData((event) => events.push(event)));
 			const tab = connect(owner, rendering.dehydrate());
 			await rendering.retire();
 			await tab.prefetch(list, undefined);
 			expect(tab.read(list).getSnapshot().value).toEqual(server.rows);
+			expect(events).toContain('seed_rejected');
 			expect(peer()).toEqual(server.rows);
 		});
 
