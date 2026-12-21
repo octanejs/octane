@@ -345,7 +345,7 @@ function applyChanges(
 		);
 	}
 
-	function overtaken(entry: Entry, order = entry.refresh): boolean {
+	function overtaken(entry: Entry, order = entry.refresh, defer = true): boolean {
 		// Validation can finish out of order across feeds. Equal receipts still
 		// apply in stream order, including after a replacement or failed load.
 		const saved = pendingRefresh(entry)?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame;
@@ -364,10 +364,12 @@ function applyChanges(
 		// With no fetching observer there is no recheck. After the refresh finishes,
 		// show the update as stale so a later reader still checks it.
 		return (
-			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
+			receivedAt < order.finish ||
+			(defer && (entry.subscribers.size > entry.paused || !!pendingRefresh(entry)))
 		);
 	}
 	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
+	const older = (entry: Entry) => overtaken(entry, confirmedRefresh(entry), false);
 	let arrival: ((entry: Entry) => boolean) | undefined;
 	for (const change of changes) {
 		if ('invalidates' in change) {
@@ -443,7 +445,7 @@ function applyChanges(
 		const id = 'put' in change ? entity.id(change.value) : change.id;
 		names.add(entity.name);
 		const held = holding(entity, id);
-		const needed = viewed(entity, id, value, newer);
+		const needed = viewed(entity, id, value, older);
 		if (needed === 'superseded') continue;
 		if (needed) {
 			// A refresh can return an empty join before or after the frame validates.

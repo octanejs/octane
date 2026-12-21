@@ -389,6 +389,83 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
+	it.each(['put', 'remove'])(
+		'applies an unordered %s frame for a hidden join after refresh',
+		async (kind) => {
+			const server = chatServer();
+			server.users.set('u9', { id: 'u9', name: 'Old' });
+			const roster = read({ name: 'users.list', output: User.list });
+			const emit = Promise.withResolvers<void>();
+			const applied = Promise.withResolvers<void>();
+			const updates = feed({
+				name: 'users',
+				covers: [],
+				event: User.one,
+				changes(value) {
+					applied.resolve();
+					return kind === 'put' ? { put: User, value } : { remove: User, id: value.id };
+				},
+			});
+			const contracts = [inbox, people, roster, remove, updates];
+			const owner = createDataOwner({
+				transport: server.transport,
+				contracts,
+				async *listen(_, signal) {
+					await emit.promise;
+					yield { event: { id: 'u9', name: 'New' } };
+					if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
+				},
+			});
+			const { port1, port2 } = new MessageChannel();
+			const post = port1.postMessage.bind(port1);
+			port1.postMessage = (message) => {
+				const data = typeof message === 'string' ? JSON.parse(message) : message;
+				if (data.t === 'frame') delete data.through;
+				post(data);
+			};
+			owner.connect(port1);
+			const store = createReplica(port2, { contracts });
+			const list = store.read(inbox, { limit: 5 });
+			const users = store.read(people, undefined);
+			const plain = store.read(roster, undefined);
+			const unsub = list.subscribe(() => {});
+			const stop = listen(store, updates).subscribe(() => {});
+			let denied: Promise<unknown> | undefined;
+			try {
+				await list.refresh();
+				await users.refresh();
+				receive(store, [{ read: roster, input: undefined, value: [{ id: 'u9', name: 'Old' }] }]);
+				server.hold();
+				denied = store.write(remove, { id: 'm4' });
+				if (kind === 'put') server.users.set('u9', { id: 'u9', name: 'New' });
+				else server.users.delete('u9');
+				emit.resolve();
+				await applied.promise;
+				await vi.waitFor(() => {
+					expect(users.getSnapshot().value?.find((user) => user.id === 'u9')?.name).toBe(
+						kind === 'put' ? 'New' : undefined,
+					);
+					expect(plain.getSnapshot().value).toEqual(
+						kind === 'put' ? [{ id: 'u9', name: 'New' }] : [],
+					);
+				});
+				server.release();
+				await expect(denied).rejects.toMatchObject({ code: 'refused' });
+				expect(authors(list)?.[4]).toBe(kind === 'put' ? 'New' : undefined);
+			} finally {
+				denied?.catch(() => {});
+				emit.resolve();
+				server.release();
+				stop();
+				unsub();
+				owner.disconnect(port1);
+				port1.close();
+				port2.close();
+				await store.dispose();
+			}
+		},
+	);
+
 	it.each(['people', 'inbox'])(
 		'orders an empty join by the shared request (%s first)',
 		async (first) => {
