@@ -33,6 +33,7 @@ async function setup(
 	itemOutput = output,
 	expire = Infinity,
 	lastEvent = output,
+	followedWrite = update,
 ) {
 	const item = read({
 		name: 'item',
@@ -49,14 +50,16 @@ async function setup(
 		covers: ['item'],
 		changes: () => ({ invalidates: ['item'] }),
 	});
-	const contracts = [item, changes, update, marker, list];
+	const contracts = [item, changes, followedWrite, marker, list];
 	const change = Promise.withResolvers<number | void>();
 	const received = Array.from({ length: count }, () => [] as unknown[]);
 	const requests: Array<ReturnType<typeof Promise.withResolvers<DataReply>>> = [];
 	const lists: typeof requests = [];
+	const refreshed: { name: string; input: unknown; value: number }[] = [];
 	const owner = createDataOwner({
 		contracts: itemOutput === output ? contracts : undefined,
 		async transport({ name }) {
+			if (name === update.name && refreshed.length) return { ok: true, value: 1, refreshed };
 			if (name !== item.name && name !== list.name) return { ok: true, value: 1 };
 			const reply = Promise.withResolvers<DataReply>();
 			(name === list.name ? lists : requests).push(reply);
@@ -181,6 +184,7 @@ async function setup(
 		requests,
 		received,
 		lists,
+		refreshed,
 		stops,
 		change,
 		item,
@@ -360,6 +364,604 @@ it('keeps the last good list in an idle tab when a peer reply fails its entity s
 		}
 	}
 });
+
+it.each(['peer', 'failure', 'refresh', 'invalidate', 'receive', 'publish', 'publish first'])(
+	'keeps a peer value across a failed prefetch or refresh (%s)',
+	async (first) => {
+		const publication = holdValidation(42);
+		const env = await setup(
+			2,
+			60_000,
+			first.startsWith('publish') ? publication.itemOutput : output,
+		);
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			env.addReplica();
+			const reader = env.stores[2]!;
+			const waiting = reader.prefetch(env.item, undefined);
+			await reader.read(marker).refresh();
+			reader.invalidate(['item']);
+			await reader.read(marker).refresh();
+			const fail = async () => {
+				env.requests[2]!.reject(new Error('offline'));
+				await waiting;
+			};
+			if (first === 'failure') {
+				await fail();
+				expect(env.snapshots()[2]).toMatchObject({ status: 'error', error: new Error('offline') });
+			}
+			now.mockReturnValue(start + 1);
+			const publishing =
+				first === 'publish first' ? reader.publish(env.item, undefined, 42) : undefined;
+			const fresh = env.reads[0]!.refresh();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(4));
+			await env.answer(3);
+			await fresh;
+			await reader.read(marker).refresh();
+			if (first !== 'peer' && first !== 'failure') {
+				let settled = false;
+				if (first === 'invalidate') reader.invalidate(['item']);
+				if (first === 'receive') receive(reader, [{ invalidates: ['item'] }]);
+				if (first === 'publish' || publishing) {
+					const pending = publishing ?? reader.publish(env.item, undefined, 42);
+					await reader.read(marker).refresh();
+					publication.release.reject(new Error('invalid'));
+					await expect(pending).rejects.toThrow();
+				}
+				const next =
+					first === 'refresh' ? env.reads[2]!.refresh() : reader.prefetch(env.item, undefined);
+				const refresh = next.then(() => (settled = true));
+				await reader.read(marker).refresh();
+				expect(settled).toBe(false);
+				env.requests[4]!.reject(new Error('offline'));
+				await Promise.all([waiting, refresh]);
+				expect(env.snapshots()[2]).toMatchObject({
+					value: 3,
+					stale: true,
+					error: new Error('offline'),
+				});
+				return;
+			}
+			if (first === 'peer') await fail();
+			await env.converged(3);
+			expect(env.snapshots()[2]!.error).toBeUndefined();
+		} finally {
+			now.mockRestore();
+			await env.dispose();
+		}
+	},
+);
+
+it.each(['prefetch', 'refresh', 'subscribe', 'invalidate'])(
+	'keeps a peer value when a caller retries with %s before validation finishes',
+	async (method) => {
+		const env = await setup(2, 60_000, { ...output });
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			env.addReplica();
+			const reader = env.stores[2]!;
+			const waiting = reader.prefetch(env.item, undefined);
+			await reader.read(marker).refresh();
+			reader.invalidate(['item']);
+			await reader.read(marker).refresh();
+			now.mockReturnValue(start + 1);
+			const peer = env.reads[0]!.refresh();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(4));
+			await env.answer(3);
+			await peer;
+			await reader.read(marker).refresh();
+			const settled = vi.fn();
+			const retry = reader.prefetch(env.item, undefined).then(() => {
+				if (method === 'subscribe') {
+					env.stops.push(env.reads[2]!.subscribe(() => {}));
+					return;
+				}
+				if (method === 'invalidate') reader.invalidate(['item']);
+				const next =
+					method === 'refresh' ? env.reads[2]!.refresh() : reader.prefetch(env.item, undefined);
+				return next.then(settled);
+			});
+			env.requests[2]!.reject(new Error('offline'));
+			await vi.waitFor(() => expect(env.requests).toHaveLength(5));
+			expect(settled).not.toHaveBeenCalled();
+			env.requests[4]!.reject(new Error('retry failed'));
+			await Promise.all([waiting, retry]);
+			await reader.read(marker).refresh();
+			expect(env.snapshots()[2]).toMatchObject({
+				value: 3,
+				stale: true,
+				error: new Error('retry failed'),
+			});
+		} finally {
+			now.mockRestore();
+			await env.dispose();
+		}
+	},
+);
+
+it.each([
+	['prefetch', 'failure'],
+	['refresh', 'failure'],
+	['prefetch', 'success'],
+	['refresh', 'success'],
+] as const)(
+	'keeps the newest peer value when a subscriber calls %s after %s',
+	async (method, outcome) => {
+		const env = await setup(2, 0);
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			env.stopLastRead();
+			const reader = env.stores[1]!;
+			const handle = env.reads[1]!;
+			let retry: Promise<void> | undefined;
+			env.stops.push(
+				handle.subscribe(
+					() => {
+						const { error, value, refreshing } = handle.getSnapshot();
+						if (!retry && (error || value === 2) && !refreshing)
+							retry =
+								method === 'refresh' ? handle.refresh() : reader.prefetch(env.item, undefined);
+					},
+					{ fetch: false },
+				),
+			);
+			const waiting = reader.prefetch(env.item, undefined);
+			await reader.read(marker).refresh();
+			reader.invalidate(['item']);
+			await reader.read(marker).refresh();
+			const latest = outcome === 'success' ? 4 : 3;
+			for (let i = 3; i <= latest; i++) {
+				now.mockReturnValue(start + i);
+				const peer = env.reads[0]!.refresh();
+				await vi.waitFor(() => expect(env.requests).toHaveLength(i + 1));
+				await env.answer(i);
+				await peer;
+				await reader.read(marker).refresh();
+			}
+			if (outcome === 'success') env.requests[2]!.resolve({ ok: true, value: 2 });
+			else env.requests[2]!.reject(new Error('offline'));
+			await vi.waitFor(() => expect(env.requests).toHaveLength(latest + 2));
+			expect(handle.getSnapshot()).toMatchObject({ value: latest, stale: true, refreshing: true });
+			env.requests[latest + 1]!.reject(new Error('retry failed'));
+			await Promise.all([waiting, retry]);
+			expect(handle.getSnapshot()).toMatchObject({
+				value: latest,
+				stale: true,
+				error: new Error('retry failed'),
+			});
+		} finally {
+			now.mockRestore();
+			await env.dispose();
+		}
+	},
+);
+
+it.each(['local', 'remote'])(
+	'keeps a peer read ordered after a %s write in the same millisecond',
+	async (origin) => {
+		const result = holdValidation(1);
+		const slow = { ...update, output: result.itemOutput };
+		const env = await setup(1, 60_000, { ...output }, Infinity, output, slow);
+		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		try {
+			env.stopFirstRead();
+			env.addReplica();
+			const reader = env.stores[1]!;
+			const waiting = reader.prefetch(env.item, undefined);
+			await reader.read(marker).refresh();
+			const writing = origin === 'local' ? reader.write(slow, 1) : env.stores[0]!.write(update, 1);
+			await vi.waitFor(() => expect(result.validating).toHaveBeenCalled());
+			const peer = env.reads[0]!.refresh();
+			await env.stores[0]!.read(marker).refresh();
+			env.requests.at(-1)!.resolve({ ok: true, value: 43 });
+			await peer;
+			await reader.read(marker).refresh();
+
+			result.release.resolve();
+			await writing;
+			await reader.read(marker).refresh();
+			env.requests.at(-1)!.reject(new Error('offline'));
+			await waiting;
+			expect(env.snapshots()[1]).toMatchObject({ status: 'ready', value: 43 });
+		} finally {
+			result.release.resolve();
+			now.mockRestore();
+			await env.dispose();
+		}
+	},
+);
+
+it.each(['before', 'during', 'before with a pending publication'])(
+	'keeps a newer peer read across validation of a confirmed write (%s)',
+	async (phase) => {
+		const result = holdValidation(1);
+		const { itemOutput, release, validating } = holdValidation(42);
+		const env = await setup(2, 60_000, itemOutput);
+		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		try {
+			env.stopLastRead();
+			const reader = env.stores[0]!;
+			reader.invalidate(['item']);
+			const waiting = reader.prefetch(env.item, undefined);
+			await reader.read(marker).refresh();
+			const publishing =
+				phase === 'before with a pending publication'
+					? reader.publish(env.item, undefined, 42)
+					: undefined;
+			if (publishing) now.mockReturnValue(Date.now() + 5);
+			env.refreshed.push({ name: 'item', input: undefined, value: 42 });
+			const writing = reader.write({ ...update, output: result.itemOutput }, 1);
+			await vi.waitFor(() => expect(result.validating).toHaveBeenCalled());
+			if (phase === 'during') result.release.resolve();
+			await env.stores[1]!.read(marker).refresh();
+			const index = env.requests.length;
+			const peer = env.reads[1]!.refresh();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(index + 1));
+			await env.answer(index);
+			await peer;
+			await reader.read(marker).refresh();
+			result.release.resolve();
+			await writing;
+			await vi.waitFor(() => expect(validating).toHaveBeenCalled());
+			await reader.read(marker).refresh();
+			if (publishing) {
+				expect(env.snapshots()[0]).toMatchObject({ value: index, stale: true });
+				expect(env.requests).toHaveLength(index + 2);
+				env.requests[index + 1]!.resolve({ ok: true, value: index });
+			}
+			await waiting;
+			expect(env.snapshots()[0]).toMatchObject({ value: index, stale: false });
+			release.resolve();
+			await publishing;
+			await reader.read(marker).refresh();
+			await env.converged(index);
+		} finally {
+			now.mockRestore();
+			result.release.resolve();
+			release.resolve();
+			await env.dispose();
+		}
+	},
+);
+
+it.each([
+	['older', 'missing', 'none'],
+	['older', 'offline', 'none'],
+	['newer', 'missing', 'none'],
+	['newer', 'offline', 'none'],
+	['older', 'missing', 'invalidate'],
+	['older', 'missing', 'refresh'],
+	['newer', 'missing', 'invalidate'],
+	['newer', 'missing', 'refresh'],
+] as const)(
+	'orders %s peer data against a failed first prefetch (%s, replacement: %s)',
+	async (order, failure, replacement) => {
+		const env = await setup(1);
+		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		const deliver = env.holdPeerValues();
+		try {
+			env.addReplica();
+			const reader = env.stores[1]!;
+			await reader.read(marker).refresh();
+			const send = async () => {
+				const peer = env.reads[0]!.refresh();
+				await env.stores[0]!.read(marker).refresh();
+				env.requests.at(-1)!.resolve({ ok: true, value: 10 });
+				await peer;
+			};
+			if (order === 'older') await send();
+			// On cancellation or transport failure there is no dated owner reply.
+			const dated = failure === 'missing' && replacement === 'none';
+			if (!dated) now.mockReturnValue(Date.now() + 10);
+			const waiting = reader.prefetch(env.item, undefined);
+			await reader.read(marker).refresh();
+			const first = env.requests.at(-1)!;
+			if (!dated) now.mockReturnValue(Date.now() + 10);
+			if (order === 'newer') await send();
+			deliver();
+			await reader.read(marker).refresh();
+			if (replacement === 'invalidate') {
+				reader.invalidate(['item']);
+				await reader.read(marker).refresh();
+				reader.invalidate(['item']);
+			} else if (replacement === 'refresh') void env.reads[1]!.refresh();
+			await reader.read(marker).refresh();
+			const local = replacement === 'none' ? first : env.requests.at(-1)!;
+			if (failure === 'missing') local.resolve({ ok: false, code: 'missing' });
+			else local.reject(new Error('offline'));
+			await waiting;
+			expect(env.snapshots()[1]).toMatchObject({
+				status: order === 'older' ? 'error' : 'ready',
+				value: order === 'older' ? undefined : 10,
+				error: failure === 'missing' ? { code: 'missing' } : new Error('offline'),
+			});
+		} finally {
+			deliver();
+			now.mockRestore();
+			await env.dispose();
+		}
+	},
+);
+
+it.each(['first read', 'after forget', 'interrupted first read', 'late write', 'feed', 'publish'])(
+	'keeps an earlier seed out of a prefetch and offers a newer result back (%s)',
+	async (when) => {
+		const env = await setup(1);
+		const page = createDataStore({ transport: async () => ({ ok: true, value: 43 }) });
+		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		try {
+			env.addReplica();
+			const reader = env.stores[1]!;
+			let deliver;
+			if (when === 'late write') {
+				env.stopFirstRead();
+				await reader.read(marker).refresh();
+				deliver = env.holdDelivery();
+				await env.stores[0]!.write(update, 1);
+				now.mockReturnValue(Date.now() + 1_000);
+			}
+			await page.prefetch(env.item, undefined);
+			now.mockReturnValue(Date.now() + 1_000);
+			if (when === 'after forget') {
+				await reader.publish(env.item, undefined, 99);
+				await reader.forget(env.item, undefined);
+			}
+			const waiting = reader.prefetch(env.item, undefined);
+			deliver?.();
+			await reader.read(marker).refresh();
+			env.addReplica(page.dehydrate());
+			await env.stores[2]!.read(marker).refresh();
+			await reader.read(marker).refresh();
+			if (when === 'feed' || when === 'publish') {
+				now.mockReturnValue(Date.now() + 1_000);
+				if (when === 'feed') receive(reader, [{ read: env.item, value: 44 }]);
+				else await reader.publish(env.item, undefined, 44);
+				await waiting;
+				await reader.read(marker).refresh();
+				await env.stores[2]!.read(marker).refresh();
+				expect(
+					env
+						.snapshots()
+						.slice(1)
+						.map((s) => s.value),
+				).toEqual([44, 44]);
+				return;
+			}
+			if (when === 'interrupted first read') {
+				reader.invalidate(['item']);
+				await reader.read(marker).refresh();
+			}
+			env.requests.at(-1)!.reject(new Error('offline'));
+			await waiting;
+			expect(env.snapshots()[1]).toMatchObject({ value: undefined, error: new Error('offline') });
+		} finally {
+			now.mockRestore();
+			await page.dispose();
+			await env.dispose();
+		}
+	},
+);
+
+it.each(['feed then refresh', 'feed then prefetch', 'publish then refresh'])(
+	'offers the replacement to an older tab before a prefetch caller retries (%s)',
+	async (when) => {
+		const env = await setup(1, 0);
+		const page = createDataStore({ transport: async () => ({ ok: true, value: 43 }) });
+		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		try {
+			await page.prefetch(env.item, undefined);
+			now.mockReturnValue(Date.now() + 1_000);
+			env.addReplica();
+			const reader = env.stores[1]!;
+			const handle = env.reads[1]!;
+			env.stops.push(handle.subscribe(() => {}));
+			await reader.read(marker).refresh();
+			env.addReplica(page.dehydrate());
+			await env.stores[2]!.read(marker).refresh();
+			await reader.read(marker).refresh();
+
+			const waiting = reader.prefetch(env.item, undefined);
+			const published = when === 'publish then refresh' && reader.publish(env.item, undefined, 44);
+			const joined = published ? reader.prefetch(env.item, undefined) : waiting;
+			const retry = joined.then(() =>
+				when === 'feed then prefetch' ? reader.prefetch(env.item, undefined) : handle.refresh(),
+			);
+			if (!published) receive(reader, [{ read: env.item, value: 44 }]);
+			await published;
+			await waiting;
+			await reader.read(marker).refresh();
+			await env.stores[2]!.read(marker).refresh();
+			expect(handle.getSnapshot()).toMatchObject({ value: 44, refreshing: true });
+			expect(env.snapshots()[2]!.value).toBe(44);
+			env.requests.at(-1)!.reject(new Error('offline'));
+			await retry;
+			expect(handle.getSnapshot()).toMatchObject({ value: 44, error: new Error('offline') });
+			expect(env.snapshots()[2]!.value).toBe(44);
+		} finally {
+			now.mockRestore();
+			await page.dispose();
+			await env.dispose();
+		}
+	},
+);
+
+it.each(['prefetch', 'refresh'])('shows a newer seed as soon as %s returns', async (method) => {
+	const env = await setup(1);
+	const server = createDataStore({ transport: async () => ({ ok: true, value: 43 }) });
+	const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+	try {
+		const reader = env.stores[0]!;
+		const handle = env.reads[0]!;
+		if (method === 'prefetch') reader.invalidate(['item']);
+		const waiting = method === 'prefetch' ? reader.prefetch(env.item, undefined) : handle.refresh();
+		await reader.read(marker).refresh();
+		now.mockReturnValue(Date.now() + 1_000);
+		await server.prefetch(env.item, undefined);
+		env.addReplica(server.dehydrate());
+		await env.stores[1]!.read(marker).refresh();
+		await reader.read(marker).refresh();
+		env.requests[1]!.reject(new Error('offline'));
+		await waiting;
+		expect(handle.getSnapshot()).toMatchObject({ value: 43, stale: false, error: undefined });
+	} finally {
+		now.mockRestore();
+		await server.dispose();
+		await env.dispose();
+	}
+});
+
+it('offers a newer local value before the prefetch caller can retry', async () => {
+	const env = await setup(1);
+	const page = createDataStore({ transport: async () => ({ ok: true, value: 10 }) });
+	const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+	try {
+		const reader = env.stores[0]!;
+		await page.prefetch(env.item, undefined);
+		now.mockReturnValue(Date.now() + 1_000);
+		await reader.publish(env.item, undefined, 20);
+		env.stopFirstRead();
+		now.mockReturnValue(Date.now() + 65_000);
+		env.stops.push(env.reads[0]!.subscribe(() => {}));
+		await reader.read(marker).refresh();
+		env.addReplica(page.dehydrate());
+		await env.stores[1]!.read(marker).refresh();
+		await reader.read(marker).refresh();
+		const waiting = reader.prefetch(env.item, undefined);
+		env.requests[1]!.reject(new Error('offline'));
+		await waiting;
+		const retry = reader.prefetch(env.item, undefined);
+		await reader.read(marker).refresh();
+		await env.stores[1]!.read(marker).refresh();
+		expect(env.snapshots().map((s) => s.value)).toEqual([20, 20]);
+		env.requests[2]!.reject(new Error('offline'));
+		await retry;
+	} finally {
+		now.mockRestore();
+		await page.dispose();
+		await env.dispose();
+	}
+});
+
+it.each(['write', 'late prefetch', 'invalidation', 'failure'])(
+	'keeps a newer seed across prefetch replacement or failure (%s)',
+	async (replacement) => {
+		const result = holdValidation(1);
+		const { itemOutput, release, validating } = holdValidation(42);
+		const env = await setup(1, 60_000, {
+			'~standard': {
+				...output['~standard'],
+				validate: (value) => (value === 42 ? itemOutput : output)['~standard'].validate(value),
+			},
+		});
+		const server = createDataStore({ transport: async () => ({ ok: true, value: 43 }) });
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			const reader = env.stores[0]!;
+			reader.invalidate(['item']);
+			let waiting =
+				replacement === 'late prefetch' ? undefined : reader.prefetch(env.item, undefined);
+			await reader.read(marker).refresh();
+			let writing;
+			if (replacement === 'late prefetch') {
+				env.refreshed.push({ name: 'item', input: undefined, value: 42 });
+				writing = reader.write({ ...update, output: result.itemOutput }, 1);
+				await vi.waitFor(() => expect(result.validating).toHaveBeenCalled());
+			} else if (replacement === 'write') {
+				env.refreshed.push({ name: 'item', input: undefined, value: 42 });
+				await reader.write(update, 1);
+				await vi.waitFor(() => expect(validating).toHaveBeenCalled());
+			} else if (replacement === 'invalidation') {
+				reader.invalidate(['item']);
+				await reader.read(marker).refresh();
+			}
+			now.mockReturnValue(start + 1_000);
+			await server.prefetch(env.item, undefined);
+			env.addReplica(server.dehydrate());
+			await env.stores[1]!.read(marker).refresh();
+			await reader.read(marker).refresh();
+			if (writing) {
+				waiting = reader.prefetch(env.item, undefined);
+				result.release.resolve();
+				await writing;
+				await vi.waitFor(() => expect(validating).toHaveBeenCalled());
+				await reader.read(marker).refresh();
+			}
+			if (replacement === 'failure') {
+				env.requests.at(-1)!.reject(new Error('offline'));
+				await waiting;
+				await reader.read(marker).refresh();
+				expect(env.snapshots()[0]).toMatchObject({ value: 43, stale: false, error: undefined });
+				return;
+			}
+			if (replacement === 'invalidation') {
+				now.mockReturnValue(start + 2_000);
+				reader.invalidate(['item']);
+				await reader.read(marker).refresh();
+				env.requests.at(-1)!.reject(new Error('offline'));
+				await waiting;
+				expect(env.snapshots()[0]).toMatchObject({
+					value: 43,
+					stale: true,
+					error: new Error('offline'),
+				});
+				return;
+			}
+			expect(env.snapshots()[0]).toMatchObject({ value: 43, stale: false });
+			await waiting;
+			now.mockReturnValue(start + 2_000);
+			release.resolve();
+			await reader.read(marker).refresh();
+			await env.converged(43);
+		} finally {
+			result.release.resolve();
+			release.resolve();
+			now.mockRestore();
+			await server.dispose();
+			await env.dispose();
+		}
+	},
+);
+
+it.each(['before', 'after'])(
+	'keeps a peer value across a late feed when prefetch joins %s the reply',
+	async (join) => {
+		const event = holdValidation(1);
+		const env = await setup(2, 60_000, { ...output }, Infinity, event.itemOutput);
+		try {
+			env.stopFirstRead();
+			if (join === 'before') env.stopLastRead();
+			const reader = env.stores[1]!;
+			reader.invalidate(['item']);
+			let waiting = join === 'before' ? reader.prefetch(env.item, undefined) : undefined;
+			await reader.read(marker).refresh();
+			await reader.write(update, 1);
+			await reader.read(marker).refresh();
+			env.change.resolve();
+			await vi.waitFor(() => expect(event.validating).toHaveBeenCalledOnce());
+			const peer = env.reads[0]!.refresh();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(4));
+			await env.answer(3);
+			await peer;
+			await reader.read(marker).refresh();
+			if (!waiting) {
+				waiting = reader.prefetch(env.item, undefined);
+				env.stopLastRead();
+			}
+			event.release.resolve();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(5));
+			env.requests[4]!.reject(new Error('offline'));
+			await waiting;
+			await env.converged(3);
+		} finally {
+			event.release.resolve();
+			await env.dispose();
+		}
+	},
+);
 
 it('keeps a read forgotten while validating a peer value after a failed reload', async () => {
 	const { itemOutput, release, validating } = holdValidation(2);
@@ -811,6 +1413,36 @@ it.each(['empty', 'seeded'])(
 	},
 );
 
+it.each(['publish', 'invalidation'])(
+	'does not replace a paused prefetch with a reload from before a local %s',
+	async (change) => {
+		const env = await setup(2, 0);
+		try {
+			env.addReplica();
+			const reader = env.stores[2]!;
+			env.stops.push(env.reads[2]!.subscribe(() => {}, { fetch: false }));
+			await reader.read(marker).refresh();
+			const resume = env.holdDelivery(2);
+			await env.stores[0]!.write(update, 1);
+			await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+			if (change === 'publish') await reader.publish(env.item, undefined, 99);
+			else receive(reader, [{ invalidates: ['item'] }]);
+			const loading = reader.prefetch(env.item, undefined).then(() => env.snapshots()[2]!.value);
+			resume();
+			await reader.read(marker).refresh();
+			env.requests[1]!.resolve({ ok: true, value: 1 });
+			await reader.read(marker).refresh();
+			expect(env.snapshots()[2]).toMatchObject(
+				change === 'publish' ? { value: 99, refreshing: true } : { status: 'pending' },
+			);
+			env.requests[2]!.resolve({ ok: true, value: 100 });
+			expect(await loading).toBe(100);
+		} finally {
+			await env.dispose();
+		}
+	},
+);
+
 it('keeps a paused read stale when a late change interrupts a newer publish', async () => {
 	const { itemOutput, release, validating } = holdValidation(99);
 	const env = await setup(3, 60_000, itemOutput);
@@ -1166,23 +1798,28 @@ it.each([
 	},
 );
 
-it('takes the newest of several values shared during one background reload', async () => {
-	const env = await setup();
-	try {
-		for (const store of env.stores) store.invalidate(['item']);
-		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
-		// The other replica's reload lands first, then it refreshes again and that lands too,
-		// while this one's reload, the oldest request, is still out.
-		const other = await env.answer(2);
-		void env.reads[other]!.refresh();
-		await vi.waitFor(() => expect(env.requests).toHaveLength(4));
-		expect(await env.answer(3)).toBe(other);
-		env.requests[1]!.resolve({ ok: true, value: 1 });
-		await env.converged(3);
-	} finally {
-		await env.dispose();
-	}
-});
+it.each([false, true])(
+	'takes the newest of several values shared during one background reload (prefetch joined: %s)',
+	async (join) => {
+		const env = await setup();
+		try {
+			for (const store of env.stores) store.invalidate(['item']);
+			await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+			const joined = join ? env.stores.map((s) => s.prefetch(env.item, undefined)) : [];
+			// The other replica's reload lands first, then it refreshes again and that lands too,
+			// while this one's reload, the oldest request, is still out.
+			const other = await env.answer(2);
+			void env.reads[other]!.refresh();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(4));
+			expect(await env.answer(3)).toBe(other);
+			env.requests[1]!.resolve({ ok: true, value: 1 });
+			await Promise.all(joined);
+			await env.converged(3);
+		} finally {
+			await env.dispose();
+		}
+	},
+);
 
 it('converges when two replicas reload an aged read and the replies land in reverse order', async () => {
 	// Nothing is fresh, so each prefetch reloads for age alone, with no invalidation.

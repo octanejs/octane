@@ -72,6 +72,8 @@ import {
 	frameTime,
 	requestTimes,
 	refreshes,
+	pendingPrefetch,
+	pendingRefresh,
 	ownerValidated,
 	UnsentError,
 	validatedReplies,
@@ -3595,21 +3597,43 @@ export function createReplica(
 	 * confirmed, which it keeps showing, or that it opened the read after; offer
 	 * this one back if it was read later.
 	 */
-	async function offered(message: Offer) {
-		const { name, input, value, at, validated } = message;
-		const key = entryKey(name, input);
-		let entry = inner.wireEntry(key);
-		// A load under way may finish older than the offer: judge the offer once it lands.
-		if (entry?.inflight) {
-			validatingPeers++;
-			try {
-				await entry.inflight;
-			} finally {
-				validatingPeers--;
-			}
-			entry = inner.wireEntry(key);
+	function offered(message: Offer) {
+		const { name, input, value: raw, at, validated } = message;
+		const entry = inner.wireEntry(entryKey(name, input));
+		if (!entry || store.retired) {
+			if (process.env.NODE_ENV !== 'production') ignored(store, message, entry, 'unavailable');
+			return;
 		}
-		if (!entry?.hasBase || entry.inflight || store.retired || at === readAt(entry)) {
+		if (entry.inflight) return value(message, entry, raw, at, validated, false, true);
+		return takeOffer(message, entry, raw, at, validated);
+	}
+
+	/** One reply reaches all tabs. Send it on commit, before a waiting caller can retry. */
+	function answerOnCommit(entry: Entry, at: number) {
+		if (entry.pendingOffer && entry.pendingOffer.at <= at) return;
+		const source = port;
+		entry.pendingOffer = {
+			at,
+			answer() {
+				if (port !== source || store.retired || at >= readAt(entry)) return;
+				try {
+					offer(entry);
+				} catch (error) {
+					reportPendingError(error);
+				}
+			},
+		};
+	}
+
+	async function takeOffer(
+		message: object,
+		entry: Entry,
+		raw: unknown,
+		at: number,
+		validated?: boolean,
+	) {
+		const { forgetSeq } = entry;
+		if (!entry.hasBase || entry.inflight || store.retired || at === readAt(entry)) {
 			if (process.env.NODE_ENV !== 'production') ignored(store, message, entry, 'unavailable');
 			return;
 		}
@@ -3617,12 +3641,11 @@ export function createReplica(
 			if (process.env.NODE_ENV !== 'production') ignored(store, message, entry, 'outdated');
 			return offer(entry);
 		}
-		const { forgetSeq } = entry;
-		let parsed: unknown = value;
+		let parsed: unknown = raw;
 		if (!validated) {
 			validatingPeers++;
 			try {
-				parsed = await parse(entry.read.output, value);
+				parsed = await parse(entry.read.output, raw);
 			} catch {
 				if (process.env.NODE_ENV !== 'production') ignored(store, message, entry, 'invalid');
 				return;
@@ -3673,30 +3696,60 @@ export function createReplica(
 	 * later, or this tab found the read outdated after this one started, or opened
 	 * it after a write that this one may lack.
 	 */
-	async function value(
+	function value(
 		cause: object,
 		entry: Entry | undefined,
 		raw: unknown,
 		requestedAt?: number,
 		validated?: boolean,
 		shared?: boolean,
+		fromOffer = false,
 	) {
 		const at = requestedAt ?? hostDateNow();
 		if (!entry || store.retired) {
 			if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'missing');
 			return;
 		}
-		const wasReload = shared || entry.reloadAfter !== undefined;
+		const { forgetSeq, inflight, reloadAfter, attempt: peerAttempt } = entry;
+		// A request started after the owner confirmed the write already includes it.
+		// It need not wait for the write's copy of this read to finish validating.
+		const afterWrite = () =>
+			entry.writeAt !== undefined && requestedAt !== undefined && at > entry.writeAt;
+		let eligibleBase: number | undefined;
+		let fallbackBase: number | undefined;
+		// A retry may start in a subscriber before the local load settles,
+		// or later while the peer reply validates. Neither retry can use it as its result.
+		const retried = () =>
+			eligibleBase !== undefined &&
+			entry.attempt !== peerAttempt &&
+			// Adopting a peer also changes the attempt. A newer peer can still replace it.
+			(entry.inflight || entry.stale || entry.error !== undefined) &&
+			pendingPrefetch(entry, inflight);
+		const wasReload = shared || reloadAfter !== undefined || entry.writeAt !== undefined;
 		const reload = () => wasReload || entry.reloadAfter !== undefined;
-		const older = () =>
-			(entry.hasBase && at < readAt(entry)) ||
-			(reload() && requestedAt !== undefined && at < entry.peerSince) ||
-			(requestedAt !== undefined && entry.reloadAfter !== undefined
-				? at <= entry.reloadAfter
-				: at < invalidatedAt(entry));
+		const older = (since = entry.peerSince) => {
+			if (fromOffer && entry.hasBase && at <= readAt(entry)) return true;
+			if (afterWrite()) return false;
+			if (entry.writeAt !== undefined && !entry.inflight) return true;
+			if (entry.hasBase && at < readAt(entry)) return true;
+			// A local reply and queued peers compete by request date, not by
+			// validation order. Never replace a later undated publication.
+			if (fallbackBase !== undefined)
+				return (
+					entry.baseSeq !== fallbackBase &&
+					(entry.requestedAt === undefined || at <= entry.requestedAt)
+				);
+			return (
+				(reload() && requestedAt !== undefined && at < since) ||
+				(requestedAt !== undefined && entry.reloadAfter !== undefined
+					? at <= entry.reloadAfter
+					: at < invalidatedAt(entry))
+			);
+		};
 		const source = port;
-		const { forgetSeq } = entry;
-		if (entry.inflight) {
+		// A page can update a held value, but cannot provide the first result.
+		const held = !fromOffer || entry.hasBase;
+		if (inflight && (!held || !afterWrite())) {
 			// This tab's own load may land older than this value: judge it by request date
 			// once the load lands, as any other value held then is.
 			if (requestedAt === undefined) {
@@ -3705,70 +3758,166 @@ export function createReplica(
 			}
 			// A joined request can predate delivery to this tab. A new request can
 			// start in the invalidation millisecond even when a local change ruled out joining.
-			const earliest = Math.min(invalidatedAt(entry) - 1, entry.reloadAfter ?? Infinity);
-			// A paused reader need not wait for the cancelled reload's validator.
-			const signal = entry.reloadAfter !== undefined && entry.abort?.signal;
-			let release: (() => void) | undefined;
+			const earliest = Math.min(invalidatedAt(entry) - 1, reloadAfter ?? Infinity);
+			// A prefetch may join while the local reply is validating. Its replacement
+			// must not wait for the cancelled validator, even if it never settles.
+			const canJoin = !entry.read.entities && !pendingRefresh(entry);
+			// If validation has already taken over there is no load left to abort.
+			const validating = !entry.abort ? pendingPrefetch(entry) : undefined;
+			const since = validating?.fallbackSince ?? entry.peerSince;
+			// A later invalidation can make an eligible peer stale, but cannot erase it.
+			eligibleBase =
+				canJoin && held && at >= since && !older(since) && !outdated(entry, [], at)
+					? entry.baseSeq
+					: undefined;
+			const pausedReload = !fromOffer && reloadAfter !== undefined;
+			const signal = (pausedReload || canJoin) && entry.abort?.signal;
+			if (fromOffer && validating) answerOnCommit(entry, at);
+			let follow = canJoin && !!validating && held;
+			const resume = () => {
+				const current = inner.entries.get(entry.key);
+				if (
+					port !== source ||
+					store.retired ||
+					current !== entry ||
+					current.forgetSeq !== forgetSeq
+				) {
+					if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
+					return;
+				}
+				// Keep older replies out of a first read. A peer ordered after the
+				// change can answer its replacement even in the same millisecond.
+				if (
+					!fromOffer &&
+					signal &&
+					at < (pendingPrefetch(entry, inflight)?.fallbackSince ?? 0) &&
+					!afterWrite() &&
+					(current.reloadAfter === undefined || older())
+				) {
+					if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'outdated');
+					return;
+				}
+				// A replacement answers older offers on commit, even if the caller immediately retries.
+				if (fromOffer && (validating || follow) && current.hasBase && at < readAt(current)) {
+					if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'outdated');
+					return;
+				}
+				if (
+					fromOffer &&
+					!current.inflight &&
+					(!current.hasBase ||
+						current.reloadAfter === undefined ||
+						!pendingPrefetch(entry, inflight))
+				)
+					return takeOffer(cause, current, raw, at, validated);
+				if (!follow && retried()) fallbackBase = eligibleBase;
+				else if (current.inflight) {
+					// A late invalidation can move this prefetch to another request.
+					if (!follow) {
+						if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
+						return;
+					}
+					const waiting = pendingPrefetch(current);
+					// The write can finish validating its output after the peer arrived.
+					if (afterWrite() || (current.abort && waiting && !older()))
+						return void value(cause, current, raw, requestedAt, validated, wasReload, fromOffer);
+					if (eligibleBase === undefined || (!waiting && !pendingRefresh(current))) {
+						if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
+						return;
+					}
+					fallbackBase = eligibleBase;
+				} else if (
+					!fromOffer &&
+					!afterWrite() &&
+					current.reloadAfter === undefined &&
+					(invalidatedAt(current) ||
+						entry.requestedAt === undefined ||
+						entry.requestedAt < earliest)
+				) {
+					// A caller can retry while the peer reply validates. A failed
+					// prefetch still leaves an eligible reply as a stale fallback.
+					if (
+						eligibleBase === undefined ||
+						current.error === undefined ||
+						!pendingPrefetch(entry, inflight)
+					) {
+						if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'outdated');
+						return;
+					}
+					fallbackBase = eligibleBase;
+				}
+				return take(entry);
+			};
+			if (follow) return void resume();
+			// Process a normal reply on the load itself, before a waiting caller retries.
+			// Only cancellation needs to resume without waiting for its validator.
 			validatingPeers++;
-			try {
-				if (signal) {
-					const paused = new Promise<void>((resolve) => {
-						release = resolve;
-						signal.addEventListener('abort', release, { once: true });
-					});
-					await Promise.race([entry.inflight, paused]);
-				} else await entry.inflight;
-			} catch {
-				if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'unavailable');
-				return;
-			} finally {
+			let pending = true;
+			const finish = (success: boolean) => {
+				if (!pending) return;
+				pending = false;
+				if (signal) signal.removeEventListener('abort', release);
 				validatingPeers--;
-				if (signal && release) signal.removeEventListener('abort', release);
-			}
-			const current = inner.entries.get(entry.key);
-			if (port !== source || store.retired || current !== entry || current.inflight) {
-				if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
-				return;
-			}
-			if (
-				current.reloadAfter === undefined &&
-				(invalidatedAt(current) || entry.requestedAt === undefined || entry.requestedAt < earliest)
-			) {
+				if (success) void resume();
+				else if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'unavailable');
+			};
+			const release = () => {
+				follow = canJoin && !!pendingPrefetch(entry, inflight);
+				if (follow && fromOffer && port === source && !store.retired) answerOnCommit(entry, at);
+				if (follow || pausedReload) queueMicrotask(() => finish(true));
+			};
+			if (signal) signal.addEventListener('abort', release, { once: true });
+			(validating?.promise ?? inflight).then(
+				() => finish(true),
+				() => finish(false),
+			);
+			return;
+		}
+		return void take(entry);
+		async function take(entry: Entry) {
+			if (older()) {
 				if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'outdated');
 				return;
 			}
-		}
-		if (older()) {
-			if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'outdated');
-			return;
-		}
-		const { baseSeq } = entry;
-		let parsed: unknown = raw;
-		if (!validated) {
-			validatingPeers++;
-			try {
-				parsed = await parse(entry.read.output, raw);
-			} catch {
-				if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'invalid');
-				return;
-			} finally {
-				validatingPeers--;
+			const { baseSeq } = entry;
+			let parsed: unknown = raw;
+			if (!validated) {
+				validatingPeers++;
+				try {
+					parsed = await parse(entry.read.output, raw);
+				} catch {
+					if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'invalid');
+					return;
+				} finally {
+					validatingPeers--;
+				}
 			}
+			if (retried()) fallbackBase = eligibleBase;
+			// A local publish or forget supersedes a peer value being validated.
+			if (
+				port !== source ||
+				store.retired ||
+				inner.entries.get(entry.key) !== entry ||
+				entry.forgetSeq !== forgetSeq ||
+				(!afterWrite() &&
+					reload() &&
+					entry.baseSeq !== baseSeq &&
+					entry.requestedAt === undefined) ||
+				older()
+			) {
+				if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
+				return;
+			}
+			if (fallbackBase !== undefined && !afterWrite()) return inner.peerFallback(entry, parsed, at);
+			if (entry.inflight && !afterWrite()) {
+				// A prefetch may have started while this peer value was validating.
+				if (!entry.read.entities && pendingPrefetch(entry))
+					void value(cause, entry, parsed, requestedAt, true, wasReload, fromOffer);
+				else if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
+				return;
+			}
+			adoptPeer(cause, entry, parsed, at, requestedAt);
 		}
-		// A local publish or forget supersedes a peer value being validated.
-		if (
-			port !== source ||
-			store.retired ||
-			entry.inflight ||
-			inner.entries.get(entry.key) !== entry ||
-			entry.forgetSeq !== forgetSeq ||
-			(reload() && entry.baseSeq !== baseSeq && entry.requestedAt === undefined) ||
-			older()
-		) {
-			if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
-			return;
-		}
-		adoptPeer(cause, entry, parsed, at, requestedAt);
 	}
 
 	/** Use `next` as this tab's owner: introduce the tab, and hear only that owner from now on. */
