@@ -371,8 +371,10 @@ export function createDataHandler<C extends object = {}>(
 		request: Request,
 		server?: ServerCallContext,
 		grant?: AccountGrant,
-		signal = server?.signal,
+		operation?: AbortSignal,
 	): Promise<DataReply> {
+		const scoped = operation && AbortSignal.any([request.signal, operation]);
+		const signal = scoped ?? server?.signal;
 		try {
 			const operationId = payload.kind === 'write' ? String(payload.operationId ?? '') : '';
 			const context = await contextFor(request, server);
@@ -394,6 +396,10 @@ export function createDataHandler<C extends object = {}>(
 		} catch (error) {
 			if (!(error instanceof DataError)) throw error;
 			return { ok: false, code: error.code, data: error.data, issues: error.issues };
+		} finally {
+			// Only this call owns the composite. Leave listeners that propagate cancellation
+			// to other resources (including Requests) attached.
+			if (scoped?.onabort) scoped.onabort = null;
 		}
 	}
 
@@ -557,9 +563,7 @@ export function createDataHandler<C extends object = {}>(
 		transport:
 			(request: Request): Transport =>
 			(payload, signal, _, grant) =>
-				grant
-					? answer(payload, request, undefined, grant, AbortSignal.any([request.signal, signal]))
-					: answer(payload, request),
+				answer(payload, request, undefined, grant, grant && signal),
 		forms,
 		// As over HTTP: a server call carries only plain data.
 		serve: async (request: string, call: ServerCallContext) => {

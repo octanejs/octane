@@ -98,6 +98,45 @@ async function script(server: DataServer) {
 }
 
 describe('octane/data defineHandler', () => {
+	it('clears onabort only for finished calls when handlers share a request', async () => {
+		const pending = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<void>();
+		const stopped: string[] = [];
+		let child: Request | undefined;
+		const server = createDataHandler({}, (handle) => [
+			handle(Todos.setDone, async ({ id }, { signal }) => {
+				signal.onabort = () => stopped.push(id);
+				if (id === 'refused') throw new DataError('forbidden');
+				if (id === 'waiting') {
+					started.resolve();
+					await pending.promise;
+				} else child = new Request('https://app.test/child', { signal });
+			}),
+		]);
+		const request = new AbortController();
+		const transport = server.transport(
+			new Request('https://app.test/data', { signal: request.signal }),
+		);
+		const send = (id: string) =>
+			transport(
+				{ kind: 'write', name: Todos.setDone.name, input: { id, done: true }, operationId: id },
+				new AbortController().signal,
+				undefined,
+				{ account: 'ada', generation: 1 },
+			);
+		const waiting = send('waiting');
+		await started.promise;
+		expect((await send('done')).ok).toBe(true);
+		expect(await send('refused')).toMatchObject({ ok: false, code: 'forbidden' });
+		expect(stopped).toEqual([]);
+		expect(child?.signal.aborted).toBe(false);
+		request.abort();
+		expect(stopped).toEqual(['waiting']);
+		expect(child?.signal.aborted).toBe(true);
+		pending.resolve();
+		await waiting;
+	});
+
 	it('serves reads, views, writes and feeds exactly as the same handlers passed to handle', async () => {
 		const one = implementations();
 		const byHandle = createDataHandler({ context }, (handle) => [
