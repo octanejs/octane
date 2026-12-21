@@ -5393,6 +5393,43 @@ describe('octane/data owner and replicas', () => {
 		expect(changes.getSnapshot().status).toBe('connecting');
 	});
 
+	it('refreshes a snapshot after a new subscription becomes active at the source', async () => {
+		const events = feed({
+			name: todoChanges.name,
+			event: todoChanges.event,
+			changes: todoChanges.changes,
+			covers: todoChanges.covers,
+			refreshOnConnect: true,
+		});
+		const opening = Promise.withResolvers<void>();
+		const activate = Promise.withResolvers<void>();
+		const handler = createDataHandler({}, (handle) => [
+			handle(events, async function* (_, { signal }) {
+				opening.resolve();
+				await activate.promise;
+				yield {};
+				if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
+			}),
+		]);
+		const server = createServer();
+		const request = new Request('https://app.test/');
+		const [tab] = tabs(
+			server.transport,
+			1,
+			serverListener((payload, options) =>
+				handler.listen(payload, { request, signal: options!.signal!, viewer: undefined }),
+			),
+		);
+		const list = await observed(tab!.read(todos));
+		const updates = listen(tab!, events);
+		closers.push(updates.subscribe(() => {}));
+		await opening.promise;
+		server.rows[0]!.title = 'Atoll';
+		activate.resolve();
+		await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
+		expect(updates.getSnapshot().status).toBe('live');
+	});
+
 	it('holds one feed connection for every tab, and closes it when the last tab stops listening', async () => {
 		const server = createServer();
 		const connections: Array<{ signal: AbortSignal; send(frame: FeedFrame): void }> = [];

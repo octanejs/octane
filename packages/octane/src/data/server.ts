@@ -439,7 +439,8 @@ export function createDataHandler<C extends object = {}>(
 			signal.addEventListener('abort', () => clearHostTimeout(timer), { once: true });
 		});
 		try {
-			yield {};
+			// Only the source knows when a refresh can no longer miss an event.
+			if (!contract.refreshOnConnect) yield {};
 			while (true) {
 				const next = await Promise.race([iterator.next(), timeUp]);
 				if (next === null || next.done) return;

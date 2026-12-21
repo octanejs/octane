@@ -51,7 +51,7 @@ the same task as the event that caused it.
 | `write` | `name`, `input`, `output?`, one of `creates`/`patches`/`removes`, `draft?`, `serverId?`, `record?`, `form?`, `invalidates?`, `version = ''` | `draft(input, id)` defaults to the input plus the new ID. `record(output)` locates the saved record so views take it without reloading. `invalidates` is a list, or `invalidates(input)` from the validated input. |
 | `entity` | `name`, `schema`, `key = 'id'` | `id(value)` is `String(value[key])`. `one` and `list` are output schemas of one record and of a list, validated by `schema`: a read whose `output` is one of them selects the entity without `entities`, and a `creates` or `patches` write to the entity whose `output` is `one` takes its reply as the saved record without `record`. An output of `schema` itself selects nothing. |
 | `view` | `name`, `of`, `order`, `where?`, `with?`, `input?`, `limit = 20`, `max = 500`, plus the read options | A read whose input is `{ ...params, offset, limit }` and whose value is that window's rows. `view.view.where` and `view.view.compare` are exposed for handlers. `with: { name: [Entity, key] }` joins each row to the record its `key` points at. |
-| `feed` | `name`, `params?`, `event`, `changes(event, params)`, `covers`, `version = ''` | `changes` returns `{ put, value }`, `{ remove, id }`, `{ read, input?, value }` or `{ invalidates }`, or an array of them. A write's or feed's `version` is part of the contract identity only: tabs of builds that declare different versions never share a data worker's owner. |
+| `feed` | `name`, `params?`, `event`, `changes(event, params)`, `covers`, `refreshOnConnect = false`, `version = ''` | `changes` returns `{ put, value }`, `{ remove, id }`, `{ read, input?, value }` or `{ invalidates }`, or an array of them. A write's or feed's `version` is part of the contract identity only: tabs of builds that declare different versions never share a data worker's owner. |
 
 Contracts declared in `*.data.ts` modules can be checked by the build: the
 Vite and Rspack plugins and `octane analyze` report a used contract no handler
@@ -455,6 +455,15 @@ dependency that shows every edit at once is not built in.
 
 - One connection per store, feed and parameters, open while observed and
   closed when the last observer leaves or the store retires.
+- Set `refreshOnConnect: true` to catch changes made before a new subscription
+  became active. When there is no cursor to resume from, the first frame marks
+  the reads in `covers` stale and reloads observed ones. A cursor on that frame
+  is a new position, not proof that the source replayed earlier events.
+  With this option, `createDataHandler` waits for the handler's first frame
+  instead of announcing an open connection itself. Yield `{}` **after** the
+  source starts buffering events, even if no changes arrive. A listener that
+  announces an open connection before the subscription is active must send
+  `{ gap: true }` once active instead.
 - Frames apply in order. Event IDs seen recently (256 per feed) apply once.
   An event received before a failed refresh can supply a stale value alongside
   the error, even if validation finishes later.
