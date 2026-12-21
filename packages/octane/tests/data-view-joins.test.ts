@@ -390,11 +390,14 @@ describe('octane/data views with relations', () => {
 	});
 
 	it.each([
-		['put', false],
-		['read', false],
-		['put', true],
-		['read', true],
-	] as const)('orders %s from an older owner (delayed: %s)', async (kind, delayed) => {
+		['put', 'after'],
+		['read', 'after'],
+		['put', 'delayed'],
+		['read', 'delayed'],
+		['put', 'undated'],
+		['read', 'undated'],
+		['put', 'recheck'],
+	] as const)('orders %s from an older owner (%s)', async (kind, receipt) => {
 		const server = chatServer();
 		const held = holdOneReply(server.transport);
 		const roster = read({ name: 'users.list', output: User.list });
@@ -425,7 +428,8 @@ describe('octane/data views with relations', () => {
 			if (data.t === 'frame') {
 				delete data.through;
 				// Validation can finish after a refresh even though the owner saw the frame first.
-				if (delayed) data.receivedAt = 1;
+				if (receipt === 'delayed' || receipt === 'recheck') data.receivedAt = 1;
+				if (receipt === 'undated') delete data.receivedAt;
 			}
 			post(data);
 		};
@@ -433,11 +437,13 @@ describe('octane/data views with relations', () => {
 		const store = createReplica(port2, { contracts });
 		const list = store.read({ ...inbox, fresh: Infinity }, undefined);
 		const users = store.read({ ...people, keep: Infinity }, undefined);
-		if (!delayed) await store.prefetch(people, undefined);
-		if (delayed || kind === 'read') server.users.delete('u1');
+		const empty = receipt === 'delayed' || receipt === 'undated';
+		if (!empty) await store.prefetch(people, undefined);
+		if (empty || kind === 'read') server.users.delete('u1');
 		await list.refresh();
+		if (receipt === 'recheck') server.users.set('u1', { id: 'u1', name: 'Bea' });
 		if (kind === 'read') store.read(roster, undefined);
-		if (!delayed && kind === 'read') {
+		if (!empty && kind === 'read') {
 			receive(store, [{ put: User, value: { id: 'u1', name: 'Restored' } }]);
 			// An unrelated request in flight makes the feed retain its arrival order.
 			held.hold();
@@ -447,7 +453,7 @@ describe('octane/data views with relations', () => {
 		const unsubscribe = list.subscribe(() => {});
 		server.hold();
 		const denied = store.write(remove, { id: 'm1' });
-		if (delayed && kind === 'read') {
+		if (empty && kind === 'read') {
 			receive(store, [{ put: User, value: { id: 'u1', name: 'Restored' } }]);
 			await list.refresh();
 		}
@@ -456,9 +462,11 @@ describe('octane/data views with relations', () => {
 			await applied.promise;
 			server.release();
 			await expect(denied).rejects.toMatchObject({ code: 'refused' });
-			const expected = delayed ? undefined : 'Bea';
-			expect(users.getSnapshot().value?.find((user) => user.id === 'u1')?.name).toBe(expected);
-			expect(authors(list)?.[1]).toBe(expected);
+			const expected = empty ? undefined : 'Bea';
+			await vi.waitFor(() => {
+				expect(users.getSnapshot().value?.find((user) => user.id === 'u1')?.name).toBe(expected);
+				expect(authors(list)?.[1]).toBe(expected);
+			});
 		} finally {
 			held.release();
 			server.release();

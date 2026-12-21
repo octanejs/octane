@@ -300,9 +300,17 @@ function predatesRefresh(
 	}
 	if (through !== null) return through < order.id;
 	// A hidden link must not veto a later frame from an older owner.
-	// Validation may delay delivery, so check the owner's receipt too.
-	if (displaced && order.finish && receivedAt >= order.finish && !pendingRefresh(entry))
-		return frame?.at !== undefined && order.finishedAt !== undefined && frame.at < order.finishedAt;
+	// Validation may delay delivery, so require an owner receipt at or after finish.
+	if (
+		displaced &&
+		order.finish &&
+		receivedAt >= order.finish &&
+		!pendingRefresh(entry) &&
+		frame?.at !== undefined &&
+		order.finishedAt !== undefined &&
+		frame.at >= order.finishedAt
+	)
+		return false;
 }
 
 // A failed load may apply this frame later. Capture only its ordering metadata.
