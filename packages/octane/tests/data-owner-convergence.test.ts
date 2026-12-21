@@ -1025,18 +1025,32 @@ it.each(['feed event', 'confirmed write'])(
 
 it('shares the replacement for a refresh already running when a write commits', async () => {
 	const env = await setup();
+	const start = Date.now();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(start);
 	try {
 		const fresh = env.reads[1]!.refresh();
 		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+		const resume = env.holdDelivery();
 		await env.stores[0]!.write(update, 1);
+		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+		now.mockReturnValue(start + 15);
+		resume();
 		await env.reloading();
 		// The second tab was already refreshing. Wait for its request after the outcome.
 		await env.stores[1]!.read(marker).refresh();
 		expect(env.requests).toHaveLength(3);
-		await env.answer(2);
-		await env.converged(2);
+
+		// A later refresh can finish before the shared request it supersedes.
+		const later = env.reads[0]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(4));
+		await env.answer(3);
+		await later;
+		await env.stores[1]!.read(marker).refresh();
+		env.requests[2]!.resolve({ ok: true, value: 2 });
 		await fresh;
+		await env.converged(3);
 	} finally {
+		now.mockRestore();
 		await env.dispose();
 	}
 });
