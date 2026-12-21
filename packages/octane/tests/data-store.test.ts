@@ -870,7 +870,10 @@ describe('octane/data server render and hydration', () => {
 		await server.publish(count, 'event', 3);
 		await server.publish(todos, undefined, [{ id: 'a', title: 'Tides', done: false }]);
 
-		const client = createDataStore({ seed: server.dehydrate(), transport });
+		const seed = server.dehydrate();
+		// Older tabs adopt everything in `reads` without checking the version.
+		expect(devalue.parse(seed).reads).toMatchObject([{ name: todos.name }]);
+		const client = createDataStore({ seed, transport });
 		const seconds = { ...duration, version: 'seconds' };
 		expect(client.read(count, 'event').getSnapshot().value).toBe(3);
 		expect(client.read(todos).getSnapshot().value?.[0]?.title).toBe('Tides');
