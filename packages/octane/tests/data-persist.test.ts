@@ -271,6 +271,8 @@ describe('octane/data observations', () => {
 		onTestFinished(stop);
 
 		const source = createDataStore({ transport });
+		const cancel = source.read({ ...count, cancel: true }).subscribe(() => {});
+		cancel();
 		await Promise.all([source.prefetch(shelf, undefined), source.prefetch(shelf, undefined)]);
 		const seed = source.dehydrate();
 		await source.dispose();
@@ -283,12 +285,36 @@ describe('octane/data observations', () => {
 		expect(events).toEqual([
 			'seed_absent',
 			'load_started',
+			'seed_absent',
+			'load_started',
+			'read_dispatched',
 			'seed_accepted',
 			'seed_rejected',
 			'load_started',
+			'read_dispatched',
 		]);
 		await client.dispose();
 		await expired.dispose();
+	});
+
+	it('reports a failed restore without swallowing the port error', async ({ onTestFinished }) => {
+		const failure = new Error('port unavailable');
+		const events: DataEvent[] = [];
+		onTestFinished(observeData((event) => events.push(event)));
+		let receive!: (event: { data: unknown }) => void;
+		const store = createReplica(
+			{
+				addEventListener: (_, listener) => (receive = listener),
+				postMessage(message) {
+					if ((message as { op?: string }).op === 'restore') throw failure;
+				},
+			},
+			{ contracts: [shelf], persist: cache(memoryStorage(), 'ada') },
+		);
+		onTestFinished(() => store.dispose());
+		receive({ data: { t: 'live' } });
+		await expect(store.prefetch(shelf, undefined)).rejects.toBe(failure);
+		expect(events).toEqual(['seed_absent', 'restore_started', 'restore_failed']);
 	});
 
 	it('distinguishes missing, adopted and superseded restores', async ({ onTestFinished }) => {
@@ -319,6 +345,7 @@ describe('octane/data observations', () => {
 			'restore_started',
 			'restore_unavailable',
 			'load_started',
+			'read_dispatched',
 			'seed_absent',
 			'restore_started',
 			'restore_adopted',

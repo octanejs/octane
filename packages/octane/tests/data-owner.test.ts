@@ -3051,6 +3051,8 @@ describe('octane/data owner and replicas', () => {
 
 	it('makes one request for a read two tabs load at once, and shows one tab’s reload in the other', async () => {
 		const server = createServer();
+		const events: DataEvent[] = [];
+		closers.push(observeData((event) => events.push(event)));
 		// A little latency, so the second tab asks while the first tab's read is in flight.
 		const [first, second] = tabs(async (request, signal) => {
 			await new Promise((resolve) => setTimeout(resolve, 30));
@@ -3061,6 +3063,13 @@ describe('octane/data owner and replicas', () => {
 			observed(second!.read(todos, undefined)),
 		]);
 		expect(server.log).toEqual(['list']);
+		expect(events).toEqual([
+			'seed_absent',
+			'load_started',
+			'seed_absent',
+			'load_started',
+			'read_dispatched',
+		]);
 
 		server.rows[0]!.title = 'Atoll';
 		await first!.read(todos, undefined).refresh();
@@ -10062,8 +10071,14 @@ describe('octane/data in a SharedWorker', () => {
 		});
 		closers.push(() => void store.dispose());
 		workers[0]!.fail();
-		expect(events).toEqual(['worker_dedicated', 'owner_local_requested']);
 		expect((await observed(store.read(todos)))()[0]!.title).toBe('Tides');
+		expect(events).toEqual([
+			'worker_dedicated',
+			'owner_local_requested',
+			'seed_absent',
+			'load_started',
+			'read_dispatched',
+		]);
 		// The next replica starts a new worker rather than the one that failed.
 		const next = createReplica(sharedOwner('bea'), replicaOptions);
 		closers.push(() => void next.dispose());

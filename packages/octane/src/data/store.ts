@@ -1995,6 +1995,7 @@ export function createStore(
 		if (!forwarded && payload.kind === 'read' && signal.aborted) throw signal.reason;
 		const refresh = refreshes.get(signal);
 		if (refresh) refresh.sent = true;
+		if (reportData && !forwarded && payload.kind === 'read') reportData('read_dispatched');
 		return transport(payload, signal, preview);
 	}
 
@@ -2070,14 +2071,17 @@ export function createStore(
 			// A concurrent contract still owes its first live read when fetching resumes.
 			entry.stale =
 				stale || stored.stale || (entry.read.restore === 'concurrent' && restoringCache(entry));
-			if (reportData) reportData('restore_adopted');
 			// The saved contract may have used different tags, so its durable tag
 			// marks need not describe an invalidation of the current contract.
 			if (stale && !stored.stale) persisted!.mark(entry.key);
 			reloadAll(reload);
+			if (reportData) reportData('restore_adopted');
 		});
 		const settled = () => void restoring.delete(invalidated);
-		disk.then(settled, settled);
+		disk.then(settled, () => {
+			settled();
+			if (reportData) reportData('restore_failed');
+		});
 		entry.storage = disk;
 		return disk;
 	}

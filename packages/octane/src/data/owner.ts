@@ -1318,6 +1318,7 @@ export function createDataOwner(options: {
 			const started = (shared = Promise.resolve()
 				.then(() => {
 					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
+					if (reportData && payload.kind === 'read') reportData('read_dispatched');
 					return transport(payload, asking.abort.signal, (raw) => {
 						if (!validating || !read || payload.kind !== 'read') return show(raw, false);
 						// Only an object can be marked as validated: the tab validates any other value itself.
@@ -2009,10 +2010,14 @@ export function createReplica(
 		return failure;
 	}
 
+	const localTransport: Transport = (request, signal, preview) => {
+		if (reportData && request.kind === 'read') reportData('read_dispatched');
+		return grant!.transport(request, signal, preview);
+	};
 	const transport: Transport = (request, signal, preview) => {
 		if (!waiting && !port) {
 			if (request.kind === 'read' && signal.aborted) return Promise.reject(signal.reason);
-			return grant!.transport(request, signal, preview);
+			return localTransport(request, signal, preview);
 		}
 		let fresh = false;
 		if (request.kind !== 'write') {
@@ -2030,7 +2035,7 @@ export function createReplica(
 			}
 			return defer(
 				signal,
-				() => (port ? ask(copy, fresh, signal, preview) : grant!.transport(copy, signal, preview)),
+				() => (port ? ask(copy, fresh, signal, preview) : localTransport(copy, signal, preview)),
 				request,
 			);
 		}

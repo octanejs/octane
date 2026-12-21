@@ -234,10 +234,15 @@ does not interrupt other observers or the store.
 - `restore_started` counts attempts to read persistent storage. A saved value
   can be `restore_adopted` (even if stale) or `restore_superseded` (the entry
   no longer needs it). `restore_unavailable` means no value came back or the
-  value expired or failed validation.
+  value expired or failed validation. `restore_failed` means the restore
+  promise rejected, for example because a replica could not reach its owner.
 - `load_started` counts live read attempts, including refreshes. Joining an
-  attempt does not count again. A load can be cancelled or shared by an
-  owner, so this is not a count of network requests.
+  attempt does not count again.
+- `read_dispatched` counts calls to a store or owner's read transport,
+  including receipt lookups. It excludes reads cancelled before dispatch and
+  requests forwarded to the owner. If two tabs share one request, each tab
+  sees a load start and the worker sees one dispatch. A custom transport can
+  answer from a cache, so this does not count HTTP requests.
 - `sharedOwner` reports `worker_shared`, `worker_dedicated` or
   `worker_unavailable` per call, including retries and reuse. A replica
   reports `owner_local_requested` when it calls its fallback owner factory.
