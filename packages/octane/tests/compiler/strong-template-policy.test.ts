@@ -9,6 +9,16 @@ describe('Strong template authoring checks', () => {
 	const rendererScope = 'OCTANE_STRONG_RENDERER_SCOPE';
 	it.each([
 		['export function App(props, scope) @{ <p /> }', 'scope'],
+		...[
+			'flag ? Child : Other',
+			'memo(flag ? Child : Other)',
+			'lazy(async () => Child)',
+			'lazy(() => Promise.resolve({ default: Child, label: 1 }))',
+		].map((init) => [
+			`import { memo, lazy } from 'octane'; function Child(p, scope) { return null; }
+			function Other() { return null; } const View = ${init}; export function App() @{ <View /> }`,
+			'scope',
+		]),
 		['function Child(p, scope) { return null; } export function App() @{ <Child /> }', 'scope'],
 		['export function App() @{ const read = () => arguments[0]; <p /> }', 'arguments'],
 		['export const App = (props, ...tail) => @{ <p /> }', '...tail'],
@@ -35,13 +45,22 @@ describe('Strong template authoring checks', () => {
 		expect(findings).toHaveLength(1);
 		expect(authored.slice(findings[0]!.start.offset, findings[0]!.end.offset)).toBe(span);
 	});
+	it('an erased declaration cannot hide direct eval', () => {
+		const source =
+			'declare const eval: Function; export function App() @{ <button onClick={() => eval("__s")} /> }';
+		for (const mode of ['client', 'server'] as const)
+			expect(() => compile(source, 'App.tsrx', { mode, strong: true })).toThrow(rendererScope);
+	});
 	it('keeps props rest, typed receivers, helpers, hooks and handler-owned arguments', () => {
 		const source = strong(`
+			import { lazy } from 'octane';
+			function load(...args) { return import('./other'); }
+			const Other = lazy(load);
 			function join(a, ...b) { return arguments[0] + b.length; }
 			function useLabel(a, b) { return <span title={join(a, b)} />; }
 			export function App(this: void, { __s: label, ...rest }) @{
 				const _value = useLabel(label, rest.arguments);
-				<button onClick={function (event) { read(this, arguments[0], event); }}>{_value}</button>
+				<button onClick={function (event) { rest.eval(this, arguments[0], event); }}>{_value}</button>
 			}
 		`);
 		for (const mode of ['client', 'server'] as const) {

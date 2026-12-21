@@ -1727,6 +1727,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	let currentRetainedRowScope = null;
 	const templatePolicy = createStrongTemplatePolicy({
 		ast,
+		createFunctionScope,
 		report,
 		resolve,
 		unwrap,
@@ -6246,6 +6247,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				const derivedCallback = derivedFactory ? argumentAt(node.arguments, 0) : null;
 				const wrapped =
 					hook === 'memo' || hook === 'lazy' ? callableValue(node.arguments?.[0], scope) : null;
+				if (wrapped) templatePolicy.recordComponent(wrapped, hook === 'lazy');
 				const component =
 					wrapped?.kind === 'callback' && (hook === 'memo' || hasRenderOutput(wrapped.node))
 						? wrapped
