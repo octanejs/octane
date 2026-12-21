@@ -24,6 +24,7 @@ import {
 	internals,
 	ownerValidated,
 	pendingRefresh,
+	recordKey,
 	requestTimes,
 	rewrite,
 	sameWireValue,
@@ -322,6 +323,7 @@ function applyChanges(
 		invalidate,
 		invalidateSeeds,
 		discardSeed,
+		sequence,
 		viewed,
 		record,
 		rebase,
@@ -518,12 +520,15 @@ function applyChanges(
 			pending.fallback = {
 				value: edited,
 				selected: selections(entry.read, edited),
+				edited: (saved?.edited ?? new Map<string, number>()).set(recordKey(entity, id), sequence()),
 				seq: saved?.seq ?? entry.baseSeq,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame),
 			};
 			return;
 		}
 		rebase(entry, edited, true, reload);
+		// A partial edit replaces only this projection, even if it reuses the original object.
+		entry.retained?.delete(recordKey(entity, id));
 		changed.push(entry);
 	}
 }

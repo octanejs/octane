@@ -4,7 +4,9 @@ import {
 	DataError,
 	DataRetiredError,
 	DataUncertainError,
+	feed,
 	httpTransport,
+	listen,
 	receive,
 	read,
 	view,
@@ -24,6 +26,7 @@ import {
 	schema,
 	setDone,
 	Todo,
+	todoPages,
 	todos,
 	type TodoItem,
 } from './_data-todos.js';
@@ -526,6 +529,148 @@ describe('octane/data store', () => {
 			expect(list.getSnapshot().value).toHaveLength(1);
 			await vi.waitFor(() => expect(list.getSnapshot().refreshing).toBe(false));
 			expect(server.log).toEqual(['list', 'list']);
+		} finally {
+			clock.uninstall();
+		}
+	});
+
+	it('keeps a newer row in a stale list after the view that loaded it expires', async () => {
+		const clock = installTestClock();
+		try {
+			const server = createServer();
+			server.rows.push({ id: 'b', title: 'Other', done: false });
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			await store.prefetch(todos, undefined);
+			const conditional = {
+				...firstTodo,
+				entities: ({ todo }: { todo: TodoItem }) => (todo.title === 'New' ? [] : Todo.from(todo)),
+			};
+			await store.prefetch(conditional, undefined);
+			const original = store.read(todos, undefined).getSnapshot().value![0];
+			server.rows[0].title = 'New';
+			await store.prefetch({ ...todoPages, keep: 10 }, undefined);
+			const list = store.read(todos, undefined);
+			const detail = store.read(conditional, undefined);
+			expect(list.getSnapshot().value?.[0].title).toBe('New');
+
+			server.rows.length = 0;
+			held.hold();
+			const refused = store.write(setDone, { id: 'a', done: true });
+			await held.answered;
+			await clock.advance(10);
+			store.invalidate(['todo']);
+			expect(list.getSnapshot()).toMatchObject({
+				stale: true,
+				value: [{ title: 'New', done: true }, { title: 'Other' }],
+			});
+
+			held.release();
+			await expect(refused).rejects.toMatchObject({ code: 'missing' });
+			expect(list.getSnapshot().value?.[0]).toMatchObject({ title: 'New', done: false });
+			expect(detail.getSnapshot().value?.todo).toMatchObject({ title: 'New', done: false });
+
+			receive(store, [{ put: Todo, value: { id: 'b', title: 'Updated', done: true } }]);
+			expect(list.getSnapshot().value?.map((row) => row.title)).toEqual(['New', 'Updated']);
+			receive(store, [{ put: Todo, value: original }]);
+			expect(list.getSnapshot().value?.[0].title).toBe('Tides');
+			await store.forget(conditional, undefined);
+			server.rows.push({ id: 'a', title: 'Later', done: true });
+			await store.prefetch({ ...todoPages, keep: 10 }, undefined);
+			await clock.advance(10);
+			store.invalidate(['todo']);
+			expect(list.getSnapshot().value?.[0].title).toBe('Later');
+		} finally {
+			clock.uninstall();
+		}
+	});
+
+	it.each([false, true])(
+		'orders an evicted row against a validating feed (offline: %s)',
+		async (offline) => {
+			const clock = installTestClock();
+			const server = createServer();
+			const held = holdOneReply((request, signal) =>
+				offline && request.name === todos.name && server.rows[0].title === 'Latest'
+					? Promise.resolve({ ok: false, code: 'offline' })
+					: server.transport(request, signal),
+			);
+			const validating = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const applied = Promise.withResolvers<void>();
+			const updates = feed({
+				name: 'updates',
+				covers: [],
+				event: {
+					'~standard': {
+						...Todo.one['~standard'],
+						async validate(value) {
+							validating.resolve();
+							await release.promise;
+							return Todo.one['~standard'].validate(value);
+						},
+					},
+				},
+				changes(value) {
+					applied.resolve();
+					return { put: Todo, value };
+				},
+			});
+			const store = createDataStore({
+				transport: held.transport,
+				async *listen(_, signal) {
+					yield { event: { id: 'a', title: 'Earlier', done: false } };
+					if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
+				},
+			});
+			const list = store.read({ ...todos, fresh: Infinity });
+			await store.prefetch(todos, undefined);
+			const page = { ...todoPages, keep: 10 };
+			if (!offline) await store.prefetch(page, undefined);
+			const stop = listen(store, updates).subscribe(() => {});
+			try {
+				await validating.promise;
+				server.rows[0].title = 'Latest';
+				held.hold();
+				const pending = list.refresh();
+				await held.answered;
+				release.resolve();
+				await applied.promise;
+				if (offline) await store.prefetch(page, undefined);
+				await clock.advance(10);
+				held.release();
+				await pending;
+				expect(list.getSnapshot()).toMatchObject({ value: [{ title: 'Latest' }], stale: offline });
+			} finally {
+				stop();
+				clock.uninstall();
+			}
+		},
+	);
+
+	it('keeps a newer row when a delayed list refresh lands after view eviction', async () => {
+		const clock = installTestClock();
+		try {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			const conditional = {
+				...todos,
+				entities: (rows: TodoItem[]) => (rows[0]?.title === 'New' ? [] : Todo.from(rows)),
+			};
+			const list = store.read(conditional);
+			await list.refresh();
+			held.hold();
+			const pending = list.refresh();
+			await held.answered;
+			server.rows[0].title = 'New';
+			await store.prefetch({ ...todoPages, keep: 10 }, undefined);
+			await clock.advance(10);
+			held.release();
+			await pending;
+			expect(list.getSnapshot().value?.[0].title).toBe('New');
+			await store.forget(conditional, undefined);
+			receive(store, [{ put: Todo, value: { ...server.rows[0], title: 'Later' } }]);
 		} finally {
 			clock.uninstall();
 		}
