@@ -769,6 +769,7 @@ export const refreshes = new WeakMap<
 		confirmed: RefreshOrder | null;
 		base: unknown;
 		before: EntitySelection[] | undefined;
+		kept: boolean;
 		fallback?:
 			| {
 					value: unknown;
@@ -832,6 +833,7 @@ function waitForRefresh(
 			confirmed,
 			base: previous?.base,
 			before: previous?.before,
+			kept: !!previous?.kept,
 			fallback: previous?.fallback,
 		});
 		work.then(resolve, reject);
@@ -3445,6 +3447,7 @@ export function createStore(
 					entry.stale = true;
 					keep.base = value;
 					keep.before = selected;
+					keep.kept = true;
 					keep.fallback = undefined;
 				} else {
 					if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;

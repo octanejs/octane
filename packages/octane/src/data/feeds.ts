@@ -460,7 +460,7 @@ function applyChanges(
 						if (uncertain && changes.length > 1) (deferred ??= new Set()).add(entry);
 						const start = pending.before ? pending.order.start : entry.attempt;
 						// Both frames can arrive before the first one's rows are applied.
-						const at = pending.before ? Math.max(receivedAt, baseSeq) : receivedAt;
+						const at = pending.kept ? Math.max(receivedAt, baseSeq) : receivedAt;
 						pending.fallback = {
 							value,
 							selected,

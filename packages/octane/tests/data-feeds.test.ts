@@ -657,6 +657,77 @@ describe('feeds', () => {
 		},
 	);
 
+	it('does not let an older delayed frame replace a newer value when refresh selection restarts', async () => {
+		const number = schema<number>((value) => typeof value === 'number');
+		const validate = Promise.withResolvers<void>();
+		const applied = Promise.withResolvers<void>();
+		const secondStarted = Promise.withResolvers<void>();
+		const fail = Promise.withResolvers<DataReply>();
+		const refreshes: Promise<void>[] = [];
+		let live = false;
+		const count = read({
+			name: 'todos.count',
+			output: number,
+			entities(value) {
+				if (live && value === 2 && refreshes.length < 1) refreshes.push(handle.refresh());
+				return [];
+			},
+			fresh: Infinity,
+		});
+		const ready = Promise.withResolvers<(value: number) => void>();
+		const updates = feed({
+			name: 'todos.counts',
+			event: {
+				'~standard': {
+					version: 1 as const,
+					vendor: 'test',
+					async validate(value: unknown) {
+						await validate.promise;
+						return typeof value === 'number'
+							? { value }
+							: { issues: [{ message: 'expected number' }] };
+					},
+				},
+			},
+			covers: [],
+			changes(value) {
+				applied.resolve();
+				return { read: count, value };
+			},
+		});
+		let loads = 0;
+		const store = createDataStore({
+			async transport() {
+				if (++loads === 1) return { ok: true, value: 3 };
+				secondStarted.resolve();
+				return fail.promise;
+			},
+			listen: pubSubListener((_, deliver) => {
+				ready.resolve(deliver);
+				return () => {};
+			}),
+		});
+		const handle = store.read(count);
+		const stop = listen(store, updates).subscribe(() => {});
+		const push = await ready.promise;
+		push(1);
+		await store.publish(count, undefined, 2);
+		live = true;
+		const first = handle.refresh();
+		await secondStarted.promise;
+		validate.resolve();
+		await applied.promise;
+		fail.resolve({ ok: false, code: 'offline' });
+		await Promise.all([first, ...refreshes]);
+		expect(handle.getSnapshot()).toMatchObject({
+			value: 2,
+			error: { code: 'offline' },
+			refreshing: false,
+		});
+		stop();
+		await store.dispose();
+	});
+
 	it.each([false, true])(
 		'fills a read when selection starts a prefetch (cached %s)',
 		async (cached) => {
