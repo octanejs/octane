@@ -409,6 +409,7 @@ import {
 	retireHostRange,
 	_portalEventRanges,
 	_eventRoots,
+	reportListenerError,
 	unregisterDelegationTarget,
 	_dispatchDepth,
 	DISCRETE_DISPATCH_COUNT,
@@ -2168,18 +2169,26 @@ function settleNestedUpdateChain(): void {
 	NESTED_UPDATE_CHAIN_ID++;
 }
 
-export class MaximumUpdateDepthError extends Error {}
+export class MaximumUpdateDepthError extends Error {
+	declare report?: typeof reportListenerError;
+}
 
-// Tag development diagnostics with the chain so later errors keep their own cause.
-let UPDATE_DEPTH_CAUSES: WeakMap<Block, { chain: number; message: string }> | null = null;
+// Keep attribution and default reporting specific to the failing update chain.
+let UPDATE_DEPTH_CAUSES: WeakMap<
+	Block,
+	{ chain: number; message: string; report?: typeof reportListenerError }
+> | null = null;
 
 export function maximumUpdateDepthError(block?: Block): Error {
 	const error = new MaximumUpdateDepthError(formatClientError(1));
-	if (process.env.NODE_ENV !== 'production' && block !== undefined) {
+	if ((process.env.NODE_ENV !== 'production' || LAYOUT_SNAPSHOT_DRIVER) && block !== undefined) {
 		const cause = UPDATE_DEPTH_CAUSES?.get(block);
 		if (cause !== undefined) {
 			UPDATE_DEPTH_CAUSES!.delete(block);
-			if (cause.chain === block.rare?.updateChain) error.message += ` ${cause.message}`;
+			if (cause.chain === block.rare?.updateChain) {
+				if (process.env.NODE_ENV !== 'production') error.message += ` ${cause.message}`;
+				if (cause.report) error.report = cause.report;
+			}
 		}
 	}
 	return error;
@@ -3007,6 +3016,7 @@ function drainQueue(): { err: any } | null {
 		// The root an error no boundary handled tears down, once its frame closes.
 		let uncaughtRoot: Block | null = null;
 		let uncaught: unknown;
+		let browserError: MaximumUpdateDepthError | undefined;
 		let sliceArmed = false;
 		let sliceStartedAt = 0;
 		let didSliceYield = false;
@@ -3125,7 +3135,15 @@ function drainQueue(): { err: any } | null {
 						? unhandled.failure
 						: unhandled;
 				if (!reportUncaughtError(block, reported)) {
-					if (pendingError === null) pendingError = { err: reported, all: [reported] };
+					if (
+						LAYOUT_SNAPSHOT_DRIVER &&
+						syncFlush &&
+						actScopeDepth === 0 &&
+						reported instanceof MaximumUpdateDepthError &&
+						reported.report
+					)
+						browserError = reported;
+					else if (pendingError === null) pendingError = { err: reported, all: [reported] };
 					else {
 						pendingError.all.push(reported);
 						pendingError.err =
@@ -3200,6 +3218,8 @@ function drainQueue(): { err: any } | null {
 					DOM_ROOT_DISPOSERS.get(uncaughtRoot)?.();
 				} else unmountBlock(uncaughtRoot);
 			}
+			// Browser error listeners must see the failed root already removed.
+			if (LAYOUT_SNAPSHOT_DRIVER && browserError) browserError.report!(browserError);
 		}
 		if (TRANSITION_ROOT_DRIVER && didSliceYield) {
 			const hadOtherCommits = ROOT_RENDER_TRANSACTIONS.length !== 0;
@@ -3489,13 +3509,16 @@ function countSnapshotPass(block: Block, pass: number): boolean {
 	if (!block.rare?.updateError) return false;
 	// A boundary's fallback can start its own measurements in this chain.
 	depth.count = 0;
+	let message = '';
 	if (process.env.NODE_ENV !== 'production') {
 		const source = componentSourceLoc(block.body);
-		(UPDATE_DEPTH_CAUSES ??= new WeakMap()).set(block, {
-			chain: NESTED_UPDATE_CHAIN_ID,
-			message: `useLayoutSnapshot in ${componentName(block)}${source ? ` (${source})` : ''} did not converge. Check whether rendering one measurement changes another.`,
-		});
+		message = `useLayoutSnapshot in ${componentName(block)}${source ? ` (${source})` : ''} did not converge. Check whether rendering one measurement changes another.`;
 	}
+	(UPDATE_DEPTH_CAUSES ??= new WeakMap()).set(block, {
+		chain: NESTED_UPDATE_CHAIN_ID,
+		message,
+		report: reportListenerError,
+	});
 	return true;
 }
 

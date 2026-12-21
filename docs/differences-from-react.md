@@ -2320,7 +2320,14 @@ errors; the failed root's tree still unmounts), and `onRecoverableError`
 its server DOM and render on the client — see the hydration section).
 Each callback receives only the error: there is no `errorInfo`/`componentStack`
 second argument, matching the documented SSR `onError` shape (owner stacks are
-not part of Octane's API). Deletion-phase teardown errors (effect cleanups and
+not part of Octane's API).
+
+A layout snapshot depth error during `flushSync` follows React 19's browser
+default. If no boundary or `onUncaughtError` handles it, Octane unmounts the
+failed tree and reports the error to the browser before the flush returns.
+Inside `act()`, the test still receives the error.
+
+Deletion-phase teardown errors (effect cleanups and
 ref detaches thrown while a subtree unmounts) keep their existing boundary
 routing and report through the same callbacks: boundary-claimed →
 `onCaughtError`, unclaimed → `onUncaughtError` (else the default
