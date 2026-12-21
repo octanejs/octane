@@ -358,23 +358,37 @@ describe.sequential('layout snapshots in Chromium at the next rendering opportun
 				const result = await page.evaluate(async () => {
 					const { createRoot, flushSync, Mailbox } = window.OctaneLayoutSnapshot;
 					const container = document.getElementById('root')!;
+					const failures: string[] = [];
+					let emptyOnError = false;
+					window.addEventListener('error', (event) => {
+						failures.push(String(event.error));
+						emptyOnError = !container.hasChildNodes();
+						event.preventDefault();
+					});
 					const root = createRoot(container);
-					let failure = '';
-					try {
-						flushSync(() => root.render(Mailbox, { reserve: false }));
-					} catch (error) {
-						failure = String(error);
-					}
-					await new Promise((resolve) => setTimeout(resolve, 0));
+					flushSync(() => root.render(Mailbox, { reserve: false }));
+					const synchronous = failures.length;
 					root.unmount();
+
+					const callbacks: string[] = [];
+					const handled = createRoot(container, {
+						onUncaughtError: (error) => callbacks.push(String(error)),
+					});
+					flushSync(() => handled.render(Mailbox, { reserve: false }));
+					handled.unmount();
 
 					const stable = createRoot(container);
 					flushSync(() => stable.render(Mailbox, { reserve: true }));
 					const height = container.firstElementChild?.firstElementChild?.clientHeight;
 					stable.unmount();
-					return { failure, height };
+					await new Promise((resolve) => setTimeout(resolve, 0));
+					return { failures, synchronous, emptyOnError, callbacks, height };
 				});
-				expect(result.failure).toMatch(
+				expect(result.synchronous).toBe(1);
+				expect(result.failures).toHaveLength(1);
+				expect(result.emptyOnError).toBe(true);
+				expect(result.callbacks).toEqual(result.failures);
+				expect(result.failures[0]).toMatch(
 					mode === 'development'
 						? /useLayoutSnapshot in ScrollPane.*did not converge/
 						: /Minified Octane error #1/,

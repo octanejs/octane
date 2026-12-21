@@ -907,7 +907,7 @@ export function App(props) @{
 		],
 		[
 			'this receivers of the awaited call',
-			'try { const value = await this.api.get(props.id); if (!ignore) setData(value); } catch (e) { if (!ignore) setError(e); }',
+			'const task = { api, async run() { try { const value = await this.api.get(props.id); if (!ignore) setData(value); } catch (e) { if (!ignore) setError(e); } } }; await task.run();',
 		],
 		[
 			"import.meta reads in the awaited call's arguments",
