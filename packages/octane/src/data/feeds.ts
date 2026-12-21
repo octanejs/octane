@@ -318,6 +318,7 @@ function applyChanges(
 		entries,
 		inflight,
 		holding,
+		selectionKeys,
 		persisted,
 		invalidate,
 		invalidateSeeds,
@@ -360,13 +361,19 @@ function applyChanges(
 		return receivedAt < saved.receivedAt;
 	}
 
-	function overtaken(entry: Entry, order = entry.refresh, shared = false): boolean {
+	function overtaken(entry: Entry, order = entry.refresh, key?: string): boolean {
 		const pending = pendingRefresh(entry);
 		const saved = pending?.order ?? entry.failedRefresh ?? entry.refresh;
-		// A pending or disputed replacement protects this read, not the
-		// records still indexed from its previous value in other views.
-		const unconfirmed = pending?.fallback || (entry.stale && !entry.failedRefresh);
-		if ((!shared || !unconfirmed) && earlier(saved?.fallbackFrame)) return true;
+		if (earlier(saved?.fallbackFrame)) {
+			if (!key) return true;
+			// The shared index still describes the previous value. Only
+			// protect rows selected by the replacement if it may be adopted.
+			const fallback = pending?.fallback;
+			if (fallback) {
+				fallback.keys ??= new Set(selectionKeys(fallback.selected));
+				if (fallback.keys.has(key)) return true;
+			} else if (!entry.stale || entry.failedRefresh) return true;
+		}
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
 		if (older !== undefined) return older;
@@ -379,7 +386,7 @@ function applyChanges(
 			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
 		);
 	}
-	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry), true);
+	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
 	let arrival: ((entry: Entry) => boolean) | undefined;
 	for (const change of changes) {
 		if ('invalidates' in change) {

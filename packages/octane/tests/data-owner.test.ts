@@ -2186,6 +2186,7 @@ describe('octane/data owner and replicas', () => {
 				['put', 'omitted success'],
 				['remove', 'omitted success'],
 				['remove', 'omitted after success'],
+				['put', 'shared failure'],
 				['edited put', 'updates after failure'],
 				['replica', 'failure'],
 				['edited rows', 'failure'],
@@ -2315,7 +2316,10 @@ describe('octane/data owner and replicas', () => {
 				store = createReplica(port2, { contracts });
 			} else store = createDataStore(options);
 			const handle = store.read(list);
-			const page = omitted ? store.read({ ...todoPages, fresh: Infinity }) : undefined;
+			const page =
+				omitted || reply === 'shared failure'
+					? store.read({ ...todoPages, fresh: Infinity })
+					: undefined;
 			try {
 				if (page) {
 					await page.refresh();
@@ -2385,7 +2389,7 @@ describe('octane/data owner and replicas', () => {
 				await pending;
 				if (page)
 					expect(page.getSnapshot()).toMatchObject({
-						value: change === 'remove' ? [] : [before],
+						value: change === 'remove' ? [] : [omitted ? before : after],
 						stale: false,
 					});
 				if (disputed) {

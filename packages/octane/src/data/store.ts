@@ -254,6 +254,8 @@ export interface DataStoreOptions {
 	readonly feeds?: ReadonlyArray<Feed<void, any>> | undefined;
 }
 
+type NewerCopy = (entry: Entry, key?: string) => boolean;
+
 /**
  * @internal What `listen` and `receive` in feeds.ts need of a store. Only they
  * read it, so an app that uses no feed ships none of their code.
@@ -283,6 +285,7 @@ export interface StoreInternals {
 	readonly inflight: ReadonlySet<Entry>;
 	/** The reads, other than views, whose confirmed value selects the record `id`. */
 	holding(entity: Entity<any>, id: string): Entry[];
+	selectionKeys(selected: EntitySelection[]): string[];
 	/** Whether a view holds the record `id`, or would show `value` or move its rows for it. */
 	viewed(entity: Entity<any>, id: string, value?: unknown): boolean;
 	/** Apply a record or removal to the views. False means a newer copy supersedes the edit. */
@@ -291,7 +294,7 @@ export interface StoreInternals {
 		id: string,
 		value: unknown,
 		reload: Set<Entry>,
-		overtaken: (entry: Entry) => boolean,
+		overtaken: NewerCopy,
 		frame?: (entry: Entry) => boolean,
 	): boolean;
 	/**
@@ -306,7 +309,7 @@ export interface StoreInternals {
 		reload: Set<Entry>,
 		age?: number,
 		requestedAt?: number,
-		newer?: (entry: Entry) => boolean,
+		newer?: NewerCopy,
 		frame?: (entry: Entry) => boolean,
 	): void;
 	/**
@@ -757,6 +760,7 @@ export const refreshes = new WeakMap<
 			| {
 					value: unknown;
 					selected: EntitySelection[];
+					keys?: Set<string>;
 					seq: number;
 					newer: (entry: Entry) => boolean;
 			  }
@@ -1097,14 +1101,14 @@ export function createStore(
 		entity: Entity<any>,
 		id: string,
 		value: unknown,
-		newer: (entry: Entry) => boolean,
+		newer: NewerCopy,
 		held = true,
 	) {
 		// A list can select rows without putting them in the shared table.
 		// Only a view covering the row can establish its absence.
 		if (held) {
 			const key = recordKey(entity, id);
-			for (const entry of selectors(key)) if (newer(entry)) return true;
+			for (const entry of selectors(key)) if (newer(entry, key)) return true;
 			for (const entry of selectors(key, joining)) if (newer(entry)) return true;
 		}
 		for (const entry of viewEntries(entity.name)) {
@@ -1682,7 +1686,7 @@ export function createStore(
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
-		order?: number | ((entry: Entry) => boolean),
+		order?: number | NewerCopy,
 		frame?: (entry: Entry) => boolean,
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
@@ -1709,7 +1713,7 @@ export function createStore(
 				// Keep the row without projecting it over the list's confirmed copy.
 				if (!held && newer) {
 					for (const selector of selectors(key))
-						if (newer(selector)) seq = Math.min(seq, selector.baseSeq);
+						if (newer(selector, key)) seq = Math.min(seq, selector.baseSeq);
 				}
 				putRecord(
 					entity,
@@ -3265,6 +3269,7 @@ export function createStore(
 		entries,
 		inflight,
 		holding: (entity, id) => [...selectors(recordKey(entity, id))],
+		selectionKeys,
 		viewed: (entity, id, value) =>
 			!!records.get(entity.name)?.has(id) ||
 			joining.has(recordKey(entity, id)) ||
