@@ -485,6 +485,7 @@ function applyChanges(
 							value,
 							selected,
 							seq: uncertain ? entry.attempt : Math.min(at, entry.attempt - 1),
+							directAt: receivedAt === Infinity ? at : 0,
 							newer: frameOrder(at, frame),
 						};
 						pending.order.fallbackFrame = fallbackFrame(at);
@@ -605,6 +606,7 @@ function applyChanges(
 					saved?.keys ??
 					(value === null && saved ? new Set(selectionKeys(saved.selected)) : undefined),
 				seq: saved?.seq ?? entry.baseSeq,
+				directAt: saved?.directAt ?? 0,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame),
 			};
 			return;

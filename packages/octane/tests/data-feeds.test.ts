@@ -13,6 +13,7 @@ import {
 	pubSubListener,
 	read,
 	receive,
+	serverListener,
 	webSocketListener,
 	write,
 	type DataReply,
@@ -451,6 +452,59 @@ describe('feeds', () => {
 			await store.dispose();
 		},
 	);
+
+	it('keeps a direct replacement newer than the reply when its selector replaces a recheck', async () => {
+		const number = schema<number>(Number.isInteger);
+		const count = read({
+			name: 'todos.count',
+			output: number,
+			entities(value) {
+				if (value === 4) void handle.refresh();
+				return [];
+			},
+			fresh: Infinity,
+		});
+		const reply = Promise.withResolvers<DataReply>();
+		const rechecking = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'todos.counts',
+			event: number,
+			covers: [],
+			changes(value) {
+				reply.resolve({ ok: true, value: 3 });
+				return { read: count, value };
+			},
+		});
+		const store = createDataStore({
+			transport: vi
+				.fn<Transport>()
+				.mockReturnValueOnce(reply.promise)
+				.mockImplementationOnce(() => {
+					rechecking.resolve();
+					return new Promise(() => {});
+				})
+				.mockResolvedValue({ ok: false, code: 'offline' }),
+			listen: serverListener(async function* () {
+				yield devalue.stringify({ event: 2 });
+				await closed.promise;
+			}),
+		});
+		const handle = store.read(count);
+		const pending = handle.refresh();
+		const stop = listen(store, updates).subscribe(() => {});
+		await rechecking.promise;
+		receive(store, [{ read: count, value: 4 }]);
+		await pending;
+		expect(handle.getSnapshot()).toMatchObject({
+			value: 4,
+			stale: true,
+			error: { code: 'offline' },
+		});
+		stop();
+		closed.resolve();
+		await store.dispose();
+	});
 
 	it('keeps a newer fallback delivered while a selector replaces a refresh', async () => {
 		const count = read({

@@ -766,6 +766,7 @@ export const refreshes = new WeakMap<
 					selected: EntitySelection[];
 					keys?: Set<string> | undefined;
 					seq: number;
+					directAt: number;
 					newer: (entry: Entry) => boolean;
 			  }
 			| undefined;
@@ -2278,8 +2279,13 @@ export function createStore(
 					entry.failedRefresh = pending.order;
 					entry.refresh = pending.confirmed;
 					if (pending.order.recheck) pending.confirmed!.failedRecheck = pending.order;
-					// A recheck and its replacements already have a confirmed reply.
-					if (!pending.order.recheck && fallback && entry.baseSeq <= fallback.seq) {
+					// A buffered frame may predate the confirmed reply. Only a later
+					// direct receive can replace it when the recheck fails.
+					if (
+						fallback &&
+						entry.baseSeq <= fallback.seq &&
+						(!pending.order.recheck || fallback.directAt > pending.confirmed!.finish)
+					) {
 						const { error } = entry;
 						adopt(
 							entry,
