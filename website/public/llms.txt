@@ -665,6 +665,7 @@ Lists, templates, and compatibility APIs:
 - `OCTANE_NATIVE_TEXT_ONCHANGE`: Use `onInput` for per-edit changes. Native checkbox, radio, and select `onChange` semantics stay valid.
 - `OCTANE_STRONG_COMPAT_IMPORT`: Use normal Octane scheduling and component semantics.
 - `OCTANE_STRONG_FLUSH_SYNC`: Call `flushSync` from the event handler that causes the update, or from an interval, external subscription, or pending promise callback, when later code in the same task must observe the commit. The updates inside its callback follow the rules of the code that calls it.
+- `OCTANE_STRONG_RENDERER_SCOPE`: Accept one props parameter and destructure values from it. Object rest inside props is supported. Alias conflicting prop names. Use ordinary functions for helpers or handlers that need their own arguments or receiver.
 - `OCTANE_STRONG_ELEMENT_API`: Write template JSX, pass the component itself (`icon={Plus}`), or pass a `() => @{ … }` render function. Type-only imports such as `ElementDescriptor` stay valid.
 - `OCTANE_STRONG_WRONG_RENDERER_HOOK`: Import hooks from `octane` in Octane templates and hooks, and from `react` or `react-dom` in React-rendered components.
 - `OCTANE_STRONG_NESTED_COMPONENT`: Move the component declaration to module scope and pass changing values as props.

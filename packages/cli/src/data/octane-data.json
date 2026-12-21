@@ -8256,6 +8256,14 @@
         "replacement": "Call `flushSync` from the event handler that causes the update, or from an interval, external subscription, or pending promise callback, when later code in the same task must observe the commit. The updates inside its callback follow the rules of the code that calls it.",
         "url": "https://octanejs.dev/docs/strong-mode#octane-strong-flush-sync"
       },
+      "OCTANE_STRONG_RENDERER_SCOPE": {
+        "severity": "error",
+        "category": "Bugs",
+        "doctor": "opt-in-only",
+        "detects": "A template or recognized component accepts extra or rest parameters, reads its implicit `arguments` or `this`, binds or references `__s`, `__block` or `__extra`, or calls direct `eval`. These can expose private renderer inputs, including through deferred handlers.",
+        "replacement": "Accept one props parameter and destructure values from it. Object rest inside props is supported. Alias conflicting prop names. Use ordinary functions for helpers or handlers that need their own arguments or receiver.",
+        "url": "https://octanejs.dev/docs/strong-mode#octane-strong-renderer-scope"
+      },
       "OCTANE_STRONG_ELEMENT_API": {
         "severity": "error",
         "category": "Maintainability",
