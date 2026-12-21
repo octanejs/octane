@@ -83,6 +83,7 @@ const SNAPSHOT_MESSAGES = {
 		'Strong mode does not allow a layout snapshot measurement to update state after an await or promise callback. Its return value is the snapshot, so it cannot return cleanup that cancels the update. Read asynchronous render data with use() or a query binding, or start the request in an effect whose returned cleanup aborts it.',
 	leak: "Strong mode does not allow a layout snapshot measurement to acquire this platform resource. Its return value is the snapshot, not cleanup, so nothing can release it. Acquire the resource in an effect and release it in that effect's returned cleanup.",
 };
+const HANDLE_STORES = new Set(['=', '&&=', '??=', '||=']);
 const LEAK_MESSAGES = {
 	overwritten:
 		'Strong mode found a loop that can overwrite a live resource handle. Release the previous resource before replacing its handle and release the final one in the returned cleanup.',
@@ -1527,6 +1528,44 @@ export function createStrongEffectPolicy({
 				return contains(repeat.target.node, write) && (testing || write.start >= origin.end);
 			return testing || write.start >= origin.end;
 		}
+		// An enclosing store runs after its operands. It must keep the
+		// value acquired by the operand, even if the store starts earlier.
+		function replacesValue(write, value, path) {
+			const acquiring = !testing && !replay && contains(value, origin);
+			if (!acquiring && !afterAcquisition(write)) return false;
+			while ((value = unwrap(value))) {
+				if (acquiring && value === acquisition.node) return false;
+				if (acquiring && value === origin) {
+					const body = functionOf(value.callee)?.body;
+					if (contains(body, origin)) return true;
+					const last = body?.type === 'BlockStatement' ? body.body.at(-1) : body;
+					value = last?.type === 'ReturnStatement' ? last.argument : last;
+				} else if (value.type === 'SequenceExpression') {
+					value = value.expressions.at(-1);
+				} else if (value.type === 'AssignmentExpression' && value.operator === '=') {
+					value = value.right;
+				} else if (value.type === 'ConditionalExpression') {
+					const known = selected(value);
+					if (acquiring && contains(value.consequent, origin)) value = value.consequent;
+					else if (acquiring && contains(value.alternate, origin)) value = value.alternate;
+					else if (known) value = known;
+					else if (excludesResources(value.test, false, undefined, path, resources))
+						value = value.consequent;
+					else if (excludesResources(value.test, true, undefined, path, resources))
+						value = value.alternate;
+					else return true;
+				} else if (value.type === 'LogicalExpression') {
+					const known = selected(value);
+					if (acquiring && contains(value.right, origin)) value = value.right;
+					else if (known) value = known;
+					else if (value.operator !== '&&') value = value.left;
+					else if (excludesResources(value.left, false, undefined, path, resources))
+						value = value.right;
+					else return true;
+				} else return keyOf(value) !== acquisition.handle;
+			}
+			return true;
+		}
 		const returns = repeat ? [] : null;
 		function canSkip(operation, path) {
 			return optionalChainCanSkip(operation, (target) => {
@@ -1821,12 +1860,12 @@ export function createStrongEffectPolicy({
 					for (const decl of node.declarations) {
 						path = walk(decl.init, path);
 						if (
-							afterAcquisition(decl) &&
+							repeat &&
 							path !== undefined &&
 							node.kind === 'var' &&
 							decl.init &&
 							ownerKey(unwrap(decl.init)) === acquisition.handle &&
-							keyOf(decl.init) !== acquisition.handle
+							replacesValue(decl, decl.init, path)
 						) {
 							repeat.overwritten = true;
 							return undefined;
@@ -1848,26 +1887,18 @@ export function createStrongEffectPolicy({
 						repeat &&
 						(node.operator === '||=' || node.operator === '??=') &&
 						keyOf(node.left) === acquisition.handle &&
-						!contains(node.right, origin)
+						(replay || !contains(node.right, origin))
 					)
 						return path;
 					path = walk(node.right, walk(node.left, path));
 					if (
-						afterAcquisition(node) &&
+						repeat &&
 						path !== undefined &&
-						(node.operator === '=' || node.operator === '&&=') &&
-						keyOf(node.left) === acquisition.handle
-					) {
-						let value = unwrap(node.right);
-						if (value.type === 'ConditionalExpression') {
-							if (excludesResources(value.test, false, undefined, path, resources))
-								value = unwrap(value.consequent);
-							else if (excludesResources(value.test, true, undefined, path, resources))
-								value = unwrap(value.alternate);
-						}
-						if (value.type === 'LogicalExpression' && value.operator !== '&&') value = value.left;
-						if (keyOf(value) !== acquisition.handle) return overwrite(node.left, path);
-					}
+						HANDLE_STORES.has(node.operator) &&
+						keyOf(node.left) === acquisition.handle &&
+						replacesValue(node, node.right, path)
+					)
+						return overwrite(node.left, path);
 					break;
 				case 'ReturnStatement':
 					path = walk(node.argument, path);
@@ -2448,10 +2479,7 @@ export function createStrongEffectPolicy({
 				for (const child of node) visit(child);
 				return;
 			}
-			if (
-				node.type === 'AssignmentExpression' &&
-				['=', '??=', '||=', '&&='].includes(node.operator)
-			) {
+			if (node.type === 'AssignmentExpression' && HANDLE_STORES.has(node.operator)) {
 				const key = keyOf(node.left);
 				if (key !== null) own(node.right, key);
 			}
