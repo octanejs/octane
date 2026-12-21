@@ -442,6 +442,44 @@ describe('octane/data reads that cancel', () => {
 		},
 	);
 
+	it.each(['receive', 'forget'] as const)(
+		'ends both prefetches before a new request starts in the same notification (%s)',
+		async (action) => {
+			const input = { q: 'fern' };
+			const position = Promise.withResolvers<DataReply>();
+			const reply = Promise.withResolvers<DataReply>();
+			const events = feed({ name: 'events', event: search.output, changes: () => [], covers: [] });
+			const store = createDataStore({
+				feeds: [events],
+				transport: ({ kind }) => (kind === 'position' ? position.promise : reply.promise),
+			});
+			await store.publish(search, input, shelf(['Old']));
+			const found = store.read(search, input);
+			let joined: Promise<void> | undefined;
+			let later: Promise<void> | undefined;
+			const stop = found.subscribe(
+				() => {
+					if (joined || !found.getSnapshot().refreshing) return;
+					joined = store.prefetch(search, input);
+					if (action === 'forget') void store.forget(search, input);
+					else receive(store, [{ read: search, input, value: shelf(['New']) }]);
+					later = store.prefetch(search, input);
+				},
+				{ fetch: false },
+			);
+
+			const original = store.prefetch(search, input);
+			await Promise.all([original, joined]);
+			expect(titles(found)).toEqual(action === 'forget' ? undefined : ['New']);
+			position.resolve({ ok: true, value: 'cursor' });
+			reply.resolve({ ok: true, value: shelf(['Later']) });
+			await later;
+			expect(titles(found)).toEqual(['Later']);
+			stop();
+			await store.dispose();
+		},
+	);
+
 	it('does not refresh a paused reader in a write from the first prefetch notification', async () => {
 		const input = { q: 'fern' };
 		const change = write({ name: 'change', input: query, invalidates: ['catalog'] });

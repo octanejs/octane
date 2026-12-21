@@ -2109,6 +2109,7 @@ export function createStore(
 		if (current) return Promise.resolve();
 		// A subscriber can invalidate synchronously. Keep demand until we can pin the
 		// resulting load, but don't leave a caller behind if notification throws.
+		const before = sequence;
 		entry.wanted = 'starting';
 		try {
 			load(entry);
@@ -2123,10 +2124,11 @@ export function createStore(
 			}
 			throw error;
 		}
-		// A synchronous forget or full feed update ends this wait, even if a new
-		// subscriber has already started a different request.
+		// A nested prefetch can change wanted. A confirmed value or forget ends
+		// this caller's wait even if another request has since started.
+		if (entry.baseSeq > before || entry.forgetSeq > before) return Promise.resolve();
 		const work = entry.inflight ?? entry.startup?.promise;
-		if (!work || entry.wanted === null) {
+		if (!work) {
 			entry.wanted = null;
 			return Promise.resolve();
 		}
@@ -3293,7 +3295,8 @@ export function createStore(
 			discardSeed(key);
 			const entry = entries.get(key);
 			if (entry) {
-				if (entry.wanted === 'starting') entry.wanted = null;
+				pendingPrefetch(entry)?.replace();
+				entry.wanted = null;
 				entry.forgetSeq = supersede(entry);
 				entry.peerSince = hostDateNow() + 1;
 				entry.storage = 'checked';
@@ -3392,7 +3395,7 @@ export function createStore(
 			} else {
 				const previous = pendingRefresh(entry);
 				const waiting = pendingPrefetch(entry);
-				if (entry.wanted === 'starting') entry.wanted = null;
+				entry.wanted = null;
 				const abort = detach(entry);
 				// As old as another tab's request, which only the clock orders here.
 				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
