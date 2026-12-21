@@ -543,6 +543,48 @@ describe('octane/data reads that cancel', () => {
 		},
 	);
 
+	it.each(['forget', 'receive'] as const)(
+		'ends the first prefetch wait after a nested prefetch joins and %s runs',
+		async (action) => {
+			const input = { q: 'fern' };
+			const transport = vi.fn<Transport>(async () => {
+				throw new Error('later');
+			});
+			const store = createDataStore({ transport });
+			await store.publish(search, input, shelf(['Old']));
+			const found = store.read(search, input);
+			let changed = false;
+			let joined: Promise<void> | undefined;
+			let stopLater: (() => void) | undefined;
+			const stop = found.subscribe(
+				() => {
+					if (changed || !found.getSnapshot().refreshing) return;
+					changed = true;
+					joined = store.prefetch(search, input);
+					if (action === 'forget') {
+						void store.forget(search, input);
+					} else {
+						receive(store, [{ read: search, input, value: shelf(['New']) }]);
+						store.invalidate(['catalog']);
+					}
+					stopLater = found.subscribe(() => {});
+				},
+				{ fetch: false },
+			);
+
+			const waiting = store.prefetch(search, input);
+			stopLater!();
+			await expect(waiting).resolves.toBeUndefined();
+			await expect(joined).resolves.toBeUndefined();
+			await quiet();
+			expect(transport).toHaveBeenCalledTimes(0);
+			if (action === 'forget') expect(found.getSnapshot().status).toBe('pending');
+			else expect(titles(found)).toEqual(['New']);
+			stop();
+			await store.dispose();
+		},
+	);
+
 	it.each([true, false])(
 		'waits for the latest retry after repeated invalidation (observed: %s)',
 		async (observed) => {
