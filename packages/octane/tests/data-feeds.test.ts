@@ -113,6 +113,80 @@ afterEach(() => {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('feeds', () => {
+	it('keeps the second queued update as stale when the refresh and retry fail', async () => {
+		const number = schema<number>(Number.isInteger);
+		const count = read({ name: 'count', output: number, fresh: Infinity });
+		const delayed = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const connected = Promise.withResolvers<(value: number) => void>();
+		const started = Promise.withResolvers<void>();
+		const offline = { ok: false, code: 'offline' } as const;
+		const finish = Promise.withResolvers<typeof offline>();
+		const validating = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const applied = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'updates',
+			covers: [],
+			event: {
+				'~standard': {
+					...number['~standard'],
+					async validate(value) {
+						if (value === 1) {
+							delayed.resolve();
+							await resume.promise;
+						} else if (value === 2) {
+							validating.resolve();
+							await release.promise;
+						}
+						return number['~standard'].validate(value);
+					},
+				},
+			},
+			changes(value) {
+				if (value === 2) applied.resolve();
+				return { read: count, value };
+			},
+		});
+		let requests = 0;
+		const store = createDataStore({
+			listen: pubSubListener((_, push) => {
+				connected.resolve(push);
+				return () => {};
+			}),
+			async transport() {
+				if (++requests === 1) return offline;
+				started.resolve();
+				return finish.promise;
+			},
+		});
+		const handle = store.read(count);
+		const stop = listen(store, updates).subscribe(() => {});
+		try {
+			const push = await connected.promise;
+			push(1);
+			push(2);
+			await delayed.promise;
+			await handle.refresh();
+			resume.resolve();
+			await validating.promise;
+			const retry = handle.refresh();
+			await started.promise;
+			release.resolve();
+			await applied.promise;
+			finish.resolve(offline);
+			await retry;
+			expect(handle.getSnapshot()).toMatchObject({
+				value: 2,
+				stale: true,
+				error: { code: 'offline' },
+			});
+		} finally {
+			stop();
+			await store.dispose();
+		}
+	});
+
 	it.each([todos, todoPages])(
 		'keeps a rename from the feed when an earlier write returns $name',
 		async (read) => {
