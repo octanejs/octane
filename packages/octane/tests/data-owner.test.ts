@@ -4100,6 +4100,23 @@ describe('octane/data owner and replicas', () => {
 			return store;
 		}
 
+		it('reports seed rejection when selecting its entities throws', () => {
+			const failure = new Error('selection failed');
+			const events: DataEvent[] = [];
+			closers.push(observeData((event) => events.push(event)));
+			const store = createDataStore({ transport: unshared, seed: seedOf('Tides', 0) });
+			closers.push(() => void store.dispose());
+			const broken = {
+				...list,
+				entities() {
+					throw failure;
+				},
+			};
+			expect(() => store.read(broken)).toThrow(failure);
+			expect(store.read(broken).getSnapshot().value).toBeUndefined();
+			expect(events).toEqual(['seed_rejected']);
+		});
+
 		it('reports seed adoption even when offering the value to the owner throws', () => {
 			const failure = new Error('offer failed');
 			const events: DataEvent[] = [];
