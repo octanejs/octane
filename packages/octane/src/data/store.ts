@@ -865,6 +865,7 @@ export function createStore(
 	let staleSeedTags: Set<string> | undefined;
 	// Live results can supersede a seed even when no row remains (an empty window or join).
 	let seedConflicts: Map<string, 'all' | 'removal'> | undefined;
+	let rejectedSeeds: Set<string> | undefined;
 	let seedsStale = false;
 	/** For each saved value being restored, the tags invalidated since it was asked for. */
 	const restoring = new Set<Set<string>>();
@@ -1812,6 +1813,7 @@ export function createStore(
 		}
 		entry.base = value;
 		entry.hasBase = true;
+		rejectedSeeds?.delete(entry.key);
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
 		entry.fetchedAt = hostDateNow() - age;
 		entry.requestedAt = undefined;
@@ -1914,9 +1916,9 @@ export function createStore(
 				(conflict === 'removal' && (bounds?.start !== 0 || removed.size >= REMOVALS))
 			);
 		});
-		if (changed || (selected.length > 0 && entry.tags.some((tag) => conflicts?.has(tag)))) {
-			// A saved copy could be just as old. Wait for the ordinary live load.
-			entry.storage = 'checked';
+		if (changed || (entry.read.entities && entry.tags.some((tag) => conflicts?.has(tag)))) {
+			// A paused entry can be evicted before it loads. Don't restore the old copy on return.
+			if (persisted && entry.read.persist) (rejectedSeeds ??= new Set()).add(entry.key);
 			return;
 		}
 		const reload = new Set<Entry>();
@@ -2030,7 +2032,13 @@ export function createStore(
 	}
 
 	function needsStorage(entry: Entry): boolean {
-		return !!persisted && !entry.hasBase && entry.storage === 'unchecked' && entry.read.persist;
+		return (
+			!!persisted &&
+			!entry.hasBase &&
+			entry.storage === 'unchecked' &&
+			entry.read.persist &&
+			!rejectedSeeds?.has(entry.key)
+		);
 	}
 
 	/** Storage alone is in flight. A live reader can take over and share the same restore. */
@@ -3056,6 +3064,7 @@ export function createStore(
 		invalidations = undefined;
 		reached.clear();
 		seeds.clear();
+		rejectedSeeds = undefined;
 		staleSeedTags = undefined;
 		seedConflicts = undefined;
 		forms.clear();

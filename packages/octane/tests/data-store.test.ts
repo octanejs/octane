@@ -5,6 +5,7 @@ import {
 	DataRetiredError,
 	DataUncertainError,
 	httpTransport,
+	memoryStorage,
 	receive,
 	read,
 	view,
@@ -932,6 +933,48 @@ describe('octane/data server render and hydration', () => {
 			await client.retire();
 		},
 	);
+
+	it('rechecks an empty seeded selection after a write invalidates its tag', async () => {
+		const server = createServer();
+		server.rows.length = 0;
+		const list = {
+			...todos,
+			tags: ['todos:all'],
+			entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+		};
+		const seed = await serverRender(server, list);
+		const client = createDataStore({ transport: server.transport, seed });
+		await client.write({ ...addTodo, invalidates: ['todos:all'] }, { title: 'New' });
+		await client.prefetch(list, undefined);
+		expect(client.read(list).getSnapshot().value).toMatchObject([{ title: 'New' }]);
+		await client.retire();
+	});
+
+	it('does not restore a rejected seeded page from disk after eviction', async () => {
+		const server = createServer();
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+		const page = { ...todoPages, fresh: Infinity, persist: true };
+		const first = createDataStore({ transport: server.transport, persist });
+		await first.prefetch(page, undefined);
+		const seed = first.dehydrate();
+		await first.dispose();
+
+		server.rows.length = 0;
+		const client = createDataStore({ transport: server.transport, persist, seed });
+		await client.prefetch(page, { limit: 3 });
+		const brief = { ...page, keep: 0 };
+		const stop = client.read(brief).subscribe(() => {}, { fetch: false });
+		stop();
+		await settled();
+		await client.prefetch(page, undefined);
+		expect(client.read(page).getSnapshot().value).toEqual([]);
+		expect(client.read(page, { limit: 3 }).getSnapshot().value).toEqual([]);
+		await client.retire();
+	});
 
 	it('does not replay an older confirmed edit over a newer row in a seeded detail', async () => {
 		const server = createServer();
