@@ -245,6 +245,7 @@ type ToReplica =
 			readonly through?: number;
 			readonly pulled?: boolean;
 			readonly receivedAt?: number;
+			readonly ordinal?: number;
 			/** A gap before the source opens. The feed key outlives this subscription's ID. */
 			readonly connecting?: string;
 			/** Both the joining replica and the opening source supplied a cursor. */
@@ -564,6 +565,8 @@ export function createDataOwner(options: {
 	 */
 	const reading = new Map<string, Promise<DataReply>>();
 	const upstreams = new Map<string, Upstream>();
+	// Separate streams may validate in reverse order within one clock tick.
+	let frameOrdinal = 0;
 	// A validation holds the request IDs it started with. Copy only on an overlapping request.
 	let reloads = { ids: new Map<OwnerPort, number>(), readers: 0 };
 	function heardThrough(port: OwnerPort, id: number): void {
@@ -1495,12 +1498,12 @@ export function createDataOwner(options: {
 			try {
 				const arrival = frameArrival(current.abort.signal, () => {
 					reloads.readers++;
-					return { receivedAt: frameTime(), before: reloads };
+					return { receivedAt: frameTime(), ordinal: ++frameOrdinal, before: reloads };
 				});
 				for await (const raw of listen(payload, current.abort.signal)) {
 					if (current.abort.signal.aborted) return;
 					// Validated in order: the next frame waits for this one.
-					const { receivedAt, before } = arrival(raw);
+					const { receivedAt, ordinal, before } = arrival(raw);
 					let frame: FeedFrame;
 					try {
 						frame = await checkFrame(payload.name, raw);
@@ -1528,6 +1531,7 @@ export function createDataOwner(options: {
 							validated: checked,
 							after,
 							receivedAt,
+							ordinal,
 							through: before.ids.get(port) ?? 0,
 							pulled: pulledFrames.has(raw),
 						});
@@ -2522,7 +2526,8 @@ export function createReplica(
 		if (!reopened) return accepted ? becomeLocal(false) : retired('owner-lost');
 		inner.fence(true);
 		reconnecting = true;
-		previousOwner = next;
+		// Ordinals restart with the worker. Reserve a boundary after every old frame.
+		previousOwner = ++next;
 		connect(reopened);
 		abandon(ask, false);
 	}
@@ -2992,6 +2997,7 @@ export function createReplica(
 					if (message.pulled) pulledFrames.add(message.frame);
 					frameOrders.set(message.frame, {
 						at: message.receivedAt,
+						ordinal: message.ordinal,
 						through:
 							message.through === undefined ? null : Math.max(previousOwner, message.through),
 					});
