@@ -254,6 +254,8 @@ export interface DataStoreOptions {
 	readonly feeds?: ReadonlyArray<Feed<void, any>> | undefined;
 }
 
+type NewerCopy = (entry: Entry, key?: string) => boolean;
+
 /**
  * @internal What `listen` and `receive` in feeds.ts need of a store. Only they
  * read it, so an app that uses no feed ships none of their code.
@@ -283,6 +285,7 @@ export interface StoreInternals {
 	readonly inflight: ReadonlySet<Entry>;
 	/** The reads, other than views, whose confirmed value selects the record `id`. */
 	holding(entity: Entity<any>, id: string): Entry[];
+	selectionKeys(selected: EntitySelection[]): string[];
 	/** Whether a view needs this edit. A superseded shared edit must skip plain reads too. */
 	viewed(
 		entity: Entity<any>,
@@ -296,7 +299,7 @@ export interface StoreInternals {
 		id: string,
 		value: unknown,
 		reload: Set<Entry>,
-		overtaken: (entry: Entry) => boolean,
+		overtaken: NewerCopy,
 		frame?: (entry: Entry) => boolean,
 	): boolean;
 	/**
@@ -311,7 +314,7 @@ export interface StoreInternals {
 		reload: Set<Entry>,
 		age?: number,
 		requestedAt?: number,
-		newer?: (entry: Entry) => boolean,
+		newer?: NewerCopy,
 		frame?: (entry: Entry) => boolean,
 	): void;
 	/**
@@ -326,7 +329,7 @@ export interface StoreInternals {
 	/** Show a write another tab sent, without sending it. */
 	follow(operation: Operation): void;
 	operation(id: string): Operation | undefined;
-	/** The store sequence now, to date a write another tab has just announced. */
+	/** Reserve a distinct sequence for each incoming feed frame or peer write before validation. */
 	sequence(): number;
 	operationFor(
 		id: string,
@@ -721,10 +724,17 @@ export function frameTime(): number {
 		: hostDateNow();
 }
 
+interface FeedReceipt {
+	receivedAt: number;
+	through: number | null;
+	ordinal: number | undefined;
+	editOrdinal: number;
+}
+
 interface RefreshOrder {
 	recheck: boolean;
 	/** Receipt of the saved feed value, independent of the attempt that adopts it. */
-	fallbackFrame?: { receivedAt: number; through: number | null } | undefined;
+	fallbackFrame?: FeedReceipt | undefined;
 	/** Protect this reply from frames pulled during its recheck, even after another failure. */
 	failedRecheck?: RefreshOrder;
 	finishedAt?: number;
@@ -757,6 +767,7 @@ export const refreshes = new WeakMap<
 			| {
 					value: unknown;
 					selected: EntitySelection[];
+					keys?: Set<string> | undefined;
 					seq: number;
 					newer: (entry: Entry) => boolean;
 			  }
@@ -790,13 +801,14 @@ function waitForRefresh(
 		// A replacement inherits the last successful boundary and any frame
 		// waiting behind it. Only success may discard that frame.
 		const confirmed = previous ? previous.confirmed : entry.refresh;
+		const saved = previous?.order ?? entry.failedRefresh ?? entry.refresh;
 		if (signal)
 			entry.refresh = {
 				start: entry.attempt,
 				finish: 0,
 				id: Infinity,
 				recheck: !!(previous?.order.finish || previous?.order.recheck),
-				fallbackFrame: previous?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame,
+				fallbackFrame: saved?.fallbackFrame,
 			};
 		refreshes.set(signal ?? work, {
 			order: entry.refresh!,
@@ -1096,14 +1108,14 @@ export function createStore(
 		entity: Entity<any>,
 		id: string,
 		value: unknown,
-		newer: (entry: Entry) => boolean,
+		newer: NewerCopy,
 		held = true,
 	) {
 		// A list can select rows without putting them in the shared table.
 		// Only a view covering the row can establish its absence.
 		if (held) {
 			const key = recordKey(entity, id);
-			for (const entry of selectors(key)) if (newer(entry)) return true;
+			for (const entry of selectors(key)) if (newer(entry, key)) return true;
 			for (const entry of selectors(key, joining)) if (newer(entry)) return true;
 		}
 		for (const entry of viewEntries(entity.name)) {
@@ -1711,7 +1723,7 @@ export function createStore(
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
-		order?: number | ((entry: Entry) => boolean),
+		order?: number | NewerCopy,
 		frame?: (entry: Entry) => boolean,
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
@@ -1738,7 +1750,7 @@ export function createStore(
 				// Keep the row without projecting it over the list's confirmed copy.
 				if (!held && newer) {
 					for (const selector of selectors(key))
-						if (newer(selector)) seq = Math.min(seq, selector.baseSeq);
+						if (newer(selector, key)) seq = Math.min(seq, selector.baseSeq);
 				}
 				let origin = typeof order === 'number' ? order : inflight.size ? frame : undefined;
 				// A delayed feed cannot fill a refresh's empty join or overwrite
@@ -2340,7 +2352,9 @@ export function createStore(
 		order.finish = ++sequence;
 		order.finishedAt = frameTime();
 		if (entry.baseSeq !== entry.attempt) return false;
-		order.fallbackFrame = undefined;
+		// A matching reply confirms the frame, but an earlier event may
+		// still be validating on another stream.
+		if (fallback?.seq !== entry.attempt) order.fallbackFrame = undefined;
 		entry.failedRefresh = null;
 		if (
 			fallback?.seq !== entry.attempt ||
@@ -3294,6 +3308,7 @@ export function createStore(
 		entries,
 		inflight,
 		holding: (entity, id) => [...selectors(recordKey(entity, id))],
+		selectionKeys,
 		viewed(entity, id, value, newer) {
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
@@ -3378,7 +3393,7 @@ export function createStore(
 			touchEdit(operation);
 		},
 		operation: (id) => operations.find((item) => item.id === id),
-		sequence: () => sequence,
+		sequence: () => ++sequence,
 		operationFor,
 		confirm(operation, reply, output) {
 			confirm(operation, reply, output);
