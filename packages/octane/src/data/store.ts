@@ -1700,14 +1700,17 @@ export function createStore(
 		const checkWindows =
 			requestedAt !== undefined ||
 			(startedSeq < sequence && (order === 'load' || startedSeq === 0));
+		const fetchedAt = hostDateNow() - age;
 		// A later window can establish a row's absence without leaving a shared record.
 		function newerWindow(name: string, id: string, record: unknown) {
 			for (const other of viewEntries(name)) {
-				if (!other.span!.requested) continue;
+				if (other === entry || !other.span!.requested) continue;
 				const later =
-					requestedAt !== undefined && other.requestedAt !== undefined
-						? other.requestedAt > requestedAt
-						: other.baseSeq > startedSeq;
+					requestedAt !== undefined
+						? (other.requestedAt ?? other.fetchedAt) > requestedAt
+						: other.requestedAt !== undefined && startedSeq > 0
+							? other.requestedAt > fetchedAt
+							: other.baseSeq > startedSeq;
 				if (later && covers(other, id, record)) return true;
 			}
 			return false;
@@ -1851,7 +1854,7 @@ export function createStore(
 		entry.base = value;
 		entry.hasBase = true;
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
-		entry.fetchedAt = hostDateNow() - age;
+		entry.fetchedAt = fetchedAt;
 		entry.requestedAt = undefined;
 		entry.peerSince = 0;
 		entry.baseSeq = startedSeq;

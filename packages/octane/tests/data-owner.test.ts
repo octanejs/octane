@@ -29,6 +29,7 @@ import {
 	serverListener,
 	sharedOwner,
 	feed,
+	view,
 	write,
 	type DataOwner,
 	type DataReply,
@@ -4306,6 +4307,50 @@ describe('octane/data owner and replicas', () => {
 			post({ t: 'value', name: list.name, input: undefined, value: titled('Atoll') });
 			await vi.waitFor(() => expect(shown()[0]!.title).toBe('Atoll'));
 			expect(store.read(list).getSnapshot().status).toBe('ready');
+		});
+
+		it('keeps a newer undated empty window empty when an older dated offer arrives', async () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			try {
+				const all = { ...todoPages, name: 'todos.all', fresh: Infinity };
+				const done = view({
+					name: 'todos.done',
+					of: Todo,
+					where: (row) => row.done,
+					order: [['title', 'asc']],
+					limit: 2,
+					fresh: Infinity,
+				});
+				const { store, post } = playedOwner(() => [], [...contracts, all, done]);
+				await store.prefetch(all, undefined);
+				const earlier = Date.now() + 1_000;
+				vi.setSystemTime(Date.now() + 2_000);
+				await store.prefetch(done, undefined);
+				const empty = store.read(done, undefined);
+				expect(empty.getSnapshot().value).toEqual([]);
+
+				vi.setSystemTime(Date.now() + 1_000);
+				post({
+					t: 'offer',
+					name: all.name,
+					input: undefined,
+					value: [
+						{ id: 'a', title: 'Atoll', done: true },
+						{ id: 'b', title: 'Lagoon', done: false },
+					],
+					at: earlier,
+				});
+				await vi.waitFor(() =>
+					expect(store.read(all, undefined).getSnapshot().value).toContainEqual({
+						id: 'b',
+						title: 'Lagoon',
+						done: false,
+					}),
+				);
+				expect(empty.getSnapshot().value).toEqual([]);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('keeps the newer of two values whose validation overlaps', async () => {
