@@ -319,6 +319,7 @@ function applyChanges(
 		inflight,
 		holding,
 		selectionKeys,
+		recheckShared,
 		persisted,
 		invalidate,
 		invalidateSeeds,
@@ -408,7 +409,12 @@ function applyChanges(
 				// Don't replace an edited fallback with a value delayed by
 				// validation. Once the request ends, new whole values stand alone.
 				const order = pending?.order ?? entry.failedRefresh ?? entry.refresh;
-				if (earlier(order?.lastEdit)) continue;
+				if (earlier(order?.lastEdit)) {
+					// Other rows in the same value can still disagree with a shared copy.
+					if (!earlier(order?.fallbackFrame))
+						recheckShared(selections(entry.read, change.value), reload, newer);
+					continue;
+				}
 				// A server stream can queue events outside the listener. Even a
 				// frame pulled during the request may have arrived before it.
 				const uncertain = pulled && !older && pending;

@@ -286,6 +286,7 @@ export interface StoreInternals {
 	/** The reads, other than views, whose confirmed value selects the record `id`. */
 	holding(entity: Entity<any>, id: string): Entry[];
 	selectionKeys(selected: EntitySelection[]): string[];
+	recheckShared(selected: EntitySelection[], reload: Set<Entry>, newer: NewerCopy): void;
 	/** Whether a view holds the record `id`, or would show `value` or move its rows for it. */
 	viewed(entity: Entity<any>, id: string, value?: unknown): boolean;
 	/** Apply a record or removal to the views. False means a newer copy supersedes the edit. */
@@ -3268,6 +3269,22 @@ export function createStore(
 		inflight,
 		holding: (entity, id) => [...selectors(recordKey(entity, id))],
 		selectionKeys,
+		recheckShared(selected, reload, newer) {
+			// Visit all holders rather than stopping at the first newer copy.
+			const check: NewerCopy = (entry, key) => {
+				if (!entry.stale && !entry.inflight && !newer(entry, key)) reload.add(entry);
+				return false;
+			};
+			for (const { entity, source } of selected) {
+				const table = records.get(entity.name);
+				if (!table) continue;
+				for (const row of Array.isArray(source) ? source : [source]) {
+					const id = entity.id(row);
+					const held = table.get(id);
+					if (held && !sameWireValue(held.value, row)) hasNewerCopy(entity, id, row, check);
+				}
+			}
+		},
 		viewed: (entity, id, value) =>
 			!!records.get(entity.name)?.has(id) ||
 			joining.has(recordKey(entity, id)) ||
