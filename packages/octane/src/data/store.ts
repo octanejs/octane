@@ -282,7 +282,7 @@ export interface StoreInternals {
 	/** The reads with a load, restore or publish in flight. */
 	readonly inflight: ReadonlySet<Entry>;
 	/** The reads, other than views, whose confirmed value selects the record `id`. */
-	holding(entity: Entity<any>, id: string): Entry[];
+	holding(key: string): Entry[];
 	/** Whether a view holds the record `id`, or would show `value` or move its rows for it. */
 	viewed(entity: Entity<any>, id: string, value?: unknown): boolean;
 	/** Apply a record or removal to the views. False means a newer copy supersedes the edit. */
@@ -714,11 +714,22 @@ export function frameTime(): number {
 		: hostDateNow();
 }
 
+/** @internal The shared table and feed fallbacks identify the same record. */
+export function recordKey(entity: Entity<any>, id: string): string {
+	return `${entity.name}\n${id}`;
+}
+
+interface FeedReceipt {
+	receivedAt: number;
+	through: number | null;
+	ordinal: number | undefined;
+}
+
 interface RefreshOrder {
 	recheck: boolean;
 	/** Receipt of the saved feed value, independent of the attempt that adopts it. */
-	fallbackFrame?:
-		{ receivedAt: number; through: number | null; ordinal: number | undefined } | undefined;
+	fallbackFrame?: FeedReceipt | undefined;
+	fallbackEdits?: Map<string, FeedReceipt> | undefined;
 	/** Protect this reply from frames pulled during its recheck, even after another failure. */
 	failedRecheck?: RefreshOrder;
 	finishedAt?: number;
@@ -791,6 +802,7 @@ function waitForRefresh(
 				id: Infinity,
 				recheck: !!(previous?.order.finish || previous?.order.recheck),
 				fallbackFrame: previous?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame,
+				fallbackEdits: (previous?.order ?? entry.failedRefresh)?.fallbackEdits,
 			};
 		refreshes.set(signal ?? work, {
 			order: entry.refresh!,
@@ -1015,10 +1027,6 @@ export function createStore(
 			joined[name] = was !== undefined && sameRow(was[name], related) ? was[name] : related;
 		}
 		return joined;
-	}
-
-	function recordKey(entity: Entity<any>, id: string): string {
-		return `${entity.name}\n${id}`;
 	}
 
 	/** An empty join hides older copies only in this window. Later edits still reach it. */
@@ -2301,6 +2309,7 @@ export function createStore(
 		order.finishedAt = frameTime();
 		if (entry.baseSeq !== entry.attempt) return false;
 		order.fallbackFrame = undefined;
+		order.fallbackEdits = undefined;
 		entry.failedRefresh = null;
 		if (
 			fallback?.seq !== entry.attempt ||
@@ -3251,7 +3260,7 @@ export function createStore(
 		},
 		entries,
 		inflight,
-		holding: (entity, id) => [...selectors(recordKey(entity, id))],
+		holding: (key) => [...selectors(key)],
 		viewed: (entity, id, value) =>
 			!!records.get(entity.name)?.has(id) ||
 			joining.has(recordKey(entity, id)) ||

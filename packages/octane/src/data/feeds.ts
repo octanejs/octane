@@ -24,6 +24,7 @@ import {
 	internals,
 	ownerValidated,
 	pendingRefresh,
+	recordKey,
 	requestTimes,
 	rewrite,
 	sameWireValue,
@@ -349,16 +350,27 @@ function applyChanges(
 		);
 	}
 
-	function overtaken(entry: Entry, order = entry.refresh): boolean {
+	function earlier(saved: ReturnType<typeof fallbackFrame> | undefined): boolean {
+		if (!saved) return false;
 		// Owner validation and replica validation can each reorder deliveries.
 		// Compare owner request boundaries first, then arrivals within one boundary.
-		const saved = pendingRefresh(entry)?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame;
-		if (saved) {
-			if (through !== null && saved.through !== null && through !== saved.through) {
-				if (through < saved.through) return true;
-			} else if (frame?.ordinal !== undefined && saved.ordinal !== undefined) {
-				if (frame.ordinal < saved.ordinal) return true;
-			} else if (receivedAt < saved.receivedAt) return true;
+		if (through !== null && saved.through !== null && through !== saved.through)
+			return through < saved.through;
+		if (frame?.ordinal !== undefined && saved.ordinal !== undefined)
+			return frame.ordinal < saved.ordinal;
+		return receivedAt < saved.receivedAt;
+	}
+
+	let editing: string | undefined;
+	function overtaken(entry: Entry, order = entry.refresh): boolean {
+		const saved = pendingRefresh(entry)?.order ?? entry.failedRefresh;
+		if (earlier(saved?.fallbackFrame)) return true;
+		// A replacement would undo every later edit. An edit can only undo
+		// another edit of the same record.
+		if (saved?.fallbackEdits) {
+			if (editing !== undefined) {
+				if (earlier(saved.fallbackEdits.get(editing))) return true;
+			} else for (const edit of saved.fallbackEdits.values()) if (earlier(edit)) return true;
 		}
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
@@ -380,6 +392,7 @@ function applyChanges(
 			continue;
 		}
 		if ('read' in change) {
+			editing = undefined;
 			if ('view' in change.read) {
 				throw new TypeError(
 					'octane/data: a view needs its fetched window, so an event cannot set it',
@@ -417,6 +430,7 @@ function applyChanges(
 							newer: frameOrder(receivedAt, frame),
 						};
 						pending.order.fallbackFrame = fallbackFrame();
+						pending.order.fallbackEdits = undefined;
 					}
 					continue;
 				}
@@ -431,6 +445,7 @@ function applyChanges(
 				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival);
 				if (fallback) {
 					failedRefresh.fallbackFrame = fallbackFrame();
+					failedRefresh.fallbackEdits = undefined;
 					entry.error = error;
 					entry.stale = true;
 				}
@@ -444,8 +459,9 @@ function applyChanges(
 		const value = 'put' in change ? change.value : null;
 		const entity = 'put' in change ? change.put : change.remove;
 		const id = 'put' in change ? entity.id(change.value) : change.id;
+		editing = recordKey(entity, id);
 		names.add(entity.name);
-		const held = holding(entity, id);
+		const held = holding(editing);
 		if (viewed(entity, id, value ?? undefined)) {
 			// A refresh may still return an empty join after this frame enters the table.
 			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
@@ -522,7 +538,8 @@ function applyChanges(
 		// An earlier whole value must not undo an edit to the saved one,
 		// even if the failed request already adopted it.
 		const order = pending?.order ?? entry.failedRefresh;
-		if (order && receivedAt !== Infinity) order.fallbackFrame = fallbackFrame();
+		if (order && receivedAt !== Infinity)
+			(order.fallbackEdits ??= new Map()).set(editing!, fallbackFrame());
 		if (pending) {
 			pending.fallback = {
 				value: edited,

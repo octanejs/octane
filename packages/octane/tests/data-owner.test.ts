@@ -2180,6 +2180,8 @@ describe('octane/data owner and replicas', () => {
 			.concat([
 				['owner', 'success'],
 				['replica', 'failure'],
+				['edited rows', 'failure'],
+				['edited rows', 'failed before edit'],
 				['edited put', 'failure'],
 				['edited remove', 'failure'],
 				['edited put', 'failed before edit'],
@@ -2190,8 +2192,9 @@ describe('octane/data owner and replicas', () => {
 		async (change, reply) => {
 			const edited = change.startsWith('edited');
 			const list = { ...todos, fresh: Infinity };
-			const before = { id: 'a', title: 'Before', done: false };
-			const after = { ...before, title: 'After' };
+			const separate = change === 'edited rows';
+			const before = { id: separate ? 'b' : 'a', title: 'Before', done: false };
+			const after = { ...before, id: 'a', title: 'After' };
 			const validating = Promise.withResolvers<void>();
 			let updated = Promise.withResolvers<void>();
 			const seeded = Promise.withResolvers<void>();
@@ -2234,15 +2237,15 @@ describe('octane/data owner and replicas', () => {
 				changes(value) {
 					if (value.title === after.title) {
 						updated.resolve();
-						if (change === 'edited put') return { put: Todo, value };
+						if (separate || change === 'edited put') return { put: Todo, value };
 						if (change === 'edited remove') return { remove: Todo, id: value.id };
 					} else if (value.title === before.title) {
 						applied.resolve();
-						if (change === 'put') return { put: Todo, value };
+						if (separate || change === 'put') return { put: Todo, value };
 						if (change === 'remove') return { remove: Todo, id: value.id };
 					}
 					if (value.title === 'Initial') seeded.resolve();
-					return { read: list, value: [value] };
+					return { read: list, value: separate ? [{ ...value, id: 'a' }, value] : [value] };
 				},
 			});
 			const initial = holdOneReply(held.transport);
@@ -2321,7 +2324,7 @@ describe('octane/data owner and replicas', () => {
 				held.release();
 				await pending;
 				expect(handle.getSnapshot()).toMatchObject({
-					value: change === 'edited remove' ? [] : [after],
+					value: separate ? [after, before] : change === 'edited remove' ? [] : [after],
 					stale: offline,
 					error: offline ? { code: 'offline' } : undefined,
 				});
