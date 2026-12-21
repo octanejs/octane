@@ -1757,7 +1757,15 @@ export function createStore(
 				// the record that filled it later. Other loads keep their own order.
 				if (held && frame)
 					for (const hidden of selectors(key, recovering)) {
-						if (hidden.span!.asked.get(key) !== false || !frame(hidden)) continue;
+						const span = hidden.span!;
+						const asked = span.asked.get(key);
+						if (asked === true || !frame(hidden)) continue;
+						if (asked === undefined) {
+							// The hidden row changed keys. Keep the later edit and recheck
+							// that relation once the pending write settles.
+							if (held.seq <= hidden.baseSeq) continue;
+							if (!sameWireValue(held.value, record)) span.omitted = true;
+						}
 						if (relatedRecord(hidden, entity, id) !== undefined) {
 							kept = true;
 							return held.value;

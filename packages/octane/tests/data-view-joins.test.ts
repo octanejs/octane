@@ -311,9 +311,12 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
-	const frames = ['put', 'missing', 'restored', 'replacement', 'hidden', 'cached'];
+	const frames = ['put', 'missing', 'restored', 'replacement', 'reassigned', 'hidden', 'cached'];
 	it.each(frames)('orders %s frames', async (action) => {
 		const server = chatServer();
+		const reassigned = action === 'reassigned';
+		const replacement = action === 'replacement' || reassigned;
+		if (reassigned) server.reassign('m4', 'u8');
 		const held = holdOneReply(server.transport);
 		const validating = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
@@ -334,7 +337,7 @@ describe('octane/data views with relations', () => {
 			},
 			changes(value) {
 				applied.resolve();
-				if (action === 'replacement') return { read: roster, input: undefined, value: [value] };
+				if (replacement) return { read: roster, input: undefined, value: [value] };
 				return { put: User, value };
 			},
 		});
@@ -345,14 +348,18 @@ describe('octane/data views with relations', () => {
 				if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
 			},
 		});
-		if (action === 'replacement' || action === 'restored') store.read(roster, undefined);
+		if (replacement || action === 'restored') store.read(roster, undefined);
 		if (action === 'restored')
 			receive(store, [{ read: roster, input: undefined, value: [{ id: 'u9', name: 'Initial' }] }]);
 		if (action === 'cached') await store.prefetch({ ...people, keep: Infinity }, undefined);
 		if (action === 'hidden') server.users.set('u9', { id: 'u9', name: 'First' });
-		const list = store.read(inbox, action === 'put' ? undefined : { limit: 5 });
+		const list = store.read(
+			reassigned ? { ...inbox, fresh: Infinity } : inbox,
+			action === 'put' ? undefined : { limit: 5 },
+		);
 		await list.refresh();
-		if (action !== 'put') await store.read(inbox, { limit: 6 }).refresh();
+		if (!reassigned && action !== 'put') await store.read(inbox, { limit: 6 }).refresh();
+		const unsubscribe = reassigned ? list.subscribe(() => {}) : undefined;
 		const stop = listen(store, updates).subscribe(() => {});
 		try {
 			await validating.promise;
@@ -362,12 +369,21 @@ describe('octane/data views with relations', () => {
 				await list.refresh();
 				server.hold();
 				const denied = store.write(remove, { id: 'm4' });
+				if (reassigned) {
+					server.log.length = 0;
+					server.reassign('m4', 'u9');
+					server.users.set('u9', { id: 'u9', name: 'New' });
+					receive(store, [
+						{ put: Message, value: { id: 'm4', authorId: 'u9', text: 'Text 4', sent: 4 } },
+					]);
+				}
 				if (!missing) receive(store, [{ put: User, value: { id: 'u9', name: 'New' } }]);
 				release.resolve();
 				await applied.promise;
 				server.release();
 				await expect(denied).rejects.toMatchObject({ code: 'refused' });
 				expect(authors(list)?.[4]).toBe(missing ? undefined : 'New');
+				if (reassigned) await vi.waitFor(() => expect(server.log).toEqual(['messages.inbox 0+26']));
 				return;
 			}
 			server.users.delete('u0');
@@ -385,6 +401,7 @@ describe('octane/data views with relations', () => {
 			release.resolve();
 			held.release();
 			stop();
+			unsubscribe?.();
 			await store.dispose();
 		}
 	});
