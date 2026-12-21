@@ -281,6 +281,61 @@ describe('feeds', () => {
 		},
 	);
 
+	it.each(['older put', 'queued refresh'])(
+		'orders shared rows when selection starts a refresh (%s)',
+		async (mode) => {
+			const rows = (title: string) => [{ id: 'a', title, done: false }];
+			let pending: Promise<void> | undefined;
+			const list = read({
+				name: 'todos.list',
+				output: todos.output,
+				entities(items) {
+					if (items[0]?.title === 'feed') pending ??= handle.refresh();
+					return Todo.from(items);
+				},
+				fresh: Infinity,
+			});
+			const ready = Promise.withResolvers<(item: TodoItem) => void>();
+			const reply = Promise.withResolvers<DataReply>();
+			const edits = feed({
+				name: 'edits',
+				event: Todo.one,
+				covers: [],
+				changes(value) {
+					reply.resolve({ ok: false, code: 'offline' });
+					return { put: Todo, value };
+				},
+			});
+			let loads = 0;
+			const store = createDataStore({
+				async transport(request) {
+					if (request.name === todoPages.name) return { ok: true, value: rows('initial') };
+					if (++loads > 1) return { ok: false, code: 'offline' };
+					return mode === 'older put' ? reply.promise : { ok: true, value: rows('reply') };
+				},
+				listen: pubSubListener((_, deliver) => {
+					ready.resolve(deliver);
+					return () => {};
+				}),
+			});
+			await store.prefetch(todoPages, undefined);
+			const page = store.read(todoPages, undefined);
+			const handle = store.read(list);
+			const stop = listen(store, edits).subscribe(() => {});
+			const push = await ready.promise;
+			if (mode === 'older put') push(rows('older')[0]!);
+			else void handle.refresh();
+			receive(store, [{ read: list, value: rows('feed') }]);
+			await pending;
+			const expected = rows(mode === 'older put' ? 'feed' : 'reply');
+			expect(loads).toBe(1);
+			expect(handle.getSnapshot().value).toEqual(expected);
+			expect(page.getSnapshot().value).toEqual(expected);
+			stop();
+			await store.dispose();
+		},
+	);
+
 	it.each(['reply', 'offline', 'nested'])(
 		'keeps the latest update behind a refresh requested during selection (%s)',
 		async (mode) => {

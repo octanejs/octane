@@ -387,7 +387,7 @@ function applyChanges(
 			if (fallback) {
 				fallback.keys ??= new Set(selectionKeys(fallback.selected));
 				if (fallback.keys.has(key)) return true;
-			} else if (!entry.stale || entry.failedRefresh) return true;
+			} else if (!entry.stale || entry.failedRefresh || priorSelection(entry, pending)) return true;
 		}
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
@@ -479,7 +479,9 @@ function applyChanges(
 				if (entry.attempt !== attempt || pending?.order.start !== start) {
 					if (!entry.abort) continue;
 					pending = pendingRefresh(entry);
-					if (pending) seq = at;
+					// A refresh can reuse a queued request whose attempt predates
+					// this frame. Its reply must still win over the shared rows.
+					if (pending) seq = Math.min(at, entry.attempt - 1);
 				} else if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
 				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 				const { error, failedRefresh } = entry;
