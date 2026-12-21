@@ -360,9 +360,30 @@ function applyChanges(
 		return receivedAt < saved.receivedAt;
 	}
 
-	function overtaken(entry: Entry, order = entry.refresh): boolean {
-		const saved = pendingRefresh(entry)?.order ?? entry.failedRefresh ?? entry.refresh;
-		if (earlier(saved?.fallbackFrame)) return true;
+	function overtaken(
+		entry: Entry,
+		order = entry.refresh,
+		entity?: Entity<any>,
+		id?: string,
+	): boolean {
+		const pending = pendingRefresh(entry);
+		const saved = pending?.order ?? entry.failedRefresh ?? entry.refresh;
+		if (earlier(saved?.fallbackFrame)) {
+			// A pending replacement still has the old list's index. It
+			// supersedes a shared record only if it also selects that record.
+			if (
+				!entity ||
+				!pending?.fallback ||
+				pending.fallback.selected.some(
+					({ entity: of, source }) =>
+						of.name === entity.name &&
+						(Array.isArray(source)
+							? source.some((row) => of.id(row) === id)
+							: of.id(source) === id),
+				)
+			)
+				return true;
+		}
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
 		if (older !== undefined) return older;
@@ -375,7 +396,8 @@ function applyChanges(
 			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
 		);
 	}
-	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
+	const newer = (entry: Entry, entity?: Entity<any>, id?: string) =>
+		overtaken(entry, confirmedRefresh(entry), entity, id);
 	let arrival: ((entry: Entry) => boolean) | undefined;
 	for (const change of changes) {
 		if ('invalidates' in change) {

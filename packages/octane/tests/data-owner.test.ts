@@ -2183,6 +2183,8 @@ describe('octane/data owner and replicas', () => {
 				['pushed', 'after success'],
 				['mixed', 'matching success'],
 				['mixed', 'after success'],
+				['put', 'omitted success'],
+				['remove', 'omitted success'],
 				['edited put', 'updates after failure'],
 				['replica', 'failure'],
 				['edited rows', 'failure'],
@@ -2196,6 +2198,7 @@ describe('octane/data owner and replicas', () => {
 		'keeps a stream update received during refresh when an earlier feed validates last (%s, %s)',
 		async (change, reply) => {
 			const edited = change.startsWith('edited');
+			const omitted = reply === 'omitted success';
 			const list = { ...todos, fresh: Infinity };
 			const separate = change === 'edited rows';
 			const before = { id: separate ? 'b' : 'a', title: 'Before', done: false };
@@ -2208,9 +2211,13 @@ describe('octane/data owner and replicas', () => {
 			const applied = Promise.withResolvers<void>();
 			const closed = Promise.withResolvers<void>();
 			const offline = !reply.endsWith('success');
-			let live = change === 'remove' ? [] : [change === 'mixed' ? after : before];
-			const held = holdOneReply(async () =>
-				offline ? { ok: false, code: 'offline' } : { ok: true, value: live },
+			let live = omitted || change === 'remove' ? [] : [change === 'mixed' ? after : before];
+			const held = holdOneReply(async ({ name }) =>
+				name === todoPages.name
+					? { ok: true, value: [{ ...before, title: 'Initial' }] }
+					: offline
+						? { ok: false, code: 'offline' }
+						: { ok: true, value: live },
 			);
 			let revalidate = false;
 			const events = feed({
@@ -2246,6 +2253,7 @@ describe('octane/data owner and replicas', () => {
 				changes(value) {
 					if (value.title === after.title) {
 						updated.resolve();
+						if (omitted) return { read: list, value: [] };
 						if (separate || change === 'edited put') return { put: Todo, value };
 						if (change === 'edited remove') return { remove: Todo, id: value.id };
 					} else if (value.title === before.title) {
@@ -2286,7 +2294,8 @@ describe('octane/data owner and replicas', () => {
 				await closed.promise;
 			});
 			const listener: Listener = (request, signal) => {
-				const push = change === 'pushed' || (change === 'mixed' && request.params === 'first');
+				const push =
+					change === 'pushed' || ((change === 'mixed' || omitted) && request.params === 'first');
 				return (push ? pushed : pulled)(request, signal);
 			};
 			const options = { transport: initial.transport, listen: listener };
@@ -2300,7 +2309,12 @@ describe('octane/data owner and replicas', () => {
 				store = createReplica(port2, { contracts });
 			} else store = createDataStore(options);
 			const handle = store.read(list);
+			const page = omitted ? store.read({ ...todoPages, fresh: Infinity }) : undefined;
 			try {
+				if (page) {
+					await page.refresh();
+					await store.publish(list, undefined, page.getSnapshot().value!);
+				}
 				if (reply === 'after receive') {
 					initial.hold();
 					const refresh = handle.refresh();
@@ -2313,7 +2327,11 @@ describe('octane/data owner and replicas', () => {
 				}
 				held.hold();
 				let pending =
-					shared || change === 'mixed' || change === 'pushed' || change === 'list during refresh'
+					shared ||
+					omitted ||
+					change === 'mixed' ||
+					change === 'pushed' ||
+					change === 'list during refresh'
 						? handle.refresh()
 						: undefined;
 				if (pending) await held.answered;
@@ -2331,7 +2349,7 @@ describe('octane/data owner and replicas', () => {
 				pending ??= handle.refresh();
 				if (reply === 'late failure') void handle.refresh();
 				await held.answered;
-				live = [after];
+				live = omitted ? [] : [after];
 				if (reply === 'failed before edit') {
 					held.release();
 					await pending;
@@ -2359,8 +2377,13 @@ describe('octane/data owner and replicas', () => {
 				await applied.promise;
 				held.release();
 				await pending;
+				if (page)
+					expect(page.getSnapshot()).toMatchObject({
+						value: change === 'remove' ? [] : [before],
+						stale: false,
+					});
 				expect(handle.getSnapshot()).toMatchObject({
-					value: separate ? [after, before] : change === 'edited remove' ? [] : [after],
+					value: separate ? [after, before] : omitted || change === 'edited remove' ? [] : [after],
 					stale: offline,
 					error: offline && reply !== 'updates after failure' ? { code: 'offline' } : undefined,
 				});
