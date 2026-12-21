@@ -24,6 +24,7 @@ import {
 	internals,
 	ownerValidated,
 	pendingRefresh,
+	recordKey,
 	requestTimes,
 	rewrite,
 	sameWireValue,
@@ -62,7 +63,7 @@ const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 type StoreFeed = FeedHandle & { readonly refreshOnReconnect: boolean; gap(resumed: boolean): void };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
-type FrameOrder = { through: number | null; at: number | undefined };
+type FrameOrder = { through: number | null; at: number | undefined; ordinal: number | undefined };
 
 /** @internal When the owner received the frame and the last request it had seen. */
 export const frameOrders = new WeakMap<FeedFrame, FrameOrder>();
@@ -305,6 +306,10 @@ function frameOrder(receivedAt: number, frame?: FrameOrder) {
 	return (entry: Entry) => predatesRefresh(receivedAt, frame, entry) ?? true;
 }
 
+// Preserve feed provenance even without a pending refresh to compare against.
+// This shared predicate needs no per-event allocation.
+const currentFrame = () => false;
+
 function applyChanges(
 	store: DataStore,
 	changes: readonly FeedChange[],
@@ -318,11 +323,13 @@ function applyChanges(
 		entries,
 		inflight,
 		holding,
+		selectionKeys,
 		persisted,
 		invalidate,
 		invalidateSeeds,
 		conflictSeed,
 		discardSeed,
+		sequence,
 		viewed,
 		record,
 		rebase,
@@ -334,6 +341,10 @@ function applyChanges(
 	const names = new Set<string>();
 	const tags: string[] = [];
 	const through = frame ? frame.through : Infinity;
+	function fallbackFrame() {
+		return { receivedAt, through: frame?.through ?? null, ordinal: frame?.ordinal, editOrdinal: 0 };
+	}
+
 	function pulledDuring(order: Entry['refresh'] | undefined): boolean {
 		// Owner validation can delay delivery. On a clock tie, rely on the
 		// owner request ID and the order observed by the replica.
@@ -346,16 +357,38 @@ function applyChanges(
 		);
 	}
 
-	function overtaken(entry: Entry, order = entry.refresh): boolean {
-		// Validation can finish out of order across feeds. Equal receipts still
-		// apply in stream order, including after a replacement or failed load.
-		const saved = pendingRefresh(entry)?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame;
+	function earlier(saved: ReturnType<typeof fallbackFrame> | undefined): boolean {
+		if (!saved) return false;
+		// Keep the replica's boundary for an edited fallback only when
+		// the owner also saw the edit after this frame.
 		if (
-			saved &&
-			(receivedAt < saved.receivedAt ||
-				(through !== null && saved.through !== null && through < saved.through))
+			receivedAt < saved.receivedAt &&
+			frame?.ordinal !== undefined &&
+			frame.ordinal < saved.editOrdinal
 		)
 			return true;
+		// Owner validation and replica validation can each reorder deliveries.
+		// Compare owner request boundaries first, then arrivals within one boundary.
+		if (through !== null && saved.through !== null && through !== saved.through)
+			return through < saved.through;
+		if (frame?.ordinal !== undefined && saved.ordinal !== undefined)
+			return frame.ordinal < saved.ordinal;
+		return receivedAt < saved.receivedAt;
+	}
+
+	function overtaken(entry: Entry, order = entry.refresh, key?: string): boolean {
+		const pending = pendingRefresh(entry);
+		const saved = pending?.order ?? entry.failedRefresh ?? entry.refresh;
+		if (earlier(saved?.fallbackFrame)) {
+			if (!key) return true;
+			// The shared index still describes the previous value. Only
+			// protect rows selected by the replacement if it may be adopted.
+			const fallback = pending?.fallback;
+			if (fallback) {
+				fallback.keys ??= new Set(selectionKeys(fallback.selected));
+				if (fallback.keys.has(key)) return true;
+			} else if (!entry.stale || entry.failedRefresh) return true;
+		}
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
 		if (older !== undefined) return older;
@@ -368,7 +401,7 @@ function applyChanges(
 			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
 		);
 	}
-	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
+	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
 	let arrival: ((entry: Entry) => boolean) | undefined;
 	// Replacing a read can synchronously abort its transport and open another seed mid-frame.
 	if (conflictSeed) {
@@ -401,12 +434,15 @@ function applyChanges(
 			if (entry) {
 				const older = overtaken(entry);
 				const pending = pendingRefresh(entry);
+				const order = pending?.order ?? entry.failedRefresh ?? entry.refresh;
 				// A server stream can queue events outside the listener. Even a
 				// frame pulled during the request may have arrived before it.
 				const uncertain = pulled && !older && pending;
 				if (pulledDuring((pending?.confirmed ?? entry.refresh)?.failedRecheck)) continue;
-				if (!older && pulledDuring(entry.refresh)) {
-					// Validation outlasted the reply. Recheck a disagreement.
+				if (order && !older && pulledDuring(entry.refresh)) {
+					// Even a frame confirmed by the reply can supersede an earlier
+					// push that is still validating.
+					order.fallbackFrame = fallbackFrame();
 					if (!sameWireValue(entry.base, change.value)) reload.add(entry);
 					continue;
 				}
@@ -426,7 +462,7 @@ function applyChanges(
 							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
 							newer: frameOrder(receivedAt, frame),
 						};
-						pending.order.fallbackFrame = { receivedAt, through: frame?.through ?? null };
+						pending.order.fallbackFrame = fallbackFrame();
 					}
 					continue;
 				}
@@ -438,9 +474,12 @@ function applyChanges(
 					error !== undefined &&
 					failedRefresh &&
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
-				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival);
+				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival ?? currentFrame);
+				// A pushed frame can replace the request directly or finish
+				// validating after it. Keep its receipt in both cases.
+				const saved = entry.failedRefresh ?? pending?.order ?? entry.refresh;
+				if (saved && receivedAt !== Infinity) saved.fallbackFrame = fallbackFrame();
 				if (fallback) {
-					failedRefresh.fallbackFrame = { receivedAt, through: frame?.through ?? null };
 					entry.error = error;
 					entry.stale = true;
 				}
@@ -460,7 +499,7 @@ function applyChanges(
 			// A refresh may still return an empty join after this frame enters the table.
 			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 			// Editing another holder would publish the rejected record back into the table.
-			if (!record(entity, id, value, reload, newer, arrival)) continue;
+			if (!record(entity, id, value, reload, newer, arrival ?? currentFrame)) continue;
 		}
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {
@@ -505,6 +544,15 @@ function applyChanges(
 		value: unknown,
 		pending?: ReturnType<typeof pendingRefresh>,
 	): void {
+		// Only a load starts at its sequence. Two queued feed events may both
+		// arrive before the first edit gets a sequence, but apply in order.
+		const retained = entry.retained?.get(recordKey(entity, id));
+		if (
+			retained &&
+			retained.seq > receivedAt &&
+			(retained.origin === undefined || typeof retained.origin === 'number')
+		)
+			return;
 		const saved = pending?.fallback;
 		const base = saved ? saved.value : entry.base;
 		const replace = new Map<unknown, unknown>();
@@ -529,16 +577,26 @@ function applyChanges(
 		}
 		if (replace.size === 0) return;
 		const edited = rewrite(base, replace);
+		const receipt = (pending?.order ?? entry.failedRefresh)?.fallbackFrame;
+		if (receipt && frame?.ordinal !== undefined && receivedAt !== receipt.receivedAt)
+			receipt.editOrdinal = Math.max(receipt.editOrdinal, frame.ordinal);
 		if (pending) {
 			pending.fallback = {
 				value: edited,
 				selected: selections(entry.read, edited),
+				// A removed row was still covered by the original replacement.
+				keys:
+					saved?.keys ??
+					(value === null && saved ? new Set(selectionKeys(saved.selected)) : undefined),
+				edited: (saved?.edited ?? new Map<string, number>()).set(recordKey(entity, id), sequence()),
 				seq: saved?.seq ?? entry.baseSeq,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame),
 			};
 			return;
 		}
 		rebase(entry, edited, true, reload);
+		// A partial edit replaces only this projection, even if it reuses the original object.
+		entry.retained?.delete(recordKey(entity, id));
 		changed.push(entry);
 	}
 }

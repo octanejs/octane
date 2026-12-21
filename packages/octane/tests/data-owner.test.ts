@@ -2171,27 +2171,70 @@ describe('octane/data owner and replicas', () => {
 	});
 
 	it.each(
-		['list', 'put', 'remove'].flatMap((change) =>
-			['success', 'failure', 'late failure', 'replacement', 'retry', 'after receive'].map(
-				(reply) => [change, reply],
-			),
-		),
+		['list', 'put', 'remove', 'list during refresh']
+			.flatMap((change) =>
+				['success', 'failure', 'late failure', 'replacement', 'retry', 'after receive'].map(
+					(reply) => [change, reply],
+				),
+			)
+			.concat([
+				['owner', 'success'],
+				['pushed', 'success'],
+				['pushed', 'after success'],
+				['mixed', 'matching success'],
+				['mixed', 'after success'],
+				['put', 'omitted success'],
+				['put', 'removed success'],
+				['remove', 'omitted success'],
+				['remove', 'omitted after success'],
+				['put', 'shared failure'],
+				['edited put', 'updates after failure'],
+				['edited put', 'saved two rows'],
+				['replica', 'failure'],
+				['replica batch', 'success'],
+				['edited rows', 'failure'],
+				['edited rows', 'failed before edit'],
+				['edited put', 'failure'],
+				['edited remove', 'failure'],
+				['edited put', 'failed before edit'],
+				['edited remove', 'failed before edit'],
+			]),
 	)(
 		'keeps a stream update received during refresh when an earlier feed validates last (%s, %s)',
 		async (change, reply) => {
-			const list = read({ name: 'list', output: Todo.list, fresh: Infinity });
-			const before = { id: 'a', title: 'Before', done: false };
-			const after = { ...before, title: 'After' };
+			const edited = change.startsWith('edited');
+			const replica = change.startsWith('replica');
+			const omitted = reply.startsWith('omitted');
+			const removed = reply === 'removed success';
+			const disputed = reply === 'omitted after success';
+			const list = { ...todos, fresh: Infinity };
+			const afterFailure = reply === 'updates after failure';
+			const compatible = afterFailure || reply === 'saved two rows';
+			const separate = change === 'edited rows' || compatible;
+			const crossed = edited && !separate ? Promise.withResolvers<void>() : null;
+			const before = { id: separate ? 'b' : 'a', title: 'Before', done: false };
+			const after = { ...before, id: 'a', title: 'After' };
 			const validating = Promise.withResolvers<void>();
+			const settled = Promise.withResolvers<void>();
 			let updated = Promise.withResolvers<void>();
+			const seeded = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
 			const applied = Promise.withResolvers<void>();
 			const closed = Promise.withResolvers<void>();
-			const offline = reply !== 'success';
-			let live = change === 'remove' ? [] : [before];
-			const held = holdOneReply(async () =>
-				offline ? { ok: false, code: 'offline' } : { ok: true, value: live },
+			const offline = !reply.endsWith('success');
+			let live = disputed
+				? [{ ...before, title: 'Initial' }]
+				: omitted || removed || change === 'remove'
+					? []
+					: [change === 'mixed' ? after : before];
+			const held = holdOneReply(async ({ name }) =>
+				name === todoPages.name
+					? { ok: true, value: [{ ...before, title: 'Initial' }] }
+					: offline
+						? { ok: false, code: 'offline' }
+						: { ok: true, value: live },
 			);
+			let revalidate = false;
 			const events = feed({
 				name: 'rows',
 				params: schema<string>((value) => typeof value === 'string'),
@@ -2201,36 +2244,114 @@ describe('octane/data owner and replicas', () => {
 						...Todo.one['~standard'],
 						async validate(value: unknown) {
 							const result = await Todo.one['~standard'].validate(value);
-							if (!result.issues && result.value.title === before.title) {
+							if (result.issues) return result;
+							const first = result.value.title === before.title;
+							// A class instance forces replica validation. Cross the
+							// delivery order of two streams on opposite sides of the port.
+							if (!revalidate && (first ? crossed : replica)) {
+								revalidate = true;
+								class Row {}
+								return { value: Object.assign(new Row(), result.value) };
+							}
+							if (crossed && result.value.title === 'Initial') {
+								crossed.resolve();
+								await validating.promise;
+							} else if (first) {
 								validating.resolve();
 								await release.promise;
+							} else if (reply.endsWith('after success')) {
+								seeded.resolve();
+								await settled.promise;
+							} else if (replica) {
+								release.resolve();
+								await applied.promise;
 							}
 							return result;
 						},
 					},
 				},
 				changes(value) {
-					if (value.title === after.title) updated.resolve();
-					else {
+					if (value.title === after.title) {
+						updated.resolve();
+						if (removed)
+							return [
+								{ read: list, value: [value] },
+								{ remove: Todo, id: value.id },
+							];
+						if (omitted) return { read: list, value: [] };
+						if (separate || change === 'edited put') return { put: Todo, value };
+						if (change === 'edited remove') return { remove: Todo, id: value.id };
+					} else if (value.title === before.title) {
 						applied.resolve();
-						if (change === 'put') return { put: Todo, value };
+						if (change === 'replica batch')
+							return [
+								{ read: list, value: [value, { ...value, id: 'x' }] },
+								{ remove: Todo, id: 'x' },
+							];
+						if (compatible) return { read: list, value: [after, before] };
+						if (separate || change === 'put') return { put: Todo, value };
 						if (change === 'remove') return { remove: Todo, id: value.id };
 					}
-					return { read: list, value: [value] };
+					if (value.title === 'Initial') {
+						seeded.resolve();
+						if (compatible) return { read: list, value: [{ ...value, id: 'a' }] };
+					}
+					return { read: list, value: separate ? [{ ...value, id: 'a' }, value] : [value] };
 				},
 			});
 			const initial = holdOneReply(held.transport);
-			const store = createDataStore({
-				transport: initial.transport,
-				listen: serverListener(async function* (request) {
-					yield devalue.stringify({
-						event: devalue.parse(request).params === 'first' ? before : after,
-					});
+			const shared = edited || change === 'owner' || replica;
+			const both = change === 'owner' ? Promise.withResolvers<void>() : null;
+			const pushed = pubSubListener(
+				(topic, deliver) => {
+					deliver(topic === 'first' ? before : after);
+					return () => {};
+				},
+				{ topic: (request) => String(request.params) },
+			);
+			const pulled = serverListener(async function* (request) {
+				const params = devalue.parse(request).params;
+				if (edited && params === 'initial') {
+					yield devalue.stringify({ event: { ...before, title: 'Initial' } });
 					await closed.promise;
-				}),
+					return;
+				}
+				const first = params === 'first';
+				if (both) {
+					if (first) await both.promise;
+					else {
+						both.resolve();
+						await validating.promise;
+					}
+				}
+				yield devalue.stringify({ event: first ? before : after });
+				await closed.promise;
 			});
+			const listener: Listener = (request, signal) => {
+				const push =
+					change === 'pushed' || ((change === 'mixed' || omitted) && request.params === 'first');
+				return (push ? pushed : pulled)(request, signal);
+			};
+			const options = { transport: initial.transport, listen: listener };
+			let store: DataStore;
+			if (shared) {
+				const contracts = [list, events];
+				const owner = createDataOwner({ ...options, contracts });
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				closers.push(() => (owner.disconnect(port1), port1.close(), port2.close()));
+				store = createReplica(port2, { contracts });
+			} else store = createDataStore(options);
 			const handle = store.read(list);
+			const page =
+				omitted || removed || reply === 'shared failure'
+					? store.read({ ...todoPages, fresh: Infinity })
+					: undefined;
 			try {
+				if (page) {
+					await page.refresh();
+					await store.publish(list, undefined, page.getSnapshot().value!);
+				}
 				if (reply === 'after receive') {
 					initial.hold();
 					const refresh = handle.refresh();
@@ -2241,17 +2362,51 @@ describe('octane/data owner and replicas', () => {
 					await refresh;
 					updated = Promise.withResolvers<void>();
 				}
-				closers.push(listen(store, events, 'first').subscribe(() => {}));
-				await validating.promise;
 				held.hold();
-				const pending = handle.refresh();
+				let pending =
+					shared ||
+					omitted ||
+					change === 'mixed' ||
+					change === 'pushed' ||
+					change === 'list during refresh'
+						? handle.refresh()
+						: undefined;
+				if (pending) await held.answered;
+				if (afterFailure) {
+					held.release();
+					await pending;
+				}
+				if (edited) {
+					closers.push(listen(store, events, 'initial').subscribe(() => {}));
+					await (crossed ?? seeded).promise;
+				}
+				closers.push(listen(store, events, 'first').subscribe(() => {}));
+				if (both) closers.push(listen(store, events, 'second').subscribe(() => {}));
+				await validating.promise;
+				if (crossed) await seeded.promise;
+				pending ??= handle.refresh();
 				if (reply === 'late failure') void handle.refresh();
 				await held.answered;
-				live = [after];
-				closers.push(listen(store, events, 'second').subscribe(() => {}));
+				live = omitted || removed ? [] : [after];
+				if (reply === 'failed before edit') {
+					held.release();
+					await pending;
+				}
+				if (!both) closers.push(listen(store, events, 'second').subscribe(() => {}));
+				if (reply.endsWith('after success')) {
+					await seeded.promise;
+					held.release();
+					await pending;
+					settled.resolve();
+				}
 				await updated.promise;
 				if (reply === 'replacement') void handle.refresh();
-				if (reply === 'late failure' || reply === 'retry' || reply === 'after receive') {
+				if (
+					reply === 'late failure' ||
+					reply === 'retry' ||
+					reply === 'after receive' ||
+					reply === 'matching success'
+				) {
 					held.release();
 					await pending;
 					if (reply === 'retry') await handle.refresh();
@@ -2260,12 +2415,26 @@ describe('octane/data owner and replicas', () => {
 				await applied.promise;
 				held.release();
 				await pending;
+				if (page)
+					expect(page.getSnapshot()).toMatchObject({
+						value: removed || change === 'remove' ? [] : [omitted ? before : after],
+						stale: false,
+					});
+				if (disputed) {
+					expect(handle.getSnapshot()).toMatchObject({ stale: true });
+					return;
+				}
 				expect(handle.getSnapshot()).toMatchObject({
-					value: [after],
-					stale: offline,
-					error: offline ? { code: 'offline' } : undefined,
+					value: separate
+						? [after, before]
+						: omitted || removed || change === 'edited remove'
+							? []
+							: [after],
+					stale: offline && !afterFailure,
+					error: offline && !afterFailure ? { code: 'offline' } : undefined,
 				});
 			} finally {
+				settled.resolve();
 				release.resolve();
 				initial.release();
 				held.release();
@@ -6150,10 +6319,7 @@ describe('octane/data owners across builds and crashes', () => {
 		expect(server.log).toEqual(['list', 'list']);
 	});
 
-	it('takes the first peer write after a worker restart in a paused view', async () => {
-		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-		const server = createServer();
-		let owner = createDataOwner({ transport: server.transport });
+	function sharedWorkers(current: () => DataOwner) {
 		const ports: MessagePort[] = [];
 		vi.stubGlobal(
 			'SharedWorker',
@@ -6163,12 +6329,90 @@ describe('octane/data owners across builds and crashes', () => {
 					super();
 					const { port1, port2 } = new MessageChannel();
 					ports.push(port1);
-					owner.connect(port1);
+					current().connect(port1);
 					this.port = port2;
 					closers.push(() => (port1.close(), port2.close()));
 				}
 			},
 		);
+		return ports;
+	}
+
+	it('accepts the first update from a replacement worker after a failed refresh', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const number = schema<number>(Number.isInteger);
+		const count = read({ name: 'count', output: number, fresh: Infinity });
+		const validating = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const updated = Promise.withResolvers<void>();
+		const events = feed({
+			name: 'updates',
+			covers: [],
+			event: {
+				'~standard': {
+					...number['~standard'],
+					async validate(value: unknown) {
+						if (value === 3) {
+							validating.resolve();
+							await release.promise;
+						}
+						return number['~standard'].validate(value);
+					},
+				},
+			},
+			changes(value) {
+				if (value === 2) updated.resolve();
+				return { read: count, value };
+			},
+		});
+		const contracts = [count, events, todos];
+		const held = holdOneReply(async () => ({ ok: false, code: 'offline' }));
+		const worker = (values: number[]) =>
+			createDataOwner({
+				contracts,
+				transport: held.transport,
+				listen: serverListener(async function* (_, options) {
+					for (const event of values) yield devalue.stringify({ event });
+					await new Promise((done) => options!.signal!.addEventListener('abort', done));
+				}),
+			});
+		let owner = worker([1, 2]);
+		const ports = sharedWorkers(() => owner);
+		const reader = createReplica(sharedOwner('ada'), { contracts });
+		closers.push(() => void reader.dispose());
+		const handle = reader.read(count);
+		held.hold();
+		const pending = handle.refresh();
+		await held.answered;
+		const stop = listen(reader, events).subscribe(() => {});
+		await updated.promise;
+		held.release();
+		await pending;
+		expect(handle.getSnapshot()).toMatchObject({ value: 2, stale: true });
+		stop();
+		ports[0]!.close();
+		owner = worker([3]);
+		await vi.advanceTimersByTimeAsync(20_000);
+		await vi.waitFor(() => expect(ports).toHaveLength(2));
+		// The new owner is already validating the frame when the reader joins.
+		const peer = createReplica(sharedOwner('ada'), { contracts });
+		closers.push(
+			() => void peer.dispose(),
+			listen(peer, events).subscribe(() => {}),
+		);
+		await validating.promise;
+		closers.push(listen(reader, events).subscribe(() => {}));
+		// A reply on the same port confirms that the worker has processed the subscription.
+		await reader.read(todos).refresh();
+		release.resolve();
+		await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(3));
+	});
+
+	it('takes the first peer write after a worker restart in a paused view', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const server = createServer();
+		let owner = createDataOwner({ transport: server.transport });
+		const ports = sharedWorkers(() => owner);
 		const reader = createReplica(sharedOwner('ada'), replicaOptions);
 		const page = reader.read({ ...todoPages, fresh: 60_000 }, undefined);
 		closers.push(
