@@ -862,7 +862,7 @@ export function createStore(
 	const seeds = new Map<string, SeedEntry>();
 	let staleSeedTags: Set<string> | undefined;
 	// Live results can supersede a seed even when no row remains (an empty window or join).
-	let seedConflicts: Map<string, 'all' | 'reads'> | undefined;
+	let seedConflicts: Map<string, 'all' | 'removal'> | undefined;
 	let seedsStale = false;
 	/** For each saved value being restored, the tags invalidated since it was asked for. */
 	const restoring = new Set<Set<string>>();
@@ -1895,13 +1895,19 @@ export function createStore(
 			return;
 		}
 		const selected = selections(entry.read, value);
-		for (const { entity } of selected) {
-			const conflict = conflicts?.get(entity.name);
-			if (touched.has(entity.name) || conflict === 'all' || (conflict && !isView(entry.read))) {
-				// A saved copy could be just as old. Wait for the ordinary live load.
-				entry.storage = 'checked';
-				return;
-			}
+		const changed = selected.some(({ entity: { name } }) => {
+			const conflict = conflicts?.get(name);
+			// Only a window starting at the top can safely replay a complete removal history.
+			return (
+				touched.has(name) ||
+				conflict === 'all' ||
+				(conflict === 'removal' && (bounds?.start !== 0 || removed.size >= REMOVALS))
+			);
+		});
+		if (changed || entry.tags.some((tag) => conflicts?.has(tag))) {
+			// A saved copy could be just as old. Wait for the ordinary live load.
+			entry.storage = 'checked';
+			return;
 		}
 		const reload = new Set<Entry>();
 		adopt(entry, value, 0, age, reload, bounds, selected);
@@ -2638,9 +2644,6 @@ export function createStore(
 			putRecord(effect.entity, record, operation.settledSeq, null, reload, created, operation);
 			local = true;
 		}
-		// Only views can reconstruct a locally settled write from the shared table.
-		if (effect && seeds.size > 0 && (!local || !seedConflicts?.has(effect.entity.name)))
-			(seedConflicts ??= new Map()).set(effect.entity.name, local ? 'reads' : 'all');
 		const refreshed = new Set<Entry>();
 		const pending: Promise<() => Entry | undefined>[] = [];
 		for (const item of reply?.refreshed ?? []) {
@@ -2727,6 +2730,15 @@ export function createStore(
 		}
 		const own = tagsFor(write.invalidates, operation.input);
 		const tags = writeTags(write, own);
+		if (seeds.size > 0) {
+			for (const tag of own) (seedConflicts ??= new Map()).set(tag, 'all');
+			if (effect) {
+				const { name } = effect.entity;
+				const removal = local && effect.kind === 'remove';
+				if (!removal || !seedConflicts?.has(name))
+					(seedConflicts ??= new Map()).set(name, removal ? 'removal' : 'all');
+			}
+		}
 		// Saved values no entry holds now are marked too, for the session that restores them.
 		persisted?.invalidated(tags, reply && requestTimes.get(reply));
 		applied?.(tags, reply);

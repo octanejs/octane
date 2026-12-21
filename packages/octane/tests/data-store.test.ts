@@ -23,6 +23,7 @@ import {
 	removeTodo,
 	renameTodo,
 	schema,
+	setAllDone,
 	setDone,
 	Todo,
 	todoPages,
@@ -865,6 +866,16 @@ describe('octane/data server render and hydration', () => {
 
 		await client.prefetch(todos, undefined);
 		expect(client.read(todos).getSnapshot().value).toEqual([]);
+		await client.retire();
+	});
+
+	it('reloads an unopened seeded list after a bulk write invalidates its entity', async () => {
+		const server = createServer();
+		const seed = await serverRender(server);
+		const client = createDataStore({ transport: server.transport, seed });
+		await client.write(setAllDone, { done: true });
+		await client.prefetch(todos, undefined);
+		expect(client.read(todos).getSnapshot().value?.[0]?.done).toBe(true);
 		await client.retire();
 	});
 

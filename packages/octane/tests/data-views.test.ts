@@ -675,6 +675,20 @@ describe('octane/data views', () => {
 		expect(titles(store.read(bookmarks, undefined))).toEqual(['Book 02', 'Book 04', 'Book 06']);
 	});
 
+	it('reloads a seeded window after a removal above its lower bound', async () => {
+		const server = libraryServer(30);
+		const rendered = createDataStore({ transport: server.transport });
+		const input = { offset: 21 };
+		await rendered.prefetch(library, input);
+		const store = createDataStore({ transport: server.transport, seed: rendered.dehydrate() });
+
+		await store.write(remove, { id: 'b0' });
+		await store.prefetch(library, input);
+		expect(titles(store.read(library, input))).toEqual(['Book 22', 'Book 23', 'Book 24']);
+		await store.retire();
+		await rendered.retire();
+	});
+
 	it("shows a record its own removal's reply still lists, and one added back later", async () => {
 		const server = libraryServer(2);
 		const archive = { ...remove, invalidates: ['archive'] };
