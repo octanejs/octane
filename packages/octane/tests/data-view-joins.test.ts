@@ -311,7 +311,16 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
-	it.each(['put', 'missing', 'restored', 'replacement'])('orders %s frames', async (action) => {
+	it.each([
+		'put',
+		'missing',
+		'held-missing',
+		'viewed-missing',
+		'restored',
+		'viewed-restored',
+		'replacement',
+		'refreshed-replacement',
+	])('orders %s frames', async (action) => {
 		const server = chatServer();
 		const held = holdOneReply(server.transport);
 		const validating = Promise.withResolvers<void>();
@@ -333,7 +342,8 @@ describe('octane/data views with relations', () => {
 			},
 			changes(value) {
 				applied.resolve();
-				if (action === 'replacement') return { read: roster, input: undefined, value: [value] };
+				if (action === 'replacement' || action === 'refreshed-replacement')
+					return { read: roster, input: undefined, value: [value] };
 				return { put: User, value };
 			},
 		});
@@ -344,25 +354,39 @@ describe('octane/data views with relations', () => {
 				if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
 			},
 		});
-		if (action === 'replacement' || action === 'restored') store.read(roster, undefined);
-		if (action === 'restored')
+		if (action === 'replacement' || action === 'refreshed-replacement' || action === 'restored')
+			store.read(roster, undefined);
+		if (action === 'restored' || action === 'refreshed-replacement')
 			receive(store, [{ read: roster, input: undefined, value: [{ id: 'u9', name: 'Initial' }] }]);
+		if (action === 'viewed-missing' || action === 'viewed-restored')
+			await store.read(people, undefined).refresh();
 		const list = store.read(inbox, action === 'put' ? undefined : { limit: 5 });
 		await list.refresh();
+		if (action === 'held-missing')
+			receive(store, [{ put: User, value: { id: 'u9', name: 'Initial' } }]);
 		if (action !== 'put') await store.read(inbox, { limit: 6 }).refresh();
 		const stop = listen(store, updates).subscribe(() => {});
 		try {
 			await validating.promise;
 			if (action !== 'put') {
+				if (action === 'refreshed-replacement')
+					server.users.set('u9', { id: 'u9', name: 'Refreshed' });
 				await list.refresh();
 				server.hold();
 				const denied = store.write(remove, { id: 'm4' });
-				if (action !== 'missing') receive(store, [{ put: User, value: { id: 'u9', name: 'New' } }]);
+				if (action === 'restored' || action === 'viewed-restored' || action === 'replacement')
+					receive(store, [{ put: User, value: { id: 'u9', name: 'New' } }]);
 				release.resolve();
 				await applied.promise;
 				server.release();
 				await expect(denied).rejects.toMatchObject({ code: 'refused' });
-				expect(authors(list)?.[4]).toBe(action === 'missing' ? undefined : 'New');
+				const expected =
+					action === 'missing' || action === 'held-missing' || action === 'viewed-missing'
+						? undefined
+						: action === 'refreshed-replacement'
+							? 'Refreshed'
+							: 'New';
+				expect(authors(list)?.[4]).toBe(expected);
 				return;
 			}
 			server.users.delete('u0');

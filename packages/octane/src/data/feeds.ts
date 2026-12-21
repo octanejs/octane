@@ -446,8 +446,9 @@ function applyChanges(
 		const needed = viewed(entity, id, value, newer);
 		if (needed === 'superseded') continue;
 		if (needed) {
-			// A refresh may still return an empty join after this frame enters the table.
-			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
+			// A refresh may still return an empty join, or a displaced join may return later.
+			if (receivedAt !== Infinity && (inflight.size || frame?.through !== null))
+				arrival ??= frameOrder(receivedAt, frame);
 			// Editing another holder would publish the rejected record back into the table.
 			if (!record(entity, id, value, reload, newer, arrival)) continue;
 		}

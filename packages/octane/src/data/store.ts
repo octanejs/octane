@@ -1745,12 +1745,13 @@ export function createStore(
 				// the record that filled it later. Other loads keep their own order.
 				if (held && frame)
 					for (const hidden of selectors(key, recovering)) {
-						if (hidden.span!.asked.get(key) !== false || !frame(hidden)) continue;
+						if (!frame(hidden)) continue;
+						if (held.seq <= hidden.baseSeq && !hidden.span!.asked.has(key)) continue;
 						if (relatedRecord(hidden, entity, id) !== undefined) {
 							kept = true;
 							return held.value;
 						}
-						origin = frame;
+						if (hidden.span!.asked.get(key) === false) origin = frame;
 					}
 				putRecord(entity, record, seq, entry, later, false, undefined, origin);
 			} else if (!held) omitted = true;
@@ -3297,28 +3298,42 @@ export function createStore(
 		viewed(entity, id, value, newer) {
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
+			// A displaced link accepts a feed row, but does not order unrelated
+			// loads. Ignore a delayed frame that predates the link's refresh.
+			let older = false;
+			for (const entry of selectors(key, recovering)) {
+				if (!newer(entry)) continue;
+				if (!held) {
+					older = true;
+					continue;
+				}
+				if (held.seq <= entry.baseSeq && !entry.span!.asked.has(key)) continue;
+				if (relatedRecord(entry, entity, id) !== undefined) return 'superseded';
+			}
 			if (joining.has(key)) return true;
-			if (held && (!recovering.has(key) || viewEntries(entity.name).size)) return true;
+			if (held) return true;
 			if (value !== null) {
 				// A record above a lower window moves every row in it.
 				for (const entry of viewEntries(entity.name))
 					if (inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value))) return true;
 			}
-			// A displaced link accepts a feed row, but does not order unrelated
-			// loads. Ignore a delayed frame that predates the link's refresh.
-			for (const entry of selectors(key, recovering)) {
-				if (!newer(entry)) continue;
-				if (!held) return false;
-				if (held.seq <= entry.baseSeq && !entry.span!.asked.has(key)) continue;
-				if (relatedRecord(entry, entity, id) !== undefined) return 'superseded';
-			}
-			return recovering.has(key);
+			return !older && recovering.has(key);
 		},
 		record(entity, id, value, reload, newer, frame) {
 			if (hasNewerCopy(entity, id, value, newer)) return false;
 			const seq = ++sequence;
 			if (value === null) deleteRecord(entity, id, reload);
-			else putRecord(entity, value, seq, null, reload, true, undefined, frame);
+			else
+				putRecord(
+					entity,
+					value,
+					seq,
+					null,
+					reload,
+					true,
+					undefined,
+					inflight.size || recovering.has(recordKey(entity, id)) ? frame : undefined,
+				);
 			return true;
 		},
 		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame) {
