@@ -363,14 +363,21 @@ function applyChanges(
 
 	let editing: string | undefined;
 	function overtaken(entry: Entry, order = entry.refresh): boolean {
-		const saved = pendingRefresh(entry)?.order ?? entry.failedRefresh;
+		const saved = pendingRefresh(entry)?.order ?? entry.failedRefresh ?? entry.refresh;
 		if (earlier(saved?.fallbackFrame)) return true;
 		// A replacement would undo every later edit. An edit can only undo
 		// another edit of the same record.
 		if (saved?.fallbackEdits) {
 			if (editing !== undefined) {
 				if (earlier(saved.fallbackEdits.get(editing))) return true;
-			} else for (const edit of saved.fallbackEdits.values()) if (earlier(edit)) return true;
+			} else {
+				for (const edit of saved.fallbackEdits.values()) {
+					if (!earlier(edit)) continue;
+					// The whole value may also update unrelated records.
+					if (!entry.stale && !entry.inflight) reload.add(entry);
+					return true;
+				}
+			}
 		}
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
@@ -443,9 +450,15 @@ function applyChanges(
 					failedRefresh &&
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
 				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival);
+				// A pushed frame can replace the request directly. Keep its
+				// receipt too, until an earlier validator can no longer win.
+				const saved =
+					entry.failedRefresh ?? pending?.order ?? (entry.refresh?.fallbackFrame && entry.refresh);
+				if (saved && receivedAt !== Infinity) {
+					saved.fallbackFrame = fallbackFrame();
+					saved.fallbackEdits = undefined;
+				}
 				if (fallback) {
-					failedRefresh.fallbackFrame = fallbackFrame();
-					failedRefresh.fallbackEdits = undefined;
 					entry.error = error;
 					entry.stale = true;
 				}
@@ -537,7 +550,8 @@ function applyChanges(
 		const edited = rewrite(base, replace);
 		// An earlier whole value must not undo an edit to the saved one,
 		// even if the failed request already adopted it.
-		const order = pending?.order ?? entry.failedRefresh;
+		const order =
+			pending?.order ?? entry.failedRefresh ?? (entry.refresh?.fallbackFrame && entry.refresh);
 		if (order && receivedAt !== Infinity)
 			(order.fallbackEdits ??= new Map()).set(editing!, fallbackFrame());
 		if (pending) {

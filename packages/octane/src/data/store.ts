@@ -795,14 +795,15 @@ function waitForRefresh(
 		// A replacement inherits the last successful boundary and any frame
 		// waiting behind it. Only success may discard that frame.
 		const confirmed = previous ? previous.confirmed : entry.refresh;
+		const saved = previous?.order ?? entry.failedRefresh ?? entry.refresh;
 		if (signal)
 			entry.refresh = {
 				start: entry.attempt,
 				finish: 0,
 				id: Infinity,
 				recheck: !!(previous?.order.finish || previous?.order.recheck),
-				fallbackFrame: previous?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame,
-				fallbackEdits: (previous?.order ?? entry.failedRefresh)?.fallbackEdits,
+				fallbackFrame: saved?.fallbackFrame,
+				fallbackEdits: saved?.fallbackEdits,
 			};
 		refreshes.set(signal ?? work, {
 			order: entry.refresh!,
