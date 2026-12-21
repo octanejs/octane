@@ -1699,10 +1699,11 @@ export function createStore(
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
+			const covered = newerWindow && hasNewerCopy(entity, id, record, newerWindow, false);
 			const laterCopy =
+				covered ||
 				(held && refreshing && held.seq > startedSeq) ||
-				(newer && hasNewerCopy(entity, id, record, newer, !!held)) ||
-				(newerWindow && hasNewerCopy(entity, id, record, newerWindow, false));
+				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			if (!laterCopy && (!change || !predates(change, key))) {
 				let seq = startedSeq;
 				// A joined page can introduce a row after a newer list selected it.
@@ -1723,6 +1724,8 @@ export function createStore(
 				);
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
+				// The older cached copy may not match the newer window's filter. Recheck it.
+				if (covered && held.seq < startedSeq) omitted = true;
 				kept = true;
 				if (uncertain(held)) retry = true;
 				return held.value;

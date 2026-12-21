@@ -1081,28 +1081,36 @@ describe('octane/data server-ordered reads', () => {
 		},
 	);
 
-	it('keeps a newer empty window when a cached row did not match its filter', async () => {
-		const server = libraryServer(1);
-		const held = holdOneReply(server.transport);
-		const store = createDataStore({ transport: held.transport });
-		const book = server.books.get('b0')!;
-		book.starred = false;
-		await store.prefetch(library, undefined);
+	it.each(['deleted', 'unstarred'])(
+		'keeps a newer empty window and rechecks a cached row that was %s',
+		async (change) => {
+			const server = libraryServer(1);
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			const all = { ...library, fresh: Infinity };
+			const book = server.books.get('b0')!;
+			book.starred = false;
+			await store.prefetch(all, { limit: 1 });
 
-		book.starred = true;
-		held.hold();
-		const older = store.prefetch(bookmarks, undefined);
-		await held.answered;
-		server.books.delete(book.id);
-		await store.prefetch(bookmarks, { limit: 1 });
-		const newer = store.read(bookmarks, { limit: 1 });
-		expect(titles(newer)).toEqual([]);
+			book.starred = true;
+			book.title = 'Revised';
+			held.hold();
+			const older = store.prefetch(all, undefined);
+			await held.answered;
+			if (change === 'deleted') server.books.delete(book.id);
+			else book.starred = false;
+			await store.prefetch(bookmarks, undefined);
+			const newer = store.read(bookmarks);
+			expect(titles(newer)).toEqual([]);
 
-		held.release();
-		await older;
-		expect(titles(newer)).toEqual([]);
-		await store.retire();
-	});
+			held.release();
+			await older;
+			expect(titles(newer)).toEqual([]);
+			await store.prefetch(all, undefined);
+			expect(titles(store.read(all))).toEqual(change === 'deleted' ? [] : ['Revised']);
+			await store.retire();
+		},
+	);
 
 	it('keeps a newer copy when an older load lands after it', async () => {
 		const server = libraryServer(4);
