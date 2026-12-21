@@ -168,6 +168,8 @@ import { type ForSlot, removeRange } from './lists.js';
 import {
 	BAG_QUEUED,
 	BAG_SIZE,
+	BINDING_BAG_ARITY,
+	journalObjectOnce,
 	commitQueuedBag,
 	JOURNAL_BAG,
 	JOURNAL_INPUTS,
@@ -2117,14 +2119,22 @@ function refreshContext(root: Block, self: boolean): void {
 }
 
 // A restarted parent has to render over the latest urgent state. Only the
-// binding changes of already-rendered, props-only memo rows can travel to
-// the new transaction. Older attempts must never publish their own ops.
+// local bindings and style writes of completed props-only memo rows can
+// travel to the new transaction. The old transaction always rolls back.
 interface InterruptedRow {
 	body: ComponentBody;
 	before: any;
 	props: any;
 	bag: any;
-	cells: any[];
+	cells: any[] | null;
+	styles: { ops: any[]; cache: any[] } | null;
+}
+
+interface RowStyleRange {
+	first: number;
+	last: number;
+	count: number;
+	snapshot?: any;
 }
 
 let interruptedRows: WeakMap<TransitionActionBatch, WeakMap<Block, InterruptedRow>> | null = null;
@@ -2157,21 +2167,30 @@ function plainMemoRow(block: Block): boolean {
 export function saveInterruptedRows(tx: RootRenderTransaction): void {
 	const log = tx.log;
 	if (log === null || tx.batches?.length !== 1 || tx.created !== null || tx.hasDeletions) return;
-	// Binding cells omit separate style writes. Exclude their owning rows
-	// and allow only snapshots of those rows' own binding caches.
-	let styled: Set<Block> | undefined;
+	// Locate the style operations and the snapshot that protects their
+	// compiler cache. Other operations or snapshots still veto the attempt.
+	let styled: Map<Block, RowStyleRange> | undefined;
 	for (let i = 0; i < tx.ops.length; i += 2) {
 		const op = tx.ops[i];
 		if (op === commitQueuedBag) continue;
 		const scope = queuedStyleScope(op, tx.ops[i + 1]);
 		if (!scope || scope !== scope.block || !scope.block.parentBlock?.forSlot) return;
-		(styled ??= new Set()).add(scope.block);
+		const range = styled?.get(scope.block);
+		if (range) {
+			range.last = i;
+			range.count++;
+		} else (styled ??= new Map()).set(scope.block, { first: i, last: i, count: 1 });
 	}
 	for (let i = 0; i < log.length; i += 4) {
 		const tag = log[i];
 		if (tag === JOURNAL_RENDER || tag === JOURNAL_INPUTS) continue;
-		if (tag === JOURNAL_BAG && styled?.has(log[i + 3]) && log[i + 1] === log[i + 3].slots[0])
+		if (tag === JOURNAL_BAG) {
+			const owner = log[i + 3];
+			const range = styled?.get(owner);
+			if (!range || log[i + 1] !== owner.slots[0] || range.snapshot) return;
+			range.snapshot = log[i + 2];
 			continue;
+		}
 		if (tag !== JOURNAL_PROP) return;
 		// Row props and parent list / compiler memo metadata.
 		const key = log[i + 2];
@@ -2182,10 +2201,6 @@ export function saveInterruptedRows(tx: RootRenderTransaction): void {
 	for (let i = 0; i < log.length; i += 4) {
 		if (log[i] !== JOURNAL_PROP || log[i + 2] !== 'props') continue;
 		const block = log[i + 1] as Block;
-		if (styled?.has(block)) {
-			rows?.delete(block);
-			continue;
-		}
 		if (
 			!plainMemoRow(block) ||
 			(block.body as any).__memo !== true ||
@@ -2196,10 +2211,32 @@ export function saveInterruptedRows(tx: RootRenderTransaction): void {
 		const saved = rows?.get(block);
 		if (saved && saved.before === before && saved.props === block.props) continue;
 		const bag = block.slots[0];
-		if (!(bag?.$ & BAG_QUEUED)) continue;
+		if (!bag) continue;
+		const range = styled?.get(block);
 		const size = bag.$ & BAG_SIZE;
-		const cells = bag.next;
-		if (cells[size] !== block || tx.ops[cells[size + 1] + 1] !== bag) continue;
+		const cells = bag.$ & BAG_QUEUED ? bag.next : null;
+		if (!cells && !range) continue;
+		if (cells && (cells[size] !== block || tx.ops[cells[size + 1] + 1] !== bag)) continue;
+		let styles: InterruptedRow['styles'] = null;
+		if (range) {
+			const arity = bag[BINDING_BAG_ARITY];
+			if (!range.snapshot || arity === undefined || arity < 0) continue;
+			// Keep the bag op in its original position among the style writes.
+			// The contiguous range must contain only this row's operations.
+			const pos = cells ? cells[size + 1] : range.first;
+			const first = Math.min(pos, range.first);
+			const end = Math.max(pos, range.last) + 2;
+			if (end - first !== (range.count + (cells ? 1 : 0)) * 2) continue;
+			const cache: any[] = [];
+			for (let k = 0; k < arity; k++) {
+				// Packed fields a..p. Staging flags, pooled cells and journal
+				// windows always belong to the current transaction.
+				const key = String.fromCharCode(97 + k);
+				const previous = range.snapshot[key];
+				if (!Object.is(previous, bag[key])) cache.push(key, previous, bag[key]);
+			}
+			styles = { ops: tx.ops.slice(first, end), cache };
+		}
 		if (!rows) (interruptedRows ??= new WeakMap()).set(batch, (rows = new WeakMap()));
 		// Rollback makes the array available to an intervening urgent render.
 		rows.set(block, {
@@ -2207,7 +2244,8 @@ export function saveInterruptedRows(tx: RootRenderTransaction): void {
 			before,
 			props: block.props,
 			bag,
-			cells: cells.slice(0, size),
+			cells: cells && cells.slice(0, size),
+			styles,
 		});
 	}
 }
@@ -2226,14 +2264,34 @@ function replayInterruptedRow(block: Block, props: any): boolean {
 		!shallowEqualProps(row.props, props)
 	)
 		return false;
+	const { bag, styles } = row;
+	if (styles) {
+		const { cache } = styles;
+		for (let i = 0; i < cache.length; i += 3) {
+			if (!Object.is(bag[cache[i]], cache[i + 1])) return false;
+		}
+	}
 	journalRootProperty(block, 'props', block.props);
 	block.props = row.props;
 	TRANSITION_JOURNAL.push(JOURNAL_RENDER, block, null, null);
-	let next: any[] | null = null;
-	for (let i = 0; i < row.cells.length; i++) {
-		if (row.cells[i] !== row.bag) next = bagRecord(block, next, i, row.cells[i], row.bag);
-	}
+	if (styles) {
+		const { cache, ops } = styles;
+		journalObjectOnce(bag, block);
+		for (let i = 0; i < cache.length; i += 3) bag[cache[i]] = cache[i + 2];
+		for (let i = 0; i < ops.length; i += 2) {
+			if (ops[i] === commitQueuedBag) replayCells(block, row);
+			else tx.ops.push(ops[i], ops[i + 1]);
+		}
+	} else replayCells(block, row);
 	return true;
+}
+
+function replayCells(block: Block, row: InterruptedRow): void {
+	const cells = row.cells!;
+	let next: any[] | null = null;
+	for (let i = 0; i < cells.length; i++) {
+		if (cells[i] !== row.bag) next = bagRecord(block, next, i, cells[i], row.bag);
+	}
 }
 
 // React.memo's bail, shared by BOTH same-component update paths (componentSlot for
