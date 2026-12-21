@@ -345,6 +345,69 @@ describe('feeds', () => {
 		await store.dispose();
 	});
 
+	it('projects the cached value only once when a failed recheck leaves its fallback unadopted', async () => {
+		let calls: number | undefined;
+		const number = schema<number>(Number.isInteger);
+		const count = read({
+			name: 'todos.count',
+			output: number,
+			entities(value) {
+				if (value === 3 && calls !== undefined && ++calls > 1) throw new Error('selected twice');
+				return [];
+			},
+			fresh: Infinity,
+		});
+		const reply = Promise.withResolvers<DataReply>();
+		const recheck = Promise.withResolvers<DataReply>();
+		const buffered = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'todos.counts',
+			event: number,
+			covers: [],
+			changes(value) {
+				if (value === 2) reply.resolve({ ok: true, value: 3 });
+				if (value === 1) {
+					calls = 0;
+					recheck.resolve({ ok: false, code: 'offline' });
+				}
+				return { read: count, value };
+			},
+		});
+		const stream = serverListener(async function* () {
+			yield devalue.stringify({ event: 2 });
+			await buffered.promise;
+			yield devalue.stringify({ event: 1 });
+			await closed.promise;
+		});
+		let countLoads = 0;
+		const store = createDataStore({
+			transport(request) {
+				if (request.name === todoPages.name)
+					return Promise.resolve({ ok: true, value: [{ id: 'a', title: 'one', done: false }] });
+				if (++countLoads === 1) return reply.promise;
+				buffered.resolve();
+				return recheck.promise;
+			},
+			listen: stream,
+		});
+		const handle = store.read(count);
+		await store.prefetch(todoPages, undefined);
+		const pending = handle.refresh();
+		const stop = listen(store, updates).subscribe(() => {});
+		await pending;
+		expect(calls).toBe(1);
+		expect(handle.getSnapshot()).toMatchObject({
+			value: 3,
+			refreshing: false,
+			stale: true,
+			error: { code: 'offline' },
+		});
+		stop();
+		closed.resolve();
+		await store.dispose();
+	});
+
 	it.each(['older put', 'queued reply', 'queued failure'])(
 		'orders shared rows when selection starts a refresh (%s)',
 		async (mode) => {

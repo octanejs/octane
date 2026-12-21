@@ -2332,12 +2332,18 @@ export function createStore(
 		const done = refresh ? waitForRefresh(entry, work, previous, abort.signal) : work;
 		function finish(rejectedBase?: Entry): void {
 			if (!current()) return;
+			const pending = refresh ? pendingRefresh(entry) : undefined;
+			const saved = pending?.fallback;
 			let before: EntitySelection[] | undefined;
 			if (
-				refresh &&
+				pending &&
 				!rejectedBase &&
 				entry.error !== undefined &&
-				pendingRefresh(entry)?.fallback
+				entry.baseSeq !== attempt &&
+				!isView(read) &&
+				!pending.order.recheck &&
+				saved &&
+				entry.baseSeq <= (pending.before && saved.seq === attempt ? pending.order.start : saved.seq)
 			) {
 				// A failed transport has no reply to run the selection checks above.
 				try {
