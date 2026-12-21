@@ -2171,7 +2171,7 @@ describe('octane/data owner and replicas', () => {
 	});
 
 	it.each(
-		['list', 'put', 'remove'].flatMap((change) =>
+		['list', 'put', 'remove', 'list during refresh'].flatMap((change) =>
 			['success', 'failure', 'late failure', 'replacement', 'retry', 'after receive'].map(
 				(reply) => [change, reply],
 			),
@@ -2241,10 +2241,12 @@ describe('octane/data owner and replicas', () => {
 					await refresh;
 					updated = Promise.withResolvers<void>();
 				}
+				held.hold();
+				let pending = change === 'list during refresh' ? handle.refresh() : undefined;
+				if (pending) await held.answered;
 				closers.push(listen(store, events, 'first').subscribe(() => {}));
 				await validating.promise;
-				held.hold();
-				const pending = handle.refresh();
+				pending ??= handle.refresh();
 				if (reply === 'late failure') void handle.refresh();
 				await held.answered;
 				live = [after];

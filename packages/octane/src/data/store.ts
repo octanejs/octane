@@ -321,7 +321,7 @@ export interface StoreInternals {
 	/** Show a write another tab sent, without sending it. */
 	follow(operation: Operation): void;
 	operation(id: string): Operation | undefined;
-	/** The store sequence now, to date a write another tab has just announced. */
+	/** Reserve a distinct sequence for each incoming feed frame or peer write before validation. */
 	sequence(): number;
 	operationFor(
 		id: string,
@@ -3322,7 +3322,7 @@ export function createStore(
 			touchEdit(operation);
 		},
 		operation: (id) => operations.find((item) => item.id === id),
-		sequence: () => sequence,
+		sequence: () => ++sequence,
 		operationFor,
 		confirm(operation, reply, output) {
 			confirm(operation, reply, output);
