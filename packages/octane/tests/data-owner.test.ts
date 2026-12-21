@@ -2191,6 +2191,7 @@ describe('octane/data owner and replicas', () => {
 				['edited put', 'updates after failure'],
 				['edited put', 'saved two rows'],
 				['replica', 'failure'],
+				['replica batch', 'success'],
 				['edited rows', 'failure'],
 				['edited rows', 'failed before edit'],
 				['edited put', 'failure'],
@@ -2202,6 +2203,7 @@ describe('octane/data owner and replicas', () => {
 		'keeps a stream update received during refresh when an earlier feed validates last (%s, %s)',
 		async (change, reply) => {
 			const edited = change.startsWith('edited');
+			const replica = change.startsWith('replica');
 			const omitted = reply.startsWith('omitted');
 			const removed = reply === 'removed success';
 			const disputed = reply === 'omitted after success';
@@ -2246,7 +2248,7 @@ describe('octane/data owner and replicas', () => {
 							const first = result.value.title === before.title;
 							// A class instance forces replica validation. Cross the
 							// delivery order of two streams on opposite sides of the port.
-							if (!revalidate && (first ? crossed : change === 'replica')) {
+							if (!revalidate && (first ? crossed : replica)) {
 								revalidate = true;
 								class Row {}
 								return { value: Object.assign(new Row(), result.value) };
@@ -2260,7 +2262,7 @@ describe('octane/data owner and replicas', () => {
 							} else if (reply.endsWith('after success')) {
 								seeded.resolve();
 								await settled.promise;
-							} else if (change === 'replica') {
+							} else if (replica) {
 								release.resolve();
 								await applied.promise;
 							}
@@ -2281,6 +2283,11 @@ describe('octane/data owner and replicas', () => {
 						if (change === 'edited remove') return { remove: Todo, id: value.id };
 					} else if (value.title === before.title) {
 						applied.resolve();
+						if (change === 'replica batch')
+							return [
+								{ read: list, value: [value, { ...value, id: 'x' }] },
+								{ remove: Todo, id: 'x' },
+							];
 						if (compatible) return { read: list, value: [after, before] };
 						if (separate || change === 'put') return { put: Todo, value };
 						if (change === 'remove') return { remove: Todo, id: value.id };
@@ -2293,7 +2300,7 @@ describe('octane/data owner and replicas', () => {
 				},
 			});
 			const initial = holdOneReply(held.transport);
-			const shared = edited || change === 'owner' || change === 'replica';
+			const shared = edited || change === 'owner' || replica;
 			const both = change === 'owner' ? Promise.withResolvers<void>() : null;
 			const pushed = pubSubListener(
 				(topic, deliver) => {

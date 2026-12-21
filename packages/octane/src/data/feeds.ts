@@ -543,7 +543,7 @@ function applyChanges(
 		if (replace.size === 0) return;
 		const edited = rewrite(base, replace);
 		const receipt = (pending?.order ?? entry.failedRefresh)?.fallbackFrame;
-		if (receipt) receipt.edited = true;
+		if (receipt && receivedAt !== receipt.receivedAt) receipt.edited = true;
 		if (pending) {
 			pending.fallback = {
 				value: edited,
