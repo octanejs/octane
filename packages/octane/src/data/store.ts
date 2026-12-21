@@ -1497,8 +1497,22 @@ export function createStore(
 	/** The confirmed value with every outstanding edit applied, in submission order. */
 	function project(entry: Entry, confirmedOnly = false): unknown {
 		if (!entry.read.entities || (operations.length === 0 && records.size === 0)) return entry.base;
+		let selected: EntitySelection[];
+		try {
+			selected = selections(entry.read, entry.base);
+		} catch (error) {
+			// A failed request must still publish its error and clear refreshing.
+			if (
+				!confirmedOnly &&
+				entry.error !== undefined &&
+				!entry.inflight &&
+				entry.snapshot?.refreshing
+			)
+				return entry.snapshot.value;
+			throw error;
+		}
 		const replace = new Map<unknown, unknown>();
-		for (const { entity, source } of selections(entry.read, entry.base)) {
+		for (const { entity, source } of selected) {
 			const list = Array.isArray(source);
 			let items: unknown[] = list ? source : [source];
 			// A copy of a record newer than this read's load, from a view or another read.
@@ -2323,10 +2337,7 @@ export function createStore(
 				refresh &&
 				!rejectedBase &&
 				entry.error !== undefined &&
-				entry.hasBase &&
-				read.entities &&
-				!isView(read) &&
-				(pendingRefresh(entry)?.fallback || records.size || operations.length)
+				pendingRefresh(entry)?.fallback
 			) {
 				// A failed transport has no reply to run the selection checks above.
 				try {

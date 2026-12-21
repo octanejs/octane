@@ -319,6 +319,32 @@ describe('feeds', () => {
 		},
 	);
 
+	it('projects the cached value only once when a refresh fails offline', async () => {
+		let calls: number | undefined;
+		const count = read({
+			name: 'todos.count',
+			output: schema<number>(Number.isInteger),
+			entities() {
+				if (calls !== undefined && ++calls > 1) throw new Error('selected twice');
+				return [];
+			},
+		});
+		const { store } = setup(async (request) =>
+			request.name === todoPages.name
+				? { ok: true, value: [{ id: 'a', title: 'one', done: false }] }
+				: { ok: false, code: 'offline' },
+		);
+		const handle = store.read(count);
+		await store.publish(count, undefined, 1);
+		await store.prefetch(todoPages, undefined);
+		const pending = handle.refresh();
+		calls = 0;
+		await pending;
+		expect(calls).toBe(1);
+		expect(handle.getSnapshot()).toMatchObject({ refreshing: false, error: { code: 'offline' } });
+		await store.dispose();
+	});
+
 	it.each(['older put', 'queued reply', 'queued failure'])(
 		'orders shared rows when selection starts a refresh (%s)',
 		async (mode) => {
