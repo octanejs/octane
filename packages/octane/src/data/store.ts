@@ -1749,6 +1749,7 @@ export function createStore(
 		};
 		if (!isView(entry.read)) {
 			// An edit or a reload usually selects the records the last value did.
+			if (entry.inflight) before ??= priorSelection(entry, pendingRefresh(entry));
 			before ??= entry.hasBase ? selections(entry.read, entry.base) : [];
 			if (!sameRecords(before, selected))
 				relist(entry, selectionKeys(before), selectionKeys(selected));
@@ -2231,8 +2232,6 @@ export function createStore(
 						selected,
 						undefined,
 						requestedAt,
-						undefined,
-						refresh ? priorSelection(entry, pendingRefresh(entry)) : undefined,
 					);
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
@@ -2293,7 +2292,6 @@ export function createStore(
 							undefined,
 							fallback.newer,
 							fallback.newer,
-							priorSelection(entry, pending),
 						);
 						entry.stale = true;
 						entry.error = error;

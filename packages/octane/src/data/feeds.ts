@@ -469,10 +469,21 @@ function applyChanges(
 						!pulledDuring(pending.confirmed) &&
 						(uncertain || (entry.baseSeq !== entry.attempt && !overtaken(entry, pending.confirmed)))
 					) {
+						if (!selected) {
+							// A selector can replace the refresh or supply a newer fallback.
+							const previous = pending.fallback;
+							selected = selections(entry.read, value);
+							if (
+								store.retired ||
+								pendingRefresh(entry) !== pending ||
+								pending.fallback !== previous
+							)
+								continue;
+						}
 						if (uncertain && changes.length > 1) (deferred ??= new Set()).add(entry);
 						pending.fallback = {
 							value,
-							selected: selected ?? selections(entry.read, value),
+							selected,
 							seq: uncertain ? entry.attempt : Math.min(at, entry.attempt - 1),
 							newer: frameOrder(at, frame),
 						};
