@@ -13,8 +13,10 @@ import {
 	pubSubListener,
 	read,
 	receive,
+	serverListener,
 	webSocketListener,
 	write,
+	type FeedChange,
 	type FeedFrame,
 	type FeedRequest,
 	type Listener,
@@ -469,6 +471,303 @@ describe('feeds', () => {
 		connections[1]!.send({ gap: true });
 		await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
 		expect(connections[1]!.signal.aborted).toBe(true);
+	});
+
+	const current = { id: 'a', title: 'Current', done: false };
+	const other = { ...todos, name: 'other', fresh: Infinity };
+
+	/** Hold validation until the test has let the overlapping requests finish. */
+	function buffered(change: (value: TodoItem) => FeedChange | FeedChange[], transport: Transport) {
+		const closed = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const validating = Promise.withResolvers<void>();
+		const applied = Promise.withResolvers<void>();
+		const events = feed({
+			name: todoChanges.name,
+			covers: [],
+			event: {
+				'~standard': {
+					...Todo.one['~standard'],
+					async validate(value: unknown) {
+						validating.resolve();
+						await release.promise;
+						return Todo.one['~standard'].validate(value);
+					},
+				},
+			},
+			changes(value) {
+				applied.resolve();
+				return change(value);
+			},
+		});
+		const store = createDataStore({
+			async transport(...args) {
+				await validating.promise;
+				return transport(...args);
+			},
+			listen: serverListener(async function* () {
+				yield devalue.stringify({ event: { ...current, title: 'Earlier' } });
+				await closed.promise;
+			}),
+		});
+		return {
+			store,
+			start() {
+				stops.push(listen(store, events).subscribe(() => {}));
+			},
+			apply() {
+				release.resolve();
+				return applied.promise;
+			},
+			dispose() {
+				release.resolve();
+				closed.resolve();
+				return store.dispose();
+			},
+		};
+	}
+
+	it.each([
+		'put',
+		'matching put',
+		'remove',
+		'shared put',
+		'shared matching put',
+		'shared remove',
+		'shared list',
+		'failed refresh',
+	])('checks a buffered %s that finishes validation after a list refresh', async (change) => {
+		const matches = change.endsWith('matching put');
+		let offline = false;
+		const pending = Promise.withResolvers<void>();
+		const { store, start, apply, dispose } = buffered(
+			(value) => {
+				if (matches) return { put: Todo, value: { ...current } };
+				if (change === 'shared list') return { read: other, value: [value] };
+				return change.endsWith('remove') ? { remove: Todo, id: value.id } : { put: Todo, value };
+			},
+			async () => {
+				if (!offline) return { ok: true, value: [current] };
+				await pending.promise;
+				return { ok: false, code: 'offline' };
+			},
+		);
+		const list = store.read({ ...todos, fresh: Infinity });
+		try {
+			if (change === 'shared remove') await store.publish(todos, undefined, [current]);
+			if (change === 'shared list') await store.publish(other, undefined, [current]);
+			const refreshing = change === 'shared remove' ? undefined : list.refresh();
+			const page = store.read({ ...todoPages, fresh: Infinity }, undefined);
+			const shared = change.startsWith('shared') ? page.refresh() : undefined;
+			start();
+			await Promise.all([refreshing, shared]);
+			offline = change === 'failed refresh';
+			const retry = offline ? list.refresh() : undefined;
+			await apply();
+			pending.resolve();
+			await retry;
+			if (shared) expect(page.getSnapshot()).toMatchObject({ value: [current], stale: !matches });
+			if (change === 'shared list')
+				expect(store.read(other).getSnapshot()).toMatchObject({ value: [current], stale: true });
+			if (offline) expect(list.getSnapshot().error).toMatchObject({ code: 'offline' });
+			expect(list.getSnapshot()).toMatchObject({ value: [current], stale: !matches });
+		} finally {
+			await dispose();
+		}
+	});
+
+	it.each(['neither', 'first', 'second'])(
+		'rechecks a buffered insert when %s view refreshed later',
+		async (later) => {
+			const { store, start, apply, dispose } = buffered(
+				(value) => ({ put: Todo, value }),
+				async () => ({ ok: true, value: [] }),
+			);
+			try {
+				const first = store.read({ ...todoPages, fresh: Infinity });
+				const second = store.read({ ...todoPages, name: 'second', fresh: Infinity });
+				const refreshing = Promise.all([first.refresh(), second.refresh()]);
+				start();
+				await refreshing;
+				for (const page of [first, second])
+					expect(page.getSnapshot()).toMatchObject({ stale: false });
+				if (later === 'first') await first.refresh();
+				if (later === 'second') await second.refresh();
+				await apply();
+				expect(first.getSnapshot()).toMatchObject({ value: [], stale: later !== 'first' });
+				expect(second.getSnapshot()).toMatchObject({ value: [], stale: later !== 'second' });
+			} finally {
+				await dispose();
+			}
+		},
+	);
+
+	it.each([
+		'remove',
+		'list then remove',
+		'failed list then remove',
+		'fallback',
+		'retry',
+		'newer refresh',
+	])('rechecks a buffered %s with a concurrent request', async (change) => {
+		const pending = Promise.withResolvers<void>();
+		let requests = 0;
+		const removal = change.endsWith('remove');
+		const late = change === 'failed list then remove';
+		const { store, start, apply, dispose } = buffered(
+			(value) => {
+				if (!removal) return { read: other, value: [value] };
+				const remove = { remove: Todo, id: value.id };
+				return change === 'remove' ? remove : [{ read: other, value: [current] }, remove];
+			},
+			async ({ name }) => {
+				if (name === other.name) {
+					if (++requests > 1) return { ok: true, value: [] };
+					await pending.promise;
+					if (!removal || late) return { ok: false, code: 'offline' };
+				}
+				return { ok: true, value: [current] };
+			},
+		);
+		try {
+			const page = store.read({ ...todoPages, fresh: Infinity });
+			const list = store.read(other);
+			const refreshed = page.refresh();
+			let slow = late ? undefined : list.refresh();
+			start();
+			await refreshed;
+			slow ??= list.refresh();
+			await apply();
+			let retry: Promise<void> | undefined;
+			if (change === 'retry') {
+				const stop = page.subscribe(() => {
+					if (!page.getSnapshot().stale) return;
+					stop();
+					retry = list.refresh();
+				});
+				stops.push(stop);
+			}
+			if (change === 'newer refresh') await page.refresh();
+			pending.resolve();
+			await slow;
+			await retry;
+			if (change !== 'retry')
+				expect(page.getSnapshot()).toMatchObject({
+					value: [current],
+					stale: change !== 'newer refresh',
+				});
+			if (removal || change === 'retry')
+				expect(list.getSnapshot()).toMatchObject({ value: [], stale: late });
+			else {
+				expect(list.getSnapshot()).toMatchObject({ value: [current], stale: true });
+				expect(list.getSnapshot().error).toMatchObject({ code: 'offline' });
+			}
+		} finally {
+			pending.resolve();
+			await dispose();
+		}
+	});
+
+	it.each(['remove', 'put'])(
+		'rechecks a buffered %s only when a lower page shifts',
+		async (change) => {
+			const server = createServer();
+			server.rows.splice(
+				0,
+				1,
+				current,
+				...Array.from({ length: 30 }, (_, i) => ({
+					...current,
+					id: String(i),
+					title: 'Todo ' + i,
+				})),
+			);
+			const { store, start, apply, dispose } = buffered(
+				(value) => (change === 'remove' ? { remove: Todo, id: value.id } : { put: Todo, value }),
+				server.transport,
+			);
+			try {
+				const pages = { ...todoPages, fresh: Infinity };
+				const first = store.read(pages, { offset: 0, limit: 1 });
+				const next = store.read(pages, { offset: 25, limit: 1 });
+				const loaded = Promise.all([first.refresh(), next.refresh()]);
+				start();
+				await loaded;
+				expect(next.getSnapshot()).toMatchObject({ stale: false });
+				await apply();
+				expect(next.getSnapshot()).toMatchObject({ stale: change === 'remove' });
+			} finally {
+				await dispose();
+			}
+		},
+	);
+
+	it('keeps a matching shared row when an older list first selects it', async () => {
+		const pending = Promise.withResolvers<void>();
+		let requests = 0;
+		const { store, start, apply, dispose } = buffered(
+			() => ({ read: other, value: [current] }),
+			async ({ name }) => {
+				if (name === todos.name && ++requests === 1) {
+					await pending.promise;
+					return { ok: true, value: [{ ...current, title: 'Earlier' }] };
+				}
+				return { ok: true, value: [current] };
+			},
+		);
+		try {
+			store.read(other);
+			const page = store.read({ ...todoPages, fresh: Infinity });
+			const items = read({
+				name: todos.name,
+				output: todos.output,
+				entities: (rows) => (rows.length ? Todo.from(rows) : []),
+				fresh: Infinity,
+			});
+			await store.publish(items, undefined, []);
+			const list = store.read(items);
+			const refreshed = page.refresh();
+			const slow = list.refresh();
+			start();
+			await refreshed;
+			await apply();
+			pending.resolve();
+			await slow;
+			for (const handle of [page, list])
+				expect(handle.getSnapshot()).toMatchObject({ value: [current], stale: false });
+		} finally {
+			pending.resolve();
+			await dispose();
+		}
+	});
+
+	it('rechecks a buffered edit without cancelling a later refresh', async () => {
+		const pending = Promise.withResolvers<void>();
+		const newer = { ...current, title: 'Newer' };
+		let requests = 0;
+		const { store, start, apply, dispose } = buffered(
+			(value) => ({ put: Todo, value }),
+			async () => {
+				if (++requests === 1) return { ok: true, value: [current] };
+				if (requests > 2) return { ok: false, code: 'offline' };
+				await pending.promise;
+				return { ok: true, value: [newer] };
+			},
+		);
+		try {
+			const page = store.read({ ...todoPages, fresh: Infinity });
+			const first = page.refresh();
+			start();
+			await first;
+			const second = page.refresh();
+			await apply();
+			pending.resolve();
+			await second;
+			expect(page.getSnapshot()).toMatchObject({ value: [newer], stale: false });
+		} finally {
+			pending.resolve();
+			await dispose();
+		}
 	});
 
 	it('ignores a frame whose validation finishes after its connection was replaced', async () => {

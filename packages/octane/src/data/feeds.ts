@@ -300,9 +300,31 @@ function predatesRefresh(
 	if (through !== null) return through < order.id;
 }
 
+function overlaps(
+	receivedAt: number,
+	frame: FrameOrder | undefined,
+	order: Entry['refresh'] | undefined,
+): boolean {
+	// Owner validation can delay delivery. On a clock tie, rely on the
+	// owner request ID and the order observed by the replica.
+	const through = frame ? frame.through : Infinity;
+	return (
+		!!order &&
+		(receivedAt < order.finish ||
+			(through !== null && order.id !== Infinity && through < order.id) ||
+			(frame?.at !== undefined && order.finishedAt !== undefined && frame.at < order.finishedAt))
+	);
+}
+
 // A failed load may apply this frame later. Capture only its ordering metadata.
-function frameOrder(receivedAt: number, frame?: FrameOrder) {
-	return (entry: Entry) => predatesRefresh(receivedAt, frame, entry) ?? true;
+function frameOrder(receivedAt: number, frame?: FrameOrder, pulled = false) {
+	return (entry: Entry, _key?: string, dispute?: (entry: Entry, receivedAt: number) => void) => {
+		const order = confirmedRefresh(entry);
+		if (predatesRefresh(receivedAt, frame, entry, order) ?? true) return true;
+		if (!pulled || !overlaps(receivedAt, frame, order)) return false;
+		dispute?.(entry, receivedAt);
+		return true;
+	};
 }
 
 function applyChanges(
@@ -327,6 +349,7 @@ function applyChanges(
 		record,
 		rebase,
 		finish,
+		sequence,
 	} = internals.get(store)!;
 	const reload = new Set<Entry>();
 	const changed: Entry[] = [];
@@ -339,15 +362,7 @@ function applyChanges(
 	}
 
 	function pulledDuring(order: Entry['refresh'] | undefined): boolean {
-		// Owner validation can delay delivery. On a clock tie, rely on the
-		// owner request ID and the order observed by the replica.
-		return (
-			pulled &&
-			!!order &&
-			(receivedAt < order.finish ||
-				(through !== null && order.id !== Infinity && through < order.id) ||
-				(frame?.at !== undefined && order.finishedAt !== undefined && frame.at < order.finishedAt))
-		);
+		return pulled && overlaps(receivedAt, frame, order);
 	}
 
 	function earlier(saved: ReturnType<typeof fallbackFrame> | undefined): boolean {
@@ -394,8 +409,22 @@ function applyChanges(
 			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
 		);
 	}
-	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
+	const newer = (
+		entry: Entry,
+		key?: string,
+		dispute?: (entry: Entry, receivedAt: number) => void,
+	) => {
+		const order = confirmedRefresh(entry);
+		if (overtaken(entry, order, key)) return true;
+		// A buffered record edit can outlast a refresh of any list or view
+		// sharing the row. Recheck it before replacing that confirmed copy.
+		if (!pulledDuring(order)) return false;
+		dispute?.(entry, receivedAt);
+		return true;
+	};
 	let arrival: ((entry: Entry) => boolean) | undefined;
+	// Share one ordering predicate to identify values saved by this frame.
+	let fallbackOrder: ReturnType<typeof frameOrder> | undefined;
 	for (const change of changes) {
 		if ('invalidates' in change) {
 			tags.push(...change.invalidates);
@@ -439,7 +468,7 @@ function applyChanges(
 							value,
 							selected: selections(entry.read, value),
 							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
-							newer: frameOrder(receivedAt, frame),
+							newer: (fallbackOrder ??= frameOrder(receivedAt, frame, pulled)),
 						};
 						pending.order.fallbackFrame = fallbackFrame();
 					}
@@ -469,6 +498,7 @@ function applyChanges(
 			}
 			continue;
 		}
+		let disputed = false;
 		const value = 'put' in change ? change.value : null;
 		const entity = 'put' in change ? change.put : change.remove;
 		const id = 'put' in change ? entity.id(change.value) : change.id;
@@ -478,11 +508,16 @@ function applyChanges(
 			// A refresh may still return an empty join after this frame enters the table.
 			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 			// Editing another holder would publish the rejected record back into the table.
-			if (!record(entity, id, value, reload, newer, arrival)) continue;
+			const result = record(entity, id, value, reload, newer, arrival);
+			if (!result) continue;
+			disputed = result === 'disputed';
 		}
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {
-			if (!entry.read.entities) continue;
+			// A later publication supersedes a disputed edit, but one
+			// already validating when the frame arrived can still undo it.
+			if (!entry.read.entities || (disputed && !entry.abort && entry.attempt > receivedAt))
+				continue;
 			const pending = pendingRefresh(entry);
 			if (
 				entry.hasBase &&
@@ -495,25 +530,30 @@ function applyChanges(
 			// Later edits belong to the saved value if the refresh fails.
 			if (
 				pending &&
+				(!disputed || (pending.fallback && pending.fallback.newer === fallbackOrder)) &&
 				(pending.fallback || (older && entry.hasBase)) &&
 				entry.baseSeq !== entry.attempt &&
+				!pulledDuring(pending.confirmed) &&
 				!overtaken(entry, pending.confirmed)
 			)
 				edit(entry, entity, id, value, pending);
 		}
+		if (disputed) continue;
 		for (const entry of held)
 			if (!entry.inflight && !overtaken(entry)) edit(entry, entity, id, value);
 	}
 	// The live request checks deferred values. Edits and tags from the same
 	// frame must not cancel that request or its recheck.
 	if (deferred) for (const entry of deferred) reload.delete(entry);
+	// Tag invalidation can notify subscribers that publish a newer value.
+	const checking = pulled && reload.size ? sequence() : undefined;
 	if (tags.length > 0) invalidate(tags, after, through ?? 0, deferred);
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
 	if (names.size > 0) {
 		invalidateSeeds(names);
 		persisted?.invalidated([...names], after);
 	}
-	finish(reload, changed, names, after);
+	finish(reload, changed, names, after, pulled ? receivedAt : undefined, checking);
 
 	/** Put or remove the record in a read the server ordered, which views do not cover. */
 	function edit(
@@ -525,11 +565,21 @@ function applyChanges(
 	): void {
 		const saved = pending?.fallback;
 		const base = saved ? saved.value : entry.base;
+		const check = !pending && pulledDuring(confirmedRefresh(entry));
 		const replace = new Map<unknown, unknown>();
 		for (const { entity: selected, source } of saved?.selected ?? selections(entry.read, base)) {
 			if (selected.name !== entity.name) continue;
+			const at = Array.isArray(source)
+				? source.findIndex((item) => entity.id(item) === id)
+				: entity.id(source) === id
+					? 0
+					: -1;
+			if (at < 0) continue;
+			if (check) {
+				if (!sameWireValue(Array.isArray(source) ? source[at] : source, value)) reload.add(entry);
+				continue;
+			}
 			if (!Array.isArray(source)) {
-				if (entity.id(source) !== id) continue;
 				// A single selected record has no shape for "absent", so the read reloads.
 				if (value === null) {
 					if (!pending) reload.add(entry);
@@ -538,8 +588,6 @@ function applyChanges(
 				replace.set(source, value);
 				continue;
 			}
-			const at = source.findIndex((item) => entity.id(item) === id);
-			if (at < 0) continue;
 			const next = source.slice();
 			if (value === null) next.splice(at, 1);
 			else next[at] = value;
@@ -559,7 +607,7 @@ function applyChanges(
 					saved?.keys ??
 					(value === null && saved ? new Set(selectionKeys(saved.selected)) : undefined),
 				seq: saved?.seq ?? entry.baseSeq,
-				newer: saved?.newer ?? frameOrder(receivedAt, frame),
+				newer: saved?.newer ?? frameOrder(receivedAt, frame, pulled),
 			};
 			return;
 		}

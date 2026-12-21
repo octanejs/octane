@@ -465,6 +465,9 @@ dependency that shows every edit at once is not built in.
   event supersedes it. If the event finishes validation after a publication
   takes over or after the refresh finishes, a disagreement marks the value
   stale and fetching subscribers reload it.
+  A buffered record edit pulled during a refresh that finishes validation
+  after the reply also marks the affected read stale instead of overwriting
+  its confirmed record.
   The stream does not report when it queued a frame. The store treats a
   frame first pulled after the refresh finishes as a later event. If the owner
   and replica clocks tie and the request ID cannot establish order, the replica
