@@ -1935,11 +1935,17 @@ export function createStore(
 							else if (!keys.has(related)) {
 								// Like a refresh, a recheck can confirm that a disputed
 								// join is empty without deleting other windows' copies.
-								const disputed =
+								const previous = entry.span?.asked.get(related);
+								const held =
 									entry.abort &&
-									entry.span?.asked.has(related) &&
-									records.get(entity.name)?.get(row[key])?.protectedThrough;
-								keys.set(related, !refreshing && !(disputed && disputed.seq >= entry.baseSeq));
+									previous !== undefined &&
+									records.get(entity.name)?.get(String(row[key]));
+								const disputed =
+									held &&
+									held.protectedThrough &&
+									(held.protectedThrough.seq >= entry.baseSeq ||
+										(!previous && held.seq <= entry.baseSeq));
+								keys.set(related, !refreshing && !disputed);
 							}
 						}
 						if (row[name] !== undefined) put(entity, row[name]);
