@@ -274,7 +274,7 @@ export interface StoreInternals {
 		deferred?: Set<Entry>,
 	): void;
 	/** Tags changed before the seeds and saved values that may hold them were adopted. */
-	invalidateSeeds(tags: Iterable<string>): void;
+	invalidateSeeds(tags: Iterable<string>, recordsChanged?: boolean): void;
 	discardSeed(key: string): void;
 	dateInvalidations(seq: number, at: number | undefined, oldest: number): boolean;
 	beforeInvalidation(tag: string, at: number): boolean;
@@ -562,6 +562,7 @@ const RETIRED_FORM: FormHandle<any, never> = {
 
 /** How many removals a store remembers, for values read before them that are still to arrive. */
 const REMOVALS = 1024;
+const MAX_SEED_CONFLICTS = 512;
 
 /** A server-side cap also applies; this bounds what one write asks for. */
 const MAX_REFRESH = 8;
@@ -1678,6 +1679,9 @@ export function createStore(
 		order?: number | ((entry: Entry) => boolean),
 		frame?: (entry: Entry) => boolean,
 	): boolean {
+		// Sharing rows can notify a reader that opens another seed.
+		if (startedSeq > 0 && seeds.size > 0)
+			for (const { entity } of selected) conflictSeed(entity.name);
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
 		const refresh = entry.refresh;
@@ -1808,8 +1812,6 @@ export function createStore(
 		entry.base = value;
 		entry.hasBase = true;
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
-		if (startedSeq > 0 && seeds.size > 0)
-			for (const name of entry.names) (seedConflicts ??= new Map()).set(name, 'all');
 		entry.fetchedAt = hostDateNow() - age;
 		entry.requestedAt = undefined;
 		entry.peerSince = 0;
@@ -1834,11 +1836,21 @@ export function createStore(
 		return refreshing ? retry || omitted : kept;
 	}
 
-	function invalidateSeeds(tags: Iterable<string>): void {
+	function invalidateSeeds(tags: Iterable<string>, recordsChanged = false): void {
 		for (const invalidated of restoring) for (const tag of tags) invalidated.add(tag);
 		if (seeds.size === 0) return;
 		staleSeedTags ??= new Set();
-		for (const tag of tags) staleSeedTags.add(tag);
+		for (const tag of tags) {
+			staleSeedTags.add(tag);
+			if (recordsChanged) conflictSeed(tag);
+		}
+	}
+
+	// One seed can stay unopened for the entire session. At the limit, reload any seeded records.
+	function conflictSeed(name: string, removal = false): void {
+		const conflicts = (seedConflicts ??= new Map());
+		if (conflicts.size < MAX_SEED_CONFLICTS && (!removal || !conflicts.has(name)))
+			conflicts.set(name, removal ? 'removal' : 'all');
 	}
 
 	function discardSeed(key: string): void {
@@ -1899,12 +1911,12 @@ export function createStore(
 			const conflict = conflicts?.get(name);
 			// Only a window starting at the top can safely replay a complete removal history.
 			return (
-				touched.has(name) ||
+				conflicts?.size === MAX_SEED_CONFLICTS ||
 				conflict === 'all' ||
 				(conflict === 'removal' && (bounds?.start !== 0 || removed.size >= REMOVALS))
 			);
 		});
-		if (changed || entry.tags.some((tag) => conflicts?.has(tag))) {
+		if (changed) {
 			// A saved copy could be just as old. Wait for the ordinary live load.
 			entry.storage = 'checked';
 			return;
@@ -2731,13 +2743,8 @@ export function createStore(
 		const own = tagsFor(write.invalidates, operation.input);
 		const tags = writeTags(write, own);
 		if (seeds.size > 0) {
-			for (const tag of own) (seedConflicts ??= new Map()).set(tag, 'all');
-			if (effect) {
-				const { name } = effect.entity;
-				const removal = local && effect.kind === 'remove';
-				if (!removal || !seedConflicts?.has(name))
-					(seedConflicts ??= new Map()).set(name, removal ? 'removal' : 'all');
-			}
+			for (const tag of own) conflictSeed(tag);
+			if (effect) conflictSeed(effect.entity.name, local && effect.kind === 'remove');
 		}
 		// Saved values no entry holds now are marked too, for the session that restores them.
 		persisted?.invalidated(tags, reply && requestTimes.get(reply));

@@ -474,12 +474,11 @@ function applyChanges(
 	// The live request checks deferred values. Edits and tags from the same
 	// frame must not cancel that request or its recheck.
 	if (deferred) for (const entry of deferred) reload.delete(entry);
+	// A tag invalidation or reload can notify a subscriber that opens a seeded read.
+	if (names.size > 0) invalidateSeeds(names, true);
 	if (tags.length > 0) invalidate(tags, after, through ?? 0, deferred);
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
-	if (names.size > 0) {
-		invalidateSeeds(names);
-		persisted?.invalidated([...names], after);
-	}
+	if (names.size > 0) persisted?.invalidated([...names], after);
 	finish(reload, changed, names, after);
 
 	/** Put or remove the record in a read the server ordered, which views do not cover. */

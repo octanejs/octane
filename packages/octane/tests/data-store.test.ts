@@ -856,6 +856,23 @@ describe('octane/data server render and hydration', () => {
 		await rendering.retire();
 	});
 
+	it('keeps a removal out of the seeded page a detail subscriber opens during notification', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(todoPages, undefined);
+		await rendering.prefetch(firstTodo, undefined);
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		const detail = client.read({ ...firstTodo, fresh: Infinity });
+		const stop = detail.subscribe(() => client.read(todoPages), { fetch: false });
+
+		server.rows.length = 0;
+		receive(client, [{ remove: Todo, id: 'a' }, { invalidates: ['todo'] }]);
+		expect(client.read(todoPages).getSnapshot().value ?? []).toEqual([]);
+		stop();
+		await client.retire();
+		await rendering.retire();
+	});
+
 	it('does not restore a removed row from an unopened seeded list', async () => {
 		const server = createServer();
 		const client = createDataStore({
