@@ -10,6 +10,7 @@ import {
 	createDataStore,
 	createReplica,
 	entity,
+	feed,
 	memoryStorage,
 	pages,
 	read,
@@ -405,6 +406,180 @@ describe('octane/data reads that cancel', () => {
 		stopLast();
 		expect(last.signal.aborted).toBe(true);
 	});
+
+	it.each(['invalidate', 'publish', 'forget', 'receive'] as const)(
+		'honors a change from the first prefetch notification (%s)',
+		async (action) => {
+			const input = { q: 'fern' };
+			const transport = vi.fn<Transport>(async () => ({ ok: true, value: shelf(['Loaded']) }));
+			const store = createDataStore({ transport });
+			await store.publish(search, input, shelf(['Old']));
+			const found = store.read(search, input);
+			let changed = false;
+			const stop = found.subscribe(
+				() => {
+					if (changed || !found.getSnapshot().refreshing) return;
+					changed = true;
+					if (action === 'receive')
+						receive(store, [{ read: search, input, value: shelf(['New']) }]);
+					else if (action === 'publish') void store.publish(search, input, shelf(['New']));
+					else {
+						if (action === 'forget') void store.forget(search, input);
+						store.invalidate(['catalog']);
+					}
+					if (action === 'receive' || action === 'forget') found.subscribe(() => {})();
+				},
+				{ fetch: false },
+			);
+
+			await store.prefetch(search, input);
+			expect(changed).toBe(true);
+			if (action === 'forget') expect(found.getSnapshot().status).toBe('pending');
+			else expect(titles(found)).toEqual([action === 'invalidate' ? 'Loaded' : 'New']);
+			expect(transport).toHaveBeenCalledTimes(action === 'invalidate' ? 1 : 0);
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each(['receive', 'forget'] as const)(
+		'ends both prefetches before a new request starts in the same notification (%s)',
+		async (action) => {
+			const input = { q: 'fern' };
+			const position = Promise.withResolvers<DataReply>();
+			const reply = Promise.withResolvers<DataReply>();
+			const events = feed({ name: 'events', event: search.output, changes: () => [], covers: [] });
+			const store = createDataStore({
+				feeds: [events],
+				transport: ({ kind }) => (kind === 'position' ? position.promise : reply.promise),
+			});
+			await store.publish(search, input, shelf(['Old']));
+			const found = store.read(search, input);
+			let joined: Promise<void> | undefined;
+			let later: Promise<void> | undefined;
+			const stop = found.subscribe(
+				() => {
+					if (joined || !found.getSnapshot().refreshing) return;
+					joined = store.prefetch(search, input);
+					if (action === 'forget') void store.forget(search, input);
+					else receive(store, [{ read: search, input, value: shelf(['New']) }]);
+					later = store.prefetch(search, input);
+				},
+				{ fetch: false },
+			);
+
+			const original = store.prefetch(search, input);
+			await Promise.all([original, joined]);
+			expect(titles(found)).toEqual(action === 'forget' ? undefined : ['New']);
+			position.resolve({ ok: true, value: 'cursor' });
+			reply.resolve({ ok: true, value: shelf(['Later']) });
+			await later;
+			expect(titles(found)).toEqual(['Later']);
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it('does not refresh a paused reader in a write from the first prefetch notification', async () => {
+		const input = { q: 'fern' };
+		const change = write({ name: 'change', input: query, invalidates: ['catalog'] });
+		const held = Promise.withResolvers<DataReply>();
+		let reads = 0;
+		const store = createDataStore({
+			transport: async (request) => {
+				if (request.kind === 'write') {
+					const refreshed = (request.refresh ?? []).map((row) => ({
+						...row,
+						value: shelf(['Written']),
+					}));
+					return { ok: true, value: null, refreshed };
+				}
+				if (++reads === 1) return held.promise;
+				return { ok: true, value: shelf(['Fresh']) };
+			},
+		});
+		await store.publish(search, input, shelf(['Old']));
+		const found = store.read(search, input);
+		let writing: Promise<unknown> | undefined;
+		const stop = found.subscribe(
+			() => {
+				if (found.getSnapshot().refreshing) writing ??= store.write(change, input);
+			},
+			{ fetch: false },
+		);
+		const waiting = store.prefetch(search, input);
+		await writing;
+		await waiting;
+		expect(titles(found)).toEqual(['Fresh']);
+		held.resolve({ ok: true, value: shelf(['Old']) });
+		stop();
+		await store.dispose();
+	});
+
+	it('preserves the first prefetch notification error if cancellation also throws', async () => {
+		const input = { q: 'fern' };
+		const store = createDataStore({ transport: catalog().transport });
+		await store.publish(search, input, shelf(['Old']));
+		const found = store.read(search, input);
+		const stop = found.subscribe(
+			() => {
+				throw new Error(found.getSnapshot().refreshing ? 'original' : 'rollback');
+			},
+			{ fetch: false },
+		);
+		expect(() => store.prefetch(search, input)).toThrow('original');
+		stop();
+		await store.dispose();
+	});
+
+	it('accepts a full feed value from the first prefetch notification before positions arrive', async () => {
+		const input = { q: 'fern' };
+		const position = Promise.withResolvers<DataReply>();
+		const events = feed({ name: 'events', event: search.output, changes: () => [], covers: [] });
+		const store = createDataStore({ transport: () => position.promise, feeds: [events] });
+		await store.publish(search, input, shelf(['Old']));
+		const found = store.read(search, input);
+		const stop = found.subscribe(
+			() => {
+				if (found.getSnapshot().refreshing)
+					receive(store, [{ read: search, input, value: shelf(['Received']) }]);
+			},
+			{ fetch: false },
+		);
+
+		await store.prefetch(search, input);
+		expect(titles(found)).toEqual(['Received']);
+		position.resolve({ ok: true, value: 'cursor' });
+		stop();
+		await store.dispose();
+	});
+
+	it.each([false, true])(
+		'cancels after the first prefetch notification throws unless another caller joined (%s)',
+		async (join) => {
+			const server = catalog();
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(search, input);
+			let joined: Promise<void> | undefined;
+			const stop = found.subscribe(() => {
+				if (!found.getSnapshot().refreshing) return;
+				if (join) joined = store.prefetch(search, input);
+				stop();
+				throw new Error('observer');
+			});
+			(await server.call(0)).finish(shelf(['Old']));
+			await loaded(found);
+			expect(() => store.prefetch(search, input)).toThrow('observer');
+			if (join) {
+				(await server.call(1)).finish(shelf(['Fresh']));
+				await joined;
+			} else await quiet();
+			expect(titles(found)).toEqual([join ? 'Fresh' : 'Old']);
+			expect(server.calls).toHaveLength(join ? 2 : 1);
+			await store.dispose();
+		},
+	);
 
 	it.each([true, false])(
 		'waits for the latest retry after repeated invalidation (observed: %s)',

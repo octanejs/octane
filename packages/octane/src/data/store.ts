@@ -497,7 +497,7 @@ export interface Entry {
 	/** The newest provisional value of the load in flight. */
 	preview: { readonly value: unknown } | null;
 	/** The load a `prefetch` waits on, which a read that cancels then leaves running. */
-	wanted: Promise<void> | null;
+	wanted: Promise<void> | 'starting' | null;
 	snapshot: ReadSnapshot<any> | null;
 	/** A view entry's span; null for a read and for a view with no value. */
 	span: Span | null;
@@ -1951,6 +1951,7 @@ export function createStore(
 			entry.read.cancel &&
 			!hasDemand(entry) &&
 			waiting !== null &&
+			entry.wanted !== 'starting' &&
 			entry.wanted !== waiting &&
 			!suspended.has(waiting) &&
 			!(typeof entry.storage === 'object' && suspended.has(entry.storage)) &&
@@ -2106,9 +2107,31 @@ export function createStore(
 		// as a seed a hydrating route prefetches, is not reloaded for its age.
 		const current = entry.hasBase && !entry.stale && !(entry.served && isStale(entry));
 		if (current) return Promise.resolve();
-		const started = load(entry);
-		// A subscriber can replace the request as it starts.
-		const work = entry.inflight ?? started;
+		// A subscriber can invalidate synchronously. Keep demand until we can pin the
+		// resulting load, but don't leave a caller behind if notification throws.
+		const before = sequence;
+		entry.wanted = 'starting';
+		try {
+			load(entry);
+		} catch (error) {
+			if (entry.wanted === 'starting') {
+				entry.wanted = null;
+				try {
+					release(entry);
+				} catch {
+					// A second notification during cancellation must not mask the first error.
+				}
+			}
+			throw error;
+		}
+		// A nested prefetch can change wanted. A confirmed value or forget ends
+		// this caller's wait even if another request has since started.
+		if (entry.baseSeq > before || entry.forgetSeq > before) return Promise.resolve();
+		const work = entry.inflight ?? entry.startup?.promise;
+		if (!work) {
+			entry.wanted = null;
+			return Promise.resolve();
+		}
 		// A saved value can wake a suspended reader without waiting for a live replacement.
 		if (firstValue && (!entry.abort || typeof entry.storage === 'object')) {
 			entry.wanted = work;
@@ -2483,7 +2506,8 @@ export function createStore(
 				touch(entry);
 				return next;
 			}
-			if (hasDemand(entry)) return void load(entry, 'subscribe', after);
+			if (hasDemand(entry) || entry.wanted === 'starting')
+				return void load(entry, 'subscribe', after);
 			// A paused reader can take a peer's reload started before this tab heard the change.
 			entry.reloadAfter = Number.isFinite(after) ? after : undefined;
 			restoreCached(entry);
@@ -3271,6 +3295,8 @@ export function createStore(
 			discardSeed(key);
 			const entry = entries.get(key);
 			if (entry) {
+				pendingPrefetch(entry)?.replace();
+				entry.wanted = null;
 				entry.forgetSeq = supersede(entry);
 				entry.peerSince = hostDateNow() + 1;
 				entry.storage = 'checked';
@@ -3369,6 +3395,7 @@ export function createStore(
 			} else {
 				const previous = pendingRefresh(entry);
 				const waiting = pendingPrefetch(entry);
+				entry.wanted = null;
 				const abort = detach(entry);
 				// As old as another tab's request, which only the clock orders here.
 				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
