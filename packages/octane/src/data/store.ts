@@ -1325,7 +1325,7 @@ export function createStore(
 		// from earlier requests only if their replies actually select it.
 		// Only a record edit fences peer replies. A whole-list frame can
 		// finish validation after a newer peer request has already started.
-		if (previous && (inflight.size || (!adopting && disputedAt.at))) {
+		if (previous && (inflight.size || operations.length || (!adopting && disputedAt.at))) {
 			const prior = previous.protectedThrough;
 			if (!prior || prior.seq < disputedAt.seq)
 				previous.protectedThrough = adopting
@@ -1873,6 +1873,9 @@ export function createStore(
 			const change = held?.change ?? removed.get(key);
 			const laterCopy =
 				(held && (protectedRow(held) || (refreshing && held.seq > startedSeq))) ||
+				// Refreshed lists arrive with the write reply but are as old as
+				// the write. A recheck may have confirmed this row in between.
+				(!reload && held?.protectedThrough && older?.(held.protectedThrough, key)) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			if (laterCopy && reload && typeof order === 'function')
 				recheck(entity, id, record, reload, order, (adopting ??= { entry, copies: new Map() }));

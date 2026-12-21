@@ -765,78 +765,86 @@ describe('feeds', () => {
 		}
 	});
 
-	it.each(['write reply', 'write reply after recheck', 'failed refresh fallback'])(
-		'keeps the confirmed row when a buffered put precedes an older %s',
-		async (mode) => {
-			const earlier = { ...current, title: 'Old list' };
-			const conflict = mode === 'write reply after recheck';
-			let confirmed = current;
-			const pending = Promise.withResolvers<void>();
-			const { listener, connections } = scripted();
-			const { store, start, apply, dispose, sent } = buffered(
-				(value) => ({ put: Todo, value: conflict ? value : current }),
-				async ({ kind, name }) => {
-					if (name === todoPages.name) return { ok: true, value: [confirmed] };
-					await pending.promise;
-					if (kind !== 'write') return { ok: false, code: 'offline' };
-					return {
-						ok: true,
-						value: undefined,
-						refreshed: [{ name: items.name, input: undefined, value: [earlier] }],
-					};
-				},
-				false,
-				listener,
-			);
-			const page = store.read({ ...todoPages, fresh: Infinity });
-			const list = store.read(items);
-			try {
-				const first = page.refresh();
-				await sent;
-				let slow: Promise<unknown> | undefined;
-				if (mode !== 'failed refresh fallback') {
-					await store.publish(items, undefined, []);
-					stops.push(list.subscribe(() => {}));
-					const update = write({ name: 'update', input: addTodo.input, invalidates: ['filter'] });
-					slow = store.write(update, { title: 'New' });
-				} else {
-					const saved = feed({
-						name: 'saved',
-						covers: [],
-						event: Todo.one,
-						changes: (value) => ({ read: items, value: [value] }),
-					});
-					const feedHandle = listen(store, saved);
-					stops.push(
-						feedHandle.subscribe(() => {
-							if (feedHandle.getSnapshot().status === 'live') slow = list.refresh();
-						}),
-					);
-					connections[0]!.send({ event: earlier });
-					await settle();
-				}
-				start();
-				await first;
-				if (conflict) {
-					confirmed = { ...current, title: 'Rechecked' };
-					stops.push(page.subscribe(() => {}));
-				}
-				await apply();
-				if (conflict)
-					await vi.waitFor(() =>
-						expect(page.getSnapshot()).toMatchObject({ value: [confirmed], stale: false }),
-					);
-				pending.resolve();
-				await slow;
+	it.each([
+		'write reply',
+		'write reply after put recheck',
+		'write reply after removal recheck',
+		'write reply after list recheck',
+		'failed refresh fallback',
+	])('keeps the confirmed row when a buffered change precedes an older %s', async (mode) => {
+		const earlier = { ...current, title: 'Old list' };
+		const conflict = mode.endsWith('recheck');
+		let confirmed = current;
+		const pending = Promise.withResolvers<void>();
+		const { listener, connections } = scripted();
+		const { store, start, apply, dispose, sent } = buffered(
+			(value) => {
+				if (mode === 'write reply after removal recheck') return { remove: Todo, id: value.id };
+				if (mode === 'write reply after list recheck') return { read: other, value: [value] };
+				return { put: Todo, value: conflict ? value : current };
+			},
+			async ({ kind, name }) => {
+				if (name === todoPages.name) return { ok: true, value: [confirmed] };
+				await pending.promise;
+				if (kind !== 'write') return { ok: false, code: 'offline' };
+				return {
+					ok: true,
+					value: undefined,
+					refreshed: [{ name: items.name, input: undefined, value: [earlier] }],
+				};
+			},
+			false,
+			listener,
+		);
+		const page = store.read({ ...todoPages, fresh: Infinity });
+		const list = store.read(items);
+		try {
+			if (mode === 'write reply after list recheck') store.read(other);
+			const first = page.refresh();
+			await sent;
+			let slow: Promise<unknown> | undefined;
+			if (mode !== 'failed refresh fallback') {
+				await store.publish(items, undefined, []);
+				stops.push(list.subscribe(() => {}));
+				const update = write({ name: 'update', input: addTodo.input, invalidates: ['filter'] });
+				slow = store.write(update, { title: 'New' });
+			} else {
+				const saved = feed({
+					name: 'saved',
+					covers: [],
+					event: Todo.one,
+					changes: (value) => ({ read: items, value: [value] }),
+				});
+				const feedHandle = listen(store, saved);
+				stops.push(
+					feedHandle.subscribe(() => {
+						if (feedHandle.getSnapshot().status === 'live') slow = list.refresh();
+					}),
+				);
+				connections[0]!.send({ event: earlier });
 				await settle();
-				expect(page.getSnapshot()).toMatchObject({ value: [confirmed], stale: false });
-				expect(list.getSnapshot().value).toEqual([confirmed]);
-			} finally {
-				pending.resolve();
-				await dispose();
 			}
-		},
-	);
+			start();
+			await first;
+			if (conflict) {
+				confirmed = { ...current, title: 'Rechecked' };
+				stops.push(page.subscribe(() => {}));
+			}
+			await apply();
+			if (conflict)
+				await vi.waitFor(() =>
+					expect(page.getSnapshot()).toMatchObject({ value: [confirmed], stale: false }),
+				);
+			pending.resolve();
+			await slow;
+			await settle();
+			expect(page.getSnapshot()).toMatchObject({ value: [confirmed], stale: false });
+			expect(list.getSnapshot().value).toEqual([confirmed]);
+		} finally {
+			pending.resolve();
+			await dispose();
+		}
+	});
 
 	it.each(['local put', 'owner put', 'owner remove', 'owner matching put'])(
 		'rechecks a buffered %s without cancelling a later refresh',
