@@ -5413,17 +5413,23 @@ describe('octane/data owner and replicas', () => {
 		]);
 		const server = createServer();
 		const request = new Request('https://app.test/');
+		let opened = false;
 		const [tab] = tabs(
 			server.transport,
 			1,
-			serverListener((payload, options) =>
-				handler.listen(payload, { request, signal: options!.signal!, viewer: undefined }),
-			),
+			serverListener(async function* (payload, options) {
+				const call = { request, signal: options!.signal!, viewer: undefined };
+				for await (const frame of handler.listen(payload, call)) {
+					opened = true;
+					yield frame;
+				}
+			}),
 		);
 		const list = await observed(tab!.read(todos));
 		const updates = listen(tab!, events);
 		closers.push(updates.subscribe(() => {}));
 		await opening.promise;
+		expect(opened).toBe(false);
 		server.rows[0]!.title = 'Atoll';
 		activate.resolve();
 		await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
