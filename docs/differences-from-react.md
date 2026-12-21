@@ -1752,7 +1752,14 @@ disjoint. For example, while a keyed `@for` is still matching keys from the
 start of the list, a component in a row it hasn't reached yet can update.
 The transition keeps the completed rows and reconciles the rest against the
 latest committed state. Overlapping urgent work, `flushSync`, or a superseding
-transition rolls back the paused transaction. A single atomic component body (or a
+transition rolls back the paused transaction. If the parent owns both an input
+and the list, it renders again over the latest edit. On a retry of the same
+transition, Octane can reuse staged binding updates from completed, props-only
+`memo` rows with shallowly equal inputs. Rows with hooks, context reads, or
+custom comparators still render normally. A separate style write owned by
+a row makes that row render again. Siblings can still reuse their binding
+updates. Unrecognized writes and snapshots prevent saving rows from that attempt.
+A single atomic component body (or a
 hydration pass) still runs to completion within its slice, and a
 5 s starvation deadline finishes a repeatedly-yielded pass.
 
@@ -2313,7 +2320,14 @@ errors; the failed root's tree still unmounts), and `onRecoverableError`
 its server DOM and render on the client — see the hydration section).
 Each callback receives only the error: there is no `errorInfo`/`componentStack`
 second argument, matching the documented SSR `onError` shape (owner stacks are
-not part of Octane's API). Deletion-phase teardown errors (effect cleanups and
+not part of Octane's API).
+
+A layout snapshot depth error during `flushSync` follows React 19's browser
+default. If no boundary or `onUncaughtError` handles it, Octane unmounts the
+failed tree and reports the error to the browser before the flush returns.
+Inside `act()`, the test still receives the error.
+
+Deletion-phase teardown errors (effect cleanups and
 ref detaches thrown while a subtree unmounts) keep their existing boundary
 routing and report through the same callbacks: boundary-claimed →
 `onCaughtError`, unclaimed → `onUncaughtError` (else the default
