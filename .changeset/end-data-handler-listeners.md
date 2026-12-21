@@ -2,6 +2,6 @@
 'octane': patch
 ---
 
-Clear `call.signal.onabort` when an explicitly fenced in-process call settles
-so a later sign-out or request cancellation does not run its callback.
+Clear `call.signal.onabort` when an explicitly fenced in-process read or write
+and its nested reads settle so a later cancellation does not run the callback.
 Listeners registered with `addEventListener` still need explicit cleanup.

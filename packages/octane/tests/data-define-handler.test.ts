@@ -103,13 +103,21 @@ describe('octane/data defineHandler', () => {
 		const started = Promise.withResolvers<void>();
 		const stopped: string[] = [];
 		let child: Request | undefined;
+		let nested: Promise<Todos.TodoItem[]> | undefined;
 		const server = createDataHandler({}, (handle) => [
-			handle(Todos.setDone, async ({ id }, { signal }) => {
+			handle(Todos.todos, async (_, { signal }) => {
+				signal.onabort = () => stopped.push('reading');
+				started.resolve();
+				await pending.promise;
+				return [];
+			}),
+			handle(Todos.setDone, async ({ id }, call) => {
+				const { signal } = call;
 				signal.onabort = () => stopped.push(id);
 				if (id === 'refused') throw new DataError('forbidden');
 				if (id === 'waiting') {
-					started.resolve();
-					await pending.promise;
+					nested = call.read(Todos.todos, undefined);
+					await started.promise;
 				} else child = new Request('https://app.test/child', { signal });
 			}),
 		]);
@@ -124,17 +132,16 @@ describe('octane/data defineHandler', () => {
 				undefined,
 				{ account: 'ada', generation: 1 },
 			);
-		const waiting = send('waiting');
-		await started.promise;
+		expect((await send('waiting')).ok).toBe(true);
 		expect((await send('done')).ok).toBe(true);
 		expect(await send('refused')).toMatchObject({ ok: false, code: 'forbidden' });
 		expect(stopped).toEqual([]);
 		expect(child?.signal.aborted).toBe(false);
 		request.abort();
-		expect(stopped).toEqual(['waiting']);
+		expect(stopped).toEqual(['reading']);
 		expect(child?.signal.aborted).toBe(true);
 		pending.resolve();
-		await waiting;
+		expect(await nested).toEqual([]);
 	});
 
 	it('serves reads, views, writes and feeds exactly as the same handlers passed to handle', async () => {

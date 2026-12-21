@@ -722,12 +722,12 @@ dependency that shows every edit at once is not built in.
   this apart from a read or feed losing its last observer or its local
   replica closing. An earlier cancellation keeps its original reason.
   Writes have independent signals and survive the loss of a replica.
-  When an explicitly fenced in-process call settles, Octane clears
-  `call.signal.onabort` without aborting the signal. The signal can still
-  abort later, including for a `Request` that follows it. Remove callbacks
-  registered with `addEventListener` in a `finally` block when a request
-  settles or a feed connection closes. Even a one-time listener stays
-  registered until it fires or you remove it.
+  When an explicitly fenced in-process read or write and its nested reads
+  settle, Octane clears `call.signal.onabort` without aborting the signal.
+  The signal can still abort later, including for a `Request` that follows it.
+  Remove callbacks registered with `addEventListener` in a `finally` block
+  when a request settles or a feed connection closes. Even a one-time
+  listener stays registered until it fires or you remove it.
   After waiting for a connection, check `signal.throwIfAborted()` and verify
   that the connection belongs to the captured sign-in before dispatch.
   A service that can switch logins independently must check the login itself.

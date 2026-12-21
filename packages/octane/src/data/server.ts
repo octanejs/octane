@@ -375,10 +375,24 @@ export function createDataHandler<C extends object = {}>(
 	): Promise<DataReply> {
 		const scoped = operation && AbortSignal.any([request.signal, operation]);
 		const signal = scoped ?? server?.signal;
+		let finish: (() => void) | undefined;
 		try {
 			const operationId = payload.kind === 'write' ? String(payload.operationId ?? '') : '';
 			const context = await contextFor(request, server);
 			const call = callFor(context, request, operationId, signal, grant);
+			if (scoped) {
+				// Nested reads share this call's onabort slot and can outlive its reply.
+				let pending = 1;
+				finish = () => {
+					// Leave native listeners that propagate cancellation to Requests attached.
+					if (--pending === 0 && scoped.onabort) scoped.onabort = null;
+				};
+				const read = call.read;
+				call.read = (contract, input) => {
+					pending++;
+					return read(contract, input).finally(finish);
+				};
+			}
 			if (payload.kind === 'position') {
 				return { ok: true, value: await position(payload.name, payload.input, call) };
 			}
@@ -397,9 +411,7 @@ export function createDataHandler<C extends object = {}>(
 			if (!(error instanceof DataError)) throw error;
 			return { ok: false, code: error.code, data: error.data, issues: error.issues };
 		} finally {
-			// Only this call owns the composite. Leave listeners that propagate cancellation
-			// to other resources (including Requests) attached.
-			if (scoped?.onabort) scoped.onabort = null;
+			finish?.();
 		}
 	}
 
