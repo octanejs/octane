@@ -950,6 +950,36 @@ describe('octane/data server render and hydration', () => {
 		await client.retire();
 	});
 
+	it('does not restore a seeded page after an empty live selection observes a removal', async () => {
+		const server = createServer();
+		const page = { ...todoPages, fresh: Infinity };
+		const seed = await serverRender(server, page);
+		server.rows.length = 0;
+		const list = {
+			...todos,
+			entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+		};
+		const client = createDataStore({ transport: server.transport, seed });
+		await client.prefetch(list, undefined);
+		expect(client.read(page).getSnapshot().value ?? []).toEqual([]);
+		await client.prefetch(page, undefined);
+		expect(client.read(page).getSnapshot().value).toEqual([]);
+		await client.retire();
+	});
+
+	it('does not restore a seeded page after an unheld feed replacement supersedes its records', async () => {
+		const server = createServer();
+		const page = { ...todoPages, fresh: Infinity };
+		const seed = await serverRender(server, page);
+		server.rows.length = 0;
+		const client = createDataStore({ transport: server.transport, seed });
+		receive(client, [{ read: todos, input: undefined, value: [] }]);
+		expect(client.read(page).getSnapshot().value ?? []).toEqual([]);
+		await client.prefetch(page, undefined);
+		expect(client.read(page).getSnapshot().value).toEqual([]);
+		await client.retire();
+	});
+
 	it('does not restore a rejected seeded page from disk after eviction', async () => {
 		const server = createServer();
 		const persist = {

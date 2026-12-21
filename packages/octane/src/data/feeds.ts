@@ -15,7 +15,14 @@
  *   retires. A failed connection retries with growing, jittered delays.
  */
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
-import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
+import {
+	entitySelectors,
+	parse,
+	type Entity,
+	type Feed,
+	type FeedChange,
+	type FeedFrame,
+} from './contracts.js';
 import {
 	confirmedRefresh,
 	DataRetiredError,
@@ -375,6 +382,11 @@ function applyChanges(
 		for (const change of changes) {
 			if ('put' in change) conflictSeed(change.put.name);
 			else if ('remove' in change) conflictSeed(change.remove.name);
+			else if ('read' in change && !('view' in change.read) && change.read.entities) {
+				if (entitySelectors.has(change.read.entities))
+					for (const { entity } of selections(change.read, change.value)) conflictSeed(entity.name);
+				else conflictSeed();
+			}
 		}
 	}
 	for (const change of changes) {

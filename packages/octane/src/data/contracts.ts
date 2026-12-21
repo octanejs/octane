@@ -99,6 +99,8 @@ export interface Served<Context> {
 
 /** The entity each `one` and `list` schema holds, so a contract can select it without restating it. */
 const holds = new WeakMap<object, Entity<any>>();
+/** @internal Entity `from` selectors, which always name their entity even when empty. */
+export const entitySelectors = new WeakSet<Function>();
 
 /**
  * A record with an identity. Reads that select it share its fields: a write
@@ -119,6 +121,7 @@ export function entity<T>(
 		one: { '~standard': schema['~standard'] },
 		list: arrayOf(schema),
 	};
+	entitySelectors.add(self.from);
 	holds.set(self.one, self);
 	holds.set(self.list, self);
 	return self;
