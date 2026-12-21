@@ -315,7 +315,7 @@ export interface StoreInternals {
 	 * `null` while it has none, is stale or loading, or is a view, whose rows need their window's bounds.
 	 */
 	held(entry: Entry): { name: string; input: unknown; value: unknown; at: number } | null;
-	/** Called after a server render's seed gives a read its value, with the key a load of it is sent under. */
+	/** Called after considering a server render's seed, with the key a load of it is sent under. */
 	onSeed(notify: (entry: Entry, wireKey: string) => void): void;
 	/** The entry a reply for this wire key belongs to. */
 	wireEntry(key: string): Entry | undefined;
@@ -1907,18 +1907,24 @@ export function createStore(
 			return;
 		}
 		const selected = selections(entry.read, value);
-		const changed = selected.some(({ entity: { name } }) => {
-			const conflict = conflicts?.get(name);
-			// Only a window starting at the top can safely replay a complete removal history.
-			return (
-				conflicts?.size === MAX_SEED_CONFLICTS ||
-				conflict === 'all' ||
-				(conflict === 'removal' && (bounds?.start !== 0 || removed.size >= REMOVALS))
-			);
-		});
-		if (changed || (entry.read.entities && entry.tags.some((tag) => conflicts?.has(tag)))) {
+		if (
+			entry.read.entities &&
+			conflicts &&
+			(conflicts.size === MAX_SEED_CONFLICTS ||
+				entry.tags.some((tag) => conflicts.has(tag)) ||
+				selected.some(({ entity: { name } }) => {
+					const conflict = conflicts.get(name);
+					// Only a window starting at the top can safely replay a complete removal history.
+					return (
+						conflict === 'all' ||
+						(conflict === 'removal' && (bounds?.start !== 0 || removed.size >= REMOVALS))
+					);
+				}))
+		) {
 			// A paused entry can be evicted before it loads. Don't restore the old copy on return.
 			if (persisted && entry.read.persist) (rejectedSeeds ??= new Set()).add(entry.key);
+			// A replica must not join an older request in another tab.
+			seededHere?.(entry, entryKey(entry.read.name, wireInput(entry)));
 			return;
 		}
 		const reload = new Set<Entry>();
