@@ -1851,20 +1851,31 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
-	it.each(['list', 'list and record'])(
+	it.each(['list', 'list and record', 'list edited by a feed', 'list edited after overlap'])(
 		'keeps a newer prefetch when a peer write returns an earlier %s',
 		async (result) => {
 			const server = createServer();
-			const held = holdOneReply(server.transport);
-			const [writer, peer] = tabs(held.transport, 2);
+			const overlap = result === 'list edited after overlap';
+			const partial = overlap || result === 'list edited by a feed';
+			if (partial) server.rows.push({ id: 'b', title: 'Zebra', done: false });
+			const held = holdOneReply(async (request, signal) => {
+				const reply = await server.transport(request, signal);
+				// The same row can be selected more than once, as distinct objects.
+				if (partial && request.name === todos.name && reply.ok && Array.isArray(reply.value))
+					return { ...reply, value: [...reply.value, { ...reply.value[0] }] };
+				return reply;
+			});
+			const initial = holdOneReply(held.transport);
+			const [writer, peer] = tabs(initial.transport, 2);
 			const list = { ...todos, tags: ['list'], fresh: Infinity };
 			await Promise.all([writer!.prefetch(list, undefined), peer!.prefetch(list, undefined)]);
 			const page =
-				result === 'list and record'
-					? peer!.read({ ...todoPages, fresh: Infinity }, undefined)
-					: undefined;
+				result !== 'list' ? peer!.read({ ...todoPages, fresh: Infinity }, undefined) : undefined;
 			const writerPage = page && writer!.read({ ...todoPages, fresh: Infinity }, undefined);
-			if (page) await Promise.all([page.refresh(), writerPage!.refresh()]);
+			if (overlap) initial.hold();
+			const loaded = page && Promise.all([page.refresh(), writerPage!.refresh()]);
+			if (overlap) await initial.answered;
+			else await loaded;
 			const stop = writer!.read(list).subscribe(() => {});
 			held.hold();
 			const edit = page
@@ -1878,6 +1889,15 @@ describe('octane/data owner and replicas', () => {
 			await peer!.prefetch(list, undefined);
 			if (page) {
 				await vi.waitFor(() => expect(writer!.dehydrate()).toContain('Newer'));
+				if (overlap) {
+					initial.release();
+					await loaded;
+				}
+				if (partial) {
+					server.rows[1]!.done = true;
+					for (const tab of [writer!, peer!])
+						receive(tab, [{ put: Todo, value: { ...server.rows[1]! } }]);
+				}
 				// Only the writer's page still holds the newer row at confirmation.
 				await writer!.forget(list, undefined);
 			} else expect(peer!.read(list).getSnapshot().value).toEqual(server.rows);
@@ -1889,12 +1909,61 @@ describe('octane/data owner and replicas', () => {
 				expect(writerPage!.getSnapshot().value).toEqual(server.rows);
 			}
 			await peer!.prefetch(list, undefined);
-			expect(peer!.read(list).getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			expect(peer!.read(list).getSnapshot()).toMatchObject({
+				value: partial ? [...server.rows, server.rows[0]] : server.rows,
+				stale: false,
+			});
 			if (page) {
 				await writer!.write(renameTodo, { id: 'a', title: 'Later' });
 				await peer!.read({ ...firstTodo, entities: undefined }).refresh();
 				expect(page.getSnapshot().value).toEqual(server.rows);
 			}
+		},
+	);
+
+	it.each(['page', 'list', 'list after publication'])(
+		'keeps a newer row after a partial edit reconciles an older joined %s',
+		async (older) => {
+			const server = createServer();
+			server.rows.push({ id: 'b', title: 'Zebra', done: false });
+			const read = holdOneReply(server.transport);
+			const write = holdOneReply(read.transport);
+			const [writer, peer] = tabs(write.transport, 2);
+			const page = writer!.read(todoPages, { limit: 2 });
+			if (older !== 'page') await page.refresh();
+			read.hold();
+			const earlier =
+				older === 'page'
+					? peer!.read(todoPages, { limit: 2 }).refresh()
+					: peer!.prefetch(todos, undefined);
+			await read.answered;
+			write.hold();
+			const rename = writer!.write(renameTodo, { id: 'a', title: 'Earlier' });
+			await write.answered;
+			server.rows[0]!.title = 'Newer';
+			let joined;
+			if (older === 'page') {
+				const refresh = writer!.read(todos).refresh();
+				await writer!.publish(todos, undefined, structuredClone(server.rows));
+				await refresh;
+				joined = writer!.prefetch(todoPages, { limit: 2 });
+				await writer!.read({ ...firstTodo, entities: undefined }).refresh();
+			} else {
+				const refresh = writer!.read(firstTodo).refresh();
+				if (older === 'list after publication')
+					await writer!.publish(firstTodo, undefined, { todo: { ...server.rows[0]! } });
+				await refresh;
+				joined = writer!.prefetch(todos, undefined);
+				await writer!.read(todoPages, { offset: 40 }).refresh();
+			}
+			read.release();
+			await Promise.all([earlier, joined]);
+			if (older !== 'page') await writer!.forget(firstTodo, undefined);
+			receive(writer!, [{ put: Todo, value: { ...server.rows[1]!, done: true } }]);
+			await writer!.forget(todos, undefined);
+			write.release();
+			await rename;
+			expect(page.getSnapshot().value?.[0]?.title).toBe('Newer');
 		},
 	);
 
@@ -2416,6 +2485,7 @@ describe('octane/data owner and replicas', () => {
 		'fallback',
 		'fallback edit',
 		'fallback removal',
+		'fallback list',
 		'paused',
 		'unobserved',
 	];
@@ -2485,8 +2555,12 @@ describe('octane/data owner and replicas', () => {
 			const passive = order === 'paused' || order === 'unobserved';
 			const shared = order === 'shared put' || order === 'shared removal';
 			const edited = order === 'fallback edit' || order === 'fallback removal';
+			const fallbackList = order === 'fallback list';
 			const local =
-				edited || shared || ['local', 'error', 'put', 'remove', 'delete', 'view'].includes(order);
+				edited ||
+				shared ||
+				fallbackList ||
+				['local', 'error', 'put', 'remove', 'delete', 'view'].includes(order);
 			const store = local ? createDataStore(options) : connect();
 			const handle =
 				shared || order === 'view' || order === 'put'
@@ -2494,6 +2568,11 @@ describe('octane/data owner and replicas', () => {
 					: store.read(todos);
 			if (order === 'paused') closers.push(handle.subscribe(() => {}, { fetch: false }));
 			if (passive) await handle.refresh();
+			if (fallbackList) {
+				await store.prefetch(todoPages, undefined);
+				await store.prefetch(todos, undefined);
+				offline = true;
+			}
 			const listener = order === 'join' ? connect() : store;
 			const stop = listen(listener, changes).subscribe(() => {});
 			try {
@@ -2565,9 +2644,20 @@ describe('octane/data owner and replicas', () => {
 				if (order === 'delete')
 					expect(store.read(todoPages, undefined).getSnapshot().value).toEqual([]);
 				else if (order === 'put') expect(handle.getSnapshot().value).toEqual(server.rows);
-				else if (!finished && order !== 'old') expect(handle.getSnapshot().status).toBe('pending');
+				else if (!finished && !fallbackList && order !== 'old')
+					expect(handle.getSnapshot().status).toBe('pending');
 				held.release();
 				await refresh;
+				if (fallbackList) {
+					expect(handle.getSnapshot()).toMatchObject({
+						value: [{ title: 'Earlier' }],
+						error: { code: 'offline' },
+					});
+					expect(store.read(todoPages, undefined).getSnapshot().value).toMatchObject([
+						{ title: 'Earlier' },
+					]);
+					return;
+				}
 				if (edited) {
 					expect(handle.getSnapshot()).toMatchObject({
 						value: order === 'fallback edit' ? [{ title: 'Updated' }] : [],

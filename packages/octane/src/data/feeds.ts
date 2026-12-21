@@ -368,6 +368,7 @@ function applyChanges(
 						pending.fallback = {
 							value,
 							selected: selections(entry.read, value),
+							edited: false,
 							seq: Math.min(receivedAt, entry.attempt - 1),
 							newer: frameOrder(receivedAt, frame),
 						};
@@ -465,6 +466,7 @@ function applyChanges(
 			pending.fallback = {
 				value: edited,
 				selected: selections(entry.read, edited),
+				edited: saved?.edited ?? true,
 				seq: saved?.seq ?? entry.baseSeq,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame),
 			};
