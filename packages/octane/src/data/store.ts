@@ -2585,9 +2585,12 @@ export function createStore(
 		// Keep those rows and reload the affected reads to learn which change won.
 		const newer = (entry: Entry) => predatesRead(operation, entry);
 		const held = effect && records.get(effect.entity.name)?.get(operation.entityId);
+		// A bundled list can replace the row's origin, but retains the last write's dispatch.
+		const after = held?.change?.after;
 		const conflict =
 			effect &&
-			((held && predatesValue(operation, held.localOrder, held.origin)) ||
+			((after !== undefined && operation.after !== undefined && operation.after < after) ||
+				(held && predatesValue(operation, held.localOrder, held.origin)) ||
 				hasNewerCopy(effect.entity, operation.entityId, record, newer));
 		if (conflict) {
 			operation.overtaken = true;
