@@ -1547,7 +1547,7 @@ export function createStore(
 		return entry.stale || hostDateNow() - entry.fetchedAt >= entry.read.fresh;
 	}
 
-	function buildSnapshot(entry: Entry): ReadSnapshot<any> {
+	function buildSnapshot(entry: Entry, rejectedBase = false): ReadSnapshot<any> {
 		const usable = entry.hasBase && hostDateNow() - entry.fetchedAt < entry.read.expire;
 		// A confirmed value is never replaced by a provisional one.
 		const preview = !usable && entry.preview !== null;
@@ -1561,7 +1561,9 @@ export function createStore(
 			value: usable
 				? entry.span
 					? evaluate(entry)
-					: project(entry)
+					: rejectedBase && entry.snapshot
+						? entry.snapshot.value
+						: project(entry)
 				: preview
 					? entry.preview!.value
 					: undefined,
@@ -1580,11 +1582,11 @@ export function createStore(
 	 * snapshot is current before any reader runs, so a reader of one view never
 	 * sees another mid-change.
 	 */
-	function commit(changed: Iterable<Entry>): void {
+	function commit(changed: Iterable<Entry>, rejectedBase?: Entry): void {
 		const notify: Entry[] = [];
 		for (const entry of changed) {
 			const previous = entry.snapshot;
-			const next = buildSnapshot(entry);
+			const next = buildSnapshot(entry, entry === rejectedBase);
 			if (
 				previous !== null &&
 				previous.status === next.status &&
@@ -1612,11 +1614,11 @@ export function createStore(
 	 * while a component renders commits its own read alone: the reads a seed adopted in that
 	 * render reached wait for the next change that settles, as the render's own state does.
 	 */
-	function commitReached(changed: Iterable<Entry> = EMPTY as Entry[]): void {
+	function commitReached(changed: Iterable<Entry> = EMPTY as Entry[], rejectedBase?: Entry): void {
 		const all = new Set(changed);
 		for (const entry of reached) all.add(entry);
 		reached.clear();
-		commit(all);
+		commit(all, rejectedBase);
 	}
 
 	/** Commit the reads `operation`'s edit shows in, after it was added, removed or settled. */
@@ -2092,7 +2094,7 @@ export function createStore(
 	}
 
 	/** Wake first readers as soon as a confirmed value is available, or both startup paths have settled. */
-	function finishStartup(entry: Entry, startup: Startup): void {
+	function finishStartup(entry: Entry, startup: Startup, rejectedBase?: Entry): void {
 		if (entry.startup !== startup) return;
 		const usable = entry.hasBase && hostDateNow() - entry.fetchedAt < entry.read.expire;
 		const wake = startup.pending && (usable || (startup.live && startup.restored));
@@ -2101,7 +2103,7 @@ export function createStore(
 			entry.storage = 'checked';
 			entry.startup = null;
 		}
-		commitReached([entry]);
+		commitReached([entry], rejectedBase);
 		if (wake) startup.wake();
 	}
 
@@ -2206,7 +2208,7 @@ export function createStore(
 					}
 					entry.preview = null;
 					const age = Math.max(0, hostDateNow() - Math.max(startedAt, requestedAt ?? 0));
-					let selected: EntitySelection[];
+					let selected: EntitySelection[] | undefined;
 					let before: EntitySelection[] | undefined;
 					try {
 						selected = selections(read, value);
@@ -2236,7 +2238,8 @@ export function createStore(
 						// No records changed. Finish the failed read before rejecting its callers.
 						if (current()) {
 							entry.error = error === undefined ? new Error('Entity selection failed') : error;
-							finish();
+							// A rejected base cannot be selected again for a fallback or projection.
+							finish(selected ? entry : undefined);
 						}
 						throw error;
 					}
@@ -2280,8 +2283,26 @@ export function createStore(
 				},
 			);
 		const done = refresh ? waitForRefresh(entry, work, previous, abort.signal) : work;
-		function finish(): void {
+		function finish(rejectedBase?: Entry): void {
 			if (!current()) return;
+			let before: EntitySelection[] | undefined;
+			if (
+				refresh &&
+				!rejectedBase &&
+				entry.error !== undefined &&
+				entry.hasBase &&
+				read.entities &&
+				!isView(read) &&
+				(pendingRefresh(entry)?.fallback || records.size || operations.length)
+			) {
+				// A failed transport has no reply to run the selection checks above.
+				try {
+					before = baseSelection(entry);
+				} catch {
+					rejectedBase = entry;
+				}
+				if (!current()) return;
+			}
 			if (refresh) {
 				// Only an adopted reply can supersede a feed that is still validating.
 				const pending = pendingRefresh(entry)!;
@@ -2299,8 +2320,16 @@ export function createStore(
 					entry.failedRefresh = pending.order;
 					entry.refresh = pending.confirmed;
 					if (pending.order.recheck) pending.confirmed!.failedRecheck = pending.order;
+					// A buffered frame uses the attempt as a dispute marker until
+					// failure. A reused refresh can start after its adopted base.
+					if (pending.before && fallback?.seq === attempt) fallback.seq = pending.order.start;
 					// A recheck and its replacements already have a confirmed reply.
-					if (!pending.order.recheck && fallback && entry.baseSeq <= fallback.seq) {
+					if (
+						!rejectedBase &&
+						!pending.order.recheck &&
+						fallback &&
+						entry.baseSeq <= fallback.seq
+					) {
 						const { error } = entry;
 						adopt(
 							entry,
@@ -2313,6 +2342,7 @@ export function createStore(
 							undefined,
 							fallback.newer,
 							fallback.newer,
+							before,
 						);
 						entry.stale = true;
 						entry.error = error;
@@ -2325,8 +2355,8 @@ export function createStore(
 			entry.abort = null;
 			if (startup) {
 				startup.live = true;
-				finishStartup(entry, startup);
-			} else commitReached([entry]);
+				finishStartup(entry, startup, rejectedBase);
+			} else commitReached([entry], rejectedBase);
 			idle(entry);
 		}
 		fly(entry, done);

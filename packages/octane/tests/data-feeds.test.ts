@@ -247,14 +247,14 @@ describe('feeds', () => {
 		expect(list()).toEqual([]);
 	});
 
-	it.each(['incoming', 'cached', 'cached through reply'])(
+	it.each(['incoming', 'cached', 'projection', 'fallback', 'offline'])(
 		'keeps a refresh live when entity selection throws during replacement (%s)',
 		async (mode) => {
 			const refused = mode === 'incoming' ? 2 : 1;
 			let reject = false;
 			const count = read({
 				name: 'todos.count',
-				output: schema<number>((value) => typeof value === 'number'),
+				output: schema<number>(Number.isInteger),
 				entities(value) {
 					if (reject && value === refused) throw new Error('bad selection');
 					return [];
@@ -263,26 +263,58 @@ describe('feeds', () => {
 			});
 			const started = Promise.withResolvers<AbortSignal>();
 			const reply = Promise.withResolvers<DataReply>();
-			const { store } = setup((_, signal) => {
-				started.resolve(signal);
-				return reply.promise;
+			const closed = Promise.withResolvers<void>();
+			const updates = feed({
+				name: 'todos.counts',
+				event: count.output,
+				covers: [],
+				changes(value) {
+					reply.resolve(
+						mode === 'offline' ? { ok: false, code: 'offline' } : { ok: true, value: 3 },
+					);
+					return { read: count, value };
+				},
+			});
+			let loads = 0;
+			const store = createDataStore({
+				async transport(request, signal) {
+					if (request.name === todoPages.name)
+						return { ok: true, value: [{ id: 'a', title: 'one', done: false }] };
+					if (++loads > 1) return { ok: true, value: 3 };
+					started.resolve(signal);
+					return reply.promise;
+				},
+				listen: serverListener(async function* () {
+					yield devalue.stringify({ event: 4 });
+					await closed.promise;
+				}),
 			});
 			const handle = store.read(count);
+			// A shared table makes the snapshot project the cached selection.
+			if (mode === 'projection') await store.prefetch(todoPages, undefined);
 			await store.publish(count, undefined, 1);
 			const pending = handle.refresh();
 			const signal = await started.promise;
 			reject = true;
 			expect(() => receive(store, [{ read: count, value: 2 }])).toThrow('bad selection');
-			reject = mode === 'cached through reply';
 			expect(signal.aborted).toBe(false);
-			reply.resolve({ ok: true, value: 3 });
+			reject = mode !== 'incoming' && mode !== 'cached';
+			if (mode === 'fallback' || mode === 'offline')
+				stops.push(listen(store, updates).subscribe(() => {}));
+			else reply.resolve({ ok: true, value: 3 });
 			if (reject) {
-				await expect(pending).rejects.toThrow('bad selection');
+				if (mode === 'offline') await pending;
+				else await expect(pending).rejects.toThrow('bad selection');
+				expect(handle.getSnapshot()).toMatchObject({
+					value: 1,
+					refreshing: false,
+					error: expect.any(Error),
+				});
 				reject = false;
-				expect(handle.getSnapshot().refreshing).toBe(false);
 				await store.prefetch(count, undefined);
 			} else await pending;
 			expect(handle.getSnapshot()).toMatchObject({ value: 3, refreshing: false, stale: false });
+			closed.resolve();
 			await store.dispose();
 		},
 	);
@@ -347,7 +379,7 @@ describe('feeds', () => {
 		},
 	);
 
-	it.each(['reply', 'offline', 'nested'])(
+	it.each(['reply', 'offline', 'nested', 'later push', 'buffered'])(
 		'keeps the latest update behind a refresh requested during selection (%s)',
 		async (mode) => {
 			const offline = mode !== 'reply';
@@ -374,27 +406,40 @@ describe('feeds', () => {
 					return { read: count, value };
 				},
 			});
+			const closed = Promise.withResolvers<void>();
 			const store = createDataStore({
 				transport: () => reply.promise,
-				listen: pubSubListener((_, deliver) => {
-					ready.resolve(deliver);
-					return () => {};
-				}),
+				listen:
+					mode === 'buffered'
+						? serverListener(async function* () {
+								yield devalue.stringify({ event: 4 });
+								await closed.promise;
+							})
+						: pubSubListener((_, deliver) => {
+								ready.resolve(deliver);
+								return () => {};
+							}),
 			});
 			const handle = store.read(count);
 			const replace = () => receive(store, [{ read: count, value: 2 }]);
 			const stop = listen(store, updates).subscribe(() => {});
-			const push = await ready.promise;
+			const push = mode === 'buffered' ? undefined : await ready.promise;
 			const pending = handle.refresh();
-			push(1);
+			const later = mode === 'buffered' || mode === 'later push';
+			if (!later) push!(1);
 			if (mode !== 'nested') replace();
+			if (mode === 'later push') {
+				push!(4);
+				void handle.refresh();
+			}
 			await pending;
 			expect(handle.getSnapshot()).toMatchObject({
-				value: offline ? 2 : 3,
+				value: later ? 4 : offline ? 2 : 3,
 				stale: offline,
 				error: offline ? { code: 'offline' } : undefined,
 			});
 			stop();
+			closed.resolve();
 			await store.dispose();
 		},
 	);
