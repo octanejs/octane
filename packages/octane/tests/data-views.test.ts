@@ -1143,6 +1143,35 @@ describe('octane/data server-ordered reads', () => {
 		},
 	);
 
+	it.each(['never cached', 'dropped by the newer window'])(
+		'rechecks a subscribed search when a newer empty window excludes a row %s',
+		async (state) => {
+			const server = libraryServer(1);
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			const all = { ...library, fresh: Infinity };
+			const book = server.books.get('b0')!;
+			book.starred = true;
+			if (state === 'dropped by the newer window') await store.prefetch(all, { limit: 1 });
+
+			held.hold();
+			const results = { ...search, fresh: Infinity };
+			const list = store.read(results, { q: 'Book 00' });
+			const stop = list.subscribe(() => {});
+			await held.answered;
+			server.books.delete(book.id);
+			await store.prefetch(bookmarks, undefined);
+			const newer = store.read(bookmarks);
+			expect(titles(newer)).toEqual([]);
+
+			held.release();
+			await vi.waitFor(() => expect(titles(list)).toEqual([]));
+			expect(titles(newer)).toEqual([]);
+			stop();
+			await store.retire();
+		},
+	);
+
 	it('waits for a seeded library to reload rows omitted by a newer empty window', async () => {
 		const server = libraryServer(1);
 		const all = { ...library, fresh: Infinity };
