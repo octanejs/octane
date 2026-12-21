@@ -634,6 +634,15 @@ describe('feeds', () => {
 				await settle();
 				expect(page.getSnapshot()).toMatchObject({ stale: false, refreshing: false });
 				expect(page.getSnapshot().value).toEqual([task]);
+				const second = store.read(tasks, { offset: 0, limit: 1 });
+				stops.push(second.subscribe(() => {}));
+				await settle();
+				expect(second.getSnapshot()).toMatchObject({ stale: false, refreshing: false });
+				expect(second.getSnapshot().value).toEqual([task]);
+				const restored = { ...current, id: String(parentId), title: 'Restored' };
+				receive(store, [{ put: Todo, value: restored }]);
+				for (const window of [page, second])
+					expect(window.getSnapshot().value).toEqual([{ ...task, parent: restored }]);
 			} finally {
 				await dispose();
 			}
