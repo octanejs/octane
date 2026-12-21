@@ -9,6 +9,7 @@ import {
 	createDataOwner,
 	createDataStore,
 	createReplica,
+	entity,
 	memoryStorage,
 	pages,
 	read,
@@ -378,6 +379,59 @@ describe('octane/data reads that cancel', () => {
 		expect(last.signal.aborted).toBe(true);
 	});
 
+	it.each([true, false])(
+		'waits for the latest retry after repeated invalidation (observed: %s)',
+		async (observed) => {
+			const server = catalog();
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(search, input);
+			let leave = false;
+			const stop =
+				observed &&
+				found.subscribe(() => {
+					if (leave && stop) stop();
+				});
+			const first = store.prefetch(search, input);
+			(await server.call(0)).fail();
+			await first;
+			expect(found.getSnapshot().status).toBe('error');
+
+			store.invalidate(['catalog']);
+			const finished = vi.fn(() => found.getSnapshot());
+			const retry = store.prefetch(search, input).then(finished);
+			const old = await server.call(1);
+			store.invalidate(['catalog']);
+			const next = await server.call(2);
+			next.preview(shelf(['Preview']));
+			// The last observer leaves as invalidation removes the preview.
+			leave = true;
+			store.invalidate(['catalog']);
+			const last = await server.call(3);
+			expect(finished).not.toHaveBeenCalled();
+			expect(old.signal.aborted).toBe(true);
+			expect(next.signal.aborted).toBe(true);
+			expect(last.signal.aborted).toBe(false);
+			last.finish(shelf(['Fern Atlas']));
+			expect(await retry).toMatchObject({ value: shelf(['Fern Atlas']), error: undefined });
+			expect(server.calls).toHaveLength(4);
+		},
+	);
+
+	it('reports a replacement failure even if the cancelled request never answers', async () => {
+		const server = catalog(true);
+		const store = createDataStore({ transport: server.transport });
+		const input = { q: 'fern' };
+		const found = store.read(search, input);
+		const waiting = store.prefetch(search, input).then(() => found.getSnapshot());
+		await server.call(0);
+		const refresh = found.refresh();
+		(await server.call(1)).fail();
+		await refresh;
+		expect(await waiting).toMatchObject({ status: 'error', error: new Error('interrupted') });
+		expect(server.calls).toHaveLength(2);
+	});
+
 	it('keeps the confirmed value when its reload is stopped', async () => {
 		const server = catalog();
 		const store = createDataStore({ transport: server.transport });
@@ -686,6 +740,36 @@ describe('octane/data cursor pages', () => {
 		await retried;
 		expect(titles(list)).toEqual(['Fern Atlas', 'Fern Gardens', 'Tree Ferns', 'Water Ferns']);
 		expect(list.getSnapshot().error).toBeUndefined();
+	});
+
+	it('waits for a prefetched page to reload when its reply first reveals an invalidated entity', async () => {
+		const book = entity(
+			'book',
+			schema<Book>((value) => typeof value?.title === 'string'),
+		);
+		const books = {
+			...search,
+			entities: (page: Shelf) => (page.books.length ? book.from(page.books) : []),
+		};
+		const server = catalog();
+		const store = createDataStore({ transport: server.transport });
+		const list = pages(store, books, { q: 'fern' }, byCursor);
+		const stop = list.subscribe(() => {});
+		(await server.call(0)).finish(shelf([], 'B'));
+		await loaded(list);
+
+		const finished = vi.fn(() => titles(list));
+		const more = list.loadMore().then(finished);
+		const second = await server.call(1);
+		const prefetched = store.prefetch(books, second.input);
+		store.invalidate([book.name]);
+		second.finish(shelf(['Old']));
+		const replacement = await server.call(2);
+		expect(finished).not.toHaveBeenCalled();
+		replacement.finish(shelf(['Tree Ferns']));
+		expect(await more).toEqual(['Tree Ferns']);
+		await prefetched;
+		stop();
 	});
 
 	it('removes the preview and lets the list retry when a page’s entity selector throws', async () => {

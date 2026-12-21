@@ -442,6 +442,58 @@ describe('octane/data persistent cache', () => {
 		await store.dispose();
 	});
 
+	it('keeps a prefetch waiting for its saved value when a later refresh fails first', async () => {
+		const storage = memoryStorage();
+		const before = createDataStore({
+			transport: server(books()).transport,
+			persist: cache(storage, 'ada'),
+		});
+		await before.prefetch(shelf, undefined);
+		await before.dispose();
+
+		const key = Promise.withResolvers<string>();
+		const offline = new Error('offline');
+		const store = createDataStore({
+			transport: () => Promise.reject(offline),
+			persist: cache(storage, 'ada', { key: () => key.promise }),
+		});
+		const handle = store.read(shelf);
+		const restored = store.prefetch(shelf, undefined).then(() => handle.getSnapshot());
+		await handle.refresh();
+		key.resolve(KEY);
+		expect(await restored).toMatchObject({ value: books(), error: offline });
+		await store.dispose();
+	});
+
+	it.each([false, true])(
+		'cancels a replacement after a reader used a saved value unless a prefetch is waiting (prefetch: %s)',
+		async (prefetch) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(count, undefined);
+			await before.dispose();
+
+			const contract = { ...count, cancel: true, restore: 'concurrent' as const, tags: ['books'] };
+			const live = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>(() => live.promise);
+			const store = createDataStore({ transport, persist });
+			const handle = store.read(contract);
+			const waiting = loading(store, handle);
+			const request = prefetch ? store.prefetch(contract, undefined) : undefined;
+			await waiting;
+			expect(handle.getSnapshot()).toMatchObject({ value: 3, refreshing: true });
+			const stop = handle.subscribe(() => {});
+			store.invalidate(['books']);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			stop();
+			expect(transport.mock.calls[1]![1].aborted).toBe(!prefetch);
+			live.resolve({ ok: true, value: 4 });
+			await request;
+			expect(handle.getSnapshot().value).toBe(prefetch ? 4 : 3);
+			await store.dispose();
+		},
+	);
+
 	it('can show a late cache value alongside an earlier live failure', async () => {
 		const storage = memoryStorage();
 		const before = createDataStore({

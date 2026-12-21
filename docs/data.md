@@ -113,6 +113,10 @@ Neither renderer's `use` accepts a read handle.
 - Describing or snapshotting a read does no network work. By default,
   subscribing, prefetching and refreshing can start a load. Readers of one
   entry share it. Inputs are compared by value.
+- `store.prefetch(read, input)` can use a cached value or join a load already
+  in progress. If invalidation replaces that load, the caller waits for the
+  replacement even when no subscriber remains. Check the snapshot for errors
+  after the promise resolves.
 - `handle.refresh()` waits for a load that starts after the call or a newer
   value that replaces it, such as a full update from a feed. A request already
   running in this tab or another tab cannot satisfy it. If a later refresh

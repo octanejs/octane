@@ -739,6 +739,12 @@ function predatesRefresh(
 	);
 }
 
+/** Prefetch callers can follow a replacement without asking the owner for a fresh request. */
+const prefetches = new WeakMap<
+	Promise<void>,
+	{ promise: Promise<void>; replace(next: Promise<void>): void }
+>();
+
 /** @internal Refreshes always ask the owner for a new request. A replacement takes over the wait. */
 export const refreshes = new WeakMap<
 	AbortSignal | Promise<void>,
@@ -2026,7 +2032,7 @@ export function createStore(
 	function restore(entry: Entry, fetch = true): Promise<void> {
 		const attempt = entry.attempt;
 		const disk = restoreValue(entry);
-		const done = disk.then(() => {
+		const done: Promise<void> = disk.then(() => {
 			if (retired || entry.inflight !== flight) return;
 			entry.storage = 'checked';
 			const pinned = entry.wanted === done;
@@ -2035,10 +2041,7 @@ export function createStore(
 			commitReached([entry]);
 			if (retired || entry.attempt !== attempt) return;
 			if (fetch && !entry.hasBase && !dropped) {
-				const loading = load(entry);
-				// A caller that waited on the restore waits on the load it led to.
-				if (pinned) entry.wanted = loading;
-				return loading;
+				return pinned ? prefetchLoad(entry) : load(entry);
 			}
 			if (hasDemand(entry) && isStale(entry)) void load(entry);
 			else idle(entry);
@@ -2073,12 +2076,43 @@ export function createStore(
 		}
 	}
 
+	function prefetchLoad(entry: Entry, firstValue = false): Promise<void> {
+		// Load when a first reader would: a value no one has been shown yet, such
+		// as a seed a hydrating route prefetches, is not reloaded for its age.
+		const current = entry.hasBase && !entry.stale && !(entry.served && isStale(entry));
+		if (current) return Promise.resolve();
+		const started = load(entry);
+		// A subscriber can replace the request as it starts.
+		const work = entry.inflight ?? started;
+		// A saved value can wake a suspended reader without waiting for a live replacement.
+		if (firstValue && entry.startup?.pending) {
+			entry.wanted = work;
+			return entry.startup.promise;
+		}
+		return pin(entry, work);
+	}
+
+	function pin(entry: Entry, work: Promise<void>): Promise<void> {
+		entry.wanted = work;
+		if (!entry.abort || pendingRefresh(entry)) return work;
+		const waiting = prefetches.get(work);
+		if (waiting) return waiting.promise;
+		let replace!: (next: Promise<void>) => void;
+		const promise = new Promise<void>((resolve, reject) => {
+			replace = resolve;
+			work.then(resolve, reject);
+		});
+		prefetches.set(work, { promise, replace });
+		return promise;
+	}
+
 	function load(
 		entry: Entry,
-		refresh = false,
+		mode: 'subscribe' | 'replace-prefetch' | 'refresh' = 'subscribe',
 		after?: number,
 		previous?: ReturnType<typeof pendingRefresh>,
 	): Promise<void> {
+		const refresh = mode === 'refresh';
 		if (entry.inflight && !refresh && !restoringCache(entry)) return entry.inflight;
 		if (entry.startup?.pending) return entry.startup.promise;
 		let disk: Promise<void> | undefined;
@@ -2096,18 +2130,20 @@ export function createStore(
 		// receipt the owner looked up for another tab. Tabs order copies by the request's own start.
 		const startedAt = hostDateNow();
 		const attempt = (entry.attempt = startedSeq);
-		entry.reloadAfter = Number.isFinite(after) ? after : undefined;
 		const abort = (entry.abort = new AbortController());
-		if (after !== undefined) requestTimes.set(abort.signal, after);
-		else if (forwarded && invalidations) {
+		if (forwarded && invalidations && (after === undefined || mode === 'replace-prefetch')) {
 			let afterTag: number | undefined;
 			for (const tag of entry.tags) {
 				const mark = invalidations.get(tag);
 				if (mark) afterTag = Math.max(afterTag ?? 0, mark.at ?? Infinity);
 			}
-			if (afterTag !== undefined || entry.read.entities)
+			// A shared replacement must also follow this tab's own invalidations.
+			if (after !== undefined) after = Math.max(after, afterTag ?? 0);
+			else if (afterTag !== undefined || entry.read.entities)
 				invalidatedReads.set(abort.signal, afterTag ?? 0);
 		}
+		entry.reloadAfter = Number.isFinite(after) ? after : undefined;
+		if (after !== undefined) requestTimes.set(abort.signal, after);
 		const { read } = entry;
 		const current = () => !retired && entry.attempt === attempt;
 		let requestedAt: number | undefined;
@@ -2179,11 +2215,7 @@ export function createStore(
 								);
 							})
 						) {
-							const pinned = entry.wanted === done;
-							invalidateEntry(entry, Infinity);
-							if (pinned && !retired && entries.get(entry.key) === entry)
-								return (entry.wanted = load(entry, false, Infinity));
-							return;
+							return invalidateEntry(entry, Infinity);
 						}
 					} catch (error) {
 						// No records changed. Finish the failed read before rejecting its callers.
@@ -2281,6 +2313,8 @@ export function createStore(
 			idle(entry);
 		}
 		fly(entry, done);
+		// A subscriber can leave or invalidate again from the notification.
+		const result = mode === 'replace-prefetch' ? pin(entry, done) : done;
 		touch(entry);
 		if (startup) {
 			const restored = () => {
@@ -2291,7 +2325,7 @@ export function createStore(
 			};
 			void disk!.then(restored, restored);
 		}
-		return done;
+		return result;
 	}
 
 	/** Record when a request or publication settled, even if an owner is still validating frames. */
@@ -2337,7 +2371,7 @@ export function createStore(
 		return attempt;
 	}
 
-	/** Discard any load in flight, since it may predate the change, and reload if observed. */
+	/** Discard a load that may predate the change. Reload for observers and waiting callers. */
 	function invalidateEntry(
 		entry: Entry,
 		after?: number,
@@ -2345,6 +2379,7 @@ export function createStore(
 		through = 0,
 	): Promise<void> | undefined {
 		const previous = pendingRefresh(entry);
+		const waiting = entry.inflight && prefetches.get(entry.inflight);
 		if (previous) refresh = true;
 		if (refresh) {
 			// A feed's shared reload is a valid replacement only if the owner already
@@ -2386,10 +2421,12 @@ export function createStore(
 		let next: Promise<void> | undefined;
 		if (refresh) {
 			// The prior transport might never acknowledge the abort.
-			next = load(entry, true, after, previous);
+			next = load(entry, 'refresh', after, previous);
 			previous?.replace(next);
+		} else if (waiting) {
+			next = load(entry, 'replace-prefetch', after);
 		} else if (hasDemand(entry)) {
-			void load(entry, false, after);
+			void load(entry, 'subscribe', after);
 		} else {
 			// A paused reader can take a peer's reload started before this tab heard the change.
 			entry.reloadAfter = Number.isFinite(after) ? after : undefined;
@@ -2397,6 +2434,7 @@ export function createStore(
 			touch(entry);
 			idle(entry);
 		}
+		if (next) waiting?.replace(next);
 		abort?.abort();
 		return next;
 	}
@@ -2982,11 +3020,7 @@ export function createStore(
 		if (retired) return NEVER;
 		// A suspended reader waits for the account to be confirmed, then shows what is held.
 		if (fenced) return fenced.lifted;
-		const entry = entryFor(read, input);
-		// Load when a first reader would: a value no one has been shown yet, such
-		// as a seed a hydrating route prefetches, is not reloaded for its age.
-		const current = entry.hasBase && !entry.stale && !(entry.served && isStale(entry));
-		return current ? Promise.resolve() : (entry.wanted = load(entry));
+		return prefetchLoad(entryFor(read, input));
 	}
 
 	function dispose(cause?: 'owner-lost'): Promise<void> {
@@ -3348,14 +3382,7 @@ export function createStore(
 			const entry = handles.get(handle);
 			if (!entry) return NEVER;
 			if (retired || fenced) return prefetch(entry.read, entry.input);
-			const current = entries.get(entry.key);
-			if (current?.startup?.pending) {
-				current.wanted = current.inflight ?? current.startup.promise;
-				return current.startup.promise;
-			}
-			const live = prefetch(entry.read, entry.input);
-			const startup = entries.get(entry.key)?.startup;
-			return startup?.pending ? startup.promise : live;
+			return prefetchLoad(entryFor(entry.read, entry.input), true);
 		},
 		fence(on) {
 			if (on === !!fenced) return;
