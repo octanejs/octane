@@ -1679,7 +1679,7 @@ export function createStore(
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		// A later window can establish a row's absence without leaving a shared record.
 		const newerWindow =
-			isView(entry.read) && (startedSeq < sequence || typeof order === 'number')
+			startedSeq < sequence || typeof order === 'number'
 				? (other: Entry) =>
 						typeof order === 'number' && other.requestedAt !== undefined
 							? other.requestedAt > order
@@ -1725,7 +1725,7 @@ export function createStore(
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
 				// The older cached copy may not match the newer window's filter. Recheck it.
-				if (covered && held.seq < startedSeq) omitted = true;
+				if (covered && held.seq <= startedSeq) omitted = true;
 				kept = true;
 				if (uncertain(held)) retry = true;
 				return held.value;
@@ -1826,7 +1826,7 @@ export function createStore(
 			latestRefreshSeq = Math.max(latestRefreshSeq, refresh.start);
 			latestRefresh = Math.max(latestRefresh, refresh.requestedAt ?? refresh.publishedAt ?? 0);
 		}
-		entry.stale = false;
+		entry.stale = omitted;
 		entry.served = entry.subscribers.size > 0;
 		entry.error = undefined;
 		// A mounted reader must stop seeing the value at `expire`, not at its next change.
@@ -1993,7 +1993,7 @@ export function createStore(
 				index(entry);
 			}
 			// Only the adopted value names its entities, and storage answered before it validated.
-			stale ||= affects(entry, invalidated);
+			stale ||= entry.stale || affects(entry, invalidated);
 			// A concurrent contract still owes its first live read when fetching resumes.
 			entry.stale =
 				stale || stored.stale || (entry.read.restore === 'concurrent' && restoringCache(entry));

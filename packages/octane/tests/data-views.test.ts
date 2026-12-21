@@ -500,6 +500,31 @@ describe('octane/data views', () => {
 		await vi.waitFor(() => expect(titles(again)).toEqual(['Book 00', 'Book 01', 'Book 02']));
 	});
 
+	it('rechecks a saved library row missing from a newer empty bookmarks window', async () => {
+		const server = libraryServer(1);
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+		const all = { ...library, persist: true, fresh: Infinity };
+		const first = createDataStore({ transport: server.transport, persist });
+		await first.prefetch(all, undefined);
+		await first.dispose();
+
+		server.books.get('b0')!.starred = false;
+		const store = createDataStore({ transport: server.transport, persist });
+		await store.prefetch(bookmarks, undefined);
+		const rows = store.read(all);
+		const stop = rows.subscribe(() => {});
+		await vi.waitFor(() =>
+			expect(rows.getSnapshot().value).toMatchObject([{ id: 'b0', starred: false }]),
+		);
+		expect(titles(store.read(bookmarks))).toEqual([]);
+		stop();
+		await store.retire();
+	});
+
 	it('remembers the last removal of a record removed twice', async () => {
 		const server = libraryServer(1100);
 		const older = holdOneReply(server.transport);
@@ -1081,7 +1106,7 @@ describe('octane/data server-ordered reads', () => {
 		},
 	);
 
-	it.each(['deleted', 'unstarred'])(
+	it.each(['deleted', 'unstarred', 'unstarred during a search'])(
 		'keeps a newer empty window and rechecks a cached row that was %s',
 		async (change) => {
 			const server = libraryServer(1);
@@ -1095,7 +1120,12 @@ describe('octane/data server-ordered reads', () => {
 			book.starred = true;
 			book.title = 'Revised';
 			held.hold();
-			const older = store.prefetch(all, undefined);
+			const results = { ...search, fresh: Infinity };
+			const load = () =>
+				change === 'unstarred during a search'
+					? store.prefetch(results, { q: 'Revised' })
+					: store.prefetch(all, undefined);
+			const older = load();
 			await held.answered;
 			if (change === 'deleted') server.books.delete(book.id);
 			else book.starred = false;
@@ -1106,8 +1136,12 @@ describe('octane/data server-ordered reads', () => {
 			held.release();
 			await older;
 			expect(titles(newer)).toEqual([]);
-			await store.prefetch(all, undefined);
-			expect(titles(store.read(all))).toEqual(change === 'deleted' ? [] : ['Revised']);
+			await load();
+			const list =
+				change === 'unstarred during a search'
+					? store.read(results, { q: 'Revised' })
+					: store.read(all);
+			expect(titles(list)).toEqual(change === 'deleted' ? [] : ['Revised']);
 			await store.retire();
 		},
 	);
