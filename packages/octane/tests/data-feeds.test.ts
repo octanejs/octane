@@ -347,19 +347,21 @@ describe('feeds', () => {
 
 	it('projects the confirmed rows once when a recheck discards its buffered fallback', async () => {
 		const rows = (title: string) => [{ id: 'a', title, done: false }];
-		let calls = 0;
+		let calls: number | undefined;
 		let loads = 0;
 		const list = read({
 			name: 'todos.list',
 			output: todos.output,
 			entities(items) {
-				if (loads === 2 && items[0]?.title === 'reply' && ++calls === 2) void handle.refresh();
+				if (calls !== undefined && items[0]?.title === 'reply' && ++calls === 2)
+					void handle.refresh();
 				return Todo.from(items);
 			},
 		});
 		const first = Promise.withResolvers<DataReply>();
 		const last = Promise.withResolvers<DataReply>();
 		const recheck = Promise.withResolvers<void>();
+		const buffered = Promise.withResolvers<void>();
 		const closed = Promise.withResolvers<void>();
 		const updates = feed({
 			name: 'updates',
@@ -367,7 +369,7 @@ describe('feeds', () => {
 			covers: [],
 			changes(value) {
 				if (loads === 1) first.resolve({ ok: true, value: rows('reply') });
-				else last.resolve({ ok: false, code: 'offline' });
+				else buffered.resolve();
 				return { read: list, value };
 			},
 		});
@@ -390,6 +392,9 @@ describe('feeds', () => {
 		const handle = store.read(list);
 		const pending = handle.refresh();
 		const stop = listen(store, updates).subscribe(() => {});
+		await buffered.promise;
+		calls = 0;
+		last.resolve({ ok: false, code: 'offline' });
 		await pending;
 		expect(calls).toBe(1);
 		expect(loads).toBe(2);
