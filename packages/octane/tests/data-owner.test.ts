@@ -6167,10 +6167,7 @@ describe('octane/data owners across builds and crashes', () => {
 		expect(server.log).toEqual(['list', 'list']);
 	});
 
-	it('takes the first peer write after a worker restart in a paused view', async () => {
-		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-		const server = createServer();
-		let owner = createDataOwner({ transport: server.transport });
+	function sharedWorkers(current: () => DataOwner) {
 		const ports: MessagePort[] = [];
 		vi.stubGlobal(
 			'SharedWorker',
@@ -6180,12 +6177,90 @@ describe('octane/data owners across builds and crashes', () => {
 					super();
 					const { port1, port2 } = new MessageChannel();
 					ports.push(port1);
-					owner.connect(port1);
+					current().connect(port1);
 					this.port = port2;
 					closers.push(() => (port1.close(), port2.close()));
 				}
 			},
 		);
+		return ports;
+	}
+
+	it('accepts the first update from a replacement worker after a failed refresh', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const number = schema<number>(Number.isInteger);
+		const count = read({ name: 'count', output: number, fresh: Infinity });
+		const validating = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const updated = Promise.withResolvers<void>();
+		const events = feed({
+			name: 'updates',
+			covers: [],
+			event: {
+				'~standard': {
+					...number['~standard'],
+					async validate(value: unknown) {
+						if (value === 3) {
+							validating.resolve();
+							await release.promise;
+						}
+						return number['~standard'].validate(value);
+					},
+				},
+			},
+			changes(value) {
+				if (value === 2) updated.resolve();
+				return { read: count, value };
+			},
+		});
+		const contracts = [count, events, todos];
+		const held = holdOneReply(async () => ({ ok: false, code: 'offline' }));
+		const worker = (values: number[]) =>
+			createDataOwner({
+				contracts,
+				transport: held.transport,
+				listen: serverListener(async function* (_, options) {
+					for (const event of values) yield devalue.stringify({ event });
+					await new Promise((done) => options!.signal!.addEventListener('abort', done));
+				}),
+			});
+		let owner = worker([1, 2]);
+		const ports = sharedWorkers(() => owner);
+		const reader = createReplica(sharedOwner('ada'), { contracts });
+		closers.push(() => void reader.dispose());
+		const handle = reader.read(count);
+		held.hold();
+		const pending = handle.refresh();
+		await held.answered;
+		const stop = listen(reader, events).subscribe(() => {});
+		await updated.promise;
+		held.release();
+		await pending;
+		expect(handle.getSnapshot()).toMatchObject({ value: 2, stale: true });
+		stop();
+		ports[0]!.close();
+		owner = worker([3]);
+		await vi.advanceTimersByTimeAsync(20_000);
+		await vi.waitFor(() => expect(ports).toHaveLength(2));
+		// The new owner is already validating the frame when the reader joins.
+		const peer = createReplica(sharedOwner('ada'), { contracts });
+		closers.push(
+			() => void peer.dispose(),
+			listen(peer, events).subscribe(() => {}),
+		);
+		await validating.promise;
+		closers.push(listen(reader, events).subscribe(() => {}));
+		// A reply on the same port confirms that the worker has processed the subscription.
+		await reader.read(todos).refresh();
+		release.resolve();
+		await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(3));
+	});
+
+	it('takes the first peer write after a worker restart in a paused view', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const server = createServer();
+		let owner = createDataOwner({ transport: server.transport });
+		const ports = sharedWorkers(() => owner);
 		const reader = createReplica(sharedOwner('ada'), replicaOptions);
 		const page = reader.read({ ...todoPages, fresh: 60_000 }, undefined);
 		closers.push(

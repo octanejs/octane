@@ -2526,7 +2526,8 @@ export function createReplica(
 		if (!reopened) return accepted ? becomeLocal(false) : retired('owner-lost');
 		inner.fence(true);
 		reconnecting = true;
-		previousOwner = next;
+		// Ordinals restart with the worker. Reserve a boundary after every old frame.
+		previousOwner = ++next;
 		connect(reopened);
 		abandon(ask, false);
 	}
