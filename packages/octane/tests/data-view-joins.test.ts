@@ -9,6 +9,7 @@ import {
 	listen,
 	memoryStorage,
 	pages,
+	read,
 	receive,
 	view,
 	write,
@@ -62,6 +63,7 @@ const removeUser = write({
 	input: schema<{ id: string }>((value) => typeof value?.id === 'string'),
 	removes: User,
 });
+const remove = write({ name: 'messages.remove', input: removeUser.input, removes: Message });
 const reassign = write({
 	name: 'messages.reassign',
 	input: schema<{ id: string; authorId: string }>((value) => typeof value?.authorId === 'string'),
@@ -116,6 +118,9 @@ function chatServer() {
 		handle(removeUser, (input) => {
 			log.push(`remove ${input.id}`);
 			users.delete(input.id);
+		}),
+		handle(remove, () => {
+			throw new DataError('refused');
 		}),
 		handle(reassign, (input) => {
 			log.push(`reassign ${input.id}`);
@@ -306,12 +311,13 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
-	it('keeps an empty join when an older feed record validates during refresh', async () => {
+	it.each(['put', 'missing', 'restored', 'replacement'])('orders %s frames', async (action) => {
 		const server = chatServer();
 		const held = holdOneReply(server.transport);
 		const validating = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		const applied = Promise.withResolvers<void>();
+		const roster = read({ name: 'users.list', output: User.list });
 		const updates = feed({
 			name: 'users',
 			covers: [],
@@ -327,21 +333,38 @@ describe('octane/data views with relations', () => {
 			},
 			changes(value) {
 				applied.resolve();
+				if (action === 'replacement') return { read: roster, input: undefined, value: [value] };
 				return { put: User, value };
 			},
 		});
 		const store = createDataStore({
 			transport: held.transport,
 			async *listen(_, signal) {
-				yield { event: { id: 'u0', name: 'Old' } };
+				yield { event: { id: action === 'put' ? 'u0' : 'u9', name: 'Old' } };
 				if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
 			},
 		});
-		const list = store.read(inbox, undefined);
+		if (action === 'replacement' || action === 'restored') store.read(roster, undefined);
+		if (action === 'restored')
+			receive(store, [{ read: roster, input: undefined, value: [{ id: 'u9', name: 'Initial' }] }]);
+		const list = store.read(inbox, action === 'put' ? undefined : { limit: 5 });
 		await list.refresh();
+		if (action !== 'put') await store.read(inbox, { limit: 6 }).refresh();
 		const stop = listen(store, updates).subscribe(() => {});
 		try {
 			await validating.promise;
+			if (action !== 'put') {
+				await list.refresh();
+				server.hold();
+				const denied = store.write(remove, { id: 'm4' });
+				if (action !== 'missing') receive(store, [{ put: User, value: { id: 'u9', name: 'New' } }]);
+				release.resolve();
+				await applied.promise;
+				server.release();
+				await expect(denied).rejects.toMatchObject({ code: 'refused' });
+				expect(authors(list)?.[4]).toBe(action === 'missing' ? undefined : 'New');
+				return;
+			}
 			server.users.delete('u0');
 			held.hold();
 			const refresh = list.refresh();
@@ -420,6 +443,84 @@ describe('octane/data views with relations', () => {
 		receive(store, [{ put: User, value: { id: 'u9', name: 'Ines' } }]);
 		expect(authors(list)).toEqual(['Ada', undefined, 'Ines']);
 	});
+
+	it.each(['original', 'reassigned'])(
+		'keeps a feed update for the %s author when a delete is refused',
+		async (author) => {
+			const server = chatServer();
+			const store = createDataStore({ transport: server.transport });
+			const list = store.read(inbox, { limit: 5 });
+			await list.refresh();
+			const id = author === 'original' ? 'm4' : 'm0';
+			let changed;
+			if (author === 'reassigned') {
+				receive(store, [{ remove: Message, id: 'm4' }]);
+				changed = store.write(reassign, { id, authorId: 'u9' });
+			}
+			const denied = store.write(remove, { id });
+			expect(list.getSnapshot().value?.some((row) => row.id === id)).toBe(false);
+			receive(store, [{ put: User, value: { id: 'u9', name: 'Ines' } }]);
+			await changed;
+			await expect(denied).rejects.toMatchObject({ code: 'refused' });
+			expect(list.getSnapshot().value?.find((row) => row.id === id)?.author?.name).toBe('Ines');
+			await store.read(people, undefined).refresh();
+			expect(list.getSnapshot().value?.find((row) => row.id === id)?.author).toBeUndefined();
+		},
+	);
+
+	it.each(['deleted', 'omitted'])(
+		'does not restore an author %s while its message was hidden',
+		async (state) => {
+			const held = holdOneReply(chatServer().transport);
+			const store = createDataStore({ transport: held.transport });
+			const list = store.read(inbox, { limit: 5 });
+			await list.refresh();
+			held.hold();
+			const denied = store.write(remove, { id: 'm4' });
+			await held.answered;
+			receive(store, [{ put: User, value: { id: 'u9', name: 'Ines' } }]);
+			if (state === 'deleted') await store.write(removeUser, { id: 'u9' });
+			else await store.prefetch(people, undefined);
+			held.release();
+			await expect(denied).rejects.toMatchObject({ code: 'refused' });
+			expect(authors(list)?.[4]).toBeUndefined();
+		},
+	);
+
+	it.each(['present', 'omitted'])(
+		'accepts a prefetch with an author %s when a refreshed join was empty',
+		async (author) => {
+			const server = chatServer();
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			const list = store.read(inbox, undefined);
+			await store.prefetch({ ...people, keep: Infinity }, undefined);
+			if (author === 'present') server.users.set('u1', { id: 'u1', name: 'Brooklyn' });
+			else server.users.delete('u1');
+			server.users.set('u2', { id: 'u2', name: 'Cyrus' });
+			held.hold();
+			const load = store.prefetch(people, { limit: 9 });
+			await held.answered;
+			server.users.delete('u1');
+			await list.refresh();
+			server.hold();
+			const changed = store.write(reassign, { id: 'm2', authorId: 'u2' });
+			const denied = Promise.allSettled([
+				store.write(remove, { id: 'm2' }),
+				store.write(remove, { id: 'm1' }),
+			]);
+			held.release();
+			await load;
+			server.release();
+			await changed;
+			await denied;
+			expect(authors(list)).toEqual(['Ada', undefined, 'Cyrus']);
+			const users = store.read(people, { limit: 9 }).getSnapshot().value;
+			expect(users?.find((user) => user.id === 'u1')?.name).toBe(
+				author === 'present' ? 'Brooklyn' : undefined,
+			);
+		},
+	);
 
 	it('follows a row whose key an edit points at another record', async () => {
 		const server = chatServer();

@@ -417,7 +417,9 @@ function applyChanges(
 				}
 				// A direct replacement has no owner reply date, just like publish().
 				if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
-				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
+				// A displaced join can become visible after this whole-read replacement.
+				if (receivedAt !== Infinity && (inflight.size || frame?.through !== null))
+					arrival ??= frameOrder(receivedAt, frame);
 				const { error, failedRefresh } = entry;
 				const fallback =
 					error !== undefined &&
@@ -441,7 +443,9 @@ function applyChanges(
 		const id = 'put' in change ? entity.id(change.value) : change.id;
 		names.add(entity.name);
 		const held = holding(entity, id);
-		if (viewed(entity, id, value ?? undefined)) {
+		const needed = viewed(entity, id, value, newer);
+		if (needed === 'superseded') continue;
+		if (needed) {
 			// A refresh may still return an empty join after this frame enters the table.
 			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 			// Editing another holder would publish the rejected record back into the table.

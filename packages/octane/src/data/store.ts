@@ -283,8 +283,13 @@ export interface StoreInternals {
 	readonly inflight: ReadonlySet<Entry>;
 	/** The reads, other than views, whose confirmed value selects the record `id`. */
 	holding(entity: Entity<any>, id: string): Entry[];
-	/** Whether a view holds the record `id`, or would show `value` or move its rows for it. */
-	viewed(entity: Entity<any>, id: string, value?: unknown): boolean;
+	/** Whether a view needs this edit. A superseded shared edit must skip plain reads too. */
+	viewed(
+		entity: Entity<any>,
+		id: string,
+		value: unknown,
+		newer: (entry: Entry) => boolean,
+	): boolean | 'superseded';
 	/** Apply a record or removal to the views. False means a newer copy supersedes the edit. */
 	record(
 		entity: Entity<any>,
@@ -509,6 +514,8 @@ export interface Entry {
 	projected: { base: unknown; parts: Map<unknown, unknown>; value: unknown } | null;
 	/** For a view with relations, the keys of `joining` it is listed under. */
 	related: readonly string[];
+	/** Links displaced by pending edits, indexed separately from active joins. */
+	rollback: readonly string[];
 }
 
 /** @internal */
@@ -903,6 +910,7 @@ export function createStore(
 	 * that record.
 	 */
 	const joining = new Map<string, Entry | Set<Entry>>();
+	const recovering = new Map<string, Entry | Set<Entry>>();
 	/** Each joined row's own record, so a row made of the same objects is shown again as it is. */
 	const joinedFrom = new WeakMap<object, unknown>();
 	const inflight = new Set<Entry>();
@@ -1200,8 +1208,10 @@ export function createStore(
 
 	/** Save again the views holding a row that points at a record whose confirmed copy changed. */
 	function saveJoined(name: string, id: string): void {
-		if (persisted)
-			for (const entry of selectors(`${name}\n${id}`, joining)) persisted.mark(entry.key);
+		if (!persisted) return;
+		const key = `${name}\n${id}`;
+		for (const entry of selectors(key, joining)) persisted.mark(entry.key);
+		for (const entry of selectors(key, recovering)) persisted.mark(entry.key);
 	}
 
 	/** Reach the reads an edit can show in. An edit to a record not yet confirmed shows in its entity's lists. */
@@ -1259,9 +1269,22 @@ export function createStore(
 	}
 
 	/** List a view in `joining` under the related records the rows it holds point at, and no others. */
-	function point(entry: Entry, related: readonly string[]): void {
-		relist(entry, entry.related, related, joining);
-		entry.related = related;
+	function point(
+		entry: Entry,
+		related: readonly string[],
+		rollback: readonly string[] = EMPTY as string[],
+	): void {
+		const listed = entry.related;
+		const changed =
+			related.length !== listed.length || related.some((key, at) => key !== listed[at]);
+		if (changed) {
+			relist(entry, listed, related, joining);
+			entry.related = related;
+		}
+		if (entry.rollback !== rollback) {
+			relist(entry, entry.rollback, rollback, recovering);
+			entry.rollback = rollback;
+		}
 	}
 
 	/** An entry's attempt, where a change `finish` applied to an entity it selects counts as one. */
@@ -1326,8 +1349,9 @@ export function createStore(
 						for (const row of entry.span!.rows.values() as Iterable<any>)
 							if (row[key] != null) joined.add(String(row[key]));
 		for (const id of table.keys()) {
-			// And while a row an edit has pointed at it is held, which only `joining` knows.
-			let kept = joined.has(id) || joining.has(`${name}\n${id}`);
+			// An edit can point a row at another record, then hide it before it settles.
+			const key = `${name}\n${id}`;
+			let kept = joined.has(id) || joining.has(key) || recovering.has(key);
 			for (const entry of held) if (kept || (kept = entry.span!.rows.has(id))) break;
 			if (!kept) table.delete(id);
 		}
@@ -1358,6 +1382,7 @@ export function createStore(
 			if (record) merged.set(entityId, record.value);
 		}
 		const edited = new Set<string>();
+		let rollback: string[] | undefined;
 		let unsettled = false;
 		for (const operation of operations) {
 			const { effect } = operation.write;
@@ -1372,6 +1397,21 @@ export function createStore(
 				merged.delete(id);
 			} else if (current === undefined) {
 				merged.set(id, operation.draft);
+			}
+			// Each outstanding edit can roll back to the join keys of the row it replaced.
+			if (
+				joins.length > 0 &&
+				operation.status !== 'confirmed' &&
+				current !== undefined &&
+				inSpan(entry, current)
+			) {
+				const next = merged.get(id) as any;
+				const visible = next !== undefined && inSpan(entry, next);
+				for (const [, entity, key] of joins) {
+					const previous = (current as any)[key];
+					if (previous != null && (!visible || previous !== next[key]))
+						(rollback ??= []).push(recordKey(entity, previous));
+				}
 			}
 			edited.add(id);
 		}
@@ -1395,9 +1435,7 @@ export function createStore(
 			for (const row of rows as any[])
 				for (const [, entity, key] of joins)
 					if (row[key] != null) related.push(recordKey(entity, row[key]));
-			const listed = entry.related;
-			if (related.length !== listed.length || related.some((key, at) => key !== listed[at]))
-				point(entry, related);
+			point(entry, related, rollback);
 		}
 		const from = offset - span.start - shift;
 		const short = from < 0 || (span.last !== null && rows.length < from + limit);
@@ -1702,16 +1740,19 @@ export function createStore(
 					for (const selector of selectors(key))
 						if (newer(selector)) seq = Math.min(seq, selector.baseSeq);
 				}
-				putRecord(
-					entity,
-					record,
-					seq,
-					entry,
-					later,
-					false,
-					undefined,
-					typeof order === 'number' ? order : frame,
-				);
+				let origin = typeof order === 'number' ? order : inflight.size ? frame : undefined;
+				// A delayed feed cannot fill a refresh's empty join or overwrite
+				// the record that filled it later. Other loads keep their own order.
+				if (held && frame)
+					for (const hidden of selectors(key, recovering)) {
+						if (hidden.span!.asked.get(key) !== false || !frame(hidden)) continue;
+						if (relatedRecord(hidden, entity, id) !== undefined) {
+							kept = true;
+							return held.value;
+						}
+						origin = frame;
+					}
+				putRecord(entity, record, seq, entry, later, false, undefined, origin);
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
 				kept = true;
@@ -2546,6 +2587,7 @@ export function createStore(
 			startup: null,
 			projected: null,
 			related: EMPTY as string[],
+			rollback: EMPTY as string[],
 		};
 		entries.set(key, created);
 		handles.set(created.handle, created);
@@ -3014,6 +3056,7 @@ export function createStore(
 		views.clear();
 		selecting.clear();
 		joining.clear();
+		recovering.clear();
 		inflight.clear();
 		invalidations = undefined;
 		reached.clear();
@@ -3251,14 +3294,26 @@ export function createStore(
 		entries,
 		inflight,
 		holding: (entity, id) => [...selectors(recordKey(entity, id))],
-		viewed: (entity, id, value) =>
-			!!records.get(entity.name)?.has(id) ||
-			joining.has(recordKey(entity, id)) ||
-			(value !== undefined &&
-				[...viewEntries(entity.name)].some(
-					// A record above a lower window moves every row in it.
-					(entry) => inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value)),
-				)),
+		viewed(entity, id, value, newer) {
+			const key = recordKey(entity, id);
+			const held = records.get(entity.name)?.get(id);
+			if (joining.has(key)) return true;
+			if (held && (!recovering.has(key) || viewEntries(entity.name).size)) return true;
+			if (value !== null) {
+				// A record above a lower window moves every row in it.
+				for (const entry of viewEntries(entity.name))
+					if (inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value))) return true;
+			}
+			// A displaced link accepts a feed row, but does not order unrelated
+			// loads. Ignore a delayed frame that predates the link's refresh.
+			for (const entry of selectors(key, recovering)) {
+				if (!newer(entry)) continue;
+				if (!held) return false;
+				if (held.seq <= entry.baseSeq && !entry.span!.asked.has(key)) continue;
+				if (relatedRecord(entry, entity, id) !== undefined) return 'superseded';
+			}
+			return recovering.has(key);
+		},
 		record(entity, id, value, reload, newer, frame) {
 			if (hasNewerCopy(entity, id, value, newer)) return false;
 			const seq = ++sequence;
