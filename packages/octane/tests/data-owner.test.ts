@@ -2181,6 +2181,7 @@ describe('octane/data owner and replicas', () => {
 				['owner', 'success'],
 				['pushed', 'success'],
 				['pushed', 'after success'],
+				['mixed', 'matching success'],
 				['edited put', 'updates after failure'],
 				['replica', 'failure'],
 				['edited rows', 'failure'],
@@ -2206,7 +2207,7 @@ describe('octane/data owner and replicas', () => {
 			const applied = Promise.withResolvers<void>();
 			const closed = Promise.withResolvers<void>();
 			const offline = !reply.endsWith('success');
-			let live = change === 'remove' ? [] : [before];
+			let live = change === 'remove' ? [] : [change === 'mixed' ? after : before];
 			const held = holdOneReply(async () =>
 				offline ? { ok: false, code: 'offline' } : { ok: true, value: live },
 			);
@@ -2258,35 +2259,36 @@ describe('octane/data owner and replicas', () => {
 			const initial = holdOneReply(held.transport);
 			const shared = edited || change === 'owner' || change === 'replica';
 			const both = change === 'owner' ? Promise.withResolvers<void>() : null;
-			let pushed = before;
-			const options = {
-				transport: initial.transport,
-				listen:
-					change === 'pushed'
-						? pubSubListener((_, deliver) => {
-								deliver(pushed);
-								pushed = after;
-								return () => {};
-							})
-						: serverListener(async function* (request) {
-								const params = devalue.parse(request).params;
-								if (edited && params === 'initial') {
-									yield devalue.stringify({ event: { ...before, title: 'Initial' } });
-									await closed.promise;
-									return;
-								}
-								const first = params === 'first';
-								if (both) {
-									if (first) await both.promise;
-									else {
-										both.resolve();
-										await validating.promise;
-									}
-								}
-								yield devalue.stringify({ event: first ? before : after });
-								await closed.promise;
-							}),
+			const pushed = pubSubListener(
+				(topic, deliver) => {
+					deliver(topic === 'first' ? before : after);
+					return () => {};
+				},
+				{ topic: (request) => String(request.params) },
+			);
+			const pulled = serverListener(async function* (request) {
+				const params = devalue.parse(request).params;
+				if (edited && params === 'initial') {
+					yield devalue.stringify({ event: { ...before, title: 'Initial' } });
+					await closed.promise;
+					return;
+				}
+				const first = params === 'first';
+				if (both) {
+					if (first) await both.promise;
+					else {
+						both.resolve();
+						await validating.promise;
+					}
+				}
+				yield devalue.stringify({ event: first ? before : after });
+				await closed.promise;
+			});
+			const listener: Listener = (request, signal) => {
+				const push = change === 'pushed' || (change === 'mixed' && request.params === 'first');
+				return (push ? pushed : pulled)(request, signal);
 			};
+			const options = { transport: initial.transport, listen: listener };
 			let store: DataStore;
 			if (shared) {
 				const contracts = [list, events];
@@ -2310,7 +2312,7 @@ describe('octane/data owner and replicas', () => {
 				}
 				held.hold();
 				let pending =
-					shared || change === 'pushed' || change === 'list during refresh'
+					shared || change === 'mixed' || change === 'pushed' || change === 'list during refresh'
 						? handle.refresh()
 						: undefined;
 				if (pending) await held.answered;
@@ -2342,7 +2344,12 @@ describe('octane/data owner and replicas', () => {
 				}
 				await updated.promise;
 				if (reply === 'replacement') void handle.refresh();
-				if (reply === 'late failure' || reply === 'retry' || reply === 'after receive') {
+				if (
+					reply === 'late failure' ||
+					reply === 'retry' ||
+					reply === 'after receive' ||
+					reply === 'matching success'
+				) {
 					held.release();
 					await pending;
 					if (reply === 'retry') await handle.refresh();

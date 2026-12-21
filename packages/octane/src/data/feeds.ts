@@ -24,7 +24,6 @@ import {
 	internals,
 	ownerValidated,
 	pendingRefresh,
-	recordKey,
 	requestTimes,
 	rewrite,
 	sameWireValue,
@@ -361,24 +360,9 @@ function applyChanges(
 		return receivedAt < saved.receivedAt;
 	}
 
-	let editing: string | undefined;
-	function overtaken(entry: Entry, order = entry.refresh, key = editing): boolean {
+	function overtaken(entry: Entry, order = entry.refresh): boolean {
 		const saved = pendingRefresh(entry)?.order ?? entry.failedRefresh ?? entry.refresh;
 		if (earlier(saved?.fallbackFrame)) return true;
-		// A replacement would undo every later edit. An edit can only undo
-		// another edit of the same record.
-		if (saved?.fallbackEdits) {
-			if (key !== undefined) {
-				if (earlier(saved.fallbackEdits.get(key))) return true;
-			} else {
-				for (const edit of saved.fallbackEdits.values()) {
-					if (!earlier(edit)) continue;
-					// The whole value may also update unrelated records.
-					if (!entry.stale && !entry.inflight) reload.add(entry);
-					return true;
-				}
-			}
-		}
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
 		if (older !== undefined) return older;
@@ -391,7 +375,7 @@ function applyChanges(
 			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
 		);
 	}
-	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
+	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
 	let arrival: ((entry: Entry) => boolean) | undefined;
 	for (const change of changes) {
 		if ('invalidates' in change) {
@@ -399,7 +383,6 @@ function applyChanges(
 			continue;
 		}
 		if ('read' in change) {
-			editing = undefined;
 			if ('view' in change.read) {
 				throw new TypeError(
 					'octane/data: a view needs its fetched window, so an event cannot set it',
@@ -411,6 +394,13 @@ function applyChanges(
 			if (entry) {
 				const older = overtaken(entry);
 				const pending = pendingRefresh(entry);
+				// Only a whole replacement can undo edits to unrelated records.
+				// Recheck a fresh value rather than discard those other updates.
+				const order = pending?.order ?? entry.failedRefresh ?? entry.refresh;
+				if (earlier(order?.lastEdit)) {
+					if (!older && !entry.stale && !entry.inflight) reload.add(entry);
+					continue;
+				}
 				// A server stream can queue events outside the listener. Even a
 				// frame pulled during the request may have arrived before it.
 				const uncertain = pulled && !older && pending;
@@ -437,7 +427,7 @@ function applyChanges(
 							newer: frameOrder(receivedAt, frame),
 						};
 						pending.order.fallbackFrame = fallbackFrame();
-						pending.order.fallbackEdits = undefined;
+						pending.order.lastEdit = undefined;
 					}
 					continue;
 				}
@@ -455,7 +445,7 @@ function applyChanges(
 				const saved = entry.failedRefresh ?? pending?.order ?? entry.refresh;
 				if (saved && receivedAt !== Infinity) {
 					saved.fallbackFrame = fallbackFrame();
-					saved.fallbackEdits = undefined;
+					saved.lastEdit = undefined;
 				}
 				if (fallback) {
 					entry.error = error;
@@ -471,9 +461,8 @@ function applyChanges(
 		const value = 'put' in change ? change.value : null;
 		const entity = 'put' in change ? change.put : change.remove;
 		const id = 'put' in change ? entity.id(change.value) : change.id;
-		editing = recordKey(entity, id);
 		names.add(entity.name);
-		const held = holding(editing);
+		const held = holding(entity, id);
 		if (viewed(entity, id, value ?? undefined)) {
 			// A refresh may still return an empty join after this frame enters the table.
 			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
@@ -550,8 +539,8 @@ function applyChanges(
 		// An earlier whole value must not undo an edit to the saved one,
 		// even if the failed request already adopted it.
 		const order = pending?.order ?? entry.failedRefresh ?? entry.refresh;
-		if (order && receivedAt !== Infinity)
-			(order.fallbackEdits ??= new Map()).set(editing!, fallbackFrame());
+		if (order?.fallbackFrame && receivedAt !== Infinity && !earlier(order.lastEdit))
+			order.lastEdit = fallbackFrame();
 		if (pending) {
 			pending.fallback = {
 				value: edited,
