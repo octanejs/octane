@@ -1048,9 +1048,9 @@ export function createStore(
 		order: LocalOrder | undefined,
 		origin: StoredRecord['origin'],
 	): boolean {
-		// Owner dispatch order survives joined requests and writes that settle in reverse.
-		const after = typeof origin === 'object' ? origin.after : origin;
-		if (typeof after === 'number' && operation.after !== undefined) return operation.after < after;
+		// A joined request can be older than this tab's load.
+		if (typeof origin === 'number' && operation.after !== undefined)
+			return operation.after < origin;
 		return (
 			!!order &&
 			(operation.madeSeq < order.seq ||
@@ -2585,9 +2585,12 @@ export function createStore(
 		// Keep those rows and reload the affected reads to learn which change won.
 		const newer = (entry: Entry) => predatesRead(operation, entry);
 		const held = effect && records.get(effect.entity.name)?.get(operation.entityId);
+		// A bundled list can replace the row's origin, but retains the last write's dispatch.
+		const after = held?.change?.after;
 		const conflict =
 			effect &&
-			((held && predatesValue(operation, held.localOrder, held.origin)) ||
+			((after !== undefined && operation.after !== undefined && operation.after < after) ||
+				(held && predatesValue(operation, held.localOrder, held.origin)) ||
 				hasNewerCopy(effect.entity, operation.entityId, record, newer));
 		if (conflict) {
 			operation.overtaken = true;
