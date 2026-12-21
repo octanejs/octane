@@ -1507,6 +1507,28 @@ export function createStrongEffectPolicy({
 		return staticValue(node);
 	}
 
+	function carryGuards(path, entry, site) {
+		function visible(binding) {
+			let scope = nodeScopes.get(site);
+			while (scope && scope !== binding.scope) scope = scope.parent;
+			return scope && !contains(site, declarator(binding)?.decl);
+		}
+		let carried = entry;
+		for (let g = path; g && g !== entry; g = g.next) {
+			const { token } = g;
+			const binding =
+				token.assigned ??
+				token.binding ??
+				(token.comparison && token.local) ??
+				bindingOf(unwrap(token.cases?.node.discriminant));
+			if (!binding || (!token.assigned && binding.reassigned) || !visible(binding)) continue;
+			const other = token.otherBinding;
+			if (token.other && (!other || other.reassigned || !visible(other))) continue;
+			carried = { token, next: carried };
+		}
+		return carried;
+	}
+
 	// Follow only paths still holding this resource. Undefined means none
 	// continue. If both arms continue, retain just their common entry guards.
 	function covers(
@@ -1773,26 +1795,7 @@ export function createStrongEffectPolicy({
 					) {
 						// Carry only stable bindings across the back edge. Loop
 						// items and switch labels may differ on the next pass.
-						let stable = null;
-						for (let g = tested; g; g = g.next) {
-							const binding =
-								g.token.assigned ??
-								g.token.binding ??
-								(g.token.comparison && g.token.local) ??
-								bindingOf(unwrap(g.token.cases?.node.discriminant));
-							const other = g.token.otherBinding;
-							if (
-								g.token.other &&
-								(!other || other.reassigned || contains(node, declarator(other)?.decl))
-							)
-								continue;
-							if (
-								binding &&
-								(g.token.assigned || !binding.reassigned) &&
-								!contains(node, declarator(binding)?.decl)
-							)
-								stable = { token: g.token, next: stable };
-						}
+						const stable = carryGuards(tested, null, node);
 						replay = true;
 						if (repeat.head) repeat.overwritten = true;
 						else walk(node, stable, labels);
@@ -2002,19 +2005,10 @@ export function createStrongEffectPolicy({
 			}
 			const normal = walk(cleanup.body ?? cleanup.writeBody, entry);
 			if (!helper) return normal === undefined && !missedReturn;
-			// Each call gets fresh locals. Export only assignments visible
-			// in the caller, and only from a single surviving exit.
+			// Helper locals are fresh on each call. Only export guards
+			// visible in the caller from a single surviving exit.
 			if (normal !== undefined) returns.push(normal);
-			repeat.next = entry;
-			if (returns.length === 1) {
-				for (let g = returns[0]; g && g !== entry; g = g.next) {
-					const binding = g.token.assigned;
-					if (!binding) continue;
-					let scope = nodeScopes.get(site);
-					while (scope && scope !== binding.scope) scope = scope.parent;
-					if (scope) repeat.next = { token: g.token, next: repeat.next };
-				}
-			}
+			repeat.next = returns.length === 1 ? carryGuards(returns[0], entry, site) : entry;
 			return returns.length === 0;
 		} finally {
 			cleanupSites = cleanupSites.next;
