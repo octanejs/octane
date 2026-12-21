@@ -2332,25 +2332,29 @@ export function createStore(
 		const done = refresh ? waitForRefresh(entry, work, previous, abort.signal) : work;
 		function finish(rejectedBase?: Entry): void {
 			if (!current()) return;
-			let before: EntitySelection[] | undefined;
-			if (
-				refresh &&
-				!rejectedBase &&
-				entry.error !== undefined &&
-				pendingRefresh(entry)?.fallback
-			) {
-				// A failed transport has no reply to run the selection checks above.
-				try {
-					before = baseSelection(entry);
-				} catch {
-					rejectedBase = entry;
-				}
-				if (!current()) return;
-			}
 			if (refresh) {
-				// Only an adopted reply can supersede a feed that is still validating.
 				const pending = pendingRefresh(entry)!;
-				const { fallback } = pending;
+				// A recheck already has a confirmed reply. Only select the cached
+				// rows for a fallback that can actually replace them.
+				let fallback =
+					!rejectedBase && entry.baseSeq !== attempt && !pending.order.recheck
+						? pending.fallback
+						: undefined;
+				// A buffered frame uses the attempt as a dispute marker until
+				// failure. A reused refresh can start after its adopted base.
+				if (pending.before && fallback?.seq === attempt) fallback.seq = pending.order.start;
+				if (fallback && entry.baseSeq > fallback.seq) fallback = undefined;
+				let before: EntitySelection[] | undefined;
+				if (fallback && entry.hasBase) {
+					try {
+						before = baseSelection(entry);
+					} catch {
+						rejectedBase = entry;
+						fallback = undefined;
+					}
+					if (!current()) return;
+				}
+				// Only an adopted reply can supersede a feed that is still validating.
 				const disputed = finishOrder(entry, pending);
 				if (entry.baseSeq === attempt) {
 					// A replacement of an already finished load is itself the recheck.
@@ -2364,16 +2368,7 @@ export function createStore(
 					entry.failedRefresh = pending.order;
 					entry.refresh = pending.confirmed;
 					if (pending.order.recheck) pending.confirmed!.failedRecheck = pending.order;
-					// A buffered frame uses the attempt as a dispute marker until
-					// failure. A reused refresh can start after its adopted base.
-					if (pending.before && fallback?.seq === attempt) fallback.seq = pending.order.start;
-					// A recheck and its replacements already have a confirmed reply.
-					if (
-						!rejectedBase &&
-						!pending.order.recheck &&
-						fallback &&
-						entry.baseSeq <= fallback.seq
-					) {
+					if (fallback) {
 						const { error } = entry;
 						if (fallback.edited && entry.retained)
 							for (const [key, seq] of fallback.edited) {

@@ -345,6 +345,63 @@ describe('feeds', () => {
 		await store.dispose();
 	});
 
+	it('projects the confirmed rows once when a recheck discards its buffered fallback', async () => {
+		const rows = (title: string) => [{ id: 'a', title, done: false }];
+		let calls = 0;
+		let loads = 0;
+		const list = read({
+			name: 'todos.list',
+			output: todos.output,
+			entities(items) {
+				if (loads === 2 && items[0]?.title === 'reply' && ++calls === 2) void handle.refresh();
+				return Todo.from(items);
+			},
+		});
+		const first = Promise.withResolvers<DataReply>();
+		const last = Promise.withResolvers<DataReply>();
+		const recheck = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'updates',
+			event: todos.output,
+			covers: [],
+			changes(value) {
+				if (loads === 1) first.resolve({ ok: true, value: rows('reply') });
+				else last.resolve({ ok: false, code: 'offline' });
+				return { read: list, value };
+			},
+		});
+		const store = createDataStore({
+			async transport(request) {
+				if (request.name === todoPages.name) return { ok: true, value: rows('initial') };
+				if (++loads === 1) return first.promise;
+				if (loads > 2) return { ok: true, value: rows('unexpected') };
+				recheck.resolve();
+				return last.promise;
+			},
+			listen: serverListener(async function* () {
+				yield devalue.stringify({ event: rows('first') });
+				await recheck.promise;
+				yield devalue.stringify({ event: rows('second') });
+				await closed.promise;
+			}),
+		});
+		await store.prefetch(todoPages, undefined);
+		const handle = store.read(list);
+		const pending = handle.refresh();
+		const stop = listen(store, updates).subscribe(() => {});
+		await pending;
+		expect(calls).toBe(1);
+		expect(loads).toBe(2);
+		expect(handle.getSnapshot()).toMatchObject({
+			value: rows('reply'),
+			error: { code: 'offline' },
+		});
+		stop();
+		closed.resolve();
+		await store.dispose();
+	});
+
 	it.each(['older put', 'queued reply', 'queued failure'])(
 		'orders shared rows when selection starts a refresh (%s)',
 		async (mode) => {
