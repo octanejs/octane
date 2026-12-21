@@ -255,6 +255,7 @@ export interface DataStoreOptions {
 }
 
 type NewerCopy = (entry: Entry, key?: string) => boolean;
+type FrameOrderCheck = (entry: Entry, reload?: Set<Entry>) => boolean;
 
 /**
  * @internal What `listen` and `receive` in feeds.ts need of a store. Only they
@@ -300,7 +301,7 @@ export interface StoreInternals {
 		value: unknown,
 		reload: Set<Entry>,
 		overtaken: NewerCopy,
-		frame?: (entry: Entry) => boolean,
+		frame?: FrameOrderCheck,
 	): boolean;
 	/**
 	 * Give a read a new confirmed value; `edited` keeps its load's age and sequence, for a value
@@ -315,7 +316,7 @@ export interface StoreInternals {
 		age?: number,
 		requestedAt?: number,
 		newer?: NewerCopy,
-		frame?: (entry: Entry) => boolean,
+		frame?: FrameOrderCheck,
 	): void;
 	/**
 	 * A read's confirmed value as its load returned it, and when the request that read it started;
@@ -1724,7 +1725,7 @@ export function createStore(
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
 		order?: number | NewerCopy,
-		frame?: (entry: Entry) => boolean,
+		frame?: FrameOrderCheck,
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
@@ -1759,7 +1760,7 @@ export function createStore(
 					for (const hidden of selectors(key, recovering)) {
 						const span = hidden.span!;
 						const asked = span.asked.get(key);
-						if (asked === true || !frame(hidden)) continue;
+						if (asked === true || !frame(hidden, later)) continue;
 						if (asked === undefined) {
 							// The hidden row changed keys. Keep the later edit and recheck
 							// that relation once the pending write settles.

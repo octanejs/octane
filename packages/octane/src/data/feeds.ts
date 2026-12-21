@@ -316,8 +316,12 @@ function predatesRefresh(
 
 // A failed load may apply this frame later. Capture only its ordering metadata.
 function frameOrder(receivedAt: number, frame?: FrameOrder, displaced = false) {
-	return (entry: Entry) =>
-		predatesRefresh(receivedAt, frame, entry, confirmedRefresh(entry), displaced) ?? true;
+	return (entry: Entry, reload?: Set<Entry>) => {
+		const older = predatesRefresh(receivedAt, frame, entry, confirmedRefresh(entry), displaced);
+		// An undated replacement needs the same recheck as a single record edit.
+		if (displaced && older === undefined) reload?.add(entry);
+		return older ?? true;
+	};
 }
 
 function applyChanges(
@@ -422,7 +426,7 @@ function applyChanges(
 		through === null
 			? (entry: Entry) => overtaken(entry, confirmedRefresh(entry), undefined, true)
 			: newer;
-	let arrival: ((entry: Entry) => boolean) | undefined;
+	let arrival: ReturnType<typeof frameOrder> | undefined;
 	for (const change of changes) {
 		if ('invalidates' in change) {
 			tags.push(...change.invalidates);

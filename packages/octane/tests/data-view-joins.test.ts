@@ -413,8 +413,9 @@ describe('octane/data views with relations', () => {
 		['read', 'before'],
 		['put', 'in transit'],
 		['put', 'undated'],
+		['read', 'undated'],
 	] as const)('orders %s from an older owner (%s)', async (kind, timing) => {
-		const delayed = timing === 'before' || timing === 'undated';
+		const delayed = timing === 'before' || (timing === 'undated' && kind === 'put');
 		const server = chatServer();
 		const held = holdOneReply(server.transport);
 		const roster = read({ name: 'users.list', output: User.list });
@@ -462,7 +463,7 @@ describe('octane/data views with relations', () => {
 		if (delayed || kind === 'read') server.users.delete('u1');
 		await list.refresh();
 		if (kind === 'read') store.read(roster, undefined);
-		if (!delayed && kind === 'read') {
+		if (timing === 'after' && kind === 'read') {
 			receive(store, [{ put: User, value: { id: 'u1', name: 'Restored' } }]);
 			// An unrelated request in flight makes the feed retain its arrival order.
 			held.hold();
@@ -476,6 +477,10 @@ describe('octane/data views with relations', () => {
 			receive(store, [{ put: User, value: { id: 'u1', name: 'Restored' } }]);
 			await list.refresh();
 		}
+		if (timing === 'undated') {
+			server.log.length = 0;
+			if (kind === 'read') server.users.set('u1', { id: 'u1', name: 'Bea' });
+		}
 		const stop = listen(store, updates).subscribe(() => {});
 		try {
 			await applied.promise;
@@ -483,12 +488,12 @@ describe('octane/data views with relations', () => {
 			await expect(denied).rejects.toMatchObject({ code: 'refused' });
 			const expected = delayed ? undefined : 'Bea';
 			expect(users.getSnapshot().value?.find((user) => user.id === 'u1')?.name).toBe(expected);
-			expect(authors(list)?.[1]).toBe(expected);
 			if (timing === 'undated') {
-				await vi.waitFor(() =>
-					expect(server.log).toEqual(['messages.inbox 0+24', 'messages.inbox 0+24']),
-				);
-			}
+				await vi.waitFor(() => {
+					expect(server.log).toEqual(['messages.inbox 0+24']);
+					expect(authors(list)?.[1]).toBe(expected);
+				});
+			} else expect(authors(list)?.[1]).toBe(expected);
 		} finally {
 			held.release();
 			server.release();
