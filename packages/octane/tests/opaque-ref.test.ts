@@ -109,3 +109,23 @@ it('stays inert on the server and attaches to the adopted element', () => {
 	}
 	expect(attach).toHaveBeenCalledOnce();
 });
+
+it('does not replay a shared array after its latest host detaches', () => {
+	const release = vi.fn();
+	const ordinary = vi.fn();
+	const refs = [ordinary, createOpaqueRef(() => release)];
+	const root = mount(View, { first: refs, second: refs });
+	try {
+		root.update(View, { first: refs, second: null });
+		expect(release).toHaveBeenCalledOnce();
+		ordinary.mockClear();
+		attachRef(refs, null);
+		attachRef([refs], null);
+		attachRef(refs, null, document.createElement('footer'));
+		expect(ordinary).not.toHaveBeenCalled();
+		expect(release).toHaveBeenCalledOnce();
+	} finally {
+		root.unmount();
+	}
+	expect(release).toHaveBeenCalledTimes(2);
+});

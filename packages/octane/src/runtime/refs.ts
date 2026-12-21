@@ -481,8 +481,11 @@ export const applyRefValue = function applyRefValue(
 			return;
 		}
 		const attachment = prevTarget == null ? state?.last : state?.targets.get(prevTarget);
-		// A fresh outer array can reach this receipt through recursive detach.
-		if (attachment?.detached || (opaqueRefs && !host && attachment?.host)) return;
+		// A fresh outer array can reach a live receipt recursively. Even if
+		// the latest target has detached, an older one may still be live.
+		// Never replay a known array on a raw detach without its own receipt.
+		if (attachment?.detached || (opaqueRefs && !host && state && (!attachment || attachment.host)))
+			return;
 		if (attachment) attachment.detached = true;
 		// Release every owner after a cleanup failure, keeping update-depth errors fatal.
 		let error: unknown;
