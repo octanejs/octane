@@ -748,6 +748,7 @@ export const refreshes = new WeakMap<
 			| {
 					value: unknown;
 					selected: EntitySelection[];
+					edited: boolean;
 					seq: number;
 					newer: (entry: Entry) => boolean;
 			  }
@@ -1691,15 +1692,18 @@ export function createStore(
 	function adopt(
 		entry: Entry,
 		value: unknown,
-		startedSeq: number,
+		start: number | 'edit',
 		age = 0,
 		reload?: Set<Entry>,
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
-		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
+		predatesChange?: (change: Change, key: string) => boolean,
 		order?: number | ((entry: Entry) => boolean),
 		frame?: (entry: Entry) => boolean,
 	): boolean {
+		const startedSeq = start === 'edit' ? entry.baseSeq : start;
+		const origin = start === 'edit' ? (entry.requestedAt ?? frame) : frame;
+		const predates = predatesChange ?? (({ seq }: Change) => startedSeq < seq);
 		if (entry.localOrder?.seq !== startedSeq) entry.localOrder = undefined;
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
@@ -1717,6 +1721,11 @@ export function createStore(
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
 			const laterCopy =
+				// An older joined load can have borrowed the row from a newer request or publication.
+				(start === 'edit' &&
+					typeof origin === 'number' &&
+					(typeof held?.origin === 'number' ? held.origin : (held?.localOrder?.publishedAt ?? 0)) >
+						origin) ||
 				(held && refreshing && held.seq > startedSeq) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			if (!laterCopy && (!change || !predates(change, key))) {
@@ -1735,7 +1744,7 @@ export function createStore(
 					later,
 					false,
 					undefined,
-					typeof order === 'number' ? order : frame,
+					typeof order === 'number' ? order : origin,
 				);
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
@@ -1832,7 +1841,7 @@ export function createStore(
 		entry.hasBase = true;
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
 		entry.fetchedAt = hostDateNow() - age;
-		entry.requestedAt = undefined;
+		if (start !== 'edit') entry.requestedAt = undefined;
 		entry.peerSince = 0;
 		entry.baseSeq = startedSeq;
 		if (refresh && startedSeq >= entry.attempt) {
@@ -2258,7 +2267,7 @@ export function createStore(
 						adopt(
 							entry,
 							fallback.value,
-							fallback.seq,
+							fallback.edited ? 'edit' : fallback.seq,
 							0,
 							undefined,
 							undefined,
@@ -3249,7 +3258,7 @@ export function createStore(
 				// The rest of the value is as old, and as stale, as before, and of the same request.
 				const { stale } = entry;
 				({ requestedAt } = entry);
-				adopt(entry, value, entry.baseSeq, hostDateNow() - entry.fetchedAt, reload);
+				adopt(entry, value, 'edit', hostDateNow() - entry.fetchedAt, reload);
 				entry.stale = stale;
 			} else {
 				const previous = pendingRefresh(entry);
