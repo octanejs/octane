@@ -333,6 +333,115 @@ describe('octane/data persistent cache', () => {
 		},
 	);
 
+	it.each([undefined, 'concurrent'] as const)(
+		'waits for the live result when invalidation interrupts a restore (%s)',
+		async (restore) => {
+			const key = Promise.withResolvers<string>();
+			const reply = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>(() => reply.promise);
+			const offline = new Error('offline');
+			if (restore) transport.mockRejectedValueOnce(offline);
+			const store = createDataStore({
+				transport,
+				persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+			});
+			const contract = { ...count, tags: ['books'], cancel: true, restore };
+			const handle = store.read(contract);
+			const stop = handle.subscribe(() => {});
+			if (restore) await vi.waitFor(() => expect(handle.getSnapshot().error).toBe(offline));
+
+			const waiting = store.prefetch(contract, undefined).then(() => handle.getSnapshot());
+			store.invalidate(['books']);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(restore ? 2 : 1));
+			stop();
+			reply.resolve({ ok: true, value: 4 });
+			expect(await waiting).toMatchObject({ status: 'ready', value: 4 });
+			key.resolve(KEY);
+			await store.dispose();
+		},
+	);
+
+	it.each(['miss', 'restoring', 'reader', 'retry'])(
+		'releases only the prefetch if a subscriber throws on replacement failure (%s)',
+		async (state) => {
+			const persist = cache(memoryStorage(), 'ada');
+			if (state === 'reader') {
+				const before = createDataStore({ transport: server(books()).transport, persist });
+				await before.prefetch(count, undefined);
+				await before.dispose();
+			}
+			const key = Promise.withResolvers<string>();
+			const reply = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>(() => reply.promise);
+			const store = createDataStore({
+				transport,
+				persist: { ...persist, key: () => key.promise },
+			});
+			const contract = { ...count, tags: ['books'], cancel: true, restore: 'concurrent' as const };
+			const error = new Error('subscriber');
+			const handle = store.read(contract);
+			const waiting = store.prefetch(contract, undefined);
+			const stop = handle.subscribe(() => {
+				if (!handle.getSnapshot().error) return;
+				if (state === 'retry') stop();
+				throw error;
+			});
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+			store.invalidate(['books']);
+			if (state === 'miss') key.reject(new Error('no key'));
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			const reader = state === 'reader' && loading(store, handle);
+			reply.reject(new Error('offline'));
+			await expect(waiting).rejects.toBe(error);
+			stop();
+			if (reader) {
+				key.resolve(KEY);
+				await reader;
+				expect(handle.getSnapshot().value).toBe(3);
+			} else if (state === 'retry') {
+				transport.mockResolvedValueOnce({ ok: true, value: 4 });
+				const again = handle.subscribe(() => {});
+				await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(4));
+				again();
+				key.resolve(KEY);
+			} else {
+				store.invalidate(['books']);
+				await saved();
+				expect(transport).toHaveBeenCalledTimes(2);
+				key.resolve(KEY);
+			}
+			await store.dispose();
+		},
+	);
+
+	it('rejects a prefetch when entity selection throws during concurrent restore', async () => {
+		const key = Promise.withResolvers<string>();
+		const store = createDataStore({
+			transport: server(books()).transport,
+			persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+		});
+		const error = new Error('invalid selection');
+		const contract = {
+			...shelf,
+			cancel: true,
+			restore: 'concurrent' as const,
+			entities: vi
+				.fn((items: Book[]) => Book.from(items))
+				.mockImplementationOnce(() => {
+					throw error;
+				}),
+		};
+		const handle = store.read(contract);
+		const stop = handle.subscribe(() => {});
+		await expect(store.prefetch(contract, undefined)).rejects.toBe(error);
+		stop();
+		const again = handle.subscribe(() => {});
+		await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual(books()));
+		again();
+		key.resolve(KEY);
+		await store.dispose();
+	});
+
 	it('can restore a cached value while a refresh replaces a running live read', async () => {
 		const storage = memoryStorage();
 		const before = createDataStore({
@@ -439,6 +548,112 @@ describe('octane/data persistent cache', () => {
 		key.resolve(KEY);
 		await saved();
 		stop();
+		await store.dispose();
+	});
+
+	it.each(['running', 'failed', 'missing cache'])(
+		'keeps restoring through a failed refresh after invalidation (%s)',
+		async (retryState) => {
+			const storage = memoryStorage();
+			if (retryState !== 'missing cache') {
+				const before = createDataStore({
+					transport: server(books()).transport,
+					persist: cache(storage, 'ada'),
+				});
+				await before.prefetch(count, undefined);
+				await before.dispose();
+			}
+
+			const key = Promise.withResolvers<string>();
+			const retry = Promise.withResolvers<DataReply>();
+			const first = new Error('first');
+			const offline = new Error('offline');
+			const transport = vi
+				.fn<Transport>()
+				.mockRejectedValueOnce(first)
+				.mockImplementationOnce(() => retry.promise)
+				.mockRejectedValue(offline);
+			const contract = { ...count, tags: ['books'], cancel: true, restore: 'concurrent' as const };
+			const store = createDataStore({
+				transport,
+				persist: cache(storage, 'ada', { key: () => key.promise }),
+			});
+			const handle = store.read(contract);
+			const stop = handle.subscribe(() => {
+				if (handle.getSnapshot().error === offline) stop();
+			});
+			await vi.waitFor(() => expect(handle.getSnapshot().error).toBe(first));
+			const waiting = store.prefetch(contract, undefined).then(() => handle.getSnapshot());
+			store.invalidate(['books']);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			if (retryState !== 'running') {
+				const error = new Error('retry');
+				retry.reject(error);
+				await vi.waitFor(() => expect(handle.getSnapshot().error).toBe(error));
+			}
+			await handle.refresh();
+			key.resolve(KEY);
+			if (retryState === 'missing cache')
+				expect(await waiting).toMatchObject({ status: 'error', error: offline });
+			else expect(await waiting).toMatchObject({ value: 3, error: offline });
+			await store.dispose();
+		},
+	);
+
+	it('keeps a suspended reader restoring after a prefetch rejects with the refresh', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const before = createDataStore({ transport: server(books()).transport, persist });
+		await before.prefetch(shelf, undefined);
+		await before.dispose();
+
+		const key = Promise.withResolvers<string>();
+		const store = createDataStore({
+			transport: server(books()).transport,
+			persist: { ...persist, key: () => key.promise },
+		});
+		const error = new Error('invalid selection');
+		const contract = {
+			...shelf,
+			cancel: true,
+			entities: vi
+				.fn((items: Book[]) => Book.from(items))
+				.mockImplementationOnce(() => {
+					throw error;
+				}),
+		};
+		const handle = store.read(contract);
+		const reader = loading(store, handle);
+		const waiting = store.prefetch(contract, undefined);
+		await expect(handle.refresh()).rejects.toBe(error);
+		await expect(waiting).rejects.toBe(error);
+		key.resolve(KEY);
+		await reader;
+		expect(handle.getSnapshot().value).toEqual(books());
+		await store.dispose();
+	});
+
+	it('wakes a suspended reader before a prefetched refresh finishes', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const before = createDataStore({ transport: server(books()).transport, persist });
+		await before.prefetch(count, undefined);
+		await before.dispose();
+
+		const key = Promise.withResolvers<string>();
+		const reply = Promise.withResolvers<DataReply>();
+		const store = createDataStore({
+			transport: () => reply.promise,
+			persist: { ...persist, key: () => key.promise },
+		});
+		const handle = store.read(count);
+		const reader = loading(store, handle);
+		const waiting = store.prefetch(count, undefined).then(() => handle.getSnapshot());
+		const refresh = handle.refresh();
+		key.resolve(KEY);
+		await reader;
+		expect(handle.getSnapshot()).toMatchObject({ value: 3, refreshing: true });
+		reply.resolve({ ok: true, value: 4 });
+		await refresh;
+		expect(await waiting).toMatchObject({ value: 4 });
 		await store.dispose();
 	});
 
