@@ -84,6 +84,8 @@ const SNAPSHOT_MESSAGES = {
 	leak: "Strong mode does not allow a layout snapshot measurement to acquire this platform resource. Its return value is the snapshot, not cleanup, so nothing can release it. Acquire the resource in an effect and release it in that effect's returned cleanup.",
 };
 const LEAK_MESSAGES = {
+	overwritten:
+		'Strong mode found a loop that can overwrite a live resource handle. Release the previous resource before replacing its handle and release the final one in the returned cleanup.',
 	listener:
 		'Strong mode requires effect cleanup to remove this event listener. Keep the handler in a variable and pass it to removeEventListener in the returned cleanup, with the same capture option, or pass an AbortController signal in the listener options and abort it in cleanup.',
 	property:
@@ -696,6 +698,149 @@ export function createStrongEffectPolicy({
 		return { test, truthy };
 	}
 
+	function contains(outer, inner) {
+		return outer && inner && outer.start <= inner.start && inner.end <= outer.end;
+	}
+
+	function atMostOne(list) {
+		list = unwrap(list);
+		if (list?.type === 'Literal' && typeof list.value === 'string') return list.value.length <= 1;
+		if (list?.type === 'ConditionalExpression')
+			return atMostOne(list.consequent) && atMostOne(list.alternate);
+		const entries = list?.elements ?? list?.properties;
+		return entries && entries.length <= 1 && entries[0]?.type !== 'SpreadElement';
+	}
+
+	// Only count a simple unit stride. Other tests may admit another iteration.
+	function loopCounter(node) {
+		const test = unwrap(node.test);
+		if (test?.type !== 'BinaryExpression') return null;
+		const step = unwrap(node.update ?? test.left);
+		if (step?.type !== 'UpdateExpression') return null;
+		const delta = step.operator === '++' ? 1 : -1;
+		if (!(delta > 0 ? ['<', '<='] : ['>', '>=']).includes(test.operator)) return null;
+		const binding = bindingOf(step.argument);
+		if (!binding || (node.update && bindingOf(test.left) !== binding)) return null;
+		const write = analysis.writes.get(binding);
+		if (write?.deferred || write?.end > step.end || scan(node).flags.has(binding)) return null;
+		const start = staticValue(declarator(binding)?.decl.init, 0, true);
+		const bound = staticValue(test.right, 0, true);
+		if (!Number.isSafeInteger(start)) return null;
+		const first = start + (!node.update && node.type !== 'DoWhileStatement' ? delta : 0);
+		const last = Number.isSafeInteger(bound)
+			? bound +
+				(!node.update && !step.prefix ? delta : 0) -
+				(test.operator.length === 1 ? delta : 0)
+			: delta * Infinity;
+		return { binding, first, last, delta };
+	}
+
+	// The iteration losing a handle cannot be the last. The iteration
+	// replacing it cannot be the first. Only use comparisons true or false
+	// throughout the corresponding range.
+	function counterCondition(test, counter, replay) {
+		const node = unwrap(test);
+		if (node.type === 'LogicalExpression' && node.operator !== '??') {
+			const decisive = node.operator === '||';
+			const a = counterCondition(node.left, counter, replay);
+			const b = counterCondition(node.right, counter, replay);
+			if (a === decisive || b === decisive) return decisive;
+			return a === b ? a : UNKNOWN;
+		}
+		if (node.type !== 'BinaryExpression' || bindingOf(unwrap(node.left)) !== counter.binding)
+			return UNKNOWN;
+		const value = staticValue(node.right, 0, true);
+		if (!Number.isSafeInteger(value)) return UNKNOWN;
+		const first = counter.first + (replay ? counter.delta : 0);
+		const last = counter.last - (replay ? 0 : counter.delta);
+		const min = Math.min(first, last);
+		const max = Math.max(first, last);
+		switch (node.operator) {
+			case '===':
+			case '!==':
+				if (min !== max && value >= min && value <= max) return UNKNOWN;
+				return (value === min) === (node.operator === '===');
+			case '<':
+				return max < value ? true : min >= value ? false : UNKNOWN;
+			case '>':
+				return min > value ? true : max <= value ? false : UNKNOWN;
+			case '<=':
+				return max <= value ? true : min > value ? false : UNKNOWN;
+			case '>=':
+				return min >= value ? true : max < value ? false : UNKNOWN;
+			default:
+				return UNKNOWN;
+		}
+	}
+
+	// A particular index, or a unique value in a literal iterable, can't
+	// select the same arm again. Duplicate values still can.
+	function uniqueMatch(subject, test, repeat) {
+		const binding = bindingOf(unwrap(subject));
+		const value = staticValue(test, 0, true);
+		if (!binding || value === UNKNOWN) return false;
+		if (repeat.counter?.binding === binding) return true;
+		const node = repeat.target.node;
+		const list = unwrap(node.right);
+		if (
+			node.type !== 'ForOfStatement' ||
+			list?.type !== 'ArrayExpression' ||
+			binding.reassigned ||
+			!node.left.declarations ||
+			declarator(binding)?.decl !== node.left.declarations?.[0]
+		)
+			return false;
+		let found = false;
+		for (const item of list.elements) {
+			const candidate = staticValue(item, 0, true);
+			if (candidate === UNKNOWN || (candidate === value && found)) return false;
+			found ||= candidate === value;
+		}
+		return found;
+	}
+
+	function uniqueArm(test, truthy, repeat) {
+		test = unwrap(test);
+		if (test.operator === (truthy ? '&&' : '||'))
+			return uniqueArm(test.left, truthy, repeat) || uniqueArm(test.right, truthy, repeat);
+		return (
+			test.operator === (truthy ? '===' : '!==') &&
+			(uniqueMatch(test.left, test.right, repeat) || uniqueMatch(test.right, test.left, repeat))
+		);
+	}
+
+	function checkOverwrites(record, target) {
+		const { node } = target;
+		if (atMostOne(node.right) || !staticValue(node.test, 0, true)) return;
+		const counter = loopCounter(node);
+		if (counter && (counter.last - counter.first) * counter.delta <= 0) return;
+		for (let i = target.first; i < record.acquisitions.length; i++) {
+			const acquisition = record.acquisitions[i];
+			if (
+				!acquisition.handle ||
+				acquisition.kind === 'property' ||
+				acquisition.overwritten ||
+				!contains(node.body, acquisition.node)
+			)
+				continue;
+			const setup = scan(node);
+			const resources = {
+				acquisition,
+				conditional: { acquisition },
+				setup,
+				acquisitions: record.acquisitions,
+				liveHandle: acquisition.handle,
+			};
+			if (
+				!covers(acquisition, setup, record, resources, acquisition.guards, node, undefined, {
+					target,
+					counter,
+				})
+			)
+				acquisition.overwritten = true;
+		}
+	}
+
 	function containsAwait(node) {
 		if (node == null || typeof node !== 'object') return false;
 		if (Array.isArray(node)) return node.some(containsAwait);
@@ -910,6 +1055,8 @@ export function createStrongEffectPolicy({
 				continue;
 			}
 			for (const token of tokens) {
+				if (token.binding && g.token.assigned === token.binding && g.token.truthy !== token.truthy)
+					return true;
 				if (token.controller || token.presence || token.binding?.reassigned) continue;
 				if ((token.booleanTest && g.token.nonBoolean) || (token.nonBoolean && g.token.booleanTest))
 					continue;
@@ -1029,6 +1176,7 @@ export function createStrongEffectPolicy({
 			else return false;
 			if (equal) truthy = !truthy;
 		}
+		if (!truthy && live?.liveHandle && keyOf(node) === live.liveHandle) return true;
 		if (truthy || node?.type !== 'Identifier') return false;
 		// A conditional initializer does not name the call itself. On the
 		// path that takes that arm, the owning variable holds its result.
@@ -1295,9 +1443,9 @@ export function createStrongEffectPolicy({
 
 	// Follow only paths still holding this resource. Undefined means none
 	// continue. If both arms continue, retain just their common entry guards.
-	function covers(acquisition, cleanup, record, resources, entry, site, budget) {
-		if (!released(acquisition, cleanup, record)) return false;
-		if (!cleanup.body) return true;
+	function covers(acquisition, cleanup, record, resources, entry, site, budget, repeat) {
+		if (!repeat && !released(acquisition, cleanup, record)) return false;
+		if (!repeat && !cleanup.body) return true;
 		if (!resources.conditional && cleanup.properties.size) resources = { ...resources, cleanup };
 		// Shared helpers can form a diamond at every call. Bound replays for
 		// one acquisition and retain the aggregate match beyond that limit.
@@ -1307,6 +1455,8 @@ export function createStrongEffectPolicy({
 		let breaks;
 		let loop;
 		let testing = false;
+		let replay = false;
+		let overwritten = false;
 		function canSkip(operation, path) {
 			return optionalChainCanSkip(operation, (target) => {
 				const node = unwrap(target);
@@ -1343,7 +1493,17 @@ export function createStrongEffectPolicy({
 			});
 		}
 		function branch(test, yes, no, path) {
-			const value = liveCondition(test, acquisition);
+			if (replay) {
+				if (contains(yes, acquisition.node) && uniqueArm(test, true, repeat)) return walk(no, path);
+				if (contains(no, acquisition.node) && uniqueArm(test, false, repeat))
+					return walk(yes, path);
+			}
+			const indexed = repeat?.counter ? counterCondition(test, repeat.counter, replay) : UNKNOWN;
+			if (repeat && !replay) {
+				if (contains(yes, acquisition.node)) return indexed === false ? undefined : walk(yes, path);
+				if (contains(no, acquisition.node)) return indexed === true ? undefined : walk(no, path);
+			}
+			const value = indexed === UNKNOWN ? liveCondition(test, acquisition) : indexed;
 			if (value !== UNKNOWN) return walk(value ? yes : no, path);
 			function arm(node, truthy) {
 				const tokens = guardTokens(test, truthy, null);
@@ -1359,8 +1519,17 @@ export function createStrongEffectPolicy({
 		function walk(node, path, labels) {
 			node = unwrap(node);
 			if (path === undefined || !node || FUNCTIONS.has(node.type)) return path;
+			if (repeat && node.type === 'ExpressionStatement') {
+				const write = unwrap(node.expression);
+				if (write.type === 'AssignmentExpression' && write.operator === '=') {
+					const assigned = bindingOf(unwrap(write.left));
+					const value = staticValue(write.right);
+					if (assigned && typeof value === 'boolean' && cleanup.flags.get(assigned)?.size === 1)
+						path = { token: { assigned, truthy: value }, next: path };
+				}
+			}
 			// A previous handle's release cannot dispose of this acquisition.
-			if (cleanup === resources.setup && !testing && node.end <= acquisition.node.start)
+			if (cleanup === resources.setup && !testing && !replay && node.end <= acquisition.node.start)
 				return path;
 			if (Array.isArray(node)) {
 				for (const child of node) {
@@ -1397,6 +1566,29 @@ export function createStrongEffectPolicy({
 					testing = true;
 					const tested = walk(node.test, walk(node.update, next));
 					testing = false;
+					if (
+						repeat?.target.node === node &&
+						tested !== undefined &&
+						!excludesResources(node.test, true, undefined, tested, resources)
+					) {
+						// Carry only stable bindings across the back edge. Loop
+						// items and switch labels may differ on the next pass.
+						let stable = null;
+						for (let g = tested; g; g = g.next) {
+							const binding =
+								g.token.assigned ??
+								g.token.binding ??
+								bindingOf(unwrap(g.token.cases?.node.discriminant));
+							if (
+								binding &&
+								(g.token.assigned || !binding.reassigned) &&
+								!contains(node, declarator(binding)?.decl)
+							)
+								stable = { token: g.token, next: stable };
+						}
+						replay = true;
+						walk(node.body, stable);
+					}
 					if (tested !== undefined) breaks.push(tested);
 					const result = breaks.length > 1 ? path : breaks[0];
 					breaks = outer;
@@ -1407,6 +1599,18 @@ export function createStrongEffectPolicy({
 					path = walk(node.discriminant, path);
 					if (path === undefined) return path;
 					const entries = switchEntries(node);
+					if (replay) {
+						for (let g = entry; g; g = g.next) {
+							const arm = g.token.cases;
+							if (
+								arm?.node === node &&
+								!arm.next &&
+								arm.branch?.test &&
+								uniqueMatch(node.discriminant, arm.branch.test, repeat)
+							)
+								entries.delete(arm.branch);
+						}
+					}
 					const reachable = (arm) => arm && !excludedCase(arm, path, resources);
 					// Search evaluates the tests in order, skipping default. Only
 					// the prefix through the first possible match always runs.
@@ -1441,7 +1645,7 @@ export function createStrongEffectPolicy({
 							: node.label
 								? target?.breaks
 								: breaks;
-					if (!exits) return path;
+					if (!exits) return repeat ? undefined : path;
 					exits.push(path);
 					return undefined;
 				}
@@ -1462,9 +1666,20 @@ export function createStrongEffectPolicy({
 				case 'NewExpression':
 					return walk(node.arguments, walk(node.callee, path));
 				case 'VariableDeclaration':
-					return walk(node.declarations, path);
-				case 'VariableDeclarator':
-					return walk(node.init, path);
+					for (const decl of node.declarations) {
+						path = walk(decl.init, path);
+						if (
+							replay &&
+							path !== undefined &&
+							node.kind === 'var' &&
+							decl.init &&
+							ownerKey(unwrap(decl.init)) === acquisition.handle
+						) {
+							overwritten = true;
+							return undefined;
+						}
+					}
+					return path;
 				case 'ExpressionStatement':
 					return walk(node.expression, path);
 				case 'Identifier':
@@ -1477,6 +1692,22 @@ export function createStrongEffectPolicy({
 					return walk(node.right, walk(node.left, path));
 				case 'AssignmentExpression':
 					path = walk(node.right, walk(node.left, path));
+					if (
+						replay &&
+						path !== undefined &&
+						node.operator === '=' &&
+						keyOf(node.left) === acquisition.handle
+					) {
+						let value = unwrap(node.right);
+						if (value.type === 'ConditionalExpression') {
+							if (excludesResources(value.test, false, undefined, path, resources))
+								value = unwrap(value.consequent);
+							else if (excludesResources(value.test, true, undefined, path, resources))
+								value = unwrap(value.alternate);
+						}
+						if (value.type === 'LogicalExpression' && value.operator !== '&&') value = value.left;
+						if (keyOf(value) !== acquisition.handle) return overwrite(node.left, path);
+					}
 					break;
 				case 'ReturnStatement':
 					if (walk(node.argument, path) !== undefined) missedReturn = true;
@@ -1501,6 +1732,7 @@ export function createStrongEffectPolicy({
 					if (canSkip(node, path)) return path;
 					path = walk(node.arguments, path);
 					if (path === undefined) return path;
+					if (repeat && retainsHandle(node)) return undefined;
 					const child = cleanup.calls?.get(node);
 					if (child)
 						return covers(acquisition, child, record, resources, path, node, budget)
@@ -1512,10 +1744,39 @@ export function createStrongEffectPolicy({
 			// Keep the aggregate scan for control flow we don't model.
 			return released(acquisition, scan(node), record) ? undefined : path;
 		}
+		// An outer array can retain the value independently. Capturing
+		// the mutable slot itself in a closure does not retain that value.
+		function retainsHandle(call) {
+			const method = unwrap(call.callee);
+			if (method.type !== 'MemberExpression' || memberName(method) !== 'push') return false;
+			const list = aliasedValue(method.object, true);
+			if (list?.type !== 'ArrayExpression' || contains(repeat.target.node, list)) return false;
+			return call.arguments.some((arg) => {
+				if (keyOf(arg, true) === acquisition.handle) return true;
+				const release = unwrap(arg.body);
+				if (release?.type !== 'CallExpression' || !released(acquisition, scan(release), record))
+					return false;
+				const ref = unwrap(release.arguments[0] ?? unwrap(release.callee).object);
+				const local = declarator(bindingOf(ref));
+				return local?.kind === 'const' && contains(repeat.target.node, local.decl);
+			});
+		}
+		function overwrite(left, path) {
+			let root = unwrap(left);
+			while (root.type === 'MemberExpression') root = unwrap(root.object);
+			const info = declarator(bindingOf(root));
+			if (info?.kind !== 'var' && contains(repeat.target.node, info?.decl)) return path;
+			overwritten = true;
+			return undefined;
+		}
 		const enclosingFrames = frames;
-		frames = cleanup.frames;
+		if (!repeat) frames = cleanup.frames;
 		cleanupSites = { node: site, next: cleanupSites };
 		try {
+			if (repeat) {
+				walk(repeat.target.node, entry, repeat.target.labels);
+				return !overwritten;
+			}
 			return walk(cleanup.body, entry) === undefined && !missedReturn;
 		} finally {
 			cleanupSites = cleanupSites.next;
@@ -1747,6 +2008,7 @@ export function createStrongEffectPolicy({
 	function trackResource(record, acquisition) {
 		if (flow.unreachableEntry) return;
 		const index = record.acquisitions.push(acquisition);
+		if (acquisition.handle) acquisition.guards = guards;
 		if (flow.resources === null) return;
 		const resource = { acquisition, index, previous: flow.resources, guards };
 		if (optionalChainCanSkip(acquisition.node)) {
@@ -2007,7 +2269,7 @@ export function createStrongEffectPolicy({
 				for (const child of node) visit(child);
 				return;
 			}
-			if (node.type === 'AssignmentExpression' && node.operator === '=') {
+			if (node.type === 'AssignmentExpression' && ['=', '??=', '||='].includes(node.operator)) {
 				const key = keyOf(node.left);
 				if (key !== null) own(node.right, key);
 			}
@@ -2352,6 +2614,7 @@ export function createStrongEffectPolicy({
 		},
 		joinFlow,
 		joinBranches,
+		checkOverwrites,
 		joinLoop(target, node) {
 			const { before } = target;
 			let body = flow;
@@ -2595,7 +2858,11 @@ export function createStrongEffectPolicy({
 				);
 			}
 			for (const acquisition of record.acquisitions) {
-				if (!acquisition.conditionalLeak && released(acquisition, cleanup, record)) {
+				if (
+					!acquisition.overwritten &&
+					!acquisition.conditionalLeak &&
+					released(acquisition, cleanup, record)
+				) {
 					if (!acquisition.uncovered || record.callback?.kind !== 'callback') continue;
 					// An exit can release its resource immediately instead of returning cleanup.
 					if (released(acquisition, scan(record.callback.node), record)) continue;
@@ -2603,7 +2870,9 @@ export function createStrongEffectPolicy({
 				report(
 					STRONG_EFFECT_RESOURCE_LEAK,
 					acquisition.node,
-					record.snapshot ? SNAPSHOT_MESSAGES.leak : LEAK_MESSAGES[acquisition.kind],
+					record.snapshot
+						? SNAPSHOT_MESSAGES.leak
+						: LEAK_MESSAGES[acquisition.overwritten ? 'overwritten' : acquisition.kind],
 				);
 			}
 		},

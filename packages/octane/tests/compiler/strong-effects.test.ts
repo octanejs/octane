@@ -2878,6 +2878,103 @@ export function useTicker(tick, enabled, other) {
 	const continuing = `switch (mode) { case 1: ${start} continue; }`;
 
 	it.each([
+		`for (const item of props.items) { ${start} }`,
+		`for (let i = 0; i < 2; i++) { ${start} }`,
+		`let i = 0; while (i++ < 2) { ${start} }`,
+		`do { ${start} } while (enabled);`,
+		`for (const item of props.items) { ${continuing} }`,
+		`for (const item of props.items) { if (enabled) ${stop} ${start} }`,
+		`for (const item of props.items) { ${start} if (item) continue; ${stop} }`,
+		`for (let i = 0; i < 2; i++) { ${start} if (i === 1) ${stop} }`,
+		`for (const item of [1, 1]) { if (item === 1) ${start} }`,
+		`let i = 0; do { ${start} if (enabled) i = -1; } while (++i < 1);`,
+		`outer: for (const item of props.items) { for (const x of [1]) { ${start} continue outer; } }`,
+		`for (const item of props.items) { if (item) ${stop} ${start} if (!item) ${stop} }`,
+	])('reports an overwritten handle even when cleanup releases the last value: %s', (loop) => {
+		const source = loopTicker(loop, `return () => { ${stop} };`);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it.each([
+		`for (const item of [1]) { ${start} }`,
+		`for (let i = 0; i < 1; i++) { ${start} }`,
+		`do { ${start} } while (false);`,
+		`for (const item of props.items) { ${start} break; }`,
+		`for (const item of props.items) { if (id != null) continue; ${start} }`,
+		`for (const item of props.items) { if (id != null) ${stop} ${start} }`,
+		`for (const item of props.items) { ${start} ${stop} }`,
+		`for (let i = 1; i > 0; i--) { ${start} }`,
+		`for (let i = 0; i < 4; i++) { if (i === 2) ${start} }`,
+		`for (let i = 0; i < 4; i++) { if (i === 2 && enabled) ${start} }`,
+		`for (let i = 0; i < 2; i++) { switch (i) { case 1: ${start} } }`,
+		`for (let i = 0; i < 2; i++) { ${start} if (i < 1) ${stop} }`,
+		`for (let i = 0; i < props.count; i++) { if (i > 0) ${stop} ${start} }`,
+		`for (const item of [0, 1]) { if (item === 1) ${start} }`,
+		`for (const item of props.items) { id ??= setInterval(tick, 1); }`,
+		`for (const item of props.items) { id = id || setInterval(tick, 1); }`,
+		`while (!id) { ${start} }`,
+		`let started = false; for (const item of props.items) { if (started) continue; ${start} started = true; }`,
+		`outer: for (const item of props.items) { switch (mode) { case 1: ${start} break outer; } }`,
+		`for (const item of props.items) { if (enabled) ${stop} ${start} if (!enabled) ${stop} }`,
+	])('allows a single acquisition or a release between iterations: %s', (loop) => {
+		accepts(loopTicker(loop, `return () => { ${stop} };`));
+	});
+
+	it('recognizes a var declaration that replaces the same handle each time', () => {
+		const source = loopTicker(
+			`for (const item of props.items) { var ${start} }`,
+			`return () => { ${stop} };`,
+		).replace('let id;', '');
+		rejects(source, LEAK);
+		accepts(source.replace('props.items', '[1]'));
+	});
+
+	it('distinguishes an invariant selector from successive loop items', () => {
+		const loop = `outer: for (const item of props.items) {
+      switch (mode) { case 1: if (id) ${stop} ${start} continue; case 2: ${start} break outer; }
+    }`;
+		const source = loopTicker(loop, `return () => { ${stop} };`);
+		accepts(source);
+		expect(errors(source.replace('switch (mode)', 'switch (item)'))).toEqual([LEAK]);
+	});
+
+	it('distinguishes retained values from closures reading a replaced handle', () => {
+		const source = loopTicker(
+			`const ends = [];
+      for (const item of props.items) { ${start} const saved = id; ends.push(() => clearInterval(saved)); }`,
+			`return () => { for (const end of ends) end(); ${stop} };`,
+		);
+		accepts(source);
+		rejects(source.replace('clearInterval(saved)', 'clearInterval(id)'), LEAK);
+	});
+
+	it('reports the overwritten observer at its acquisition, independently of the timer', () => {
+		const source = loopTicker(
+			`let observer;
+      for (const item of props.items) {
+        ${stop} ${start}
+        observer = new ResizeObserver(tick);
+        observer.observe(item);
+      }`,
+			`return () => { observer?.disconnect(); ${stop} };`,
+		);
+		accepts(source.replace('observer = new', 'observer?.disconnect(); observer = new'));
+		for (const mode of ['client', 'server'] as const)
+			expect(() => compile(source, '/src/ticker.tsrx', { strong: true, mode })).toThrow(LEAK);
+		expect(() => slotHooks(source, '/src/ticker.ts', { strong: true })).toThrow(LEAK);
+		const { diagnostics } = compileToVolarMappings(source, '/src/ticker.tsrx', { strong: true });
+		const lines = source.split('\n');
+		const index = lines.findIndex((line) => line.includes('new ResizeObserver'));
+		expect(diagnostics.filter((item) => item.code === LEAK)).toMatchObject([
+			{
+				message: expect.stringContaining('overwrite'),
+				start: { line: index + 1, column: lines[index].indexOf('new ResizeObserver') },
+			},
+		]);
+	});
+
+	it.each([
 		`do { ${continuing} } while (false);`,
 		`while (enabled && !id) { ${continuing} break; }`,
 		`for (let i = 0; i < 1; i++) { ${continuing} }`,
