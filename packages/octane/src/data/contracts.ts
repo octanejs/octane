@@ -651,6 +651,8 @@ export interface Feed<Params, Event> {
 	readonly changes: (event: Event, params: Params) => FeedChange | readonly FeedChange[];
 	/** Tags and entity names of the reads this feed keeps current; missed events mark them stale. */
 	readonly covers: readonly string[];
+	/** Refresh covered reads on the first frame when there was no cursor to resume from. */
+	readonly refreshOnConnect?: boolean;
 	/** Builds that declare another version of this feed never share a data worker's owner. */
 	readonly version: string;
 }
@@ -670,6 +672,11 @@ interface FeedOptions<Event, Params> {
 	event: StandardSchema<unknown, Event>;
 	changes: (event: Event, params: Params) => FeedChange | readonly FeedChange[];
 	covers: readonly string[];
+	/**
+	 * Refresh covered reads when connecting without a cursor. The source must
+	 * yield its first frame (possibly just {}) once the subscription is active.
+	 */
+	refreshOnConnect?: boolean;
 	/**
 	 * Change it when a build changes what this contract's schemas accept or
 	 * return in a way their JSON Schema shape cannot show, such as a transform.
@@ -697,6 +704,7 @@ export function feed<Event, Params>(
 		event: options.event,
 		changes: options.changes,
 		covers: options.covers,
+		refreshOnConnect: options.refreshOnConnect ?? false,
 		version: options.version ?? '',
 	});
 }
