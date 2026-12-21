@@ -2362,7 +2362,7 @@ export function createStore(
 				? entry.requestedAt !== undefined &&
 					(pending !== undefined || (!entry.inflight && !entry.stale))
 				: entry.abort &&
-					!entry.stale &&
+					(pending !== undefined || !entry.stale) &&
 					!entry.peerSince &&
 					!invalidatedReads.has(entry.abort.signal);
 			if (entry.read.entities || (fetching && !join)) {
