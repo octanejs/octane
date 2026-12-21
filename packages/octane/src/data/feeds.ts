@@ -333,6 +333,10 @@ function applyChanges(
 	const names = new Set<string>();
 	const tags: string[] = [];
 	const through = frame ? frame.through : Infinity;
+	function fallbackFrame() {
+		return { receivedAt, through: frame?.through ?? null, ordinal: frame?.ordinal };
+	}
+
 	function pulledDuring(order: Entry['refresh'] | undefined): boolean {
 		// Owner validation can delay delivery. On a clock tie, rely on the
 		// owner request ID and the order observed by the replica.
@@ -412,11 +416,7 @@ function applyChanges(
 							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
 							newer: frameOrder(receivedAt, frame),
 						};
-						pending.order.fallbackFrame = {
-							receivedAt,
-							through: frame?.through ?? null,
-							ordinal: frame?.ordinal,
-						};
+						pending.order.fallbackFrame = fallbackFrame();
 					}
 					continue;
 				}
@@ -430,11 +430,7 @@ function applyChanges(
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
 				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival);
 				if (fallback) {
-					failedRefresh.fallbackFrame = {
-						receivedAt,
-						through: frame?.through ?? null,
-						ordinal: frame?.ordinal,
-					};
+					failedRefresh.fallbackFrame = fallbackFrame();
 					entry.error = error;
 					entry.stale = true;
 				}
@@ -523,6 +519,10 @@ function applyChanges(
 		}
 		if (replace.size === 0) return;
 		const edited = rewrite(base, replace);
+		// An earlier whole value must not undo an edit to the saved one,
+		// even if the failed request already adopted it.
+		const order = pending?.order ?? entry.failedRefresh;
+		if (order && receivedAt !== Infinity) order.fallbackFrame = fallbackFrame();
 		if (pending) {
 			pending.fallback = {
 				value: edited,

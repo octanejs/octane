@@ -2180,15 +2180,21 @@ describe('octane/data owner and replicas', () => {
 			.concat([
 				['owner', 'success'],
 				['replica', 'failure'],
+				['edited put', 'failure'],
+				['edited remove', 'failure'],
+				['edited put', 'failed before edit'],
+				['edited remove', 'failed before edit'],
 			]),
 	)(
 		'keeps a stream update received during refresh when an earlier feed validates last (%s, %s)',
 		async (change, reply) => {
-			const list = read({ name: 'list', output: Todo.list, fresh: Infinity });
+			const edited = change.startsWith('edited');
+			const list = { ...todos, fresh: Infinity };
 			const before = { id: 'a', title: 'Before', done: false };
 			const after = { ...before, title: 'After' };
 			const validating = Promise.withResolvers<void>();
 			let updated = Promise.withResolvers<void>();
+			const seeded = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
 			const applied = Promise.withResolvers<void>();
 			const closed = Promise.withResolvers<void>();
@@ -2226,22 +2232,32 @@ describe('octane/data owner and replicas', () => {
 					},
 				},
 				changes(value) {
-					if (value.title === after.title) updated.resolve();
-					else {
+					if (value.title === after.title) {
+						updated.resolve();
+						if (change === 'edited put') return { put: Todo, value };
+						if (change === 'edited remove') return { remove: Todo, id: value.id };
+					} else if (value.title === before.title) {
 						applied.resolve();
 						if (change === 'put') return { put: Todo, value };
 						if (change === 'remove') return { remove: Todo, id: value.id };
 					}
+					if (value.title === 'Initial') seeded.resolve();
 					return { read: list, value: [value] };
 				},
 			});
 			const initial = holdOneReply(held.transport);
-			const shared = change === 'owner' || change === 'replica';
+			const shared = edited || change === 'owner' || change === 'replica';
 			const both = change === 'owner' ? Promise.withResolvers<void>() : null;
 			const options = {
 				transport: initial.transport,
 				listen: serverListener(async function* (request) {
-					const first = devalue.parse(request).params === 'first';
+					const params = devalue.parse(request).params;
+					if (edited && params === 'initial') {
+						yield devalue.stringify({ event: { ...before, title: 'Initial' } });
+						await closed.promise;
+						return;
+					}
+					const first = params === 'first';
 					if (both) {
 						if (first) await both.promise;
 						else {
@@ -2277,6 +2293,10 @@ describe('octane/data owner and replicas', () => {
 				held.hold();
 				let pending = shared || change === 'list during refresh' ? handle.refresh() : undefined;
 				if (pending) await held.answered;
+				if (edited) {
+					closers.push(listen(store, events, 'initial').subscribe(() => {}));
+					await seeded.promise;
+				}
 				closers.push(listen(store, events, 'first').subscribe(() => {}));
 				if (both) closers.push(listen(store, events, 'second').subscribe(() => {}));
 				await validating.promise;
@@ -2284,6 +2304,10 @@ describe('octane/data owner and replicas', () => {
 				if (reply === 'late failure') void handle.refresh();
 				await held.answered;
 				live = [after];
+				if (reply === 'failed before edit') {
+					held.release();
+					await pending;
+				}
 				if (!both) closers.push(listen(store, events, 'second').subscribe(() => {}));
 				await updated.promise;
 				if (reply === 'replacement') void handle.refresh();
@@ -2297,7 +2321,7 @@ describe('octane/data owner and replicas', () => {
 				held.release();
 				await pending;
 				expect(handle.getSnapshot()).toMatchObject({
-					value: [after],
+					value: change === 'edited remove' ? [] : [after],
 					stale: offline,
 					error: offline ? { code: 'offline' } : undefined,
 				});
