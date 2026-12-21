@@ -453,58 +453,82 @@ describe('feeds', () => {
 		},
 	);
 
-	it('keeps a direct replacement newer than the reply when its selector replaces a recheck', async () => {
-		const number = schema<number>(Number.isInteger);
-		const count = read({
-			name: 'todos.count',
-			output: number,
-			entities(value) {
-				if (value === 4) void handle.refresh();
-				return [];
-			},
-			fresh: Infinity,
-		});
-		const reply = Promise.withResolvers<DataReply>();
-		const rechecking = Promise.withResolvers<void>();
-		const closed = Promise.withResolvers<void>();
-		const updates = feed({
-			name: 'todos.counts',
-			event: number,
-			covers: [],
-			changes(value) {
-				reply.resolve({ ok: true, value: 3 });
-				return { read: count, value };
-			},
-		});
-		const store = createDataStore({
-			transport: vi
-				.fn<Transport>()
-				.mockReturnValueOnce(reply.promise)
-				.mockImplementationOnce(() => {
-					rechecking.resolve();
-					return new Promise(() => {});
-				})
-				.mockResolvedValue({ ok: false, code: 'offline' }),
-			listen: serverListener(async function* () {
+	it.each(['direct', 'push', 'direct then buffered'])(
+		'keeps an update received after a confirmed reply when a recheck fails (%s)',
+		async (mode) => {
+			const number = schema<number>(Number.isInteger);
+			const count = read({
+				name: 'todos.count',
+				output: number,
+				entities(value) {
+					if (value === 4) void handle.refresh();
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const reply = Promise.withResolvers<DataReply>();
+			const rechecking = Promise.withResolvers<void>();
+			const replaced = Promise.withResolvers<DataReply>();
+			const ready = Promise.withResolvers<(value: number) => void>();
+			const buffered = Promise.withResolvers<void>();
+			const closed = Promise.withResolvers<void>();
+			const updates = (name: string) =>
+				feed({
+					name,
+					event: number,
+					covers: [],
+					changes(value) {
+						if (value === 2) reply.resolve({ ok: true, value: 3 });
+						if (value === 1) replaced.resolve({ ok: false, code: 'offline' });
+						return { read: count, value };
+					},
+				});
+			const stream = serverListener(async function* () {
 				yield devalue.stringify({ event: 2 });
+				await buffered.promise;
+				if (mode === 'direct then buffered') yield devalue.stringify({ event: 1 });
 				await closed.promise;
-			}),
-		});
-		const handle = store.read(count);
-		const pending = handle.refresh();
-		const stop = listen(store, updates).subscribe(() => {});
-		await rechecking.promise;
-		receive(store, [{ read: count, value: 4 }]);
-		await pending;
-		expect(handle.getSnapshot()).toMatchObject({
-			value: 4,
-			stale: true,
-			error: { code: 'offline' },
-		});
-		stop();
-		closed.resolve();
-		await store.dispose();
-	});
+			});
+			const pushes = pubSubListener((_, deliver) => {
+				ready.resolve(deliver);
+				return () => {};
+			});
+			const store = createDataStore({
+				transport: vi
+					.fn<Transport>()
+					.mockReturnValueOnce(reply.promise)
+					.mockImplementationOnce(() => {
+						rechecking.resolve();
+						return new Promise(() => {});
+					})
+					.mockImplementationOnce(() => {
+						buffered.resolve();
+						return mode === 'direct then buffered'
+							? replaced.promise
+							: Promise.resolve({ ok: false, code: 'offline' });
+					}),
+				listen: (request, signal) => (request.name === 'stream' ? stream : pushes)(request, signal),
+			});
+			const handle = store.read(count);
+			const pending = handle.refresh();
+			const stop = listen(store, updates('stream')).subscribe(() => {});
+			const off = listen(store, updates('push')).subscribe(() => {});
+			const push = await ready.promise;
+			await rechecking.promise;
+			if (mode === 'push') push(4);
+			else receive(store, [{ read: count, value: 4 }]);
+			await pending;
+			expect(handle.getSnapshot()).toMatchObject({
+				value: 4,
+				stale: true,
+				error: { code: 'offline' },
+			});
+			stop();
+			off();
+			closed.resolve();
+			await store.dispose();
+		},
+	);
 
 	it('keeps a newer fallback delivered while a selector replaces a refresh', async () => {
 		const count = read({

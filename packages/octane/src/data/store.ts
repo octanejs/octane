@@ -300,7 +300,8 @@ export interface StoreInternals {
 	/**
 	 * Give a read a new confirmed value; `edited` keeps its load's age and sequence, for a value
 	 * changed in part, and otherwise it loaded `age` milliseconds ago, by the shared owner's
-	 * request that started at `requestedAt` where one read it.
+	 * request that started at `requestedAt` where one read it. A feed with a `seq` predates
+	 * the refresh its selector started; it supplies a value without answering that refresh.
 	 */
 	rebase(
 		entry: Entry,
@@ -313,6 +314,7 @@ export interface StoreInternals {
 		frame?: (entry: Entry) => boolean,
 		selected?: EntitySelection[],
 		before?: EntitySelection[],
+		seq?: number,
 	): void;
 	/**
 	 * A read's confirmed value as its load returned it, and when the request that read it started;
@@ -766,7 +768,6 @@ export const refreshes = new WeakMap<
 					selected: EntitySelection[];
 					keys?: Set<string> | undefined;
 					seq: number;
-					directAt: number;
 					newer: (entry: Entry) => boolean;
 			  }
 			| undefined;
@@ -2279,13 +2280,8 @@ export function createStore(
 					entry.failedRefresh = pending.order;
 					entry.refresh = pending.confirmed;
 					if (pending.order.recheck) pending.confirmed!.failedRecheck = pending.order;
-					// A buffered frame may predate the confirmed reply. Only a later
-					// direct receive can replace it when the recheck fails.
-					if (
-						fallback &&
-						entry.baseSeq <= fallback.seq &&
-						(!pending.order.recheck || fallback.directAt > pending.confirmed!.finish)
-					) {
+					// A recheck and its replacements already have a confirmed reply.
+					if (!pending.order.recheck && fallback && entry.baseSeq <= fallback.seq) {
 						const { error } = entry;
 						adopt(
 							entry,
@@ -3303,7 +3299,19 @@ export function createStore(
 			else putRecord(entity, value, seq, null, reload, true, undefined, frame);
 			return true;
 		},
-		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame, selected, before) {
+		rebase(
+			entry,
+			value,
+			edited,
+			reload,
+			age = 0,
+			requestedAt,
+			newer,
+			frame,
+			selected,
+			before,
+			seq,
+		) {
 			if (edited) {
 				// The rest of the value is as old, and as stale, as before, and of the same request.
 				const { stale, error } = entry;
@@ -3313,27 +3321,35 @@ export function createStore(
 				entry.error = error;
 			} else {
 				const previous = pendingRefresh(entry);
-				const abort = detach(entry);
+				const keep = seq !== undefined && previous;
+				const abort = keep ? null : detach(entry);
 				// As old as another tab's request, which only the clock orders here.
 				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
 				adopt(
 					entry,
 					value,
-					++sequence,
+					seq ?? ++sequence,
 					age,
 					reload,
 					undefined,
 					selected,
-					predates,
+					keep ? undefined : predates,
 					newer ?? requestedAt,
 					frame,
 					before,
 				);
-				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
-				if (previous) finishOrder(entry, previous);
-				previous?.replace();
-				abort?.abort();
-				idle(entry);
+				if (keep) {
+					entry.stale = true;
+					keep.base = value;
+					keep.before = selected;
+					keep.fallback = undefined;
+				} else {
+					if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
+					if (previous) finishOrder(entry, previous);
+					previous?.replace();
+					abort?.abort();
+					idle(entry);
+				}
 			}
 			entry.requestedAt = requestedAt;
 			save(entry);
