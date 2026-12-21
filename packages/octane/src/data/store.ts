@@ -308,6 +308,7 @@ export interface StoreInternals {
 		requestedAt?: number,
 		newer?: (entry: Entry) => boolean,
 		frame?: (entry: Entry) => boolean,
+		selected?: EntitySelection[],
 	): void;
 	/**
 	 * A read's confirmed value as its load returned it, and when the request that read it started;
@@ -3266,7 +3267,7 @@ export function createStore(
 			else putRecord(entity, value, seq, null, reload, true, undefined, frame);
 			return true;
 		},
-		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame) {
+		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame, selected) {
 			if (edited) {
 				// The rest of the value is as old, and as stale, as before, and of the same request.
 				const { stale, error } = entry;
@@ -3286,7 +3287,7 @@ export function createStore(
 					age,
 					reload,
 					undefined,
-					undefined,
+					selected,
 					predates,
 					newer ?? requestedAt,
 					frame,

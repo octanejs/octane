@@ -15,6 +15,7 @@ import {
 	receive,
 	webSocketListener,
 	write,
+	type DataReply,
 	type FeedFrame,
 	type FeedRequest,
 	type Listener,
@@ -243,6 +244,34 @@ describe('feeds', () => {
 		await vi.waitFor(() => expect(list()).toEqual([]));
 		await settle();
 		expect(list()).toEqual([]);
+	});
+
+	it('keeps a refresh live when selecting entities from a replacement throws', async () => {
+		const count = read({
+			name: 'todos.count',
+			output: schema<number>((value) => typeof value === 'number'),
+			entities(value) {
+				if (value === 2) throw new Error('bad selection');
+				return [];
+			},
+			fresh: Infinity,
+		});
+		const started = Promise.withResolvers<AbortSignal>();
+		const reply = Promise.withResolvers<DataReply>();
+		const { store } = setup((_, signal) => {
+			started.resolve(signal);
+			return reply.promise;
+		});
+		const handle = store.read(count);
+		await store.publish(count, undefined, 1);
+		const pending = handle.refresh();
+		const signal = await started.promise;
+		expect(() => receive(store, [{ read: count, value: 2 }])).toThrow('bad selection');
+		expect(signal.aborted).toBe(false);
+		reply.resolve({ ok: true, value: 3 });
+		await pending;
+		expect(handle.getSnapshot()).toMatchObject({ value: 3, refreshing: false, stale: false });
+		await store.dispose();
 	});
 
 	it("replaces a read's value it holds, and keeps none it does not", async () => {
