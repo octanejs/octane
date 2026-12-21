@@ -424,7 +424,7 @@ function applyChanges(
 			const entry = entries.get(key);
 			if (entry) {
 				const older = overtaken(entry);
-				let pending = pendingRefresh(entry);
+				const pending = pendingRefresh(entry);
 				const order = pending?.order ?? entry.failedRefresh ?? entry.refresh;
 				// A server stream can queue events outside the listener. Even a
 				// frame pulled during the request may have arrived before it.
@@ -486,11 +486,10 @@ function applyChanges(
 					? (priorSelection(entry, pending) ?? selections(entry.read, entry.base))
 					: undefined;
 				if (store.retired || entry.baseSeq !== baseSeq) continue;
-				let seq;
+				let replacement;
 				if (entry.attempt !== attempt || pending?.order.start !== start) {
 					if (!entry.abort) continue;
-					pending = pendingRefresh(entry);
-					if (pending) seq = selectingAt;
+					replacement = pendingRefresh(entry);
 				} else if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
 				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 				const { error, failedRefresh } = entry;
@@ -509,12 +508,12 @@ function applyChanges(
 					arrival ?? currentFrame,
 					selected,
 					before,
-					seq,
+					selectingAt,
 				);
 				// A pushed frame can replace the request directly or finish
 				// validating after it. Keep its receipt in both cases.
 				const saved = entry.failedRefresh ?? pending?.order ?? entry.refresh;
-				if (seq !== undefined) pending!.order.fallbackFrame = fallbackFrame(at);
+				if (replacement) replacement.order.fallbackFrame = fallbackFrame(at);
 				else if (saved && receivedAt !== Infinity) saved.fallbackFrame = fallbackFrame();
 				if (fallback) {
 					entry.error = error;

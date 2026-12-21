@@ -300,8 +300,8 @@ export interface StoreInternals {
 	/**
 	 * Give a read a new confirmed value; `edited` keeps its load's age and sequence, for a value
 	 * changed in part, and otherwise it loaded `age` milliseconds ago, by the shared owner's
-	 * request that started at `requestedAt` where one read it. A feed with a `seq` predates
-	 * the refresh its selector started; it supplies a value without answering that refresh.
+	 * request that started at `requestedAt` where one read it. A feed's `seq` predates
+	 * any edits or refresh its selector starts.
 	 */
 	rebase(
 		entry: Entry,
@@ -2278,8 +2278,17 @@ export function createStore(
 							return;
 						}
 						if (!isView(read)) {
+							const { base } = entry;
 							before = baseSelection(entry);
-							if (!current()) return;
+							if (!current()) {
+								// The selector may have started the replacement itself.
+								const replacement = pendingRefresh(entry);
+								if (replacement && entry.hasBase && Object.is(base, entry.base)) {
+									replacement.base = base;
+									replacement.before = before;
+								}
+								return;
+							}
 						}
 					} catch (error) {
 						// No records changed. Finish the failed read before rejecting its callers.
@@ -3415,7 +3424,7 @@ export function createStore(
 				entry.error = error;
 			} else {
 				const previous = pendingRefresh(entry);
-				const keep = seq !== undefined && previous;
+				const keep = previous && seq !== undefined && seq < previous.order.start ? previous : null;
 				const abort = keep ? null : detach(entry);
 				// As old as another tab's request, which only the clock orders here.
 				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
@@ -3427,7 +3436,7 @@ export function createStore(
 					reload,
 					undefined,
 					selected,
-					keep ? undefined : predates,
+					seq === undefined ? predates : undefined,
 					newer ?? requestedAt,
 					frame,
 					before,

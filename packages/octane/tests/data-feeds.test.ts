@@ -407,6 +407,29 @@ describe('feeds', () => {
 		await store.dispose();
 	});
 
+	it('keeps a shared row put during selection of a feed replacement', async () => {
+		const rows = (title: string) => [{ id: 'a', title, done: false }];
+		let edited = false;
+		const list = read({
+			name: 'todos.list',
+			output: todos.output,
+			entities(items) {
+				if (!edited && items[0]?.title === 'outer') {
+					edited = true;
+					receive(store, [{ put: Todo, value: rows('inner')[0]! }]);
+				}
+				return Todo.from(items);
+			},
+		});
+		const { store } = setup(async () => ({ ok: true, value: rows('initial') }));
+		await store.prefetch(todoPages, undefined);
+		await store.publish(list, undefined, rows('initial'));
+		receive(store, [{ read: list, value: rows('outer') }]);
+		expect(store.read(list).getSnapshot().value).toEqual(rows('inner'));
+		expect(store.read(todoPages).getSnapshot().value).toEqual(rows('inner'));
+		await store.dispose();
+	});
+
 	it.each(['older put', 'queued put then list', 'queued reply', 'queued failure'])(
 		'orders shared rows when selection starts a refresh (%s)',
 		async (mode) => {
@@ -540,7 +563,7 @@ describe('feeds', () => {
 		},
 	);
 
-	it.each(['reply', 'offline', 'publish'])(
+	it.each(['reply', 'offline', 'publish', 'refresh'])(
 		'does not select the same cached value again after refresh (%s)',
 		async (mode) => {
 			const offline = mode === 'offline';
@@ -550,7 +573,7 @@ describe('feeds', () => {
 				name: 'todos.count',
 				output: schema<number>((value) => typeof value === 'number'),
 				entities(value) {
-					if (live && value === 1) refreshes.push(handle.refresh());
+					if (live && value === 1 && refreshes.length < 3) refreshes.push(handle.refresh());
 					return [];
 				},
 				fresh: Infinity,
@@ -563,11 +586,12 @@ describe('feeds', () => {
 			const handle = store.read(count);
 			await store.publish(count, undefined, 1);
 			live = true;
-			receive(store, [{ read: count, value: 2 }]);
+			if (mode === 'refresh') await handle.refresh();
+			else receive(store, [{ read: count, value: 2 }]);
 			if (mode === 'publish') await store.publish(count, undefined, 3);
 			expect(refreshes).toHaveLength(1);
 			await Promise.all(refreshes);
-			expect(transport).toHaveBeenCalledTimes(mode === 'publish' ? 0 : 1);
+			expect(transport).toHaveBeenCalledTimes(mode === 'publish' ? 0 : mode === 'refresh' ? 2 : 1);
 			expect(handle.getSnapshot()).toMatchObject({
 				value: offline ? 2 : 3,
 				stale: offline,
