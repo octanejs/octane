@@ -1931,8 +1931,16 @@ export function createStore(
 					for (const [name, entity, key] of joins) {
 						if (row[key] != null) {
 							const related = recordKey(entity, row[key]);
-							if (row[name] !== undefined || !keys.has(related))
-								keys.set(related, !refreshing || row[name] !== undefined);
+							if (row[name] !== undefined) keys.set(related, true);
+							else if (!keys.has(related)) {
+								// Like a refresh, a recheck can confirm that a disputed
+								// join is empty without deleting other windows' copies.
+								const disputed =
+									entry.abort &&
+									entry.span?.asked.has(related) &&
+									records.get(entity.name)?.get(row[key])?.protectedThrough;
+								keys.set(related, !refreshing && !(disputed && disputed.seq >= entry.baseSeq));
+							}
 						}
 						if (row[name] !== undefined) put(entity, row[name]);
 					}

@@ -11,6 +11,7 @@ import {
 	createDataOwner,
 	createDataStore,
 	createReplica,
+	entity,
 	feed,
 	listen,
 	pubSubListener,
@@ -595,6 +596,37 @@ describe('feeds', () => {
 				expect(store.read(other).getSnapshot()).toMatchObject({ value: [current], stale: true });
 			if (offline) expect(list.getSnapshot().error).toMatchObject({ code: 'offline' });
 			expect(list.getSnapshot()).toMatchObject({ value: [current], stale: !matches });
+		} finally {
+			await dispose();
+		}
+	});
+
+	it('keeps an empty join confirmed by a buffered removal recheck', async () => {
+		const tasks = view({
+			name: 'tasks',
+			of: entity('task', schema<TodoItem & { parentId: string }>(isTodo)),
+			order: [['title', 'asc']],
+			with: { parent: [Todo, 'parentId'] },
+			fresh: Infinity,
+		});
+		const task = { ...current, id: 'b', parentId: current.id };
+		let parent: TodoItem | null = current;
+		const { store, start, apply, dispose } = buffered(
+			(value) => ({ remove: Todo, id: value.id }),
+			async () => ({ ok: true, value: [{ ...task, parent }] }),
+		);
+		try {
+			const page = store.read(tasks);
+			const refreshed = page.refresh();
+			start();
+			await refreshed;
+			expect(page.getSnapshot().value?.[0]?.parent).toEqual(current);
+			stops.push(page.subscribe(() => {}));
+			parent = null;
+			await apply();
+			await settle();
+			expect(page.getSnapshot()).toMatchObject({ stale: false, refreshing: false });
+			expect(page.getSnapshot().value).toEqual([task]);
 		} finally {
 			await dispose();
 		}
