@@ -284,6 +284,7 @@ function predatesRefresh(
 	frame: FrameOrder | undefined,
 	entry: Entry,
 	order = confirmedRefresh(entry),
+	displaced = false,
 ): boolean | undefined {
 	const through = frame ? frame.through : Infinity;
 	if (!order) return false;
@@ -298,11 +299,16 @@ function predatesRefresh(
 		return !!frame && order === entry.refresh && !!pendingRefresh(entry);
 	}
 	if (through !== null) return through < order.id;
+	// A hidden link must not veto a later frame from an older owner.
+	// Validation may delay delivery, so check the owner's receipt too.
+	if (displaced && order.finish && receivedAt >= order.finish && !pendingRefresh(entry))
+		return frame?.at !== undefined && order.finishedAt !== undefined && frame.at < order.finishedAt;
 }
 
 // A failed load may apply this frame later. Capture only its ordering metadata.
-function frameOrder(receivedAt: number, frame?: FrameOrder) {
-	return (entry: Entry) => predatesRefresh(receivedAt, frame, entry) ?? true;
+function frameOrder(receivedAt: number, frame?: FrameOrder, displaced = false) {
+	return (entry: Entry) =>
+		predatesRefresh(receivedAt, frame, entry, confirmedRefresh(entry), displaced) ?? true;
 }
 
 function applyChanges(
@@ -345,7 +351,7 @@ function applyChanges(
 		);
 	}
 
-	function overtaken(entry: Entry, order = entry.refresh): boolean {
+	function overtaken(entry: Entry, order = entry.refresh, displaced = false): boolean {
 		// Validation can finish out of order across feeds. Equal receipts still
 		// apply in stream order, including after a replacement or failed load.
 		const saved = pendingRefresh(entry)?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame;
@@ -356,7 +362,7 @@ function applyChanges(
 		)
 			return true;
 		if (!order) return false;
-		const older = predatesRefresh(receivedAt, frame, entry, order);
+		const older = predatesRefresh(receivedAt, frame, entry, order, displaced);
 		if (older !== undefined) return older;
 		// An older owner cannot order a frame against a refresh. Recheck only that read.
 		if (Math.max(order.start, order.finish) < entry.attempt) return false;
@@ -368,6 +374,8 @@ function applyChanges(
 		);
 	}
 	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
+	const newerJoin =
+		through === null ? (entry: Entry) => overtaken(entry, confirmedRefresh(entry), true) : newer;
 	let arrival: ((entry: Entry) => boolean) | undefined;
 	for (const change of changes) {
 		if ('invalidates' in change) {
@@ -418,8 +426,7 @@ function applyChanges(
 				// A direct replacement has no owner reply date, just like publish().
 				if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
 				// A displaced join can become visible after this whole-read replacement.
-				if (receivedAt !== Infinity && (inflight.size || frame?.through !== null))
-					arrival ??= frameOrder(receivedAt, frame);
+				if (receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame, true);
 				const { error, failedRefresh } = entry;
 				const fallback =
 					error !== undefined &&
@@ -443,12 +450,12 @@ function applyChanges(
 		const id = 'put' in change ? entity.id(change.value) : change.id;
 		names.add(entity.name);
 		const held = holding(entity, id);
-		const needed = viewed(entity, id, value, newer);
+		const needed = viewed(entity, id, value, newerJoin);
 		if (needed === 'superseded') continue;
 		if (needed) {
 			// A refresh can return an empty join before or after the frame validates.
 			if ((inflight.size || needed === 'delayed') && receivedAt !== Infinity)
-				arrival ??= frameOrder(receivedAt, frame);
+				arrival ??= frameOrder(receivedAt, frame, true);
 			// Editing another holder would publish the rejected record back into the table.
 			if (!record(entity, id, value, reload, newer, arrival)) continue;
 		}

@@ -389,6 +389,88 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
+	it.each([
+		['put', false],
+		['read', false],
+		['put', true],
+		['read', true],
+	] as const)('orders %s from an older owner (delayed: %s)', async (kind, delayed) => {
+		const server = chatServer();
+		const held = holdOneReply(server.transport);
+		const roster = read({ name: 'users.list', output: User.list });
+		const applied = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'authors.changed',
+			event: User.one,
+			covers: [],
+			changes(value) {
+				applied.resolve();
+				if (kind === 'read') return { read: roster, input: undefined, value: [value] };
+				return { put: User, value };
+			},
+		});
+		const contracts = [inbox, people, texts, roster, remove, updates];
+		const owner = createDataOwner({
+			transport: held.transport,
+			contracts,
+			async *listen(_, signal) {
+				yield { event: { id: 'u1', name: 'Bea' } };
+				if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
+			},
+		});
+		const { port1, port2 } = new MessageChannel();
+		const post = port1.postMessage.bind(port1);
+		port1.postMessage = (message) => {
+			const data = typeof message === 'string' ? JSON.parse(message) : message;
+			if (data.t === 'frame') {
+				delete data.through;
+				// Validation can finish after a refresh even though the owner saw the frame first.
+				if (delayed) data.receivedAt = 1;
+			}
+			post(data);
+		};
+		owner.connect(port1);
+		const store = createReplica(port2, { contracts });
+		const list = store.read({ ...inbox, fresh: Infinity }, undefined);
+		const users = store.read({ ...people, keep: Infinity }, undefined);
+		if (!delayed) await store.prefetch(people, undefined);
+		if (delayed || kind === 'read') server.users.delete('u1');
+		await list.refresh();
+		if (kind === 'read') store.read(roster, undefined);
+		if (!delayed && kind === 'read') {
+			receive(store, [{ put: User, value: { id: 'u1', name: 'Restored' } }]);
+			// An unrelated request in flight makes the feed retain its arrival order.
+			held.hold();
+			void store.prefetch(texts, undefined);
+			await held.answered;
+		}
+		const unsubscribe = list.subscribe(() => {});
+		server.hold();
+		const denied = store.write(remove, { id: 'm1' });
+		if (delayed && kind === 'read') {
+			receive(store, [{ put: User, value: { id: 'u1', name: 'Restored' } }]);
+			await list.refresh();
+		}
+		const stop = listen(store, updates).subscribe(() => {});
+		try {
+			await applied.promise;
+			server.release();
+			await expect(denied).rejects.toMatchObject({ code: 'refused' });
+			const expected = delayed ? undefined : 'Bea';
+			expect(users.getSnapshot().value?.find((user) => user.id === 'u1')?.name).toBe(expected);
+			expect(authors(list)?.[1]).toBe(expected);
+		} finally {
+			held.release();
+			server.release();
+			stop();
+			unsubscribe();
+			await store.dispose();
+			owner.disconnect(port1);
+			port1.close();
+			port2.close();
+		}
+	});
+
 	it.each(['people', 'inbox'])(
 		'orders an empty join by the shared request (%s first)',
 		async (first) => {
