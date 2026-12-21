@@ -2177,7 +2177,10 @@ describe('octane/data owner and replicas', () => {
 					(reply) => [change, reply],
 				),
 			)
-			.concat([['owner', 'success']]),
+			.concat([
+				['owner', 'success'],
+				['replica', 'failure'],
+			]),
 	)(
 		'keeps a stream update received during refresh when an earlier feed validates last (%s, %s)',
 		async (change, reply) => {
@@ -2194,6 +2197,7 @@ describe('octane/data owner and replicas', () => {
 			const held = holdOneReply(async () =>
 				offline ? { ok: false, code: 'offline' } : { ok: true, value: live },
 			);
+			let revalidate = false;
 			const events = feed({
 				name: 'rows',
 				params: schema<string>((value) => typeof value === 'string'),
@@ -2206,6 +2210,16 @@ describe('octane/data owner and replicas', () => {
 							if (!result.issues && result.value.title === before.title) {
 								validating.resolve();
 								await release.promise;
+							} else if (!result.issues && change === 'replica') {
+								// A class instance cannot cross the port. Delay the replica's
+								// validation until it has applied the earlier frame.
+								if (!revalidate) {
+									revalidate = true;
+									class Row {}
+									return { value: Object.assign(new Row(), result.value) };
+								}
+								release.resolve();
+								await applied.promise;
 							}
 							return result;
 						},
@@ -2222,6 +2236,7 @@ describe('octane/data owner and replicas', () => {
 				},
 			});
 			const initial = holdOneReply(held.transport);
+			const shared = change === 'owner' || change === 'replica';
 			const both = change === 'owner' ? Promise.withResolvers<void>() : null;
 			const options = {
 				transport: initial.transport,
@@ -2239,7 +2254,7 @@ describe('octane/data owner and replicas', () => {
 				}),
 			};
 			let store: DataStore;
-			if (both) {
+			if (shared) {
 				const contracts = [list, events];
 				const owner = createDataOwner({ ...options, contracts });
 				const { port1, port2 } = new MessageChannel();
@@ -2260,7 +2275,7 @@ describe('octane/data owner and replicas', () => {
 					updated = Promise.withResolvers<void>();
 				}
 				held.hold();
-				let pending = both || change === 'list during refresh' ? handle.refresh() : undefined;
+				let pending = shared || change === 'list during refresh' ? handle.refresh() : undefined;
 				if (pending) await held.answered;
 				closers.push(listen(store, events, 'first').subscribe(() => {}));
 				if (both) closers.push(listen(store, events, 'second').subscribe(() => {}));

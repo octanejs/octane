@@ -346,21 +346,15 @@ function applyChanges(
 	}
 
 	function overtaken(entry: Entry, order = entry.refresh): boolean {
-		// Between the same two requests, prefer the owner's pre-validation
-		// order. A replacement owner has a new request boundary.
+		// Owner validation and replica validation can each reorder deliveries.
+		// Compare owner request boundaries first, then arrivals within one boundary.
 		const saved = pendingRefresh(entry)?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame;
 		if (saved) {
-			if (
-				through === saved.through &&
-				frame?.ordinal !== undefined &&
-				saved.ordinal !== undefined
-			) {
+			if (through !== null && saved.through !== null && through !== saved.through) {
+				if (through < saved.through) return true;
+			} else if (frame?.ordinal !== undefined && saved.ordinal !== undefined) {
 				if (frame.ordinal < saved.ordinal) return true;
-			} else if (
-				receivedAt < saved.receivedAt ||
-				(through !== null && saved.through !== null && through < saved.through)
-			)
-				return true;
+			} else if (receivedAt < saved.receivedAt) return true;
 		}
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
