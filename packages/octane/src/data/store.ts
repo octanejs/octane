@@ -717,7 +717,14 @@ export function frameTime(): number {
 interface RefreshOrder {
 	recheck: boolean;
 	/** Receipt of the saved feed value, independent of the attempt that adopts it. */
-	fallbackFrame?: { receivedAt: number; through: number | null } | undefined;
+	fallbackFrame?:
+		| {
+				receivedAt: number;
+				through: number | null;
+				/** Base sequence if this frame was adopted after a failed request. */
+				baseSeq: number | undefined;
+		  }
+		| undefined;
 	/** Protect this reply from frames pulled during its recheck, even after another failure. */
 	failedRecheck?: RefreshOrder;
 	finishedAt?: number;
@@ -2247,11 +2254,21 @@ export function createStore(
 						return void invalidateEntry(entry);
 					}
 				} else {
+					const previousFallback = entry.failedRefresh?.fallbackFrame;
+					const nextFallback = pending.order.fallbackFrame;
 					entry.failedRefresh = pending.order;
 					entry.refresh = pending.confirmed;
 					if (pending.order.recheck) pending.confirmed!.failedRecheck = pending.order;
 					// A recheck and its replacements already have a confirmed reply.
-					if (!pending.order.recheck && fallback && entry.baseSeq <= fallback.seq) {
+					if (
+						!pending.order.recheck &&
+						fallback &&
+						(entry.baseSeq <= fallback.seq ||
+							(previousFallback?.baseSeq === entry.baseSeq &&
+								nextFallback &&
+								nextFallback !== previousFallback &&
+								previousFallback.receivedAt <= nextFallback.receivedAt))
+					) {
 						const { error } = entry;
 						adopt(
 							entry,
@@ -2265,6 +2282,7 @@ export function createStore(
 							fallback.newer,
 							fallback.newer,
 						);
+						if (nextFallback) nextFallback.baseSeq = entry.baseSeq;
 						entry.stale = true;
 						entry.error = error;
 						save(entry);
