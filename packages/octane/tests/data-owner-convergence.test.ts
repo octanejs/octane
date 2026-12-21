@@ -33,6 +33,7 @@ async function setup(
 	itemOutput = output,
 	expire = Infinity,
 	lastEvent = output,
+	replacement?: number,
 ) {
 	const item = read({
 		name: 'item',
@@ -47,7 +48,8 @@ async function setup(
 		name: 'changes',
 		event: output,
 		covers: ['item'],
-		changes: () => ({ invalidates: ['item'] }),
+		changes: () =>
+			replacement === undefined ? { invalidates: ['item'] } : { read: item, value: replacement },
 	});
 	const contracts = [item, changes, update, marker, list];
 	const change = Promise.withResolvers<number | void>();
@@ -1051,6 +1053,32 @@ it('shares the replacement for a refresh already running when a write commits', 
 		await env.converged(3);
 	} finally {
 		now.mockRestore();
+		await env.dispose();
+	}
+});
+
+it('does not replace a refresh with a shared request from before a feed update', async () => {
+	const event = holdValidation(1);
+	const env = await setup(2, 60_000, { ...output }, Infinity, event.itemOutput, 2);
+	try {
+		env.stopFirstFeed();
+		const fresh = env.reads[1]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+		const resume = env.holdDelivery();
+		await env.stores[0]!.write(update, 1);
+		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+		env.change.resolve();
+		await env.stores[0]!.read(marker).refresh();
+		resume();
+		await vi.waitFor(() => expect(event.validating).toHaveBeenCalledOnce());
+		await vi.waitFor(() => expect(env.requests).toHaveLength(4));
+		event.release.resolve();
+		env.requests[2]!.resolve({ ok: true, value: 1 });
+		env.requests[3]!.resolve({ ok: true, value: 2 });
+		await fresh;
+		await env.converged(2);
+	} finally {
+		event.release.resolve();
 		await env.dispose();
 	}
 });
