@@ -3155,6 +3155,25 @@ describe('octane/data owner and replicas', () => {
 			return handle;
 		};
 
+		it('shares one replacement when a write interrupts the first load in two tabs', async () => {
+			const server = heldServer();
+			const owner = createDataOwner({ transport: server.transport });
+			const writer = busyTab(owner).store;
+			const peer = busyTab(owner).store;
+			const handles = [writer.read(count), peer.read(count)];
+			for (const handle of handles) closers.push(handle.subscribe(() => {}));
+			// The peer's first load reaches the owner before this request on the same port.
+			const barrier = peer.prefetch(notes, undefined);
+			await server.answer(notes);
+			await barrier;
+			await writer.write(finish, { id: 'a', done: true });
+			await vi.waitFor(() => expect(server.held).toHaveLength(2));
+			await server.answer(count);
+			await server.answer(count);
+			await vi.waitFor(() => expect(handles.map((h) => h.getSnapshot().value)).toEqual([1, 1]));
+			expect(server.held).toHaveLength(0);
+		});
+
 		it('keeps a completed refresh when a peer write was announced mid-request', async () => {
 			const server = createServer();
 			const held = holdOneReply(server.transport);
