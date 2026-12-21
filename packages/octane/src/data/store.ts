@@ -385,6 +385,8 @@ interface SeedEntry {
  * starts at the top or, when `start` is positive, holds no records.
  */
 interface Span {
+	/** Whether the entry's sequence dates a read request rather than delivery of a write reply. */
+	readonly requested: boolean;
 	readonly start: number;
 	readonly first: unknown;
 	readonly last: unknown;
@@ -1689,6 +1691,7 @@ export function createStore(
 		// A later window can establish a row's absence without leaving a shared record.
 		function newerWindow(name: string, id: string, record: unknown) {
 			for (const other of viewEntries(name)) {
+				if (!other.span!.requested) continue;
 				const later =
 					requestedAt !== undefined && other.requestedAt !== undefined
 						? other.requestedAt > requestedAt
@@ -1769,6 +1772,7 @@ export function createStore(
 					first: offset > 0 ? (rows[0] ?? null) : null,
 					last: rows.length < limit ? null : rows[rows.length - 1],
 				}),
+				requested: order === 'load' || requestedAt !== undefined,
 				reloaded: false,
 				omitted: false,
 				more: false,
@@ -1992,6 +1996,7 @@ export function createStore(
 			if (entry.span) {
 				entry.span = {
 					...(stored.span as Span),
+					requested: false,
 					reloaded: false,
 					omitted: false,
 					more: false,
