@@ -1,5 +1,74 @@
 # octane
 
+## 0.43.0
+
+### Minor Changes
+
+- 6ef0ecb: Add `useClientSize` to `octane/dom` to read an element's physical client width and height on layout commits and content-box resizes.
+- 25a0d89: Check `store.retirementSignal.reason?.cause` for `'owner-lost'` when a
+  replica closes after a failed heartbeat. This lets an app distinguish a
+  lost connection from an explicit refusal or sign-out.
+- b3f05d0: Add `useDocumentVisibility()` to `octane/dom`. Read `'visible'` or `'hidden'`
+  for the current document. The value is `null` on the server, during initial
+  hydration or when document visibility is unavailable.
+- 40d25b0: Pass the verified account and generation to explicitly fenced data transports,
+  feed listeners and in-process handlers. Abort pending work through its existing
+  signal when the owner retires the grant.
+- d2982b3: Add `useHorizontalOverflow` to `octane/dom` to read whether content overflows a horizontal scroller beyond a fixed pixel tolerance.
+- 2dc1820: Add `useHorizontalScrollEdges` to `octane/dom` to read which horizontal scroll directions have more than one CSS pixel remaining.
+- f315423: Add `useIsIntersecting()` to `octane/dom`. Attach the returned ref to one
+  element and read the browser's intersection flag at threshold zero. The flag
+  starts as `null` and includes viewport edge contact even when the ratio is zero.
+- aa605aa: Add `useMediaQuery` to `octane/dom` to read a reactive media query in the current window. Pass `null` to disable the subscription.
+- 3f8fea3: Add `useReducedMotion()` to `octane/dom`. The hook follows the browser's
+  reduced-motion preference. It returns `null` on the server, during initial
+  hydration or when `matchMedia` is unavailable. Check for `false` before
+  enabling nonessential motion.
+- 05a193b: Read the verified sign-in with `call[accountGrant]` using the symbol from
+  `octane/data/server`. Stop pending work when the owner sees a newer sign-in,
+  and preserve cache cleanup if an abort handler closes the replica.
+- de1e767: Valdi writers can opt into single-child text sites and callable JSX templates with `template-children`. The compiler also passes component names, supports reducer hooks and specializes native StyleX spreads. Exported signal types work with ES2019 libraries.
+- 8ebd0e7: Add `useWindowScrolledPast(thresholdPx)` to `octane/dom` for reading whether the current window has scrolled beyond a vertical threshold. Pass `null` to disable the subscription.
+
+### Patch Changes
+
+- 85f6f9b: Check pending reads for invalidated entities before showing their results. A replica's first read of an invalidated tag now asks for a fresh result.
+- 34226f3: Handle a failed ping on a custom replica port as a lost owner connection.
+  Require fresh owner confirmation after a page freeze before using a local fallback.
+  Keep checking the connection if a subscriber throws during a synchronous reply.
+- a134f8b: Fix production crashes when a directive is passed as a component prop. `<List rows={@for (const x of xs; key x) { … }} />` threw `x is not defined`, and an `@if` that guards a value read it before checking the condition.
+- a50d23d: Read what a directive value needs where the value is written when rendering on the server, as the client does. A local assigned again after `const v = @if (…) { … }` no longer renders differently on the server and cause a hydration mismatch.
+- 62ef851: Fix a directive stored in a value reading a `var` too late on the server. When the
+  `var` was declared again later, declared further down, or set by a loop, the server
+  rendered its last value while the client rendered the one at the directive.
+- 58eff66: Fetching a view page past the end of the list in `octane/data` now keeps earlier rows in the cache.
+- db71629: Keep a failed refresh visible when an earlier feed event finishes validation.
+  Recheck a read if a server stream update pulled during refresh disagrees with
+  the live reply.
+- f8684fe: Let the key of a `@for` in returned JSX, or used as a value, read its component's locals and props. A local threw `ReferenceError` on the client, and `props` read another object, so rows kept their state when the key changed.
+- 71a948d: Keep an evicted read stale in `octane/data` when its tag is invalidated before
+  the store saves it. A later session can show the cached value while it reloads.
+- f40566a: Keep explicitly slotted hooks in their own keyed `@for` row. When a parent value changed, later rows could reuse the first row's state and lose their event handlers.
+- 979ac90: Keep completed rows in a paused DOM transition when a component in a later keyed `@for` row updates independently. The edit commits immediately, and the transition resumes with the latest row state.
+- 708510c: Release a discarded browser data owner's broadcast channel and backend without
+  interrupting account-change notifications for live owners.
+- 0b1e21f: A read handle's `refresh()` now skips requests that started before the call,
+  including requests from other tabs. If a later refresh replaces the request,
+  both calls wait for the replacement. Tabs still share journal receipts.
+- 5bcb1ba: Share overlapping reloads of plain reads when the owner can tell that a
+  request started after the feed event or confirmed write that triggered them.
+  Reads that select entities and locally published values still reload separately.
+- 7fae475: Honor tag invalidations that arrive while a saved data read is being validated.
+- 8deaffb: Strong mode reports when a returned effect cleanup can skip releasing an acquired platform resource.
+- 8ff32dd: Report calls to aliased clock and randomness methods during Strong render.
+- 2c54336: Strong mode checks that an effect releases a conditionally acquired resource on the paths that acquire it.
+- 281a4cd: Strong mode reports platform resources acquired before a branch when an effect can return without the matching cleanup.
+- fe2d72d: Apply Strong render checks inside synchronous `new Promise` executors and allow them to reassign render-local variables before the constructor returns.
+- cc11d98: Strong mode now recognizes aliases of platform schedulers such as `setTimeout` when checking for stale state updates and side effects in updaters and reducers. It checks deferred callbacks passed through literal array spreads and no longer treats extra timer arguments as callbacks.
+- 4e78f20: Strong mode checks effect cleanup on the switch paths that acquire a resource, including paths that fall through to another case.
+- 0203161: Keep the five-second time-slicing limit when urgent input restarts a queued transition state update. A new transition on the same component gets a fresh limit.
+- 5c588c9: Report an unsupported nested Valdi component when a statically known local factory returns the component used in a JSX tag or a named export, including through an optional call. Ordinary JSX helpers and factories returning registered module-level components are still supported. A `var` that redeclares a JSX helper inside a function body is now rejected like any other reassignment.
+
 ## 0.42.0
 
 ### Minor Changes
