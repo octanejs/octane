@@ -5,6 +5,7 @@
  * missed.
  */
 import * as devalue from 'devalue';
+import { installTestClock } from 'octane/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	createDataOwner,
@@ -733,38 +734,51 @@ describe('feeds', () => {
 		fresh: Infinity,
 	});
 
-	it('keeps a matching shared row when an older list first selects it', async () => {
-		const pending = Promise.withResolvers<void>();
-		let requests = 0;
-		const { store, start, apply, dispose } = buffered(
-			() => ({ read: other, value: [current] }),
-			async ({ name }) => {
-				if (name === todos.name && ++requests === 1) {
-					await pending.promise;
-					return { ok: true, value: [{ ...current, title: 'Earlier' }] };
+	it.each(['first selection', 'view eviction', 'offline after eviction'])(
+		'keeps a matching shared row against an older list reply (%s)',
+		async (mode) => {
+			const evicted = mode !== 'first selection';
+			const offline = mode === 'offline after eviction';
+			const clock = installTestClock();
+			const pending = Promise.withResolvers<void>();
+			let requests = 0;
+			const { store, start, apply, dispose } = buffered(
+				() => ({ read: other, value: [current] }),
+				async ({ name }) => {
+					if (name === todos.name && ++requests === 1) {
+						await pending.promise;
+						return { ok: true, value: [{ ...current, title: 'Earlier' }] };
+					}
+					if (name === todos.name && offline) return { ok: false, code: 'offline' };
+					return { ok: true, value: [current] };
+				},
+			);
+			try {
+				store.read(other);
+				const page = store.read({ ...todoPages, fresh: Infinity, keep: 10 });
+				await store.publish(items, undefined, evicted ? [current] : []);
+				const list = store.read(items);
+				const refreshed = page.refresh();
+				const slow = list.refresh();
+				start();
+				await refreshed;
+				await apply();
+				if (evicted) {
+					await clock.advance(10);
+					expect(page.getSnapshot().value).toBeUndefined();
 				}
-				return { ok: true, value: [current] };
-			},
-		);
-		try {
-			store.read(other);
-			const page = store.read({ ...todoPages, fresh: Infinity });
-			await store.publish(items, undefined, []);
-			const list = store.read(items);
-			const refreshed = page.refresh();
-			const slow = list.refresh();
-			start();
-			await refreshed;
-			await apply();
-			pending.resolve();
-			await slow;
-			for (const handle of [page, list])
-				expect(handle.getSnapshot()).toMatchObject({ value: [current], stale: false });
-		} finally {
-			pending.resolve();
-			await dispose();
-		}
-	});
+				pending.resolve();
+				await slow;
+				if (!evicted) expect(page.getSnapshot()).toMatchObject({ value: [current], stale: false });
+				expect(list.getSnapshot()).toMatchObject({ value: [current], stale: offline });
+				if (offline) expect(list.getSnapshot().error).toMatchObject({ code: 'offline' });
+			} finally {
+				pending.resolve();
+				await dispose();
+				clock.uninstall();
+			}
+		},
+	);
 
 	it.each([
 		'write reply',

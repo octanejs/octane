@@ -1998,9 +1998,17 @@ export function createStore(
 					if (retained) {
 						const key = recordKey(entity, id);
 						const record = retained.get(key);
-						if (record && record.seq > startedSeq) {
+						if (record && (record.seq > startedSeq || protectedRow(record, key))) {
 							// A feed can finish validation during this refresh, as in put().
-							if (uncertain(record) && !sameWireValue(record.value, item)) retry = true;
+							if (uncertain(record) && !sameWireValue(record.value, item)) {
+								retry = true;
+								// The receipt can be newer than the reply even when the
+								// row is too old to project over it. Keep it if the retry fails.
+								if (record.seq <= startedSeq && !table.has(id)) {
+									kept = true;
+									return record.value;
+								}
+							}
 							(entry.retained ??= new Map()).set(key, record);
 						}
 					}
