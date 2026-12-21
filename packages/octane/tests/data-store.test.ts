@@ -4,6 +4,7 @@ import {
 	DataError,
 	DataRetiredError,
 	DataUncertainError,
+	entity,
 	httpTransport,
 	memoryStorage,
 	receive,
@@ -885,6 +886,20 @@ describe('octane/data server render and hydration', () => {
 			await client.retire();
 		},
 	);
+
+	it('keeps an unrelated page seeded when a held list is replaced', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(todoPages, undefined);
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		await rendering.retire();
+
+		const archived = read({ name: 'archive', output: entity('archived', Todo.schema).list });
+		await client.publish(archived, undefined, []);
+		receive(client, [{ read: archived, input: undefined, value: server.rows }]);
+		expect(client.read(todoPages).getSnapshot().value).toEqual(server.rows);
+		await client.retire();
+	});
 
 	it('keeps a removal out of the seeded page a detail subscriber opens during notification', async () => {
 		const server = createServer();

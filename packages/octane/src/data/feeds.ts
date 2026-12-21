@@ -375,8 +375,13 @@ function applyChanges(
 		for (const change of changes) {
 			if ('put' in change) conflictSeed(change.put.name);
 			else if ('remove' in change) conflictSeed(change.remove.name);
-			// An unheld replacement never runs its selector. Don't invoke user code to guess its entities.
-			else if ('read' in change && change.read.entities) conflictSeed();
+			else if ('read' in change && change.read.entities) {
+				// An unheld replacement never runs its selector. Use known names when available.
+				const prior = entries.get(entryKey(change.read.name, change.input))?.names;
+				if (prior?.size) {
+					for (const name of prior) conflictSeed(name);
+				} else conflictSeed();
+			}
 		}
 	}
 	for (const change of changes) {

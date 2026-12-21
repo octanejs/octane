@@ -1683,8 +1683,9 @@ export function createStore(
 	): boolean {
 		// Sharing rows can notify a reader that opens another seed.
 		if (startedSeq > 0 && seeds.size > 0 && entry.read.entities) {
-			// An empty selection doesn't say which records disappeared.
-			if (!selected.length) conflictSeed();
+			// The selector can omit an entity after its last row disappears.
+			if (!selected.length && !entry.names.size) conflictSeed();
+			for (const name of entry.names) conflictSeed(name);
 			for (const { entity } of selected) conflictSeed(entity.name);
 		}
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
