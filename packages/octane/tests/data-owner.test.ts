@@ -2203,7 +2203,8 @@ describe('octane/data owner and replicas', () => {
 			const omitted = reply.startsWith('omitted');
 			const disputed = reply === 'omitted after success';
 			const list = { ...todos, fresh: Infinity };
-			const separate = change === 'edited rows';
+			const afterFailure = reply === 'updates after failure';
+			const separate = change === 'edited rows' || afterFailure;
 			const before = { id: separate ? 'b' : 'a', title: 'Before', done: false };
 			const after = { ...before, id: 'a', title: 'After' };
 			const validating = Promise.withResolvers<void>();
@@ -2265,6 +2266,7 @@ describe('octane/data owner and replicas', () => {
 						if (change === 'edited remove') return { remove: Todo, id: value.id };
 					} else if (value.title === before.title) {
 						applied.resolve();
+						if (afterFailure) return { read: list, value: [after, before] };
 						if (separate || change === 'put') return { put: Todo, value };
 						if (change === 'remove') return { remove: Todo, id: value.id };
 					}
@@ -2345,7 +2347,7 @@ describe('octane/data owner and replicas', () => {
 						? handle.refresh()
 						: undefined;
 				if (pending) await held.answered;
-				if (reply === 'updates after failure') {
+				if (afterFailure) {
 					held.release();
 					await pending;
 				}
@@ -2398,8 +2400,8 @@ describe('octane/data owner and replicas', () => {
 				}
 				expect(handle.getSnapshot()).toMatchObject({
 					value: separate ? [after, before] : omitted || change === 'edited remove' ? [] : [after],
-					stale: offline,
-					error: offline && reply !== 'updates after failure' ? { code: 'offline' } : undefined,
+					stale: offline && !afterFailure,
+					error: offline && !afterFailure ? { code: 'offline' } : undefined,
 				});
 			} finally {
 				settled.resolve();

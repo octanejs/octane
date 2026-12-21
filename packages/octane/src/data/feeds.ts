@@ -405,13 +405,10 @@ function applyChanges(
 			if (entry) {
 				const older = overtaken(entry);
 				const pending = pendingRefresh(entry);
-				// Don't replace a saved fallback after a later edit to it.
-				// Only a complete frame supersedes another live replacement.
+				// Don't replace an edited fallback with a value delayed by
+				// validation. Once the request ends, new whole values stand alone.
 				const order = pending?.order ?? entry.failedRefresh ?? entry.refresh;
-				if (earlier(order?.lastEdit)) {
-					if (!older && !entry.stale && !entry.inflight) reload.add(entry);
-					continue;
-				}
+				if (earlier(order?.lastEdit)) continue;
 				// A server stream can queue events outside the listener. Even a
 				// frame pulled during the request may have arrived before it.
 				const uncertain = pulled && !older && pending;
@@ -553,7 +550,12 @@ function applyChanges(
 		// An earlier whole value must not undo an edit to the saved one,
 		// even if the failed request already adopted it.
 		const order = pending?.order ?? entry.failedRefresh;
-		if (order?.fallbackFrame && receivedAt !== Infinity && !earlier(order.lastEdit))
+		if (
+			order?.fallbackFrame &&
+			(!order.finish || order.fallbackFrame.receivedAt < order.finish) &&
+			receivedAt !== Infinity &&
+			!earlier(order.lastEdit)
+		)
 			order.lastEdit = fallbackFrame();
 		if (pending) {
 			pending.fallback = {
