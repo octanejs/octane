@@ -411,7 +411,11 @@ function applyChanges(
 							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
 							newer: frameOrder(receivedAt, frame),
 						};
-						pending.order.fallbackFrame = { receivedAt, through: frame?.through ?? null };
+						pending.order.fallbackFrame = {
+							receivedAt,
+							through: frame?.through ?? null,
+							baseSeq: undefined,
+						};
 					}
 					continue;
 				}
@@ -425,7 +429,11 @@ function applyChanges(
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
 				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival);
 				if (fallback) {
-					failedRefresh.fallbackFrame = { receivedAt, through: frame?.through ?? null };
+					failedRefresh.fallbackFrame = {
+						receivedAt,
+						through: frame?.through ?? null,
+						baseSeq: entry.baseSeq,
+					};
 					entry.error = error;
 					entry.stale = true;
 				}
