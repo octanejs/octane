@@ -1455,6 +1455,14 @@ export function setStyleProperty(
 	else applyStyleProperty(el, style, name, value);
 }
 
+// Register on the first write so memo row retries don't retain the style
+// setters in bundles that never queue separate style operations.
+let queuedStyle: typeof commitStyle | undefined;
+
+export function queuedStyleScope(op: unknown, args: any): Scope | null {
+	return queuedStyle && op === queuedStyle ? args[3] : null;
+}
+
 /**
  * setStyle and setStyleProperty from a render (#2043): a spread style binding
  * diffs during render, and a root render that may be dropped queues each write
@@ -1467,7 +1475,7 @@ export function setRenderStyle(el: HTMLElement | SVGElement, value: any, prev: a
 		prev === undefined || ROOT_RENDER_TRANSACTION === null ? null : pendingWrites(CURRENT_BLOCK);
 	if (transaction === null) return setStyle(el, value, prev);
 	if (TRANSITION_JOURNAL) journalBag();
-	transaction.ops.push(commitStyle, [el, value, prev, CURRENT_SCOPE!]);
+	transaction.ops.push((queuedStyle ??= commitStyle), [el, value, prev, CURRENT_SCOPE!]);
 }
 
 /** @internal */
@@ -1481,7 +1489,14 @@ export function setRenderStyleProperty(
 	const transaction = ROOT_RENDER_TRANSACTION === null ? null : pendingWrites(CURRENT_BLOCK);
 	if (transaction === null) return setStyleProperty(el, name, value, staticCss, previous);
 	if (TRANSITION_JOURNAL) journalBag();
-	transaction.ops.push(commitStyle, [el, value, previous, CURRENT_SCOPE!, name, staticCss]);
+	transaction.ops.push((queuedStyle ??= commitStyle), [
+		el,
+		value,
+		previous,
+		CURRENT_SCOPE!,
+		name,
+		staticCss,
+	]);
 }
 
 /** A queued style write's error reaches its scope's boundary, as a commit function's does. */
