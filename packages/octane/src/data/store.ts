@@ -370,6 +370,7 @@ export const internals = new WeakMap<DataStore, StoreInternals>();
 
 interface SeedEntry {
 	readonly name: string;
+	readonly version?: string;
 	readonly input: unknown;
 	readonly value: unknown;
 	/** Milliseconds since the value loaded, measured when the seed was written. */
@@ -869,6 +870,7 @@ export function createStore(
 	const parsed = options.seed
 		? (devalue.parse(options.seed) as {
 				reads: SeedEntry[];
+				versioned?: SeedEntry[];
 				form: FormSeed;
 				cursors?: Array<[string, string]>;
 			})
@@ -877,6 +879,11 @@ export function createStore(
 	if (!Number.isFinite(seedAge) || seedAge < 0) throw new RangeError('Invalid seed age');
 	const seedTime = parsed ? hostNow() : 0;
 	for (const seed of parsed?.reads ?? []) seeds.set(entryKey(seed.name, seed.input), seed);
+	if (Array.isArray(parsed?.versioned)) {
+		for (const seed of parsed.versioned) {
+			if (seed?.version) seeds.set(entryKey(seed.name, seed.input), seed);
+		}
+	}
 	const formSeed = options.form ?? parsed?.form ?? NO_FORM_SEED;
 	/** A refused submission's outcome goes to the first form that matches it, once. */
 	let formOutcome = formSeed;
@@ -1852,6 +1859,8 @@ export function createStore(
 		if (!seed) return;
 		const invalidated = staleSeedTags;
 		discardSeed(entry.key);
+		const { version = '' } = seed;
+		if (version !== entry.read.version) return;
 		const age = seed.age + seedAge + Math.max(0, hostNow() - seedTime);
 		if (!Number.isFinite(age) || age < 0 || age >= entry.read.expire) return;
 		let value: unknown;
@@ -3191,22 +3200,28 @@ export function createStore(
 		},
 		dehydrate() {
 			const now = hostDateNow();
-			const seed: SeedEntry[] = [];
+			const reads: SeedEntry[] = [];
+			// Older clients adopt everything in `reads` without checking its version.
+			let versioned: SeedEntry[] | undefined;
 			for (const entry of entries.values()) {
 				const age = now - entry.fetchedAt;
 				if (!entry.hasBase || age >= entry.read.expire) continue;
-				const { span } = entry;
-				seed.push({
-					name: entry.read.name,
-					input: entry.input,
-					age,
-					value: span ? confirmedRows(entry) : project(entry, true),
-					span: span ? { start: span.start, first: span.first, last: span.last } : undefined,
-					stale: entry.stale,
-				});
+				const { name, version } = entry.read;
+				const { input, span: bounds } = entry;
+				const value = bounds ? confirmedRows(entry) : project(entry, true);
+				const span = bounds
+					? { start: bounds.start, first: bounds.first, last: bounds.last }
+					: undefined;
+				const { stale } = entry;
+				if (version) (versioned ??= []).push({ name, input, age, value, span, stale, version });
+				else reads.push({ name, input, age, value, span, stale });
 			}
 			// devalue escapes `<`, so the text cannot close the script element holding it.
-			return devalue.stringify({ reads: seed, form: formSeed, cursors });
+			return devalue.stringify(
+				versioned
+					? { reads, form: formSeed, cursors, versioned }
+					: { reads, form: formSeed, cursors },
+			);
 		},
 		retire() {
 			if (retirement) return retirement;

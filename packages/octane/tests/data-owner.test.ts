@@ -3893,6 +3893,21 @@ describe('octane/data owner and replicas', () => {
 			return store;
 		}
 
+		it('does not show or share a seed from a different list version', async () => {
+			const server = createServer();
+			const owner = createDataOwner({ transport: server.transport });
+			const peer = await observed(connect(owner).read(list));
+			const rendering = createDataStore({ transport: server.transport });
+			await rendering.publish({ ...list, version: 'archived' }, undefined, [
+				{ id: 'a', title: 'Archived', done: true },
+			]);
+			const tab = connect(owner, rendering.dehydrate());
+			await rendering.retire();
+			await tab.prefetch(list, undefined);
+			expect(tab.read(list).getSnapshot().value).toEqual(server.rows);
+			expect(peer()).toEqual(server.rows);
+		});
+
 		it('keeps a queued edit over the newer seed the writer shares on admission', async () => {
 			const marker = read({ name: 'marker', output: schema<number>(Number.isInteger) });
 			let revision = 0;
@@ -5788,12 +5803,11 @@ describe('octane/data replies validated by the owner', () => {
 		const shown = await observed(loaded.store.read(loaded.meeting));
 		await new Promise((resolve) => setTimeout(resolve, 5));
 		// A tab the server rendered later, with a newer start, offers its value to the others.
-		const seed = devalue.stringify({
-			reads: [
-				{ name: 'meeting', input: undefined, age: 0, value: { start: '2026-11-24T11:00:00Z' } },
-			],
-		});
-		const seeded = tab(seed);
+		const server = createDataStore({ transport: unshared });
+		const meeting = startSchema((at) => at, calls, 'server');
+		await server.publish(meeting, undefined, { start: '2026-11-24T11:00:00Z' });
+		const seeded = tab(server.dehydrate());
+		await server.retire();
 		calls.length = 0;
 		expect((await observed(seeded.store.read(seeded.meeting)))().start).toEqual(
 			new Date('2026-11-24T11:00:00Z'),

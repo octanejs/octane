@@ -175,7 +175,10 @@ Neither renderer's `use` accepts a read handle.
   settled. A related record is kept while a view holds a row that points at
   it.
 - A seed is adopted when its read is first asked for, and keeps its age
-  (`seedAge` adds time spent in a cache).
+  (`seedAge` adds time spent in a cache). The read's `version` must match
+  and its output schema must accept the value. Otherwise only that read
+  loads normally. A seed without a version matches only the default (`''`).
+  Older clients that cannot check versions skip explicitly versioned reads.
 - A value no reader has shown yet, from a seed or a `prefetch`, is not
   reloaded for its age by its first reader or by another `prefetch`, so a
   route that prefetches hydrates without loading, and a link prefetched on
