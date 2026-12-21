@@ -389,8 +389,9 @@ export function createDataHandler<C extends object = {}>(
 				};
 				const read = call.read;
 				call.read = (contract, input) => {
+					const result = read(contract, input);
 					pending++;
-					return read(contract, input).finally(finish);
+					return result.finally(finish);
 				};
 			}
 			if (payload.kind === 'position') {
