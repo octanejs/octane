@@ -758,12 +758,12 @@ export const refreshes = new WeakMap<
 		sent: boolean;
 		order: RefreshOrder;
 		confirmed: RefreshOrder | null;
+		base: unknown;
+		before: EntitySelection[] | undefined;
 		fallback?:
 			| {
 					value: unknown;
 					selected: EntitySelection[];
-					base: unknown;
-					before: EntitySelection[] | undefined;
 					keys?: Set<string> | undefined;
 					seq: number;
 					newer: (entry: Entry) => boolean;
@@ -779,11 +779,11 @@ export function pendingRefresh(entry: Entry) {
 	return key && refreshes.get(key);
 }
 
-// Selecting this base may itself have started the refresh. Reuse the selection
-// whether the read adopts the reply or its fallback.
-function priorSelection(entry: Entry, fallback = pendingRefresh(entry)?.fallback) {
-	return fallback && entry.hasBase && Object.is(entry.base, fallback.base)
-		? fallback.before
+/** @internal Selecting this base may itself have started the refresh. Its
+ * selection stays valid even when a newer frame replaces the fallback. */
+export function priorSelection(entry: Entry, pending: ReturnType<typeof pendingRefresh>) {
+	return pending && entry.hasBase && Object.is(entry.base, pending.base)
+		? pending.before
 		: undefined;
 }
 
@@ -820,6 +820,8 @@ function waitForRefresh(
 			sent: !signal,
 			replace: resolve,
 			confirmed,
+			base: previous?.base,
+			before: previous?.before,
 			fallback: previous?.fallback,
 		});
 		work.then(resolve, reject);
@@ -2230,7 +2232,7 @@ export function createStore(
 						undefined,
 						requestedAt,
 						undefined,
-						refresh ? priorSelection(entry) : undefined,
+						refresh ? priorSelection(entry, pendingRefresh(entry)) : undefined,
 					);
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
@@ -2291,7 +2293,7 @@ export function createStore(
 							undefined,
 							fallback.newer,
 							fallback.newer,
-							priorSelection(entry, fallback),
+							priorSelection(entry, pending),
 						);
 						entry.stale = true;
 						entry.error = error;

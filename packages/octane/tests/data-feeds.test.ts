@@ -364,6 +364,61 @@ describe('feeds', () => {
 	);
 
 	it.each([false, true])(
+		'reuses the cached selection across feed replacements (queued %s)',
+		async (queued) => {
+			const number = schema<number>((value) => typeof value === 'number');
+			const refreshes: Promise<void>[] = [];
+			let live = false;
+			const count = read({
+				name: 'todos.count',
+				output: number,
+				entities(value) {
+					if (live && value === 1) refreshes.push(handle.refresh());
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const ready = Promise.withResolvers<(value: number) => void>();
+			const started = Promise.withResolvers<void>();
+			const last = Promise.withResolvers<void>();
+			const updates = feed({
+				name: 'todos.counts',
+				event: number,
+				covers: [],
+				changes(value) {
+					if (value === 3) last.resolve();
+					return { read: count, value };
+				},
+			});
+			const store = createDataStore({
+				async transport() {
+					started.resolve();
+					await last.promise;
+					return { ok: false, code: 'offline' };
+				},
+				listen: pubSubListener((_, deliver) => {
+					ready.resolve(deliver);
+					return () => {};
+				}),
+			});
+			const handle = store.read(count);
+			await store.publish(count, undefined, 1);
+			live = true;
+			const stop = listen(store, updates).subscribe(() => {});
+			const push = await ready.promise;
+			push(2);
+			if (!queued) await started.promise;
+			push(3);
+			await last.promise;
+			await Promise.all(refreshes);
+			expect(refreshes).toHaveLength(1);
+			expect(handle.getSnapshot()).toMatchObject({ value: 3, stale: queued, refreshing: false });
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each([false, true])(
 		'fills a read when selection starts a prefetch (cached %s)',
 		async (cached) => {
 			let prefetch: Promise<void> | undefined;

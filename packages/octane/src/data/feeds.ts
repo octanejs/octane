@@ -24,6 +24,7 @@ import {
 	internals,
 	ownerValidated,
 	pendingRefresh,
+	priorSelection,
 	requestTimes,
 	rewrite,
 	sameWireValue,
@@ -435,15 +436,16 @@ function applyChanges(
 				// refresh started by a selector, in case it becomes the fallback.
 				const at = receivedAt === Infinity ? sequence() : receivedAt;
 				const { value } = change;
-				let selected, base, before;
+				let selected, before;
 				if (!older && !uncertain) {
 					// Both selectors must succeed before the replacement can take over.
 					// A refresh before dispatch advances its start without changing the attempt.
 					const { attempt, baseSeq } = entry;
 					const start = pending?.order.start;
 					selected = selections(entry.read, value);
-					base = entry.base;
-					if (entry.hasBase) before = selections(entry.read, base);
+					const base = entry.base;
+					if (entry.hasBase)
+						before = priorSelection(entry, pending) ?? selections(entry.read, base);
 					if (store.retired) continue;
 					if (entry.attempt !== attempt || pending?.order.start !== start) {
 						pending = pendingRefresh(entry);
@@ -453,6 +455,10 @@ function applyChanges(
 						// Aborting the old request may have delivered a newer fallback.
 						const saved = pending?.order.fallbackFrame;
 						if (receivedAt === Infinity && saved && at < saved.receivedAt) continue;
+						if (pending && before) {
+							pending.base = base;
+							pending.before = before;
+						}
 					}
 				}
 				if (older || uncertain) {
@@ -467,8 +473,6 @@ function applyChanges(
 						pending.fallback = {
 							value,
 							selected: selected ?? selections(entry.read, value),
-							base,
-							before,
 							seq: uncertain ? entry.attempt : Math.min(at, entry.attempt - 1),
 							newer: frameOrder(at, frame),
 						};
@@ -585,8 +589,6 @@ function applyChanges(
 			pending.fallback = {
 				value: edited,
 				selected: selections(entry.read, edited),
-				base: saved?.base,
-				before: saved?.before,
 				// A removed row was still covered by the original replacement.
 				keys:
 					saved?.keys ??
