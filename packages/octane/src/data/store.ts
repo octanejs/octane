@@ -1718,6 +1718,7 @@ export function createStore(
 				(held && refreshing && held.seq > startedSeq) ||
 				(requestedAt !== undefined &&
 					typeof held?.origin === 'number' &&
+					held.seq <= startedSeq &&
 					held.origin > requestedAt) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			// A newer copy wins outright. A newer window alone only rules out sharing this row.
