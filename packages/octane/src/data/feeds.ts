@@ -415,12 +415,14 @@ function applyChanges(
 					}
 					continue;
 				}
-				// Selection can throw or start another request. Only a valid replacement
-				// can take over the refresh and its ordering boundary.
+				// Both selectors must succeed before the replacement can take over.
+				// A refresh before dispatch advances its start without changing the attempt.
 				const { attempt } = entry;
+				const start = pending?.order.start;
 				const { value } = change;
 				const selected = selections(entry.read, value);
-				if (store.retired || entry.attempt !== attempt) continue;
+				const before = entry.hasBase ? selections(entry.read, entry.base) : [];
+				if (store.retired || entry.attempt !== attempt || pending?.order.start !== start) continue;
 				// A direct replacement has no owner reply date, just like publish().
 				if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
 				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
@@ -429,7 +431,7 @@ function applyChanges(
 					error !== undefined &&
 					failedRefresh &&
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
-				rebase(entry, value, false, reload, 0, undefined, newer, arrival, selected);
+				rebase(entry, value, false, reload, 0, undefined, newer, arrival, selected, before);
 				if (fallback) {
 					failedRefresh.fallbackFrame = { receivedAt, through: frame?.through ?? null };
 					entry.error = error;

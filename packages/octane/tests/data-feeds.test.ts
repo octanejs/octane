@@ -246,31 +246,57 @@ describe('feeds', () => {
 		expect(list()).toEqual([]);
 	});
 
-	it('keeps a refresh live when selecting entities from a replacement throws', async () => {
+	it.each([1, 2])(
+		'keeps a refresh live when selecting entities from value %i during a replacement throws',
+		async (refused) => {
+			let reject = false;
+			const count = read({
+				name: 'todos.count',
+				output: schema<number>((value) => typeof value === 'number'),
+				entities(value) {
+					if (reject && value === refused) throw new Error('bad selection');
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const started = Promise.withResolvers<AbortSignal>();
+			const reply = Promise.withResolvers<DataReply>();
+			const { store } = setup((_, signal) => {
+				started.resolve(signal);
+				return reply.promise;
+			});
+			const handle = store.read(count);
+			await store.publish(count, undefined, 1);
+			const pending = handle.refresh();
+			const signal = await started.promise;
+			reject = true;
+			expect(() => receive(store, [{ read: count, value: 2 }])).toThrow('bad selection');
+			reject = false;
+			expect(signal.aborted).toBe(false);
+			reply.resolve({ ok: true, value: 3 });
+			await pending;
+			expect(handle.getSnapshot()).toMatchObject({ value: 3, refreshing: false, stale: false });
+			await store.dispose();
+		},
+	);
+
+	it('respects a newer refresh requested during selection before dispatch', async () => {
+		const refresh = vi.fn();
 		const count = read({
 			name: 'todos.count',
 			output: schema<number>((value) => typeof value === 'number'),
 			entities(value) {
-				if (value === 2) throw new Error('bad selection');
+				if (value === 2) refresh();
 				return [];
 			},
-			fresh: Infinity,
 		});
-		const started = Promise.withResolvers<AbortSignal>();
-		const reply = Promise.withResolvers<DataReply>();
-		const { store } = setup((_, signal) => {
-			started.resolve(signal);
-			return reply.promise;
-		});
+		const { store } = setup(async () => ({ ok: true, value: 3 }));
 		const handle = store.read(count);
-		await store.publish(count, undefined, 1);
+		refresh.mockImplementationOnce(() => handle.refresh());
 		const pending = handle.refresh();
-		const signal = await started.promise;
-		expect(() => receive(store, [{ read: count, value: 2 }])).toThrow('bad selection');
-		expect(signal.aborted).toBe(false);
-		reply.resolve({ ok: true, value: 3 });
+		receive(store, [{ read: count, value: 2 }]);
 		await pending;
-		expect(handle.getSnapshot()).toMatchObject({ value: 3, refreshing: false, stale: false });
+		expect(handle.getSnapshot().value).toBe(3);
 		await store.dispose();
 	});
 

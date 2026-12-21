@@ -309,6 +309,7 @@ export interface StoreInternals {
 		newer?: (entry: Entry) => boolean,
 		frame?: (entry: Entry) => boolean,
 		selected?: EntitySelection[],
+		before?: EntitySelection[],
 	): void;
 	/**
 	 * A read's confirmed value as its load returned it, and when the request that read it started;
@@ -1676,6 +1677,7 @@ export function createStore(
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
 		order?: number | ((entry: Entry) => boolean),
 		frame?: (entry: Entry) => boolean,
+		before?: EntitySelection[],
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
@@ -1723,7 +1725,7 @@ export function createStore(
 		};
 		if (!isView(entry.read)) {
 			// An edit or a reload usually selects the records the last value did.
-			const before = entry.hasBase ? selections(entry.read, entry.base) : [];
+			before ??= entry.hasBase ? selections(entry.read, entry.base) : [];
 			if (!sameRecords(before, selected))
 				relist(entry, selectionKeys(before), selectionKeys(selected));
 		}
@@ -3267,7 +3269,7 @@ export function createStore(
 			else putRecord(entity, value, seq, null, reload, true, undefined, frame);
 			return true;
 		},
-		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame, selected) {
+		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame, selected, before) {
 			if (edited) {
 				// The rest of the value is as old, and as stale, as before, and of the same request.
 				const { stale, error } = entry;
@@ -3291,6 +3293,7 @@ export function createStore(
 					predates,
 					newer ?? requestedAt,
 					frame,
+					before,
 				);
 				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 				if (previous) finishOrder(entry, previous);
