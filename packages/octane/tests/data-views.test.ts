@@ -1125,7 +1125,8 @@ describe('octane/data server-ordered reads', () => {
 				change === 'unstarred during a search'
 					? store.read(results, { q: 'Revised' })
 					: store.read(all);
-			const stop = list.subscribe(() => {});
+			const seen: string[] = [];
+			const stop = list.subscribe(() => seen.push(...(titles(list) ?? [])));
 			await held.answered;
 			if (change === 'deleted') server.books.delete(book.id);
 			else book.starred = false;
@@ -1135,6 +1136,7 @@ describe('octane/data server-ordered reads', () => {
 
 			held.release();
 			await vi.waitFor(() => expect(titles(list)).toEqual(change === 'deleted' ? [] : ['Revised']));
+			if (change === 'unstarred during a search') expect(seen[0]).toBe('Revised');
 			expect(titles(newer)).toEqual([]);
 			stop();
 			await store.retire();

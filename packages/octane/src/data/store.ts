@@ -1736,7 +1736,8 @@ export function createStore(
 				if (covered) omitted = true;
 				kept = true;
 				if (uncertain(held)) retry = true;
-				return held.value;
+				// The older cached row need not match the search that returned this record.
+				return covered && !entry.span ? record : held.value;
 			}
 			return record;
 		};
