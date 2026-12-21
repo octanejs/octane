@@ -1542,7 +1542,13 @@ export function createStrongEffectPolicy({
 				if (write.type === 'AssignmentExpression' && write.operator === '=') {
 					const assigned = bindingOf(unwrap(write.left));
 					const value = staticValue(write.right);
-					if (assigned && typeof value === 'boolean' && cleanup.flags.get(assigned)?.size === 1)
+					const writes = analysis.writes.get(assigned);
+					if (
+						typeof value === 'boolean' &&
+						writes?.end === write.end &&
+						!writes.multiple &&
+						!writes.deferred
+					)
 						path = { token: { assigned, truthy: value }, next: path };
 				}
 			}
@@ -1559,6 +1565,40 @@ export function createStrongEffectPolicy({
 			switch (node.type) {
 				case 'BlockStatement':
 					return walk(node.body, path);
+				case 'TryStatement': {
+					if (!repeat) break;
+					if (!replay && contains(node.finalizer, acquisition.node))
+						return walk(node.finalizer, path);
+					const exits = new Map();
+					if (node.finalizer) {
+						if (breaks) exits.set(breaks, breaks.length);
+						for (let target = loop; target; target = target.outer) {
+							exits.set(target.breaks, target.breaks.length);
+							exits.set(target.continues, target.continues.length);
+						}
+					}
+					const inCatch = !replay && contains(node.handler, acquisition.node);
+					const normal = inCatch ? undefined : walk(node.block, path);
+					const caught =
+						node.handler && (replay || !contains(node.block, acquisition.node))
+							? walk(node.handler.body, path)
+							: undefined;
+					const next = normal === undefined ? caught : caught === undefined ? normal : path;
+					// Even a labeled jump across several loops executes finally.
+					// Join the new exits so each finalizer is only walked once.
+					let joined = next;
+					for (const [pending, first] of exits) {
+						if (pending.length === first) {
+							exits.delete(pending);
+							continue;
+						}
+						joined = joined === undefined && pending.length === first + 1 ? pending[first] : path;
+						pending.length = first;
+					}
+					const live = walk(node.finalizer, joined);
+					if (live !== undefined) for (const pending of exits.keys()) pending.push(live);
+					return next === undefined ? undefined : live;
+				}
 				case 'LabeledStatement':
 					(labels ??= []).push(node.label.name);
 					return walk(node.body, path, labels);
@@ -1731,7 +1771,9 @@ export function createStrongEffectPolicy({
 						return path;
 					path = walk(node.right, walk(node.left, path));
 					if (
-						replay &&
+						repeat &&
+						!repeat.prior &&
+						(replay || testing || node.start >= acquisition.node.end) &&
 						path !== undefined &&
 						(node.operator === '=' || node.operator === '&&=') &&
 						keyOf(node.left) === acquisition.handle
