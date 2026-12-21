@@ -2096,6 +2096,24 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
+	it('keeps the latest title when two tabs rename a row and replies reverse', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [first, second] = tabs(held.transport, 2);
+		const page = second!.read({ ...todoPages, fresh: Infinity }, undefined);
+		closers.push(page.subscribe(() => {}, { fetch: false }), held.release);
+		await page.refresh();
+		held.hold();
+		const earlier = first!.write(renameTodo, { id: 'a', title: 'Older' });
+		await held.answered;
+		await second!.write(renameTodo, { id: 'a', title: 'New' });
+		held.release();
+		await earlier;
+		// Wait for the second tab to hear the outcome.
+		await second!.prefetch(todoPages, { offset: 40 });
+		expect(page.getSnapshot().value).toEqual(server.rows);
+	});
+
 	it('keeps a view refreshed after a write the peer announced late', async () => {
 		const server = createServer();
 		const write = holdOneReply(server.transport);

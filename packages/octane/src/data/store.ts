@@ -1048,9 +1048,9 @@ export function createStore(
 		order: LocalOrder | undefined,
 		origin: StoredRecord['origin'],
 	): boolean {
-		// A joined request can be older than this tab's load.
-		if (typeof origin === 'number' && operation.after !== undefined)
-			return operation.after < origin;
+		// Owner dispatch order survives joined requests and writes that settle in reverse.
+		const after = typeof origin === 'object' ? origin.after : origin;
+		if (typeof after === 'number' && operation.after !== undefined) return operation.after < after;
 		return (
 			!!order &&
 			(operation.madeSeq < order.seq ||
