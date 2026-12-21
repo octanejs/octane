@@ -31,6 +31,7 @@ import {
 	selections,
 	type DataStore,
 	type Entry,
+	type FeedBoundary,
 	type NewerCopy,
 } from './store.js';
 import { frameArrival, pulledFrames } from './transport.js';
@@ -319,12 +320,15 @@ function overlaps(
 
 // A failed load may apply this frame later. Capture only its ordering metadata.
 function frameOrder(receivedAt: number, frame?: FrameOrder, pulled = false, after = 0): NewerCopy {
-	let boundary: { seq: number; at: number } | undefined;
+	let boundary: FeedBoundary | undefined;
 	return (entry, _key, dispute) => {
 		const order = confirmedRefresh(entry);
 		if (predatesRefresh(receivedAt, frame, entry, order) ?? true) return true;
 		if (!pulled || !overlaps(receivedAt, frame, order)) return false;
-		dispute?.(entry, (boundary ??= { seq: receivedAt, at: after }));
+		dispute?.(
+			entry,
+			(boundary ??= { seq: receivedAt, at: after, through: frame?.through ?? Infinity }),
+		);
 		return true;
 	};
 }
@@ -411,14 +415,17 @@ function applyChanges(
 			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
 		);
 	}
-	let boundary: { seq: number; at: number } | undefined;
+	let boundary: FeedBoundary | undefined;
 	const newer: NewerCopy = (entry, key, dispute) => {
 		const order = confirmedRefresh(entry);
 		if (overtaken(entry, order, key)) return true;
 		// A buffered record edit can outlast a refresh of any list or view
 		// sharing the row. Recheck it before replacing that confirmed copy.
 		if (!pulledDuring(order)) return false;
-		dispute?.(entry, (boundary ??= { seq: receivedAt, at: after ?? 0 }));
+		dispute?.(
+			entry,
+			(boundary ??= { seq: receivedAt, at: after ?? 0, through: through ?? Infinity }),
+		);
 		return true;
 	};
 	let arrival: ((entry: Entry) => boolean) | undefined;

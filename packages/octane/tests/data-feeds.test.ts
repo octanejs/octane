@@ -7,7 +7,9 @@
 import * as devalue from 'devalue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+	createDataOwner,
 	createDataStore,
+	createReplica,
 	feed,
 	listen,
 	pubSubListener,
@@ -477,7 +479,12 @@ describe('feeds', () => {
 	const other = { ...todos, name: 'other', fresh: Infinity };
 
 	/** Hold validation until the test has let the overlapping requests finish. */
-	function buffered(change: (value: TodoItem) => FeedChange | FeedChange[], transport: Transport) {
+	function buffered(
+		change: (value: TodoItem) => FeedChange | FeedChange[],
+		transport: Transport,
+		shared = false,
+	) {
+		const sent = Promise.withResolvers<void>();
 		const closed = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		const validating = Promise.withResolvers<void>();
@@ -500,8 +507,9 @@ describe('feeds', () => {
 				return change(value);
 			},
 		});
-		const store = createDataStore({
-			async transport(...args) {
+		const options = {
+			async transport(...args: Parameters<Transport>) {
+				sent.resolve();
 				await validating.promise;
 				return transport(...args);
 			},
@@ -509,9 +517,19 @@ describe('feeds', () => {
 				yield devalue.stringify({ event: { ...current, title: 'Earlier' } });
 				await closed.promise;
 			}),
-		});
+		};
+		function replica() {
+			const contracts = [events, todoPages];
+			const owner = createDataOwner({ ...options, contracts });
+			const { port1, port2 } = new MessageChannel();
+			owner.connect(port1);
+			stops.push(() => (owner.disconnect(port1), port1.close(), port2.close()));
+			return createReplica(port2, { contracts });
+		}
+		const store = shared ? replica() : createDataStore(options);
 		return {
 			store,
+			sent: sent.promise,
 			start() {
 				stops.push(listen(store, events).subscribe(() => {}));
 			},
@@ -741,34 +759,45 @@ describe('feeds', () => {
 		}
 	});
 
-	it('rechecks a buffered edit without cancelling a later refresh', async () => {
-		const pending = Promise.withResolvers<void>();
-		const newer = { ...current, title: 'Newer' };
-		let requests = 0;
-		const { store, start, apply, dispose } = buffered(
-			(value) => ({ put: Todo, value }),
-			async () => {
-				if (++requests === 1) return { ok: true, value: [current] };
-				if (requests > 2) return { ok: false, code: 'offline' };
-				await pending.promise;
-				return { ok: true, value: [newer] };
-			},
-		);
-		try {
-			const page = store.read({ ...todoPages, fresh: Infinity });
-			const first = page.refresh();
-			start();
-			await first;
-			const second = page.refresh();
-			await apply();
-			pending.resolve();
-			await second;
-			expect(page.getSnapshot()).toMatchObject({ value: [newer], stale: false });
-		} finally {
-			pending.resolve();
-			await dispose();
-		}
-	});
+	it.each(['local put', 'owner put', 'owner remove'])(
+		'rechecks a buffered %s without cancelling a later refresh',
+		async (mode) => {
+			const pending = Promise.withResolvers<void>();
+			const requested = Promise.withResolvers<void>();
+			const newer = { ...current, title: 'Newer' };
+			const expected = mode === 'owner remove' ? [] : [newer];
+			let requests = 0;
+			const { store, sent, start, apply, dispose } = buffered(
+				(value) =>
+					mode === 'owner remove' ? { remove: Todo, id: value.id } : { put: Todo, value },
+				async () => {
+					if (++requests === 1) return { ok: true, value: [current] };
+					if (requests > 2) return { ok: false, code: 'offline' };
+					requested.resolve();
+					await pending.promise;
+					return { ok: true, value: expected };
+				},
+				mode !== 'local put',
+			);
+			try {
+				const page = store.read({ ...todoPages, fresh: Infinity });
+				const first = page.refresh();
+				await sent;
+				start();
+				await first;
+				const second = page.refresh();
+				await requested.promise;
+				await apply();
+				pending.resolve();
+				await second;
+				expect(page.getSnapshot()).toMatchObject({ value: expected, stale: false });
+				expect(requests).toBe(2);
+			} finally {
+				pending.resolve();
+				await dispose();
+			}
+		},
+	);
 
 	it('ignores a frame whose validation finishes after its connection was replaced', async () => {
 		const { store, connections } = setup();

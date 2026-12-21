@@ -254,11 +254,18 @@ export interface DataStoreOptions {
 	readonly feeds?: ReadonlyArray<Feed<void, any>> | undefined;
 }
 
+/** @internal A feed receipt ordered by local sequence, peer request time and owner request ID. */
+export interface FeedBoundary {
+	readonly seq: number;
+	readonly at: number;
+	readonly through: number;
+}
+
 /** @internal */
 export type NewerCopy = (
 	entry: Entry,
 	key?: string,
-	dispute?: (entry: Entry, boundary: Change) => void,
+	dispute?: (entry: Entry, boundary: FeedBoundary) => void,
 ) => boolean;
 
 /**
@@ -426,7 +433,7 @@ interface Span {
 
 interface StoredRecord {
 	/** An earlier load or publication can first select this row after its feed recheck. */
-	protectedThrough: Change | undefined;
+	protectedThrough: FeedBoundary | undefined;
 	readonly value: unknown;
 	/** Owner request start, write dispatch, or feed arrival order. */
 	readonly origin: number | Change | ((entry: Entry) => boolean) | undefined;
@@ -1226,6 +1233,11 @@ export function createStore(
 		copies: Map<Entry, Map<string, unknown>>;
 	};
 
+	// Owner validation may deliver a frame after a later refresh has already started.
+	function requestedAfter(order: RefreshOrder | null | undefined, boundary: FeedBoundary): boolean {
+		return !!order && order.id !== Infinity && order.id > boundary.through;
+	}
+
 	/** A disputed record affects only the holders without their own newer reply. */
 	function recheck(
 		entity: Entity<any>,
@@ -1240,9 +1252,10 @@ export function createStore(
 		// A definite conflict can precede an ambiguous one in the index.
 		// Only the latter calls for rechecking other holders.
 		const missed: Entry[] = [];
-		let disputedAt: Change | undefined;
+		let disputedAt: FeedBoundary | undefined;
 		function needsCheck(entry: Entry): boolean {
 			if (entry.inflight && !entry.abort) return entry.attempt <= disputedAt!.seq;
+			if (entry.abort && requestedAfter(pendingRefresh(entry)?.order, disputedAt!)) return false;
 			// An empty join can hide the shared copy. A list shows that
 			// copy only if it is strictly newer than the list's own load.
 			if (entry.span) return !sameWireValue(relatedRecord(entry, entity, id) ?? null, value);
@@ -1271,7 +1284,7 @@ export function createStore(
 			}
 			return !sameWireValue(rows?.get(key), value);
 		}
-		function dispute(entry: Entry, boundary: Change) {
+		function dispute(entry: Entry, boundary: FeedBoundary) {
 			disputedAt = boundary;
 			if (needsCheck(entry)) reload.add(entry);
 		}
@@ -1300,7 +1313,7 @@ export function createStore(
 			const prior = previous.protectedThrough;
 			if (!prior || prior.seq < disputedAt.seq)
 				previous.protectedThrough = adopting
-					? { seq: disputedAt.seq, at: prior?.at ?? 0 }
+					? { seq: disputedAt.seq, at: prior?.at ?? 0, through: disputedAt.through }
 					: disputedAt;
 		}
 		return true;
@@ -1809,7 +1822,8 @@ export function createStore(
 		const protectedRow = ({ protectedThrough }: StoredRecord) =>
 			!!protectedThrough &&
 			(!reload
-				? startedSeq <= protectedThrough.seq
+				? startedSeq <= protectedThrough.seq &&
+					!(refreshing && requestedAfter(refresh, protectedThrough))
 				: typeof order === 'number' && order <= protectedThrough.at);
 		// A protected row can disagree with an ordinary load too. A peer's
 		// announcement can arrive after a refresh even if its write started first.
