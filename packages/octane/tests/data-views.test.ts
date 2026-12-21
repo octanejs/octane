@@ -1081,6 +1081,29 @@ describe('octane/data server-ordered reads', () => {
 		},
 	);
 
+	it('keeps a newer empty window when a cached row did not match its filter', async () => {
+		const server = libraryServer(1);
+		const held = holdOneReply(server.transport);
+		const store = createDataStore({ transport: held.transport });
+		const book = server.books.get('b0')!;
+		book.starred = false;
+		await store.prefetch(library, undefined);
+
+		book.starred = true;
+		held.hold();
+		const older = store.prefetch(bookmarks, undefined);
+		await held.answered;
+		server.books.delete(book.id);
+		await store.prefetch(bookmarks, { limit: 1 });
+		const newer = store.read(bookmarks, { limit: 1 });
+		expect(titles(newer)).toEqual([]);
+
+		held.release();
+		await older;
+		expect(titles(newer)).toEqual([]);
+		await store.retire();
+	});
+
 	it('keeps a newer copy when an older load lands after it', async () => {
 		const server = libraryServer(4);
 		let release: (() => void) | null = null;

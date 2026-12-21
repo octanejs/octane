@@ -1702,7 +1702,7 @@ export function createStore(
 			const laterCopy =
 				(held && refreshing && held.seq > startedSeq) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held)) ||
-				(!held && newerWindow && hasNewerCopy(entity, id, record, newerWindow, false));
+				(newerWindow && hasNewerCopy(entity, id, record, newerWindow, false));
 			if (!laterCopy && (!change || !predates(change, key))) {
 				let seq = startedSeq;
 				// A joined page can introduce a row after a newer list selected it.
