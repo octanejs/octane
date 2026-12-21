@@ -769,6 +769,7 @@ describe('feeds', () => {
 	it.each([
 		'write reply',
 		'write reply after put recheck',
+		'write reply after insert recheck',
 		'write reply after removal recheck',
 		'write reply after list recheck',
 		'validating write reply after list',
@@ -790,7 +791,10 @@ describe('feeds', () => {
 				return { put: Todo, value: conflict ? value : current };
 			},
 			async ({ kind, name }) => {
-				if (name === todoPages.name) return { ok: true, value: [confirmed] };
+				if (name === todoPages.name) {
+					const absent = mode === 'write reply after insert recheck' && confirmed === current;
+					return { ok: true, value: absent ? [] : [confirmed] };
+				}
 				await (validating ? replied : pending).promise;
 				if (kind !== 'write') return { ok: false, code: 'offline' };
 				return {

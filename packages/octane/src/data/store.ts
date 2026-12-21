@@ -581,8 +581,8 @@ const RETIRED_FORM: FormHandle<any, never> = {
 	submit: (source) => rejectSubmission(source, new DataRetiredError()),
 };
 
-/** How many removals a store remembers, for values read before them that are still to arrive. */
-const REMOVALS = 1024;
+/** How many absent rows a store remembers while earlier replies can still arrive. */
+const ABSENT_ROWS = 1024;
 
 /** A server-side cap also applies; this bounds what one write asks for. */
 const MAX_REFRESH = 8;
@@ -920,11 +920,8 @@ export function createStore(
 	const queues = new Map<string, Promise<unknown>>();
 	/** Confirmed records that views have loaded, by entity name and then ID. */
 	const records = new Map<string, Map<string, StoredRecord>>();
-	/**
-	 * Records removed lately, by `name\nid`. Their shared records are gone, so this is what
-	 * keeps a view from showing one again from a value read before its removal.
-	 */
-	const removed = new Map<string, Change>();
+	/** Removals and disputed inserts have no shared record to carry their order yet. */
+	const absent = new Map<string, Change | FeedBoundary>();
 	/** The entries holding a view's span, by entity name. */
 	const views = new Map<string, Set<Entry>>();
 	/**
@@ -1186,6 +1183,7 @@ export function createStore(
 		created = false,
 		write?: Operation,
 		origin?: StoredRecord['origin'],
+		insert?: FeedBoundary,
 	): void {
 		let table = records.get(entity.name);
 		if (!table) records.set(entity.name, (table = new Map()));
@@ -1196,7 +1194,7 @@ export function createStore(
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
 		// Editing a sibling row can re-adopt this one while an earlier load is pending.
-		const protectedThrough = old?.protectedThrough;
+		const protectedThrough = old?.protectedThrough ?? insert;
 		table.set(id, { value, seq, change, origin: write ? change : origin, protectedThrough });
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
@@ -1312,7 +1310,11 @@ export function createStore(
 				check(entry);
 		if (disputedAt === undefined) return false;
 		for (const entry of missed) if (needsCheck(entry)) reload.add(entry);
-		if (!previous) return true;
+		if (!previous) {
+			if (!adopting && value !== null && disputedAt.seq > (absent.get(key)?.seq ?? 0))
+				rememberAbsent(key, disputedAt);
+			return true;
+		}
 		// Even when a put needs a recheck, older write replies and saved
 		// feed values must not undo it. Date the put at receipt.
 		if (!adopting && value !== null && (!previous.change || previous.change.seq < disputedAt.seq))
@@ -1430,13 +1432,15 @@ export function createStore(
 		if (!history.size) invalidations = undefined;
 	}
 
+	function rememberAbsent(key: string, change: Change): void {
+		absent.delete(key);
+		absent.set(key, change);
+		if (absent.size > ABSENT_ROWS) absent.delete(absent.keys().next().value!);
+	}
+
 	/** Delete a record a confirmed write removed; views that counted it above their span reload. */
 	function deleteRecord(entity: Entity<any>, id: string, reload: Set<Entry>): void {
-		const key = recordKey(entity, id);
-		// Set anew, so one removed again is the last to be forgotten.
-		removed.delete(key);
-		removed.set(key, { seq: sequence, at: hostDateNow() });
-		if (removed.size > REMOVALS) removed.delete(removed.keys().next().value!);
+		rememberAbsent(recordKey(entity, id), { seq: sequence, at: hostDateNow() });
 		const old = records.get(entity.name)?.get(id);
 		if (!old) return;
 		dropRecord(entity.name, id);
@@ -1874,7 +1878,7 @@ export function createStore(
 			const id = entity.id(record);
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
-			const change = held?.change ?? removed.get(key);
+			const change = held?.change ?? absent.get(key);
 			const laterCopy =
 				(held && (protectedRow(held, key) || (refreshing && held.seq > startedSeq))) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
@@ -1888,6 +1892,9 @@ export function createStore(
 					for (const selector of selectors(key))
 						if (newer(selector, key)) seq = Math.min(seq, selector.baseSeq);
 				}
+				// Move a disputed insert's receipt to the row its recheck confirmed.
+				const insert = !held && change && 'through' in change ? change : undefined;
+				if (insert) absent.delete(key);
 				putRecord(
 					entity,
 					record,
@@ -1897,6 +1904,7 @@ export function createStore(
 					false,
 					undefined,
 					typeof order === 'number' ? order : frame,
+					insert,
 				);
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
@@ -2893,7 +2901,7 @@ export function createStore(
 							const older = (change: Change, key: string) =>
 								operation.madeSeq < change.seq &&
 								change.seq !== operation.settledSeq &&
-								(key !== edited || change === removed.get(key));
+								(key !== edited || (!('through' in change) && change === absent.get(key)));
 							const kept = adopt(
 								entry,
 								value,
@@ -3232,7 +3240,7 @@ export function createStore(
 		queues.clear();
 		assigned.clear();
 		records.clear();
-		removed.clear();
+		absent.clear();
 		views.clear();
 		selecting.clear();
 		joining.clear();
