@@ -254,16 +254,18 @@ describe('interruptible transitions', () => {
 		});
 	});
 
-	it.each(['same props', 'changed first row', 'expired deadline'])(
+	it.each(['same props', 'changed first row', 'expired deadline', 'mixed styles'])(
 		'keeps completed rows through edits in their parent (%s)',
 		async (mode) => {
 			const changesFirst = mode === 'changed first row';
+			const mixed = mode === 'mixed styles';
 			const advanceClock = useVirtualClock();
 			let start!: (page: string) => void;
 			const calls = new Array<number>(18).fill(0);
 			const snapshots: unknown[] = [];
 			const { container } = mount(SharedOwnerApp, {
 				changesFirst,
+				mode,
 				start: (fn) => (start = fn),
 				onRender: (id, label) => {
 					if (!label.startsWith('new')) return;
@@ -272,7 +274,7 @@ describe('interruptible transitions', () => {
 						postTask(() => {
 							input.value += 'x';
 							input.dispatchEvent(new Event('input', { bubbles: true }));
-							snapshots.push([echo.textContent, status.textContent, rows()]);
+							snapshots.push([echo.textContent, status.textContent, rows(), margins()]);
 							if (mode === 'expired deadline' && id === 9) advanceClock(5000);
 						});
 					}
@@ -284,21 +286,33 @@ describe('interruptible transitions', () => {
 			const rows = () => Array.from(container.querySelectorAll('li'), (li) => li.textContent);
 			const expected = (page: string, draft: string) =>
 				calls.map((_, id) => page + (changesFirst && id === 0 ? draft : '') + ':' + id);
+			const margins = () =>
+				Array.from(container.querySelectorAll('li'), (li) => li.style.marginTop);
+			const styles = (value: string) =>
+				calls.map((_, id) => (mixed && (id === 1 || id === 8) ? value : ''));
 			const first = container.querySelector('li');
 			start('new');
 			await waitFor(() => status.textContent === 'new');
 			expect(snapshots).toEqual(
-				['x', 'xx'].map((draft) => [draft, 'pending', expected('old', draft)]),
+				['x', 'xx'].map((draft) => [draft, 'pending', expected('old', draft), styles('2px')]),
 			);
 			expect(input.value).toBe('xx');
 			expect(echo.textContent).toBe('xx');
 			expect(rows()).toEqual(expected('new', 'xx'));
 			expect(container.querySelector('li')).toBe(first);
-			expect(calls).toEqual(calls.map((_, id) => (changesFirst && id === 0 ? 3 : 1)));
+			expect(margins()).toEqual(styles('8px'));
+			const expectedCalls = calls.map(() => 1);
+			if (changesFirst) expectedCalls[0] = 3;
+			if (mixed) {
+				expectedCalls[1] = 3;
+				expectedCalls[8] = 2;
+			}
+			expect(calls).toEqual(expectedCalls);
 
 			start('old');
 			await waitFor(() => status.textContent === 'old');
 			expect(rows()).toEqual(expected('old', 'xx'));
+			expect(margins()).toEqual(styles('2px'));
 		},
 	);
 
