@@ -2712,8 +2712,8 @@ export function createStore(
 								newer,
 							);
 							save(entry);
-							// A write whose own tags reach the read may have changed those records too.
-							if (kept && affects(entry, own)) {
+							// Recheck a conflict during validation or a record the write's tags may have changed.
+							if (kept && (entry.stale || affects(entry, own))) {
 								if (entry.span) entry.span.omitted = true;
 								else invalidateEntry(entry);
 							}
