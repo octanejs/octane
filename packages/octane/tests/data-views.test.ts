@@ -1121,11 +1121,11 @@ describe('octane/data server-ordered reads', () => {
 			book.title = 'Revised';
 			held.hold();
 			const results = { ...search, fresh: Infinity };
-			const load = () =>
+			const list =
 				change === 'unstarred during a search'
-					? store.prefetch(results, { q: 'Revised' })
-					: store.prefetch(all, undefined);
-			const older = load();
+					? store.read(results, { q: 'Revised' })
+					: store.read(all);
+			const stop = list.subscribe(() => {});
 			await held.answered;
 			if (change === 'deleted') server.books.delete(book.id);
 			else book.starred = false;
@@ -1134,17 +1134,45 @@ describe('octane/data server-ordered reads', () => {
 			expect(titles(newer)).toEqual([]);
 
 			held.release();
-			await older;
+			await vi.waitFor(() => expect(titles(list)).toEqual(change === 'deleted' ? [] : ['Revised']));
 			expect(titles(newer)).toEqual([]);
-			await load();
-			const list =
-				change === 'unstarred during a search'
-					? store.read(results, { q: 'Revised' })
-					: store.read(all);
-			expect(titles(list)).toEqual(change === 'deleted' ? [] : ['Revised']);
+			stop();
 			await store.retire();
 		},
 	);
+
+	it('rechecks a search seed that conflicts with a newer empty window and a saved book', async () => {
+		const server = libraryServer(1);
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+		const all = { ...library, persist: true, fresh: Infinity };
+		const book = server.books.get('b0')!;
+		book.starred = false;
+		const first = createDataStore({ transport: server.transport, persist });
+		await first.prefetch(all, undefined);
+		await first.dispose();
+
+		book.title = 'Revised';
+		book.starred = true;
+		const results = { ...search, fresh: Infinity };
+		const query = { q: 'Revised' };
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(results, query);
+		const seed = rendering.dehydrate();
+		await rendering.retire();
+
+		book.starred = false;
+		const store = createDataStore({ transport: server.transport, persist, seed });
+		await store.prefetch(all, undefined);
+		await store.prefetch(bookmarks, undefined);
+		await store.prefetch(results, query);
+		expect(titles(store.read(results, query))).toEqual(['Revised']);
+		expect(titles(store.read(bookmarks))).toEqual([]);
+		await store.retire();
+	});
 
 	it('keeps a newer copy when an older load lands after it', async () => {
 		const server = libraryServer(4);

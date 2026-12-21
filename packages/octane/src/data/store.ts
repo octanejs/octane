@@ -1900,7 +1900,7 @@ export function createStore(
 		}
 		const reload = new Set<Entry>();
 		adopt(entry, value, 0, age, reload, bounds);
-		entry.stale =
+		entry.stale ||=
 			seed.stale === true ||
 			seedsStale ||
 			(invalidated !== undefined && affects(entry, invalidated));
@@ -2233,6 +2233,9 @@ export function createStore(
 					entry.reloadAfter = undefined;
 					save(entry);
 					finish();
+					// Views recheck omitted rows when evaluated. Server-ordered reads do not.
+					if (kept && !refresh && !entry.span && entry.stale && current() && hasDemand(entry))
+						void load(entry, false, Infinity);
 				},
 				(error) => {
 					settled = true;
