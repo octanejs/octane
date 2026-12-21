@@ -261,6 +261,8 @@ type ReplicaMessage =
 			readonly frame: FeedFrame;
 			/** The last request start before the owner sent this frame to any replica. */
 			readonly after?: number;
+			/** The last request start before the owner received the frame, before validation. */
+			readonly lastStart?: number;
 			/** The last reload or listen this port requested before the owner received the frame. */
 			readonly through?: number;
 			readonly pulled?: boolean;
@@ -2011,7 +2013,7 @@ export function createDataOwner(options: {
 			try {
 				const arrival = frameArrival(current.abort.signal, () => {
 					reloads.readers++;
-					return { receivedAt: frameTime(), ordinal: ++frameOrdinal, before: reloads };
+					return { receivedAt: frameTime(), ordinal: ++frameOrdinal, before: reloads, lastStart };
 				});
 				if (process.env.NODE_ENV !== 'production') {
 					const s = inspection(owner);
@@ -2025,7 +2027,7 @@ export function createDataOwner(options: {
 				for await (const raw of listen(payload, current.abort.signal)) {
 					if (current.abort.signal.aborted) return;
 					// Validated in order: the next frame waits for this one.
-					const { receivedAt, ordinal, before } = arrival(raw);
+					const { receivedAt, ordinal, before, lastStart: prior } = arrival(raw);
 					let frameId: string | undefined;
 					if (process.env.NODE_ENV !== 'production') {
 						frameId = arrivingFrame(current.abort.signal, raw);
@@ -2070,6 +2072,7 @@ export function createDataOwner(options: {
 							after,
 							receivedAt,
 							ordinal,
+							lastStart: prior,
 							through: before.ids.get(port) ?? 0,
 							pulled: pulledFrames.has(raw),
 						};
@@ -2614,7 +2617,7 @@ export function createReplica(
 			const saves = request.kind === 'read' && saved.has(request.name);
 			try {
 				const after = requestTimes.get(signal);
-				const invalidated = !fresh ? invalidatedReads.get(signal) : undefined;
+				const invalidated = fresh ? undefined : (invalidatedReads.get(signal) ?? undefined);
 				const message: ToOwner = {
 					t: 'request',
 					id,
@@ -3016,6 +3019,7 @@ export function createReplica(
 			else if (waiting) waiting.add(markInvalidation);
 			else markInvalidation();
 		},
+		contracts,
 	);
 	const inner = internals.get(store)!;
 	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
@@ -3548,7 +3552,9 @@ export function createReplica(
 		parsed: unknown,
 		at: number,
 		requestedAt?: number,
+		fallback?: number,
 	) {
+		const { attempt } = entry;
 		// A peer reply has no caller here. Select before replacing the local read,
 		// just as a reply that fails this replica's output validator is discarded.
 		let selected: EntitySelection[];
@@ -3556,6 +3562,17 @@ export function createReplica(
 			selected = selections(entry.read, parsed);
 		} catch {
 			if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'invalid');
+			return;
+		}
+		// The selector can start a refresh, forget the read or retire the store.
+		if (store.retired || entry.attempt !== attempt || inner.entries.get(entry.key) !== entry) {
+			if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
+			return;
+		}
+		// An eligible peer can still be a stale fallback after another invalidation.
+		if (fallback !== undefined) {
+			const kept = inner.peerFallback(entry, parsed, at, fallback, selected);
+			if (process.env.NODE_ENV !== 'production' && !kept) ignored(store, cause, entry, 'outdated');
 			return;
 		}
 		if (outdated(entry, selected, at)) {
@@ -3567,7 +3584,7 @@ export function createReplica(
 			const s = inspection(store);
 			s?.link(reload, s.links(cause));
 		}
-		inner.rebase(
+		const applied = inner.rebase(
 			entry,
 			parsed,
 			false,
@@ -3578,6 +3595,11 @@ export function createReplica(
 			undefined,
 			selected,
 		);
+		if (!applied) {
+			if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'outdated');
+			if (reload.size) inner.finish(reload, [], new Set());
+			return;
+		}
 		if (process.env.NODE_ENV !== 'production') {
 			const s = inspection(store);
 			s?.emit({
@@ -3761,11 +3783,12 @@ export function createReplica(
 			const earliest = Math.min(invalidatedAt(entry) - 1, reloadAfter ?? Infinity);
 			// A prefetch may join while the local reply is validating. Its replacement
 			// must not wait for the cancelled validator, even if it never settles.
-			const canJoin = !entry.read.entities && !pendingRefresh(entry);
+			const canJoin = !pendingRefresh(entry);
 			// If validation has already taken over there is no load left to abort.
 			const validating = !entry.abort ? pendingPrefetch(entry) : undefined;
 			const since = validating?.fallbackSince ?? entry.peerSince;
 			// A later invalidation can make an eligible peer stale, but cannot erase it.
+			// Only read tags are known until the peer value passes validation.
 			eligibleBase =
 				canJoin && held && at >= since && !older(since) && !outdated(entry, [], at)
 					? entry.baseSeq
@@ -3908,10 +3931,11 @@ export function createReplica(
 				if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
 				return;
 			}
-			if (fallbackBase !== undefined && !afterWrite()) return inner.peerFallback(entry, parsed, at);
+			if (fallbackBase !== undefined && !afterWrite())
+				return adoptPeer(cause, entry, parsed, at, requestedAt, peerAttempt);
 			if (entry.inflight && !afterWrite()) {
 				// A prefetch may have started while this peer value was validating.
-				if (!entry.read.entities && pendingPrefetch(entry))
+				if (pendingPrefetch(entry))
 					void value(cause, entry, parsed, requestedAt, true, wasReload, fromOffer);
 				else if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
 				return;
@@ -4004,6 +4028,8 @@ export function createReplica(
 					if (message.t === 'reply') {
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
 						if (message.joined) invalidatedReads.set(message.reply, message.at!);
+						else if (message.joined === false && pending && invalidatedReads.has(pending.signal))
+							invalidatedReads.set(message.reply, null);
 						if (message.validated) trust(message.reply);
 						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
 						// A reader that paused while its reply was in transit still takes peer updates.
@@ -4040,6 +4066,7 @@ export function createReplica(
 					if (message.pulled) pulledFrames.add(message.frame);
 					frameOrders.set(message.frame, {
 						at: message.receivedAt,
+						lastStart: message.lastStart ?? message.after,
 						ordinal: message.ordinal,
 						through:
 							message.through === undefined ? null : Math.max(previousOwner, message.through),

@@ -15,7 +15,14 @@
  *   retires. A failed connection retries with growing, jittered delays.
  */
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
-import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
+import {
+	inferredEntity,
+	parse,
+	type Entity,
+	type Feed,
+	type FeedChange,
+	type FeedFrame,
+} from './contracts.js';
 import {
 	arrivingFrame,
 	frameDeliveries,
@@ -27,13 +34,16 @@ import type { FeedStatus } from './inspect-store.js';
 import {
 	confirmedRefresh,
 	DataRetiredError,
+	deferEntityChange,
 	entryKey,
 	frameTime,
+	hidePreview,
 	internals,
 	ownerValidated,
+	pendingPrefetch,
 	pendingRefresh,
-	publicationChanges,
 	recordKey,
+	rememberMissed,
 	requestTimes,
 	rewrite,
 	sameWireValue,
@@ -77,7 +87,12 @@ type StoreFeed = FeedHandle & {
 };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
-type FrameOrder = { through: number | null; at: number | undefined; ordinal: number | undefined };
+type FrameOrder = {
+	lastStart: number | undefined;
+	through: number | null;
+	at: number | undefined;
+	ordinal: number | undefined;
+};
 
 /** @internal When the owner received the frame and the last request it had seen. */
 export const frameOrders = new WeakMap<FeedFrame, FrameOrder>();
@@ -495,6 +510,7 @@ function applyChanges(
 		entries,
 		inflight,
 		holding,
+		deferOtherRow,
 		selectionKeys,
 		persisted,
 		invalidate,
@@ -520,6 +536,7 @@ function applyChanges(
 			s.link(reload, links);
 		}
 	}
+	const changedAt = receivedAt === Infinity ? sequence() : receivedAt;
 	const through = frame ? frame.through : Infinity;
 	function fallbackFrame() {
 		return { receivedAt, through: frame?.through ?? null, ordinal: frame?.ordinal, editOrdinal: 0 };
@@ -581,6 +598,23 @@ function applyChanges(
 			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
 		);
 	}
+	// A local request started after receipt includes the change. A supplied
+	// reply starts validating later, so compare its write's dispatch instead.
+	const predatesPublication = (entry: Entry) => {
+		// The owner may still be validating an earlier event when this tab
+		// publishes. Recheck on a clock tie or if the owner supplied no date.
+		if (frame?.at !== undefined && !entry.abort && entry.inflight) {
+			const publishedAt = requestTimes.get(entry.inflight);
+			if (publishedAt !== undefined && frame.at < Math.floor(publishedAt)) return true;
+		}
+		return false;
+	};
+	const predatesLoad = (entry: Entry) => {
+		return (
+			(!frame && receivedAt < entry.attempt && (!!entry.abort || !pendingPrefetch(entry))) ||
+			overtaken(entry)
+		);
+	};
 	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
 	let arrival: ((entry: Entry) => boolean) | undefined;
 	for (const change of changes) {
@@ -685,22 +719,25 @@ function applyChanges(
 			if (!entry.read.entities) continue;
 			const pending = pendingRefresh(entry);
 			if (
-				entry.hasBase &&
-				!entry.names.has(entity.name) &&
+				(entry.hasBase ||
+					(!entry.tags.includes(entity.name) && deferEntityChange(entry, entity.name))) &&
+				(!entry.names.has(entity.name) || deferOtherRow(entry, entity, id)) &&
 				!pending?.fallback?.selected.some((item) => item.entity.name === entity.name)
 			) {
-				// A publication may select a type its cached value did not.
-				const work = entry.inflight;
-				if (
-					work &&
-					!entry.abort &&
-					work !== entry.storage &&
-					receivedAt >= entry.attempt &&
-					!overtaken(entry)
-				) {
-					let missed = publicationChanges.get(work);
-					if (!missed) publicationChanges.set(work, (missed = new Set()));
-					missed.add(entity.name);
+				// The reply can select an entity the cached value did not.
+				if (!predatesLoad(entry)) {
+					// A published value can still include a row the owner removed
+					// earlier. Check that row when validation finishes.
+					rememberMissed(
+						entry,
+						entity.name,
+						changedAt,
+						frame?.lastStart,
+						id,
+						value !== null,
+						value === null && predatesPublication(entry),
+					);
+					if (hidePreview(entry, reload)) changed.push(entry);
 				}
 				continue;
 			}
@@ -715,19 +752,49 @@ function applyChanges(
 			)
 				edit(entry, entity, id, value, pending);
 		}
-		for (const entry of held)
-			if (!entry.inflight && !overtaken(entry)) edit(entry, entity, id, value);
+		// A replacement can fail. Edit the cache unless a refresh already
+		// saved the edit above and still needs the original row index.
+		for (const entry of held) {
+			if (entry.inflight) {
+				const pending = pendingRefresh(entry);
+				if (pending ? pending.fallback : !pendingPrefetch(entry)) continue;
+			}
+			if (overtaken(entry)) continue;
+			if (!entry.inflight) {
+				edit(entry, entity, id, value);
+				continue;
+			}
+			const { attempt } = entry;
+			try {
+				edit(entry, entity, id, value);
+			} catch {
+				// A failed cache edit must not prevent the replacement.
+				reload.add(entry);
+			} finally {
+				if (!current(entry, attempt)) reload.delete(entry);
+			}
+		}
 	}
 	// The live request checks deferred values. Edits and tags from the same
 	// frame must not cancel that request or its recheck.
 	if (deferred) for (const entry of deferred) reload.delete(entry);
-	if (tags.length > 0) invalidate(tags, after, through ?? 0, deferred);
+	// Date the edits before a tag in this frame starts a reload.
+	if (names.size > 0) invalidateSeeds(names, frame?.lastStart);
+	if (tags.length > 0)
+		invalidate(tags, after, {
+			receivedAt: changedAt,
+			through: through ?? 0,
+			deferred,
+			predatesLoad: (entry) => predatesPublication(entry) || predatesLoad(entry),
+			lastStart: frame?.lastStart,
+		});
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
-	if (names.size > 0) {
-		invalidateSeeds(names);
-		persisted?.invalidated([...names], after);
-	}
+	if (names.size > 0) persisted?.invalidated([...names], after);
 	finish(reload, changed, names, after);
+
+	function current(entry: Entry, attempt: number) {
+		return !store.retired && entries.get(entry.key) === entry && entry.attempt === attempt;
+	}
 
 	/** Put or remove the record in a read the server ordered, which views do not cover. */
 	function edit(
@@ -746,10 +813,13 @@ function applyChanges(
 			(retained.origin === undefined || typeof retained.origin === 'number')
 		)
 			return;
+		const { attempt } = entry;
 		const saved = pending?.fallback;
 		const base = saved ? saved.value : entry.base;
+		const before = saved?.selected ?? selections(entry.read, base);
+		if (!current(entry, attempt)) return;
 		const replace = new Map<unknown, unknown>();
-		for (const { entity: selected, source } of saved?.selected ?? selections(entry.read, base)) {
+		for (const { entity: selected, source } of before) {
 			if (selected.name !== entity.name) continue;
 			if (!Array.isArray(source)) {
 				if (entity.id(source) !== id) continue;
@@ -768,8 +838,41 @@ function applyChanges(
 			else next[at] = value;
 			replace.set(source, next);
 		}
-		if (replace.size === 0) return;
+		if (replace.size === 0 || !current(entry, attempt)) return;
 		const edited = rewrite(base, replace);
+		let selected;
+		if (entry.inflight && !pending && !inferredEntity(entry.read)) {
+			const idle = entry.abort && pendingPrefetch(entry)?.idle;
+			if (!(entry.read.output === entity.list && replace.has(base))) {
+				// For an active read, keep the original unless the schema can
+				// confirm this edit now, without applying a transformation twice.
+				const accepts = (candidate: unknown) => {
+					// A validator may transform its input in place. The candidate
+					// still shares records with snapshots callers already hold.
+					const checked = parse(entry.read.output, structuredClone(candidate));
+					if (checked instanceof Promise) {
+						void checked.catch(() => {});
+						return false;
+					}
+					return sameWireValue(checked, candidate);
+				};
+				// A prefetch can keep an otherwise idle cache loading. Preserve
+				// its atomic edits when the schema cannot check cached output.
+				let validate = !idle;
+				if (idle) {
+					try {
+						validate = accepts(base);
+					} catch {
+						// The stored output is not valid wire input.
+					}
+					if (!current(entry, attempt)) return;
+				}
+				if (validate && (!accepts(edited) || !current(entry, attempt))) return;
+			}
+			selected = selections(entry.read, edited);
+			selectionKeys(selected);
+			if (!current(entry, attempt)) return;
+		}
 		const receipt = (pending?.order ?? entry.failedRefresh)?.fallbackFrame;
 		if (receipt && frame?.ordinal !== undefined && receivedAt !== receipt.receivedAt)
 			receipt.editOrdinal = Math.max(receipt.editOrdinal, frame.ordinal);
@@ -789,7 +892,7 @@ function applyChanges(
 			if (process.env.NODE_ENV !== 'production') link(store, pending.fallback, reload);
 			return;
 		}
-		rebase(entry, edited, true, reload);
+		rebase(entry, edited, { before, selected }, reload);
 		// A partial edit replaces only this projection, even if it reuses the original object.
 		entry.retained?.delete(recordKey(entity, id));
 		changed.push(entry);

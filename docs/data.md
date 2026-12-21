@@ -114,10 +114,9 @@ Neither renderer's `use` accepts a read handle.
   subscribing, prefetching and refreshing can start a load. Readers of one
   entry share it. Inputs are compared by value.
 - `store.prefetch(read, input)` can use a cached value or join a load already
-  in progress. For a read without an entity selector, once `prefetch()` returns
-  a promise for a live request, invalidating that request makes the promise wait
-  for its replacement even with no subscribers. Check the snapshot for errors
-  after the promise resolves.
+  in progress. Once `prefetch()` returns a promise for a live request,
+  invalidating that request makes the promise wait for its replacement even
+  with no subscribers. Check the snapshot for errors after the promise resolves.
 - `handle.refresh()` waits for a load that starts after the call or a newer
   value that replaces it, such as a full update from a feed. A request already
   running in this tab or another tab cannot satisfy it. If a later refresh

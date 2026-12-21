@@ -686,6 +686,39 @@ it.each([
 	},
 );
 
+it('keeps an older peer list out of a failed refresh replacing the first prefetch', async () => {
+	const env = await setup(1);
+	const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+	const deliver = env.holdPeerValues();
+	try {
+		env.addReplica();
+		const [peer, reader] = env.stores;
+		await reader!.read(marker).refresh();
+		const older = peer!.read(list).refresh();
+		await peer!.read(marker).refresh();
+		env.lists[0]!.resolve({ ok: true, value: [{ id: 'a', title: 'Old', done: false }] });
+		await older;
+		now.mockReturnValue(Date.now() + 10);
+		const waiting = reader!.prefetch(list, undefined);
+		await reader!.read(marker).refresh();
+		deliver();
+		await reader!.read(marker).refresh();
+		const refresh = reader!.read(list).refresh();
+		await reader!.read(marker).refresh();
+		env.lists[2]!.resolve({ ok: false, code: 'missing' });
+		await Promise.all([waiting, refresh]);
+		expect(reader!.read(list).getSnapshot()).toMatchObject({
+			status: 'error',
+			value: undefined,
+			error: { code: 'missing' },
+		});
+	} finally {
+		deliver();
+		now.mockRestore();
+		await env.dispose();
+	}
+});
+
 it.each(['first read', 'after forget', 'interrupted first read', 'late write', 'feed', 'publish'])(
 	'keeps an earlier seed out of a prefetch and offers a newer result back (%s)',
 	async (when) => {

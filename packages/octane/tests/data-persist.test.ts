@@ -551,6 +551,38 @@ describe('octane/data persistent cache', () => {
 		await store.dispose();
 	});
 
+	it('rechecks an invalidated entity without waiting for storage after its cached list expires', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const key = Promise.withResolvers<string>();
+		const held = Promise.withResolvers<DataReply>();
+		const transport = vi
+			.fn<Transport>()
+			.mockReturnValueOnce(held.promise)
+			.mockResolvedValue({ ok: true, value: [] });
+		const store = createDataStore({
+			transport,
+			persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+		});
+		const list = {
+			...shelf,
+			tags: ['list'],
+			expire: 10,
+			entities: (rows: Book[]) => (rows.length ? Book.from(rows) : []),
+		};
+		await store.publish(list, undefined, []);
+		store.invalidate(['list']);
+		const waiting = store
+			.prefetch(list, undefined)
+			.then(() => store.read(list).getSnapshot().value);
+		store.invalidate([Book.name]);
+		await vi.advanceTimersByTimeAsync(10);
+		held.resolve({ ok: true, value: books() });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await Promise.race([waiting, 'pending'])).toEqual([]);
+		key.resolve(KEY);
+		await store.dispose();
+	});
+
 	it('keeps a prefetch live when its cached value expires before invalidation', async () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		const key = Promise.withResolvers<string>();
