@@ -335,7 +335,7 @@ function applyChanges(
 	const tags: string[] = [];
 	const through = frame ? frame.through : Infinity;
 	function fallbackFrame() {
-		return { receivedAt, through: frame?.through ?? null, ordinal: frame?.ordinal, edited: false };
+		return { receivedAt, through: frame?.through ?? null, ordinal: frame?.ordinal, editOrdinal: 0 };
 	}
 
 	function pulledDuring(order: Entry['refresh'] | undefined): boolean {
@@ -352,9 +352,14 @@ function applyChanges(
 
 	function earlier(saved: ReturnType<typeof fallbackFrame> | undefined): boolean {
 		if (!saved) return false;
-		// An edited fallback no longer represents a single owner frame.
-		// Keep the replica's existing receipt boundary for these values.
-		if (saved.edited && receivedAt < saved.receivedAt) return true;
+		// Keep the replica's boundary for an edited fallback only when
+		// the owner also saw the edit after this frame.
+		if (
+			receivedAt < saved.receivedAt &&
+			frame?.ordinal !== undefined &&
+			frame.ordinal < saved.editOrdinal
+		)
+			return true;
 		// Owner validation and replica validation can each reorder deliveries.
 		// Compare owner request boundaries first, then arrivals within one boundary.
 		if (through !== null && saved.through !== null && through !== saved.through)
@@ -543,7 +548,8 @@ function applyChanges(
 		if (replace.size === 0) return;
 		const edited = rewrite(base, replace);
 		const receipt = (pending?.order ?? entry.failedRefresh)?.fallbackFrame;
-		if (receipt && receivedAt !== receipt.receivedAt) receipt.edited = true;
+		if (receipt && frame?.ordinal !== undefined && receivedAt !== receipt.receivedAt)
+			receipt.editOrdinal = Math.max(receipt.editOrdinal, frame.ordinal);
 		if (pending) {
 			pending.fallback = {
 				value: edited,

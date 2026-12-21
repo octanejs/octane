@@ -721,7 +721,7 @@ interface FeedReceipt {
 	receivedAt: number;
 	through: number | null;
 	ordinal: number | undefined;
-	edited: boolean;
+	editOrdinal: number;
 }
 
 interface RefreshOrder {
