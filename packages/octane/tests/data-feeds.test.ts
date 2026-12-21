@@ -771,6 +771,7 @@ describe('feeds', () => {
 		'write reply after put recheck',
 		'write reply after removal recheck',
 		'write reply after list recheck',
+		'validating write reply after list',
 		'failed refresh fallback',
 		'failed refresh fallback after list',
 	])('keeps the confirmed row when a buffered change precedes an older %s', async (mode) => {
@@ -778,17 +779,19 @@ describe('feeds', () => {
 		const conflict = mode.endsWith('recheck');
 		let confirmed = current;
 		const pending = Promise.withResolvers<void>();
+		const validating = mode.startsWith('validating') ? Promise.withResolvers<void>() : undefined;
+		const replied = Promise.withResolvers<void>();
 		const { listener, connections } = scripted();
 		const { store, start, apply, dispose, sent } = buffered(
 			(value) => {
-				if (mode === 'failed refresh fallback after list') return { read: other, value: [current] };
+				if (mode.endsWith('after list')) return { read: other, value: [current] };
 				if (mode === 'write reply after removal recheck') return { remove: Todo, id: value.id };
 				if (mode === 'write reply after list recheck') return { read: other, value: [value] };
 				return { put: Todo, value: conflict ? value : current };
 			},
 			async ({ kind, name }) => {
 				if (name === todoPages.name) return { ok: true, value: [confirmed] };
-				await pending.promise;
+				await (validating ? replied : pending).promise;
 				if (kind !== 'write') return { ok: false, code: 'offline' };
 				return {
 					ok: true,
@@ -800,13 +803,31 @@ describe('feeds', () => {
 			listener,
 		);
 		const page = store.read({ ...todoPages, fresh: Infinity });
-		const list = store.read(items);
+		const list = store.read(
+			validating
+				? {
+						...items,
+						output: {
+							'~standard': {
+								...items.output['~standard'],
+								async validate(value: unknown) {
+									if (Array.isArray(value) && value.length) {
+										validating.resolve();
+										await pending.promise;
+									}
+									return items.output['~standard'].validate(value);
+								},
+							},
+						},
+					}
+				: items,
+		);
 		try {
 			if (mode.includes('after list')) store.read(other);
 			const first = page.refresh();
 			await sent;
 			let slow: Promise<unknown> | undefined;
-			if (mode.startsWith('write')) {
+			if (!mode.startsWith('failed')) {
 				await store.publish(items, undefined, []);
 				stops.push(list.subscribe(() => {}));
 				const update = write({ name: 'update', input: addTodo.input, invalidates: ['filter'] });
@@ -829,6 +850,11 @@ describe('feeds', () => {
 			}
 			start();
 			await first;
+			if (validating) {
+				replied.resolve();
+				await validating.promise;
+				await slow;
+			}
 			if (conflict) {
 				confirmed = { ...current, title: 'Rechecked' };
 				stops.push(page.subscribe(() => {}));

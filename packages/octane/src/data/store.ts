@@ -1312,25 +1312,22 @@ export function createStore(
 				check(entry);
 		if (disputedAt === undefined) return false;
 		for (const entry of missed) if (needsCheck(entry)) reload.add(entry);
+		if (!previous) return true;
 		// Even when a put needs a recheck, older write replies and saved
 		// feed values must not undo it. Date the put at receipt.
-		if (
-			!adopting &&
-			value !== null &&
-			previous &&
-			(!previous.change || previous.change.seq < disputedAt.seq)
-		)
+		if (!adopting && value !== null && (!previous.change || previous.change.seq < disputedAt.seq))
 			previous.change = disputedAt;
-		// Keeping the shared copy does not advance its sequence. Protect it
-		// from earlier requests only if their replies actually select it.
+		// A settled write's refreshed values can still be validating after
+		// the operation leaves the queue. Keep the receipt with the row.
 		// Only a record edit fences peer replies. A whole-list frame can
 		// finish validation after a newer peer request has already started.
-		if (previous && (inflight.size || operations.length || (!adopting && disputedAt.at))) {
-			const prior = previous.protectedThrough;
-			if (!prior || prior.seq < disputedAt.seq)
-				previous.protectedThrough = adopting
-					? { seq: disputedAt.seq, at: prior?.at ?? 0, through: disputedAt.through }
-					: disputedAt;
+		const prior = previous.protectedThrough;
+		if (!prior || prior.seq < disputedAt.seq) {
+			const at = adopting ? (prior?.at ?? 0) : disputedAt.at;
+			previous.protectedThrough =
+				at === disputedAt.at
+					? disputedAt
+					: { seq: disputedAt.seq, at, through: disputedAt.through };
 		}
 		return true;
 	}
