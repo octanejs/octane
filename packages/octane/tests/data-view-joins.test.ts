@@ -431,6 +431,145 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
+	it('keeps a newer related record over an older replacement when a hidden row refresh included it', async () => {
+		const server = chatServer();
+		server.users.set('u9', { id: 'u9', name: 'First' });
+		const validating = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const applied = Promise.withResolvers<void>();
+		const roster = read({ name: 'users.list', output: User.list });
+		const updates = feed({
+			name: 'users',
+			covers: [],
+			event: {
+				'~standard': {
+					...User.one['~standard'],
+					async validate(raw: unknown) {
+						validating.resolve();
+						await release.promise;
+						return User.one['~standard'].validate(raw);
+					},
+				},
+			},
+			changes(value) {
+				applied.resolve();
+				return { read: roster, input: undefined, value: [value] };
+			},
+		});
+		const store = createDataStore({
+			transport: server.transport,
+			async *listen(_, signal) {
+				yield { event: { id: 'u9', name: 'Old' } };
+				if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
+			},
+		});
+		const users = store.read(roster, undefined);
+		const list = store.read(inbox, { limit: 5 });
+		await list.refresh();
+		const stop = listen(store, updates).subscribe(() => {});
+		try {
+			await validating.promise;
+			await list.refresh();
+			server.hold();
+			const denied = store.write(remove, { id: 'm4' });
+			receive(store, [{ put: User, value: { id: 'u9', name: 'New' } }]);
+			release.resolve();
+			await applied.promise;
+			server.release();
+			await expect(denied).rejects.toMatchObject({ code: 'refused' });
+			expect(authors(list)?.[4]).toBe('New');
+			expect(users.getSnapshot().value?.[0]?.name).toBe('New');
+		} finally {
+			release.resolve();
+			server.release();
+			stop();
+			await store.dispose();
+		}
+	});
+
+	it('applies a newer delayed feed update when a hidden row refresh did not ask for the relation', async () => {
+		const server = chatServer();
+		server.users.set('u9', { id: 'u9', name: 'Initial' });
+		server.reassign('m4', 'u8');
+		const validating1 = Promise.withResolvers<void>();
+		const validating2 = Promise.withResolvers<void>();
+		const release1 = Promise.withResolvers<void>();
+		const release2 = Promise.withResolvers<void>();
+		const applied1 = Promise.withResolvers<void>();
+		const applied2 = Promise.withResolvers<void>();
+		const roster = read({ name: 'users.list', output: User.list });
+		const feedFor = (
+			name: string,
+			validating: PromiseWithResolvers<void>,
+			release: PromiseWithResolvers<void>,
+			applied: PromiseWithResolvers<void>,
+		) =>
+			feed({
+				name,
+				covers: [],
+				event: {
+					'~standard': {
+						...User.one['~standard'],
+						async validate(raw: unknown) {
+							validating.resolve();
+							await release.promise;
+							return User.one['~standard'].validate(raw);
+						},
+					},
+				},
+				changes(value) {
+					applied.resolve();
+					return { put: User, value };
+				},
+			});
+		const updates1 = feedFor('users-1', validating1, release1, applied1);
+		const updates2 = feedFor('users-2', validating2, release2, applied2);
+		const store = createDataStore({
+			transport: server.transport,
+			async *listen({ name }, signal) {
+				yield {
+					event: { id: 'u9', name: name === 'users-1' ? 'First' : 'Second' },
+				};
+				if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
+			},
+		});
+		await store.prefetch({ ...people, keep: Infinity }, undefined);
+		const users = store.read(roster, undefined);
+		receive(store, [{ read: roster, input: undefined, value: [{ id: 'u9', name: 'Initial' }] }]);
+		const list = store.read(inbox, { limit: 5 });
+		await list.refresh();
+		const unsubscribe = list.subscribe(() => {});
+		const stop1 = listen(store, updates1).subscribe(() => {});
+		await validating1.promise;
+		const stop2 = listen(store, updates2).subscribe(() => {});
+		try {
+			await validating2.promise;
+			await list.refresh();
+			server.hold();
+			const denied = store.write(remove, { id: 'm4' });
+			receive(store, [
+				{ put: Message, value: { id: 'm4', authorId: 'u9', text: 'Text 4', sent: 4 } },
+			]);
+			expect(authors(list)).toHaveLength(4);
+			release1.resolve();
+			await applied1.promise;
+			release2.resolve();
+			await applied2.promise;
+			server.release();
+			await expect(denied).rejects.toMatchObject({ code: 'refused' });
+			expect(authors(list)?.[4]).toBe('Second');
+			expect(users.getSnapshot().value?.[0]?.name).toBe('Second');
+		} finally {
+			release1.resolve();
+			release2.resolve();
+			server.release();
+			stop1();
+			stop2();
+			unsubscribe();
+			await store.dispose();
+		}
+	});
+
 	it.each([
 		['put', 'after'],
 		['read', 'after'],

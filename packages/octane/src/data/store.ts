@@ -1043,18 +1043,24 @@ export function createStore(
 		return `${entity.name}\n${id}`;
 	}
 
+	/** Whether `record` was produced before `entry`'s confirmed refresh. */
+	function recordPredates(record: StoredRecord, entry: Entry): boolean {
+		const { origin } = record;
+		if (typeof origin === 'object' && predatesRefresh(origin, confirmedRefresh(entry))) return true;
+		if (typeof origin === 'number' && entry.requestedAt !== undefined)
+			return origin <= entry.requestedAt;
+		return record.seq <= entry.baseSeq || (typeof origin === 'function' && origin(entry));
+	}
+
 	/** An empty join hides older copies only in this window. Later edits still reach it. */
 	function relatedRecord(entry: Entry, entity: Entity<any>, id: string): unknown {
 		const record = records.get(entity.name)?.get(id);
-		if (record && entry.span!.asked.get(recordKey(entity, id)) === false) {
-			const { origin } = record;
-			if (typeof origin === 'object' && predatesRefresh(origin, confirmedRefresh(entry)))
-				return undefined;
-			if (typeof origin === 'number' && entry.requestedAt !== undefined) {
-				if (origin <= entry.requestedAt) return undefined;
-			} else if (record.seq <= entry.baseSeq || (typeof origin === 'function' && origin(entry))) {
-				return undefined;
-			}
+		if (
+			record &&
+			entry.span!.asked.get(recordKey(entity, id)) === false &&
+			recordPredates(record, entry)
+		) {
+			return undefined;
 		}
 		return record?.value;
 	}
@@ -1771,11 +1777,14 @@ export function createStore(
 					for (const hidden of selectors(key, recovering)) {
 						const span = hidden.span!;
 						const asked = span.asked.get(key);
-						if (asked === true || !frame(hidden, later)) continue;
+						if (!frame(hidden, later)) continue;
 						if (asked === undefined) {
 							// The hidden row changed keys. Keep the later edit and recheck
 							// that relation once the pending write settles.
-							if (held.seq <= hidden.baseSeq) continue;
+							if (recordPredates(held, hidden)) {
+								origin = frame;
+								continue;
+							}
 							if (!sameWireValue(held.value, record)) span.omitted = true;
 						}
 						if (relatedRecord(hidden, entity, id) !== undefined) {
@@ -3337,7 +3346,10 @@ export function createStore(
 			let delayed = false;
 			for (const entry of selectors(key, recovering)) {
 				if (!newer(entry)) continue;
-				if (held && held.seq <= entry.baseSeq && !entry.span!.asked.has(key)) continue;
+				if (held && !entry.span!.asked.has(key) && recordPredates(held, entry)) {
+					delayed = true;
+					continue;
+				}
 				if (relatedRecord(entry, entity, id) !== undefined) return 'superseded';
 				delayed = true;
 			}
