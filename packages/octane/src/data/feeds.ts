@@ -444,6 +444,7 @@ function applyChanges(
 						pending.fallback = {
 							value,
 							selected: selections(entry.read, value),
+							receivedAt,
 							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
 							newer: frameOrder(receivedAt, frame),
 						};
@@ -584,6 +585,7 @@ function applyChanges(
 					saved?.keys ??
 					(value === null && saved ? new Set(selectionKeys(saved.selected)) : undefined),
 				edited: (saved?.edited ?? new Map<string, number>()).set(recordKey(entity, id), sequence()),
+				receivedAt: saved?.receivedAt,
 				seq: saved?.seq ?? entry.baseSeq,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame),
 			};

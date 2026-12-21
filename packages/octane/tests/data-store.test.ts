@@ -664,8 +664,10 @@ describe('octane/data store', () => {
 		['list', 'put'],
 		['put', 'list'],
 		['detail', 'list'],
+		['detail', 'other row'],
 	])('orders queued %s and %s frames', async (first, second) => {
-		const fallback = second === 'list';
+		const partial = second === 'other row';
+		const fallback = second === 'list' || partial;
 		const clock = installTestClock();
 		const server = createServer();
 		let offline = false;
@@ -699,6 +701,8 @@ describe('octane/data store', () => {
 				},
 			},
 			changes(value) {
+				if (value.title === 'Seed')
+					return { read: todos, input: undefined, value: [value, { ...value, id: 'b' }] };
 				if (value.title === 'Second') applied.resolve();
 				const action = value.title === 'Second' ? second : first;
 				if (action === 'detail')
@@ -712,8 +716,9 @@ describe('octane/data store', () => {
 		await store.prefetch({ ...todoPages, keep: 10 }, undefined);
 		const stop = listen(store, updates).subscribe(() => {});
 		try {
+			if (partial) deliver({ id: 'a', title: 'Seed', done: false });
 			deliver({ id: 'a', title: 'First', done: false });
-			deliver({ id: 'a', title: 'Second', done: false });
+			deliver({ id: partial ? 'b' : 'a', title: 'Second', done: false });
 			await validating.promise;
 			let pending;
 			if (fallback) {
@@ -727,7 +732,12 @@ describe('octane/data store', () => {
 			await applied.promise;
 			held.release();
 			await pending;
-			expect(store.read(todos).getSnapshot().value?.[0].title).toBe('Second');
+			expect(
+				store
+					.read(todos)
+					.getSnapshot()
+					.value?.map((row) => row.title),
+			).toEqual(partial ? ['First', 'Second'] : ['Second']);
 			expect(store.read(firstTodo).getSnapshot().value?.todo.title).toBe(
 				fallback ? 'First' : 'Second',
 			);

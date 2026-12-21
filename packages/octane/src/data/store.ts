@@ -773,6 +773,8 @@ export const refreshes = new WeakMap<
 					selected: EntitySelection[];
 					keys?: Set<string> | undefined;
 					edited?: Map<string, number>;
+					/** Only a whole replacement supplies an arrival for every row. */
+					receivedAt?: number | undefined;
 					seq: number;
 					newer: (entry: Entry) => boolean;
 			  }
@@ -1846,8 +1848,11 @@ export function createStore(
 						const key = recordKey(entity, id);
 						const record = retained.get(key);
 						// Queued puts and replacements can apply after the next frame
-						// arrives. Compare receipts when adopting a feed fallback.
-						if (record && (frame ? record.receivedAt : record.seq) > startedSeq) {
+						// arrives. Partial edits keep the underlying read's order.
+						if (
+							record &&
+							(receivedAt === undefined ? record.seq : record.receivedAt) > startedSeq
+						) {
 							// A feed can finish validation during this refresh, as in put().
 							if (uncertain(record) && !sameWireValue(record.value, item)) retry = true;
 							(entry.retained ??= new Map()).set(key, record);
@@ -2329,6 +2334,7 @@ export function createStore(
 							undefined,
 							fallback.newer,
 							fallback.newer,
+							fallback.receivedAt,
 						);
 						entry.stale = true;
 						entry.error = error;
