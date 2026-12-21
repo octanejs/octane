@@ -1727,6 +1727,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	let currentRetainedRowScope = null;
 	const templatePolicy = createStrongTemplatePolicy({
 		ast,
+		createFunctionScope,
 		report,
 		resolve,
 		unwrap,
@@ -4962,11 +4963,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	// Only paths that reach the next statement share its flow.
 	// `loop` is true for a loop, false for a switch, and null for a labeled block.
-	function enterJumpTarget(loop) {
+	function enterJumpTarget(loop, before) {
 		const labels = pendingLabels;
 		pendingLabels = null;
 		if (currentEffect === null) return null;
-		jumpTargets = { loop, labels, breaks: [], continues: [], next: jumpTargets };
+		jumpTargets = { loop, labels, before, breaks: [], continues: [], next: jumpTargets };
 		return jumpTargets;
 	}
 
@@ -4977,20 +4978,18 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		if (target === null) return flow;
 		jumpTargets = target.next;
 		const flows = continuesExit ? [...target.breaks, ...target.continues] : target.breaks;
-		if (target.loop !== true) {
-			for (const exit of flows) flow = flow === null ? exit : effectPolicy.joinBranches(flow, exit);
-			return flow;
-		}
-		if (flows.length === 0) return flow;
-		return flow === null
-			? flows.reduce(effectPolicy.joinFlow)
-			: flows.reduce(effectPolicy.joinFlow, flow);
+		for (const exit of flows) flow = flow === null ? exit : effectPolicy.joinBranches(flow, exit);
+		// Even a zero-iteration path shares the guards from before the loop.
+		const before = target.before;
+		if (before?.afterExit && !flow.afterExit && flow.segment === before.segment)
+			return { ...flow, afterExit: before.afterExit };
+		return flow;
 	}
 
 	function recordJump(node) {
 		if (currentEffect === null) return;
 		const flow = effectPolicy.saveFlow();
-		if (flow.unreachableCase) return;
+		if (flow.unreachableEntry) return;
 		const label = node.label?.name ?? null;
 		// A jump skips every target between it and the one it names: it never
 		// reaches the code after them. Only a labeled jump can name a block.
@@ -5000,8 +4999,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					? target.loop === true || (target.loop === false && node.type === 'BreakStatement')
 					: target.labels?.includes(label) === true;
 			if (own) {
-				if (node.type === 'ContinueStatement') target.continues.push(flow);
-				else target.breaks.push(target.loop === true ? flow : effectPolicy.breakFlow());
+				(node.type === 'ContinueStatement' ? target.continues : target.breaks).push(
+					effectPolicy.jumpFlow(),
+				);
 				return;
 			}
 		}
@@ -6247,6 +6247,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				const derivedCallback = derivedFactory ? argumentAt(node.arguments, 0) : null;
 				const wrapped =
 					hook === 'memo' || hook === 'lazy' ? callableValue(node.arguments?.[0], scope) : null;
+				if (wrapped) templatePolicy.recordComponent(wrapped, hook === 'lazy');
 				const component =
 					wrapped?.kind === 'callback' && (hook === 'memo' || hasRenderOutput(wrapped.node))
 						? wrapped
@@ -6865,9 +6866,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
 				// A test that always yields runs right before every iteration.
 				if (before !== undefined && !alwaysAwaits(node.test)) {
-					effectPolicy.enterLoopBody([node.body, node.update]);
+					effectPolicy.enterLoopBody(node);
 				}
-				const forTarget = enterJumpTarget(true);
+				const forTarget = enterJumpTarget(true, before);
 				visit(node.body, loop, executionPhase);
 				visit(node.update, loop, executionPhase);
 				// The body may not run.
@@ -6878,7 +6879,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 							? exitJumpTarget(forTarget, before)
 							: exitJumpTarget(
 									forTarget,
-									effectPolicy.joinFlow(before, effectPolicy.saveFlow()),
+									effectPolicy.joinLoop(forTarget, node),
 									!alwaysAwaits(node.update),
 								),
 					);
@@ -6952,7 +6953,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (currentEffect !== null && node.type === 'ForOfStatement' && node.await === true) {
 					effectPolicy.continuation(node.right);
 				} else if (before !== undefined) {
-					effectPolicy.enterLoopBody(node.body);
+					effectPolicy.enterLoopBody(node);
 				}
 				const executionPhase =
 					currentFunctionIsAsync &&
@@ -6972,14 +6973,14 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					if (executionPhase === 'render') reportModuleTargetWrite(node.left, loop);
 					else reportLocalTargetReassignment(node.left, loop, executionPhase);
 				}
-				const iterationTarget = enterJumpTarget(true);
+				const iterationTarget = enterJumpTarget(true, before);
 				visit(node.body, loop, executionPhase);
 				if (before !== undefined) {
 					// An async loop ends on an iterator yield; another may not run its body.
 					if (node.type === 'ForOfStatement' && node.await === true) {
 						effectPolicy.continuation(node.right);
 					} else {
-						effectPolicy.restoreFlow(effectPolicy.joinFlow(before, effectPolicy.saveFlow()));
+						effectPolicy.restoreFlow(effectPolicy.joinLoop(iterationTarget, node));
 					}
 					effectPolicy.restoreFlow(
 						exitJumpTarget(
@@ -6998,26 +6999,22 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						? 'deferred'
 						: phase;
 				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
-				if (before !== undefined && !alwaysAwaits(node.test)) effectPolicy.enterLoopBody(node.body);
-				const whileTarget = enterJumpTarget(true);
+				if (before !== undefined && !alwaysAwaits(node.test)) effectPolicy.enterLoopBody(node);
+				const whileTarget = enterJumpTarget(true, before);
 				visit(node.body, scope, executionPhase);
 				if (before !== undefined) {
 					effectPolicy.restoreFlow(
 						// A test that always awaits runs again before every normal exit.
 						alwaysAwaits(node.test)
 							? exitJumpTarget(whileTarget, before)
-							: exitJumpTarget(
-									whileTarget,
-									effectPolicy.joinFlow(before, effectPolicy.saveFlow()),
-									true,
-								),
+							: exitJumpTarget(whileTarget, effectPolicy.joinLoop(whileTarget, node), true),
 					);
 				}
 				return;
 			}
 			case 'DoWhileStatement': {
-				if (currentEffect !== null) effectPolicy.enterLoopBody([node.body, node.test]);
-				const doTarget = enterJumpTarget(true);
+				if (currentEffect !== null) effectPolicy.enterLoopBody(node);
+				const doTarget = enterJumpTarget(true, currentEffect && effectPolicy.saveFlow());
 				visit(node.body, scope, phase);
 				const executionPhase =
 					currentFunctionIsAsync &&
@@ -7128,6 +7125,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	if (hasNestedCodeBlock) {
 		diagnostics.push(...strongLocalityDiagnostics(ast, source, filename, isReassigned, hookNames));
 	}
+	templatePolicy.checkRendererScope(
+		strongHookAnalysis.analysis.functions,
+		renderRoots,
+		hookNamedRoots,
+	);
 	templatePolicy.finish();
 	const stateDiagnostic = (code, node, message) => diagnostic(code, filename, node, message);
 	diagnostics.push(

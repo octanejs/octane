@@ -280,23 +280,146 @@ describe('feeds', () => {
 		},
 	);
 
-	it('respects a newer refresh requested during selection before dispatch', async () => {
-		const refresh = vi.fn();
+	it.each([true, false])(
+		'keeps the latest update behind a refresh requested during selection (offline %s)',
+		async (offline) => {
+			const number = schema<number>((value) => typeof value === 'number');
+			const count = read({
+				name: 'todos.count',
+				output: number,
+				entities(value) {
+					if (value === 2) void handle.refresh();
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const ready = Promise.withResolvers<(value: number) => void>();
+			const reply = Promise.withResolvers<DataReply>();
+			const updates = feed({
+				name: 'todos.counts',
+				event: number,
+				covers: [],
+				changes(value) {
+					reply.resolve(offline ? { ok: false, code: 'offline' } : { ok: true, value: 3 });
+					return { read: count, value };
+				},
+			});
+			const store = createDataStore({
+				transport: () => reply.promise,
+				listen: pubSubListener((_, deliver) => {
+					ready.resolve(deliver);
+					return () => {};
+				}),
+			});
+			const handle = store.read(count);
+			const stop = listen(store, updates).subscribe(() => {});
+			const push = await ready.promise;
+			const pending = handle.refresh();
+			push(1);
+			receive(store, [{ read: count, value: 2 }]);
+			await pending;
+			expect(handle.getSnapshot()).toMatchObject({
+				value: offline ? 2 : 3,
+				stale: offline,
+				error: offline ? { code: 'offline' } : undefined,
+			});
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each([true, false])(
+		'does not select the same cached value again after refresh (offline %s)',
+		async (offline) => {
+			const refreshes: Promise<void>[] = [];
+			let live = false;
+			const count = read({
+				name: 'todos.count',
+				output: schema<number>((value) => typeof value === 'number'),
+				entities(value) {
+					if (live && value === 1) refreshes.push(handle.refresh());
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const transport = vi
+				.fn<Transport>()
+				.mockResolvedValueOnce(offline ? { ok: false, code: 'offline' } : { ok: true, value: 3 })
+				.mockResolvedValue({ ok: true, value: 3 });
+			const { store } = setup(transport);
+			const handle = store.read(count);
+			await store.publish(count, undefined, 1);
+			live = true;
+			receive(store, [{ read: count, value: 2 }]);
+			await Promise.all(refreshes);
+			expect(transport).toHaveBeenCalledOnce();
+			expect(handle.getSnapshot()).toMatchObject({
+				value: offline ? 2 : 3,
+				stale: offline,
+				refreshing: false,
+				error: offline ? { code: 'offline' } : undefined,
+			});
+			await store.dispose();
+		},
+	);
+
+	it.each([false, true])(
+		'fills a read when selection starts a prefetch (cached %s)',
+		async (cached) => {
+			let prefetch: Promise<void> | undefined;
+			const count = read({
+				name: 'todos.count',
+				output: schema<number>((value) => typeof value === 'number'),
+				tags: ['count'],
+				entities(value) {
+					if (value === 2) prefetch = store.prefetch(count, undefined);
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const { store } = setup(async () => ({ ok: false, code: 'offline' }));
+			const handle = store.read(count);
+			if (cached) {
+				await store.publish(count, undefined, 1);
+				store.invalidate(['count']);
+			}
+			receive(store, [{ read: count, value: 2 }]);
+			await prefetch;
+			expect(handle.getSnapshot()).toMatchObject({ value: 2, stale: false, error: undefined });
+			await store.dispose();
+		},
+	);
+
+	it('keeps a newer fallback delivered while a selector replaces a refresh', async () => {
 		const count = read({
 			name: 'todos.count',
 			output: schema<number>((value) => typeof value === 'number'),
 			entities(value) {
-				if (value === 2) refresh();
+				if (value > 1) void handle.refresh();
 				return [];
 			},
+			fresh: Infinity,
 		});
-		const { store } = setup(async () => ({ ok: true, value: 3 }));
+		const started = Promise.withResolvers<AbortSignal>();
+		let first = true;
+		const { store } = setup((_, signal) => {
+			if (!first) return Promise.resolve({ ok: false, code: 'offline' });
+			first = false;
+			started.resolve(signal);
+			return new Promise(() => {});
+		});
 		const handle = store.read(count);
-		refresh.mockImplementationOnce(() => handle.refresh());
+		await store.publish(count, undefined, 1);
 		const pending = handle.refresh();
+		const signal = await started.promise;
+		signal.addEventListener('abort', () => receive(store, [{ read: count, value: 3 }]));
 		receive(store, [{ read: count, value: 2 }]);
 		await pending;
-		expect(handle.getSnapshot().value).toBe(3);
+		expect(handle.getSnapshot()).toMatchObject({
+			value: 3,
+			stale: true,
+			error: { code: 'offline' },
+		});
 		await store.dispose();
 	});
 

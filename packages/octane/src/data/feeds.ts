@@ -62,7 +62,7 @@ const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 type StoreFeed = FeedHandle & { readonly refreshOnReconnect: boolean; gap(resumed: boolean): void };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
-type FrameOrder = { through: number | null; at: number | undefined };
+type FrameOrder = { through: number | null; at: number | undefined; ordinal: number | undefined };
 
 /** @internal When the owner received the frame and the last request it had seen. */
 export const frameOrders = new WeakMap<FeedFrame, FrameOrder>();
@@ -317,7 +317,9 @@ function applyChanges(
 	const {
 		entries,
 		inflight,
+		sequence,
 		holding,
+		selectionKeys,
 		persisted,
 		invalidate,
 		invalidateSeeds,
@@ -333,6 +335,15 @@ function applyChanges(
 	const names = new Set<string>();
 	const tags: string[] = [];
 	const through = frame ? frame.through : Infinity;
+	function fallbackFrame(at = receivedAt) {
+		return {
+			receivedAt: at,
+			through: frame?.through ?? null,
+			ordinal: frame?.ordinal,
+			editOrdinal: 0,
+		};
+	}
+
 	function pulledDuring(order: Entry['refresh'] | undefined): boolean {
 		// Owner validation can delay delivery. On a clock tie, rely on the
 		// owner request ID and the order observed by the replica.
@@ -345,16 +356,38 @@ function applyChanges(
 		);
 	}
 
-	function overtaken(entry: Entry, order = entry.refresh): boolean {
-		// Validation can finish out of order across feeds. Equal receipts still
-		// apply in stream order, including after a replacement or failed load.
-		const saved = pendingRefresh(entry)?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame;
+	function earlier(saved: ReturnType<typeof fallbackFrame> | undefined): boolean {
+		if (!saved) return false;
+		// Keep the replica's boundary for an edited fallback only when
+		// the owner also saw the edit after this frame.
 		if (
-			saved &&
-			(receivedAt < saved.receivedAt ||
-				(through !== null && saved.through !== null && through < saved.through))
+			receivedAt < saved.receivedAt &&
+			frame?.ordinal !== undefined &&
+			frame.ordinal < saved.editOrdinal
 		)
 			return true;
+		// Owner validation and replica validation can each reorder deliveries.
+		// Compare owner request boundaries first, then arrivals within one boundary.
+		if (through !== null && saved.through !== null && through !== saved.through)
+			return through < saved.through;
+		if (frame?.ordinal !== undefined && saved.ordinal !== undefined)
+			return frame.ordinal < saved.ordinal;
+		return receivedAt < saved.receivedAt;
+	}
+
+	function overtaken(entry: Entry, order = entry.refresh, key?: string): boolean {
+		const pending = pendingRefresh(entry);
+		const saved = pending?.order ?? entry.failedRefresh ?? entry.refresh;
+		if (earlier(saved?.fallbackFrame)) {
+			if (!key) return true;
+			// The shared index still describes the previous value. Only
+			// protect rows selected by the replacement if it may be adopted.
+			const fallback = pending?.fallback;
+			if (fallback) {
+				fallback.keys ??= new Set(selectionKeys(fallback.selected));
+				if (fallback.keys.has(key)) return true;
+			} else if (!entry.stale || entry.failedRefresh) return true;
+		}
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
 		if (older !== undefined) return older;
@@ -367,7 +400,7 @@ function applyChanges(
 			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
 		);
 	}
-	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
+	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
 	let arrival: ((entry: Entry) => boolean) | undefined;
 	for (const change of changes) {
 		if ('invalidates' in change) {
@@ -384,16 +417,43 @@ function applyChanges(
 			const key = entryKey(change.read.name, change.input);
 			const entry = entries.get(key);
 			if (entry) {
-				const older = overtaken(entry);
-				const pending = pendingRefresh(entry);
+				let older = overtaken(entry);
+				let pending = pendingRefresh(entry);
+				const order = pending?.order ?? entry.failedRefresh ?? entry.refresh;
 				// A server stream can queue events outside the listener. Even a
 				// frame pulled during the request may have arrived before it.
 				const uncertain = pulled && !older && pending;
 				if (pulledDuring((pending?.confirmed ?? entry.refresh)?.failedRecheck)) continue;
-				if (!older && pulledDuring(entry.refresh)) {
-					// Validation outlasted the reply. Recheck a disagreement.
+				if (order && !older && pulledDuring(entry.refresh)) {
+					// Even a frame confirmed by the reply can supersede an earlier
+					// push that is still validating.
+					order.fallbackFrame = fallbackFrame();
 					if (!sameWireValue(entry.base, change.value)) reload.add(entry);
 					continue;
+				}
+				// A direct receive needs its own place between earlier pushes and a
+				// refresh started by a selector, in case it becomes the fallback.
+				const at = receivedAt === Infinity ? sequence() : receivedAt;
+				const { value } = change;
+				let selected, base, before;
+				if (!older && !uncertain) {
+					// Both selectors must succeed before the replacement can take over.
+					// A refresh before dispatch advances its start without changing the attempt.
+					const { attempt, baseSeq } = entry;
+					const start = pending?.order.start;
+					selected = selections(entry.read, value);
+					base = entry.base;
+					if (entry.hasBase) before = selections(entry.read, base);
+					if (store.retired) continue;
+					if (entry.attempt !== attempt || pending?.order.start !== start) {
+						pending = pendingRefresh(entry);
+						// A prefetch can take this value unless a newer one landed.
+						// Only a refresh keeps it in reserve for a failed reply.
+						older = !!pending || !entry.abort || entry.baseSeq !== baseSeq;
+						// Aborting the old request may have delivered a newer fallback.
+						const saved = pending?.order.fallbackFrame;
+						if (receivedAt === Infinity && saved && at < saved.receivedAt) continue;
+					}
 				}
 				if (older || uncertain) {
 					// An earlier frame cannot answer a refresh. Keep the last valid
@@ -403,26 +463,19 @@ function applyChanges(
 						!pulledDuring(pending.confirmed) &&
 						(uncertain || (entry.baseSeq !== entry.attempt && !overtaken(entry, pending.confirmed)))
 					) {
-						const { value } = change;
 						if (uncertain && changes.length > 1) (deferred ??= new Set()).add(entry);
 						pending.fallback = {
 							value,
-							selected: selections(entry.read, value),
-							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
-							newer: frameOrder(receivedAt, frame),
+							selected: selected ?? selections(entry.read, value),
+							base,
+							before,
+							seq: uncertain ? entry.attempt : Math.min(at, entry.attempt - 1),
+							newer: frameOrder(at, frame),
 						};
-						pending.order.fallbackFrame = { receivedAt, through: frame?.through ?? null };
+						pending.order.fallbackFrame = fallbackFrame(at);
 					}
 					continue;
 				}
-				// Both selectors must succeed before the replacement can take over.
-				// A refresh before dispatch advances its start without changing the attempt.
-				const { attempt } = entry;
-				const start = pending?.order.start;
-				const { value } = change;
-				const selected = selections(entry.read, value);
-				const before = entry.hasBase ? selections(entry.read, entry.base) : [];
-				if (store.retired || entry.attempt !== attempt || pending?.order.start !== start) continue;
 				// A direct replacement has no owner reply date, just like publish().
 				if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
 				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
@@ -432,8 +485,11 @@ function applyChanges(
 					failedRefresh &&
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
 				rebase(entry, value, false, reload, 0, undefined, newer, arrival, selected, before);
+				// A pushed frame can replace the request directly or finish
+				// validating after it. Keep its receipt in both cases.
+				const saved = entry.failedRefresh ?? pending?.order ?? entry.refresh;
+				if (saved && receivedAt !== Infinity) saved.fallbackFrame = fallbackFrame();
 				if (fallback) {
-					failedRefresh.fallbackFrame = { receivedAt, through: frame?.through ?? null };
 					entry.error = error;
 					entry.stale = true;
 				}
@@ -522,10 +578,19 @@ function applyChanges(
 		}
 		if (replace.size === 0) return;
 		const edited = rewrite(base, replace);
+		const receipt = (pending?.order ?? entry.failedRefresh)?.fallbackFrame;
+		if (receipt && frame?.ordinal !== undefined && receivedAt !== receipt.receivedAt)
+			receipt.editOrdinal = Math.max(receipt.editOrdinal, frame.ordinal);
 		if (pending) {
 			pending.fallback = {
 				value: edited,
 				selected: selections(entry.read, edited),
+				base: saved?.base,
+				before: saved?.before,
+				// A removed row was still covered by the original replacement.
+				keys:
+					saved?.keys ??
+					(value === null && saved ? new Set(selectionKeys(saved.selected)) : undefined),
 				seq: saved?.seq ?? entry.baseSeq,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame),
 			};
