@@ -15,6 +15,7 @@ import {
 	receive,
 	webSocketListener,
 	write,
+	type DataStore,
 	type FeedFrame,
 	type FeedRequest,
 	type Listener,
@@ -113,9 +114,14 @@ afterEach(() => {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('feeds', () => {
-	it.each([todos, todoPages])(
+	const lists = [
+		{ name: todos.name, read: (store: DataStore) => store.read(todos) },
+		{ name: todoPages.name, read: (store: DataStore) => store.read(todoPages) },
+	];
+
+	it.each(lists)(
 		'keeps a rename from the feed when an earlier write returns $name',
-		async (read) => {
+		async ({ read }) => {
 			const server = createServer();
 			let release!: () => void;
 			const { store } = setup(async (request, signal) => {
@@ -123,7 +129,7 @@ describe('feeds', () => {
 				if (request.kind === 'write') await new Promise<void>((resolve) => (release = resolve));
 				return reply;
 			});
-			const list = await observed(store.read(read, undefined));
+			const list = await observed(read(store));
 			const writing = store.write(setDone, { id: 'a', done: true });
 			await vi.waitFor(() => expect(release).toBeDefined());
 			server.rows[0].title = 'Atoll';
@@ -136,9 +142,9 @@ describe('feeds', () => {
 		},
 	);
 
-	it.each([todos, todoPages])(
+	it.each(lists)(
 		'does not resurrect a row removed before the first reply containing it reaches $name',
-		async (read) => {
+		async ({ read }) => {
 			const server = createServer();
 			let release!: () => void;
 			const { store } = setup(async (request, signal) => {
@@ -146,7 +152,7 @@ describe('feeds', () => {
 				if (request.kind === 'write') await new Promise<void>((resolve) => (release = resolve));
 				return reply;
 			});
-			const list = await observed(store.read(read, undefined));
+			const list = await observed(read(store));
 			const add = write({ name: addTodo.name, input: addTodo.input, invalidates: ['todo'] });
 			const writing = store.write(add, { title: 'New row' });
 			await vi.waitFor(() => expect(release).toBeDefined());
