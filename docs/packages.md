@@ -144,7 +144,7 @@ All publishable packages share the enforced Node.js engine baseline `>=22.22.2`.
 | `@octanejs/zag` | [`packages/zag`](../packages/zag) | framework binding | `0.0.61` | 1 |
 | `@octanejs/zustand` | [`packages/zustand`](../packages/zustand) | framework binding | `0.1.96` | 8 |
 | `create-octane` | [`packages/create-octane`](../packages/create-octane) | project scaffolder | `0.0.32` | 1 |
-| `octane` | [`packages/octane`](../packages/octane) | core runtime + compiler | `0.43.1` | 69 |
+| `octane` | [`packages/octane`](../packages/octane) | core runtime + compiler | `0.43.1` | 70 |
 
 ## Private packages
 

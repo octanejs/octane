@@ -39,6 +39,7 @@
  *   its age: freshness and expiry count from when the server loaded it.
  */
 import * as devalue from 'devalue';
+import { reportData } from './observers.js';
 import {
 	DataError,
 	parse,
@@ -1923,9 +1924,7 @@ export function createStore(
 	 * Start an entry from the server's value. Hydration is synchronous, so a
 	 * validator that answers asynchronously, or rejects, leaves an ordinary load.
 	 */
-	function adoptSeed(entry: Entry): void {
-		const seed = seeds.get(entry.key);
-		if (!seed) return;
+	function adoptSeed(entry: Entry, seed: SeedEntry): void {
 		const invalidated = staleSeedTags;
 		discardSeed(entry.key);
 		const { version = '' } = seed;
@@ -2026,9 +2025,13 @@ export function createStore(
 			!retired && entries.get(entry.key) === entry && entry.storage === disk && !entry.hasBase;
 		const invalidated = new Set<string>();
 		restoring.add(invalidated);
+		if (reportData) reportData('restore_started');
 		const restored = persisted!.restore(entry.key, persistedRead(entry.read));
 		const disk = restored.then(async (stored) => {
-			if (!stored || !current()) return;
+			if (!stored || !current()) {
+				if (reportData) reportData(stored ? 'restore_superseded' : 'restore_unavailable');
+				return;
+			}
 			const age = Math.max(0, hostDateNow() - stored.savedAt);
 			let value: unknown;
 			try {
@@ -2038,9 +2041,13 @@ export function createStore(
 					: await parse(entry.read.output, stored.value);
 			} catch {
 				if (current()) persisted!.discard(entry.key, stored.revision);
+				if (reportData) reportData('restore_unavailable');
 				return;
 			}
-			if (!current()) return;
+			if (!current()) {
+				if (reportData) reportData('restore_superseded');
+				return;
+			}
 			const reload = new Set<Entry>();
 			const error = entry.error;
 			let stale = entry.stale;
@@ -2063,6 +2070,7 @@ export function createStore(
 			// A concurrent contract still owes its first live read when fetching resumes.
 			entry.stale =
 				stale || stored.stale || (entry.read.restore === 'concurrent' && restoringCache(entry));
+			if (reportData) reportData('restore_adopted');
 			// The saved contract may have used different tags, so its durable tag
 			// marks need not describe an invalidation of the current contract.
 			if (stale && !stored.stale) persisted!.mark(entry.key);
@@ -2214,6 +2222,7 @@ export function createStore(
 						// An invalid preview shows nothing; the reply still decides the read.
 					}
 				};
+		if (reportData) reportData('load_started');
 		const work = request(
 			{ kind: 'read', name: read.name, input: wireInput(entry) },
 			abort.signal,
@@ -2636,7 +2645,10 @@ export function createStore(
 		};
 		entries.set(key, created);
 		handles.set(created.handle, created);
-		adoptSeed(created);
+		const seed = seeds.get(key);
+		if (seed) adoptSeed(created, seed);
+		if (reportData)
+			reportData(!seed ? 'seed_absent' : created.hasBase ? 'seed_accepted' : 'seed_rejected');
 		idle(created);
 		return created;
 	}

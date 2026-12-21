@@ -2,6 +2,7 @@
  * A store with `persist` saves confirmed values and starts from them after a
  * restart. Each test restarts by creating a second store over the same storage.
  */
+import { observeData, type DataEvent } from 'octane/data/observe';
 import { installTestClock } from 'octane/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPersistence } from '../src/data/persist.js';
@@ -253,6 +254,80 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
+});
+
+describe('octane/data observations', () => {
+	it('reports seed decisions and joined loads even if another observer throws', async ({
+		onTestFinished,
+	}) => {
+		const { transport } = server(books());
+		const events: DataEvent[] = [];
+		onTestFinished(
+			observeData(() => {
+				throw new Error('listener failed');
+			}),
+		);
+		const stop = observeData((event) => events.push(event));
+		onTestFinished(stop);
+
+		const source = createDataStore({ transport });
+		await Promise.all([source.prefetch(shelf, undefined), source.prefetch(shelf, undefined)]);
+		const seed = source.dehydrate();
+		await source.dispose();
+		const client = createDataStore({ transport, seed });
+		expect(client.read(shelf).getSnapshot().value).toEqual(books());
+		const expired = createDataStore({ transport, seed, seedAge: 10_000 });
+		await expired.prefetch({ ...shelf, expire: 1 }, undefined);
+		stop();
+		await client.read(shelf).refresh();
+		expect(events).toEqual([
+			'seed_absent',
+			'load_started',
+			'seed_accepted',
+			'seed_rejected',
+			'load_started',
+		]);
+		await client.dispose();
+		await expired.dispose();
+	});
+
+	it('distinguishes missing, adopted and superseded restores', async ({ onTestFinished }) => {
+		const options = {
+			transport: server(books()).transport,
+			persist: cache(memoryStorage(), 'ada'),
+		};
+		const events: DataEvent[] = [];
+		onTestFinished(observeData((event) => events.push(event)));
+		const first = createDataStore(options);
+		await first.prefetch(shelf, undefined);
+		await first.dispose();
+		const second = createDataStore(options);
+		await second.prefetch(shelf, undefined);
+		expect(second.read(shelf).getSnapshot().value).toEqual(books());
+		await second.dispose();
+
+		const last = createDataStore(options);
+		const held = heldValidation(shelf);
+		const pending = last.prefetch(held.contract, undefined);
+		await held.entered;
+		await last.publish(shelf, undefined, []);
+		held.release();
+		await pending;
+		expect(last.read(shelf).getSnapshot().value).toEqual([]);
+		expect(events).toEqual([
+			'seed_absent',
+			'restore_started',
+			'restore_unavailable',
+			'load_started',
+			'seed_absent',
+			'restore_started',
+			'restore_adopted',
+			'seed_absent',
+			'restore_started',
+			'restore_superseded',
+		]);
+		await last.dispose();
+	});
 });
 
 describe('octane/data persistent cache', () => {

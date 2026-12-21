@@ -94,6 +94,7 @@ import {
 } from './persist.js';
 import type { DATA_WORKER_NAME, DATA_WORKER_PATH } from './worker-path.js';
 import { jsonExact } from './codec.js';
+import { reportData } from './observers.js';
 
 /** The part of a `MessagePort` the owner and its replicas use. */
 export interface OwnerPort {
@@ -2463,6 +2464,7 @@ export function createReplica(
 			return retired();
 		};
 		try {
+			if (reportData) reportData('owner_local_requested');
 			const result = fallbackOwner(inner.retired);
 			const setup = 'then' in result ? result.then(attach) : attach(result);
 			if (setup) void setup.catch(failed).catch(reportPendingError);
@@ -3190,17 +3192,22 @@ export function sharedOwner(name: string, url: string | URL = dataWorker): Owner
 	} catch {}
 	const key = `${url}\n${options.name}`;
 	if (!port) {
-		if (typeof Worker !== 'function') return null;
+		if (typeof Worker !== 'function') {
+			if (reportData) reportData('worker_unavailable');
+			return null;
+		}
 		try {
 			worker = dedicated.get(key) ?? new Worker(url, options);
 		} catch {
+			if (reportData) reportData('worker_unavailable');
 			return null;
 		}
 		dedicated.set(key, worker);
 		const channel = new MessageChannel();
 		worker.postMessage(null, [channel.port2]);
 		port = channel.port1;
-	}
+		if (reportData) reportData('worker_dedicated');
+	} else if (reportData) reportData('worker_shared');
 	// One that cannot load, unlike an error it throws, serves nobody: its tabs carry on alone.
 	let unloadable = false;
 	let tell = () => {};

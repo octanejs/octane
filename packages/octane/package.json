@@ -113,6 +113,7 @@
     "./server": "./src/server/index.ts",
     "./worker": "./src/worker.ts",
     "./data": "./src/data/index.ts",
+    "./data/observe": "./src/data/observe.ts",
     "./data/server": "./src/data/server.ts",
     "./data/react": "./src/data/react.ts",
     "./data/octane": "./src/data/octane.ts",
@@ -372,6 +373,11 @@
         "types": "./dist/data/index.d.ts",
         "node": "./dist/node/data/index.js",
         "default": "./dist/data/index.js"
+      },
+      "./data/observe": {
+        "types": "./dist/data/observe.d.ts",
+        "node": "./dist/node/data/observe.js",
+        "default": "./dist/data/observe.js"
       },
       "./data/server": {
         "types": "./dist/data/server.d.ts",

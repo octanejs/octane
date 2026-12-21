@@ -5,6 +5,7 @@
  */
 import * as devalue from 'devalue';
 import { IDBFactory } from 'fake-indexeddb';
+import { observeData, type DataEvent } from 'octane/data/observe';
 import { installTestClock } from 'octane/testing';
 import { postHostTask } from '../src/host-task.js';
 import { entryKey } from '../src/data/store.js';
@@ -10053,12 +10054,15 @@ describe('octane/data in a SharedWorker', () => {
 	it('carries on as a local store when the dedicated data worker cannot load', async () => {
 		const server = createServer();
 		const workers = dedicatedWorkers(() => new Promise<DataReply>(() => {}));
+		const events: DataEvent[] = [];
+		closers.push(observeData((event) => events.push(event)));
 		const store = createReplica(sharedOwner('bea'), {
 			...replicaOptions,
 			fallbackOwner: () => createDataOwner({ transport: server.transport }),
 		});
 		closers.push(() => void store.dispose());
 		workers[0]!.fail();
+		expect(events).toEqual(['worker_dedicated', 'owner_local_requested']);
 		expect((await observed(store.read(todos)))()[0]!.title).toBe('Tides');
 		// The next replica starts a new worker rather than the one that failed.
 		const next = createReplica(sharedOwner('bea'), replicaOptions);

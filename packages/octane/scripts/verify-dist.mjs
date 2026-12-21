@@ -113,6 +113,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 	'./dom-binding-styles': ['__createBindingStyles'],
 	'./dom-binding-projections': ['__createBindingProjections'],
 	'./data': ['createDataStore', 'entity', 'read', 'write'],
+	'./data/observe': ['observeData'],
 	'./data/server': ['createDataHandler'],
 	'./data/react': ['DataProvider', 'usePages', 'useRead', 'useReadSnapshot', 'useForm'],
 	'./data/octane': ['DataProvider', 'usePages', 'useRead', 'useReadSnapshot', 'useForm'],
