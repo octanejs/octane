@@ -1083,6 +1083,13 @@ export function createStore(
 		};
 	}
 
+	function covers(entry: Entry, id: string, value: unknown): boolean {
+		const span = entry.span!;
+		// An empty offset page has no lower bound and says nothing about earlier rows.
+		if (span.start > 0 && span.first === null) return false;
+		return span.rows.has(id) || (value !== null && inSpan(entry, value));
+	}
+
 	/** Both a feed's record edit and a whole read can replace the same shared record. */
 	function hasNewerCopy(
 		entity: Entity<any>,
@@ -1099,11 +1106,7 @@ export function createStore(
 			for (const entry of selectors(key, joining)) if (newer(entry)) return true;
 		}
 		for (const entry of viewEntries(entity.name)) {
-			const span = entry.span!;
-			// An empty offset page has no lower bound and says nothing about earlier rows.
-			if (span.start > 0 && span.first === null) continue;
-			if ((span.rows.has(id) || (value !== null && inSpan(entry, value))) && newer(entry))
-				return true;
+			if (covers(entry, id, value) && newer(entry)) return true;
 		}
 		return false;
 	}
@@ -1678,13 +1681,16 @@ export function createStore(
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		// A later window can establish a row's absence without leaving a shared record.
-		const newerWindow =
-			startedSeq < sequence || typeof order === 'number'
-				? (other: Entry) =>
-						typeof order === 'number' && other.requestedAt !== undefined
-							? other.requestedAt > order
-							: other.baseSeq > startedSeq
-				: undefined;
+		function newerWindow(name: string, id: string, record: unknown) {
+			for (const other of viewEntries(name)) {
+				const later =
+					typeof order === 'number' && other.requestedAt !== undefined
+						? other.requestedAt > order
+						: other.baseSeq > startedSeq;
+				if (later && covers(other, id, record)) return true;
+			}
+			return false;
+		}
 		const later = reload ?? new Set();
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && startedSeq === entry.attempt;
@@ -1701,9 +1707,9 @@ export function createStore(
 			const change = held?.change ?? removed.get(key);
 			// putRecord already keeps a newer shared copy without comparing its wire value.
 			const covered =
-				newerWindow &&
+				(startedSeq < sequence || typeof order === 'number') &&
 				(!held || held.seq <= startedSeq) &&
-				hasNewerCopy(entity, id, record, newerWindow, false);
+				newerWindow(entity.name, id, record);
 			const laterCopy =
 				covered ||
 				(held && refreshing && held.seq > startedSeq) ||
