@@ -1135,7 +1135,11 @@ describe('octane/data server-ordered reads', () => {
 			expect(titles(newer)).toEqual([]);
 
 			held.release();
-			await vi.waitFor(() => expect(titles(list)).toEqual(change === 'deleted' ? [] : ['Revised']));
+			await vi.waitFor(() =>
+				expect(list.getSnapshot().value).toMatchObject(
+					change === 'deleted' ? [] : [{ title: 'Revised', starred: false }],
+				),
+			);
 			if (change === 'unstarred during a search') expect(seen[0]).toBe('Revised');
 			expect(titles(newer)).toEqual([]);
 			stop();
@@ -1189,8 +1193,28 @@ describe('octane/data server-ordered reads', () => {
 		await store.prefetch(all, undefined);
 		await store.prefetch(bookmarks, undefined);
 		await store.prefetch(results, query);
-		expect(titles(store.read(results, query))).toEqual(['Revised']);
+		expect(store.read(results, query).getSnapshot().value).toMatchObject([
+			{ title: 'Revised', starred: false },
+		]);
 		expect(titles(store.read(bookmarks))).toEqual([]);
+		await store.retire();
+	});
+
+	it('rechecks an uncached search result missing from a newer empty window', async () => {
+		const server = libraryServer(1);
+		const held = holdOneReply(server.transport);
+		const store = createDataStore({ transport: held.transport });
+		const results = store.read({ ...search, fresh: Infinity }, { q: 'Book' });
+		held.hold();
+		const stop = results.subscribe(() => {});
+		await held.answered;
+		server.books.clear();
+		await store.prefetch(library, undefined);
+		held.release();
+
+		await vi.waitFor(() => expect(titles(results)).toEqual([]));
+		expect(titles(store.read(library))).toEqual([]);
+		stop();
 		await store.retire();
 	});
 

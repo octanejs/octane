@@ -1818,10 +1818,15 @@ export function createStore(
 			const standing = new Map<unknown, unknown>();
 			for (const { entity, source } of selected) {
 				const table = records.get(entity.name);
-				if (table === undefined) continue;
+				if (!table && (!checkWindows || !viewEntries(entity.name).size)) continue;
 				let shared = false;
 				const items = (Array.isArray(source) ? source : [source]).map((item) => {
-					if (!table.has(entity.id(item))) return item;
+					const id = entity.id(item);
+					if (!table?.has(id)) {
+						// An empty window can contradict even the first search for this row.
+						if (checkWindows && !omitted && newerWindow(entity.name, id, item)) omitted = true;
+						return item;
+					}
 					shared = true;
 					return put(entity, item);
 				});
@@ -2254,7 +2259,7 @@ export function createStore(
 					save(entry);
 					finish();
 					// Views recheck omitted rows when evaluated. Server-ordered reads do not.
-					if (kept && !refresh && !entry.span && entry.stale && current() && hasDemand(entry))
+					if (!refresh && !entry.span && entry.stale && current() && hasDemand(entry))
 						void load(entry, false, Infinity);
 				},
 				(error) => {
