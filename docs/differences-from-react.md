@@ -1752,7 +1752,13 @@ disjoint. For example, while a keyed `@for` is still matching keys from the
 start of the list, a component in a row it hasn't reached yet can update.
 The transition keeps the completed rows and reconciles the rest against the
 latest committed state. Overlapping urgent work, `flushSync`, or a superseding
-transition rolls back the paused transaction. A single atomic component body (or a
+transition rolls back the paused transaction. If the parent owns both an input
+and the list, it renders again over the latest edit. On a retry of the same
+transition, Octane can reuse staged binding updates from completed, props-only
+`memo` rows with shallowly equal inputs. Rows with hooks, context reads, or
+custom comparators still render normally. If the attempt staged other work,
+such as a separate style write, Octane skips saving rows for that attempt.
+A single atomic component body (or a
 hydration pass) still runs to completion within its slice, and a
 5 s starvation deadline finishes a repeatedly-yielded pass.
 
