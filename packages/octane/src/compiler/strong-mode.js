@@ -6594,7 +6594,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						returnCollector = collector;
 						const frame =
 							currentEffect !== null && invoked?.kind === 'callback'
-								? effectPolicy.enterCall(invoked.node, node.arguments)
+								? effectPolicy.enterCall(invoked.node, node)
 								: undefined;
 						try {
 							if (callback.kind === 'callback') stateOwners.push({ call: node, fn: callback.node });

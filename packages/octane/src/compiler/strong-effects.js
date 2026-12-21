@@ -809,6 +809,14 @@ export function createStrongEffectPolicy({
 		);
 	}
 
+	// Locate an acquisition at the call that ran it, or at the operation
+	// itself when walking the innermost helper.
+	function acquisitionSite(acquisition, caller) {
+		let site = acquisition.node;
+		for (let f = acquisition.frames; f && f.call !== caller; f = f.next) site = f.call;
+		return site;
+	}
+
 	function checkOverwrites(record, target) {
 		const { node } = target;
 		let head = keyOf(node.left);
@@ -833,6 +841,7 @@ export function createStrongEffectPolicy({
 		for (let i = head || writes ? 0 : target.first; i < record.acquisitions.length; i++) {
 			const acquisition = record.acquisitions[i];
 			const prior = i < target.first;
+			const origin = acquisitionSite(acquisition, prior ? null : frames?.call);
 			const replaces = !sameHead && head === acquisition.handle;
 			if (
 				!acquisition.handle ||
@@ -840,7 +849,7 @@ export function createStrongEffectPolicy({
 				acquisition.overwritten ||
 				(prior
 					? record.callback?.kind !== 'callback' || (!replaces && !writes?.has(acquisition.handle))
-					: !contains(node.body, acquisition.node))
+					: !contains(node.body, origin))
 			)
 				continue;
 			const setup = scan(prior ? record.callback.node : node);
@@ -851,14 +860,25 @@ export function createStrongEffectPolicy({
 				acquisitions: record.acquisitions,
 				liveHandle: acquisition.handle,
 			};
+			const repeat = {
+				target,
+				counter: prior || once ? null : counter,
+				once,
+				prior,
+				head: prior ? replaces : head === acquisition.handle,
+			};
 			if (
-				!covers(acquisition, setup, record, resources, acquisition.guards, node, undefined, {
-					target,
-					counter: prior || once ? null : counter,
-					once,
-					prior,
-					head: prior ? replaces : head === acquisition.handle,
-				})
+				!covers(
+					acquisition,
+					setup,
+					record,
+					resources,
+					acquisition.guards,
+					node,
+					undefined,
+					repeat,
+					origin,
+				)
 			)
 				acquisition.overwritten = true;
 		}
@@ -1476,7 +1496,17 @@ export function createStrongEffectPolicy({
 
 	// Follow only paths still holding this resource. Undefined means none
 	// continue. If both arms continue, retain just their common entry guards.
-	function covers(acquisition, cleanup, record, resources, entry, site, budget, repeat) {
+	function covers(
+		acquisition,
+		cleanup,
+		record,
+		resources,
+		entry,
+		site,
+		budget,
+		repeat,
+		origin = acquisition.node,
+	) {
 		if (!repeat && !released(acquisition, cleanup, record)) return false;
 		if (!repeat && !cleanup.body) return true;
 		if (!resources.conditional && cleanup.properties.size) resources = { ...resources, cleanup };
@@ -1492,12 +1522,10 @@ export function createStrongEffectPolicy({
 		const helper = repeat && cleanup !== resources.setup;
 		function afterAcquisition(write) {
 			if (!repeat) return false;
-			if (helper || replay) return true;
-			if (repeat.prior)
-				return (
-					contains(repeat.target.node, write) && (testing || write.start >= acquisition.node.end)
-				);
-			return testing || write.start >= acquisition.node.end;
+			if (!origin || replay) return true;
+			if (!helper && repeat.prior)
+				return contains(repeat.target.node, write) && (testing || write.start >= origin.end);
+			return testing || write.start >= origin.end;
 		}
 		const returns = repeat ? [] : null;
 		function canSkip(operation, path) {
@@ -1537,14 +1565,13 @@ export function createStrongEffectPolicy({
 		}
 		function branch(test, yes, no, path) {
 			if (replay) {
-				if (contains(yes, acquisition.node) && uniqueArm(test, true, repeat)) return walk(no, path);
-				if (contains(no, acquisition.node) && uniqueArm(test, false, repeat))
-					return walk(yes, path);
+				if (contains(yes, origin) && uniqueArm(test, true, repeat)) return walk(no, path);
+				if (contains(no, origin) && uniqueArm(test, false, repeat)) return walk(yes, path);
 			}
 			const indexed = repeat?.counter ? counterCondition(test, repeat.counter, replay) : UNKNOWN;
 			if (repeat && !replay) {
-				if (contains(yes, acquisition.node)) return indexed === false ? undefined : walk(yes, path);
-				if (contains(no, acquisition.node)) return indexed === true ? undefined : walk(no, path);
+				if (contains(yes, origin)) return indexed === false ? undefined : walk(yes, path);
+				if (contains(no, origin)) return indexed === true ? undefined : walk(no, path);
 			}
 			const value = indexed === UNKNOWN ? liveCondition(test, acquisition) : indexed;
 			if (value !== UNKNOWN) return walk(value ? yes : no, path);
@@ -1583,7 +1610,12 @@ export function createStrongEffectPolicy({
 				}
 			}
 			// A previous handle's release cannot dispose of this acquisition.
-			if (cleanup === resources.setup && !testing && !replay && node.end <= acquisition.node.start)
+			if (
+				(cleanup === resources.setup || helper) &&
+				!testing &&
+				!replay &&
+				node.end <= origin?.start
+			)
 				return path;
 			if (Array.isArray(node)) {
 				for (const child of node) {
@@ -1597,8 +1629,7 @@ export function createStrongEffectPolicy({
 					return walk(node.body, path);
 				case 'TryStatement': {
 					if (!repeat) break;
-					if (!replay && contains(node.finalizer, acquisition.node))
-						return walk(node.finalizer, path);
+					if (!replay && contains(node.finalizer, origin)) return walk(node.finalizer, path);
 					const exits = new Map();
 					if (node.finalizer) {
 						exits.set(returns, returns.length);
@@ -1608,10 +1639,10 @@ export function createStrongEffectPolicy({
 							exits.set(target.continues, target.continues.length);
 						}
 					}
-					const inCatch = !replay && contains(node.handler, acquisition.node);
+					const inCatch = !replay && contains(node.handler, origin);
 					const normal = inCatch ? undefined : walk(node.block, path);
 					const caught =
-						node.handler && (replay || !contains(node.block, acquisition.node))
+						node.handler && (replay || !contains(node.block, origin))
 							? walk(node.handler.body, path)
 							: undefined;
 					const next = normal === undefined ? caught : caught === undefined ? normal : path;
@@ -1640,7 +1671,7 @@ export function createStrongEffectPolicy({
 				case 'DoWhileStatement': {
 					// For immediate disposal, follow the iteration that acquired
 					// the resource. A continue skips the rest of that iteration.
-					if (cleanup !== resources.setup) break;
+					if (cleanup !== resources.setup && !helper) break;
 					const prior = repeat?.prior && repeat.target.node === node;
 					if (prior) {
 						// The iterable is evaluated before the first head assignment.
@@ -1658,8 +1689,13 @@ export function createStrongEffectPolicy({
 							return undefined;
 						}
 					}
-					const inside = prior || contains(node.body, acquisition.node);
-					if (!inside && !loop && !(repeat?.prior && contains(node.body, repeat.target.node)))
+					const inside = prior || contains(node.body, origin);
+					if (
+						!inside &&
+						!loop &&
+						!helper &&
+						!(repeat?.prior && contains(node.body, repeat.target.node))
+					)
 						break;
 					const outer = breaks;
 					const runs = inside || firstIteration(node).runs;
@@ -1812,7 +1848,7 @@ export function createStrongEffectPolicy({
 						repeat &&
 						(node.operator === '||=' || node.operator === '??=') &&
 						keyOf(node.left) === acquisition.handle &&
-						!contains(node.right, acquisition.node)
+						!contains(node.right, origin)
 					)
 						return path;
 					path = walk(node.right, walk(node.left, path));
@@ -1856,25 +1892,24 @@ export function createStrongEffectPolicy({
 						: branch(node.left, null, node.right, path);
 				}
 				case 'CallExpression': {
-					path = walk(node.callee, path);
-					if (canSkip(node, path)) return path;
-					path = walk(node.arguments, path);
-					if (path === undefined) return path;
+					// A release in an argument precedes an acquisition inside
+					// the callee, but can release the old value on re-entry.
+					const inside = repeat && !replay && node === origin && node !== acquisition.node;
+					if (!inside) {
+						path = walk(node.callee, path);
+						if (canSkip(node, path)) return path;
+						path = walk(node.arguments, path);
+						if (path === undefined) return path;
+					}
 					if (repeat && retainsHandle(node)) return undefined;
 					const child = cleanup.calls?.get(node);
-					if (child)
-						return covers(
-							acquisition,
-							child,
-							record,
-							resources,
-							path,
-							node,
-							budget,
-							afterAcquisition(node) ? repeat : undefined,
-						)
+					if (child) {
+						const active = afterAcquisition(node) || contains(node, origin) ? repeat : undefined;
+						const source = inside ? acquisitionSite(acquisition, node) : active ? null : undefined;
+						return covers(acquisition, child, record, resources, path, node, budget, active, source)
 							? undefined
 							: path;
+					}
 					break;
 				}
 			}
@@ -2149,7 +2184,10 @@ export function createStrongEffectPolicy({
 	function trackResource(record, acquisition) {
 		if (flow.unreachableEntry) return;
 		const index = record.acquisitions.push(acquisition);
-		if (acquisition.handle) acquisition.guards = guards;
+		if (acquisition.handle) {
+			acquisition.guards = guards;
+			acquisition.frames = frames;
+		}
 		if (flow.resources === null) return;
 		const resource = { acquisition, index, previous: flow.resources, guards };
 		if (optionalChainCanSkip(acquisition.node)) {
@@ -2917,9 +2955,9 @@ export function createStrongEffectPolicy({
 			return selected;
 		},
 		statementGuard,
-		enterCall(fn, args) {
+		enterCall(fn, call) {
 			const saved = frames;
-			frames = { parameters: parametersOf(fn), args, next: frames };
+			frames = { parameters: parametersOf(fn), args: call.arguments, call, next: frames };
 			return saved;
 		},
 		exitCall(saved) {
