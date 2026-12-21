@@ -2314,10 +2314,8 @@ export function createStore(
 		if (entry.baseSeq !== entry.attempt) return false;
 		// A matching reply confirms the frame, but an earlier event may
 		// still be validating on another stream.
-		if (fallback?.seq !== entry.attempt) {
-			order.fallbackFrame = undefined;
-			order.lastEdit = undefined;
-		}
+		if (fallback?.seq !== entry.attempt) order.fallbackFrame = undefined;
+		order.lastEdit = undefined;
 		entry.failedRefresh = null;
 		if (
 			fallback?.seq !== entry.attempt ||

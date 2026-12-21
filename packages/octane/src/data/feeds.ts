@@ -405,8 +405,8 @@ function applyChanges(
 			if (entry) {
 				const older = overtaken(entry);
 				const pending = pendingRefresh(entry);
-				// Only a whole replacement can undo edits to unrelated records.
-				// Recheck a fresh value rather than discard those other updates.
+				// Don't replace a saved fallback after a later edit to it.
+				// Only a complete frame supersedes another live replacement.
 				const order = pending?.order ?? entry.failedRefresh ?? entry.refresh;
 				if (earlier(order?.lastEdit)) {
 					if (!older && !entry.stale && !entry.inflight) reload.add(entry);
@@ -552,7 +552,7 @@ function applyChanges(
 		const edited = rewrite(base, replace);
 		// An earlier whole value must not undo an edit to the saved one,
 		// even if the failed request already adopted it.
-		const order = pending?.order ?? entry.failedRefresh ?? entry.refresh;
+		const order = pending?.order ?? entry.failedRefresh;
 		if (order?.fallbackFrame && receivedAt !== Infinity && !earlier(order.lastEdit))
 			order.lastEdit = fallbackFrame();
 		if (pending) {
