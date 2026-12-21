@@ -711,8 +711,10 @@ dependency that shows every edit at once is not built in.
   account key. Its `generation` changes even when the same account signs in
   again. Compare generations only within one fence. An in-process
   `createDataHandler` transport passes it to handlers as `call[accountGrant]`.
-  Import the `accountGrant` symbol from `octane/data/server`. Without an
-  explicit grant, `call[accountGrant]` is `undefined`. The app's own
+  Import `accountGrant` from `octane/data` when the handler lives in a
+  `*.data.ts` module alongside its contract. A separate handler module can
+  also import the same symbol from `octane/data/server`. Without an explicit
+  grant, `call[accountGrant]` is `undefined`. The app's own
   `call.accountGrant` property is independent of this symbol.
   Octane never puts the grant in request data, cache keys or journals, or
   sends it to a remote server.

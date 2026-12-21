@@ -5,7 +5,15 @@
  */
 import * as devalue from 'devalue';
 import { describe, expect, it } from 'vitest';
-import { DataError, entity, feed, read, write, type DataRequest } from '../src/data/index.js';
+import {
+	accountGrant,
+	DataError,
+	entity,
+	feed,
+	read,
+	write,
+	type DataRequest,
+} from '../src/data/index.js';
 import {
 	createDataHandler,
 	type DataCall,
@@ -227,6 +235,20 @@ describe('contracts declared with the function that serves them', () => {
 			output: schema<number>((value) => typeof value === 'number'),
 		}),
 	};
+
+	it('lets an inline handler read the verified sign-in with the contract import', async () => {
+		const generation = read(
+			{ name: 'generation', output: schema<number>((value) => typeof value === 'number') },
+			(_, call) => call[accountGrant]?.generation ?? 0,
+		);
+		const server = createDataHandler({}, (_, defineHandler) => defineHandler({ generation }));
+		const transport = server.transport(new Request('https://app.test/data'));
+		const request = { kind: 'read', name: generation.name, input: undefined } as const;
+		const signal = new AbortController().signal;
+		const grant = { account: 'ada', generation: 2 };
+		expect(await transport(request, signal, undefined, grant)).toEqual({ ok: true, value: 2 });
+		expect(await transport(request, signal)).toEqual({ ok: true, value: 0 });
+	});
 
 	it('serves each by its own function, validating input and output on the server', async () => {
 		const server = createDataHandler({ context }, (_, defineHandler) =>
