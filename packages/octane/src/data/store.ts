@@ -2313,9 +2313,9 @@ export function createStore(
 			idle(entry);
 		}
 		fly(entry, done);
-		// A subscriber can leave or invalidate again from the notification.
+		// Invalidation notifies after handing waiting callers to the replacement.
 		const result = mode === 'replace-prefetch' ? pin(entry, done) : done;
-		touch(entry);
+		if (mode === 'subscribe') touch(entry);
 		if (startup) {
 			const restored = () => {
 				if (!current() || entries.get(entry.key) !== entry) return;
@@ -2418,25 +2418,24 @@ export function createStore(
 		// Marking an unread entry would persist a deletion. Tag invalidation
 		// independently records staleness while its restore is outstanding.
 		if (!needsStorage(entry) && typeof entry.storage !== 'object') persisted?.mark(entry.key);
-		let next: Promise<void> | undefined;
-		if (refresh) {
-			// The prior transport might never acknowledge the abort.
-			next = load(entry, 'refresh', after, previous);
-			previous?.replace(next);
-		} else if (waiting) {
-			next = load(entry, 'replace-prefetch', after);
-		} else if (hasDemand(entry)) {
-			void load(entry, 'subscribe', after);
-		} else {
+		try {
+			if (refresh || waiting) {
+				// A subscriber can throw or invalidate again. Transfer the wait before notifying.
+				const next = load(entry, refresh ? 'refresh' : 'replace-prefetch', after, previous);
+				previous?.replace(next);
+				waiting?.replace(next);
+				touch(entry);
+				return next;
+			}
+			if (hasDemand(entry)) return void load(entry, 'subscribe', after);
 			// A paused reader can take a peer's reload started before this tab heard the change.
 			entry.reloadAfter = Number.isFinite(after) ? after : undefined;
 			restoreCached(entry);
 			touch(entry);
 			idle(entry);
+		} finally {
+			abort?.abort();
 		}
-		if (next) waiting?.replace(next);
-		abort?.abort();
-		return next;
 	}
 
 	function invalidate(

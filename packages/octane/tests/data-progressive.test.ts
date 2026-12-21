@@ -307,6 +307,32 @@ describe('octane/data previews', () => {
 		expect(titles(found)).toEqual(['Fern Atlas', 'Tree Ferns']);
 	});
 
+	it.each(['prefetch', 'refresh'])(
+		'keeps %s waiting for the replacement when a subscriber throws as the preview clears',
+		async (method) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(search, input);
+			const pending = method === 'prefetch' ? store.prefetch(search, input) : found.refresh();
+			const result = pending.then(() => titles(found));
+			const notify = vi.fn();
+			const stop = found.subscribe(notify);
+			const first = await server.call(0);
+			first.preview(shelf(['Preview']));
+			notify.mockImplementationOnce(() => {
+				throw new Error('subscriber');
+			});
+
+			expect(() => store.invalidate(['catalog'])).toThrow('subscriber');
+			expect(first.signal.aborted).toBe(true);
+			(await server.call(1)).finish(shelf(['Fern Atlas']));
+			expect(await result).toEqual(['Fern Atlas']);
+			stop();
+			await store.dispose();
+		},
+	);
+
 	it('gives a view no way to preview, since its rows need the bounds of its reply', async () => {
 		const server = catalog();
 		const store = createDataStore({ transport: server.transport });
