@@ -312,9 +312,11 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
-	it('orders queued authors when a hidden message refresh read a different key', async () => {
+	it.each(['during', 'after', 'replacement'])('orders queued authors (%s)', async (when) => {
 		const server = chatServer();
 		const held = holdOneReply(server.transport);
+		const roster = read({ name: 'users.list', output: User.list });
+		if (when !== 'during') server.users.set('u9', { id: 'u9', name: 'Initial' });
 		let deliver!: (value: UserRow) => void;
 		const store = createDataStore({
 			transport: (request, signal) =>
@@ -345,12 +347,14 @@ describe('octane/data views with relations', () => {
 			changes(value) {
 				if (value.name === 'First') installed.resolve();
 				else applied.resolve();
+				if (when === 'replacement') return { read: roster, input: undefined, value: [value] };
 				return { put: User, value };
 			},
 		});
 		const list = store.read(inbox, { limit: 5 });
 		const users = store.read({ ...people, keep: Infinity });
-		await users.refresh();
+		const plain = when === 'replacement' ? store.read(roster, undefined) : undefined;
+		if (when === 'during') await users.refresh();
 		await list.refresh();
 		const stop = listen(store, updates).subscribe(() => {});
 		try {
@@ -362,20 +366,24 @@ describe('octane/data views with relations', () => {
 			held.hold();
 			const pending = list.refresh();
 			await held.answered;
-			first.resolve();
 			const name = () => users.getSnapshot().value?.find((user) => user.id === 'u9')?.name;
-			await installed.promise;
-			expect(name()).toBe('First');
+			if (when === 'during') {
+				first.resolve();
+				await installed.promise;
+				expect(name()).toBe('First');
+			}
 			held.release();
 			await pending;
 			receive(store, [
 				{ put: Message, value: { id: 'm4', authorId: 'u9', text: 'Text 4', sent: 4 } },
 			]);
+			first.resolve();
 			second.resolve();
 			await applied.promise;
 			server.release();
 			await expect(denied).rejects.toMatchObject({ code: 'refused' });
-			expect(name()).toBe('Second');
+			if (when === 'during') expect(name()).toBe('Second');
+			if (plain) expect(plain.getSnapshot().value?.[0]?.name).toBe('Second');
 			expect(authors(list)?.[4]).toBe('Second');
 		} finally {
 			held.release();

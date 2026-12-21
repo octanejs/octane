@@ -296,7 +296,7 @@ export interface StoreInternals {
 		value: unknown,
 		newer: (entry: Entry) => boolean,
 		receivedAt: number,
-	): boolean | 'delayed' | 'superseded';
+	): boolean | 'superseded';
 	/** Apply a record or removal to the views. False means a newer copy supersedes the edit. */
 	record(
 		entity: Entity<any>,
@@ -1049,6 +1049,15 @@ export function createStore(
 		return joined;
 	}
 
+	/** A refresh that read another key cannot order queued updates to this record. */
+	function precedesFrame(record: StoredRecord, entry: Entry, receivedAt?: number): boolean {
+		const prior = typeof record.origin === 'function' ? record.origin.receivedAt : undefined;
+		return (
+			record.seq <= entry.baseSeq ||
+			(prior !== undefined && receivedAt !== undefined && prior < receivedAt)
+		);
+	}
+
 	/** An empty join hides older copies only in this window. Later edits still reach it. */
 	function relatedRecord(entry: Entry, entity: Entity<any>, id: string): unknown {
 		const record = records.get(entity.name)?.get(id);
@@ -1795,7 +1804,7 @@ export function createStore(
 						if (asked === undefined) {
 							// The hidden row changed keys. Keep the later edit and recheck
 							// that relation once the pending write settles.
-							if (held.seq <= hidden.baseSeq) continue;
+							if (precedesFrame(held, hidden, frame.receivedAt)) continue;
 							if (!sameWireValue(held.value, record)) span.omitted = true;
 						}
 						if (relatedRecord(hidden, entity, id) !== undefined) {
@@ -3384,21 +3393,15 @@ export function createStore(
 			let delayed = false;
 			for (const entry of selectors(key, recovering)) {
 				if (!newer(entry)) continue;
-				if (held && !entry.span!.asked.has(key)) {
-					// This refresh read a different key. A queued put can arrive
-					// before the refresh and only finish validating during it.
-					const prior = typeof held.origin === 'function' ? held.origin.receivedAt : undefined;
-					if (held.seq <= entry.baseSeq || (prior !== undefined && prior < receivedAt)) continue;
-				}
+				if (held && !entry.span!.asked.has(key) && precedesFrame(held, entry, receivedAt)) continue;
 				if (relatedRecord(entry, entity, id) !== undefined) return 'superseded';
 				delayed = true;
 			}
-			if (held || joining.has(key)) return delayed ? 'delayed' : true;
+			if (held || joining.has(key)) return true;
 			if (value !== null) {
 				// A record above a lower window moves every row in it.
 				for (const entry of viewEntries(entity.name))
-					if (inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value)))
-						return delayed ? 'delayed' : true;
+					if (inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value))) return true;
 			}
 			if (delayed || !recovering.has(key)) return false;
 			// A rollback-only join must not revive a later deletion. Compare

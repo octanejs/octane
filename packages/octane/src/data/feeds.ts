@@ -517,9 +517,8 @@ function applyChanges(
 		const needed = viewed(entity, id, value, newerJoin, receivedAt);
 		if (needed === 'superseded') continue;
 		if (needed) {
-			// A refresh can return an empty join before or after the frame validates.
-			if ((inflight.size || needed === 'delayed') && receivedAt !== Infinity)
-				arrival ??= frameOrder(receivedAt, frame, true);
+			// Queued frames can both finish validation after a refresh.
+			if (receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame, true);
 			// Editing another holder would publish the rejected record back into the table.
 			if (!record(entity, id, value, reload, newer, receivedAt, arrival ?? currentFrame)) continue;
 		}
