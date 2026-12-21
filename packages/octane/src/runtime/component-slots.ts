@@ -163,11 +163,13 @@ import {
 } from './branches.js';
 import { hostElementBody, hostStringTagBody, journalRootChildShape } from './deopt.js';
 import { forEachSubtreeChild } from './activity.js';
+import { queuedStyleScope } from './host-props.js';
 import { type ForSlot, removeRange } from './lists.js';
 import {
 	BAG_QUEUED,
 	BAG_SIZE,
 	commitQueuedBag,
+	JOURNAL_BAG,
 	JOURNAL_INPUTS,
 	JOURNAL_RENDER,
 	JOURNAL_PROP,
@@ -2155,14 +2157,21 @@ function plainMemoRow(block: Block): boolean {
 export function saveInterruptedRows(tx: RootRenderTransaction): void {
 	const log = tx.log;
 	if (log === null || tx.batches?.length !== 1 || tx.created !== null || tx.hasDeletions) return;
-	// Separate writes (e.g. split styles) and journaled cache mutations
-	// can't be reproduced from binding cells. Leave the whole attempt alone.
+	// Binding cells omit separate style writes. Exclude their owning rows
+	// and allow only snapshots of those rows' own binding caches.
+	let styled: Set<Block> | undefined;
 	for (let i = 0; i < tx.ops.length; i += 2) {
-		if (tx.ops[i] !== commitQueuedBag) return;
+		const op = tx.ops[i];
+		if (op === commitQueuedBag) continue;
+		const scope = queuedStyleScope(op, tx.ops[i + 1]);
+		if (!scope || scope !== scope.block || !scope.block.parentBlock?.forSlot) return;
+		(styled ??= new Set()).add(scope.block);
 	}
 	for (let i = 0; i < log.length; i += 4) {
 		const tag = log[i];
 		if (tag === JOURNAL_RENDER || tag === JOURNAL_INPUTS) continue;
+		if (tag === JOURNAL_BAG && styled?.has(log[i + 3]) && log[i + 1] === log[i + 3].slots[0])
+			continue;
 		if (tag !== JOURNAL_PROP) return;
 		// Row props and parent list / compiler memo metadata.
 		const key = log[i + 2];
@@ -2173,6 +2182,10 @@ export function saveInterruptedRows(tx: RootRenderTransaction): void {
 	for (let i = 0; i < log.length; i += 4) {
 		if (log[i] !== JOURNAL_PROP || log[i + 2] !== 'props') continue;
 		const block = log[i + 1] as Block;
+		if (styled?.has(block)) {
+			rows?.delete(block);
+			continue;
+		}
 		if (
 			!plainMemoRow(block) ||
 			(block.body as any).__memo !== true ||
