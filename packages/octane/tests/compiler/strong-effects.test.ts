@@ -2898,6 +2898,7 @@ export function useTicker(tick, enabled, other) {
 		`for (const item of props.items) { try { ${start} id = null; } finally { ${stop} } }`,
 		`for (const item of props.items) { try { tick(); } catch { ${start} } }`,
 		`for (const item of props.items) { try { ${start} continue; } finally { if (enabled) ${stop} } }`,
+		`for (const item of props.items) { try { ${start} return () => ${stop} } finally { id = null; } }`,
 		`id = 1; for (const item of props.items) { id &&= setInterval(tick, 1); }`,
 		`for (const item of props.items) { if (item) { id &&= 0; break; } ${stop} ${start} }`,
 		`for (const item of props.items) { id ??= clearInterval(id); ${start} }`,
@@ -2932,6 +2933,7 @@ export function useTicker(tick, enabled, other) {
 		`id = 1; for (const item of props.items) { ${stop} id &&= setInterval(tick, 1); }`,
 		`for (id of props.items) { ${start} ${stop} }`,
 		`for (const item of props.items) { try { ${start} continue; } finally { ${stop} } }`,
+		`for (const item of props.items) { try { ${start} return () => ${stop} } finally { ${stop} id = null; } }`,
 		`outer: for (const item of props.items) { for (const x of [1]) { try { ${start} continue outer; } finally { ${stop} } } }`,
 		`for (const item of props.items) { try { ${stop} ${start} } catch {} }`,
 		`for (const item of props.items) { ${start} ${stop} id = null; }`,
@@ -2944,10 +2946,22 @@ export function useTicker(tick, enabled, other) {
 		`for (const item of props.items) { id = id || setInterval(tick, 1); }`,
 		`while (!id) { ${start} }`,
 		`let started = false; for (const item of props.items) { if (started) continue; ${start} started = true; }`,
+		`let started = false; for (const item of props.items) { if (started) continue; ${start} started = true; } started = false;`,
 		`outer: for (const item of props.items) { switch (mode) { case 1: ${start} break outer; } }`,
 		`for (const item of props.items) { if (enabled) ${stop} ${start} if (!enabled) ${stop} }`,
 	])('allows a single acquisition or a release between iterations: %s', (loop) => {
 		accepts(loopTicker(loop, `return () => { ${stop} };`));
+	});
+
+	it('keeps a one-time acquisition flag when only returned cleanup resets it', () => {
+		accepts(
+			loopTicker(
+				`let started = false; for (const item of props.items) {
+      if (started) continue; ${start} started = true;
+    }`,
+				`return () => { ${stop} started = false; };`,
+			),
+		);
 	});
 
 	it('recognizes a var declaration that replaces the same handle each time', () => {

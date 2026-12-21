@@ -460,7 +460,7 @@ function hasFullCompilerHookBoundary(call, importedName) {
 }
 
 // `writes`, when given, records where each binding is last assigned (the end
-// of `site`), whether there are multiple writes, and whether any is deferred.
+// of `site`), individual sites for repeated writes and whether any is deferred.
 function markReassignedPattern(pattern, scope, writes = null, site = null) {
 	const value = unwrapValue(pattern);
 	if (!value) return;
@@ -499,7 +499,7 @@ function recordWrite(writes, binding, end, deferred) {
 	const previous = writes.get(binding);
 	if (previous === undefined) writes.set(binding, { end, deferred });
 	else {
-		previous.multiple = true;
+		(previous.sites ??= [previous.end]).push(end);
 		if (end > previous.end) previous.end = end;
 		if (deferred) previous.deferred = true;
 	}

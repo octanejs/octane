@@ -722,7 +722,7 @@ export function createStrongEffectPolicy({
 		const binding = bindingOf(step.argument);
 		if (!binding || (node.update && bindingOf(test.left) !== binding)) return null;
 		const write = analysis.writes.get(binding);
-		if (write?.end !== step.end || write.deferred || write.multiple) return null;
+		if (write?.end !== step.end || write.deferred || write.sites) return null;
 		const start = staticValue(declarator(binding)?.decl.init, 0, true);
 		const bound = staticValue(test.right, 0, true);
 		if (!Number.isSafeInteger(start)) return null;
@@ -1475,6 +1475,7 @@ export function createStrongEffectPolicy({
 		let testing = false;
 		let replay = false;
 		let overwritten = false;
+		const returns = repeat ? [] : null;
 		function canSkip(operation, path) {
 			return optionalChainCanSkip(operation, (target) => {
 				const node = unwrap(target);
@@ -1543,11 +1544,16 @@ export function createStrongEffectPolicy({
 					const assigned = bindingOf(unwrap(write.left));
 					const value = staticValue(write.right);
 					const writes = analysis.writes.get(assigned);
+					const scope = repeat.target.node;
+					// Writes after the loop, including in returned cleanup, cannot
+					// change the next iteration. Check inline helper writes too.
 					if (
 						typeof value === 'boolean' &&
-						writes?.end === write.end &&
-						!writes.multiple &&
-						!writes.deferred
+						contains(scope, write) &&
+						writes &&
+						writes.end !== Infinity &&
+						cleanup.flags.get(assigned)?.size === 1 &&
+						!writes.sites?.some((end) => end !== write.end && scope.start < end && end <= scope.end)
 					)
 						path = { token: { assigned, truthy: value }, next: path };
 				}
@@ -1571,6 +1577,7 @@ export function createStrongEffectPolicy({
 						return walk(node.finalizer, path);
 					const exits = new Map();
 					if (node.finalizer) {
+						exits.set(returns, returns.length);
 						if (breaks) exits.set(breaks, breaks.length);
 						for (let target = loop; target; target = target.outer) {
 							exits.set(target.breaks, target.breaks.length);
@@ -1790,7 +1797,11 @@ export function createStrongEffectPolicy({
 					}
 					break;
 				case 'ReturnStatement':
-					if (walk(node.argument, path) !== undefined) missedReturn = true;
+					path = walk(node.argument, path);
+					if (path !== undefined) {
+						missedReturn = true;
+						returns?.push(path);
+					}
 					return undefined;
 				case 'IfStatement':
 				case 'ConditionalExpression':
