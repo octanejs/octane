@@ -703,20 +703,27 @@ export function createStrongEffectPolicy({
 		return outer && inner && outer.start <= inner.start && inner.end <= outer.end;
 	}
 
-	function atMostOne(list) {
+	function atMostOne(list, byValue) {
 		list = unwrap(list);
-		if (list?.type === 'Literal' && typeof list.value === 'string') return list.value.length <= 1;
+		if (list?.type === 'Literal' && typeof list.value === 'string')
+			return (
+				list.value.length <= 1 ||
+				(byValue && list.value.length === 2 && list.value.codePointAt(0) > 0xffff)
+			);
 		if (list?.type === 'ConditionalExpression')
-			return atMostOne(list.consequent) && atMostOne(list.alternate);
+			return atMostOne(list.consequent, byValue) && atMostOne(list.alternate, byValue);
 		const entries = list?.elements ?? list?.properties;
 		return entries && entries.length <= 1 && entries[0]?.type !== 'SpreadElement';
 	}
 
 	// Only count a simple unit stride. Other tests may admit another iteration.
-	function loopCounter(node) {
-		const test = unwrap(node.test);
+	function loopCounter(node, test) {
 		if (test?.type !== 'BinaryExpression') return null;
-		const step = unwrap(node.update ?? test.left);
+		const step = unwrap(
+			node.update?.expressions?.find((expr) => expr.type === 'UpdateExpression') ??
+				node.update ??
+				test.left,
+		);
 		if (step?.type !== 'UpdateExpression') return null;
 		const delta = step.operator === '++' ? 1 : -1;
 		if (!(delta > 0 ? ['<', '<='] : ['>', '>=']).includes(test.operator)) return null;
@@ -830,11 +837,15 @@ export function createStrongEffectPolicy({
 		const list = unwrap(node.right);
 		if (list?.properties?.length === 0 || list?.value === '' || firstIteration(node).runs === false)
 			return;
-		const counter = loopCounter(node);
+		let test = unwrap(node.test);
+		while (test?.type === 'SequenceExpression') test = unwrap(test.expressions.at(-1));
+		const counter = loopCounter(node, test);
 		const distance = counter && (counter.last - counter.first) * counter.delta;
 		if (counter && distance < 0 && node.type !== 'DoWhileStatement') return;
 		const once =
-			atMostOne(node.right) || !staticValue(node.test, 0, true) || (counter && distance <= 0);
+			atMostOne(list, node.type === 'ForOfStatement') ||
+			!staticValue(test, 0, true) ||
+			(counter && distance <= 0);
 		const sameHead =
 			node.type === 'ForOfStatement' && list?.elements?.every((item) => keyOf(item) === head);
 		const writes =
@@ -850,7 +861,7 @@ export function createStrongEffectPolicy({
 				acquisition.overwritten ||
 				(prior
 					? record.callback?.kind !== 'callback' || (!replaces && !writes?.has(acquisition.handle))
-					: !contains(node.body, origin))
+					: !contains(node, origin))
 			)
 				continue;
 			const setup = scan(prior ? record.callback.node : node);
@@ -1639,10 +1650,11 @@ export function createStrongEffectPolicy({
 					// change the next iteration. Check inline helper writes too.
 					if (
 						typeof value === 'boolean' &&
-						contains(scope, write) &&
+						(helper || contains(scope, write)) &&
 						writes &&
 						writes.end !== Infinity &&
-						cleanup.flags.get(assigned)?.size === 1 &&
+						resources.setup.flags.get(assigned)?.size === 1 &&
+						(!helper || !writes.sites) &&
 						!writes.sites?.some((end) => end !== write.end && scope.start < end && end <= scope.end)
 					)
 						path = { token: { assigned, truthy: value }, next: path };
@@ -1728,7 +1740,8 @@ export function createStrongEffectPolicy({
 							return undefined;
 						}
 					}
-					const inside = prior || contains(node.body, origin);
+					const tail = !prior && repeat?.target.node === node && !contains(node.body, origin);
+					const inside = prior || tail || contains(node.body, origin);
 					if (
 						!inside &&
 						!loop &&
@@ -1741,14 +1754,17 @@ export function createStrongEffectPolicy({
 					if (runs === false) return path;
 					breaks = runs ? [] : [path];
 					loop = { labels, breaks, continues: [], outer: loop };
-					const normal = walk(node.body, path);
+					const normal = tail && !replay ? path : walk(node.body, path);
 					if (normal !== undefined) loop.continues.push(normal);
 					const next = loop.continues.length > 1 ? path : loop.continues[0];
-					testing = true;
-					const tested = walk(node.test, walk(node.update, next));
+					testing = !tail || replay;
+					const updated = walk(node.update, next);
+					if (node.update) testing = true;
+					const tested = walk(node.test, updated);
 					testing = false;
 					if (
 						repeat?.target.node === node &&
+						!replay &&
 						!prior &&
 						!repeat.once &&
 						tested !== undefined &&
@@ -1778,7 +1794,7 @@ export function createStrongEffectPolicy({
 						}
 						replay = true;
 						if (repeat.head) repeat.overwritten = true;
-						else walk(node.body, stable);
+						else walk(node, stable, labels);
 					}
 					if (tested !== undefined) breaks.push(tested);
 					const result = breaks.length > 1 ? path : breaks[0];
@@ -1939,7 +1955,9 @@ export function createStrongEffectPolicy({
 						const source = inside ? acquisitionSite(acquisition, node) : active ? null : undefined;
 						return covers(acquisition, child, record, resources, path, node, budget, active, source)
 							? undefined
-							: path;
+							: active
+								? active.next
+								: path;
 					}
 					break;
 				}
@@ -1981,10 +1999,12 @@ export function createStrongEffectPolicy({
 				else walk(repeat.target.node, entry, repeat.target.labels);
 				return !repeat.overwritten;
 			}
-			return (
-				walk(cleanup.body ?? cleanup.writeBody, entry) === undefined &&
-				(returns ? !returns.length : !missedReturn)
-			);
+			const normal = walk(cleanup.body ?? cleanup.writeBody, entry);
+			if (!helper) return normal === undefined && !missedReturn;
+			// A single surviving helper exit can establish a guard in its caller.
+			if (normal !== undefined) returns.push(normal);
+			repeat.next = returns.length > 1 ? entry : returns[0];
+			return repeat.next === undefined;
 		} finally {
 			cleanupSites = cleanupSites.next;
 			frames = enclosingFrames;
