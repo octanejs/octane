@@ -2888,6 +2888,17 @@ export function useTicker(tick, enabled, other) {
 		`for (let i = 0; i < 2; i++) { ${start} if (i === 1) ${stop} }`,
 		`for (const item of [1, 1]) { if (item === 1) ${start} }`,
 		`let i = 0; do { ${start} if (enabled) i = -1; } while (++i < 1);`,
+		`let i = 2; i = 0; while (i++ < 2) { ${start} }`,
+		`let i = 2; for (i = 0; i < 2; i++) { ${start} }`,
+		`let i = 0; do { ${start} if (enabled) i--; } while (++i < 1);`,
+		`let i = 0; do { ${start} if (enabled) i -= 1; } while (++i < 1);`,
+		`id = 1; for (const item of props.items) { id &&= setInterval(tick, 1); }`,
+		`for (const item of props.items) { if (item) { id &&= 0; break; } ${stop} ${start} }`,
+		`for (const item of props.items) { id ??= clearInterval(id); ${start} }`,
+		`for (id of props.items) { ${stop} ${start} }`,
+		`for (id in props.items) { ${stop} ${start} }`,
+		`${start} for (id of [1]) {}`,
+		`${start} for (const item of [1]) { for (id of [1]) {} }`,
 		`outer: for (const item of props.items) { for (const x of [1]) { ${start} continue outer; } }`,
 		`for (const item of props.items) { if (item) ${stop} ${start} if (!item) ${stop} }`,
 	])('reports an overwritten handle even when cleanup releases the last value: %s', (loop) => {
@@ -2911,6 +2922,14 @@ export function useTicker(tick, enabled, other) {
 		`for (let i = 0; i < 2; i++) { ${start} if (i < 1) ${stop} }`,
 		`for (let i = 0; i < props.count; i++) { if (i > 0) ${stop} ${start} }`,
 		`for (const item of [0, 1]) { if (item === 1) ${start} }`,
+		`let i = 2; i = 0; while (i++ < 2) { ${stop} ${start} }`,
+		`id = 1; for (const item of props.items) { ${stop} id &&= setInterval(tick, 1); }`,
+		`for (id of props.items) { ${start} ${stop} }`,
+		`${start} ${stop} for (id of [1]) {}`,
+		`${start} for (id of []) {}`,
+		`${start} for (id of [id]) {}`,
+		`${start} for (id in {}) {}`,
+		`if (enabled) ${start} for (id of enabled ? [] : [1]) {}`,
 		`for (const item of props.items) { id ??= setInterval(tick, 1); }`,
 		`for (const item of props.items) { id = id || setInterval(tick, 1); }`,
 		`while (!id) { ${start} }`,
@@ -2928,6 +2947,13 @@ export function useTicker(tick, enabled, other) {
 		).replace('let id;', '');
 		rejects(source, LEAK);
 		accepts(source.replace('props.items', '[1]'));
+		rejects(
+			loopTicker(`${start} for (var id of [1]) {}`, `return () => { ${stop} };`).replace(
+				'let id;',
+				'var id;',
+			),
+			LEAK,
+		);
 	});
 
 	it('distinguishes an invariant selector from successive loop items', () => {

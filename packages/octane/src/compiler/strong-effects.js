@@ -722,7 +722,7 @@ export function createStrongEffectPolicy({
 		const binding = bindingOf(step.argument);
 		if (!binding || (node.update && bindingOf(test.left) !== binding)) return null;
 		const write = analysis.writes.get(binding);
-		if (write?.deferred || write?.end > step.end || scan(node).flags.has(binding)) return null;
+		if (write?.end !== step.end || write.deferred || write.multiple) return null;
 		const start = staticValue(declarator(binding)?.decl.init, 0, true);
 		const bound = staticValue(test.right, 0, true);
 		if (!Number.isSafeInteger(start)) return null;
@@ -811,19 +811,35 @@ export function createStrongEffectPolicy({
 
 	function checkOverwrites(record, target) {
 		const { node } = target;
-		if (atMostOne(node.right) || !staticValue(node.test, 0, true)) return;
+		let head = keyOf(node.left);
+		if (node.left?.kind === 'var') {
+			const decl = node.left.declarations[0];
+			const scope = nodeScopes.get(decl);
+			const binding = scope && decl.id.type === 'Identifier' && lookup(scope, decl.id.name);
+			if (binding) head = `b${binding.id}`;
+		}
+		if (!head && target.first === record.acquisitions.length) return;
+		const list = unwrap(node.right);
+		if (head && (list?.properties?.length === 0 || list?.value === '')) return;
+		if (!staticValue(node.test, 0, true)) return;
+		const once = atMostOne(node.right);
 		const counter = loopCounter(node);
 		if (counter && (counter.last - counter.first) * counter.delta <= 0) return;
-		for (let i = target.first; i < record.acquisitions.length; i++) {
+		const replacesPrior =
+			head &&
+			record.callback?.kind === 'callback' &&
+			!(node.type === 'ForOfStatement' && list?.elements?.every((item) => keyOf(item) === head));
+		for (let i = replacesPrior ? 0 : target.first; i < record.acquisitions.length; i++) {
 			const acquisition = record.acquisitions[i];
+			const prior = i < target.first;
 			if (
 				!acquisition.handle ||
 				acquisition.kind === 'property' ||
 				acquisition.overwritten ||
-				!contains(node.body, acquisition.node)
+				(prior ? head !== acquisition.handle : once || !contains(node.body, acquisition.node))
 			)
 				continue;
-			const setup = scan(node);
+			const setup = scan(prior ? record.callback.node : node);
 			const resources = {
 				acquisition,
 				conditional: { acquisition },
@@ -835,6 +851,8 @@ export function createStrongEffectPolicy({
 				!covers(acquisition, setup, record, resources, acquisition.guards, node, undefined, {
 					target,
 					counter,
+					prior,
+					head,
 				})
 			)
 				acquisition.overwritten = true;
@@ -1552,9 +1570,21 @@ export function createStrongEffectPolicy({
 					// For immediate disposal, follow the iteration that acquired
 					// the resource. A continue skips the rest of that iteration.
 					if (cleanup !== resources.setup) break;
+					if (repeat?.prior && repeat.target.node === node) {
+						// The iterable is evaluated before the first head assignment.
+						const { runs, test, truthy } = firstIteration(node);
+						if (
+							runs !== false &&
+							(!test || !excludesResources(test, truthy, undefined, path, resources)) &&
+							walk(node.right, path) !== undefined
+						)
+							overwritten = true;
+						return undefined;
+					}
 					const inside =
 						node.body.start <= acquisition.node.start && acquisition.node.end <= node.body.end;
-					if (!inside && !loop) break;
+					if (!inside && !loop && !(repeat?.prior && contains(node.body, repeat.target.node)))
+						break;
 					const outer = breaks;
 					const runs = inside || firstIteration(node).runs;
 					if (runs === false) return path;
@@ -1587,7 +1617,8 @@ export function createStrongEffectPolicy({
 								stable = { token: g.token, next: stable };
 						}
 						replay = true;
-						walk(node.body, stable);
+						if (repeat.head === acquisition.handle) overwritten = true;
+						else walk(node.body, stable);
 					}
 					if (tested !== undefined) breaks.push(tested);
 					const result = breaks.length > 1 ? path : breaks[0];
@@ -1691,11 +1722,18 @@ export function createStrongEffectPolicy({
 				case 'BinaryExpression':
 					return walk(node.right, walk(node.left, path));
 				case 'AssignmentExpression':
+					if (
+						repeat &&
+						(node.operator === '||=' || node.operator === '??=') &&
+						keyOf(node.left) === acquisition.handle &&
+						!contains(node.right, acquisition.node)
+					)
+						return path;
 					path = walk(node.right, walk(node.left, path));
 					if (
 						replay &&
 						path !== undefined &&
-						node.operator === '=' &&
+						(node.operator === '=' || node.operator === '&&=') &&
 						keyOf(node.left) === acquisition.handle
 					) {
 						let value = unwrap(node.right);
@@ -1774,7 +1812,8 @@ export function createStrongEffectPolicy({
 		cleanupSites = { node: site, next: cleanupSites };
 		try {
 			if (repeat) {
-				walk(repeat.target.node, entry, repeat.target.labels);
+				if (repeat.prior) walk(record.callback.node.body, entry);
+				else walk(repeat.target.node, entry, repeat.target.labels);
 				return !overwritten;
 			}
 			return walk(cleanup.body, entry) === undefined && !missedReturn;
@@ -2269,7 +2308,10 @@ export function createStrongEffectPolicy({
 				for (const child of node) visit(child);
 				return;
 			}
-			if (node.type === 'AssignmentExpression' && ['=', '??=', '||='].includes(node.operator)) {
+			if (
+				node.type === 'AssignmentExpression' &&
+				['=', '??=', '||=', '&&='].includes(node.operator)
+			) {
 				const key = keyOf(node.left);
 				if (key !== null) own(node.right, key);
 			}

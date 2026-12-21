@@ -4979,7 +4979,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	// leaves the loop only when that test (or a for update) does not await.
 	function exitJumpTarget(target, flow, continuesExit = false) {
 		if (target === null) return flow;
-		if (target.node && currentEffect.acquisitions.length > target.first)
+		if (target.node && currentEffect.acquisitions.length)
 			effectPolicy.checkOverwrites(currentEffect, target);
 		jumpTargets = target.next;
 		const flows = continuesExit ? [...target.breaks, ...target.continues] : target.breaks;
