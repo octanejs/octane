@@ -459,7 +459,17 @@ function applyChanges(
 					error !== undefined &&
 					failedRefresh &&
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
-				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival ?? currentFrame);
+				rebase(
+					entry,
+					change.value,
+					false,
+					reload,
+					0,
+					undefined,
+					newer,
+					arrival ?? currentFrame,
+					receivedAt,
+				);
 				// A pushed frame can replace the request directly or finish
 				// validating after it. Keep its receipt in both cases.
 				const saved = entry.failedRefresh ?? pending?.order ?? entry.refresh;
@@ -484,7 +494,7 @@ function applyChanges(
 			// A refresh may still return an empty join after this frame enters the table.
 			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 			// Editing another holder would publish the rejected record back into the table.
-			if (!record(entity, id, value, reload, newer, arrival ?? currentFrame)) continue;
+			if (!record(entity, id, value, reload, newer, receivedAt, arrival ?? currentFrame)) continue;
 		}
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {
