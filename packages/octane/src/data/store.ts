@@ -1699,6 +1699,7 @@ export function createStore(
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
 		order?: number | ((entry: Entry) => boolean),
 		frame?: (entry: Entry) => boolean,
+		write?: Operation,
 	): boolean {
 		if (entry.localOrder?.seq !== startedSeq) entry.localOrder = undefined;
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
@@ -1718,6 +1719,7 @@ export function createStore(
 			const change = held?.change ?? removed.get(key);
 			const laterCopy =
 				(held && refreshing && held.seq > startedSeq) ||
+				(held && write && predatesValue(write, held.localOrder, held.origin)) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			if (!laterCopy && (!change || !predates(change, key))) {
 				let seq = startedSeq;
@@ -1797,7 +1799,10 @@ export function createStore(
 						retry = true;
 					continue;
 				}
-				if (record.change && predates(record.change, recordKey(of, id))) {
+				if (
+					(write && predatesValue(write, record.localOrder, record.origin)) ||
+					(record.change && predates(record.change, recordKey(of, id)))
+				) {
 					kept = true;
 					continue;
 				}
@@ -2661,6 +2666,8 @@ export function createStore(
 								undefined,
 								older,
 								newer,
+								undefined,
+								operation,
 							);
 							save(entry);
 							// A write whose own tags reach the read may have changed those records too.

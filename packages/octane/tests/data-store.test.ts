@@ -22,8 +22,10 @@ import {
 	isTodo,
 	removeTodo,
 	schema,
+	setAllDone,
 	setDone,
 	Todo,
+	todoPages,
 	todos,
 	type TodoItem,
 } from './_data-todos.js';
@@ -295,6 +297,38 @@ describe('octane/data store', () => {
 				expect(store.dehydrate()).not.toContain('Gone');
 			} finally {
 				held.release();
+				await store.dispose();
+			}
+		},
+	);
+
+	it.each(['changed', 'added'])(
+		'keeps a row %s since a bundled page was read, even after forgetting its newer list',
+		async (change) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			const page = store.read({ ...todoPages, fresh: Infinity }, undefined);
+			const stop = page.subscribe(() => {});
+			try {
+				await store.prefetch(todoPages, undefined);
+				const row = server.rows[0]!;
+				if (change === 'added') server.rows.pop();
+				held.hold();
+				const edit = store.write(setAllDone, { done: false });
+				await held.answered;
+				if (change === 'added') server.rows.push(row);
+				row.done = true;
+				await store.prefetch(todos, undefined);
+				await store.forget(todos, undefined);
+				expect(page.getSnapshot().value).toEqual(server.rows);
+				held.release();
+				await edit;
+				await settled();
+				expect(page.getSnapshot().value).toEqual(server.rows);
+			} finally {
+				held.release();
+				stop();
 				await store.dispose();
 			}
 		},
