@@ -293,6 +293,7 @@ export interface StoreInternals {
 		id: string,
 		value: unknown,
 		newer: (entry: Entry) => boolean,
+		receivedAt: number,
 	): boolean | 'delayed' | 'superseded';
 	/** Apply a record or removal to the views. False means a newer copy supersedes the edit. */
 	record(
@@ -301,6 +302,7 @@ export interface StoreInternals {
 		value: unknown,
 		reload: Set<Entry>,
 		overtaken: NewerCopy,
+		receivedAt: number,
 		frame?: FrameOrderCheck,
 	): boolean;
 	/**
@@ -908,7 +910,7 @@ export function createStore(
 	 * Records removed lately, by `name\nid`. Their shared records are gone, so this is what
 	 * keeps a view from showing one again from a value read before its removal.
 	 */
-	const removed = new Map<string, Change>();
+	const removed = new Map<string, Change & { receivedAt: number }>();
 	/** The entries holding a view's span, by entity name. */
 	const views = new Map<string, Set<Entry>>();
 	/**
@@ -1333,11 +1335,20 @@ export function createStore(
 	}
 
 	/** Delete a record a confirmed write removed; views that counted it above their span reload. */
-	function deleteRecord(entity: Entity<any>, id: string, reload: Set<Entry>): void {
+	function deleteRecord(
+		entity: Entity<any>,
+		id: string,
+		reload: Set<Entry>,
+		receivedAt = sequence,
+	): void {
 		const key = recordKey(entity, id);
 		// Set anew, so one removed again is the last to be forgotten.
 		removed.delete(key);
-		removed.set(key, { seq: sequence, at: hostDateNow() });
+		removed.set(key, {
+			seq: sequence,
+			at: hostDateNow(),
+			receivedAt: Math.min(receivedAt, sequence),
+		});
 		if (removed.size > REMOVALS) removed.delete(removed.keys().next().value!);
 		const old = records.get(entity.name)?.get(id);
 		if (!old) return;
@@ -3318,7 +3329,7 @@ export function createStore(
 		inflight,
 		holding: (entity, id) => [...selectors(recordKey(entity, id))],
 		selectionKeys,
-		viewed(entity, id, value, newer) {
+		viewed(entity, id, value, newer, receivedAt) {
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
 			// Even when another view needs the record, a displaced join can
@@ -3337,12 +3348,15 @@ export function createStore(
 					if (inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value)))
 						return delayed ? 'delayed' : true;
 			}
-			return !delayed && recovering.has(key);
+			if (delayed || !recovering.has(key)) return false;
+			// A rollback-only join must not revive a later deletion. Compare
+			// receipts, not validation order, so queued puts can follow removals.
+			return (removed.get(key)?.receivedAt ?? 0) <= receivedAt;
 		},
-		record(entity, id, value, reload, newer, frame) {
+		record(entity, id, value, reload, newer, receivedAt, frame) {
 			if (hasNewerCopy(entity, id, value, newer)) return false;
 			const seq = ++sequence;
-			if (value === null) deleteRecord(entity, id, reload);
+			if (value === null) deleteRecord(entity, id, reload, receivedAt);
 			else putRecord(entity, value, seq, null, reload, true, undefined, frame);
 			return true;
 		},

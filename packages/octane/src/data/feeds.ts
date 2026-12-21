@@ -506,14 +506,14 @@ function applyChanges(
 		const id = 'put' in change ? entity.id(change.value) : change.id;
 		names.add(entity.name);
 		const held = holding(entity, id);
-		const needed = viewed(entity, id, value, newerJoin);
+		const needed = viewed(entity, id, value, newerJoin, receivedAt);
 		if (needed === 'superseded') continue;
 		if (needed) {
 			// A refresh can return an empty join before or after the frame validates.
 			if ((inflight.size || needed === 'delayed') && receivedAt !== Infinity)
 				arrival ??= frameOrder(receivedAt, frame, true);
 			// Editing another holder would publish the rejected record back into the table.
-			if (!record(entity, id, value, reload, newer, arrival)) continue;
+			if (!record(entity, id, value, reload, newer, receivedAt, arrival)) continue;
 		}
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {

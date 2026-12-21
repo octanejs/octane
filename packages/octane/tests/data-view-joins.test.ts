@@ -311,7 +311,16 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
-	const frames = ['put', 'missing', 'restored', 'replacement', 'reassigned', 'hidden', 'cached'];
+	const frames = [
+		'put',
+		'missing',
+		'restored',
+		'replacement',
+		'reassigned',
+		'hidden',
+		'cached',
+		'removed',
+	];
 	it.each(frames)('orders %s frames', async (action) => {
 		const server = chatServer();
 		const reassigned = action === 'reassigned';
@@ -352,17 +361,33 @@ describe('octane/data views with relations', () => {
 		if (action === 'restored')
 			receive(store, [{ read: roster, input: undefined, value: [{ id: 'u9', name: 'Initial' }] }]);
 		if (action === 'cached') await store.prefetch({ ...people, keep: Infinity }, undefined);
-		if (action === 'hidden') server.users.set('u9', { id: 'u9', name: 'First' });
+		if (action === 'hidden' || action === 'removed')
+			server.users.set('u9', { id: 'u9', name: 'First' });
 		const list = store.read(
 			reassigned ? { ...inbox, fresh: Infinity } : inbox,
 			action === 'put' ? undefined : { limit: 5 },
 		);
 		await list.refresh();
-		if (!reassigned && action !== 'put') await store.read(inbox, { limit: 6 }).refresh();
+		if (!reassigned && action !== 'put' && action !== 'removed')
+			await store.read(inbox, { limit: 6 }).refresh();
 		const unsubscribe = reassigned ? list.subscribe(() => {}) : undefined;
 		const stop = listen(store, updates).subscribe(() => {});
 		try {
 			await validating.promise;
+			if (action === 'removed') {
+				held.hold();
+				const denied = store.write(remove, { id: 'm4' });
+				await held.answered;
+				await store.write(removeUser, { id: 'u9' });
+				release.resolve();
+				await applied.promise;
+				held.release();
+				await expect(denied).rejects.toMatchObject({ code: 'refused' });
+				expect(authors(list)?.[4]).toBeUndefined();
+				receive(store, [{ put: User, value: { id: 'u9', name: 'Later' } }]);
+				expect(authors(list)?.[4]).toBe('Later');
+				return;
+			}
 			if (action !== 'put') {
 				const missing = action === 'missing' || action === 'hidden';
 				if (action === 'hidden') server.users.delete('u9');
