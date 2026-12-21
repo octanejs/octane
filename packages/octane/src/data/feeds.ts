@@ -479,9 +479,7 @@ function applyChanges(
 				if (entry.attempt !== attempt || pending?.order.start !== start) {
 					if (!entry.abort) continue;
 					pending = pendingRefresh(entry);
-					// A refresh can reuse a queued request whose attempt predates
-					// this frame. Its reply must still win over the shared rows.
-					if (pending) seq = Math.min(at, entry.attempt - 1);
+					if (pending) seq = at;
 				} else if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
 				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 				const { error, failedRefresh } = entry;

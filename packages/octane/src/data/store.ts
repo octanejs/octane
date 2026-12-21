@@ -1686,6 +1686,12 @@ export function createStore(
 		});
 	}
 
+	function baseSelection(entry: Entry): EntitySelection[] {
+		if (!entry.hasBase) return [];
+		const cached = entry.inflight ? priorSelection(entry, pendingRefresh(entry)) : undefined;
+		return cached ?? selections(entry.read, entry.base);
+	}
+
 	/**
 	 * `reload` collects views that a change to shared records left unable to place their rows.
 	 * `predates` says whether `value` was read before a change to the record `key` names, and so
@@ -1695,20 +1701,27 @@ export function createStore(
 	function adopt(
 		entry: Entry,
 		value: unknown,
-		startedSeq: number,
+		baseSeq: number,
 		age = 0,
 		reload?: Set<Entry>,
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
-		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
+		predates?: (change: Change, key: string) => boolean,
 		order?: number | NewerCopy,
 		frame?: (entry: Entry) => boolean,
 		before?: EntitySelection[],
 	): boolean {
+		const refresh = entry.refresh;
+		const refreshing = refresh && !refresh.finish && baseSeq === entry.attempt;
+		// A selector can reuse a queued refresh. Order its reply after the
+		// feed's shared rows without changing which attempt the reply settles.
+		const startedSeq =
+			refreshing && refresh.start > baseSeq && pendingRefresh(entry)?.before
+				? refresh.start
+				: baseSeq;
+		predates ??= ({ seq }) => startedSeq < seq;
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
-		const refresh = entry.refresh;
-		const refreshing = refresh && !refresh.finish && startedSeq === entry.attempt;
 		// A peer's announcement can arrive after a refresh even if its write started first.
 		const uncertain = ({ change }: StoredRecord) => refreshing && predatesRefresh(change, refresh);
 		let retry = false;
@@ -1751,8 +1764,7 @@ export function createStore(
 		};
 		if (!isView(entry.read)) {
 			// An edit or a reload usually selects the records the last value did.
-			if (entry.inflight) before ??= priorSelection(entry, pendingRefresh(entry));
-			before ??= entry.hasBase ? selections(entry.read, entry.base) : [];
+			before ??= baseSelection(entry);
 			if (!sameRecords(before, selected))
 				relist(entry, selectionKeys(before), selectionKeys(selected));
 		}
@@ -1839,7 +1851,7 @@ export function createStore(
 		entry.fetchedAt = hostDateNow() - age;
 		entry.requestedAt = undefined;
 		entry.peerSince = 0;
-		entry.baseSeq = startedSeq;
+		entry.baseSeq = baseSeq;
 		if (refresh && startedSeq >= entry.attempt) {
 			latestRefreshSeq = Math.max(latestRefreshSeq, refresh.start);
 			latestRefresh = Math.max(latestRefresh, refresh.requestedAt ?? refresh.publishedAt ?? 0);
@@ -2195,6 +2207,7 @@ export function createStore(
 					entry.preview = null;
 					const age = Math.max(0, hostDateNow() - Math.max(startedAt, requestedAt ?? 0));
 					let selected: EntitySelection[];
+					let before: EntitySelection[] | undefined;
 					try {
 						selected = selections(read, value);
 						if (!current()) return;
@@ -2215,6 +2228,10 @@ export function createStore(
 								return (entry.wanted = load(entry, false, Infinity));
 							return;
 						}
+						if (!isView(read)) {
+							before = baseSelection(entry);
+							if (!current()) return;
+						}
 					} catch (error) {
 						// No records changed. Finish the failed read before rejecting its callers.
 						if (current()) {
@@ -2234,6 +2251,8 @@ export function createStore(
 						selected,
 						undefined,
 						requestedAt,
+						undefined,
+						before,
 					);
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.

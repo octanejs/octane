@@ -247,9 +247,10 @@ describe('feeds', () => {
 		expect(list()).toEqual([]);
 	});
 
-	it.each([1, 2])(
-		'keeps a refresh live when selecting entities from value %i during a replacement throws',
-		async (refused) => {
+	it.each(['incoming', 'cached', 'cached through reply'])(
+		'keeps a refresh live when entity selection throws during replacement (%s)',
+		async (mode) => {
+			const refused = mode === 'incoming' ? 2 : 1;
 			let reject = false;
 			const count = read({
 				name: 'todos.count',
@@ -272,22 +273,27 @@ describe('feeds', () => {
 			const signal = await started.promise;
 			reject = true;
 			expect(() => receive(store, [{ read: count, value: 2 }])).toThrow('bad selection');
-			reject = false;
+			reject = mode === 'cached through reply';
 			expect(signal.aborted).toBe(false);
 			reply.resolve({ ok: true, value: 3 });
-			await pending;
+			if (reject) {
+				await expect(pending).rejects.toThrow('bad selection');
+				reject = false;
+				expect(handle.getSnapshot().refreshing).toBe(false);
+				await store.prefetch(count, undefined);
+			} else await pending;
 			expect(handle.getSnapshot()).toMatchObject({ value: 3, refreshing: false, stale: false });
 			await store.dispose();
 		},
 	);
 
-	it.each(['older put', 'queued refresh'])(
+	it.each(['older put', 'queued reply', 'queued failure'])(
 		'orders shared rows when selection starts a refresh (%s)',
 		async (mode) => {
 			const rows = (title: string) => [{ id: 'a', title, done: false }];
 			let pending: Promise<void> | undefined;
 			const list = read({
-				name: 'todos.list',
+				name: 'todos.feed',
 				output: todos.output,
 				entities(items) {
 					if (items[0]?.title === 'feed') pending ??= handle.refresh();
@@ -310,7 +316,7 @@ describe('feeds', () => {
 			const store = createDataStore({
 				async transport(request) {
 					if (request.name === todoPages.name) return { ok: true, value: rows('initial') };
-					if (++loads > 1) return { ok: false, code: 'offline' };
+					if (++loads > 1 || mode === 'queued failure') return { ok: false, code: 'offline' };
 					return mode === 'older put' ? reply.promise : { ok: true, value: rows('reply') };
 				},
 				listen: pubSubListener((_, deliver) => {
@@ -324,10 +330,15 @@ describe('feeds', () => {
 			const stop = listen(store, edits).subscribe(() => {});
 			const push = await ready.promise;
 			if (mode === 'older put') push(rows('older')[0]!);
-			else void handle.refresh();
+			else {
+				store.read(todos);
+				void handle.refresh();
+				receive(store, [{ read: todos, value: rows('older') }]);
+			}
 			receive(store, [{ read: list, value: rows('feed') }]);
+			expect(page.getSnapshot().value).toEqual(rows('feed'));
 			await pending;
-			const expected = rows(mode === 'older put' ? 'feed' : 'reply');
+			const expected = rows(mode === 'queued reply' ? 'reply' : 'feed');
 			expect(loads).toBe(1);
 			expect(handle.getSnapshot().value).toEqual(expected);
 			expect(page.getSnapshot().value).toEqual(expected);
