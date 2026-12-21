@@ -745,14 +745,19 @@ const suspended = new WeakSet<Promise<void>>();
 /** Prefetch callers can follow a replacement without asking the owner for a fresh request. */
 const prefetches = new WeakMap<
 	Promise<void>,
-	{ promise: Promise<void>; replace(next: Promise<void>): void }
+	{ promise: Promise<void>; replace(next?: Promise<void>): void }
 >();
+
+// Publications can replace one another before validation decides whether to retry storage.
+const interrupted = new WeakSet<Promise<void>>();
 
 /** @internal Refreshes always ask the owner for a new request. A replacement takes over the wait. */
 export const refreshes = new WeakMap<
 	AbortSignal | Promise<void>,
 	{
 		sent: boolean;
+		/** First-value readers can retry as soon as a publication finishes validating. */
+		validation: Promise<void> | undefined;
 		order: RefreshOrder;
 		confirmed: RefreshOrder | null;
 		fallback?:
@@ -788,27 +793,31 @@ function waitForRefresh(
 	previous?: ReturnType<typeof pendingRefresh>,
 	signal?: AbortSignal,
 ): Promise<void> {
-	return new Promise<void>((resolve, reject) => {
-		// A replacement inherits the last successful boundary and any frame
-		// waiting behind it. Only success may discard that frame.
-		const confirmed = previous ? previous.confirmed : entry.refresh;
-		if (signal)
-			entry.refresh = {
-				start: entry.attempt,
-				finish: 0,
-				id: Infinity,
-				recheck: !!(previous?.order.finish || previous?.order.recheck),
-				fallbackFrame: previous?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame,
-			};
-		refreshes.set(signal ?? work, {
-			order: entry.refresh!,
-			sent: !signal,
-			replace: resolve,
-			confirmed,
-			fallback: previous?.fallback,
-		});
+	let replace!: (next?: Promise<void>) => void;
+	const promise = new Promise<void>((resolve, reject) => {
+		replace = resolve;
 		work.then(resolve, reject);
 	});
+	// A replacement inherits the last successful boundary and any frame
+	// waiting behind it. Only success may discard that frame.
+	const confirmed = previous ? previous.confirmed : entry.refresh;
+	if (signal)
+		entry.refresh = {
+			start: entry.attempt,
+			finish: 0,
+			id: Infinity,
+			recheck: !!(previous?.order.finish || previous?.order.recheck),
+			fallbackFrame: previous?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame,
+		};
+	refreshes.set(signal ?? promise, {
+		order: entry.refresh!,
+		sent: !signal,
+		validation: signal ? undefined : work,
+		replace,
+		confirmed,
+		fallback: previous?.fallback,
+	});
+	return promise;
 }
 
 /**
@@ -2101,8 +2110,9 @@ export function createStore(
 		// A subscriber can replace the request as it starts.
 		const work = entry.inflight ?? started;
 		// A saved value can wake a suspended reader without waiting for a live replacement.
-		if (firstValue && typeof entry.storage === 'object') {
+		if (firstValue && (!entry.abort || typeof entry.storage === 'object')) {
 			entry.wanted = work;
+			if (typeof entry.storage !== 'object') return pendingRefresh(entry)?.validation ?? work;
 			const first = entry.startup?.pending ? entry.startup.promise : undefined;
 			suspended.add(first ?? entry.storage);
 			return first ?? work;
@@ -2110,12 +2120,18 @@ export function createStore(
 		return pin(entry, work);
 	}
 
+	function pendingPrefetch(entry: Entry) {
+		const work = entry.inflight ?? entry.startup?.promise;
+		return work && prefetches.get(work);
+	}
+
 	function pin(entry: Entry, work: Promise<void>): Promise<void> {
 		entry.wanted = work;
-		if (typeof entry.storage !== 'object' && (!entry.abort || pendingRefresh(entry))) return work;
+		if (typeof entry.storage !== 'object' && pendingRefresh(entry) && !interrupted.has(work))
+			return work;
 		const waiting = prefetches.get(work);
 		if (waiting) return waiting.promise;
-		let replace!: (next: Promise<void>) => void;
+		let replace!: (next?: Promise<void>) => void;
 		const promise = new Promise<void>((resolve, reject) => {
 			replace = resolve;
 			work.then(resolve, reject);
@@ -2416,8 +2432,7 @@ export function createStore(
 		through = 0,
 	): Promise<void> | undefined {
 		const previous = pendingRefresh(entry);
-		const work = entry.inflight ?? entry.startup?.promise;
-		const waiting = work && prefetches.get(work);
+		const waiting = pendingPrefetch(entry);
 		if (previous) refresh = true;
 		if (refresh) {
 			// A feed's shared reload is a valid replacement only if the owner already
@@ -2452,6 +2467,8 @@ export function createStore(
 		entry.stale = true;
 		entry.invalidatedAt = hostDateNow() + 1;
 		if (!refresh && restoringCache(entry)) return;
+		if ((refresh || waiting) && entry.inflight && interrupted.has(entry.inflight))
+			entry.storage = 'unchecked';
 		const abort = detach(entry, refresh);
 		// Marking an unread entry would persist a deletion. Tag invalidation
 		// independently records staleness while its restore is outstanding.
@@ -3185,6 +3202,10 @@ export function createStore(
 			}
 			const entry = entryFor(read, input);
 			const previous = pendingRefresh(entry);
+			const waiting = pendingPrefetch(entry);
+			const restoring =
+				!entry.hasBase &&
+				(typeof entry.storage === 'object' || (entry.inflight && interrupted.has(entry.inflight)));
 			const abort = detach(entry);
 			const { attempt } = entry;
 			// An invalidation can interrupt validation before the new value gets its date.
@@ -3216,8 +3237,8 @@ export function createStore(
 				);
 			function finish(): void {
 				if (!current()) return;
-				// A refused publication cannot satisfy a refresh it replaced.
-				if (refused && previous) return void invalidateEntry(entry);
+				// A refused publication cannot satisfy a waiting caller.
+				if (refused && (previous || pendingPrefetch(entry))) return void invalidateEntry(entry);
 				if (previous) finishOrder(entry);
 				fly(entry, null);
 				commitReached([entry]);
@@ -3228,11 +3249,16 @@ export function createStore(
 					idle(entry);
 				}
 			}
+			// Readers joining validation must follow a later replacement just like the refresh.
+			let flight = done;
 			if (previous) {
 				previous.order.publishedAt = frameTime();
-				previous.replace(waitForRefresh(entry, done, previous));
+				flight = waitForRefresh(entry, done, previous);
+				previous.replace(flight);
 			}
-			fly(entry, done);
+			if (restoring) interrupted.add(flight);
+			fly(entry, flight);
+			waiting?.replace(pin(entry, flight));
 			abort?.abort();
 			touch(entry);
 			return done.then(() => {
@@ -3342,6 +3368,7 @@ export function createStore(
 				entry.error = error;
 			} else {
 				const previous = pendingRefresh(entry);
+				const waiting = pendingPrefetch(entry);
 				const abort = detach(entry);
 				// As old as another tab's request, which only the clock orders here.
 				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
@@ -3360,6 +3387,7 @@ export function createStore(
 				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 				if (previous) finishOrder(entry, previous);
 				previous?.replace();
+				waiting?.replace();
 				abort?.abort();
 				idle(entry);
 			}

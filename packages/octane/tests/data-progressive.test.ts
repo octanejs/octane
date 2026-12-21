@@ -13,6 +13,7 @@ import {
 	memoryStorage,
 	pages,
 	read,
+	receive,
 	view,
 	write,
 	type DataReply,
@@ -443,6 +444,41 @@ describe('octane/data reads that cancel', () => {
 			expect(server.calls).toHaveLength(4);
 		},
 	);
+
+	it.each(['publish', 'receive'] as const)(
+		'finishes prefetch when %s supplies a full value before a cancelled request answers',
+		async (source) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(search, input);
+			const waiting = store.prefetch(search, input).then(() => titles(found));
+			const old = await server.call(0);
+			const value = shelf(['Fresh']);
+			if (source === 'publish') await store.publish(search, input, value);
+			else receive(store, [{ read: search, input, value }]);
+
+			expect(await waiting).toEqual(['Fresh']);
+			expect(server.calls).toHaveLength(1);
+			old.finish(shelf(['Old']));
+			await quiet();
+			expect(titles(found)).toEqual(['Fresh']);
+			await store.dispose();
+		},
+	);
+
+	it('reloads for a waiting prefetch when publication is refused', async () => {
+		const server = catalog(true);
+		const store = createDataStore({ transport: server.transport });
+		const input = { q: 'fern' };
+		const found = store.read(search, input);
+		const waiting = store.prefetch(search, input).then(() => titles(found));
+		await server.call(0);
+		await expect(store.publish(search, input, null)).rejects.toThrow();
+		(await server.call(1)).finish(shelf(['Fresh']));
+		expect(await waiting).toEqual(['Fresh']);
+		await store.dispose();
+	});
 
 	it('reports a replacement failure even if the cancelled request never answers', async () => {
 		const server = catalog(true);
