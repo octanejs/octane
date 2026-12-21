@@ -1699,7 +1699,11 @@ export function createStore(
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
-			const covered = newerWindow && hasNewerCopy(entity, id, record, newerWindow, false);
+			// putRecord already keeps a newer shared copy without comparing its wire value.
+			const covered =
+				newerWindow &&
+				(!held || held.seq <= startedSeq) &&
+				hasNewerCopy(entity, id, record, newerWindow, false);
 			const laterCopy =
 				covered ||
 				(held && refreshing && held.seq > startedSeq) ||
@@ -1725,7 +1729,7 @@ export function createStore(
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
 				// The older cached copy may not match the newer window's filter. Recheck it.
-				if (covered && held.seq <= startedSeq) omitted = true;
+				if (covered) omitted = true;
 				kept = true;
 				if (uncertain(held)) retry = true;
 				return held.value;
