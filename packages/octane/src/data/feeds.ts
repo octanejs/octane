@@ -370,6 +370,7 @@ function applyChanges(
 							selected: selections(entry.read, value),
 							seq: Math.min(receivedAt, entry.attempt - 1),
 							newer: frameOrder(receivedAt, frame),
+							feedAt: frame?.feedAt,
 						};
 					}
 					continue;
@@ -467,6 +468,7 @@ function applyChanges(
 				selected: selections(entry.read, edited),
 				seq: saved?.seq ?? entry.baseSeq,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame),
+				feedAt: saved ? saved.feedAt : entry.feedAt,
 			};
 			return;
 		}
