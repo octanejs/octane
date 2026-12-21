@@ -254,8 +254,6 @@ export interface DataStoreOptions {
 	readonly feeds?: ReadonlyArray<Feed<void, any>> | undefined;
 }
 
-type NewerCopy = (entry: Entry, entity?: Entity<any>, id?: string) => boolean;
-
 /**
  * @internal What `listen` and `receive` in feeds.ts need of a store. Only they
  * read it, so an app that uses no feed ships none of their code.
@@ -293,7 +291,7 @@ export interface StoreInternals {
 		id: string,
 		value: unknown,
 		reload: Set<Entry>,
-		overtaken: NewerCopy,
+		overtaken: (entry: Entry) => boolean,
 		frame?: (entry: Entry) => boolean,
 	): boolean;
 	/**
@@ -308,7 +306,7 @@ export interface StoreInternals {
 		reload: Set<Entry>,
 		age?: number,
 		requestedAt?: number,
-		newer?: NewerCopy,
+		newer?: (entry: Entry) => boolean,
 		frame?: (entry: Entry) => boolean,
 	): void;
 	/**
@@ -1099,14 +1097,14 @@ export function createStore(
 		entity: Entity<any>,
 		id: string,
 		value: unknown,
-		newer: NewerCopy,
+		newer: (entry: Entry) => boolean,
 		held = true,
 	) {
 		// A list can select rows without putting them in the shared table.
 		// Only a view covering the row can establish its absence.
 		if (held) {
 			const key = recordKey(entity, id);
-			for (const entry of selectors(key)) if (newer(entry, entity, id)) return true;
+			for (const entry of selectors(key)) if (newer(entry)) return true;
 			for (const entry of selectors(key, joining)) if (newer(entry)) return true;
 		}
 		for (const entry of viewEntries(entity.name)) {
@@ -1684,7 +1682,7 @@ export function createStore(
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
-		order?: number | NewerCopy,
+		order?: number | ((entry: Entry) => boolean),
 		frame?: (entry: Entry) => boolean,
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
@@ -1711,7 +1709,7 @@ export function createStore(
 				// Keep the row without projecting it over the list's confirmed copy.
 				if (!held && newer) {
 					for (const selector of selectors(key))
-						if (newer(selector, entity, id)) seq = Math.min(seq, selector.baseSeq);
+						if (newer(selector)) seq = Math.min(seq, selector.baseSeq);
 				}
 				putRecord(
 					entity,

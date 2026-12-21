@@ -2185,6 +2185,7 @@ describe('octane/data owner and replicas', () => {
 				['mixed', 'after success'],
 				['put', 'omitted success'],
 				['remove', 'omitted success'],
+				['remove', 'omitted after success'],
 				['edited put', 'updates after failure'],
 				['replica', 'failure'],
 				['edited rows', 'failure'],
@@ -2198,7 +2199,8 @@ describe('octane/data owner and replicas', () => {
 		'keeps a stream update received during refresh when an earlier feed validates last (%s, %s)',
 		async (change, reply) => {
 			const edited = change.startsWith('edited');
-			const omitted = reply === 'omitted success';
+			const omitted = reply.startsWith('omitted');
+			const disputed = reply === 'omitted after success';
 			const list = { ...todos, fresh: Infinity };
 			const separate = change === 'edited rows';
 			const before = { id: separate ? 'b' : 'a', title: 'Before', done: false };
@@ -2211,7 +2213,11 @@ describe('octane/data owner and replicas', () => {
 			const applied = Promise.withResolvers<void>();
 			const closed = Promise.withResolvers<void>();
 			const offline = !reply.endsWith('success');
-			let live = omitted || change === 'remove' ? [] : [change === 'mixed' ? after : before];
+			let live = disputed
+				? [{ ...before, title: 'Initial' }]
+				: omitted || change === 'remove'
+					? []
+					: [change === 'mixed' ? after : before];
 			const held = holdOneReply(async ({ name }) =>
 				name === todoPages.name
 					? { ok: true, value: [{ ...before, title: 'Initial' }] }
@@ -2232,7 +2238,7 @@ describe('octane/data owner and replicas', () => {
 							if (!result.issues && result.value.title === before.title) {
 								validating.resolve();
 								await release.promise;
-							} else if (reply === 'after success') {
+							} else if (reply.endsWith('after success')) {
 								seeded.resolve();
 								await settled.promise;
 							} else if (!result.issues && change === 'replica') {
@@ -2355,7 +2361,7 @@ describe('octane/data owner and replicas', () => {
 					await pending;
 				}
 				if (!both) closers.push(listen(store, events, 'second').subscribe(() => {}));
-				if (reply === 'after success') {
+				if (reply.endsWith('after success')) {
 					await seeded.promise;
 					held.release();
 					await pending;
@@ -2382,6 +2388,10 @@ describe('octane/data owner and replicas', () => {
 						value: change === 'remove' ? [] : [before],
 						stale: false,
 					});
+				if (disputed) {
+					expect(handle.getSnapshot()).toMatchObject({ stale: true });
+					return;
+				}
 				expect(handle.getSnapshot()).toMatchObject({
 					value: separate ? [after, before] : omitted || change === 'edited remove' ? [] : [after],
 					stale: offline,
