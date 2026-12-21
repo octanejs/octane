@@ -1976,7 +1976,8 @@ export function createStore(
 		) {
 			// A paused entry can be evicted before it loads. Don't restore the old copy on return.
 			if (persisted && entry.read.persist) (rejectedSeeds ??= new Set()).add(entry.key);
-			// A replica must not join an older request in another tab.
+			// Neither a paused reader nor its next load may take an older peer reply.
+			entry.invalidatedAt = hostDateNow() + 1;
 			seededHere?.(entry, entryKey(entry.read.name, wireInput(entry)));
 			return;
 		}

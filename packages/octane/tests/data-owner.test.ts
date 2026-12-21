@@ -4573,6 +4573,33 @@ describe('octane/data owner and replicas', () => {
 			expect(second.read(list).getSnapshot().value).toEqual([]);
 		});
 
+		it('keeps an older peer reply out of a paused list after rejecting its empty seed', async () => {
+			const server = createServer();
+			const pending = holdOneReply(server.transport);
+			const owner = createDataOwner({ transport: pending.transport });
+			const first = connect(owner);
+			pending.hold();
+			const older = first.prefetch(list, undefined);
+			await pending.answered;
+
+			server.rows.length = 0;
+			const rendering = createDataStore({ transport: server.transport });
+			await rendering.prefetch(list, undefined);
+			const second = connect(owner, rendering.dehydrate());
+			await rendering.retire();
+			receive(second, [{ remove: Todo, id: 'a' }]);
+			const paused = second.read(list);
+			closers.push(paused.subscribe(() => {}, { fetch: false }));
+
+			// Round trips on the same port bracket delivery of the older list.
+			await second.prefetch(todoPages, undefined);
+			pending.release();
+			await older;
+			await second.read(todoPages).refresh();
+			await second.prefetch(list, undefined);
+			expect(paused.getSnapshot().value).toEqual([]);
+		});
+
 		it('reloads a seeded read after a feed gap without joining an older request in flight', async () => {
 			const server = createServer();
 			const feedListener: Listener = () => ({
