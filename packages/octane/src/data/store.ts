@@ -254,10 +254,11 @@ export interface DataStoreOptions {
 	readonly feeds?: ReadonlyArray<Feed<void, any>> | undefined;
 }
 
-type NewerCopy = (
+/** @internal */
+export type NewerCopy = (
 	entry: Entry,
 	key?: string,
-	dispute?: (entry: Entry, receivedAt: number) => void,
+	dispute?: (entry: Entry, boundary: Change) => void,
 ) => boolean;
 
 /**
@@ -425,7 +426,7 @@ interface Span {
 
 interface StoredRecord {
 	/** An earlier load or publication can first select this row after its feed recheck. */
-	protectedThrough: number;
+	protectedThrough: Change | undefined;
 	readonly value: unknown;
 	/** Owner request start, write dispatch, or feed arrival order. */
 	readonly origin: number | Change | ((entry: Entry) => boolean) | undefined;
@@ -1184,7 +1185,7 @@ export function createStore(
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
 		// Editing a sibling row can re-adopt this one while an earlier load is pending.
-		const protectedThrough = old?.protectedThrough ?? 0;
+		const protectedThrough = old?.protectedThrough;
 		table.set(id, { value, seq, change, origin: write ? change : origin, protectedThrough });
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
@@ -1239,9 +1240,9 @@ export function createStore(
 		// A definite conflict can precede an ambiguous one in the index.
 		// Only the latter calls for rechecking other holders.
 		const missed: Entry[] = [];
-		let disputedAt: number | undefined;
+		let disputedAt: Change | undefined;
 		function needsCheck(entry: Entry): boolean {
-			if (entry.inflight && !entry.abort) return entry.attempt <= disputedAt!;
+			if (entry.inflight && !entry.abort) return entry.attempt <= disputedAt!.seq;
 			// An empty join can hide the shared copy. A list shows that
 			// copy only if it is strictly newer than the list's own load.
 			if (entry.span) return !sameWireValue(relatedRecord(entry, entity, id) ?? null, value);
@@ -1270,8 +1271,8 @@ export function createStore(
 			}
 			return !sameWireValue(rows?.get(key), value);
 		}
-		function dispute(entry: Entry, receivedAt: number) {
-			disputedAt = receivedAt;
+		function dispute(entry: Entry, boundary: Change) {
+			disputedAt = boundary;
 			if (needsCheck(entry)) reload.add(entry);
 		}
 		function check(entry: Entry, selection?: string) {
@@ -1293,8 +1294,11 @@ export function createStore(
 		for (const entry of missed) if (needsCheck(entry)) reload.add(entry);
 		// Keeping the shared copy does not advance its sequence. Protect it
 		// from earlier requests only if their replies actually select it.
-		if (previous && inflight.size)
-			previous.protectedThrough = Math.max(previous.protectedThrough, disputedAt);
+		// The owner can also have requests in flight on other replicas.
+		if (previous && (inflight.size || disputedAt.at)) {
+			const prior = previous.protectedThrough;
+			if (!prior || prior.seq < disputedAt.seq) previous.protectedThrough = disputedAt;
+		}
 		return true;
 	}
 
@@ -1798,11 +1802,15 @@ export function createStore(
 		let kept = false;
 		let omitted = false;
 		let adopting: Adoption | undefined;
-		const protectedRow = (record: StoredRecord) => !reload && startedSeq <= record.protectedThrough;
+		const protectedRow = ({ protectedThrough }: StoredRecord) =>
+			!!protectedThrough &&
+			(!reload
+				? startedSeq <= protectedThrough.seq
+				: typeof order === 'number' && order <= protectedThrough.at);
 		// A protected row can disagree with an ordinary load too. A peer's
 		// announcement can arrive after a refresh even if its write started first.
 		const uncertain = (record: StoredRecord) =>
-			protectedRow(record) || (refreshing && predatesRefresh(record.change, refresh));
+			(!reload && protectedRow(record)) || (refreshing && predatesRefresh(record.change, refresh));
 		/** Share `record` unless a copy changed since is held; returns the copy that stands. */
 		const put = (entity: Entity<any>, record: unknown): unknown => {
 			const id = entity.id(record);
