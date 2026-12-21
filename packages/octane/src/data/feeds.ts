@@ -317,12 +317,14 @@ function predatesRefresh(
 
 // A failed load may apply this frame later. Capture only its ordering metadata.
 function frameOrder(receivedAt: number, frame?: FrameOrder, displaced = false) {
-	return (entry: Entry, reload?: Set<Entry>) => {
+	const check = (entry: Entry, reload?: Set<Entry>) => {
 		const older = predatesRefresh(receivedAt, frame, entry, confirmedRefresh(entry), displaced);
 		// An undated replacement needs the same recheck as a single record edit.
 		if (displaced && older === undefined) reload?.add(entry);
 		return older ?? true;
 	};
+	check.receivedAt = receivedAt;
+	return check;
 }
 
 // Preserve feed provenance even without a pending refresh to compare against.

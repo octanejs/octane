@@ -9,6 +9,7 @@ import {
 	listen,
 	memoryStorage,
 	pages,
+	pubSubListener,
 	read,
 	receive,
 	view,
@@ -307,6 +308,79 @@ describe('octane/data views with relations', () => {
 		} finally {
 			edit.release();
 			load.release();
+			await store.dispose();
+		}
+	});
+
+	it('orders queued authors when a hidden message refresh read a different key', async () => {
+		const server = chatServer();
+		const held = holdOneReply(server.transport);
+		let deliver!: (value: UserRow) => void;
+		const store = createDataStore({
+			transport: (request, signal) =>
+				request.kind === 'write'
+					? server.transport(request, signal)
+					: held.transport(request, signal),
+			listen: pubSubListener((_, send) => {
+				deliver = send;
+				return () => {};
+			}),
+		});
+		const first = Promise.withResolvers<void>();
+		const second = Promise.withResolvers<void>();
+		const installed = Promise.withResolvers<void>();
+		const applied = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'users',
+			covers: [],
+			event: {
+				'~standard': {
+					...User.one['~standard'],
+					async validate(value) {
+						await ((value as UserRow).name === 'First' ? first : second).promise;
+						return User.one['~standard'].validate(value);
+					},
+				},
+			},
+			changes(value) {
+				if (value.name === 'First') installed.resolve();
+				else applied.resolve();
+				return { put: User, value };
+			},
+		});
+		const list = store.read(inbox, { limit: 5 });
+		const users = store.read({ ...people, keep: Infinity });
+		await users.refresh();
+		await list.refresh();
+		const stop = listen(store, updates).subscribe(() => {});
+		try {
+			server.hold();
+			const denied = store.write(remove, { id: 'm4' });
+			deliver({ id: 'u9', name: 'First' });
+			deliver({ id: 'u9', name: 'Second' });
+			server.reassign('m4', 'u8');
+			held.hold();
+			const pending = list.refresh();
+			await held.answered;
+			first.resolve();
+			const name = () => users.getSnapshot().value?.find((user) => user.id === 'u9')?.name;
+			await installed.promise;
+			expect(name()).toBe('First');
+			held.release();
+			await pending;
+			receive(store, [
+				{ put: Message, value: { id: 'm4', authorId: 'u9', text: 'Text 4', sent: 4 } },
+			]);
+			second.resolve();
+			await applied.promise;
+			server.release();
+			await expect(denied).rejects.toMatchObject({ code: 'refused' });
+			expect(name()).toBe('Second');
+			expect(authors(list)?.[4]).toBe('Second');
+		} finally {
+			held.release();
+			server.release();
+			stop();
 			await store.dispose();
 		}
 	});

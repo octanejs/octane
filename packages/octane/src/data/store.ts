@@ -255,7 +255,9 @@ export interface DataStoreOptions {
 }
 
 type NewerCopy = (entry: Entry, key?: string) => boolean;
-type FrameOrderCheck = (entry: Entry, reload?: Set<Entry>) => boolean;
+type FrameOrderCheck = ((entry: Entry, reload?: Set<Entry>) => boolean) & {
+	readonly receivedAt?: number;
+};
 
 /**
  * @internal What `listen` and `receive` in feeds.ts need of a store. Only they
@@ -428,7 +430,7 @@ interface Span {
 interface StoredRecord {
 	readonly value: unknown;
 	/** Owner request start, write dispatch, or feed arrival order. */
-	readonly origin: number | Change | ((entry: Entry) => boolean) | undefined;
+	readonly origin: number | Change | FrameOrderCheck | undefined;
 	/** Store sequence of the load or write that produced the value. */
 	readonly seq: number;
 	/** The last change a write or a feed made to the record, kept when a load brings a newer copy. */
@@ -3382,7 +3384,12 @@ export function createStore(
 			let delayed = false;
 			for (const entry of selectors(key, recovering)) {
 				if (!newer(entry)) continue;
-				if (held && held.seq <= entry.baseSeq && !entry.span!.asked.has(key)) continue;
+				if (held && !entry.span!.asked.has(key)) {
+					// This refresh read a different key. A queued put can arrive
+					// before the refresh and only finish validating during it.
+					const prior = typeof held.origin === 'function' ? held.origin.receivedAt : undefined;
+					if (held.seq <= entry.baseSeq || (prior !== undefined && prior < receivedAt)) continue;
+				}
 				if (relatedRecord(entry, entity, id) !== undefined) return 'superseded';
 				delayed = true;
 			}
