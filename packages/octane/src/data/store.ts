@@ -1933,10 +1933,9 @@ export function createStore(
 							const related = recordKey(entity, row[key]);
 							if (row[name] !== undefined) keys.set(related, true);
 							else if (!keys.has(related)) {
-								// Any window's load can confirm a disputed join is empty.
+								// Any window's reply can confirm a disputed join is empty.
 								// relatedRecord still lets later edits reach that window.
-								const disputed =
-									entry.abort && records.get(entity.name)?.get(String(row[key]))?.protectedThrough;
+								const disputed = records.get(entity.name)?.get(String(row[key]))?.protectedThrough;
 								keys.set(related, !refreshing && !disputed);
 							}
 						}

@@ -616,7 +616,15 @@ describe('feeds', () => {
 			let parent: TodoItem | null = { ...current, id: String(parentId) };
 			const { store, start, apply, dispose } = buffered(
 				() => ({ remove: Todo, id: String(parentId) }),
-				async () => ({ ok: true, value: [{ ...task, parent }] }),
+				async (request) => {
+					const value = [{ ...task, parent }];
+					if (request.kind !== 'write') return { ok: true, value };
+					return {
+						ok: true,
+						value: undefined,
+						refreshed: request.refresh!.map((item) => ({ ...item, value })),
+					};
+				},
 			);
 			try {
 				const page = store.read(tasks);
@@ -639,6 +647,10 @@ describe('feeds', () => {
 				await settle();
 				expect(second.getSnapshot()).toMatchObject({ stale: false, refreshing: false });
 				expect(second.getSnapshot().value).toEqual([task]);
+				const update = write({ name: 'update', input: addTodo.input, invalidates: ['tasks'] });
+				await store.write(update, { title: 'Updated' });
+				await settle();
+				for (const window of [page, second]) expect(window.getSnapshot().value).toEqual([task]);
 				const restored = { ...current, id: String(parentId), title: 'Restored' };
 				receive(store, [{ put: Todo, value: restored }]);
 				for (const window of [page, second])
