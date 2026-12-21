@@ -1051,6 +1051,36 @@ describe('octane/data server-ordered reads', () => {
 		expect(server.log).toEqual(['books.library 0+24', 'books.search Book']);
 	});
 
+	it.each([library, bookmarks])(
+		'keeps a newer empty $name window empty when an older page arrives',
+		async (view) => {
+			const server = libraryServer(2);
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			const page = { ...view, fresh: Infinity };
+			const removed = server.books.get('b0')!;
+
+			held.hold();
+			const older = store.prefetch(library, undefined);
+			await held.answered;
+			server.books.delete('b0');
+			if (view === library) server.books.delete('b1');
+			await store.prefetch(page, { limit: 1 });
+			const newer = store.read(page, { limit: 1 });
+			expect(titles(newer)).toEqual([]);
+
+			held.release();
+			await older;
+			expect(titles(newer)).toEqual([]);
+			expect(titles(store.read(library))).toEqual(view === library ? [] : ['Book 01']);
+
+			server.books.set('b0', removed);
+			await newer.refresh();
+			expect(titles(newer)).toEqual(['Book 00']);
+			await store.retire();
+		},
+	);
+
 	it('keeps a newer copy when an older load lands after it', async () => {
 		const server = libraryServer(4);
 		let release: (() => void) | null = null;

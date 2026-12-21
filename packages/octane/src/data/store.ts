@@ -1677,6 +1677,14 @@ export function createStore(
 		frame?: (entry: Entry) => boolean,
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
+		// A later window can establish a row's absence without leaving a shared record.
+		const newerWindow =
+			isView(entry.read) && (startedSeq < sequence || typeof order === 'number')
+				? (other: Entry) =>
+						typeof order === 'number' && other.requestedAt !== undefined
+							? other.requestedAt > order
+							: other.baseSeq > startedSeq
+				: undefined;
 		const later = reload ?? new Set();
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && startedSeq === entry.attempt;
@@ -1693,7 +1701,8 @@ export function createStore(
 			const change = held?.change ?? removed.get(key);
 			const laterCopy =
 				(held && refreshing && held.seq > startedSeq) ||
-				(newer && hasNewerCopy(entity, id, record, newer, !!held));
+				(newer && hasNewerCopy(entity, id, record, newer, !!held)) ||
+				(!held && newerWindow && hasNewerCopy(entity, id, record, newerWindow, false));
 			if (!laterCopy && (!change || !predates(change, key))) {
 				let seq = startedSeq;
 				// A joined page can introduce a row after a newer list selected it.
