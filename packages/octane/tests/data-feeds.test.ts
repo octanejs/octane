@@ -16,6 +16,7 @@ import {
 	read,
 	receive,
 	serverListener,
+	view,
 	webSocketListener,
 	write,
 	type FeedChange,
@@ -771,6 +772,7 @@ describe('feeds', () => {
 		'write reply after removal recheck',
 		'write reply after list recheck',
 		'failed refresh fallback',
+		'failed refresh fallback after list',
 	])('keeps the confirmed row when a buffered change precedes an older %s', async (mode) => {
 		const earlier = { ...current, title: 'Old list' };
 		const conflict = mode.endsWith('recheck');
@@ -779,6 +781,7 @@ describe('feeds', () => {
 		const { listener, connections } = scripted();
 		const { store, start, apply, dispose, sent } = buffered(
 			(value) => {
+				if (mode === 'failed refresh fallback after list') return { read: other, value: [current] };
 				if (mode === 'write reply after removal recheck') return { remove: Todo, id: value.id };
 				if (mode === 'write reply after list recheck') return { read: other, value: [value] };
 				return { put: Todo, value: conflict ? value : current };
@@ -799,11 +802,11 @@ describe('feeds', () => {
 		const page = store.read({ ...todoPages, fresh: Infinity });
 		const list = store.read(items);
 		try {
-			if (mode === 'write reply after list recheck') store.read(other);
+			if (mode.includes('after list')) store.read(other);
 			const first = page.refresh();
 			await sent;
 			let slow: Promise<unknown> | undefined;
-			if (mode !== 'failed refresh fallback') {
+			if (mode.startsWith('write')) {
 				await store.publish(items, undefined, []);
 				stops.push(list.subscribe(() => {}));
 				const update = write({ name: 'update', input: addTodo.input, invalidates: ['filter'] });
@@ -840,6 +843,62 @@ describe('feeds', () => {
 			await settle();
 			expect(page.getSnapshot()).toMatchObject({ value: [confirmed], stale: false });
 			expect(list.getSnapshot().value).toEqual([confirmed]);
+		} finally {
+			pending.resolve();
+			await dispose();
+		}
+	});
+
+	it('keeps a rechecked row omitted by an older filtered write reply', async () => {
+		const filtered = view({
+			name: 'done',
+			of: Todo,
+			order: [['title', 'asc']],
+			where: (row) => row.done,
+			tags: ['filter'],
+			fresh: Infinity,
+		});
+		const pending = Promise.withResolvers<void>();
+		const rechecked = { ...current, done: true };
+		let confirmed = current;
+		const { store, sent, start, apply, dispose } = buffered(
+			(value) => ({ read: other, value: [value] }),
+			async (request) => {
+				if (request.kind === 'write') {
+					await pending.promise;
+					return {
+						ok: true,
+						value: undefined,
+						refreshed: [{ ...request.refresh![0]!, value: [] }],
+					};
+				}
+				if (request.name === filtered.name)
+					return { ok: true, value: confirmed.done ? [confirmed] : [] };
+				return { ok: true, value: [confirmed] };
+			},
+		);
+		try {
+			store.read(other);
+			const page = store.read({ ...todoPages, fresh: Infinity });
+			const done = store.read(filtered);
+			const first = page.refresh();
+			await sent;
+			const loaded = observed(done);
+			const update = write({ name: 'update', input: addTodo.input, invalidates: ['filter'] });
+			const writing = store.write(update, { title: 'New' });
+			start();
+			await first;
+			await loaded;
+			confirmed = rechecked;
+			const stop = page.subscribe(() => {});
+			stops.push(stop);
+			await apply();
+			await vi.waitFor(() => expect(done.getSnapshot().value).toEqual([rechecked]));
+			stop();
+			pending.resolve();
+			await writing;
+			await settle();
+			for (const handle of [page, done]) expect(handle.getSnapshot().value).toEqual([rechecked]);
 		} finally {
 			pending.resolve();
 			await dispose();

@@ -1842,6 +1842,7 @@ export function createStore(
 		older?: (change: Change, key: string) => boolean,
 		order?: number | NewerCopy,
 		frame?: (entry: Entry) => boolean,
+		fallbackAt?: number,
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
@@ -1855,12 +1856,18 @@ export function createStore(
 		let kept = false;
 		let omitted = false;
 		let adopting: Adoption | undefined;
-		const protectedRow = ({ protectedThrough }: StoredRecord) =>
-			!!protectedThrough &&
-			(!reload
-				? startedSeq <= protectedThrough.seq &&
-					!(refreshing && requestedAfter(refresh, protectedThrough))
-				: typeof order === 'number' && order <= protectedThrough.at);
+		// Date a saved frame at receipt, and a refreshed value at write
+		// dispatch, whether the reply selects the row or omits it.
+		function protectedRow({ protectedThrough }: StoredRecord, key?: string): boolean {
+			if (!protectedThrough) return false;
+			if (fallbackAt !== undefined) return fallbackAt < protectedThrough.seq;
+			if (reload) return typeof order === 'number' && order <= protectedThrough.at;
+			if (older && key !== undefined) return older(protectedThrough, key);
+			return (
+				startedSeq <= protectedThrough.seq &&
+				!(refreshing && requestedAfter(refresh, protectedThrough))
+			);
+		}
 		// A protected row can disagree with an ordinary load too. A peer's
 		// announcement can arrive after a refresh even if its write started first.
 		const uncertain = (record: StoredRecord) =>
@@ -1872,10 +1879,7 @@ export function createStore(
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
 			const laterCopy =
-				(held && (protectedRow(held) || (refreshing && held.seq > startedSeq))) ||
-				// Refreshed lists arrive with the write reply but are as old as
-				// the write. A recheck may have confirmed this row in between.
-				(!reload && held?.protectedThrough && older?.(held.protectedThrough, key)) ||
+				(held && (protectedRow(held, key) || (refreshing && held.seq > startedSeq))) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			if (laterCopy && reload && typeof order === 'function')
 				recheck(entity, id, record, reload, order, (adopting ??= { entry, copies: new Map() }));
@@ -1953,7 +1957,7 @@ export function createStore(
 			for (const [id, record] of records.get(of.name) ?? []) {
 				if (loaded.has(id) || !inSpan(entry, record.value)) continue;
 				if (
-					protectedRow(record) ||
+					protectedRow(record, older && record.protectedThrough ? recordKey(of, id) : undefined) ||
 					record.seq >= startedSeq ||
 					(newer && hasNewerCopy(of, id, record.value, newer))
 				) {
@@ -2478,6 +2482,7 @@ export function createStore(
 							undefined,
 							fallback.newer,
 							fallback.newer,
+							receivedAt ?? fallback.seq,
 						);
 						reload.delete(entry);
 						entry.stale = true;
