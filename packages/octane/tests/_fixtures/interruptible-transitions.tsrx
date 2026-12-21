@@ -49,7 +49,10 @@ const baseStyle = { color: 'blue' };
 
 function StyledRow(props: SlowRowProps) @{
 	// An overlapping declaration in the spread requires a whole-style write.
-	const style = props.id === 8 ? { ...baseStyle, marginTop: 1 } : baseStyle;
+	const style =
+		props.id === 8 && props.label === 'new'
+			? { ...baseStyle, marginTop: 1, paddingTop: 7 }
+			: baseStyle;
 	burn(props.workMs);
 	props.onRender?.(props.id, props.label);
 	<li
@@ -57,6 +60,17 @@ function StyledRow(props: SlowRowProps) @{
 	>{`${props.label}:${props.id}`}</li>
 }
 const MemoStyledRow = memo(StyledRow);
+
+// Even rows stage only styles. Odd rows queue a binding between the two styles.
+function NestedStyledRow(props: SlowRowProps) @{
+	burn(props.workMs);
+	props.onRender?.(props.id, props.label);
+	const margin = props.label === 'new' ? 8 : 2;
+	<li style={{ ...baseStyle, marginTop: margin }} title={props.id % 2 ? props.label : ''}>
+		<div style={{ ...baseStyle, marginTop: margin }}>fixed</div>
+	</li>
+}
+const MemoNestedStyledRow = memo(NestedStyledRow);
 
 function StatefulRow(props: SlowRowProps) @{
 	const [suffix, setSuffix] = useState('');
@@ -73,7 +87,13 @@ export function SharedOwnerApp(props: {
 	mode?: string;
 }) @{
 	const DefaultRow =
-		props.mode === 'style' ? MemoStyledRow : props.mode === 'state' ? MemoStatefulRow : MemoSlowRow;
+		props.mode === 'nested styles'
+			? MemoNestedStyledRow
+			: props.mode === 'style'
+				? MemoStyledRow
+				: props.mode === 'state'
+					? MemoStatefulRow
+					: MemoSlowRow;
 	const [draft, setDraft] = useState('');
 	const [page, setPage] = useState('old');
 	const [pending, start] = useTransition();
