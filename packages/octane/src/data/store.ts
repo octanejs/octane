@@ -742,6 +742,7 @@ export const refreshes = new WeakMap<
 					selected: EntitySelection[];
 					seq: number;
 					newer: (entry: Entry) => boolean;
+					feedAt: number | undefined;
 			  }
 			| undefined;
 		replace(replacement?: Promise<void>): void;
@@ -1064,6 +1065,11 @@ export function createStore(
 	// The owner dates joined requests. Local loads use their sequence, restores zero.
 	let latestOrder = 0;
 	let latestRefreshSeq = 0;
+	function dateFeed(entry: Entry, feedAt: number | undefined) {
+		entry.feedAt = feedAt;
+		if (feedAt !== undefined) latestOrder = Math.max(latestOrder, feedAt);
+	}
+
 	function newerRead(seq: number, at?: number) {
 		if (seq >= latestRefreshSeq && (at === undefined || at >= latestOrder)) return;
 		return newerThan(seq, at);
@@ -2262,8 +2268,9 @@ export function createStore(
 							fallback.selected,
 							undefined,
 							fallback.newer,
-							fallback.newer,
+							fallback.feedAt ?? fallback.newer,
 						);
+						dateFeed(entry, fallback.feedAt);
 						entry.stale = true;
 						entry.error = error;
 						save(entry);
@@ -3263,14 +3270,13 @@ export function createStore(
 					newer ?? requestedAt,
 					feedAt ?? frame,
 				);
-				if (feedAt !== undefined) latestOrder = Math.max(latestOrder, feedAt);
 				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 				previous?.replace();
 				abort?.abort();
 				idle(entry);
 			}
 			entry.requestedAt = requestedAt;
-			entry.feedAt = feedAt;
+			dateFeed(entry, feedAt);
 			save(entry);
 		},
 		held(entry) {
