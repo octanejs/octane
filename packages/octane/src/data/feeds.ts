@@ -25,6 +25,7 @@ import {
 	ownerValidated,
 	pendingRefresh,
 	priorSelection,
+	recordKey,
 	requestTimes,
 	rewrite,
 	sameWireValue,
@@ -306,6 +307,10 @@ function frameOrder(receivedAt: number, frame?: FrameOrder) {
 	return (entry: Entry) => predatesRefresh(receivedAt, frame, entry) ?? true;
 }
 
+// Preserve feed provenance even without a pending refresh to compare against.
+// This shared predicate needs no per-event allocation.
+const currentFrame = () => false;
+
 function applyChanges(
 	store: DataStore,
 	changes: readonly FeedChange[],
@@ -318,13 +323,13 @@ function applyChanges(
 	const {
 		entries,
 		inflight,
-		sequence,
 		holding,
 		selectionKeys,
 		persisted,
 		invalidate,
 		invalidateSeeds,
 		discardSeed,
+		sequence,
 		viewed,
 		record,
 		rebase,
@@ -488,7 +493,19 @@ function applyChanges(
 					error !== undefined &&
 					failedRefresh &&
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
-				rebase(entry, value, false, reload, 0, undefined, newer, arrival, selected, before, seq);
+				rebase(
+					entry,
+					value,
+					false,
+					reload,
+					0,
+					undefined,
+					newer,
+					arrival ?? currentFrame,
+					selected,
+					before,
+					seq,
+				);
 				// A pushed frame can replace the request directly or finish
 				// validating after it. Keep its receipt in both cases.
 				const saved = entry.failedRefresh ?? pending?.order ?? entry.refresh;
@@ -514,7 +531,7 @@ function applyChanges(
 			// A refresh may still return an empty join after this frame enters the table.
 			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 			// Editing another holder would publish the rejected record back into the table.
-			if (!record(entity, id, value, reload, newer, arrival)) continue;
+			if (!record(entity, id, value, reload, newer, arrival ?? currentFrame)) continue;
 		}
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {
@@ -559,6 +576,15 @@ function applyChanges(
 		value: unknown,
 		pending?: ReturnType<typeof pendingRefresh>,
 	): void {
+		// Only a load starts at its sequence. Two queued feed events may both
+		// arrive before the first edit gets a sequence, but apply in order.
+		const retained = entry.retained?.get(recordKey(entity, id));
+		if (
+			retained &&
+			retained.seq > receivedAt &&
+			(retained.origin === undefined || typeof retained.origin === 'number')
+		)
+			return;
 		const saved = pending?.fallback;
 		const base = saved ? saved.value : entry.base;
 		const replace = new Map<unknown, unknown>();
@@ -594,12 +620,15 @@ function applyChanges(
 				keys:
 					saved?.keys ??
 					(value === null && saved ? new Set(selectionKeys(saved.selected)) : undefined),
+				edited: (saved?.edited ?? new Map<string, number>()).set(recordKey(entity, id), sequence()),
 				seq: saved?.seq ?? entry.baseSeq,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame),
 			};
 			return;
 		}
 		rebase(entry, edited, true, reload);
+		// A partial edit replaces only this projection, even if it reuses the original object.
+		entry.retained?.delete(recordKey(entity, id));
 		changed.push(entry);
 	}
 }
