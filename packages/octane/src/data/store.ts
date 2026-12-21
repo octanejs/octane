@@ -526,6 +526,8 @@ export interface Entry {
 	startup: Startup | null;
 	/** The last projection of a read's value, so an unchanged one keeps its identity. */
 	projected: { base: unknown; parts: Map<unknown, unknown>; value: unknown } | null;
+	/** Newer copies still projected by this read after their last view left. */
+	retained: Map<string, StoredRecord> | null;
 	/** For a view with relations, the keys of `joining` it is listed under. */
 	related: readonly string[];
 }
@@ -765,6 +767,11 @@ function predatesRefresh(
 	);
 }
 
+/** @internal */
+export function recordKey(entity: Entity<any>, id: string): string {
+	return `${entity.name}\n${id}`;
+}
+
 /** @internal Refreshes always ask the owner for a new request. A replacement takes over the wait. */
 export const refreshes = new WeakMap<
 	AbortSignal | Promise<void>,
@@ -777,6 +784,7 @@ export const refreshes = new WeakMap<
 					value: unknown;
 					selected: EntitySelection[];
 					keys?: Set<string> | undefined;
+					edited?: Map<string, number>;
 					seq: number;
 					newer: NewerCopy;
 			  }
@@ -1042,10 +1050,6 @@ export function createStore(
 			joined[name] = was !== undefined && sameRow(was[name], related) ? was[name] : related;
 		}
 		return joined;
-	}
-
-	function recordKey(entity: Entity<any>, id: string): string {
-		return `${entity.name}\n${id}`;
 	}
 
 	/** An empty join hides older copies only in this window. Later edits still reach it. */
@@ -1458,11 +1462,19 @@ export function createStore(
 					if (entity.name === name)
 						for (const row of entry.span!.rows.values() as Iterable<any>)
 							if (row[key] != null) joined.add(String(row[key]));
-		for (const id of table.keys()) {
+		for (const [id, record] of table) {
 			// And while a row an edit has pointed at it is held, which only `joining` knows.
-			let kept = joined.has(id) || joining.has(`${name}\n${id}`);
+			const key = `${name}\n${id}`;
+			let kept = joined.has(id) || joining.has(key);
 			for (const entry of held) if (kept || (kept = entry.span!.rows.has(id))) break;
-			if (!kept) table.delete(id);
+			if (kept) continue;
+			// The record no longer belongs to the shared table. Preserve just the
+			// projections that would otherwise fall back to an older list or detail.
+			for (const entry of selectors(key)) {
+				if (record.seq > (entry.retained?.get(key)?.seq ?? entry.baseSeq))
+					(entry.retained ??= new Map()).set(key, record);
+			}
+			table.delete(id);
 		}
 	}
 
@@ -1598,7 +1610,14 @@ export function createStore(
 			const table = records.get(entity.name);
 			if (table) {
 				for (let index = 0; index < items.length; index++) {
-					const record = table.get(entity.id(items[index]));
+					const id = entity.id(items[index]);
+					let record = table.get(id);
+					if (entry.retained) {
+						const key = recordKey(entity, id);
+						const saved = entry.retained.get(key);
+						if (saved && (!record || saved.seq > record.seq)) record = saved;
+						else if (saved) entry.retained.delete(key);
+					}
 					if (record && record.seq > entry.baseSeq && !sameRow(record.value, items[index])) {
 						if (items === source) items = items.slice();
 						items[index] = record.value;
@@ -1755,6 +1774,7 @@ export function createStore(
 			relist(entry, selectionKeys(selections(entry.read, entry.base)), EMPTY as string[]);
 		point(entry, EMPTY as string[]);
 		entry.base = undefined;
+		entry.retained = null;
 		entry.hasBase = false;
 		entry.names = new Set();
 		entry.snapshot = null;
@@ -1954,12 +1974,25 @@ export function createStore(
 			// nothing else moves. A record no view holds stays out: the views' own loads say
 			// which records they show, and this one may be older than theirs.
 			const standing = new Map<unknown, unknown>();
+			const retained = entry.retained;
+			entry.retained = null;
 			for (const { entity, source } of selected) {
 				const table = records.get(entity.name);
 				if (table === undefined) continue;
 				let shared = false;
 				const items = (Array.isArray(source) ? source : [source]).map((item) => {
-					if (!table.has(entity.id(item))) return item;
+					const id = entity.id(item);
+					// A delayed reply or partial feed may still select an older copy.
+					if (retained) {
+						const key = recordKey(entity, id);
+						const record = retained.get(key);
+						if (record && record.seq > startedSeq) {
+							// A feed can finish validation during this refresh, as in put().
+							if (uncertain(record) && !sameWireValue(record.value, item)) retry = true;
+							(entry.retained ??= new Map()).set(key, record);
+						}
+					}
+					if (!table.has(id)) return item;
 					shared = true;
 					return put(entity, item);
 				});
@@ -2424,6 +2457,11 @@ export function createStore(
 					// A recheck and its replacements already have a confirmed reply.
 					if (!pending.order.recheck && fallback && entry.baseSeq <= fallback.seq) {
 						const { error } = entry;
+						if (fallback.edited && entry.retained)
+							for (const [key, seq] of fallback.edited) {
+								const row = entry.retained.get(key);
+								if (row && row.seq <= seq) entry.retained.delete(key);
+							}
 						reload = new Set<Entry>();
 						receivedAt = pending.order.fallbackFrame?.receivedAt;
 						adopt(
@@ -2723,6 +2761,7 @@ export function createStore(
 			storage: 'unchecked',
 			startup: null,
 			projected: null,
+			retained: null,
 			related: EMPTY as string[],
 		};
 		entries.set(key, created);
