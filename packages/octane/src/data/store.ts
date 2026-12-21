@@ -2342,14 +2342,20 @@ export function createStore(
 		entry: Entry,
 		after?: number,
 		refresh = false,
-		through = 0,
+		through?: number,
 	): Promise<void> | undefined {
 		const previous = pendingRefresh(entry);
 		if (previous) refresh = true;
 		if (refresh) {
-			// A feed's shared reload is a valid replacement only if the owner already
-			// had this refresh when the event arrived.
-			if (!previous || !entry.abort || entry.read.entities || previous.order.id > through)
+			// Feeds report which refreshes preceded the event. For a write, port
+			// order ensures a dispatched refresh displaces older reads for this key
+			// before the replacement reaches the owner. An unsent one cannot.
+			if (
+				!previous ||
+				!entry.abort ||
+				entry.read.entities ||
+				(through === undefined ? previous.order.id === Infinity : previous.order.id > through)
+			)
 				after = undefined;
 		} else if (after !== undefined) {
 			const pending = entry.reloadAfter;

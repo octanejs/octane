@@ -1919,7 +1919,6 @@ export function createReplica(
 			if (signal.aborted) return reject(signal.reason);
 			const id = ++next;
 			const refresh = refreshes.get(signal);
-			if (refresh) refresh.order.id = id;
 			replies.set(id, { request, fresh, signal, preview, resolve, reject });
 			signal.addEventListener(
 				'abort',
@@ -1950,6 +1949,7 @@ export function createReplica(
 					keep: saves,
 					after: after === Infinity ? undefined : after,
 				});
+				if (refresh) refresh.order.id = id;
 			} catch (error) {
 				// Unless an answer or a refusal during the send took it, nothing asks it again.
 				if (replies.delete(id)) throw unsent(error, request);

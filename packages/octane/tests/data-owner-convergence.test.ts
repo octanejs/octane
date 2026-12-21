@@ -1023,6 +1023,24 @@ it.each(['feed event', 'confirmed write'])(
 	},
 );
 
+it('shares the replacement for a refresh already running when a write commits', async () => {
+	const env = await setup();
+	try {
+		const fresh = env.reads[1]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+		await env.stores[0]!.write(update, 1);
+		await env.reloading();
+		// The second tab was already refreshing. Wait for its request after the outcome.
+		await env.stores[1]!.read(marker).refresh();
+		expect(env.requests).toHaveLength(3);
+		await env.answer(2);
+		await env.converged(2);
+		await fresh;
+	} finally {
+		await env.dispose();
+	}
+});
+
 it('does not replace a refresh with a peer reload started before the call', async () => {
 	const env = await setup();
 	try {
