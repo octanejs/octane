@@ -857,6 +857,35 @@ describe('octane/data server render and hydration', () => {
 		await rendering.retire();
 	});
 
+	it.each(['empty selection', 'unheld replacement'])(
+		'reloads a seeded page after an %s',
+		async (change) => {
+			const server = createServer();
+			const page = { ...todoPages, fresh: Infinity };
+			const rendering = createDataStore({ transport: server.transport });
+			await rendering.prefetch(page, undefined);
+			const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+			await rendering.retire();
+
+			if (change === 'empty selection') {
+				server.rows.length = 0;
+				const list = {
+					...todos,
+					entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+				};
+				await client.prefetch(list, undefined);
+			} else {
+				server.rows[0]!.title = 'Revised';
+				receive(client, [{ read: todos, input: undefined, value: server.rows }]);
+			}
+
+			expect(client.read(page).getSnapshot().status).toBe('pending');
+			await client.prefetch(page, undefined);
+			expect(client.read(page).getSnapshot().value).toEqual(server.rows);
+			await client.retire();
+		},
+	);
+
 	it('keeps a removal out of the seeded page a detail subscriber opens during notification', async () => {
 		const server = createServer();
 		const rendering = createDataStore({ transport: server.transport });

@@ -375,6 +375,8 @@ function applyChanges(
 		for (const change of changes) {
 			if ('put' in change) conflictSeed(change.put.name);
 			else if ('remove' in change) conflictSeed(change.remove.name);
+			// An unheld replacement never runs its selector. Don't invoke user code to guess its entities.
+			else if ('read' in change && change.read.entities) conflictSeed();
 		}
 	}
 	for (const change of changes) {

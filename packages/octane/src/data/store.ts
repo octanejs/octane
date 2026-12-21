@@ -275,7 +275,7 @@ export interface StoreInternals {
 	): void;
 	/** Tags changed before the seeds and saved values that may hold them were adopted. */
 	invalidateSeeds(tags: Iterable<string>): void;
-	readonly conflictSeed: ((name: string) => void) | undefined;
+	readonly conflictSeed: ((name?: string) => void) | undefined;
 	discardSeed(key: string): void;
 	dateInvalidations(seq: number, at: number | undefined, oldest: number): boolean;
 	beforeInvalidation(tag: string, at: number): boolean;
@@ -864,7 +864,7 @@ export function createStore(
 	const seeds = new Map<string, SeedEntry>();
 	let staleSeedTags: Set<string> | undefined;
 	// Live results can supersede a seed even when no row remains (an empty window or join).
-	let seedConflicts: Map<string, 'all' | 'removal'> | undefined;
+	let seedConflicts: Map<string, 'all' | 'removal'> | true | undefined;
 	let rejectedSeeds: Set<string> | undefined;
 	let seedsStale = false;
 	/** For each saved value being restored, the tags invalidated since it was asked for. */
@@ -1682,8 +1682,11 @@ export function createStore(
 		frame?: (entry: Entry) => boolean,
 	): boolean {
 		// Sharing rows can notify a reader that opens another seed.
-		if (startedSeq > 0 && seeds.size > 0)
+		if (startedSeq > 0 && seeds.size > 0 && entry.read.entities) {
+			// An empty selection doesn't say which records disappeared.
+			if (!selected.length) conflictSeed();
 			for (const { entity } of selected) conflictSeed(entity.name);
+		}
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
 		const refresh = entry.refresh;
@@ -1846,11 +1849,15 @@ export function createStore(
 		for (const tag of tags) staleSeedTags.add(tag);
 	}
 
-	// One seed can stay unopened for the entire session. At the limit, reload any seeded records.
-	function conflictSeed(name: string, removal = false): void {
-		const conflicts = (seedConflicts ??= new Map());
-		if (conflicts.size < MAX_SEED_CONFLICTS && (!removal || !conflicts.has(name)))
-			conflicts.set(name, removal ? 'removal' : 'all');
+	// When the entity is unknown or the history is full, reload any seeded records.
+	function conflictSeed(name?: string, removal = false): void {
+		if (seedConflicts === true) return;
+		if (name === undefined || seedConflicts?.size === MAX_SEED_CONFLICTS) {
+			seedConflicts = true;
+			return;
+		}
+		const conflicts = seedConflicts ?? (seedConflicts = new Map());
+		if (!removal || !conflicts.has(name)) conflicts.set(name, removal ? 'removal' : 'all');
 	}
 
 	function discardSeed(key: string): void {
@@ -1910,7 +1917,7 @@ export function createStore(
 		if (
 			entry.read.entities &&
 			conflicts &&
-			(conflicts.size === MAX_SEED_CONFLICTS ||
+			(conflicts === true ||
 				entry.tags.some((tag) => conflicts.has(tag)) ||
 				selected.some(({ entity: { name } }) => {
 					const conflict = conflicts.get(name);
