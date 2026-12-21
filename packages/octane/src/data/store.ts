@@ -274,7 +274,8 @@ export interface StoreInternals {
 		deferred?: Set<Entry>,
 	): void;
 	/** Tags changed before the seeds and saved values that may hold them were adopted. */
-	invalidateSeeds(tags: Iterable<string>, recordsChanged?: boolean): void;
+	invalidateSeeds(tags: Iterable<string>): void;
+	readonly conflictSeed: ((name: string) => void) | undefined;
 	discardSeed(key: string): void;
 	dateInvalidations(seq: number, at: number | undefined, oldest: number): boolean;
 	beforeInvalidation(tag: string, at: number): boolean;
@@ -1836,14 +1837,11 @@ export function createStore(
 		return refreshing ? retry || omitted : kept;
 	}
 
-	function invalidateSeeds(tags: Iterable<string>, recordsChanged = false): void {
+	function invalidateSeeds(tags: Iterable<string>): void {
 		for (const invalidated of restoring) for (const tag of tags) invalidated.add(tag);
 		if (seeds.size === 0) return;
 		staleSeedTags ??= new Set();
-		for (const tag of tags) {
-			staleSeedTags.add(tag);
-			if (recordsChanged) conflictSeed(tag);
-		}
+		for (const tag of tags) staleSeedTags.add(tag);
 	}
 
 	// One seed can stay unopened for the entire session. At the limit, reload any seeded records.
@@ -1916,7 +1914,7 @@ export function createStore(
 				(conflict === 'removal' && (bounds?.start !== 0 || removed.size >= REMOVALS))
 			);
 		});
-		if (changed) {
+		if (changed || (selected.length > 0 && entry.tags.some((tag) => conflicts?.has(tag)))) {
 			// A saved copy could be just as old. Wait for the ordinary live load.
 			entry.storage = 'checked';
 			return;
@@ -3267,6 +3265,9 @@ export function createStore(
 		seeded: new Map(parsed?.cursors),
 		invalidate,
 		invalidateSeeds,
+		get conflictSeed() {
+			return seeds.size > 0 ? conflictSeed : undefined;
+		},
 		discardSeed,
 		dateInvalidations(seq, at, oldest) {
 			if (!invalidations) return false;

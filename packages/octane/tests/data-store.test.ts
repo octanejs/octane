@@ -873,6 +873,39 @@ describe('octane/data server render and hydration', () => {
 		await rendering.retire();
 	});
 
+	it('keeps a removal out of the seeded page opened by a replacement’s abort listener', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(todoPages, undefined);
+		const count = read({ name: 'count', output: schema<number>((v) => typeof v === 'number') });
+		const sent = Promise.withResolvers<void>();
+		const client = createDataStore({
+			seed: rendering.dehydrate(),
+			transport(request, signal) {
+				if (request.name !== count.name) return server.transport(request, signal);
+				const answer = Promise.withResolvers<DataReply>();
+				signal.addEventListener('abort', () => {
+					client.read(todoPages);
+					answer.resolve({ ok: true, value: 1 });
+				});
+				sent.resolve();
+				return answer.promise;
+			},
+		});
+		const loading = client.prefetch(count, undefined);
+		await sent.promise;
+		server.rows.length = 0;
+		receive(client, [
+			{ remove: Todo, id: 'a' },
+			{ read: count, input: undefined, value: 2 },
+		]);
+		await loading;
+		await client.prefetch(todoPages, undefined);
+		expect(client.read(todoPages).getSnapshot().value).toEqual([]);
+		await client.retire();
+		await rendering.retire();
+	});
+
 	it('does not restore a removed row from an unopened seeded list', async () => {
 		const server = createServer();
 		const client = createDataStore({
@@ -886,15 +919,19 @@ describe('octane/data server render and hydration', () => {
 		await client.retire();
 	});
 
-	it('reloads an unopened seeded list after a bulk write invalidates its entity', async () => {
-		const server = createServer();
-		const seed = await serverRender(server);
-		const client = createDataStore({ transport: server.transport, seed });
-		await client.write(setAllDone, { done: true });
-		await client.prefetch(todos, undefined);
-		expect(client.read(todos).getSnapshot().value?.[0]?.done).toBe(true);
-		await client.retire();
-	});
+	it.each(['todo', 'todos:all'])(
+		'reloads a seeded list after a bulk write invalidates %s',
+		async (tag) => {
+			const server = createServer();
+			const list = { ...todos, tags: ['todos:all'] };
+			const seed = await serverRender(server, list);
+			const client = createDataStore({ transport: server.transport, seed });
+			await client.write({ ...setAllDone, invalidates: [tag] }, { done: true });
+			await client.prefetch(list, undefined);
+			expect(client.read(list).getSnapshot().value?.[0]?.done).toBe(true);
+			await client.retire();
+		},
+	);
 
 	it('does not replay an older confirmed edit over a newer row in a seeded detail', async () => {
 		const server = createServer();

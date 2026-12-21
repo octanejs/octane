@@ -321,6 +321,7 @@ function applyChanges(
 		persisted,
 		invalidate,
 		invalidateSeeds,
+		conflictSeed,
 		discardSeed,
 		viewed,
 		record,
@@ -369,6 +370,13 @@ function applyChanges(
 	}
 	const newer = (entry: Entry) => overtaken(entry, confirmedRefresh(entry));
 	let arrival: ((entry: Entry) => boolean) | undefined;
+	// Replacing a read can synchronously abort its transport and open another seed mid-frame.
+	if (conflictSeed) {
+		for (const change of changes) {
+			if ('put' in change) conflictSeed(change.put.name);
+			else if ('remove' in change) conflictSeed(change.remove.name);
+		}
+	}
 	for (const change of changes) {
 		if ('invalidates' in change) {
 			tags.push(...change.invalidates);
@@ -474,11 +482,12 @@ function applyChanges(
 	// The live request checks deferred values. Edits and tags from the same
 	// frame must not cancel that request or its recheck.
 	if (deferred) for (const entry of deferred) reload.delete(entry);
-	// A tag invalidation or reload can notify a subscriber that opens a seeded read.
-	if (names.size > 0) invalidateSeeds(names, true);
 	if (tags.length > 0) invalidate(tags, after, through ?? 0, deferred);
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
-	if (names.size > 0) persisted?.invalidated([...names], after);
+	if (names.size > 0) {
+		invalidateSeeds(names);
+		persisted?.invalidated([...names], after);
+	}
 	finish(reload, changed, names, after);
 
 	/** Put or remove the record in a read the server ordered, which views do not cover. */
