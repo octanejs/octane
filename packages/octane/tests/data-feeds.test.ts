@@ -765,16 +765,18 @@ describe('feeds', () => {
 		}
 	});
 
-	it.each(['write reply', 'failed refresh fallback'])(
-		'keeps a matching buffered put ahead of an older %s',
+	it.each(['write reply', 'write reply after recheck', 'failed refresh fallback'])(
+		'keeps the confirmed row when a buffered put precedes an older %s',
 		async (mode) => {
-			const earlier = { ...current, title: 'Earlier' };
+			const earlier = { ...current, title: 'Old list' };
+			const conflict = mode === 'write reply after recheck';
+			let confirmed = current;
 			const pending = Promise.withResolvers<void>();
 			const { listener, connections } = scripted();
 			const { store, start, apply, dispose, sent } = buffered(
-				() => ({ put: Todo, value: current }),
+				(value) => ({ put: Todo, value: conflict ? value : current }),
 				async ({ kind, name }) => {
-					if (name === todoPages.name) return { ok: true, value: [current] };
+					if (name === todoPages.name) return { ok: true, value: [confirmed] };
 					await pending.promise;
 					if (kind !== 'write') return { ok: false, code: 'offline' };
 					return {
@@ -792,7 +794,7 @@ describe('feeds', () => {
 				const first = page.refresh();
 				await sent;
 				let slow: Promise<unknown> | undefined;
-				if (mode === 'write reply') {
+				if (mode !== 'failed refresh fallback') {
 					await store.publish(items, undefined, []);
 					stops.push(list.subscribe(() => {}));
 					const update = write({ name: 'update', input: addTodo.input, invalidates: ['filter'] });
@@ -815,12 +817,20 @@ describe('feeds', () => {
 				}
 				start();
 				await first;
+				if (conflict) {
+					confirmed = { ...current, title: 'Rechecked' };
+					stops.push(page.subscribe(() => {}));
+				}
 				await apply();
+				if (conflict)
+					await vi.waitFor(() =>
+						expect(page.getSnapshot()).toMatchObject({ value: [confirmed], stale: false }),
+					);
 				pending.resolve();
 				await slow;
 				await settle();
-				expect(page.getSnapshot()).toMatchObject({ value: [current], stale: false });
-				expect(list.getSnapshot().value).toEqual([current]);
+				expect(page.getSnapshot()).toMatchObject({ value: [confirmed], stale: false });
+				expect(list.getSnapshot().value).toEqual([confirmed]);
 			} finally {
 				pending.resolve();
 				await dispose();

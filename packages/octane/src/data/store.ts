@@ -1308,13 +1308,13 @@ export function createStore(
 				check(entry);
 		if (disputedAt === undefined) return false;
 		for (const entry of missed) if (needsCheck(entry)) reload.add(entry);
-		// A matching put still orders older write replies and saved feed
-		// values. Date it at receipt without moving the confirmed row.
+		// Even when a put needs a recheck, older write replies and saved
+		// feed values must not undo it. Date the put at receipt.
 		if (
 			!adopting &&
+			value !== null &&
 			previous &&
-			(!previous.change || previous.change.seq < disputedAt.seq) &&
-			sameWireValue(previous.value, value)
+			(!previous.change || previous.change.seq < disputedAt.seq)
 		)
 			previous.change = disputedAt;
 		// Keeping the shared copy does not advance its sequence. Protect it
