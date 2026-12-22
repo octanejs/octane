@@ -786,6 +786,8 @@ export const refreshes = new WeakMap<
 					newer: (entry: Entry) => boolean;
 			  }
 			| undefined;
+		/** A publication can fail validation and have to wait for a live reload. */
+		publicationWait?: Promise<void>;
 		replace(replacement?: Promise<void>): void;
 	}
 >();
@@ -814,7 +816,7 @@ function waitForRefresh(
 	previous?: ReturnType<typeof pendingRefresh>,
 	signal?: AbortSignal,
 ): Promise<void> {
-	return new Promise<void>((resolve, reject) => {
+	const waiting = new Promise<void>((resolve, reject) => {
 		// A replacement inherits the last successful boundary and any frame
 		// waiting behind it. Only success may discard that frame.
 		const confirmed = previous ? previous.confirmed : entry.refresh;
@@ -836,6 +838,8 @@ function waitForRefresh(
 		});
 		work.then(resolve, reject);
 	});
+	if (!signal) refreshes.get(work)!.publicationWait = waiting;
+	return waiting;
 }
 
 /**
@@ -2180,12 +2184,11 @@ export function createStore(
 		};
 	}
 
-	// A callback may start a replacement load or restore. When a publication takes
-	// over a refresh, its validation promise alone cannot satisfy the refresh.
-	// The original waiter already follows validation and any necessary reload.
+	// A callback may replace a load or restore with a refresh and then a publication.
+	// Follow the refresh through validation and any necessary reload, even for a late join.
 	function activeLoad(entry: Entry, waiting: Promise<void>): Promise<void> {
-		const active = entry.inflight;
-		return active && active !== waiting && !refreshes.has(active) ? active : waiting;
+		const active = entry.inflight ?? waiting;
+		return entry.abort ? active : (refreshes.get(active)?.publicationWait ?? active);
 	}
 
 	// Only announce an initial restore once callers can join its installed flight.

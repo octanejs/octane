@@ -1613,9 +1613,13 @@ export function createDataOwner(options: {
 		// Another sign-in retired the account first, and began erasing its cache.
 		if (serving !== current) return signingOut;
 		if (from) replicas.delete(from);
-		const cleared = retireAll();
-		if (process.env.NODE_ENV !== 'production' && from) client(owner, from, 'disconnected');
-		return from ? cleared.catch(() => {}) : cleared;
+		try {
+			const cleared = retireAll();
+			return from ? cleared.catch(() => {}) : cleared;
+		} finally {
+			// A broken peer can throw after revocation. The caller still left.
+			if (process.env.NODE_ENV !== 'production' && from) client(owner, from, 'disconnected');
+		}
 	}
 
 	/**
@@ -4064,7 +4068,8 @@ function received(
 	if (call?.request.kind === 'read' && call.signal !== retired) s.readAttempt(call.signal);
 	const previous = s.links(attempt ?? subscription);
 	const clientId = message.inspection?.clientId ?? s.clientId;
-	if (clientId !== s.clientId) s.replica({ connection: 'remote', clientId });
+	// Delivery identifies a client but cannot confirm a frozen or resuming connection.
+	if (clientId !== s.clientId) s.replica({ clientId });
 	const links = {
 		...previous,
 		...message.inspection,

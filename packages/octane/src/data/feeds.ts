@@ -128,10 +128,7 @@ function observe(
 	// attaches during validation. Do not create IDs for unobserved work.
 	if (!s) return delivery ?? (reported ? { frameId: reported } : undefined);
 	const feedId = s.id(observers);
-	if (status === 'connect' && signal) {
-		if (s.links(signal).feedId) status = 'reconnect';
-		s.link(signal, { feedId }, true);
-	}
+	if ((status === 'connect' || status === 'reconnect') && signal) s.link(signal, { feedId }, true);
 	if (status === 'frame' && frame && signal) {
 		// Each feed validates one arrival at a time, independently of other feeds.
 		s.link(
@@ -298,6 +295,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			cursor ??= saved;
 		}
 		let failures = 0;
+		let reconnecting = false;
 		while (!signal.aborted) {
 			// Without a cursor, an earlier attempt's refresh cannot cover the time offline.
 			if (cursor === null) retryGap = null;
@@ -312,11 +310,12 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 						params,
 						observers,
 						cursor,
-						'connect',
+						reconnecting ? 'reconnect' : 'connect',
 						undefined,
 						undefined,
 						signal,
 					);
+					reconnecting = true;
 					if (signal.aborted) return;
 				}
 				for await (const frame of connect({ name: feed.name, params, cursor }, signal)) {
