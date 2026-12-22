@@ -330,7 +330,9 @@ gap. There is no event history or replay.
   that started before inspection or ran in an unobserved process.
 - `dataClientId(owner, port)` lets a tool associate an admitted port with
   its client while inspecting the owner. A local fallback has no remote client.
-  Use the connection events for admission, loss and reconnects.
+  An `owner.client` event with action `admitted` identifies admission.
+  A replica reports `replica.connection` with reason `accepted` for each
+  live confirmation, including heartbeats. Use these to refresh liveness.
 - Inside a transport or feed, `dataInspectionContext(signal)?.report(name,
   detail, frame)` attaches local evidence to that call. Pass the same optional
   frame object that the feed yields to connect an observation to its arrival

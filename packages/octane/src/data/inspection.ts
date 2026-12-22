@@ -134,6 +134,21 @@ export function inspection(target: object): InspectionSession | undefined {
 	return sources.get(target)?.session;
 }
 
+// A host may request context long after connect. A retained signal must
+// not keep a store, its observers or an old inspection session alive.
+const localFeeds = /* @__PURE__ */ new WeakMap<
+	AbortSignal,
+	{
+		source: WeakRef<Source>;
+		feed: WeakRef<object>;
+	}
+>();
+
+export function registerFeed(store: DataStore, signal: AbortSignal, feed: object): void {
+	const source = sources.get(store);
+	if (source) localFeeds.set(signal, { source: new WeakRef(source), feed: new WeakRef(feed) });
+}
+
 // Resolve a granted signal against the original operation. A later session
 // can rediscover a still-active feed without keeping its old session alive.
 const grantedSignals = /* @__PURE__ */ new WeakMap<AbortSignal, WeakRef<AbortSignal>>();
@@ -458,6 +473,14 @@ export interface DataInspectionContext extends DataLinks {
 export function dataInspectionContext(signal: AbortSignal): DataInspectionContext | undefined {
 	if (process.env.NODE_ENV !== 'production') {
 		signal = grantedSignals.get(signal)?.deref() ?? signal;
+		const local = localFeeds.get(signal);
+		if (local) {
+			if (signal.aborted) return;
+			const current = local.source.deref()?.session;
+			const feed = local.feed.deref();
+			if (!current || !feed) return;
+			if (!current.links(signal).feedId) current.link(signal, { feedId: current.id(feed) });
+		}
 		const ref = contexts.get(signal);
 		const session = ref?.deref();
 		if (!ref || !session?.listeners.size) return;
