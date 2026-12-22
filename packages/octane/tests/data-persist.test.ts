@@ -1869,6 +1869,37 @@ describe('octane/data persistent cache', () => {
 		},
 	);
 
+	it('keeps a live row eligible for saving when a streamed detail uses it', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const api = server(books());
+		const detail = read({ name: 'detail', output: Book.one });
+		const rendering = createDataStore({ transport: api.transport });
+		let client = createDataStore({ transport: api.transport, persist });
+		try {
+			await rendering.publish(detail, undefined, { ...api.books[0]! });
+			const chunk = rendering.dehydrateReads([rendering.read(detail)]);
+			await client.prefetch(unread, undefined);
+			await client.dispose();
+			client = createDataStore({ transport: api.transport, persist });
+			await client.prefetch(unread, undefined);
+			const handle = client.read(detail);
+			const receive = client.seedReceiver([handle]);
+			api.books[0]!.title = 'Changed';
+			await client.read(unread).refresh();
+			receive(chunk);
+			expect(handle.getSnapshot().value?.title).toBe('Changed');
+			await client.dispose();
+
+			client = createDataStore({ transport: api.transport, persist });
+			await client.prefetch(unread, undefined);
+			expect(client.read(unread).getSnapshot().value?.[0]?.title).toBe('Changed');
+			expect(api.log).toEqual(['read unread', 'read unread']);
+		} finally {
+			await client.retire();
+			await rendering.retire();
+		}
+	});
+
 	it('loads a window whose saved records disagree with a streamed list', async ({
 		onTestFinished,
 	}) => {

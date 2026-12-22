@@ -926,10 +926,10 @@ export function createStore(
 	// On overflow discard outstanding receivers instead of losing an invalidation.
 	let streamTags: Map<string, number> | undefined;
 	let streamed: WeakMap<Entry, number> | undefined;
-	/** Only the base and shared rows from a chunk take priority over startup and disk. */
+	/** Only entries and shared rows supplied by a chunk take priority over startup and disk. */
 	let streamedValues: WeakSet<object> | undefined;
 	const streamedValue = (value: unknown) => !!streamedValues?.has(value as object);
-	const fromChunk = (entry: Entry) => streamedValue(entry.base);
+	const fromChunk = (entry: Entry) => entry.hasBase && streamedValue(entry);
 	function rememberStreamed(value: unknown): void {
 		if (value && typeof value === 'object') (streamedValues ??= new WeakSet()).add(value);
 	}
@@ -2049,6 +2049,7 @@ export function createStore(
 			if (kept) value = rewrite(value, standing);
 			if (!reload) reloadAll(later);
 		}
+		streamedValues?.delete(entry);
 		entry.base = value;
 		entry.hasBase = true;
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
@@ -3727,7 +3728,8 @@ export function createStore(
 					}
 					changed.push(entry);
 					(streamed ??= new WeakMap()).set(entry, ++sequence);
-					if (rows.length) rememberStreamed(entry.base);
+					// A streamed detail can reuse a live row that still needs saving.
+					if (rows.length) rememberStreamed(entry);
 					if (forwarded) {
 						const requests = (streamedRequests ??= new Map());
 						const key = isView(entry.read)
