@@ -1,6 +1,6 @@
 /** Development-only store observations. Never ask a handle to evaluate a view or retain an entry. */
 import type { DataReply, DataRequest, FeedFrame } from './contracts.js';
-import { inspection, type DataLinks } from './inspection.js';
+import { inspection, type DataLinks, type InspectionSession } from './inspection.js';
 import type { DataStore, Entry, Operation } from './store.js';
 
 type Target = { key: string; name: string; input: unknown; references: number };
@@ -83,6 +83,14 @@ export function target(entry: Entry): Target {
 		input: entry.input,
 		references: entry.subscribers.size,
 	};
+}
+
+/** Reconnect an in-flight load when a tool attaches or resamples mid-request. */
+export function snapshotTarget(s: InspectionSession, entry: Entry): Target {
+	const signal = entry.abort?.signal;
+	if (signal && !s.links(signal).attemptId)
+		s.link(signal, { key: entry.key, attemptId: s.id(signal) });
+	return target(entry);
 }
 
 export function activity(store: DataStore, type: Activity, entry: Entry): void {
@@ -178,7 +186,6 @@ export function dispatch(
 		});
 		return;
 	} else {
-		(delivered ??= new WeakMap()).set(signal, 'pending');
 		if (!s.links(signal).attemptId) s.link(signal, { attemptId: s.id(signal) });
 	}
 	s.emit({ ...s.links(signal), type: 'dispatch', kind, name, input, forwarded });
@@ -186,7 +193,6 @@ export function dispatch(
 
 // A load's rejection continuation also handles validation errors. Do not count a
 // received reply and the validator rejecting it as two transport outcomes.
-let delivered: WeakMap<AbortSignal, 'pending' | 'success' | 'refused'> | undefined;
 export function readOutcome(
 	store: DataStore,
 	name: string,
@@ -197,12 +203,8 @@ export function readOutcome(
 ): void {
 	const s = inspection(store);
 	if (!s) return;
-	const state = delivered?.get(signal);
-	if (reply) {
-		(delivered ??= new WeakMap()).set(signal, ok ? 'success' : 'refused');
-	} else if (state !== 'pending') {
-		if (state === 'success')
-			s.emit({ ...s.links(signal), type: 'validation', kind: 'read', name, error });
+	if (!reply && ok !== undefined) {
+		if (ok) s.emit({ ...s.links(signal), type: 'validation', kind: 'read', name, error });
 		return;
 	}
 	const status = signal.aborted ? 'cancelled' : !reply ? 'failed' : ok ? 'success' : 'refused';

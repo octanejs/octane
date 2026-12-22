@@ -550,6 +550,58 @@ describe('development data inspection', () => {
 		},
 	);
 
+	it('recovers active feed and read contexts when attaching to an explicit owner', async () => {
+		const reading = Promise.withResolvers<AbortSignal>();
+		const listening = Promise.withResolvers<AbortSignal>();
+		const stop = Promise.withResolvers<void>();
+		const owner = createDataOwner({
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+			transport: async (_, signal) => {
+				reading.resolve(signal);
+				await stop.promise;
+				return { ok: true, value: [] };
+			},
+			listen: async function* (_, signal) {
+				listening.resolve(signal);
+				yield {};
+				await stop.promise;
+			},
+		});
+		await owner.activate('test');
+		const channel = new MessageChannel();
+		owner.connect(channel.port1);
+		const store = createReplica(channel.port2, { account: 'test', contracts: [changes, todos] });
+		close.push(
+			() => {
+				owner.disconnect(channel.port1);
+				channel.port1.close();
+				channel.port2.close();
+			},
+			() => store.dispose(),
+			stop.resolve,
+			listen(store, changes).subscribe(() => {}),
+		);
+		const pending = store.prefetch(todos, undefined);
+		const [readSignal, feedSignal] = await Promise.all([reading.promise, listening.promise]);
+		for (let i = 0; i < 2; i++) {
+			expect(dataInspectionContext(readSignal)).toBeUndefined();
+			expect(dataInspectionContext(feedSignal)).toBeUndefined();
+			const { events, view } = record(owner);
+			const snapshot = view.initial;
+			if (snapshot.kind !== 'owner') throw new Error('missing owner');
+			dataInspectionContext(readSignal)?.report('read');
+			dataInspectionContext(feedSignal)?.report('feed');
+			expect(events).toMatchObject([
+				{ type: 'host', name: 'read', operationId: snapshot.flights[0]!.operationId },
+				{ type: 'host', name: 'feed', feedId: snapshot.feeds[0]!.feedId },
+			]);
+			view.unsubscribe();
+		}
+		stop.resolve();
+		await pending;
+	});
+
 	it('does not count a read rejected by the grant before transport entry', async () => {
 		const transport = vi.fn(createServer().transport);
 		const dispatches = vi.fn();
@@ -1109,6 +1161,58 @@ describe('development data inspection', () => {
 		expect(events.map((e) => e.type)).toContain('gap');
 		expect(names).toEqual(['seed_absent', 'load_started', 'read_dispatched']);
 		expect(store.read(todos).getSnapshot().value).toEqual(server.rows);
+	});
+
+	it('reports failed reads when inspection starts after dispatch', async () => {
+		const ready = Promise.withResolvers<AbortSignal>();
+		const reply = Promise.withResolvers<DataReply>();
+		const store = createDataStore({
+			transport: (_, signal) => {
+				ready.resolve(signal);
+				return reply.promise;
+			},
+		});
+		close.push(() => store.dispose());
+		const pending = store.prefetch(todos, undefined);
+		const signal = await ready.promise;
+		const { events } = record(store);
+		const attemptId = dataInspectionContext(signal)?.attemptId;
+		expect(attemptId).toBeTruthy();
+		reply.reject(new Error('offline'));
+		await pending.catch(() => undefined);
+		expect(store.read(todos).getSnapshot().status).toBe('error');
+		expect(events.filter((e) => e.type === 'outcome')).toMatchObject([
+			{ kind: 'read', status: 'failed', name: todos.name, attemptId },
+		]);
+	});
+
+	it('distinguishes a late validation failure from a failed transport', async () => {
+		const validating = Promise.withResolvers<void>();
+		const validated = Promise.withResolvers<never>();
+		const query = read({
+			name: 'delayed',
+			output: {
+				'~standard': {
+					vendor: 'test',
+					version: 1,
+					validate() {
+						validating.resolve();
+						return validated.promise;
+					},
+				},
+			},
+		});
+		const store = createDataStore({ transport: async () => ({ ok: true, value: 'invalid' }) });
+		close.push(() => store.dispose());
+		const pending = store.prefetch(query, undefined);
+		await validating.promise;
+		const { events } = record(store);
+		validated.reject(new Error('invalid'));
+		await pending.catch(() => undefined);
+		expect(events.filter((e) => e.type === 'validation')).toMatchObject([
+			{ kind: 'read', name: query.name },
+		]);
+		expect(events.some((e) => e.type === 'outcome')).toBe(false);
 	});
 
 	it('joins a delivery to its write outcome when inspection starts during the write', async () => {
