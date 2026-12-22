@@ -16,7 +16,7 @@
  */
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
 import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
-import { inspection } from './inspection.js';
+import { inspection, registerFeed } from './inspection.js';
 import type { FeedStatus } from './inspect-store.js';
 import {
 	confirmedRefresh,
@@ -230,6 +230,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 	async function run(stop: AbortSignal): Promise<void> {
 		const connect = source.listen!;
 		const signal = AbortSignal.any([stop, source.retired]);
+		if (process.env.NODE_ENV !== 'production') registerFeed(store, signal, observers);
 		const arrival = frameArrival(signal, source.sequence);
 		if (!restored && source.persisted) {
 			const saved = await source.persisted.cursor(key);

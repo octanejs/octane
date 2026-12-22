@@ -646,6 +646,52 @@ describe('development data inspection', () => {
 		await pending;
 	});
 
+	it('can attach to a running store feed without reconnecting it', async () => {
+		const start = Promise.withResolvers<AbortSignal>();
+		const send = Promise.withResolvers<void>();
+		const end = Promise.withResolvers<void>();
+		const frame: FeedFrame = { event: 'todo' };
+		let connections = 0;
+		const store = createDataStore({
+			transport: createServer().transport,
+			listen: async function* (_, signal) {
+				connections++;
+				start.resolve(signal);
+				await send.promise;
+				yield frame;
+				await end.promise;
+			},
+		});
+		close.push(() => store.dispose(), end.resolve);
+		await store.prefetch(todos, undefined);
+		const stop = listen(store, changes).subscribe(() => {});
+		close.push(stop);
+		const signal = await start.promise;
+		expect(dataInspectionContext(signal)).toBeUndefined();
+		const first = record(store);
+		const initial = dataInspectionContext(signal);
+		expect(initial?.feedId).toBeTruthy();
+		first.view.unsubscribe();
+		expect(dataInspectionContext(signal)).toBeUndefined();
+		const { events } = record(store);
+		initial?.report('old');
+		dataInspectionContext(signal)?.report('arrival', undefined, frame);
+		send.resolve();
+		await vi.waitFor(() => expect(events.some((e) => e.type === 'invalidated')).toBe(true));
+		const event = events.find((e) => e.type === 'host');
+		if (event?.type !== 'host') throw new Error('missing host report');
+		expect(event.name).toBe('arrival');
+		expect(event.feedId).not.toBe(initial!.feedId);
+		expect(event.frameId).toBeTruthy();
+		expect(events.find((e) => e.type === 'invalidated')).toMatchObject({
+			feedId: event.feedId,
+			frameId: event.frameId,
+		});
+		expect(connections).toBe(1);
+		stop();
+		expect(dataInspectionContext(signal)).toBeUndefined();
+	});
+
 	it('restores host context on an inspected feed when a tool reattaches to an explicit owner', async () => {
 		const server = createServer();
 		const connected = Promise.withResolvers<AbortSignal>();
