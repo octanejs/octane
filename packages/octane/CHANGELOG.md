@@ -1,5 +1,19 @@
 # octane
 
+## 0.44.0
+
+### Minor Changes
+
+- ad55d8e: Add `useIntersectionPostScope` and `useFirstIntersectionPost` to `octane/dom`. An opaque DOM ref attempts one bounded, credential-free text POST per scope and key at the first qualifying viewport sample.
+
+### Patch Changes
+
+- 48f531c: Show store, state and signal updates made while a Suspense boundary shows its fallback when the update's component sits beneath a memoized component with unchanged props.
+- 48f531c: Show current data when a Suspense boundary reveals after an external store changed and then returned to its committed value while the boundary was suspended.
+- acde69c: Add an unsupported tooling entry at `octane/internal/data-observe` for counting data decisions without exposing application data. It may change or disappear without a major version bump.
+- 371792a: Strong mode reports a resource leak when successive synchronous `forEach` callbacks in an effect overwrite a live handle before releasing it.
+- f8a9caa: Fix `useSyncExternalStore` showing a stale value when the store changes while the component is only waiting to re-check derived signals it reads. This happened when a derived value recomputed to an equal result and the store then delivered a new value, for example when a store sends its current value as its subscription connects.
+
 ## 0.43.2
 
 ### Patch Changes

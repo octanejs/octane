@@ -1,5 +1,18 @@
 # @octanejs/select
 
+## 0.1.47
+
+### Patch Changes
+
+- Updated dependencies [ad55d8e]
+- Updated dependencies [48f531c]
+- Updated dependencies [48f531c]
+- Updated dependencies [acde69c]
+- Updated dependencies [371792a]
+- Updated dependencies [f8a9caa]
+  - octane@0.44.0
+  - @octanejs/transition-group@0.0.61
+
 ## 0.1.46
 
 ### Patch Changes

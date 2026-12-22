@@ -1,5 +1,17 @@
 # @octanejs/floating-ui
 
+## 0.1.97
+
+### Patch Changes
+
+- Updated dependencies [ad55d8e]
+- Updated dependencies [48f531c]
+- Updated dependencies [48f531c]
+- Updated dependencies [acde69c]
+- Updated dependencies [371792a]
+- Updated dependencies [f8a9caa]
+  - octane@0.44.0
+
 ## 0.1.96
 
 ### Patch Changes

@@ -1,5 +1,19 @@
 # @octanejs/base-ui
 
+## 0.3.9
+
+### Patch Changes
+
+- Updated dependencies [ad55d8e]
+- Updated dependencies [48f531c]
+- Updated dependencies [48f531c]
+- Updated dependencies [acde69c]
+- Updated dependencies [371792a]
+- Updated dependencies [f8a9caa]
+  - octane@0.44.0
+  - @octanejs/base-ui-utils@0.2.14
+  - @octanejs/floating-ui@0.1.97
+
 ## 0.3.8
 
 ### Patch Changes

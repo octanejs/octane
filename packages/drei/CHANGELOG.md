@@ -1,5 +1,19 @@
 # @octanejs/drei
 
+## 0.0.68
+
+### Patch Changes
+
+- Updated dependencies [ad55d8e]
+- Updated dependencies [48f531c]
+- Updated dependencies [48f531c]
+- Updated dependencies [acde69c]
+- Updated dependencies [371792a]
+- Updated dependencies [f8a9caa]
+  - octane@0.44.0
+  - @octanejs/three@0.1.90
+  - @octanejs/zustand@0.1.97
+
 ## 0.0.67
 
 ### Patch Changes

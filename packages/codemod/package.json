@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/codemod",
-  "version": "0.2.40",
+  "version": "0.2.41",
   "type": "module",
   "engines": {
     "node": ">=22.22.2"
