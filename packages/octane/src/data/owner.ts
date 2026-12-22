@@ -46,6 +46,7 @@
  */
 import {
 	parse,
+	type EntitySelection,
 	type Feed,
 	type FeedFrame,
 	type FeedRequest,
@@ -2713,25 +2714,23 @@ export function createReplica(
 		} catch {}
 	}
 	/**
-	 * Whether `value`, read by a request that started at `at`, may lack a write that affects it.
+	 * Whether the selected value, read by a request started at `at`, may lack a write that affects it.
 	 * A value this tab already holds as current answers that itself: the write would have marked
 	 * it stale. A read it had not opened by then, or restored marked stale, does not.
 	 */
-	const outdated = (entry: Entry, value: unknown, at: number) => {
+	const outdated = (entry: Entry, selected: EntitySelection[], at: number) => {
 		const pending = !entry.hasBase || entry.stale;
 		if (!pending && (!invalidation || !entry.read.entities)) return false;
-		return [...entry.tags, ...selections(entry.read, value).map(({ entity }) => entity.name)].some(
-			(tag) => {
-				if (pending && at < (applied.get(tag) ?? 0)) return true;
-				// A held read already dates changes to names it knows. The owner's marker
-				// may arrive after a later request from a different port.
-				return (
-					invalidation !== 0 &&
-					inner.beforeInvalidation(tag, at) &&
-					(!entry.hasBase || (!entry.names.has(tag) && !entry.tags.includes(tag)))
-				);
-			},
-		);
+		return [...entry.tags, ...selected.map(({ entity }) => entity.name)].some((tag) => {
+			if (pending && at < (applied.get(tag) ?? 0)) return true;
+			// A held read already dates changes to names it knows. The owner's marker
+			// may arrive after a later request from a different port.
+			return (
+				invalidation !== 0 &&
+				inner.beforeInvalidation(tag, at) &&
+				(!entry.hasBase || (!entry.names.has(tag) && !entry.tags.includes(tag)))
+			);
+		});
 	};
 
 	/** When the request that read what a read holds started, which orders it among tabs' copies. */
@@ -2745,8 +2744,27 @@ export function createReplica(
 
 	/** A peer's value satisfies the pending change. Its request date orders later copies. */
 	function adoptPeer(entry: Entry, parsed: unknown, at: number, requestedAt?: number) {
+		// A peer reply has no caller here. Select before replacing the local read,
+		// just as a reply that fails this replica's output validator is discarded.
+		let selected: EntitySelection[];
+		try {
+			selected = selections(entry.read, parsed);
+		} catch {
+			return;
+		}
+		if (outdated(entry, selected, at)) return;
 		const reload = new Set<Entry>();
-		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
+		inner.rebase(
+			entry,
+			parsed,
+			false,
+			reload,
+			Math.max(0, hostDateNow() - at),
+			requestedAt,
+			undefined,
+			undefined,
+			selected,
+		);
 		inner.finish(reload, [entry], entry.names);
 	}
 
@@ -2790,7 +2808,7 @@ export function createReplica(
 			entry.forgetSeq !== forgetSeq
 		)
 			return;
-		if (at <= readAt(entry) || at < invalidatedAt(entry) || outdated(entry, parsed, at)) return;
+		if (at <= readAt(entry) || at < invalidatedAt(entry)) return;
 		// Saved as of when it loaded, so the owner orders it after an erase or a newer value.
 		adoptPeer(entry, parsed, at, at);
 	}
@@ -2887,7 +2905,6 @@ export function createReplica(
 			older()
 		)
 			return;
-		if (outdated(entry, parsed, at)) return;
 		adoptPeer(entry, parsed, at, requestedAt);
 	}
 
