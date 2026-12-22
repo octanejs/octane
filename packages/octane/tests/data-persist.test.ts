@@ -2,7 +2,7 @@
  * A store with `persist` saves confirmed values and starts from them after a
  * restart. Each test restarts by creating a second store over the same storage.
  */
-import { observeData, type DataEvent } from 'octane/internal/data-observe';
+import { observeData, onDataEvent, type DataEvent } from 'octane/internal/data-observe';
 import { installTestClock } from 'octane/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPersistence } from '../src/data/persist.js';
@@ -2129,7 +2129,10 @@ describe('octane/data persistent cache', () => {
 describe('indexedDBStorage', () => {
 	it('keeps partitions apart, and loads metadata without values', async () => {
 		globalThis.indexedDB = new IDBFactory();
-		const storage: PersistentStorage = indexedDBStorage({ name: 'test' });
+		const observe = vi.fn(() => {
+			throw new Error('observer');
+		});
+		const storage: PersistentStorage = indexedDBStorage({ name: 'test', [onDataEvent]: observe });
 		const meta = (key: string) => ({
 			key,
 			size: 1,
@@ -2157,6 +2160,41 @@ describe('indexedDBStorage', () => {
 		await storage.clear('ada');
 		expect(await storage.index('ada')).toEqual([]);
 		expect(await storage.get('grace', 'a')).toBe('G');
+		await indexedDBStorage({ name: 'test' }).get('ada', 'a');
+		expect(observe.mock.calls).toEqual([
+			['storage_commit_succeeded'],
+			['storage_commit_succeeded'],
+			['storage_commit_succeeded'],
+			['storage_get_found'],
+			['storage_get_empty'],
+			['storage_get_found'],
+			['storage_get_found'],
+		]);
+	});
+
+	it('reports each failed adapter call and rethrows the original error', async () => {
+		globalThis.indexedDB = new IDBFactory();
+		const error = new Error('denied');
+		const open = vi.spyOn(indexedDB, 'open').mockImplementation(() => {
+			throw error;
+		});
+		try {
+			const observe = vi.fn(() => {
+				throw new Error('observer');
+			});
+			const storage = indexedDBStorage({ [onDataEvent]: observe });
+			await expect(storage.index('private')).rejects.toBe(error);
+			await expect(storage.get('private', 'key')).rejects.toBe(error);
+			await expect(storage.commit('private', [], ['key'])).rejects.toBe(error);
+			await expect(storage.clear('private')).rejects.toBe(error);
+			expect(observe.mock.calls).toEqual([
+				['storage_index_failed'],
+				['storage_get_failed'],
+				['storage_commit_failed'],
+			]);
+		} finally {
+			open.mockRestore();
+		}
 	});
 
 	it('backs a store across a restart', async () => {

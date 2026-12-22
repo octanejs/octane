@@ -2,7 +2,12 @@
  * Unsupported tooling only. This entry may change or disappear without a major release.
  * @internal
  */
-export { observeData, type DataEvent } from '../data/observers.js';
+export {
+	observeData,
+	onDataEvent,
+	type DataEvent,
+	type DataStorageEvent,
+} from '../data/observers.js';
 export {
 	inspectData,
 	dataClientId,

@@ -22,6 +22,8 @@ import {
 	dataClientId,
 	dataInspectionContext,
 	observeData,
+	onDataEvent,
+	type DataEvent,
 	type DataObservation,
 } from 'octane/internal/data-observe';
 import { createServer, holdOneReply, todos, setDone, renameTodo, schema } from './_data-todos.js';
@@ -544,6 +546,41 @@ describe('development data inspection', () => {
 			expect(events.filter((e) => e.type === 'owner.settled')).toEqual([]);
 		},
 	);
+
+	it('does not count a read rejected by the grant before transport entry', async () => {
+		const transport = vi.fn(createServer().transport);
+		const dispatches = vi.fn();
+		const owner = createDataOwner({
+			transport,
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+			[onDataEvent]: dispatches,
+		});
+		await owner.activate('test');
+		const channel = new MessageChannel();
+		owner.connect(channel.port1);
+		const store = createReplica(channel.port2, { contracts: [todos], account: 'test' });
+		const events: DataEvent[] = [];
+		let revoked: Promise<void> | undefined;
+		close.push(
+			() => {
+				owner.disconnect(channel.port1);
+				channel.port1.close();
+				channel.port2.close();
+			},
+			() => store.dispose(),
+			observeData((event) => events.push(event)),
+			inspectData(owner, (event) => {
+				if (event.type === 'owner.dispatch') revoked = owner.activate(null);
+			})!.unsubscribe,
+		);
+		await store.prefetch(todos, undefined).catch(() => undefined);
+		expect(revoked).toBeDefined();
+		await revoked;
+		expect(transport).not.toHaveBeenCalled();
+		expect(dispatches).not.toHaveBeenCalled();
+		expect(events).not.toContain('read_dispatched');
+	});
 
 	it('restores host context on an inspected feed when a tool reattaches to an explicit owner', async () => {
 		const server = createServer();

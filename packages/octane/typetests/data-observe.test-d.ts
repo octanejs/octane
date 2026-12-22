@@ -1,0 +1,25 @@
+import {
+	createDataOwner,
+	createDataStore,
+	createReplica,
+	indexedDBStorage,
+	serveDataOwner,
+	type Transport,
+} from 'octane/data';
+import { onDataEvent, type DataStorageEvent } from 'octane/internal/data-observe';
+
+declare const transport: Transport;
+declare const read: (event: 'read_dispatched') => void;
+declare const fallback: (event: 'owner_local_requested') => void;
+declare const storage: (event: DataStorageEvent) => void;
+
+createDataStore({ transport, [onDataEvent]: read });
+createDataOwner({ transport, [onDataEvent]: read });
+serveDataOwner({ transport, [onDataEvent]: read });
+createReplica(null, { contracts: [], [onDataEvent]: fallback });
+indexedDBStorage({ [onDataEvent]: storage });
+
+// @ts-expect-error Replicas forward reads. Only the owner observes dispatch.
+createReplica(null, { contracts: [], [onDataEvent]: read });
+// @ts-expect-error A storage callback must handle all six outcomes.
+indexedDBStorage({ [onDataEvent]: (event: 'storage_get_found') => {} });

@@ -5,7 +5,7 @@
  */
 import * as devalue from 'devalue';
 import { IDBFactory } from 'fake-indexeddb';
-import { observeData, type DataEvent } from 'octane/internal/data-observe';
+import { observeData, onDataEvent, type DataEvent } from 'octane/internal/data-observe';
 import { installTestClock } from 'octane/testing';
 import { postHostTask } from '../src/host-task.js';
 import { entryKey } from '../src/data/store.js';
@@ -96,8 +96,10 @@ function tabs(
 	count: number,
 	feedListener?: Listener,
 	persist?: PersistOptions,
+	observe?: (event: 'read_dispatched') => void,
 ): DataStore[] {
 	const owner = createDataOwner({
+		[onDataEvent]: observe,
 		transport,
 		listen: feedListener,
 		persist: persist && (() => persist),
@@ -3049,15 +3051,74 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
+	it('counts only the selected store’s direct read calls, even when its callback throws', async () => {
+		const server = createServer();
+		const observe = vi.fn(() => {
+			throw new Error('observer');
+		});
+		const store = createDataStore({ transport: server.transport, [onDataEvent]: observe });
+		const other = createDataStore({ transport: server.transport });
+		closers.push(
+			() => void store.dispose(),
+			() => void other.dispose(),
+		);
+		await Promise.all([
+			store.prefetch(todos, undefined),
+			store.prefetch(todos, undefined),
+			other.prefetch(todos, undefined),
+		]);
+		await store.write(setDone, { id: 'a', done: true });
+		expect(observe.mock.calls).toEqual([['read_dispatched']]);
+	});
+
+	it.each([false, 'explicit'] as const)(
+		'counts the local factory separately from owner reads with fence %s',
+		async (fence) => {
+			const server = createServer();
+			const requests = vi.fn(() => {
+				throw new Error('observer');
+			});
+			const dispatches = vi.fn(() => {
+				throw new Error('observer');
+			});
+			const owner = createDataOwner({
+				transport: server.transport,
+				fence,
+				fenceStorage: createMemoryFenceStorage(),
+				[onDataEvent]: dispatches,
+			});
+			if (fence) await owner.activate('active');
+			const store = createReplica(null, {
+				...replicaOptions,
+				account: 'active',
+				fallbackOwner: () => owner,
+				[onDataEvent]: requests,
+			});
+			closers.push(() => void store.dispose());
+			await store.prefetch(todos, undefined);
+			await store.read(todos).refresh();
+			expect(server.log).toEqual(['list', 'list']);
+			expect(requests.mock.calls).toEqual([['owner_local_requested']]);
+			expect(dispatches.mock.calls).toEqual([['read_dispatched'], ['read_dispatched']]);
+		},
+	);
+
 	it('makes one request for a read two tabs load at once, and shows one tab’s reload in the other', async () => {
 		const server = createServer();
 		const events: DataEvent[] = [];
 		closers.push(observeData((event) => events.push(event)));
+		const dispatches = vi.fn();
 		// A little latency, so the second tab asks while the first tab's read is in flight.
-		const [first, second] = tabs(async (request, signal) => {
-			await new Promise((resolve) => setTimeout(resolve, 30));
-			return server.transport(request, signal);
-		}, 2);
+		const [first, second] = tabs(
+			async (request, signal) => {
+				await new Promise((resolve) => setTimeout(resolve, 30));
+				return server.transport(request, signal);
+			},
+			2,
+			undefined,
+			undefined,
+			dispatches,
+		);
 		const [one, two] = await Promise.all([
 			observed(first!.read(todos, undefined)),
 			observed(second!.read(todos, undefined)),
@@ -3075,6 +3136,7 @@ describe('octane/data owner and replicas', () => {
 		await first!.read(todos, undefined).refresh();
 		expect(one()[0]!.title).toBe('Atoll');
 		await vi.waitFor(() => expect(two()[0]!.title).toBe('Atoll'));
+		expect(dispatches.mock.calls).toEqual([['read_dispatched'], ['read_dispatched']]);
 		expect(server.log).toEqual(['list', 'list']);
 	});
 

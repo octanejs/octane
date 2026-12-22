@@ -252,6 +252,37 @@ does not interrupt other observers or the store.
   reports `owner_local_requested` when it calls its fallback owner factory.
   Neither choice proves that the owner admitted the replica.
 
+### Counting one store, owner or storage adapter
+
+Pass a callback under the internal `onDataEvent` symbol when creating the
+instance. It receives only event names, runs synchronously and lasts as
+long as the instance. A thrown error does not change the result. There is
+no need to register a module observer.
+
+```ts
+import { createDataOwner, indexedDBStorage } from 'octane/data';
+import { onDataEvent } from 'octane/internal/data-observe';
+
+const owner = createDataOwner({ transport, [onDataEvent]: count });
+const storage = indexedDBStorage({ [onDataEvent]: count });
+```
+
+- `createDataStore` reports `read_dispatched` for its own transport.
+  `createDataOwner` and `serveDataOwner` report it once per read sent,
+  including local fallback. A read rejected by an explicit grant never
+  reaches the transport and does not count.
+- `createReplica` reports only `owner_local_requested`. To count reads,
+  also pass the callback to the owner that serves them.
+- `indexedDBStorage` reports `storage_index_failed` for a failed index,
+  `storage_get_found`, `storage_get_empty` or `storage_get_failed` per get,
+  and `storage_commit_succeeded` or `storage_commit_failed` per batch.
+  Metadata calls count too. A successful index and `clear` are silent.
+  These events describe adapter calls before the cache handles errors.
+  Only this callback receives them. They are absent from `observeData`.
+
+Worker admission checks implemented by the host and the result a caller
+sees after reading a snapshot remain the host's own observations.
+
 ### Inspecting a store or owner in development
 
 Use `inspectData` only in a trusted local tool. Unlike the counters above, this

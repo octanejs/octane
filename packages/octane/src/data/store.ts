@@ -41,7 +41,7 @@
 import * as devalue from 'devalue';
 import { inspection, registerInspection } from './inspection.js';
 import * as trace from './inspect-store.js';
-import { reportData } from './observers.js';
+import { onDataEvent, reportData, reportRead } from './observers.js';
 import {
 	DataError,
 	parse,
@@ -237,6 +237,8 @@ export interface DataStore {
 }
 
 export interface DataStoreOptions {
+	/** @internal */
+	readonly [onDataEvent]?: ((event: 'read_dispatched') => void) | undefined;
 	readonly transport: Transport;
 	/** A server store's `dehydrate()` output. */
 	readonly seed?: string | null | undefined;
@@ -893,7 +895,7 @@ export function createStore(
 	onInvalidate?: (seq: number) => void,
 ): DataStore {
 	if (options.persist) checkCacheKey(options.persist.key);
-	const { transport } = options;
+	const { transport, [onDataEvent]: observe } = options;
 	const entries = new Map<string, Entry>();
 	const seeds = new Map<string, SeedEntry>();
 	let staleSeedTags: Set<string> | undefined;
@@ -2033,7 +2035,7 @@ export function createStore(
 		if (!forwarded && payload.kind === 'read' && signal.aborted) throw signal.reason;
 		const refresh = refreshes.get(signal);
 		if (refresh) refresh.sent = true;
-		if (reportData && !forwarded && payload.kind === 'read') reportData('read_dispatched');
+		if ((reportData || observe) && !forwarded && payload.kind === 'read') reportRead(observe);
 		if (process.env.NODE_ENV !== 'production') trace.dispatch(store, payload, signal, !!forwarded);
 		return transport(payload, signal, preview);
 	}

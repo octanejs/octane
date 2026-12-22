@@ -14,6 +14,30 @@ export type DataEvent =
 	| 'worker_unavailable'
 	| 'owner_local_requested';
 
+export type DataStorageEvent =
+	| 'storage_index_failed'
+	| 'storage_get_found'
+	| 'storage_get_empty'
+	| 'storage_get_failed'
+	| 'storage_commit_succeeded'
+	| 'storage_commit_failed';
+
+/** @internal Select one store, owner, replica or storage adapter at construction. */
+export const onDataEvent = /* @__PURE__ */ Symbol();
+
+export function notify<Event extends string>(observer: (event: Event) => void, event: Event): void {
+	try {
+		observer(event);
+	} catch {
+		// Diagnostics must not interrupt another observer or the underlying operation.
+	}
+}
+
+export function reportRead(observer?: (event: 'read_dispatched') => void): void {
+	if (reportData) reportData('read_dispatched');
+	if (observer) notify(observer, 'read_dispatched');
+}
+
 type Observer = (event: DataEvent) => void;
 
 let observers: Observer[] = [];
@@ -32,11 +56,5 @@ export function observeData(callback: Observer): () => void {
 }
 
 function dispatch(event: DataEvent): void {
-	for (const observer of observers) {
-		try {
-			observer(event);
-		} catch {
-			// Diagnostics must not interrupt another observer or the underlying operation.
-		}
-	}
+	for (const observer of observers) notify(observer, event);
 }

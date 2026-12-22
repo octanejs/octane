@@ -94,7 +94,7 @@ import {
 } from './persist.js';
 import type { DATA_WORKER_NAME, DATA_WORKER_PATH } from './worker-path.js';
 import { decode, jsonExact } from './codec.js';
-import { reportData } from './observers.js';
+import { notify, onDataEvent, reportData, reportRead } from './observers.js';
 import {
 	forwardInspection,
 	inspection,
@@ -371,6 +371,8 @@ export interface DataOwner {
 
 /** A local replica uses the owner's handlers directly after admission. */
 interface LocalGrant {
+	/** Explicit grants count dispatch themselves after validating both signals. */
+	readDispatched: (() => void) | undefined;
 	transport: Transport;
 	listen: Listener | undefined;
 	persist: PersistOptions | undefined;
@@ -648,6 +650,8 @@ function deliveryDetails(
  * Replicas connect to it with `createReplica`.
  */
 export function createDataOwner(options: {
+	/** @internal */
+	readonly [onDataEvent]?: ((event: 'read_dispatched') => void) | undefined;
 	readonly transport: Transport;
 	readonly listen?: Listener | undefined;
 	/**
@@ -673,7 +677,8 @@ export function createDataOwner(options: {
 	 */
 	readonly contracts?: ReadonlyArray<Contract> | undefined;
 }): DataOwner {
-	const { transport, listen, fence, fenceStorage } = options;
+	const { transport, listen, fence, fenceStorage, [onDataEvent]: observe } = options;
+	const readDispatched = fence === 'explicit' ? undefined : () => reportRead(observe);
 	const outputs = new Map<string, Read<any, any>>();
 	const writeContracts = new Map<string, Write<any, any>>();
 	const feedContracts = new Map<string, Feed<any, any>>();
@@ -1033,8 +1038,16 @@ export function createDataOwner(options: {
 			account,
 			ready: Promise.resolve(generation),
 			lifetime,
-			transport: async (request, signal, preview) =>
-				transport(request, untilRetired(signal), preview, context),
+			transport: async (request, signal, preview) => {
+				const active = untilRetired(signal);
+				const read = (reportData || observe) && request.kind === 'read';
+				// No observer may run between grant validation and transport entry.
+				try {
+					return transport(request, active, preview, context);
+				} finally {
+					if (read) reportRead(observe);
+				}
+			},
 			listen:
 				listen &&
 				((request, signal) =>
@@ -1663,7 +1676,7 @@ export function createDataOwner(options: {
 			const started = (shared = Promise.resolve()
 				.then(() => {
 					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
-					if (reportData && payload.kind === 'read') reportData('read_dispatched');
+					if ((reportData || observe) && payload.kind === 'read') readDispatched?.();
 					if (process.env.NODE_ENV !== 'production')
 						dispatch(owner, asking, payload, asking.abort.signal);
 					return transport(payload, asking.abort.signal, (raw) => {
@@ -2307,6 +2320,7 @@ export function createDataOwner(options: {
 			members.add(retire);
 			signal.addEventListener('abort', () => members.delete(retire), { once: true });
 			accept({
+				readDispatched,
 				transport,
 				listen,
 				persist: persist && persistOptions(persist, generation),
@@ -2357,7 +2371,9 @@ export function contractIdentity(contracts: ReadonlyArray<Contract>): string {
  */
 export function createReplica(
 	owner: OwnerPort | null | Promise<OwnerPort | null>,
-	options: Omit<DataStoreOptions, 'transport' | 'listen'> & {
+	options: Omit<DataStoreOptions, 'transport' | 'listen' | typeof onDataEvent> & {
+		/** @internal */
+		readonly [onDataEvent]?: ((event: 'owner_local_requested') => void) | undefined;
 		readonly contracts: ReadonlyArray<Contract>;
 		readonly account?: string | undefined;
 		/** The signal aborts when this replica ends, including failed setup or admission. */
@@ -2369,6 +2385,7 @@ export function createReplica(
 		contracts,
 		account: requested = direct ? opened.get(owner)?.account : undefined,
 		fallbackOwner,
+		[onDataEvent]: observe,
 		...local
 	} = options;
 	let account = requested;
@@ -2579,7 +2596,7 @@ export function createReplica(
 			const s = inspection(store);
 			s?.emit({ ...sending(s, inner.retired, signal, request), type: 'replica.local', request });
 		}
-		if (reportData && request.kind === 'read') reportData('read_dispatched');
+		if (request.kind === 'read') grant!.readDispatched?.();
 		return grant!.transport(request, signal, preview);
 	};
 	const transport: Transport = (request, signal, preview) => {
@@ -3077,6 +3094,7 @@ export function createReplica(
 		};
 		try {
 			if (reportData) reportData('owner_local_requested');
+			if (observe) notify(observe, 'owner_local_requested');
 			const result = fallbackOwner(inner.retired);
 			const setup = 'then' in result ? result.then(attach) : attach(result);
 			if (setup) void setup.catch(failed).catch(reportPendingError);
