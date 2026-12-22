@@ -5336,25 +5336,36 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			: value?.kind === 'callback-choice' && value.values.some(effectCallbackIsCurrent);
 	}
 
-	function visitEach(value, call, receiver, phase) {
-		if (value?.kind === 'callback-choice') {
-			for (const choice of value.values) visitEach(choice, call, receiver, phase);
-			return;
+	function visitEach(value, call, receiver, phase, enclosing) {
+		const choices = value?.kind === 'callback-choice' ? value.values : [value];
+		const callbacks = enclosing && new Set();
+		if (callbacks && value?.complete === false) callbacks.add(null);
+		for (const choice of choices) {
+			const fn =
+				choice?.kind === 'callback' && !choice.node.async && !choice.node.generator
+					? choice.node
+					: null;
+			callbacks?.add(fn);
+			const iteration =
+				fn &&
+				(enclosing ?? {
+					node: fn,
+					call,
+					each: receiver,
+					first: currentEffect.acquisitions.length,
+					acquisitions: [],
+				});
+			currentEffect.iteration = iteration;
+			const frame = enclosing && fn && effectPolicy.enterCall(fn, call, []);
+			try {
+				visitCallable(choice, unwrap(call.arguments[0]), phase);
+			} finally {
+				if (enclosing && fn) effectPolicy.exitCall(frame);
+			}
+			if (!enclosing && iteration && (iteration.first || iteration.acquisitions.length))
+				effectPolicy.checkOverwrites(currentEffect, iteration);
 		}
-		const iteration =
-			value?.kind === 'callback' && !value.node.async && !value.node.generator
-				? {
-						node: value.node,
-						call,
-						each: receiver,
-						first: currentEffect.acquisitions.length,
-						acquisitions: [],
-					}
-				: null;
-		currentEffect.iteration = iteration;
-		visitCallable(value, unwrap(call.arguments[0]), phase);
-		if (iteration && (iteration.first || iteration.acquisitions.length))
-			effectPolicy.checkOverwrites(currentEffect, iteration);
+		if (callbacks) (enclosing.callbacks ??= new Map()).set(call, callbacks);
 	}
 
 	function visitCallable(value, origin, phase, args = null) {
@@ -6584,23 +6595,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 									: deferredCallbacks !== null
 										? 'deferred'
 										: 'event';
-								if (each && argument === node.arguments[0]) {
-									visitEach(value, node, callee.object, phase);
-								} else if (
-									enclosingEach &&
-									immediate === 'sync' &&
+								if (
 									argument === node.arguments[0] &&
-									value?.kind === 'callback' &&
-									!value.node.async &&
-									!value.node.generator
+									(each || (enclosingEach && immediate === 'sync'))
 								) {
-									(enclosingEach.callbacks ??= new Map()).set(node, value.node);
-									const frame = effectPolicy.enterCall(value.node, node, []);
-									try {
-										visitCallable(value, unwrap(argument), phase);
-									} finally {
-										effectPolicy.exitCall(frame);
-									}
+									visitEach(value, node, callee.object, phase, each ? null : enclosingEach);
 								} else {
 									currentEffect.iteration = null;
 									visitCallable(value, unwrap(argument), phase);

@@ -2968,6 +2968,49 @@ export function useTicker(tick, enabled, other) {
 		accepts(prior.replace('id = null', stop + 'id = null'));
 	});
 
+	it.each(['enabled ? begin : noop', '(enabled && begin) || noop'])(
+		'follows synchronous callback choices inside forEach: %s',
+		(choice) => {
+			const source =
+				`import { flushSync } from 'octane';` +
+				loopTicker(
+					`const noop = () => {}; function begin() { ${start} }
+				 props.items.forEach(() => flushSync(${choice}));`,
+					`return () => { ${stop} };`,
+				);
+			rejects(source, LEAK);
+			accepts(source.replace(start, stop + start));
+		},
+	);
+
+	it('combines releases inside and after a synchronous callback choice in forEach', () => {
+		const source =
+			`import { flushSync } from 'octane';` +
+			loopTicker(
+				`props.items.forEach(() => { ${start}
+			 flushSync(enabled ? () => { ${stop} } : () => {});
+			 if (!enabled) ${stop} });`,
+				`return () => { ${stop} };`,
+			);
+		accepts(source);
+		rejects(source.replace('!enabled', 'enabled'), LEAK);
+	});
+
+	it('checks forEach writes inside the effect callback that acquired the handle', () => {
+		const source =
+			`import { startTransition } from 'octane';` +
+			component(
+				`const { tick, enabled } = props;
+			 useEffect(enabled ? () => { let id; ${start}
+			 [1].forEach(() => startTransition(() => { id = null; }));
+			 return () => { ${stop} };
+			 } : () => {}, [enabled, tick]);`,
+			);
+		// The effect choice also triggers the explicit-dependencies diagnostic.
+		expect(errors(source)).toContain(LEAK);
+		expect(errors(source.replace('id = null', stop + 'id = null'))).not.toContain(LEAK);
+	});
+
 	it.each([
 		`for (const item of props.items) { ${start} }`,
 		`for (let i = 0; i < 2; i++) { ${start} }`,

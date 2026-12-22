@@ -911,11 +911,17 @@ export function createStrongEffectPolicy({
 			(counter && distance <= 0);
 		const sameHead =
 			node.type === 'ForOfStatement' && list?.elements?.every((item) => keyOf(item) === head);
-		let writes = target.first && record.callback?.kind === 'callback' ? scan(node).replaced : null;
-		if (target.first && target.callbacks) {
+		let effect = record.callback?.kind === 'callback' ? record.callback.node : null;
+		if (target.each && target.first && record.callback?.kind === 'callback-choice') {
+			const site = acquisitionSite({ node: target.call, frames }, null);
+			effect = record.callback.values.find((choice) => contains(choice.node, site))?.node;
+		}
+		let writes = target.first && effect ? scan(node).replaced : null;
+		if (target.first && effect && target.callbacks) {
 			writes = new Set(writes);
-			for (const fn of target.callbacks.values())
-				for (const key of scan(fn).replaced ?? []) writes.add(key);
+			for (const choices of target.callbacks.values())
+				for (const fn of choices)
+					if (fn) for (const key of scan(fn).replaced ?? []) writes.add(key);
 		}
 		for (let i = head || writes ? 0 : target.first; i < acquisitions.length; i++) {
 			const acquisition = acquisitions[i];
@@ -927,11 +933,13 @@ export function createStrongEffectPolicy({
 				acquisition.kind === 'property' ||
 				acquisition.overwritten ||
 				(prior
-					? record.callback?.kind !== 'callback' || (!replaces && !writes?.has(acquisition.handle))
+					? !effect ||
+						(effect !== record.callback.node && !contains(effect, origin)) ||
+						(!replaces && !writes?.has(acquisition.handle))
 					: !contains(node, origin))
 			)
 				continue;
-			const setup = scan(prior ? record.callback.node : node);
+			const setup = scan(prior ? effect : node);
 			const resources = {
 				acquisition,
 				conditional: { acquisition },
@@ -940,6 +948,7 @@ export function createStrongEffectPolicy({
 				liveHandle: acquisition.handle,
 			};
 			const repeat = {
+				effect,
 				target,
 				counter: prior || once ? null : counter,
 				once,
@@ -2023,7 +2032,7 @@ export function createStrongEffectPolicy({
 					}
 					if (repeat && retainsHandle(node)) return undefined;
 					const invocation = repeat?.prior && repeat.target.call === node;
-					const callback = invocation ? repeat.target.node : repeat?.target.callbacks?.get(node);
+					const callbacks = invocation ? [repeat.target.node] : repeat?.target.callbacks?.get(node);
 					if (invocation) {
 						const list = unwrap(repeat.target.each);
 						if (list.type === 'ConditionalExpression') {
@@ -2032,30 +2041,45 @@ export function createStrongEffectPolicy({
 							if (yes !== no && excludesResources(list.test, yes, undefined, path, resources))
 								return path;
 						}
-						const choice = aliasedValue(node.arguments[0]);
-						if (choice?.type === 'ConditionalExpression') {
-							const yes = functionOf(choice.consequent) === callback;
-							const no = functionOf(choice.alternate) === callback;
-							if (yes !== no && excludesResources(choice.test, yes, undefined, path, resources))
-								return path;
-						}
 					}
-					let child = callback ? scan(callback) : cleanup.calls?.get(node);
-					if (child) {
-						// An unbranched wrapper can invoke another synchronous
-						// callback whose writes aren't in the wrapper's scan.
-						if (callback && !child.body && !child.writeBody)
-							child = { ...child, writeBody: callback.body, frames };
-						const active =
-							invocation || afterAcquisition(node) || contains(node, origin) ? repeat : undefined;
-						const source = inside ? acquisitionSite(acquisition, node) : active ? null : undefined;
-						return covers(acquisition, child, record, resources, path, node, budget, active, source)
+					const child = cleanup.calls?.get(node);
+					if (!child && !callbacks) break;
+					const active =
+						invocation || afterAcquisition(node) || contains(node, origin) ? repeat : undefined;
+					const source = inside ? acquisitionSite(acquisition, node) : active ? null : undefined;
+					function invoke(body, entry) {
+						return covers(acquisition, body, record, resources, entry, node, budget, active, source)
 							? undefined
 							: active
 								? active.next
 								: path;
 					}
-					break;
+					if (!callbacks) return invoke(child, path);
+					const choice = aliasedValue(node.arguments[0]);
+					let live;
+					for (const callback of callbacks) {
+						if (inside && !contains(callback, source)) continue;
+						let entry = path;
+						if (choice?.type === 'ConditionalExpression') {
+							const yes = functionOf(choice.consequent) === callback;
+							const no = functionOf(choice.alternate) === callback;
+							if (yes !== no) {
+								const tokens = guardTokens(choice.test, yes, null);
+								if (excludesResources(choice.test, yes, tokens, path, resources)) {
+									if (invocation) return path;
+									continue;
+								}
+								for (const token of tokens ?? []) entry = { token, next: entry };
+							}
+						}
+						// A wrapper can invoke a callback whose writes aren't in its scan.
+						let body = callback && scan(callback);
+						if (body && !body.body && !body.writeBody)
+							body = { ...body, writeBody: callback.body, frames };
+						const next = body ? invoke(body, entry) : entry;
+						if (next !== undefined) live = live === undefined ? next : path;
+					}
+					return live;
 				}
 			}
 			// Keep the aggregate scan for control flow we don't model.
@@ -2101,7 +2125,7 @@ export function createStrongEffectPolicy({
 		cleanupSites = { node: site, next: cleanupSites };
 		try {
 			if (repeat && !helper) {
-				if (repeat.prior) walk(record.callback.node.body, entry);
+				if (repeat.prior) walk(repeat.effect.body, entry);
 				else if (repeat.target.each) {
 					// Returning from forEach ends just this invocation. Its return
 					// value is ignored, but evaluating it can release the handle.
