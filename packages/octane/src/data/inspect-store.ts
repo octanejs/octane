@@ -1,6 +1,11 @@
 /** Development-only store observations. Never ask a handle to evaluate a view or retain an entry. */
 import type { DataReply, DataRequest, FeedFrame } from './contracts.js';
-import { inspection, type DataLinks, type InspectionSession } from './inspection.js';
+import {
+	cancellationInspection,
+	inspection,
+	type DataLinks,
+	type InspectionSession,
+} from './inspection.js';
 import type { DataStore, Entry, Operation } from './store.js';
 
 type Target = { key: string; name: string; input: unknown; references: number };
@@ -94,7 +99,7 @@ export function snapshotTarget(s: InspectionSession, entry: Entry): Target {
 }
 
 export function activity(store: DataStore, type: Activity, entry: Entry): void {
-	const s = inspection(store);
+	const s = type === 'cancel' ? cancellationInspection(store) : inspection(store);
 	if (!s) return;
 	const signal =
 		type === 'load' || type === 'join' || type === 'cancel' ? entry.abort?.signal : undefined;

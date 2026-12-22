@@ -16,7 +16,7 @@
  */
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
 import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
-import { inspection, registerFeed } from './inspection.js';
+import { inspection, registerFeed, type DataLinks } from './inspection.js';
 import type { FeedStatus } from './inspect-store.js';
 import {
 	confirmedRefresh,
@@ -108,7 +108,7 @@ function observe(
 	frame?: FeedFrame,
 	error?: unknown,
 	signal?: AbortSignal,
-): void {
+): DataLinks | undefined {
 	const s = inspection(store);
 	if (!s) return;
 	const feedId = s.id(observers);
@@ -129,9 +129,10 @@ function observe(
 	}
 	if (status === 'gap' && frame && s.links(frame).deliveryId)
 		s.link(observers, s.links(frame), true);
+	const links = frame ? s.links(observers) : undefined;
 	s.emit({
 		feedId,
-		...s.links(frame ? observers : undefined),
+		...links,
 		type: 'feed',
 		key,
 		name: feed.name,
@@ -142,6 +143,7 @@ function observe(
 		frame,
 		error,
 	});
+	return links;
 }
 
 // Deferred work keeps only the IDs, not the frame or its data.
@@ -187,7 +189,20 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		store.invalidate(tags);
 	}
 
-	async function apply(frame: FeedFrame, signal: AbortSignal, receivedAt: number): Promise<void> {
+	// A tool may restart while an event is being validated. Preserve only the
+	// IDs of this arrival, never its original session or a prior frame.
+	function resumeArrival(links: DataLinks | undefined): void {
+		const s = inspection(store);
+		if (s && !s.links(observers).feedId)
+			s.link(observers, links ?? { feedId: s.id(observers) }, true);
+	}
+
+	async function apply(
+		frame: FeedFrame,
+		signal: AbortSignal,
+		receivedAt: number,
+		links?: DataLinks,
+	): Promise<void> {
 		if (signal.aborted) return;
 		if ('event' in frame && !(frame.id !== undefined && seen.has(frame.id))) {
 			try {
@@ -198,6 +213,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 				const changes = feed.changes(event, params);
 				// The connection signal also aborts synchronously when the store retires.
 				if (signal.aborted) return;
+				if (process.env.NODE_ENV !== 'production') resumeArrival(links);
 				applyChanges(
 					store,
 					Array.isArray(changes) ? changes : [changes as never],
@@ -210,8 +226,10 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			} catch (error) {
 				if (signal.aborted) return;
 				// An event the store cannot read or apply is one it missed.
-				if (process.env.NODE_ENV !== 'production')
+				if (process.env.NODE_ENV !== 'production') {
+					resumeArrival(links);
 					observe(store, feed, key, params, observers, cursor, 'failed', frame, error);
+				}
 				missed(frame);
 			}
 			if (signal.aborted) return;
@@ -267,8 +285,21 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 					if (signal.aborted) break;
 					// Becoming live can itself notify an observer that calls refresh().
 					const receivedAt = arrival(frame);
-					if (process.env.NODE_ENV !== 'production')
-						observe(store, feed, key, params, observers, cursor, 'frame', frame, undefined, signal);
+					const links =
+						process.env.NODE_ENV !== 'production'
+							? observe(
+									store,
+									feed,
+									key,
+									params,
+									observers,
+									cursor,
+									'frame',
+									frame,
+									undefined,
+									signal,
+								)
+							: undefined;
 					let gap = frame.gap;
 					if (!live) {
 						live = true;
@@ -313,7 +344,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 						set(LIVE);
 					}
 					if (gap && !signal.aborted) missed(frame);
-					await apply(frame, signal, receivedAt);
+					await apply(frame, signal, receivedAt, links);
 				}
 			} catch (cause) {
 				error = cause;

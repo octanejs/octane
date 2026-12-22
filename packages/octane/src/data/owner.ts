@@ -96,6 +96,7 @@ import type { DATA_WORKER_NAME, DATA_WORKER_PATH } from './worker-path.js';
 import { decode, jsonExact } from './codec.js';
 import { notify, onDataEvent, reportData, reportRead } from './observers.js';
 import {
+	cancellationInspection,
 	forwardInspection,
 	inspection,
 	registerInspection,
@@ -3969,7 +3970,7 @@ function sending(
 }
 
 function cancelled(store: DataStore, signal: AbortSignal, requestId?: number) {
-	const s = inspection(store);
+	const s = cancellationInspection(store);
 	s?.emit({ ...s.links(signal), type: 'replica.cancel', requestId, reason: signal.reason });
 }
 
