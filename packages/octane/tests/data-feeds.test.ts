@@ -13,8 +13,10 @@ import {
 	pubSubListener,
 	read,
 	receive,
+	serverListener,
 	webSocketListener,
 	write,
+	type DataReply,
 	type FeedFrame,
 	type FeedRequest,
 	type Listener,
@@ -243,6 +245,599 @@ describe('feeds', () => {
 		await vi.waitFor(() => expect(list()).toEqual([]));
 		await settle();
 		expect(list()).toEqual([]);
+	});
+
+	it.each(['incoming', 'cached', 'projection', 'fallback', 'offline'])(
+		'keeps a refresh live when entity selection throws during replacement (%s)',
+		async (mode) => {
+			const refused = mode === 'incoming' ? 2 : 1;
+			let reject = false;
+			const count = read({
+				name: 'todos.count',
+				output: schema<number>(Number.isInteger),
+				entities(value) {
+					if (reject && value === refused) throw new Error('bad selection');
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const started = Promise.withResolvers<AbortSignal>();
+			const reply = Promise.withResolvers<DataReply>();
+			const closed = Promise.withResolvers<void>();
+			const updates = feed({
+				name: 'todos.counts',
+				event: count.output,
+				covers: [],
+				changes(value) {
+					reply.resolve(
+						mode === 'offline' ? { ok: false, code: 'offline' } : { ok: true, value: 3 },
+					);
+					return { read: count, value };
+				},
+			});
+			let loads = 0;
+			const store = createDataStore({
+				async transport(request, signal) {
+					if (request.name === todoPages.name)
+						return { ok: true, value: [{ id: 'a', title: 'one', done: false }] };
+					if (++loads > 1) return { ok: true, value: 3 };
+					started.resolve(signal);
+					return reply.promise;
+				},
+				listen: serverListener(async function* () {
+					yield devalue.stringify({ event: 4 });
+					await closed.promise;
+				}),
+			});
+			const handle = store.read(count);
+			// A shared table makes the snapshot project the cached selection.
+			if (mode === 'projection') await store.prefetch(todoPages, undefined);
+			await store.publish(count, undefined, 1);
+			const pending = handle.refresh();
+			const signal = await started.promise;
+			reject = true;
+			expect(() => receive(store, [{ read: count, value: 2 }])).toThrow('bad selection');
+			expect(signal.aborted).toBe(false);
+			reject = mode !== 'incoming' && mode !== 'cached';
+			if (mode === 'fallback' || mode === 'offline')
+				stops.push(listen(store, updates).subscribe(() => {}));
+			else reply.resolve({ ok: true, value: 3 });
+			if (reject) {
+				if (mode === 'offline') await pending;
+				else await expect(pending).rejects.toThrow('bad selection');
+				expect(handle.getSnapshot()).toMatchObject({
+					value: 1,
+					refreshing: false,
+					error: expect.any(Error),
+				});
+				reject = false;
+				await store.prefetch(count, undefined);
+			} else await pending;
+			expect(handle.getSnapshot()).toMatchObject({ value: 3, refreshing: false, stale: false });
+			closed.resolve();
+			await store.dispose();
+		},
+	);
+
+	it('projects the cached value only once when a refresh fails offline', async () => {
+		let calls: number | undefined;
+		const count = read({
+			name: 'todos.count',
+			output: schema<number>(Number.isInteger),
+			entities() {
+				if (calls !== undefined && ++calls > 1) throw new Error('selected twice');
+				return [];
+			},
+		});
+		const { store } = setup(async (request) =>
+			request.name === todoPages.name
+				? { ok: true, value: [{ id: 'a', title: 'one', done: false }] }
+				: { ok: false, code: 'offline' },
+		);
+		const handle = store.read(count);
+		await store.publish(count, undefined, 1);
+		await store.prefetch(todoPages, undefined);
+		const pending = handle.refresh();
+		calls = 0;
+		await pending;
+		expect(calls).toBe(1);
+		expect(handle.getSnapshot()).toMatchObject({ refreshing: false, error: { code: 'offline' } });
+		await store.dispose();
+	});
+
+	it('projects the confirmed rows once when a recheck discards its buffered fallback', async () => {
+		const rows = (title: string) => [{ id: 'a', title, done: false }];
+		let calls: number | undefined;
+		let loads = 0;
+		const list = read({
+			name: 'todos.list',
+			output: todos.output,
+			entities(items) {
+				if (calls !== undefined && items[0]?.title === 'reply' && ++calls === 2)
+					void handle.refresh();
+				return Todo.from(items);
+			},
+		});
+		const first = Promise.withResolvers<DataReply>();
+		const last = Promise.withResolvers<DataReply>();
+		const recheck = Promise.withResolvers<void>();
+		const buffered = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'updates',
+			event: todos.output,
+			covers: [],
+			changes(value) {
+				if (loads === 1) first.resolve({ ok: true, value: rows('reply') });
+				else buffered.resolve();
+				return { read: list, value };
+			},
+		});
+		const store = createDataStore({
+			async transport(request) {
+				if (request.name === todoPages.name) return { ok: true, value: rows('initial') };
+				if (++loads === 1) return first.promise;
+				if (loads > 2) return { ok: true, value: rows('unexpected') };
+				recheck.resolve();
+				return last.promise;
+			},
+			listen: serverListener(async function* () {
+				yield devalue.stringify({ event: rows('first') });
+				await recheck.promise;
+				yield devalue.stringify({ event: rows('second') });
+				await closed.promise;
+			}),
+		});
+		await store.prefetch(todoPages, undefined);
+		const handle = store.read(list);
+		const pending = handle.refresh();
+		const stop = listen(store, updates).subscribe(() => {});
+		await buffered.promise;
+		calls = 0;
+		last.resolve({ ok: false, code: 'offline' });
+		await pending;
+		expect(calls).toBe(1);
+		expect(loads).toBe(2);
+		expect(handle.getSnapshot()).toMatchObject({
+			value: rows('reply'),
+			error: { code: 'offline' },
+		});
+		stop();
+		closed.resolve();
+		await store.dispose();
+	});
+
+	it('keeps a shared row put during selection of a feed replacement', async () => {
+		const rows = (title: string) => [{ id: 'a', title, done: false }];
+		let edited = false;
+		const list = read({
+			name: 'todos.list',
+			output: todos.output,
+			entities(items) {
+				if (!edited && items[0]?.title === 'outer') {
+					edited = true;
+					receive(store, [{ put: Todo, value: rows('inner')[0]! }]);
+				}
+				return Todo.from(items);
+			},
+		});
+		const { store } = setup(async () => ({ ok: true, value: rows('initial') }));
+		await store.prefetch(todoPages, undefined);
+		await store.publish(list, undefined, rows('initial'));
+		receive(store, [{ read: list, value: rows('outer') }]);
+		expect(store.read(list).getSnapshot().value).toEqual(rows('inner'));
+		expect(store.read(todoPages).getSnapshot().value).toEqual(rows('inner'));
+		await store.dispose();
+	});
+
+	it.each(['older put', 'queued put then list', 'queued reply', 'queued failure'])(
+		'orders shared rows when selection starts a refresh (%s)',
+		async (mode) => {
+			const rows = (title: string) => [{ id: 'a', title, done: false }];
+			let pending: Promise<void> | undefined;
+			const list = read({
+				name: 'todos.feed',
+				output: todos.output,
+				entities(items) {
+					if (items[0]?.title === 'feed') pending ??= handle.refresh();
+					return Todo.from(items);
+				},
+				fresh: Infinity,
+			});
+			const ready = Promise.withResolvers<(item: TodoItem) => void>();
+			const reply = Promise.withResolvers<DataReply>();
+			const replaced = Promise.withResolvers<void>();
+			const edits = feed({
+				name: 'edits',
+				event: Todo.one,
+				covers: [],
+				changes(value) {
+					if (value.title === 'feed') {
+						replaced.resolve();
+						return { read: list, value: [value] };
+					}
+					reply.resolve({ ok: false, code: 'offline' });
+					return { put: Todo, value };
+				},
+			});
+			let loads = 0;
+			const store = createDataStore({
+				async transport(request) {
+					if (request.name === todoPages.name) return { ok: true, value: rows('initial') };
+					if (++loads > 1 || mode === 'queued failure') return { ok: false, code: 'offline' };
+					return mode === 'queued reply' ? { ok: true, value: rows('reply') } : reply.promise;
+				},
+				listen: pubSubListener((_, deliver) => {
+					ready.resolve(deliver);
+					return () => {};
+				}),
+			});
+			await store.prefetch(todoPages, undefined);
+			const page = store.read(todoPages, undefined);
+			const handle = store.read(list);
+			const stop = listen(store, edits).subscribe(() => {});
+			const push = await ready.promise;
+			if (mode === 'older put' || mode === 'queued put then list') push(rows('older')[0]!);
+			else {
+				store.read(todos);
+				void handle.refresh();
+				receive(store, [{ read: todos, value: rows('older') }]);
+			}
+			if (mode === 'queued put then list') {
+				push(rows('feed')[0]!);
+				await replaced.promise;
+			} else receive(store, [{ read: list, value: rows('feed') }]);
+			expect(page.getSnapshot().value).toEqual(rows('feed'));
+			await pending;
+			const expected = rows(mode === 'queued reply' ? 'reply' : 'feed');
+			expect(loads).toBe(1);
+			expect(handle.getSnapshot().value).toEqual(expected);
+			expect(page.getSnapshot().value).toEqual(expected);
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each(['reply', 'offline', 'nested', 'later push', 'buffered'])(
+		'keeps the latest update behind a refresh requested during selection (%s)',
+		async (mode) => {
+			const offline = mode !== 'reply';
+			const number = schema<number>((value) => typeof value === 'number');
+			const count = read({
+				name: 'todos.count',
+				output: number,
+				entities(value) {
+					if (value === 1 && mode === 'nested') replace();
+					if (value === 2) void handle.refresh();
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const ready = Promise.withResolvers<(value: number) => void>();
+			const reply = Promise.withResolvers<DataReply>();
+			const updates = feed({
+				name: 'todos.counts',
+				event: number,
+				covers: [],
+				changes(value) {
+					if (mode === 'nested') void handle.refresh();
+					reply.resolve(offline ? { ok: false, code: 'offline' } : { ok: true, value: 3 });
+					return { read: count, value };
+				},
+			});
+			const closed = Promise.withResolvers<void>();
+			const store = createDataStore({
+				transport: () => reply.promise,
+				listen:
+					mode === 'buffered'
+						? serverListener(async function* () {
+								yield devalue.stringify({ event: 4 });
+								await closed.promise;
+							})
+						: pubSubListener((_, deliver) => {
+								ready.resolve(deliver);
+								return () => {};
+							}),
+			});
+			const handle = store.read(count);
+			const replace = () => receive(store, [{ read: count, value: 2 }]);
+			const stop = listen(store, updates).subscribe(() => {});
+			const push = mode === 'buffered' ? undefined : await ready.promise;
+			const pending = handle.refresh();
+			const later = mode === 'buffered' || mode === 'later push';
+			if (!later) push!(1);
+			if (mode !== 'nested') replace();
+			if (mode === 'later push') {
+				push!(4);
+				void handle.refresh();
+			}
+			await pending;
+			expect(handle.getSnapshot()).toMatchObject({
+				value: later ? 4 : offline ? 2 : 3,
+				stale: offline,
+				error: offline ? { code: 'offline' } : undefined,
+			});
+			stop();
+			closed.resolve();
+			await store.dispose();
+		},
+	);
+
+	it.each(['reply', 'offline', 'publish', 'refresh'])(
+		'does not select the same cached value again after refresh (%s)',
+		async (mode) => {
+			const offline = mode === 'offline';
+			const refreshes: Promise<void>[] = [];
+			let live = false;
+			const count = read({
+				name: 'todos.count',
+				output: schema<number>((value) => typeof value === 'number'),
+				entities(value) {
+					if (live && value === 1 && refreshes.length < 3) refreshes.push(handle.refresh());
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const transport = vi
+				.fn<Transport>()
+				.mockResolvedValueOnce(offline ? { ok: false, code: 'offline' } : { ok: true, value: 3 })
+				.mockResolvedValue({ ok: true, value: 3 });
+			const { store } = setup(transport);
+			const handle = store.read(count);
+			await store.publish(count, undefined, 1);
+			live = true;
+			if (mode === 'refresh') await handle.refresh();
+			else receive(store, [{ read: count, value: 2 }]);
+			if (mode === 'publish') await store.publish(count, undefined, 3);
+			expect(refreshes).toHaveLength(1);
+			await Promise.all(refreshes);
+			expect(transport).toHaveBeenCalledTimes(mode === 'publish' ? 0 : mode === 'refresh' ? 2 : 1);
+			expect(handle.getSnapshot()).toMatchObject({
+				value: offline ? 2 : 3,
+				stale: offline,
+				refreshing: false,
+				error: offline ? { code: 'offline' } : undefined,
+			});
+			await store.dispose();
+		},
+	);
+
+	it('reuses the cached selection when a failed refresh applies a buffered feed', async () => {
+		let selections: number | undefined;
+		const count = read({
+			name: 'todos.count',
+			output: schema<number>(Number.isInteger),
+			entities(value) {
+				if (value === 1 && selections !== undefined && ++selections < 5) void handle.refresh();
+				return [];
+			},
+		});
+		const buffered = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'todos.counts',
+			event: count.output,
+			covers: [],
+			changes(value) {
+				buffered.resolve();
+				return { read: count, value };
+			},
+		});
+		const transport = vi.fn<Transport>(async () => {
+			await buffered.promise;
+			return { ok: false, code: 'offline' };
+		});
+		const store = createDataStore({
+			transport,
+			listen: serverListener(async function* () {
+				yield devalue.stringify({ event: 2 });
+				await closed.promise;
+			}),
+		});
+		const handle = store.read(count);
+		await store.publish(count, undefined, 1);
+		selections = 0;
+		const pending = handle.refresh();
+		const stop = listen(store, updates).subscribe(() => {});
+		await pending;
+		expect(transport).toHaveBeenCalledTimes(2);
+		expect(selections).toBe(1);
+		expect(handle.getSnapshot()).toMatchObject({ value: 2, refreshing: false, stale: true });
+		stop();
+		closed.resolve();
+		await store.dispose();
+	});
+
+	it.each([false, true])(
+		'reuses the cached selection across feed replacements (queued %s)',
+		async (queued) => {
+			const number = schema<number>((value) => typeof value === 'number');
+			const refreshes: Promise<void>[] = [];
+			let live = false;
+			const count = read({
+				name: 'todos.count',
+				output: number,
+				entities(value) {
+					if (live && value === 1) refreshes.push(handle.refresh());
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const ready = Promise.withResolvers<(value: number) => void>();
+			const started = Promise.withResolvers<void>();
+			const last = Promise.withResolvers<void>();
+			const updates = feed({
+				name: 'todos.counts',
+				event: number,
+				covers: [],
+				changes(value) {
+					if (value === 3) last.resolve();
+					return { read: count, value };
+				},
+			});
+			const store = createDataStore({
+				async transport() {
+					started.resolve();
+					await last.promise;
+					return { ok: false, code: 'offline' };
+				},
+				listen: pubSubListener((_, deliver) => {
+					ready.resolve(deliver);
+					return () => {};
+				}),
+			});
+			const handle = store.read(count);
+			await store.publish(count, undefined, 1);
+			live = true;
+			const stop = listen(store, updates).subscribe(() => {});
+			const push = await ready.promise;
+			push(2);
+			if (!queued) await started.promise;
+			push(3);
+			await last.promise;
+			await Promise.all(refreshes);
+			expect(refreshes).toHaveLength(1);
+			expect(handle.getSnapshot()).toMatchObject({ value: 3, stale: queued, refreshing: false });
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each([false, true])(
+		'fills a read when selection starts a prefetch (cached %s)',
+		async (cached) => {
+			let prefetch: Promise<void> | undefined;
+			const count = read({
+				name: 'todos.count',
+				output: schema<number>((value) => typeof value === 'number'),
+				tags: ['count'],
+				entities(value) {
+					if (value === 2) prefetch = store.prefetch(count, undefined);
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const { store } = setup(async () => ({ ok: false, code: 'offline' }));
+			const handle = store.read(count);
+			if (cached) {
+				await store.publish(count, undefined, 1);
+				store.invalidate(['count']);
+			}
+			receive(store, [{ read: count, value: 2 }]);
+			await prefetch;
+			expect(handle.getSnapshot()).toMatchObject({ value: 2, stale: false, error: undefined });
+			await store.dispose();
+		},
+	);
+
+	it.each(['direct', 'push', 'direct then buffered'])(
+		'keeps an update received after a confirmed reply when a recheck fails (%s)',
+		async (mode) => {
+			const number = schema<number>(Number.isInteger);
+			const count = read({
+				name: 'todos.count',
+				output: number,
+				entities(value) {
+					if (value === 4) void handle.refresh();
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const reply = Promise.withResolvers<DataReply>();
+			const rechecking = Promise.withResolvers<void>();
+			const replaced = Promise.withResolvers<DataReply>();
+			const ready = Promise.withResolvers<(value: number) => void>();
+			const buffered = Promise.withResolvers<void>();
+			const closed = Promise.withResolvers<void>();
+			const updates = (name: string) =>
+				feed({
+					name,
+					event: number,
+					covers: [],
+					changes(value) {
+						if (value === 2) reply.resolve({ ok: true, value: 3 });
+						if (value === 1) replaced.resolve({ ok: false, code: 'offline' });
+						return { read: count, value };
+					},
+				});
+			const stream = serverListener(async function* () {
+				yield devalue.stringify({ event: 2 });
+				await buffered.promise;
+				if (mode === 'direct then buffered') yield devalue.stringify({ event: 1 });
+				await closed.promise;
+			});
+			const pushes = pubSubListener((_, deliver) => {
+				ready.resolve(deliver);
+				return () => {};
+			});
+			const store = createDataStore({
+				transport: vi
+					.fn<Transport>()
+					.mockReturnValueOnce(reply.promise)
+					.mockImplementationOnce(() => {
+						rechecking.resolve();
+						return new Promise(() => {});
+					})
+					.mockImplementationOnce(() => {
+						buffered.resolve();
+						return mode === 'direct then buffered'
+							? replaced.promise
+							: Promise.resolve({ ok: false, code: 'offline' });
+					}),
+				listen: (request, signal) => (request.name === 'stream' ? stream : pushes)(request, signal),
+			});
+			const handle = store.read(count);
+			const pending = handle.refresh();
+			const stop = listen(store, updates('stream')).subscribe(() => {});
+			const off = listen(store, updates('push')).subscribe(() => {});
+			const push = await ready.promise;
+			await rechecking.promise;
+			if (mode === 'push') push(4);
+			else receive(store, [{ read: count, value: 4 }]);
+			await pending;
+			expect(handle.getSnapshot()).toMatchObject({
+				value: 4,
+				stale: true,
+				error: { code: 'offline' },
+			});
+			stop();
+			off();
+			closed.resolve();
+			await store.dispose();
+		},
+	);
+
+	it('keeps a newer fallback delivered while a selector replaces a refresh', async () => {
+		const count = read({
+			name: 'todos.count',
+			output: schema<number>((value) => typeof value === 'number'),
+			entities(value) {
+				if (value > 1) void handle.refresh();
+				return [];
+			},
+			fresh: Infinity,
+		});
+		const started = Promise.withResolvers<AbortSignal>();
+		let first = true;
+		const { store } = setup((_, signal) => {
+			if (!first) return Promise.resolve({ ok: false, code: 'offline' });
+			first = false;
+			started.resolve(signal);
+			return new Promise(() => {});
+		});
+		const handle = store.read(count);
+		await store.publish(count, undefined, 1);
+		const pending = handle.refresh();
+		const signal = await started.promise;
+		signal.addEventListener('abort', () => receive(store, [{ read: count, value: 3 }]));
+		receive(store, [{ read: count, value: 2 }]);
+		await pending;
+		expect(handle.getSnapshot()).toMatchObject({
+			value: 3,
+			stale: true,
+			error: { code: 'offline' },
+		});
+		await store.dispose();
 	});
 
 	it("replaces a read's value it holds, and keeps none it does not", async () => {

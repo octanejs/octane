@@ -301,7 +301,8 @@ export interface StoreInternals {
 	/**
 	 * Give a read a new confirmed value; `edited` keeps its load's age and sequence, for a value
 	 * changed in part, and otherwise it loaded `age` milliseconds ago, by the shared owner's
-	 * request that started at `requestedAt` where one read it.
+	 * request that started at `requestedAt` where one read it. A feed's `seq` predates
+	 * any edits or refresh its selector starts.
 	 */
 	rebase(
 		entry: Entry,
@@ -312,6 +313,9 @@ export interface StoreInternals {
 		requestedAt?: number,
 		newer?: NewerCopy,
 		frame?: (entry: Entry) => boolean,
+		selected?: EntitySelection[],
+		before?: EntitySelection[],
+		seq?: number,
 		receivedAt?: number,
 	): void;
 	/**
@@ -767,6 +771,8 @@ export const refreshes = new WeakMap<
 		sent: boolean;
 		order: RefreshOrder;
 		confirmed: RefreshOrder | null;
+		base: unknown;
+		before: EntitySelection[] | undefined;
 		fallback?:
 			| {
 					value: unknown;
@@ -787,6 +793,14 @@ export const refreshes = new WeakMap<
 export function pendingRefresh(entry: Entry) {
 	const key = entry.abort?.signal ?? entry.inflight;
 	return key && refreshes.get(key);
+}
+
+/** @internal Selecting this base may itself have started the refresh. Its
+ * selection stays valid even when a newer frame replaces the fallback. */
+export function priorSelection(entry: Entry, pending: ReturnType<typeof pendingRefresh>) {
+	return pending && entry.hasBase && Object.is(entry.base, pending.base)
+		? pending.before
+		: undefined;
 }
 
 /** @internal A reply enters the shared table before the load finishes. Until then
@@ -822,6 +836,8 @@ function waitForRefresh(
 			sent: !signal,
 			replace: resolve,
 			confirmed,
+			base: previous?.base,
+			before: previous?.before,
 			fallback: previous?.fallback,
 		});
 		work.then(resolve, reject);
@@ -1095,6 +1111,10 @@ export function createStore(
 	// The owner dates joined requests. Local loads use their sequence, restores zero.
 	let latestRefresh = 0;
 	let latestRefreshSeq = 0;
+	function recordRefresh(order: RefreshOrder): void {
+		latestRefreshSeq = Math.max(latestRefreshSeq, order.start);
+		latestRefresh = Math.max(latestRefresh, order.requestedAt ?? order.publishedAt ?? 0);
+	}
 	function newerRefresh(seq: number, at?: number) {
 		if (seq >= latestRefreshSeq && (at === undefined || at >= latestRefresh)) return;
 		return (other: Entry) => {
@@ -1494,8 +1514,22 @@ export function createStore(
 	/** The confirmed value with every outstanding edit applied, in submission order. */
 	function project(entry: Entry, confirmedOnly = false): unknown {
 		if (!entry.read.entities || (operations.length === 0 && records.size === 0)) return entry.base;
+		let selected: EntitySelection[];
+		try {
+			selected = selections(entry.read, entry.base);
+		} catch (error) {
+			// A failed request must still publish its error and clear refreshing.
+			if (
+				!confirmedOnly &&
+				entry.error !== undefined &&
+				!entry.inflight &&
+				entry.snapshot?.refreshing
+			)
+				return entry.snapshot.value;
+			throw error;
+		}
 		const replace = new Map<unknown, unknown>();
-		for (const { entity, source } of selections(entry.read, entry.base)) {
+		for (const { entity, source } of selected) {
 			const list = Array.isArray(source);
 			let items: unknown[] = list ? source : [source];
 			// A copy of a record newer than this read's load, from a view or another read.
@@ -1563,7 +1597,7 @@ export function createStore(
 		return entry.stale || hostDateNow() - entry.fetchedAt >= entry.read.fresh;
 	}
 
-	function buildSnapshot(entry: Entry): ReadSnapshot<any> {
+	function buildSnapshot(entry: Entry, rejectedBase = false): ReadSnapshot<any> {
 		const usable = entry.hasBase && hostDateNow() - entry.fetchedAt < entry.read.expire;
 		// A confirmed value is never replaced by a provisional one.
 		const preview = !usable && entry.preview !== null;
@@ -1577,7 +1611,9 @@ export function createStore(
 			value: usable
 				? entry.span
 					? evaluate(entry)
-					: project(entry)
+					: rejectedBase && entry.snapshot
+						? entry.snapshot.value
+						: project(entry)
 				: preview
 					? entry.preview!.value
 					: undefined,
@@ -1596,11 +1632,11 @@ export function createStore(
 	 * snapshot is current before any reader runs, so a reader of one view never
 	 * sees another mid-change.
 	 */
-	function commit(changed: Iterable<Entry>): void {
+	function commit(changed: Iterable<Entry>, rejectedBase?: Entry): void {
 		const notify: Entry[] = [];
 		for (const entry of changed) {
 			const previous = entry.snapshot;
-			const next = buildSnapshot(entry);
+			const next = buildSnapshot(entry, entry === rejectedBase);
 			if (
 				previous !== null &&
 				previous.status === next.status &&
@@ -1628,11 +1664,11 @@ export function createStore(
 	 * while a component renders commits its own read alone: the reads a seed adopted in that
 	 * render reached wait for the next change that settles, as the render's own state does.
 	 */
-	function commitReached(changed: Iterable<Entry> = EMPTY as Entry[]): void {
+	function commitReached(changed: Iterable<Entry> = EMPTY as Entry[], rejectedBase?: Entry): void {
 		const all = new Set(changed);
 		for (const entry of reached) all.add(entry);
 		reached.clear();
-		commit(all);
+		commit(all, rejectedBase);
 	}
 
 	/** Commit the reads `operation`'s edit shows in, after it was added, removed or settled. */
@@ -1703,6 +1739,12 @@ export function createStore(
 		});
 	}
 
+	function baseSelection(entry: Entry): EntitySelection[] {
+		if (!entry.hasBase) return [];
+		const cached = entry.inflight ? priorSelection(entry, pendingRefresh(entry)) : undefined;
+		return cached ?? selections(entry.read, entry.base);
+	}
+
 	/**
 	 * `reload` collects views that a change to shared records left unable to place their rows.
 	 * `predates` says whether `value` was read before a change to the record `key` names, and so
@@ -1712,20 +1754,28 @@ export function createStore(
 	function adopt(
 		entry: Entry,
 		value: unknown,
-		startedSeq: number,
+		baseSeq: number,
 		age = 0,
 		reload?: Set<Entry>,
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
-		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
+		predates?: (change: Change, key: string) => boolean,
 		order?: number | NewerCopy,
 		frame?: (entry: Entry) => boolean,
+		before?: EntitySelection[],
 		receivedAt?: number,
 	): boolean {
+		const refresh = entry.refresh;
+		const refreshing = refresh && !refresh.finish && baseSeq === entry.attempt;
+		// A selector can reuse a queued refresh. Order its reply after the
+		// feed's shared rows without changing which attempt the reply settles.
+		const startedSeq =
+			refreshing && refresh.start > baseSeq && pendingRefresh(entry)?.before
+				? refresh.start
+				: baseSeq;
+		predates ??= ({ seq }) => startedSeq < seq;
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
-		const refresh = entry.refresh;
-		const refreshing = refresh && !refresh.finish && startedSeq === entry.attempt;
 		// A peer's announcement can arrive after a refresh even if its write started first.
 		const uncertain = ({ change }: StoredRecord) => refreshing && predatesRefresh(change, refresh);
 		let retry = false;
@@ -1769,7 +1819,7 @@ export function createStore(
 		};
 		if (!isView(entry.read)) {
 			// An edit or a reload usually selects the records the last value did.
-			const before = entry.hasBase ? selections(entry.read, entry.base) : [];
+			before ??= baseSelection(entry);
 			if (!sameRecords(before, selected))
 				relist(entry, selectionKeys(before), selectionKeys(selected));
 		}
@@ -1874,11 +1924,8 @@ export function createStore(
 		entry.fetchedAt = hostDateNow() - age;
 		entry.requestedAt = undefined;
 		entry.peerSince = 0;
-		entry.baseSeq = startedSeq;
-		if (refresh && startedSeq >= entry.attempt) {
-			latestRefreshSeq = Math.max(latestRefreshSeq, refresh.start);
-			latestRefresh = Math.max(latestRefresh, refresh.requestedAt ?? refresh.publishedAt ?? 0);
-		}
+		entry.baseSeq = baseSeq;
+		if (refresh && startedSeq >= entry.attempt) recordRefresh(refresh);
 		entry.stale = false;
 		entry.served = entry.subscribers.size > 0;
 		entry.error = undefined;
@@ -2115,7 +2162,7 @@ export function createStore(
 	}
 
 	/** Wake first readers as soon as a confirmed value is available, or both startup paths have settled. */
-	function finishStartup(entry: Entry, startup: Startup): void {
+	function finishStartup(entry: Entry, startup: Startup, rejectedBase?: Entry): void {
 		if (entry.startup !== startup) return;
 		const usable = entry.hasBase && hostDateNow() - entry.fetchedAt < entry.read.expire;
 		const wake = startup.pending && (usable || (startup.live && startup.restored));
@@ -2124,7 +2171,7 @@ export function createStore(
 			entry.storage = 'checked';
 			entry.startup = null;
 		}
-		commitReached([entry]);
+		commitReached([entry], rejectedBase);
 		if (wake) startup.wake();
 	}
 
@@ -2229,7 +2276,8 @@ export function createStore(
 					}
 					entry.preview = null;
 					const age = Math.max(0, hostDateNow() - Math.max(startedAt, requestedAt ?? 0));
-					let selected: EntitySelection[];
+					let selected: EntitySelection[] | undefined;
+					let before: EntitySelection[] | undefined;
 					try {
 						selected = selections(read, value);
 						if (!current()) return;
@@ -2250,11 +2298,16 @@ export function createStore(
 								return (entry.wanted = load(entry, false, Infinity));
 							return;
 						}
+						if (!isView(read)) {
+							before = selectBase();
+							if (!current()) return;
+						}
 					} catch (error) {
 						// No records changed. Finish the failed read before rejecting its callers.
 						if (current()) {
 							entry.error = error === undefined ? new Error('Entity selection failed') : error;
-							finish();
+							// A rejected base cannot be selected again for a fallback or projection.
+							finish(selected ? entry : undefined);
 						}
 						throw error;
 					}
@@ -2269,6 +2322,8 @@ export function createStore(
 						selected,
 						undefined,
 						requestedAt,
+						undefined,
+						before,
 					);
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
@@ -2296,12 +2351,44 @@ export function createStore(
 				},
 			);
 		const done = refresh ? waitForRefresh(entry, work, previous, abort.signal) : work;
-		function finish(): void {
+		function selectBase(): EntitySelection[] {
+			const { base } = entry;
+			const before = baseSelection(entry);
+			if (!current()) {
+				// The selector may have started the replacement itself.
+				const replacement = pendingRefresh(entry);
+				if (replacement && entry.hasBase && Object.is(base, entry.base)) {
+					replacement.base = base;
+					replacement.before = before;
+				}
+			}
+			return before;
+		}
+		function finish(rejectedBase?: Entry): void {
 			if (!current()) return;
 			if (refresh) {
-				// Only an adopted reply can supersede a feed that is still validating.
 				const pending = pendingRefresh(entry)!;
-				const { fallback } = pending;
+				// A recheck already has a confirmed reply. Only select the cached
+				// rows for a fallback that can actually replace them.
+				let fallback =
+					!rejectedBase && entry.baseSeq !== attempt && !pending.order.recheck
+						? pending.fallback
+						: undefined;
+				// A buffered frame uses the attempt as a dispute marker until
+				// failure. A reused refresh can start after its adopted base.
+				if (pending.before && fallback?.seq === attempt) fallback.seq = pending.order.start;
+				if (fallback && entry.baseSeq > fallback.seq) fallback = undefined;
+				let before: EntitySelection[] | undefined;
+				if (fallback && entry.hasBase) {
+					try {
+						before = selectBase();
+					} catch {
+						rejectedBase = entry;
+						fallback = undefined;
+					}
+					if (!current()) return;
+				}
+				// Only an adopted reply can supersede a feed that is still validating.
 				const disputed = finishOrder(entry, pending);
 				if (entry.baseSeq === attempt) {
 					// A replacement of an already finished load is itself the recheck.
@@ -2315,8 +2402,7 @@ export function createStore(
 					entry.failedRefresh = pending.order;
 					entry.refresh = pending.confirmed;
 					if (pending.order.recheck) pending.confirmed!.failedRecheck = pending.order;
-					// A recheck and its replacements already have a confirmed reply.
-					if (!pending.order.recheck && fallback && entry.baseSeq <= fallback.seq) {
+					if (fallback) {
 						const { error } = entry;
 						if (fallback.edited && entry.retained)
 							for (const [key, seq] of fallback.edited) {
@@ -2334,6 +2420,7 @@ export function createStore(
 							undefined,
 							fallback.newer,
 							fallback.newer,
+							before,
 							fallback.receivedAt,
 						);
 						entry.stale = true;
@@ -2347,8 +2434,8 @@ export function createStore(
 			entry.abort = null;
 			if (startup) {
 				startup.live = true;
-				finishStartup(entry, startup);
-			} else commitReached([entry]);
+				finishStartup(entry, startup, rejectedBase);
+			} else commitReached([entry], rejectedBase);
 			idle(entry);
 		}
 		fly(entry, done);
@@ -3341,7 +3428,20 @@ export function createStore(
 			else putRecord(entity, value, seq, null, reload, true, undefined, frame, receivedAt);
 			return true;
 		},
-		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame, receivedAt) {
+		rebase(
+			entry,
+			value,
+			edited,
+			reload,
+			age = 0,
+			requestedAt,
+			newer,
+			frame,
+			selected,
+			before,
+			seq,
+			receivedAt,
+		) {
 			if (edited) {
 				// The rest of the value is as old, and as stale, as before, and of the same request.
 				const { stale, error } = entry;
@@ -3351,27 +3451,40 @@ export function createStore(
 				entry.error = error;
 			} else {
 				const previous = pendingRefresh(entry);
-				const abort = detach(entry);
+				const keep = previous && seq !== undefined && seq < previous.order.start ? previous : null;
+				const abort = keep ? null : detach(entry);
 				// As old as another tab's request, which only the clock orders here.
 				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
 				adopt(
 					entry,
 					value,
-					++sequence,
+					seq ?? ++sequence,
 					age,
 					reload,
 					undefined,
-					undefined,
-					predates,
+					selected,
+					seq === undefined ? predates : undefined,
 					newer ?? requestedAt,
 					frame,
+					before,
 					receivedAt,
 				);
-				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
-				if (previous) finishOrder(entry, previous);
-				previous?.replace();
-				abort?.abort();
-				idle(entry);
+				if (keep) {
+					entry.stale = true;
+					keep.base = value;
+					keep.before = selected;
+					keep.fallback = undefined;
+				} else {
+					if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
+					if (previous) {
+						// The feed dates its rows before detach(), but still answers the refresh.
+						if (seq !== undefined) recordRefresh(previous.order);
+						finishOrder(entry, previous);
+						previous.replace();
+					}
+					abort?.abort();
+					idle(entry);
+				}
 			}
 			entry.requestedAt = requestedAt;
 			save(entry);

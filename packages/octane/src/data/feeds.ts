@@ -24,6 +24,7 @@ import {
 	internals,
 	ownerValidated,
 	pendingRefresh,
+	priorSelection,
 	recordKey,
 	requestTimes,
 	rewrite,
@@ -340,8 +341,13 @@ function applyChanges(
 	const names = new Set<string>();
 	const tags: string[] = [];
 	const through = frame ? frame.through : Infinity;
-	function fallbackFrame() {
-		return { receivedAt, through: frame?.through ?? null, ordinal: frame?.ordinal, editOrdinal: 0 };
+	function fallbackFrame(at = receivedAt) {
+		return {
+			receivedAt: at,
+			through: frame?.through ?? null,
+			ordinal: frame?.ordinal,
+			editOrdinal: 0,
+		};
 	}
 
 	function pulledDuring(order: Entry['refresh'] | undefined): boolean {
@@ -386,7 +392,7 @@ function applyChanges(
 			if (fallback) {
 				fallback.keys ??= new Set(selectionKeys(fallback.selected));
 				if (fallback.keys.has(key)) return true;
-			} else if (!entry.stale || entry.failedRefresh) return true;
+			} else if (!entry.stale || entry.failedRefresh || priorSelection(entry, pending)) return true;
 		}
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order);
@@ -440,20 +446,52 @@ function applyChanges(
 						(uncertain || (entry.baseSeq !== entry.attempt && !overtaken(entry, pending.confirmed)))
 					) {
 						const { value } = change;
+						const { fallback } = pending;
+						const { baseSeq } = entry;
+						const selected = selections(entry.read, value);
+						// Selecting this frame may deliver a newer one synchronously.
+						if (
+							store.retired ||
+							pendingRefresh(entry) !== pending ||
+							pending.fallback !== fallback ||
+							entry.baseSeq !== baseSeq
+						)
+							continue;
 						if (uncertain && changes.length > 1) (deferred ??= new Set()).add(entry);
+						const start = pending.before ? pending.order.start : entry.attempt;
+						// Both frames can arrive before the first one's rows are applied.
+						const at = pending.before ? Math.max(receivedAt, baseSeq) : receivedAt;
 						pending.fallback = {
 							value,
-							selected: selections(entry.read, value),
+							selected,
 							receivedAt,
-							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
+							seq: uncertain ? entry.attempt : Math.min(at, start - 1),
 							newer: frameOrder(receivedAt, frame),
 						};
 						pending.order.fallbackFrame = fallbackFrame();
 					}
 					continue;
 				}
-				// A direct replacement has no owner reply date, just like publish().
-				if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
+				// Select before taking over the live request. A selector may start
+				// a newer refresh or deliver a replacement of its own.
+				// Earlier queued edits may have applied since receipt. Date shared
+				// rows just before selection, but keep the frame's original order.
+				const selectingAt = sequence();
+				const at = receivedAt === Infinity ? selectingAt : receivedAt;
+				const { attempt, baseSeq } = entry;
+				const start = pending?.order.start;
+				const { value } = change;
+				const selected = selections(entry.read, value);
+				if (store.retired || entry.baseSeq !== baseSeq) continue;
+				const before = entry.hasBase
+					? (priorSelection(entry, pending) ?? selections(entry.read, entry.base))
+					: undefined;
+				if (store.retired || entry.baseSeq !== baseSeq) continue;
+				let replacement;
+				if (entry.attempt !== attempt || pending?.order.start !== start) {
+					if (!entry.abort) continue;
+					replacement = pendingRefresh(entry);
+				} else if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
 				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 				const { error, failedRefresh } = entry;
 				const fallback =
@@ -462,19 +500,23 @@ function applyChanges(
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
 				rebase(
 					entry,
-					change.value,
+					value,
 					false,
 					reload,
 					0,
 					undefined,
 					newer,
 					arrival ?? currentFrame,
+					selected,
+					before,
+					selectingAt,
 					receivedAt,
 				);
 				// A pushed frame can replace the request directly or finish
 				// validating after it. Keep its receipt in both cases.
 				const saved = entry.failedRefresh ?? pending?.order ?? entry.refresh;
-				if (saved && receivedAt !== Infinity) saved.fallbackFrame = fallbackFrame();
+				if (replacement) replacement.order.fallbackFrame = fallbackFrame(at);
+				else if (saved && receivedAt !== Infinity) saved.fallbackFrame = fallbackFrame();
 				if (fallback) {
 					entry.error = error;
 					entry.stale = true;
