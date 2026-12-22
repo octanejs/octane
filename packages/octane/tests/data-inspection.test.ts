@@ -1131,6 +1131,28 @@ describe('development data inspection', () => {
 		expect(signals.map((signal) => signal.aborted)).toEqual([true]);
 	});
 
+	it('follows a refresh replaced during cancellation', async () => {
+		const store = createDataStore({ transport: createServer().transport });
+		close.push(() => store.dispose());
+		const handle = store.read(todos);
+		let switched = false;
+		let replacement: Promise<void> | undefined;
+		close.push(
+			inspectData(store, (event) => {
+				if (event.type === 'cancel' && !switched) {
+					switched = true;
+					void store.forget(todos, undefined);
+					replacement = handle.refresh();
+				}
+			})!.unsubscribe,
+		);
+		const first = store.prefetch(todos, undefined);
+		const refreshed = handle.refresh();
+		expect(replacement).toBeDefined();
+		expect(refreshed).toBe(replacement);
+		await Promise.all([first, refreshed]);
+	});
+
 	it('aborts the refresh started from cancellation on disposal', async () => {
 		const signals: AbortSignal[] = [];
 		const store = createDataStore({

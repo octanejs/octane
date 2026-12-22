@@ -2598,7 +2598,6 @@ export function createStore(
 		if (refresh) {
 			// The prior transport might never acknowledge the abort.
 			next = load(entry, true, after, previous);
-			previous?.replace(next);
 		} else if (hasDemand(entry)) {
 			void load(entry, false, after);
 		} else {
@@ -2610,6 +2609,11 @@ export function createStore(
 		}
 		if (process.env.NODE_ENV !== 'production' && abort) trace.cancel(store, entry, abort.signal);
 		abort?.abort();
+		if (next) {
+			// Cancellation can synchronously replace the refresh again.
+			next = entry.inflight ?? next;
+			previous?.replace(next);
+		}
 		return next;
 	}
 
