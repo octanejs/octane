@@ -2878,6 +2878,221 @@ export function useTicker(tick, enabled, other) {
 	const continuing = `switch (mode) { case 1: ${start} continue; }`;
 
 	it.each([
+		`for (const item of props.items) { ${start} }`,
+		`for (let i = 0; i < 2; i++) { ${start} }`,
+		`let i = 0; while (i++ < 2) { ${start} }`,
+		`do { ${start} } while (enabled);`,
+		`for (const item of props.items) { ${continuing} }`,
+		`for (const item of props.items) { if (enabled) ${stop} ${start} }`,
+		`for (const item of props.items) { ${start} if (item) continue; ${stop} }`,
+		`for (let i = 0; i < 2; i++) { ${start} if (i === 1) ${stop} }`,
+		`for (const item of [1, 1]) { if (item === 1) ${start} }`,
+		`let i = 0; do { ${start} if (enabled) i = -1; } while (++i < 1);`,
+		`let i = 2; i = 0; while (i++ < 2) { ${start} }`,
+		`let i = 2; for (i = 0; i < 2; i++) { ${start} }`,
+		`let i = 0; do { ${start} if (enabled) i--; } while (++i < 1);`,
+		`let i = 0; do { ${start} if (enabled) i -= 1; } while (++i < 1);`,
+		`let started = false; for (const item of props.items) { if (started) continue; ${start} started = true; started &&= enabled; }`,
+		`const all = []; for (const item of props.items) { all.push(id); ${start} id = null; }`,
+		`for (const item of props.items) { try { ${start} } finally { if (enabled) ${stop} } }`,
+		`for (const item of props.items) { try { ${start} id = null; } finally { ${stop} } }`,
+		`for (const item of props.items) { try { tick(); } catch { ${start} } }`,
+		`for (const item of props.items) { try { ${start} continue; } finally { if (enabled) ${stop} } }`,
+		`for (const item of props.items) { try { ${start} return () => ${stop} } finally { id = null; } }`,
+		`id = 1; for (const item of props.items) { id &&= setInterval(tick, 1); }`,
+		`for (const item of props.items) { if (item) { id &&= 0; break; } ${stop} ${start} }`,
+		`for (const item of props.items) { id ??= clearInterval(id); ${start} }`,
+		`for (id of props.items) { ${stop} ${start} }`,
+		`for (id in props.items) { ${stop} ${start} }`,
+		`${start} for (id of [1]) {}`,
+		`for (const item of [1]) { ${start} id = null; }`,
+		`do { ${start} id = null; } while (false);`,
+		`for (let i = 0; i < 1; i++) { ${start} id = null; }`,
+		`${start} for (const item of [1]) { ${start} }`,
+		`${start} for (const item of props.items) { if (enabled) id = null; }`,
+		`let i = 0; while ((id = setInterval(tick, 1)) && i++ < 1) {}`,
+		`do {} while ((id = setInterval(tick, 1), enabled));`,
+		`let i = 0; do {} while ((id = setInterval(tick, 1), ++i < 2));`,
+		`for (let i = 0; i < 2; i++, id = setInterval(tick, 1)) { continue; }`,
+		`for (let i = 0; i < 2; (i++), id = setInterval(tick, 1)) {}`,
+		`function replace() { let ready = false; if (ready) ${stop} ${start} ready = true; } for (const item of props.items) replace();`,
+		`function replace() { const ready = tick(); if (ready) { ${stop} ${start} } else id = null; } for (const item of props.items) replace();`,
+		`function end() { if (mode === 1) ${stop} } for (const item of props.items) { ${start} end(); if (mode === 1) ${stop} }`,
+		`for (const item of '😀😀') { ${start} }`,
+		`for (const item in '😀') { ${start} }`,
+		`let done = false; function mark() { if (enabled) done = true; } for (const item of props.items) { if (done) continue; ${start} mark(); }`,
+		`const lose = () => { id = null; }; for (const item of props.items) { ${start} lose(); ${stop} }`,
+		`const lose = value => { id = null; }; for (const item of [1]) { lose(id = setInterval(tick, 1)); }`,
+		`const lose = () => { ${start} id = null; }; for (const item of [1]) lose();`,
+		`const lose = () => { ${start} }; for (const item of props.items) lose();`,
+		`const begin = value => { ${start} }; for (const item of [1]) { begin(clearInterval(id)); id = null; }`,
+		`const begin = () => { ${start} return null; }; for (const item of [1]) id = begin();`,
+		`const begin = () => { ${start} }; for (const item of [1]) id = (begin(), null);`,
+		`for (const item of [1]) id = (id = setInterval(tick, 1), null);`,
+		`for (const item of [1]) { ${start} id = enabled && id; }`,
+		`const begin = () => { ${start} return null; }; for (const item of [1]) id ??= begin();`,
+		`for (const item of [1]) id ||= (id = setInterval(tick, 1), null);`,
+		`for (const item of [1]) { (() => { ${start} id = null; })(); }`,
+		`const lose = () => { for (const x of [1]) id = null; }; for (const item of [1]) { ${start} lose(); }`,
+		`const lose = () => { if (enabled) ${stop} id = null; }; for (const item of [1]) { ${start} lose(); }`,
+		`for (const item of props.items) { if (item === 1) ${stop} ${start} if (item !== 1) ${stop} }`,
+		`${start} for (const item of [1]) { for (id of [1]) {} }`,
+		`outer: for (const item of props.items) { for (const x of [1]) { ${start} continue outer; } }`,
+		`for (const item of props.items) { if (item) ${stop} ${start} if (!item) ${stop} }`,
+	])('reports an overwritten handle even when cleanup releases the last value: %s', (loop) => {
+		const source = loopTicker(loop, `return () => { ${stop} };`);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it.each([
+		`for (const item of [1]) { ${start} }`,
+		`for (let i = 0; i < 1; i++) { ${start} }`,
+		`do { ${start} } while (false);`,
+		`for (const item of props.items) { ${start} break; }`,
+		`for (const item of props.items) { if (id != null) continue; ${start} }`,
+		`for (const item of props.items) { if (id != null) ${stop} ${start} }`,
+		`for (const item of props.items) { ${start} ${stop} }`,
+		`for (let i = 1; i > 0; i--) { ${start} }`,
+		`for (let i = 0; i < 4; i++) { if (i === 2) ${start} }`,
+		`for (let i = 0; i < 4; i++) { if (i === 2 && enabled) ${start} }`,
+		`for (let i = 0; i < 2; i++) { switch (i) { case 1: ${start} } }`,
+		`for (let i = 0; i < 2; i++) { ${start} if (i < 1) ${stop} }`,
+		`for (let i = 0; i < props.count; i++) { if (i > 0) ${stop} ${start} }`,
+		`for (const item of [0, 1]) { if (item === 1) ${start} }`,
+		`let i = 2; i = 0; while (i++ < 2) { ${stop} ${start} }`,
+		`id = 1; for (const item of props.items) { ${stop} id &&= setInterval(tick, 1); }`,
+		`for (id of props.items) { ${start} ${stop} }`,
+		`for (const item of props.items) { try { ${start} continue; } finally { ${stop} } }`,
+		`for (const item of props.items) { try { ${start} return () => ${stop} } finally { ${stop} id = null; } }`,
+		`outer: for (const item of props.items) { for (const x of [1]) { try { ${start} continue outer; } finally { ${stop} } } }`,
+		`for (const item of props.items) { try { ${stop} ${start} } catch {} }`,
+		`for (const item of props.items) { ${start} ${stop} id = null; }`,
+		`${start} ${stop} for (id of [1]) {}`,
+		`${start} for (id of []) {}`,
+		`${start} for (id of [id]) {}`,
+		`${start} for (const item of [1]) { ${stop} ${start} }`,
+		`${start} for (const item of []) { id = null; }`,
+		`${start} while (false) { id = null; }`,
+		`const end = () => { ${stop} id = null; }; for (const item of props.items) { ${start} end(); }`,
+		`const replace = () => { ${stop} ${start} }; for (const item of props.items) replace();`,
+		`const begin = value => { ${start} }; for (const item of props.items) begin(clearInterval(id));`,
+		`const begin = () => { ${start} return id; }; for (const item of [1]) id = begin();`,
+		`const begin = () => id = setInterval(tick, 1); for (const item of [1]) id = begin();`,
+		`for (const item of [1]) id = (id = setInterval(tick, 1), id);`,
+		`for (const item of [1]) id = (id = setInterval(tick, 1), false || (true && id));`,
+		`for (const item of [1]) id = enabled ? setInterval(tick, 1) : null;`,
+		`const start = () => { ${start} }; for (const item of [1]) start();`,
+		`const end = () => { for (const x of [1]) { ${stop} id = null; } }; for (const item of props.items) { ${start} end(); }`,
+		`function end() { try { return; } finally { ${stop} } } for (const item of props.items) { ${start} end(); }`,
+		`const lose = value => { value = null; }; for (const item of [1]) { ${start} lose(id); }`,
+		`for (const item of props.items) { if (mode === 1) ${stop} ${start} if (mode !== 1) ${stop} }`,
+		`${start} for (id in {}) {}`,
+		`if (enabled) ${start} for (id of enabled ? [] : [1]) {}`,
+		`for (const item of props.items) { id ??= setInterval(tick, 1); }`,
+		`for (const item of props.items) { id = id || setInterval(tick, 1); }`,
+		`while (!id) { ${start} }`,
+		`do {} while ((id = setInterval(tick, 1), false));`,
+		`let i = 0; do {} while ((id = setInterval(tick, 1), ++i < 1));`,
+		`do { ${stop} } while ((id = setInterval(tick, 1), enabled));`,
+		`for (let i = 0; i < 1; i++, id = setInterval(tick, 1)) {}`,
+		`for (let i = 0; i < 1; ((i++), id = setInterval(tick, 1))) {}`,
+		`for (let i = 0; i < 1; (i++ as number), id = setInterval(tick, 1)) {}`,
+		`let ready = false; function replace() { if (ready) ${stop} ${start} ready = true; } for (const item of props.items) replace();`,
+		`function replace() { if (enabled) { ${stop} ${start} } else id = null; } for (const item of props.items) replace();`,
+		`function end() { if (mode === 1) ${stop} } for (const item of props.items) { ${start} end(); if (mode !== 1) ${stop} }`,
+		`function end() { if (enabled) ${stop} } for (const item of props.items) { ${start} end(); if (!enabled) ${stop} }`,
+		`for (let i = 0; i < 2; i++, id = setInterval(tick, 1)) { ${stop} }`,
+		`for (const item of '😀') { ${start} }`,
+		`let done = false; function mark() { done = true; } for (const item of props.items) { if (done) continue; ${start} mark(); }`,
+		`let done = false; function mark() { done = true; return; } for (const item of props.items) { if (done) continue; ${start} mark(); }`,
+		`let started = false; for (const item of props.items) { if (started) continue; ${start} started = true; }`,
+		`let started = false; for (const item of props.items) { if (started) continue; ${start} started = true; } started = false;`,
+		`outer: for (const item of props.items) { switch (mode) { case 1: ${start} break outer; } }`,
+		`for (const item of props.items) { if (enabled) ${stop} ${start} if (!enabled) ${stop} }`,
+	])('allows a single acquisition or a release between iterations: %s', (loop) => {
+		accepts(loopTicker(loop, `return () => { ${stop} };`));
+	});
+
+	it('keeps a one-time acquisition flag when only returned cleanup resets it', () => {
+		accepts(
+			loopTicker(
+				`let started = false; for (const item of props.items) {
+      if (started) continue; ${start} started = true;
+    }`,
+				`return () => { ${stop} started = false; };`,
+			),
+		);
+	});
+
+	it('recognizes a var declaration that replaces the same handle each time', () => {
+		const source = loopTicker(
+			`for (const item of props.items) { var ${start} }`,
+			`return () => { ${stop} };`,
+		).replace('let id;', '');
+		rejects(source, LEAK);
+		accepts(source.replace('props.items', '[1]'));
+		rejects(source.replace('props.items', '[1]').replace(start, `${start} var id = null;`), LEAK);
+		rejects(
+			source
+				.replace('props.items', '[1]')
+				.replace(start, 'id = (id = setInterval(tick, 1), null);'),
+			LEAK,
+		);
+		rejects(
+			loopTicker(`${start} for (var id of [1]) {}`, `return () => { ${stop} };`).replace(
+				'let id;',
+				'var id;',
+			),
+			LEAK,
+		);
+	});
+
+	it('distinguishes an invariant selector from successive loop items', () => {
+		const loop = `outer: for (const item of props.items) {
+      switch (mode) { case 1: if (id) ${stop} ${start} continue; case 2: ${start} break outer; }
+    }`;
+		const source = loopTicker(loop, `return () => { ${stop} };`);
+		accepts(source);
+		expect(errors(source.replace('switch (mode)', 'switch (item)'))).toEqual([LEAK]);
+	});
+
+	it('distinguishes retained values from closures reading a replaced handle', () => {
+		const source = loopTicker(
+			`const ends = [];
+      for (const item of props.items) { ${start} const saved = id; ends.push(() => clearInterval(saved)); }`,
+			`return () => { for (const end of ends) end(); ${stop} };`,
+		);
+		accepts(source);
+		rejects(source.replace('clearInterval(saved)', 'clearInterval(id)'), LEAK);
+	});
+
+	it('reports the overwritten observer at its acquisition, independently of the timer', () => {
+		const source = loopTicker(
+			`let observer;
+      for (const item of props.items) {
+        ${stop} ${start}
+        observer = new ResizeObserver(tick);
+        observer.observe(item);
+      }`,
+			`return () => { observer?.disconnect(); ${stop} };`,
+		);
+		accepts(source.replace('observer = new', 'observer?.disconnect(); observer = new'));
+		for (const mode of ['client', 'server'] as const)
+			expect(() => compile(source, '/src/ticker.tsrx', { strong: true, mode })).toThrow(LEAK);
+		expect(() => slotHooks(source, '/src/ticker.ts', { strong: true })).toThrow(LEAK);
+		const { diagnostics } = compileToVolarMappings(source, '/src/ticker.tsrx', { strong: true });
+		const lines = source.split('\n');
+		const index = lines.findIndex((line) => line.includes('new ResizeObserver'));
+		expect(diagnostics.filter((item) => item.code === LEAK)).toMatchObject([
+			{
+				message: expect.stringContaining('overwrite'),
+				start: { line: index + 1, column: lines[index].indexOf('new ResizeObserver') },
+			},
+		]);
+	});
+
+	it.each([
 		`do { ${continuing} } while (false);`,
 		`while (enabled && !id) { ${continuing} break; }`,
 		`for (let i = 0; i < 1; i++) { ${continuing} }`,

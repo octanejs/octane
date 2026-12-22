@@ -295,6 +295,7 @@ export interface StoreInternals {
 		value: unknown,
 		reload: Set<Entry>,
 		overtaken: NewerCopy,
+		receivedAt: number,
 		frame?: (entry: Entry) => boolean,
 	): boolean;
 	/**
@@ -315,6 +316,7 @@ export interface StoreInternals {
 		selected?: EntitySelection[],
 		before?: EntitySelection[],
 		seq?: number,
+		receivedAt?: number,
 	): void;
 	/**
 	 * A read's confirmed value as its load returned it, and when the request that read it started;
@@ -427,6 +429,8 @@ interface StoredRecord {
 	readonly origin: number | Change | ((entry: Entry) => boolean) | undefined;
 	/** Store sequence of the load or write that produced the value. */
 	readonly seq: number;
+	/** Receipt before validation for feed records, otherwise the store sequence. */
+	readonly receivedAt: number;
 	/** The last change a write or a feed made to the record, kept when a load brings a newer copy. */
 	readonly change: Change | undefined;
 }
@@ -775,6 +779,8 @@ export const refreshes = new WeakMap<
 					selected: EntitySelection[];
 					keys?: Set<string> | undefined;
 					edited?: Map<string, number>;
+					/** Only a whole replacement supplies an arrival for every row. */
+					receivedAt?: number | undefined;
 					seq: number;
 					newer: (entry: Entry) => boolean;
 			  }
@@ -1186,6 +1192,7 @@ export function createStore(
 		created = false,
 		write?: Operation,
 		origin?: StoredRecord['origin'],
+		receivedAt = seq,
 	): void {
 		let table = records.get(entity.name);
 		if (!table) records.set(entity.name, (table = new Map()));
@@ -1195,7 +1202,13 @@ export function createStore(
 		const change = source
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
-		table.set(id, { value, seq, change, origin: write ? change : origin });
+		table.set(id, {
+			value,
+			seq,
+			receivedAt: Math.min(receivedAt, seq),
+			change,
+			origin: write ? change : origin,
+		});
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
 		const moved = old !== undefined || created;
@@ -1746,6 +1759,7 @@ export function createStore(
 		order?: number | NewerCopy,
 		frame?: (entry: Entry) => boolean,
 		before?: EntitySelection[],
+		receivedAt?: number,
 	): boolean {
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && baseSeq === entry.attempt;
@@ -1789,6 +1803,7 @@ export function createStore(
 					false,
 					undefined,
 					typeof order === 'number' ? order : frame,
+					receivedAt,
 				);
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
@@ -1878,7 +1893,12 @@ export function createStore(
 					if (retained) {
 						const key = recordKey(entity, id);
 						const record = retained.get(key);
-						if (record && record.seq > startedSeq) {
+						// Queued puts and replacements can apply after the next frame
+						// arrives. Partial edits keep the underlying read's order.
+						if (
+							record &&
+							(receivedAt === undefined ? record.seq : record.receivedAt) > startedSeq
+						) {
 							// A feed can finish validation during this refresh, as in put().
 							if (uncertain(record) && !sameWireValue(record.value, item)) retry = true;
 							(entry.retained ??= new Map()).set(key, record);
@@ -2396,6 +2416,7 @@ export function createStore(
 							fallback.newer,
 							fallback.newer,
 							before,
+							fallback.receivedAt,
 						);
 						entry.stale = true;
 						entry.error = error;
@@ -3395,11 +3416,11 @@ export function createStore(
 					// A record above a lower window moves every row in it.
 					(entry) => inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value)),
 				)),
-		record(entity, id, value, reload, newer, frame) {
+		record(entity, id, value, reload, newer, receivedAt, frame) {
 			if (hasNewerCopy(entity, id, value, newer)) return false;
 			const seq = ++sequence;
 			if (value === null) deleteRecord(entity, id, reload);
-			else putRecord(entity, value, seq, null, reload, true, undefined, frame);
+			else putRecord(entity, value, seq, null, reload, true, undefined, frame, receivedAt);
 			return true;
 		},
 		rebase(
@@ -3414,6 +3435,7 @@ export function createStore(
 			selected,
 			before,
 			seq,
+			receivedAt,
 		) {
 			if (edited) {
 				// The rest of the value is as old, and as stale, as before, and of the same request.
@@ -3440,6 +3462,7 @@ export function createStore(
 					newer ?? requestedAt,
 					frame,
 					before,
+					receivedAt,
 				);
 				if (keep) {
 					entry.stale = true;

@@ -464,6 +464,7 @@ function applyChanges(
 						pending.fallback = {
 							value,
 							selected,
+							receivedAt,
 							seq: uncertain ? entry.attempt : Math.min(at, start - 1),
 							newer: frameOrder(receivedAt, frame),
 						};
@@ -509,6 +510,7 @@ function applyChanges(
 					selected,
 					before,
 					selectingAt,
+					receivedAt,
 				);
 				// A pushed frame can replace the request directly or finish
 				// validating after it. Keep its receipt in both cases.
@@ -535,7 +537,7 @@ function applyChanges(
 			// A refresh may still return an empty join after this frame enters the table.
 			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 			// Editing another holder would publish the rejected record back into the table.
-			if (!record(entity, id, value, reload, newer, arrival ?? currentFrame)) continue;
+			if (!record(entity, id, value, reload, newer, receivedAt, arrival ?? currentFrame)) continue;
 		}
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {
@@ -625,6 +627,7 @@ function applyChanges(
 					saved?.keys ??
 					(value === null && saved ? new Set(selectionKeys(saved.selected)) : undefined),
 				edited: (saved?.edited ?? new Map<string, number>()).set(recordKey(entity, id), sequence()),
+				receivedAt: saved?.receivedAt,
 				seq: saved?.seq ?? entry.baseSeq,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame),
 			};
