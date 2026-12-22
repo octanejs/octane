@@ -252,6 +252,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 	'./internal/data-client': ['__setDataWorker', 'openDataClient', 'serveDataClient'],
 	'./internal/data-observe': [
 		'observeData',
+		'onDataEvent',
 		'inspectData',
 		'dataClientId',
 		'dataInspectionContext',
