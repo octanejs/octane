@@ -2005,10 +2005,10 @@ export function createDataOwner(options: {
 					const { receivedAt, ordinal, before } = arrival(raw);
 					let frameId: string | undefined;
 					if (process.env.NODE_ENV !== 'production') {
-						const reported = arrivingFrame(current.abort.signal, raw);
+						frameId = arrivingFrame(current.abort.signal, raw);
 						const s = inspection(owner);
 						if (s) {
-							frameId = reported ?? s.nextId();
+							frameId ??= s.nextId();
 							s.emit({
 								type: 'owner.frame',
 								feedId: s.id(current),
@@ -2607,6 +2607,11 @@ export function createReplica(
 						message.inspection = { correlationId };
 						if (signal !== inner.retired) s.link(signal, { correlationId });
 						else s.link(deferredLookups?.get(request) ?? request, { ...links, correlationId });
+						// A disposal inside the listener rejects the queue before the
+						// port has received this request. It cannot have committed.
+						const pending = replies.get(id)!;
+						if (request.kind === 'write')
+							pending.reject = (error) => reject(unsent(error, request));
 						announcing = true;
 						s.emit({
 							...links,
@@ -2618,6 +2623,7 @@ export function createReplica(
 						});
 						announcing = false;
 						if (!replies.has(id)) return;
+						pending.reject = reject;
 					}
 				}
 				send(message);
@@ -3205,9 +3211,10 @@ export function createReplica(
 	}
 
 	async function revokeLocal() {
-		if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'revoked', 'retired');
 		try {
-			await retired();
+			const done = retired();
+			if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'revoked', 'retired');
+			await done;
 		} finally {
 			if ((grant ?? suspended)?.persist) await ownPersistence().clear();
 		}
@@ -3218,7 +3225,6 @@ export function createReplica(
 		const pending = waiting;
 		const connection = port;
 		ending = 'dispose';
-		if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'retired', 'retired');
 		marked.clear();
 		drain();
 		clearHostTimeout(asking);
@@ -3229,11 +3235,13 @@ export function createReplica(
 			try {
 				return disposeHere(cause);
 			} finally {
+				if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'retired', 'retired');
 				if (connection) closePending(connection);
 				release();
 			}
 		}
 		const done = disposeHere(cause);
+		if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'retired', 'retired');
 		release();
 		return done;
 	}
@@ -3955,7 +3963,10 @@ function connectionChanged(
 	connection: ReplicaConnection,
 	admitted?: string,
 ) {
-	const s = inspection(store);
+	const s =
+		reason === 'retired' || reason === 'revoked'
+			? cancellationInspection(store)
+			: inspection(store);
 	if (!s) return;
 	const clientId =
 		reason === 'accepted' || reason === 'fallback' || reason === 'reconnect'

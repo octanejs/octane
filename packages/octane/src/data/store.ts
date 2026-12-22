@@ -986,6 +986,7 @@ export function createStore(
 										input: undefined,
 										forwarded: !!forwarded,
 									});
+									assertLive();
 								}
 								return transport(
 									{ kind: 'position', name: feed.name, input: undefined },
@@ -2304,8 +2305,6 @@ export function createStore(
 						// An invalid preview shows nothing; the reply still decides the read.
 					}
 				};
-		if (reportData) reportData('load_started');
-		if (process.env.NODE_ENV !== 'production') trace.activity(store, 'load', entry);
 		// The rejection continuation can run under a different inspection session.
 		let accepted: boolean | undefined;
 		const work = request(
@@ -2471,6 +2470,10 @@ export function createStore(
 			idle(entry);
 		}
 		fly(entry, done);
+		// A synchronous observer can join or replace the load. Install its
+		// promise first so we never overwrite that replacement on return.
+		if (reportData) reportData('load_started');
+		if (process.env.NODE_ENV !== 'production') trace.activity(store, 'load', entry);
 		touch(entry);
 		if (startup) {
 			const restored = () => {
