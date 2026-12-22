@@ -3902,6 +3902,7 @@ function received(
 		call?.signal === retired ? (deferredLookups?.get(call.request) ?? call.request) : call?.signal;
 	const subscription =
 		message.t === 'frame' || message.t === 'end' ? feeds.get(message.id) : undefined;
+	if (call?.request.kind === 'read' && call.signal !== retired) s.readAttempt(call.signal);
 	const previous = s.links(attempt ?? subscription);
 	const clientId = message.inspection?.clientId ?? s.clientId;
 	if (clientId !== s.clientId) s.replica({ connection: 'remote', clientId });

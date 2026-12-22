@@ -368,6 +368,15 @@ export class InspectionSession {
 		if (!id) this.ids.set(key, (id = this.nextId()));
 		return id;
 	}
+	// A fenced store omits in-flight entries from its snapshot. A later receipt
+	// or validation can be the session's first observation of this load.
+	readAttempt(signal: AbortSignal): string {
+		const attemptId = this.links(signal).attemptId;
+		if (attemptId) return attemptId;
+		const id = this.id(signal);
+		this.link(signal, { attemptId: id });
+		return id;
+	}
 	client(port: OwnerPort): string {
 		let id = this.ids.get(port);
 		if (!id) this.ids.set(port, (id = uuid()));
