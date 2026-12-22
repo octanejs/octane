@@ -659,11 +659,26 @@ describe('octane/data store', () => {
 		},
 	);
 
-	it.each(['put', 'list'])('applies a queued edit after a %s', async (first) => {
+	it.each([
+		['put', 'put'],
+		['list', 'put'],
+		['put', 'list'],
+		['detail', 'list'],
+		['detail', 'other row'],
+	])('orders queued %s and %s frames', async (first, second) => {
+		const partial = second === 'other row';
+		const fallback = second === 'list' || partial;
 		const clock = installTestClock();
+		const server = createServer();
+		let offline = false;
+		const held = holdOneReply((request, signal) =>
+			offline ? Promise.resolve({ ok: false, code: 'offline' }) : server.transport(request, signal),
+		);
+		const validating = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
 		let deliver!: (value: TodoItem) => void;
 		const store = createDataStore({
-			transport: createServer().transport,
+			transport: held.transport,
 			listen: pubSubListener((_, send) => {
 				deliver = send;
 				return () => {};
@@ -677,14 +692,22 @@ describe('octane/data store', () => {
 				'~standard': {
 					...Todo.one['~standard'],
 					async validate(value) {
-						if ((value as TodoItem).title === 'Second') await clock.advance(10);
+						if ((value as TodoItem).title === 'Second') {
+							validating.resolve();
+							await release.promise;
+						}
 						return Todo.one['~standard'].validate(value);
 					},
 				},
 			},
 			changes(value) {
+				if (value.title === 'Seed')
+					return { read: todos, input: undefined, value: [value, { ...value, id: 'b' }] };
 				if (value.title === 'Second') applied.resolve();
-				else if (first === 'list') return { read: todos, input: undefined, value: [value] };
+				const action = value.title === 'Second' ? second : first;
+				if (action === 'detail')
+					return { read: firstTodo, input: undefined, value: { todo: value } };
+				if (action === 'list') return { read: todos, input: undefined, value: [value] };
 				return { put: Todo, value };
 			},
 		});
@@ -693,11 +716,31 @@ describe('octane/data store', () => {
 		await store.prefetch({ ...todoPages, keep: 10 }, undefined);
 		const stop = listen(store, updates).subscribe(() => {});
 		try {
+			if (partial) deliver({ id: 'a', title: 'Seed', done: false });
 			deliver({ id: 'a', title: 'First', done: false });
-			deliver({ id: 'a', title: 'Second', done: false });
+			deliver({ id: partial ? 'b' : 'a', title: 'Second', done: false });
+			await validating.promise;
+			let pending;
+			if (fallback) {
+				offline = true;
+				held.hold();
+				pending = store.read(todos).refresh();
+				await held.answered;
+			}
+			await clock.advance(10);
+			release.resolve();
 			await applied.promise;
-			expect(store.read(todos).getSnapshot().value?.[0].title).toBe('Second');
-			expect(store.read(firstTodo).getSnapshot().value?.todo.title).toBe('Second');
+			held.release();
+			await pending;
+			expect(
+				store
+					.read(todos)
+					.getSnapshot()
+					.value?.map((row) => row.title),
+			).toEqual(partial ? ['First', 'Second'] : ['Second']);
+			expect(store.read(firstTodo).getSnapshot().value?.todo.title).toBe(
+				fallback ? 'First' : 'Second',
+			);
 		} finally {
 			stop();
 			clock.uninstall();
