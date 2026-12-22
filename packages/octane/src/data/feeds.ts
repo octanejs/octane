@@ -111,20 +111,27 @@ function observe(
 ): void {
 	const s = inspection(store);
 	if (!s) return;
-	const links = s.links(frame);
-	const feedId = links.feedId ?? s.id(observers);
+	const feedId = s.id(observers);
 	if (status === 'connect' && signal) {
 		if (s.links(signal).feedId) status = 'reconnect';
 		s.link(signal, { feedId });
 	}
-	if (frame && (status === 'frame' || status === 'gap'))
-		s.link(frame, {
-			feedId,
-			frameId: status === 'frame' ? s.arrival(frame) : (links.frameId ?? s.arrival(frame)),
-		});
+	if (status === 'frame' && frame && signal) {
+		const connection = s.feed(signal);
+		const delivery = connection.delivery;
+		connection.delivery = undefined;
+		// Each feed validates one arrival at a time, independently of other feeds.
+		s.link(
+			observers,
+			{ feedId, ...delivery, frameId: delivery?.frameId ?? connection.arrival(frame) },
+			true,
+		);
+	}
+	if (status === 'gap' && frame && s.links(frame).deliveryId)
+		s.link(observers, s.links(frame), true);
 	s.emit({
 		feedId,
-		...s.links(frame),
+		...s.links(frame ? observers : undefined),
 		type: 'feed',
 		key,
 		name: feed.name,
@@ -174,7 +181,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			// The feed contract can reuse these tags. Only this call belongs to this gap.
 			if (s) {
 				tags = [...tags];
-				s.link(tags, { feedId: s.id(observers), ...s.links(frame) });
+				s.link(tags, { feedId: s.id(observers), ...s.links(frame ? observers : undefined) });
 			}
 		}
 		store.invalidate(tags);
@@ -198,6 +205,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 					frame,
 					requestTimes.get(frame),
 					pulledFrames.has(frame),
+					observers,
 				);
 			} catch (error) {
 				if (signal.aborted) return;
@@ -259,7 +267,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 					// Becoming live can itself notify an observer that calls refresh().
 					const receivedAt = arrival(frame);
 					if (process.env.NODE_ENV !== 'production')
-						observe(store, feed, key, params, observers, cursor, 'frame', frame);
+						observe(store, feed, key, params, observers, cursor, 'frame', frame, undefined, signal);
 					let gap = frame.gap;
 					if (!live) {
 						live = true;
@@ -271,7 +279,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 								source.invalidateSeeds(feed.covers);
 							}
 							const reload = new Set<Entry>();
-							if (process.env.NODE_ENV !== 'production') link(store, reload, frame);
+							if (process.env.NODE_ENV !== 'production') link(store, reload, observers);
 							for (const entry of source.entries.values()) {
 								const { inflight, attempt } = entry;
 								if (retryGap === 'stale' && (inflight || !entry.stale)) continue;
@@ -288,7 +296,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 											source.finish(again, [], new Set());
 										}
 									};
-									if (process.env.NODE_ENV !== 'production') link(store, retry, frame);
+									if (process.env.NODE_ENV !== 'production') link(store, retry, observers);
 									void inflight.then(retry, retry);
 								}
 							}
@@ -411,6 +419,7 @@ function applyChanges(
 	source?: FeedFrame,
 	after?: number,
 	pulled = false,
+	observers?: object,
 ): void {
 	if (store.retired) throw new DataRetiredError();
 	const {
@@ -436,8 +445,8 @@ function applyChanges(
 	const frame = source && frameOrders.get(source);
 	if (process.env.NODE_ENV !== 'production') {
 		const s = inspection(store);
-		if (s && source) {
-			const links = s.links(source);
+		if (s && observers) {
+			const links = s.links(observers);
 			s.link(tags, links);
 			s.link(reload, links);
 		}

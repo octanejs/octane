@@ -127,11 +127,24 @@ export function apply(store: DataStore, entry: Entry, source: Origin, from?: obj
 	});
 }
 
-export function invalidated(store: DataStore, entry: Entry, trigger?: object): void {
+export function preview(store: DataStore, signal: AbortSignal): DataLinks | undefined {
+	const s = inspection(store);
+	if (!s) return;
+	const links = s.previews.get(signal);
+	s.previews.delete(signal);
+	return links ?? s.links(signal);
+}
+
+export function invalidated(
+	store: DataStore,
+	entry: Entry,
+	refresh: boolean,
+	trigger?: object,
+): void {
 	const s = inspection(store);
 	if (!s) return;
 	const links = s.links(trigger);
-	const cause = !trigger
+	const cause = refresh
 		? 'refresh'
 		: links.feedId
 			? 'feed'

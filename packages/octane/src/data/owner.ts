@@ -1902,7 +1902,7 @@ export function createDataOwner(options: {
 					if (process.env.NODE_ENV !== 'production') {
 						const s = inspection(owner);
 						if (s) {
-							frameId = s.arrival(raw);
+							frameId = s.feed(current.abort.signal).arrival(raw);
 							s.emit({
 								type: 'owner.frame',
 								feedId: s.id(current),
@@ -2370,7 +2370,11 @@ export function createReplica(
 			reject(error: unknown): void;
 		}
 	>();
-	const feeds = new Map<number, { push(frame: FeedFrame): void; end(error?: unknown): void }>();
+	type FrameMessage = Extract<ToReplica, { t: 'frame' }>;
+	const feeds = new Map<
+		number,
+		{ push(message: FrameMessage): void; end(error?: unknown): void }
+	>();
 	/** Other tabs' writes this tab shows and has not seen settle. */
 	const followed = new Set<string>();
 	const send = (message: ToOwner) => {
@@ -2594,7 +2598,15 @@ export function createReplica(
 			let done = false;
 			let failure: unknown;
 			feeds.set(id, {
-				push: (frame) => (queue.push(frame), wake()),
+				push(message) {
+					if (process.env.NODE_ENV !== 'production') {
+						const s = inspection(store);
+						// Match the queue index even when a tool attaches with frames pending.
+						if (s) s.feed(signal).deliveries[queue.length] = s.links(message);
+					}
+					queue.push(message.frame);
+					wake();
+				},
 				end(error) {
 					done = true;
 					failure = error;
@@ -2620,8 +2632,13 @@ export function createReplica(
 			send(message);
 			try {
 				while (true) {
-					if (queue.length > 0) yield queue.shift()!;
-					else if (done) {
+					if (queue.length > 0) {
+						if (process.env.NODE_ENV !== 'production') {
+							const feed = inspection(store)?.feed(signal);
+							if (feed) feed.delivery = feed.deliveries.shift();
+						}
+						yield queue.shift()!;
+					} else if (done) {
 						if (failure !== undefined) throw failure;
 						return;
 					} else await new Promise<void>((resolve) => (wake = resolve));
@@ -3686,7 +3703,7 @@ export function createReplica(
 						through:
 							message.through === undefined ? null : Math.max(previousOwner, message.through),
 					});
-					feeds.get(message.id)?.push(message.frame);
+					feeds.get(message.id)?.push(message);
 					break;
 				case 'end':
 					feeds.get(message.id)?.end(message.error);
@@ -3818,7 +3835,8 @@ function sending(
 		return { clientId, requestId, writeId };
 	}
 	// A retry reuses its attempt, but not the original owner's preview or flight.
-	s.link(signal, { clientId, requestId, deliveryId: undefined, operationId: undefined });
+	const { attemptId, writeId } = s.links(signal);
+	s.link(signal, { attemptId, writeId, clientId, requestId }, true);
 	return s.links(signal);
 }
 
@@ -3860,11 +3878,9 @@ function received(
 		writeId: 'op' in message ? message.op : (message.inspection?.writeId ?? previous.writeId),
 	};
 	s.link(message, links);
-	if (attempt) s.link(attempt, links);
-	if (message.t === 'frame') {
-		s.link(message.frame, links);
-		if (links.frameId) s.frame(message.frame, links.frameId);
-	}
+	if (message.t === 'preview' && call) s.previews.set(call.signal, links);
+	else if (attempt) s.link(attempt, links);
+	if (message.t === 'frame' && message.connecting !== undefined) s.link(message.frame, links, true);
 	if (message.t === 'persisted' && message.value && typeof message.value === 'object')
 		s.link(message.value, links);
 	const pending =

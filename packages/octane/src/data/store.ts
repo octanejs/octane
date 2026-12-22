@@ -1688,8 +1688,7 @@ export function createStore(
 	function reloadAll(reload: Set<Entry>, after?: number): void {
 		for (const entry of reload) {
 			if (entries.get(entry.key) !== entry) continue;
-			if (process.env.NODE_ENV !== 'production') trace.invalidated(store, entry, reload);
-			invalidateEntry(entry, after);
+			invalidateEntry(entry, after, reload);
 		}
 	}
 
@@ -2267,9 +2266,7 @@ export function createStore(
 					const order = ++sent;
 					// The next preview can arrive while validation is pending.
 					const cause =
-						process.env.NODE_ENV !== 'production'
-							? inspection(store)?.links(abort.signal)
-							: undefined;
+						process.env.NODE_ENV !== 'production' ? trace.preview(store, abort.signal) : undefined;
 					// A validator that answers later must not put its value over one sent after it.
 					const show = (value: unknown) => {
 						if (settled || order < shown || !current()) return;
@@ -2518,9 +2515,11 @@ export function createStore(
 	function invalidateEntry(
 		entry: Entry,
 		after?: number,
-		refresh = false,
+		trigger?: object,
 		through = 0,
+		refresh = false,
 	): Promise<void> | undefined {
+		if (process.env.NODE_ENV !== 'production') trace.invalidated(store, entry, refresh, trigger);
 		const previous = pendingRefresh(entry);
 		if (previous) refresh = true;
 		if (refresh) {
@@ -2593,8 +2592,7 @@ export function createStore(
 		invalidateSeeds(tags);
 		for (const entry of entries.values()) {
 			if (!deferred?.has(entry) && affects(entry, tags)) {
-				if (process.env.NODE_ENV !== 'production') trace.invalidated(store, entry, tags);
-				invalidateEntry(entry, after, false, through);
+				invalidateEntry(entry, after, tags, through);
 			}
 		}
 	}
@@ -2703,8 +2701,7 @@ export function createStore(
 						pending.order.start = ++sequence;
 						return current.inflight!;
 					}
-					if (process.env.NODE_ENV !== 'production') trace.invalidated(store, current);
-					return invalidateEntry(current, undefined, true)!;
+					return invalidateEntry(current, undefined, undefined, 0, true)!;
 				},
 			},
 			tags: tagsFor(read.tags, input),
@@ -2864,7 +2861,8 @@ export function createStore(
 				if (attemptOf(entry) === attempt) return true;
 				// A partial feed edit can supersede the refresh while its schema validates.
 				// The edit cannot account for the rest of the reply; a later full load can.
-				if (!entry.inflight && !entry.stale && entry.baseSeq < startedSeq) invalidateEntry(entry);
+				if (!entry.inflight && !entry.stale && entry.baseSeq < startedSeq)
+					invalidateEntry(entry, undefined, reload);
 				return false;
 			};
 			pending.push(
@@ -2875,7 +2873,7 @@ export function createStore(
 							if (!current()) return undefined;
 							if (overtaken) {
 								// The feed can echo this write before its reply arrives.
-								if (!sameWireValue(entry.base, value)) invalidateEntry(entry);
+								if (!sameWireValue(entry.base, value)) invalidateEntry(entry, undefined, reload);
 								return undefined;
 							}
 							// As old as the write that carried it, whose own edit the server had applied.
@@ -2900,12 +2898,12 @@ export function createStore(
 							// A write whose own tags reach the read may have changed those records too.
 							if (kept && affects(entry, own)) {
 								if (entry.span) entry.span.omitted = true;
-								else invalidateEntry(entry);
+								else invalidateEntry(entry, undefined, reload);
 							}
 							return entry;
 						},
 						() => () => {
-							if (current()) invalidateEntry(entry);
+							if (current()) invalidateEntry(entry, undefined, reload);
 							return undefined;
 						},
 					),

@@ -138,13 +138,16 @@ export function inspection(target: object): InspectionSession | undefined {
 // replica's signal. Only its original inspection session knows its cause.
 export function forwardInspection(from: AbortSignal, to: AbortSignal): void {
 	const session = contexts.get(from)?.deref();
-	if (session?.listeners.size) session.link(to, session.links(from));
+	if (session?.listeners.size) {
+		session.link(to, session.links(from));
+		if (session.links(from).feedId) session.feeds.set(to, session.feed(from));
+	}
 }
 
 // Callback feeds can enqueue the same object again before its first yield.
 export function enqueueFrame(signal: AbortSignal, raw: object, frame: object): void {
 	const session = contexts.get(signal)?.deref();
-	if (session?.listeners.size) session.enqueue(raw, frame);
+	if (session?.listeners.size) session.feed(signal).enqueue(raw, frame);
 }
 
 // A host can supply its own AbortSignal while the DOM comes from another realm.
@@ -208,6 +211,12 @@ function copy<T>(value: T): T {
 			return result;
 		}
 		const error = data instanceof Error;
+		// Error.prototype can be borrowed too. Avoid a user-defined @@toStringTag.
+		if (
+			error &&
+			(Symbol.toStringTag in data || Object.prototype.toString.call(data) !== '[object Error]')
+		)
+			throw new TypeError('Unsupported error');
 		const array = Array.isArray(data);
 		if (!array && !error && proto && Object.getPrototypeOf(proto) !== null)
 			throw new TypeError('Unsupported data');
@@ -264,28 +273,16 @@ function uuid(): string {
 	).join('');
 }
 
-export class InspectionSession {
-	readonly sourceId = uuid();
-	readonly listeners = new Set<Listener>();
-	private sequence = 0;
-	private serial = 0;
-	private readonly ids = new WeakMap<object, string>();
-	private readonly revisions = new WeakMap<object, string>();
-	private readonly causes = new WeakMap<object, DataLinks>();
-	// A listener may reuse one object across yields. Only the next arrival
-	// consumes the ID reserved for a host report or a replica delivery.
+// A host can reuse an object across feeds or enqueue it again during validation.
+// Reserve each host report within its own connection until the frame is consumed.
+class FrameLinks {
 	private readonly frames = new WeakMap<object, string>();
 	private readonly queued = new WeakMap<object, string>();
-	private state: ReplicaState | undefined;
-	private readonly self = new WeakRef(this);
-	private dispatching = false;
-	private pending: DataObservation[] = [];
-
-	nextId(): string {
-		return this.sourceId + '/' + ++this.serial;
-	}
-	frame(frame: object, id?: string): string {
-		const assigned = id ?? this.frames.get(frame) ?? this.nextId();
+	readonly deliveries: (DataLinks | undefined)[] = [];
+	delivery: DataLinks | undefined;
+	constructor(private readonly session: InspectionSession) {}
+	frame(frame: object): string {
+		const assigned = this.frames.get(frame) ?? this.session.nextId();
 		this.frames.set(frame, assigned);
 		return assigned;
 	}
@@ -301,9 +298,34 @@ export class InspectionSession {
 			this.queued.delete(frame);
 			return queued;
 		}
-		const id = this.frames.get(frame) ?? this.nextId();
+		const id = this.frames.get(frame) ?? this.session.nextId();
 		this.frames.delete(frame);
 		return id;
+	}
+}
+
+export class InspectionSession {
+	readonly sourceId = uuid();
+	readonly listeners = new Set<Listener>();
+	private sequence = 0;
+	private serial = 0;
+	private readonly ids = new WeakMap<object, string>();
+	private readonly revisions = new WeakMap<object, string>();
+	private readonly causes = new WeakMap<object, DataLinks>();
+	readonly feeds = new WeakMap<AbortSignal, FrameLinks>();
+	readonly previews = new WeakMap<AbortSignal, DataLinks>();
+	private state: ReplicaState | undefined;
+	private readonly self = new WeakRef(this);
+	private dispatching = false;
+	private pending: DataObservation[] = [];
+
+	nextId(): string {
+		return this.sourceId + '/' + ++this.serial;
+	}
+	feed(signal: AbortSignal): FrameLinks {
+		let feed = this.feeds.get(signal);
+		if (!feed) this.feeds.set(signal, (feed = new FrameLinks(this)));
+		return feed;
 	}
 	id(key: object): string {
 		let id = this.ids.get(key);
@@ -321,8 +343,8 @@ export class InspectionSession {
 	get clientId(): string | undefined {
 		return this.state?.clientId;
 	}
-	link(key: object, links: DataLinks): void {
-		this.causes.set(key, { ...this.causes.get(key), ...links });
+	link(key: object, links: DataLinks, replace = false): void {
+		this.causes.set(key, replace ? links : { ...this.causes.get(key), ...links });
 		contexts.set(key, this.self);
 	}
 	links(key?: object | null): DataLinks {
@@ -428,13 +450,13 @@ export function dataInspectionContext(signal: AbortSignal): DataInspectionContex
 		const session = ref?.deref();
 		if (!ref || !session?.listeners.size) return;
 		const links = session.links(signal);
+		const connection = links.feedId ? new WeakRef(session.feed(signal)) : undefined;
 		return {
 			...links,
 			report(name, detail, frame) {
 				const session = ref.deref();
 				if (!session?.listeners.size) return;
-				const frameId = frame ? session.frame(frame) : undefined;
-				// Bind at arrival. This object may still be validating an earlier frame.
+				const frameId = frame ? connection?.deref()?.frame(frame) : undefined;
 				session.emit({ ...links, frameId, type: 'host', name, detail });
 			},
 		};

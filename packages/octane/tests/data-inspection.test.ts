@@ -63,6 +63,35 @@ function connect(owner: DataOwner, persist?: PersistOptions, seed?: string) {
 	return { ...record(store), store, port: channel.port1 };
 }
 
+function synchronousReplica(
+	owner: DataOwner,
+	contracts: Parameters<typeof createReplica>[1]['contracts'],
+) {
+	let send!: (event: { data: unknown }) => void;
+	let receive!: (event: { data: unknown }) => void;
+	const port: OwnerPort = {
+		postMessage: (data) => receive({ data }),
+		addEventListener: (_, fn) => {
+			send = fn;
+		},
+	};
+	owner.connect(port);
+	const store = createReplica(
+		{
+			postMessage: (data) => send({ data }),
+			addEventListener: (_, fn) => {
+				receive = fn;
+			},
+		},
+		{ contracts },
+	);
+	close.push(
+		() => owner.disconnect(port),
+		() => store.dispose(),
+	);
+	return store;
+}
+
 describe('development data inspection', () => {
 	it('takes a passive snapshot, isolates consumers and stops collecting on unsubscribe', async () => {
 		const server = createServer();
@@ -305,6 +334,8 @@ describe('development data inspection', () => {
 				const context = dataInspectionContext(signal);
 				context?.report('bytes', bytes);
 				context?.report('stack', error);
+				for (const prototype of [Map.prototype, Set.prototype, Error.prototype])
+					context?.report('borrowed', Object.create(prototype));
 				return server.transport(request, signal);
 			},
 		});
@@ -313,7 +344,7 @@ describe('development data inspection', () => {
 		await store.prefetch(todos, undefined);
 		expect(calls).toBe(0);
 		expect(events.filter((e) => e.type === 'host')).toEqual([]);
-		expect(events.filter((e) => e.type === 'gap')).toHaveLength(2);
+		expect(events.filter((e) => e.type === 'gap')).toHaveLength(5);
 	});
 
 	it.each(['queued', 'yielded'])(
@@ -368,28 +399,7 @@ describe('development data inspection', () => {
 		const reply = { ok: true, value: NaN } as const;
 		const owner = createDataOwner({ transport: async () => reply });
 		record(owner);
-		let send!: (event: { data: unknown }) => void;
-		let receive!: (event: { data: unknown }) => void;
-		const port: OwnerPort = {
-			postMessage: (data) => receive({ data }),
-			addEventListener: (_, fn) => {
-				send = fn;
-			},
-		};
-		owner.connect(port);
-		const store = createReplica(
-			{
-				postMessage: (data) => send({ data }),
-				addEventListener: (_, fn) => {
-					receive = fn;
-				},
-			},
-			{ contracts: [query] },
-		);
-		close.push(
-			() => owner.disconnect(port),
-			() => store.dispose(),
-		);
+		const store = synchronousReplica(owner, [query]);
 		const { events } = record(store);
 		await Promise.all([store.prefetch(query, 1), store.prefetch(query, 2)]);
 		const deliveries = events.flatMap((e) =>
@@ -662,11 +672,148 @@ describe('development data inspection', () => {
 		expect(tab.store.read(todos).getSnapshot().stale).toBe(true);
 	});
 
+	it('retains delivery identity while reused replica frames wait in a queue', async () => {
+		const server = createServer();
+		const frame: FeedFrame = { event: 'todo' };
+		const stop = Promise.withResolvers<void>();
+		const validate = Promise.withResolvers<void>();
+		const slow = feed({
+			name: 'slow',
+			event: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					async validate(value: unknown) {
+						await validate.promise;
+						return { value: String(value) };
+					},
+				},
+			},
+			changes: (tag) => ({ invalidates: [tag] }),
+			covers: ['todo'],
+		});
+		const owner = createDataOwner({
+			transport: server.transport,
+			listen: async function* () {
+				yield frame;
+				yield frame;
+				await stop.promise;
+			},
+		});
+		record(owner);
+		const store = synchronousReplica(owner, [todos, slow]);
+		close.push(stop.resolve, validate.resolve);
+		const { events } = record(store);
+		await store.prefetch(todos, undefined);
+		close.push(listen(store, slow).subscribe(() => {}));
+		const ids = () =>
+			events.flatMap((e) =>
+				e.type === 'replica.receive' && e.kind === 'frame' ? [[e.frameId, e.deliveryId]] : [],
+			);
+		await vi.waitFor(() => expect(ids()).toHaveLength(2));
+		validate.resolve();
+		await vi.waitFor(() =>
+			expect(
+				events.flatMap((e) => (e.type === 'invalidated' ? [[e.frameId, e.deliveryId]] : [])),
+			).toEqual(ids()),
+		);
+	});
+
+	it('keeps one frame and feed identity per concurrent source using the same object', async () => {
+		const server = createServer();
+		const stop = Promise.withResolvers<void>();
+		const frame: FeedFrame = { event: 'todo' };
+		const store = createDataStore({
+			transport: server.transport,
+			listen: async function* (_, signal) {
+				dataInspectionContext(signal)?.report('frame', undefined, frame);
+				yield frame;
+				await stop.promise;
+			},
+		});
+		close.push(() => store.dispose(), stop.resolve);
+		const { events } = record(store);
+		await store.prefetch(todos, undefined);
+		for (const name of ['left', 'right'])
+			close.push(listen(store, { ...changes, name }).subscribe(() => {}));
+		await vi.waitFor(() => expect(events.filter((e) => e.type === 'invalidated')).toHaveLength(2));
+		const ids = events.flatMap((e) => (e.type === 'host' ? [[e.feedId, e.frameId]] : []));
+		expect(new Set(ids.map((pair) => pair[1])).size).toBe(2);
+		expect(
+			events.flatMap((e) => (e.type === 'invalidated' ? [[e.feedId, e.frameId]] : [])),
+		).toEqual(expect.arrayContaining(ids));
+	});
+
+	it('does not reuse the remote preview when a load falls back to a local owner', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		close.push(() => vi.useRealTimers());
+		const server = createServer();
+		const owner = createDataOwner({
+			transport: (_, signal, preview) =>
+				new Promise((_, reject) => {
+					signal.addEventListener('abort', () => reject(signal.reason));
+					preview?.([]);
+				}),
+		});
+		record(owner);
+		const channel = new MessageChannel();
+		owner.connect(channel.port1);
+		const store = createReplica(channel.port2, {
+			contracts: [todos],
+			fallbackOwner: () => createDataOwner({ transport: server.transport }),
+		});
+		close.push(
+			() => {
+				owner.disconnect(channel.port1);
+				channel.port1.close();
+				channel.port2.close();
+			},
+			() => store.dispose(),
+		);
+		const { events } = record(store);
+		const pending = store.prefetch(todos, undefined);
+		await vi.waitFor(() => expect(events.find((e) => e.type === 'preview')).toBeTruthy());
+		channel.port1.close();
+		await vi.advanceTimersByTimeAsync(20_000);
+		await pending;
+		const local = events.find((e) => e.type === 'replica.local');
+		if (local?.type !== 'replica.local') throw new Error('missing fallback');
+		expect(local.attemptId).toBeTruthy();
+		for (const event of [
+			local,
+			...events.filter((e) => e.type === 'apply' || e.type === 'outcome'),
+		]) {
+			expect(event.correlationId).toBeUndefined();
+			expect(event.originClientId).toBeUndefined();
+			expect(event.originRequestId).toBeUndefined();
+			expect(event.deliveryId).toBeUndefined();
+		}
+	});
+
+	it('records a replacement load after a rejected publication supersedes a refresh', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const store = createDataStore({ transport: held.transport });
+		close.push(() => store.dispose(), held.release);
+		const { events } = record(store);
+		held.hold();
+		const pending = store.read(todos).refresh();
+		await held.answered;
+		await expect(store.publish(todos, undefined, [{}])).rejects.toBeDefined();
+		held.release();
+		await pending;
+		expect(events.flatMap((e) => (e.type === 'invalidated' ? [e.cause] : []))).toEqual([
+			'refresh',
+			'reload',
+		]);
+	});
+
 	it('records cancellation without claiming a delivery or application', async () => {
 		const ready = Promise.withResolvers<void>();
 		const owner = createDataOwner({
-			transport: (_, signal) =>
+			transport: (_, signal, preview) =>
 				new Promise((_, reject) => {
+					preview?.([]);
 					signal.addEventListener('abort', () => reject(signal.reason));
 					ready.resolve();
 				}),
@@ -675,6 +822,7 @@ describe('development data inspection', () => {
 			tab = connect(owner);
 		const stop = tab.store.read({ ...todos, cancel: true }).subscribe(() => {});
 		await ready.promise;
+		await vi.waitFor(() => expect(tab.events.find((e) => e.type === 'preview')).toBeTruthy());
 		stop();
 		await vi.waitFor(() =>
 			expect(worker.events.some((e) => e.type === 'owner.flight' && e.action === 'aborted')).toBe(
@@ -684,6 +832,9 @@ describe('development data inspection', () => {
 		expect(tab.events.find((e) => e.type === 'replica.cancel')).toMatchObject({
 			reason: { name: 'AbortError' },
 		});
+		for (const event of tab.events)
+			if (event.type === 'cancel' || event.type === 'replica.cancel' || event.type === 'outcome')
+				expect(event.deliveryId).toBeUndefined();
 		expect(tab.events.some((e) => e.type === 'apply')).toBe(false);
 		expect(worker.view.snapshot()).toMatchObject({ flights: [] });
 		expect(worker.events.some((e) => e.type === 'owner.delivery' && e.kind === 'reply')).toBe(
