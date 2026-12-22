@@ -752,11 +752,11 @@ export function createStrongEffectPolicy({
 			return null;
 		const binding = parametersOf(fn)[1];
 		if (!binding || binding.reassigned) return null;
-		const last =
-			list.elements && !list.elements.some((item) => item?.type === 'SpreadElement')
-				? list.elements.length - 1
-				: Infinity;
-		return { index: true, binding, first: 0, delta: 1, last };
+		const items = list.elements;
+		const literal = items && !items.some((item) => item?.type === 'SpreadElement');
+		const first = literal ? items.findIndex(Boolean) : 0;
+		const last = literal ? items.findLastIndex(Boolean) : Infinity;
+		return { index: true, binding, first, delta: 1, last };
 	}
 
 	// Only count a simple unit stride. Other tests may admit another iteration.
@@ -881,7 +881,10 @@ export function createStrongEffectPolicy({
 
 	function checkOverwrites(record, target) {
 		const { node } = target;
-		const acquisitions = target.acquisitions ?? record.acquisitions;
+		const acquisitions =
+			target.each && target.first
+				? record.acquisitions.concat(target.acquisitions)
+				: (target.acquisitions ?? record.acquisitions);
 		let head = keyOf(node.left);
 		if (node.left?.kind === 'var') {
 			const decl = node.left.declarations[0];
@@ -908,8 +911,12 @@ export function createStrongEffectPolicy({
 			(counter && distance <= 0);
 		const sameHead =
 			node.type === 'ForOfStatement' && list?.elements?.every((item) => keyOf(item) === head);
-		const writes =
-			target.first && record.callback?.kind === 'callback' ? scan(node).replaced : null;
+		let writes = target.first && record.callback?.kind === 'callback' ? scan(node).replaced : null;
+		if (target.first && target.callbacks) {
+			writes = new Set(writes);
+			for (const fn of target.callbacks.values())
+				for (const key of scan(fn).replaced ?? []) writes.add(key);
+		}
 		for (let i = head || writes ? 0 : target.first; i < acquisitions.length; i++) {
 			const acquisition = acquisitions[i];
 			const prior = i < target.first;
@@ -953,7 +960,7 @@ export function createStrongEffectPolicy({
 				)
 			)
 				acquisition.overwritten = true;
-			if (target.each && acquisition.overwritten)
+			if (target.each && !prior && acquisition.overwritten)
 				report(STRONG_EFFECT_RESOURCE_LEAK, acquisition.node, LEAK_MESSAGES.overwritten);
 		}
 	}
@@ -1830,7 +1837,7 @@ export function createStrongEffectPolicy({
 						!inside &&
 						!loop &&
 						!helper &&
-						!(repeat?.prior && contains(node.body, repeat.target.node))
+						!(repeat?.prior && contains(node.body, repeat.target.call ?? repeat.target.node))
 					)
 						break;
 					const outer = breaks;
@@ -2015,9 +2022,32 @@ export function createStrongEffectPolicy({
 						if (path === undefined) return path;
 					}
 					if (repeat && retainsHandle(node)) return undefined;
-					const child = cleanup.calls?.get(node);
+					const invocation = repeat?.prior && repeat.target.call === node;
+					const callback = invocation ? repeat.target.node : repeat?.target.callbacks?.get(node);
+					if (invocation) {
+						const list = unwrap(repeat.target.each);
+						if (list.type === 'ConditionalExpression') {
+							const yes = eachCount(list.consequent) > 0;
+							const no = eachCount(list.alternate) > 0;
+							if (yes !== no && excludesResources(list.test, yes, undefined, path, resources))
+								return path;
+						}
+						const choice = aliasedValue(node.arguments[0]);
+						if (choice?.type === 'ConditionalExpression') {
+							const yes = functionOf(choice.consequent) === callback;
+							const no = functionOf(choice.alternate) === callback;
+							if (yes !== no && excludesResources(choice.test, yes, undefined, path, resources))
+								return path;
+						}
+					}
+					let child = callback ? scan(callback) : cleanup.calls?.get(node);
 					if (child) {
-						const active = afterAcquisition(node) || contains(node, origin) ? repeat : undefined;
+						// An unbranched wrapper can invoke another synchronous
+						// callback whose writes aren't in the wrapper's scan.
+						if (callback && !child.body && !child.writeBody)
+							child = { ...child, writeBody: callback.body, frames };
+						const active =
+							invocation || afterAcquisition(node) || contains(node, origin) ? repeat : undefined;
 						const source = inside ? acquisitionSite(acquisition, node) : active ? null : undefined;
 						return covers(acquisition, child, record, resources, path, node, budget, active, source)
 							? undefined
@@ -2071,7 +2101,8 @@ export function createStrongEffectPolicy({
 		cleanupSites = { node: site, next: cleanupSites };
 		try {
 			if (repeat && !helper) {
-				if (repeat.target.each) {
+				if (repeat.prior) walk(record.callback.node.body, entry);
+				else if (repeat.target.each) {
 					// Returning from forEach ends just this invocation. Its return
 					// value is ignored, but evaluating it can release the handle.
 					const body = repeat.target.node.body;
@@ -2084,8 +2115,7 @@ export function createStrongEffectPolicy({
 							carryGuards(returns.length === 1 ? returns[0] : entry, null, repeat.target.node),
 						);
 					}
-				} else if (repeat.prior) walk(record.callback.node.body, entry);
-				else walk(repeat.target.node, entry, repeat.target.labels);
+				} else walk(repeat.target.node, entry, repeat.target.labels);
 				return !repeat.overwritten;
 			}
 			const normal = walk(cleanup.body ?? cleanup.writeBody, entry);
@@ -3096,9 +3126,9 @@ export function createStrongEffectPolicy({
 			return selected;
 		},
 		statementGuard,
-		enterCall(fn, call) {
+		enterCall(fn, call, args = call.arguments) {
 			const saved = frames;
-			frames = { parameters: parametersOf(fn), args: call.arguments, call, next: frames };
+			frames = { parameters: parametersOf(fn), args, call, next: frames };
 			return saved;
 		},
 		exitCall(saved) {

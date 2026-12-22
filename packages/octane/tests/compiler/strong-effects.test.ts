@@ -2879,6 +2879,10 @@ export function useTicker(tick, enabled, other) {
 
 	it.each([
 		`[1, 2].forEach(() => id = setInterval(tick, 1));`,
+		`${start} [1].forEach(() => { ${start} });`,
+		`function drop() { id = null; } ${start} props.items.forEach(drop);`,
+		`if (enabled) ${start} (enabled ? [1] : []).forEach(() => { id = null; });`,
+		`props.items.forEach(enabled ? () => { ${start} } : () => { ${stop} });`,
 		`props.items.forEach(item => { if (item) return; ${start} });`,
 		`props.items.forEach(item => { ${start} if (item) return; ${stop} });`,
 		`props.items.forEach(() => { ${start} return () => { ${stop} }; });`,
@@ -2908,6 +2912,13 @@ export function useTicker(tick, enabled, other) {
 		`props.items.forEach((item, i) => { if (i) return; ${start} });`,
 		`props.items.forEach((item, i) => { if (!i) ${start} });`,
 		`[1, 2].forEach((item, i) => { ${start} if (i === 0) ${stop} });`,
+		`[1, 2,,,].forEach((item, i) => { ${start} if (i === 0) ${stop} });`,
+		`${start} [1].forEach(() => { ${stop} ${start} });`,
+		`${start} ${stop} [1].forEach(() => { ${start} });`,
+		`${start} [].forEach(() => { id = null; });`,
+		`if (enabled) ${start} [1].forEach(enabled ? () => {} : () => { id = null; });`,
+		`if (enabled) ${start} (enabled ? [] : [1]).forEach(() => { id = null; });`,
+		`props.items.forEach(enabled ? () => { ${stop} ${start} } : () => {});`,
 		`props.items.forEach((item, i) => { if (i === 0) ${start} });`,
 		`props.items.forEach((item, i) => { if (i > 0) ${stop} ${start} });`,
 		`props.items.forEach(() => { var ${start} ${stop} });`,
@@ -2936,6 +2947,25 @@ export function useTicker(tick, enabled, other) {
 				'const saved = box.id; all.push(() => clearInterval(saved))',
 			),
 		);
+	});
+
+	it.each(['startTransition', 'flushSync'])('follows %s inside forEach', (sync) => {
+		const source =
+			`import { ${sync} } from 'octane';` +
+			loopTicker(
+				`function begin() { ${start} } props.items.forEach(() => { ${sync}(begin); });`,
+				`return () => { ${stop} };`,
+			);
+		rejects(source, LEAK);
+		accepts(source.replace(start, stop + start));
+		const prior =
+			`import { ${sync} } from 'octane';` +
+			loopTicker(
+				`${start} [1].forEach(() => ${sync}(() => { id = null; }));`,
+				`return () => { ${stop} };`,
+			);
+		rejects(prior, LEAK);
+		accepts(prior.replace('id = null', stop + 'id = null'));
 	});
 
 	it.each([

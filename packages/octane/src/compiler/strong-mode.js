@@ -5336,6 +5336,27 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			: value?.kind === 'callback-choice' && value.values.some(effectCallbackIsCurrent);
 	}
 
+	function visitEach(value, call, receiver, phase) {
+		if (value?.kind === 'callback-choice') {
+			for (const choice of value.values) visitEach(choice, call, receiver, phase);
+			return;
+		}
+		const iteration =
+			value?.kind === 'callback' && !value.node.async && !value.node.generator
+				? {
+						node: value.node,
+						call,
+						each: receiver,
+						first: currentEffect.acquisitions.length,
+						acquisitions: [],
+					}
+				: null;
+		currentEffect.iteration = iteration;
+		visitCallable(value, unwrap(call.arguments[0]), phase);
+		if (iteration && (iteration.first || iteration.acquisitions.length))
+			effectPolicy.checkOverwrites(currentEffect, iteration);
+	}
+
 	function visitCallable(value, origin, phase, args = null) {
 		if (value?.kind === 'callback') {
 			const owners = value.owners ?? [];
@@ -6558,22 +6579,32 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						try {
 							for (const argument of deferredCallbacks ?? node.arguments ?? []) {
 								const value = callableValue(argument, scope);
-								const iteration =
-									each &&
+								const phase = immediate
+									? executionPhase
+									: deferredCallbacks !== null
+										? 'deferred'
+										: 'event';
+								if (each && argument === node.arguments[0]) {
+									visitEach(value, node, callee.object, phase);
+								} else if (
+									enclosingEach &&
+									immediate === 'sync' &&
 									argument === node.arguments[0] &&
 									value?.kind === 'callback' &&
 									!value.node.async &&
 									!value.node.generator
-										? { node: value.node, each: callee.object, first: 0, acquisitions: [] }
-										: null;
-								currentEffect.iteration = iteration;
-								visitCallable(
-									value,
-									unwrap(argument),
-									immediate ? executionPhase : deferredCallbacks !== null ? 'deferred' : 'event',
-								);
-								if (iteration?.acquisitions.length)
-									effectPolicy.checkOverwrites(currentEffect, iteration);
+								) {
+									(enclosingEach.callbacks ??= new Map()).set(node, value.node);
+									const frame = effectPolicy.enterCall(value.node, node, []);
+									try {
+										visitCallable(value, unwrap(argument), phase);
+									} finally {
+										effectPolicy.exitCall(frame);
+									}
+								} else {
+									currentEffect.iteration = null;
+									visitCallable(value, unwrap(argument), phase);
+								}
 							}
 						} finally {
 							currentEffect.iteration = enclosingEach;
