@@ -1,4 +1,5 @@
 import * as devalue from 'devalue';
+import { enqueueFrame } from './inspection.js';
 import { decodeReply } from './codec.js';
 import type {
 	DataReply,
@@ -8,6 +9,8 @@ import type {
 	Listener,
 	Transport,
 } from './contracts.js';
+
+declare const process: { env: { NODE_ENV?: string } };
 
 /**
  * A request as the transports send it: devalue, which every server reads, and
@@ -90,8 +93,9 @@ export function forwardFrameArrival(from: AbortSignal, to: AbortSignal): AbortSi
  * Other listeners deliver directly to the iterator. */
 export function frameArrival<T>(signal: AbortSignal, capture: () => T) {
 	const queued = new WeakMap<FeedFrame, T>();
-	pushedFrames.set(signal, (frame) => {
-		if (queued.has(frame)) frame = { ...frame };
+	pushedFrames.set(signal, (raw) => {
+		const frame = queued.has(raw) ? { ...raw } : raw;
+		if (process.env.NODE_ENV !== 'production') enqueueFrame(signal, raw, frame);
 		queued.set(frame, capture());
 		return frame;
 	});

@@ -5336,6 +5336,44 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			: value?.kind === 'callback-choice' && value.values.some(effectCallbackIsCurrent);
 	}
 
+	function visitEach(value, call, receiver, phase, enclosing) {
+		const choices = value?.kind === 'callback-choice' ? value.values : [value];
+		const callbacks = enclosing && new Set();
+		// A nullable or unknown alternative cannot guarantee a release.
+		if (
+			callbacks &&
+			value?.kind === 'callback-choice' &&
+			(!value.complete || value.value !== TRUTHY_VALUE)
+		)
+			callbacks.add(null);
+		for (const choice of choices) {
+			const fn =
+				choice?.kind === 'callback' && !choice.node.async && !choice.node.generator
+					? choice.node
+					: null;
+			callbacks?.add(fn);
+			const iteration =
+				fn &&
+				(enclosing ?? {
+					node: fn,
+					call,
+					each: receiver,
+					first: currentEffect.acquisitions.length,
+					acquisitions: [],
+				});
+			currentEffect.iteration = iteration;
+			const frame = enclosing && fn && effectPolicy.enterCall(fn, call, []);
+			try {
+				visitCallable(choice, unwrap(call.arguments[0]), phase);
+			} finally {
+				if (enclosing && fn) effectPolicy.exitCall(frame);
+			}
+			if (!enclosing && iteration && (iteration.first || iteration.acquisitions.length))
+				effectPolicy.checkOverwrites(currentEffect, iteration);
+		}
+		if (callbacks) (enclosing.callbacks ??= new Map()).set(call, callbacks);
+	}
+
 	function visitCallable(value, origin, phase, args = null) {
 		if (value?.kind === 'callback') {
 			const owners = value.owners ?? [];
@@ -6547,22 +6585,41 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 							['then', 'catch', 'finally'].includes(ambientPropertyKey(callee, scope));
 						const beforeOwnsWrites = effectOwnsWrites;
 						const beforeFlow = effectPolicy.saveFlow();
+						const enclosingEach = currentEffect.iteration;
+						const each =
+							(executionPhase === 'effect' || (enclosingEach && executionPhase === 'event')) &&
+							callee?.type === 'MemberExpression' &&
+							ambientPropertyKey(callee, scope) === 'forEach';
 						effectOwnsWrites &&= immediate !== false || promiseContinuation;
 						if (promiseContinuation) effectPolicy.continuation(callee.object);
 						else if (immediate === 'yield') effectPolicy.continuation(null);
 						try {
-							for (const argument of deferredCallbacks ?? node.arguments ?? [])
-								visitCallable(
-									callableValue(argument, scope),
-									unwrap(argument),
-									immediate ? executionPhase : deferredCallbacks !== null ? 'deferred' : 'event',
-								);
+							for (const argument of deferredCallbacks ?? node.arguments ?? []) {
+								const value = callableValue(argument, scope);
+								const phase = immediate
+									? executionPhase
+									: deferredCallbacks !== null
+										? 'deferred'
+										: 'event';
+								if (
+									argument === node.arguments[0] &&
+									(each || (enclosingEach && immediate === 'sync'))
+								) {
+									visitEach(value, node, callee.object, phase, each ? null : enclosingEach);
+								} else {
+									currentEffect.iteration = null;
+									visitCallable(value, unwrap(argument), phase);
+								}
+							}
 						} finally {
+							currentEffect.iteration = enclosingEach;
 							effectOwnsWrites = beforeOwnsWrites;
 							effectPolicy.restoreFlow(beforeFlow);
 						}
 					}
 					if (executionPhase === 'effect') effectPolicy.acquire(currentEffect, node);
+					else if (executionPhase === 'event' && currentEffect.iteration)
+						effectPolicy.acquire(currentEffect.iteration, node);
 				} else if (
 					hook === null &&
 					(executionPhase === 'cleanup' ||
@@ -6685,6 +6742,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 				if (currentEffect !== null && executionPhase === 'effect') {
 					effectPolicy.construct(currentEffect, node);
+				} else if (executionPhase === 'event' && currentEffect?.iteration) {
+					effectPolicy.construct(currentEffect.iteration, node);
 				}
 				if (inlineConstructor) {
 					visitCallback(callee, scope, executionPhase, argumentValues(node.arguments, scope));

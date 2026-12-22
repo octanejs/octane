@@ -209,6 +209,150 @@ Neither renderer's `use` accepts a read handle.
 - `dehydrate()` returns text safe inside `<script type="application/json">`.
   Call it on a server store after the render completes, then retire the store.
 
+## Observing store and owner decisions
+
+`octane/internal/data-observe` is an unsupported experiment for tooling only.
+It may change or disappear without a major version bump. Tools can count
+decisions in production without receiving application data.
+
+```ts
+import { observeData, type DataEvent } from 'octane/internal/data-observe';
+
+const counts = new Map<DataEvent, number>();
+const stop = observeData(event => counts.set(event, (counts.get(event) ?? 0) + 1));
+// Open stores and use them here.
+stop();
+```
+
+Each registration sees future events from **all** stores and owners using the
+same module instance. Register separately in a worker. On a server, counts
+can span requests. Each event is just a string, with no names, keys, values
+or errors. The callback runs synchronously, including during render. Keep it
+short and do not start data work or change the store from it. A thrown error
+does not interrupt other observers or the store.
+
+- Each new read entry reports `seed_absent`, `seed_accepted` or
+  `seed_rejected`. An expired seed or one that cannot validate synchronously
+  counts as rejected. Reading the same entry again does not count.
+- `restore_started` counts attempts to read persistent storage. A saved value
+  can be `restore_adopted` (even if stale) or `restore_superseded` (the entry
+  no longer needs it). `restore_unavailable` means no value came back or the
+  value expired or failed validation. It includes storage adapter errors that
+  the cache treats as a miss. `restore_failed` means the restore promise
+  rejected, for example because a replica could not reach its owner.
+- `load_started` counts live read attempts, including refreshes. Joining an
+  attempt does not count again.
+- `read_dispatched` counts calls to a store or owner's read transport,
+  including receipt lookups. It excludes reads cancelled before dispatch and
+  requests forwarded to the owner. If two tabs share one request, each tab
+  sees a load start and the worker sees one dispatch. A custom transport can
+  answer from a cache, so this does not count HTTP requests.
+- `sharedOwner` reports `worker_shared`, `worker_dedicated` or
+  `worker_unavailable` per call, including retries and reuse. A replica
+  reports `owner_local_requested` when it calls its fallback owner factory.
+  Neither choice proves that the owner admitted the replica.
+
+### Counting one store, owner or storage adapter
+
+Pass a callback under the internal `onDataEvent` symbol when creating the
+instance. It receives only event names, runs synchronously and lasts as
+long as the instance. A thrown error does not change the result. There is
+no need to register a module observer.
+
+```ts
+import { createDataOwner, indexedDBStorage } from 'octane/data';
+import { onDataEvent } from 'octane/internal/data-observe';
+
+const owner = createDataOwner({ transport, [onDataEvent]: count });
+const storage = indexedDBStorage({ [onDataEvent]: count });
+```
+
+- `createDataStore` reports `read_dispatched` for its own transport.
+  `createDataOwner` and `serveDataOwner` report it once per read sent,
+  including local fallback. A read rejected by an explicit grant never
+  reaches the transport and does not count.
+- `createReplica` reports only `owner_local_requested`. To count reads,
+  also pass the callback to the owner that serves them.
+- `indexedDBStorage` reports `storage_index_failed` for a failed index,
+  `storage_get_found`, `storage_get_empty` or `storage_get_failed` per get,
+  and `storage_commit_succeeded` or `storage_commit_failed` per batch.
+  Metadata calls count too. A successful index and `clear` are silent.
+  These events describe adapter calls before the cache handles errors.
+  Only this callback receives them. They are absent from `observeData`.
+
+Worker admission checks implemented by the host and the result a caller
+sees after reading a snapshot remain the host's own observations.
+
+### Inspecting a store or owner in development
+
+Use `inspectData` only in a trusted local tool. Unlike the counters above, this
+subscription can expose raw keys, inputs, values, frames and errors. Keep the
+copies local. Production builds return `undefined` from all three inspection
+helpers. For browser builds, substitute `process.env.NODE_ENV` with
+`"production"` at build time. Node reads the environment at module load. For esbuild bundles
+targeting Node, also define `__DEV__` as `false` to remove the inspection
+code. Setting that flag to `true` cannot enable inspection in production.
+
+```ts
+import { inspectData } from 'octane/internal/data-observe';
+
+const session = inspectData(store, event => {
+  if (event.type === 'commit') showChanges(event.entries);
+});
+if (session) showCache(session.initial);
+// Later, read session.snapshot() if needed.
+session?.unsubscribe();
+```
+
+Subscribe separately to the store and the owner, before connecting replicas
+when possible. The initial snapshot and subsequent events share a source ID
+and sequence. A new session after the last unsubscribe starts a new source.
+Use sequence for ordering within a source. The epoch time in `observedAt` is
+for display across sources. A gap means a copy could not be made or the
+session detached. Tooling copies plain data and common built-ins. It reports gaps for
+accessors, shared memory and unsupported objects. Errors from another
+realm omit their stack to avoid invoking foreign accessors. Resample after a
+gap. There is no event history or replay.
+
+- Snapshots read existing state without mounting a reader, evaluating a view
+  or extending retention. An unread seed can show its base with
+  `projected: false`. An `apply` identifies a new base revision. A `commit`
+  identifies the snapshots that changed together, including previews and
+  optimistic edits. A validated `preview` may be hidden by a confirmed
+  value. Read the projected values after the commit. A `replica.offer`
+  records a seed or newer value sent to the owner for other replicas.
+- A replica request has a correlation ID. A shared operation can serve
+  several requests. Direct replies use the waiter's ID and passive updates
+  carry the initiating ID. Frames and end messages carry each member's
+  own listen ID when the tool observed the subscription.
+  An `owner.receive` records an admitted cache message (persistence,
+  invalidation, offer or settlement), including when no peer is present.
+  The optional `at` on deliveries and receipts is the time assigned by
+  the owner or originating replica. It is separate from `observedAt`.
+  A frame keeps its arrival ID through validation and fanout, even if
+  inspection restarts while that frame is in progress.
+  An owner delivery means the port accepted a send.
+  Receipt, validation and cache application are separate events. Use the
+  delivery ID to connect those that occurred. Links can be absent for work
+  that started before inspection or ran in an unobserved process.
+- `dataClientId(owner, port)` lets a tool associate an admitted port with
+  its client while inspecting the owner. A local fallback has no remote client.
+  An `owner.client` event with action `admitted` identifies admission.
+  A replica reports `replica.connection` with reason `accepted` for each
+  live confirmation, including heartbeats. Use these to refresh liveness.
+- Inside a transport or feed, `dataInspectionContext(signal)?.report(name,
+  detail, frame)` attaches local evidence to that call. Pass the same optional
+  frame object that the feed yields to connect an observation to its arrival
+  and invalidations. Look up the context again for later observations. The
+  tool cannot recover host state before it attached. Position probes and
+  journal receipt lookups can share one retirement signal. Their host
+  reports have no per-request ID. The receipt dispatch and outcome carry
+  the write ID.
+
+Callbacks run synchronously. Keep them short and use structured-cloneable
+data. Calling the unsubscribe function releases the subscription. It does
+not dispose the store or stop work.
+
 ## Pages
 
 `pages(store, view, params?, size?)` reads a view `size` rows at a time.
