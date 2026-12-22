@@ -113,7 +113,6 @@
     "./server": "./src/server/index.ts",
     "./worker": "./src/worker.ts",
     "./data": "./src/data/index.ts",
-    "./data/observe": "./src/data/observe.ts",
     "./data/server": "./src/data/server.ts",
     "./data/react": "./src/data/react.ts",
     "./data/octane": "./src/data/octane.ts",
@@ -139,6 +138,7 @@
     "./internal/hydration-query": "./src/signals/hydration-query-input.ts",
     "./internal/server-rpc": "./src/internal/server-rpc.ts",
     "./internal/data-client": "./src/internal/data-client.ts",
+    "./internal/data-observe": "./src/internal/data-observe.ts",
     "./internal/worker-rpc": "./src/internal/worker-rpc.ts",
     "./static": "./src/static/index.ts",
     "./testing": "./src/testing.ts",
@@ -343,6 +343,11 @@
         "node": "./dist/node/internal/data-client.js",
         "default": "./dist/internal/data-client.js"
       },
+      "./internal/data-observe": {
+        "types": "./dist/internal/data-observe.d.ts",
+        "node": "./dist/node/internal/data-observe.js",
+        "default": "./dist/internal/data-observe.js"
+      },
       "./internal/worker-rpc": {
         "types": "./dist/internal/worker-rpc.d.ts",
         "node": "./dist/node/internal/worker-rpc.js",
@@ -373,11 +378,6 @@
         "types": "./dist/data/index.d.ts",
         "node": "./dist/node/data/index.js",
         "default": "./dist/data/index.js"
-      },
-      "./data/observe": {
-        "types": "./dist/data/observe.d.ts",
-        "node": "./dist/node/data/observe.js",
-        "default": "./dist/data/observe.js"
       },
       "./data/server": {
         "types": "./dist/data/server.d.ts",

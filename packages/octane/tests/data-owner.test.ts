@@ -5,7 +5,7 @@
  */
 import * as devalue from 'devalue';
 import { IDBFactory } from 'fake-indexeddb';
-import { observeData, type DataEvent } from 'octane/data/observe';
+import { observeData, type DataEvent } from 'octane/internal/data-observe';
 import { installTestClock } from 'octane/testing';
 import { postHostTask } from '../src/host-task.js';
 import { entryKey } from '../src/data/store.js';

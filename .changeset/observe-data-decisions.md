@@ -1,5 +1,5 @@
 ---
-'octane': minor
+'octane': patch
 ---
 
-Add `observeData` from `octane/data/observe` to count seed, cache restore, live load, read dispatch and worker decisions without exposing application data.
+Add an unsupported tooling entry at `octane/internal/data-observe` for counting data decisions without exposing application data. It may change or disappear without a major version bump.

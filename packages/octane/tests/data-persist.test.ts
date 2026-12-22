@@ -2,7 +2,7 @@
  * A store with `persist` saves confirmed values and starts from them after a
  * restart. Each test restarts by creating a second store over the same storage.
  */
-import { observeData, type DataEvent } from 'octane/data/observe';
+import { observeData, type DataEvent } from 'octane/internal/data-observe';
 import { installTestClock } from 'octane/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPersistence } from '../src/data/persist.js';
