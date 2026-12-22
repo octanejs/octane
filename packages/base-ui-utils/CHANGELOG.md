@@ -1,5 +1,17 @@
 # @octanejs/base-ui-utils
 
+## 0.2.14
+
+### Patch Changes
+
+- Updated dependencies [ad55d8e]
+- Updated dependencies [48f531c]
+- Updated dependencies [48f531c]
+- Updated dependencies [acde69c]
+- Updated dependencies [371792a]
+- Updated dependencies [f8a9caa]
+  - octane@0.44.0
+
 ## 0.2.13
 
 ### Patch Changes

@@ -1,5 +1,19 @@
 # @octanejs/dnd-kit-core
 
+## 0.0.29
+
+### Patch Changes
+
+- Updated dependencies [ad55d8e]
+- Updated dependencies [48f531c]
+- Updated dependencies [48f531c]
+- Updated dependencies [acde69c]
+- Updated dependencies [371792a]
+- Updated dependencies [f8a9caa]
+  - octane@0.44.0
+  - @octanejs/dnd-kit-accessibility@0.0.29
+  - @octanejs/dnd-kit-utilities@0.0.29
+
 ## 0.0.28
 
 ### Patch Changes
