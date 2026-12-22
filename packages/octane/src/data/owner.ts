@@ -2654,6 +2654,8 @@ export function createReplica(
 					const correlationId = s.nextId();
 					message.inspection = { correlationId };
 					s.link(signal, { clientId: s.clientId, requestId: id, correlationId });
+					// A replica can be observed before, or without, its owner.
+					s.link(feeds.get(id)!, { correlationId });
 					s.emit({ ...s.links(signal), type: 'replica.listen', request, reconnecting });
 				}
 			}
@@ -3880,7 +3882,7 @@ function received(
 	message: ToReplica,
 	retired: AbortSignal,
 	replies: ReadonlyMap<number, { signal: AbortSignal; request: DataRequest }>,
-	feeds: ReadonlyMap<number, unknown>,
+	feeds: ReadonlyMap<number, object>,
 	asked: ReadonlyMap<number, unknown>,
 ) {
 	const s = inspection(store);
@@ -3893,12 +3895,15 @@ function received(
 	// Replies can be reused on synchronous ports. Only the attempt is unique.
 	const attempt =
 		call?.signal === retired ? (deferredLookups?.get(call.request) ?? call.request) : call?.signal;
-	const previous = s.links(attempt);
+	const subscription =
+		message.t === 'frame' || message.t === 'end' ? feeds.get(message.id) : undefined;
+	const previous = s.links(attempt ?? subscription);
 	const clientId = message.inspection?.clientId ?? s.clientId;
 	if (clientId !== s.clientId) s.replica({ connection: 'remote', clientId });
 	const links = {
 		...previous,
 		...message.inspection,
+		correlationId: message.inspection?.correlationId ?? previous.correlationId,
 		clientId,
 		requestId,
 		deliveryId: message.inspection?.deliveryId ?? s.nextId(),
@@ -3913,7 +3918,7 @@ function received(
 		s.link(message.value, links);
 	const pending =
 		message.t === 'frame' || message.t === 'end'
-			? feeds.has(message.id)
+			? !!subscription
 			: message.t === 'persisted'
 				? asked.has(message.id)
 				: requestId === undefined || message.t === 'invalidated'

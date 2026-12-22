@@ -810,6 +810,49 @@ describe('development data inspection', () => {
 		}
 	});
 
+	it.each(['absent', 'late'])(
+		'keeps a replica listen ID with %s owner inspection',
+		async (mode) => {
+			const ready = Promise.withResolvers<void>();
+			const send = Promise.withResolvers<void>();
+			const stop = Promise.withResolvers<void>();
+			close.push(stop.resolve);
+			let opened = false;
+			const owner = createDataOwner({
+				transport: createServer().transport,
+				listen: async function* () {
+					if (opened) return await stop.promise;
+					opened = true;
+					ready.resolve();
+					await send.promise;
+					yield { event: 'todo' };
+				},
+			});
+			const { store, events } = connect(owner);
+			await store.prefetch(todos, undefined);
+			close.push(listen(store, changes).subscribe(() => {}));
+			await ready.promise;
+			if (mode === 'late') record(owner);
+			send.resolve();
+			await vi.waitFor(() =>
+				expect(events.some((e) => e.type === 'replica.receive' && e.kind === 'end')).toBe(true),
+			);
+			const request = events.find((e) => e.type === 'replica.listen');
+			if (request?.type !== 'replica.listen') throw new Error('missing request');
+			const { correlationId, requestId } = request;
+			expect(correlationId).toBeTruthy();
+			for (const kind of ['frame', 'end']) {
+				expect(events.find((e) => e.type === 'replica.receive' && e.kind === kind)).toMatchObject({
+					correlationId,
+					requestId,
+				});
+			}
+			for (const type of ['feed', 'invalidated']) {
+				expect(events).toContainEqual(expect.objectContaining({ type, correlationId, requestId }));
+			}
+		},
+	);
+
 	it('retains delivery identity while reused replica frames wait in a queue', async () => {
 		const server = createServer();
 		const frame: FeedFrame = { event: 'todo' };
