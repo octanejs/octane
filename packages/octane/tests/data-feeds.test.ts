@@ -614,11 +614,13 @@ describe('feeds', () => {
 			});
 			const task = { ...current, id: 'b', parentId };
 			let parent: TodoItem | null = { ...current, id: String(parentId) };
+			let beforeReply: (() => void) | undefined;
 			const { store, start, apply, dispose } = buffered(
 				() => ({ remove: Todo, id: String(parentId) }),
 				async (request) => {
 					const value = [{ ...task, parent }];
 					if (request.kind !== 'write') return { ok: true, value };
+					beforeReply?.();
 					return {
 						ok: true,
 						value: undefined,
@@ -652,7 +654,9 @@ describe('feeds', () => {
 				await settle();
 				for (const window of [page, second]) expect(window.getSnapshot().value).toEqual([task]);
 				const restored = { ...current, id: String(parentId), title: 'Restored' };
-				receive(store, [{ put: Todo, value: restored }]);
+				beforeReply = () => receive(store, [{ put: Todo, value: restored }]);
+				await store.write(update, { title: 'Updated again' });
+				await settle();
 				for (const window of [page, second])
 					expect(window.getSnapshot().value).toEqual([{ ...task, parent: restored }]);
 			} finally {
