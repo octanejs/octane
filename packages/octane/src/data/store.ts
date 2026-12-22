@@ -2970,14 +2970,14 @@ export function createStore(
 	async function receipt(id: string) {
 		const { receipt } = options.persist!.journal!;
 		let reply: DataReply;
+		const lookup: DataRequest = { kind: 'read', name: receipt.name, input: { operationId: id } };
 		try {
-			reply = await request(
-				{ kind: 'read', name: receipt.name, input: { operationId: id } },
-				retiring.signal,
-			);
+			reply = await request(lookup, retiring.signal);
 		} catch (error) {
-			if (process.env.NODE_ENV !== 'production')
-				inspection(store)?.emit({
+			if (process.env.NODE_ENV !== 'production') {
+				const s = inspection(store);
+				s?.emit({
+					...s.links(lookup),
 					type: 'outcome',
 					kind: 'read',
 					name: receipt.name,
@@ -2985,13 +2985,14 @@ export function createStore(
 					status: retired ? 'cancelled' : 'failed',
 					error,
 				});
+			}
 			throw error;
 		}
 		const { ok } = reply;
 		if (process.env.NODE_ENV !== 'production') {
 			const s = inspection(store);
 			s?.emit({
-				...s.links(reply),
+				...s.links(lookup),
 				type: 'outcome',
 				kind: 'read',
 				name: receipt.name,
@@ -3194,7 +3195,14 @@ export function createStore(
 			async (reply) => {
 				const { ok } = reply;
 				if (process.env.NODE_ENV !== 'production')
-					trace.writeOutcome(store, operation, ok ? 'success' : 'refused', reply);
+					trace.writeOutcome(
+						store,
+						operation,
+						ok ? 'success' : 'refused',
+						reply,
+						undefined,
+						attempt,
+					);
 				if (retired) throw new DataRetiredError(ok ? id : undefined);
 				if (!ok) {
 					remove(operation);

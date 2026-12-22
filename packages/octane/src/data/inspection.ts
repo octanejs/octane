@@ -165,6 +165,13 @@ function copy<T>(value: T): T {
 			data instanceof Date ||
 			data instanceof RegExp
 		) {
+			// A borrowed prototype does not make an ordinary object safe to
+			// structured-clone. Require the corresponding built-in slots.
+			if (!ArrayBuffer.isView(data)) {
+				if (data instanceof ArrayBuffer) Reflect.get(ArrayBuffer.prototype, 'byteLength', data);
+				else if (data instanceof Date) Date.prototype.getTime.call(data);
+				else Reflect.get(RegExp.prototype, 'source', data);
+			}
 			const result = structuredClone(data);
 			// The intrinsic accepts ordinary buffers from any realm, but rejects
 			// SharedArrayBuffer, including a typed view backed by shared memory.
@@ -427,7 +434,7 @@ export function dataInspectionContext(signal: AbortSignal): DataInspectionContex
 				const session = ref.deref();
 				if (!session?.listeners.size) return;
 				const frameId = frame ? session.frame(frame) : undefined;
-				if (frame) session.link(frame, { ...links, frameId });
+				// Bind at arrival. This object may still be validating an earlier frame.
 				session.emit({ ...links, frameId, type: 'host', name, detail });
 			},
 		};

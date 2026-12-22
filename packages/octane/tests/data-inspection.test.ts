@@ -12,6 +12,7 @@ import {
 	pubSubListener,
 	type PersistOptions,
 	type DataOwner,
+	type OwnerPort,
 	type DataStore,
 	type FeedFrame,
 } from '../src/data/index.js';
@@ -185,23 +186,27 @@ describe('development data inspection', () => {
 		});
 	});
 
-	it('does not evaluate application getters when copying observations', async () => {
-		let calls = 0;
-		const value = {
-			get n() {
-				return ++calls;
-			},
-		};
-		const query = read({ name: 'counter', output: schema<typeof value>((v) => v.n === 1) });
-		const store = createDataStore({ transport: async () => ({ ok: true, value }) });
-		close.push(() => store.dispose());
-		const { events, view } = record(store);
-		await store.prefetch(query, undefined);
-		expect(store.read(query).getSnapshot().status).toBe('ready');
-		expect(view.snapshot().kind).toBe('gap');
-		expect(events.some((e) => e.type === 'gap')).toBe(true);
-		expect(calls).toBe(1);
-	});
+	it.each([Object.prototype, Date.prototype, RegExp.prototype, ArrayBuffer.prototype])(
+		'does not invoke getters with a borrowed prototype (case %#)',
+		async (prototype) => {
+			let calls = 0;
+			const value = {
+				get n() {
+					return ++calls;
+				},
+			};
+			Object.setPrototypeOf(value, prototype);
+			const query = read({ name: 'counter', output: schema<typeof value>((v) => v.n === 1) });
+			const store = createDataStore({ transport: async () => ({ ok: true, value }) });
+			close.push(() => store.dispose());
+			const { events, view } = record(store);
+			await store.prefetch(query, undefined);
+			expect(store.read(query).getSnapshot().status).toBe('ready');
+			expect(view.snapshot().kind).toBe('gap');
+			expect(events.some((e) => e.type === 'gap')).toBe(true);
+			expect(calls).toBe(1);
+		},
+	);
 
 	it('follows an offered seed to its destination and a failed write to uncertainty', async () => {
 		const server = createServer();
@@ -238,6 +243,19 @@ describe('development data inspection', () => {
 			status: 'uncertain',
 			deliveryId: failed.deliveryId,
 		});
+		const late = connect(owner);
+		await vi.waitFor(() => expect(dataClientId(owner, late.port)).toBeTruthy());
+		if (!failed.writeId) throw new Error('missing write ID');
+		a.store.settle(failed.writeId, false);
+		const decision = { confirmed: false, writeId: failed.writeId };
+		await vi.waitFor(() =>
+			expect(
+				late.events.find((e) => e.type === 'replica.receive' && e.kind === 'settle'),
+			).toMatchObject(decision),
+		);
+		expect(
+			worker.events.find((e) => e.type === 'owner.delivery' && e.kind === 'settle'),
+		).toMatchObject(decision);
 	});
 
 	it.each([false, true])(
@@ -339,6 +357,90 @@ describe('development data inspection', () => {
 			expect(events.filter((e) => e.type === 'invalidated').map((e) => e.frameId)).toEqual(frames);
 		},
 	);
+
+	it('keeps delivery IDs separate when a local port returns a reused reply', async () => {
+		const query = read({
+			name: 'same',
+			input: schema<number>(Number.isInteger),
+			output: schema<number>(Number.isNaN),
+		});
+		// A non-JSON value takes the object path even when the port supports text.
+		const reply = { ok: true, value: NaN } as const;
+		const owner = createDataOwner({ transport: async () => reply });
+		record(owner);
+		let send!: (event: { data: unknown }) => void;
+		let receive!: (event: { data: unknown }) => void;
+		const port: OwnerPort = {
+			postMessage: (data) => receive({ data }),
+			addEventListener: (_, fn) => {
+				send = fn;
+			},
+		};
+		owner.connect(port);
+		const store = createReplica(
+			{
+				postMessage: (data) => send({ data }),
+				addEventListener: (_, fn) => {
+					receive = fn;
+				},
+			},
+			{ contracts: [query] },
+		);
+		close.push(
+			() => owner.disconnect(port),
+			() => store.dispose(),
+		);
+		const { events } = record(store);
+		await Promise.all([store.prefetch(query, 1), store.prefetch(query, 2)]);
+		const deliveries = events.flatMap((e) =>
+			e.type === 'replica.receive' && e.kind === 'reply' ? [e.deliveryId] : [],
+		);
+		expect(new Set(deliveries).size).toBe(2);
+		const applied = events.filter((e) => e.type === 'apply');
+		expect(applied.map((e) => e.deliveryId)).toEqual(deliveries);
+	});
+
+	it('preserves the first frame while a second arrival waits for validation', async () => {
+		const server = createServer();
+		const frame: FeedFrame = { event: 'todo' };
+		let send!: () => void;
+		const store = createDataStore({
+			transport: server.transport,
+			listen: (request, signal) =>
+				pubSubListener(
+					(_, deliver) => {
+						send = () => {
+							dataInspectionContext(signal)?.report('frame', undefined, frame);
+							deliver(frame);
+						};
+						send();
+						return () => {};
+					},
+					{ decode: () => frame },
+				)(request, signal),
+		});
+		close.push(() => store.dispose());
+		const { events } = record(store);
+		let first = true;
+		const slow = feed({
+			name: 'slow',
+			event: schema<string>(() => {
+				if (first) {
+					first = false;
+					send();
+				}
+				return true;
+			}),
+			changes: (tag) => ({ invalidates: [tag] }),
+			covers: ['todo'],
+		});
+		await store.prefetch(todos, undefined);
+		close.push(listen(store, slow).subscribe(() => {}));
+		await vi.waitFor(() => expect(events.filter((e) => e.type === 'invalidated')).toHaveLength(2));
+		const frames = events.filter((e) => e.type === 'host').map((e) => e.frameId);
+		expect(new Set(frames).size).toBe(2);
+		expect(events.filter((e) => e.type === 'invalidated').map((e) => e.frameId)).toEqual(frames);
+	});
 
 	it('reports a gap instead of sharing writable memory with a tool', async () => {
 		const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });

@@ -187,7 +187,6 @@ export function readOutcome(
 	const state = delivered?.get(signal);
 	if (reply) {
 		(delivered ??= new WeakMap()).set(signal, ok ? 'success' : 'refused');
-		s.link(signal, s.links(reply));
 	} else if (state !== 'pending') {
 		if (state === 'success')
 			s.emit({ ...s.links(signal), type: 'validation', kind: 'read', name, error });
@@ -209,7 +208,7 @@ export function writeOutcome(
 	if (!s) return;
 	s.link(operation, {
 		attemptId: operation.id,
-		...s.links(reply ?? attempt),
+		...s.links(attempt),
 		writeId: operation.id,
 	});
 	s.emit({

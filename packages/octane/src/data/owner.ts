@@ -343,6 +343,7 @@ export type OwnerEvent = DataLinks &
 				frame?: FeedFrame | undefined;
 				value?: unknown;
 				error?: unknown;
+				confirmed?: boolean | undefined;
 				kept?: boolean | undefined;
 				validated?: boolean | undefined;
 		  }
@@ -621,6 +622,7 @@ function deliveryDetails(
 		frame: 'frame' in body ? body.frame : undefined,
 		value: 'value' in body ? body.value : undefined,
 		error: 'error' in body ? body.error : undefined,
+		confirmed: body.t === 'settle' ? body.confirmed : undefined,
 		kept: 'kept' in body ? body.kept : undefined,
 		validated: 'validated' in body ? body.validated : undefined,
 	};
@@ -2468,6 +2470,7 @@ export function createReplica(
 						const correlationId = s.nextId();
 						message.inspection = { correlationId };
 						if (signal !== inner.retired) s.link(signal, { correlationId });
+						else s.link(deferredLookups?.get(request) ?? request, { ...links, correlationId });
 						s.emit({
 							...links,
 							correlationId,
@@ -2563,6 +2566,8 @@ export function createReplica(
 			let copy: DataRequest;
 			try {
 				copy = structuredClone(request);
+				if (process.env.NODE_ENV !== 'production' && signal === inner.retired && inspection(store))
+					(deferredLookups ??= new WeakMap()).set(copy, request);
 			} catch (error) {
 				throw unsent(error, request);
 			}
@@ -3794,6 +3799,10 @@ function connectionChanged(
 	s.emit({ type: 'replica.connection', reason, connection, clientId });
 }
 
+// A deferred receipt is copied before admission. Link its delivery to the
+// original request, since receipt lookups share the retirement signal.
+let deferredLookups: WeakMap<DataRequest, DataRequest> | undefined;
+
 function sending(
 	s: NonNullable<ReturnType<typeof inspection>>,
 	retired: AbortSignal,
@@ -3824,18 +3833,21 @@ function received(
 	store: DataStore,
 	message: ToReplica,
 	retired: AbortSignal,
-	replies: ReadonlyMap<number, { signal: AbortSignal }>,
+	replies: ReadonlyMap<number, { signal: AbortSignal; request: DataRequest }>,
 	feeds: ReadonlyMap<number, unknown>,
 	asked: ReadonlyMap<number, unknown>,
 ) {
 	const s = inspection(store);
 	if (!s || message.t === 'live' || message.t === 'retired' || message.t === 'refused') return;
 	const requestId = 'id' in message ? message.id : undefined;
-	const signal =
+	const call =
 		message.t === 'reply' || message.t === 'preview' || message.t === 'failed'
-			? replies.get(message.id)?.signal
+			? replies.get(message.id)
 			: undefined;
-	const previous = s.links(signal);
+	// Replies can be reused on synchronous ports. Only the attempt is unique.
+	const attempt =
+		call?.signal === retired ? (deferredLookups?.get(call.request) ?? call.request) : call?.signal;
+	const previous = s.links(attempt);
 	const clientId = message.inspection?.clientId ?? s.clientId;
 	if (clientId !== s.clientId) s.replica({ connection: 'remote', clientId });
 	const links = {
@@ -3848,8 +3860,7 @@ function received(
 		writeId: 'op' in message ? message.op : (message.inspection?.writeId ?? previous.writeId),
 	};
 	s.link(message, links);
-	if (signal && signal !== retired) s.link(signal, links);
-	if ('reply' in message && message.reply) s.link(message.reply, links);
+	if (attempt) s.link(attempt, links);
 	if (message.t === 'frame') {
 		s.link(message.frame, links);
 		if (links.frameId) s.frame(message.frame, links.frameId);
@@ -3863,7 +3874,7 @@ function received(
 				? asked.has(message.id)
 				: requestId === undefined || message.t === 'invalidated'
 					? undefined
-					: !!signal;
+					: !!call;
 	s.emit({ ...links, type: 'replica.receive', ...deliveryDetails(message), pending });
 }
 
