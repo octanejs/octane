@@ -1111,6 +1111,10 @@ export function createStore(
 	// The owner dates joined requests. Local loads use their sequence, restores zero.
 	let latestRefresh = 0;
 	let latestRefreshSeq = 0;
+	function recordRefresh(order: RefreshOrder): void {
+		latestRefreshSeq = Math.max(latestRefreshSeq, order.start);
+		latestRefresh = Math.max(latestRefresh, order.requestedAt ?? order.publishedAt ?? 0);
+	}
 	function newerRefresh(seq: number, at?: number) {
 		if (seq >= latestRefreshSeq && (at === undefined || at >= latestRefresh)) return;
 		return (other: Entry) => {
@@ -1921,10 +1925,7 @@ export function createStore(
 		entry.requestedAt = undefined;
 		entry.peerSince = 0;
 		entry.baseSeq = baseSeq;
-		if (refresh && startedSeq >= entry.attempt) {
-			latestRefreshSeq = Math.max(latestRefreshSeq, refresh.start);
-			latestRefresh = Math.max(latestRefresh, refresh.requestedAt ?? refresh.publishedAt ?? 0);
-		}
+		if (refresh && startedSeq >= entry.attempt) recordRefresh(refresh);
 		entry.stale = false;
 		entry.served = entry.subscribers.size > 0;
 		entry.error = undefined;
@@ -3475,8 +3476,12 @@ export function createStore(
 					keep.fallback = undefined;
 				} else {
 					if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
-					if (previous) finishOrder(entry, previous);
-					previous?.replace();
+					if (previous) {
+						// The feed dates its rows before detach(), but still answers the refresh.
+						if (seq !== undefined) recordRefresh(previous.order);
+						finishOrder(entry, previous);
+						previous.replace();
+					}
 					abort?.abort();
 					idle(entry);
 				}

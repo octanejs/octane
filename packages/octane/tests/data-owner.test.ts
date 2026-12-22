@@ -1950,6 +1950,32 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
+	it('keeps a feed replacement when a replica joins an older read of the same row', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [other, peer] = tabs(held.transport, 2);
+		await peer!.prefetch(todoPages, undefined);
+		held.hold();
+		const earlier = other!.prefetch(todos, undefined);
+		const detail = peer!.read(firstTodo);
+		const todo = { ...server.rows[0]!, title: 'Later' };
+		let joined;
+		try {
+			await held.answered;
+			const refresh = detail.refresh();
+			receive(peer!, [{ read: firstTodo, value: { todo } }]);
+			await refresh;
+			joined = peer!.prefetch(todos, undefined);
+			await landed();
+		} finally {
+			held.release();
+		}
+		await Promise.all([earlier, joined]);
+		expect(server.log.filter((entry) => entry === 'list')).toHaveLength(1);
+		expect(detail.getSnapshot().value).toEqual({ todo });
+		expect(peer!.read(todoPages, undefined).getSnapshot().value).toEqual([todo]);
+	});
+
 	it('keeps a refresh current when its publication validates across an older joined page', async () => {
 		const server = createServer();
 		const held = holdOneReply(server.transport);
