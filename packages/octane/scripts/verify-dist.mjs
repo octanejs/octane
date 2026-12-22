@@ -126,6 +126,8 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'useElementSize',
 		'useClientSize',
 		'useIntersectionRatio',
+		'useIntersectionPostScope',
+		'useFirstIntersectionPost',
 		'useIsIntersecting',
 		'useHorizontalOverflow',
 		'useHorizontalScrollEdges',

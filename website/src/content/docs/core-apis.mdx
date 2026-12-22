@@ -928,6 +928,57 @@ element already has a ref, use `ref={[existingRef, enabled ? ref : null]}` in
 Strong mode. Keep the ref array stable in compatibility mode as described
 [above](#use-element-size).
 
+<h3 id="use-first-intersection-post">
+	Write once on viewport intersection with <code>useFirstIntersectionPost</code>
+</h3>
+
+Create an opaque scope in the component that owns a visit. Pass the scope to
+items that share a destination and a minimum visible fraction. An item supplies
+a key and a string. Its opaque ref works on a native DOM element, including in
+a mixed ref array. Neither hook accepts a callback or exposes the element, an
+entry, a send method, or the response.
+
+```tsrx
+'use strong';
+
+import {
+	useFirstIntersectionPost,
+	useIntersectionPostScope,
+	type IntersectionPostScope,
+} from 'octane/dom';
+
+export function Panel() @{
+	const scope = useIntersectionPostScope('/output', 0.5);
+	<Item scope={scope} id="a" text="ready" />
+}
+
+function Item(props: { scope: IntersectionPostScope; id: string; text: string }) @{
+	const ref = useFirstIntersectionPost(props.scope, props.id, props.text);
+	<article ref={ref}>{props.text}</article>
+}
+```
+
+The scope fixes both inputs at mount. The path is at most 256 characters,
+starts with `/`, and contains nonempty segments of ASCII letters, digits,
+underscores or hyphens. The ratio must be greater than zero and at most one.
+The key is a nonempty string of at most 4,096 UTF-16 code units. The scope
+keeps consumed keys for its lifetime. Mount a fresh scope to start over.
+
+The first intersecting sample with positive area at or above the threshold
+consumes the key, even for an initially visible item. It immediately attempts
+one HTTP(S) POST with the latest committed text. Updating only the text keeps
+the observer attached. A size change alone need not produce another sample.
+Each pending host attachment has its own observer. Detach the ref to stop
+observation and invalidate queued samples. A forwarded ref still attached
+to another host can outlive its issuer. The server and browsers without `IntersectionObserver` do not observe or send.
+
+The request uses `fetch` with `keepalive`, text as the body, omitted credentials,
+no referrer and no redirects. Oversized bodies (over 4,096 UTF-8 bytes) and
+failed requests are dropped without retry. No result is returned. Use a
+dedicated same-origin endpoint that accepts unauthenticated writes. A caller
+can create new scopes and keys. Intersection proves neither attention nor
+user intent. Enforce authorization, validation and rate limits at the server.
+
 <h3 id="use-is-intersecting">
 	Check for viewport contact with <code>useIsIntersecting</code>
 </h3>
@@ -2303,6 +2354,12 @@ handlers; return here when you have a specific problem to solve.
 			<li>
 				<code>useIntersectionRatio</code>
 				<span>Sample one element's viewport intersection at fixed thresholds (octane/dom).</span>
+			</li>
+			<li>
+				<code>useIntersectionPostScope / useFirstIntersectionPost</code>
+				<span>
+					Attempt a bounded text POST on first viewport intersection per scope and key (octane/dom).
+				</span>
 			</li>
 			<li>
 				<code>useIsIntersecting</code>
