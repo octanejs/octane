@@ -36,9 +36,11 @@ export type StoreEvent = DataLinks &
 		| (Target & { type: Activity })
 		| {
 				type: 'commit';
-				entries: readonly (Target & { snapshotId: string; revision?: string | undefined })[];
+				entries: readonly (Target &
+					DataLinks & { snapshotId: string; revision?: string | undefined })[];
 		  }
 		| (Target & { type: 'restore'; status: Restore; error?: unknown })
+		| (Target & { type: 'preview'; value: unknown })
 		| (Target & { type: 'apply'; source: Origin; revision: string; value: unknown })
 		| (Target & {
 				type: 'invalidated';
@@ -99,6 +101,7 @@ export function committed(store: DataStore, entries: Entry[]): void {
 	s.emit({
 		type: 'commit',
 		entries: entries.map((entry) => ({
+			...s.links(entry.snapshot!.preview ? entry.preview : undefined),
 			...target(entry),
 			snapshotId: s.id(entry.snapshot!),
 			revision: entry.hasBase ? (s.revision(entry) ?? s.revise(entry)) : undefined,
@@ -205,10 +208,15 @@ export function writeOutcome(
 	status: Outcome,
 	reply?: DataReply,
 	error?: unknown,
+	attempt?: AbortSignal,
 ): void {
 	const s = inspection(store);
 	if (!s) return;
-	s.link(operation, { attemptId: operation.id, ...s.links(reply), writeId: operation.id });
+	s.link(operation, {
+		attemptId: operation.id,
+		...s.links(reply ?? attempt),
+		writeId: operation.id,
+	});
 	s.emit({
 		...s.links(operation),
 		type: 'outcome',

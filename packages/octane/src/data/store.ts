@@ -2264,11 +2264,23 @@ export function createStore(
 			? undefined
 			: (raw: unknown) => {
 					const order = ++sent;
+					// The next preview can arrive while validation is pending.
+					const cause =
+						process.env.NODE_ENV !== 'production'
+							? inspection(store)?.links(abort.signal)
+							: undefined;
 					// A validator that answers later must not put its value over one sent after it.
 					const show = (value: unknown) => {
 						if (settled || order < shown || !current()) return;
 						shown = order;
 						entry.preview = { value };
+						if (process.env.NODE_ENV !== 'production' && cause) {
+							const s = inspection(store);
+							if (s) {
+								s.link(entry.preview, cause);
+								s.emit({ ...cause, ...trace.target(entry), type: 'preview', value });
+							}
+						}
 						touch(entry);
 					};
 					try {
@@ -3134,6 +3146,7 @@ export function createStore(
 			: null;
 
 		let dispatchedAt = 0;
+		let attempt: AbortSignal | undefined;
 		const deliver = () => {
 			dispatchedAt = operation.madeSeq = sequence;
 			const own = tagsFor(write.invalidates, operation.input);
@@ -3147,9 +3160,11 @@ export function createStore(
 				}
 			}
 			// Read at send time: a server-assigned ID may have replaced the operation ID.
+			const signal = new AbortController().signal;
+			if (process.env.NODE_ENV !== 'production' && inspection(store)) attempt = signal;
 			return request(
 				{ kind: 'write', name: write.name, input: operation.raw, operationId: id, refresh },
-				new AbortController().signal,
+				signal,
 			);
 		};
 		const dispatch = journaled
@@ -3212,7 +3227,14 @@ export function createStore(
 			(error) => {
 				const unsent = error instanceof UnsentError;
 				if (process.env.NODE_ENV !== 'production')
-					trace.writeOutcome(store, operation, unsent ? 'unsent' : 'uncertain', undefined, error);
+					trace.writeOutcome(
+						store,
+						operation,
+						unsent ? 'unsent' : 'uncertain',
+						undefined,
+						error,
+						attempt,
+					);
 				if (retired) throw new DataRetiredError(unsent ? undefined : id);
 				if (unsent) {
 					remove(operation);

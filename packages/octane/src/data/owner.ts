@@ -174,7 +174,7 @@ type ToOwner =
 	  }
 	| { readonly t: 'unlisten'; readonly id: number }
 	/** A value this tab holds, loaded at `at`, for the others: a seed, or one newer than a seed offered. */
-	| Offer
+	| (Offer & { readonly inspection?: DataLinks })
 	| {
 			readonly t: 'settle';
 			readonly op: string;
@@ -936,11 +936,15 @@ export function createDataOwner(options: {
 		// Detach all abandoned work before an abort listener can ask for it again.
 		const abandoned: AbortController[] = [];
 		for (const [key, upstream] of upstreams) {
-			if (process.env.NODE_ENV !== 'production' && port && inspection(owner)) {
-				const id = upstream.members.get(port);
-				if (id !== undefined) left(owner, upstream, port, id);
+			if (port) {
+				const id =
+					process.env.NODE_ENV !== 'production' && inspection(owner)
+						? upstream.members.get(port)
+						: undefined;
+				upstream.members.delete(port);
+				if (process.env.NODE_ENV !== 'production' && id !== undefined)
+					left(owner, upstream, port, id);
 			}
-			if (port) upstream.members.delete(port);
 			if (!upstream.members.size && !keep.has(upstream)) {
 				upstreams.delete(key);
 				if (process.env.NODE_ENV !== 'production') closedFeed(owner, upstream);
@@ -950,10 +954,10 @@ export function createDataOwner(options: {
 		for (const asking of flying) {
 			// A preview can still be iterating the old list when its delivery closes a port.
 			if (port && asking.waiting.some((member) => member.port === port)) {
+				const before = asking.waiting;
+				asking.waiting = before.filter((member) => member.port !== port);
 				if (process.env.NODE_ENV !== 'production' && inspection(owner))
-					for (const member of asking.waiting)
-						if (member.port === port) dropped(owner, asking, member);
-				asking.waiting = asking.waiting.filter((member) => member.port !== port);
+					for (const member of before) if (member.port === port) dropped(owner, asking, member);
 			}
 			if (!asking.waiting.length && !keep.has(asking)) {
 				asking.detach();
@@ -1605,6 +1609,7 @@ export function createDataOwner(options: {
 		const key = `${payload.kind}\n${cacheKey}`;
 		let shared = sharedRead(key, message);
 		const joined = !!shared && message.invalidated !== undefined;
+		const sharing = process.env.NODE_ENV !== 'production' && !!shared;
 		if (!shared) {
 			const at = tick();
 			const asking: Asking = {
@@ -1731,11 +1736,8 @@ export function createDataOwner(options: {
 				);
 			}
 			started.then(done, done);
-			if (process.env.NODE_ENV !== 'production') accepted(owner, from, message, asking);
-		} else if (process.env.NODE_ENV !== 'production') {
-			accepted(owner, from, message, asked.get(shared), true);
 		}
-		waitForRead(shared, from, message, grant, joined);
+		waitForRead(shared, from, message, grant, joined, sharing);
 	}
 
 	// Keep reply callbacks out of the transport's scope so each replica's copy
@@ -1746,6 +1748,7 @@ export function createDataOwner(options: {
 		message: Extract<ToOwner, { t: 'request' }>,
 		grant: typeof serving,
 		joined: boolean,
+		sharing: boolean,
 	) {
 		const { id, keep } = message;
 		const asking = asked.get(shared)!;
@@ -1756,6 +1759,7 @@ export function createDataOwner(options: {
 		if (process.env.NODE_ENV !== 'production')
 			inspection(owner)?.link(waiter, { correlationId: message.inspection?.correlationId });
 		asking.keep ||= !!keep;
+		if (process.env.NODE_ENV !== 'production') accepted(owner, from, message, asking, sharing);
 		if (asking.preview) {
 			const preview: ToReplica = { t: 'preview', id, ...asking.preview };
 			if (process.env.NODE_ENV !== 'production') tagRequest(owner, preview, asking, waiter);
@@ -1896,7 +1900,7 @@ export function createDataOwner(options: {
 					if (process.env.NODE_ENV !== 'production') {
 						const s = inspection(owner);
 						if (s) {
-							frameId = s.links(raw).frameId ?? s.nextId();
+							frameId = s.arrival(raw);
 							s.emit({
 								type: 'owner.frame',
 								feedId: s.id(current),
@@ -2122,6 +2126,17 @@ export function createDataOwner(options: {
 					else persist(port, message);
 				} else if (message.t !== 'hello') {
 					if (message.t === 'settle' && message.confirmed) reading.clear();
+					if (process.env.NODE_ENV !== 'production' && message.t === 'offer') {
+						const s = inspection(owner);
+						if (s) {
+							const { inspection: metadata, ...offer } = message;
+							s.link(offer, {
+								correlationId: metadata?.correlationId,
+								originClientId: s.client(port),
+							});
+							return others(port, offer);
+						}
+					}
 					others(port, message);
 				}
 			};
@@ -2356,7 +2371,27 @@ export function createReplica(
 	const feeds = new Map<number, { push(frame: FeedFrame): void; end(error?: unknown): void }>();
 	/** Other tabs' writes this tab shows and has not seen settle. */
 	const followed = new Set<string>();
-	const send = (message: ToOwner) => port?.postMessage(message);
+	const send = (message: ToOwner) => {
+		if (process.env.NODE_ENV !== 'production' && message.t === 'offer' && port) {
+			const s = inspection(store);
+			if (s) {
+				const correlationId = s.nextId();
+				port.postMessage({ ...message, inspection: { correlationId } });
+				const { name, input, value, at } = message;
+				s.emit({
+					type: 'replica.offer',
+					name,
+					input,
+					value,
+					at,
+					clientId: s.clientId,
+					correlationId,
+				});
+				return;
+			}
+		}
+		port?.postMessage(message);
+	};
 	/**
 	 * The reads this replica asked for most recently, by wire key: asking again
 	 * is a reload. Bounded, so a long session paging through views keeps only
@@ -3815,7 +3850,10 @@ function received(
 	s.link(message, links);
 	if (signal && signal !== retired) s.link(signal, links);
 	if ('reply' in message && message.reply) s.link(message.reply, links);
-	if (message.t === 'frame') s.link(message.frame, links);
+	if (message.t === 'frame') {
+		s.link(message.frame, links);
+		if (links.frameId) s.frame(message.frame, links.frameId);
+	}
 	if (message.t === 'persisted' && message.value && typeof message.value === 'object')
 		s.link(message.value, links);
 	const pending =
@@ -3880,6 +3918,7 @@ export type ReplicaEvent = DataLinks &
 	(
 		| { type: 'replica.connection'; connection: ReplicaConnection; reason: ConnectionReason }
 		| { type: 'replica.request'; request: DataRequest; fresh: boolean; receipt: boolean }
+		| { type: 'replica.offer'; name: string; input: unknown; value: unknown; at: number }
 		| { type: 'replica.local'; request: DataRequest }
 		| { type: 'replica.unsent'; error: unknown }
 		| { type: 'replica.cancel'; reason: unknown }

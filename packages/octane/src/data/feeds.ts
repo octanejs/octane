@@ -118,7 +118,10 @@ function observe(
 		s.link(signal, { feedId });
 	}
 	if (frame && (status === 'frame' || status === 'gap'))
-		s.link(frame, { feedId, frameId: links.frameId ?? s.nextId() });
+		s.link(frame, {
+			feedId,
+			frameId: status === 'frame' ? s.arrival(frame) : (links.frameId ?? s.arrival(frame)),
+		});
 	s.emit({
 		feedId,
 		...s.links(frame),

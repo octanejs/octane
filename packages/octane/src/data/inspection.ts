@@ -141,33 +141,46 @@ export function forwardInspection(from: AbortSignal, to: AbortSignal): void {
 	if (session?.listeners.size) session.link(to, session.links(from));
 }
 
-// Structured clone isolates ordinary data, but keeps shared memory writable.
-// Inspect only the clone, so walking it cannot invoke application accessors.
+// Structured clone would invoke enumerable getters and preserve writable
+// shared memory. Check property descriptors before reading any payload.
 function copy<T>(value: T): T {
-	const clone = structuredClone(value);
-	if (typeof SharedArrayBuffer === 'undefined') return clone;
 	const seen = new Set<object>();
+	function checkProperty(data: object, key: string): void {
+		const prop = Object.getOwnPropertyDescriptor(data, key);
+		if (!prop) return;
+		if (!('value' in prop)) throw new TypeError('Accessor');
+		check(prop.value);
+	}
 	function check(data: unknown): void {
 		if (!data || typeof data !== 'object' || seen.has(data)) return;
 		seen.add(data);
 		if (
-			ArrayBuffer.isView(data) ||
+			(typeof SharedArrayBuffer !== 'undefined' && data instanceof SharedArrayBuffer) ||
 			(typeof WebAssembly !== 'undefined' && data instanceof WebAssembly.Memory)
 		)
-			return check(data.buffer);
-		if (data instanceof SharedArrayBuffer) throw new TypeError('Shared data');
-		if (data instanceof Map) {
-			for (const [key, item] of data) {
+			throw new TypeError('Shared data');
+		if (ArrayBuffer.isView(data)) {
+			const prototype =
+				data instanceof DataView ? DataView.prototype : Object.getPrototypeOf(Uint8Array.prototype);
+			check(Reflect.get(prototype, 'buffer', data));
+		} else if (data instanceof Map) {
+			Map.prototype.forEach.call(data, (item, key) => {
 				check(key);
 				check(item);
-			}
+			});
 		} else if (data instanceof Set) {
-			for (const item of data) check(item);
-		} else if (data instanceof Error) check(data.cause);
-		else for (const item of Object.values(data)) check(item);
+			Set.prototype.forEach.call(data, check);
+		} else {
+			if (data instanceof Error) {
+				checkProperty(data, 'cause');
+				checkProperty(data, 'message');
+				checkProperty(data, 'name');
+			}
+			for (const key of Object.keys(data)) checkProperty(data, key);
+		}
 	}
-	check(clone);
-	return clone;
+	check(value);
+	return structuredClone(value);
 }
 
 function now(): number {
@@ -197,6 +210,9 @@ export class InspectionSession {
 	private readonly ids = new WeakMap<object, string>();
 	private readonly revisions = new WeakMap<object, string>();
 	private readonly causes = new WeakMap<object, DataLinks>();
+	// A listener may reuse one object across yields. Only the next arrival
+	// consumes the ID reserved for a host report or a replica delivery.
+	private readonly frames = new WeakMap<object, string>();
 	private state: ReplicaState | undefined;
 	private readonly self = new WeakRef(this);
 	private dispatching = false;
@@ -204,6 +220,16 @@ export class InspectionSession {
 
 	nextId(): string {
 		return this.sourceId + '/' + ++this.serial;
+	}
+	frame(frame: object, id?: string): string {
+		const assigned = id ?? this.frames.get(frame) ?? this.nextId();
+		this.frames.set(frame, assigned);
+		return assigned;
+	}
+	arrival(frame: object): string {
+		const id = this.frames.get(frame) ?? this.nextId();
+		this.frames.delete(frame);
+		return id;
 	}
 	id(key: object): string {
 		let id = this.ids.get(key);
@@ -333,7 +359,7 @@ export function dataInspectionContext(signal: AbortSignal): DataInspectionContex
 			report(name, detail, frame) {
 				const session = ref.deref();
 				if (!session?.listeners.size) return;
-				const frameId = frame ? (session.links(frame).frameId ?? session.nextId()) : undefined;
+				const frameId = frame ? session.frame(frame) : undefined;
 				if (frame) session.link(frame, { ...links, frameId });
 				session.emit({ ...links, frameId, type: 'host', name, detail });
 			},

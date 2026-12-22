@@ -278,14 +278,17 @@ when possible. The initial snapshot and subsequent events share a source ID
 and sequence. A new session after the last unsubscribe starts a new source.
 Use sequence for ordering within a source. The epoch time in `observedAt` is
 for display across sources. A gap means a copy could not be made or the
-session detached. Shared memory also produces a gap because cloning it
-would leave the application’s bytes writable. Resample after a gap. There is no event history or replay.
+session detached. Tooling skips enumerable getters and shared memory to
+avoid running application code or sharing writable bytes. Resample after a
+gap. There is no event history or replay.
 
 - Snapshots read existing state without mounting a reader, evaluating a view
   or extending retention. An unread seed can show its base with
   `projected: false`. An `apply` identifies a new base revision. A `commit`
   identifies the snapshots that changed together, including previews and
-  optimistic edits. Read the projected values after that commit.
+  optimistic edits. A validated `preview` may be hidden by a confirmed
+  value. Read the projected values after the commit. A `replica.offer`
+  records a seed or newer value sent to the owner for other replicas.
 - A replica request has a correlation ID. A shared operation can serve
   several requests. Direct replies use the waiter's ID and passive updates
   carry the initiating ID. An owner delivery means the port accepted a send.

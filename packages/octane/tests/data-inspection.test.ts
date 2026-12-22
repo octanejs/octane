@@ -1,3 +1,4 @@
+import * as devalue from 'devalue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	createDataOwner,
@@ -41,10 +42,11 @@ const changes = feed({
 	covers: ['todo'],
 });
 
-function connect(owner: DataOwner, persist?: PersistOptions) {
+function connect(owner: DataOwner, persist?: PersistOptions, seed?: string) {
 	const channel = new MessageChannel();
 	owner.connect(channel.port1);
 	const store = createReplica(channel.port2, {
+		seed,
 		persist,
 		contracts: [todos, setDone, renameTodo, changes],
 	});
@@ -182,6 +184,85 @@ describe('development data inspection', () => {
 		});
 	});
 
+	it('does not evaluate application getters when copying observations', async () => {
+		let calls = 0;
+		const value = {
+			get n() {
+				return ++calls;
+			},
+		};
+		const query = read({ name: 'counter', output: schema<typeof value>((v) => v.n === 1) });
+		const store = createDataStore({ transport: async () => ({ ok: true, value }) });
+		close.push(() => store.dispose());
+		const { events, view } = record(store);
+		await store.prefetch(query, undefined);
+		expect(store.read(query).getSnapshot().status).toBe('ready');
+		expect(view.snapshot().kind).toBe('gap');
+		expect(events.some((e) => e.type === 'gap')).toBe(true);
+		expect(calls).toBe(1);
+	});
+
+	it('follows an offered seed to its destination and a failed write to uncertainty', async () => {
+		const server = createServer();
+		const owner = createDataOwner({
+			transport: async () => {
+				throw new Error('offline');
+			},
+		});
+		const worker = record(owner);
+		const peer = connect(owner);
+		await vi.waitFor(() => expect(dataClientId(owner, peer.port)).toBeTruthy());
+		const seed = devalue.stringify({ reads: [{ name: todos.name, age: 0, value: server.rows }] });
+		const a = connect(owner, undefined, seed);
+		expect(a.store.read(todos).getSnapshot().value).toEqual(server.rows);
+		await vi.waitFor(() =>
+			expect(peer.events.some((e) => e.type === 'replica.receive' && e.kind === 'offer')).toBe(
+				true,
+			),
+		);
+		const offer = a.events.find((e) => e.type === 'replica.offer');
+		if (offer?.type !== 'replica.offer') throw new Error('missing offer');
+		expect(offer.correlationId).toBeTruthy();
+		expect(
+			worker.events.find((e) => e.type === 'owner.delivery' && e.kind === 'offer'),
+		).toMatchObject({
+			correlationId: offer.correlationId,
+			originClientId: dataClientId(owner, a.port),
+		});
+		await expect(a.store.write(setDone, { id: 'a', done: true })).rejects.toBeDefined();
+		const failed = a.events.find((e) => e.type === 'replica.receive' && e.kind === 'failed');
+		if (failed?.type !== 'replica.receive') throw new Error('missing failure');
+		expect(failed.deliveryId).toBeTruthy();
+		expect(a.events.find((e) => e.type === 'outcome' && e.kind === 'write')).toMatchObject({
+			status: 'uncertain',
+			deliveryId: failed.deliveryId,
+		});
+	});
+
+	it('identifies successive arrivals of the same frame object independently', async () => {
+		const server = createServer();
+		const stop = Promise.withResolvers<void>();
+		const frame: FeedFrame = { event: 'todo' };
+		const store = createDataStore({
+			transport: server.transport,
+			listen: async function* (_, signal) {
+				for (let i = 0; i < 2; i++) {
+					dataInspectionContext(signal)?.report('frame', i, frame);
+					yield frame;
+				}
+				await stop.promise;
+			},
+		});
+		close.push(() => store.dispose(), stop.resolve);
+		const { events } = record(store);
+		await store.prefetch(todos, undefined);
+		close.push(listen(store, changes).subscribe(() => {}));
+		await vi.waitFor(() => expect(events.filter((e) => e.type === 'invalidated')).toHaveLength(2));
+		const frames = events.filter((e) => e.type === 'host').map((e) => e.frameId);
+		expect(new Set(frames).size).toBe(2);
+		expect(events.filter((e) => e.type === 'invalidated').map((e) => e.frameId)).toEqual(frames);
+	});
+
 	it('reports a gap instead of sharing writable memory with a tool', async () => {
 		const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
 		const bytes = new Uint8Array(memory.buffer);
@@ -249,6 +330,18 @@ describe('development data inspection', () => {
 			},
 		});
 		const worker = record(owner);
+		const memberships: unknown[] = [];
+		close.push(
+			inspectData(owner, (event) => {
+				if (
+					event.type === 'owner.flight' &&
+					(event.action === 'joined' || event.action === 'created')
+				) {
+					const snapshot = worker.view.snapshot();
+					if (snapshot.kind === 'owner') memberships.push(snapshot.flights[0]?.members.length);
+				}
+			})!.unsubscribe,
+		);
 		const a = connect(owner),
 			b = connect(owner),
 			peer = connect(owner);
@@ -269,6 +362,7 @@ describe('development data inspection', () => {
 			const flight = snapshot.flights[0]!;
 			expect(flight).toMatchObject({ name: todos.name, joinable: true });
 			expect(flight.members).toHaveLength(2);
+			expect(memberships).toEqual([1, 2]);
 			expect(worker.events.filter((e) => e.type === 'owner.dispatch')).toHaveLength(1);
 			expect(worker.events.find((e) => e.type === 'host')).toMatchObject({
 				operationId: flight.operationId,
@@ -316,6 +410,16 @@ describe('development data inspection', () => {
 				expect(
 					tab.events.find((e) => e.type === 'replica.receive' && e.kind === 'preview'),
 				).toMatchObject({ correlationId: request.correlationId });
+			if (tab !== peer) {
+				const preview = tab.events.find(
+					(e) => e.type === 'replica.receive' && e.kind === 'preview',
+				);
+				if (preview?.type !== 'replica.receive') throw new Error('missing preview');
+				expect(tab.events.find((e) => e.type === 'preview')).toMatchObject({
+					deliveryId: preview.deliveryId,
+					value: [],
+				});
+			}
 			ids.add(deliveryId!);
 			expect(delivery.originClientId).toBe(dataClientId(owner, a.port));
 			expect(tab.events).toContainEqual(
