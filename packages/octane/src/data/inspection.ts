@@ -134,6 +134,42 @@ export function inspection(target: object): InspectionSession | undefined {
 	return sources.get(target)?.session;
 }
 
+// An explicit account grant replaces either an owner signal or a local
+// replica's signal. Only its original inspection session knows its cause.
+export function forwardInspection(from: AbortSignal, to: AbortSignal): void {
+	const session = contexts.get(from)?.deref();
+	if (session?.listeners.size) session.link(to, session.links(from));
+}
+
+// Structured clone isolates ordinary data, but keeps shared memory writable.
+// Inspect only the clone, so walking it cannot invoke application accessors.
+function copy<T>(value: T): T {
+	const clone = structuredClone(value);
+	if (typeof SharedArrayBuffer === 'undefined') return clone;
+	const seen = new Set<object>();
+	function check(data: unknown): void {
+		if (!data || typeof data !== 'object' || seen.has(data)) return;
+		seen.add(data);
+		if (
+			ArrayBuffer.isView(data) ||
+			(typeof WebAssembly !== 'undefined' && data instanceof WebAssembly.Memory)
+		)
+			return check(data.buffer);
+		if (data instanceof SharedArrayBuffer) throw new TypeError('Shared data');
+		if (data instanceof Map) {
+			for (const [key, item] of data) {
+				check(key);
+				check(item);
+			}
+		} else if (data instanceof Set) {
+			for (const item of data) check(item);
+		} else if (data instanceof Error) check(data.cause);
+		else for (const item of Object.values(data)) check(item);
+	}
+	check(clone);
+	return clone;
+}
+
 function now(): number {
 	return typeof performance === 'undefined'
 		? Date.now()
@@ -209,7 +245,7 @@ export class InspectionSession {
 		if (!source) return { ...stamp, kind: 'gap', reason: 'detached' };
 		try {
 			const data = source.read(this);
-			return structuredClone({ ...data, ...source.replica?.(), ...this.state, ...stamp });
+			return copy({ ...data, ...source.replica?.(), ...this.state, ...stamp });
 		} catch {
 			return { ...stamp, kind: 'gap', reason: 'unavailable' };
 		}
@@ -220,7 +256,7 @@ export class InspectionSession {
 		const stamp = this.stamp();
 		let item: DataObservation;
 		try {
-			item = structuredClone({ ...event, ...stamp });
+			item = copy({ ...event, ...stamp });
 		} catch {
 			item = { ...stamp, type: 'gap', reason: 'unavailable' };
 		}
@@ -234,7 +270,7 @@ export class InspectionSession {
 				for (const listener of [...this.listeners]) {
 					if (!this.listeners.has(listener)) continue;
 					try {
-						listener(structuredClone(next));
+						listener(this.listeners.size === 1 ? next : structuredClone(next));
 					} catch {}
 				}
 			}

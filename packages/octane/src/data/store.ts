@@ -3190,14 +3190,17 @@ export function createStore(
 							: reply.value;
 				} catch (error) {
 					// The server applied the write; only its reply is unreadable.
-					if (process.env.NODE_ENV !== 'production')
-						inspection(store)?.emit({
+					if (process.env.NODE_ENV !== 'production') {
+						const s = inspection(store);
+						s?.emit({
+							...s.links(operation),
 							type: 'validation',
 							kind: 'write',
 							name: write.name,
 							writeId: id,
 							error,
 						});
+					}
 					if (!retired) confirm(operation, reply, undefined, dispatchedAt);
 					throw error;
 				}

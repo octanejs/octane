@@ -96,6 +96,7 @@ import type { DATA_WORKER_NAME, DATA_WORKER_PATH } from './worker-path.js';
 import { decode, jsonExact } from './codec.js';
 import { reportData } from './observers.js';
 import {
+	forwardInspection,
 	inspection,
 	registerInspection,
 	registerReplica,
@@ -1004,10 +1005,7 @@ export function createDataOwner(options: {
 			operation.throwIfAborted();
 			// Mark sibling signals aborted before any of their callbacks can dispatch.
 			const signal = AbortSignal.any([lifetime.signal, operation]);
-			if (process.env.NODE_ENV !== 'production') {
-				const s = inspection(owner);
-				if (s) s.link(signal, s.links(operation));
-			}
+			if (process.env.NODE_ENV !== 'production') forwardInspection(operation, signal);
 			return signal;
 		}
 		return {
@@ -3818,6 +3816,8 @@ function received(
 	if (signal && signal !== retired) s.link(signal, links);
 	if ('reply' in message && message.reply) s.link(message.reply, links);
 	if (message.t === 'frame') s.link(message.frame, links);
+	if (message.t === 'persisted' && message.value && typeof message.value === 'object')
+		s.link(message.value, links);
 	const pending =
 		message.t === 'frame' || message.t === 'end'
 			? feeds.has(message.id)

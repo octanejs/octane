@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	createDataOwner,
+	createMemoryFenceStorage,
+	read,
 	createReplica,
 	createDataStore,
 	feed,
@@ -18,7 +20,7 @@ import {
 	observeData,
 	type DataObservation,
 } from 'octane/internal/data-observe';
-import { createServer, holdOneReply, todos, setDone, schema } from './_data-todos.js';
+import { createServer, holdOneReply, todos, setDone, renameTodo, schema } from './_data-todos.js';
 
 const close: Array<() => unknown> = [];
 afterEach(async () => {
@@ -42,7 +44,10 @@ const changes = feed({
 function connect(owner: DataOwner, persist?: PersistOptions) {
 	const channel = new MessageChannel();
 	owner.connect(channel.port1);
-	const store = createReplica(channel.port2, { persist, contracts: [todos, setDone, changes] });
+	const store = createReplica(channel.port2, {
+		persist,
+		contracts: [todos, setDone, renameTodo, changes],
+	});
 	close.push(
 		() => {
 			owner.disconnect(channel.port1);
@@ -131,17 +136,100 @@ describe('development data inspection', () => {
 		);
 	});
 
+	it('links an owner restore and failed write validation to their respective deliveries', async () => {
+		const persist: PersistOptions = {
+			storage: memoryStorage(),
+			partition: 'test',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const server = createServer();
+		const owner = createDataOwner({
+			transport: (request, signal) =>
+				request.kind === 'write'
+					? Promise.resolve({ ok: true, value: 'invalid' })
+					: server.transport(request, signal),
+			persist: () => persist,
+		});
+		record(owner);
+		const saved = vi.spyOn(persist.storage, 'commit');
+		const first = connect(owner, persist);
+		await first.store.prefetch(todos, undefined);
+		await vi.waitFor(() => expect(saved).toHaveBeenCalled());
+		await first.store.dispose();
+		const tab = connect(owner, persist);
+		await tab.store.prefetch(todos, undefined);
+		await expect(tab.store.write(renameTodo, { id: 'a', title: 'new' })).rejects.toBeDefined();
+		const restored = tab.events.find(
+			(e) => e.type === 'replica.receive' && e.kind === 'persisted' && e.value,
+		);
+		const received = tab.events.find(
+			(e) =>
+				e.type === 'replica.receive' &&
+				e.kind === 'reply' &&
+				e.reply?.ok &&
+				e.reply.value === 'invalid',
+		);
+		if (restored?.type !== 'replica.receive' || received?.type !== 'replica.receive')
+			throw new Error('missing receipts');
+		expect(restored.deliveryId).toBeTruthy();
+		expect(received.deliveryId).toBeTruthy();
+		expect(tab.events.find((e) => e.type === 'apply' && e.source === 'restore')).toMatchObject({
+			deliveryId: restored.deliveryId,
+		});
+		expect(tab.events.find((e) => e.type === 'validation' && e.kind === 'write')).toMatchObject({
+			deliveryId: received.deliveryId,
+		});
+	});
+
+	it('reports a gap instead of sharing writable memory with a tool', async () => {
+		const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+		const bytes = new Uint8Array(memory.buffer);
+		const bytesRead = read({ name: 'bytes', output: schema<Uint8Array>(ArrayBuffer.isView) });
+		const store = createDataStore({
+			transport: async (_, signal) => {
+				dataInspectionContext(signal)?.report('memory', memory);
+				return { ok: true, value: bytes };
+			},
+		});
+		close.push(() => store.dispose());
+		const seen: string[] = [];
+		const session = inspectData(store, (e) => {
+			seen.push(e.type);
+			if (e.type === 'apply') (e.value as Uint8Array)[0] = 42;
+		})!;
+		close.push(session.unsubscribe);
+		await store.prefetch(bytesRead, undefined);
+		expect(store.read(bytesRead).getSnapshot().value?.[0]).toBe(0);
+		expect(seen).toContain('gap');
+		expect(seen).not.toContain('host');
+		expect(session.snapshot()).toMatchObject({ kind: 'gap', reason: 'unavailable' });
+	});
+
 	it('distinguishes local fallback and a new application of the same value', async () => {
 		const server = createServer();
+		const owner = createDataOwner({
+			transport: (request, signal) => {
+				dataInspectionContext(signal)?.report('request');
+				return server.transport(request, signal);
+			},
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		await owner.activate('test');
 		const store = createReplica(Promise.resolve(null), {
 			contracts: [todos],
-			fallbackOwner: () => createDataOwner({ transport: server.transport }),
+			account: 'test',
+			fallbackOwner: () => owner,
 		});
 		close.push(() => store.dispose());
 		const { events, view } = record(store);
 		await store.prefetch(todos, undefined);
 		await store.read(todos).refresh();
 		expect(view.snapshot()).toMatchObject({ connection: 'local' });
+		const load = events.find((e) => e.type === 'load');
+		if (load?.type !== 'load') throw new Error('missing load');
+		expect(events.find((e) => e.type === 'host')).toMatchObject({ attemptId: load.attemptId });
 		expect(events.some((e) => e.type === 'replica.local')).toBe(true);
 		expect(events.some((e) => e.type === 'replica.request')).toBe(false);
 		const applications = events.filter((e) => e.type === 'apply');

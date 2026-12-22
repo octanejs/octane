@@ -278,7 +278,8 @@ when possible. The initial snapshot and subsequent events share a source ID
 and sequence. A new session after the last unsubscribe starts a new source.
 Use sequence for ordering within a source. The epoch time in `observedAt` is
 for display across sources. A gap means a copy could not be made or the
-session detached. Resample after a gap. There is no event history or replay.
+session detached. Shared memory also produces a gap because cloning it
+would leave the application’s bytes writable. Resample after a gap. There is no event history or replay.
 
 - Snapshots read existing state without mounting a reader, evaluating a view
   or extending retention. An unread seed can show its base with
