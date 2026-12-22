@@ -6389,6 +6389,32 @@ describe('octane/data owners across builds and crashes', () => {
 		await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(3));
 	});
 
+	it('shows a reloaded page when a replacement worker starts with an earlier clock', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const server = createServer();
+		const todo = server.rows.pop()!;
+		let owner = createDataOwner({ transport: server.transport });
+		const ports = sharedWorkers(() => owner);
+		const reader = createReplica(sharedOwner('ada'), replicaOptions);
+		const contract = { ...todoPages, fresh: Infinity };
+		const page = reader.read(contract);
+		closers.push(
+			() => void reader.dispose(),
+			page.subscribe(() => {}, { fetch: false }),
+		);
+		await reader.prefetch(contract, undefined);
+		ports[0]!.close();
+		vi.setSystemTime(Date.now() - 60_000);
+		owner = createDataOwner({ transport: server.transport });
+		await vi.advanceTimersByTimeAsync(20_000);
+		await vi.waitFor(() => expect(page.getSnapshot().value).toEqual([]));
+
+		server.rows.push(todo);
+		reader.invalidate(['todo']);
+		await reader.prefetch(contract, undefined);
+		expect(page.getSnapshot()).toMatchObject({ value: [todo], stale: false });
+	});
+
 	it('takes the first peer write after a worker restart in a paused view', async () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		const server = createServer();
