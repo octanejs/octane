@@ -1613,8 +1613,8 @@ export function createDataOwner(options: {
 		// Another sign-in retired the account first, and began erasing its cache.
 		if (serving !== current) return signingOut;
 		if (from) replicas.delete(from);
-		if (process.env.NODE_ENV !== 'production' && from) client(owner, from, 'disconnected');
 		const cleared = retireAll();
+		if (process.env.NODE_ENV !== 'production' && from) client(owner, from, 'disconnected');
 		return from ? cleared.catch(() => {}) : cleared;
 	}
 

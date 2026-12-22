@@ -1315,6 +1315,111 @@ describe('development data inspection', () => {
 		});
 	});
 
+	it('waits for a restore without a transport controller installed during cancellation', async () => {
+		const key = Promise.withResolvers<void>();
+		const storage = memoryStorage();
+		let calls = 0;
+		const started = Promise.withResolvers<void>();
+		const store = createDataStore({
+			transport: (_, signal) =>
+				++calls > 1
+					? Promise.resolve({ ok: true, value: [] })
+					: new Promise((_, reject) => {
+							started.resolve();
+							signal.addEventListener('abort', () => reject(signal.reason));
+						}),
+			persist: {
+				storage: {
+					...storage,
+					index: async (partition) => {
+						await key.promise;
+						return storage.index(partition);
+					},
+				},
+				partition: 'test',
+				key: 'a session secret of at least sixteen bytes',
+			},
+		});
+		close.push(
+			() => store.dispose(),
+			() => key.resolve(),
+		);
+		const handle = store.read(todos);
+		let restore: Promise<void> | undefined;
+		let restoring = false;
+		const original = inspectData(store, (e) => {
+			if (e.type !== 'cancel') return;
+			original.unsubscribe();
+			close.push(
+				inspectData(store, (event) => {
+					if (event.type === 'cancel') restore = store.prefetch(todos, undefined);
+					if (event.type === 'restore' && event.status === 'started') restoring = true;
+				})!.unsubscribe,
+			);
+			void store.forget(todos, undefined);
+		})!;
+		close.push(original.unsubscribe);
+		const first = handle.refresh();
+		await started.promise;
+		const second = handle.refresh();
+		expect(restore).toBeDefined();
+		expect(restoring).toBe(true);
+		expect(second).toBe(restore);
+		key.resolve();
+		await Promise.all([first, second]);
+	});
+
+	it('keeps the refresh wait chain through a rejected observer publication', async () => {
+		const held = holdOneReply(createServer().transport);
+		const store = createDataStore({ transport: held.transport });
+		close.push(() => store.dispose(), held.release);
+		let published = false;
+		close.push(
+			inspectData(store, (e) => {
+				if (e.type === 'load' && !published) {
+					published = true;
+					void store.publish(todos, undefined, [{}]).catch(() => {});
+				}
+			})!.unsubscribe,
+		);
+		held.hold();
+		let settled = false;
+		const waiting = store
+			.read(todos)
+			.refresh()
+			.then(() => {
+				settled = true;
+			});
+		await held.answered;
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(settled).toBe(false);
+		held.release();
+		await waiting;
+		expect(settled).toBe(true);
+	});
+
+	it('revokes the legacy grant before an inspector reconnects on sign-out', async () => {
+		const owner = createDataOwner({
+			transport: createServer().transport,
+			fence: true,
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		const first = synchronousReplica(owner, [todos], 'first');
+		await first.prefetch(todos, undefined);
+		let second: DataStore | undefined;
+		close.push(
+			inspectData(owner, (e) => {
+				if (e.type === 'owner.client' && e.action === 'disconnected' && !second)
+					second = synchronousReplica(owner, [todos], 'second');
+			})!.unsubscribe,
+		);
+		await first.retire();
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(second?.retired).toBe(false);
+		await second!.prefetch(todos, undefined);
+		expect(second!.read(todos).getSnapshot().status).toBe('ready');
+	});
+
 	it('follows a refresh replaced during cancellation', async () => {
 		const store = createDataStore({ transport: createServer().transport });
 		close.push(() => store.dispose());
