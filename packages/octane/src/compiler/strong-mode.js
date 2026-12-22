@@ -4963,11 +4963,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	// Only paths that reach the next statement share its flow.
 	// `loop` is true for a loop, false for a switch, and null for a labeled block.
-	function enterJumpTarget(loop, before) {
+	function enterJumpTarget(loop, before, node) {
 		const labels = pendingLabels;
 		pendingLabels = null;
 		if (currentEffect === null) return null;
 		jumpTargets = { loop, labels, before, breaks: [], continues: [], next: jumpTargets };
+		if (node) {
+			jumpTargets.node = node;
+			jumpTargets.first = currentEffect.acquisitions.length;
+		}
 		return jumpTargets;
 	}
 
@@ -4976,6 +4980,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	// leaves the loop only when that test (or a for update) does not await.
 	function exitJumpTarget(target, flow, continuesExit = false) {
 		if (target === null) return flow;
+		if (target.node && currentEffect.acquisitions.length)
+			effectPolicy.checkOverwrites(currentEffect, target);
 		jumpTargets = target.next;
 		const flows = continuesExit ? [...target.breaks, ...target.continues] : target.breaks;
 		for (const exit of flows) flow = flow === null ? exit : effectPolicy.joinBranches(flow, exit);
@@ -6590,7 +6596,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						returnCollector = collector;
 						const frame =
 							currentEffect !== null && invoked?.kind === 'callback'
-								? effectPolicy.enterCall(invoked.node, node.arguments)
+								? effectPolicy.enterCall(invoked.node, node)
 								: undefined;
 						try {
 							if (callback.kind === 'callback') stateOwners.push({ call: node, fn: callback.node });
@@ -6868,7 +6874,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (before !== undefined && !alwaysAwaits(node.test)) {
 					effectPolicy.enterLoopBody(node);
 				}
-				const forTarget = enterJumpTarget(true, before);
+				const forTarget = enterJumpTarget(true, before, node);
 				visit(node.body, loop, executionPhase);
 				visit(node.update, loop, executionPhase);
 				// The body may not run.
@@ -6973,7 +6979,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					if (executionPhase === 'render') reportModuleTargetWrite(node.left, loop);
 					else reportLocalTargetReassignment(node.left, loop, executionPhase);
 				}
-				const iterationTarget = enterJumpTarget(true, before);
+				const iterationTarget = enterJumpTarget(true, before, node);
 				visit(node.body, loop, executionPhase);
 				if (before !== undefined) {
 					// An async loop ends on an iterator yield; another may not run its body.
@@ -7000,7 +7006,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						: phase;
 				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
 				if (before !== undefined && !alwaysAwaits(node.test)) effectPolicy.enterLoopBody(node);
-				const whileTarget = enterJumpTarget(true, before);
+				const whileTarget = enterJumpTarget(true, before, node);
 				visit(node.body, scope, executionPhase);
 				if (before !== undefined) {
 					effectPolicy.restoreFlow(
@@ -7014,7 +7020,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			}
 			case 'DoWhileStatement': {
 				if (currentEffect !== null) effectPolicy.enterLoopBody(node);
-				const doTarget = enterJumpTarget(true, currentEffect && effectPolicy.saveFlow());
+				const doTarget = enterJumpTarget(true, currentEffect && effectPolicy.saveFlow(), node);
 				visit(node.body, scope, phase);
 				const executionPhase =
 					currentFunctionIsAsync &&
