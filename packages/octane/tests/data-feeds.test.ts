@@ -602,6 +602,52 @@ describe('feeds', () => {
 		},
 	);
 
+	it('reuses the cached selection when a failed refresh applies a buffered feed', async () => {
+		let selections: number | undefined;
+		const count = read({
+			name: 'todos.count',
+			output: schema<number>(Number.isInteger),
+			entities(value) {
+				if (value === 1 && selections !== undefined && ++selections < 5) void handle.refresh();
+				return [];
+			},
+		});
+		const buffered = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'todos.counts',
+			event: count.output,
+			covers: [],
+			changes(value) {
+				buffered.resolve();
+				return { read: count, value };
+			},
+		});
+		const transport = vi.fn<Transport>(async () => {
+			await buffered.promise;
+			return { ok: false, code: 'offline' };
+		});
+		const store = createDataStore({
+			transport,
+			listen: serverListener(async function* () {
+				yield devalue.stringify({ event: 2 });
+				await closed.promise;
+			}),
+		});
+		const handle = store.read(count);
+		await store.publish(count, undefined, 1);
+		selections = 0;
+		const pending = handle.refresh();
+		const stop = listen(store, updates).subscribe(() => {});
+		await pending;
+		expect(transport).toHaveBeenCalledTimes(2);
+		expect(selections).toBe(1);
+		expect(handle.getSnapshot()).toMatchObject({ value: 2, refreshing: false, stale: true });
+		stop();
+		closed.resolve();
+		await store.dispose();
+	});
+
 	it.each([false, true])(
 		'reuses the cached selection across feed replacements (queued %s)',
 		async (queued) => {

@@ -2298,17 +2298,8 @@ export function createStore(
 							return;
 						}
 						if (!isView(read)) {
-							const { base } = entry;
-							before = baseSelection(entry);
-							if (!current()) {
-								// The selector may have started the replacement itself.
-								const replacement = pendingRefresh(entry);
-								if (replacement && entry.hasBase && Object.is(base, entry.base)) {
-									replacement.base = base;
-									replacement.before = before;
-								}
-								return;
-							}
+							before = selectBase();
+							if (!current()) return;
 						}
 					} catch (error) {
 						// No records changed. Finish the failed read before rejecting its callers.
@@ -2359,6 +2350,19 @@ export function createStore(
 				},
 			);
 		const done = refresh ? waitForRefresh(entry, work, previous, abort.signal) : work;
+		function selectBase(): EntitySelection[] {
+			const { base } = entry;
+			const before = baseSelection(entry);
+			if (!current()) {
+				// The selector may have started the replacement itself.
+				const replacement = pendingRefresh(entry);
+				if (replacement && entry.hasBase && Object.is(base, entry.base)) {
+					replacement.base = base;
+					replacement.before = before;
+				}
+			}
+			return before;
+		}
 		function finish(rejectedBase?: Entry): void {
 			if (!current()) return;
 			if (refresh) {
@@ -2376,7 +2380,7 @@ export function createStore(
 				let before: EntitySelection[] | undefined;
 				if (fallback && entry.hasBase) {
 					try {
-						before = baseSelection(entry);
+						before = selectBase();
 					} catch {
 						rejectedBase = entry;
 						fallback = undefined;
