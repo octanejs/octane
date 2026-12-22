@@ -3167,7 +3167,8 @@ export function createStore(
 			}
 			// Read at send time: a server-assigned ID may have replaced the operation ID.
 			const signal = new AbortController().signal;
-			if (process.env.NODE_ENV !== 'production' && inspection(store)) attempt = signal;
+			// A tool may attach after dispatch but before the replica receives this delivery.
+			if (process.env.NODE_ENV !== 'production') attempt = signal;
 			return request(
 				{ kind: 'write', name: write.name, input: operation.raw, operationId: id, refresh },
 				signal,

@@ -277,6 +277,7 @@ function uuid(): string {
 // A host can reuse an object across feeds or enqueue it again during validation.
 // Reserve each host report within its own connection until the frame is consumed.
 class FrameLinks {
+	readonly subscriptions = new WeakMap<OwnerPort, string | undefined>();
 	private readonly frames = new WeakMap<object, string>();
 	private readonly queued = new WeakMap<object, string>();
 	readonly deliveries: (DataLinks | undefined)[] = [];

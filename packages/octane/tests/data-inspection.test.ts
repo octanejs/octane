@@ -768,6 +768,48 @@ describe('development data inspection', () => {
 		expect(tab.store.read(todos).getSnapshot().stale).toBe(true);
 	});
 
+	it('links shared frames and ends to each member’s own listen request', async () => {
+		const start = Promise.withResolvers<void>();
+		const stop = Promise.withResolvers<void>();
+		close.push(stop.resolve);
+		let opened = false;
+		const owner = createDataOwner({
+			transport: createServer().transport,
+			listen: async function* () {
+				if (opened) return await stop.promise;
+				opened = true;
+				await start.promise;
+				yield { event: 'todo' };
+			},
+		});
+		const { events } = record(owner);
+		const tabs = [connect(owner), connect(owner)];
+		for (const tab of tabs) close.push(listen(tab.store, changes).subscribe(() => {}));
+		await vi.waitFor(() =>
+			expect(events.some((e) => e.type === 'owner.feed' && e.action === 'joined')).toBe(true),
+		);
+		start.resolve();
+		for (const tab of tabs) {
+			const request = tab.events.find((e) => e.type === 'replica.listen');
+			if (request?.type !== 'replica.listen') throw new Error('missing request');
+			const { correlationId, requestId } = request;
+			expect(correlationId).toBeTruthy();
+			const clientId = dataClientId(owner, tab.port);
+			await vi.waitFor(() =>
+				expect(tab.events.some((e) => e.type === 'replica.receive' && e.kind === 'end')).toBe(true),
+			);
+			for (const kind of ['frame', 'end']) {
+				const links = { kind, requestId, correlationId, clientId };
+				expect(events).toContainEqual(
+					expect.objectContaining({ type: 'owner.delivery', ...links }),
+				);
+				expect(tab.events).toContainEqual(
+					expect.objectContaining({ type: 'replica.receive', ...links }),
+				);
+			}
+		}
+	});
+
 	it('retains delivery identity while reused replica frames wait in a queue', async () => {
 		const server = createServer();
 		const frame: FeedFrame = { event: 'todo' };
@@ -979,6 +1021,26 @@ describe('development data inspection', () => {
 		expect(events.map((e) => e.type)).toContain('gap');
 		expect(names).toEqual(['seed_absent', 'load_started', 'read_dispatched']);
 		expect(store.read(todos).getSnapshot().value).toEqual(server.rows);
+	});
+
+	it('joins a delivery to its write outcome when inspection starts during the write', async () => {
+		const held = holdOneReply(createServer().transport);
+		const owner = createDataOwner({ transport: held.transport });
+		record(owner);
+		const store = synchronousReplica(owner, [setDone]);
+		held.hold();
+		const pending = store.write(setDone, { id: 'a', done: true });
+		await held.answered;
+		const { events } = record(store);
+		held.release();
+		await pending;
+		const receipt = events.find((e) => e.type === 'replica.receive' && e.kind === 'reply');
+		if (receipt?.type !== 'replica.receive') throw new Error('missing receipt');
+		expect(receipt.deliveryId).toBeTruthy();
+		expect(events.find((e) => e.type === 'outcome' && e.kind === 'write')).toMatchObject({
+			deliveryId: receipt.deliveryId,
+			operationId: receipt.operationId,
+		});
 	});
 
 	it('links write settlement to peer confirmation and stops on disposal', async () => {

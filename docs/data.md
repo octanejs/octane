@@ -291,7 +291,9 @@ gap. There is no event history or replay.
   records a seed or newer value sent to the owner for other replicas.
 - A replica request has a correlation ID. A shared operation can serve
   several requests. Direct replies use the waiter's ID and passive updates
-  carry the initiating ID. An owner delivery means the port accepted a send.
+  carry the initiating ID. Frames and end messages carry each member's
+  own listen ID when the tool observed the subscription.
+  An owner delivery means the port accepted a send.
   Receipt, validation and cache application are separate events. Use the
   delivery ID to connect those that occurred. Links can be absent for work
   that started before inspection or ran in an unobserved process.

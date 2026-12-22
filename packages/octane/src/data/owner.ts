@@ -453,14 +453,18 @@ function client(
 
 function left(owner: DataOwner, feed: Upstream, port: OwnerPort, id: number) {
 	const s = inspection(owner);
-	if (s)
-		s.emit({
-			type: 'owner.feed',
-			action: 'left',
-			feedId: s.id(feed),
-			clientId: s.client(port),
-			requestId: id,
-		});
+	if (!s) return;
+	const subscriptions = s.feeds.get(feed.abort.signal)?.subscriptions;
+	const correlationId = subscriptions?.get(port);
+	subscriptions?.delete(port);
+	s.emit({
+		type: 'owner.feed',
+		correlationId,
+		action: 'left',
+		feedId: s.id(feed),
+		clientId: s.client(port),
+		requestId: id,
+	});
 }
 
 function closedFeed(owner: DataOwner, feed: Upstream) {
@@ -559,9 +563,20 @@ function tagRequest(
 		s.link(message, { ...s.links(operation), ...s.links(waiter), operationId: s.id(operation) });
 }
 
-function tagFeed(owner: DataOwner, message: ToReplica, feed: Upstream, frameId?: string): void {
+function tagFeed(
+	owner: DataOwner,
+	message: ToReplica,
+	feed: Upstream,
+	port: OwnerPort,
+	frameId?: string,
+): void {
 	const s = inspection(owner);
-	if (s) s.link(message, { feedId: s.id(feed), frameId });
+	if (s)
+		s.link(message, {
+			feedId: s.id(feed),
+			frameId,
+			correlationId: s.feeds.get(feed.abort.signal)?.subscriptions.get(port),
+		});
 }
 
 /** Only annotate the per-port copy, not the message shared by the whole fanout. */
@@ -985,9 +1000,9 @@ export function createDataOwner(options: {
 			for (const upstream of upstreams.values()) {
 				const id = upstream.members.get(port);
 				if (id === undefined) continue;
-				unsubscribe(port, id);
 				const end: ToReplica = { t: 'end', id };
-				if (process.env.NODE_ENV !== 'production') tagFeed(owner, end, upstream);
+				if (process.env.NODE_ENV !== 'production') tagFeed(owner, end, upstream, port);
+				unsubscribe(port, id);
 				sendTo(port, end);
 			}
 		}
@@ -1828,11 +1843,14 @@ export function createDataOwner(options: {
 		const { id, request: payload, replicaKey, reconnecting } = message;
 		const { listen } = serving!;
 		if (!listen) {
-			sendTo(from, {
+			const end: ToReplica = {
 				t: 'end',
 				id,
 				error: new Error('octane/data: the owner has no `listen`'),
-			});
+			};
+			if (process.env.NODE_ENV !== 'production')
+				inspection(owner)?.link(end, { correlationId: message.inspection?.correlationId });
+			sendTo(from, end);
 			return;
 		}
 		const key = entryKey(payload.name, payload.params);
@@ -1849,7 +1867,8 @@ export function createDataOwner(options: {
 		if (!upstream) upstreams.set(key, current);
 		if (process.env.NODE_ENV !== 'production') {
 			const s = inspection(owner);
-			if (s)
+			if (s) {
+				s.feed(current.abort.signal).subscriptions.set(from, message.inspection?.correlationId);
 				s.emit({
 					type: 'owner.feed',
 					action: upstream ? 'joined' : 'opened',
@@ -1860,6 +1879,7 @@ export function createDataOwner(options: {
 					request: payload,
 					reconnecting,
 				});
+			}
 		}
 		const { cursor } = current;
 		const gap = missedFrame || (payload.cursor !== null && payload.cursor !== cursor);
@@ -1869,7 +1889,7 @@ export function createDataOwner(options: {
 				id,
 				frame: cursor === null ? { gap } : { cursor, gap },
 			};
-			if (process.env.NODE_ENV !== 'production') tagFeed(owner, frame, current);
+			if (process.env.NODE_ENV !== 'production') tagFeed(owner, frame, current, from);
 			sendTo(from, frame);
 			return;
 		}
@@ -1882,7 +1902,7 @@ export function createDataOwner(options: {
 				connecting: replicaKey ?? key,
 				resumed: payload.cursor !== null && cursor !== null,
 			};
-			if (process.env.NODE_ENV !== 'production') tagFeed(owner, frame, current);
+			if (process.env.NODE_ENV !== 'production') tagFeed(owner, frame, current, from);
 			sendTo(from, frame);
 		}
 		if (upstream || current.abort.signal.aborted) return;
@@ -1951,7 +1971,8 @@ export function createDataOwner(options: {
 							through: before.ids.get(port) ?? 0,
 							pulled: pulledFrames.has(raw),
 						};
-						if (process.env.NODE_ENV !== 'production') tagFeed(owner, update, current, frameId);
+						if (process.env.NODE_ENV !== 'production')
+							tagFeed(owner, update, current, port, frameId);
 						post(port, update);
 					}
 				}
@@ -1967,7 +1988,7 @@ export function createDataOwner(options: {
 			// Each replica's feed connects again, and the first to do so opens a new upstream.
 			for (const [port, id] of current.members) {
 				const end: ToReplica = { t: 'end', id, error };
-				if (process.env.NODE_ENV !== 'production') tagFeed(owner, end, current);
+				if (process.env.NODE_ENV !== 'production') tagFeed(owner, end, current, port);
 				post(port, end);
 			}
 		})();
