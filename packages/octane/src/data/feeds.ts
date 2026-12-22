@@ -491,7 +491,10 @@ function applyChanges(
 				if (entry.attempt !== attempt || pending?.order.start !== start) {
 					if (!entry.abort) continue;
 					replacement = pendingRefresh(entry);
-				} else if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
+				} else if (pending) {
+					if (receivedAt === Infinity) entry.refresh!.publishedAt = frameTime();
+					else entry.refresh!.publishedAt ??= after || frame?.at || frameTime();
+				}
 				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 				const { error, failedRefresh } = entry;
 				const fallback =
