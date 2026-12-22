@@ -26,6 +26,18 @@ export const DEVELOPMENT_FLAG_DECLARATION = `const ${DEVELOPMENT_FLAG} = process
 export const TEST_FLAG = '__octaneTest';
 export const TEST_FLAG_DECLARATION = `const ${TEST_FLAG} = process.env.NODE_ENV === 'test';`;
 
+// Data inspection can include raw application values. A Node bundler that
+// defines __DEV__ as false must be able to discard these branches even when
+// it cannot inline the environment flag. Keep Node's own flag first so the
+// extra guard cannot enable inspection or add a lookup in production.
+const inspectionModules = new Set([
+	'data/owner.ts',
+	'data/store.ts',
+	'data/feeds.ts',
+	'data/inspection.ts',
+]);
+const inspectionFlag = '(__octaneDev && (typeof __DEV__ === "undefined" || __DEV__))';
+
 const EQUALITY = new Map([
 	[SyntaxKind.EqualsEqualsEqualsToken, false],
 	[SyntaxKind.EqualsEqualsToken, false],
@@ -102,6 +114,7 @@ export function compileNodeEnvReads(source, filename) {
 		throw new Error(`${filename}:${line + 1}:${character + 1}: ${reason}`);
 	};
 
+	const development = inspectionModules.has(filename) ? inspectionFlag : DEVELOPMENT_FLAG;
 	const edits = [];
 	const flags = new Set();
 	let shadowed;
@@ -133,8 +146,8 @@ export function compileNodeEnvReads(source, filename) {
 				// The development flag is true when NODE_ENV is not 'production', the
 				// test flag when it is 'test'.
 				const test = mode === 'test';
-				const flag = test ? TEST_FLAG : DEVELOPMENT_FLAG;
-				flags.add(flag);
+				const flag = test ? TEST_FLAG : development;
+				flags.add(test ? TEST_FLAG : DEVELOPMENT_FLAG);
 				edits.push({
 					start: comparison.getStart(sourceFile),
 					end: comparison.end,

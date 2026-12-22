@@ -314,7 +314,14 @@ export type OwnerEvent = DataLinks &
 				action: 'admitted' | 'live' | 'resumed' | 'refused' | 'denied' | 'disconnected' | 'silent';
 		  }
 		| { type: 'owner.fence'; action: 'activated' | 'recorded' | 'retired'; generation: number }
-		| { type: 'owner.kept'; action: 'retained' | 'released'; key: string; at: number }
+		| {
+				type: 'owner.kept';
+				action: 'retained' | 'released';
+				key: string;
+				name: string;
+				input: unknown;
+				at: number;
+		  }
 		| { type: 'owner.request'; request: DataRequest; receipt: boolean; fresh: boolean }
 		| {
 				type: 'owner.flight';
@@ -590,6 +597,16 @@ function inspectKey(key: string) {
 		name: key.slice(0, split),
 		input: encoded === 'undefined' ? undefined : decode(encoded),
 	};
+}
+
+function inspectKept(owner: DataOwner, action: 'retained' | 'released', key: string, at: number) {
+	const s = inspection(owner);
+	if (!s) return;
+	try {
+		s.emit({ type: 'owner.kept', action, key, at, ...inspectKey(key) });
+	} catch {
+		s.emit({ type: 'gap', reason: 'unavailable' });
+	}
 }
 
 function deliveryDetails(
@@ -1126,7 +1143,7 @@ export function createDataOwner(options: {
 					for (const waiting of held.keys()) if (waiting <= at) held.delete(waiting);
 					if (held.size === 0) kept.delete(key);
 					if (process.env.NODE_ENV !== 'production' && held.size !== previous)
-						inspection(owner)?.emit({ type: 'owner.kept', action: 'released', key, at });
+						inspectKept(owner, 'released', key, at);
 				}
 			}
 			const pending = erasing.get(key);
@@ -1683,12 +1700,7 @@ export function createDataOwner(options: {
 							if (held) held.set(at, reply.value);
 							else kept.set(cacheKey, new Map([[at, reply.value]]));
 							if (process.env.NODE_ENV !== 'production')
-								inspection(owner)?.emit({
-									type: 'owner.kept',
-									action: 'retained',
-									key: cacheKey,
-									at,
-								});
+								inspectKept(owner, 'retained', cacheKey, at);
 						}
 						// A newer read has replaced this one; its value is the one to share.
 						if (newest.get(key) !== started) return;

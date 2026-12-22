@@ -109,7 +109,7 @@ describe('development data inspection', () => {
 		const owner = createDataOwner({ transport: server.transport, persist: () => persist });
 		const retained: unknown[] = [];
 		const view = inspectData(owner, (e) => {
-			if (e.type === 'owner.kept') retained.push(view.snapshot());
+			if (e.type === 'owner.kept') retained.push({ ...view.snapshot(), event: e });
 		})!;
 		close.push(view.unsubscribe);
 		const tab = connect(owner, persist);
@@ -118,10 +118,15 @@ describe('development data inspection', () => {
 			expect(retained).toMatchObject([
 				{
 					kind: 'owner',
+					event: { action: 'retained', name: todos.name, input: undefined },
 					persist: true,
 					kept: [{ name: todos.name, input: undefined, values: [{ value: server.rows }] }],
 				},
-				{ kind: 'owner', kept: [] },
+				{
+					kind: 'owner',
+					event: { action: 'released', name: todos.name, input: undefined },
+					kept: [],
+				},
 			]),
 		);
 	});

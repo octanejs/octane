@@ -258,7 +258,9 @@ Use `inspectData` only in a trusted local tool. Unlike the counters above, this
 subscription can expose raw keys, inputs, values, frames and errors. Keep the
 copies local. Production builds return `undefined` from all three inspection
 helpers. For browser builds, substitute `process.env.NODE_ENV` with
-`"production"` at build time. Node reads the environment at module load.
+`"production"` at build time. Node reads the environment at module load. For esbuild bundles
+targeting Node, also define `__DEV__` as `false` to remove the inspection
+code. Setting that flag to `true` cannot enable inspection in production.
 
 ```ts
 import { inspectData } from 'octane/internal/data-observe';
