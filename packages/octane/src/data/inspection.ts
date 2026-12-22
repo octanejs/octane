@@ -45,6 +45,7 @@ export interface StoreSnapshot extends Partial<ReplicaState> {
 		readonly requestedAt?: number | undefined;
 		readonly snapshot: ReadSnapshot<unknown>;
 		readonly projected: boolean;
+		readonly snapshotId?: string | undefined;
 		readonly revision?: string | undefined;
 		readonly version: string;
 	}[];

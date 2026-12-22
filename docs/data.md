@@ -252,6 +252,56 @@ does not interrupt other observers or the store.
   reports `owner_local_requested` when it calls its fallback owner factory.
   Neither choice proves that the owner admitted the replica.
 
+### Inspecting a store or owner in development
+
+Use `inspectData` only in a trusted local tool. Unlike the counters above, this
+subscription can expose raw keys, inputs, values, frames and errors. Keep the
+copies local. Production builds return `undefined` from all three inspection
+helpers. For browser builds, substitute `process.env.NODE_ENV` with
+`"production"` at build time. Node reads the environment at module load.
+
+```ts
+import { inspectData } from 'octane/internal/data-observe';
+
+const session = inspectData(store, event => {
+  if (event.type === 'commit') showChanges(event.entries);
+});
+if (session) showCache(session.initial);
+// Later, read session.snapshot() if needed.
+session?.unsubscribe();
+```
+
+Subscribe separately to the store and the owner, before connecting replicas
+when possible. The initial snapshot and subsequent events share a source ID
+and sequence. A new session after the last unsubscribe starts a new source.
+Use sequence for ordering within a source. The epoch time in `observedAt` is
+for display across sources. A gap means a copy could not be made or the
+session detached. Resample after a gap. There is no event history or replay.
+
+- Snapshots read existing state without mounting a reader, evaluating a view
+  or extending retention. An unread seed can show its base with
+  `projected: false`. An `apply` identifies a new base revision. A `commit`
+  identifies the snapshots that changed together, including previews and
+  optimistic edits. Read the projected values after that commit.
+- A replica request has a correlation ID. A shared operation can serve
+  several requests. Direct replies use the waiter's ID and passive updates
+  carry the initiating ID. An owner delivery means the port accepted a send.
+  Receipt, validation and cache application are separate events. Use the
+  delivery ID to connect those that occurred. Links can be absent for work
+  that started before inspection or ran in an unobserved process.
+- `dataClientId(owner, port)` lets a tool associate an admitted port with
+  its client while inspecting the owner. A local fallback has no remote client.
+  Use the connection events for admission, loss and reconnects.
+- Inside a transport or feed, `dataInspectionContext(signal)?.report(name,
+  detail, frame)` attaches local evidence to that call. Pass the same optional
+  frame object that the feed yields to connect an observation to its arrival
+  and invalidations. Look up the context again for later observations. The
+  tool cannot recover host state before it attached.
+
+Callbacks run synchronously. Keep them short and use structured-cloneable
+data. Calling the unsubscribe function releases the subscription. It does
+not dispose the store or stop work.
+
 ## Pages
 
 `pages(store, view, params?, size?)` reads a view `size` rows at a time.

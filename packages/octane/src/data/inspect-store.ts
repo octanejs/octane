@@ -34,6 +34,10 @@ export type FeedStatus =
 export type StoreEvent = DataLinks &
 	(
 		| (Target & { type: Activity })
+		| {
+				type: 'commit';
+				entries: readonly (Target & { snapshotId: string; revision?: string | undefined })[];
+		  }
 		| (Target & { type: 'restore'; status: Restore; error?: unknown })
 		| (Target & { type: 'apply'; source: Origin; revision: string; value: unknown })
 		| (Target & {
@@ -86,6 +90,20 @@ export function activity(store: DataStore, type: Activity, entry: Entry): void {
 		type === 'load' || type === 'join' || type === 'cancel' ? entry.abort?.signal : undefined;
 	if (type === 'load' && signal) s.link(signal, { key: entry.key, attemptId: s.id(signal) });
 	s.emit({ ...s.links(signal), ...target(entry), type });
+}
+
+/** Snapshots are consistent across the entire batch before any reader runs. */
+export function committed(store: DataStore, entries: Entry[]): void {
+	const s = inspection(store);
+	if (!s) return;
+	s.emit({
+		type: 'commit',
+		entries: entries.map((entry) => ({
+			...target(entry),
+			snapshotId: s.id(entry.snapshot!),
+			revision: entry.hasBase ? (s.revision(entry) ?? s.revise(entry)) : undefined,
+		})),
+	});
 }
 
 export function restore(store: DataStore, entry: Entry, status: Restore, error?: unknown): void {

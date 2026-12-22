@@ -1,0 +1,368 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+	createDataOwner,
+	createReplica,
+	createDataStore,
+	feed,
+	listen,
+	memoryStorage,
+	type PersistOptions,
+	type DataOwner,
+	type DataStore,
+	type FeedFrame,
+} from '../src/data/index.js';
+import {
+	inspectData,
+	dataClientId,
+	dataInspectionContext,
+	observeData,
+	type DataObservation,
+} from 'octane/internal/data-observe';
+import { createServer, holdOneReply, todos, setDone, schema } from './_data-todos.js';
+
+const close: Array<() => unknown> = [];
+afterEach(async () => {
+	for (const stop of close.splice(0).reverse()) await stop();
+});
+
+function record(target: DataOwner | DataStore) {
+	const events: DataObservation[] = [];
+	const view = inspectData(target, (e) => events.push(e))!;
+	close.push(view.unsubscribe);
+	return { view, events };
+}
+
+const changes = feed({
+	name: 'updates',
+	event: schema<string>((value) => typeof value === 'string'),
+	changes: (tag) => ({ invalidates: [tag] }),
+	covers: ['todo'],
+});
+
+function connect(owner: DataOwner, persist?: PersistOptions) {
+	const channel = new MessageChannel();
+	owner.connect(channel.port1);
+	const store = createReplica(channel.port2, { persist, contracts: [todos, setDone, changes] });
+	close.push(
+		() => {
+			owner.disconnect(channel.port1);
+			channel.port1.close();
+			channel.port2.close();
+		},
+		() => store.dispose(),
+	);
+	return { ...record(store), store, port: channel.port1 };
+}
+
+describe('development data inspection', () => {
+	it('takes a passive snapshot, isolates consumers and stops collecting on unsubscribe', async () => {
+		const server = createServer();
+		const store = createDataStore({ transport: server.transport });
+		close.push(() => store.dispose());
+		const first = inspectData(store, (event) => {
+			if (event.type === 'apply') (event.value as unknown[]).length = 0;
+			throw new Error('observer');
+		})!;
+		const { view, events } = record(store);
+		expect(view.initial).toMatchObject({ kind: 'store', entries: [], sequence: 0 });
+		expect(first.initial.sourceId).toBe(view.initial.sourceId);
+		await store.prefetch(todos, undefined);
+		expect(events.find((e) => e.type === 'apply')).toMatchObject({
+			source: 'load',
+			value: server.rows,
+		});
+		const snapshot = view.snapshot();
+		if (snapshot.kind !== 'store') throw new Error('missing cache');
+		expect(snapshot.entries).toMatchObject([
+			{ references: 0, inflight: false, snapshot: { value: server.rows } },
+		]);
+		const { snapshotId, revision, version } = snapshot.entries[0]!;
+		expect(snapshotId).toBeTruthy();
+		expect(revision).toBeTruthy();
+		expect(version).toBe(todos.version);
+		expect(events.findLast((e) => e.type === 'commit')).toMatchObject({
+			entries: [{ snapshotId, revision }],
+		});
+		(snapshot.entries[0]!.snapshot.value as unknown[]).length = 0;
+		expect(store.read(todos).getSnapshot().value).toEqual(server.rows);
+		expect(server.log).toEqual(['list']);
+		expect(events.map((e) => e.sequence)).toEqual(events.map((_, i) => i + 1));
+		expect(events.every((e) => e.observedAt > 1e12)).toBe(true);
+		const count = events.length;
+		first.unsubscribe();
+		view.unsubscribe();
+		view.unsubscribe();
+		await store.read(todos).refresh();
+		expect(view.snapshot()).toMatchObject({ kind: 'gap', reason: 'detached' });
+		expect(events).toHaveLength(count);
+		expect(record(store).view.initial.sourceId).not.toBe(snapshot.sourceId);
+	});
+
+	it('exposes retained replies only while waiting for a save', async () => {
+		const server = createServer();
+		const persist: PersistOptions = {
+			storage: memoryStorage(),
+			partition: 'test',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const owner = createDataOwner({ transport: server.transport, persist: () => persist });
+		const retained: unknown[] = [];
+		const view = inspectData(owner, (e) => {
+			if (e.type === 'owner.kept') retained.push(view.snapshot());
+		})!;
+		close.push(view.unsubscribe);
+		const tab = connect(owner, persist);
+		await tab.store.prefetch(todos, undefined);
+		await vi.waitFor(() =>
+			expect(retained).toMatchObject([
+				{
+					kind: 'owner',
+					persist: true,
+					kept: [{ name: todos.name, input: undefined, values: [{ value: server.rows }] }],
+				},
+				{ kind: 'owner', kept: [] },
+			]),
+		);
+	});
+
+	it('distinguishes local fallback and a new application of the same value', async () => {
+		const server = createServer();
+		const store = createReplica(Promise.resolve(null), {
+			contracts: [todos],
+			fallbackOwner: () => createDataOwner({ transport: server.transport }),
+		});
+		close.push(() => store.dispose());
+		const { events, view } = record(store);
+		await store.prefetch(todos, undefined);
+		await store.read(todos).refresh();
+		expect(view.snapshot()).toMatchObject({ connection: 'local' });
+		expect(events.some((e) => e.type === 'replica.local')).toBe(true);
+		expect(events.some((e) => e.type === 'replica.request')).toBe(false);
+		const applications = events.filter((e) => e.type === 'apply');
+		expect(new Set(applications.map((e) => e.revision)).size).toBe(2);
+		expect(server.log).toEqual(['list', 'list']);
+	});
+
+	it('links late join, one dispatch and distinct deliveries with actual application in three replicas', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		held.hold();
+		const owner = createDataOwner({
+			transport: (request, signal, preview) => {
+				preview?.([]);
+				dataInspectionContext(signal)?.report('started');
+				return held.transport(request, signal);
+			},
+		});
+		const worker = record(owner);
+		const a = connect(owner),
+			b = connect(owner),
+			peer = connect(owner);
+		const passive = peer.store.read(todos);
+		const load = a.store.prefetch(todos, undefined);
+		await held.answered;
+		const joined = b.store.prefetch(todos, undefined);
+		try {
+			await vi.waitFor(() =>
+				expect(
+					worker.events.some((e) => e.type === 'owner.flight' && e.action === 'joined' && e.late),
+				).toBe(true),
+			);
+			const snapshot = worker.view.snapshot();
+			if (snapshot.kind !== 'owner') throw new Error('missing owner');
+			expect(snapshot.clients).toHaveLength(3);
+			expect(snapshot.flights).toHaveLength(1);
+			const flight = snapshot.flights[0]!;
+			expect(flight).toMatchObject({ name: todos.name, joinable: true });
+			expect(flight.members).toHaveLength(2);
+			expect(worker.events.filter((e) => e.type === 'owner.dispatch')).toHaveLength(1);
+			expect(worker.events.find((e) => e.type === 'host')).toMatchObject({
+				operationId: flight.operationId,
+				name: 'started',
+			});
+			for (const tab of [a, b]) {
+				const request = tab.events.find((e) => e.type === 'replica.request');
+				if (request?.type !== 'replica.request') throw new Error('missing request');
+				expect(request.correlationId).toBeTruthy();
+				expect(worker.events).toContainEqual(
+					expect.objectContaining({
+						type: 'owner.request',
+						clientId: dataClientId(owner, tab.port),
+						correlationId: request.correlationId,
+						operationId: flight.operationId,
+					}),
+				);
+			}
+		} finally {
+			held.release();
+		}
+		await Promise.all([load, joined]);
+		await vi.waitFor(() => expect(passive.getSnapshot().value).toEqual(server.rows));
+		expect(server.log).toEqual(['list']);
+		const deliveries = worker.events.filter(
+			(e) => e.type === 'owner.delivery' && (e.kind === 'reply' || e.kind === 'value'),
+		);
+		expect(deliveries).toHaveLength(3);
+		const ids = new Set<string>();
+		for (const tab of [a, b, peer]) {
+			const delivery = deliveries.find(
+				(e) => e.type === 'owner.delivery' && e.clientId === dataClientId(owner, tab.port),
+			);
+			if (delivery?.type !== 'owner.delivery') throw new Error('missing delivery');
+			const { deliveryId, operationId } = delivery;
+			expect(deliveryId).toBeTruthy();
+			const request = (tab === peer ? a : tab).events.find((e) => e.type === 'replica.request');
+			if (request?.type !== 'replica.request') throw new Error('missing request');
+			expect(delivery.correlationId).toBe(request.correlationId);
+			if (tab === a)
+				expect(worker.events.find((e) => e.type === 'owner.dispatch')).toMatchObject({
+					correlationId: request.correlationId,
+				});
+			if (tab !== peer)
+				expect(
+					tab.events.find((e) => e.type === 'replica.receive' && e.kind === 'preview'),
+				).toMatchObject({ correlationId: request.correlationId });
+			ids.add(deliveryId!);
+			expect(delivery.originClientId).toBe(dataClientId(owner, a.port));
+			expect(tab.events).toContainEqual(
+				expect.objectContaining({ type: 'replica.receive', deliveryId, operationId }),
+			);
+			const applied = tab.events.find((e) => e.type === 'apply');
+			if (applied?.type !== 'apply') throw new Error('missing application');
+			expect(applied).toMatchObject({
+				deliveryId,
+				operationId,
+				value: server.rows,
+				source: tab === peer ? 'peer' : 'load',
+			});
+			expect(tab.view.snapshot()).toMatchObject({ entries: [{ revision: applied.revision }] });
+		}
+		expect(ids.size).toBe(3);
+	});
+
+	it('associates a host frame with owner arrival, replica receipt and the invalidated read', async () => {
+		const server = createServer();
+		const ended = Promise.withResolvers<void>();
+		close.push(ended.resolve);
+		const frame: FeedFrame = { event: 'todo', cursor: 'c' };
+		const owner = createDataOwner({
+			transport: server.transport,
+			listen: async function* (_, signal) {
+				dataInspectionContext(signal)?.report('received', undefined, frame);
+				yield frame;
+				await ended.promise;
+			},
+		});
+		const worker = record(owner),
+			tab = connect(owner);
+		await tab.store.prefetch(todos, undefined);
+		close.push(listen(tab.store, changes).subscribe(() => {}));
+		await vi.waitFor(() => expect(tab.events.some((e) => e.type === 'invalidated')).toBe(true));
+		const arrival = worker.events.find((e) => e.type === 'owner.frame');
+		if (arrival?.type !== 'owner.frame') throw new Error('missing frame');
+		const { frameId, feedId } = arrival;
+		expect(frameId).toBeTruthy();
+		expect(feedId).toBeTruthy();
+		expect(worker.events).toContainEqual(
+			expect.objectContaining({ type: 'host', feedId, frameId }),
+		);
+		expect(worker.view.snapshot()).toMatchObject({
+			feeds: [
+				{
+					feedId,
+					name: 'updates',
+					cursor: 'c',
+					members: [{ clientId: dataClientId(owner, tab.port) }],
+				},
+			],
+		});
+		for (const type of ['replica.receive', 'feed', 'invalidated'])
+			expect(tab.events).toContainEqual(expect.objectContaining({ type, feedId, frameId }));
+		expect(tab.events.find((e) => e.type === 'invalidated')).toMatchObject({
+			cause: 'feed',
+			name: todos.name,
+		});
+		expect(tab.store.read(todos).getSnapshot().stale).toBe(true);
+	});
+
+	it('records cancellation without claiming a delivery or application', async () => {
+		const ready = Promise.withResolvers<void>();
+		const owner = createDataOwner({
+			transport: (_, signal) =>
+				new Promise((_, reject) => {
+					signal.addEventListener('abort', () => reject(signal.reason));
+					ready.resolve();
+				}),
+		});
+		const worker = record(owner),
+			tab = connect(owner);
+		const stop = tab.store.read({ ...todos, cancel: true }).subscribe(() => {});
+		await ready.promise;
+		stop();
+		await vi.waitFor(() =>
+			expect(worker.events.some((e) => e.type === 'owner.flight' && e.action === 'aborted')).toBe(
+				true,
+			),
+		);
+		expect(tab.events.some((e) => e.type === 'replica.cancel')).toBe(true);
+		expect(tab.events.some((e) => e.type === 'apply')).toBe(false);
+		expect(worker.view.snapshot()).toMatchObject({ flights: [] });
+		expect(worker.events.some((e) => e.type === 'owner.delivery' && e.kind === 'reply')).toBe(
+			false,
+		);
+	});
+
+	it('keeps host evidence out of name-only telemetry and reports uncopyable events as gaps', async () => {
+		const server = createServer();
+		const names: unknown[] = [];
+		close.push(observeData((e) => names.push(e)));
+		const store = createDataStore({
+			transport: (request, signal) => {
+				const context = dataInspectionContext(signal);
+				context?.report('custom', () => {});
+				return server.transport(request, signal);
+			},
+		});
+		close.push(() => store.dispose());
+		const { events } = record(store);
+		await store.prefetch(todos, undefined);
+		expect(events.map((e) => e.type)).toContain('gap');
+		expect(names).toEqual(['seed_absent', 'load_started', 'read_dispatched']);
+		expect(store.read(todos).getSnapshot().value).toEqual(server.rows);
+	});
+
+	it('links write settlement to peer confirmation and stops on disposal', async () => {
+		const server = createServer();
+		const owner = createDataOwner({ transport: server.transport });
+		const worker = record(owner),
+			a = connect(owner),
+			b = connect(owner);
+		await b.store.prefetch(todos, undefined);
+		await a.store.write(setDone, { id: 'a', done: true });
+		await vi.waitFor(() =>
+			expect(b.events.some((e) => e.type === 'replica.write' && e.status === 'confirmed')).toBe(
+				true,
+			),
+		);
+		const write = a.events.find((e) => e.type === 'write');
+		if (write?.type !== 'write') throw new Error('missing write');
+		expect(write.writeId).toBeTruthy();
+		expect(worker.events).toContainEqual(
+			expect.objectContaining({ type: 'owner.dispatch', writeId: write.writeId }),
+		);
+		expect(a.events).toContainEqual(
+			expect.objectContaining({ type: 'settle', writeId: write.writeId, confirmed: true }),
+		);
+		expect(b.events).toContainEqual(
+			expect.objectContaining({
+				type: 'replica.write',
+				writeId: write.writeId,
+				status: 'confirmed',
+			}),
+		);
+		await b.store.dispose();
+		await vi.waitFor(() => expect(dataClientId(owner, b.port)).toBeUndefined());
+		expect(b.events.some((e) => e.type === 'dispose')).toBe(true);
+	});
+});

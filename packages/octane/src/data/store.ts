@@ -1657,6 +1657,8 @@ export function createStore(
 			entry.snapshot = next;
 			notify.push(entry);
 		}
+		if (process.env.NODE_ENV !== 'production' && notify.length && !retired && !fenced)
+			trace.committed(store, notify);
 		for (const entry of notify) for (const reader of [...entry.subscribers]) reader();
 	}
 
@@ -3115,6 +3117,14 @@ export function createStore(
 	function send(write: Write<any, any>, input: unknown, raw: unknown): Promise<any> {
 		const id = crypto.randomUUID();
 		const operation = operationFor(id, write, input, raw, 'pending');
+		if (process.env.NODE_ENV !== 'production')
+			inspection(store)?.emit({
+				type: 'write',
+				name: write.name,
+				input: raw,
+				writeId: id,
+				attemptId: id,
+			});
 		const { effect } = write;
 		operations.push(operation);
 		touchEdit(operation);
@@ -3289,8 +3299,6 @@ export function createStore(
 		prefetch,
 		write(write, input) {
 			assertLive();
-			if (process.env.NODE_ENV !== 'production')
-				inspection(store)?.emit({ type: 'write', name: write.name, input });
 			let parsed: unknown;
 			try {
 				parsed = parse(write.input, input);
@@ -3301,10 +3309,23 @@ export function createStore(
 			}
 			// A synchronous validator keeps the optimistic edit in the caller's task.
 			return parsed instanceof Promise
-				? parsed.then((value) => {
-						assertLive();
-						return send(write, value, input);
-					})
+				? parsed.then(
+						(value) => {
+							assertLive();
+							return send(write, value, input);
+						},
+						process.env.NODE_ENV !== 'production' && inspection(store)
+							? (error) => {
+									inspection(store)?.emit({
+										type: 'validation',
+										kind: 'write',
+										name: write.name,
+										error,
+									});
+									throw error;
+								}
+							: undefined,
+					)
 				: send(write, parsed, input);
 		},
 		form(write, key = '') {
@@ -3678,6 +3699,7 @@ export function createStore(
 							// A seed may not have been read yet. Evaluating a view here would mutate
 							// its indices and could even schedule a reload. Show its unprojected base.
 							projected: !!entry.snapshot || !entry.hasBase,
+							snapshotId: entry.snapshot ? s.id(entry.snapshot) : undefined,
 							snapshot:
 								entry.snapshot ??
 								(entry.hasBase
