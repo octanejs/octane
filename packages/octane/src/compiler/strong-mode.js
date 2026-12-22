@@ -5339,7 +5339,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function visitEach(value, call, receiver, phase, enclosing) {
 		const choices = value?.kind === 'callback-choice' ? value.values : [value];
 		const callbacks = enclosing && new Set();
-		if (callbacks && value?.complete === false) callbacks.add(null);
+		// A nullable or unknown alternative cannot guarantee a release.
+		if (
+			callbacks &&
+			value?.kind === 'callback-choice' &&
+			(!value.complete || value.value !== TRUTHY_VALUE)
+		)
+			callbacks.add(null);
 		for (const choice of choices) {
 			const fn =
 				choice?.kind === 'callback' && !choice.node.async && !choice.node.generator

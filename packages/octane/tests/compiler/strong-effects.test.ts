@@ -2983,18 +2983,21 @@ export function useTicker(tick, enabled, other) {
 		},
 	);
 
-	it('combines releases inside and after a synchronous callback choice in forEach', () => {
-		const source =
-			`import { flushSync } from 'octane';` +
-			loopTicker(
-				`props.items.forEach(() => { ${start}
-			 flushSync(enabled ? () => { ${stop} } : () => {});
+	it.each(['() => {}', 'null', 'undefined'])(
+		'combines releases inside and after a synchronous callback choice in forEach: %s',
+		(fallback) => {
+			const source =
+				`import { flushSync } from 'octane';` +
+				loopTicker(
+					`props.items.forEach(() => { ${start}
+			 flushSync(enabled ? () => { ${stop} } : ${fallback});
 			 if (!enabled) ${stop} });`,
-				`return () => { ${stop} };`,
-			);
-		accepts(source);
-		rejects(source.replace('!enabled', 'enabled'), LEAK);
-	});
+					`return () => { ${stop} };`,
+				);
+			accepts(source);
+			rejects(source.replace('!enabled', 'enabled'), LEAK);
+		},
+	);
 
 	it('checks forEach writes inside the effect callback that acquired the handle', () => {
 		const source =
