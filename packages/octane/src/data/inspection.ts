@@ -151,10 +151,20 @@ export function registerFeed(store: DataStore, signal: AbortSignal, feed: object
 
 // Resolve a granted signal against the original operation. A later session
 // can rediscover a still-active feed without keeping its old session alive.
-const grantedSignals = /* @__PURE__ */ new WeakMap<AbortSignal, WeakRef<AbortSignal>>();
-export function forwardInspection(from: AbortSignal, to: AbortSignal): void {
+const grantedSignals = /* @__PURE__ */ new WeakMap<
+	AbortSignal,
+	{
+		original: WeakRef<AbortSignal>;
+		lifetime: WeakRef<AbortController>;
+	}
+>();
+export function forwardInspection(
+	from: AbortSignal,
+	to: AbortSignal,
+	lifetime: AbortController,
+): void {
 	// A later session can rediscover active reads and feeds on the original signal.
-	grantedSignals.set(to, new WeakRef(from));
+	grantedSignals.set(to, { original: new WeakRef(from), lifetime: new WeakRef(lifetime) });
 	// An owner write can outlive that signal. Store its IDs on the actual
 	// transport signal as well, without keeping the original alive.
 	const session = contexts.get(from)?.deref();
@@ -472,7 +482,9 @@ export interface DataInspectionContext extends DataLinks {
 /** @internal Attach host-specific evidence to the actual transport or feed call. */
 export function dataInspectionContext(signal: AbortSignal): DataInspectionContext | undefined {
 	if (process.env.NODE_ENV !== 'production') {
-		signal = grantedSignals.get(signal)?.deref() ?? signal;
+		const grant = grantedSignals.get(signal);
+		if (grant && grant.lifetime.deref()?.signal.aborted !== false) return;
+		signal = grant?.original.deref() ?? signal;
 		const local = localFeeds.get(signal);
 		if (local) {
 			if (signal.aborted) return;
@@ -489,6 +501,8 @@ export function dataInspectionContext(signal: AbortSignal): DataInspectionContex
 		return {
 			...links,
 			report(name, detail, frame) {
+				// A retained context must not send evidence across an account switch.
+				if (grant && grant.lifetime.deref()?.signal.aborted !== false) return;
 				const session = ref.deref();
 				if (!session?.listeners.size) return;
 				const frameId = frame ? connection?.deref()?.frame(frame) : undefined;

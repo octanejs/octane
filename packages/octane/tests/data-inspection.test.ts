@@ -516,11 +516,11 @@ describe('development data inspection', () => {
 	it.each(['reply', 'failure'])(
 		'does not expose a retired write %s to a new grant',
 		async (mode) => {
-			const started = Promise.withResolvers<void>();
+			const started = Promise.withResolvers<AbortSignal>();
 			const done = Promise.withResolvers<DataReply>();
 			const owner = createDataOwner({
-				transport: () => {
-					started.resolve();
+				transport: (_, signal) => {
+					started.resolve(signal);
 					return done.promise;
 				},
 				fence: 'explicit',
@@ -538,15 +538,21 @@ describe('development data inspection', () => {
 				},
 				() => store.dispose(),
 			);
+			record(owner);
 			const pending = store.write(setDone, { id: 'a', done: true }).catch(() => undefined);
-			await started.promise;
+			const signal = await started.promise;
+			const original = dataInspectionContext(signal);
+			expect(original?.writeId).toBeTruthy();
 			await owner.activate('second');
 			const { events } = record(owner);
+			original?.report('delayed', 'private');
+			dataInspectionContext(signal)?.report('renewed', 'private');
 			if (mode === 'reply') done.resolve({ ok: true, value: 'private' });
 			else done.reject(new Error('private'));
 			await pending;
 			await new Promise((resolve) => setTimeout(resolve, 0));
-			expect(events.filter((e) => e.type === 'owner.settled')).toEqual([]);
+			expect(events.filter((e) => e.type === 'owner.settled' || e.type === 'host')).toEqual([]);
+			expect(dataInspectionContext(signal)).toBeUndefined();
 		},
 	);
 
@@ -785,6 +791,33 @@ describe('development data inspection', () => {
 		const { events } = record(store);
 		await store.prefetch(todos, undefined);
 		expect(events.find((e) => e.type === 'host')).toMatchObject({ name: 'position' });
+	});
+
+	it('marks a shared join as late when observation missed dispatch', async () => {
+		const held = holdOneReply(createServer().transport);
+		held.hold();
+		const owner = createDataOwner({ transport: held.transport });
+		const a = connect(owner),
+			b = connect(owner);
+		const first = a.store.prefetch(todos, undefined);
+		await held.answered;
+		const { events, view } = record(owner);
+		const initial = view.initial;
+		if (initial.kind !== 'owner') throw new Error('missing owner');
+		const second = b.store.prefetch(todos, undefined);
+		try {
+			await vi.waitFor(() =>
+				expect(events.some((e) => e.type === 'owner.flight' && e.action === 'joined')).toBe(true),
+			);
+		} finally {
+			held.release();
+		}
+		await Promise.all([first, second]);
+		expect(events.find((e) => e.type === 'owner.flight' && e.action === 'joined')).toMatchObject({
+			late: true,
+			replay: false,
+			operationId: initial.flights[0]!.operationId,
+		});
 	});
 
 	it('links late join, one dispatch and distinct deliveries with actual application in three replicas', async () => {
