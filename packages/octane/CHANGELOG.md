@@ -1,5 +1,11 @@
 # octane
 
+## 0.44.1
+
+### Patch Changes
+
+- 966997e: Valdi writers using `template-children` now defer a lone child expression until its component renders it. Inline render props and JSX helpers remain callable.
+
 ## 0.44.0
 
 ### Minor Changes
