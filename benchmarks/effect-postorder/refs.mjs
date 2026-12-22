@@ -49,10 +49,16 @@ function instantiate(source) {
 		function nodeProto(node) { return node; }
 		function blockSubtreeDisposed(block) { return block?.disposed === true; }
 		function findHiddenActivity() { return null; }
+		// The drain commits through commitRef, or attachRef before commitRef existed.
+		function commitRef(ref, el) { log.push(ref); }
 		function attachRef(ref, el) { log.push(ref); }
 		function findTryHandler() { return null; }
-		function reportCaughtError() { throw new Error('unexpected caught ref error'); }
-		function reportUncaughtError() { throw new Error('unexpected uncaught ref error'); }
+		function reportCaughtError(block, cause) {
+			throw new Error('unexpected caught ref error', { cause });
+		}
+		function reportUncaughtError(block, cause) {
+			throw new Error('unexpected uncaught ref error', { cause });
+		}
 		${code}
 		return { counts, log, enqueue(entries) { refAttachQueue.push(...entries); }, drain: ${refName} };
 	`)();
