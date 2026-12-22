@@ -1201,6 +1201,120 @@ describe('development data inspection', () => {
 		expect(signals.map((signal) => signal.aborted)).toEqual([true]);
 	});
 
+	it('retains a refresh started while observing the fallback to a feed value', async () => {
+		const validating = Promise.withResolvers<void>();
+		const validated = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		const stop = Promise.withResolvers<void>();
+		const slow = feed({
+			name: 'fallback',
+			event: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					async validate() {
+						validating.resolve();
+						await validated.promise;
+						return { value: 'todo' };
+					},
+				},
+			},
+			changes: () => ({ read: todos, input: undefined, value: [] }),
+			covers: ['todo'],
+		});
+		const failed = Promise.withResolvers<DataReply>();
+		const calls: AbortSignal[] = [];
+		const store = createDataStore({
+			transport: (_, signal) => {
+				calls.push(signal);
+				return calls.length === 1
+					? failed.promise
+					: new Promise((_, reject) =>
+							signal.addEventListener('abort', () => reject(signal.reason)),
+						);
+			},
+			listen: async function* () {
+				yield { event: 'todo' };
+				finish.resolve();
+				await stop.promise;
+			},
+		});
+		close.push(() => store.dispose(), stop.resolve, validated.resolve);
+		const handle = store.read(todos);
+		close.push(
+			inspectData(store, (e) => {
+				if (e.type === 'apply' && e.source === 'feed') void handle.refresh();
+			})!.unsubscribe,
+		);
+		close.push(listen(store, slow).subscribe(() => {}));
+		await validating.promise;
+		const first = handle.refresh();
+		validated.resolve();
+		await finish.promise;
+		failed.reject(new Error('offline'));
+		await vi.waitFor(() => expect(calls).toHaveLength(2));
+		await store.dispose();
+		expect(calls[1]!.aborted).toBe(true);
+		await first;
+	});
+
+	it('identifies the original concurrent load before a restore observer replaces it', async () => {
+		const contract = { ...todos, restore: 'concurrent' as const, persist: true };
+		const store = createDataStore({
+			transport: createServer().transport,
+			persist: {
+				storage: memoryStorage(),
+				partition: 'test',
+				key: 'a session secret of at least sixteen bytes',
+			},
+		});
+		close.push(() => store.dispose());
+		const { events } = record(store);
+		close.push(
+			inspectData(store, (e) => {
+				if (e.type === 'restore' && e.status === 'started') void store.read(contract).refresh();
+			})!.unsubscribe,
+		);
+		await store.prefetch(contract, undefined);
+		const loads = events.flatMap((e) => (e.type === 'load' ? [e.attemptId] : []));
+		expect(loads).toHaveLength(2);
+		expect(loads[0]).toBeTruthy();
+		expect(loads[1]).not.toBe(loads[0]);
+		expect(events.find((e) => e.type === 'cancel')).toMatchObject({ attemptId: loads[0] });
+	});
+
+	it('preserves the owner frame ID when inspection starts between delivery and consumption', async () => {
+		const stop = Promise.withResolvers<void>();
+		const owner = createDataOwner({
+			transport: createServer().transport,
+			listen: async function* () {
+				yield { event: 'todo' };
+				await stop.promise;
+			},
+		});
+		close.push(stop.resolve);
+		const store = synchronousReplica(owner, [todos, changes]);
+		await store.prefetch(todos, undefined);
+		let next: ReturnType<typeof record> | undefined;
+		let deliveryId: string | undefined;
+		let frameId: string | undefined;
+		close.push(
+			inspectData(owner, (event) => {
+				if (event.type !== 'owner.delivery' || event.kind !== 'frame') return;
+				({ deliveryId, frameId } = event);
+				next = record(store);
+			})!.unsubscribe,
+		);
+		close.push(listen(store, changes).subscribe(() => {}));
+		await vi.waitFor(() => expect(next?.events.some((e) => e.type === 'invalidated')).toBe(true));
+		expect(deliveryId).toBeTruthy();
+		expect(frameId).toBeTruthy();
+		expect(next?.events.find((e) => e.type === 'invalidated')).toMatchObject({
+			deliveryId,
+			frameId,
+		});
+	});
+
 	it('follows a refresh replaced during cancellation', async () => {
 		const store = createDataStore({ transport: createServer().transport });
 		close.push(() => store.dispose());

@@ -2404,8 +2404,10 @@ export function createStore(
 						undefined,
 						requestedAt,
 					);
-					if (process.env.NODE_ENV !== 'production')
+					if (process.env.NODE_ENV !== 'production') {
 						trace.apply(store, entry, 'load', abort.signal);
+						if (!current()) return;
+					}
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
 					if (refresh && kept) {
@@ -2476,7 +2478,10 @@ export function createStore(
 						);
 						entry.stale = true;
 						entry.error = error;
-						if (process.env.NODE_ENV !== 'production') trace.apply(store, entry, 'feed', fallback);
+						if (process.env.NODE_ENV !== 'production') {
+							trace.apply(store, entry, 'feed', fallback);
+							if (!current()) return;
+						}
 						save(entry);
 					}
 				}
@@ -2493,9 +2498,9 @@ export function createStore(
 		fly(entry, done);
 		// A synchronous observer can join or replace the load. Install its
 		// promise first so we never overwrite that replacement on return.
+		if (process.env.NODE_ENV !== 'production') trace.activity(store, 'load', entry);
 		if (starting) restoreStarted(entry);
 		if (reportData) reportData('load_started');
-		if (process.env.NODE_ENV !== 'production') trace.activity(store, 'load', entry);
 		// A prefetch must pin the replacement a load observer just installed.
 		const active = entry.inflight ?? done;
 		touch(entry);
@@ -2618,13 +2623,15 @@ export function createStore(
 			touch(entry);
 			idle(entry);
 		}
-		if (process.env.NODE_ENV !== 'production' && abort) trace.cancel(store, entry, abort.signal);
-		abort?.abort();
-		if (next) {
-			// Cancellation can synchronously replace the refresh again.
-			next = entry.inflight ?? next;
-			previous?.replace(next);
+		if (process.env.NODE_ENV !== 'production' && abort) {
+			// Keep the refresh's wait chain if a subscriber already published
+			// during load. Only follow work replaced by the cancellation callback.
+			const joined = entry.inflight;
+			trace.cancel(store, entry, abort.signal);
+			if (next && entry.abort && entry.inflight && entry.inflight !== joined) next = entry.inflight;
 		}
+		if (next) previous?.replace(next);
+		abort?.abort();
 		return next;
 	}
 

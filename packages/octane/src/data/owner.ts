@@ -4047,7 +4047,10 @@ function received(
 	asked: ReadonlyMap<number, unknown>,
 ) {
 	const s = inspection(store);
-	if (!s || message.t === 'live' || message.t === 'retired' || message.t === 'refused') return;
+	// A listener may attach while a delivered frame waits in the replica's
+	// queue. Carry only the IDs already supplied by the inspected owner.
+	if (!s) return message.t === 'frame' ? message.inspection : undefined;
+	if (message.t === 'live' || message.t === 'retired' || message.t === 'refused') return;
 	const requestId = 'id' in message ? message.id : undefined;
 	const call =
 		message.t === 'reply' || message.t === 'preview' || message.t === 'failed'
