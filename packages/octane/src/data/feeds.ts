@@ -115,17 +115,23 @@ function observe(
 	error?: unknown,
 	signal?: AbortSignal,
 ): DataLinks | undefined {
-	const reported = status === 'frame' && signal && frame ? arrivingFrame(signal, frame) : undefined;
+	let reported: string | undefined;
+	let delivery: DataLinks | undefined;
+	if (status === 'frame' && signal && frame) {
+		reported = arrivingFrame(signal, frame);
+		delivery = frameDeliveries.get(signal);
+		frameDeliveries.delete(signal);
+	}
 	const s = inspection(store);
-	if (!s) return;
+	// Already observed IDs still belong to this arrival if a new listener
+	// attaches during validation. Do not create IDs for unobserved work.
+	if (!s) return delivery ?? (reported ? { frameId: reported } : undefined);
 	const feedId = s.id(observers);
 	if (status === 'connect' && signal) {
 		if (s.links(signal).feedId) status = 'reconnect';
 		s.link(signal, { feedId }, true);
 	}
 	if (status === 'frame' && frame && signal) {
-		const delivery = frameDeliveries.get(signal);
-		frameDeliveries.delete(signal);
 		// Each feed validates one arrival at a time, independently of other feeds.
 		s.link(
 			observers,

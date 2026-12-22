@@ -1054,6 +1054,153 @@ describe('development data inspection', () => {
 		expect(transport).not.toHaveBeenCalled();
 	});
 
+	it('retires a local replica before announcing revocation', async () => {
+		const open = vi.fn(async function* () {
+			yield {};
+		});
+		const owner = createDataOwner({
+			transport: createServer().transport,
+			listen: open,
+			fence: true,
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		const first = createReplica(null, {
+			contracts: [todos, changes],
+			account: 'first',
+			fallbackOwner: () => owner,
+		});
+		close.push(() => first.dispose());
+		await first.prefetch(todos, undefined);
+		let retired: boolean | undefined;
+		close.push(
+			inspectData(first, (e) => {
+				if (e.type === 'replica.connection' && e.reason === 'revoked') {
+					retired = first.retired;
+					close.push(listen(first, changes).subscribe(() => {}));
+				}
+			})!.unsubscribe,
+		);
+		const second = synchronousReplica(owner, [todos, changes], 'second');
+		await second.prefetch(todos, undefined);
+		expect(open).not.toHaveBeenCalled();
+		expect(retired).toBe(true);
+	});
+
+	it('does not send a position probe when observation retires its store', async () => {
+		const transport = vi.fn(createServer().transport);
+		const store = createDataStore({ transport, feeds: [changes] });
+		close.push(
+			inspectData(store, (e) => {
+				if (e.type === 'dispatch' && e.kind === 'position') void store.dispose();
+			})!.unsubscribe,
+		);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(store.retired).toBe(true);
+		expect(transport).not.toHaveBeenCalled();
+	});
+
+	it('classifies a write stopped by disposal before posting as unsent', async () => {
+		const transport = vi.fn(createServer().transport);
+		const owner = createDataOwner({ transport });
+		const store = synchronousReplica(owner, [setDone]);
+		close.push(
+			inspectData(store, (e) => {
+				if (e.type === 'replica.request') void store.dispose();
+			})!.unsubscribe,
+		);
+		await expect(store.write(setDone, { id: 'a', done: true })).rejects.toMatchObject({
+			operationId: undefined,
+		});
+		expect(transport).not.toHaveBeenCalled();
+	});
+
+	it('joins a replacement started synchronously by a load observer', async () => {
+		const ready = Promise.withResolvers<void>();
+		const done = Promise.withResolvers<DataReply>();
+		const store = createDataStore({
+			transport: () => {
+				ready.resolve();
+				return done.promise;
+			},
+		});
+		close.push(() => store.dispose());
+		const handle = store.read(todos);
+		let replacement: Promise<void> | undefined;
+		let refreshed = false;
+		close.push(
+			inspectData(store, (e) => {
+				if (e.type === 'load' && !refreshed) {
+					refreshed = true;
+					replacement = handle.refresh();
+				}
+			})!.unsubscribe,
+		);
+		const first = store.prefetch(todos, undefined);
+		await ready.promise;
+		const joined = store.prefetch(todos, undefined);
+		expect(joined).toBe(replacement);
+		done.resolve({ ok: true, value: [] });
+		await Promise.all([first, replacement, joined]);
+	});
+
+	it.each([false, true])(
+		'retains a host frame when inspection resumes only after arrival (replica: %s)',
+		async (replica) => {
+			const start = Promise.withResolvers<void>();
+			const validate = Promise.withResolvers<void>();
+			const end = Promise.withResolvers<void>();
+			const delayed = feed({
+				name: 'delayed',
+				event: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						async validate(value: unknown) {
+							start.resolve();
+							await validate.promise;
+							return { value: String(value) };
+						},
+					},
+				},
+				changes: (tag) => ({ invalidates: [tag] }),
+				covers: ['todo'],
+			});
+			const frame: FeedFrame = { event: 'todo' };
+			let first!: ReturnType<typeof record>;
+			const options = {
+				transport: createServer().transport,
+				listen: async function* (_: unknown, signal: AbortSignal) {
+					dataInspectionContext(signal)?.report('reported', undefined, frame);
+					first.view.unsubscribe();
+					yield frame;
+					await end.promise;
+				},
+			};
+			const owner = replica
+				? createDataOwner({ ...options, contracts: [todos, delayed] })
+				: undefined;
+			const store = owner ? synchronousReplica(owner, [todos, delayed]) : createDataStore(options);
+			if (!owner) close.push(() => store.dispose());
+			close.push(end.resolve, validate.resolve);
+			first = record(owner ?? store);
+			await store.prefetch(todos, undefined);
+			close.push(listen(store, delayed).subscribe(() => {}));
+			await start.promise;
+			const arrival = first.events.find((e) => e.type === 'host');
+			if (arrival?.type !== 'host' || !arrival.frameId) throw new Error('missing arrival');
+			const next = record(owner ?? store);
+			validate.resolve();
+			await vi.waitFor(() =>
+				expect(next.events).toContainEqual(
+					expect.objectContaining({
+						type: owner ? 'owner.delivery' : 'invalidated',
+						frameId: arrival.frameId,
+					}),
+				),
+			);
+		},
+	);
+
 	it('revokes the local grant before reporting retirement to a tool', async () => {
 		const server = createServer();
 		const open = vi.fn(async function* () {
