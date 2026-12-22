@@ -9,6 +9,7 @@ import {
 	listen,
 	memoryStorage,
 	pages,
+	read,
 	receive,
 	view,
 	write,
@@ -796,32 +797,49 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
-	it('does not save a streamed author through a live inbox with an empty join', async () => {
-		const persist = {
-			storage: memoryStorage(),
-			partition: 'ada',
-			key: 'a session secret of at least sixteen bytes',
-		};
-		const server = chatServer();
-		const rendering = createDataStore({ transport: server.transport });
-		const transient = { ...people, persist: false, keep: Infinity };
-		let client = createDataStore({ transport: server.transport, persist });
-		try {
-			await rendering.prefetch(transient, undefined);
-			client.seedReceiver([client.read(transient)])(
-				rendering.dehydrateReads([rendering.read(transient)]),
-			);
-			server.users.delete('u0');
-			await client.prefetch(inbox, undefined);
-			await client.dispose();
-			client = createDataStore({ transport: server.transport, persist });
-			await client.prefetch({ ...inbox, fresh: Infinity }, undefined);
-			expect(authors(client.read(inbox))).toEqual([undefined, 'Brook', undefined]);
-		} finally {
-			await client.retire();
-			await rendering.retire();
-		}
-	});
+	it.each(['initial', 'edited'])(
+		'does not save a streamed author through an empty join (%s)',
+		async (state) => {
+			const persist = {
+				storage: memoryStorage(),
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+			};
+			const server = chatServer();
+			const rendering = createDataStore({ transport: server.transport });
+			const transient = { ...people, persist: false, keep: Infinity };
+			let client = createDataStore({ transport: server.transport, persist });
+			try {
+				await rendering.prefetch(transient, undefined);
+				client.seedReceiver([client.read(transient)])(
+					rendering.dehydrateReads([rendering.read(transient)]),
+				);
+				if (state === 'edited') {
+					const list = read({
+						name: 'users.list',
+						output: schema<UserRow[]>(Array.isArray),
+						entities: (users) => User.from(users),
+						persist: false,
+					});
+					await rendering.publish(list, undefined, [...server.users.values()]);
+					client.seedReceiver([client.read(list)])(
+						rendering.dehydrateReads([rendering.read(list)]),
+					);
+					receive(client, [{ put: User, value: { id: 'u1', name: 'Updated' } }]);
+					expect(client.read(list).getSnapshot().value?.[1]?.name).toBe('Updated');
+				}
+				server.users.delete('u0');
+				await client.prefetch(inbox, undefined);
+				await client.dispose();
+				client = createDataStore({ transport: server.transport, persist });
+				await client.prefetch({ ...inbox, fresh: Infinity }, undefined);
+				expect(authors(client.read(inbox))).toEqual([undefined, 'Brook', undefined]);
+			} finally {
+				await client.retire();
+				await rendering.retire();
+			}
+		},
+	);
 
 	it('saves a change to a related record with the view, for the next session', async () => {
 		const storage = memoryStorage();

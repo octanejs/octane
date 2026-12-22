@@ -2003,6 +2003,11 @@ export function createStore(
 			const retained = entry.retained;
 			entry.retained = null;
 			for (const { entity, source } of selected) {
+				// A partial feed edit can later put unchanged list items into the shared table.
+				if (order === hasBase) {
+					if (Array.isArray(source)) for (const item of source) rememberStreamed(item);
+					else rememberStreamed(source);
+				}
 				const table = records.get(entity.name);
 				if (table === undefined) continue;
 				let shared = false;
