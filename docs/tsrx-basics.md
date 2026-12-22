@@ -295,6 +295,13 @@ Octane compares snapshots with `Object.is` by default. For measurements that
 return a new object, supply `equal` to compare their contents and avoid
 repeated updates.
 
+Measurements in the same root must also converge together. For example,
+showing a scrollbar can narrow a list enough to hide its previews. If the
+shorter list then hides the scrollbar, the previews return and the cycle
+repeats. Reserve space for the scrollbar in both layouts to break the cycle.
+With commit timing, Octane counts corrective batches toward the root's
+nested-update limit even when different components take turns changing.
+
 Keep the measurement synchronous and free of writes and resource setup. A
 DOM write there makes every later measurement lay out again, and Strong mode
 rejects it. For

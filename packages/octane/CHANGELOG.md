@@ -1,5 +1,23 @@
 # octane
 
+## 0.43.1
+
+### Patch Changes
+
+- 69fb721: Preserve authored names such as `_m1` and `_b` in compiled host bindings and event handlers. A name collision could expose a ref callback or prevent ref replacement.
+- ff6a7b3: Preserve completed binding updates in eligible memoized list rows when a sibling stages a separate style write during an interrupted DOM transition.
+- 500c782: Bound commit-timed layout snapshot feedback across components in the same root. A snapshot-only loop now reports the depth error inside `flushSync`, with a layout hint in development.
+- 1f31618: Support opaque tokens from package-owned bindings in native DOM JSX refs, including nested ref arrays. Forward the host's JSX ref type to preserve a token without exposing an element or callback. Ordinary imperative refs are unchanged.
+- 53b09e6: Keep a later feed update when two streams update the same read during a refresh and the earlier event finishes validation last.
+- d3e7f1c: Reuse completed style and binding updates from eligible memoized rows when an urgent edit restarts a DOM list transition.
+- fe6c2fb: Report unhandled layout snapshot depth errors to the browser after removing the failed tree. `flushSync` returns normally, and error boundaries and root callbacks retain precedence.
+- 3323634: Keep the latest shared records in lists and detail reads after the view that loaded them leaves the cache.
+- 2f9e3b7: Keep the later of two queued feed updates when a list refresh fails after a shared view expires.
+- ec4ce81: Reuse completed binding updates from eligible memoized list rows when an urgent edit in their parent restarts a DOM transition.
+- 6e16314: Strong mode reports an effect resource leak when a later loop iteration can replace a live handle before releasing the previous resource.
+- ed0f4cb: Reject access to private renderer inputs in Strong components. Use a single props parameter, including object rest, instead of extra or rest parameters, implicit `arguments`, or the component receiver.
+- 4a25d0b: Strong mode keeps checking effect cleanup when a switch case acquires a resource and continues an enclosing loop.
+
 ## 0.43.0
 
 ### Minor Changes

@@ -12,6 +12,6 @@
     }
   ],
   "dependencies": [
-    "@octanejs/aria@0.0.92"
+    "@octanejs/aria@0.0.93"
   ]
 }

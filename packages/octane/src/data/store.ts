@@ -254,6 +254,8 @@ export interface DataStoreOptions {
 	readonly feeds?: ReadonlyArray<Feed<void, any>> | undefined;
 }
 
+type NewerCopy = (entry: Entry, key?: string) => boolean;
+
 /**
  * @internal What `listen` and `receive` in feeds.ts need of a store. Only they
  * read it, so an app that uses no feed ships none of their code.
@@ -283,6 +285,7 @@ export interface StoreInternals {
 	readonly inflight: ReadonlySet<Entry>;
 	/** The reads, other than views, whose confirmed value selects the record `id`. */
 	holding(entity: Entity<any>, id: string): Entry[];
+	selectionKeys(selected: EntitySelection[]): string[];
 	/** Whether a view holds the record `id`, or would show `value` or move its rows for it. */
 	viewed(entity: Entity<any>, id: string, value?: unknown): boolean;
 	/** Apply a record or removal to the views. False means a newer copy supersedes the edit. */
@@ -291,7 +294,8 @@ export interface StoreInternals {
 		id: string,
 		value: unknown,
 		reload: Set<Entry>,
-		overtaken: (entry: Entry) => boolean,
+		overtaken: NewerCopy,
+		receivedAt: number,
 		frame?: (entry: Entry) => boolean,
 	): boolean;
 	/**
@@ -306,8 +310,9 @@ export interface StoreInternals {
 		reload: Set<Entry>,
 		age?: number,
 		requestedAt?: number,
-		newer?: (entry: Entry) => boolean,
+		newer?: NewerCopy,
 		frame?: (entry: Entry) => boolean,
+		receivedAt?: number,
 	): void;
 	/**
 	 * A read's confirmed value as its load returned it, and when the request that read it started;
@@ -321,7 +326,7 @@ export interface StoreInternals {
 	/** Show a write another tab sent, without sending it. */
 	follow(operation: Operation): void;
 	operation(id: string): Operation | undefined;
-	/** The store sequence now, to date a write another tab has just announced. */
+	/** Reserve a distinct sequence for each incoming feed frame or peer write before validation. */
 	sequence(): number;
 	operationFor(
 		id: string,
@@ -421,6 +426,8 @@ interface StoredRecord {
 	readonly origin: number | Change | ((entry: Entry) => boolean) | undefined;
 	/** Store sequence of the load or write that produced the value. */
 	readonly seq: number;
+	/** Receipt before validation for feed records, otherwise the store sequence. */
+	readonly receivedAt: number;
 	/** The last change a write or a feed made to the record, kept when a load brings a newer copy. */
 	readonly change: Change | undefined;
 }
@@ -508,6 +515,8 @@ export interface Entry {
 	startup: Startup | null;
 	/** The last projection of a read's value, so an unchanged one keeps its identity. */
 	projected: { base: unknown; parts: Map<unknown, unknown>; value: unknown } | null;
+	/** Newer copies still projected by this read after their last view left. */
+	retained: Map<string, StoredRecord> | null;
 	/** For a view with relations, the keys of `joining` it is listed under. */
 	related: readonly string[];
 }
@@ -715,10 +724,17 @@ export function frameTime(): number {
 		: hostDateNow();
 }
 
+interface FeedReceipt {
+	receivedAt: number;
+	through: number | null;
+	ordinal: number | undefined;
+	editOrdinal: number;
+}
+
 interface RefreshOrder {
 	recheck: boolean;
 	/** Receipt of the saved feed value, independent of the attempt that adopts it. */
-	fallbackFrame?: { receivedAt: number; through: number | null } | undefined;
+	fallbackFrame?: FeedReceipt | undefined;
 	/** Protect this reply from frames pulled during its recheck, even after another failure. */
 	failedRecheck?: RefreshOrder;
 	finishedAt?: number;
@@ -740,6 +756,11 @@ function predatesRefresh(
 	);
 }
 
+/** @internal */
+export function recordKey(entity: Entity<any>, id: string): string {
+	return `${entity.name}\n${id}`;
+}
+
 /** @internal Refreshes always ask the owner for a new request. A replacement takes over the wait. */
 export const refreshes = new WeakMap<
 	AbortSignal | Promise<void>,
@@ -751,6 +772,10 @@ export const refreshes = new WeakMap<
 			| {
 					value: unknown;
 					selected: EntitySelection[];
+					keys?: Set<string> | undefined;
+					edited?: Map<string, number>;
+					/** Only a whole replacement supplies an arrival for every row. */
+					receivedAt?: number | undefined;
 					seq: number;
 					newer: (entry: Entry) => boolean;
 			  }
@@ -784,13 +809,14 @@ function waitForRefresh(
 		// A replacement inherits the last successful boundary and any frame
 		// waiting behind it. Only success may discard that frame.
 		const confirmed = previous ? previous.confirmed : entry.refresh;
+		const saved = previous?.order ?? entry.failedRefresh ?? entry.refresh;
 		if (signal)
 			entry.refresh = {
 				start: entry.attempt,
 				finish: 0,
 				id: Infinity,
 				recheck: !!(previous?.order.finish || previous?.order.recheck),
-				fallbackFrame: previous?.order.fallbackFrame ?? entry.failedRefresh?.fallbackFrame,
+				fallbackFrame: saved?.fallbackFrame,
 			};
 		refreshes.set(signal ?? work, {
 			order: entry.refresh!,
@@ -1023,10 +1049,6 @@ export function createStore(
 		return joined;
 	}
 
-	function recordKey(entity: Entity<any>, id: string): string {
-		return `${entity.name}\n${id}`;
-	}
-
 	/** An empty join hides older copies only in this window. Later edits still reach it. */
 	function relatedRecord(entry: Entry, entity: Entity<any>, id: string): unknown {
 		const record = records.get(entity.name)?.get(id);
@@ -1095,14 +1117,14 @@ export function createStore(
 		entity: Entity<any>,
 		id: string,
 		value: unknown,
-		newer: (entry: Entry) => boolean,
+		newer: NewerCopy,
 		held = true,
 	) {
 		// A list can select rows without putting them in the shared table.
 		// Only a view covering the row can establish its absence.
 		if (held) {
 			const key = recordKey(entity, id);
-			for (const entry of selectors(key)) if (newer(entry)) return true;
+			for (const entry of selectors(key)) if (newer(entry, key)) return true;
 			for (const entry of selectors(key, joining)) if (newer(entry)) return true;
 		}
 		for (const entry of viewEntries(entity.name)) {
@@ -1161,6 +1183,7 @@ export function createStore(
 		created = false,
 		write?: Operation,
 		origin?: StoredRecord['origin'],
+		receivedAt = seq,
 	): void {
 		let table = records.get(entity.name);
 		if (!table) records.set(entity.name, (table = new Map()));
@@ -1170,7 +1193,13 @@ export function createStore(
 		const change = source
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
-		table.set(id, { value, seq, change, origin: write ? change : origin });
+		table.set(id, {
+			value,
+			seq,
+			receivedAt: Math.min(receivedAt, seq),
+			change,
+			origin: write ? change : origin,
+		});
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
 		const moved = old !== undefined || created;
@@ -1332,11 +1361,19 @@ export function createStore(
 					if (entity.name === name)
 						for (const row of entry.span!.rows.values() as Iterable<any>)
 							if (row[key] != null) joined.add(String(row[key]));
-		for (const id of table.keys()) {
+		for (const [id, record] of table) {
 			// And while a row an edit has pointed at it is held, which only `joining` knows.
-			let kept = joined.has(id) || joining.has(`${name}\n${id}`);
+			const key = `${name}\n${id}`;
+			let kept = joined.has(id) || joining.has(key);
 			for (const entry of held) if (kept || (kept = entry.span!.rows.has(id))) break;
-			if (!kept) table.delete(id);
+			if (kept) continue;
+			// The record no longer belongs to the shared table. Preserve just the
+			// projections that would otherwise fall back to an older list or detail.
+			for (const entry of selectors(key)) {
+				if (record.seq > (entry.retained?.get(key)?.seq ?? entry.baseSeq))
+					(entry.retained ??= new Map()).set(key, record);
+			}
+			table.delete(id);
 		}
 	}
 
@@ -1472,7 +1509,14 @@ export function createStore(
 			const table = records.get(entity.name);
 			if (table) {
 				for (let index = 0; index < items.length; index++) {
-					const record = table.get(entity.id(items[index]));
+					const id = entity.id(items[index]);
+					let record = table.get(id);
+					if (entry.retained) {
+						const key = recordKey(entity, id);
+						const saved = entry.retained.get(key);
+						if (saved && (!record || saved.seq > record.seq)) record = saved;
+						else if (saved) entry.retained.delete(key);
+					}
 					if (record && record.seq > entry.baseSeq && !sameRow(record.value, items[index])) {
 						if (items === source) items = items.slice();
 						items[index] = record.value;
@@ -1615,6 +1659,7 @@ export function createStore(
 			relist(entry, selectionKeys(selections(entry.read, entry.base)), EMPTY as string[]);
 		point(entry, EMPTY as string[]);
 		entry.base = undefined;
+		entry.retained = null;
 		entry.hasBase = false;
 		entry.names = new Set();
 		entry.snapshot = null;
@@ -1680,8 +1725,9 @@ export function createStore(
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
-		order?: number | ((entry: Entry) => boolean),
+		order?: number | NewerCopy,
 		frame?: (entry: Entry) => boolean,
+		receivedAt?: number,
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
 		const later = reload ?? new Set();
@@ -1707,7 +1753,7 @@ export function createStore(
 				// Keep the row without projecting it over the list's confirmed copy.
 				if (!held && newer) {
 					for (const selector of selectors(key))
-						if (newer(selector)) seq = Math.min(seq, selector.baseSeq);
+						if (newer(selector, key)) seq = Math.min(seq, selector.baseSeq);
 				}
 				putRecord(
 					entity,
@@ -1718,6 +1764,7 @@ export function createStore(
 					false,
 					undefined,
 					typeof order === 'number' ? order : frame,
+					receivedAt,
 				);
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
@@ -1795,12 +1842,30 @@ export function createStore(
 			// nothing else moves. A record no view holds stays out: the views' own loads say
 			// which records they show, and this one may be older than theirs.
 			const standing = new Map<unknown, unknown>();
+			const retained = entry.retained;
+			entry.retained = null;
 			for (const { entity, source } of selected) {
 				const table = records.get(entity.name);
 				if (table === undefined) continue;
 				let shared = false;
 				const items = (Array.isArray(source) ? source : [source]).map((item) => {
-					if (!table.has(entity.id(item))) return item;
+					const id = entity.id(item);
+					// A delayed reply or partial feed may still select an older copy.
+					if (retained) {
+						const key = recordKey(entity, id);
+						const record = retained.get(key);
+						// Queued puts and replacements can apply after the next frame
+						// arrives. Partial edits keep the underlying read's order.
+						if (
+							record &&
+							(receivedAt === undefined ? record.seq : record.receivedAt) > startedSeq
+						) {
+							// A feed can finish validation during this refresh, as in put().
+							if (uncertain(record) && !sameWireValue(record.value, item)) retry = true;
+							(entry.retained ??= new Map()).set(key, record);
+						}
+					}
+					if (!table.has(id)) return item;
 					shared = true;
 					return put(entity, item);
 				});
@@ -2262,6 +2327,11 @@ export function createStore(
 					// A recheck and its replacements already have a confirmed reply.
 					if (!pending.order.recheck && fallback && entry.baseSeq <= fallback.seq) {
 						const { error } = entry;
+						if (fallback.edited && entry.retained)
+							for (const [key, seq] of fallback.edited) {
+								const row = entry.retained.get(key);
+								if (row && row.seq <= seq) entry.retained.delete(key);
+							}
 						adopt(
 							entry,
 							fallback.value,
@@ -2273,6 +2343,7 @@ export function createStore(
 							undefined,
 							fallback.newer,
 							fallback.newer,
+							fallback.receivedAt,
 						);
 						entry.stale = true;
 						entry.error = error;
@@ -2308,7 +2379,9 @@ export function createStore(
 		order.finish = ++sequence;
 		order.finishedAt = frameTime();
 		if (entry.baseSeq !== entry.attempt) return false;
-		order.fallbackFrame = undefined;
+		// A matching reply confirms the frame, but an earlier event may
+		// still be validating on another stream.
+		if (fallback?.seq !== entry.attempt) order.fallbackFrame = undefined;
 		entry.failedRefresh = null;
 		if (
 			fallback?.seq !== entry.attempt ||
@@ -2554,6 +2627,7 @@ export function createStore(
 			storage: 'unchecked',
 			startup: null,
 			projected: null,
+			retained: null,
 			related: EMPTY as string[],
 		};
 		entries.set(key, created);
@@ -3266,6 +3340,7 @@ export function createStore(
 		entries,
 		inflight,
 		holding: (entity, id) => [...selectors(recordKey(entity, id))],
+		selectionKeys,
 		viewed: (entity, id, value) =>
 			!!records.get(entity.name)?.has(id) ||
 			joining.has(recordKey(entity, id)) ||
@@ -3274,14 +3349,14 @@ export function createStore(
 					// A record above a lower window moves every row in it.
 					(entry) => inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value)),
 				)),
-		record(entity, id, value, reload, newer, frame) {
+		record(entity, id, value, reload, newer, receivedAt, frame) {
 			if (hasNewerCopy(entity, id, value, newer)) return false;
 			const seq = ++sequence;
 			if (value === null) deleteRecord(entity, id, reload);
-			else putRecord(entity, value, seq, null, reload, true, undefined, frame);
+			else putRecord(entity, value, seq, null, reload, true, undefined, frame, receivedAt);
 			return true;
 		},
-		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame) {
+		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame, receivedAt) {
 			if (edited) {
 				// The rest of the value is as old, and as stale, as before, and of the same request.
 				const { stale, error } = entry;
@@ -3305,6 +3380,7 @@ export function createStore(
 					predates,
 					newer ?? requestedAt,
 					frame,
+					receivedAt,
 				);
 				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 				if (previous) finishOrder(entry, previous);
@@ -3337,7 +3413,7 @@ export function createStore(
 			touchEdit(operation);
 		},
 		operation: (id) => operations.find((item) => item.id === id),
-		sequence: () => sequence,
+		sequence: () => ++sequence,
 		operationFor,
 		confirm(operation, reply, output) {
 			confirm(operation, reply, output);
