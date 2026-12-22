@@ -8,6 +8,7 @@ import * as devalue from 'devalue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	createDataStore,
+	entity,
 	feed,
 	listen,
 	pubSubListener,
@@ -113,6 +114,53 @@ afterEach(() => {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('feeds', () => {
+	it('keeps a feed removal when a pending publication first selects the removed row', async () => {
+		const list = read({
+			name: 'todos.optional',
+			output: todos.output,
+			fresh: 60_000,
+			entities: (rows) => (rows.length ? Todo.from(rows) : []),
+		});
+		const { store } = setup();
+		const handle = store.read(list);
+		const rows = [{ id: 'a', title: 'Buy milk', done: false }];
+		await store.publish(list, undefined, []);
+
+		const pending = store.publish(list, undefined, rows);
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		await pending;
+		expect(handle.getSnapshot()).toMatchObject({ value: [], stale: true });
+
+		// A later publication can restore the row despite a change to a different type.
+		const other = entity('other', schema<TodoItem>(isTodo));
+		const later = store.publish(list, undefined, rows);
+		receive(store, [{ remove: other, id: 'a' }]);
+		await later;
+		expect(handle.getSnapshot()).toMatchObject({ value: rows, stale: false });
+		await store.dispose();
+	});
+
+	it('keeps a newer publication started while selecting a row removed by a feed', async () => {
+		const { store } = setup();
+		const latest = [{ id: 'b', title: 'New', done: false }];
+		let replacement: Promise<void> | undefined;
+		const list = read({
+			name: 'todos.replaced',
+			output: todos.output,
+			entities(rows) {
+				if (rows[0]?.id === 'a') replacement ??= store.publish(list, undefined, latest);
+				return rows.length ? Todo.from(rows) : [];
+			},
+		});
+		await store.publish(list, undefined, []);
+		const pending = store.publish(list, undefined, [{ id: 'a', title: 'Old', done: false }]);
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		await pending;
+		await replacement;
+		expect(store.read(list).getSnapshot().value).toEqual(latest);
+		await store.dispose();
+	});
+
 	it.each([todos, todoPages])(
 		'keeps a rename from the feed when an earlier write returns $name',
 		async (read) => {

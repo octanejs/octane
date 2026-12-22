@@ -24,6 +24,7 @@ import {
 	internals,
 	ownerValidated,
 	pendingRefresh,
+	publicationChanges,
 	recordKey,
 	requestTimes,
 	rewrite,
@@ -505,8 +506,22 @@ function applyChanges(
 				entry.hasBase &&
 				!entry.names.has(entity.name) &&
 				!pending?.fallback?.selected.some((item) => item.entity.name === entity.name)
-			)
+			) {
+				// A publication may select a type its cached value did not.
+				const work = entry.inflight;
+				if (
+					work &&
+					!entry.abort &&
+					work !== entry.storage &&
+					receivedAt >= entry.attempt &&
+					!overtaken(entry)
+				) {
+					let missed = publicationChanges.get(work);
+					if (!missed) publicationChanges.set(work, (missed = new Set()));
+					missed.add(entity.name);
+				}
 				continue;
+			}
 			const older = overtaken(entry);
 			if (!older) reload.add(entry);
 			// Later edits belong to the saved value if the refresh fails.

@@ -1646,6 +1646,34 @@ describe('octane/data owner and replicas', () => {
 		expect(first).toBe('Newer');
 	});
 
+	it('rechecks a publication invalidated by a feed without joining an older tab’s read', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [peer, store] = tabs(held.transport, 2);
+		const list = read({
+			name: todos.name,
+			output: todos.output,
+			fresh: 60_000,
+			entities: (rows) => (rows.length ? Todo.from(rows) : []),
+		});
+		held.hold();
+		const older = peer!.prefetch(list, undefined);
+		try {
+			await held.answered;
+			await store!.publish(list, undefined, []);
+			const handle = store!.read(list);
+			closers.push(handle.subscribe(() => {}));
+			const publishing = store!.publish(list, undefined, server.rows.slice());
+			server.rows[0] = { id: 'b', title: 'Waves', done: false };
+			receive(store!, [{ remove: Todo, id: 'a' }]);
+			await publishing;
+			await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual(server.rows));
+		} finally {
+			held.release();
+			await older;
+		}
+	});
+
 	it('takes later feed events after publishing before refresh dispatch', async () => {
 		const server = createServer();
 		const [store] = tabs(server.transport, 1, async function* (_, signal) {
