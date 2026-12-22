@@ -1935,7 +1935,9 @@ export function createStore(
 							else if (!keys.has(related)) {
 								// Any window's reply can confirm a disputed join is empty.
 								// relatedRecord still lets later edits reach that window.
-								const disputed = records.get(entity.name)?.get(String(row[key]))?.protectedThrough;
+								const held = records.get(entity.name)?.get(String(row[key]));
+								const disputed =
+									held?.protectedThrough && !(held.change && predates(held.change, related));
 								keys.set(related, !refreshing && !disputed);
 							}
 						}

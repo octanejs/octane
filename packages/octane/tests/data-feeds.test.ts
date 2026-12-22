@@ -661,6 +661,69 @@ describe('feeds', () => {
 		},
 	);
 
+	it('keeps a restored join when an older bundled write reply omits it', async () => {
+		const tasks = view({
+			name: 'tasks',
+			of: entity('task', schema<TodoItem & { parentId: string }>(isTodo)),
+			order: [['title', 'asc']],
+			with: { parent: [Todo, 'parentId'] },
+			tags: ['tasks'],
+			fresh: Infinity,
+		});
+		const restore = write({
+			name: 'restore',
+			input: schema<{ id: string; title: string }>(isTodo),
+			output: Todo.one,
+			patches: Todo,
+		});
+		const task = { ...current, id: 'b', parentId: '1' };
+		let parent: TodoItem | null = { ...current, id: '1' };
+		const restored = { ...current, id: '1', title: 'Restored' };
+		let finishWrite: (() => void) | undefined;
+		const { store, start, apply, dispose } = buffered(
+			() => ({ remove: Todo, id: '1' }),
+			async (request) => {
+				const value = [{ ...task, parent }];
+				if (request.kind !== 'write') return { ok: true, value };
+				if (request.name === 'restore') return { ok: true, value: restored };
+				await new Promise<void>((resolve) => {
+					finishWrite = resolve;
+				});
+				return {
+					ok: true,
+					value: undefined,
+					refreshed: request.refresh!.map((item) => ({ ...item, value })),
+				};
+			},
+		);
+		try {
+			const page = store.read(tasks);
+			const refreshed = page.refresh();
+			start();
+			await refreshed;
+			stops.push(page.subscribe(() => {}));
+			parent = null;
+			await apply();
+			await settle();
+			expect(page.getSnapshot().value).toEqual([task]);
+
+			const update = write({ name: 'update', input: addTodo.input, invalidates: ['tasks'] });
+			const writing = store.write(update, { title: 'Updated' });
+			await settle();
+			expect(finishWrite).toBeTypeOf('function');
+
+			await store.write(restore, { id: '1', title: 'Restored' });
+			expect(page.getSnapshot().value).toEqual([{ ...task, parent: restored }]);
+
+			finishWrite!();
+			await writing;
+			await settle();
+			expect(page.getSnapshot().value).toEqual([{ ...task, parent: restored }]);
+		} finally {
+			await dispose();
+		}
+	});
+
 	it.each(['neither', 'first', 'second'])(
 		'rechecks a buffered insert when %s view refreshed later',
 		async (later) => {
