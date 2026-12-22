@@ -489,6 +489,10 @@ function dropped(owner: DataOwner, asking: Asking, waiter?: Asking['waiting'][nu
 		});
 }
 
+// An inspector may attach between transport dispatch and the next join.
+// Remember only the dispatch bit for each live flight, never a request body.
+const dispatched = /* @__PURE__ */ new WeakSet<object>();
+
 function accepted(
 	owner: DataOwner,
 	from: OwnerPort,
@@ -526,12 +530,13 @@ function accepted(
 			...links,
 			key: asking.cacheKey,
 			start: asking.at,
-			late: shared && (!!s.links(asking).operationId || asking.preview !== null),
+			late: shared && dispatched.has(asking),
 			replay: asking.preview !== null,
 		});
 }
 
 function dispatch(owner: DataOwner, operation: object, request: DataRequest, signal: AbortSignal) {
+	if (request.kind !== 'write') dispatched.add(operation);
 	const s = inspection(owner);
 	if (!s) return;
 	const links = { ...s.links(operation), operationId: s.id(operation) };
@@ -1026,7 +1031,7 @@ export function createDataOwner(options: {
 			operation.throwIfAborted();
 			// Mark sibling signals aborted before any of their callbacks can dispatch.
 			const signal = AbortSignal.any([lifetime.signal, operation]);
-			if (process.env.NODE_ENV !== 'production') forwardInspection(operation, signal);
+			if (process.env.NODE_ENV !== 'production') forwardInspection(operation, signal, lifetime);
 			return signal;
 		}
 		return {
