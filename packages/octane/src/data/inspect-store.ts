@@ -180,25 +180,20 @@ export function readOutcome(
 	signal: AbortSignal,
 	reply?: DataReply,
 	error?: unknown,
+	ok?: boolean,
 ): void {
 	const s = inspection(store);
 	if (!s) return;
 	const state = delivered?.get(signal);
 	if (reply) {
-		(delivered ??= new WeakMap()).set(signal, reply.ok ? 'success' : 'refused');
+		(delivered ??= new WeakMap()).set(signal, ok ? 'success' : 'refused');
 		s.link(signal, s.links(reply));
 	} else if (state !== 'pending') {
 		if (state === 'success')
 			s.emit({ ...s.links(signal), type: 'validation', kind: 'read', name, error });
 		return;
 	}
-	const status = signal.aborted
-		? 'cancelled'
-		: !reply
-			? 'failed'
-			: reply.ok
-				? 'success'
-				: 'refused';
+	const status = signal.aborted ? 'cancelled' : !reply ? 'failed' : ok ? 'success' : 'refused';
 	s.emit({ ...s.links(signal), type: 'outcome', kind: 'read', name, status, reply, error });
 }
 

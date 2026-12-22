@@ -991,15 +991,16 @@ export function createStore(
 							})
 							.then(
 								(reply) => {
+									const { ok } = reply;
 									if (process.env.NODE_ENV !== 'production')
 										inspection(store)?.emit({
 											type: 'outcome',
 											kind: 'position',
 											name: feed.name,
-											status: reply.ok ? 'success' : 'refused',
+											status: ok ? 'success' : 'refused',
 											reply,
 										});
-									if (reply.ok && typeof reply.value === 'string') {
+									if (ok && typeof reply.value === 'string') {
 										cursors.push([seedCursorKey(feed.name), reply.value]);
 									}
 								},
@@ -2299,9 +2300,10 @@ export function createStore(
 			preview,
 		)
 			.then((reply) => {
+				const { ok } = reply;
 				if (process.env.NODE_ENV !== 'production')
-					trace.readOutcome(store, read.name, abort.signal, reply);
-				if (!reply.ok) throw new DataError(reply.code, reply.data, reply.issues);
+					trace.readOutcome(store, read.name, abort.signal, reply, undefined, ok);
+				if (!ok) throw new DataError(reply.code, reply.data, reply.issues);
 				requestedAt = requestTimes.get(reply);
 				if (invalidations) joinedAt = invalidatedReads.get(reply);
 				return ownerValidated(reply) ? reply.value : parse(read.output, reply.value);
@@ -2985,6 +2987,7 @@ export function createStore(
 				});
 			throw error;
 		}
+		const { ok } = reply;
 		if (process.env.NODE_ENV !== 'production') {
 			const s = inspection(store);
 			s?.emit({
@@ -2993,11 +2996,11 @@ export function createStore(
 				kind: 'read',
 				name: receipt.name,
 				writeId: id,
-				status: reply.ok ? 'success' : 'refused',
+				status: ok ? 'success' : 'refused',
 				reply,
 			});
 		}
-		if (!reply.ok) throw new DataError(reply.code);
+		if (!ok) throw new DataError(reply.code);
 		return ownerValidated(reply)
 			? (reply.value as { applied: boolean; value?: unknown })
 			: parse(receipt.output, reply.value);
@@ -3189,10 +3192,11 @@ export function createStore(
 
 		return sent.then(
 			async (reply) => {
+				const { ok } = reply;
 				if (process.env.NODE_ENV !== 'production')
-					trace.writeOutcome(store, operation, reply.ok ? 'success' : 'refused', reply);
-				if (retired) throw new DataRetiredError(reply.ok ? id : undefined);
-				if (!reply.ok) {
+					trace.writeOutcome(store, operation, ok ? 'success' : 'refused', reply);
+				if (retired) throw new DataRetiredError(ok ? id : undefined);
+				if (!ok) {
 					remove(operation);
 					operation.gate?.reject(new DependencyError());
 					throw new DataError(reply.code, reply.data, reply.issues);

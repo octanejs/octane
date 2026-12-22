@@ -34,6 +34,7 @@ const inspectionModules = new Set([
 	'data/owner.ts',
 	'data/store.ts',
 	'data/feeds.ts',
+	'data/transport.ts',
 	'data/inspection.ts',
 ]);
 const inspectionFlag = '(__octaneDev && (typeof __DEV__ === "undefined" || __DEV__))';

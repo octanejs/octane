@@ -141,46 +141,83 @@ export function forwardInspection(from: AbortSignal, to: AbortSignal): void {
 	if (session?.listeners.size) session.link(to, session.links(from));
 }
 
-// Structured clone would invoke enumerable getters and preserve writable
-// shared memory. Check property descriptors before reading any payload.
+// Callback feeds can enqueue the same object again before its first yield.
+export function enqueueFrame(signal: AbortSignal, raw: object, frame: object): void {
+	const session = contexts.get(signal)?.deref();
+	if (session?.listeners.size) session.enqueue(raw, frame);
+}
+
+// Clone only plain data and known built-ins. Structured clone alone invokes
+// getters (including Error.stack) and preserves writable shared memory.
 function copy<T>(value: T): T {
-	const seen = new Set<object>();
-	function checkProperty(data: object, key: string): void {
-		const prop = Object.getOwnPropertyDescriptor(data, key);
-		if (!prop) return;
-		if (!('value' in prop)) throw new TypeError('Accessor');
-		check(prop.value);
-	}
-	function check(data: unknown): void {
-		if (!data || typeof data !== 'object' || seen.has(data)) return;
-		seen.add(data);
+	const seen = new Map<object, unknown>();
+	function clone(data: unknown): unknown {
+		if (typeof data === 'function' || typeof data === 'symbol') throw new TypeError('Local value');
+		if (!data || typeof data !== 'object') return data;
+		if (seen.has(data)) return seen.get(data);
 		if (
-			(typeof SharedArrayBuffer !== 'undefined' && data instanceof SharedArrayBuffer) ||
-			(typeof WebAssembly !== 'undefined' && data instanceof WebAssembly.Memory)
-		)
-			throw new TypeError('Shared data');
-		if (ArrayBuffer.isView(data)) {
-			const prototype =
-				data instanceof DataView ? DataView.prototype : Object.getPrototypeOf(Uint8Array.prototype);
-			check(Reflect.get(prototype, 'buffer', data));
-		} else if (data instanceof Map) {
-			Map.prototype.forEach.call(data, (item, key) => {
-				check(key);
-				check(item);
-			});
-		} else if (data instanceof Set) {
-			Set.prototype.forEach.call(data, check);
-		} else {
-			if (data instanceof Error) {
-				checkProperty(data, 'cause');
-				checkProperty(data, 'message');
-				checkProperty(data, 'name');
-			}
-			for (const key of Object.keys(data)) checkProperty(data, key);
+			ArrayBuffer.isView(data) ||
+			data instanceof ArrayBuffer ||
+			data instanceof Date ||
+			data instanceof RegExp
+		) {
+			const result = structuredClone(data);
+			// The intrinsic accepts ordinary buffers from any realm, but rejects
+			// SharedArrayBuffer, including a typed view backed by shared memory.
+			if (ArrayBuffer.isView(result))
+				Reflect.get(ArrayBuffer.prototype, 'byteLength', result.buffer);
+			seen.set(data, result);
+			return result;
 		}
+		if (data instanceof Map) {
+			const result = new Map();
+			seen.set(data, result);
+			Map.prototype.forEach.call(data, (item, key) => result.set(clone(key), clone(item)));
+			return result;
+		}
+		if (data instanceof Set) {
+			const result = new Set();
+			seen.set(data, result);
+			Set.prototype.forEach.call(data, (item) => result.add(clone(item)));
+			return result;
+		}
+		const proto = Object.getPrototypeOf(data);
+		const error = data instanceof Error;
+		const array = Array.isArray(data);
+		if (!array && !error && proto && Object.getPrototypeOf(proto) !== null)
+			throw new TypeError('Unsupported data');
+		const result = array ? new Array(data.length) : error ? new Error() : {};
+		seen.set(data, result);
+		if (result instanceof Error) delete result.stack;
+		const keys = error
+			? ['name', 'message', 'cause', 'stack', ...Object.keys(data)]
+			: Object.keys(data);
+		for (const key of keys) {
+			let property = Object.getOwnPropertyDescriptor(data, key);
+			if (error && key === 'name') {
+				for (let parent = proto; parent && !property; parent = Object.getPrototypeOf(parent))
+					property = Object.getOwnPropertyDescriptor(parent, key);
+			}
+			if (!property) continue;
+			if (!('value' in property)) {
+				if (
+					error &&
+					key === 'stack' &&
+					property.get === Object.getOwnPropertyDescriptor(new Error(), 'stack')?.get
+				)
+					continue;
+				throw new TypeError('Accessor');
+			}
+			Object.defineProperty(result, key, {
+				...property,
+				value: clone(property.value),
+				configurable: true,
+				writable: true,
+			});
+		}
+		return result;
 	}
-	check(value);
-	return structuredClone(value);
+	return clone(value) as T;
 }
 
 function now(): number {
@@ -213,6 +250,7 @@ export class InspectionSession {
 	// A listener may reuse one object across yields. Only the next arrival
 	// consumes the ID reserved for a host report or a replica delivery.
 	private readonly frames = new WeakMap<object, string>();
+	private readonly queued = new WeakMap<object, string>();
 	private state: ReplicaState | undefined;
 	private readonly self = new WeakRef(this);
 	private dispatching = false;
@@ -226,7 +264,18 @@ export class InspectionSession {
 		this.frames.set(frame, assigned);
 		return assigned;
 	}
+	enqueue(raw: object, queued: object): void {
+		const id = this.frames.get(raw);
+		if (!id) return;
+		this.frames.delete(raw);
+		this.queued.set(queued, id);
+	}
 	arrival(frame: object): string {
+		const queued = this.queued.get(frame);
+		if (queued) {
+			this.queued.delete(frame);
+			return queued;
+		}
 		const id = this.frames.get(frame) ?? this.nextId();
 		this.frames.delete(frame);
 		return id;
@@ -296,7 +345,7 @@ export class InspectionSession {
 				for (const listener of [...this.listeners]) {
 					if (!this.listeners.has(listener)) continue;
 					try {
-						listener(this.listeners.size === 1 ? next : structuredClone(next));
+						listener(this.listeners.size === 1 ? next : copy(next));
 					} catch {}
 				}
 			}

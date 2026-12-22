@@ -278,8 +278,8 @@ when possible. The initial snapshot and subsequent events share a source ID
 and sequence. A new session after the last unsubscribe starts a new source.
 Use sequence for ordering within a source. The epoch time in `observedAt` is
 for display across sources. A gap means a copy could not be made or the
-session detached. Tooling skips enumerable getters and shared memory to
-avoid running application code or sharing writable bytes. Resample after a
+session detached. Tooling copies plain data and common built-ins. It reports gaps for
+accessors, shared memory and unsupported objects. Resample after a
 gap. There is no event history or replay.
 
 - Snapshots read existing state without mounting a reader, evaluating a view

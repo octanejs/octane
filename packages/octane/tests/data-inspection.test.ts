@@ -9,6 +9,7 @@ import {
 	feed,
 	listen,
 	memoryStorage,
+	pubSubListener,
 	type PersistOptions,
 	type DataOwner,
 	type DataStore,
@@ -239,29 +240,105 @@ describe('development data inspection', () => {
 		});
 	});
 
-	it('identifies successive arrivals of the same frame object independently', async () => {
-		const server = createServer();
-		const stop = Promise.withResolvers<void>();
-		const frame: FeedFrame = { event: 'todo' };
-		const store = createDataStore({
-			transport: server.transport,
-			listen: async function* (_, signal) {
-				for (let i = 0; i < 2; i++) {
-					dataInspectionContext(signal)?.report('frame', i, frame);
-					yield frame;
-				}
-				await stop.promise;
+	it.each([false, true])(
+		'reads transport results once with inspection enabled = %s',
+		async (enabled) => {
+			const server = createServer();
+			const store = createDataStore({
+				transport: async (request, signal) => {
+					const reply = await server.transport(request, signal);
+					let accessed = false;
+					if (!reply.ok) return reply;
+					return {
+						get ok(): true {
+							if (accessed) throw new Error('reply read twice');
+							accessed = true;
+							return true;
+						},
+						value: reply.value,
+					};
+				},
+			});
+			close.push(() => store.dispose());
+			if (enabled) record(store);
+			await store.prefetch(todos, undefined);
+			expect(store.read(todos).getSnapshot().status).toBe('ready');
+			await store.write(setDone, { id: 'a', done: true });
+			expect(server.rows[0]!.done).toBe(true);
+		},
+	);
+
+	it('does not access stack getters or expose shared bytes from a different realm', async () => {
+		const frame = document.createElement('iframe');
+		document.body.append(frame);
+		close.push(() => frame.remove());
+		const foreign = frame.contentWindow as Window & typeof globalThis;
+		const bytes = new foreign.Uint8Array(new foreign.SharedArrayBuffer(1));
+		const error = new Error('read');
+		let calls = 0;
+		Object.defineProperty(error, 'stack', {
+			get() {
+				return String(++calls);
 			},
 		});
-		close.push(() => store.dispose(), stop.resolve);
+		const server = createServer();
+		const store = createDataStore({
+			transport: (request, signal) => {
+				const context = dataInspectionContext(signal);
+				context?.report('bytes', bytes);
+				context?.report('stack', error);
+				return server.transport(request, signal);
+			},
+		});
+		close.push(() => store.dispose());
 		const { events } = record(store);
 		await store.prefetch(todos, undefined);
-		close.push(listen(store, changes).subscribe(() => {}));
-		await vi.waitFor(() => expect(events.filter((e) => e.type === 'invalidated')).toHaveLength(2));
-		const frames = events.filter((e) => e.type === 'host').map((e) => e.frameId);
-		expect(new Set(frames).size).toBe(2);
-		expect(events.filter((e) => e.type === 'invalidated').map((e) => e.frameId)).toEqual(frames);
+		expect(calls).toBe(0);
+		expect(events.filter((e) => e.type === 'host')).toEqual([]);
+		expect(events.filter((e) => e.type === 'gap')).toHaveLength(2);
 	});
+
+	it.each(['queued', 'yielded'])(
+		'identifies successive %s arrivals of the same frame independently',
+		async (mode) => {
+			const server = createServer();
+			const stop = Promise.withResolvers<void>();
+			const frame: FeedFrame = { event: 'todo' };
+			const store = createDataStore({
+				transport: server.transport,
+				listen:
+					mode === 'queued'
+						? (request, signal) =>
+								pubSubListener(
+									(_, deliver) => {
+										for (let i = 0; i < 2; i++) {
+											dataInspectionContext(signal)?.report('frame', i, frame);
+											deliver(frame);
+										}
+										return () => {};
+									},
+									{ decode: () => frame },
+								)(request, signal)
+						: async function* (_, signal) {
+								for (let i = 0; i < 2; i++) {
+									dataInspectionContext(signal)?.report('frame', i, frame);
+									yield frame;
+								}
+								await stop.promise;
+							},
+			});
+			close.push(() => store.dispose(), stop.resolve);
+			const { events } = record(store);
+			await store.prefetch(todos, undefined);
+			close.push(listen(store, changes).subscribe(() => {}));
+			await vi.waitFor(() =>
+				expect(events.filter((e) => e.type === 'invalidated')).toHaveLength(2),
+			);
+			const frames = events.filter((e) => e.type === 'host').map((e) => e.frameId);
+			expect(new Set(frames).size).toBe(2);
+			expect(events.filter((e) => e.type === 'invalidated').map((e) => e.frameId)).toEqual(frames);
+		},
+	);
 
 	it('reports a gap instead of sharing writable memory with a tool', async () => {
 		const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
