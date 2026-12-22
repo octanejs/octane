@@ -2705,16 +2705,17 @@ export function createReplica(
 	}
 
 	const localTransport: Transport = (request, signal, preview) => {
+		const active = grant;
 		if (process.env.NODE_ENV !== 'production') {
-			const active = grant;
 			const s = inspection(store);
 			s?.emit({ ...sending(s, inner.retired, signal, request), type: 'replica.local', request });
-			if (store.retired || active !== grant || !grant)
-				return Promise.reject(unsent(new DataRetiredError(), request));
-			if (signal.aborted) return Promise.reject(unsent(signal.reason, request));
 		}
-		if (request.kind === 'read') grant!.readDispatched?.();
-		return grant!.transport(request, signal, preview);
+		// The same dispatch boundary applies to queued and direct work in every build.
+		if (store.retired || !active || active !== grant)
+			return Promise.reject(unsent(new DataRetiredError(), request));
+		if (signal.aborted) return Promise.reject(unsent(signal.reason, request));
+		if (request.kind === 'read') active.readDispatched?.();
+		return active.transport(request, signal, preview);
 	};
 	const transport: Transport = (request, signal, preview) => {
 		if (!waiting && !port) {
