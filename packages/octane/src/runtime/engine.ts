@@ -5791,11 +5791,14 @@ function useSyncExternalStoreImpl<T>(
 				// renderBlock also clears pending before the body, so a notification
 				// after its snapshot read can still request a replay. Profiling and
 				// unwrapped-act diagnostics retain the ordinary scheduling path.
+				// A pending derived-read check is not such a render: it skips the
+				// body, and this store, when the derived values stay equal.
 				if (
 					CURRENT_BLOCK === null &&
 					block.pending &&
 					block.pendingMode === 'urgent' &&
 					!block.pendingDeferred &&
+					!(SIGNAL_SCOPE_DERIVED_USED && block.renderStatus === RENDER_CHECK_READS) &&
 					!(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) &&
 					(process.env.NODE_ENV === 'production' ||
 						!isActEnvironment() ||
