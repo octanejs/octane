@@ -6547,22 +6547,43 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 							['then', 'catch', 'finally'].includes(ambientPropertyKey(callee, scope));
 						const beforeOwnsWrites = effectOwnsWrites;
 						const beforeFlow = effectPolicy.saveFlow();
+						const enclosingEach = currentEffect.iteration;
+						const each =
+							(executionPhase === 'effect' || (enclosingEach && executionPhase === 'event')) &&
+							callee?.type === 'MemberExpression' &&
+							ambientPropertyKey(callee, scope) === 'forEach';
 						effectOwnsWrites &&= immediate !== false || promiseContinuation;
 						if (promiseContinuation) effectPolicy.continuation(callee.object);
 						else if (immediate === 'yield') effectPolicy.continuation(null);
 						try {
-							for (const argument of deferredCallbacks ?? node.arguments ?? [])
+							for (const argument of deferredCallbacks ?? node.arguments ?? []) {
+								const value = callableValue(argument, scope);
+								const iteration =
+									each &&
+									argument === node.arguments[0] &&
+									value?.kind === 'callback' &&
+									!value.node.async &&
+									!value.node.generator
+										? { node: value.node, each: callee.object, first: 0, acquisitions: [] }
+										: null;
+								currentEffect.iteration = iteration;
 								visitCallable(
-									callableValue(argument, scope),
+									value,
 									unwrap(argument),
 									immediate ? executionPhase : deferredCallbacks !== null ? 'deferred' : 'event',
 								);
+								if (iteration?.acquisitions.length)
+									effectPolicy.checkOverwrites(currentEffect, iteration);
+							}
 						} finally {
+							currentEffect.iteration = enclosingEach;
 							effectOwnsWrites = beforeOwnsWrites;
 							effectPolicy.restoreFlow(beforeFlow);
 						}
 					}
 					if (executionPhase === 'effect') effectPolicy.acquire(currentEffect, node);
+					else if (executionPhase === 'event' && currentEffect.iteration)
+						effectPolicy.acquire(currentEffect.iteration, node);
 				} else if (
 					hook === null &&
 					(executionPhase === 'cleanup' ||
@@ -6685,6 +6706,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 				if (currentEffect !== null && executionPhase === 'effect') {
 					effectPolicy.construct(currentEffect, node);
+				} else if (executionPhase === 'event' && currentEffect?.iteration) {
+					effectPolicy.construct(currentEffect.iteration, node);
 				}
 				if (inlineConstructor) {
 					visitCallback(callee, scope, executionPhase, argumentValues(node.arguments, scope));
