@@ -1241,6 +1241,49 @@ describe('development data inspection', () => {
 		]);
 	});
 
+	it('publishes a delayed preview under the current session’s attempt ID', async () => {
+		const preview = Promise.withResolvers<{ value: string }>();
+		const ready = Promise.withResolvers<AbortSignal>();
+		const response = Promise.withResolvers<DataReply>();
+		const query = read({
+			name: 'delayed',
+			output: {
+				'~standard': {
+					vendor: 'test',
+					version: 1,
+					validate: (value) => (value === 'early' ? preview.promise : { value: 'final' }),
+				},
+			},
+		});
+		const store = createDataStore({
+			transport: (_, signal, show) => {
+				show?.('early');
+				ready.resolve(signal);
+				return response.promise;
+			},
+		});
+		close.push(() => store.dispose());
+		const first = record(store);
+		const handle = store.read(query);
+		close.push(handle.subscribe(() => {}));
+		const signal = await ready.promise;
+		const old = dataInspectionContext(signal)?.attemptId;
+		first.view.unsubscribe();
+		const { events } = record(store);
+		const current = dataInspectionContext(signal)?.attemptId;
+		expect(current).toBeTruthy();
+		expect(current).not.toBe(old);
+		preview.resolve({ value: 'early' });
+		await vi.waitFor(() => expect(handle.getSnapshot().preview).toBe(true));
+		response.resolve({ ok: true, value: 'final' });
+		await vi.waitFor(() => expect(handle.getSnapshot().value).toBe('final'));
+		for (const type of ['preview', 'outcome', 'apply'])
+			expect(events.find((event) => event.type === type)).toMatchObject({ attemptId: current });
+		expect(events.find((event) => event.type === 'commit')).toMatchObject({
+			entries: [{ attemptId: current }],
+		});
+	});
+
 	it('distinguishes a late validation failure from a failed transport', async () => {
 		const validating = Promise.withResolvers<void>();
 		const validated = Promise.withResolvers<never>();
