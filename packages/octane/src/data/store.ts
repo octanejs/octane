@@ -2048,8 +2048,12 @@ export function createStore(
 			assertLive();
 			if (!forwarded && payload.kind === 'read' && signal.aborted) throw signal.reason;
 		}
-		if ((reportData || observe) && !forwarded && payload.kind === 'read') reportRead(observe);
-		return transport(payload, signal, preview);
+		const read = (reportData || observe) && !forwarded && payload.kind === 'read';
+		try {
+			return transport(payload, signal, preview);
+		} finally {
+			if (read) reportRead(observe);
+		}
 	}
 
 	function hasDemand(entry: Entry): boolean {

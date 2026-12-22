@@ -1114,6 +1114,39 @@ describe('development data inspection', () => {
 		expect(transport).not.toHaveBeenCalled();
 	});
 
+	it.each(['local', 'remote', 'direct'] as const)(
+		'the %s counter runs after entering the original transport',
+		async (mode) => {
+			const server = createServer();
+			const calls: string[] = [];
+			let account = 'first';
+			const options = {
+				fence: true,
+				fenceStorage: createMemoryFenceStorage(),
+				transport: ((request, signal) => {
+					calls.push(account);
+					return server.transport(request, signal);
+				}) satisfies Parameters<typeof createDataOwner>[0]['transport'],
+				[onDataEvent]: () => {
+					account = 'second';
+					if (mode === 'direct') void store.dispose();
+					else synchronousReplica(owner, [todos], account);
+				},
+			};
+			const owner = createDataOwner(options);
+			const store =
+				mode === 'direct'
+					? createDataStore(options)
+					: mode === 'local'
+						? createReplica(null, { contracts: [todos], account, fallbackOwner: () => owner })
+						: synchronousReplica(owner, [todos], account);
+			close.push(() => store.dispose());
+			void store.prefetch(todos, undefined);
+			await vi.waitFor(() => expect(account).toBe('second'));
+			expect(calls).toEqual(['first']);
+		},
+	);
+
 	it('aborts the refresh started from cancellation on disposal', async () => {
 		const signals: AbortSignal[] = [];
 		const store = createDataStore({

@@ -1755,18 +1755,22 @@ export function createDataOwner(options: {
 						dispatch(owner, asking, payload, asking.abort.signal);
 						if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
 					}
-					if ((reportData || observe) && payload.kind === 'read') readDispatched?.();
-					return transport(payload, asking.abort.signal, (raw) => {
-						if (!validating || !read || payload.kind !== 'read') return show(raw, false);
-						// Only an object can be marked as validated: the tab validates any other value itself.
-						asking.previewing = asking.previewing
-							.then(() => parsed(read.output, raw))
-							.then((value) =>
-								typeof value === 'object' && value !== null && survives(value, [value])
-									? show(value, true)
-									: show(raw, false),
-							);
-					});
+					const count = (reportData || observe) && payload.kind === 'read';
+					try {
+						return transport(payload, asking.abort.signal, (raw) => {
+							if (!validating || !read || payload.kind !== 'read') return show(raw, false);
+							// Only an object can be marked as validated: the tab validates any other value itself.
+							asking.previewing = asking.previewing
+								.then(() => parsed(read.output, raw))
+								.then((value) =>
+									typeof value === 'object' && value !== null && survives(value, [value])
+										? show(value, true)
+										: show(raw, false),
+								);
+						});
+					} finally {
+						if (count) readDispatched?.();
+					}
 				})
 				.then((reply) => {
 					replied = true;
@@ -2714,8 +2718,12 @@ export function createReplica(
 		if (store.retired || !active || active !== grant)
 			return Promise.reject(unsent(new DataRetiredError(), request));
 		if (signal.aborted) return Promise.reject(unsent(signal.reason, request));
-		if (request.kind === 'read') active.readDispatched?.();
-		return active.transport(request, signal, preview);
+		const read = request.kind === 'read';
+		try {
+			return active.transport(request, signal, preview);
+		} finally {
+			if (read) active.readDispatched?.();
+		}
 	};
 	const transport: Transport = (request, signal, preview) => {
 		if (!waiting && !port) {
