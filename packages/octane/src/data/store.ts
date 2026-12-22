@@ -2295,6 +2295,8 @@ export function createStore(
 				};
 		if (reportData) reportData('load_started');
 		if (process.env.NODE_ENV !== 'production') trace.activity(store, 'load', entry);
+		// The rejection continuation can run under a different inspection session.
+		let accepted: boolean | undefined;
 		const work = request(
 			{ kind: 'read', name: read.name, input: wireInput(entry) },
 			abort.signal,
@@ -2302,8 +2304,10 @@ export function createStore(
 		)
 			.then((reply) => {
 				const { ok } = reply;
-				if (process.env.NODE_ENV !== 'production')
+				if (process.env.NODE_ENV !== 'production') {
+					accepted = ok;
 					trace.readOutcome(store, read.name, abort.signal, reply, undefined, ok);
+				}
 				if (!ok) throw new DataError(reply.code, reply.data, reply.issues);
 				requestedAt = requestTimes.get(reply);
 				if (invalidations) joinedAt = invalidatedReads.get(reply);
@@ -2350,7 +2354,7 @@ export function createStore(
 					} catch (error) {
 						// No records changed. Finish the failed read before rejecting its callers.
 						if (process.env.NODE_ENV !== 'production')
-							trace.readOutcome(store, read.name, abort.signal, undefined, error);
+							trace.readOutcome(store, read.name, abort.signal, undefined, error, accepted);
 						if (current()) {
 							entry.error = error === undefined ? new Error('Entity selection failed') : error;
 							finish();
@@ -2391,7 +2395,7 @@ export function createStore(
 				(error) => {
 					settled = true;
 					if (process.env.NODE_ENV !== 'production')
-						trace.readOutcome(store, read.name, abort.signal, undefined, error);
+						trace.readOutcome(store, read.name, abort.signal, undefined, error, accepted);
 					if (!current()) return;
 					entry.preview = null;
 					entry.error = error;
@@ -3731,7 +3735,7 @@ export function createStore(
 				retired || fenced
 					? []
 					: Array.from(entries.values(), (entry) => ({
-							...trace.target(entry),
+							...trace.snapshotTarget(s, entry),
 							inflight: !!entry.inflight,
 							requestedAt: entry.requestedAt,
 							revision: entry.hasBase ? (s.revision(entry) ?? s.revise(entry)) : undefined,
