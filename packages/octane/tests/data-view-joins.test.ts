@@ -457,8 +457,11 @@ describe('octane/data views with relations', () => {
 			action === 'put' ? undefined : { limit: 5 },
 		);
 		await list.refresh();
-		if (!reassigned && action !== 'put' && action !== 'removed')
-			await store.read(inbox, { limit: 6 }).refresh();
+		const other =
+			!reassigned && action !== 'put' && action !== 'removed'
+				? store.read(inbox, { limit: 6 })
+				: undefined;
+		if (other) await other.refresh();
 		const unsubscribe = reassigned ? list.subscribe(() => {}) : undefined;
 		const stop = listen(store, updates).subscribe(() => {});
 		try {
@@ -497,6 +500,7 @@ describe('octane/data views with relations', () => {
 				server.release();
 				await expect(denied).rejects.toMatchObject({ code: 'refused' });
 				expect(authors(list)?.[4]).toBe(missing ? undefined : 'New');
+				if (other) expect(authors(other)?.[4]).toBe(missing ? 'Old' : 'New');
 				if (reassigned) await vi.waitFor(() => expect(server.log).toEqual(['messages.inbox 0+26']));
 				return;
 			}

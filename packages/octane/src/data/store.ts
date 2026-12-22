@@ -3410,12 +3410,14 @@ export function createStore(
 			const held = records.get(entity.name)?.get(id);
 			// Even when another view needs the record, a displaced join can
 			// reject the frame or need its arrival order to keep an empty join.
-			let delayed = false;
+			let needed = false;
 			for (const entry of selectors(key, recovering)) {
-				if (!newer(entry)) continue;
+				if (!newer(entry)) {
+					needed = true;
+					continue;
+				}
 				if (held && !entry.span!.asked.has(key) && precedesFrame(held, entry, receivedAt)) continue;
 				if (relatedRecord(entry, entity, id) !== undefined) return 'superseded';
-				delayed = true;
 			}
 			if (held || joining.has(key)) return true;
 			if (value !== null) {
@@ -3423,7 +3425,7 @@ export function createStore(
 				for (const entry of viewEntries(entity.name))
 					if (inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value))) return true;
 			}
-			if (delayed || !recovering.has(key)) return false;
+			if (!needed) return false;
 			// A rollback-only join must not revive a later deletion. Compare
 			// receipts, not validation order, so queued puts can follow removals.
 			return (removed.get(key)?.receivedAt ?? 0) <= receivedAt;
