@@ -1,5 +1,14 @@
 # octane
 
+## 0.43.2
+
+### Patch Changes
+
+- 3a39c8b: Keep a pending publication from restoring a row removed by a feed when the cached list was empty.
+- c1ea38f: Keep a replica’s last good read when another tab receives a value its entity selector rejects, without raising an unhandled rejection in the idle tab.
+- b622d17: Check each read's `version` when adopting server-rendered data. A mismatch
+  loads that read normally without discarding other compatible values.
+
 ## 0.43.1
 
 ### Patch Changes
