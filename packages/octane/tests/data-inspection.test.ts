@@ -1299,34 +1299,118 @@ describe('development data inspection', () => {
 		await Promise.all([first, second]);
 	});
 
-	it('keeps the refresh wait chain through a rejected observer publication', async () => {
-		const held = holdOneReply(createServer().transport);
-		const store = createDataStore({ transport: held.transport });
-		close.push(() => store.dispose(), held.release);
-		let published = false;
-		close.push(
-			inspectData(store, (e) => {
-				if (e.type === 'load' && !published) {
-					published = true;
-					void store.publish(todos, undefined, [{}]).catch(() => {});
-				}
-			})!.unsubscribe,
-		);
-		held.hold();
-		let settled = false;
-		const waiting = store
-			.read(todos)
-			.refresh()
-			.then(() => {
+	it.each(['refresh', 'prefetch', 'join', 'restore'] as const)(
+		'keeps the %s wait chain through a rejected observer publication',
+		async (mode) => {
+			const held = holdOneReply(createServer().transport);
+			const store = createDataStore({
+				transport: held.transport,
+				persist:
+					mode === 'restore'
+						? {
+								storage: memoryStorage(),
+								partition: 'test',
+								key: 'a session secret of at least sixteen bytes',
+							}
+						: undefined,
+			});
+			const handle = store.read(todos);
+			close.push(() => store.dispose(), held.release);
+			let published = false;
+			close.push(
+				inspectData(store, (e) => {
+					if (
+						(mode === 'restore'
+							? e.type === 'restore' && e.status === 'started'
+							: mode === 'join'
+								? e.type === 'join'
+								: e.type === 'load') &&
+						!published
+					) {
+						published = true;
+						if (mode !== 'refresh') void handle.refresh();
+						void store.publish(todos, undefined, [{}]).catch(() => {});
+					}
+				})!.unsubscribe,
+			);
+			held.hold();
+			let settled = false;
+			if (mode === 'join') void store.prefetch(todos, undefined);
+			const waiting = (
+				mode === 'refresh' ? handle.refresh() : store.prefetch(todos, undefined)
+			).then(() => {
 				settled = true;
 			});
+			await held.answered;
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(settled).toBe(false);
+			held.release();
+			await waiting;
+			expect(settled).toBe(true);
+		},
+	);
+
+	it('keeps a fenced replica pending when a delayed reply supplies the client ID', async () => {
+		const held = holdOneReply(createServer().transport);
+		const owner = createDataOwner({ transport: held.transport });
+		record(owner);
+		const store = synchronousReplica(owner, [todos]);
+		held.hold();
+		const pending = store.prefetch(todos, undefined);
 		await held.answered;
-		await new Promise((resolve) => setImmediate(resolve));
-		expect(settled).toBe(false);
-		held.release();
-		await waiting;
-		expect(settled).toBe(true);
+		const { events, view } = record(store);
+		document.dispatchEvent(new Event('freeze'));
+		try {
+			held.release();
+			await vi.waitFor(() =>
+				expect(events.some((e) => e.type === 'replica.receive' && e.kind === 'reply')).toBe(true),
+			);
+			expect(view.snapshot()).toMatchObject({
+				connection: 'pending',
+				fenced: true,
+				clientId: expect.any(String),
+			});
+		} finally {
+			document.dispatchEvent(new Event('resume'));
+			await pending;
+		}
+		expect(view.snapshot()).toMatchObject({ connection: 'remote', fenced: false });
 	});
+
+	it.each([false, true])(
+		'identifies a retry after late attachment with host context %s',
+		async (host) => {
+			const stop = Promise.withResolvers<void>();
+			let tab: ReturnType<typeof record> | undefined;
+			const store = createDataStore({
+				transport: createServer().transport,
+				listen: async function* (_, signal) {
+					if (tab) {
+						await stop.promise;
+						return;
+					}
+					tab = record(store);
+					if (host) dataInspectionContext(signal);
+					yield { event: 'todo' };
+				},
+			});
+			close.push(
+				() => store.dispose(),
+				stop.resolve,
+				listen(store, changes).subscribe(() => {}),
+			);
+			await vi.waitFor(() =>
+				expect(
+					tab?.events.some(
+						(e) => e.type === 'feed' && (e.status === 'connect' || e.status === 'reconnect'),
+					),
+				).toBe(true),
+			);
+			expect(tab?.events).toContainEqual(
+				expect.objectContaining({ type: 'feed', status: 'reconnect' }),
+			);
+		},
+	);
 
 	it('revokes the legacy grant before an inspector reconnects on sign-out', async () => {
 		const owner = createDataOwner({

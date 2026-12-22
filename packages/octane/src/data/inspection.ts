@@ -392,7 +392,7 @@ export class InspectionSession {
 	private readonly causes = new WeakMap<object, DataLinks>();
 	readonly feeds = new WeakMap<AbortSignal, FrameLinks>();
 	readonly previews = new WeakMap<AbortSignal, DataLinks>();
-	private state: ReplicaState | undefined;
+	private state: Partial<ReplicaState> | undefined;
 	private scope: HostScope = { session: new WeakRef(this) };
 	private dispatching = false;
 	private pending: DataObservation[] = [];
@@ -424,8 +424,8 @@ export class InspectionSession {
 		if (!id) this.ids.set(port, (id = uuid()));
 		return id;
 	}
-	replica(state: ReplicaState): void {
-		this.state = state;
+	replica(state: Partial<ReplicaState>): void {
+		this.state = { ...this.state, ...state };
 	}
 	get clientId(): string | undefined {
 		return this.state?.clientId;
