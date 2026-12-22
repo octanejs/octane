@@ -933,6 +933,132 @@ describe('feeds', () => {
 		}
 	});
 
+	it('keeps a rechecked insert when a removal arrived during delayed validation', async () => {
+		const earlier = { ...current, title: 'Old list' };
+		const rechecked = { ...current, title: 'Rechecked' };
+		let confirmed = current;
+		const pending = Promise.withResolvers<void>();
+		const validating = Promise.withResolvers<void>();
+		const replied = Promise.withResolvers<void>();
+		const { store, sent, start, apply, dispose } = buffered(
+			(value) => ({ put: Todo, value }),
+			async ({ kind, name }) => {
+				if (name === todoPages.name) return { ok: true, value: [confirmed] };
+				await replied.promise;
+				if (kind !== 'write') return { ok: false, code: 'offline' };
+				return {
+					ok: true,
+					value: undefined,
+					refreshed: [{ name: items.name, input: undefined, value: [earlier] }],
+				};
+			},
+		);
+		const list = store.read({
+			...items,
+			output: {
+				'~standard': {
+					...items.output['~standard'],
+					async validate(value: unknown) {
+						if (Array.isArray(value) && value.length) {
+							validating.resolve();
+							await pending.promise;
+						}
+						return items.output['~standard'].validate(value);
+					},
+				},
+			},
+		});
+		try {
+			const page = store.read({ ...todoPages, fresh: Infinity });
+			const first = page.refresh();
+			await sent;
+			await store.publish(items, undefined, []);
+			stops.push(list.subscribe(() => {}));
+			const remove = write({
+				name: 'remove',
+				input: setDone.input,
+				removes: Todo,
+				invalidates: ['filter'],
+			});
+			const slow = store.write(remove, { id: current.id, done: false });
+			start();
+			await first;
+			replied.resolve();
+			await validating.promise;
+			await slow;
+			expect(page.getSnapshot().value).toEqual([]);
+			confirmed = rechecked;
+			stops.push(page.subscribe(() => {}));
+			await apply();
+			await vi.waitFor(() =>
+				expect(page.getSnapshot()).toMatchObject({ value: [rechecked], stale: false }),
+			);
+			pending.resolve();
+			await settle();
+			expect(page.getSnapshot()).toMatchObject({ value: [rechecked], stale: false });
+			expect(list.getSnapshot()).toMatchObject({ value: [rechecked], stale: true });
+		} finally {
+			replied.resolve();
+			pending.resolve();
+			await dispose();
+		}
+	});
+
+	it('keeps a rechecked insert when an older write reply edits the same record', async () => {
+		const earlier = { ...current, title: 'Old list' };
+		const rechecked = { ...current, title: 'Rechecked' };
+		let confirmed: TodoItem | undefined;
+		let pageLoads = 0;
+		const pending = Promise.withResolvers<void>();
+		const { store, sent, start, apply, dispose } = buffered(
+			(value) => ({ put: Todo, value }),
+			async ({ kind, name }) => {
+				if (name === todoPages.name) {
+					if (++pageLoads > 2) return { ok: false, code: 'offline' };
+					return { ok: true, value: confirmed ? [confirmed] : [] };
+				}
+				await pending.promise;
+				if (kind !== 'write') return { ok: false, code: 'offline' };
+				return {
+					ok: true,
+					value: undefined,
+					refreshed: [{ name: items.name, input: undefined, value: [earlier] }],
+				};
+			},
+		);
+		try {
+			const page = store.read({ ...todoPages, fresh: Infinity });
+			const list = store.read(items);
+			const first = page.refresh();
+			await sent;
+			await store.publish(items, undefined, []);
+			stops.push(list.subscribe(() => {}));
+			const patch = write({
+				name: 'patch',
+				input: setDone.input,
+				patches: Todo,
+				invalidates: ['filter'],
+			});
+			const writing = store.write(patch, { id: current.id, done: false });
+			start();
+			await first;
+			confirmed = rechecked;
+			stops.push(page.subscribe(() => {}));
+			await apply();
+			await vi.waitFor(() =>
+				expect(page.getSnapshot()).toMatchObject({ value: [rechecked], stale: false }),
+			);
+			pending.resolve();
+			await writing;
+			await settle();
+			expect(page.getSnapshot().value).toEqual([rechecked]);
+			expect(list.getSnapshot().value).toEqual([rechecked]);
+		} finally {
+			pending.resolve();
+			await dispose();
+		}
+	});
+
 	it('keeps a rechecked row omitted by an older filtered write reply', async () => {
 		const filtered = view({
 			name: 'done',

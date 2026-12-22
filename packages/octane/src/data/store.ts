@@ -920,8 +920,13 @@ export function createStore(
 	const queues = new Map<string, Promise<unknown>>();
 	/** Confirmed records that views have loaded, by entity name and then ID. */
 	const records = new Map<string, Map<string, StoredRecord>>();
-	/** Removals and disputed inserts have no shared record to carry their order yet. */
-	const absent = new Map<string, Change | FeedBoundary>();
+	/**
+	 * Records removed lately, by `name\nid`. Their shared records are gone, so this is what
+	 * keeps a view from showing one again from a value read before its removal.
+	 */
+	const removed = new Map<string, Change>();
+	/** Disputed inserts for absent rows, kept until a recheck installs the shared record. */
+	const inserts = new Map<string, FeedBoundary>();
 	/** The entries holding a view's span, by entity name. */
 	const views = new Map<string, Set<Entry>>();
 	/**
@@ -1190,6 +1195,11 @@ export function createStore(
 		const id = entity.id(value);
 		const old = table.get(id);
 		if (old && old.seq > seq) return;
+		if (!insert && inserts.size) {
+			const key = recordKey(entity, id);
+			insert = inserts.get(key);
+			if (insert) inserts.delete(key);
+		}
 		const change = source
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
@@ -1311,8 +1321,8 @@ export function createStore(
 		if (disputedAt === undefined) return false;
 		for (const entry of missed) if (needsCheck(entry)) reload.add(entry);
 		if (!previous) {
-			if (!adopting && value !== null && disputedAt.seq > (absent.get(key)?.seq ?? 0))
-				rememberAbsent(key, disputedAt);
+			if (!adopting && value !== null && disputedAt.seq > (inserts.get(key)?.seq ?? 0))
+				rememberAbsent(inserts, key, disputedAt);
 			return true;
 		}
 		// Even when a put needs a recheck, older write replies and saved
@@ -1432,15 +1442,15 @@ export function createStore(
 		if (!history.size) invalidations = undefined;
 	}
 
-	function rememberAbsent(key: string, change: Change): void {
-		absent.delete(key);
-		absent.set(key, change);
-		if (absent.size > ABSENT_ROWS) absent.delete(absent.keys().next().value!);
+	function rememberAbsent<T extends Change>(table: Map<string, T>, key: string, change: T): void {
+		table.delete(key);
+		table.set(key, change);
+		if (table.size > ABSENT_ROWS) table.delete(table.keys().next().value!);
 	}
 
 	/** Delete a record a confirmed write removed; views that counted it above their span reload. */
 	function deleteRecord(entity: Entity<any>, id: string, reload: Set<Entry>): void {
-		rememberAbsent(recordKey(entity, id), { seq: sequence, at: hostDateNow() });
+		rememberAbsent(removed, recordKey(entity, id), { seq: sequence, at: hostDateNow() });
 		const old = records.get(entity.name)?.get(id);
 		if (!old) return;
 		dropRecord(entity.name, id);
@@ -1878,13 +1888,18 @@ export function createStore(
 			const id = entity.id(record);
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
-			const change = held?.change ?? absent.get(key);
+			const change = held?.change ?? removed.get(key);
+			const insert = !held && inserts.size ? inserts.get(key) : undefined;
 			const laterCopy =
 				(held && (protectedRow(held, key) || (refreshing && held.seq > startedSeq))) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
 			if (laterCopy && reload && typeof order === 'function')
 				recheck(entity, id, record, reload, order, (adopting ??= { entry, copies: new Map() }));
-			if (!laterCopy && (!change || !predates(change, key))) {
+			if (
+				!laterCopy &&
+				(!change || !predates(change, key)) &&
+				(!insert || !predates(insert, key))
+			) {
 				let seq = startedSeq;
 				// A joined page can introduce a row after a newer list selected it.
 				// Keep the row without projecting it over the list's confirmed copy.
@@ -1893,8 +1908,7 @@ export function createStore(
 						if (newer(selector, key)) seq = Math.min(seq, selector.baseSeq);
 				}
 				// Move a disputed insert's receipt to the row its recheck confirmed.
-				const insert = !held && change && 'through' in change ? change : undefined;
-				if (insert) absent.delete(key);
+				if (insert) inserts.delete(key);
 				putRecord(
 					entity,
 					record,
@@ -2923,7 +2937,7 @@ export function createStore(
 							const older = (change: Change, key: string) =>
 								operation.madeSeq < change.seq &&
 								change.seq !== operation.settledSeq &&
-								(key !== edited || (!('through' in change) && change === absent.get(key)));
+								(key !== edited || 'through' in change || change === removed.get(key));
 							const kept = adopt(
 								entry,
 								value,
@@ -3262,7 +3276,8 @@ export function createStore(
 		queues.clear();
 		assigned.clear();
 		records.clear();
-		absent.clear();
+		removed.clear();
+		inserts.clear();
 		views.clear();
 		selecting.clear();
 		joining.clear();
