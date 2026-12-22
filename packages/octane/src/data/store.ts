@@ -2072,8 +2072,6 @@ export function createStore(
 			!retired && entries.get(entry.key) === entry && entry.storage === disk && !entry.hasBase;
 		const invalidated = new Set<string>();
 		restoring.add(invalidated);
-		if (reportData) reportData('restore_started');
-		if (process.env.NODE_ENV !== 'production') trace.restore(store, entry, 'started');
 		const restored = persisted!.restore(entry.key, persistedRead(entry.read));
 		const disk = restored.then(async (stored) => {
 			if (!stored || !current()) {
@@ -2171,7 +2169,14 @@ export function createStore(
 		};
 	}
 
+	// Only announce an initial restore once callers can join its installed flight.
+	function restoreStarted(entry: Entry): void {
+		if (reportData) reportData('restore_started');
+		if (process.env.NODE_ENV !== 'production') trace.restore(store, entry, 'started');
+	}
+
 	function restore(entry: Entry, fetch = true): Promise<void> {
+		const starting = entry.storage === 'unchecked';
 		const attempt = entry.attempt;
 		const disk = restoreValue(entry);
 		const done = disk.then(() => {
@@ -2193,6 +2198,7 @@ export function createStore(
 		});
 		const flight = fetch ? done : disk;
 		fly(entry, flight);
+		if (starting) restoreStarted(entry);
 		touch(entry);
 		return flight;
 	}
@@ -2228,15 +2234,18 @@ export function createStore(
 		previous?: ReturnType<typeof pendingRefresh>,
 	): Promise<void> {
 		if (entry.inflight && !refresh && !restoringCache(entry)) {
+			const joined = entry.inflight;
 			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', entry);
-			return entry.inflight;
+			return entry.inflight ?? joined;
 		}
 		if (entry.startup?.pending) {
+			const joined = entry.startup.promise;
 			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', entry);
-			return entry.startup.promise;
+			return joined;
 		}
 		let disk: Promise<void> | undefined;
-		if (needsStorage(entry) || typeof entry.storage === 'object') {
+		const starting = needsStorage(entry);
+		if (starting || typeof entry.storage === 'object') {
 			if (!refresh && entry.read.restore !== 'concurrent') return restore(entry);
 			disk = restoreValue(entry);
 			let wake!: () => void;
@@ -2472,6 +2481,7 @@ export function createStore(
 		fly(entry, done);
 		// A synchronous observer can join or replace the load. Install its
 		// promise first so we never overwrite that replacement on return.
+		if (starting) restoreStarted(entry);
 		if (reportData) reportData('load_started');
 		if (process.env.NODE_ENV !== 'production') trace.activity(store, 'load', entry);
 		// A prefetch must pin the replacement a load observer just installed.
@@ -2719,12 +2729,13 @@ export function createStore(
 					// Two refreshes before dispatch can use the same new request.
 					const pending = pendingRefresh(current);
 					if (pending && !pending.sent) {
-						if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', current);
+						const joined = current.inflight!;
 						// A peer may already have started the reload shared by this feed change.
 						requestTimes.delete(current.abort!.signal);
 						current.reloadAfter = undefined;
 						pending.order.start = ++sequence;
-						return current.inflight!;
+						if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', current);
+						return current.inflight ?? joined;
 					}
 					return invalidateEntry(current, undefined, undefined, 0, true)!;
 				},
@@ -3719,9 +3730,10 @@ export function createStore(
 			if (retired || fenced) return prefetch(entry.read, entry.input);
 			const current = entries.get(entry.key);
 			if (current?.startup?.pending) {
+				const joined = current.startup.promise;
+				current.wanted = current.inflight ?? joined;
 				if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', current);
-				current.wanted = current.inflight ?? current.startup.promise;
-				return current.startup.promise;
+				return joined;
 			}
 			const live = prefetch(entry.read, entry.input);
 			const startup = entries.get(entry.key)?.startup;
