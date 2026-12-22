@@ -831,6 +831,95 @@ describe('development data inspection', () => {
 		});
 	});
 
+	it('does not revive host context when a disposed store receives a late result', async () => {
+		const done = Promise.withResolvers<DataReply>();
+		const started = Promise.withResolvers<AbortSignal>();
+		const store = createDataStore({
+			transport: (_, signal) => {
+				started.resolve(signal);
+				return done.promise;
+			},
+		});
+		const first = record(store);
+		const pending = store.prefetch(todos, undefined);
+		const signal = await started.promise;
+		const previous = dataInspectionContext(signal);
+		expect(previous).toBeDefined();
+		await store.dispose();
+		first.view.unsubscribe();
+		const { events } = record(store);
+		done.resolve({ ok: true, value: [] });
+		await pending;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		previous?.report('old');
+		dataInspectionContext(signal)?.report('renewed');
+		expect(dataInspectionContext(signal)).toBeUndefined();
+		expect(events).toEqual([]);
+	});
+
+	it('revokes the local grant before reporting retirement to a tool', async () => {
+		const server = createServer();
+		const open = vi.fn(async function* () {
+			yield {};
+		});
+		const owner = createDataOwner({
+			transport: server.transport,
+			listen: open,
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		await owner.activate('first');
+		const store = createReplica(null, {
+			contracts: [todos, changes],
+			account: 'first',
+			fallbackOwner: () => owner,
+		});
+		close.push(() => store.dispose());
+		await store.prefetch(todos, undefined);
+		let retired: boolean | undefined;
+		const view = inspectData(owner, (event) => {
+			if (event.type !== 'owner.fence' || event.action !== 'retired') return;
+			retired = store.retired;
+			close.push(listen(store, changes).subscribe(() => {}));
+		})!;
+		close.push(view.unsubscribe);
+		await owner.activate('second');
+		expect(open).not.toHaveBeenCalled();
+		expect(retired).toBe(true);
+	});
+
+	it('keeps the same arrival ID across an inspection restart during fanout', async () => {
+		const ended = Promise.withResolvers<void>();
+		close.push(ended.resolve);
+		const owner = createDataOwner({
+			transport: createServer().transport,
+			listen: async function* () {
+				yield { event: 'todo' };
+				await ended.promise;
+			},
+		});
+		let next: ReturnType<typeof record> | undefined;
+		let previous: string | undefined;
+		const first = inspectData(owner, (event) => {
+			if (event.type !== 'owner.frame') return;
+			previous = event.frameId;
+			first.unsubscribe();
+			next = record(owner);
+		})!;
+		close.push(first.unsubscribe);
+		const tab = connect(owner);
+		close.push(listen(tab.store, changes).subscribe(() => {}));
+		await vi.waitFor(() =>
+			expect(next?.events.some((e) => e.type === 'owner.delivery' && e.kind === 'frame')).toBe(
+				true,
+			),
+		);
+		expect(previous).toBeTruthy();
+		const delivery = next?.events.find((e) => e.type === 'owner.delivery' && e.kind === 'frame');
+		if (delivery?.type !== 'owner.delivery') throw new Error('missing delivery');
+		expect(delivery.frameId).toBe(previous);
+	});
+
 	it('allows the render transport to report position evidence', async () => {
 		const server = createServer();
 		const store = createDataStore({

@@ -39,7 +39,7 @@
  *   its age: freshness and expiry count from when the server loaded it.
  */
 import * as devalue from 'devalue';
-import { inspection, registerInspection } from './inspection.js';
+import { closeInspection, inspection, registerInspection } from './inspection.js';
 import * as trace from './inspect-store.js';
 import { reportData } from './observers.js';
 import {
@@ -3297,11 +3297,8 @@ export function createStore(
 	function end(cause?: 'owner-lost'): void {
 		if (retired) return;
 		retired = true;
-		if (process.env.NODE_ENV !== 'production') {
-			const s = inspection(store);
-			s?.revokeHostContexts();
-			s?.emit({ type: retirement ? 'retire' : 'dispose', cause });
-		}
+		if (process.env.NODE_ENV !== 'production')
+			closeInspection(store)?.emit({ type: retirement ? 'retire' : 'dispose', cause });
 		const reason = new DataRetiredError();
 		if (cause) reason.cause = cause;
 		retiring.abort(reason);

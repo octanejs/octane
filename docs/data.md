@@ -298,6 +298,8 @@ gap. There is no event history or replay.
   invalidation, offer or settlement), including when no peer is present.
   The optional `at` on deliveries and receipts is the time assigned by
   the owner or originating replica. It is separate from `observedAt`.
+  A frame keeps its arrival ID through validation and fanout, even if
+  inspection restarts while that frame is in progress.
   An owner delivery means the port accepted a send.
   Receipt, validation and cache application are separate events. Use the
   delivery ID to connect those that occurred. Links can be absent for work

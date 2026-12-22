@@ -1384,11 +1384,9 @@ export function createDataOwner(options: {
 		// by a local store or a port that disconnects as soon as it hears the news.
 		const grant = serving;
 		serving = null;
-		if (process.env.NODE_ENV !== 'production' && grant) {
-			const s = inspection(owner);
-			s?.revokeHostContexts();
-			s?.emit({ type: 'owner.fence', action: 'retired', generation });
-		}
+		const observer = process.env.NODE_ENV !== 'production' && grant ? inspection(owner) : undefined;
+		const previousGeneration = process.env.NODE_ENV !== 'production' ? generation : 0;
+		if (process.env.NODE_ENV !== 'production') observer?.revokeHostContexts();
 		generation = 0;
 		if (grant?.lifetime) {
 			const reason = new DataRetiredError();
@@ -1445,6 +1443,9 @@ export function createDataOwner(options: {
 				dropped(owner, asking);
 			asking.abort.abort();
 		}
+		// No retirement callback may start work through a still-live local grant.
+		if (process.env.NODE_ENV !== 'production')
+			observer?.emit({ type: 'owner.fence', action: 'retired', generation: previousGeneration });
 		if (failure) throw failure.error;
 		return clearing;
 	}

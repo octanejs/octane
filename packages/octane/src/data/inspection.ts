@@ -106,6 +106,7 @@ export interface DataInspection {
 
 type Listener = (event: DataObservation) => void;
 interface Source {
+	closed?: boolean;
 	read(session: InspectionSession): StoreSnapshot | OwnerSnapshot;
 	replica?: () => ReplicaState;
 	admitted: ((port: OwnerPort) => boolean) | undefined;
@@ -132,7 +133,18 @@ export function registerReplica(target: object, read: () => ReplicaState): void 
 }
 
 export function inspection(target: object): InspectionSession | undefined {
-	return sources.get(target)?.session;
+	const source = sources.get(target);
+	return source?.closed ? undefined : source?.session;
+}
+
+// A disposed store can still have pending transports. Keep its final snapshot
+// available but never attach new evidence to those operations.
+export function closeInspection(store: DataStore): InspectionSession | undefined {
+	const source = sources.get(store);
+	if (!source) return;
+	source.closed = true;
+	source.session?.revokeHostContexts();
+	return source.session;
 }
 
 // A host may request context long after connect. A retained signal must
@@ -507,7 +519,9 @@ export function dataInspectionContext(signal: AbortSignal): DataInspectionContex
 		const local = localFeeds.get(signal);
 		if (local) {
 			if (signal.aborted) return;
-			const current = local.source.deref()?.session;
+			const source = local.source.deref();
+			if (source?.closed) return;
+			const current = source?.session;
 			const feed = local.feed.deref();
 			if (!current || !feed) return;
 			if (!current.links(signal).feedId) current.link(signal, { feedId: current.id(feed) });
