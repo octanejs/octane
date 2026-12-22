@@ -784,6 +784,9 @@ export const refreshes = new WeakMap<
 	}
 >();
 
+/** @internal Entity types changed by a feed while a publication was still validating. */
+export const publicationChanges = new WeakMap<Promise<void>, Set<string>>();
+
 /** @internal Loads have an abort signal. A publication that takes over the refresh has only its validation. */
 export function pendingRefresh(entry: Entry) {
 	const key = entry.abort?.signal ?? entry.inflight;
@@ -3217,7 +3220,12 @@ export function createStore(
 				.then(
 					(parsed) => {
 						if (!current()) return;
-						const kept = adopt(entry, parsed, startedSeq);
+						const selected = selections(entry.read, parsed);
+						if (!current()) return;
+						const changed = entry.read.entities && publicationChanges.get(done);
+						if (changed && selected.some(({ entity }) => changed.has(entity.name)))
+							return void invalidateEntry(entry, Infinity);
+						const kept = adopt(entry, parsed, startedSeq, 0, undefined, undefined, selected);
 						if (previous && kept) return void invalidateEntry(entry);
 						entry.peerSince = entry.fetchedAt + 1;
 						save(entry);
