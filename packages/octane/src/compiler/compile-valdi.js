@@ -28,7 +28,7 @@ import {
 	analyzeRendererBoundaries,
 	assertRendererBoundaryAnalysis,
 } from './renderer-boundaries.js';
-import { directlyCalledName } from './descriptor-lowering.js';
+import { directlyCalledName, soleRenderPropChild } from './descriptor-lowering.js';
 
 /** Bump when the generated Valdi runtime contract changes. */
 export const VALDI_COMPILER_ABI_VERSION = 1;
@@ -1405,7 +1405,7 @@ function isEmptyChild(node, state) {
 	);
 }
 
-// A lone expression is a children prop. Other nonempty bodies render as a sequence.
+// Template children run at the receiving site. Render props must stay callable.
 function componentChildren(node, state) {
 	let expression = null;
 	for (const child of node.children ?? []) {
@@ -1413,7 +1413,10 @@ function componentChildren(node, state) {
 		if (expression || child.type !== 'JSXExpressionContainer') return node.children;
 		expression = child;
 	}
-	return expression;
+	if (!expression || !state.templateChildren) return expression;
+	const callable =
+		soleRenderPropChild([expression]) || templateFunction(expression.expression, state);
+	return callable ? expression : node.children;
 }
 
 function emitElement(node, state, keys) {

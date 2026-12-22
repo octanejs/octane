@@ -61,6 +61,44 @@ function fixture(source: string, dev: boolean, abi: number, templates = true) {
 }
 
 describe.each([false, true])('Valdi template children in dev=%s', (dev) => {
+	it('evaluates a lone child at each receiving site only when opted in', () => {
+		const source = `
+			function Skip() @{ <empty /> }
+			function Twice({ children }) @{ <pair><a>{children}</a><b>{children}</b></pair> }
+			export function Scene({ read }) @{
+				<view>
+					<Skip>{read('unused')}</Skip>
+					<Twice>{read('child')}</Twice>
+					<Twice children={read('prop')} />
+				</view>
+			}`;
+		for (const templates of [false, true]) {
+			const { render, module } = fixture(source, dev, templates ? 6 : 4, templates);
+			const reads: string[] = [];
+			const [root] = render(module['Scene'], { read: (site: string) => reads.push(site) });
+			expect(reads).toEqual(templates ? ['child', 'child', 'prop'] : ['unused', 'child', 'prop']);
+			const values = root.children
+				.slice(1)
+				.map((pair) => pair.children.map((site) => site.children[0].props['value']));
+			expect(values).toEqual([templates ? [1, 2] : [2, 2], [3, 3]]);
+		}
+	});
+
+	it('keeps inline render props and named JSX helpers callable as lone children', () => {
+		const { render, module } = fixture(
+			`
+			function Slot({ children }) @{ <wrap>{children('item')}</wrap> }
+			export function Scene() {
+				function named(value) { return <badge value={value} />; }
+				return <view><Slot>{value => value}</Slot><Slot>{named}</Slot></view>;
+			}`,
+			dev,
+			6,
+		);
+		const [root] = render(module['Scene'], {});
+		expect(root.children.map((site) => site.children[0].props['value'])).toEqual(['item', 'item']);
+	});
+
 	it('selects the single text site only when the adapter opts in', () => {
 		const input = `export const Scene = p => <view><a>{p.value}</a><b>left{p.value}</b></view>`;
 		const old = fixture(input, dev, 4, false);
