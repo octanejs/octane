@@ -478,6 +478,7 @@ function applyChanges(
 						pending.fallback = {
 							value,
 							selected: selections(entry.read, value),
+							receivedAt,
 							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
 							newer: (fallbackOrder ??= frameOrder(receivedAt, frame, pulled, after)),
 						};
@@ -493,7 +494,17 @@ function applyChanges(
 					error !== undefined &&
 					failedRefresh &&
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
-				rebase(entry, change.value, false, reload, 0, undefined, newer, arrival ?? currentFrame);
+				rebase(
+					entry,
+					change.value,
+					false,
+					reload,
+					0,
+					undefined,
+					newer,
+					arrival ?? currentFrame,
+					receivedAt,
+				);
 				// A pushed frame can replace the request directly or finish
 				// validating after it. Keep its receipt in both cases.
 				const saved = entry.failedRefresh ?? pending?.order ?? entry.refresh;
@@ -519,7 +530,7 @@ function applyChanges(
 			// A refresh may still return an empty join after this frame enters the table.
 			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 			// Editing another holder would publish the rejected record back into the table.
-			const result = record(entity, id, value, reload, newer, arrival ?? currentFrame);
+			const result = record(entity, id, value, reload, newer, receivedAt, arrival ?? currentFrame);
 			if (!result) continue;
 			disputed = result === 'disputed';
 		}
@@ -627,6 +638,7 @@ function applyChanges(
 					saved?.keys ??
 					(value === null && saved ? new Set(selectionKeys(saved.selected)) : undefined),
 				edited: (saved?.edited ?? new Map<string, number>()).set(recordKey(entity, id), sequence()),
+				receivedAt: saved?.receivedAt,
 				seq: saved?.seq ?? entry.baseSeq,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame, pulled, after),
 			};
