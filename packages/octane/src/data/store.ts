@@ -2210,8 +2210,9 @@ export function createStore(
 		const flight = fetch ? done : disk;
 		fly(entry, flight);
 		if (starting) restoreStarted(entry);
+		const active = entry.inflight ?? flight;
 		touch(entry);
-		return flight;
+		return active;
 	}
 
 	/** Wake first readers as soon as a confirmed value is available, or both startup paths have settled. */

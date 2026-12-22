@@ -73,7 +73,7 @@ const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 
 type StoreFeed = FeedHandle & {
 	readonly refreshOnReconnect: boolean;
-	gap(resumed: boolean, frame?: FeedFrame): void;
+	gap(resumed: boolean, frame?: FeedFrame, links?: DataLinks): void;
 };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
@@ -114,6 +114,7 @@ function observe(
 	frame?: FeedFrame,
 	error?: unknown,
 	signal?: AbortSignal,
+	gap?: DataLinks,
 ): DataLinks | undefined {
 	let reported: string | undefined;
 	let delivery: DataLinks | undefined;
@@ -143,9 +144,12 @@ function observe(
 			true,
 		);
 	}
-	if (status === 'gap' && frame && s.links(frame).deliveryId)
-		s.link(observers, s.links(frame), true);
-	const links = frame ? s.links(observers) : undefined;
+	const links =
+		status === 'gap'
+			? { ...gap, feedId: gap?.feedId ?? feedId }
+			: frame
+				? s.links(observers)
+				: undefined;
 	s.emit({
 		feedId,
 		...links,
@@ -200,16 +204,30 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		for (const notify of [...observers]) notify();
 	}
 
-	function missed(frame?: FeedFrame): void {
+	function missed(frame?: FeedFrame, links?: DataLinks): void {
 		if (store.retired) return;
 		let tags = feed.covers;
 		if (process.env.NODE_ENV !== 'production') {
-			observe(store, feed, key, params, observers, cursor, 'gap', frame);
+			// Both callbacks can restart inspection. Carry this arrival's IDs
+			// through the gap instead of looking them up in a new session.
+			const gap = observe(
+				store,
+				feed,
+				key,
+				params,
+				observers,
+				cursor,
+				'gap',
+				frame,
+				undefined,
+				undefined,
+				links,
+			);
 			const s = inspection(store);
 			// The feed contract can reuse these tags. Only this call belongs to this gap.
 			if (s) {
 				tags = [...tags];
-				s.link(tags, { feedId: s.id(observers), ...s.links(frame ? observers : undefined) });
+				s.link(tags, { ...gap, feedId: gap?.feedId ?? s.id(observers) });
 			}
 		}
 		store.invalidate(tags);
@@ -248,7 +266,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 					resumeArrival(store, observers, links);
 					observe(store, feed, key, params, observers, cursor, 'failed', frame, error);
 				}
-				missed(frame);
+				missed(frame, links);
 			}
 			if (signal.aborted) return;
 			if (frame.id !== undefined) {
@@ -355,7 +373,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 							if (reload.size) source.finish(reload, [], new Set());
 						} else if ((refreshOnReconnect && cursor === null) || (retryGap && gap)) {
 							// Catch changes since the early refresh before the last observer can leave on LIVE.
-							missed(frame);
+							missed(frame, links);
 							gap = false;
 						}
 						if (signal.aborted) break;
@@ -363,7 +381,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 						refreshOnReconnect = true;
 						set(LIVE);
 					}
-					if (gap && !signal.aborted) missed(frame);
+					if (gap && !signal.aborted) missed(frame, links);
 					await apply(frame, signal, receivedAt, links);
 				}
 			} catch (cause) {
@@ -391,11 +409,11 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		get refreshOnReconnect() {
 			return refreshOnReconnect;
 		},
-		gap(resumed, frame) {
+		gap(resumed, frame, links) {
 			refreshOnReconnect = true;
 			// A cursor on the first frame can be a new position, not a resume.
 			retryGap = resumed ? 'stale' : 'all';
-			missed(frame);
+			missed(frame, links);
 		},
 		getSnapshot: () => snapshot,
 		subscribe(notify) {
