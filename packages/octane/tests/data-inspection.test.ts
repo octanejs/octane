@@ -216,27 +216,30 @@ describe('development data inspection', () => {
 		});
 	});
 
-	it.each([Object.prototype, Date.prototype, RegExp.prototype, ArrayBuffer.prototype])(
-		'does not invoke getters with a borrowed prototype (case %#)',
-		async (prototype) => {
-			let calls = 0;
-			const value = {
-				get n() {
-					return ++calls;
-				},
-			};
-			Object.setPrototypeOf(value, prototype);
-			const query = read({ name: 'counter', output: schema<typeof value>((v) => v.n === 1) });
-			const store = createDataStore({ transport: async () => ({ ok: true, value }) });
-			close.push(() => store.dispose());
-			const { events, view } = record(store);
-			await store.prefetch(query, undefined);
-			expect(store.read(query).getSnapshot().status).toBe('ready');
-			expect(view.snapshot().kind).toBe('gap');
-			expect(events.some((e) => e.type === 'gap')).toBe(true);
-			expect(calls).toBe(1);
-		},
-	);
+	it.each([
+		Object.prototype,
+		Date.prototype,
+		RegExp.prototype,
+		ArrayBuffer.prototype,
+		Object.getPrototypeOf(AbortSignal.abort().reason),
+	])('does not invoke getters with a borrowed prototype (case %#)', async (prototype) => {
+		let calls = 0;
+		const value = {
+			get n() {
+				return ++calls;
+			},
+		};
+		Object.setPrototypeOf(value, prototype);
+		const query = read({ name: 'counter', output: schema<typeof value>((v) => v.n === 1) });
+		const store = createDataStore({ transport: async () => ({ ok: true, value }) });
+		close.push(() => store.dispose());
+		const { events, view } = record(store);
+		await store.prefetch(query, undefined);
+		expect(store.read(query).getSnapshot().status).toBe('ready');
+		expect(view.snapshot().kind).toBe('gap');
+		expect(events.some((e) => e.type === 'gap')).toBe(true);
+		expect(calls).toBe(1);
+	});
 
 	it('follows an offered seed to its destination and a failed write to uncertainty', async () => {
 		const server = createServer();
@@ -1034,9 +1037,14 @@ describe('development data inspection', () => {
 				true,
 			),
 		);
+		const request = tab.events.find((e) => e.type === 'replica.request');
+		if (request?.type !== 'replica.request') throw new Error('missing request');
+		expect(request.correlationId).toBeTruthy();
 		expect(tab.events.find((e) => e.type === 'replica.cancel')).toMatchObject({
 			reason: { name: 'AbortError' },
+			correlationId: request.correlationId,
 		});
+		expect(tab.events.some((e) => e.type === 'gap')).toBe(false);
 		for (const event of tab.events)
 			if (event.type === 'cancel' || event.type === 'replica.cancel' || event.type === 'outcome')
 				expect(event.deliveryId).toBeUndefined();

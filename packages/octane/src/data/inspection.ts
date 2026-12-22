@@ -188,7 +188,12 @@ function copy<T>(value: T): T {
 		if (
 			typeof DOMException !== 'undefined' &&
 			(proto === DOMException.prototype ||
-				(data instanceof Error &&
+				// Host abort reasons can belong to neither the local Error nor
+				// DOMException realm. The native getters below check the receiver.
+				(proto !== Object.prototype &&
+					proto !== Array.prototype &&
+					typeof AbortSignal !== 'undefined' &&
+					typeof AbortSignal.abort === 'function' &&
 					proto === (abortException ??= Object.getPrototypeOf(AbortSignal.abort().reason))))
 		) {
 			const result = new DOMException(
