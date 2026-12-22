@@ -2278,11 +2278,15 @@ export function createStore(
 						if (settled || order < shown || !current()) return;
 						shown = order;
 						entry.preview = { value };
-						if (process.env.NODE_ENV !== 'production' && cause) {
+						if (process.env.NODE_ENV !== 'production') {
 							const s = inspection(store);
 							if (s) {
-								s.link(entry.preview, cause);
-								s.emit({ ...cause, ...trace.target(entry), type: 'preview', value });
+								// A new session may have attached during validation. Only
+								// the session that received the preview knows its delivery.
+								const { attemptId } = s.links(abort.signal);
+								const links = cause && cause.attemptId === attemptId ? cause : { attemptId };
+								s.link(entry.preview, links);
+								s.emit({ ...links, ...trace.target(entry), type: 'preview', value });
 							}
 						}
 						touch(entry);
