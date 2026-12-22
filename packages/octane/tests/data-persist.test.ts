@@ -2,6 +2,14 @@
  * A store with `persist` saves confirmed values and starts from them after a
  * restart. Each test restarts by creating a second store over the same storage.
  */
+import {
+	dataInspectionContext,
+	inspectData,
+	observeData,
+	onDataEvent,
+	type DataEvent,
+	type DataObservation,
+} from 'octane/internal/data-observe';
 import { installTestClock } from 'octane/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPersistence } from '../src/data/persist.js';
@@ -253,6 +261,107 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
+});
+
+describe('octane/data observations', () => {
+	it('reports seed decisions and joined loads even if another observer throws', async ({
+		onTestFinished,
+	}) => {
+		const { transport } = server(books());
+		const events: DataEvent[] = [];
+		onTestFinished(
+			observeData(() => {
+				throw new Error('listener failed');
+			}),
+		);
+		const stop = observeData((event) => events.push(event));
+		onTestFinished(stop);
+
+		const source = createDataStore({ transport });
+		const cancel = source.read({ ...count, cancel: true }).subscribe(() => {});
+		cancel();
+		await Promise.all([source.prefetch(shelf, undefined), source.prefetch(shelf, undefined)]);
+		const seed = source.dehydrate();
+		await source.dispose();
+		const client = createDataStore({ transport, seed });
+		expect(client.read(shelf).getSnapshot().value).toEqual(books());
+		const expired = createDataStore({ transport, seed, seedAge: 10_000 });
+		await expired.prefetch({ ...shelf, expire: 1 }, undefined);
+		stop();
+		await client.read(shelf).refresh();
+		expect(events).toEqual([
+			'seed_absent',
+			'load_started',
+			'seed_absent',
+			'load_started',
+			'read_dispatched',
+			'seed_accepted',
+			'seed_rejected',
+			'load_started',
+			'read_dispatched',
+		]);
+		await client.dispose();
+		await expired.dispose();
+	});
+
+	it('reports a failed restore without swallowing the port error', async ({ onTestFinished }) => {
+		const failure = new Error('port unavailable');
+		const events: DataEvent[] = [];
+		onTestFinished(observeData((event) => events.push(event)));
+		let receive!: (event: { data: unknown }) => void;
+		const store = createReplica(
+			{
+				addEventListener: (_, listener) => (receive = listener),
+				postMessage(message) {
+					if ((message as { op?: string }).op === 'restore') throw failure;
+				},
+			},
+			{ contracts: [shelf], persist: cache(memoryStorage(), 'ada') },
+		);
+		onTestFinished(() => store.dispose());
+		receive({ data: { t: 'live' } });
+		await expect(store.prefetch(shelf, undefined)).rejects.toBe(failure);
+		expect(events).toEqual(['seed_absent', 'restore_started', 'restore_failed']);
+	});
+
+	it('distinguishes missing, adopted and superseded restores', async ({ onTestFinished }) => {
+		const options = {
+			transport: server(books()).transport,
+			persist: cache(memoryStorage(), 'ada'),
+		};
+		const events: DataEvent[] = [];
+		onTestFinished(observeData((event) => events.push(event)));
+		const first = createDataStore(options);
+		await first.prefetch(shelf, undefined);
+		await first.dispose();
+		const second = createDataStore(options);
+		await second.prefetch(shelf, undefined);
+		expect(second.read(shelf).getSnapshot().value).toEqual(books());
+		await second.dispose();
+
+		const last = createDataStore(options);
+		const held = heldValidation(shelf);
+		const pending = last.prefetch(held.contract, undefined);
+		await held.entered;
+		await last.publish(shelf, undefined, []);
+		held.release();
+		await pending;
+		expect(last.read(shelf).getSnapshot().value).toEqual([]);
+		expect(events).toEqual([
+			'seed_absent',
+			'restore_started',
+			'restore_unavailable',
+			'load_started',
+			'read_dispatched',
+			'seed_absent',
+			'restore_started',
+			'restore_adopted',
+			'seed_absent',
+			'restore_started',
+			'restore_superseded',
+		]);
+		await last.dispose();
+	});
 });
 
 describe('octane/data persistent cache', () => {
@@ -2027,7 +2136,10 @@ describe('octane/data persistent cache', () => {
 describe('indexedDBStorage', () => {
 	it('keeps partitions apart, and loads metadata without values', async () => {
 		globalThis.indexedDB = new IDBFactory();
-		const storage: PersistentStorage = indexedDBStorage({ name: 'test' });
+		const observe = vi.fn(() => {
+			throw new Error('observer');
+		});
+		const storage: PersistentStorage = indexedDBStorage({ name: 'test', [onDataEvent]: observe });
 		const meta = (key: string) => ({
 			key,
 			size: 1,
@@ -2055,6 +2167,41 @@ describe('indexedDBStorage', () => {
 		await storage.clear('ada');
 		expect(await storage.index('ada')).toEqual([]);
 		expect(await storage.get('grace', 'a')).toBe('G');
+		await indexedDBStorage({ name: 'test' }).get('ada', 'a');
+		expect(observe.mock.calls).toEqual([
+			['storage_commit_succeeded'],
+			['storage_commit_succeeded'],
+			['storage_commit_succeeded'],
+			['storage_get_found'],
+			['storage_get_empty'],
+			['storage_get_found'],
+			['storage_get_found'],
+		]);
+	});
+
+	it('reports each failed adapter call and rethrows the original error', async () => {
+		globalThis.indexedDB = new IDBFactory();
+		const error = new Error('denied');
+		const open = vi.spyOn(indexedDB, 'open').mockImplementation(() => {
+			throw error;
+		});
+		try {
+			const observe = vi.fn(() => {
+				throw new Error('observer');
+			});
+			const storage = indexedDBStorage({ [onDataEvent]: observe });
+			await expect(storage.index('private')).rejects.toBe(error);
+			await expect(storage.get('private', 'key')).rejects.toBe(error);
+			await expect(storage.commit('private', [], ['key'])).rejects.toBe(error);
+			await expect(storage.clear('private')).rejects.toBe(error);
+			expect(observe.mock.calls).toEqual([
+				['storage_index_failed'],
+				['storage_get_failed'],
+				['storage_commit_failed'],
+			]);
+		} finally {
+			open.mockRestore();
+		}
 	});
 
 	it('backs a store across a restart', async () => {
@@ -2108,6 +2255,37 @@ describe('octane/data durable writes', () => {
 		});
 		await store.write(setRead, { id: 'a', read: true });
 		expect(events).toEqual(['saved', 'sent setRead']);
+	});
+
+	it('accepts host evidence for a receipt without binding the shared signal to one write', async () => {
+		const storage = memoryStorage();
+		const first = server(books());
+		const before = createDataStore({ transport: first.transport, persist: durable(storage) });
+		await value(before, shelf);
+		first.faults.lose = 'reply';
+		await expect(before.write(setRead, { id: 'a', read: true })).rejects.toThrow(/unknown/);
+		await saved();
+
+		const remote = server(first.books, first.applied);
+		const store = createDataStore({
+			transport: (request, signal) => {
+				if (request.name === receipt.name) dataInspectionContext(signal)?.report('receipt');
+				return remote.transport(request);
+			},
+			persist: durable(storage),
+		});
+		const events: DataObservation[] = [];
+		const view = inspectData(store, (e) => events.push(e))!;
+		try {
+			await value(store, shelf);
+			await vi.waitFor(() => expect(remote.log).toContain('read receipt'));
+			const host = events.find((e) => e.type === 'host');
+			if (host?.type !== 'host') throw new Error('missing receipt report');
+			expect(host.name).toBe('receipt');
+			expect(host.writeId).toBeUndefined();
+		} finally {
+			view.unsubscribe();
+		}
 	});
 
 	it('shows a write left uncertain before a restart, and keeps it once its receipt says it landed', async () => {

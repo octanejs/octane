@@ -5,6 +5,7 @@
  */
 import * as devalue from 'devalue';
 import { IDBFactory } from 'fake-indexeddb';
+import { observeData, onDataEvent, type DataEvent } from 'octane/internal/data-observe';
 import { installTestClock } from 'octane/testing';
 import { postHostTask } from '../src/host-task.js';
 import { entryKey } from '../src/data/store.js';
@@ -95,8 +96,10 @@ function tabs(
 	count: number,
 	feedListener?: Listener,
 	persist?: PersistOptions,
+	observe?: (event: 'read_dispatched') => void,
 ): DataStore[] {
 	const owner = createDataOwner({
+		[onDataEvent]: observe,
 		transport,
 		listen: feedListener,
 		persist: persist && (() => persist),
@@ -1507,6 +1510,23 @@ describe('octane/data owner and replicas', () => {
 			await checkEdit();
 			expect(here.getSnapshot().value?.[0]?.done).toBe(true);
 		});
+	});
+
+	it('does not count or send a cancelled read waiting for a local owner', async () => {
+		const ready = Promise.withResolvers<DataOwner>();
+		const transport = vi.fn(createServer().transport);
+		const owner = createDataOwner({ transport });
+		const events: DataEvent[] = [];
+		closers.push(observeData((e) => events.push(e)));
+		const store = createReplica(null, { fallbackOwner: () => ready.promise, contracts });
+		closers.push(() => void store.dispose());
+		const stop = store.read({ ...todos, cancel: true }).subscribe(() => {});
+		await new Promise((resolve) => setImmediate(resolve));
+		stop();
+		ready.resolve(owner);
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(transport).not.toHaveBeenCalled();
+		expect(events).not.toContain('read_dispatched');
 	});
 
 	it.each(['store', 'replica without an owner'])(
@@ -3048,23 +3068,92 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
+	it('counts only the selected store’s direct read calls, even when its callback throws', async () => {
+		const server = createServer();
+		const observe = vi.fn(() => {
+			throw new Error('observer');
+		});
+		const store = createDataStore({ transport: server.transport, [onDataEvent]: observe });
+		const other = createDataStore({ transport: server.transport });
+		closers.push(
+			() => void store.dispose(),
+			() => void other.dispose(),
+		);
+		await Promise.all([
+			store.prefetch(todos, undefined),
+			store.prefetch(todos, undefined),
+			other.prefetch(todos, undefined),
+		]);
+		await store.write(setDone, { id: 'a', done: true });
+		expect(observe.mock.calls).toEqual([['read_dispatched']]);
+	});
+
+	it.each([false, 'explicit'] as const)(
+		'counts the local factory separately from owner reads with fence %s',
+		async (fence) => {
+			const server = createServer();
+			const requests = vi.fn(() => {
+				throw new Error('observer');
+			});
+			const dispatches = vi.fn(() => {
+				throw new Error('observer');
+			});
+			const owner = createDataOwner({
+				transport: server.transport,
+				fence,
+				fenceStorage: createMemoryFenceStorage(),
+				[onDataEvent]: dispatches,
+			});
+			if (fence) await owner.activate('active');
+			const store = createReplica(null, {
+				...replicaOptions,
+				account: 'active',
+				fallbackOwner: () => owner,
+				[onDataEvent]: requests,
+			});
+			closers.push(() => void store.dispose());
+			await store.prefetch(todos, undefined);
+			await store.read(todos).refresh();
+			expect(server.log).toEqual(['list', 'list']);
+			expect(requests.mock.calls).toEqual([['owner_local_requested']]);
+			expect(dispatches.mock.calls).toEqual([['read_dispatched'], ['read_dispatched']]);
+		},
+	);
+
 	it('makes one request for a read two tabs load at once, and shows one tab’s reload in the other', async () => {
 		const server = createServer();
+		const events: DataEvent[] = [];
+		closers.push(observeData((event) => events.push(event)));
+		const dispatches = vi.fn();
 		// A little latency, so the second tab asks while the first tab's read is in flight.
-		const [first, second] = tabs(async (request, signal) => {
-			await new Promise((resolve) => setTimeout(resolve, 30));
-			return server.transport(request, signal);
-		}, 2);
+		const [first, second] = tabs(
+			async (request, signal) => {
+				await new Promise((resolve) => setTimeout(resolve, 30));
+				return server.transport(request, signal);
+			},
+			2,
+			undefined,
+			undefined,
+			dispatches,
+		);
 		const [one, two] = await Promise.all([
 			observed(first!.read(todos, undefined)),
 			observed(second!.read(todos, undefined)),
 		]);
 		expect(server.log).toEqual(['list']);
+		expect(events).toEqual([
+			'seed_absent',
+			'load_started',
+			'seed_absent',
+			'load_started',
+			'read_dispatched',
+		]);
 
 		server.rows[0]!.title = 'Atoll';
 		await first!.read(todos, undefined).refresh();
 		expect(one()[0]!.title).toBe('Atoll');
 		await vi.waitFor(() => expect(two()[0]!.title).toBe('Atoll'));
+		expect(dispatches.mock.calls).toEqual([['read_dispatched'], ['read_dispatched']]);
 		expect(server.log).toEqual(['list', 'list']);
 	});
 
@@ -4090,6 +4179,47 @@ describe('octane/data owner and replicas', () => {
 			return store;
 		}
 
+		it('reports seed rejection when selecting its entities throws', () => {
+			const failure = new Error('selection failed');
+			const events: DataEvent[] = [];
+			closers.push(observeData((event) => events.push(event)));
+			const store = createDataStore({ transport: unshared, seed: seedOf('Tides', 0) });
+			closers.push(() => void store.dispose());
+			const broken = {
+				...list,
+				entities() {
+					throw failure;
+				},
+			};
+			expect(() => store.read(broken)).toThrow(failure);
+			expect(store.read(broken).getSnapshot().value).toBeUndefined();
+			expect(events).toEqual(['seed_rejected']);
+		});
+
+		it('reports seed adoption even when the owner port forgets the value and throws', () => {
+			const failure = new Error('offer failed');
+			const events: DataEvent[] = [];
+			closers.push(observeData((event) => events.push(event)));
+			let receive!: (event: { data: unknown }) => void;
+			const store = createReplica(
+				{
+					addEventListener: (_, listener) => (receive = listener),
+					postMessage(message) {
+						if ((message as { t: string }).t !== 'offer') return;
+						expect(store.read(list).getSnapshot().value?.[0]?.title).toBe('Tides');
+						void store.forget(list, undefined);
+						throw failure;
+					},
+				},
+				{ ...options, seed: seedOf('Tides', 0) },
+			);
+			closers.push(() => void store.dispose());
+			receive({ data: { t: 'live' } });
+			expect(() => store.read(list)).toThrow(failure);
+			expect(store.read(list).getSnapshot().value).toBeUndefined();
+			expect(events).toEqual(['seed_accepted']);
+		});
+
 		it('does not show or share a seed from a different list version', async () => {
 			const server = createServer();
 			const owner = createDataOwner({ transport: server.transport });
@@ -4098,10 +4228,13 @@ describe('octane/data owner and replicas', () => {
 			await rendering.publish({ ...list, version: 'archived' }, undefined, [
 				{ id: 'a', title: 'Archived', done: true },
 			]);
+			const events: DataEvent[] = [];
+			closers.push(observeData((event) => events.push(event)));
 			const tab = connect(owner, rendering.dehydrate());
 			await rendering.retire();
 			await tab.prefetch(list, undefined);
 			expect(tab.read(list).getSnapshot().value).toEqual(server.rows);
+			expect(events).toContain('seed_rejected');
 			expect(peer()).toEqual(server.rows);
 		});
 
@@ -10053,6 +10186,8 @@ describe('octane/data in a SharedWorker', () => {
 	it('carries on as a local store when the dedicated data worker cannot load', async () => {
 		const server = createServer();
 		const workers = dedicatedWorkers(() => new Promise<DataReply>(() => {}));
+		const events: DataEvent[] = [];
+		closers.push(observeData((event) => events.push(event)));
 		const store = createReplica(sharedOwner('bea'), {
 			...replicaOptions,
 			fallbackOwner: () => createDataOwner({ transport: server.transport }),
@@ -10060,6 +10195,13 @@ describe('octane/data in a SharedWorker', () => {
 		closers.push(() => void store.dispose());
 		workers[0]!.fail();
 		expect((await observed(store.read(todos)))()[0]!.title).toBe('Tides');
+		expect(events).toEqual([
+			'worker_dedicated',
+			'owner_local_requested',
+			'seed_absent',
+			'load_started',
+			'read_dispatched',
+		]);
 		// The next replica starts a new worker rather than the one that failed.
 		const next = createReplica(sharedOwner('bea'), replicaOptions);
 		closers.push(() => void next.dispose());
