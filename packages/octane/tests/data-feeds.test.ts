@@ -5,16 +5,23 @@
  * missed.
  */
 import * as devalue from 'devalue';
+import { installTestClock } from 'octane/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+	createDataOwner,
 	createDataStore,
+	createReplica,
+	entity,
 	feed,
 	listen,
 	pubSubListener,
 	read,
 	receive,
+	serverListener,
+	view,
 	webSocketListener,
 	write,
+	type FeedChange,
 	type FeedFrame,
 	type FeedRequest,
 	type Listener,
@@ -470,6 +477,595 @@ describe('feeds', () => {
 		await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
 		expect(connections[1]!.signal.aborted).toBe(true);
 	});
+
+	const current = { id: 'a', title: 'Current', done: false };
+	const other = { ...todos, name: 'other', fresh: Infinity };
+
+	/** Hold validation until the test has let the overlapping requests finish. */
+	function buffered(
+		change: (value: TodoItem) => FeedChange | FeedChange[],
+		transport: Transport,
+		shared = false,
+		additional?: Listener,
+	) {
+		const sent = Promise.withResolvers<void>();
+		const closed = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const validating = Promise.withResolvers<void>();
+		const applied = Promise.withResolvers<void>();
+		const events = feed({
+			name: todoChanges.name,
+			covers: [],
+			event: {
+				'~standard': {
+					...Todo.one['~standard'],
+					async validate(value: unknown) {
+						validating.resolve();
+						await release.promise;
+						return Todo.one['~standard'].validate(value);
+					},
+				},
+			},
+			changes(value) {
+				applied.resolve();
+				return change(value);
+			},
+		});
+		const stream = serverListener(async function* () {
+			yield devalue.stringify({ event: { ...current, title: 'Earlier' } });
+			await closed.promise;
+		});
+		const listenTo: Listener = (request, signal) =>
+			(additional && request.name !== events.name ? additional : stream)(request, signal);
+		const options = {
+			async transport(...args: Parameters<Transport>) {
+				sent.resolve();
+				await validating.promise;
+				return transport(...args);
+			},
+			listen: listenTo,
+		};
+		function replica() {
+			const contracts = [events, todoPages];
+			const owner = createDataOwner({ ...options, contracts });
+			const { port1, port2 } = new MessageChannel();
+			owner.connect(port1);
+			stops.push(() => (owner.disconnect(port1), port1.close(), port2.close()));
+			return createReplica(port2, { contracts });
+		}
+		const store = shared ? replica() : createDataStore(options);
+		return {
+			store,
+			sent: sent.promise,
+			start() {
+				stops.push(listen(store, events).subscribe(() => {}));
+			},
+			apply() {
+				release.resolve();
+				return applied.promise;
+			},
+			dispose() {
+				release.resolve();
+				closed.resolve();
+				return store.dispose();
+			},
+		};
+	}
+
+	it.each([
+		'put',
+		'matching put',
+		'remove',
+		'shared put',
+		'shared matching put',
+		'shared remove',
+		'shared list',
+		'failed refresh',
+	])('checks a buffered %s that finishes validation after a list refresh', async (change) => {
+		const matches = change.endsWith('matching put');
+		let offline = false;
+		const pending = Promise.withResolvers<void>();
+		const { store, start, apply, dispose } = buffered(
+			(value) => {
+				if (matches) return { put: Todo, value: { ...current } };
+				if (change === 'shared list') return { read: other, value: [value] };
+				return change.endsWith('remove') ? { remove: Todo, id: value.id } : { put: Todo, value };
+			},
+			async () => {
+				if (!offline) return { ok: true, value: [current] };
+				await pending.promise;
+				return { ok: false, code: 'offline' };
+			},
+		);
+		const list = store.read({ ...todos, fresh: Infinity });
+		try {
+			if (change === 'shared remove') await store.publish(todos, undefined, [current]);
+			if (change === 'shared list') await store.publish(other, undefined, [current]);
+			const refreshing = change === 'shared remove' ? undefined : list.refresh();
+			const page = store.read({ ...todoPages, fresh: Infinity }, undefined);
+			const shared = change.startsWith('shared') ? page.refresh() : undefined;
+			start();
+			await Promise.all([refreshing, shared]);
+			offline = change === 'failed refresh';
+			const retry = offline ? list.refresh() : undefined;
+			await apply();
+			pending.resolve();
+			await retry;
+			if (shared) expect(page.getSnapshot()).toMatchObject({ value: [current], stale: !matches });
+			if (change === 'shared list')
+				expect(store.read(other).getSnapshot()).toMatchObject({ value: [current], stale: true });
+			if (offline) expect(list.getSnapshot().error).toMatchObject({ code: 'offline' });
+			expect(list.getSnapshot()).toMatchObject({ value: [current], stale: !matches });
+		} finally {
+			await dispose();
+		}
+	});
+
+	it.each(['1', 1])(
+		'keeps an empty join confirmed by a buffered removal recheck (key %j)',
+		async (parentId) => {
+			const tasks = view({
+				name: 'tasks',
+				of: entity('task', schema<TodoItem & { parentId: string | number }>(isTodo)),
+				order: [['title', 'asc']],
+				with: { parent: [Todo, 'parentId'] },
+				tags: ['tasks'],
+				fresh: Infinity,
+			});
+			const task = { ...current, id: 'b', parentId };
+			let parent: TodoItem | null = { ...current, id: String(parentId) };
+			let beforeReply: (() => void) | undefined;
+			const { store, start, apply, dispose } = buffered(
+				() => ({ remove: Todo, id: String(parentId) }),
+				async (request) => {
+					const value = [{ ...task, parent }];
+					if (request.kind !== 'write') return { ok: true, value };
+					beforeReply?.();
+					return {
+						ok: true,
+						value: undefined,
+						refreshed: request.refresh!.map((item) => ({ ...item, value })),
+					};
+				},
+			);
+			try {
+				const page = store.read(tasks);
+				const refreshed = page.refresh();
+				start();
+				await refreshed;
+				expect(page.getSnapshot().value?.[0]?.parent).toEqual(parent);
+				stops.push(page.subscribe(() => {}));
+				parent = null;
+				await apply();
+				await settle();
+				expect(page.getSnapshot()).toMatchObject({ stale: false, refreshing: false });
+				expect(page.getSnapshot().value).toEqual([task]);
+				store.invalidate(['tasks']);
+				await settle();
+				expect(page.getSnapshot()).toMatchObject({ stale: false, refreshing: false });
+				expect(page.getSnapshot().value).toEqual([task]);
+				const second = store.read(tasks, { offset: 0, limit: 1 });
+				stops.push(second.subscribe(() => {}));
+				await settle();
+				expect(second.getSnapshot()).toMatchObject({ stale: false, refreshing: false });
+				expect(second.getSnapshot().value).toEqual([task]);
+				const update = write({ name: 'update', input: addTodo.input, invalidates: ['tasks'] });
+				await store.write(update, { title: 'Updated' });
+				await settle();
+				for (const window of [page, second]) expect(window.getSnapshot().value).toEqual([task]);
+				const restored = { ...current, id: String(parentId), title: 'Restored' };
+				beforeReply = () => receive(store, [{ put: Todo, value: restored }]);
+				await store.write(update, { title: 'Updated again' });
+				await settle();
+				for (const window of [page, second])
+					expect(window.getSnapshot().value).toEqual([{ ...task, parent: restored }]);
+			} finally {
+				await dispose();
+			}
+		},
+	);
+
+	it.each(['neither', 'first', 'second'])(
+		'rechecks a buffered insert when %s view refreshed later',
+		async (later) => {
+			const { store, start, apply, dispose } = buffered(
+				(value) => ({ put: Todo, value }),
+				async () => ({ ok: true, value: [] }),
+			);
+			try {
+				const first = store.read({ ...todoPages, fresh: Infinity });
+				const second = store.read({ ...todoPages, name: 'second', fresh: Infinity });
+				const refreshing = Promise.all([first.refresh(), second.refresh()]);
+				start();
+				await refreshing;
+				for (const page of [first, second])
+					expect(page.getSnapshot()).toMatchObject({ stale: false });
+				if (later === 'first') await first.refresh();
+				if (later === 'second') await second.refresh();
+				await apply();
+				expect(first.getSnapshot()).toMatchObject({ value: [], stale: later !== 'first' });
+				expect(second.getSnapshot()).toMatchObject({ value: [], stale: later !== 'second' });
+			} finally {
+				await dispose();
+			}
+		},
+	);
+
+	it.each([
+		'remove',
+		'list then remove',
+		'failed list then remove',
+		'fallback',
+		'retry',
+		'newer refresh',
+	])('rechecks a buffered %s with a concurrent request', async (change) => {
+		const pending = Promise.withResolvers<void>();
+		let requests = 0;
+		const removal = change.endsWith('remove');
+		const late = change === 'failed list then remove';
+		const { store, start, apply, dispose } = buffered(
+			(value) => {
+				if (!removal) return { read: other, value: [value] };
+				const remove = { remove: Todo, id: value.id };
+				return change === 'remove' ? remove : [{ read: other, value: [current] }, remove];
+			},
+			async ({ name }) => {
+				if (name === other.name) {
+					if (++requests > 1) return { ok: true, value: [] };
+					await pending.promise;
+					if (!removal || late) return { ok: false, code: 'offline' };
+				}
+				return { ok: true, value: [current] };
+			},
+		);
+		try {
+			const page = store.read({ ...todoPages, fresh: Infinity });
+			const list = store.read(other);
+			const refreshed = page.refresh();
+			let slow = late ? undefined : list.refresh();
+			start();
+			await refreshed;
+			slow ??= list.refresh();
+			await apply();
+			let retry: Promise<void> | undefined;
+			if (change === 'retry') {
+				const stop = page.subscribe(() => {
+					if (!page.getSnapshot().stale) return;
+					stop();
+					retry = list.refresh();
+				});
+				stops.push(stop);
+			}
+			if (change === 'newer refresh') await page.refresh();
+			pending.resolve();
+			await slow;
+			await retry;
+			if (change !== 'retry')
+				expect(page.getSnapshot()).toMatchObject({
+					value: [current],
+					stale: change !== 'newer refresh',
+				});
+			if (removal || change === 'retry')
+				expect(list.getSnapshot()).toMatchObject({ value: [], stale: late });
+			else {
+				expect(list.getSnapshot()).toMatchObject({ value: [current], stale: true });
+				expect(list.getSnapshot().error).toMatchObject({ code: 'offline' });
+			}
+		} finally {
+			pending.resolve();
+			await dispose();
+		}
+	});
+
+	it.each(['remove', 'put'])(
+		'rechecks a buffered %s only when a lower page shifts',
+		async (change) => {
+			const server = createServer();
+			server.rows.splice(
+				0,
+				1,
+				current,
+				...Array.from({ length: 30 }, (_, i) => ({
+					...current,
+					id: String(i),
+					title: 'Todo ' + i,
+				})),
+			);
+			const { store, start, apply, dispose } = buffered(
+				(value) => (change === 'remove' ? { remove: Todo, id: value.id } : { put: Todo, value }),
+				server.transport,
+			);
+			try {
+				const pages = { ...todoPages, fresh: Infinity };
+				const first = store.read(pages, { offset: 0, limit: 1 });
+				const next = store.read(pages, { offset: 25, limit: 1 });
+				const loaded = Promise.all([first.refresh(), next.refresh()]);
+				start();
+				await loaded;
+				expect(next.getSnapshot()).toMatchObject({ stale: false });
+				await apply();
+				expect(next.getSnapshot()).toMatchObject({ stale: change === 'remove' });
+			} finally {
+				await dispose();
+			}
+		},
+	);
+
+	const items = read({
+		name: todos.name,
+		output: todos.output,
+		entities: (rows) => (rows.length ? Todo.from(rows) : []),
+		tags: ['filter'],
+		fresh: Infinity,
+	});
+
+	it.each(['first selection', 'view eviction', 'offline after eviction'])(
+		'keeps a matching shared row against an older list reply (%s)',
+		async (mode) => {
+			const evicted = mode !== 'first selection';
+			const offline = mode === 'offline after eviction';
+			const clock = installTestClock();
+			const pending = Promise.withResolvers<void>();
+			let requests = 0;
+			const { store, start, apply, dispose } = buffered(
+				() => ({ read: other, value: [current] }),
+				async ({ name }) => {
+					if (name === todos.name && ++requests === 1) {
+						await pending.promise;
+						return { ok: true, value: [{ ...current, title: 'Earlier' }] };
+					}
+					if (name === todos.name && offline) return { ok: false, code: 'offline' };
+					return { ok: true, value: [current] };
+				},
+			);
+			try {
+				store.read(other);
+				const page = store.read({ ...todoPages, fresh: Infinity, keep: 10 });
+				await store.publish(items, undefined, evicted ? [current] : []);
+				const list = store.read(items);
+				const refreshed = page.refresh();
+				const slow = list.refresh();
+				start();
+				await refreshed;
+				await apply();
+				if (evicted) {
+					await clock.advance(10);
+					expect(page.getSnapshot().value).toBeUndefined();
+				}
+				pending.resolve();
+				await slow;
+				if (!evicted) expect(page.getSnapshot()).toMatchObject({ value: [current], stale: false });
+				expect(list.getSnapshot()).toMatchObject({ value: [current], stale: offline });
+				if (offline) expect(list.getSnapshot().error).toMatchObject({ code: 'offline' });
+			} finally {
+				pending.resolve();
+				await dispose();
+				clock.uninstall();
+			}
+		},
+	);
+
+	it.each([
+		'write reply',
+		'write reply after put recheck',
+		'write reply after insert recheck',
+		'write reply after removal recheck',
+		'write reply after list recheck',
+		'validating write reply after list',
+		'validating write reply after list and view eviction',
+		'failed refresh fallback',
+		'failed refresh fallback after list',
+	])('keeps the confirmed row when a buffered change precedes an older %s', async (mode) => {
+		const earlier = { ...current, title: 'Old list' };
+		const conflict = mode.endsWith('recheck');
+		const evicted = mode.endsWith('view eviction');
+		const clock = evicted ? installTestClock() : undefined;
+		let confirmed = current;
+		const pending = Promise.withResolvers<void>();
+		const validating = mode.startsWith('validating') ? Promise.withResolvers<void>() : undefined;
+		const replied = Promise.withResolvers<void>();
+		const { listener, connections } = scripted();
+		const { store, start, apply, dispose, sent } = buffered(
+			(value) => {
+				if (evicted || mode.endsWith('after list')) return { read: other, value: [current] };
+				if (mode === 'write reply after removal recheck') return { remove: Todo, id: value.id };
+				if (mode === 'write reply after list recheck') return { read: other, value: [value] };
+				return { put: Todo, value: conflict ? value : current };
+			},
+			async ({ kind, name }) => {
+				if (name === todoPages.name) {
+					const absent = mode === 'write reply after insert recheck' && confirmed === current;
+					return { ok: true, value: absent ? [] : [confirmed] };
+				}
+				await (validating ? replied : pending).promise;
+				if (evicted && name === items.name) return { ok: true, value: [current] };
+				if (kind !== 'write') return { ok: false, code: 'offline' };
+				return {
+					ok: true,
+					value: undefined,
+					refreshed: [{ name: items.name, input: undefined, value: [earlier] }],
+				};
+			},
+			false,
+			listener,
+		);
+		const page = store.read({ ...todoPages, fresh: Infinity, keep: evicted ? 10 : todoPages.keep });
+		const list = store.read(
+			validating
+				? {
+						...items,
+						output: {
+							'~standard': {
+								...items.output['~standard'],
+								async validate(value: unknown) {
+									if (Array.isArray(value) && value[0]?.title === earlier.title) {
+										validating.resolve();
+										await pending.promise;
+									}
+									return items.output['~standard'].validate(value);
+								},
+							},
+						},
+					}
+				: items,
+		);
+		try {
+			if (mode.includes('after list')) store.read(other);
+			if (evicted) await store.publish(items, undefined, [current]);
+			const first = page.refresh();
+			await sent;
+			let slow: Promise<unknown> | undefined;
+			if (!mode.startsWith('failed')) {
+				if (!evicted) await store.publish(items, undefined, []);
+				stops.push(list.subscribe(() => {}));
+				const update = write({ name: 'update', input: addTodo.input, invalidates: ['filter'] });
+				slow = store.write(update, { title: 'New' });
+			} else {
+				const saved = feed({
+					name: 'saved',
+					covers: [],
+					event: Todo.one,
+					changes: (value) => ({ read: items, value: [value] }),
+				});
+				const feedHandle = listen(store, saved);
+				stops.push(
+					feedHandle.subscribe(() => {
+						if (feedHandle.getSnapshot().status === 'live') slow = list.refresh();
+					}),
+				);
+				connections[0]!.send({ event: earlier });
+				await settle();
+			}
+			start();
+			await first;
+			if (validating) {
+				replied.resolve();
+				await validating.promise;
+				await slow;
+			}
+			if (conflict) {
+				confirmed = { ...current, title: 'Rechecked' };
+				stops.push(page.subscribe(() => {}));
+			}
+			await apply();
+			if (clock) {
+				await clock.advance(10);
+				expect(page.getSnapshot().value).toBeUndefined();
+			}
+			if (conflict)
+				await vi.waitFor(() =>
+					expect(page.getSnapshot()).toMatchObject({ value: [confirmed], stale: false }),
+				);
+			pending.resolve();
+			await slow;
+			await settle();
+			if (!evicted) expect(page.getSnapshot()).toMatchObject({ value: [confirmed], stale: false });
+			else expect(list.getSnapshot().stale).toBe(false);
+			expect(list.getSnapshot().value).toEqual([confirmed]);
+		} finally {
+			pending.resolve();
+			await dispose();
+			clock?.uninstall();
+		}
+	});
+
+	it('keeps a rechecked row omitted by an older filtered write reply', async () => {
+		const filtered = view({
+			name: 'done',
+			of: Todo,
+			order: [['title', 'asc']],
+			where: (row) => row.done,
+			tags: ['filter'],
+			fresh: Infinity,
+		});
+		const pending = Promise.withResolvers<void>();
+		const rechecked = { ...current, done: true };
+		let confirmed = current;
+		const { store, sent, start, apply, dispose } = buffered(
+			(value) => ({ read: other, value: [value] }),
+			async (request) => {
+				if (request.kind === 'write') {
+					await pending.promise;
+					return {
+						ok: true,
+						value: undefined,
+						refreshed: [{ ...request.refresh![0]!, value: [] }],
+					};
+				}
+				if (request.name === filtered.name)
+					return { ok: true, value: confirmed.done ? [confirmed] : [] };
+				return { ok: true, value: [confirmed] };
+			},
+		);
+		try {
+			store.read(other);
+			const page = store.read({ ...todoPages, fresh: Infinity });
+			const done = store.read(filtered);
+			const first = page.refresh();
+			await sent;
+			const loaded = observed(done);
+			const update = write({ name: 'update', input: addTodo.input, invalidates: ['filter'] });
+			const writing = store.write(update, { title: 'New' });
+			start();
+			await first;
+			await loaded;
+			confirmed = rechecked;
+			const stop = page.subscribe(() => {});
+			stops.push(stop);
+			await apply();
+			await vi.waitFor(() => expect(done.getSnapshot().value).toEqual([rechecked]));
+			stop();
+			pending.resolve();
+			await writing;
+			await settle();
+			for (const handle of [page, done]) expect(handle.getSnapshot().value).toEqual([rechecked]);
+		} finally {
+			pending.resolve();
+			await dispose();
+		}
+	});
+
+	it.each(['local put', 'owner put', 'owner remove', 'owner matching put'])(
+		'rechecks a buffered %s without cancelling a later refresh',
+		async (mode) => {
+			const pending = Promise.withResolvers<void>();
+			const requested = Promise.withResolvers<void>();
+			const newer = { ...current, title: 'Newer' };
+			const expected = mode === 'owner remove' ? [] : [newer];
+			let requests = 0;
+			const { store, sent, start, apply, dispose } = buffered(
+				(value) =>
+					mode === 'owner remove'
+						? { remove: Todo, id: value.id }
+						: { put: Todo, value: mode === 'owner matching put' ? current : value },
+				async () => {
+					if (++requests === 1) return { ok: true, value: [current] };
+					if (requests > 2) return { ok: false, code: 'offline' };
+					requested.resolve();
+					await pending.promise;
+					return { ok: true, value: expected };
+				},
+				mode !== 'local put',
+			);
+			try {
+				const page = store.read({ ...todoPages, fresh: Infinity });
+				const first = page.refresh();
+				await sent;
+				start();
+				await first;
+				const second = page.refresh();
+				await requested.promise;
+				await apply();
+				pending.resolve();
+				await second;
+				expect(page.getSnapshot()).toMatchObject({ value: expected, stale: false });
+				expect(requests).toBe(2);
+			} finally {
+				pending.resolve();
+				await dispose();
+			}
+		},
+	);
 
 	it('ignores a frame whose validation finishes after its connection was replaced', async () => {
 		const { store, connections } = setup();
