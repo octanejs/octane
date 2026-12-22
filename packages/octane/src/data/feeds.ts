@@ -16,7 +16,7 @@
  */
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
 import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
-import { inspection, registerFeed, type DataLinks } from './inspection.js';
+import { frameDeliveries, inspection, registerFeed, type DataLinks } from './inspection.js';
 import type { FeedStatus } from './inspect-store.js';
 import {
 	confirmedRefresh,
@@ -118,8 +118,8 @@ function observe(
 	}
 	if (status === 'frame' && frame && signal) {
 		const connection = s.feed(signal);
-		const delivery = connection.delivery;
-		connection.delivery = undefined;
+		const delivery = frameDeliveries.get(signal);
+		frameDeliveries.delete(signal);
 		// Each feed validates one arrival at a time, independently of other feeds.
 		s.link(
 			observers,

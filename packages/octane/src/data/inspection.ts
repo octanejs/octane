@@ -336,14 +336,15 @@ function uuid(): string {
 	).join('');
 }
 
+// Bridge an async iterator yield using only the IDs on the queued arrival.
+export const frameDeliveries = /* @__PURE__ */ new WeakMap<AbortSignal, DataLinks>();
+
 // A host can reuse an object across feeds or enqueue it again during validation.
 // Reserve each host report within its own connection until the frame is consumed.
 class FrameLinks {
 	readonly subscriptions = new WeakMap<OwnerPort, string | undefined>();
 	private readonly frames = new WeakMap<object, string>();
 	private readonly queued = new WeakMap<object, string>();
-	readonly deliveries: (DataLinks | undefined)[] = [];
-	delivery: DataLinks | undefined;
 	constructor(private readonly session: InspectionSession) {}
 	frame(frame: object): string {
 		const assigned = this.frames.get(frame) ?? this.session.nextId();

@@ -98,6 +98,7 @@ import { reportData } from './observers.js';
 import {
 	cancellationInspection,
 	forwardInspection,
+	frameDeliveries,
 	inspection,
 	registerInspection,
 	registerReplica,
@@ -1456,7 +1457,10 @@ export function createDataOwner(options: {
 		if (closed.has(port)) return;
 		replicas.add(port);
 		watch(port);
-		if (process.env.NODE_ENV !== 'production') client(owner, port, 'admitted');
+		if (process.env.NODE_ENV !== 'production') {
+			client(owner, port, 'admitted');
+			if (!serving || grants.get(port) !== serving || !replicas.has(port)) return;
+		}
 		try {
 			sendTo(port, { t: 'live' });
 		} catch (error) {
@@ -1517,12 +1521,16 @@ export function createDataOwner(options: {
 		if (activation !== activating || announced > record.generation) return deny();
 		bound ??= { account, generation: record.generation };
 		serving ??= explicitGrant(account, record.generation);
-		if (process.env.NODE_ENV !== 'production' && generation !== record.generation)
+		if (process.env.NODE_ENV !== 'production' && generation !== record.generation) {
+			const grant = serving;
 			inspection(owner)?.emit({
 				type: 'owner.fence',
 				action: 'recorded',
 				generation: record.generation,
 			});
+			// A synchronous observer can revoke the grant before admission.
+			if (activation !== activating || serving !== grant) return deny();
+		}
 		generation = record.generation;
 		accept();
 	}
@@ -1543,6 +1551,7 @@ export function createDataOwner(options: {
 							action: 'recorded',
 							generation: recorded,
 						});
+					if (process.env.NODE_ENV !== 'production' && serving !== current) return deny();
 					generation = recorded;
 					// Another account was signed in while this one was being recorded.
 					if (announced > recorded) retireAll();
@@ -1642,12 +1651,16 @@ export function createDataOwner(options: {
 			const write: ToReplica = { t: 'write', op, name: payload.name, raw: payload.input, after };
 			if (process.env.NODE_ENV !== 'production') {
 				accepted(owner, from, message);
+				if (serving !== grant) return;
 				tagRequest(owner, write, payload);
 			}
 			others(from, write);
 			if (serving !== grant) return;
 			const signal = new AbortController().signal;
-			if (process.env.NODE_ENV !== 'production') dispatch(owner, payload, payload, signal);
+			if (process.env.NODE_ENV !== 'production') {
+				dispatch(owner, payload, payload, signal);
+				if (serving !== grant) return;
+			}
 			transport(payload, signal).then(
 				async (raw) => {
 					// Before the reply is validated: a read that starts meanwhile already includes the write.
@@ -1725,8 +1738,10 @@ export function createDataOwner(options: {
 				.then(() => {
 					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
 					if (reportData && payload.kind === 'read') reportData('read_dispatched');
-					if (process.env.NODE_ENV !== 'production')
+					if (process.env.NODE_ENV !== 'production') {
 						dispatch(owner, asking, payload, asking.abort.signal);
+						if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
+					}
 					return transport(payload, asking.abort.signal, (raw) => {
 						if (!validating || !read || payload.kind !== 'read') return show(raw, false);
 						// Only an object can be marked as validated: the tab validates any other value itself.
@@ -1980,6 +1995,7 @@ export function createDataOwner(options: {
 						const feedId = s.id(current);
 						s.link(current.abort.signal, { feedId });
 						s.emit({ type: 'owner.feed', action: 'dispatch', feedId, request: payload });
+						if (current.abort.signal.aborted) return;
 					}
 				}
 				for await (const raw of listen(payload, current.abort.signal)) {
@@ -2195,6 +2211,7 @@ export function createDataOwner(options: {
 					const s = inspection(owner);
 					if (s) {
 						const grant = serving;
+						if (!grant || grants.get(port) !== grant) return;
 						receiveCache(s, port, message);
 						if (serving !== grant) return;
 					}
@@ -2546,12 +2563,16 @@ export function createReplica(
 			const refresh = refreshes.get(signal);
 			if (refresh) refresh.order.id = id;
 			replies.set(id, { request, fresh, signal, preview, resolve, reject });
+			let announcing = false;
 			signal.addEventListener(
 				'abort',
 				() => {
 					// Unless it was answered, or asked again of another owner under a new ID.
 					if (!replies.delete(id)) return;
-					if (process.env.NODE_ENV !== 'production') cancelled(store, signal, id);
+					if (process.env.NODE_ENV !== 'production') {
+						cancelled(store, signal, id);
+						if (announcing) return reject(signal.reason);
+					}
 					// The request settles whatever the port does: the cancel is only a courtesy.
 					try {
 						send({ t: 'cancel', id });
@@ -2584,6 +2605,7 @@ export function createReplica(
 						message.inspection = { correlationId };
 						if (signal !== inner.retired) s.link(signal, { correlationId });
 						else s.link(deferredLookups?.get(request) ?? request, { ...links, correlationId });
+						announcing = true;
 						s.emit({
 							...links,
 							correlationId,
@@ -2592,6 +2614,8 @@ export function createReplica(
 							fresh: message.fresh,
 							receipt,
 						});
+						announcing = false;
+						if (!replies.has(id)) return;
 					}
 				}
 				send(message);
@@ -2703,6 +2727,8 @@ export function createReplica(
 		async *[Symbol.asyncIterator]() {
 			const id = ++next;
 			const queue: FeedFrame[] = [];
+			// Pending frame IDs follow the delivery queue across tooling restarts.
+			let deliveries: (DataLinks | undefined)[] | undefined;
 			let wake = () => {};
 			let done = false;
 			let failure: unknown;
@@ -2711,7 +2737,7 @@ export function createReplica(
 					if (process.env.NODE_ENV !== 'production') {
 						const s = inspection(store);
 						// Match the queue index even when a tool attaches with frames pending.
-						if (s) s.feed(signal).deliveries[queue.length] = s.links(message);
+						if (s) (deliveries ??= [])[queue.length] = s.links(message);
 					}
 					queue.push(message.frame);
 					wake();
@@ -2738,6 +2764,11 @@ export function createReplica(
 					// A replica can be observed before, or without, its owner.
 					s.link(feeds.get(id)!, { correlationId });
 					s.emit({ ...s.links(signal), type: 'replica.listen', request, reconnecting });
+					if (signal.aborted || store.retired) {
+						feeds.delete(id);
+						signal.removeEventListener('abort', stop);
+						return;
+					}
 				}
 			}
 			send(message);
@@ -2745,8 +2776,9 @@ export function createReplica(
 				while (true) {
 					if (queue.length > 0) {
 						if (process.env.NODE_ENV !== 'production') {
-							const feed = inspection(store)?.feed(signal);
-							if (feed) feed.delivery = feed.deliveries.shift();
+							const delivery = deliveries?.shift();
+							if (delivery) frameDeliveries.set(signal, delivery);
+							else frameDeliveries.delete(signal);
 						}
 						yield queue.shift()!;
 					} else if (done) {
