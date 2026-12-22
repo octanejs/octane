@@ -312,7 +312,9 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
-	it.each(['during', 'after', 'replacement'])('orders queued authors (%s)', async (when) => {
+	const queued = ['during', 'after', 'replacement', 'batch put', 'batch remove'];
+	it.each(queued)('orders queued authors (%s)', async (when) => {
+		const batch = when === 'batch put' || when === 'batch remove';
 		const server = chatServer();
 		const held = holdOneReply(server.transport);
 		const roster = read({ name: 'users.list', output: User.list });
@@ -348,6 +350,11 @@ describe('octane/data views with relations', () => {
 				if (value.name === 'First') installed.resolve();
 				else applied.resolve();
 				if (when === 'replacement') return { read: roster, input: undefined, value: [value] };
+				if (batch)
+					return [
+						{ put: User, value: { ...value, name: 'First' } },
+						when === 'batch remove' ? { remove: User, id: value.id } : { put: User, value },
+					];
 				return { put: User, value };
 			},
 		});
@@ -360,7 +367,7 @@ describe('octane/data views with relations', () => {
 		try {
 			server.hold();
 			const denied = store.write(remove, { id: 'm4' });
-			deliver({ id: 'u9', name: 'First' });
+			if (!batch) deliver({ id: 'u9', name: 'First' });
 			deliver({ id: 'u9', name: 'Second' });
 			server.reassign('m4', 'u8');
 			held.hold();
@@ -384,7 +391,7 @@ describe('octane/data views with relations', () => {
 			await expect(denied).rejects.toMatchObject({ code: 'refused' });
 			if (when === 'during') expect(name()).toBe('Second');
 			if (plain) expect(plain.getSnapshot().value?.[0]?.name).toBe('Second');
-			expect(authors(list)?.[4]).toBe('Second');
+			expect(authors(list)?.[4]).toBe(when === 'batch remove' ? undefined : 'Second');
 		} finally {
 			held.release();
 			server.release();

@@ -1059,7 +1059,7 @@ export function createStore(
 		const prior = typeof record.origin === 'function' ? record.origin.receivedAt : undefined;
 		return (
 			record.seq <= entry.baseSeq ||
-			(prior !== undefined && receivedAt !== undefined && prior < receivedAt)
+			(prior !== undefined && receivedAt !== undefined && prior <= receivedAt)
 		);
 	}
 
