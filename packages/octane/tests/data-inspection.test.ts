@@ -1147,6 +1147,60 @@ describe('development data inspection', () => {
 		},
 	);
 
+	it.each(['prefetch', 'refresh'] as const)(
+		'preserves the %s promise if a join observer forgets the read',
+		async (operation) => {
+			const store = createDataStore({ transport: createServer().transport });
+			close.push(() => store.dispose());
+			const handle = store.read(todos);
+			let forgot = false;
+			close.push(
+				inspectData(store, (event) => {
+					if (event.type === 'join' && !forgot) {
+						forgot = true;
+						void store.forget(todos, undefined);
+					}
+				})!.unsubscribe,
+			);
+			const run = () =>
+				operation === 'prefetch' ? store.prefetch(todos, undefined) : handle.refresh();
+			const first = run();
+			expect(run()).toBe(first);
+			expect(forgot).toBe(true);
+			await first;
+		},
+	);
+
+	it('installs a concurrent restore before a tool can join it', async () => {
+		const contract = { ...todos, restore: 'concurrent' as const, persist: true };
+		const signals: AbortSignal[] = [];
+		const store = createDataStore({
+			transport: (_, signal) =>
+				new Promise((_, reject) => {
+					signals.push(signal);
+					signal.addEventListener('abort', () => reject(signal.reason));
+				}),
+			persist: {
+				storage: memoryStorage(),
+				partition: 'test',
+				key: 'a session secret of at least sixteen bytes',
+			},
+		});
+		close.push(() => store.dispose());
+		let starts = 0;
+		close.push(
+			inspectData(store, (event) => {
+				if (event.type === 'restore' && event.status === 'started' && ++starts === 1)
+					void store.prefetch(contract, undefined);
+			})!.unsubscribe,
+		);
+		void store.prefetch(contract, undefined);
+		await vi.waitFor(() => expect(signals.length).toBeGreaterThan(0));
+		await store.dispose();
+		expect(starts).toBe(1);
+		expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+	});
+
 	it('aborts the refresh started from cancellation on disposal', async () => {
 		const signals: AbortSignal[] = [];
 		const store = createDataStore({
