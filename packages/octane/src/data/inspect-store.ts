@@ -135,12 +135,15 @@ export function apply(store: DataStore, entry: Entry, source: Origin, from?: obj
 	});
 }
 
-export function preview(store: DataStore, signal: AbortSignal): DataLinks | undefined {
+export function preview(
+	store: DataStore,
+	signal: AbortSignal,
+): { sourceId: string; links: DataLinks } | undefined {
 	const s = inspection(store);
 	if (!s) return;
 	const links = s.previews.get(signal);
 	s.previews.delete(signal);
-	return links ?? s.links(signal);
+	return { sourceId: s.sourceId, links: links ?? s.links(signal) };
 }
 
 export function invalidated(
@@ -187,7 +190,7 @@ export function dispatch(
 		});
 		return;
 	} else {
-		if (!s.links(signal).attemptId) s.link(signal, { attemptId: s.id(signal) });
+		s.readAttempt(signal);
 	}
 	s.emit({ ...s.links(signal), type: 'dispatch', kind, name, input, forwarded });
 }
@@ -204,6 +207,7 @@ export function readOutcome(
 ): void {
 	const s = inspection(store);
 	if (!s) return;
+	s.readAttempt(signal);
 	if (!reply && ok !== undefined) {
 		if (ok) s.emit({ ...s.links(signal), type: 'validation', kind: 'read', name, error });
 		return;

@@ -2288,8 +2288,9 @@ export function createStore(
 							if (s) {
 								// A new session may have attached during validation. Only
 								// the session that received the preview knows its delivery.
-								const { attemptId } = s.links(abort.signal);
-								const links = cause && cause.attemptId === attemptId ? cause : { attemptId };
+								const attemptId = s.readAttempt(abort.signal);
+								const links =
+									cause?.sourceId === s.sourceId ? { ...cause.links, attemptId } : { attemptId };
 								s.link(entry.preview, links);
 								s.emit({ ...links, ...trace.target(entry), type: 'preview', value });
 							}
@@ -3369,14 +3370,16 @@ export function createStore(
 							assertLive();
 							return send(write, value, input);
 						},
-						process.env.NODE_ENV !== 'production' && inspection(store)
+						// Tools can attach or detach while validation is pending.
+						process.env.NODE_ENV !== 'production'
 							? (error) => {
-									inspection(store)?.emit({
-										type: 'validation',
-										kind: 'write',
-										name: write.name,
-										error,
-									});
+									if (!retired)
+										inspection(store)?.emit({
+											type: 'validation',
+											kind: 'write',
+											name: write.name,
+											error,
+										});
 									throw error;
 								}
 							: undefined,

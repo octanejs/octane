@@ -1,9 +1,11 @@
 import * as devalue from 'devalue';
+import { internals } from '../src/data/store.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	createDataOwner,
 	createMemoryFenceStorage,
 	read,
+	write,
 	createReplica,
 	createDataStore,
 	feed,
@@ -1311,47 +1313,71 @@ describe('development data inspection', () => {
 		]);
 	});
 
-	it('publishes a delayed preview under the current session’s attempt ID', async () => {
-		const preview = Promise.withResolvers<{ value: string }>();
-		const ready = Promise.withResolvers<AbortSignal>();
-		const response = Promise.withResolvers<DataReply>();
-		const query = read({
-			name: 'delayed',
-			output: {
-				'~standard': {
-					vendor: 'test',
-					version: 1,
-					validate: (value) => (value === 'early' ? preview.promise : { value: 'final' }),
+	it.each([true, false])(
+		'publishes a delayed preview under the current session’s attempt ID (fenced: %s)',
+		async (fenced) => {
+			const preview = Promise.withResolvers<{ value: string }>();
+			const ready = Promise.withResolvers<AbortSignal>();
+			const response = Promise.withResolvers<DataReply>();
+			const query = read({
+				name: 'delayed',
+				output: {
+					'~standard': {
+						vendor: 'test',
+						version: 1,
+						validate: (value) => (value === 'early' ? preview.promise : { value: 'final' }),
+					},
 				},
+			});
+			const store = createDataStore({
+				transport: (_, signal, show) => {
+					show?.('early');
+					ready.resolve(signal);
+					return response.promise;
+				},
+			});
+			close.push(() => store.dispose());
+			const first = record(store);
+			const handle = store.read(query);
+			close.push(handle.subscribe(() => {}));
+			const signal = await ready.promise;
+			const old = dataInspectionContext(signal)?.attemptId;
+			first.view.unsubscribe();
+			const inner = internals.get(store)!;
+			if (fenced) inner.fence(true);
+			const { events } = record(store);
+			if (fenced) inner.fence(false);
+			preview.resolve({ value: 'early' });
+			await vi.waitFor(() => expect(handle.getSnapshot().preview).toBe(true));
+			const current = dataInspectionContext(signal)?.attemptId;
+			expect(current).toBeTruthy();
+			expect(current).not.toBe(old);
+			response.resolve({ ok: true, value: 'final' });
+			await vi.waitFor(() => expect(handle.getSnapshot().value).toBe('final'));
+			for (const type of ['preview', 'outcome', 'apply'])
+				expect(events.find((event) => event.type === type)).toMatchObject({ attemptId: current });
+			expect(events.find((event) => event.type === 'commit')).toMatchObject({
+				entries: [{ attemptId: current }],
+			});
+		},
+	);
+
+	it('reports a rejected write input when inspection starts during validation', async () => {
+		const result = Promise.withResolvers<never>();
+		const change = write({
+			name: 'delayed',
+			input: {
+				'~standard': { version: 1, vendor: 'test', validate: () => result.promise },
 			},
 		});
-		const store = createDataStore({
-			transport: (_, signal, show) => {
-				show?.('early');
-				ready.resolve(signal);
-				return response.promise;
-			},
-		});
+		const store = createDataStore({ transport: createServer().transport });
 		close.push(() => store.dispose());
-		const first = record(store);
-		const handle = store.read(query);
-		close.push(handle.subscribe(() => {}));
-		const signal = await ready.promise;
-		const old = dataInspectionContext(signal)?.attemptId;
-		first.view.unsubscribe();
+		const pending = store.write(change, 'invalid');
 		const { events } = record(store);
-		const current = dataInspectionContext(signal)?.attemptId;
-		expect(current).toBeTruthy();
-		expect(current).not.toBe(old);
-		preview.resolve({ value: 'early' });
-		await vi.waitFor(() => expect(handle.getSnapshot().preview).toBe(true));
-		response.resolve({ ok: true, value: 'final' });
-		await vi.waitFor(() => expect(handle.getSnapshot().value).toBe('final'));
-		for (const type of ['preview', 'outcome', 'apply'])
-			expect(events.find((event) => event.type === type)).toMatchObject({ attemptId: current });
-		expect(events.find((event) => event.type === 'commit')).toMatchObject({
-			entries: [{ attemptId: current }],
-		});
+		const failure = new Error('invalid');
+		result.reject(failure);
+		await expect(pending).rejects.toBe(failure);
+		expect(events).toMatchObject([{ type: 'validation', kind: 'write', name: change.name }]);
 	});
 
 	it('distinguishes a late validation failure from a failed transport', async () => {
