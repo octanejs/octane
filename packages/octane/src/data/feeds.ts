@@ -146,6 +146,14 @@ function observe(
 	return links;
 }
 
+// A tool may restart while an event is being validated. Preserve only the
+// IDs of this arrival, never its original session or a prior frame.
+function resumeArrival(store: DataStore, observers: object, links: DataLinks | undefined): void {
+	const s = inspection(store);
+	if (s && !s.links(observers).feedId)
+		s.link(observers, links ?? { feedId: s.id(observers) }, true);
+}
+
 // Deferred work keeps only the IDs, not the frame or its data.
 function link(store: DataStore, target: object, source: object): void {
 	const s = inspection(store);
@@ -189,14 +197,6 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		store.invalidate(tags);
 	}
 
-	// A tool may restart while an event is being validated. Preserve only the
-	// IDs of this arrival, never its original session or a prior frame.
-	function resumeArrival(links: DataLinks | undefined): void {
-		const s = inspection(store);
-		if (s && !s.links(observers).feedId)
-			s.link(observers, links ?? { feedId: s.id(observers) }, true);
-	}
-
 	async function apply(
 		frame: FeedFrame,
 		signal: AbortSignal,
@@ -213,7 +213,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 				const changes = feed.changes(event, params);
 				// The connection signal also aborts synchronously when the store retires.
 				if (signal.aborted) return;
-				if (process.env.NODE_ENV !== 'production') resumeArrival(links);
+				if (process.env.NODE_ENV !== 'production') resumeArrival(store, observers, links);
 				applyChanges(
 					store,
 					Array.isArray(changes) ? changes : [changes as never],
@@ -227,7 +227,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 				if (signal.aborted) return;
 				// An event the store cannot read or apply is one it missed.
 				if (process.env.NODE_ENV !== 'production') {
-					resumeArrival(links);
+					resumeArrival(store, observers, links);
 					observe(store, feed, key, params, observers, cursor, 'failed', frame, error);
 				}
 				missed(frame);
