@@ -392,6 +392,8 @@ interface SeedEntry {
  * starts at the top or, when `start` is positive, holds no records.
  */
 interface Span {
+	/** Whether the entry's sequence dates a read request rather than delivery of a write reply. */
+	readonly requested: boolean;
 	readonly start: number;
 	readonly first: unknown;
 	readonly last: unknown;
@@ -1116,6 +1118,13 @@ export function createStore(
 		};
 	}
 
+	function covers(entry: Entry, id: string, value: unknown): boolean {
+		const span = entry.span!;
+		// An empty offset page has no lower bound and says nothing about earlier rows.
+		if (span.start > 0 && span.first === null) return false;
+		return span.rows.has(id) || (value !== null && inSpan(entry, value));
+	}
+
 	/** Both a feed's record edit and a whole read can replace the same shared record. */
 	function hasNewerCopy(
 		entity: Entity<any>,
@@ -1132,11 +1141,7 @@ export function createStore(
 			for (const entry of selectors(key, joining)) if (newer(entry)) return true;
 		}
 		for (const entry of viewEntries(entity.name)) {
-			const span = entry.span!;
-			// An empty offset page has no lower bound and says nothing about earlier rows.
-			if (span.start > 0 && span.first === null) continue;
-			if ((span.rows.has(id) || (value !== null && inSpan(entry, value))) && newer(entry))
-				return true;
+			if (covers(entry, id, value) && newer(entry)) return true;
 		}
 		return false;
 	}
@@ -1729,11 +1734,29 @@ export function createStore(
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
-		order?: number | NewerCopy,
+		order?: number | 'load' | NewerCopy,
 		frame?: (entry: Entry) => boolean,
 		receivedAt?: number,
 	): boolean {
-		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
+		const requestedAt = typeof order === 'number' ? order : undefined;
+		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, requestedAt);
+		// Only loads, restores and owner-dated replies have a request order. A bundled
+		// write or feed has its own conflict rules and may be dated at delivery.
+		const checkWindows =
+			requestedAt !== undefined ||
+			(startedSeq < sequence && (order === 'load' || startedSeq === 0));
+		// A later window can establish a row's absence without leaving a shared record.
+		function newerWindow(name: string, id: string, record: unknown) {
+			for (const other of viewEntries(name)) {
+				if (other === entry || !other.span!.requested) continue;
+				const later =
+					requestedAt !== undefined && other.requestedAt !== undefined
+						? other.requestedAt > requestedAt
+						: other.baseSeq > startedSeq;
+				if (later && covers(other, id, record)) return true;
+			}
+			return false;
+		}
 		const later = reload ?? new Set();
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && startedSeq === entry.attempt;
@@ -1750,8 +1773,18 @@ export function createStore(
 			const change = held?.change ?? removed.get(key);
 			const laterCopy =
 				(held && refreshing && held.seq > startedSeq) ||
+				(requestedAt !== undefined &&
+					typeof held?.origin === 'number' &&
+					held.seq <= startedSeq &&
+					held.origin > requestedAt) ||
 				(newer && hasNewerCopy(entity, id, record, newer, !!held));
-			if (!laterCopy && (!change || !predates(change, key))) {
+			// A newer copy wins outright. A newer window alone only rules out sharing this row.
+			const covered =
+				!laterCopy &&
+				checkWindows &&
+				(!held || held.seq <= startedSeq) &&
+				newerWindow(entity.name, id, record);
+			if (!laterCopy && !covered && (!change || !predates(change, key))) {
 				let seq = startedSeq;
 				// A joined page can introduce a row after a newer list selected it.
 				// Keep the row without projecting it over the list's confirmed copy.
@@ -1767,14 +1800,17 @@ export function createStore(
 					later,
 					false,
 					undefined,
-					typeof order === 'number' ? order : frame,
+					requestedAt ?? frame,
 					receivedAt,
 				);
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
+				// The older cached copy may not match the newer window's filter. Recheck it.
+				if (covered) omitted = true;
 				kept = true;
 				if (uncertain(held)) retry = true;
-				return held.value;
+				// The older cached row need not match the search that returned this record.
+				return covered && !entry.span ? record : held.value;
 			}
 			return record;
 		};
@@ -1810,6 +1846,7 @@ export function createStore(
 					first: offset > 0 ? (rows[0] ?? null) : null,
 					last: rows.length < limit ? null : rows[rows.length - 1],
 				}),
+				requested: order === 'load' || requestedAt !== undefined,
 				reloaded: false,
 				omitted: false,
 				more: false,
@@ -1850,7 +1887,7 @@ export function createStore(
 			entry.retained = null;
 			for (const { entity, source } of selected) {
 				const table = records.get(entity.name);
-				if (table === undefined) continue;
+				if (!table && (!checkWindows || !viewEntries(entity.name).size)) continue;
 				let shared = false;
 				const items = (Array.isArray(source) ? source : [source]).map((item) => {
 					const id = entity.id(item);
@@ -1869,7 +1906,11 @@ export function createStore(
 							(entry.retained ??= new Map()).set(key, record);
 						}
 					}
-					if (!table.has(id)) return item;
+					if (!table?.has(id)) {
+						// An empty window can contradict even the first search for this row.
+						if (checkWindows && !omitted && newerWindow(entity.name, id, item)) omitted = true;
+						return item;
+					}
 					shared = true;
 					return put(entity, item);
 				});
@@ -1890,7 +1931,7 @@ export function createStore(
 			latestRefreshSeq = Math.max(latestRefreshSeq, refresh.start);
 			latestRefresh = Math.max(latestRefresh, refresh.requestedAt ?? refresh.publishedAt ?? 0);
 		}
-		entry.stale = false;
+		entry.stale = checkWindows && omitted;
 		entry.served = entry.subscribers.size > 0;
 		entry.error = undefined;
 		// A mounted reader must stop seeing the value at `expire`, not at its next change.
@@ -1969,7 +2010,10 @@ export function createStore(
 		entry.stale =
 			seed.stale === true ||
 			seedsStale ||
+			entry.stale ||
 			(invalidated !== undefined && affects(entry, invalidated));
+		// A stale seed already loads on first use. Don't cancel that load from evaluate().
+		if (entry.span?.omitted) entry.span.reloaded = true;
 		save(entry);
 		seededHere?.(entry, entryKey(entry.read.name, wireInput(entry)));
 		// A seed is adopted while a render asks for its read.
@@ -2050,6 +2094,7 @@ export function createStore(
 			if (entry.span) {
 				entry.span = {
 					...(stored.span as Span),
+					requested: false,
 					reloaded: false,
 					omitted: false,
 					more: false,
@@ -2059,7 +2104,7 @@ export function createStore(
 				index(entry);
 			}
 			// Only the adopted value names its entities, and storage answered before it validated.
-			stale ||= affects(entry, invalidated);
+			stale ||= entry.stale || affects(entry, invalidated);
 			// A concurrent contract still owes its first live read when fetching resumes.
 			entry.stale =
 				stale || stored.stale || (entry.read.restore === 'concurrent' && restoringCache(entry));
@@ -2281,7 +2326,7 @@ export function createStore(
 						undefined,
 						selected,
 						undefined,
-						requestedAt,
+						requestedAt ?? 'load',
 					);
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
@@ -2299,6 +2344,9 @@ export function createStore(
 					entry.reloadAfter = undefined;
 					save(entry);
 					finish();
+					// Views recheck omitted rows when evaluated. Server-ordered reads do not.
+					if (!refresh && !entry.span && entry.stale && current() && hasDemand(entry))
+						void load(entry, false, Infinity);
 				},
 				(error) => {
 					settled = true;
@@ -3391,6 +3439,7 @@ export function createStore(
 					frame,
 					receivedAt,
 				);
+				if (!entry.span && entry.stale && hasDemand(entry)) reload.add(entry);
 				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 				if (previous) finishOrder(entry, previous);
 				previous?.replace();
