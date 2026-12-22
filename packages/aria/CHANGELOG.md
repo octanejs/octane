@@ -1,5 +1,11 @@
 # @octanejs/aria
 
+## 0.0.93
+
+### Patch Changes
+
+- 607fb1e: Fix FocusScope restoration when the opener is removed. Skip surviving ancestor scopes with no focusable elements and stop safely if none has a target.
+
 ## 0.0.92
 
 ### Patch Changes
