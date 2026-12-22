@@ -255,6 +255,9 @@ export interface DataStoreOptions {
 }
 
 type NewerCopy = (entry: Entry, key?: string) => boolean;
+type FrameOrderCheck = ((entry: Entry, reload?: Set<Entry>) => boolean) & {
+	readonly receivedAt?: number;
+};
 
 /**
  * @internal What `listen` and `receive` in feeds.ts need of a store. Only they
@@ -286,8 +289,14 @@ export interface StoreInternals {
 	/** The reads, other than views, whose confirmed value selects the record `id`. */
 	holding(entity: Entity<any>, id: string): Entry[];
 	selectionKeys(selected: EntitySelection[]): string[];
-	/** Whether a view holds the record `id`, or would show `value` or move its rows for it. */
-	viewed(entity: Entity<any>, id: string, value?: unknown): boolean;
+	/** Whether a view needs this edit. A superseded shared edit must skip plain reads too. */
+	viewed(
+		entity: Entity<any>,
+		id: string,
+		value: unknown,
+		newer: (entry: Entry) => boolean,
+		receivedAt: number,
+	): boolean | 'superseded';
 	/** Apply a record or removal to the views. False means a newer copy supersedes the edit. */
 	record(
 		entity: Entity<any>,
@@ -296,7 +305,7 @@ export interface StoreInternals {
 		reload: Set<Entry>,
 		overtaken: NewerCopy,
 		receivedAt: number,
-		frame?: (entry: Entry) => boolean,
+		frame?: FrameOrderCheck,
 	): boolean;
 	/**
 	 * Give a read a new confirmed value; `edited` keeps its load's age and sequence, for a value
@@ -311,7 +320,7 @@ export interface StoreInternals {
 		age?: number,
 		requestedAt?: number,
 		newer?: NewerCopy,
-		frame?: (entry: Entry) => boolean,
+		frame?: FrameOrderCheck,
 		receivedAt?: number,
 	): void;
 	/**
@@ -422,7 +431,7 @@ interface Span {
 interface StoredRecord {
 	readonly value: unknown;
 	/** Owner request start, write dispatch, or feed arrival order. */
-	readonly origin: number | Change | ((entry: Entry) => boolean) | undefined;
+	readonly origin: number | Change | FrameOrderCheck | undefined;
 	/** Store sequence of the load or write that produced the value. */
 	readonly seq: number;
 	/** Receipt before validation for feed records, otherwise the store sequence. */
@@ -518,6 +527,8 @@ export interface Entry {
 	retained: Map<string, StoredRecord> | null;
 	/** For a view with relations, the keys of `joining` it is listed under. */
 	related: readonly string[];
+	/** Links displaced by pending edits, indexed separately from active joins. */
+	rollback: readonly string[];
 }
 
 /** @internal */
@@ -914,7 +925,7 @@ export function createStore(
 	 * Records removed lately, by `name\nid`. Their shared records are gone, so this is what
 	 * keeps a view from showing one again from a value read before its removal.
 	 */
-	const removed = new Map<string, Change>();
+	const removed = new Map<string, Change & { receivedAt: number }>();
 	/** The entries holding a view's span, by entity name. */
 	const views = new Map<string, Set<Entry>>();
 	/**
@@ -929,6 +940,7 @@ export function createStore(
 	 * that record.
 	 */
 	const joining = new Map<string, Entry | Set<Entry>>();
+	const recovering = new Map<string, Entry | Set<Entry>>();
 	/** Each joined row's own record, so a row made of the same objects is shown again as it is. */
 	const joinedFrom = new WeakMap<object, unknown>();
 	const inflight = new Set<Entry>();
@@ -1040,6 +1052,15 @@ export function createStore(
 			joined[name] = was !== undefined && sameRow(was[name], related) ? was[name] : related;
 		}
 		return joined;
+	}
+
+	/** A refresh that read another key cannot order queued updates to this record. */
+	function precedesFrame(record: StoredRecord, entry: Entry, receivedAt?: number): boolean {
+		const prior = typeof record.origin === 'function' ? record.origin.receivedAt : undefined;
+		return (
+			record.seq <= entry.baseSeq ||
+			(prior !== undefined && receivedAt !== undefined && prior <= receivedAt)
+		);
 	}
 
 	/** An empty join hides older copies only in this window. Later edits still reach it. */
@@ -1229,8 +1250,10 @@ export function createStore(
 
 	/** Save again the views holding a row that points at a record whose confirmed copy changed. */
 	function saveJoined(name: string, id: string): void {
-		if (persisted)
-			for (const entry of selectors(`${name}\n${id}`, joining)) persisted.mark(entry.key);
+		if (!persisted) return;
+		const key = `${name}\n${id}`;
+		for (const entry of selectors(key, joining)) persisted.mark(entry.key);
+		for (const entry of selectors(key, recovering)) persisted.mark(entry.key);
 	}
 
 	/** Reach the reads an edit can show in. An edit to a record not yet confirmed shows in its entity's lists. */
@@ -1288,9 +1311,22 @@ export function createStore(
 	}
 
 	/** List a view in `joining` under the related records the rows it holds point at, and no others. */
-	function point(entry: Entry, related: readonly string[]): void {
-		relist(entry, entry.related, related, joining);
-		entry.related = related;
+	function point(
+		entry: Entry,
+		related: readonly string[],
+		rollback: readonly string[] = EMPTY as string[],
+	): void {
+		const listed = entry.related;
+		const changed =
+			related.length !== listed.length || related.some((key, at) => key !== listed[at]);
+		if (changed) {
+			relist(entry, listed, related, joining);
+			entry.related = related;
+		}
+		if (entry.rollback !== rollback) {
+			relist(entry, entry.rollback, rollback, recovering);
+			entry.rollback = rollback;
+		}
 	}
 
 	/** An entry's attempt, where a change `finish` applied to an entity it selects counts as one. */
@@ -1326,11 +1362,20 @@ export function createStore(
 	}
 
 	/** Delete a record a confirmed write removed; views that counted it above their span reload. */
-	function deleteRecord(entity: Entity<any>, id: string, reload: Set<Entry>): void {
+	function deleteRecord(
+		entity: Entity<any>,
+		id: string,
+		reload: Set<Entry>,
+		receivedAt = sequence,
+	): void {
 		const key = recordKey(entity, id);
 		// Set anew, so one removed again is the last to be forgotten.
 		removed.delete(key);
-		removed.set(key, { seq: sequence, at: hostDateNow() });
+		removed.set(key, {
+			seq: sequence,
+			at: hostDateNow(),
+			receivedAt: Math.min(receivedAt, sequence),
+		});
 		if (removed.size > REMOVALS) removed.delete(removed.keys().next().value!);
 		const old = records.get(entity.name)?.get(id);
 		if (!old) return;
@@ -1355,9 +1400,9 @@ export function createStore(
 						for (const row of entry.span!.rows.values() as Iterable<any>)
 							if (row[key] != null) joined.add(String(row[key]));
 		for (const [id, record] of table) {
-			// And while a row an edit has pointed at it is held, which only `joining` knows.
+			// An edit can point a row at another record, then hide it before it settles.
 			const key = `${name}\n${id}`;
-			let kept = joined.has(id) || joining.has(key);
+			let kept = joined.has(id) || joining.has(key) || recovering.has(key);
 			for (const entry of held) if (kept || (kept = entry.span!.rows.has(id))) break;
 			if (kept) continue;
 			// The record no longer belongs to the shared table. Preserve just the
@@ -1395,6 +1440,7 @@ export function createStore(
 			if (record) merged.set(entityId, record.value);
 		}
 		const edited = new Set<string>();
+		let rollback: string[] | undefined;
 		let unsettled = false;
 		for (const operation of operations) {
 			const { effect } = operation.write;
@@ -1409,6 +1455,21 @@ export function createStore(
 				merged.delete(id);
 			} else if (current === undefined) {
 				merged.set(id, operation.draft);
+			}
+			// Each outstanding edit can roll back to the join keys of the row it replaced.
+			if (
+				joins.length > 0 &&
+				operation.status !== 'confirmed' &&
+				current !== undefined &&
+				inSpan(entry, current)
+			) {
+				const next = merged.get(id) as any;
+				const visible = next !== undefined && inSpan(entry, next);
+				for (const [, entity, key] of joins) {
+					const previous = (current as any)[key];
+					if (previous != null && (!visible || previous !== next[key]))
+						(rollback ??= []).push(recordKey(entity, previous));
+				}
 			}
 			edited.add(id);
 		}
@@ -1432,9 +1493,7 @@ export function createStore(
 			for (const row of rows as any[])
 				for (const [, entity, key] of joins)
 					if (row[key] != null) related.push(recordKey(entity, row[key]));
-			const listed = entry.related;
-			if (related.length !== listed.length || related.some((key, at) => key !== listed[at]))
-				point(entry, related);
+			point(entry, related, rollback);
 		}
 		const from = offset - span.start - shift;
 		const short = from < 0 || (span.last !== null && rows.length < from + limit);
@@ -1719,7 +1778,7 @@ export function createStore(
 		selected = selections(entry.read, value),
 		predates: (change: Change, key: string) => boolean = ({ seq }) => startedSeq < seq,
 		order?: number | NewerCopy,
-		frame?: (entry: Entry) => boolean,
+		frame?: FrameOrderCheck,
 		receivedAt?: number,
 	): boolean {
 		const newer = typeof order === 'function' ? order : newerRefresh(startedSeq, order);
@@ -1748,6 +1807,24 @@ export function createStore(
 					for (const selector of selectors(key))
 						if (newer(selector, key)) seq = Math.min(seq, selector.baseSeq);
 				}
+				// A delayed feed cannot fill a refresh's empty join or overwrite
+				// the record that filled it later. Other loads keep their own order.
+				if (held && frame)
+					for (const hidden of selectors(key, recovering)) {
+						const span = hidden.span!;
+						const asked = span.asked.get(key);
+						if (asked === true || !frame(hidden, later)) continue;
+						if (asked === undefined) {
+							// The hidden row changed keys. Keep the later edit and recheck
+							// that relation once the pending write settles.
+							if (precedesFrame(held, hidden, frame.receivedAt)) continue;
+							if (!sameWireValue(held.value, record)) span.omitted = true;
+						}
+						if (relatedRecord(hidden, entity, id) !== undefined) {
+							kept = true;
+							return held.value;
+						}
+					}
 				putRecord(
 					entity,
 					record,
@@ -2620,6 +2697,7 @@ export function createStore(
 			projected: null,
 			retained: null,
 			related: EMPTY as string[],
+			rollback: EMPTY as string[],
 		};
 		entries.set(key, created);
 		handles.set(created.handle, created);
@@ -3088,6 +3166,7 @@ export function createStore(
 		views.clear();
 		selecting.clear();
 		joining.clear();
+		recovering.clear();
 		inflight.clear();
 		invalidations = undefined;
 		reached.clear();
@@ -3326,18 +3405,33 @@ export function createStore(
 		inflight,
 		holding: (entity, id) => [...selectors(recordKey(entity, id))],
 		selectionKeys,
-		viewed: (entity, id, value) =>
-			!!records.get(entity.name)?.has(id) ||
-			joining.has(recordKey(entity, id)) ||
-			(value !== undefined &&
-				[...viewEntries(entity.name)].some(
-					// A record above a lower window moves every row in it.
-					(entry) => inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value)),
-				)),
+		viewed(entity, id, value, newer, receivedAt) {
+			const key = recordKey(entity, id);
+			const held = records.get(entity.name)?.get(id);
+			// Even when another view needs the record, a displaced join can
+			// reject the frame or need its arrival order to keep an empty join.
+			let delayed = false;
+			for (const entry of selectors(key, recovering)) {
+				if (!newer(entry)) continue;
+				if (held && !entry.span!.asked.has(key) && precedesFrame(held, entry, receivedAt)) continue;
+				if (relatedRecord(entry, entity, id) !== undefined) return 'superseded';
+				delayed = true;
+			}
+			if (held || joining.has(key)) return true;
+			if (value !== null) {
+				// A record above a lower window moves every row in it.
+				for (const entry of viewEntries(entity.name))
+					if (inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value))) return true;
+			}
+			if (delayed || !recovering.has(key)) return false;
+			// A rollback-only join must not revive a later deletion. Compare
+			// receipts, not validation order, so queued puts can follow removals.
+			return (removed.get(key)?.receivedAt ?? 0) <= receivedAt;
+		},
 		record(entity, id, value, reload, newer, receivedAt, frame) {
 			if (hasNewerCopy(entity, id, value, newer)) return false;
 			const seq = ++sequence;
-			if (value === null) deleteRecord(entity, id, reload);
+			if (value === null) deleteRecord(entity, id, reload, receivedAt);
 			else putRecord(entity, value, seq, null, reload, true, undefined, frame, receivedAt);
 			return true;
 		},

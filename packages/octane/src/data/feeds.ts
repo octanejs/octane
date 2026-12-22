@@ -285,6 +285,7 @@ function predatesRefresh(
 	frame: FrameOrder | undefined,
 	entry: Entry,
 	order = confirmedRefresh(entry),
+	displaced = false,
 ): boolean | undefined {
 	const through = frame ? frame.through : Infinity;
 	if (!order) return false;
@@ -299,11 +300,31 @@ function predatesRefresh(
 		return !!frame && order === entry.refresh && !!pendingRefresh(entry);
 	}
 	if (through !== null) return through < order.id;
+	// The owner may have received the frame while its reply was in transit.
+	// Its request start is dated to the millisecond; recheck a tie or missing date.
+	if (
+		displaced &&
+		frame?.at !== undefined &&
+		order.finish &&
+		receivedAt >= order.finish &&
+		!pendingRefresh(entry)
+	) {
+		if (order.finishedAt !== undefined && frame.at >= order.finishedAt) return false;
+		if (order.requestedAt !== undefined && Math.floor(frame.at) !== Math.floor(order.requestedAt))
+			return frame.at < order.requestedAt;
+	}
 }
 
 // A failed load may apply this frame later. Capture only its ordering metadata.
-function frameOrder(receivedAt: number, frame?: FrameOrder) {
-	return (entry: Entry) => predatesRefresh(receivedAt, frame, entry) ?? true;
+function frameOrder(receivedAt: number, frame?: FrameOrder, displaced = false) {
+	const check = (entry: Entry, reload?: Set<Entry>) => {
+		const older = predatesRefresh(receivedAt, frame, entry, confirmedRefresh(entry), displaced);
+		// An undated replacement needs the same recheck as a single record edit.
+		if (displaced && older === undefined) reload?.add(entry);
+		return older ?? true;
+	};
+	check.receivedAt = receivedAt;
+	return check;
 }
 
 // Preserve feed provenance even without a pending refresh to compare against.
@@ -375,7 +396,12 @@ function applyChanges(
 		return receivedAt < saved.receivedAt;
 	}
 
-	function overtaken(entry: Entry, order = entry.refresh, key?: string): boolean {
+	function overtaken(
+		entry: Entry,
+		order = entry.refresh,
+		key?: string,
+		displaced = false,
+	): boolean {
 		const pending = pendingRefresh(entry);
 		const saved = pending?.order ?? entry.failedRefresh ?? entry.refresh;
 		if (earlier(saved?.fallbackFrame)) {
@@ -389,19 +415,26 @@ function applyChanges(
 			} else if (!entry.stale || entry.failedRefresh) return true;
 		}
 		if (!order) return false;
-		const older = predatesRefresh(receivedAt, frame, entry, order);
+		const older = predatesRefresh(receivedAt, frame, entry, order, displaced);
 		if (older !== undefined) return older;
 		// An older owner cannot order a frame against a refresh. Recheck only that read.
 		if (Math.max(order.start, order.finish) < entry.attempt) return false;
 		reload.add(entry);
-		// With no fetching observer there is no recheck. After the refresh finishes,
-		// show the update as stale so a later reader still checks it.
+		// An ambiguous frame cannot restore a hidden link. An unobserved
+		// visible read can show the update as stale until the next reader.
 		return (
-			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
+			displaced ||
+			entry.subscribers.size > entry.paused ||
+			!!pendingRefresh(entry) ||
+			receivedAt < order.finish
 		);
 	}
 	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
-	let arrival: ((entry: Entry) => boolean) | undefined;
+	const newerJoin =
+		through === null
+			? (entry: Entry) => overtaken(entry, confirmedRefresh(entry), undefined, true)
+			: newer;
+	let arrival: ReturnType<typeof frameOrder> | undefined;
 	for (const change of changes) {
 		if ('invalidates' in change) {
 			tags.push(...change.invalidates);
@@ -454,7 +487,8 @@ function applyChanges(
 				}
 				// A direct replacement has no owner reply date, just like publish().
 				if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
-				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
+				// A displaced join can become visible after this whole-read replacement.
+				if (receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame, true);
 				const { error, failedRefresh } = entry;
 				const fallback =
 					error !== undefined &&
@@ -491,9 +525,11 @@ function applyChanges(
 		const id = 'put' in change ? entity.id(change.value) : change.id;
 		names.add(entity.name);
 		const held = holding(entity, id);
-		if (viewed(entity, id, value ?? undefined)) {
-			// A refresh may still return an empty join after this frame enters the table.
-			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
+		const needed = viewed(entity, id, value, newerJoin, receivedAt);
+		if (needed === 'superseded') continue;
+		if (needed) {
+			// Queued frames can both finish validation after a refresh.
+			if (receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame, true);
 			// Editing another holder would publish the rejected record back into the table.
 			if (!record(entity, id, value, reload, newer, receivedAt, arrival ?? currentFrame)) continue;
 		}
