@@ -138,9 +138,15 @@ export function inspection(target: object): InspectionSession | undefined {
 // can rediscover a still-active feed without keeping its old session alive.
 const grantedSignals = /* @__PURE__ */ new WeakMap<AbortSignal, WeakRef<AbortSignal>>();
 export function forwardInspection(from: AbortSignal, to: AbortSignal): void {
-	// A tool can attach while this grant is active. Keep only the weak
-	// signal alias, never the account, request, links or original session.
+	// A later session can rediscover active reads and feeds on the original signal.
 	grantedSignals.set(to, new WeakRef(from));
+	// An owner write can outlive that signal. Store its IDs on the actual
+	// transport signal as well, without keeping the original alive.
+	const session = contexts.get(from)?.deref();
+	if (session?.listeners.size) {
+		const links = session.links(from);
+		if (links.writeId) session.link(to, links);
+	}
 }
 
 // Callback feeds can enqueue the same object again before its first yield.
