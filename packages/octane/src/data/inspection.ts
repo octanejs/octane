@@ -200,10 +200,32 @@ export function forwardInspection(
 	}
 }
 
+// A frame can outlive an inspection session. Only explicit host reports
+// create these weak entries. Neither the session nor the frame is retained.
+const reportedFrames = /* @__PURE__ */ new WeakMap<
+	AbortSignal,
+	{
+		pending: WeakMap<object, string>;
+		queued: WeakMap<object, string>;
+	}
+>();
+
 // Callback feeds can enqueue the same object again before its first yield.
 export function enqueueFrame(signal: AbortSignal, raw: object, frame: object): void {
-	const session = contexts.get(signal)?.session?.deref();
-	if (session?.listeners.size) session.feed(signal).enqueue(raw, frame);
+	const reports = reportedFrames.get(signal);
+	const id = reports?.pending.get(raw);
+	if (!reports || !id) return;
+	reports.pending.delete(raw);
+	reports.queued.set(frame, id);
+}
+
+export function arrivingFrame(signal: AbortSignal, frame: object): string | undefined {
+	const reports = reportedFrames.get(signal);
+	if (!reports) return;
+	const ids = reports.queued.has(frame) ? reports.queued : reports.pending;
+	const id = ids.get(frame);
+	ids.delete(frame);
+	return id;
 }
 
 // A host can supply its own AbortSignal while the DOM comes from another realm.
@@ -343,29 +365,20 @@ export const frameDeliveries = /* @__PURE__ */ new WeakMap<AbortSignal, DataLink
 // Reserve each host report within its own connection until the frame is consumed.
 class FrameLinks {
 	readonly subscriptions = new WeakMap<OwnerPort, string | undefined>();
-	private readonly frames = new WeakMap<object, string>();
-	private readonly queued = new WeakMap<object, string>();
-	constructor(private readonly session: InspectionSession) {}
+	constructor(
+		private readonly session: InspectionSession,
+		private readonly signal: AbortSignal,
+	) {}
 	frame(frame: object): string {
-		const assigned = this.frames.get(frame) ?? this.session.nextId();
-		this.frames.set(frame, assigned);
+		let reports = reportedFrames.get(this.signal);
+		if (!reports)
+			reportedFrames.set(
+				this.signal,
+				(reports = { pending: new WeakMap(), queued: new WeakMap() }),
+			);
+		const assigned = reports.pending.get(frame) ?? this.session.nextId();
+		reports.pending.set(frame, assigned);
 		return assigned;
-	}
-	enqueue(raw: object, queued: object): void {
-		const id = this.frames.get(raw);
-		if (!id) return;
-		this.frames.delete(raw);
-		this.queued.set(queued, id);
-	}
-	arrival(frame: object): string {
-		const queued = this.queued.get(frame);
-		if (queued) {
-			this.queued.delete(frame);
-			return queued;
-		}
-		const id = this.frames.get(frame) ?? this.session.nextId();
-		this.frames.delete(frame);
-		return id;
 	}
 }
 
@@ -389,7 +402,7 @@ export class InspectionSession {
 	}
 	feed(signal: AbortSignal): FrameLinks {
 		let feed = this.feeds.get(signal);
-		if (!feed) this.feeds.set(signal, (feed = new FrameLinks(this)));
+		if (!feed) this.feeds.set(signal, (feed = new FrameLinks(this, signal)));
 		return feed;
 	}
 	id(key: object): string {

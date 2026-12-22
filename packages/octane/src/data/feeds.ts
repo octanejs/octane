@@ -16,7 +16,13 @@
  */
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
 import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
-import { frameDeliveries, inspection, registerFeed, type DataLinks } from './inspection.js';
+import {
+	arrivingFrame,
+	frameDeliveries,
+	inspection,
+	registerFeed,
+	type DataLinks,
+} from './inspection.js';
 import type { FeedStatus } from './inspect-store.js';
 import {
 	confirmedRefresh,
@@ -109,6 +115,7 @@ function observe(
 	error?: unknown,
 	signal?: AbortSignal,
 ): DataLinks | undefined {
+	const reported = status === 'frame' && signal && frame ? arrivingFrame(signal, frame) : undefined;
 	const s = inspection(store);
 	if (!s) return;
 	const feedId = s.id(observers);
@@ -117,13 +124,16 @@ function observe(
 		s.link(signal, { feedId }, true);
 	}
 	if (status === 'frame' && frame && signal) {
-		const connection = s.feed(signal);
 		const delivery = frameDeliveries.get(signal);
 		frameDeliveries.delete(signal);
 		// Each feed validates one arrival at a time, independently of other feeds.
 		s.link(
 			observers,
-			{ feedId, ...delivery, frameId: delivery?.frameId ?? connection.arrival(frame) },
+			{
+				...delivery,
+				feedId: delivery?.feedId ?? feedId,
+				frameId: delivery?.frameId ?? reported ?? s.nextId(),
+			},
 			true,
 		);
 	}
@@ -143,7 +153,9 @@ function observe(
 		frame,
 		error,
 	});
-	return links;
+	// A feed ID assigned by this store is local to this session. Only an
+	// owner's feed ID travels with the delivery across a restart.
+	return links?.feedId === feedId ? { ...links, feedId: undefined } : links;
 }
 
 // A tool may restart while an event is being validated. Preserve only the
@@ -151,7 +163,7 @@ function observe(
 function resumeArrival(store: DataStore, observers: object, links: DataLinks | undefined): void {
 	const s = inspection(store);
 	if (s && !s.links(observers).feedId)
-		s.link(observers, links ?? { feedId: s.id(observers) }, true);
+		s.link(observers, { ...links, feedId: links?.feedId ?? s.id(observers) }, true);
 }
 
 // Deferred work keeps only the IDs, not the frame or its data.
@@ -268,7 +280,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			let live = false;
 			let error: unknown;
 			try {
-				if (process.env.NODE_ENV !== 'production')
+				if (process.env.NODE_ENV !== 'production') {
 					observe(
 						store,
 						feed,
@@ -281,6 +293,8 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 						undefined,
 						signal,
 					);
+					if (signal.aborted) return;
+				}
 				for await (const frame of connect({ name: feed.name, params, cursor }, signal)) {
 					if (signal.aborted) break;
 					// Becoming live can itself notify an observer that calls refresh().

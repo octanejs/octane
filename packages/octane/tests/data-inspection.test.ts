@@ -858,6 +858,99 @@ describe('development data inspection', () => {
 		expect(events).toEqual([]);
 	});
 
+	it.each([false, true])(
+		'does not send a write retired at transport entry (local fallback: %s)',
+		async (local) => {
+			const transport = vi.fn(createServer().transport);
+			const owner = createDataOwner({
+				transport,
+				fence: true,
+				fenceStorage: createMemoryFenceStorage(),
+			});
+			const store = local
+				? createReplica(null, {
+						contracts: [setDone],
+						fallbackOwner: () => owner,
+						account: 'first',
+					})
+				: createDataStore({ transport });
+			close.push(() => store.dispose());
+			let switched = false;
+			close.push(
+				inspectData(store, (e) => {
+					if (e.type === (local ? 'replica.local' : 'dispatch') && !switched) {
+						switched = true;
+						if (local) synchronousReplica(owner, [setDone], 'second');
+						else void store.retire();
+					}
+				})!.unsubscribe,
+			);
+			await store.write(setDone, { id: 'a', done: true }).catch(() => undefined);
+			expect(switched).toBe(true);
+			expect(transport).not.toHaveBeenCalled();
+		},
+	);
+
+	it('does not call a cancelled read or feed from a dispatch callback', async () => {
+		const transport = vi.fn(createServer().transport);
+		const connect = vi.fn(async function* () {
+			yield {};
+		});
+		const store = createDataStore({ transport, listen: connect });
+		close.push(() => store.dispose());
+		let stop!: () => void;
+		let cancelled = false;
+		close.push(
+			inspectData(store, (e) => {
+				if (e.type === 'dispatch') {
+					cancelled = true;
+					stop();
+				}
+				if (e.type === 'feed' && e.status === 'connect') void store.dispose();
+			})!.unsubscribe,
+		);
+		stop = store.read({ ...todos, cancel: true }).subscribe(() => {});
+		await vi.waitFor(() => expect(cancelled).toBe(true));
+		close.push(listen(store, changes).subscribe(() => {}));
+		expect(store.retired).toBe(true);
+		expect(transport).not.toHaveBeenCalled();
+		expect(connect).not.toHaveBeenCalled();
+	});
+
+	it('keeps the host frame ID and uses the current feed when inspection restarts after enqueue', async () => {
+		const frame: FeedFrame = { event: 'todo' };
+		let next: ReturnType<typeof record> | undefined;
+		const store = createDataStore({
+			transport: createServer().transport,
+			listen: (request, signal) =>
+				pubSubListener(
+					(_, deliver) => {
+						dataInspectionContext(signal)?.report('frame', undefined, frame);
+						deliver(frame);
+						first.view.unsubscribe();
+						next = record(store);
+						dataInspectionContext(signal)?.report('resumed');
+						return () => {};
+					},
+					{ decode: () => frame },
+				)(request, signal),
+		});
+		close.push(() => store.dispose());
+		const first = record(store);
+		await store.prefetch(todos, undefined);
+		close.push(listen(store, changes).subscribe(() => {}));
+		await vi.waitFor(() => expect(next?.events.some((e) => e.type === 'invalidated')).toBe(true));
+		const report = first.events.find((e) => e.type === 'host');
+		const current = next?.events.find((e) => e.type === 'host');
+		if (report?.type !== 'host' || current?.type !== 'host') throw new Error('missing host report');
+		expect(report.frameId).toBeTruthy();
+		expect(current.feedId).not.toBe(report.feedId);
+		expect(next?.events.find((e) => e.type === 'invalidated')).toMatchObject({
+			feedId: current.feedId,
+			frameId: report.frameId,
+		});
+	});
+
 	it('does not dispatch an old write after a tool switches a legacy account', async () => {
 		const transport = vi.fn(createServer().transport);
 		const owner = createDataOwner({
@@ -1528,6 +1621,15 @@ describe('development data inspection', () => {
 			expect(invalidation.cause).toBe('feed');
 			expect(invalidation.frameId).toBe(arrival.frameId);
 			expect(invalidation.deliveryId).toBe(arrival.deliveryId);
+			if (replica) expect(invalidation.feedId).toBe(arrival.feedId);
+			else {
+				const stop = listen(store, slow).subscribe(() => {});
+				const subscription = events.find((e) => e.type === 'feed' && e.status === 'subscribe');
+				if (subscription?.type !== 'feed') throw new Error('missing subscription');
+				expect(invalidation.feedId).toBe(subscription.feedId);
+				expect(invalidation.feedId).not.toBe(arrival.feedId);
+				stop();
+			}
 		},
 	);
 
