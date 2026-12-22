@@ -2040,8 +2040,14 @@ export function createStore(
 		if (!forwarded && payload.kind === 'read' && signal.aborted) throw signal.reason;
 		const refresh = refreshes.get(signal);
 		if (refresh) refresh.sent = true;
+		if (process.env.NODE_ENV !== 'production') {
+			trace.dispatch(store, payload, signal, !!forwarded);
+			// A synchronous observer can retire the store or cancel the last reader.
+			if (retired && payload.kind === 'write') throw new UnsentError();
+			assertLive();
+			if (!forwarded && payload.kind === 'read' && signal.aborted) throw signal.reason;
+		}
 		if ((reportData || observe) && !forwarded && payload.kind === 'read') reportRead(observe);
-		if (process.env.NODE_ENV !== 'production') trace.dispatch(store, payload, signal, !!forwarded);
 		return transport(payload, signal, preview);
 	}
 

@@ -99,6 +99,7 @@ import {
 	cancellationInspection,
 	forwardInspection,
 	frameDeliveries,
+	arrivingFrame,
 	inspection,
 	registerInspection,
 	registerReplica,
@@ -2017,9 +2018,10 @@ export function createDataOwner(options: {
 					const { receivedAt, ordinal, before } = arrival(raw);
 					let frameId: string | undefined;
 					if (process.env.NODE_ENV !== 'production') {
+						const reported = arrivingFrame(current.abort.signal, raw);
 						const s = inspection(owner);
 						if (s) {
-							frameId = s.feed(current.abort.signal).arrival(raw);
+							frameId = reported ?? s.nextId();
 							s.emit({
 								type: 'owner.frame',
 								feedId: s.id(current),
@@ -2698,8 +2700,12 @@ export function createReplica(
 
 	const localTransport: Transport = (request, signal, preview) => {
 		if (process.env.NODE_ENV !== 'production') {
+			const active = grant;
 			const s = inspection(store);
 			s?.emit({ ...sending(s, inner.retired, signal, request), type: 'replica.local', request });
+			if (store.retired || active !== grant || !grant)
+				return Promise.reject(unsent(new DataRetiredError(), request));
+			if (signal.aborted) return Promise.reject(unsent(signal.reason, request));
 		}
 		if (request.kind === 'read') grant!.readDispatched?.();
 		return grant!.transport(request, signal, preview);
