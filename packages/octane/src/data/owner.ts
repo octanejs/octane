@@ -324,6 +324,12 @@ export type OwnerEvent = DataLinks &
 				at: number;
 		  }
 		| { type: 'owner.request'; request: DataRequest; receipt: boolean; fresh: boolean }
+		| ({ type: 'owner.receive'; clientId: string } & (
+				| { kind: 'persist'; op: PersistOp; requestId: number }
+				| { kind: 'invalidate'; requestId: number }
+				| { kind: 'offer'; name: string; input: unknown; at: number }
+				| { kind: 'settle'; writeId: string; confirmed: boolean }
+		  ))
 		| {
 				type: 'owner.flight';
 				action: 'created' | 'joined' | 'cancelled' | 'aborted';
@@ -336,6 +342,7 @@ export type OwnerEvent = DataLinks &
 		| { type: 'owner.settled'; reply?: DataReply | undefined; error?: unknown }
 		| {
 				type: 'owner.delivery';
+				at?: number | undefined;
 				kind: Exclude<ReplicaMessage['t'], 'live' | 'retired' | 'refused'>;
 				name?: string | undefined;
 				input?: unknown;
@@ -631,11 +638,55 @@ function inspectKept(owner: DataOwner, action: 'retained' | 'released', key: str
 	}
 }
 
+// Observe an admitted cache message once, even if there is no peer to
+// forward it to. Do not collect persistence arguments or inspect the port.
+function receiveCache(s: InspectionSession, port: OwnerPort, message: ToOwner) {
+	switch (message.t) {
+		case 'persist':
+			s.emit({
+				type: 'owner.receive',
+				kind: message.t,
+				clientId: s.client(port),
+				op: message.op,
+				requestId: message.id,
+			});
+			break;
+		case 'invalidate':
+			s.emit({
+				type: 'owner.receive',
+				kind: message.t,
+				clientId: s.client(port),
+				requestId: message.id,
+			});
+			break;
+		case 'offer':
+			s.emit({
+				type: 'owner.receive',
+				kind: message.t,
+				clientId: s.client(port),
+				name: message.name,
+				input: message.input,
+				at: message.at,
+				correlationId: message.inspection?.correlationId,
+			});
+			break;
+		case 'settle':
+			s.emit({
+				type: 'owner.receive',
+				kind: message.t,
+				clientId: s.client(port),
+				writeId: message.op,
+				confirmed: message.confirmed,
+			});
+	}
+}
+
 function deliveryDetails(
 	body: Exclude<ToReplica, { t: 'live' | 'retired' | 'refused' }>,
 ): Omit<Extract<OwnerEvent, { type: 'owner.delivery' }>, 'type'> {
 	return {
 		kind: body.t,
+		at: 'at' in body ? body.at : undefined,
 		name: 'name' in body ? body.name : undefined,
 		input: 'input' in body ? body.input : body.t === 'write' ? body.raw : undefined,
 		reply: 'reply' in body ? body.reply : undefined,
@@ -1333,8 +1384,11 @@ export function createDataOwner(options: {
 		// by a local store or a port that disconnects as soon as it hears the news.
 		const grant = serving;
 		serving = null;
-		if (process.env.NODE_ENV !== 'production' && grant)
-			inspection(owner)?.emit({ type: 'owner.fence', action: 'retired', generation });
+		if (process.env.NODE_ENV !== 'production' && grant) {
+			const s = inspection(owner);
+			s?.revokeHostContexts();
+			s?.emit({ type: 'owner.fence', action: 'retired', generation });
+		}
 		generation = 0;
 		if (grant?.lifetime) {
 			const reason = new DataRetiredError();
@@ -2135,6 +2189,14 @@ export function createDataOwner(options: {
 					watch(port);
 					if (process.env.NODE_ENV !== 'production') client(owner, port, 'resumed');
 				}
+				if (process.env.NODE_ENV !== 'production') {
+					const s = inspection(owner);
+					if (s) {
+						const grant = serving;
+						receiveCache(s, port, message);
+						if (serving !== grant) return;
+					}
+				}
 				if (message.t === 'request') request(port, message);
 				else if (message.t === 'invalidate')
 					post(port, { t: 'invalidated', id: message.id, at: lastStart, oldest: oldest() });
@@ -2255,6 +2317,18 @@ export function createDataOwner(options: {
 		registerInspection(
 			owner,
 			(s) => {
+				// The retirement event precedes clearing these collections. A tool
+				// resampling from that callback must not rebind the old signals.
+				if (!serving)
+					return {
+						kind: 'owner',
+						fenced: !!fence,
+						persist: !!options.persist,
+						clients: [],
+						flights: [],
+						feeds: [],
+						kept: [],
+					};
 				const joinable = new Set<Asking>();
 				for (const pending of reading.values()) joinable.add(asked.get(pending)!);
 				for (const pending of receipts.values()) joinable.add(asked.get(pending)!);
@@ -2266,7 +2340,7 @@ export function createDataOwner(options: {
 					kind: 'owner',
 					fenced: !!fence,
 					persist: !!options.persist,
-					clients: serving ? Array.from(replicas, (port) => s.client(port)) : [],
+					clients: Array.from(replicas, (port) => s.client(port)),
 					flights: Array.from(flying, (asking) => {
 						const operationId = s.id(asking);
 						s.link(asking.abort.signal, { operationId });

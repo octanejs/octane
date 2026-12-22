@@ -187,7 +187,7 @@ describe('development data inspection', () => {
 					: server.transport(request, signal),
 			persist: () => persist,
 		});
-		record(owner);
+		const worker = record(owner);
 		const saved = vi.spyOn(persist.storage, 'commit');
 		const first = connect(owner, persist);
 		await first.store.prefetch(todos, undefined);
@@ -208,6 +208,15 @@ describe('development data inspection', () => {
 		);
 		if (restored?.type !== 'replica.receive' || received?.type !== 'replica.receive')
 			throw new Error('missing receipts');
+		expect(worker.events).toContainEqual(
+			expect.objectContaining({
+				type: 'owner.receive',
+				kind: 'persist',
+				op: 'restore',
+				clientId: dataClientId(owner, tab.port),
+				requestId: restored.requestId,
+			}),
+		);
 		expect(restored.deliveryId).toBeTruthy();
 		expect(received.deliveryId).toBeTruthy();
 		expect(tab.events.find((e) => e.type === 'apply' && e.source === 'restore')).toMatchObject({
@@ -243,6 +252,36 @@ describe('development data inspection', () => {
 		expect(calls).toBe(1);
 	});
 
+	it('observes invalidation and settlement at the owner without another replica', async () => {
+		const owner = createDataOwner({
+			transport: async () => {
+				throw new Error('offline');
+			},
+		});
+		const worker = record(owner);
+		const tab = connect(owner);
+		await expect(tab.store.write(setDone, { id: 'a', done: true })).rejects.toBeDefined();
+		const failed = tab.events.find((e) => e.type === 'replica.receive' && e.kind === 'failed');
+		if (failed?.type !== 'replica.receive' || !failed.writeId) throw new Error('missing write ID');
+		const { writeId } = failed;
+		const clientId = dataClientId(owner, tab.port);
+		tab.store.invalidate(['todo']);
+		tab.store.settle(writeId, false);
+		await vi.waitFor(() =>
+			expect(
+				worker.events.filter(
+					(e) => e.type === 'owner.receive' && (e.kind === 'invalidate' || e.kind === 'settle'),
+				),
+			).toMatchObject([
+				{ kind: 'invalidate', clientId, requestId: expect.any(Number) },
+				{ kind: 'settle', clientId, writeId, confirmed: false },
+			]),
+		);
+		expect(worker.events.some((e) => e.type === 'owner.delivery' && e.kind === 'settle')).toBe(
+			false,
+		);
+	});
+
 	it('follows an offered seed to its destination and a failed write to uncertainty', async () => {
 		const server = createServer();
 		const owner = createDataOwner({
@@ -264,6 +303,14 @@ describe('development data inspection', () => {
 		const offer = a.events.find((e) => e.type === 'replica.offer');
 		if (offer?.type !== 'replica.offer') throw new Error('missing offer');
 		expect(offer.correlationId).toBeTruthy();
+		expect(worker.events).toContainEqual(
+			expect.objectContaining({
+				type: 'owner.receive',
+				kind: 'offer',
+				correlationId: offer.correlationId,
+				clientId: dataClientId(owner, a.port),
+			}),
+		);
 		expect(
 			worker.events.find((e) => e.type === 'owner.delivery' && e.kind === 'offer'),
 		).toMatchObject({
@@ -513,9 +560,14 @@ describe('development data inspection', () => {
 		expect(server.log).toEqual(['list', 'list']);
 	});
 
-	it.each(['reply', 'failure'])(
-		'does not expose a retired write %s to a new grant',
-		async (mode) => {
+	it.each([
+		['reply', 'explicit'],
+		['failure', 'explicit'],
+		['reply', true],
+		['failure', true],
+	] as const)(
+		'does not expose a retired write %s to a new grant (fence: %s)',
+		async (mode, fence) => {
 			const started = Promise.withResolvers<AbortSignal>();
 			const done = Promise.withResolvers<DataReply>();
 			const owner = createDataOwner({
@@ -523,10 +575,10 @@ describe('development data inspection', () => {
 					started.resolve(signal);
 					return done.promise;
 				},
-				fence: 'explicit',
+				fence,
 				fenceStorage: createMemoryFenceStorage(),
 			});
-			await owner.activate('first');
+			if (fence === 'explicit') await owner.activate('first');
 			const channel = new MessageChannel();
 			owner.connect(channel.port1);
 			const store = createReplica(channel.port2, { contracts: [setDone], account: 'first' });
@@ -543,7 +595,21 @@ describe('development data inspection', () => {
 			const signal = await started.promise;
 			const original = dataInspectionContext(signal);
 			expect(original?.writeId).toBeTruthy();
-			await owner.activate('second');
+			if (fence === 'explicit') await owner.activate('second');
+			else {
+				const next = new MessageChannel();
+				owner.connect(next.port1);
+				const second = createReplica(next.port2, { contracts: [setDone], account: 'second' });
+				close.push(
+					() => {
+						owner.disconnect(next.port1);
+						next.port1.close();
+						next.port2.close();
+					},
+					() => second.dispose(),
+				);
+				await vi.waitFor(() => expect(dataClientId(owner, next.port1)).toBeTruthy());
+			}
 			const { events } = record(owner);
 			original?.report('delayed', 'private');
 			dataInspectionContext(signal)?.report('renewed', 'private');
@@ -887,6 +953,14 @@ describe('development data inspection', () => {
 					value: [],
 				});
 			}
+			expect(delivery.at).toBeGreaterThan(0);
+			expect(tab.events).toContainEqual(
+				expect.objectContaining({
+					type: 'replica.receive',
+					deliveryId,
+					at: delivery.at,
+				}),
+			);
 			ids.add(deliveryId!);
 			expect(delivery.originClientId).toBe(dataClientId(owner, a.port));
 			expect(tab.events).toContainEqual(

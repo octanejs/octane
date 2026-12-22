@@ -293,6 +293,10 @@ gap. There is no event history or replay.
   several requests. Direct replies use the waiter's ID and passive updates
   carry the initiating ID. Frames and end messages carry each member's
   own listen ID when the tool observed the subscription.
+  An `owner.receive` records an admitted cache message (persistence,
+  invalidation, offer or settlement), including when no peer is present.
+  The optional `at` on deliveries and receipts is the time assigned by
+  the owner or originating replica. It is separate from `observedAt`.
   An owner delivery means the port accepted a send.
   Receipt, validation and cache application are separate events. Use the
   delivery ID to connect those that occurred. Links can be absent for work

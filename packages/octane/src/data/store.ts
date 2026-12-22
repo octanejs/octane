@@ -3297,8 +3297,11 @@ export function createStore(
 	function end(cause?: 'owner-lost'): void {
 		if (retired) return;
 		retired = true;
-		if (process.env.NODE_ENV !== 'production')
-			inspection(store)?.emit({ type: retirement ? 'retire' : 'dispose', cause });
+		if (process.env.NODE_ENV !== 'production') {
+			const s = inspection(store);
+			s?.revokeHostContexts();
+			s?.emit({ type: retirement ? 'retire' : 'dispose', cause });
+		}
 		const reason = new DataRetiredError();
 		if (cause) reason.cause = cause;
 		retiring.abort(reason);
