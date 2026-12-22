@@ -4,9 +4,13 @@ import {
 	createReplica,
 	indexedDBStorage,
 	serveDataOwner,
+	type DataStoreOptions,
 	type Transport,
 } from 'octane/data';
 import { onDataEvent, type DataStorageEvent } from 'octane/internal/data-observe';
+
+declare const shared: Omit<DataStoreOptions, 'transport' | 'listen'>;
+createReplica(null, { ...shared, contracts: [] });
 
 declare const transport: Transport;
 declare const read: (event: 'read_dispatched') => void;

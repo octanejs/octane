@@ -2371,7 +2371,7 @@ export function contractIdentity(contracts: ReadonlyArray<Contract>): string {
  */
 export function createReplica(
 	owner: OwnerPort | null | Promise<OwnerPort | null>,
-	options: Omit<DataStoreOptions, 'transport' | 'listen' | typeof onDataEvent> & {
+	options: Omit<DataStoreOptions, 'transport' | 'listen'> & {
 		/** @internal */
 		readonly [onDataEvent]?: ((event: 'owner_local_requested') => void) | undefined;
 		readonly contracts: ReadonlyArray<Contract>;

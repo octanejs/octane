@@ -237,8 +237,6 @@ export interface DataStore {
 }
 
 export interface DataStoreOptions {
-	/** @internal */
-	readonly [onDataEvent]?: ((event: 'read_dispatched') => void) | undefined;
 	readonly transport: Transport;
 	/** A server store's `dehydrate()` output. */
 	readonly seed?: string | null | undefined;
@@ -883,13 +881,20 @@ export function selections(read: Read<any, any>, value: unknown): EntitySelectio
 	return Array.isArray(selected) ? selected : [selected];
 }
 
-export function createDataStore(options: DataStoreOptions): DataStore {
+// Keep the constructor hook out of DataStoreOptions. Callers also use that
+// shared options type when building replicas, which observe a different event.
+type StoreOptions = DataStoreOptions & {
+	/** @internal */
+	readonly [onDataEvent]?: ((event: 'read_dispatched') => void) | undefined;
+};
+
+export function createDataStore(options: StoreOptions): DataStore {
 	return createStore(options);
 }
 
 /** @internal A replica forwards persistence and handles cancellation through its transport. */
 export function createStore(
-	options: DataStoreOptions,
+	options: StoreOptions,
 	forwarded?: PersistenceFactory,
 	pausedReply?: (entry: Entry, value: unknown, at: number, signal: AbortSignal) => void,
 	onInvalidate?: (seq: number) => void,
