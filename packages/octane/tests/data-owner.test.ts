@@ -1510,6 +1510,23 @@ describe('octane/data owner and replicas', () => {
 		});
 	});
 
+	it('does not count or send a cancelled read waiting for a local owner', async () => {
+		const ready = Promise.withResolvers<DataOwner>();
+		const transport = vi.fn(createServer().transport);
+		const owner = createDataOwner({ transport });
+		const events: DataEvent[] = [];
+		closers.push(observeData((e) => events.push(e)));
+		const store = createReplica(null, { fallbackOwner: () => ready.promise, contracts });
+		closers.push(() => void store.dispose());
+		const stop = store.read({ ...todos, cancel: true }).subscribe(() => {});
+		await new Promise((resolve) => setImmediate(resolve));
+		stop();
+		ready.resolve(owner);
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(transport).not.toHaveBeenCalled();
+		expect(events).not.toContain('read_dispatched');
+	});
+
 	it.each(['store', 'replica without an owner'])(
 		'skips a local read replaced before dispatch in a %s',
 		async (mode) => {
