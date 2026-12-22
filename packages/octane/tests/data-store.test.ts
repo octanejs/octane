@@ -1,3 +1,4 @@
+import * as devalue from 'devalue';
 import { describe, expect, it, vi } from 'vitest';
 import {
 	createDataStore,
@@ -1096,6 +1097,52 @@ describe('octane/data server render and hydration', () => {
 		await client.prefetch(todos, undefined);
 		expect(server.log).toEqual(['list', 'list']);
 		await client.retire();
+	});
+
+	it('loads only the read whose units changed, even when both builds accept numbers', async () => {
+		const duration = read({
+			name: 'duration',
+			input: schema<string>((value) => typeof value === 'string'),
+			output: schema<number>(Number.isInteger),
+			fresh: Infinity,
+			version: 'milliseconds',
+		});
+		const count = { ...duration, name: 'count', version: 'items' };
+		const transport = vi.fn<Transport>(async () => ({ ok: true, value: 1 }));
+		const server = createDataStore({ transport });
+		await server.publish(duration, 'event', 1000);
+		await server.publish(count, 'event', 3);
+		await server.publish(todos, undefined, [{ id: 'a', title: 'Tides', done: false }]);
+
+		const seed = server.dehydrate();
+		// Older tabs adopt everything in `reads` without checking the version.
+		expect(devalue.parse(seed).reads).toMatchObject([{ name: todos.name }]);
+		const client = createDataStore({ seed, transport });
+		const seconds = { ...duration, version: 'seconds' };
+		expect(client.read(count, 'event').getSnapshot().value).toBe(3);
+		expect(client.read(todos).getSnapshot().value?.[0]?.title).toBe('Tides');
+		const elapsed = client.read(seconds, 'event');
+		expect(elapsed.getSnapshot().status).toBe('pending');
+		await client.prefetch(seconds, 'event');
+		expect(elapsed.getSnapshot()).toMatchObject({ status: 'ready', value: 1, stale: false });
+		expect(transport).toHaveBeenCalledOnce();
+		await Promise.all([server.retire(), client.retire()]);
+	});
+
+	it.each([
+		['an older server', {}, 'ready'],
+		['a malformed version', { version: null }, 'pending'],
+	] as const)('treats only a missing version as the default: %s', async (_, fields, status) => {
+		const server = createServer();
+		const seed = devalue.stringify({
+			reads: [{ name: todos.name, age: 0, value: server.rows, ...fields }],
+		});
+		const old = createDataStore({ seed, transport: server.transport });
+		const current = createDataStore({ seed, transport: server.transport });
+		expect(old.read(todos).getSnapshot().status).toBe(status);
+		const changed = { ...todos, version: 'open-only' };
+		expect(current.read(changed).getSnapshot().status).toBe('pending');
+		await Promise.all([old.retire(), current.retire()]);
 	});
 
 	it('refreshes a read invalidated before the server sent its seed', async () => {

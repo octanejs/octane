@@ -175,7 +175,13 @@ Neither renderer's `use` accepts a read handle.
   settled. A related record is kept while a view holds a row that points at
   it.
 - A seed is adopted when its read is first asked for, and keeps its age
-  (`seedAge` adds time spent in a cache).
+  (`seedAge` adds time spent in a cache). The read's `version` must match
+  and its output schema must accept the value. Otherwise only that read
+  loads normally. Older servers did not record the read's version, so an
+  unmarked seed matches only the default (`''`). Older tabs skip reads with
+  a nonempty version in new seeds. Removing the version makes those values
+  visible to older tabs again. If a value's meaning changes, use a new
+  nonempty version and keep it until those tabs retire.
 - A value no reader has shown yet, from a seed or a `prefetch`, is not
   reloaded for its age by its first reader or by another `prefetch`, so a
   route that prefetches hydrates without loading, and a link prefetched on
