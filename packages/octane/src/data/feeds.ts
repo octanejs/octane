@@ -469,6 +469,7 @@ function applyChanges(
 					undefined,
 					newer,
 					arrival ?? currentFrame,
+					undefined,
 					receivedAt,
 				);
 				// A pushed frame can replace the request directly or finish
