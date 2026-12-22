@@ -3468,8 +3468,8 @@
     "op": "classify",
     "target": "classification-shared-ast",
     "reference": "classification-reparsed",
-    "maxRatio": 0.65,
-    "note": "One shared read-only preflight AST must classify descriptor imports and exports no slower than 0.65x two equivalent string-based parses; both targets publish the same classification checksum before timing is accepted."
+    "maxRatio": 0.89,
+    "note": "One shared read-only preflight AST must classify descriptor imports and exports clearly faster than two equivalent string-based parses; both targets publish the same classification checksum before timing is accepted. Each sample is the median of nine back-to-back classifications. On 2026-12-22, on Node 24.22.1 (the bench workflow's Node), nine runs measured 0.53-0.59x, including three with --single-threaded-gc; on Node 26.15.1, five runs measured 0.51-0.56x. 0.89 is the worst Node 24 ratio times 1.5. The previous 0.65 came from Node 26 with single-call samples, where one GC pause could flip the median of three: Node 24 then measured 0.31-1.03x, and the 2026-12-21 Blacksmith run 1.03x."
   },
   {
     "suite": "tsrx-vite-preflight-parsing",
