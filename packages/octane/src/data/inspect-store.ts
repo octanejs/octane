@@ -176,6 +176,7 @@ export function dispatch(
 	// Position and receipt lookups share the retirement signal; only a load has a signal of its own.
 	if (kind === 'write') s.link(signal, { attemptId: operationId, writeId: operationId });
 	else if (signal === store.retirementSignal) {
+		s.link(signal, {});
 		s.emit({
 			type: 'dispatch',
 			kind,

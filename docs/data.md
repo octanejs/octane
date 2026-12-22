@@ -335,7 +335,10 @@ gap. There is no event history or replay.
   detail, frame)` attaches local evidence to that call. Pass the same optional
   frame object that the feed yields to connect an observation to its arrival
   and invalidations. Look up the context again for later observations. The
-  tool cannot recover host state before it attached.
+  tool cannot recover host state before it attached. Position probes and
+  journal receipt lookups can share one retirement signal. Their host
+  reports have no per-request ID. The receipt dispatch and outcome carry
+  the write ID.
 
 Callbacks run synchronously. Keep them short and use structured-cloneable
 data. Calling the unsubscribe function releases the subscription. It does

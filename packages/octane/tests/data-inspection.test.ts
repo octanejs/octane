@@ -550,6 +550,52 @@ describe('development data inspection', () => {
 		},
 	);
 
+	it('keeps a granted write’s context if the original signal has been collected', async () => {
+		const ready = Promise.withResolvers<AbortSignal>();
+		const done = Promise.withResolvers<DataReply>();
+		const owner = createDataOwner({
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+			transport: (_, signal) => {
+				ready.resolve(signal);
+				return done.promise;
+			},
+		});
+		await owner.activate('test');
+		const { events } = record(owner);
+		const channel = new MessageChannel();
+		owner.connect(channel.port1);
+		const store = createReplica(channel.port2, { account: 'test', contracts: [setDone] });
+		close.push(
+			() => {
+				owner.disconnect(channel.port1);
+				channel.port1.close();
+				channel.port2.close();
+			},
+			() => store.dispose(),
+		);
+		const pending = store.write(setDone, { id: 'a', done: true });
+		const signal = await ready.promise;
+		const writeId = dataInspectionContext(signal)?.writeId;
+		expect(writeId).toBeTruthy();
+		// Simulate collection only during this synchronous lookup.
+		const deref = WeakRef.prototype.deref;
+		const weak = vi.spyOn(WeakRef.prototype, 'deref').mockImplementation(function (
+			this: WeakRef<object>,
+		) {
+			const value = deref.call(this);
+			return value instanceof AbortSignal ? undefined : value;
+		});
+		try {
+			dataInspectionContext(signal)?.report('delayed');
+		} finally {
+			weak.mockRestore();
+			done.resolve({ ok: true, value: undefined });
+		}
+		await pending;
+		expect(events.find((e) => e.type === 'host')).toMatchObject({ name: 'delayed', writeId });
+	});
+
 	it('recovers active feed and read contexts when attaching to an explicit owner', async () => {
 		const reading = Promise.withResolvers<AbortSignal>();
 		const listening = Promise.withResolvers<AbortSignal>();
