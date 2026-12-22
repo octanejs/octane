@@ -3849,7 +3849,11 @@ export function createReplica(
 					break;
 				case 'frame':
 					if (message.connecting !== undefined) {
-						replicaFeed(store, message.connecting)?.gap(message.resumed === true, message.frame);
+						replicaFeed(store, message.connecting)?.gap(
+							message.resumed === true,
+							message.frame,
+							receipt,
+						);
 						break;
 					}
 					if (message.after !== undefined) requestTimes.set(message.frame, message.after);
@@ -4045,7 +4049,6 @@ function received(
 	s.link(message, links);
 	if (message.t === 'preview' && call) s.previews.set(call.signal, links);
 	else if (attempt) s.link(attempt, links);
-	if (message.t === 'frame' && message.connecting !== undefined) s.link(message.frame, links, true);
 	if (message.t === 'persisted' && message.value && typeof message.value === 'object')
 		s.link(message.value, links);
 	const pending =

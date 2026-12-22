@@ -1189,35 +1189,91 @@ describe('development data inspection', () => {
 			expect(next?.events).toContainEqual(expect.objectContaining({ type, deliveryId, frameId }));
 	});
 
-	it('joins a replacement started synchronously by a load observer', async () => {
-		const ready = Promise.withResolvers<void>();
-		const done = Promise.withResolvers<DataReply>();
-		const store = createDataStore({
-			transport: () => {
-				ready.resolve();
-				return done.promise;
-			},
-		});
-		close.push(() => store.dispose());
-		const handle = store.read(todos);
-		let replacement: Promise<void> | undefined;
-		let refreshed = false;
-		close.push(
-			inspectData(store, (e) => {
-				if (e.type === 'load' && !refreshed) {
-					refreshed = true;
-					replacement = handle.refresh();
-				}
-			})!.unsubscribe,
-		);
-		const first = store.prefetch(todos, undefined);
-		await ready.promise;
-		const joined = store.prefetch(todos, undefined);
-		expect(first).toBe(replacement);
-		expect(joined).toBe(replacement);
-		done.resolve({ ok: true, value: [] });
-		await Promise.all([first, replacement, joined]);
-	});
+	it.each([false, true])(
+		'keeps a gap linked across frame and gap callbacks (replica: %s)',
+		async (replica) => {
+			const stop = Promise.withResolvers<void>();
+			const options = {
+				transport: createServer().transport,
+				listen: async function* () {
+					yield { gap: true };
+					await stop.promise;
+				},
+			};
+			const owner = createDataOwner(options);
+			record(owner);
+			close.push(stop.resolve);
+			const store = replica
+				? synchronousReplica(owner, [todos, changes])
+				: createDataStore(options);
+			if (!replica) close.push(() => store.dispose());
+			await store.prefetch(todos, undefined);
+			const events: DataObservation[] = [];
+			function attach() {
+				const session = inspectData(store, (event) => {
+					events.push(event);
+					if (event.type === 'feed' && (event.status === 'frame' || event.status === 'gap')) {
+						session.unsubscribe();
+						attach();
+					}
+				})!;
+				close.push(session.unsubscribe);
+			}
+			attach();
+			close.push(listen(store, changes).subscribe(() => {}));
+			await vi.waitFor(() => expect(events.some((e) => e.type === 'invalidated')).toBe(true));
+			const frame = events.find((e) => e.type === 'feed' && e.status === 'frame');
+			if (frame?.type !== 'feed') throw new Error('missing frame');
+			expect(frame.frameId).toBeTruthy();
+			if (replica) expect(frame.deliveryId).toBeTruthy();
+			const links = replica
+				? { frameId: frame.frameId, deliveryId: frame.deliveryId }
+				: { frameId: frame.frameId };
+			expect(events.find((e) => e.type === 'feed' && e.status === 'gap')).toMatchObject(links);
+			expect(events.find((e) => e.type === 'invalidated')).toMatchObject(links);
+		},
+	);
+
+	it.each(['load', 'restore'] as const)(
+		'joins a replacement started synchronously by a %s observer',
+		async (during) => {
+			const ready = Promise.withResolvers<void>();
+			const done = Promise.withResolvers<DataReply>();
+			const store = createDataStore({
+				persist:
+					during === 'restore'
+						? {
+								storage: memoryStorage(),
+								partition: 'test',
+								key: 'a session secret of at least sixteen bytes',
+							}
+						: undefined,
+				transport: () => {
+					ready.resolve();
+					return done.promise;
+				},
+			});
+			close.push(() => store.dispose());
+			const handle = store.read(todos);
+			let replacement: Promise<void> | undefined;
+			let refreshed = false;
+			close.push(
+				inspectData(store, (e) => {
+					if (e.type === during && (e.type !== 'restore' || e.status === 'started') && !refreshed) {
+						refreshed = true;
+						replacement = handle.refresh();
+					}
+				})!.unsubscribe,
+			);
+			const first = store.prefetch(todos, undefined);
+			await ready.promise;
+			const joined = store.prefetch(todos, undefined);
+			expect(first).toBe(replacement);
+			expect(joined).toBe(replacement);
+			done.resolve({ ok: true, value: [] });
+			await Promise.all([first, replacement, joined]);
+		},
+	);
 
 	it.each([false, true])(
 		'retains a host frame when inspection resumes only after arrival (replica: %s)',
