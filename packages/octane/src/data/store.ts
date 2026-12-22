@@ -312,6 +312,7 @@ export interface StoreInternals {
 		requestedAt?: number,
 		newer?: NewerCopy,
 		frame?: (entry: Entry) => boolean,
+		selected?: EntitySelection[],
 		receivedAt?: number,
 	): void;
 	/**
@@ -3364,7 +3365,7 @@ export function createStore(
 			else putRecord(entity, value, seq, null, reload, true, undefined, frame, receivedAt);
 			return true;
 		},
-		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame, receivedAt) {
+		rebase(entry, value, edited, reload, age = 0, requestedAt, newer, frame, selected, receivedAt) {
 			if (edited) {
 				// The rest of the value is as old, and as stale, as before, and of the same request.
 				const { stale, error } = entry;
@@ -3384,7 +3385,7 @@ export function createStore(
 					age,
 					reload,
 					undefined,
-					undefined,
+					selected,
 					predates,
 					newer ?? requestedAt,
 					frame,
