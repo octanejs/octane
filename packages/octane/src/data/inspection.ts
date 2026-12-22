@@ -147,6 +147,10 @@ export function enqueueFrame(signal: AbortSignal, raw: object, frame: object): v
 	if (session?.listeners.size) session.enqueue(raw, frame);
 }
 
+// A host can supply its own AbortSignal while the DOM comes from another realm.
+// Only trust the platform's own exception accessors.
+let abortException: object | undefined;
+
 // Clone only plain data and known built-ins. Structured clone alone invokes
 // getters (including Error.stack) and preserves writable shared memory.
 function copy<T>(value: T): T {
@@ -169,6 +173,21 @@ function copy<T>(value: T): T {
 			seen.set(data, result);
 			return result;
 		}
+		const proto = Object.getPrototypeOf(data);
+		if (
+			typeof DOMException !== 'undefined' &&
+			(proto === DOMException.prototype ||
+				(data instanceof Error &&
+					proto === (abortException ??= Object.getPrototypeOf(AbortSignal.abort().reason))))
+		) {
+			const result = new DOMException(
+				Reflect.get(proto, 'message', data),
+				Reflect.get(proto, 'name', data),
+			);
+			delete result.stack;
+			seen.set(data, result);
+			return result;
+		}
 		if (data instanceof Map) {
 			const result = new Map();
 			seen.set(data, result);
@@ -181,7 +200,6 @@ function copy<T>(value: T): T {
 			Set.prototype.forEach.call(data, (item) => result.add(clone(item)));
 			return result;
 		}
-		const proto = Object.getPrototypeOf(data);
 		const error = data instanceof Error;
 		const array = Array.isArray(data);
 		if (!array && !error && proto && Object.getPrototypeOf(proto) !== null)

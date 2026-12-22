@@ -579,7 +579,9 @@ describe('development data inspection', () => {
 				true,
 			),
 		);
-		expect(tab.events.some((e) => e.type === 'replica.cancel')).toBe(true);
+		expect(tab.events.find((e) => e.type === 'replica.cancel')).toMatchObject({
+			reason: { name: 'AbortError' },
+		});
 		expect(tab.events.some((e) => e.type === 'apply')).toBe(false);
 		expect(worker.view.snapshot()).toMatchObject({ flights: [] });
 		expect(worker.events.some((e) => e.type === 'owner.delivery' && e.kind === 'reply')).toBe(
