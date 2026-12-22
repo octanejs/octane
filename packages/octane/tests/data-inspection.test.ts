@@ -1381,44 +1381,132 @@ describe('development data inspection', () => {
 		]);
 	});
 
-	it('records cancellation without claiming a delivery or application', async () => {
-		const ready = Promise.withResolvers<void>();
-		const owner = createDataOwner({
-			transport: (_, signal, preview) =>
-				new Promise((_, reject) => {
-					preview?.([]);
-					signal.addEventListener('abort', () => reject(signal.reason));
-					ready.resolve();
-				}),
-		});
-		const worker = record(owner),
-			tab = connect(owner);
-		const stop = tab.store.read({ ...todos, cancel: true }).subscribe(() => {});
-		await ready.promise;
-		await vi.waitFor(() => expect(tab.events.find((e) => e.type === 'preview')).toBeTruthy());
-		stop();
-		await vi.waitFor(() =>
-			expect(worker.events.some((e) => e.type === 'owner.flight' && e.action === 'aborted')).toBe(
-				true,
-			),
-		);
-		const request = tab.events.find((e) => e.type === 'replica.request');
-		if (request?.type !== 'replica.request') throw new Error('missing request');
-		expect(request.correlationId).toBeTruthy();
-		expect(tab.events.find((e) => e.type === 'replica.cancel')).toMatchObject({
-			reason: { name: 'AbortError' },
-			correlationId: request.correlationId,
-		});
-		expect(tab.events.some((e) => e.type === 'gap')).toBe(false);
-		for (const event of tab.events)
-			if (event.type === 'cancel' || event.type === 'replica.cancel' || event.type === 'outcome')
-				expect(event.deliveryId).toBeUndefined();
-		expect(tab.events.some((e) => e.type === 'apply')).toBe(false);
-		expect(worker.view.snapshot()).toMatchObject({ flights: [] });
-		expect(worker.events.some((e) => e.type === 'owner.delivery' && e.kind === 'reply')).toBe(
-			false,
-		);
-	});
+	it.each(['dispose', 'retire'] as const)(
+		'reports the pending read cancelled by %s',
+		async (action) => {
+			const active = Promise.withResolvers<AbortSignal>();
+			const store = createDataStore({
+				transport: (_, signal) =>
+					new Promise((_, reject) => {
+						active.resolve(signal);
+						signal.addEventListener('abort', () => reject(signal.reason));
+					}),
+			});
+			const { events } = record(store);
+			const pending = store.prefetch(todos, undefined);
+			const signal = await active.promise;
+			const attemptId = dataInspectionContext(signal)?.attemptId;
+			expect(attemptId).toBeTruthy();
+			await store[action]();
+			await pending;
+			expect(signal.aborted).toBe(true);
+			expect(events.filter((e) => e.type === 'cancel')).toMatchObject([
+				{ attemptId, name: todos.name },
+			]);
+			expect(events.some((e) => e.type === 'outcome')).toBe(false);
+			expect(dataInspectionContext(signal)).toBeUndefined();
+		},
+	);
+
+	it.each([false, true])(
+		'retains the feed arrival when inspection restarts during validation (replica: %s)',
+		async (replica) => {
+			const started = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const stop = Promise.withResolvers<void>();
+			const slow = feed({
+				name: 'slow',
+				event: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						async validate(value: unknown) {
+							started.resolve();
+							await release.promise;
+							return { value: String(value) };
+						},
+					},
+				},
+				changes: (tag) => ({ invalidates: [tag] }),
+				covers: ['todo'],
+			});
+			const options = {
+				transport: createServer().transport,
+				listen: async function* () {
+					yield { event: 'todo' };
+					await stop.promise;
+				},
+			};
+			const owner = replica ? createDataOwner(options) : undefined;
+			if (owner) record(owner);
+			const store = owner ? synchronousReplica(owner, [todos, slow]) : createDataStore(options);
+			if (!owner) close.push(() => store.dispose());
+			close.push(stop.resolve, release.resolve);
+			const first = record(store);
+			await store.prefetch(todos, undefined);
+			close.push(listen(store, slow).subscribe(() => {}));
+			await started.promise;
+			const arrival = first.events.find((e) => e.type === 'feed' && e.status === 'frame');
+			if (arrival?.type !== 'feed') throw new Error('missing frame');
+			expect(arrival.frameId).toBeTruthy();
+			if (replica) expect(arrival.deliveryId).toBeTruthy();
+			first.view.unsubscribe();
+			const { events } = record(store);
+			release.resolve();
+			await vi.waitFor(() => expect(events.some((e) => e.type === 'invalidated')).toBe(true));
+			const invalidation = events.find((e) => e.type === 'invalidated');
+			if (invalidation?.type !== 'invalidated') throw new Error('missing invalidation');
+			expect(invalidation.cause).toBe('feed');
+			expect(invalidation.frameId).toBe(arrival.frameId);
+			expect(invalidation.deliveryId).toBe(arrival.deliveryId);
+		},
+	);
+
+	it.each(['unsubscribe', 'dispose'])(
+		'records cancellation on %s without claiming a delivery or application',
+		async (action) => {
+			const ready = Promise.withResolvers<void>();
+			const owner = createDataOwner({
+				transport: (_, signal, preview) =>
+					new Promise((_, reject) => {
+						preview?.([]);
+						signal.addEventListener('abort', () => reject(signal.reason));
+						ready.resolve();
+					}),
+			});
+			const worker = record(owner),
+				tab = connect(owner);
+			const stop = tab.store.read({ ...todos, cancel: true }).subscribe(() => {});
+			await ready.promise;
+			await vi.waitFor(() => expect(tab.events.find((e) => e.type === 'preview')).toBeTruthy());
+			if (action === 'dispose') await tab.store.dispose();
+			else stop();
+			await vi.waitFor(() =>
+				expect(worker.events.some((e) => e.type === 'owner.flight' && e.action === 'aborted')).toBe(
+					true,
+				),
+			);
+			const request = tab.events.find((e) => e.type === 'replica.request');
+			if (request?.type !== 'replica.request') throw new Error('missing request');
+			expect(request.correlationId).toBeTruthy();
+			expect(tab.events.filter((e) => e.type === 'cancel')).toMatchObject([
+				{ correlationId: request.correlationId },
+			]);
+			expect(tab.events.find((e) => e.type === 'replica.cancel')).toMatchObject({
+				reason: { name: 'AbortError' },
+				correlationId: request.correlationId,
+			});
+			expect(tab.events.some((e) => e.type === 'gap')).toBe(false);
+			for (const event of tab.events)
+				if (event.type === 'cancel' || event.type === 'replica.cancel' || event.type === 'outcome')
+					expect(event.deliveryId).toBeUndefined();
+			expect(tab.events.some((e) => e.type === 'apply')).toBe(false);
+			expect(worker.view.snapshot()).toMatchObject({ flights: [] });
+			expect(worker.events.some((e) => e.type === 'owner.delivery' && e.kind === 'reply')).toBe(
+				false,
+			);
+		},
+	);
 
 	it('keeps host evidence out of name-only telemetry and reports uncopyable events as gaps', async () => {
 		const server = createServer();

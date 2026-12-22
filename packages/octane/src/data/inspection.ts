@@ -107,6 +107,7 @@ export interface DataInspection {
 type Listener = (event: DataObservation) => void;
 interface Source {
 	closed?: boolean;
+	closing?: WeakRef<InspectionSession>;
 	read(session: InspectionSession): StoreSnapshot | OwnerSnapshot;
 	replica?: () => ReplicaState;
 	admitted: ((port: OwnerPort) => boolean) | undefined;
@@ -143,8 +144,20 @@ export function closeInspection(store: DataStore): InspectionSession | undefined
 	const source = sources.get(store);
 	if (!source) return;
 	source.closed = true;
-	source.session?.revokeHostContexts();
-	return source.session;
+	const session = source.session;
+	if (session) {
+		session.revokeHostContexts();
+		source.closing = new WeakRef(session);
+		source.session = undefined;
+	}
+	return session;
+}
+
+// Only the session that witnessed shutdown can see the cancellations it
+// triggers. A tool attaching after disposal must never see the old requests.
+export function cancellationInspection(store: DataStore): InspectionSession | undefined {
+	const source = sources.get(store);
+	return source?.closed ? source.closing?.deref() : source?.session;
 }
 
 // A host may request context long after connect. A retained signal must
