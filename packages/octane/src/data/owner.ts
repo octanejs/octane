@@ -2518,7 +2518,7 @@ export function createReplica(
 	type FrameMessage = Extract<ToReplica, { t: 'frame' }>;
 	const feeds = new Map<
 		number,
-		{ push(message: FrameMessage): void; end(error?: unknown): void }
+		{ push(message: FrameMessage, receipt?: DataLinks): void; end(error?: unknown): void }
 	>();
 	/** Other tabs' writes this tab shows and has not seen settle. */
 	const followed = new Set<string>();
@@ -2762,12 +2762,10 @@ export function createReplica(
 			let done = false;
 			let failure: unknown;
 			feeds.set(id, {
-				push(message) {
-					if (process.env.NODE_ENV !== 'production') {
-						const s = inspection(store);
-						// Match the queue index even when a tool attaches with frames pending.
-						if (s) (deliveries ??= [])[queue.length] = s.links(message);
-					}
+				push(message, receipt) {
+					// A tool can restart inside the receipt callback itself.
+					if (process.env.NODE_ENV !== 'production' && receipt)
+						(deliveries ??= [])[queue.length] = receipt;
 					queue.push(message.frame);
 					wake();
 				},
@@ -3787,8 +3785,10 @@ export function createReplica(
 			if (port !== next) return;
 			unanswered = 0;
 			const message = (typeof data === 'string' ? JSON.parse(data) : data) as ToReplica;
-			if (process.env.NODE_ENV !== 'production')
-				received(store, message, inner.retired, replies, feeds, asked);
+			const receipt =
+				process.env.NODE_ENV !== 'production'
+					? received(store, message, inner.retired, replies, feeds, asked)
+					: undefined;
 			switch (message.t) {
 				case 'live':
 					owed--;
@@ -3878,7 +3878,7 @@ export function createReplica(
 						through:
 							message.through === undefined ? null : Math.max(previousOwner, message.through),
 					});
-					feeds.get(message.id)?.push(message);
+					feeds.get(message.id)?.push(message, receipt);
 					break;
 				case 'end':
 					feeds.get(message.id)?.end(message.error);
@@ -4074,6 +4074,7 @@ function received(
 					? undefined
 					: !!call;
 	s.emit({ ...links, type: 'replica.receive', ...deliveryDetails(message), pending });
+	return links;
 }
 
 function ignored(

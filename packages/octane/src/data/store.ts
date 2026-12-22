@@ -2481,6 +2481,8 @@ export function createStore(
 		// promise first so we never overwrite that replacement on return.
 		if (reportData) reportData('load_started');
 		if (process.env.NODE_ENV !== 'production') trace.activity(store, 'load', entry);
+		// A prefetch must pin the replacement a load observer just installed.
+		const active = entry.inflight ?? done;
 		touch(entry);
 		if (startup) {
 			const restored = () => {
@@ -2491,7 +2493,7 @@ export function createStore(
 			};
 			void disk!.then(restored, restored);
 		}
-		return done;
+		return active;
 	}
 
 	/** Record when a request or publication settled, even if an owner is still validating frames. */
@@ -2523,7 +2525,6 @@ export function createStore(
 		}
 		stopStartup(entry);
 		const abort = entry.abort;
-		if (process.env.NODE_ENV !== 'production' && abort) trace.activity(store, 'cancel', entry);
 		entry.abort = null;
 		// A pause still accepts the shared result.
 		if (!pause) entry.reloadAfter = undefined;
@@ -2536,6 +2537,7 @@ export function createStore(
 	function supersede(entry: Entry, pause = false): number {
 		const abort = detach(entry, false, pause);
 		const { attempt } = entry;
+		if (process.env.NODE_ENV !== 'production' && abort) trace.cancel(store, entry, abort.signal);
 		abort?.abort();
 		return attempt;
 	}
@@ -2602,6 +2604,7 @@ export function createStore(
 			touch(entry);
 			idle(entry);
 		}
+		if (process.env.NODE_ENV !== 'production' && abort) trace.cancel(store, entry, abort.signal);
 		abort?.abort();
 		return next;
 	}
@@ -3313,11 +3316,12 @@ export function createStore(
 	function end(cause?: 'owner-lost'): void {
 		if (retired) return;
 		retired = true;
-		if (process.env.NODE_ENV !== 'production')
-			closeInspection(store)?.emit({ type: retirement ? 'retire' : 'dispose', cause });
+		const closing = process.env.NODE_ENV !== 'production' ? closeInspection(store) : undefined;
 		const reason = new DataRetiredError();
 		if (cause) reason.cause = cause;
 		retiring.abort(reason);
+		if (process.env.NODE_ENV !== 'production')
+			closing?.emit({ type: retirement ? 'retire' : 'dispose', cause });
 		// Writes waiting on a create must settle too, or they would never end.
 		for (const operation of operations) operation.gate?.reject(new DataRetiredError());
 		operations = [];
@@ -3337,7 +3341,7 @@ export function createStore(
 		for (const entry of entries.values()) {
 			stopStartup(entry);
 			if (process.env.NODE_ENV !== 'production' && entry.abort)
-				trace.activity(store, 'cancel', entry);
+				trace.cancel(store, entry, entry.abort.signal);
 			entry.abort?.abort();
 			clearHostTimeout(entry.keepTimer);
 			clearHostTimeout(entry.expireTimer);
@@ -3518,6 +3522,7 @@ export function createStore(
 				previous.replace(waitForRefresh(entry, done, previous));
 			}
 			fly(entry, done);
+			if (process.env.NODE_ENV !== 'production' && abort) trace.cancel(store, entry, abort.signal);
 			abort?.abort();
 			touch(entry);
 			return done.then(() => {
@@ -3661,6 +3666,8 @@ export function createStore(
 				if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 				if (previous) finishOrder(entry, previous);
 				previous?.replace();
+				if (process.env.NODE_ENV !== 'production' && abort)
+					trace.cancel(store, entry, abort.signal);
 				abort?.abort();
 				idle(entry);
 			}
