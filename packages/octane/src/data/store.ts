@@ -2169,6 +2169,14 @@ export function createStore(
 		};
 	}
 
+	// A callback may start a replacement load or restore. When a publication takes
+	// over a refresh, its validation promise alone cannot satisfy the refresh.
+	// The original waiter already follows validation and any necessary reload.
+	function activeLoad(entry: Entry, waiting: Promise<void>): Promise<void> {
+		const active = entry.inflight;
+		return active && active !== waiting && !refreshes.has(active) ? active : waiting;
+	}
+
 	// Only announce an initial restore once callers can join its installed flight.
 	function restoreStarted(entry: Entry): void {
 		if (reportData) reportData('restore_started');
@@ -2199,7 +2207,7 @@ export function createStore(
 		const flight = fetch ? done : disk;
 		fly(entry, flight);
 		if (starting) restoreStarted(entry);
-		const active = entry.inflight ?? flight;
+		const active = activeLoad(entry, flight);
 		touch(entry);
 		return active;
 	}
@@ -2237,7 +2245,7 @@ export function createStore(
 		if (entry.inflight && !refresh && !restoringCache(entry)) {
 			const joined = entry.inflight;
 			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', entry);
-			return entry.inflight ?? joined;
+			return activeLoad(entry, joined);
 		}
 		if (entry.startup?.pending) {
 			const joined = entry.startup.promise;
@@ -2491,7 +2499,7 @@ export function createStore(
 		if (starting) restoreStarted(entry);
 		if (reportData) reportData('load_started');
 		// A prefetch must pin the replacement a load observer just installed.
-		const active = entry.inflight ?? done;
+		const active = activeLoad(entry, done);
 		touch(entry);
 		if (startup) {
 			const restored = () => {
@@ -2617,7 +2625,7 @@ export function createStore(
 			// during load. Only follow work replaced by the cancellation callback.
 			const joined = entry.inflight;
 			trace.cancel(store, entry, abort.signal);
-			if (next && entry.abort && entry.inflight && entry.inflight !== joined) next = entry.inflight;
+			if (next && entry.inflight !== joined) next = activeLoad(entry, next);
 		}
 		if (next) previous?.replace(next);
 		abort?.abort();
@@ -2747,7 +2755,7 @@ export function createStore(
 						current.reloadAfter = undefined;
 						pending.order.start = ++sequence;
 						if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', current);
-						return current.inflight ?? joined;
+						return activeLoad(current, joined);
 					}
 					return invalidateEntry(current, undefined, undefined, 0, true)!;
 				},
