@@ -867,7 +867,7 @@ describe('feeds', () => {
 		const { listener, connections } = scripted();
 		const { store, start, apply, dispose, sent } = buffered(
 			(value) => {
-				if (mode.includes('after list')) return { read: other, value: [current] };
+				if (evicted || mode.endsWith('after list')) return { read: other, value: [current] };
 				if (mode === 'write reply after removal recheck') return { remove: Todo, id: value.id };
 				if (mode === 'write reply after list recheck') return { read: other, value: [value] };
 				return { put: Todo, value: conflict ? value : current };
