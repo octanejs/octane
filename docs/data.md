@@ -310,7 +310,8 @@ and sequence. A new session after the last unsubscribe starts a new source.
 Use sequence for ordering within a source. The epoch time in `observedAt` is
 for display across sources. A gap means a copy could not be made or the
 session detached. Tooling copies plain data and common built-ins. It reports gaps for
-accessors, shared memory and unsupported objects. Resample after a
+accessors, shared memory and unsupported objects. Errors from another
+realm omit their stack to avoid invoking foreign accessors. Resample after a
 gap. There is no event history or replay.
 
 - Snapshots read existing state without mounting a reader, evaluating a view
@@ -328,6 +329,8 @@ gap. There is no event history or replay.
   invalidation, offer or settlement), including when no peer is present.
   The optional `at` on deliveries and receipts is the time assigned by
   the owner or originating replica. It is separate from `observedAt`.
+  A frame keeps its arrival ID through validation and fanout, even if
+  inspection restarts while that frame is in progress.
   An owner delivery means the port accepted a send.
   Receipt, validation and cache application are separate events. Use the
   delivery ID to connect those that occurred. Links can be absent for work

@@ -106,6 +106,7 @@ export interface DataInspection {
 
 type Listener = (event: DataObservation) => void;
 interface Source {
+	closed?: boolean;
 	read(session: InspectionSession): StoreSnapshot | OwnerSnapshot;
 	replica?: () => ReplicaState;
 	admitted: ((port: OwnerPort) => boolean) | undefined;
@@ -132,7 +133,18 @@ export function registerReplica(target: object, read: () => ReplicaState): void 
 }
 
 export function inspection(target: object): InspectionSession | undefined {
-	return sources.get(target)?.session;
+	const source = sources.get(target);
+	return source?.closed ? undefined : source?.session;
+}
+
+// A disposed store can still have pending transports. Keep its final snapshot
+// available but never attach new evidence to those operations.
+export function closeInspection(store: DataStore): InspectionSession | undefined {
+	const source = sources.get(store);
+	if (!source) return;
+	source.closed = true;
+	source.session?.revokeHostContexts();
+	return source.session;
 }
 
 // A host may request context long after connect. A retained signal must
@@ -246,15 +258,15 @@ function copy<T>(value: T): T {
 			Set.prototype.forEach.call(data, (item) => result.add(clone(item)));
 			return result;
 		}
-		const error = data instanceof Error;
-		// Error.prototype can be borrowed too. Avoid a user-defined @@toStringTag.
+		const array = Array.isArray(data);
+		const localError = data instanceof Error;
+		// A host MessagePort may create the error in another realm. Require
+		// the built-in brand without consulting a custom @@toStringTag.
+		const error = localError || (!array && proto !== null && Object.getPrototypeOf(proto) !== null);
 		if (
 			error &&
 			(Symbol.toStringTag in data || Object.prototype.toString.call(data) !== '[object Error]')
 		)
-			throw new TypeError('Unsupported error');
-		const array = Array.isArray(data);
-		if (!array && !error && proto && Object.getPrototypeOf(proto) !== null)
 			throw new TypeError('Unsupported data');
 		const result = array ? new Array(data.length) : error ? new Error() : {};
 		seen.set(data, result);
@@ -263,6 +275,8 @@ function copy<T>(value: T): T {
 			? ['name', 'message', 'cause', 'stack', ...Object.keys(data)]
 			: Object.keys(data);
 		for (const key of keys) {
+			// Foreign stack accessors cannot be compared with the local intrinsic.
+			if (error && !localError && key === 'stack') continue;
 			let property = Object.getOwnPropertyDescriptor(data, key);
 			if (error && key === 'name') {
 				for (let parent = proto; parent && !property; parent = Object.getPrototypeOf(parent))
@@ -505,7 +519,9 @@ export function dataInspectionContext(signal: AbortSignal): DataInspectionContex
 		const local = localFeeds.get(signal);
 		if (local) {
 			if (signal.aborted) return;
-			const current = local.source.deref()?.session;
+			const source = local.source.deref();
+			if (source?.closed) return;
+			const current = source?.session;
 			const feed = local.feed.deref();
 			if (!current || !feed) return;
 			if (!current.links(signal).feedId) current.link(signal, { feedId: current.id(feed) });
