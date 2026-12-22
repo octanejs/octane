@@ -71,6 +71,7 @@ function connect(owner: DataOwner, persist?: PersistOptions, seed?: string) {
 function synchronousReplica(
 	owner: DataOwner,
 	contracts: Parameters<typeof createReplica>[1]['contracts'],
+	account?: string,
 ) {
 	let send!: (event: { data: unknown }) => void;
 	let receive!: (event: { data: unknown }) => void;
@@ -88,7 +89,7 @@ function synchronousReplica(
 				receive = fn;
 			},
 		},
-		{ contracts },
+		{ contracts, account },
 	);
 	close.push(
 		() => owner.disconnect(port),
@@ -894,6 +895,72 @@ describe('development data inspection', () => {
 		expect(events).toEqual([]);
 	});
 
+	it('does not dispatch an old write after a tool switches a legacy account', async () => {
+		const transport = vi.fn(createServer().transport);
+		const owner = createDataOwner({
+			transport,
+			fence: true,
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		const current = synchronousReplica(owner, [setDone], 'first');
+		let switched = false;
+		close.push(
+			inspectData(owner, (e) => {
+				if (e.type === 'owner.dispatch' && e.request.kind === 'write') {
+					switched = true;
+					synchronousReplica(owner, [setDone], 'second');
+				}
+			})!.unsubscribe,
+		);
+		await current.write(setDone, { id: 'a', done: true }).catch(() => undefined);
+		expect(switched).toBe(true);
+		expect(transport).not.toHaveBeenCalled();
+	});
+
+	it('denies admission when a recorded grant is revoked during inspection', async () => {
+		const fenceStorage = createMemoryFenceStorage();
+		const options = {
+			transport: createServer().transport,
+			fence: 'explicit' as const,
+			fenceStorage,
+		};
+		await createDataOwner(options).activate('first');
+		const owner = createDataOwner(options);
+		const revoked = Promise.withResolvers<void>();
+		let admitted = false;
+		close.push(
+			inspectData(owner, (e) => {
+				if (e.type === 'owner.client' && e.action === 'admitted') admitted = true;
+				if (e.type === 'owner.fence' && e.action === 'recorded')
+					revoked.resolve(owner.activate(null));
+			})!.unsubscribe,
+		);
+		const store = synchronousReplica(owner, [todos], 'first');
+		await revoked.promise;
+		expect(admitted).toBe(false);
+		expect(store.retired).toBe(true);
+	});
+
+	it('does not send a request cancelled synchronously by a tool', async () => {
+		const transport = vi.fn(createServer().transport);
+		const owner = createDataOwner({ transport });
+		const store = synchronousReplica(owner, [todos]);
+		let cancelled = false;
+		let stop!: () => void;
+		close.push(
+			inspectData(store, (e) => {
+				if (e.type === 'replica.request') {
+					cancelled = true;
+					stop();
+				}
+			})!.unsubscribe,
+		);
+		stop = store.read({ ...todos, cancel: true }).subscribe(() => {});
+		await vi.waitFor(() => expect(cancelled).toBe(true));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(transport).not.toHaveBeenCalled();
+	});
+
 	it('revokes the local grant before reporting retirement to a tool', async () => {
 		const server = createServer();
 		const open = vi.fn(async function* () {
@@ -1289,7 +1356,7 @@ describe('development data inspection', () => {
 		record(owner);
 		const store = synchronousReplica(owner, [todos, slow]);
 		close.push(stop.resolve, validate.resolve);
-		const { events } = record(store);
+		const { events, view } = record(store);
 		await store.prefetch(todos, undefined);
 		close.push(listen(store, slow).subscribe(() => {}));
 		const ids = () =>
@@ -1297,10 +1364,12 @@ describe('development data inspection', () => {
 				e.type === 'replica.receive' && e.kind === 'frame' ? [[e.frameId, e.deliveryId]] : [],
 			);
 		await vi.waitFor(() => expect(ids()).toHaveLength(2));
+		view.unsubscribe();
+		const next = record(store);
 		validate.resolve();
 		await vi.waitFor(() =>
 			expect(
-				events.flatMap((e) => (e.type === 'invalidated' ? [[e.frameId, e.deliveryId]] : [])),
+				next.events.flatMap((e) => (e.type === 'invalidated' ? [[e.frameId, e.deliveryId]] : [])),
 			).toEqual(ids()),
 		);
 	});

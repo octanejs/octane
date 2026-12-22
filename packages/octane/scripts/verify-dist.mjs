@@ -934,6 +934,30 @@ export async function verifyDist(pkgDir) {
 				unresolved.map((failure) => `  ${failure}`).join('\n'),
 		);
 	}
+
+	// An unused nested helper can retain the inspection registry without
+	// retaining any event names. Check actual module bytes in both bundles.
+	const data = pkg.publishConfig.exports['./data'];
+	for (const platform of ['browser', 'node']) {
+		const { metafile } = await build({
+			entryPoints: [join(pkgDir, platform === 'node' ? data.node : data.default)],
+			platform,
+			format: 'esm',
+			bundle: true,
+			write: false,
+			metafile: true,
+			minify: true,
+			define: { 'process.env.NODE_ENV': '"production"', __DEV__: 'false' },
+		});
+		for (const output of Object.values(metafile.outputs)) {
+			for (const [file, { bytesInOutput }] of Object.entries(output.inputs)) {
+				if (bytesInOutput && /[/\\]data[/\\](inspection|inspect-store)\.js$/.test(file))
+					throw new Error(
+						`octane dist verify: production ${platform} bundle retains ${bytesInOutput} bytes from ${file}`,
+					);
+			}
+		}
+	}
 }
 
 // Every relative import in every emitted module, the CommonJS tree's included,
