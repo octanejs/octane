@@ -1077,6 +1077,64 @@ describe('development data inspection', () => {
 		expect(transport).not.toHaveBeenCalled();
 	});
 
+	it('aborts the refresh started from cancellation on disposal', async () => {
+		const signals: AbortSignal[] = [];
+		const store = createDataStore({
+			transport: (_, signal) =>
+				new Promise((_, reject) => {
+					signals.push(signal);
+					signal.addEventListener('abort', () => reject(signal.reason));
+				}),
+		});
+		const handle = store.read({ ...todos, cancel: true });
+		let replaced = false;
+		close.push(
+			inspectData(store, (event) => {
+				if (event.type === 'cancel' && !replaced) {
+					replaced = true;
+					void handle.refresh();
+				}
+			})!.unsubscribe,
+		);
+		const stop = handle.subscribe(() => {});
+		await vi.waitFor(() => expect(signals).toHaveLength(1));
+		stop();
+		await vi.waitFor(() => expect(signals).toHaveLength(2));
+		await store.dispose();
+		expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+	});
+
+	it('keeps the observed frame if a tool restarts synchronously on receipt', async () => {
+		const stop = Promise.withResolvers<void>();
+		const owner = createDataOwner({
+			transport: createServer().transport,
+			listen: async function* () {
+				yield { event: 'todo' };
+				await stop.promise;
+			},
+		});
+		record(owner);
+		close.push(stop.resolve);
+		const store = synchronousReplica(owner, [todos, changes]);
+		await store.prefetch(todos, undefined);
+		let next: ReturnType<typeof record> | undefined;
+		let deliveryId: string | undefined;
+		let frameId: string | undefined;
+		const first = inspectData(store, (event) => {
+			if (event.type !== 'replica.receive' || event.kind !== 'frame') return;
+			({ deliveryId, frameId } = event);
+			first.unsubscribe();
+			next = record(store);
+		})!;
+		close.push(first.unsubscribe);
+		close.push(listen(store, changes).subscribe(() => {}));
+		await vi.waitFor(() => expect(next?.events.some((e) => e.type === 'invalidated')).toBe(true));
+		expect(deliveryId).toBeTruthy();
+		expect(frameId).toBeTruthy();
+		for (const type of ['feed', 'invalidated'])
+			expect(next?.events).toContainEqual(expect.objectContaining({ type, deliveryId, frameId }));
+	});
+
 	it('joins a replacement started synchronously by a load observer', async () => {
 		const ready = Promise.withResolvers<void>();
 		const done = Promise.withResolvers<DataReply>();
@@ -1101,6 +1159,7 @@ describe('development data inspection', () => {
 		const first = store.prefetch(todos, undefined);
 		await ready.promise;
 		const joined = store.prefetch(todos, undefined);
+		expect(first).toBe(replacement);
 		expect(joined).toBe(replacement);
 		done.resolve({ ok: true, value: [] });
 		await Promise.all([first, replacement, joined]);
@@ -1702,12 +1761,19 @@ describe('development data inspection', () => {
 					}),
 			});
 			const { events } = record(store);
+			let atShutdown: boolean | undefined;
+			close.push(
+				inspectData(store, (event) => {
+					if (event.type === action) atShutdown = store.retirementSignal.aborted;
+				})!.unsubscribe,
+			);
 			const pending = store.prefetch(todos, undefined);
 			const signal = await active.promise;
 			const attemptId = dataInspectionContext(signal)?.attemptId;
 			expect(attemptId).toBeTruthy();
 			await store[action]();
 			await pending;
+			expect(atShutdown).toBe(true);
 			expect(signal.aborted).toBe(true);
 			expect(events.filter((e) => e.type === 'cancel')).toMatchObject([
 				{ attemptId, name: todos.name },

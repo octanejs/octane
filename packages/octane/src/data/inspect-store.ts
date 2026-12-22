@@ -98,11 +98,17 @@ export function snapshotTarget(s: InspectionSession, entry: Entry): Target {
 	return target(entry);
 }
 
-export function activity(store: DataStore, type: Activity, entry: Entry): void {
-	const s = type === 'cancel' ? cancellationInspection(store) : inspection(store);
+// Observe the detached attempt at its actual abort point. Reentrant observers
+// can refresh the entry without losing the new attempt to the old cleanup.
+export function cancel(store: DataStore, entry: Entry, signal: AbortSignal): void {
+	const s = cancellationInspection(store);
+	s?.emit({ ...s.links(signal), ...target(entry), type: 'cancel' });
+}
+
+export function activity(store: DataStore, type: Exclude<Activity, 'cancel'>, entry: Entry): void {
+	const s = inspection(store);
 	if (!s) return;
-	const signal =
-		type === 'load' || type === 'join' || type === 'cancel' ? entry.abort?.signal : undefined;
+	const signal = type === 'load' || type === 'join' ? entry.abort?.signal : undefined;
 	if (type === 'load' && signal) s.link(signal, { key: entry.key, attemptId: s.id(signal) });
 	s.emit({ ...s.links(signal), ...target(entry), type });
 }
