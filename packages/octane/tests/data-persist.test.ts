@@ -2,7 +2,13 @@
  * A store with `persist` saves confirmed values and starts from them after a
  * restart. Each test restarts by creating a second store over the same storage.
  */
-import { observeData, type DataEvent } from 'octane/internal/data-observe';
+import {
+	dataInspectionContext,
+	inspectData,
+	observeData,
+	type DataEvent,
+	type DataObservation,
+} from 'octane/internal/data-observe';
 import { installTestClock } from 'octane/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPersistence } from '../src/data/persist.js';
@@ -2210,6 +2216,37 @@ describe('octane/data durable writes', () => {
 		});
 		await store.write(setRead, { id: 'a', read: true });
 		expect(events).toEqual(['saved', 'sent setRead']);
+	});
+
+	it('accepts host evidence for a receipt without binding the shared signal to one write', async () => {
+		const storage = memoryStorage();
+		const first = server(books());
+		const before = createDataStore({ transport: first.transport, persist: durable(storage) });
+		await value(before, shelf);
+		first.faults.lose = 'reply';
+		await expect(before.write(setRead, { id: 'a', read: true })).rejects.toThrow(/unknown/);
+		await saved();
+
+		const remote = server(first.books, first.applied);
+		const store = createDataStore({
+			transport: (request, signal) => {
+				if (request.name === receipt.name) dataInspectionContext(signal)?.report('receipt');
+				return remote.transport(request);
+			},
+			persist: durable(storage),
+		});
+		const events: DataObservation[] = [];
+		const view = inspectData(store, (e) => events.push(e))!;
+		try {
+			await value(store, shelf);
+			await vi.waitFor(() => expect(remote.log).toContain('read receipt'));
+			const host = events.find((e) => e.type === 'host');
+			if (host?.type !== 'host') throw new Error('missing receipt report');
+			expect(host.name).toBe('receipt');
+			expect(host.writeId).toBeUndefined();
+		} finally {
+			view.unsubscribe();
+		}
 	});
 
 	it('shows a write left uncertain before a restart, and keeps it once its receipt says it landed', async () => {
