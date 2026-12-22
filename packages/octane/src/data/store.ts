@@ -269,12 +269,6 @@ export interface StoreInternals {
 	readonly persisted: Persistence | null;
 	/** Each feed's position when the server render that seeded this store began. */
 	readonly seeded: ReadonlyMap<string, string>;
-	invalidate(
-		tags: readonly string[],
-		after?: number,
-		through?: number,
-		deferred?: Set<Entry>,
-	): void;
 	/** Tags changed before the seeds and saved values that may hold them were adopted. */
 	invalidateSeeds(tags: Iterable<string>): void;
 	discardSeed(key: string): void;
@@ -367,6 +361,9 @@ export interface StoreInternals {
 		changed: readonly Entry[],
 		names: ReadonlySet<string>,
 		after?: number,
+		tags?: readonly string[],
+		through?: number,
+		deferred?: Set<Entry>,
 	): void;
 }
 
@@ -1619,8 +1616,12 @@ export function createStore(
 		for (const entry of notify) for (const reader of [...entry.subscribers]) reader();
 	}
 
+	// A feed's invalidations can start loads or mark paused reads stale.
+	// Include those snapshots in the frame before notifying any subscriber.
+	let feedAborts: AbortController[] | undefined;
 	function touch(entry: Entry): void {
-		commit([entry]);
+		if (feedAborts) reached.add(entry);
+		else commit([entry]);
 	}
 
 	/**
@@ -2470,7 +2471,10 @@ export function createStore(
 			touch(entry);
 			idle(entry);
 		}
-		abort?.abort();
+		if (abort) {
+			if (feedAborts) feedAborts.push(abort);
+			else abort.abort();
+		}
 		return next;
 	}
 
@@ -3299,7 +3303,6 @@ export function createStore(
 		dispose,
 		persisted,
 		seeded: new Map(parsed?.cursors),
-		invalidate,
 		invalidateSeeds,
 		discardSeed,
 		dateInvalidations(seq, at, oldest) {
@@ -3444,13 +3447,28 @@ export function createStore(
 			}
 			for (const entry of entries.values()) for (const notify of [...entry.subscribers]) notify();
 		},
-		finish(reload, changed, names, after) {
-			reloadAll(reload, after);
-			// A pending reply can introduce a row this event already removed from the server,
-			// even if the current read or view has never held that row, so a reply that
-			// predates the change is overtaken. In-flight reads have already restarted.
-			for (const name of names) touched.set(name, ++sequence);
-			commitReached(changed);
+		finish(reload, changed, names, after, tags, through, deferred) {
+			let aborts: AbortController[] | undefined;
+			try {
+				if (tags?.length || reload.size) {
+					const previous = feedAborts;
+					feedAborts = aborts = [];
+					try {
+						if (tags?.length) invalidate(tags, after, through, deferred);
+						reloadAll(reload, after);
+					} finally {
+						feedAborts = previous;
+					}
+				}
+				// A pending reply can introduce a row this event already removed from the server,
+				// even if the current read or view has never held that row, so a reply that
+				// predates the change is overtaken. In-flight reads have already restarted.
+				for (const name of names) touched.set(name, ++sequence);
+				commitReached(changed);
+			} finally {
+				// Abort listeners can synchronously start a new frame or invalidate another read.
+				if (aborts) for (const controller of aborts) controller.abort();
+			}
 		},
 	});
 	return store;
