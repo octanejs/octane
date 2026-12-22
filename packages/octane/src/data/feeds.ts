@@ -114,7 +114,7 @@ function observe(
 	const feedId = s.id(observers);
 	if (status === 'connect' && signal) {
 		if (s.links(signal).feedId) status = 'reconnect';
-		s.link(signal, { feedId });
+		s.link(signal, { feedId }, true);
 	}
 	if (status === 'frame' && frame && signal) {
 		const connection = s.feed(signal);

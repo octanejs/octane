@@ -975,14 +975,18 @@ export function createStore(
 							.then(() => {
 								// Position probes bypass request(), which waits on these probes itself.
 								assertLive();
-								if (process.env.NODE_ENV !== 'production')
-									inspection(store)?.emit({
+								if (process.env.NODE_ENV !== 'production') {
+									const s = inspection(store);
+									// Position probes share the retirement signal, not an individual request ID.
+									s?.link(retiring.signal, {});
+									s?.emit({
 										type: 'dispatch',
 										kind: 'position',
 										name: feed.name,
 										input: undefined,
 										forwarded: !!forwarded,
 									});
+								}
 								return transport(
 									{ kind: 'position', name: feed.name, input: undefined },
 									// A retired render, cancelled or failed, stops asking.

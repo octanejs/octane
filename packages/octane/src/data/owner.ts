@@ -1576,7 +1576,8 @@ export function createDataOwner(options: {
 				async (raw) => {
 					// Before the reply is validated: a read that starts meanwhile already includes the write.
 					const at = tick();
-					if (process.env.NODE_ENV !== 'production') settled(owner, payload, raw);
+					if (process.env.NODE_ENV !== 'production' && serving === grant)
+						settled(owner, payload, raw);
 					const reply = await checkWrite(payload.name, raw);
 					if (serving !== grant) return;
 					if (reply.ok) reading.clear();
@@ -1591,7 +1592,8 @@ export function createDataOwner(options: {
 					}
 				},
 				(error) => {
-					if (process.env.NODE_ENV !== 'production') settled(owner, payload, undefined, error);
+					if (process.env.NODE_ENV !== 'production' && serving === grant)
+						settled(owner, payload, undefined, error);
 					if (serving !== grant) return;
 					const failed: ToReplica = { t: 'failed', id, error };
 					if (process.env.NODE_ENV !== 'production') tagRequest(owner, failed, payload);
@@ -1663,7 +1665,11 @@ export function createDataOwner(options: {
 				})
 				.then((reply) => {
 					replied = true;
-					if (process.env.NODE_ENV !== 'production' && !asking.abort.signal.aborted)
+					if (
+						process.env.NODE_ENV !== 'production' &&
+						serving === grant &&
+						!asking.abort.signal.aborted
+					)
 						settled(owner, asking, reply);
 					return check(payload.name, reply, payload.input);
 				}));
@@ -1679,6 +1685,7 @@ export function createDataOwner(options: {
 				if (
 					process.env.NODE_ENV !== 'production' &&
 					!replied &&
+					serving === grant &&
 					!asking.abort.signal.aborted &&
 					inspection(owner) &&
 					(asking.waiting.length || held(asking))

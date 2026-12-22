@@ -12,6 +12,7 @@ import {
 	pubSubListener,
 	type PersistOptions,
 	type DataOwner,
+	type DataReply,
 	type OwnerPort,
 	type DataStore,
 	type FeedFrame,
@@ -507,6 +508,101 @@ describe('development data inspection', () => {
 		expect(server.log).toEqual(['list', 'list']);
 	});
 
+	it.each(['reply', 'failure'])(
+		'does not expose a retired write %s to a new grant',
+		async (mode) => {
+			const started = Promise.withResolvers<void>();
+			const done = Promise.withResolvers<DataReply>();
+			const owner = createDataOwner({
+				transport: () => {
+					started.resolve();
+					return done.promise;
+				},
+				fence: 'explicit',
+				fenceStorage: createMemoryFenceStorage(),
+			});
+			await owner.activate('first');
+			const channel = new MessageChannel();
+			owner.connect(channel.port1);
+			const store = createReplica(channel.port2, { contracts: [setDone], account: 'first' });
+			close.push(
+				() => {
+					owner.disconnect(channel.port1);
+					channel.port1.close();
+					channel.port2.close();
+				},
+				() => store.dispose(),
+			);
+			const pending = store.write(setDone, { id: 'a', done: true }).catch(() => undefined);
+			await started.promise;
+			await owner.activate('second');
+			const { events } = record(owner);
+			if (mode === 'reply') done.resolve({ ok: true, value: 'private' });
+			else done.reject(new Error('private'));
+			await pending;
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(events.filter((e) => e.type === 'owner.settled')).toEqual([]);
+		},
+	);
+
+	it('restores host context on an inspected feed when a tool reattaches to an explicit owner', async () => {
+		const server = createServer();
+		const connected = Promise.withResolvers<AbortSignal>();
+		const stop = Promise.withResolvers<void>();
+		const owner = createDataOwner({
+			transport: server.transport,
+			listen: async function* (_, signal) {
+				connected.resolve(signal);
+				yield {};
+				await stop.promise;
+			},
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		await owner.activate('test');
+		const channel = new MessageChannel();
+		owner.connect(channel.port1);
+		const store = createReplica(channel.port2, { contracts: [changes], account: 'test' });
+		close.push(
+			() => {
+				owner.disconnect(channel.port1);
+				channel.port1.close();
+				channel.port2.close();
+			},
+			() => store.dispose(),
+			stop.resolve,
+		);
+		const before = record(owner);
+		close.push(listen(store, changes).subscribe(() => {}));
+		const signal = await connected.promise;
+		expect(dataInspectionContext(signal)?.feedId).toBeTruthy();
+		before.view.unsubscribe();
+		expect(dataInspectionContext(signal)).toBeUndefined();
+		const { view, events } = record(owner);
+		const initial = view.initial;
+		if (initial.kind !== 'owner') throw new Error('missing owner');
+		dataInspectionContext(signal)?.report('online');
+		expect(events.find((e) => e.type === 'host')).toMatchObject({
+			feedId: initial.feeds[0]!.feedId,
+		});
+	});
+
+	it('allows the render transport to report position evidence', async () => {
+		const server = createServer();
+		const store = createDataStore({
+			feeds: [changes],
+			transport: (request, signal) => {
+				if (request.kind !== 'position') return server.transport(request, signal);
+				dataInspectionContext(signal)?.report('position');
+				return Promise.resolve({ ok: true, value: 'cursor' });
+			},
+		});
+		close.push(() => store.dispose());
+		const { events } = record(store);
+		await store.prefetch(todos, undefined);
+		expect(events.find((e) => e.type === 'host')).toMatchObject({ name: 'position' });
+	});
+
 	it('links late join, one dispatch and distinct deliveries with actual application in three replicas', async () => {
 		const server = createServer();
 		const held = holdOneReply(server.transport);
@@ -748,7 +844,13 @@ describe('development data inspection', () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		close.push(() => vi.useRealTimers());
 		const server = createServer();
+		const stop = Promise.withResolvers<void>();
+		close.push(stop.resolve);
 		const owner = createDataOwner({
+			listen: async function* () {
+				yield {};
+				await stop.promise;
+			},
 			transport: (_, signal, preview) =>
 				new Promise((_, reject) => {
 					signal.addEventListener('abort', () => reject(signal.reason));
@@ -759,8 +861,16 @@ describe('development data inspection', () => {
 		const channel = new MessageChannel();
 		owner.connect(channel.port1);
 		const store = createReplica(channel.port2, {
-			contracts: [todos],
-			fallbackOwner: () => createDataOwner({ transport: server.transport }),
+			contracts: [todos, changes],
+			fallbackOwner: () =>
+				createDataOwner({
+					transport: server.transport,
+					listen: async function* (_, signal) {
+						dataInspectionContext(signal)?.report('resumed');
+						yield {};
+						await stop.promise;
+					},
+				}),
 		});
 		close.push(
 			() => {
@@ -771,11 +881,21 @@ describe('development data inspection', () => {
 			() => store.dispose(),
 		);
 		const { events } = record(store);
+		const handle = listen(store, changes);
+		close.push(handle.subscribe(() => {}));
 		const pending = store.prefetch(todos, undefined);
+		await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('live'));
 		await vi.waitFor(() => expect(events.find((e) => e.type === 'preview')).toBeTruthy());
 		channel.port1.close();
 		await vi.advanceTimersByTimeAsync(20_000);
 		await pending;
+		await vi.waitFor(() => expect(events.find((e) => e.type === 'host')).toBeTruthy());
+		const resumed = events.find((e) => e.type === 'host');
+		if (resumed?.type !== 'host') throw new Error('missing local listener');
+		expect(resumed.feedId).toBeTruthy();
+		expect(resumed.clientId).toBeUndefined();
+		expect(resumed.requestId).toBeUndefined();
+		expect(resumed.correlationId).toBeUndefined();
 		const local = events.find((e) => e.type === 'replica.local');
 		if (local?.type !== 'replica.local') throw new Error('missing fallback');
 		expect(local.attemptId).toBeTruthy();

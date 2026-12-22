@@ -134,14 +134,15 @@ export function inspection(target: object): InspectionSession | undefined {
 	return sources.get(target)?.session;
 }
 
-// An explicit account grant replaces either an owner signal or a local
-// replica's signal. Only its original inspection session knows its cause.
+// Resolve a granted signal against the original operation. A later session
+// can rediscover a still-active feed without keeping its old session alive.
+const grantedSignals = /* @__PURE__ */ new WeakMap<AbortSignal, WeakRef<AbortSignal>>();
 export function forwardInspection(from: AbortSignal, to: AbortSignal): void {
 	const session = contexts.get(from)?.deref();
-	if (session?.listeners.size) {
-		session.link(to, session.links(from));
-		if (session.links(from).feedId) session.feeds.set(to, session.feed(from));
-	}
+	if (!session?.listeners.size) return;
+	const links = session.links(from);
+	if (links.feedId) grantedSignals.set(to, new WeakRef(from));
+	else session.link(to, links);
 }
 
 // Callback feeds can enqueue the same object again before its first yield.
@@ -446,6 +447,7 @@ export interface DataInspectionContext extends DataLinks {
 /** @internal Attach host-specific evidence to the actual transport or feed call. */
 export function dataInspectionContext(signal: AbortSignal): DataInspectionContext | undefined {
 	if (process.env.NODE_ENV !== 'production') {
+		signal = grantedSignals.get(signal)?.deref() ?? signal;
 		const ref = contexts.get(signal);
 		const session = ref?.deref();
 		if (!ref || !session?.listeners.size) return;
