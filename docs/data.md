@@ -279,7 +279,8 @@ and sequence. A new session after the last unsubscribe starts a new source.
 Use sequence for ordering within a source. The epoch time in `observedAt` is
 for display across sources. A gap means a copy could not be made or the
 session detached. Tooling copies plain data and common built-ins. It reports gaps for
-accessors, shared memory and unsupported objects. Resample after a
+accessors, shared memory and unsupported objects. Errors from another
+realm omit their stack to avoid invoking foreign accessors. Resample after a
 gap. There is no event history or replay.
 
 - Snapshots read existing state without mounting a reader, evaluating a view

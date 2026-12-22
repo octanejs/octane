@@ -368,6 +368,29 @@ describe('development data inspection', () => {
 		},
 	);
 
+	it('preserves an error from another realm without evaluating its stack', async () => {
+		const frame = document.createElement('iframe');
+		document.body.append(frame);
+		close.push(() => frame.remove());
+		const foreign = frame.contentWindow as Window & typeof globalThis;
+		const failure = new foreign.TypeError('offline');
+		const readStack = vi.fn(() => 'private');
+		Object.defineProperty(failure, 'stack', { get: readStack });
+		const store = createDataStore({
+			transport: async () => {
+				throw failure;
+			},
+		});
+		close.push(() => store.dispose());
+		const { events } = record(store);
+		await store.prefetch(todos, undefined).catch(() => undefined);
+		expect(events.find((e) => e.type === 'outcome')).toMatchObject({
+			status: 'failed',
+			error: { name: 'TypeError', message: 'offline' },
+		});
+		expect(readStack).not.toHaveBeenCalled();
+	});
+
 	it('does not access stack getters or expose shared bytes from a different realm', async () => {
 		const frame = document.createElement('iframe');
 		document.body.append(frame);

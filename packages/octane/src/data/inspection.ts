@@ -246,15 +246,15 @@ function copy<T>(value: T): T {
 			Set.prototype.forEach.call(data, (item) => result.add(clone(item)));
 			return result;
 		}
-		const error = data instanceof Error;
-		// Error.prototype can be borrowed too. Avoid a user-defined @@toStringTag.
+		const array = Array.isArray(data);
+		const localError = data instanceof Error;
+		// A host MessagePort may create the error in another realm. Require
+		// the built-in brand without consulting a custom @@toStringTag.
+		const error = localError || (!array && proto !== null && Object.getPrototypeOf(proto) !== null);
 		if (
 			error &&
 			(Symbol.toStringTag in data || Object.prototype.toString.call(data) !== '[object Error]')
 		)
-			throw new TypeError('Unsupported error');
-		const array = Array.isArray(data);
-		if (!array && !error && proto && Object.getPrototypeOf(proto) !== null)
 			throw new TypeError('Unsupported data');
 		const result = array ? new Array(data.length) : error ? new Error() : {};
 		seen.set(data, result);
@@ -263,6 +263,8 @@ function copy<T>(value: T): T {
 			? ['name', 'message', 'cause', 'stack', ...Object.keys(data)]
 			: Object.keys(data);
 		for (const key of keys) {
+			// Foreign stack accessors cannot be compared with the local intrinsic.
+			if (error && !localError && key === 'stack') continue;
 			let property = Object.getOwnPropertyDescriptor(data, key);
 			if (error && key === 'name') {
 				for (let parent = proto; parent && !property; parent = Object.getPrototypeOf(parent))
