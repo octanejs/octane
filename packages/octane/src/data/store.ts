@@ -1084,8 +1084,8 @@ export function createStore(
 	/** What persistent storage keeps for an entry: its confirmed value, never a pending edit. */
 	function saving(key: string) {
 		// Another view or a delayed invalidation may have marked this key too.
-		if (memoryOnly?.has(key)) return undefined;
 		const entry = entries.get(key);
+		if (memoryOnly?.has(key) && (!entry?.hasBase || entry.baseSeq === 0)) return undefined;
 		// A direct read replacement may have no invalidation tags. After eviction its older
 		// copy has to be deleted before a cursor can advance past the missing replacement.
 		if (!entry) return null;
@@ -1093,6 +1093,8 @@ export function createStore(
 		if (!entry.hasBase) return null;
 		const { span } = entry;
 		if (span && streamedValues && containsStreamedRow(entry)) return undefined;
+		// Even a live window may still use a streamed join. Only a savable replacement clears the guard.
+		memoryOnly?.delete(key);
 		const stored: Stored = {
 			value: span ? confirmedRows(entry) : entry.base,
 			savedAt: entry.fetchedAt,
@@ -2057,10 +2059,8 @@ export function createStore(
 		entry.requestedAt = undefined;
 		entry.peerSince = 0;
 		entry.baseSeq = startedSeq;
-		if (startedSeq > 0) {
-			memoryOnly?.delete(entry.key);
-			mixed?.delete(entry);
-		} else if (order === fromChunk && (kept || omitted) && persisted && entry.read.persist) {
+		if (startedSeq > 0) mixed?.delete(entry);
+		else if (order === fromChunk && (kept || omitted) && persisted && entry.read.persist) {
 			(mixed ??= new WeakSet()).add(entry);
 		}
 		if (refresh && startedSeq >= entry.attempt) {

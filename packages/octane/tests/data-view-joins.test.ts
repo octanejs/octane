@@ -763,6 +763,39 @@ describe('octane/data views with relations', () => {
 		expect(authors(list)).toEqual(['Ada', 'Brook', 'Ada']);
 	});
 
+	it('does not restore an older inbox after a live load still uses a streamed author', async () => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+		const server = chatServer();
+		const list = { ...inbox, fresh: Infinity, keep: 20 };
+		const before = createDataStore({ transport: server.transport, persist });
+		await before.prefetch(list, undefined);
+		await before.dispose();
+
+		const rendering = createDataStore({ transport: server.transport });
+		const client = createDataStore({ transport: server.transport, persist });
+		try {
+			await rendering.prefetch(inbox, undefined);
+			rendering.invalidate(['message']);
+			const handle = client.read(list);
+			client.seedReceiver([handle])(rendering.dehydrateReads([rendering.read(inbox)]));
+			expect(handle.getSnapshot().stale).toBe(true);
+			server.reassign('m0', 'u1');
+			server.users.delete('u0');
+			await client.prefetch(list, undefined);
+			expect(handle.getSnapshot().value?.[0]?.authorId).toBe('u1');
+			await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('pending'));
+			await client.prefetch(list, undefined);
+			expect(client.read(list).getSnapshot().value?.[0]?.authorId).toBe('u1');
+		} finally {
+			await client.retire();
+			await rendering.retire();
+		}
+	});
+
 	it('does not save a streamed author through a live inbox with an empty join', async () => {
 		const persist = {
 			storage: memoryStorage(),
