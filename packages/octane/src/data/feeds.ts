@@ -23,6 +23,7 @@ import {
 	frameTime,
 	internals,
 	ownerValidated,
+	pendingPublication,
 	pendingRefresh,
 	priorSelection,
 	recordKey,
@@ -489,7 +490,7 @@ function applyChanges(
 				if (store.retired || entry.baseSeq !== baseSeq) continue;
 				let replacement;
 				if (entry.attempt !== attempt || pending?.order.start !== start) {
-					if (!entry.abort) continue;
+					if (!entry.abort && !pendingPublication(entry)) continue;
 					replacement = pendingRefresh(entry);
 				} else if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
 				if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);

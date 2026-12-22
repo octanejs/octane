@@ -795,12 +795,21 @@ export function pendingRefresh(entry: Entry) {
 	return key && refreshes.get(key);
 }
 
-/** @internal Selecting this base may itself have started the refresh. Its
+const publications = new WeakMap<
+	Promise<void>,
+	{ base: unknown; before: EntitySelection[] | undefined }
+>();
+
+/** @internal A publication in flight has no abort signal, only its validation promise. */
+export function pendingPublication(entry: Entry) {
+	return entry.inflight ? publications.get(entry.inflight) : undefined;
+}
+
+/** @internal Selecting this base may itself have started the refresh or publication. Its
  * selection stays valid even when a newer frame replaces the fallback. */
 export function priorSelection(entry: Entry, pending: ReturnType<typeof pendingRefresh>) {
-	return pending && entry.hasBase && Object.is(entry.base, pending.base)
-		? pending.before
-		: undefined;
+	const cached = pending ?? pendingPublication(entry);
+	return cached && entry.hasBase && Object.is(entry.base, cached.base) ? cached.before : undefined;
 }
 
 /** @internal A reply enters the shared table before the load finishes. Until then
@@ -3326,6 +3335,7 @@ export function createStore(
 				previous.order.publishedAt = frameTime();
 				previous.replace(waitForRefresh(entry, done, previous));
 			}
+			publications.set(done, { base: undefined, before: undefined });
 			fly(entry, done);
 			abort?.abort();
 			touch(entry);
@@ -3450,7 +3460,12 @@ export function createStore(
 				entry.error = error;
 			} else {
 				const previous = pendingRefresh(entry);
-				const keep = previous && seq !== undefined && seq < previous.order.start ? previous : null;
+				const publication = pendingPublication(entry);
+				const keep =
+					seq !== undefined &&
+					((previous && seq < previous.order.start) || (publication && seq < entry.attempt))
+						? (previous ?? publication)
+						: null;
 				const abort = keep ? null : detach(entry);
 				// As old as another tab's request, which only the clock orders here.
 				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
@@ -3470,9 +3485,9 @@ export function createStore(
 				);
 				if (keep) {
 					entry.stale = true;
-					keep.base = value;
+					keep.base = entry.base;
 					keep.before = selected;
-					keep.fallback = undefined;
+					if (previous) previous.fallback = undefined;
 				} else {
 					if (requestedAt === undefined) entry.peerSince = entry.fetchedAt + 1;
 					if (previous) finishOrder(entry, previous);

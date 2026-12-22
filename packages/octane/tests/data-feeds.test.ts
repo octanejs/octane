@@ -430,6 +430,88 @@ describe('feeds', () => {
 		await store.dispose();
 	});
 
+	it('reuses the cached selection when a kept feed base is rewritten by a newer shared row', async () => {
+		const rows = (title: string) => [{ id: 'a', title, done: false }];
+		let pending: Promise<void> | undefined;
+		let afterReceive = false;
+		let innerSelections = 0;
+		const list = read({
+			name: 'todos.list',
+			output: todos.output,
+			entities(items) {
+				if (items[0]?.title === 'outer') {
+					receive(store, [{ put: Todo, value: rows('inner')[0]! }]);
+					pending = handle.refresh();
+				} else if (afterReceive && items[0]?.title === 'inner' && ++innerSelections < 5) {
+					void handle.refresh();
+				}
+				return Todo.from(items);
+			},
+			fresh: Infinity,
+		});
+		const transport = vi
+			.fn<Transport>()
+			.mockResolvedValueOnce({ ok: true, value: rows('initial') })
+			.mockResolvedValueOnce({ ok: true, value: rows('reply') });
+		const { store } = setup(transport);
+		await store.prefetch(todoPages, undefined);
+		const handle = store.read(list);
+		await store.publish(list, undefined, []);
+		receive(store, [{ read: list, value: rows('outer') }]);
+		afterReceive = true;
+		await pending;
+		expect(innerSelections).toBe(0);
+		expect(transport).toHaveBeenCalledTimes(2);
+		expect(handle.getSnapshot()).toMatchObject({
+			value: rows('reply'),
+			stale: false,
+			refreshing: false,
+		});
+		await store.dispose();
+	});
+
+	it.each([
+		{ priorRefresh: false, valid: false },
+		{ priorRefresh: false, valid: true },
+		{ priorRefresh: true, valid: false },
+		{ priorRefresh: true, valid: true },
+	])(
+		'keeps a feed replacement when selection publishes the same read (priorRefresh: $priorRefresh, valid: $valid)',
+		async ({ priorRefresh, valid }) => {
+			let published: Promise<void> | undefined;
+			let selectedFeed = 0;
+			const count = read({
+				name: 'todos.count',
+				output: schema<number>(Number.isInteger),
+				entities(value) {
+					if (value === 2) {
+						selectedFeed++;
+						published ??= store.publish(count, undefined, (valid ? 3 : 'bad') as any);
+					}
+					return [];
+				},
+				fresh: Infinity,
+			});
+			const transport = vi.fn<Transport>(async () => ({ ok: false, code: 'offline' }));
+			const { store } = setup(transport);
+			const handle = store.read(count);
+			await store.publish(count, undefined, 1);
+			const pending = priorRefresh ? handle.refresh() : undefined;
+			receive(store, [{ read: count, value: 2 }]);
+			expect(handle.getSnapshot()).toMatchObject({ value: 2, stale: true, refreshing: true });
+			if (valid) await published;
+			else await expect(published).rejects.toThrow();
+			await pending;
+			expect(selectedFeed).toBe(1);
+			expect(handle.getSnapshot()).toMatchObject({
+				value: valid ? 3 : 2,
+				stale: !valid,
+				refreshing: false,
+			});
+			await store.dispose();
+		},
+	);
+
 	it.each(['older put', 'queued put then list', 'queued reply', 'queued failure'])(
 		'orders shared rows when selection starts a refresh (%s)',
 		async (mode) => {
