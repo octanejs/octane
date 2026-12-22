@@ -1924,7 +1924,7 @@ export function createStore(
 	 * Start an entry from the server's value. Hydration is synchronous, so a
 	 * validator that answers asynchronously, or rejects, leaves an ordinary load.
 	 */
-	function adoptSeed(entry: Entry, seed: SeedEntry): void {
+	function adoptSeed(entry: Entry, seed: SeedEntry): Set<Entry> | undefined {
 		const invalidated = staleSeedTags;
 		discardSeed(entry.key);
 		const { version = '' } = seed;
@@ -1969,10 +1969,7 @@ export function createStore(
 			seed.stale === true ||
 			seedsStale ||
 			(invalidated !== undefined && affects(entry, invalidated));
-		save(entry);
-		seededHere?.(entry, entryKey(entry.read.name, wireInput(entry)));
-		// A seed is adopted while a render asks for its read.
-		if (reload.size > 0) queueMicrotask(() => !retired && reloadAll(reload));
+		return reload;
 	}
 
 	/**
@@ -2651,11 +2648,18 @@ export function createStore(
 		handles.set(created.handle, created);
 		const seed = seeds.get(key);
 		if (seed) {
+			let reload: Set<Entry> | undefined;
 			try {
-				adoptSeed(created, seed);
+				reload = adoptSeed(created, seed);
 			} finally {
-				// Selecting entities can throw before adoption; sharing the seed can throw after it.
+				// Selecting entities can throw. Sharing an accepted seed can synchronously forget it.
 				if (reportData) reportData(created.hasBase ? 'seed_accepted' : 'seed_rejected');
+			}
+			if (reload) {
+				save(created);
+				seededHere?.(created, entryKey(created.read.name, wireInput(created)));
+				// A seed is adopted while a render asks for its read.
+				if (reload.size > 0) queueMicrotask(() => !retired && reloadAll(reload));
 			}
 		} else if (reportData) reportData('seed_absent');
 		idle(created);

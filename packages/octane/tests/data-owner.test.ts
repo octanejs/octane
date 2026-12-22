@@ -4117,7 +4117,7 @@ describe('octane/data owner and replicas', () => {
 			expect(events).toEqual(['seed_rejected']);
 		});
 
-		it('reports seed adoption even when offering the value to the owner throws', () => {
+		it('reports seed adoption even when the owner port forgets the value and throws', () => {
 			const failure = new Error('offer failed');
 			const events: DataEvent[] = [];
 			closers.push(observeData((event) => events.push(event)));
@@ -4126,7 +4126,10 @@ describe('octane/data owner and replicas', () => {
 				{
 					addEventListener: (_, listener) => (receive = listener),
 					postMessage(message) {
-						if ((message as { t: string }).t === 'offer') throw failure;
+						if ((message as { t: string }).t !== 'offer') return;
+						expect(store.read(list).getSnapshot().value?.[0]?.title).toBe('Tides');
+						void store.forget(list, undefined);
+						throw failure;
 					},
 				},
 				{ ...options, seed: seedOf('Tides', 0) },
@@ -4134,7 +4137,7 @@ describe('octane/data owner and replicas', () => {
 			closers.push(() => void store.dispose());
 			receive({ data: { t: 'live' } });
 			expect(() => store.read(list)).toThrow(failure);
-			expect(store.read(list).getSnapshot().value?.[0]?.title).toBe('Tides');
+			expect(store.read(list).getSnapshot().value).toBeUndefined();
 			expect(events).toEqual(['seed_accepted']);
 		});
 
