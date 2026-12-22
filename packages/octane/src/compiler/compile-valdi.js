@@ -28,7 +28,7 @@ import {
 	analyzeRendererBoundaries,
 	assertRendererBoundaryAnalysis,
 } from './renderer-boundaries.js';
-import { directlyCalledName, soleRenderPropChild } from './descriptor-lowering.js';
+import { directlyCalledName } from './descriptor-lowering.js';
 
 /** Bump when the generated Valdi runtime contract changes. */
 export const VALDI_COMPILER_ABI_VERSION = 1;
@@ -1414,9 +1414,10 @@ function componentChildren(node, state) {
 		expression = child;
 	}
 	if (!expression || !state.templateChildren) return expression;
-	const callable =
-		soleRenderPropChild([expression]) || templateFunction(expression.expression, state);
-	return callable ? expression : node.children;
+	const value = unwrap(expression.expression);
+	return FUNCTION_TYPES.has(value?.type) || templateFunction(value, state)
+		? expression
+		: node.children;
 }
 
 function emitElement(node, state, keys) {

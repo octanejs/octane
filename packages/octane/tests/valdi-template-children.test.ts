@@ -90,13 +90,23 @@ describe.each([false, true])('Valdi template children in dev=%s', (dev) => {
 			function Slot({ children }) @{ <wrap>{children('item')}</wrap> }
 			export function Scene() {
 				function named(value) { return <badge value={value} />; }
-				return <view><Slot>{value => value}</Slot><Slot>{named}</Slot></view>;
+				return <view>
+					<Slot>{value => value}</Slot>
+					<Slot>{named}</Slot>
+					<Slot>{((value: string) => value) satisfies (value: string) => string}</Slot>
+					<Slot>{((value: string) => value) as (value: string) => string}</Slot>
+				</view>;
 			}`,
 			dev,
 			6,
 		);
 		const [root] = render(module['Scene'], {});
-		expect(root.children.map((site) => site.children[0].props['value'])).toEqual(['item', 'item']);
+		expect(root.children.map((site) => site.children[0].props['value'])).toEqual([
+			'item',
+			'item',
+			'item',
+			'item',
+		]);
 	});
 
 	it('selects the single text site only when the adapter opts in', () => {
