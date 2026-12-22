@@ -17,6 +17,14 @@
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
 import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
 import {
+	arrivingFrame,
+	frameDeliveries,
+	inspection,
+	registerFeed,
+	type DataLinks,
+} from './inspection.js';
+import type { FeedStatus } from './inspect-store.js';
+import {
 	confirmedRefresh,
 	DataRetiredError,
 	entryKey,
@@ -35,6 +43,8 @@ import {
 	type Entry,
 } from './store.js';
 import { frameArrival, pulledFrames } from './transport.js';
+
+declare const process: { env: { NODE_ENV?: string } };
 
 export interface FeedSnapshot {
 	/**
@@ -61,7 +71,10 @@ const MAX_DELAY = 30_000;
 const CONNECTING: FeedSnapshot = { status: 'connecting', error: undefined };
 const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 
-type StoreFeed = FeedHandle & { readonly refreshOnReconnect: boolean; gap(resumed: boolean): void };
+type StoreFeed = FeedHandle & {
+	readonly refreshOnReconnect: boolean;
+	gap(resumed: boolean, frame?: FeedFrame, links?: DataLinks): void;
+};
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
 type FrameOrder = { through: number | null; at: number | undefined; ordinal: number | undefined };
@@ -90,6 +103,82 @@ export function listen<P, E>(store: DataStore, feed: Feed<P, E>, params: P): Fee
 	return handle;
 }
 
+function observe(
+	store: DataStore,
+	feed: Feed<any, any>,
+	key: string,
+	params: unknown,
+	observers: Set<() => void>,
+	cursor: string | null,
+	status: FeedStatus,
+	frame?: FeedFrame,
+	error?: unknown,
+	signal?: AbortSignal,
+	gap?: DataLinks,
+): DataLinks | undefined {
+	let reported: string | undefined;
+	let delivery: DataLinks | undefined;
+	if (status === 'frame' && signal && frame) {
+		reported = arrivingFrame(signal, frame);
+		delivery = frameDeliveries.get(signal);
+		frameDeliveries.delete(signal);
+	}
+	const s = inspection(store);
+	// Already observed IDs still belong to this arrival if a new listener
+	// attaches during validation. Do not create IDs for unobserved work.
+	if (!s) return delivery ?? (reported ? { frameId: reported } : undefined);
+	const feedId = s.id(observers);
+	if ((status === 'connect' || status === 'reconnect') && signal) s.link(signal, { feedId }, true);
+	if (status === 'frame' && frame && signal) {
+		// Each feed validates one arrival at a time, independently of other feeds.
+		s.link(
+			observers,
+			{
+				...delivery,
+				feedId: delivery?.feedId ?? feedId,
+				frameId: delivery?.frameId ?? reported ?? s.nextId(),
+			},
+			true,
+		);
+	}
+	const links =
+		status === 'gap'
+			? { ...gap, feedId: gap?.feedId ?? feedId }
+			: frame
+				? s.links(observers)
+				: undefined;
+	s.emit({
+		feedId,
+		...links,
+		type: 'feed',
+		key,
+		name: feed.name,
+		input: params,
+		references: observers.size,
+		cursor,
+		status,
+		frame,
+		error,
+	});
+	// A feed ID assigned by this store is local to this session. Only an
+	// owner's feed ID travels with the delivery across a restart.
+	return links?.feedId === feedId ? { ...links, feedId: undefined } : links;
+}
+
+// A tool may restart while an event is being validated. Preserve only the
+// IDs of this arrival, never its original session or a prior frame.
+function resumeArrival(store: DataStore, observers: object, links: DataLinks | undefined): void {
+	const s = inspection(store);
+	if (s && !s.links(observers).feedId)
+		s.link(observers, { ...links, feedId: links?.feedId ?? s.id(observers) }, true);
+}
+
+// Deferred work keeps only the IDs, not the frame or its data.
+function link(store: DataStore, target: object, source: object): void {
+	const s = inspection(store);
+	s?.link(target, s.links(source));
+}
+
 function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: string): StoreFeed {
 	const source = internals.get(store)!;
 	const observers = new Set<() => void>();
@@ -107,14 +196,46 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 	function set(next: FeedSnapshot): void {
 		if (next === snapshot) return;
 		snapshot = next;
+		if (process.env.NODE_ENV !== 'production' && next.status !== 'connecting')
+			observe(store, feed, key, params, observers, cursor, next.status, undefined, next.error);
 		for (const notify of [...observers]) notify();
 	}
 
-	function missed(): void {
-		if (!store.retired) store.invalidate(feed.covers);
+	function missed(frame?: FeedFrame, links?: DataLinks): void {
+		if (store.retired) return;
+		let tags = feed.covers;
+		if (process.env.NODE_ENV !== 'production') {
+			// Both callbacks can restart inspection. Carry this arrival's IDs
+			// through the gap instead of looking them up in a new session.
+			const gap = observe(
+				store,
+				feed,
+				key,
+				params,
+				observers,
+				cursor,
+				'gap',
+				frame,
+				undefined,
+				undefined,
+				links,
+			);
+			const s = inspection(store);
+			// The feed contract can reuse these tags. Only this call belongs to this gap.
+			if (s) {
+				tags = [...tags];
+				s.link(tags, { ...gap, feedId: gap?.feedId ?? s.id(observers) });
+			}
+		}
+		store.invalidate(tags);
 	}
 
-	async function apply(frame: FeedFrame, signal: AbortSignal, receivedAt: number): Promise<void> {
+	async function apply(
+		frame: FeedFrame,
+		signal: AbortSignal,
+		receivedAt: number,
+		links?: DataLinks,
+	): Promise<void> {
 		if (signal.aborted) return;
 		if ('event' in frame && !(frame.id !== undefined && seen.has(frame.id))) {
 			try {
@@ -125,18 +246,24 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 				const changes = feed.changes(event, params);
 				// The connection signal also aborts synchronously when the store retires.
 				if (signal.aborted) return;
+				if (process.env.NODE_ENV !== 'production') resumeArrival(store, observers, links);
 				applyChanges(
 					store,
 					Array.isArray(changes) ? changes : [changes as never],
 					receivedAt,
-					frameOrders.get(frame),
+					frame,
 					requestTimes.get(frame),
 					pulledFrames.has(frame),
+					observers,
 				);
-			} catch {
+			} catch (error) {
 				if (signal.aborted) return;
 				// An event the store cannot read or apply is one it missed.
-				missed();
+				if (process.env.NODE_ENV !== 'production') {
+					resumeArrival(store, observers, links);
+					observe(store, feed, key, params, observers, cursor, 'failed', frame, error);
+				}
+				missed(frame, links);
 			}
 			if (signal.aborted) return;
 			if (frame.id !== undefined) {
@@ -154,6 +281,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 	async function run(stop: AbortSignal): Promise<void> {
 		const connect = source.listen!;
 		const signal = AbortSignal.any([stop, source.retired]);
+		if (process.env.NODE_ENV !== 'production') registerFeed(store, signal, observers);
 		const arrival = frameArrival(signal, source.sequence);
 		if (!restored && source.persisted) {
 			const saved = await source.persisted.cursor(key);
@@ -167,16 +295,48 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			cursor ??= saved;
 		}
 		let failures = 0;
+		let reconnecting = false;
 		while (!signal.aborted) {
 			// Without a cursor, an earlier attempt's refresh cannot cover the time offline.
 			if (cursor === null) retryGap = null;
 			let live = false;
 			let error: unknown;
 			try {
+				if (process.env.NODE_ENV !== 'production') {
+					observe(
+						store,
+						feed,
+						key,
+						params,
+						observers,
+						cursor,
+						reconnecting ? 'reconnect' : 'connect',
+						undefined,
+						undefined,
+						signal,
+					);
+					reconnecting = true;
+					if (signal.aborted) return;
+				}
 				for await (const frame of connect({ name: feed.name, params, cursor }, signal)) {
 					if (signal.aborted) break;
 					// Becoming live can itself notify an observer that calls refresh().
 					const receivedAt = arrival(frame);
+					const links =
+						process.env.NODE_ENV !== 'production'
+							? observe(
+									store,
+									feed,
+									key,
+									params,
+									observers,
+									cursor,
+									'frame',
+									frame,
+									undefined,
+									signal,
+								)
+							: undefined;
 					let gap = frame.gap;
 					if (!live) {
 						live = true;
@@ -188,6 +348,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 								source.invalidateSeeds(feed.covers);
 							}
 							const reload = new Set<Entry>();
+							if (process.env.NODE_ENV !== 'production') link(store, reload, observers);
 							for (const entry of source.entries.values()) {
 								const { inflight, attempt } = entry;
 								if (retryGap === 'stale' && (inflight || !entry.stale)) continue;
@@ -198,16 +359,20 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 									// Without replay, even a pending refresh can predate the opening.
 									// The store still needs the reload if the last feed observer leaves.
 									const retry = () => {
-										if (!store.retired && entry.attempt === attempt)
-											source.finish(new Set([entry]), [], new Set());
+										if (!store.retired && entry.attempt === attempt) {
+											const again = new Set([entry]);
+											if (process.env.NODE_ENV !== 'production') link(store, again, retry);
+											source.finish(again, [], new Set());
+										}
 									};
+									if (process.env.NODE_ENV !== 'production') link(store, retry, observers);
 									void inflight.then(retry, retry);
 								}
 							}
 							if (reload.size) source.finish(reload, [], new Set());
 						} else if ((refreshOnReconnect && cursor === null) || (retryGap && gap)) {
 							// Catch changes since the early refresh before the last observer can leave on LIVE.
-							missed();
+							missed(frame, links);
 							gap = false;
 						}
 						if (signal.aborted) break;
@@ -215,8 +380,8 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 						refreshOnReconnect = true;
 						set(LIVE);
 					}
-					if (gap && !signal.aborted) missed();
-					await apply(frame, signal, receivedAt);
+					if (gap && !signal.aborted) missed(frame, links);
+					await apply(frame, signal, receivedAt, links);
 				}
 			} catch (cause) {
 				error = cause;
@@ -243,11 +408,11 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		get refreshOnReconnect() {
 			return refreshOnReconnect;
 		},
-		gap(resumed) {
+		gap(resumed, frame, links) {
 			refreshOnReconnect = true;
 			// A cursor on the first frame can be a new position, not a resume.
 			retryGap = resumed ? 'stale' : 'all';
-			missed();
+			missed(frame, links);
 		},
 		getSnapshot: () => snapshot,
 		subscribe(notify) {
@@ -255,12 +420,17 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			if (!source.listen)
 				throw new Error('octane/data: listening to a feed needs a store with `listen`');
 			observers.add(notify);
+			if (process.env.NODE_ENV !== 'production')
+				observe(store, feed, key, params, observers, cursor, 'subscribe');
 			if (!running && !store.retired) {
 				running = new AbortController();
 				void run(running.signal);
 			}
 			return () => {
-				if (!observers.delete(notify) || observers.size > 0) return;
+				if (!observers.delete(notify)) return;
+				if (process.env.NODE_ENV !== 'production')
+					observe(store, feed, key, params, observers, cursor, 'unsubscribe');
+				if (observers.size > 0) return;
 				running?.abort();
 				running = null;
 				snapshot = CONNECTING;
@@ -315,9 +485,10 @@ function applyChanges(
 	store: DataStore,
 	changes: readonly FeedChange[],
 	receivedAt: number,
-	frame?: FrameOrder,
+	source?: FeedFrame,
 	after?: number,
 	pulled = false,
+	observers?: object,
 ): void {
 	if (store.retired) throw new DataRetiredError();
 	const {
@@ -340,6 +511,15 @@ function applyChanges(
 	let deferred: Set<Entry> | undefined;
 	const names = new Set<string>();
 	const tags: string[] = [];
+	const frame = source && frameOrders.get(source);
+	if (process.env.NODE_ENV !== 'production') {
+		const s = inspection(store);
+		if (s && observers) {
+			const links = s.links(observers);
+			s.link(tags, links);
+			s.link(reload, links);
+		}
+	}
 	const through = frame ? frame.through : Infinity;
 	function fallbackFrame() {
 		return { receivedAt, through: frame?.through ?? null, ordinal: frame?.ordinal, editOrdinal: 0 };
@@ -450,6 +630,7 @@ function applyChanges(
 							newer: frameOrder(receivedAt, frame),
 						};
 						pending.order.fallbackFrame = fallbackFrame();
+						if (process.env.NODE_ENV !== 'production') link(store, pending.fallback, reload);
 					}
 					continue;
 				}
@@ -605,6 +786,7 @@ function applyChanges(
 				seq: saved?.seq ?? entry.baseSeq,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame),
 			};
+			if (process.env.NODE_ENV !== 'production') link(store, pending.fallback, reload);
 			return;
 		}
 		rebase(entry, edited, true, reload);
