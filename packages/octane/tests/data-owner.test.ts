@@ -4304,6 +4304,128 @@ describe('octane/data owner and replicas', () => {
 			return { store, join: () => owner.connect(channel.port1) };
 		}
 
+		it('accepts a chunk selected while frozen only after the owner confirms the account', async () => {
+			const server = createServer();
+			const replica = connect(createDataOwner({ transport: server.transport }));
+			await replica.prefetch(firstTodo, undefined);
+			const rendering = createDataStore({ transport: server.transport });
+			await rendering.prefetch(list, undefined);
+			const chunk = rendering.dehydrateReads([rendering.read(list)]);
+			await rendering.retire();
+
+			const held = replica.read(firstTodo);
+			const empty = replica.dehydrateReads([]);
+			expect(replica.dehydrateReads([held])).not.toBe(empty);
+			document.dispatchEvent(new Event('freeze'));
+			expect(replica.dehydrateReads([held])).toBe(empty);
+			const handle = replica.read(list);
+			const accept = replica.seedReceiver([handle]);
+			accept(chunk);
+			document.dispatchEvent(new Event('resume'));
+			await vi.waitFor(() => expect(replica.read(firstTodo).getSnapshot().status).toBe('ready'));
+			expect(handle.getSnapshot().status).toBe('pending');
+			accept(chunk);
+			expect(handle.getSnapshot().value?.[0]?.title).toBe('Tides');
+		});
+
+		it('reloads the first streamed read after 512 more without joining an older request', async () => {
+			const server = createServer();
+			const { transport, release } = held(server);
+			const owner = createDataOwner({ transport });
+			const peer = connect(owner);
+			const replica = connect(owner);
+			const rendering = createDataStore({ transport: server.transport });
+			const page = read({
+				name: 'page',
+				input: schema<number>(Number.isInteger),
+				output: list.output,
+			});
+			const ids = Array.from({ length: 512 }, (_, i) => i);
+			try {
+				const pending = peer.prefetch(list, undefined);
+				await vi.waitFor(() => expect(server.log).toEqual(['list']));
+				server.rows[0]!.title = 'Rendered';
+				await rendering.publish(list, undefined, server.rows);
+				await Promise.all(ids.map((i) => rendering.publish(page, i, [])));
+				const handle = replica.read(list);
+				replica.seedReceiver([handle, ...ids.map((i) => replica.read(page, i))])(
+					rendering.dehydrateReads([
+						rendering.read(list),
+						...ids.map((i) => rendering.read(page, i)),
+					]),
+				);
+				expect(handle.getSnapshot().value?.[0]?.title).toBe('Rendered');
+				server.rows[0]!.title = 'Live';
+				replica.invalidate(['todo']);
+				const latest = replica.prefetch(list, undefined);
+				await vi.waitFor(() => expect(server.log).toEqual(['list', 'list']));
+				release();
+				await Promise.all([pending, latest]);
+				expect(handle.getSnapshot().value?.[0]?.title).toBe('Live');
+			} finally {
+				release();
+				await rendering.retire();
+			}
+		});
+
+		it.each(['another input', 'eviction'])(
+			'avoids an older shared load after streaming a view through %s',
+			async (route) => {
+				const server = createServer();
+				const held = holdOneReply(server.transport);
+				const owner = createDataOwner({ transport: held.transport });
+				const peer = connect(owner);
+				const replica = connect(owner);
+				const rendering = createDataStore({ transport: server.transport });
+				const page = { ...todoPages, keep: route === 'eviction' ? 10 : Infinity, fresh: Infinity };
+				try {
+					held.hold();
+					const pending = peer.prefetch(page, undefined);
+					await held.answered;
+					server.rows[0]!.title = 'Rendered';
+					await rendering.prefetch(page, undefined);
+					const handle = replica.read(page);
+					replica.seedReceiver([handle])(rendering.dehydrateReads([rendering.read(page)]));
+					expect(handle.getSnapshot().value?.[0]?.title).toBe('Rendered');
+					if (route === 'eviction')
+						await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('pending'));
+					server.rows[0]!.title = 'Live';
+					const input = route === 'eviction' ? undefined : { offset: 0, limit: 2 };
+					closers.push(replica.read(page, input).subscribe(() => {}, { fetch: false }));
+					const latest = replica.prefetch(page, input);
+					await vi.waitFor(() => expect(server.log).toHaveLength(3));
+					held.release();
+					await Promise.all([pending, latest]);
+					expect(replica.read(page, input).getSnapshot().value?.[0]?.title).toBe('Live');
+				} finally {
+					held.release();
+					await rendering.retire();
+				}
+			},
+		);
+
+		it('seeds an open replica without replacing a live peer value', async () => {
+			const server = createServer();
+			const owner = createDataOwner({ transport: server.transport });
+			const peer = await observed(connect(owner).read(list));
+			const replica = connect(owner);
+			const handle = replica.read(list);
+			const accept = replica.seedReceiver([handle]);
+			const rendering = createDataStore({ transport: server.transport });
+			await rendering.publish(list, undefined, [{ ...server.rows[0], title: 'Rendered' }]);
+			const chunk = rendering.dehydrateReads([rendering.read(list)]);
+			accept(chunk);
+			expect(handle.getSnapshot().value?.[0]?.title).toBe('Rendered');
+			await replica.prefetch(list, undefined);
+			await replica.prefetch(firstTodo, undefined);
+			expect(server.log).toEqual(['list', 'first']);
+			expect(peer()[0]?.title).toBe('Tides');
+			await replica.dispose();
+			accept(chunk);
+			expect(handle.getSnapshot().value).toBeUndefined();
+			await rendering.retire();
+		});
+
 		it('dates a load from when its owner sent it, so a seed rendered while it waited is older', async () => {
 			vi.useFakeTimers({ toFake: ['Date'] });
 			try {

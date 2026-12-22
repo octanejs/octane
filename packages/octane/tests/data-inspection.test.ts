@@ -99,6 +99,30 @@ function synchronousReplica(
 }
 
 describe('development data inspection', () => {
+	it('observes each applied chunk once without counting another startup seed', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		const store = createDataStore({ transport: server.transport });
+		close.push(
+			() => rendering.dispose(),
+			() => store.dispose(),
+		);
+		await rendering.prefetch(todos, undefined);
+		const chunk = rendering.dehydrateReads([rendering.read(todos)]);
+		const { view, events } = record(store);
+		const counts: DataEvent[] = [];
+		close.push(observeData((event) => counts.push(event)));
+		const handle = store.read(todos);
+		const receive = store.seedReceiver([handle]);
+		receive(chunk);
+		receive(chunk);
+		expect(handle.getSnapshot().value).toEqual(server.rows);
+		const applications = events.filter((e) => e.type === 'apply');
+		expect(applications).toMatchObject([{ source: 'seed', revision: expect.any(String) }]);
+		expect(view.snapshot()).toMatchObject({ entries: [{ revision: applications[0]!.revision }] });
+		expect(counts).toEqual(['seed_absent']);
+	});
+
 	it('takes a passive snapshot, isolates consumers and stops collecting on unsubscribe', async () => {
 		const server = createServer();
 		const store = createDataStore({ transport: server.transport });

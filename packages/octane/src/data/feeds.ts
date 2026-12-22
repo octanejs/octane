@@ -502,6 +502,7 @@ function applyChanges(
 		discardSeed,
 		sequence,
 		viewed,
+		streamRemoval,
 		record,
 		rebase,
 		finish,
@@ -679,7 +680,7 @@ function applyChanges(
 			if (inflight.size && receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame);
 			// Editing another holder would publish the rejected record back into the table.
 			if (!record(entity, id, value, reload, newer, receivedAt, arrival ?? currentFrame)) continue;
-		}
+		} else if (value === null) streamRemoval(entity, id);
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {
 			if (!entry.read.entities) continue;
