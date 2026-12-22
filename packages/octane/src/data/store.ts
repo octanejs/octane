@@ -39,6 +39,8 @@
  *   its age: freshness and expiry count from when the server loaded it.
  */
 import * as devalue from 'devalue';
+import { inspection, registerInspection } from './inspection.js';
+import * as trace from './inspect-store.js';
 import { reportData } from './observers.js';
 import {
 	DataError,
@@ -76,6 +78,8 @@ import {
 	type Stored,
 } from './persist.js';
 import { setHostTimeout, clearHostTimeout, hostDateNow, hostNow } from '../host-task.js';
+
+declare const process: { env: { NODE_ENV?: string } };
 
 export interface ReadSnapshot<T> {
 	readonly status: 'pending' | 'ready' | 'error';
@@ -971,6 +975,14 @@ export function createStore(
 							.then(() => {
 								// Position probes bypass request(), which waits on these probes itself.
 								assertLive();
+								if (process.env.NODE_ENV !== 'production')
+									inspection(store)?.emit({
+										type: 'dispatch',
+										kind: 'position',
+										name: feed.name,
+										input: undefined,
+										forwarded: !!forwarded,
+									});
 								return transport(
 									{ kind: 'position', name: feed.name, input: undefined },
 									// A retired render, cancelled or failed, stops asking.
@@ -979,12 +991,29 @@ export function createStore(
 							})
 							.then(
 								(reply) => {
+									if (process.env.NODE_ENV !== 'production')
+										inspection(store)?.emit({
+											type: 'outcome',
+											kind: 'position',
+											name: feed.name,
+											status: reply.ok ? 'success' : 'refused',
+											reply,
+										});
 									if (reply.ok && typeof reply.value === 'string') {
 										cursors.push([seedCursorKey(feed.name), reply.value]);
 									}
 								},
 								// Without a position the browser's feed starts from its connection.
-								() => {},
+								(error) => {
+									if (process.env.NODE_ENV !== 'production')
+										inspection(store)?.emit({
+											type: 'outcome',
+											kind: 'position',
+											name: feed.name,
+											status: retired ? 'cancelled' : 'failed',
+											error,
+										});
+								},
 							),
 					),
 				)
@@ -1654,7 +1683,11 @@ export function createStore(
 	}
 
 	function reloadAll(reload: Set<Entry>, after?: number): void {
-		for (const entry of reload) if (entries.get(entry.key) === entry) invalidateEntry(entry, after);
+		for (const entry of reload) {
+			if (entries.get(entry.key) !== entry) continue;
+			if (process.env.NODE_ENV !== 'production') trace.invalidated(store, entry, reload);
+			invalidateEntry(entry, after);
+		}
 	}
 
 	/** Drop the confirmed value, so every later reader loads a new one. */
@@ -1692,6 +1725,7 @@ export function createStore(
 			persisted?.release(entry.key);
 			forget(entry);
 			entries.delete(entry.key);
+			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'evict', entry);
 			const lookup = lookupKey(entry.input);
 			if (lookup !== null && lookups.get(entry.read)?.get(lookup) === entry)
 				lookups.get(entry.read)!.delete(lookup);
@@ -1899,6 +1933,7 @@ export function createStore(
 		if (entry.read.expire < 2 ** 31) {
 			entry.expireTimer = setHostTimeout(() => {
 				forget(entry);
+				if (process.env.NODE_ENV !== 'production') trace.activity(store, 'expire', entry);
 				if (hasDemand(entry)) void load(entry);
 				touch(entry);
 			}, entry.read.expire - age);
@@ -1993,6 +2028,7 @@ export function createStore(
 		const refresh = refreshes.get(signal);
 		if (refresh) refresh.sent = true;
 		if (reportData && !forwarded && payload.kind === 'read') reportData('read_dispatched');
+		if (process.env.NODE_ENV !== 'production') trace.dispatch(store, payload, signal, !!forwarded);
 		return transport(payload, signal, preview);
 	}
 
@@ -2024,10 +2060,13 @@ export function createStore(
 		const invalidated = new Set<string>();
 		restoring.add(invalidated);
 		if (reportData) reportData('restore_started');
+		if (process.env.NODE_ENV !== 'production') trace.restore(store, entry, 'started');
 		const restored = persisted!.restore(entry.key, persistedRead(entry.read));
 		const disk = restored.then(async (stored) => {
 			if (!stored || !current()) {
 				if (reportData) reportData(stored ? 'restore_superseded' : 'restore_unavailable');
+				if (process.env.NODE_ENV !== 'production')
+					trace.restore(store, entry, stored ? 'superseded' : 'unavailable');
 				return;
 			}
 			const age = Math.max(0, hostDateNow() - stored.savedAt);
@@ -2040,10 +2079,12 @@ export function createStore(
 			} catch {
 				if (current()) persisted!.discard(entry.key, stored.revision);
 				if (reportData) reportData('restore_unavailable');
+				if (process.env.NODE_ENV !== 'production') trace.restore(store, entry, 'unavailable');
 				return;
 			}
 			if (!current()) {
 				if (reportData) reportData('restore_superseded');
+				if (process.env.NODE_ENV !== 'production') trace.restore(store, entry, 'superseded');
 				return;
 			}
 			const reload = new Set<Entry>();
@@ -2071,13 +2112,18 @@ export function createStore(
 			// The saved contract may have used different tags, so its durable tag
 			// marks need not describe an invalidation of the current contract.
 			if (stale && !stored.stale) persisted!.mark(entry.key);
+			if (process.env.NODE_ENV !== 'production') {
+				trace.apply(store, entry, 'restore', stored);
+				trace.restore(store, entry, 'adopted');
+			}
 			reloadAll(reload);
 			if (reportData) reportData('restore_adopted');
 		});
 		const settled = () => void restoring.delete(invalidated);
-		disk.then(settled, () => {
+		disk.then(settled, (error) => {
 			settled();
 			if (reportData) reportData('restore_failed');
+			if (process.env.NODE_ENV !== 'production') trace.restore(store, entry, 'failed', error);
 		});
 		entry.storage = disk;
 		return disk;
@@ -2101,11 +2147,13 @@ export function createStore(
 		const reader = () => notify();
 		entry.subscribers.add(reader);
 		entry.paused++;
+		if (process.env.NODE_ENV !== 'production') trace.activity(store, 'subscribe', entry);
 		entry.served = true;
 		restoreCached(entry);
 		return () => {
 			if (!entry.subscribers.delete(reader)) return;
 			entry.paused--;
+			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'unsubscribe', entry);
 			if (!retired) idle(entry);
 		};
 	}
@@ -2166,8 +2214,14 @@ export function createStore(
 		after?: number,
 		previous?: ReturnType<typeof pendingRefresh>,
 	): Promise<void> {
-		if (entry.inflight && !refresh && !restoringCache(entry)) return entry.inflight;
-		if (entry.startup?.pending) return entry.startup.promise;
+		if (entry.inflight && !refresh && !restoringCache(entry)) {
+			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', entry);
+			return entry.inflight;
+		}
+		if (entry.startup?.pending) {
+			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', entry);
+			return entry.startup.promise;
+		}
 		let disk: Promise<void> | undefined;
 		if (needsStorage(entry) || typeof entry.storage === 'object') {
 			if (!refresh && entry.read.restore !== 'concurrent') return restore(entry);
@@ -2224,12 +2278,15 @@ export function createStore(
 					}
 				};
 		if (reportData) reportData('load_started');
+		if (process.env.NODE_ENV !== 'production') trace.activity(store, 'load', entry);
 		const work = request(
 			{ kind: 'read', name: read.name, input: wireInput(entry) },
 			abort.signal,
 			preview,
 		)
 			.then((reply) => {
+				if (process.env.NODE_ENV !== 'production')
+					trace.readOutcome(store, read.name, abort.signal, reply);
 				if (!reply.ok) throw new DataError(reply.code, reply.data, reply.issues);
 				requestedAt = requestTimes.get(reply);
 				if (invalidations) joinedAt = invalidatedReads.get(reply);
@@ -2275,6 +2332,8 @@ export function createStore(
 						}
 					} catch (error) {
 						// No records changed. Finish the failed read before rejecting its callers.
+						if (process.env.NODE_ENV !== 'production')
+							trace.readOutcome(store, read.name, abort.signal, undefined, error);
 						if (current()) {
 							entry.error = error === undefined ? new Error('Entity selection failed') : error;
 							finish();
@@ -2293,6 +2352,8 @@ export function createStore(
 						undefined,
 						requestedAt,
 					);
+					if (process.env.NODE_ENV !== 'production')
+						trace.apply(store, entry, 'load', abort.signal);
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
 					if (refresh && kept) {
@@ -2312,6 +2373,8 @@ export function createStore(
 				},
 				(error) => {
 					settled = true;
+					if (process.env.NODE_ENV !== 'production')
+						trace.readOutcome(store, read.name, abort.signal, undefined, error);
 					if (!current()) return;
 					entry.preview = null;
 					entry.error = error;
@@ -2361,6 +2424,7 @@ export function createStore(
 						);
 						entry.stale = true;
 						entry.error = error;
+						if (process.env.NODE_ENV !== 'production') trace.apply(store, entry, 'feed', fallback);
 						save(entry);
 					}
 				}
@@ -2417,6 +2481,7 @@ export function createStore(
 		}
 		stopStartup(entry);
 		const abort = entry.abort;
+		if (process.env.NODE_ENV !== 'production' && abort) trace.activity(store, 'cancel', entry);
 		entry.abort = null;
 		// A pause still accepts the shared result.
 		if (!pause) entry.reloadAfter = undefined;
@@ -2504,11 +2569,18 @@ export function createStore(
 		deferred?: Set<Entry>,
 	): void {
 		assertLive();
+		if (process.env.NODE_ENV !== 'production') {
+			const s = inspection(store);
+			s?.emit({ ...s.links(tags), type: 'invalidate', tags });
+		}
 		persisted?.invalidated(tags, after);
 		invalidateSeeds(tags);
-		for (const entry of entries.values())
-			if (!deferred?.has(entry) && affects(entry, tags))
+		for (const entry of entries.values()) {
+			if (!deferred?.has(entry) && affects(entry, tags)) {
+				if (process.env.NODE_ENV !== 'production') trace.invalidated(store, entry, tags);
 				invalidateEntry(entry, after, false, through);
+			}
+		}
 	}
 
 	function affects(entry: Entry, tags: Iterable<string>): boolean {
@@ -2585,10 +2657,13 @@ export function createStore(
 					// Age reloads a value only for the first fetching observer of a value already served.
 					const aged = !hasDemand(created) && created.served && isStale(created);
 					created.subscribers.add(notify);
+					if (process.env.NODE_ENV !== 'production') trace.activity(store, 'subscribe', created);
 					created.served = true;
 					if (!created.hasBase || created.stale || aged) void load(created);
 					return () => {
 						if (!created.subscribers.delete(notify)) return;
+						if (process.env.NODE_ENV !== 'production')
+							trace.activity(store, 'unsubscribe', created);
 						if (retired) return;
 						if ((created.abort || created.startup?.pending) && unwanted(created)) {
 							supersede(created, true);
@@ -2601,15 +2676,18 @@ export function createStore(
 				refresh() {
 					if (retired) return NEVER;
 					const current = entryFor(read, input);
+					if (process.env.NODE_ENV !== 'production') trace.activity(store, 'refresh', current);
 					// Two refreshes before dispatch can use the same new request.
 					const pending = pendingRefresh(current);
 					if (pending && !pending.sent) {
+						if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', current);
 						// A peer may already have started the reload shared by this feed change.
 						requestTimes.delete(current.abort!.signal);
 						current.reloadAfter = undefined;
 						pending.order.start = ++sequence;
 						return current.inflight!;
 					}
+					if (process.env.NODE_ENV !== 'production') trace.invalidated(store, current);
 					return invalidateEntry(current, undefined, true)!;
 				},
 			},
@@ -2656,6 +2734,7 @@ export function createStore(
 				if (reportData) reportData(created.hasBase ? 'seed_accepted' : 'seed_rejected');
 			}
 			if (reload) {
+				if (process.env.NODE_ENV !== 'production') trace.apply(store, created, 'seed');
 				save(created);
 				seededHere?.(created, entryKey(created.read.name, wireInput(created)));
 				// A seed is adopted while a render asks for its read.
@@ -2712,10 +2791,15 @@ export function createStore(
 		}
 		operation.status = 'confirmed';
 		operation.settledSeq = ++sequence;
+		if (process.env.NODE_ENV !== 'production') trace.settle(store, operation, true, output);
 		operation.gate?.resolve();
 		// Views take a removal or a returned record into the shared table, so they need no reload.
 		// A reply that could not be read carries no record, and its views reload.
 		const reload = new Set<Entry>();
+		if (process.env.NODE_ENV !== 'production') {
+			const s = inspection(store);
+			s?.link(reload, { ...s.links(operation), writeId: operation.id });
+		}
 		const { effect } = write;
 		let local = false;
 		const record = effect && write.record && output !== undefined ? write.record(output) : null;
@@ -2795,6 +2879,7 @@ export function createStore(
 								older,
 								newer,
 							);
+							if (process.env.NODE_ENV !== 'production') trace.apply(store, entry, 'write', reload);
 							save(entry);
 							// A write whose own tags reach the read may have changed those records too.
 							if (kept && affects(entry, own)) {
@@ -2849,6 +2934,7 @@ export function createStore(
 
 	function remove(operation: Operation): void {
 		operations = operations.filter((item) => item !== operation);
+		if (process.env.NODE_ENV !== 'production') trace.settle(store, operation, false);
 		touchEdit(operation);
 		if (durable.has(operation.write)) persisted!.unjournal(operation.id);
 	}
@@ -2867,10 +2953,36 @@ export function createStore(
 	/** Ask the server whether it applied the journaled write `id`. */
 	async function receipt(id: string) {
 		const { receipt } = options.persist!.journal!;
-		const reply = await request(
-			{ kind: 'read', name: receipt.name, input: { operationId: id } },
-			retiring.signal,
-		);
+		let reply: DataReply;
+		try {
+			reply = await request(
+				{ kind: 'read', name: receipt.name, input: { operationId: id } },
+				retiring.signal,
+			);
+		} catch (error) {
+			if (process.env.NODE_ENV !== 'production')
+				inspection(store)?.emit({
+					type: 'outcome',
+					kind: 'read',
+					name: receipt.name,
+					writeId: id,
+					status: retired ? 'cancelled' : 'failed',
+					error,
+				});
+			throw error;
+		}
+		if (process.env.NODE_ENV !== 'production') {
+			const s = inspection(store);
+			s?.emit({
+				...s.links(reply),
+				type: 'outcome',
+				kind: 'read',
+				name: receipt.name,
+				writeId: id,
+				status: reply.ok ? 'success' : 'refused',
+				reply,
+			});
+		}
 		if (!reply.ok) throw new DataError(reply.code);
 		return ownerValidated(reply)
 			? (reply.value as { applied: boolean; value?: unknown })
@@ -3052,6 +3164,8 @@ export function createStore(
 
 		return sent.then(
 			async (reply) => {
+				if (process.env.NODE_ENV !== 'production')
+					trace.writeOutcome(store, operation, reply.ok ? 'success' : 'refused', reply);
 				if (retired) throw new DataRetiredError(reply.ok ? id : undefined);
 				if (!reply.ok) {
 					remove(operation);
@@ -3066,6 +3180,14 @@ export function createStore(
 							: reply.value;
 				} catch (error) {
 					// The server applied the write; only its reply is unreadable.
+					if (process.env.NODE_ENV !== 'production')
+						inspection(store)?.emit({
+							type: 'validation',
+							kind: 'write',
+							name: write.name,
+							writeId: id,
+							error,
+						});
 					if (!retired) confirm(operation, reply, undefined, dispatchedAt);
 					throw error;
 				}
@@ -3076,6 +3198,8 @@ export function createStore(
 			},
 			(error) => {
 				const unsent = error instanceof UnsentError;
+				if (process.env.NODE_ENV !== 'production')
+					trace.writeOutcome(store, operation, unsent ? 'unsent' : 'uncertain', undefined, error);
 				if (retired) throw new DataRetiredError(unsent ? undefined : id);
 				if (unsent) {
 					remove(operation);
@@ -3095,6 +3219,7 @@ export function createStore(
 		// A suspended reader waits for the account to be confirmed, then shows what is held.
 		if (fenced) return fenced.lifted;
 		const entry = entryFor(read, input);
+		if (process.env.NODE_ENV !== 'production') trace.activity(store, 'prefetch', entry);
 		// Load when a first reader would: a value no one has been shown yet, such
 		// as a seed a hydrating route prefetches, is not reloaded for its age.
 		const current = entry.hasBase && !entry.stale && !(entry.served && isStale(entry));
@@ -3113,6 +3238,8 @@ export function createStore(
 	function end(cause?: 'owner-lost'): void {
 		if (retired) return;
 		retired = true;
+		if (process.env.NODE_ENV !== 'production')
+			inspection(store)?.emit({ type: retirement ? 'retire' : 'dispose', cause });
 		const reason = new DataRetiredError();
 		if (cause) reason.cause = cause;
 		retiring.abort(reason);
@@ -3134,6 +3261,8 @@ export function createStore(
 		forms.clear();
 		for (const entry of entries.values()) {
 			stopStartup(entry);
+			if (process.env.NODE_ENV !== 'production' && entry.abort)
+				trace.activity(store, 'cancel', entry);
 			entry.abort?.abort();
 			clearHostTimeout(entry.keepTimer);
 			clearHostTimeout(entry.expireTimer);
@@ -3152,15 +3281,22 @@ export function createStore(
 			return retiring.signal;
 		},
 		read(read: Read<any, any>, input?: unknown) {
-			return retired ? RETIRED_HANDLE : entryFor(read, input).handle;
+			if (retired) return RETIRED_HANDLE;
+			const entry = entryFor(read, input);
+			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'read', entry);
+			return entry.handle;
 		},
 		prefetch,
 		write(write, input) {
 			assertLive();
+			if (process.env.NODE_ENV !== 'production')
+				inspection(store)?.emit({ type: 'write', name: write.name, input });
 			let parsed: unknown;
 			try {
 				parsed = parse(write.input, input);
 			} catch (error) {
+				if (process.env.NODE_ENV !== 'production')
+					inspection(store)?.emit({ type: 'validation', kind: 'write', name: write.name, error });
 				return Promise.reject(error);
 			}
 			// A synchronous validator keeps the optimistic edit in the caller's task.
@@ -3230,6 +3366,7 @@ export function createStore(
 				);
 			}
 			const entry = entryFor(read, input);
+			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'publish', entry);
 			const previous = pendingRefresh(entry);
 			const abort = detach(entry);
 			const { attempt } = entry;
@@ -3252,6 +3389,7 @@ export function createStore(
 						if (changed && selected.some(({ entity }) => changed.has(entity.name)))
 							return void invalidateEntry(entry, Infinity);
 						const kept = adopt(entry, parsed, startedSeq, 0, undefined, undefined, selected);
+						if (process.env.NODE_ENV !== 'production') trace.apply(store, entry, 'publish');
 						if (previous && kept) return void invalidateEntry(entry);
 						entry.peerSince = entry.fetchedAt + 1;
 						save(entry);
@@ -3259,6 +3397,14 @@ export function createStore(
 					},
 					(error) => {
 						refused = true;
+						if (process.env.NODE_ENV !== 'production')
+							inspection(store)?.emit({
+								type: 'validation',
+								kind: 'publish',
+								key: entry.key,
+								name: read.name,
+								error,
+							});
 						reason = error;
 						// A newer value exists, so what memory holds is stale; storage keeps its copy.
 						if (current() && entry.hasBase) entry.stale = true;
@@ -3295,6 +3441,14 @@ export function createStore(
 			const key = entryKey(read.name, input);
 			discardSeed(key);
 			const entry = entries.get(key);
+			if (process.env.NODE_ENV !== 'production')
+				inspection(store)?.emit({
+					type: 'forget',
+					key,
+					name: read.name,
+					input,
+					references: entry?.subscribers.size ?? 0,
+				});
 			if (entry) {
 				entry.forgetSeq = supersede(entry);
 				entry.peerSince = hostDateNow() + 1;
@@ -3423,6 +3577,8 @@ export function createStore(
 				idle(entry);
 			}
 			entry.requestedAt = requestedAt;
+			if (process.env.NODE_ENV !== 'production')
+				trace.apply(store, entry, receivedAt !== undefined || edited ? 'feed' : 'peer', reload);
 			save(entry);
 		},
 		held(entry) {
@@ -3475,6 +3631,7 @@ export function createStore(
 			if (retired || fenced) return prefetch(entry.read, entry.input);
 			const current = entries.get(entry.key);
 			if (current?.startup?.pending) {
+				if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', current);
 				current.wanted = current.inflight ?? current.startup.promise;
 				return current.startup.promise;
 			}
@@ -3491,6 +3648,8 @@ export function createStore(
 				fenced!.lift();
 				fenced = null;
 			}
+			if (process.env.NODE_ENV !== 'production')
+				inspection(store)?.emit({ type: 'fence', fenced: on });
 			for (const entry of entries.values()) for (const notify of [...entry.subscribers]) notify();
 		},
 		finish(reload, changed, names, after) {
@@ -3502,5 +3661,35 @@ export function createStore(
 			commitReached(changed);
 		},
 	});
+	if (process.env.NODE_ENV !== 'production') {
+		registerInspection(store, (s) => ({
+			kind: 'store',
+			persist: persisted !== null,
+			fenced: !!fenced,
+			entries:
+				retired || fenced
+					? []
+					: Array.from(entries.values(), (entry) => ({
+							...trace.target(entry),
+							inflight: !!entry.inflight,
+							requestedAt: entry.requestedAt,
+							revision: entry.hasBase ? (s.revision(entry) ?? s.revise(entry)) : undefined,
+							version: entry.read.version,
+							// A seed may not have been read yet. Evaluating a view here would mutate
+							// its indices and could even schedule a reload. Show its unprojected base.
+							projected: !!entry.snapshot || !entry.hasBase,
+							snapshot:
+								entry.snapshot ??
+								(entry.hasBase
+									? {
+											...HIDDEN,
+											status: 'ready',
+											value: entry.base,
+											stale: isStale(entry),
+										}
+									: HIDDEN),
+						})),
+		}));
+	}
 	return store;
 }

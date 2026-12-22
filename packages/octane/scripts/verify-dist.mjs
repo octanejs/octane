@@ -250,7 +250,12 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'__serverRpcStream',
 	],
 	'./internal/data-client': ['__setDataWorker', 'openDataClient', 'serveDataClient'],
-	'./internal/data-observe': ['observeData'],
+	'./internal/data-observe': [
+		'observeData',
+		'inspectData',
+		'dataClientId',
+		'dataInspectionContext',
+	],
 	'./internal/worker-rpc': [
 		'__restartSharedWorker',
 		'__restartWorker',
