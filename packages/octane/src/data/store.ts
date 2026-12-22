@@ -1871,8 +1871,9 @@ export function createStore(
 		}
 		// A protected row can disagree with an ordinary load too. A peer's
 		// announcement can arrive after a refresh even if its write started first.
-		const uncertain = (record: StoredRecord) =>
-			(!reload && protectedRow(record)) || (refreshing && predatesRefresh(record.change, refresh));
+		const uncertain = (record: StoredRecord, key?: string) =>
+			(!reload && protectedRow(record, key)) ||
+			(refreshing && predatesRefresh(record.change, refresh));
 		/** Share `record` unless a copy changed since is held; returns the copy that stands. */
 		const put = (entity: Entity<any>, record: unknown): unknown => {
 			const id = entity.id(record);
@@ -2008,7 +2009,7 @@ export function createStore(
 						const record = retained.get(key);
 						if (record && (record.seq > startedSeq || protectedRow(record, key))) {
 							// A feed can finish validation during this refresh, as in put().
-							if (uncertain(record) && !sameWireValue(record.value, item)) {
+							if (uncertain(record, key) && !sameWireValue(record.value, item)) {
 								retry = true;
 								// The receipt can be newer than the reply even when the
 								// row is too old to project over it. Keep it if the retry fails.

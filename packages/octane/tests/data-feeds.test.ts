@@ -852,11 +852,14 @@ describe('feeds', () => {
 		'write reply after removal recheck',
 		'write reply after list recheck',
 		'validating write reply after list',
+		'validating write reply after list and view eviction',
 		'failed refresh fallback',
 		'failed refresh fallback after list',
 	])('keeps the confirmed row when a buffered change precedes an older %s', async (mode) => {
 		const earlier = { ...current, title: 'Old list' };
 		const conflict = mode.endsWith('recheck');
+		const evicted = mode.endsWith('view eviction');
+		const clock = evicted ? installTestClock() : undefined;
 		let confirmed = current;
 		const pending = Promise.withResolvers<void>();
 		const validating = mode.startsWith('validating') ? Promise.withResolvers<void>() : undefined;
@@ -864,7 +867,7 @@ describe('feeds', () => {
 		const { listener, connections } = scripted();
 		const { store, start, apply, dispose, sent } = buffered(
 			(value) => {
-				if (mode.endsWith('after list')) return { read: other, value: [current] };
+				if (mode.includes('after list')) return { read: other, value: [current] };
 				if (mode === 'write reply after removal recheck') return { remove: Todo, id: value.id };
 				if (mode === 'write reply after list recheck') return { read: other, value: [value] };
 				return { put: Todo, value: conflict ? value : current };
@@ -875,6 +878,7 @@ describe('feeds', () => {
 					return { ok: true, value: absent ? [] : [confirmed] };
 				}
 				await (validating ? replied : pending).promise;
+				if (evicted && name === items.name) return { ok: true, value: [current] };
 				if (kind !== 'write') return { ok: false, code: 'offline' };
 				return {
 					ok: true,
@@ -885,7 +889,7 @@ describe('feeds', () => {
 			false,
 			listener,
 		);
-		const page = store.read({ ...todoPages, fresh: Infinity });
+		const page = store.read({ ...todoPages, fresh: Infinity, keep: evicted ? 10 : todoPages.keep });
 		const list = store.read(
 			validating
 				? {
@@ -894,7 +898,7 @@ describe('feeds', () => {
 							'~standard': {
 								...items.output['~standard'],
 								async validate(value: unknown) {
-									if (Array.isArray(value) && value.length) {
+									if (Array.isArray(value) && value[0]?.title === earlier.title) {
 										validating.resolve();
 										await pending.promise;
 									}
@@ -907,11 +911,12 @@ describe('feeds', () => {
 		);
 		try {
 			if (mode.includes('after list')) store.read(other);
+			if (evicted) await store.publish(items, undefined, [current]);
 			const first = page.refresh();
 			await sent;
 			let slow: Promise<unknown> | undefined;
 			if (!mode.startsWith('failed')) {
-				await store.publish(items, undefined, []);
+				if (!evicted) await store.publish(items, undefined, []);
 				stops.push(list.subscribe(() => {}));
 				const update = write({ name: 'update', input: addTodo.input, invalidates: ['filter'] });
 				slow = store.write(update, { title: 'New' });
@@ -943,6 +948,10 @@ describe('feeds', () => {
 				stops.push(page.subscribe(() => {}));
 			}
 			await apply();
+			if (clock) {
+				await clock.advance(10);
+				expect(page.getSnapshot().value).toBeUndefined();
+			}
 			if (conflict)
 				await vi.waitFor(() =>
 					expect(page.getSnapshot()).toMatchObject({ value: [confirmed], stale: false }),
@@ -950,11 +959,13 @@ describe('feeds', () => {
 			pending.resolve();
 			await slow;
 			await settle();
-			expect(page.getSnapshot()).toMatchObject({ value: [confirmed], stale: false });
+			if (!evicted) expect(page.getSnapshot()).toMatchObject({ value: [confirmed], stale: false });
+			else expect(list.getSnapshot().stale).toBe(false);
 			expect(list.getSnapshot().value).toEqual([confirmed]);
 		} finally {
 			pending.resolve();
 			await dispose();
+			clock?.uninstall();
 		}
 	});
 
