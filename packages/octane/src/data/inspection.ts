@@ -115,7 +115,8 @@ interface Source {
 // Register readers without enumerating or retaining stores. A session owns all
 // instrumentation state and exists only while a tool is subscribed.
 const sources = /* @__PURE__ */ new WeakMap<object, Source>();
-const contexts = /* @__PURE__ */ new WeakMap<object, WeakRef<InspectionSession>>();
+type HostScope = { session: WeakRef<InspectionSession> | undefined };
+const contexts = /* @__PURE__ */ new WeakMap<object, HostScope>();
 
 export function registerInspection(
 	target: object,
@@ -167,7 +168,7 @@ export function forwardInspection(
 	grantedSignals.set(to, { original: new WeakRef(from), lifetime: new WeakRef(lifetime) });
 	// An owner write can outlive that signal. Store its IDs on the actual
 	// transport signal as well, without keeping the original alive.
-	const session = contexts.get(from)?.deref();
+	const session = contexts.get(from)?.session?.deref();
 	if (session?.listeners.size) {
 		const links = session.links(from);
 		if (links.writeId) session.link(to, links);
@@ -176,7 +177,7 @@ export function forwardInspection(
 
 // Callback feeds can enqueue the same object again before its first yield.
 export function enqueueFrame(signal: AbortSignal, raw: object, frame: object): void {
-	const session = contexts.get(signal)?.deref();
+	const session = contexts.get(signal)?.session?.deref();
 	if (session?.listeners.size) session.feed(signal).enqueue(raw, frame);
 }
 
@@ -351,7 +352,7 @@ export class InspectionSession {
 	readonly feeds = new WeakMap<AbortSignal, FrameLinks>();
 	readonly previews = new WeakMap<AbortSignal, DataLinks>();
 	private state: ReplicaState | undefined;
-	private readonly self = new WeakRef(this);
+	private scope: HostScope = { session: new WeakRef(this) };
 	private dispatching = false;
 	private pending: DataObservation[] = [];
 
@@ -390,7 +391,14 @@ export class InspectionSession {
 	}
 	link(key: object, links: DataLinks, replace = false): void {
 		this.causes.set(key, replace ? links : { ...this.causes.get(key), ...links });
-		contexts.set(key, this.self);
+		contexts.set(key, this.scope);
+	}
+	// A legacy account switch does not abort the host's write signals.
+	// Invalidate every lookup and retained reporter before notifying listeners.
+	revokeHostContexts(): void {
+		const session = this.scope.session;
+		this.scope.session = undefined;
+		this.scope = { session };
 	}
 	links(key?: object | null): DataLinks {
 		return (key && this.causes.get(key)) || {};
@@ -502,9 +510,9 @@ export function dataInspectionContext(signal: AbortSignal): DataInspectionContex
 			if (!current || !feed) return;
 			if (!current.links(signal).feedId) current.link(signal, { feedId: current.id(feed) });
 		}
-		const ref = contexts.get(signal);
-		const session = ref?.deref();
-		if (!ref || !session?.listeners.size) return;
+		const scope = contexts.get(signal);
+		const session = scope?.session?.deref();
+		if (!scope || !session?.listeners.size) return;
 		const links = session.links(signal);
 		const connection = links.feedId ? new WeakRef(session.feed(signal)) : undefined;
 		return {
@@ -512,7 +520,7 @@ export function dataInspectionContext(signal: AbortSignal): DataInspectionContex
 			report(name, detail, frame) {
 				// A retained context must not send evidence across an account switch.
 				if (grant && grant.lifetime.deref()?.signal.aborted !== false) return;
-				const session = ref.deref();
+				const session = scope.session?.deref();
 				if (!session?.listeners.size) return;
 				const frameId = frame ? connection?.deref()?.frame(frame) : undefined;
 				session.emit({ ...links, frameId, type: 'host', name, detail });
