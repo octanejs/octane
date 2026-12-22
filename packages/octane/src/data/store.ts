@@ -1737,7 +1737,7 @@ export function createStore(
 		// A later window can establish a row's absence without leaving a shared record.
 		function newerWindow(name: string, id: string, record: unknown) {
 			for (const other of viewEntries(name)) {
-				if (!other.span!.requested) continue;
+				if (other === entry || !other.span!.requested) continue;
 				const later =
 					requestedAt !== undefined && other.requestedAt !== undefined
 						? other.requestedAt > requestedAt

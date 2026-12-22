@@ -15,6 +15,7 @@ import {
 	type Transport,
 } from '../src/data/index.js';
 import { createDataHandler } from '../src/data/server.js';
+import { requestTimes } from '../src/data/store.js';
 import { holdOneReply, schema } from './_data-todos.js';
 
 interface BookRow {
@@ -1215,6 +1216,31 @@ describe('octane/data server-ordered reads', () => {
 		await vi.waitFor(() => expect(titles(results)).toEqual([]));
 		expect(titles(store.read(library))).toEqual([]);
 		stop();
+		await store.retire();
+	});
+
+	it('keeps rows introduced by an owner-dated view reload older than its previous request', async () => {
+		const server = libraryServer(1);
+		let at = 200;
+		const store = createDataStore({
+			transport: async (request, signal) => {
+				const reply = await server.transport(request, signal);
+				requestTimes.set(reply, at);
+				return reply;
+			},
+		});
+		const page = store.read(library, undefined);
+		const stop = page.subscribe(() => {});
+		await vi.waitFor(() => expect(page.getSnapshot().status).toBe('ready'));
+		stop();
+		expect(titles(page)).toEqual(['Book 00']);
+
+		server.books.set('b1', { id: 'b1', title: 'Book 01', starred: false, shelf: 'A' });
+		server.log.length = 0;
+		at = 100;
+		await store.prefetch(library, undefined);
+		expect(titles(page)).toEqual(['Book 00', 'Book 01']);
+		expect(server.log).toEqual(['books.library 0+24']);
 		await store.retire();
 	});
 
