@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { renderToString } from 'octane/server';
 import { hydrateRoot, flushSync } from '../src/index.js';
 import { attachRef } from '../src/internal/client.js';
-import { createOpaqueRef } from '../src/runtime/refs.js';
+import { createOpaqueRef } from '../src/opaque-refs.js';
 import { mount } from './_helpers';
 import { loadCompiledFixtureSource } from './_server-fixture.js';
 
