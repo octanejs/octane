@@ -3096,7 +3096,7 @@ function drainQueue(): { err: any } | null {
 						revealReason = deferred.reason;
 					}
 				}
-				SCHEDULED_VISIBILITY_DRIVER!.reveal!(hiddenTry, revealMode, revealReason);
+				SCHEDULED_VISIBILITY_DRIVER!.reveal!(hiddenTry, revealMode, revealReason, false, block);
 				continue;
 			}
 			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
@@ -5773,6 +5773,7 @@ function useSyncExternalStoreImpl<T>(
 			value,
 			getSnapshot,
 			pending: value,
+			rendered: value,
 			subscribe,
 			effectDeps: null,
 			forceUpdate:
@@ -5835,6 +5836,7 @@ function useSyncExternalStoreImpl<T>(
 			journalRootProperty(inst, 'getSnapshot', inst.getSnapshot);
 			inst.getSnapshot = getSnapshot;
 		}
+		inst.rendered = value;
 		if (!Object.is(value, inst.value) || subscribe !== inst.subscribe) {
 			enqueueStoreSync(inst, value, subscribe);
 		}
