@@ -777,7 +777,7 @@ export function findBuiltinHookImports({
 }
 
 /**
- * Answers what calling an import during render reaches, for Strong diagnostics
+ * Answers what calling an import during render reaches and returns, for Strong diagnostics
  * (see `checkExportedCall` in strong-mode.js, which `analyze` returns). Only a
  * call that render makes is ever followed, so a module nobody calls is not
  * analyzed. An import the walk cannot resolve, `follows` rejects, or the
@@ -811,51 +811,70 @@ export function createImportedCallCheck({
 	/** @type {Map<string, ReturnType<ImportedCall>>} */
 	const results = new Map();
 	let depth = 0;
+	let cyclic = false;
+	/** Modules answering a call now, which answer a call back into them short. */
+	const active = new Set();
 	/** @returns {ReturnType<ImportedCall>} */
-	const check = (request, imported, args, importer) => {
+	const check = (request, imported, args, context, importer) => {
 		const origin = originOf([request, imported], importer);
-		if (origin == null || origin.absolute === null || !follows(origin.absolute)) return [];
+		if (origin == null || origin.absolute === null || !follows(origin.absolute)) return NOTHING;
 		const { absolute, name } = origin;
-		const key = `${absolute}\0${name}\0${args === null ? '...' : args.map(argumentKey).join()}`;
-		const known = results.get(key);
+		// A function the call passes answers in the importer, so it runs every time.
+		// The literal a state starts as has no key.
+		const key = args?.some((argument) => argument?.run || argument?.setter || argument?.shape)
+			? null
+			: `${absolute}\0${name}\0${args === null ? '...' : args.map(argumentKey).join()}\0${JSON.stringify(context)}`;
+		const known = key === null ? undefined : results.get(key);
+		if (known === IN_PROGRESS) cyclic = true;
 		if (known !== undefined) return known;
 		// A call back into one being checked adds nothing to it.
-		results.set(key, []);
+		if (key !== null) results.set(key, IN_PROGRESS);
 		const module = moduleAt(absolute);
+		const reentered = active.has(absolute);
+		if (reentered) cyclic = true;
+		else active.add(absolute);
 		depth++;
-		let found = [];
+		let result = NOTHING;
 		try {
 			// Its own render roots are its own build's to check, so nothing they
 			// call is followed while the analyzer first reads it.
-			module.follow ??= () => [];
+			module.follow ??= () => NOTHING;
 			module.call ??= analyze(module.text, absolute, (...call) => module.follow(...call));
-			const outer = module.follow;
-			module.follow = (request, imported, args) => check(request, imported, args, absolute);
-			try {
-				found = module.call(name, args);
-			} finally {
-				module.follow = outer;
-			}
+			// It stays, because the importer may still run what the call returned.
+			module.follow = (request, imported, args, context) =>
+				check(request, imported, args, context, absolute);
+			result = module.call(name, args, context);
 		} catch {
 			// The module's own build reports what the analyzer cannot read.
 		} finally {
 			depth--;
+			if (!reentered) active.delete(absolute);
 		}
-		// Inside a cycle a result can lack what only its caller reaches. The
-		// outermost call saw everything, so only its result outlives a finding.
-		if (depth === 0 && found.length > 0) results.clear();
-		results.set(key, found);
-		return found;
+		// Inside a cycle a result can lack what only its caller reaches or returns.
+		// The outermost call saw everything, so only its result outlives a cycle.
+		if (depth === 0 && cyclic) {
+			results.clear();
+			cyclic = false;
+		}
+		if (key !== null) results.set(key, result);
+		return result;
 	};
 	const importer = realPath(root);
-	return (request, imported, args) => check(request, imported, args, importer);
+	return (request, imported, args, context = null) =>
+		check(request, imported, args, context, importer);
 }
 
-/** @param {{ value: number, primitive: unknown } | null} argument */
+/** What a trusted import answers. */
+const NOTHING = { found: [], returned: null };
+const IN_PROGRESS = { ...NOTHING };
+
+/** @param {import('./strong-mode.js').ExportedArgument} argument */
 const argumentKey = (argument) =>
 	argument === null
 		? ''
-		: `${argument.value}:${typeof argument.primitive}:${JSON.stringify(String(argument.primitive))}`;
+		: argument.kind !== undefined
+			? `${argument.kind}${argument.array}`
+			: `${argument.value}:${typeof argument.primitive}:${JSON.stringify(String(argument.primitive))}`;
 
 /**
  * A module the export walk has read, and, once render calls one of its
