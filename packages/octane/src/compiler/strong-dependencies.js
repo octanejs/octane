@@ -820,7 +820,7 @@ export function createImportedCallCheck({
 		if (origin == null || origin.absolute === null || !follows(origin.absolute)) return NOTHING;
 		const { absolute, name } = origin;
 		// A function the call passes answers in the importer, so it runs every time.
-		const key = args?.some((argument) => argument?.kind === 'function')
+		const key = args?.some((argument) => argument?.run || argument?.setter)
 			? null
 			: `${absolute}\0${name}\0${args === null ? '...' : args.map(argumentKey).join()}\0${JSON.stringify(context)}`;
 		const known = key === null ? undefined : results.get(key);

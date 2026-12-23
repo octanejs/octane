@@ -333,8 +333,8 @@ The check follows your application's source, whether or not it is Strong. Aliase
 as `@/format` resolve as your Vite, Rspack, or Rsbuild build resolves them. `octane analyze` runs
 without a bundler, so it reads aliases from `paths` in `tsconfig.json`. Packages, whose code
 your application cannot fix, are trusted. Constructors, module state writes, the effects an
-imported hook runs with its own functions, state updates after an `await` in an imported helper,
-and imported functions passed to another imported function are not checked across modules.
+imported hook runs with its own functions, refs an imported helper reads or writes during render,
+state updates after an `await` in an imported helper, and imported functions passed to another imported function are not checked across modules.
 
 <h2 id="migration-recipes">Migration recipes</h2>
 
