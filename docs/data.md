@@ -690,8 +690,9 @@ dependency that shows every edit at once is not built in.
   came when a structured clone keeps it unchanged. A write's input and seeds
   are validated in the tab, since its optimistic edit and hydration use them
   in the same task, as is everything when the owner has no `contracts`.
-- `createReplica(connection, { contracts, account?, fallbackOwner?, seed?, seedAge?, form?, persist?, feeds? })`
-  returns a store immediately. `contracts` lists every read, write and feed
+- `createReplica(connection, { contracts, account?, onOwnerLost?, fallbackOwner?, seed?, seedAge?, form?, persist?, feeds? })`
+  returns a `DataReplica` immediately. It is a `DataStore` with a `reconnect`
+  method. `contracts` lists every read, write and feed
   the app uses. A direct `sharedOwner(account)` port can supply the account.
   An app-supplied port bound with `createOwnerPort` can also supply it,
   directly or through a promise. Otherwise, pass `account` explicitly if
@@ -702,10 +703,31 @@ dependency that shows every edit at once is not built in.
   handshake sends the account. Use fresh logical ports when switching
   accounts and route late replies to the original port. Octane calls the
   port's optional `close()` when it drops that connection.
-- Octane cannot reopen an app-supplied port. If the heartbeat times out or
-  fails to send before confirmation, the replica retires. After a page
-  freeze, the owner must confirm the account again on resume. Only loss
-  after confirmation can open a fallback owner, using the same account.
+- If the host detects a lost connection in the same session, call
+  `replica.reconnect(next)` with a promise for a fresh port. Verify it and
+  bind it with `createOwnerPort` for the original account before resolving.
+  Pass `account` up front if the first port might not arrive. The latest
+  call wins. A rejected promise, unbound port, account mismatch or denied
+  admission retires the replica. A local owner cannot switch to a port.
+  End the replica when the session ends, even if the next user signs in
+  to the same account.
+- The replica keeps showing confirmed values. Active feeds report
+  `connecting` until the next owner delivers a frame. On admission the replica
+  resumes those feeds and retries unanswered reads. A feed without a cursor
+  refreshes the reads it covers, even if the first owner never sent a frame.
+  As with other invalidations,
+  a gap in a feed can interrupt an unobserved `prefetch()`. Subscribe to
+  keep a read current or await `handle.refresh()` to wait for its replacement.
+  Writes sent without a reply become uncertain. Writes not yet sent or
+  started during replacement reject as unsent. After admission the replica
+  shares receipt decisions and calls to `settle()` with connected peers.
+  A peer that misses a decision for a write without a journal entry needs
+  the app to settle it. A page freeze still hides values until the owner
+  confirms the account again on resume.
+- If Octane detects heartbeat loss on an app-supplied port, it calls
+  `onOwnerLost()`. Call `reconnect` before returning to start replacement.
+  Otherwise the replica retires or, only after confirmation, uses the
+  fallback owner. A refusal or sign-out never calls `onOwnerLost`.
 - To show a seed and optimistic edits while you verify a session, pass
   a `Promise<OwnerPort | null>`. Set your own verification deadline.
   Resolve with a port, or with `null` only after you verify local use.
@@ -927,7 +949,7 @@ dependency that shows every edit at once is not built in.
   shape. The first build served sets the owner's contract identity. A tab
   of an incompatible build is refused and retired.
 - Tabs and owners check on each other every 5 seconds. After three unanswered
-  pings, a tab fences its reads, reopens the worker and asks the new owner
+  pings, a tab using `sharedOwner` fences its reads, reopens the worker and asks the new owner
   for each unanswered read. The tab rejects unanswered writes sent to the
   old owner as uncertain and never resends them. Writes still queued in the
   tab can go to the new owner.

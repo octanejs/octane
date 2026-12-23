@@ -141,6 +141,15 @@ export function loading(store: DataStore, handle: ReadHandle<unknown>): Promise<
 	return internals.get(store)!.loading(handle);
 }
 
+/** @internal Report a callback failure when no caller can catch it. */
+export function reportPendingError(error: unknown) {
+	if (typeof reportError === 'function') reportError(error);
+	else
+		queueMicrotask(() => {
+			throw error;
+		});
+}
+
 /** The write may have reached the server. Its edit stays visible until `settle`. */
 export class DataUncertainError extends Error {
 	readonly operationId: string;
@@ -540,6 +549,8 @@ export interface Operation {
 	/** A create's hold on later writes to its record; settles when the create does. */
 	gate: { promise: Promise<void>; resolve(): void; reject(error: unknown): void } | null;
 	status: 'pending' | 'uncertain' | 'confirmed';
+	/** A peer settled this write before its request got an answer. */
+	peerReceipt?: { readonly confirmed: boolean; readonly value: unknown };
 	/** Store sequence when the write was made here, then when it was sent, or announced by another tab. */
 	madeSeq: number;
 	/** The last owner request start before a peer write was sent. Older owners supply no proof. */
@@ -902,6 +913,7 @@ export function createStore(
 	forwarded?: PersistenceFactory,
 	pausedReply?: (entry: Entry, value: unknown, at: number, signal: AbortSignal) => void,
 	onInvalidate?: (seq: number) => void,
+	writeScope?: () => AbortSignal,
 ): DataStore {
 	if (options.persist) checkCacheKey(options.persist.key);
 	const { transport, [onDataEvent]: observe } = options;
@@ -2035,11 +2047,12 @@ export function createStore(
 		payload: DataRequest,
 		signal: AbortSignal,
 		preview?: (value: unknown) => void,
+		scope?: AbortSignal,
 	): Promise<DataReply> {
 		await undefined;
 		// Read after the feeds' positions, so no change falls between them and a value.
 		if (positions) await positions;
-		if (retired && payload.kind === 'write') throw new UnsentError();
+		if (payload.kind === 'write' && (retired || scope?.aborted)) throw new UnsentError();
 		assertLive();
 		// A replica records even a cancelled read so its replacement asks the owner for a fresh value.
 		if (!forwarded && payload.kind === 'read' && signal.aborted) throw signal.reason;
@@ -2048,7 +2061,7 @@ export function createStore(
 		if (process.env.NODE_ENV !== 'production') {
 			trace.dispatch(store, payload, signal, !!forwarded);
 			// A synchronous observer can retire the store or cancel the last reader.
-			if (retired && payload.kind === 'write') throw new UnsentError();
+			if (payload.kind === 'write' && (retired || scope?.aborted)) throw new UnsentError();
 			assertLive();
 			if (!forwarded && payload.kind === 'read' && signal.aborted) throw signal.reason;
 		}
@@ -3077,13 +3090,21 @@ export function createStore(
 
 	/** Settle an uncertain durable write by its receipt; one whose receipt cannot be read stays uncertain. */
 	function settleByReceipt(operation: Operation): void {
-		void receipt(operation.id).then(
-			({ applied, value }) => {
-				if (!retired && operation.status === 'uncertain')
-					settleOperation(operation, applied, value);
-			},
-			() => {},
-		);
+		void receipt(operation.id)
+			.then(
+				({ applied, value }) => {
+					// Peers that stayed connected need the receipt's decision too.
+					if (!retired) store.settle(operation.id, applied, value);
+				},
+				() => {},
+			)
+			.catch(reportPendingError);
+	}
+
+	// A synchronous replacement can finish its receipt scan before an abandoned
+	// write's rejection or a peer's input validation reaches this store.
+	function missedReceipt(operation: Operation): void {
+		if (!writeScope?.().aborted && durable.has(operation.write)) settleByReceipt(operation);
 	}
 
 	/**
@@ -3198,7 +3219,31 @@ export function createStore(
 		held.then(release, release);
 	}
 
-	function send(write: Write<any, any>, input: unknown, raw: unknown): Promise<any> {
+	// Only cancel before dispatch. Once the wait ends, the owner may have seen the write.
+	function whileWaiting<T>(
+		result: Promise<T>,
+		scope: AbortSignal,
+		waiting: Promise<unknown> = result,
+	): Promise<T> {
+		return new Promise((resolve, reject) => {
+			const cancel = () => reject(scope.reason);
+			const release = () => scope.removeEventListener('abort', cancel);
+			if (scope.aborted) cancel();
+			else {
+				scope.addEventListener('abort', cancel, { once: true });
+				waiting.then(release, release);
+			}
+			result.then(resolve, reject);
+		});
+	}
+
+	function send(
+		write: Write<any, any>,
+		input: unknown,
+		raw: unknown,
+		scope?: AbortSignal,
+	): Promise<any> {
+		if (scope?.aborted) return Promise.reject(scope.reason);
 		const id = crypto.randomUUID();
 		const operation = operationFor(id, write, input, raw, 'pending');
 		if (process.env.NODE_ENV !== 'production')
@@ -3238,11 +3283,13 @@ export function createStore(
 			return request(
 				{ kind: 'write', name: write.name, input: operation.raw, operationId: id, refresh },
 				signal,
+				undefined,
+				scope,
 			);
 		};
 		const dispatch = journaled
 			? () =>
-					journaled.then(deliver, (error) => {
+					(scope ? whileWaiting(journaled, scope) : journaled).then(deliver, (error) => {
 						throw new UnsentError(error);
 					})
 			: deliver;
@@ -3260,7 +3307,10 @@ export function createStore(
 			: dispatch();
 		if (queueKey !== undefined) hold(operation, queueKey, sent);
 
-		return sent.then(
+		// Cancel the waiting edit, not its place in the queue: later edits must
+		// still wait for the create's server ID or refusal.
+		const result = previous && scope ? whileWaiting(sent, scope, previous) : sent;
+		return result.then(
 			async (reply) => {
 				const { ok } = reply;
 				if (process.env.NODE_ENV !== 'production')
@@ -3323,6 +3373,9 @@ export function createStore(
 					throw error;
 				}
 				operation.status = 'uncertain';
+				const receipt = operation.peerReceipt;
+				if (receipt) settleOperation(operation, receipt.confirmed, receipt.value);
+				else if (scope?.aborted) missedReceipt(operation);
 				throw new DataUncertainError(id, error);
 			},
 		);
@@ -3406,6 +3459,9 @@ export function createStore(
 		prefetch,
 		write(write, input) {
 			assertLive();
+			// A replica can change connections while validation or an earlier edit is pending.
+			const scope = writeScope?.();
+			if (scope?.aborted) return Promise.reject(scope.reason);
 			let parsed: unknown;
 			try {
 				parsed = parse(write.input, input);
@@ -3416,15 +3472,15 @@ export function createStore(
 			}
 			// A synchronous validator keeps the optimistic edit in the caller's task.
 			return parsed instanceof Promise
-				? parsed.then(
+				? (scope ? whileWaiting(parsed, scope) : parsed).then(
 						(value) => {
 							assertLive();
-							return send(write, value, input);
+							return send(write, value, input, scope);
 						},
 						// Tools can attach or detach while validation is pending.
 						process.env.NODE_ENV !== 'production'
 							? (error) => {
-									if (!retired)
+									if (!retired && !scope?.aborted)
 										inspection(store)?.emit({
 											type: 'validation',
 											kind: 'write',
@@ -3435,7 +3491,7 @@ export function createStore(
 								}
 							: undefined,
 					)
-				: send(write, parsed, input);
+				: send(write, parsed, input, scope);
 		},
 		form(write, key = '') {
 			if (retired) return RETIRED_FORM;
@@ -3729,6 +3785,7 @@ export function createStore(
 		wireEntry,
 		follow(operation) {
 			operations.push(operation);
+			if (operation.status === 'uncertain') missedReceipt(operation);
 			const { effect } = operation.write;
 			// Edits here to another tab's new record wait for its outcome, as they would there.
 			if (effect?.kind === 'create')

@@ -73,6 +73,7 @@ const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 
 type StoreFeed = FeedHandle & {
 	readonly refreshOnReconnect: boolean;
+	reconnect(active: boolean): void;
 	gap(resumed: boolean, frame?: FeedFrame, links?: DataLinks): void;
 };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
@@ -85,6 +86,24 @@ export const frameOrders = new WeakMap<FeedFrame, FrameOrder>();
 /** The replica can detect a reconnect and receive gaps before the first frame. */
 export function replicaFeed(store: DataStore, key: string): StoreFeed | undefined {
 	return handles.get(store)?.get(key);
+}
+
+/** @internal Resume every observed feed, including those still waiting for a first frame. */
+export function reconnectFeeds(
+	store: DataStore,
+	active: boolean,
+	report: (error: unknown) => void,
+): void {
+	const feeds = handles.get(store);
+	if (!feeds) return;
+	for (const feed of feeds.values()) {
+		try {
+			feed.reconnect(active);
+		} catch (error) {
+			// One throwing subscriber must not strand other feeds or requests.
+			report(error);
+		}
+	}
 }
 
 /**
@@ -404,7 +423,22 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		}
 	}
 
+	function start() {
+		running = new AbortController();
+		void run(running.signal);
+	}
+
 	return {
+		reconnect(active) {
+			if (!running || store.retired) return;
+			// A seed can be visible before the first owner arrives. Preserve
+			// the feed's place in the admission queue if it hasn't connected.
+			refreshOnReconnect = true;
+			if (!active) return;
+			running.abort();
+			start();
+			set(CONNECTING);
+		},
 		get refreshOnReconnect() {
 			return refreshOnReconnect;
 		},
@@ -422,10 +456,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			observers.add(notify);
 			if (process.env.NODE_ENV !== 'production')
 				observe(store, feed, key, params, observers, cursor, 'subscribe');
-			if (!running && !store.retired) {
-				running = new AbortController();
-				void run(running.signal);
-			}
+			if (!running && !store.retired) start();
 			return () => {
 				if (!observers.delete(notify)) return;
 				if (process.env.NODE_ENV !== 'production')

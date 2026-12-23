@@ -9,7 +9,7 @@ import { observeData, onDataEvent, type DataEvent } from 'octane/internal/data-o
 import { installTestClock } from 'octane/testing';
 import { postHostTask } from '../src/host-task.js';
 import { entryKey } from '../src/data/store.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	contractIdentity,
 	createDataOwner,
@@ -5916,7 +5916,7 @@ describe('octane/data replies validated by the owner', () => {
 			(at) => new Date(at),
 			{ count: 2 },
 		);
-		const [first, second] = stores as [DataStore, DataStore];
+		const [first, second] = stores;
 		const there = await observed(second.read(meeting));
 		const here = first.read(meeting);
 		await observed(here);
@@ -5933,7 +5933,7 @@ describe('octane/data replies validated by the owner', () => {
 			(at) => at,
 			{ count: 2 },
 		);
-		const [first, second] = stores as [DataStore, DataStore];
+		const [first, second] = stores;
 		const day = { on: new Date('2026-11-24T00:00:00Z') };
 		const there = await observed(second.read(meeting, day));
 		const here = first.read(meeting, day);
@@ -6265,7 +6265,7 @@ describe('octane/data previews, writes and feed events validated by the owner', 
 						}
 					: { ok: true, value: at(9) },
 		});
-		const [mine, theirs] = stores as [DataStore, DataStore];
+		const [mine, theirs] = stores;
 		const here = await observed(mine.read(page.meeting));
 		const there = await observed(theirs.read(page.meeting));
 		const output = await mine.write(page.move, { start: date(14) });
@@ -7224,6 +7224,715 @@ describe('octane/data in a SharedWorker', () => {
 			const active = open('ada');
 			await active.write(setDone, { id: 'a', done: true });
 			expect(server.log).toEqual(['setDone true']);
+		},
+	);
+
+	it.each(['host', 'heartbeat'])(
+		'keeps a subscribed value through %s loss and resumes the feed and refresh',
+		async (loss) => {
+			const clock = installTestClock();
+			closers.push(() => clock.uninstall());
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const first = createOwnerPort(
+				'ada',
+				appPort(
+					createDataOwner({
+						transport: held.transport,
+						listen: async function* (_, signal) {
+							yield { cursor: '1' };
+							await new Promise((resolve) => signal.addEventListener('abort', resolve));
+						},
+					}),
+				),
+			);
+			const replacement = Promise.withResolvers<OwnerPort>();
+			const onOwnerLost = vi.fn(() => store.reconnect(replacement.promise));
+			const store = createReplica(Promise.resolve(first), { contracts, onOwnerLost });
+			closers.push(() => void store.dispose());
+			const list = store.read(todos);
+			const changes = listen(store, todoChanges);
+			closers.push(changes.subscribe(() => {}));
+			const rows = await observed(list);
+			await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
+			const shown: (string | undefined)[] = [];
+			closers.push(list.subscribe(() => shown.push(list.getSnapshot().value?.[0]?.title)));
+			held.hold();
+			const refresh = list.refresh();
+			await held.answered;
+			first.close();
+			if (loss === 'host') store.reconnect(replacement.promise);
+			else await clock.advance(20_000);
+			expect(onOwnerLost).toHaveBeenCalledTimes(loss === 'host' ? 0 : 1);
+			expect(changes.getSnapshot().status).toBe('connecting');
+			held.release();
+			expect(rows()[0]!.title).toBe('Tides');
+			expect(store.retirementSignal.aborted).toBe(false);
+
+			server.rows[0]!.title = 'New';
+			const change = Promise.withResolvers<void>();
+			const source = vi.fn<Listener>(async function* (_, signal) {
+				await change.promise;
+				yield { cursor: '2', event: { ...server.rows[0], title: 'Later' } };
+				await new Promise((resolve) => signal.addEventListener('abort', resolve));
+			});
+			const owner = createDataOwner({ transport: server.transport, listen: source });
+			replacement.resolve(createOwnerPort('ada', appPort(owner)));
+			await refresh;
+			expect(store.read(todos)).toBe(list);
+			expect(rows()[0]!.title).toBe('New');
+			expect(source.mock.calls[0]![0].cursor).toBe('1');
+			change.resolve();
+			await vi.waitFor(() => expect(rows()[0]!.title).toBe('Later'));
+			expect(changes.getSnapshot().status).toBe('live');
+			expect(shown).not.toContain(undefined);
+		},
+	);
+
+	it.each(['loaded', 'seeded'])(
+		'refreshes a %s value if the lost feed never sent its first frame',
+		async (phase) => {
+			const server = createServer();
+			const first = createDataOwner({
+				transport: server.transport,
+				listen: async function* (_, signal) {
+					await new Promise((resolve) => signal.addEventListener('abort', resolve));
+				},
+			});
+			const seeded = phase === 'seeded';
+			const store = createReplica(
+				seeded ? new Promise<OwnerPort>(() => {}) : createOwnerPort('ada', appPort(first)),
+				{
+					contracts,
+					account: 'ada',
+					seed: seeded
+						? devalue.stringify({ reads: [{ name: todos.name, age: 0, value: server.rows }] })
+						: undefined,
+				},
+			);
+			const changes = listen(store, todoChanges);
+			closers.push(
+				() => void store.dispose(),
+				changes.subscribe(() => {}),
+			);
+			const rows = await observed(store.read(todos));
+			expect(rows()[0]!.title).toBe('Tides');
+			expect(changes.getSnapshot().status).toBe('connecting');
+			server.rows[0]!.title = 'New';
+			const next = createDataOwner({
+				transport: server.transport,
+				listen: async function* (_, signal) {
+					yield {};
+					await new Promise((resolve) => signal.addEventListener('abort', resolve));
+				},
+			});
+			store.reconnect(Promise.resolve(createOwnerPort('ada', appPort(next))));
+			await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
+			await vi.waitFor(() => expect(rows()[0]!.title).toBe('New'));
+		},
+	);
+
+	it.each(['opening', 'live'])(
+		'restores the %s feed before retrying its first read',
+		async (phase) => {
+			const first = holdOneReply(createServer().transport);
+			first.hold();
+			const owner = createDataOwner({
+				transport: first.transport,
+				listen: async function* (_, signal) {
+					if (phase === 'live') yield {};
+					await new Promise((resolve) => signal.addEventListener('abort', resolve));
+				},
+			});
+			const list = { ...todos, tags: ['todo'] };
+			const store = createReplica(createOwnerPort('ada', appPort(owner)), {
+				contracts: [list, todoChanges],
+			});
+			const changes = listen(store, todoChanges);
+			closers.push(
+				() => void store.dispose(),
+				changes.subscribe(() => {}),
+			);
+			const handle = store.read(list);
+			const loading = phase === 'live' ? handle.refresh() : observed(handle);
+			await first.answered;
+			if (phase === 'live')
+				await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
+			const server = createServer();
+			const next = createDataOwner({
+				listen: async function* (_, signal) {
+					server.rows[0]!.title = 'After subscription';
+					yield {};
+					await new Promise((resolve) => signal.addEventListener('abort', resolve));
+				},
+				transport: server.transport,
+			});
+			store.reconnect(Promise.resolve(createOwnerPort('ada', appPort(next))));
+			first.release();
+			await loading;
+			expect(handle.getSnapshot().value?.[0]?.title).toBe('After subscription');
+		},
+	);
+
+	it('does not send writes that were validating or queued when a connection failed', async () => {
+		const validation = Promise.withResolvers<{ value: string }>();
+		const slow = write({
+			name: 'slow',
+			input: { '~standard': { version: 1, vendor: 'test', validate: () => validation.promise } },
+		});
+		const initial = Promise.withResolvers<OwnerPort>();
+		const store = createReplica(initial.promise, {
+			account: 'ada',
+			contracts: [...contracts, slow],
+		});
+		closers.push(() => void store.dispose());
+		const validating = store.write(slow, 'before').catch((error) => error);
+		const queued = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+		await Promise.resolve();
+		const next = Promise.withResolvers<OwnerPort>();
+		store.reconnect(next.promise);
+		const during = store.write(slow, 'during').catch((error) => error);
+		const server = createServer();
+		const transport = vi.fn(server.transport);
+		next.resolve(createOwnerPort('ada', appPort(createDataOwner({ transport }))));
+		await store.prefetch(todos, undefined);
+		for (const error of await Promise.all([validating, queued, during]))
+			expect(error).toMatchObject({ code: 'unsent' });
+		validation.resolve({ value: 'late' });
+		expect(transport.mock.calls.map(([request]) => request.kind)).toEqual(['read']);
+		await store.write(setDone, { id: 'a', done: true });
+		expect(writeCount(server.log)).toBe(1);
+		initial.reject(new Error('late failure'));
+		await Promise.resolve();
+		expect(store.retired).toBe(false);
+	});
+
+	it('never repeats an unanswered write on a replacement or uses a superseded port', async () => {
+		const server = createServer();
+		const first = holdOneReply(server.transport);
+		first.hold();
+		const owner = createDataOwner({ transport: first.transport });
+		const store = createReplica(createOwnerPort('ada', appPort(owner)), { contracts });
+		closers.push(() => void store.dispose());
+		const sent = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+		await first.answered;
+		const stale = Promise.withResolvers<OwnerPort>();
+		store.reconnect(stale.promise);
+		const next = createDataOwner({ transport: server.transport });
+		store.reconnect(Promise.resolve(createOwnerPort('ada', appPort(next))));
+		expect(await sent).toBeInstanceOf(DataUncertainError);
+		const port = { close: vi.fn(), postMessage: vi.fn(), addEventListener() {} };
+		stale.resolve(createOwnerPort('ada', port));
+		first.release();
+		await store.prefetch(todos, undefined);
+		expect(port.close).toHaveBeenCalled();
+		expect(port.postMessage).not.toHaveBeenCalled();
+		expect(writeCount(server.log)).toBe(1);
+	});
+
+	it('rejects a queued edit without releasing the uncertain create that it follows', async () => {
+		const server = createServer();
+		const first = holdOneReply(server.transport);
+		const owner = createDataOwner({ transport: first.transport });
+		const store = createReplica(createOwnerPort('ada', appPort(owner)), {
+			contracts: [...contracts, firstTodo],
+		});
+		closers.push(() => void store.dispose());
+		const rows = await observed(store.read(todos));
+		first.hold();
+		const added = store.write(addTodo, { title: 'Reef' }).catch((error) => error);
+		await first.answered;
+		const id = rows()[1]!.id;
+		const edit = () => store.write(setDone, { id, done: true }).catch((error) => error);
+		const queued = vi.fn();
+		void edit().then(queued);
+		const next = createDataOwner({ transport: server.transport });
+		store.reconnect(Promise.resolve(createOwnerPort('ada', appPort(next))));
+		first.release();
+		expect(await added).toBeInstanceOf(DataUncertainError);
+		await vi.waitFor(() =>
+			expect(queued).toHaveBeenCalledWith(expect.objectContaining({ code: 'unsent' })),
+		);
+		expect(rows()[1]!.done).toBe(false);
+		await store.prefetch(firstTodo, undefined);
+		const later = edit();
+		store.settle(id, false);
+		expect(await later).toMatchObject({ code: 'dependency' });
+		expect(writeCount(server.log)).toBe(0);
+		expect(rows()).toHaveLength(1);
+	});
+
+	// Control exactly when the owner answers, including inside postMessage.
+	function replacementPort() {
+		let receive!: Parameters<OwnerPort['addEventListener']>[1];
+		const postMessage = vi.fn<OwnerPort['postMessage']>();
+		const port = createOwnerPort('ada', {
+			postMessage,
+			addEventListener: (_, listener) => (receive = listener),
+		});
+		return { port, postMessage, send: (data: unknown) => receive({ data }) };
+	}
+
+	function cacheOptions() {
+		return {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+	}
+
+	function journalOptions() {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>(() => true),
+		});
+		const persist = {
+			...cacheOptions(),
+			journal: { writes: [setDone], receipt },
+		};
+		return { contracts: [...contracts, receipt], persist };
+	}
+
+	it.each(['before', 'during'])(
+		'waits for admission when the owner changes %s a batch of saves',
+		async (when) => {
+			const first = replacementPort();
+			const next = replacementPort();
+			const store = createReplica(first.port, {
+				contracts: [...contracts, firstTodo],
+				persist: cacheOptions(),
+			});
+			closers.push(() => void store.dispose());
+			first.send({ t: 'live' });
+			const replace = () => store.reconnect(Promise.resolve(next.port));
+			if (when === 'during')
+				first.postMessage.mockImplementation((message) => {
+					if ((message as { op?: string }).op === 'save') replace();
+				});
+			const { rows } = createServer();
+			await Promise.all([
+				store.publish(todos, undefined, rows),
+				store.publish(firstTodo, undefined, { todo: rows[0]! }),
+			]);
+			if (when === 'before') replace();
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			expect(next.postMessage).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ t: 'hello' }),
+			);
+			next.send({ t: 'live' });
+			await vi.waitFor(() =>
+				expect(next.postMessage).toHaveBeenCalledTimes(when === 'before' ? 3 : 2),
+			);
+			expect(next.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ op: 'save' }));
+		},
+	);
+
+	it('reports a failed erase send on the replacement port to the original caller', async () => {
+		const first = replacementPort();
+		const next = replacementPort();
+		const store = createReplica(first.port, { contracts, persist: cacheOptions() });
+		closers.push(() => void store.dispose());
+		first.send({ t: 'live' });
+		const erase = store.forget(todos, undefined);
+		await Promise.resolve();
+		expect(first.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ op: 'forget' }));
+		store.reconnect(Promise.resolve(next.port));
+		await Promise.resolve();
+		const failure = new Error('send failed');
+		next.postMessage.mockImplementationOnce(() => {
+			throw failure;
+		});
+		next.send({ t: 'live' });
+		await expect(erase).rejects.toBe(failure);
+	});
+
+	it.each(['hello', 'ping'])(
+		'ignores a %s failure after the host replaces that port',
+		async (step) => {
+			const clock = installTestClock();
+			closers.push(() => clock.uninstall());
+			const first = replacementPort();
+			const store = createReplica(Promise.resolve(first.port), { contracts });
+			closers.push(() => void store.dispose());
+			const owner = createDataOwner({ transport: createServer().transport });
+			first.postMessage.mockImplementation((message) => {
+				const { t } = message as { t: string };
+				if (t === step) {
+					store.reconnect(Promise.resolve(createOwnerPort('ada', appPort(owner))));
+					throw new Error('old port failed');
+				}
+				if (t === 'hello') first.send({ t: 'live' });
+			});
+			await Promise.resolve();
+			if (step === 'ping') await clock.advance(5_000);
+			expect(store.retired).toBe(false);
+			const rows = await observed(store.read(todos));
+			expect(rows()[0]!.title).toBe('Tides');
+		},
+	);
+
+	it('checks a durable write receipt even if its replacement accepts synchronously', async () => {
+		const report = vi.fn();
+		vi.stubGlobal('reportError', report);
+		const failure = new Error('failed to share the receipt');
+		const options = journalOptions();
+		const first = holdOneReply(createServer().transport);
+		const owner = createDataOwner({ transport: first.transport, persist: () => options.persist });
+		const store = createReplica(createOwnerPort('ada', appPort(owner)), options);
+		closers.push(() => void store.dispose());
+		const rows = await observed(store.read(todos));
+		first.hold();
+		const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+		await first.answered;
+		const { port, postMessage, send } = replacementPort();
+		postMessage.mockImplementation((message) => {
+			const { t, id, request } = message as { t: string; id: number; request?: DataRequest };
+			if (t === 'hello') send({ t: 'live' });
+			if (t === 'settle') throw failure;
+			if (request?.name === options.persist.journal.receipt.name)
+				send({ t: 'reply', id, reply: { ok: true, value: { applied: false } } });
+		});
+		store.reconnect(Promise.resolve(port));
+		first.release();
+		expect(await edit).toBeInstanceOf(DataUncertainError);
+		await vi.waitFor(() => expect(done(rows)).toBe(false));
+		expect(report).toHaveBeenCalledWith(failure);
+	});
+
+	it.each(['returns', 'throws'])(
+		'uses the send result when a write replaces its port and then %s',
+		async (result) => {
+			const first = replacementPort();
+			const store = createReplica(first.port, { contracts });
+			closers.push(() => void store.dispose());
+			first.send({ t: 'live' });
+			const server = createServer();
+			await store.publish(todos, undefined, server.rows);
+			const list = store.read(todos);
+			const owner = createDataOwner({ transport: server.transport });
+			const failure = new Error('not sent');
+			first.postMessage.mockImplementation((message) => {
+				if ((message as { t: string }).t !== 'request') return;
+				store.reconnect(Promise.resolve(createOwnerPort('ada', appPort(owner))));
+				if (result === 'throws') throw failure;
+			});
+			const edit = store.write(setDone, { id: 'a', done: true });
+			if (result === 'throws')
+				await expect(edit).rejects.toMatchObject({ code: 'unsent', cause: failure });
+			else await expect(edit).rejects.toBeInstanceOf(DataUncertainError);
+			expect(list.getSnapshot().value?.[0]!.done).toBe(result === 'returns');
+			await list.refresh();
+			expect(writeCount(server.log)).toBe(0);
+		},
+	);
+
+	it('sends a settlement made during replacement only once and only after admission', async () => {
+		const first = holdOneReply(createServer().transport);
+		const owner = createDataOwner({ transport: first.transport });
+		const store = createReplica(createOwnerPort('ada', appPort(owner)), { contracts });
+		closers.push(() => void store.dispose());
+		const rows = await observed(store.read(todos));
+		first.hold();
+		const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+		await first.answered;
+		const next = Promise.withResolvers<OwnerPort>();
+		store.reconnect(next.promise);
+		first.release();
+		const error = await edit;
+		assert.instanceOf(error, DataUncertainError);
+		const { operationId } = error;
+		store.settle(operationId, false);
+		expect(done(rows)).toBe(false);
+		const { port, postMessage, send } = replacementPort();
+		next.resolve(port);
+		await next.promise;
+		expect(postMessage).toHaveBeenCalledTimes(1);
+		send({ t: 'live' });
+		send({ t: 'live' });
+		expect(postMessage).toHaveBeenCalledTimes(2);
+		expect(postMessage).toHaveBeenLastCalledWith({
+			t: 'settle',
+			op: operationId,
+			confirmed: false,
+			value: undefined,
+		});
+	});
+
+	it.each(['refusal', 'early settlement', 'pending receipt'])(
+		'does not apply a delayed write again through the replacement port (%s)',
+		async (mode) => {
+			const server = createServer();
+			const dispatch = vi.fn();
+			const options = journalOptions();
+			const lookup = Promise.withResolvers<void>();
+			const receipt = Promise.withResolvers<DataReply>();
+			closers.push(() => receipt.resolve({ ok: true, value: { applied: false } }));
+			const owner = createDataOwner({
+				persist: () => options.persist,
+				transport: async (request, signal) => {
+					if (request.name === options.persist.journal.receipt.name) {
+						lookup.resolve();
+						return receipt.promise;
+					}
+					if (request.kind !== 'write') return server.transport(request, signal);
+					dispatch();
+					if (mode !== 'refusal') throw new Error('late failure');
+					return { ok: false, code: 'refused' };
+				},
+			});
+			const old = appPort(owner);
+			const sent = Promise.withResolvers<() => void>();
+			const first = createOwnerPort('ada', {
+				addEventListener: (_, listener) => old.addEventListener('message', listener),
+				start: () => old.start(),
+				postMessage(message) {
+					if ((message as { request?: { kind: string } }).request?.kind === 'write')
+						sent.resolve(() => old.postMessage(message));
+					else old.postMessage(message);
+				},
+			});
+			const plain = { contracts: options.contracts };
+			const store = createReplica(first, mode === 'pending receipt' ? options : plain);
+			const peer = createReplica(createOwnerPort('ada', appPort(owner)), plain);
+			closers.push(
+				() => void store.dispose(),
+				() => void peer.dispose(),
+			);
+			const list = store.read(todos);
+			const rows = await observed(list);
+			const other = await observed(peer.read(todos));
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			const deliver = await sent.promise;
+			const next = createOwnerPort('ada', appPort(owner));
+			const outcome = Promise.withResolvers<void>();
+			const late = mode !== 'refusal';
+			(late ? old : next).addEventListener('message', ({ data }) => {
+				const { t } = typeof data === 'string' ? JSON.parse(data) : data;
+				if (t === (late ? 'failed' : 'outcome')) outcome.resolve();
+			});
+			store.reconnect(Promise.resolve(next));
+			const error = await edit;
+			assert.instanceOf(error, DataUncertainError);
+			await list.refresh();
+			expect(done(rows)).toBe(true);
+			if (mode === 'pending receipt') await lookup.promise;
+			if (mode === 'early settlement') {
+				store.settle(error.operationId, false);
+				await list.refresh();
+			}
+			deliver();
+			await outcome.promise;
+			expect(dispatch).toHaveBeenCalledTimes(late ? 0 : 1);
+			receipt.resolve({ ok: true, value: { applied: false } });
+			await list.refresh();
+			await vi.waitFor(() => expect(done(rows)).toBe(false));
+			store.settle(error.operationId, false);
+			expect(done(rows)).toBe(false);
+			await peer.read(todos).refresh();
+			expect(done(other)).toBe(false);
+		},
+	);
+
+	it('applies a settlement even when a peer edit is still validating at owner loss', async () => {
+		const pending = Promise.withResolvers<{ value: { id: string; done: boolean } }>();
+		const slow = write({
+			name: setDone.name,
+			input: { '~standard': { version: 1, vendor: 'test', validate: () => pending.promise } },
+			patches: Todo,
+		});
+		const first = replacementPort();
+		const store = createReplica(first.port, { contracts: [todos, slow] });
+		closers.push(() => void store.dispose());
+		first.send({ t: 'live' });
+		await store.publish(todos, undefined, createServer().rows);
+		const list = store.read(todos);
+		const raw = { id: 'a', done: true };
+		first.send({ t: 'write', op: 'one', name: slow.name, raw });
+		await Promise.resolve();
+		const next = replacementPort();
+		store.reconnect(Promise.resolve(next.port));
+		await Promise.resolve();
+		next.send({ t: 'live' });
+		pending.resolve({ value: raw });
+		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]!.done).toBe(true));
+		next.send({ t: 'settle', op: 'one', confirmed: false });
+		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]!.done).toBe(false));
+	});
+
+	it.each(['manual', 'receipt', 'peer manual', 'peer receipt', 'peer success'])(
+		'settles the same edit in both replicas when only one tab changes ports (%s)',
+		async (mode) => {
+			const server = createServer();
+			const held = Promise.withResolvers<DataReply>();
+			const options = journalOptions();
+			let operationId!: string;
+			const receipt = vi.fn(async () => ({
+				ok: true as const,
+				value: { applied: server.rows[0]!.done },
+			}));
+			const owner = createDataOwner({
+				persist: () => options.persist,
+				transport: (request, signal) => {
+					if (request.kind === 'write') {
+						operationId = request.operationId!;
+						return held.promise;
+					}
+					if (request.name === options.persist.journal.receipt.name) return receipt();
+					return server.transport(request, signal);
+				},
+			});
+			const open = () => createOwnerPort('ada', appPort(owner));
+			const first = open();
+			const writer = createReplica(
+				first,
+				mode === 'receipt' ? options : { contracts: options.contracts },
+			);
+			const peer = createReplica(
+				open(),
+				mode === 'peer receipt' || mode === 'peer success'
+					? options
+					: { contracts: options.contracts },
+			);
+			closers.push(
+				() => void writer.dispose(),
+				() => void peer.dispose(),
+				() => held.resolve({ ok: false, code: 'refused' }),
+			);
+			const rows = await observed(peer.read(todos));
+			const original = await observed(writer.read(todos));
+			const edit = writer.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			await vi.waitFor(() => expect(done(rows)).toBe(true));
+			const replacing = mode.startsWith('peer') ? peer : writer;
+			replacing.reconnect(Promise.resolve(open()));
+			if (mode === 'peer manual') {
+				const settled = Promise.withResolvers<void>();
+				first.addEventListener('message', ({ data }) => {
+					if ((typeof data === 'string' ? JSON.parse(data) : data).t === 'settle')
+						settled.resolve();
+				});
+				peer.settle(operationId, false);
+				await settled.promise;
+			} else if (mode === 'manual') {
+				const error = await edit;
+				assert.instanceOf(error, DataUncertainError);
+				writer.settle(error.operationId, false);
+			} else {
+				// The server applies the edit only when the request finishes.
+				// An unrelated read can finish now, but a receipt would say false.
+				await replacing.read(todos).refresh();
+				expect(receipt).not.toHaveBeenCalled();
+				expect(done(rows)).toBe(true);
+				expect(done(original)).toBe(true);
+			}
+			const applied = mode === 'peer success';
+			if (applied) {
+				server.rows[0]!.done = true;
+				held.resolve({ ok: true, value: undefined });
+				await edit;
+			} else {
+				held.reject(new Error('late failure'));
+				expect(await edit).toBeInstanceOf(DataUncertainError);
+			}
+			if (!mode.includes('manual')) await vi.waitFor(() => expect(receipt).toHaveBeenCalledOnce());
+			await vi.waitFor(() => {
+				expect(done(rows)).toBe(applied);
+				expect(done(original)).toBe(applied);
+			});
+		},
+	);
+
+	it.each(['admission', 'save'])(
+		'rolls back a write waiting on its journal before the new owner answers (%s)',
+		async (phase) => {
+			const first = replacementPort();
+			const store = createReplica(first.port, journalOptions());
+			closers.push(() => void store.dispose());
+			if (phase === 'save') first.send({ t: 'live' });
+			await store.publish(todos, undefined, createServer().rows);
+			const list = store.read(todos);
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			if (phase === 'save')
+				await vi.waitFor(() =>
+					expect(first.postMessage).toHaveBeenCalledWith(
+						expect.objectContaining({ op: 'journal' }),
+					),
+				);
+			expect(list.getSnapshot().value?.[0]!.done).toBe(true);
+			const next = replacementPort();
+			store.reconnect(Promise.resolve(next.port));
+			await vi.waitFor(() => expect(list.getSnapshot().value?.[0]!.done).toBe(false));
+			expect(await edit).toMatchObject({ code: 'unsent' });
+			next.send({ t: 'live' });
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			expect(next.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ op: 'journal' }));
+			expect(next.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ t: 'request' }));
+		},
+	);
+
+	it('keeps the account hidden across replacement while frozen until the new owner confirms resume', async () => {
+		const first = createOwnerPort('ada', { postMessage() {}, addEventListener() {} });
+		const store = createReplica(first, { contracts });
+		closers.push(() => void store.dispose());
+		const list = store.read(todos);
+		await store.publish(todos, undefined, createServer().rows);
+		document.dispatchEvent(new Event('freeze'));
+		let reply!: Parameters<OwnerPort['addEventListener']>[1];
+		const next = createOwnerPort('ada', {
+			addEventListener: (_, listener) => (reply = listener),
+			postMessage() {},
+		});
+		store.reconnect(Promise.resolve(next));
+		await Promise.resolve();
+		document.dispatchEvent(new Event('resume'));
+		reply({ data: { t: 'live' } });
+		expect(list.getSnapshot().value).toBeUndefined();
+		reply({ data: { t: 'live' } });
+		expect(list.getSnapshot().value?.[0]?.title).toBe('Tides');
+	});
+
+	it('cannot confirm sign-out through a replacement that has not admitted the account', async () => {
+		const first = createOwnerPort(
+			'ada',
+			appPort(createDataOwner({ transport: createServer().transport })),
+		);
+		const store = createReplica(first, { contracts });
+		closers.push(() => void store.dispose());
+		await store.prefetch(todos, undefined);
+		const next = createOwnerPort('ada', { postMessage: vi.fn(), addEventListener() {} });
+		store.reconnect(Promise.resolve(next));
+		await Promise.resolve();
+		await expect(store.retire()).rejects.toThrow(/sign.out/);
+		expect(next.postMessage).not.toHaveBeenCalledWith({ t: 'retire' });
+	});
+
+	it.each(['another account', 'unbound', 'rejected', 'refused'])(
+		'retires when a replacement connection is %s',
+		async (failure) => {
+			const server = createServer();
+			const first = createOwnerPort(
+				'ada',
+				appPort(createDataOwner({ transport: server.transport })),
+			);
+			const store = createReplica(first, { contracts });
+			closers.push(() => void store.dispose());
+			const list = store.read(todos);
+			await observed(list);
+			const supplied = { close: vi.fn(), postMessage: vi.fn(), addEventListener() {} };
+			const denied = createDataOwner({ transport: server.transport, fence: 'explicit' });
+			const next =
+				failure === 'refused'
+					? createOwnerPort('ada', appPort(denied))
+					: failure === 'another account'
+						? createOwnerPort('grace', supplied)
+						: supplied;
+			store.reconnect(
+				failure === 'rejected' ? Promise.reject(new Error('gone')) : Promise.resolve(next),
+			);
+			await vi.waitFor(() => expect(store.retired).toBe(true));
+			expect(list.getSnapshot().value).toBeUndefined();
+			expect(supplied.postMessage).not.toHaveBeenCalled();
+			if (next === supplied && failure !== 'rejected') expect(supplied.close).toHaveBeenCalled();
 		},
 	);
 
@@ -10206,6 +10915,79 @@ describe('octane/data in a SharedWorker', () => {
 		const next = createReplica(sharedOwner('bea'), replicaOptions);
 		closers.push(() => void next.dispose());
 		expect(workers).toHaveLength(2);
+	});
+
+	it('retries an in-flight read on the verified local owner after a freeze and worker load failure', async () => {
+		const server = createServer();
+		const workers = dedicatedWorkers(unshared);
+		const local = createDataOwner({
+			transport: server.transport,
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		await local.activate('ada');
+		const first = replacementPort();
+		const store = createReplica(first.port, { contracts, fallbackOwner: () => local });
+		closers.push(() => void store.dispose());
+		first.send({ t: 'live' });
+		document.dispatchEvent(new Event('freeze'));
+		document.dispatchEvent(new Event('resume'));
+		first.send({ t: 'live' });
+		const list = store.read(todos);
+		const loading = list.refresh();
+		await vi.waitFor(() =>
+			expect(first.postMessage).toHaveBeenCalledWith(expect.objectContaining({ t: 'request' })),
+		);
+		store.reconnect(Promise.resolve(sharedOwner('ada', '/replacement.js')!));
+		workers[0]!.fail();
+		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.title).toBe('Tides'));
+		await loading;
+		expect(server.log).toEqual(['list']);
+	});
+
+	it('allows new writes after a replacement worker fails to load and a local grant is verified', async () => {
+		const server = createServer();
+		const workers = dedicatedWorkers(unshared);
+		const options = journalOptions();
+		const receipt = vi.fn(async () => ({ ok: true as const, value: { applied: false } }));
+		const local = createDataOwner({
+			transport: (request, signal) =>
+				request.name === options.persist.journal.receipt.name
+					? receipt()
+					: server.transport(request, signal),
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		await local.activate('ada');
+		const first = holdOneReply((request, signal) =>
+			request.kind === 'write'
+				? Promise.resolve({ ok: false, code: 'refused' })
+				: server.transport(request, signal),
+		);
+		const owner = createDataOwner({ transport: first.transport, persist: () => options.persist });
+		const store = createReplica(createOwnerPort('ada', appPort(owner)), {
+			...options,
+			fallbackOwner: () => local,
+		});
+		closers.push(
+			() => void store.dispose(),
+			() => first.release(),
+		);
+		const rows = await observed(store.read(todos));
+		first.hold();
+		const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+		await first.answered;
+		const replacement = Promise.withResolvers<OwnerPort>();
+		store.reconnect(replacement.promise);
+		expect(await edit).toBeInstanceOf(DataUncertainError);
+		expect(done(rows)).toBe(true);
+		replacement.resolve(sharedOwner('ada', '/replacement.js')!);
+		workers[0]!.fail();
+		await store.read(todos).refresh();
+		await vi.waitFor(() => expect(done(rows)).toBe(false));
+		expect(receipt).toHaveBeenCalledOnce();
+		await store.write(setDone, { id: 'a', done: true });
+		expect(writeCount(server.log)).toBe(1);
 	});
 
 	it('replaces a dedicated data worker that stops answering, without sending a write twice', async () => {
