@@ -57,6 +57,9 @@ import {
 	createImportedCallCheck,
 	findBuiltinHookImports,
 	findStrongDependencies,
+	resolveFile,
+	resolveRequest,
+	runtimeRequests,
 } from './strong-dependencies.js';
 import { lexStaticImportRequests, rewriteServerRuntimeRequests } from './runtime-requests.js';
 import { SERVER_RUNTIME_REQUESTS } from './server-runtime-requests.js';
@@ -1023,6 +1026,15 @@ export function findComponentContracts(source, id) {
 	};
 }
 
+/**
+ * The module the host loads for `request` from `importer`, or `null`.
+ *
+ * @typedef {(request: string, importer: string) => string | null} ResolveImport
+ */
+
+/** Whether a bundler's configuration may decide what the import walks load. */
+const isHostRequest = (request) => !/^(?:\.|node:|octane(?:\/|$))/.test(request);
+
 class OctaneBundlerCompiler {
 	constructor(options) {
 		assertNativeReadOptions(options);
@@ -1304,13 +1316,15 @@ class OctaneBundlerCompiler {
 	/**
 	 * The module's imports that are Octane built-in hooks under another name,
 	 * which Strong diagnostics check as those built-ins (see
-	 * findBuiltinHookImports). `files` collects every module the walk read.
+	 * findBuiltinHookImports). `files` collects every module the walk read, and
+	 * `resolveImport` is the host's resolver (see `_importResolver`).
 	 *
 	 * @param {string} code
 	 * @param {string} id
 	 * @param {{ add: (absolute: string) => void }} [files]
+	 * @param {ResolveImport} [resolveImport]
 	 */
-	builtinHookImports(code, id, files) {
+	builtinHookImports(code, id, files, resolveImport) {
 		return findBuiltinHookImports({
 			root: nodePath.resolve(this.root, cleanModuleId(id)),
 			source: code,
@@ -1318,6 +1332,7 @@ class OctaneBundlerCompiler {
 			parse: parseAnyModule,
 			cache: this.exportModules,
 			files,
+			resolve: this._importResolver(resolveImport),
 		});
 	}
 
@@ -1327,12 +1342,14 @@ class OctaneBundlerCompiler {
 	 * outside application source. It follows application source, whether or not
 	 * it is Strong, and trusts packages: an application cannot fix what a
 	 * package's function reads. `files` collects every module the check reads,
-	 * as the calls are made.
+	 * as the calls are made, and `resolveImport` is the host's resolver (see
+	 * `_importResolver`).
 	 *
 	 * @param {string} id
 	 * @param {{ add: (absolute: string) => void }} [files]
+	 * @param {ResolveImport} [resolveImport]
 	 */
-	importedCallCheck(id, files) {
+	importedCallCheck(id, files, resolveImport) {
 		const root = nodePath.resolve(this.root, cleanModuleId(id));
 		const collected = { dependencies: new Set(), missingDependencies: new Set() };
 		if (!this.defaults.strongImports || !this._isApplicationSource(root, collected)) return null;
@@ -1347,15 +1364,100 @@ class OctaneBundlerCompiler {
 					nodePath.relative(this.realRoot, absolute).split(nodePath.sep).join('/'),
 					{ strong: true, exportedCalls: true, importedCall },
 				).checkExportedCall,
-			// Imports resolve to real paths, and the root may itself be a link.
-			follows: (absolute) =>
-				this._isApplicationSource(
-					nodePath.resolve(this.root, nodePath.relative(this.realRoot, absolute)),
-					collected,
-				),
+			follows: (absolute) => this._isApplicationFile(absolute, collected),
 			cache: this.exportModules,
 			files,
+			resolve: this._importResolver(resolveImport),
 		});
+	}
+
+	/** `_isApplicationSource` for a real path, when the root may itself be a link. */
+	_isApplicationFile(absolute, collected) {
+		return this._isApplicationSource(
+			nodePath.resolve(this.root, nodePath.relative(this.realRoot, absolute)),
+			collected,
+		);
+	}
+
+	/**
+	 * How the import walks resolve under `strongImports` when the host can
+	 * answer for its aliases. Its answer counts only from application source to
+	 * application source, which is all the checks follow. Every other import
+	 * resolves as it does without a host.
+	 *
+	 * @param {ResolveImport} [resolveImport]
+	 */
+	_importResolver(resolveImport) {
+		if (resolveImport === undefined || !this.defaults.strongImports) return undefined;
+		const collected = { dependencies: new Set(), missingDependencies: new Set() };
+		return (request, importer) => {
+			if (isHostRequest(request) && this._isApplicationFile(importer, collected)) {
+				const answer = cleanModuleId(resolveImport(request, importer) ?? '');
+				const file = nodePath.isAbsolute(answer) ? resolveFile(answer) : null;
+				if (file !== null && this._isApplicationFile(file, collected)) return file;
+			}
+			return resolveRequest(request, importer);
+		};
+	}
+
+	/**
+	 * Runs `compile`, which passes the `resolveImport` it is given on to
+	 * `transform`, for a host whose own `resolve` is asynchronous. The module's
+	 * own imports are resolved first. The checks may then reach an import of
+	 * another module, which is resolved before compiling again. `answers` keeps
+	 * what was resolved, so a host that shares it between modules rarely
+	 * compiles one twice. With no import checks to make, `compile` runs at once
+	 * and its result is returned as it is.
+	 *
+	 * @template T
+	 * @param {string} code
+	 * @param {string} id
+	 * @param {(request: string, importer: string) => Promise<string | null | undefined>} resolve
+	 * @param {(resolveImport?: ResolveImport) => T} compile
+	 * @param {Map<string, string | null>} [answers]
+	 * @returns {T | Promise<T>}
+	 */
+	resolvingImports(code, id, resolve, compile, answers = new Map()) {
+		const file = nodePath.resolve(this.root, cleanModuleId(id));
+		const collected = { dependencies: new Set(), missingDependencies: new Set() };
+		if (
+			!this.defaults.strongImports ||
+			!(this.defaults.strong || code.includes('use strong')) ||
+			!this._isApplicationSource(file, collected)
+		) {
+			return compile();
+		}
+		/** @type {Map<string, [string, string]>} */
+		const unanswered = new Map();
+		const resolveImport = (request, importer) => {
+			const key = `${importer}\0${request}`;
+			const answer = answers.get(key);
+			if (answer === undefined) unanswered.set(key, [request, importer]);
+			return answer ?? null;
+		};
+		const importer = realPathOrSelf(file);
+		for (const { request, reexport } of runtimeRequests(code)) {
+			if (!reexport && isHostRequest(request)) resolveImport(request, importer);
+		}
+		const attempt = async () => {
+			const asked = [...unanswered];
+			unanswered.clear();
+			await Promise.all(
+				asked.map(async ([key, [request, from]]) => {
+					// The bundler reports an import it cannot resolve.
+					const answer = await resolve(request, from).catch(() => null);
+					answers.set(key, answer ?? null);
+				}),
+			);
+			let result;
+			try {
+				result = compile(resolveImport);
+			} catch (error) {
+				if (unanswered.size === 0) throw error;
+			}
+			return unanswered.size === 0 ? result : attempt();
+		};
+		return attempt();
 	}
 
 	/**
@@ -2010,8 +2112,8 @@ class OctaneBundlerCompiler {
 			if (!strong && !code.includes('use strong')) return null;
 			const absolute = nodePath.resolve(this.root, file);
 			const files = { add: (read) => this._watchWalk([read], absolute, collected) };
-			const found = this.builtinHookImports(code, absolute, files);
-			const importedCall = this.importedCallCheck(absolute, files);
+			const found = this.builtinHookImports(code, absolute, files, options.resolveImport);
+			const importedCall = this.importedCallCheck(absolute, files, options.resolveImport);
 			return {
 				...(found.length === 0 ? null : { builtinHookImports: found }),
 				...(importedCall === null ? null : { importedCall }),

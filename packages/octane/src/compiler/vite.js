@@ -1318,6 +1318,8 @@ export function octane(options = {}) {
 	};
 	/** Whether the dev server has served a worker block's URL. */
 	let workerBlocksServed = false;
+	/** @type {Map<unknown, Map<string, string | null>>} what the Strong import checks resolved, by environment */
+	const strongImportAnswers = new Map();
 	/** @type {Map<string, Set<string>>} the served modules whose transform read each file */
 	const transformsReading = new Map();
 	let tsconfigPaths = false;
@@ -1458,6 +1460,12 @@ export function octane(options = {}) {
 		if (graph === undefined) proofWaitGraphs.set(key, (graph = createProofWaitGraph()));
 		return graph;
 	};
+	const strongImportAnswersFor = (context, environment) => {
+		const key = context.environment ?? environment;
+		let answers = strongImportAnswers.get(key);
+		if (answers === undefined) strongImportAnswers.set(key, (answers = new Map()));
+		return answers;
+	};
 	// Rollup's one-shot build graph can safely load an unresolved virtual module
 	// to collect its transform metadata. Vite's dev plugin container cannot: a
 	// transform awaiting `this.load()` for a virtual dependency can wait on the
@@ -1561,6 +1569,7 @@ export function octane(options = {}) {
 		descriptorGraphCache.clear();
 		cssModuleProofStates.clear();
 		proofWaitGraphs.clear();
+		strongImportAnswers.clear();
 		projectRoot = nodePath.resolve(root);
 		if (dataProgram !== null) dataProgram = createDataProgram(projectRoot);
 		serverImportTypes = null;
@@ -2008,6 +2017,7 @@ export function octane(options = {}) {
 			descriptorExportCache.clear();
 			descriptorGraphCache.clear();
 			cssModuleProofStates.clear();
+			strongImportAnswers.clear();
 		},
 		closeBundle() {
 			releaseTextTypeProject();
@@ -2346,111 +2356,126 @@ export function octane(options = {}) {
 				const propagatedExports = [...descriptorProven.keys()]
 					.filter((key) => key.startsWith('export\0'))
 					.map((key) => key.slice('export\0'.length));
-				// Mint this transform's one-use proof from the reusable receipt.
-				const descriptorExportsProof =
-					preflight.descriptorExportsReceipt === null
-						? null
-						: compiler._prepareDescriptorChildrenExports(
-								DESCRIPTOR_PREFLIGHT_AUTHORITY,
-								preflight.descriptorExportsReceipt,
-								code,
-								id,
+				const compile = (resolveImport) => {
+					// Mint this compile's one-use proof from the reusable receipt.
+					const descriptorExportsProof =
+						preflight.descriptorExportsReceipt === null
+							? null
+							: compiler._prepareDescriptorChildrenExports(
+									DESCRIPTOR_PREFLIGHT_AUTHORITY,
+									preflight.descriptorExportsReceipt,
+									code,
+									id,
+								);
+					return compiler.transform(code, id, {
+						...(descriptorExportsProof === null
+							? null
+							: { _descriptorChildrenExportsProof: descriptorExportsProof }),
+						environment,
+						...(resolveImport === undefined ? null : { resolveImport }),
+						// Vite applies `resolve.alias` before any plugin's resolveId, so an
+						// alias for bare `octane` would hand server modules the client
+						// runtime. Name the server runtime in the source instead, as compiled
+						// `.tsrx` output already does; resolveId still covers other importers.
+						explicitRuntimeRequests: server,
+						...(typedTextEnabled ? { textTypeFacts: textFactsFor(code, id, environment) } : null),
+						hmr: !server && hmrEnabled ? 'vite' : false,
+						// DEV server transforms also carry SSR-only diagnostics. HMR itself
+						// remains client-only; an explicit `hmr: false` keeps both transforms
+						// on the production compiler path.
+						dev: !!hmrEnabled,
+						profile: !server && profileEnabled,
+						collectVoidComponentExports:
+							specializeProductionRoots && !server && !hmrEnabled && !profileEnabled,
+						...(clientOnlyImports.length > 0 ? { clientOnlyImports } : null),
+						...(proven?.size
+							? {
+									isVoidComponentImport: (request, imported) =>
+										proven.has(voidImportKey(request, imported)),
+									isLiteComponentImport: (request, imported) =>
+										proven.has(liteImportKey(request, imported)),
+									isStrongLiteComponentImport: (request, imported) =>
+										proven.has(strongLiteImportKey(request, imported)),
+									isAnchorlessComponentImport: (request, imported) =>
+										proven.has(anchorlessImportKey(request, imported)),
+								}
+							: {}),
+						// Production client output always answers this, so a component over
+						// an import without a proof publishes none of its own.
+						...(specializeProductionRoots && !server && !hmrEnabled && !profileEnabled
+							? {
+									isCompilerMemoImport: (request, imported) =>
+										memoProven?.has(voidImportKey(request, imported)) === true,
+									compilerMemoImportRenderedProps: (request, imported) =>
+										memoProven?.get(voidImportKey(request, imported)),
+								}
+							: {}),
+						...(descriptorProven.size
+							? {
+									isDescriptorChildrenImport: (request, imported) =>
+										descriptorProven.get(voidImportKey(request, imported))?.descriptorChildren ===
+										true,
+									propSlotsForImport: (request, imported) =>
+										descriptorProven.get(voidImportKey(request, imported))?.propSlots,
+								}
+							: {}),
+						...(cssImports === null
+							? null
+							: {
+									resolveCssModuleConstant: cssImports.resolve,
+									// A real class read must survive in each independently retained
+									// template. A global side-effect override would make styles from
+									// an unused exported component newly eager.
+									preserveCssModuleReferences: cssImports.requests,
+								}),
+					});
+				};
+				const finish = (result) => {
+					if (result?.lang === 'ts') {
+						// Vite owns this downstream compiler and map composition. Keep it
+						// lazy so ordinary JS compilation and browser imports do not load Vite.
+						const oxc = this.environment?.config?.oxc ?? resolvedConfig?.oxc ?? {};
+						if (oxc === false) {
+							throw new Error("octane output: 'ts' requires Vite's OXC transform to be enabled.");
+						}
+						const {
+							include,
+							exclude,
+							jsxInject,
+							jsxRefreshInclude,
+							jsxRefreshExclude,
+							...transformOptions
+						} = oxc;
+						return import('vite')
+							.then(({ transformWithOxc }) =>
+								transformWithOxc(
+									result.code,
+									cleanModuleId(id),
+									{ ...transformOptions, lang: 'ts', sourcemap: true },
+									result.map,
+									resolvedConfig,
+								),
+							)
+							.then((emitted) =>
+								finishTransform(
+									{ ...result, code: emitted.code, map: emitted.map },
+									cssImports,
+									propagatedExports,
+								),
 							);
-				const result = compiler.transform(code, id, {
-					...(descriptorExportsProof === null
-						? null
-						: { _descriptorChildrenExportsProof: descriptorExportsProof }),
-					environment,
-					// Vite applies `resolve.alias` before any plugin's resolveId, so an
-					// alias for bare `octane` would hand server modules the client
-					// runtime. Name the server runtime in the source instead, as compiled
-					// `.tsrx` output already does; resolveId still covers other importers.
-					explicitRuntimeRequests: server,
-					...(typedTextEnabled ? { textTypeFacts: textFactsFor(code, id, environment) } : null),
-					hmr: !server && hmrEnabled ? 'vite' : false,
-					// DEV server transforms also carry SSR-only diagnostics. HMR itself
-					// remains client-only; an explicit `hmr: false` keeps both transforms
-					// on the production compiler path.
-					dev: !!hmrEnabled,
-					profile: !server && profileEnabled,
-					collectVoidComponentExports:
-						specializeProductionRoots && !server && !hmrEnabled && !profileEnabled,
-					...(clientOnlyImports.length > 0 ? { clientOnlyImports } : null),
-					...(proven?.size
-						? {
-								isVoidComponentImport: (request, imported) =>
-									proven.has(voidImportKey(request, imported)),
-								isLiteComponentImport: (request, imported) =>
-									proven.has(liteImportKey(request, imported)),
-								isStrongLiteComponentImport: (request, imported) =>
-									proven.has(strongLiteImportKey(request, imported)),
-								isAnchorlessComponentImport: (request, imported) =>
-									proven.has(anchorlessImportKey(request, imported)),
-							}
-						: {}),
-					// Production client output always answers this, so a component over
-					// an import without a proof publishes none of its own.
-					...(specializeProductionRoots && !server && !hmrEnabled && !profileEnabled
-						? {
-								isCompilerMemoImport: (request, imported) =>
-									memoProven?.has(voidImportKey(request, imported)) === true,
-								compilerMemoImportRenderedProps: (request, imported) =>
-									memoProven?.get(voidImportKey(request, imported)),
-							}
-						: {}),
-					...(descriptorProven.size
-						? {
-								isDescriptorChildrenImport: (request, imported) =>
-									descriptorProven.get(voidImportKey(request, imported))?.descriptorChildren ===
-									true,
-								propSlotsForImport: (request, imported) =>
-									descriptorProven.get(voidImportKey(request, imported))?.propSlots,
-							}
-						: {}),
-					...(cssImports === null
-						? null
-						: {
-								resolveCssModuleConstant: cssImports.resolve,
-								// A real class read must survive in each independently retained
-								// template. A global side-effect override would make styles from
-								// an unused exported component newly eager.
-								preserveCssModuleReferences: cssImports.requests,
-							}),
-				});
-				if (result?.lang === 'ts') {
-					// Vite owns this downstream compiler and map composition. Keep it
-					// lazy so ordinary JS compilation and browser imports do not load Vite.
-					const oxc = this.environment?.config?.oxc ?? resolvedConfig?.oxc ?? {};
-					if (oxc === false) {
-						throw new Error("octane output: 'ts' requires Vite's OXC transform to be enabled.");
 					}
-					const {
-						include,
-						exclude,
-						jsxInject,
-						jsxRefreshInclude,
-						jsxRefreshExclude,
-						...transformOptions
-					} = oxc;
-					return import('vite')
-						.then(({ transformWithOxc }) =>
-							transformWithOxc(
-								result.code,
-								cleanModuleId(id),
-								{ ...transformOptions, lang: 'ts', sourcemap: true },
-								result.map,
-								resolvedConfig,
-							),
-						)
-						.then((emitted) =>
-							finishTransform(
-								{ ...result, code: emitted.code, map: emitted.map },
-								cssImports,
-								propagatedExports,
-							),
-						);
-				}
-				return finishTransform(result, cssImports, propagatedExports);
+					return finishTransform(result, cssImports, propagatedExports);
+				};
+				const compiled = compiler.resolvingImports(
+					code,
+					id,
+					// `skipSelf: false` keeps this plugin's own tsconfig `paths` fallback.
+					async (request, importer) =>
+						(await this.resolve?.(request, importer, { skipSelf: false }))?.id,
+					compile,
+					strongImportAnswersFor(this, environment),
+				);
+				return compiled instanceof Promise ? compiled.then(finish) : finish(compiled);
 			};
 
 			if (server) {
