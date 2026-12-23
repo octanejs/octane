@@ -138,7 +138,7 @@ describe('octane/data replies on the wire', () => {
 });
 
 describe('octane/data feed frames on the wire', () => {
-	const ticks = feed({ name: 'ticks', event: any });
+	const ticks = feed({ name: 'ticks', event: any, changes: () => [], covers: [] });
 	/** A handler whose `ticks` feed sends `events`, then ends. */
 	const feeds = (events: unknown[]) =>
 		createDataHandler({}, (handle) => [
