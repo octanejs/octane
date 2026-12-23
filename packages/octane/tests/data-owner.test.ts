@@ -7289,35 +7289,48 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
-	it('refreshes a confirmed value if the lost feed never sent its first frame', async () => {
-		const server = createServer();
-		const first = createDataOwner({
-			transport: server.transport,
-			listen: async function* (_, signal) {
-				await new Promise((resolve) => signal.addEventListener('abort', resolve));
-			},
-		});
-		const store = createReplica(createOwnerPort('ada', appPort(first)), { contracts });
-		const changes = listen(store, todoChanges);
-		closers.push(
-			() => void store.dispose(),
-			changes.subscribe(() => {}),
-		);
-		const rows = await observed(store.read(todos));
-		expect(rows()[0]!.title).toBe('Tides');
-		expect(changes.getSnapshot().status).toBe('connecting');
-		server.rows[0]!.title = 'New';
-		const next = createDataOwner({
-			transport: server.transport,
-			listen: async function* (_, signal) {
-				yield {};
-				await new Promise((resolve) => signal.addEventListener('abort', resolve));
-			},
-		});
-		store.reconnect(Promise.resolve(createOwnerPort('ada', appPort(next))));
-		await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
-		await vi.waitFor(() => expect(rows()[0]!.title).toBe('New'));
-	});
+	it.each(['loaded', 'seeded'])(
+		'refreshes a %s value if the lost feed never sent its first frame',
+		async (phase) => {
+			const server = createServer();
+			const first = createDataOwner({
+				transport: server.transport,
+				listen: async function* (_, signal) {
+					await new Promise((resolve) => signal.addEventListener('abort', resolve));
+				},
+			});
+			const seeded = phase === 'seeded';
+			const store = createReplica(
+				seeded ? new Promise<OwnerPort>(() => {}) : createOwnerPort('ada', appPort(first)),
+				{
+					contracts,
+					account: 'ada',
+					seed: seeded
+						? devalue.stringify({ reads: [{ name: todos.name, age: 0, value: server.rows }] })
+						: undefined,
+				},
+			);
+			const changes = listen(store, todoChanges);
+			closers.push(
+				() => void store.dispose(),
+				changes.subscribe(() => {}),
+			);
+			const rows = await observed(store.read(todos));
+			expect(rows()[0]!.title).toBe('Tides');
+			expect(changes.getSnapshot().status).toBe('connecting');
+			server.rows[0]!.title = 'New';
+			const next = createDataOwner({
+				transport: server.transport,
+				listen: async function* (_, signal) {
+					yield {};
+					await new Promise((resolve) => signal.addEventListener('abort', resolve));
+				},
+			});
+			store.reconnect(Promise.resolve(createOwnerPort('ada', appPort(next))));
+			await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
+			await vi.waitFor(() => expect(rows()[0]!.title).toBe('New'));
+		},
+	);
 
 	it.each(['opening', 'live'])(
 		'restores the %s feed before retrying its first read',
@@ -7551,6 +7564,74 @@ describe('octane/data in a SharedWorker', () => {
 		next.send({ t: 'settle', op: 'one', confirmed: false });
 		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]!.done).toBe(false));
 	});
+
+	it('rolls back a pending peer edit when only the writer changes ports', async () => {
+		const server = createServer();
+		const held = Promise.withResolvers<DataReply>();
+		const owner = createDataOwner({
+			transport: (request, signal) =>
+				request.kind === 'write' ? held.promise : server.transport(request, signal),
+		});
+		const open = () => createOwnerPort('ada', appPort(owner));
+		const writer = createReplica(open(), { contracts });
+		const peer = createReplica(open(), { contracts });
+		closers.push(
+			() => void writer.dispose(),
+			() => void peer.dispose(),
+			() => held.resolve({ ok: false, code: 'refused' }),
+		);
+		const rows = await observed(peer.read(todos));
+		const edit = writer.write(setDone, { id: 'a', done: true }).catch((error) => error);
+		await vi.waitFor(() => expect(done(rows)).toBe(true));
+		writer.reconnect(Promise.resolve(open()));
+		const { operationId } = await edit;
+		writer.settle(operationId, false);
+		await vi.waitFor(() => expect(done(rows)).toBe(false));
+		held.reject(new Error('late failure'));
+		await landed();
+		expect(done(rows)).toBe(false);
+	});
+
+	it.each(['admission', 'save'])(
+		'rolls back a write waiting on its journal before the new owner answers (%s)',
+		async (phase) => {
+			const receipt = read({
+				name: 'receipt',
+				input: schema<{ operationId: string }>(() => true),
+				output: schema<{ applied: boolean }>(() => true),
+			});
+			const first = replacementPort();
+			const store = createReplica(first.port, {
+				contracts: [...contracts, receipt],
+				persist: {
+					storage: memoryStorage(),
+					partition: 'ada',
+					key: 'a session secret of at least sixteen bytes',
+					journal: { writes: [setDone], receipt },
+				},
+			});
+			closers.push(() => void store.dispose());
+			if (phase === 'save') first.send({ t: 'live' });
+			await store.publish(todos, undefined, createServer().rows);
+			const list = store.read(todos);
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			if (phase === 'save')
+				await vi.waitFor(() =>
+					expect(first.postMessage).toHaveBeenCalledWith(
+						expect.objectContaining({ op: 'journal' }),
+					),
+				);
+			expect(list.getSnapshot().value?.[0]!.done).toBe(true);
+			const next = replacementPort();
+			store.reconnect(Promise.resolve(next.port));
+			await vi.waitFor(() => expect(list.getSnapshot().value?.[0]!.done).toBe(false));
+			expect(await edit).toMatchObject({ code: 'unsent' });
+			next.send({ t: 'live' });
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			expect(next.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ op: 'journal' }));
+			expect(next.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ t: 'request' }));
+		},
+	);
 
 	it('keeps the account hidden across replacement while frozen until the new owner confirms resume', async () => {
 		const first = createOwnerPort('ada', { postMessage() {}, addEventListener() {} });

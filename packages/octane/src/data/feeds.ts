@@ -73,7 +73,7 @@ const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 
 type StoreFeed = FeedHandle & {
 	readonly refreshOnReconnect: boolean;
-	reconnect(): void;
+	reconnect(active: boolean): void;
 	gap(resumed: boolean, frame?: FeedFrame, links?: DataLinks): void;
 };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
@@ -89,12 +89,16 @@ export function replicaFeed(store: DataStore, key: string): StoreFeed | undefine
 }
 
 /** @internal Resume every observed feed, including those still waiting for a first frame. */
-export function reconnectFeeds(store: DataStore, report: (error: unknown) => void): void {
+export function reconnectFeeds(
+	store: DataStore,
+	active: boolean,
+	report: (error: unknown) => void,
+): void {
 	const feeds = handles.get(store);
 	if (!feeds) return;
 	for (const feed of feeds.values()) {
 		try {
-			feed.reconnect();
+			feed.reconnect(active);
 		} catch (error) {
 			// One throwing subscriber must not strand other feeds or requests.
 			report(error);
@@ -425,11 +429,13 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 	}
 
 	return {
-		reconnect() {
+		reconnect(active) {
 			if (!running || store.retired) return;
-			running.abort();
-			// A read can already have a value even if the old feed never opened.
+			// A seed can be visible before the first owner arrives. Preserve
+			// the feed's place in the admission queue if it hasn't connected.
 			refreshOnReconnect = true;
+			if (!active) return;
+			running.abort();
 			start();
 			set(CONNECTING);
 		},

@@ -2873,9 +2873,14 @@ export function createReplica(
 	// A skipped erase must not tell the caller that the durable copy is gone.
 	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
 	// Once this tab signs out, it asks the owner only to clear the account's cache.
-	const persistAsk = (op: PersistOp, args: readonly unknown[], retry?: PersistCall): Promise<any> =>
+	const persistAsk = (
+		op: PersistOp,
+		args: readonly unknown[],
+		retry?: PersistCall,
+		write = op === 'journal' ? writes.signal : undefined,
+	): Promise<any> =>
 		served.then(() =>
-			ending === 'dispose' || (ending && op !== 'clear') || retry?.failed
+			ending === 'dispose' || (ending && op !== 'clear') || retry?.failed || write?.aborted
 				? skipped(op)
 				: port
 					? new Promise((resolve) => {
@@ -2893,7 +2898,7 @@ export function createReplica(
 						})
 					: grant || (suspended && op === 'clear')
 						? (ownPersistence() as any)[op](...args)
-						: persistAsk(op, args, retry),
+						: persistAsk(op, args, retry, write),
 		);
 	const persistTell = (op: PersistOp, args: readonly unknown[]) =>
 		void served.then(() => {
@@ -3474,7 +3479,7 @@ export function createReplica(
 		const { op, reply } = message;
 		followed.delete(op);
 		const operation = inner.operation(op);
-		if (!operation || store.retired) {
+		if (!operation || operation.status === 'confirmed' || store.retired) {
 			if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'ignored');
 			return;
 		}
@@ -3968,9 +3973,14 @@ export function createReplica(
 					break;
 				case 'settle':
 					inOrder(() => {
-						followed.delete(message.op);
+						// Only the writer may have lost its connection. Its receipt can
+						// settle a peer's pending edit before the old request ends.
+						const peer = followed.delete(message.op);
 						const operation = inner.operation(message.op);
-						if (operation?.status === 'uncertain' && !store.retired) {
+						if (
+							(operation?.status === 'uncertain' || (peer && operation?.status === 'pending')) &&
+							!store.retired
+						) {
 							if (process.env.NODE_ENV !== 'production')
 								peerWrite(
 									store,
@@ -4057,7 +4067,7 @@ export function createReplica(
 		// Only unsent writes are bound to this signal. Sent ones are uncertain.
 		writes.abort(new UnsentError(new Error(LOST)));
 		// Restore subscriptions before retrying reads so a first scan cannot miss an edit.
-		if (active) reconnectFeeds(store, reportPendingError);
+		reconnectFeeds(store, active, reportPendingError);
 		if (previous) {
 			closePending(previous);
 			abandon(

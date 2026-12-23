@@ -3276,7 +3276,7 @@ export function createStore(
 		};
 		const dispatch = journaled
 			? () =>
-					journaled.then(deliver, (error) => {
+					(scope ? whileWaiting(journaled, scope) : journaled).then(deliver, (error) => {
 						throw new UnsentError(error);
 					})
 			: deliver;
