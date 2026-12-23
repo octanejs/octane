@@ -296,6 +296,7 @@ const RETURNED_CODES = new Set([
 	STRONG_EFFECT_RESOURCE_LEAK,
 ]);
 const LEAK_CODES = new Set([STRONG_EFFECT_RESOURCE_LEAK]);
+const CLEANUP_CODES = new Set([STRONG_EFFECT_RESOURCE_LEAK, STRONG_FLUSH_SYNC]);
 const NO_CODES = new Set();
 const NO_FINDINGS = [];
 export const STRONG_LOCAL_REASSIGNMENT = 'OCTANE_STRONG_LOCAL_REASSIGNMENT';
@@ -2723,10 +2724,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function runPassed(value, origin, phase, args, caller) {
 		preservingCaller(() => {
 			if (caller.dropped === undefined) runFor(caller, value, origin, phase, args);
-			else if (leaksOf(value, args, caller.dropped).length > 0) {
+			else {
 				const parameters = args && args.map(exportedParameter);
-				const effect = { callback: value, ref: false, dropsReturn: caller.dropped };
-				runSetup(effect, origin, phase, parameters, true);
+				for (const callback of cleanupFunctions(value, [])) {
+					const found = leaksOf(callback, args, caller);
+					if (found.length === 0) continue;
+					const effect = { callback, ref: false, dropsReturn: caller.dropped };
+					const leaks = found.some(({ code }) => code === STRONG_EFFECT_RESOURCE_LEAK);
+					runSetup(effect, origin, phase, parameters, leaks);
+				}
 			}
 		});
 		// What it reaches is reported here, in its own body.
@@ -2757,11 +2763,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		const target = importedCallee(callee, scope);
 		if (target === null) {
 			const value = setup ? callableValue(callee, scope) : null;
-			if (value?.kind === 'imported-callback')
+			for (const { callback, module } of cleanupFunctions(value, [], 'imported-callback')) {
 				trackImportedSetup(node, callee, argumentValues(node.arguments, scope), {
-					request: value.module.request,
-					check: (args, context) => value.module.run(value.callback, phase, args, context),
+					request: module.request,
+					check: (args, context) => module.run(callback, phase, args, context),
 				});
+			}
 			return;
 		}
 		const args = argumentValues(node.arguments, scope);
@@ -2829,7 +2836,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		for (const { node, callee, target, args } of setups ?? []) {
 			if (returned.some((value) => value !== node)) continue;
 			const dropped = returned.length > 0 ? record.dropsReturn === true : droppedCalls.has(node);
-			reportReached(callee, target.check(args, { dropped }), target.request);
+			const cleans = returned.length > 0 && !dropped;
+			reportReached(callee, target.check(args, { dropped, cleans }), target.request);
 		}
 	}
 
@@ -5597,7 +5605,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		try {
 			for (const cleanup of cleanups) visitCallable(cleanup, value, 'cleanup');
 			if (options.importedCall)
-				checkImportedCallback(argument, scope, [], { phase: 'cleanup', caller: callerState() });
+				checkImportedCallback(call, scope, [], { phase: 'cleanup', caller: callerState() });
 		} finally {
 			currentEffect = effect;
 		}
@@ -7507,7 +7515,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		const value = exportedValue(name);
 		const callback = callableValue(value, moduleScope);
 		if (context?.dropped !== undefined)
-			return { found: leaksOf(callback, args, context.dropped), returned: null };
+			return { found: leaksOf(callback, args, context), returned: null };
 		const passes = (...kinds) => args?.some((value) => kinds.includes(value?.kind)) === true;
 		const codes = new Set(CALLED_CODES);
 		// A state value or prop is the importer's, so what a call does to it is too.
@@ -7560,7 +7568,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	/** What a function this module returned reaches where an importer runs it. */
 	function runReturned(callback, phase, args, caller) {
-		if (caller.dropped !== undefined) return leaksOf(callback, args, caller.dropped);
+		if (caller.dropped !== undefined) return leaksOf(callback, args, caller);
 		return exportedFindingsOf(RETURNED_CODES, () => runFor(caller, callback, null, phase, args));
 	}
 
@@ -7582,7 +7590,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		const parameters = args && args.map(exportedParameter);
 		if (ref === null || currentEffect !== null)
 			return visitCallable(callback, origin, phase, parameters);
-		runSetup({ callback, ref }, origin, phase, parameters, setup);
+		// What a call inside the effect returns is a cleanup only if the effect returns it.
+		runSetup({ callback, ref, dropsReturn: !setup }, origin, phase, parameters, setup);
 	}
 
 	/** Visits `callback` in an effect of another module, which `finish` completes. */
@@ -7594,12 +7603,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			writes: new Set(),
 			snapshot: false,
 		};
+		const enclosingEffect = currentEffect;
 		const enclosingPolicy = effectPolicy.enterEffect(record);
 		currentEffect = record;
 		try {
 			visitCallable(effect.callback, origin, phase, parameters);
 		} finally {
-			currentEffect = null;
+			currentEffect = enclosingEffect;
 			effectPolicy.exitEffect(enclosingPolicy);
 		}
 		if (finish) finishEffect(record);
@@ -7608,18 +7618,22 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	/**
 	 * The resources an effect that calls `callback` leaves acquired. Unless the
-	 * effect has `dropped` it, a value the call returns may release them.
+	 * effect has `dropped` it, a value the call returns may release them, and when
+	 * that value `cleans` up the effect, it is checked as a cleanup.
 	 */
-	function leaksOf(callback, args, dropped) {
-		if (callback?.kind !== 'callback') return NO_FINDINGS;
+	function leaksOf(callback, args, { dropped, cleans }) {
+		if (callback?.kind !== 'callback')
+			return cleanupFunctions(callback, []).flatMap((choice) =>
+				leaksOf(choice, args, { dropped, cleans }),
+			);
 		let released = false;
-		const found = exportedFindingsOf(LEAK_CODES, () => {
+		const found = exportedFindingsOf(cleans ? CLEANUP_CODES : LEAK_CODES, () => {
 			const parameters = args && args.map(exportedParameter);
 			const effect = { callback, ref: false, dropsReturn: dropped };
 			const record = runSetup(effect, null, 'effect', parameters, true);
 			released = !dropped && (callback.node.async === true || record.returnsValue === true);
 		});
-		return released ? NO_FINDINGS : found;
+		return released ? found.filter(({ code }) => code !== STRONG_EFFECT_RESOURCE_LEAK) : found;
 	}
 
 	/** What a setter passes its updater function, or undefined when it takes none. */
@@ -7839,9 +7853,10 @@ export function assertStrongMode(ast, source, filename, options) {
  * } | null} ExportedArgument
  *
  * Where a call outside a checked render runs, or whether its effect `dropped`
- * the result when it asks which resources the call leaves acquired.
+ * the result, or `cleans` up with it, when it asks which resources the call
+ * leaves acquired.
  *
- * @typedef {{ phase: string, caller: any, dropped?: undefined } | { dropped: boolean }} CallContext
+ * @typedef {{ phase: string, caller: any, dropped?: undefined } | { dropped: boolean, cleans: boolean }} CallContext
  * @typedef {(name: string, args: ExportedArgument[] | null, context?: CallContext | null) => ReachedCall} ExportedCall
  * @typedef {(request: string, imported: string, args: ExportedArgument[] | null, context?: CallContext | null) => ReachedCall} ImportedCall
  */

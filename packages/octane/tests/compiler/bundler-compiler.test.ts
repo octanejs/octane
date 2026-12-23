@@ -1847,6 +1847,8 @@ export const pass = (value: number, fn: (value: number) => unknown) => fn(value)
 export const hold = (fn: Fn) => ({ fn });
 export const same = (fn: Fn) => fn;
 export const reset = (pair: any) => pair[1](0);
+export const settle = () => () => { flushSync(() => {}); };
+export function usePick(on: boolean) { return on ? () => { window.addEventListener('x', noop); } : () => { window.addEventListener('y', noop); }; }
 export const peekPair = (pair: any) => pair[2]();
 export const mark = (seen: any) => { seen.add(1); };
 export const roll = (pair: any) => { pair[1](() => Math.random()); };
@@ -1923,6 +1925,53 @@ export const load = async (fn: Fn) => { await fetch('/x'); fn(); };
 				'flushSync as a conditional cleanup',
 				'useEffect(() => (props.at > 1 ? commit : undefined));',
 				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync as a cleanup in a const',
+				'useEffect(() => { const off = commit; return off; });',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in the cleanup it returns',
+				'useEffect(() => settle());',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			['flushSync in a cleanup an effect drops', 'useEffect(() => { settle(); });', null],
+			[
+				'flushSync in a cleanup an effect keeps',
+				'useEffect(() => { box.current = settle() as any; });',
+				null,
+			],
+			[
+				'a leak in one of two functions a hook returned',
+				'const pick = usePick(props.at > 1); useEffect(() => { pick(); });',
+				LEAK,
+			],
+			[
+				'a leak in one of two callbacks a hook runs',
+				"const one = () => {}; const two = () => { window.addEventListener('x', () => {}); }; useSync(props.at > 1 ? one : two);",
+				LEAK,
+			],
+			[
+				'two callbacks without a leak that a hook runs',
+				'const one = () => {}; const two = () => {}; useSync(props.at > 1 ? one : two);',
+				null,
+			],
+			[
+				'flushSync in the cleanup of a helper as the effect',
+				'useEffect(settle);',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in a cleanup a hook returns',
+				'useReturned(() => () => flushSync(() => {}));',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			['flushSync in a cleanup a hook drops', 'useSync(() => () => flushSync(() => {}));', null],
+			[
+				'a leak in a callback a hook runs beside another setup call',
+				"useEffect(() => { useSync(() => { window.addEventListener('x', () => {}); }); listen(); });",
+				LEAK,
 			],
 			['a plain function as the cleanup', 'useEffect(() => unlisten);', null],
 			[
