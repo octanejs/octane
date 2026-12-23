@@ -54,7 +54,7 @@ const STATIC_REQUEST =
  * @param {string} source
  * @returns {{ request: string, reexport: boolean, bindings: [string, string][] }[]}
  */
-function runtimeRequests(source) {
+export function runtimeRequests(source) {
 	const requests = [];
 	for (const [, keyword, authored, request] of codeOnly(source).matchAll(STATIC_REQUEST)) {
 		const clause = authored.trim();
@@ -179,7 +179,7 @@ function conditionTarget(value) {
  * @param {string} base
  * @returns {string | null}
  */
-function resolveFile(base) {
+export function resolveFile(base) {
 	const candidates = [
 		base,
 		...EXTENSIONS.map((extension) => base + extension),
@@ -195,14 +195,14 @@ function resolveFile(base) {
 /**
  * The module a client build loads for `request` from `importer`, or `null`.
  * Real paths, as bundlers use, keep a linked package's own dependencies
- * resolvable. Aliases and virtual modules belong to the bundler config and are
- * not followed.
+ * resolvable. Aliases and virtual modules belong to the bundler, whose own
+ * answers the import walks can take instead (see createExportWalk).
  *
  * @param {string} request
  * @param {string} importer
  * @returns {string | null}
  */
-function resolveRequest(request, importer) {
+export function resolveRequest(request, importer) {
 	if (request.startsWith('.')) return resolveFile(path.resolve(path.dirname(importer), request));
 	const match = /^((?:@[^/]+\/)?[^/]+)(\/.*)?$/.exec(request);
 	if (match === null) return null;
@@ -639,15 +639,18 @@ function passedExports(ast) {
  * Each cache entry is checked against its file's current text, because a
  * transform that fails registers no watch files, so an edit to a module it read
  * may never reach `invalidate`. `files` collects every module the walk read.
+ * `resolve` answers what an import loads, by default as a client build does
+ * without the bundler's aliases.
  *
  * @param {{
  *   read: (absolute: string) => string,
  *   parse: (source: string, absolute: string) => any,
  *   cache: Map<string, ExportModule>,
  *   files?: { add: (absolute: string) => void },
+ *   resolve?: (request: string, importer: string) => string | null,
  * }} input
  */
-function createExportWalk({ read, parse, cache, files }) {
+function createExportWalk({ read, parse, cache, files, resolve = resolveRequest }) {
 	/** @type {Map<string, ExportModule>} one read of each module per walk */
 	const modules = new Map();
 	/** @param {string} absolute */
@@ -687,7 +690,7 @@ function createExportWalk({ read, parse, cache, files }) {
 	 */
 	const originOf = ([request, name], importer, seen = new Set()) => {
 		if (request === 'octane') return HOOK_NAMES.has(name) ? { absolute: null, name } : undefined;
-		const absolute = /^octane(?:\/|$)/.test(request) ? null : resolveRequest(request, importer);
+		const absolute = /^octane(?:\/|$)/.test(request) ? null : resolve(request, importer);
 		const key = `${absolute}\0${name}`;
 		if (absolute === null || seen.has(key)) return undefined;
 		seen.add(key);
@@ -734,9 +737,8 @@ function realPath(file) {
  * The walk follows each such import into the module it names, and from there
  * only exports that pass the name on unchanged (see passedExports), across any
  * number of modules and packages, until it reaches `octane` itself. An export
- * with a body of its own ends the walk, so a custom hook stays trusted. Like
- * the dependency walk it resolves requests as a client build does and does
- * not follow bundler aliases, so an alias it cannot prove is only unchecked.
+ * with a body of its own ends the walk, so a custom hook stays trusted. An
+ * import it cannot resolve is only unchecked.
  *
  * Pass the same `cache` to repeated walks (see createExportWalk).
  *
@@ -747,11 +749,20 @@ function realPath(file) {
  *   parse: (source: string, absolute: string) => any,
  *   cache?: Map<string, ExportModule>,
  *   files?: { add: (absolute: string) => void },
+ *   resolve?: (request: string, importer: string) => string | null,
  * }} input
  * @returns {{ source: string, imported: string, hook: string }[]}
  */
-export function findBuiltinHookImports({ root, source, read, parse, cache = new Map(), files }) {
-	const { originOf } = createExportWalk({ read, parse, cache, files });
+export function findBuiltinHookImports({
+	root,
+	source,
+	read,
+	parse,
+	cache = new Map(),
+	files,
+	resolve,
+}) {
+	const { originOf } = createExportWalk({ read, parse, cache, files, resolve });
 	const importer = realPath(root);
 	const found = [];
 	for (const { request, reexport, bindings } of runtimeRequests(source)) {
@@ -782,6 +793,7 @@ export function findBuiltinHookImports({ root, source, read, parse, cache = new 
  *   follows: (absolute: string) => boolean,
  *   cache?: Map<string, ExportModule>,
  *   files?: { add: (absolute: string) => void },
+ *   resolve?: (request: string, importer: string) => string | null,
  * }} input
  * @returns {ImportedCall}
  */
@@ -793,8 +805,9 @@ export function createImportedCallCheck({
 	follows,
 	cache = new Map(),
 	files,
+	resolve,
 }) {
-	const { moduleAt, originOf } = createExportWalk({ read, parse, cache, files });
+	const { moduleAt, originOf } = createExportWalk({ read, parse, cache, files, resolve });
 	/** @type {Map<string, ReturnType<ImportedCall>>} */
 	const results = new Map();
 	let depth = 0;

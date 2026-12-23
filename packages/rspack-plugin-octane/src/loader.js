@@ -231,10 +231,18 @@ export default function octaneLoader(source, inputSourceMap) {
 					dev,
 					profile,
 				});
+		const esmResolver =
+			!blockOnly && options.strongImports === true && typeof this.getResolve === 'function'
+				? this.getResolve({ dependencyType: 'esm' })
+				: null;
+		const strongImportResolver =
+			esmResolver === null ? null : (request, importer) => esmResolver(dirname(importer), request);
 		const finish = (clientOnlyImports, componentContracts, textTypeFacts, callback) => {
-			try {
-				const result = compiler.transform(authoredSource, id, {
+			const fail = (error) => callback(error instanceof Error ? error : new Error(String(error)));
+			const compile = (resolveImport) => {
+				return compiler.transform(authoredSource, id, {
 					environment,
+					...(resolveImport === undefined ? null : { resolveImport }),
 					hmr,
 					dev,
 					profile,
@@ -244,7 +252,8 @@ export default function octaneLoader(source, inputSourceMap) {
 					...cssModuleConstants?.transformOptions,
 					...voidComponents?.transformOptions,
 				});
-
+			};
+			const settle = (result) => {
 				finishVoidComponents(this, voidComponents, result);
 				if (result === null) {
 					callback(null, source, this.sourceMap === false ? undefined : inputSourceMap);
@@ -279,8 +288,16 @@ export default function octaneLoader(source, inputSourceMap) {
 				const sourceMap =
 					this.sourceMap === false ? undefined : composeSourceMaps(result.map, inputSourceMap);
 				callback(null, result.code, sourceMap);
+			};
+			try {
+				const compiled =
+					strongImportResolver === null
+						? compile()
+						: compiler.resolvingImports(authoredSource, id, strongImportResolver, compile);
+				if (compiled instanceof Promise) compiled.then(settle).catch(fail);
+				else settle(compiled);
 			} catch (error) {
-				callback(error instanceof Error ? error : new Error(String(error)));
+				fail(error);
 			}
 		};
 
@@ -304,7 +321,12 @@ export default function octaneLoader(source, inputSourceMap) {
 			/\.(?:tsrx|tsx)$/.test(cleanModuleId(id)) &&
 			/<\s*[A-Z_$]/.test(authoredSource) &&
 			authoredSource.includes('import');
-		if (requests.length > 0 || mayUseDescriptorImports || textTypes) {
+		if (
+			requests.length > 0 ||
+			mayUseDescriptorImports ||
+			textTypes ||
+			strongImportResolver !== null
+		) {
 			const asyncCallback = this.async?.() ?? callback;
 			Promise.all([
 				requests.length > 0 ? resolveClientOnlyImports(this, compiler, authoredSource, id) : [],

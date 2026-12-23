@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { CliError } from '../kernel/errors.js';
 import { resolveConfigLoader } from '../kernel/octane-config.js';
-import { importFromProject } from '../kernel/project.js';
+import { importFromProject, tsconfigPaths } from '../kernel/project.js';
 
 /**
  * The checked-in list of modules allowed to compile without Strong mode.
@@ -34,6 +34,9 @@ export const STALE = 'OCTANE_STRONG_COVERAGE_STALE';
  * @property {((absolute: string) => unknown) | null} importedCallCheck the
  *   `importedCall` compile option for one module, which the compiler answers
  *   `null` for without `compiler.strongImports`
+ * @property {((source: string, absolute: string) => object[]) | null} builtinHookImports
+ *   the `builtinHookImports` compile option for one module, following the
+ *   aliases `compiler.strongImports` does
  * @property {boolean} requireDependencies `compiler.strongDependencies.require`
  * @property {((source: string, absolute: string) => DependencyViolation[]) | null} dependencyViolations
  *   what that requirement rejects in one module
@@ -131,6 +134,9 @@ export async function loadStrongPolicy(project, { required }) {
 		);
 	}
 
+	// The build asks its bundler. Its aliases have to be in the tsconfig too for
+	// TypeScript to resolve them.
+	const resolveImport = tsconfigPaths(project.tsconfig);
 	return {
 		policy: {
 			configured,
@@ -142,7 +148,12 @@ export async function loadStrongPolicy(project, { required }) {
 					: null,
 			importedCallCheck:
 				typeof compiler.importedCallCheck === 'function'
-					? (absolute) => compiler.importedCallCheck(absolute)
+					? (absolute) => compiler.importedCallCheck(absolute, undefined, resolveImport)
+					: null,
+			builtinHookImports:
+				typeof compiler.builtinHookImports === 'function'
+					? (source, absolute) =>
+							compiler.builtinHookImports(source, absolute, undefined, resolveImport)
 					: null,
 			requireDependencies: strongDependencies?.require === true,
 			dependencyViolations:

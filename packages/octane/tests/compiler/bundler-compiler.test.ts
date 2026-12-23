@@ -1,11 +1,11 @@
 import { parseModule } from '@tsrx/core';
 import { compile } from 'octane/compiler';
 import { parseModule as parseCompilerModule } from '@tsrx/oxc/tsrx-core-compat';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import {
 	CLIENT_REFERENCE_MANIFEST_FILENAME,
 	CLIENT_REFERENCE_MANIFEST_VERSION,
@@ -1286,20 +1286,17 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 		const AMBIENT = 'OCTANE_STRONG_RENDER_AMBIENT_READ';
 		const project = (
 			files: Record<string, string>,
-			run: (root: string, write: (file: string, text: string) => void) => void,
+			run: (root: string, write: (file: string, text: string) => void) => void | Promise<void>,
 		) => {
 			const root = realpathSync(mkdtempSync(join(tmpdir(), 'octane-strong-imports-')));
+			onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 			const write = (file: string, text: string) => {
 				mkdirSync(dirname(join(root, file)), { recursive: true });
 				writeFileSync(join(root, file), text);
 			};
-			try {
-				write('package.json', JSON.stringify({ name: 'app', dependencies: { octane: '*' } }));
-				for (const [file, text] of Object.entries(files)) write(file, text);
-				run(root, write);
-			} finally {
-				rmSync(root, { recursive: true, force: true });
-			}
+			write('package.json', JSON.stringify({ name: 'app', dependencies: { octane: '*' } }));
+			for (const [file, text] of Object.entries(files)) write(file, text);
+			return run(root, write);
 		};
 		const failure = (
 			root: string,
@@ -1577,6 +1574,111 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 				symlinkSync(join(root, 'app'), link, 'dir');
 				const source = `import { now } from './clock';\n${view('const value = now();')}`;
 				expect(failure(link, source)?.code).toBe(IMPURE);
+			});
+		});
+
+		it('resolves application imports with the bundler, asking again for ones it reaches', async () => {
+			const files = {
+				'node_modules/kit/package.json': JSON.stringify({ name: 'kit', main: 'index.js' }),
+				'node_modules/kit/index.js': 'export const now = () => Date.now();\n',
+				'src/clock.ts': 'export const now = () => Date.now();\n',
+				'src/format.ts': "import { now } from '@/clock';\nexport const ago = () => now();\n",
+				'src/idle.ts': "import { now } from '@/unused';\nexport const idle = () => 1;\n",
+			};
+			await project(files, async (root) => {
+				const app = join(root, 'src/App.tsrx');
+				const compiler = createOctaneCompiler({ root, strong: true, strongImports: true });
+				const asked: [string, string][] = [];
+				const answers = new Map<string, string | null>();
+				const compile = async (request: string, name: string) => {
+					const source = `import { ${name} } from '${request}';\n${view(`const value = ${name}();`)}`;
+					asked.length = 0;
+					let compiles = 0;
+					let error: (Error & { code?: string }) | null = null;
+					try {
+						await compiler.resolvingImports(
+							source,
+							app,
+							async (request, importer) => {
+								asked.push([request, relative(root, importer)]);
+								if (request === 'throws') throw new Error('unresolved');
+								if (request === '@/kit') return join(root, 'node_modules/kit/index.js');
+								return request.startsWith('@/') ? join(root, 'src', request.slice(2)) : null;
+							},
+							(resolveImport) => {
+								compiles++;
+								return compiler.transform(source, app, { resolveImport });
+							},
+							answers,
+						);
+					} catch (thrown) {
+						error = thrown as Error;
+					}
+					return { code: error?.code ?? null, message: error?.message, compiles };
+				};
+
+				const deep = await compile('@/format', 'ago');
+				expect(deep.code).toBe(IMPURE);
+				expect(deep.message).toContain('from "@/format" reaches `Date.now` at src/clock.ts:1');
+				expect(asked).toEqual([
+					['@/format', 'src/App.tsrx'],
+					['@/clock', 'src/format.ts'],
+				]);
+				// The answers are kept, so a repeated import costs neither a question
+				// nor a second compile.
+				expect(await compile('@/format', 'ago')).toEqual({ ...deep, compiles: 1 });
+				expect(asked).toEqual([]);
+				// Render never calls what `idle.ts` imports, so nobody resolves it.
+				expect(await compile('@/idle', 'idle')).toMatchObject({ code: null, compiles: 1 });
+				expect(asked).toEqual([['@/idle', 'src/App.tsrx']]);
+				// A package stays trusted however the bundler reaches it, and an import
+				// it cannot resolve is its own error to report.
+				expect(await compile('@/kit', 'now')).toMatchObject({ code: null, compiles: 1 });
+				expect(await compile('throws', 'now')).toMatchObject({ code: null, compiles: 1 });
+			});
+		});
+
+		it('watches the manifest that makes an aliased module a package', () => {
+			const manifest = JSON.stringify({ name: 'kit', dependencies: { octane: '*' } });
+			const files = {
+				'kit/package.json': manifest,
+				'kit/clock.ts': 'export const now = () => Date.now();\n',
+			};
+			project(files, (root) => {
+				const compiler = createOctaneCompiler({ root, strong: true, strongImports: true });
+				const app = join(root, 'src/App.tsrx');
+				const run = () =>
+					compiler.transform(
+						`import { now } from '@kit/clock';\n${view('const value = now();')}`,
+						app,
+						{ resolveImport: () => join(root, 'kit/clock.ts') },
+					);
+				expect(run()?.dependencies).toContain(join(root, 'kit/package.json'));
+				// Without its own package, the module is application source.
+				rmSync(join(root, 'kit/package.json'));
+				compiler.invalidate(join(root, 'kit/package.json'));
+				expect(run).toThrow(IMPURE);
+			});
+		});
+
+		it('compiles at once, without a resolver, when there are no import checks to make', () => {
+			project({}, (root) => {
+				const resolve = () => {
+					throw new Error('asked');
+				};
+				const run = (options: object, id: string) =>
+					createOctaneCompiler({ root, ...options }).resolvingImports(
+						"import { now } from '@/clock';",
+						id,
+						resolve,
+						(resolveImport) => resolveImport ?? 'compiled',
+					);
+				const app = join(root, 'src/App.tsrx');
+				expect(run({ strong: true }, app)).toBe('compiled');
+				expect(run({ strongImports: true }, app)).toBe('compiled');
+				expect(
+					run({ strong: true, strongImports: true }, join(root, 'node_modules/kit/A.tsrx')),
+				).toBe('compiled');
 			});
 		});
 

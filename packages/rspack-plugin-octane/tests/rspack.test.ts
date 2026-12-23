@@ -83,6 +83,39 @@ async function compile(config: Record<string, unknown>, capture?: (stats: any) =
 describe('programmatic Rspack integration', () => {
 	let root: string;
 
+	it.each([true, false])(
+		'follows aliased imports into application source with strongImports (parallel: %s)',
+		async (parallel) => {
+			write(
+				root,
+				'src/App.tsrx',
+				"import { ago } from '@/format';\nexport function App() @{ <p>{String(ago()) as string}</p> }\n",
+			);
+			write(
+				root,
+				'src/format.ts',
+				"import { now } from '@/clock';\nexport const ago = () => now();\n",
+			);
+			write(root, 'src/entry.js', "export { App } from './App.tsrx';\n");
+			const build = (clock: string) => {
+				write(root, 'src/clock.ts', clock);
+				return compile({
+					context: root,
+					mode: 'production',
+					target: 'web',
+					entry: './src/entry.js',
+					output: { path: join(root, 'dist-aliases') },
+					resolve: { alias: { '@': join(root, 'src') } },
+					plugins: [new OctaneRspackPlugin({ parallel, strong: true, strongImports: true })],
+				});
+			};
+			await build('export const now = () => 1;\n');
+			await expect(build('export const now = () => Date.now();\n')).rejects.toThrow(
+				/`ago\(\)` from "@\/format" reaches `Date\.now` at src\/clock\.ts:1/,
+			);
+		},
+	);
+
 	it('publishes the executing client compilation identity even without widgets', async () => {
 		write(
 			root,
