@@ -1963,13 +1963,26 @@ connection is open, the generator yields messages called **frames**. It stops
 when `call.signal` aborts. The frame you yield depends on what you know about
 the client's position.
 
+When `call.cursor` is `null`, **send an opening frame as soon as the source
+can deliver all subsequent changes**. This applies on first connection and
+on reconnect, even if no change arrives. Send `{ cursor }` with the starting
+position if you can replay changes, or `{}` otherwise. An initial event can
+travel in the same frame.
+
+On a reconnect without a cursor the store refreshes covered reads when it
+receives this frame. Opening a socket or creating an iterator can be too
+early: a change between that refresh and the actual subscription would be
+lost. Waiting for the next change can leave old values on screen indefinitely.
+
 - `{ event, id?, cursor? }` delivers an event. An `id` lets the store
   recognize and drop a duplicate. A `cursor` tells it where to resume after
   this event.
-- `{ gap: true }` tells the store it missed events. You might send it when the
-  client's cursor is too old for your change log.
-- `{ cursor }` on its own tells the store the connection is open and gives it
-  a starting position.
+- `{ gap: true }` tells the store it missed events. Send it first when you
+  cannot resume from the client's cursor.
+
+This example uses a complete change log. `nextChange(seen, signal)` returns
+immediately if the log already has a change after `seen`, so it cannot miss a
+change made while the handler was yielding a frame.
 
 ```ts
 import { createDataHandler } from 'octane/data/server';
@@ -1986,7 +1999,7 @@ export const handler = createDataHandler({}, (handle) => [
 				seen = position;
 				yield { event, id: String(position), cursor: String(position) };
 			}
-			await nextChange(signal);
+			await nextChange(seen, signal);
 		}
 	}),
 ]);
@@ -1995,6 +2008,17 @@ export const handler = createDataHandler({}, (handle) => [
 On reconnect, `call.cursor` gives the handler the last position the client
 saw. In the example, `changesAfter(seen)` picks up just after that position.
 The server checks every event against the feed's schema before sending it.
+
+For a source without replay, wait for a subscription that already queues
+changes and stops when `signal` aborts:
+
+```ts
+handle(shelfChanges, async function* (_, { cursor, signal }) {
+	const events = await subscribe(signal);
+	yield cursor === null ? {} : { gap: true };
+	for await (const event of events) yield { event };
+});
+```
 
 <h3 id="listeners">Connect the store</h3>
 
@@ -2009,10 +2033,13 @@ can use that too.
   then reconnects from its cursor.
 - `webSocketListener(url)` opens a WebSocket for each connection. On the
   server, `handler.accept(socket, request, caller?)` serves the socket without
-  a time limit and refuses connections from other origins.
-- `pubSubListener(subscribe)` uses the page's existing broker. If the broker
-  keeps no history, there's no cursor to resume from. After a dropped
-  subscription, the store reloads the reads the feed covers.
+  a time limit and refuses connections from other origins. With a custom
+  service, decode its subscription acknowledgment as the opening frame.
+- `pubSubListener(subscribe)` uses the page's existing broker. The subscription
+  must be active when `subscribe` returns. For an asynchronous broker, write a
+  `Listener` that waits for confirmation before yielding its opening frame.
+  If the broker keeps no history, there's no cursor to resume from. After a
+  dropped subscription, the store reloads the reads the feed covers.
 
 ```tsrx
 // data.tsrx

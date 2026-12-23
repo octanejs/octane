@@ -433,7 +433,7 @@ error page.
 
 Feeds use a `Listener`, `(request: { name, params, cursor }, signal, accountGrant?) =>
 AsyncIterable<FeedFrame>`, where a frame is `{ event?, id?, cursor?, gap? }`.
-An empty frame says the connection is open.
+The source sends the [opening frame](#feeds) once it can deliver changes.
 
 ## Handler
 
@@ -603,6 +603,18 @@ dependency that shows every edit at once is not built in.
 
 ## Feeds
 
+When `call.cursor` (or a custom `Listener`'s `request.cursor`) is `null`,
+the source must promptly send an opening frame, both on the first connection
+and on reconnect. Send it once the subscription can deliver every subsequent
+change, even if no event arrives. Send `{ cursor }` with the starting position
+if the source can replay, or `{}` if it cannot. The frame can include an
+initial event. For a requested cursor, resume after it or report
+`{ gap: true }` first if it has expired.
+
+On a cursorless reconnect this frame triggers a refresh of covered reads.
+Opening a socket or creating an iterator does not mean the subscription is
+active. A refresh then could miss an edit made before the source subscribes.
+
 - One connection per store, feed and parameters, open while observed and
   closed when the last observer leaves or the store retires.
 - Frames apply in order. Event IDs seen recently (256 per feed) apply once.
@@ -622,8 +634,8 @@ dependency that shows every edit at once is not built in.
   buffered update appear newer than a reply or error.
 - The store resumes from the last cursor, which a persistent store saves with
   the values it covers. On a gap frame, an event that fails validation, or a
-  cursorless connection returning after a live one dropped, every read in
-  `covers` is marked stale.
+  cursorless reconnect, every read in `covers` is marked stale. This also
+  applies if the previous connection ended before its first frame.
 - Failed connections retry with growing, jittered delays up to 30 seconds.
 - A store with `feeds` and no `listen` (a server render's) asks each feed for
   its position before its first read; the seed carries it. A feed handler that
