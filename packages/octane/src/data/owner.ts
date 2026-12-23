@@ -60,7 +60,7 @@ import {
 } from './contracts.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import { browserFence, type FenceRecord, type FenceStorage } from './fence.js';
-import { frameOrders, replicaFeed } from './feeds.js';
+import { frameOrders, reconnectFeeds, replicaFeed } from './feeds.js';
 import { forwardFrameArrival, frameArrival, pulledFrames } from './transport.js';
 import {
 	createStore,
@@ -2471,6 +2471,15 @@ export function contractIdentity(contracts: ReadonlyArray<Contract>): string {
 		.join('\n');
 }
 
+export interface DataReplica extends DataStore {
+	/**
+	 * Replace a lost connection in the same session. Verify the new port and
+	 * bind it with `createOwnerPort` for the original account. The latest call
+	 * wins. Reads and feeds resume on admission; writes are never replayed.
+	 */
+	reconnect(next: Promise<OwnerPort>): void;
+}
+
 /**
  * Show the seed and optimistic edits immediately. A promised connection holds
  * work until the owner admits this account. Only verified local use or worker
@@ -2484,15 +2493,18 @@ export function createReplica(
 		readonly [onDataEvent]?: ((event: 'owner_local_requested') => void) | undefined;
 		readonly contracts: ReadonlyArray<Contract>;
 		readonly account?: string | undefined;
+		/** Call `reconnect` synchronously to replace an unresponsive app-supplied port. */
+		readonly onOwnerLost?: (() => void) | undefined;
 		/** The signal aborts when this replica ends, including failed setup or admission. */
 		readonly fallbackOwner?: ((signal: AbortSignal) => DataOwner | Promise<DataOwner>) | undefined;
 	},
-): DataStore {
+): DataReplica {
 	const direct = owner !== null && 'postMessage' in owner;
 	const {
 		contracts,
 		account: requested = direct ? opened.get(owner)?.account : undefined,
 		fallbackOwner,
+		onOwnerLost,
 		[onDataEvent]: observe,
 		...local
 	} = options;
@@ -2502,6 +2514,8 @@ export function createReplica(
 	let suspended: LocalGrant | undefined;
 	/** Undefined during verification, null for local use. A port still needs to accept us. */
 	let port: OwnerPort | null | undefined;
+	let opening: Promise<OwnerPort | null> | undefined;
+	let writes = new AbortController();
 	let waiting: Set<Offer | (() => void)> | undefined;
 	// Acceptance can notify subscribers before the queue drains.
 	let admission: 'pending' | 'handoff' | undefined;
@@ -2708,7 +2722,8 @@ export function createReplica(
 				}
 			}
 		}
-		if (!waiting?.size && (!suspended || ending)) waiting = undefined;
+		// A synchronous port can start another admission in the last send.
+		if (!waiting?.size && (ending || (!suspended && admission !== 'pending'))) waiting = undefined;
 		return failure;
 	}
 
@@ -2751,7 +2766,7 @@ export function createReplica(
 				throw unsent(error, request);
 			}
 			return defer(
-				signal,
+				request.kind === 'write' ? AbortSignal.any([signal, writes.signal]) : signal,
 				() => (port ? ask(copy, fresh, signal, preview) : localTransport(copy, signal, preview)),
 				request,
 			);
@@ -2767,6 +2782,7 @@ export function createReplica(
 		replicaKey = localFeedKey(request),
 	): AsyncIterable<FeedFrame> => ({
 		async *[Symbol.asyncIterator]() {
+			const source = port;
 			const id = ++next;
 			const queue: FeedFrame[] = [];
 			// Pending frame IDs follow the delivery queue across tooling restarts.
@@ -2833,7 +2849,7 @@ export function createReplica(
 					const s = inspection(store);
 					s?.emit({ ...s.links(signal), type: 'replica.unlisten', request, requestId: id });
 				}
-				send({ t: 'unlisten', id });
+				if (port === source) send({ t: 'unlisten', id });
 			}
 		},
 	});
@@ -3014,6 +3030,7 @@ export function createReplica(
 			else if (waiting) waiting.add(markInvalidation);
 			else markInvalidation();
 		},
+		() => writes.signal,
 	);
 	const inner = internals.get(store)!;
 	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
@@ -3085,7 +3102,10 @@ export function createReplica(
 		if (retirement) return retirement;
 		if (ending === 'retire') return retireHere();
 		if (ending === 'retry' && port) return endWaiting('retire');
-		if (ending === 'retry' || (admission === 'pending' && (!port || !direct) && !store.retired)) {
+		if (
+			ending === 'retry' ||
+			(admission === 'pending' && (!port || !direct || reconnecting) && !store.retired)
+		) {
 			// Disposal notifies subscribers, which can call retire() again.
 			retirement = Promise.reject(new Error('octane/data: sign-out could not be confirmed'));
 			retirement.catch(() => {});
@@ -3296,6 +3316,14 @@ export function createReplica(
 	let accepted = false;
 	function lost() {
 		if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'lost', 'disconnected');
+		if (!ending && port && !opened.get(port)?.reopen && onOwnerLost) {
+			try {
+				onOwnerLost();
+			} catch (error) {
+				reportPendingError(error);
+			}
+			if (!port || ending) return;
+		}
 		const reopened = port && opened.get(port)?.reopen?.();
 		if (!reopened) return accepted ? becomeLocal(false) : retired('owner-lost');
 		inner.fence(true);
@@ -3816,9 +3844,11 @@ export function createReplica(
 					}
 					if (process.env.NODE_ENV !== 'production' && !ending)
 						connectionChanged(store, 'accepted', 'remote', message.inspection?.clientId);
+					if (port !== next) return;
+					if (writes.signal.aborted) writes = new AbortController();
 					accepted = true;
 					accept();
-					if (reconnecting) {
+					if (reconnecting && port === next) {
 						reconnecting = false;
 						inner.resettle();
 					}
@@ -3972,6 +4002,62 @@ export function createReplica(
 		}
 	}
 
+	function awaitPort(connection: Promise<OwnerPort | null>) {
+		opening = connection;
+		void connection
+			.then(
+				(verified) => {
+					if (ending || opening !== connection) return closePending(verified);
+					opening = undefined;
+					if (
+						reconnecting &&
+						(account === undefined || !verified || opened.get(verified)?.account !== account)
+					) {
+						closePending(verified);
+						return retired();
+					}
+					return start(verified);
+				},
+				() => {
+					if (!ending && opening === connection) return retired();
+				},
+			)
+			.catch(reportPendingError);
+	}
+
+	function reconnect(connection: Promise<OwnerPort>) {
+		// A local owner has its own grant and lifetime. It cannot be replaced by a port.
+		if (ending || port === null) {
+			void connection.then(closePending, () => {});
+			return;
+		}
+		if (opening === connection) return;
+		const previous = port;
+		port = undefined;
+		clearHostTimeout(beat);
+		reconnecting = true;
+		previousOwner = ++next;
+		const active = admission !== 'pending';
+		if (active) served = new Promise((resolve) => (decide = resolve));
+		accepted = false;
+		paused = frozen;
+		admission = 'pending';
+		waiting ??= new Set();
+		awaitPort(connection);
+		// Restore subscriptions before retrying reads so a first scan cannot miss an edit.
+		if (active) reconnectFeeds(store);
+		if (previous) {
+			closePending(previous);
+			abandon(
+				(request, fresh, signal, preview) =>
+					defer(signal, () => ask(request, fresh, signal, preview), request),
+				false,
+			);
+		}
+		// Only unsent writes are bound to this signal. Sent ones are uncertain.
+		writes.abort(new UnsentError(new Error(LOST)));
+	}
+
 	if (!direct || account !== undefined) {
 		admission = 'pending';
 		waiting = new Set();
@@ -3988,8 +4074,8 @@ export function createReplica(
 							: 'pending',
 		}));
 	if (owner === null || direct) start(owner);
-	else void owner.then(start, () => retired()).catch(reportPendingError);
-	return store;
+	else awaitPort(owner);
+	return Object.assign(store, { reconnect });
 }
 
 function connectionChanged(

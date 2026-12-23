@@ -2503,9 +2503,34 @@ const store = createReplica(adaPort, { contracts });
 
 Pass `adaPort` directly or through a promise. It supplies the account for
 the handshake and for any fallback owner. A mismatch retires the replica
-before queued work reaches the server. If the connection fails before
-confirmation, or while the tab waits for confirmation after a freeze,
-the replica retires without calling the fallback factory.
+before queued work reaches the server.
+
+If the host can reopen a lost connection for the same session, call
+`store.reconnect(next)` as soon as it detects the loss. Pass a promise
+for a fresh port. Use the same method inside `onOwnerLost` when Octane
+detects the loss first.
+
+```ts
+const connect = async () => createOwnerPort('ada', await openVerifiedPort('ada'));
+const replica = createReplica(connect(), {
+	contracts,
+	account: 'ada',
+	onOwnerLost() {
+		replica.reconnect(connect());
+	},
+});
+```
+
+Here `openVerifiedPort` checks that Ada's session is still active. Reject
+the promise if verification fails. A rejection or denied admission ends the
+replica. If the session ends, dispose of the replica and create a new one
+for the next session.
+
+Call `reconnect` before the callback returns. The replica keeps its values,
+resumes feeds and asks again for unanswered reads. It never repeats writes.
+Unanswered writes become uncertain. Unsent writes and new writes during
+replacement reject with code `unsent`. A frozen page must still confirm
+the account on resume before showing values again.
 
 `createOwnerPort` returns the same port and throws if you bind it to
 another account. Only the opening handshake sends the account. When Grace
@@ -2549,7 +2574,7 @@ A worker can crash, and a tab can close before it has a chance to disconnect.
 The tabs and the owner check on each other every five seconds so they can
 recover in either case.
 
-- **If the owner stops answering,** the tab hides its values, marks its reads
+- **If a worker opened by `sharedOwner` stops answering,** the tab hides its values, marks its reads
   pending and reconnects to a new worker. It asks again for any reads still
   waiting for an answer. A write may already have reached the server, so the
   tab marks it uncertain and leaves it for you to settle from its receipt,

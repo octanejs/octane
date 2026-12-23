@@ -902,6 +902,7 @@ export function createStore(
 	forwarded?: PersistenceFactory,
 	pausedReply?: (entry: Entry, value: unknown, at: number, signal: AbortSignal) => void,
 	onInvalidate?: (seq: number) => void,
+	writeScope?: () => AbortSignal,
 ): DataStore {
 	if (options.persist) checkCacheKey(options.persist.key);
 	const { transport, [onDataEvent]: observe } = options;
@@ -2035,11 +2036,12 @@ export function createStore(
 		payload: DataRequest,
 		signal: AbortSignal,
 		preview?: (value: unknown) => void,
+		scope?: AbortSignal,
 	): Promise<DataReply> {
 		await undefined;
 		// Read after the feeds' positions, so no change falls between them and a value.
 		if (positions) await positions;
-		if (retired && payload.kind === 'write') throw new UnsentError();
+		if (payload.kind === 'write' && (retired || scope?.aborted)) throw new UnsentError();
 		assertLive();
 		// A replica records even a cancelled read so its replacement asks the owner for a fresh value.
 		if (!forwarded && payload.kind === 'read' && signal.aborted) throw signal.reason;
@@ -2048,7 +2050,7 @@ export function createStore(
 		if (process.env.NODE_ENV !== 'production') {
 			trace.dispatch(store, payload, signal, !!forwarded);
 			// A synchronous observer can retire the store or cancel the last reader.
-			if (retired && payload.kind === 'write') throw new UnsentError();
+			if (payload.kind === 'write' && (retired || scope?.aborted)) throw new UnsentError();
 			assertLive();
 			if (!forwarded && payload.kind === 'read' && signal.aborted) throw signal.reason;
 		}
@@ -3198,7 +3200,13 @@ export function createStore(
 		held.then(release, release);
 	}
 
-	function send(write: Write<any, any>, input: unknown, raw: unknown): Promise<any> {
+	function send(
+		write: Write<any, any>,
+		input: unknown,
+		raw: unknown,
+		scope?: AbortSignal,
+	): Promise<any> {
+		if (scope?.aborted) return Promise.reject(scope.reason);
 		const id = crypto.randomUUID();
 		const operation = operationFor(id, write, input, raw, 'pending');
 		if (process.env.NODE_ENV !== 'production')
@@ -3238,6 +3246,8 @@ export function createStore(
 			return request(
 				{ kind: 'write', name: write.name, input: operation.raw, operationId: id, refresh },
 				signal,
+				undefined,
+				scope,
 			);
 		};
 		const dispatch = journaled
@@ -3406,6 +3416,9 @@ export function createStore(
 		prefetch,
 		write(write, input) {
 			assertLive();
+			// A replica can change connections while validation or an earlier edit is pending.
+			const scope = writeScope?.();
+			if (scope?.aborted) return Promise.reject(scope.reason);
 			let parsed: unknown;
 			try {
 				parsed = parse(write.input, input);
@@ -3419,7 +3432,7 @@ export function createStore(
 				? parsed.then(
 						(value) => {
 							assertLive();
-							return send(write, value, input);
+							return send(write, value, input, scope);
 						},
 						// Tools can attach or detach while validation is pending.
 						process.env.NODE_ENV !== 'production'
@@ -3435,7 +3448,7 @@ export function createStore(
 								}
 							: undefined,
 					)
-				: send(write, parsed, input);
+				: send(write, parsed, input, scope);
 		},
 		form(write, key = '') {
 			if (retired) return RETIRED_FORM;

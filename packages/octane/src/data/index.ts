@@ -17,7 +17,7 @@ export {
 	serveDataOwner,
 	sharedOwner,
 } from './owner.js';
-export type { DataOwner, OwnerPort } from './owner.js';
+export type { DataOwner, DataReplica, OwnerPort } from './owner.js';
 export { createMemoryFenceStorage, type FenceRecord, type FenceStorage } from './fence.js';
 export { defineDataClient } from './data-client.js';
 export type { DataClient, OpenDataStoreOptions } from './data-client.js';
