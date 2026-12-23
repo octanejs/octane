@@ -924,8 +924,16 @@ export function createDataOwner(options: {
 	const receipts = new Map<string, Promise<DataReply>>();
 	/** A receipt can say “not applied” while its write is still running here. */
 	const writing = new Map<string, Promise<void>>();
-	/** A settlement on a replacement port can overtake the old port's write. */
-	const settledWrites = new Set<string>();
+	/** A receipt or settlement on a replacement port can overtake the old port's write. */
+	const fencedWrites = new Set<string>();
+	function fenceWrite(op: string | undefined) {
+		if (!op) return;
+		const pending = writing.get(op);
+		if (pending) return pending;
+		// Once we check the outcome, the old port must not start this write.
+		fencedWrites.add(op);
+		if (fencedWrites.size > RECEIPTS) fencedWrites.delete(fencedWrites.values().next().value!);
+	}
 
 	/** A lost port cannot return, even if its sign-in is still pending. */
 	const closed = new WeakSet<OwnerPort>();
@@ -1438,7 +1446,7 @@ export function createDataOwner(options: {
 		journaled.clear();
 		receipts.clear();
 		writing.clear();
-		settledWrites.clear();
+		fencedWrites.clear();
 		recovering = false;
 		for (const upstream of upstreams.values()) {
 			if (process.env.NODE_ENV !== 'production') closedFeed(owner, upstream);
@@ -1674,13 +1682,12 @@ export function createDataOwner(options: {
 		if (payload.kind === 'write') {
 			// Posting to a port can retire the grant, even before the transport starts.
 			const op = payload.operationId!;
-			// A replacement already settled this write. Answer the old request
-			// without sending it or inventing a second outcome for its peers.
-			if (settledWrites.delete(op))
+			// Answer the old request without sending it or inventing a second outcome for its peers.
+			if (fencedWrites.delete(op))
 				return post(from, {
 					t: 'failed',
 					id,
-					error: new Error('octane/data: write already settled'),
+					error: new Error('octane/data: write superseded by receipt lookup or settlement'),
 				});
 			// A restarted owner may receive a write before any read. Date it after the old reads.
 			const after = lastStart || tick();
@@ -1746,6 +1753,7 @@ export function createDataOwner(options: {
 			return;
 		}
 		if (message.fresh && !receipt) heardThrough(from, id);
+		const prior = receipt && fenceWrite((payload.input as { operationId: string })?.operationId);
 		/** The key a tab saves the read under. */
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
@@ -1783,7 +1791,6 @@ export function createDataOwner(options: {
 			const read = outputs.get(payload.name);
 			/** Whether the transport answered: an aborted receipt lookup it answered is still the write's outcome. */
 			let replied = false;
-			const prior = receipt && writing.get((payload.input as { operationId: string })?.operationId);
 			const started = (shared = (prior || Promise.resolve())
 				.then(() => {
 					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
@@ -2298,11 +2305,7 @@ export function createDataOwner(options: {
 				} else if (message.t !== 'hello') {
 					if (message.t === 'settle') {
 						if (message.confirmed) reading.clear();
-						if (!writing.has(message.op)) {
-							settledWrites.add(message.op);
-							if (settledWrites.size > RECEIPTS)
-								settledWrites.delete(settledWrites.values().next().value!);
-						}
+						fenceWrite(message.op);
 					}
 					if (process.env.NODE_ENV !== 'production' && message.t === 'offer') {
 						const s = inspection(owner);
@@ -3248,23 +3251,30 @@ export function createReplica(
 
 	/** Notify before dispatch so subscribers can cancel work, even if one throws or the port replies again. */
 	function accept() {
+		const current = port ?? grant;
 		if (writes.signal.aborted) writes = new AbortController();
 		if (process.env.NODE_ENV !== 'production' && grant)
 			connectionChanged(store, 'accepted', 'local');
 		decide(!!port);
-		if (!waiting || admission === 'handoff') return inner.fence(false);
-		if (ending) return;
-		admission = 'handoff';
-		let failure;
-		try {
-			inner.fence(false);
-		} catch (error) {
-			failure = { error };
+		if (!waiting || admission === 'handoff') inner.fence(false);
+		else if (!ending) {
+			admission = 'handoff';
+			let failure;
+			try {
+				inner.fence(false);
+			} catch (error) {
+				failure = { error };
+			}
+			const sending = drain();
+			if (port || grant) admission = undefined;
+			if (failure) throw failure.error;
+			if (sending) throw sending.error;
 		}
-		const sending = drain();
-		if (port || grant) admission = undefined;
-		if (failure) throw failure.error;
-		if (sending) throw sending.error;
+		// A subscriber or a synchronous send can start another admission.
+		if (reconnecting && !ending && !waiting && current && (port ?? grant) === current) {
+			reconnecting = false;
+			inner.resettle();
+		}
 	}
 
 	/** No work or persistence may reach the local backend before its grant is checked. */
@@ -3919,10 +3929,6 @@ export function createReplica(
 					if (port !== next) return;
 					accepted = true;
 					accept();
-					if (reconnecting && port === next) {
-						reconnecting = false;
-						inner.resettle();
-					}
 					break;
 				case 'persisted':
 					if (message.validated) trust(message.value);
