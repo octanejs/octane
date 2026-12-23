@@ -1318,6 +1318,8 @@ export function octane(options = {}) {
 	};
 	/** Whether the dev server has served a worker block's URL. */
 	let workerBlocksServed = false;
+	/** @type {Map<string, Set<string>>} the served modules whose transform read each file */
+	const transformsReading = new Map();
 	let tsconfigPaths = false;
 	// Whether each installed source package, by root, depends on CommonJS.
 	const commonJsSourceRoots = new Map();
@@ -1470,6 +1472,7 @@ export function octane(options = {}) {
 		output: options.output,
 		profile: profileEnabled,
 		strong: options.strong,
+		strongImports: options.strongImports,
 		strongDependencies: options.strongDependencies,
 		knownAttributeSpreads: options.knownAttributeSpreads,
 		domBindingFixedProps: options.domBindingFixedProps,
@@ -1569,6 +1572,7 @@ export function octane(options = {}) {
 			output: options.output,
 			profile: profileEnabled,
 			strong: options.strong,
+			strongImports: options.strongImports,
 			strongDependencies: options.strongDependencies,
 			knownAttributeSpreads: options.knownAttributeSpreads,
 			domBindingFixedProps: options.domBindingFixedProps,
@@ -1818,7 +1822,16 @@ export function octane(options = {}) {
 		// it for a dead end and reload the page. It is marked as taking its own
 		// updates instead, so the page's boundaries update as usual, and the host
 		// of each block it reached restarts, importing the new code on its next call.
-		hotUpdate({ modules }) {
+		//
+		// Vite reuses the old transform of a module that statically imports the
+		// edited file. A module whose transform read that file, as the Strong
+		// import checks do, has to run again.
+		hotUpdate({ file, modules }) {
+			for (const id of transformsReading.get(file) ?? []) {
+				const { moduleGraph } = this.environment;
+				const module = moduleGraph.getModuleById(id);
+				if (module) moduleGraph.invalidateModule(module);
+			}
 			if (!workerBlocksServed) return;
 			const restart = new Set();
 			const seen = new Set();
@@ -2248,7 +2261,14 @@ export function octane(options = {}) {
 					Array.isArray(result.independentWidgets) ? result.independentWidgets : [],
 					result.streamedSignals === true,
 				);
-				for (const dependency of result.dependencies) this.addWatchFile?.(dependency);
+				for (const dependency of result.dependencies) {
+					this.addWatchFile?.(dependency);
+					if (resolvedConfig?.command !== 'serve') continue;
+					const file = dependency.replaceAll('\\', '/');
+					let ids = transformsReading.get(file);
+					if (ids === undefined) transformsReading.set(file, (ids = new Set()));
+					ids.add(id);
+				}
 				const meta = {};
 				if (result.bindingConstants !== undefined) {
 					meta['octane:binding-constants'] = result.bindingConstants;

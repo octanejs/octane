@@ -124,6 +124,7 @@ describe('declarative options', () => {
 	it('preserves explicit Strong-mode choices for the plugin and standalone loader', () => {
 		expect(normalizePluginOptions({ strong: true })).toEqual({ strong: true });
 		expect(normalizeLoaderOptions({ strong: false })).toEqual({ strong: false });
+		expect(normalizePluginOptions({ strongImports: true })).toEqual({ strongImports: true });
 	});
 
 	it('normalizes compile-runtime metadata and a plugin-only runtime request', () => {
@@ -192,6 +193,7 @@ describe('declarative options', () => {
 		[{ environment: 'worker' }, /environment/],
 		[{ hmr: 'webpack' }, /hmr/],
 		[{ strong: 'yes' }, /`strong` must be a boolean/],
+		[{ strongImports: 'yes' }, /`strongImports` must be a boolean/],
 		[{ exclude: 'vendor' }, /exclude/],
 		[{ renderers: { default: 'missing' } }, /default references unknown renderer/],
 		[{ universalRuntime: { runtime: 'lynx', thread: 'worker' } }, /thread/],

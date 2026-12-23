@@ -233,6 +233,7 @@ function createDiscoveryCompiler(options, root, profile, specialization) {
 		root,
 		profile,
 		...(options.strong === undefined ? null : { strong: options.strong }),
+		...(options.strongImports === undefined ? null : { strongImports: options.strongImports }),
 		...(options.strongDependencies === undefined
 			? null
 			: { strongDependencies: options.strongDependencies }),
@@ -628,6 +629,7 @@ export class OctaneRspackPlugin {
 			profile,
 			strong: this.options.strong === true,
 			strongDependencies: this.options.strongDependencies,
+			strongImports: this.options.strongImports === true,
 			knownAttributeSpreads: this.options.knownAttributeSpreads,
 			exclude: this.options.exclude ?? [],
 			renderers: this.options.renderers?.signature,
@@ -687,6 +689,9 @@ export class OctaneRspackPlugin {
 				? null
 				: { sharedWorkerHost: this.options.sharedWorkerHost }),
 			...(this.options.strong === undefined ? null : { strong: this.options.strong }),
+			...(this.options.strongImports === undefined
+				? null
+				: { strongImports: this.options.strongImports }),
 			...(this.options.strongDependencies === undefined
 				? null
 				: { strongDependencies: this.options.strongDependencies }),

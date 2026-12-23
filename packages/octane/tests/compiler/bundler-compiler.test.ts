@@ -1281,6 +1281,312 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 		}
 	});
 
+	describe('strongImports', () => {
+		const IMPURE = 'OCTANE_STRONG_RENDER_IMPURE_CALL';
+		const AMBIENT = 'OCTANE_STRONG_RENDER_AMBIENT_READ';
+		const project = (
+			files: Record<string, string>,
+			run: (root: string, write: (file: string, text: string) => void) => void,
+		) => {
+			const root = realpathSync(mkdtempSync(join(tmpdir(), 'octane-strong-imports-')));
+			const write = (file: string, text: string) => {
+				mkdirSync(dirname(join(root, file)), { recursive: true });
+				writeFileSync(join(root, file), text);
+			};
+			try {
+				write('package.json', JSON.stringify({ name: 'app', dependencies: { octane: '*' } }));
+				for (const [file, text] of Object.entries(files)) write(file, text);
+				run(root, write);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		};
+		const failure = (
+			root: string,
+			source: string,
+			options: object = { strongImports: true },
+			compiler = createOctaneCompiler({ root, strong: true, ...options }),
+		) => {
+			try {
+				compiler.transform(source, join(root, 'src/App.tsrx'));
+				return null;
+			} catch (error) {
+				return error as Error & { code?: string; loc?: { line: number } };
+			}
+		};
+		const view = (setup: string, output = 'String(value)') =>
+			`export function App(props: { at: number }) @{\n  ${setup}\n  <div>{${output} as string}</div>\n}\n`;
+
+		it.each([
+			['a clock', 'export function read() { return Date.now(); }', 'read()', IMPURE],
+			['new Date()', 'export const read = () => new Date();', 'read()', IMPURE],
+			['randomness', 'export const read = () => Math.random();', 'read()', IMPURE],
+			['a browser global', 'export const read = () => window.innerWidth;', 'read()', AMBIENT],
+			[
+				'a local helper chain',
+				'const now = () => Date.now();\nexport function read() { return now(); }',
+				'read()',
+				IMPURE,
+			],
+			[
+				'an omitted argument whose default is impure',
+				'export const read = (at: number, now = Date.now()) => now - at;',
+				'read(props.at)',
+				IMPURE,
+			],
+			[
+				'a supplied argument whose default is impure',
+				'export const read = (at: number, now = Date.now()) => now - at;',
+				'read(props.at, 5)',
+				null,
+			],
+			[
+				'a literal that skips the impure branch',
+				'export const read = (live: boolean) => live ? Date.now() : 0;',
+				'read(false)',
+				null,
+			],
+			[
+				'a literal that takes the impure branch',
+				'export const read = (live: boolean) => live ? Date.now() : 0;',
+				'read(true)',
+				IMPURE,
+			],
+			[
+				'spread arguments that may take the impure branch',
+				'export const read = (live?: unknown) => live ? Date.now() : 0;',
+				'read(...[props.at].slice())',
+				IMPURE,
+			],
+			['a pure helper', 'export const read = (at: number) => at + 1;', 'read(props.at)', null],
+			[
+				'work the helper only defers',
+				'export const read = () => () => Date.now();',
+				'typeof read()',
+				null,
+			],
+		])('reports %s as it does in one file', (_name, helper, call, code) => {
+			project({ 'src/read.ts': `${helper}\n` }, (root) => {
+				const body = view(`const value = ${call};`);
+				const same = failure(root, `${helper.replaceAll('export ', '')}\n${body}`);
+				const imported = failure(root, `import { read } from './read';\n${body}`);
+				expect(same?.code ?? null).toBe(code);
+				expect(imported?.code ?? null).toBe(code);
+				// Off by default, an import stays trusted.
+				expect(failure(root, `import { read } from './read';\n${body}`, {})).toBe(null);
+			});
+		});
+
+		it('points at the call and names the source of the finding', () => {
+			project(
+				{
+					'src/lib/clock.ts': '// The clock.\nexport const now = () =>\n  Date.now();\n',
+					'src/lib/index.ts':
+						"export * from './format';\nexport { now as default } from './clock';\n",
+					'src/lib/format.ts':
+						"import { now } from './clock';\nexport function ago(at: number) { return now() - at; }\n",
+				},
+				(root) => {
+					const error = failure(
+						root,
+						`import { ago } from './lib';\n${view('const value = ago(props.at);')}`,
+					);
+					expect(error?.code).toBe(IMPURE);
+					expect(error?.loc?.line).toBe(3);
+					expect(error?.message).toContain(
+						'`ago()` from "./lib" reaches `Date.now` at src/lib/clock.ts:3.',
+					);
+					for (const [imports, call] of [
+						["import now from './lib';", 'now()'],
+						["import * as lib from './lib';", 'lib.ago(props.at)'],
+						["import { ago as since } from './lib';", 'since(props.at)'],
+					]) {
+						expect(failure(root, `${imports}\n${view(`const value = ${call};`)}`)?.code).toBe(
+							IMPURE,
+						);
+					}
+				},
+			);
+		});
+
+		it.each([
+			['a function', 'export default function read() { return Date.now(); }', IMPURE],
+			['an unnamed function', 'export default function () { return Date.now(); }', IMPURE],
+			['an arrow', 'export default () => window.innerWidth;', AMBIENT],
+			['a local', 'const read = () => Math.random();\nexport default read;', IMPURE],
+			['an import', "import { now } from './clock';\nexport default now;", IMPURE],
+			[
+				'a namespace member',
+				"import * as clock from './clock';\nexport default clock.now;",
+				IMPURE,
+			],
+			['a pure function', 'export default function read() { return 1; }', null],
+			['nothing: `export *` leaves it out', "export * from './clock';", null],
+		])('follows a default export of %s', (_name, helper, code) => {
+			project(
+				{
+					'src/clock.ts': 'export const now = () => Date.now();\nexport default now;\n',
+					'src/read.ts': `${helper}\n`,
+					'src/index.ts': "export { default as read } from './read';\n",
+				},
+				(root) => {
+					const body = view('const value = read();');
+					for (const imports of ["import read from './read';", "import { read } from './index';"])
+						expect(failure(root, `${imports}\n${body}`)?.code ?? null).toBe(code);
+				},
+			);
+		});
+
+		it('checks a built-in hook that a module re-exports from a default export', () => {
+			project(
+				{
+					'src/state.ts': "import { useState } from 'octane';\nexport default useState;\n",
+					'src/index.ts': "export { default as useValue } from './state';\n",
+				},
+				(root) => {
+					const body = (hook: string) => view(`const [value] = ${hook}(props.at);`);
+					const direct = failure(root, `import { useState } from 'octane';\n${body('useState')}`);
+					const renamed = failure(root, `import { useValue } from './index';\n${body('useValue')}`);
+					expect(direct?.code).toBe('OCTANE_STRONG_READ_ONLY_STATE');
+					expect(renamed?.code).toBe(direct?.code);
+				},
+			);
+		});
+
+		it('checks imported calls only where the call runs during render', () => {
+			project(
+				{
+					'src/clock.ts': 'export const now = () => Date.now();\n',
+					'src/hook.ts':
+						"import { useState } from 'octane';\nimport { now } from './clock';\n" +
+						'export function useStart() { const [at] = useState(() => now()); return at; }\n' +
+						'export function useNow() { return now(); }\n',
+				},
+				(root) => {
+					const imports =
+						"import { useEffect, useInitialValue, useState } from 'octane';\nimport { now } from './clock';\nimport { useNow, useStart } from './hook';\n";
+					const code = (setup: string) => failure(root, imports + view(setup))?.code ?? null;
+					expect(code('const value = useInitialValue(() => now());')).toBe(null);
+					expect(code('const value = 1; useEffect(() => { console.log(now()); });')).toBe(null);
+					expect(code('const value = 1; const log = () => now(); console.log(log);')).toBe(null);
+					expect(code('const value = useStart();')).toBe(null);
+					expect(code('const value = useNow();')).toBe(IMPURE);
+					expect(code('const value = ((now: () => number) => now())(() => 1);')).toBe(null);
+					const updater = failure(
+						root,
+						imports +
+							'export function App() @{\n  const [value, set] = useState(0);\n' +
+							'  <button onClick={() => set((n) => n + now())}>{String(value) as string}</button>\n}\n',
+					);
+					expect(updater?.code).toBe('OCTANE_STRONG_IMPURE_UPDATER');
+					expect(updater?.message).toContain('src/clock.ts:1');
+				},
+			);
+		});
+
+		it('ends at import cycles without hiding what they reach', () => {
+			project(
+				{
+					'src/a.ts':
+						"import { b } from './b';\nexport function a(n: number): number { return n > 0 ? b(n) : 0; }\n",
+					'src/b.ts':
+						"import { a } from './a';\nimport { now } from './clock';\n" +
+						'export function b(n: number): number { return a(n - 1) + now(); }\n',
+					'src/clock.ts': 'export const now = () => Date.now();\n',
+					'src/pure-a.ts':
+						"import { pureB } from './pure-b';\nexport const pureA = (n: number): number => n > 0 ? pureB(n) : 0;\n",
+					'src/pure-b.ts':
+						"import { pureA } from './pure-a';\nexport const pureB = (n: number): number => pureA(n - 1);\n",
+				},
+				(root) => {
+					const code = (name: string, file: string) =>
+						failure(
+							root,
+							`import { ${name} } from './${file}';\n${view(`const value = ${name}(props.at);`)}`,
+						)?.code ?? null;
+					expect(code('a', 'a')).toBe(IMPURE);
+					expect(code('b', 'b')).toBe(IMPURE);
+					expect(code('pureA', 'pure-a')).toBe(null);
+				},
+			);
+		});
+
+		it('follows application source and trusts packages and unreadable imports', () => {
+			const clock = 'export const now = () => Date.now();\n';
+			project(
+				{
+					'node_modules/kit/package.json': JSON.stringify({
+						name: 'kit',
+						exports: './index.ts',
+						peerDependencies: { octane: '*' },
+					}),
+					'node_modules/kit/index.ts': clock,
+					'node_modules/plain/package.json': JSON.stringify({ name: 'plain', main: 'index.js' }),
+					'node_modules/plain/index.js': clock,
+					'src/broken.ts': 'export const now = () => {;\n',
+					'src/clock.ts': clock,
+					'src/kit.ts': "export { now } from 'kit';\n",
+				},
+				(root) => {
+					const code = (request: string) =>
+						failure(root, `import { now } from '${request}';\n${view('const value = now();')}`)
+							?.code ?? null;
+					expect(code('./clock')).toBe(IMPURE);
+					expect(code('./kit')).toBe(null);
+					expect(code('kit')).toBe(null);
+					expect(code('plain')).toBe(null);
+					expect(code('not-installed')).toBe(null);
+					expect(code('./broken')).toBe(null);
+					// A package answers for the calls its own Strong modules make.
+					const kit = join(root, 'node_modules/kit/Panel.tsrx');
+					const compiler = createOctaneCompiler({ root, strong: true, strongImports: true });
+					expect(() =>
+						compiler.transform(
+							`'use strong';\nimport { now } from './index';\n${view('const value = now();')}`,
+							kit,
+						),
+					).not.toThrow();
+				},
+			);
+		});
+
+		it('re-reads an edited helper, watches it, and leaves compiled output unchanged', () => {
+			project({ 'src/clock.ts': 'export const now = (at: number) => at;\n' }, (root, write) => {
+				const compiler = createOctaneCompiler({ root, strong: true, strongImports: true });
+				const source = `import { now } from './clock';\n${view('const value = now(props.at);')}`;
+				const app = join(root, 'src/App.tsrx');
+				const result = compiler.transform(source, app);
+				expect(result?.dependencies).toContain(join(root, 'src/clock.ts'));
+				expect(result?.code).toBe(
+					createOctaneCompiler({ root, strong: true }).transform(source, app)?.code,
+				);
+				write('src/clock.ts', 'export const now = (at: number) => Date.now() - at;\n');
+				expect(failure(root, source, {}, compiler)?.code).toBe(IMPURE);
+				write('src/clock.ts', 'export const now = (at: number) => at;\n');
+				expect(failure(root, source, {}, compiler)).toBe(null);
+			});
+		});
+
+		it('follows application source when the project root is a link', () => {
+			project({ 'app/src/clock.ts': 'export const now = () => Date.now();\n' }, (root, write) => {
+				write(
+					'app/package.json',
+					JSON.stringify({ name: 'linked', dependencies: { octane: '*' } }),
+				);
+				const link = join(root, 'link');
+				symlinkSync(join(root, 'app'), link, 'dir');
+				const source = `import { now } from './clock';\n${view('const value = now();')}`;
+				expect(failure(link, source)?.code).toBe(IMPURE);
+			});
+		});
+
+		it('validates the option', () => {
+			expect(() => createOctaneCompiler({ strongImports: 'yes' as never })).toThrow(
+				/`strongImports` must be a boolean/,
+			);
+		});
+	});
+
 	it('validates strongDependencies', () => {
 		expect(() => createOctaneCompiler({ strongDependencies: { require: true } })).toThrow(
 			/needs `strong: true`/,

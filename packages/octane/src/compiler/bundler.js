@@ -52,8 +52,12 @@ import {
 	slotHooks,
 } from './slot-hooks.js';
 import { parseModule as parseAuthoredModule } from '#octane/compiler-parser';
-import { declaresStrongMode } from './strong-mode.js';
-import { findBuiltinHookImports, findStrongDependencies } from './strong-dependencies.js';
+import { analyzeStrongMode, declaresStrongMode } from './strong-mode.js';
+import {
+	createImportedCallCheck,
+	findBuiltinHookImports,
+	findStrongDependencies,
+} from './strong-dependencies.js';
 import { lexStaticImportRequests, rewriteServerRuntimeRequests } from './runtime-requests.js';
 import { SERVER_RUNTIME_REQUESTS } from './server-runtime-requests.js';
 import { assertNativeReadOptions } from './native-read-diagnostics.js';
@@ -1025,6 +1029,9 @@ class OctaneBundlerCompiler {
 		if (options.strong !== undefined && typeof options.strong !== 'boolean') {
 			throw new TypeError('Octane compiler `strong` must be a boolean when provided.');
 		}
+		if (options.strongImports !== undefined && typeof options.strongImports !== 'boolean') {
+			throw new TypeError('Octane compiler `strongImports` must be a boolean when provided.');
+		}
 		const strongDependencies = normalizeStrongDependencies(options.strongDependencies);
 		if (strongDependencies.require && options.strong !== true) {
 			throw new TypeError(
@@ -1046,6 +1053,7 @@ class OctaneBundlerCompiler {
 			profile: options.profile === true,
 			inlineHookMemo: options.inlineHookMemo !== false,
 			strong: options.strong === true,
+			strongImports: options.strongImports === true,
 			knownAttributeSpreads: options.knownAttributeSpreads,
 			domBindingFixedProps: options.domBindingFixedProps,
 			opaqueSignalHandles: options.opaqueSignalHandles === true,
@@ -1084,8 +1092,8 @@ class OctaneBundlerCompiler {
 		// walk passed, both reset by `invalidate`.
 		this.strongDependencyModules = new Map();
 		this.strongDependencyPassed = new Map();
-		// What each module the built-in hook walk parsed passes on, by its text.
-		this.builtinHookModules = new Map();
+		// What each module the import walks parsed passes on, by its text.
+		this.exportModules = new Map();
 	}
 
 	/** Clear cached manifest/discovery decisions after a watched path changes. */
@@ -1300,7 +1308,7 @@ class OctaneBundlerCompiler {
 	 *
 	 * @param {string} code
 	 * @param {string} id
-	 * @param {Set<string>} [files]
+	 * @param {{ add: (absolute: string) => void }} [files]
 	 */
 	builtinHookImports(code, id, files) {
 		return findBuiltinHookImports({
@@ -1308,7 +1316,44 @@ class OctaneBundlerCompiler {
 			source: code,
 			read: (absolute) => nodeFs.readFileSync(absolute, 'utf8'),
 			parse: parseAnyModule,
-			cache: this.builtinHookModules,
+			cache: this.exportModules,
+			files,
+		});
+	}
+
+	/**
+	 * What the module's render calls reach in the modules it imports from, which
+	 * Strong diagnostics report at the call, or `null` without `strongImports` or
+	 * outside application source. It follows application source, whether or not
+	 * it is Strong, and trusts packages: an application cannot fix what a
+	 * package's function reads. `files` collects every module the check reads,
+	 * as the calls are made.
+	 *
+	 * @param {string} id
+	 * @param {{ add: (absolute: string) => void }} [files]
+	 */
+	importedCallCheck(id, files) {
+		const root = nodePath.resolve(this.root, cleanModuleId(id));
+		const collected = { dependencies: new Set(), missingDependencies: new Set() };
+		if (!this.defaults.strongImports || !this._isApplicationSource(root, collected)) return null;
+		return createImportedCallCheck({
+			root,
+			read: (absolute) => nodeFs.readFileSync(absolute, 'utf8'),
+			parse: parseAnyModule,
+			analyze: (source, absolute, importedCall) =>
+				analyzeStrongMode(
+					parseAnyModule(source, absolute),
+					source,
+					nodePath.relative(this.realRoot, absolute).split(nodePath.sep).join('/'),
+					{ strong: true, exportedCalls: true, importedCall },
+				).checkExportedCall,
+			// Imports resolve to real paths, and the root may itself be a link.
+			follows: (absolute) =>
+				this._isApplicationSource(
+					nodePath.resolve(this.root, nodePath.relative(this.realRoot, absolute)),
+					collected,
+				),
+			cache: this.exportModules,
 			files,
 		});
 	}
@@ -1957,15 +2002,20 @@ class OctaneBundlerCompiler {
 		if (strong && this.strongDependencies.require && this._isApplicationSource(file, collected)) {
 			this._assertStrongDependencies(code, nodePath.resolve(this.root, file), collected);
 		}
-		// Strong diagnostics check a call through an import that only renames a
-		// built-in hook as that built-in. Compiled output does not change.
-		const builtinHookImports = () => {
+		// What Strong diagnostics know about the module's imports: which only
+		// rename a built-in hook, and what a render call to one reaches. The
+		// compiler asks the second as it finds the calls. Compiled output does
+		// not change.
+		const strongImportFacts = () => {
 			if (!strong && !code.includes('use strong')) return null;
 			const absolute = nodePath.resolve(this.root, file);
-			const files = new Set();
+			const files = { add: (read) => this._watchWalk([read], absolute, collected) };
 			const found = this.builtinHookImports(code, absolute, files);
-			this._watchWalk(files, absolute, collected);
-			return found.length === 0 ? null : { builtinHookImports: found };
+			const importedCall = this.importedCallCheck(absolute, files);
+			return {
+				...(found.length === 0 ? null : { builtinHookImports: found }),
+				...(importedCall === null ? null : { importedCall }),
+			};
 		};
 		const universalRuntime = normalizeUniversalRuntime(
 			options.universalRuntime ?? this.defaults.universalRuntime,
@@ -2126,7 +2176,7 @@ class OctaneBundlerCompiler {
 				profileFilename,
 				...(inlineHookMemo ? null : { inlineHookMemo: false }),
 				...(strong ? { strong: true } : null),
-				...builtinHookImports(),
+				...strongImportFacts(),
 				...(universalRuntime === undefined ? null : { universalRuntime }),
 				// Keep the established DOM compiler call byte-for-byte equivalent. A
 				// renderer descriptor is an orthogonal compiler input only for the
@@ -2327,7 +2377,7 @@ class OctaneBundlerCompiler {
 				inlineHookMemo: inlinePlainMemo,
 				...(manualSlots ? { manualSlots: true } : owned ? { owned: true } : null),
 				...(strong ? { strong: true } : null),
-				...builtinHookImports(),
+				...strongImportFacts(),
 				renderer,
 				...(specializeVoidRoot
 					? {

@@ -133,6 +133,7 @@ export default function octaneLoader(source, inputSourceMap) {
 			root,
 			profile,
 			...(options.strong === undefined ? null : { strong: options.strong }),
+			...(options.strongImports === undefined ? null : { strongImports: options.strongImports }),
 			...(options.strongDependencies === undefined
 				? null
 				: { strongDependencies: options.strongDependencies }),

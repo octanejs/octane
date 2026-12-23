@@ -282,6 +282,34 @@ With `require: true`, any app import reaching a non-Strong Octane module or
 Strong, eligible components can also render inside the caller's block instead of
 allocating their own.
 
+<h2 id="imported-functions">Imported functions</h2>
+
+Strong mode checks a function in the same module when a component calls it, but trusts an
+imported one. To check imported functions too, set `strongImports` in `octane.config.ts`:
+
+```ts
+// octane.config.ts
+export default {
+	compiler: {
+		strong: true,
+		strongImports: true,
+	},
+};
+```
+
+A direct call that runs during render is then followed into the module it comes from, and
+through that module's own imports. If it reaches a clock, randomness, or a browser global,
+the build and `octane analyze` report it at the call and name the line it reaches:
+
+```txt
+[OCTANE_STRONG_RENDER_IMPURE_CALL] … `relativeTime()` from "./format" reaches `Date.now` at src/format.ts:4.
+```
+
+The check follows your application's source, whether or not it is Strong. It trusts
+packages, whose code your application cannot fix, imports resolved through a bundler alias, and imported
+functions passed as callbacks. Module state writes, effects, and values an imported custom
+hook returns are not checked across modules.
+
 <h2 id="migration-recipes">Migration recipes</h2>
 
 Each recipe shows a React pattern Strong rejects next to the version that compiles.

@@ -399,7 +399,11 @@ export function createModuleChecker({
 			}
 			const options =
 				strong || preview
-					? { strong: true, builtinHookImports: builtinHookImports?.(source, absolute) ?? [] }
+					? {
+							strong: true,
+							builtinHookImports: builtinHookImports?.(source, absolute) ?? [],
+							importedCall: policy?.importedCallCheck?.(absolute) ?? undefined,
+						}
 					: {};
 			/** @type {Finding[]} */
 			const found = [];
