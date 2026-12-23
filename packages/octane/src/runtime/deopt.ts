@@ -455,6 +455,8 @@ function applyHostProps(state: HostComponentSlot, props: any, scope: Scope): voi
 	const input =
 		el.localName === 'input' && el.namespaceURI === HTML_NS ? (el as HTMLInputElement) : null;
 	let needsCheckedInitialization = prev === undefined && input !== null;
+	let selectValue: unknown;
+	let selectDefault: unknown;
 	let inputWrites: unknown[] | null = null;
 	if (ROOT_RENDER_TRANSACTION !== null && prev !== props) journalObjectOnce(state);
 	// REMOVE props/events present last render but gone now, via the shared removeHostProp
@@ -548,10 +550,20 @@ function applyHostProps(state: HostComponentSlot, props: any, scope: Scope): voi
 					el.getAttribute(name === 'htmlFor' ? 'for' : name) === v
 				)
 					continue;
-				setAttribute(el, name, v);
+				if (
+					(name === 'value' || name === 'defaultValue') &&
+					v != null &&
+					el.localName === 'select'
+				) {
+					if (name === 'value') selectValue = v;
+					else selectDefault = v;
+				} else setAttribute(el, name, v);
 			}
 		}
 	}
+	// Both select writers need the final multiple mode.
+	if (selectValue != null) setAttribute(el, 'value', selectValue);
+	if (selectDefault != null) setAttribute(el, 'defaultValue', selectDefault);
 	if (inputWrites !== null)
 		setInputProps(input!, inputWrites, undefined, setAttribute, compareLive);
 	if (needsCheckedInitialization) markInputCheckedness(input!);
