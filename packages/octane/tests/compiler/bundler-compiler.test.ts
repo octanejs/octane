@@ -1308,7 +1308,10 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 				compiler.transform(source, join(root, 'src/App.tsrx'));
 				return null;
 			} catch (error) {
-				return error as Error & { code?: string; loc?: { line: number } };
+				const failed = error as Error & { code?: string; loc?: { line: number } };
+				// Without a code the compiler itself broke, which is no verdict.
+				if (failed.code === undefined) throw error;
+				return failed;
 			}
 		};
 		const view = (setup: string, output = 'String(value)') =>
@@ -1868,6 +1871,8 @@ export function useKey(fn: Fn) { useEffect(() => { window.addEventListener('keyd
 export function useValue(fn: Fn) { return useMemo(() => fn()); }
 export function useLatest(fn: Fn) { const ref = useRef(fn); useEffect(() => { ref.current = fn; }); return useCallback(() => ref.current()); }
 export function useStable(fn: Fn) { return useCallback(() => fn()); }
+export function usePair(pair: any) { return pair; }
+export function useNamed(pair: any) { const own = usePair(pair); return { own }; }
 export const commit = () => { flushSync(() => {}); };
 const noop = () => {};
 export const listen = () => { window.addEventListener('x', noop); };
@@ -2075,6 +2080,22 @@ export const load = async (fn: Fn) => { await fetch('/x'); fn(); };
 				'OCTANE_STRONG_SNAPSHOT_MUTATION',
 			],
 			['a state value it hands back', 'each(items, (list) => list.sort());', SNAPSHOT],
+			['a state tuple a hook returns', 'const [v, set] = usePair(useState(0)); v; set;', null],
+			[
+				'state a hook hands back to update in render',
+				'const [v, set] = usePair(useState(0)); v; set(1);',
+				RENDER_UPDATE,
+			],
+			[
+				'state a hook hands back to update after an await',
+				"const pair = useState(0); const [v] = usePair(pair); const click = async () => { await fetch('/x'); pair[1](v + 1); }; click;",
+				'OCTANE_STRONG_STALE_STATE_UPDATE',
+			],
+			[
+				'state a hook hands back through a hook of its own',
+				'const { own } = useNamed(useState(0)); const [v, set] = own; useEffect(() => { set(v + 1); });',
+				EFFECT_UPDATE,
+			],
 			['a prop it mutates', 'rename(props.item);', 'OCTANE_STRONG_RENDER_PROP_MUTATION'],
 			['a callback a hook uses as its effect', 'useMount(() => { setN(1); });', EFFECT_UPDATE],
 			['a callback a hook runs in its effect', 'useSync(() => setN(1));', EFFECT_UPDATE],

@@ -2696,7 +2696,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (value?.kind === 'snapshot') return passedSnapshot(value);
 				if (value?.kind === 'state-tuple') {
 					const setter = passedFunction(value.setter, node);
-					return { ...passedSnapshot(value.snapshot), kind: 'state-tuple', setter };
+					return { ...passedSnapshot(value.snapshot), kind: 'state-tuple', setter, tuple: value };
 				}
 				if (value?.kind === 'ref') return { kind: 'ref' };
 				if (value === HELPER_PROP_BINDING) return { kind: 'prop' };
@@ -4210,7 +4210,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	// Each call of a custom hook owns separate state. Keep the provenance, but
 	// never let two calls of one hook read as the same state in effect graphs.
 	// A value the hook received from its caller keeps the caller's identity.
-	// An imported hook receives no state, so all it returns is its own.
+	// An imported hook never sees that identity, so each state it returns is its own.
 	function derivedState(owner, state) {
 		const anchor = state.type === undefined ? state.call : state;
 		if (!owner.module && !(anchor?.start >= owner.fn.start && anchor.end <= owner.fn.end))
@@ -4247,6 +4247,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function deriveMember(owner, value) {
 		switch (value?.kind) {
 			case 'state-tuple': {
+				// A tuple this module received goes back to the module that passed it.
+				if (value.passed) return owner.module ? value.passed : value;
 				const state = derivedState(owner, value.snapshot.state);
 				if (state === value.snapshot.state) return value;
 				let tuple = derivedTuples.get(state);
@@ -7568,6 +7570,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					snapshot: passedSnapshot(argument),
 					setter: exportedParameter(argument.setter),
 					getter: STATE_GETTER_BINDING,
+					passed: argument.tuple,
 				};
 			case 'prop':
 				return HELPER_PROP_BINDING;
@@ -7860,6 +7863,7 @@ export function assertStrongMode(ast, source, filename, options) {
  *   updates?: any,
  *   run?: ReachedCall['run'],
  *   setter?: ExportedArgument,
+ *   tuple?: any,
  * } | null} ExportedArgument
  *
  * Where a call outside a checked render runs, or whether its effect `dropped`
