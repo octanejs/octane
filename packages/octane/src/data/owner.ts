@@ -1674,6 +1674,14 @@ export function createDataOwner(options: {
 		if (payload.kind === 'write') {
 			// Posting to a port can retire the grant, even before the transport starts.
 			const op = payload.operationId!;
+			// A replacement already settled this write. Answer the old request
+			// without sending it or inventing a second outcome for its peers.
+			if (settledWrites.delete(op))
+				return post(from, {
+					t: 'failed',
+					id,
+					error: new Error('octane/data: write already settled'),
+				});
 			// A restarted owner may receive a write before any read. Date it after the old reads.
 			const after = lastStart || tick();
 			const write: ToReplica = {
@@ -1689,7 +1697,7 @@ export function createDataOwner(options: {
 				if (serving !== grant) return;
 				tagRequest(owner, write, payload);
 			}
-			if (!settledWrites.delete(op)) others(from, write);
+			others(from, write);
 			if (serving !== grant) return;
 			const signal = new AbortController().signal;
 			if (process.env.NODE_ENV !== 'production') {
@@ -3240,6 +3248,7 @@ export function createReplica(
 
 	/** Notify before dispatch so subscribers can cancel work, even if one throws or the port replies again. */
 	function accept() {
+		if (writes.signal.aborted) writes = new AbortController();
 		if (process.env.NODE_ENV !== 'production' && grant)
 			connectionChanged(store, 'accepted', 'local');
 		decide(!!port);
@@ -3908,7 +3917,6 @@ export function createReplica(
 					if (process.env.NODE_ENV !== 'production' && !ending)
 						connectionChanged(store, 'accepted', 'remote', message.inspection?.clientId);
 					if (port !== next) return;
-					if (writes.signal.aborted) writes = new AbortController();
 					accepted = true;
 					accept();
 					if (reconnecting && port === next) {

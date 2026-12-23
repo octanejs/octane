@@ -7663,9 +7663,11 @@ describe('octane/data in a SharedWorker', () => {
 		'does not apply a delayed write again through the replacement port (%s)',
 		async (mode) => {
 			const server = createServer();
+			const dispatch = vi.fn();
 			const owner = createDataOwner({
 				transport: async (request, signal) => {
 					if (request.kind !== 'write') return server.transport(request, signal);
+					dispatch();
 					if (mode === 'early settlement') throw new Error('late failure');
 					return { ok: false, code: 'refused' };
 				},
@@ -7694,20 +7696,23 @@ describe('octane/data in a SharedWorker', () => {
 			const deliver = await sent.promise;
 			const next = createOwnerPort('ada', appPort(owner));
 			const outcome = Promise.withResolvers<void>();
-			next.addEventListener('message', ({ data }) => {
-				if ((typeof data === 'string' ? JSON.parse(data) : data).t === 'outcome') outcome.resolve();
+			const settled = mode === 'early settlement';
+			(settled ? old : next).addEventListener('message', ({ data }) => {
+				const { t } = typeof data === 'string' ? JSON.parse(data) : data;
+				if (t === (settled ? 'failed' : 'outcome')) outcome.resolve();
 			});
 			store.reconnect(Promise.resolve(next));
 			const error = await edit;
 			assert.instanceOf(error, DataUncertainError);
 			await list.refresh();
 			expect(done(rows)).toBe(true);
-			if (mode === 'early settlement') {
+			if (settled) {
 				store.settle(error.operationId, false);
 				await list.refresh();
 			}
 			deliver();
 			await outcome.promise;
+			expect(dispatch).toHaveBeenCalledTimes(settled ? 0 : 1);
 			await list.refresh();
 			expect(done(rows)).toBe(false);
 			store.settle(error.operationId, false);
@@ -10898,6 +10903,26 @@ describe('octane/data in a SharedWorker', () => {
 		const next = createReplica(sharedOwner('bea'), replicaOptions);
 		closers.push(() => void next.dispose());
 		expect(workers).toHaveLength(2);
+	});
+
+	it('allows new writes after a replacement worker fails to load and a local grant is verified', async () => {
+		const server = createServer();
+		const workers = dedicatedWorkers(unshared);
+		const local = createDataOwner({
+			transport: server.transport,
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		await local.activate('ada');
+		const first = replacementPort();
+		const store = createReplica(first.port, { contracts, fallbackOwner: () => local });
+		closers.push(() => void store.dispose());
+		first.send({ t: 'live' });
+		store.reconnect(Promise.resolve(sharedOwner('ada', '/replacement.js')!));
+		workers[0]!.fail();
+		await store.read(todos).refresh();
+		await store.write(setDone, { id: 'a', done: true });
+		expect(writeCount(server.log)).toBe(1);
 	});
 
 	it('replaces a dedicated data worker that stops answering, without sending a write twice', async () => {
