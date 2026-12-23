@@ -89,9 +89,17 @@ export function replicaFeed(store: DataStore, key: string): StoreFeed | undefine
 }
 
 /** @internal Resume every observed feed, including those still waiting for a first frame. */
-export function reconnectFeeds(store: DataStore): void {
+export function reconnectFeeds(store: DataStore, report: (error: unknown) => void): void {
 	const feeds = handles.get(store);
-	if (feeds) for (const feed of feeds.values()) feed.reconnect();
+	if (!feeds) return;
+	for (const feed of feeds.values()) {
+		try {
+			feed.reconnect();
+		} catch (error) {
+			// One throwing subscriber must not strand other feeds or requests.
+			report(error);
+		}
+	}
 }
 
 /**
@@ -420,7 +428,10 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		reconnect() {
 			if (!running || store.retired) return;
 			running.abort();
+			// A read can already have a value even if the old feed never opened.
+			refreshOnReconnect = true;
 			start();
+			set(CONNECTING);
 		},
 		get refreshOnReconnect() {
 			return refreshOnReconnect;

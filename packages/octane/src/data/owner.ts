@@ -2516,7 +2516,7 @@ export function createReplica(
 	let port: OwnerPort | null | undefined;
 	let opening: Promise<OwnerPort | null> | undefined;
 	let writes = new AbortController();
-	let waiting: Set<Offer | (() => void)> | undefined;
+	let waiting: Set<Offer | Extract<ToOwner, { t: 'settle' }> | (() => void)> | undefined;
 	// Acceptance can notify subscribers before the queue drains.
 	let admission: 'pending' | 'handoff' | undefined;
 	let paused = false;
@@ -3033,7 +3033,11 @@ export function createReplica(
 		() => writes.signal,
 	);
 	const inner = internals.get(store)!;
-	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
+	inner.onSettle((op, confirmed, value) => {
+		const message: ToOwner = { t: 'settle', op, confirmed, value };
+		if (waiting) waiting.add(structuredClone(message));
+		else send(message);
+	});
 
 	// Retiring signs the account out in every tab. Until the owner confirms it, ask again:
 	// a sign-out must not be lost to a busy or restarting owner.
@@ -3429,7 +3433,11 @@ export function createReplica(
 	const identity = contractIdentity(contracts);
 
 	/** Show another replica's write, once its input validates here. */
-	async function follow(message: Extract<ToReplica, { t: 'write' }>, madeSeq: number) {
+	async function follow(
+		message: Extract<ToReplica, { t: 'write' }>,
+		madeSeq: number,
+		source: OwnerPort,
+	) {
 		const { op, name, raw, after } = message;
 		const write = byName.get(name);
 		if (!write || store.retired) {
@@ -3448,9 +3456,11 @@ export function createReplica(
 			return;
 		}
 		followed.add(op);
-		const operation = inner.operationFor(op, write, input, raw, 'pending', madeSeq);
+		// The owner may have been lost while this peer's input was being validated.
+		const status = source === port ? 'pending' : 'uncertain';
+		const operation = inner.operationFor(op, write, input, raw, status, madeSeq);
 		if (after !== undefined) operation.after = after;
-		if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'pending', operation);
+		if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, status, operation);
 		inner.follow(operation);
 	}
 	/** Followed writes in order, so an outcome never overtakes its write. */
@@ -3947,7 +3957,7 @@ export function createReplica(
 				case 'write': {
 					// Dated now: this tab can confirm a removal while the input validates.
 					const madeSeq = inner.sequence();
-					inOrder(() => follow(message, madeSeq));
+					inOrder(() => follow(message, madeSeq, next));
 					break;
 				}
 				case 'outcome':
@@ -4044,8 +4054,10 @@ export function createReplica(
 		admission = 'pending';
 		waiting ??= new Set();
 		awaitPort(connection);
+		// Only unsent writes are bound to this signal. Sent ones are uncertain.
+		writes.abort(new UnsentError(new Error(LOST)));
 		// Restore subscriptions before retrying reads so a first scan cannot miss an edit.
-		if (active) reconnectFeeds(store);
+		if (active) reconnectFeeds(store, reportPendingError);
 		if (previous) {
 			closePending(previous);
 			abandon(
@@ -4054,8 +4066,6 @@ export function createReplica(
 				false,
 			);
 		}
-		// Only unsent writes are bound to this signal. Sent ones are uncertain.
-		writes.abort(new UnsentError(new Error(LOST)));
 	}
 
 	if (!direct || account !== undefined) {

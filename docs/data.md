@@ -711,13 +711,17 @@ dependency that shows every edit at once is not built in.
   admission retires the replica. A local owner cannot switch to a port.
   End the replica when the session ends, even if the next user signs in
   to the same account.
-- The replica keeps showing confirmed values. On admission it resumes
-  active feeds and retries unanswered reads. As with other invalidations,
+- The replica keeps showing confirmed values. Active feeds report
+  `connecting` until the next owner delivers a frame. On admission the replica
+  resumes those feeds and retries unanswered reads. A feed without a cursor
+  refreshes the reads it covers, even if the first owner never sent a frame.
+  As with other invalidations,
   a gap in a feed can interrupt an unobserved `prefetch()`. Subscribe to
   keep a read current or await `handle.refresh()` to wait for its replacement.
-  Writes sent without a reply
-  become uncertain. Writes not yet sent or started during replacement
-  reject as unsent. A page freeze still hides values until the owner
+  Writes sent without a reply become uncertain. Writes not yet sent or
+  started during replacement reject as unsent. If you call `settle()`
+  during replacement, the replica forwards the decision to peers after
+  admission. A page freeze still hides values until the owner
   confirms the account again on resume.
 - If Octane detects heartbeat loss on an app-supplied port, it calls
   `onOwnerLost()`. Call `reconnect` before returning to start replacement.

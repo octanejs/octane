@@ -3088,6 +3088,12 @@ export function createStore(
 		);
 	}
 
+	// A synchronous replacement can finish its receipt scan before an abandoned
+	// write's rejection or a peer's input validation reaches this store.
+	function missedReceipt(operation: Operation): void {
+		if (!writeScope?.().aborted && durable.has(operation.write)) settleByReceipt(operation);
+	}
+
 	/**
 	 * Show the durable writes a previous session left unsettled, then settle
 	 * each by its receipt. Nothing is sent again; a write whose receipt cannot be
@@ -3200,6 +3206,24 @@ export function createStore(
 		held.then(release, release);
 	}
 
+	// Only cancel before dispatch. Once the wait ends, the owner may have seen the write.
+	function whileWaiting<T>(
+		result: Promise<T>,
+		scope: AbortSignal,
+		waiting: Promise<unknown> = result,
+	): Promise<T> {
+		return new Promise((resolve, reject) => {
+			const cancel = () => reject(scope.reason);
+			const release = () => scope.removeEventListener('abort', cancel);
+			if (scope.aborted) cancel();
+			else {
+				scope.addEventListener('abort', cancel, { once: true });
+				waiting.then(release, release);
+			}
+			result.then(resolve, reject);
+		});
+	}
+
 	function send(
 		write: Write<any, any>,
 		input: unknown,
@@ -3270,7 +3294,10 @@ export function createStore(
 			: dispatch();
 		if (queueKey !== undefined) hold(operation, queueKey, sent);
 
-		return sent.then(
+		// Cancel the waiting edit, not its place in the queue: later edits must
+		// still wait for the create's server ID or refusal.
+		const result = previous && scope ? whileWaiting(sent, scope, previous) : sent;
+		return result.then(
 			async (reply) => {
 				const { ok } = reply;
 				if (process.env.NODE_ENV !== 'production')
@@ -3333,6 +3360,7 @@ export function createStore(
 					throw error;
 				}
 				operation.status = 'uncertain';
+				if (scope?.aborted) missedReceipt(operation);
 				throw new DataUncertainError(id, error);
 			},
 		);
@@ -3429,7 +3457,7 @@ export function createStore(
 			}
 			// A synchronous validator keeps the optimistic edit in the caller's task.
 			return parsed instanceof Promise
-				? parsed.then(
+				? (scope ? whileWaiting(parsed, scope) : parsed).then(
 						(value) => {
 							assertLive();
 							return send(write, value, input, scope);
@@ -3437,7 +3465,7 @@ export function createStore(
 						// Tools can attach or detach while validation is pending.
 						process.env.NODE_ENV !== 'production'
 							? (error) => {
-									if (!retired)
+									if (!retired && !scope?.aborted)
 										inspection(store)?.emit({
 											type: 'validation',
 											kind: 'write',
@@ -3742,6 +3770,7 @@ export function createStore(
 		wireEntry,
 		follow(operation) {
 			operations.push(operation);
+			if (operation.status === 'uncertain') missedReceipt(operation);
 			const { effect } = operation.write;
 			// Edits here to another tab's new record wait for its outcome, as they would there.
 			if (effect?.kind === 'create')
