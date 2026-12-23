@@ -208,6 +208,22 @@ Neither renderer's `use` accepts a read handle.
   sending it again; without one, the write had no effect.
 - `dehydrate()` returns text safe inside `<script type="application/json">`.
   Call it on a server store after the render completes, then retire the store.
+- `dehydrateReads([store.read(contract, input), ...])` sends only the
+  confirmed, unexpired reads selected by those handles. A view includes its
+  fetched window and bounds. Chunks omit form state and feed positions.
+- Before starting a request, call `const accept = store.seedReceiver(handles)`
+  on the receiving store. Call `accept(chunk, seedAge?)` for each delivery.
+  The first compatible chunk fills each empty read. A load or invalidation
+  during the request takes precedence. A read already stale stays stale.
+  Authorize every request and check that the store still belongs to the
+  current session on each delivery.
+- Chunks stay in the receiving store's memory. They do not overwrite saved
+  reads or go to other tabs. After eviction, the store skips the saved copy
+  until a live result or `publish()` replaces the chunk. A new store can
+  restore the original saved copy. Each store can protect 512 distinct
+  persisted read and input pairs at once. At that limit, it skips new
+  persisted pairs in chunks. Use `prefetch` or a fetching subscription
+  to load skipped reads.
 
 ## Observing store and owner decisions
 
