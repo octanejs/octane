@@ -1,5 +1,29 @@
 # @octanejs/rsbuild-plugin
 
+## 0.4.0
+
+### Minor Changes
+
+- e940942: Add `compiler.strongImports`, which checks imported functions that a Strong
+  component or hook calls during render. A call that reaches a clock, randomness,
+  or a browser global in application source is reported at the call, with the line
+  it reaches. Packages stay trusted. It is off by default and does not change compiled
+  output.
+
+### Patch Changes
+
+- Updated dependencies [7e8111c]
+- Updated dependencies [2a07c1f]
+- Updated dependencies [aa8f075]
+- Updated dependencies [e8ee682]
+- Updated dependencies [e940942]
+- Updated dependencies [b145de1]
+- Updated dependencies [892e42a]
+- Updated dependencies [892e42a]
+  - octane@0.45.0
+  - @octanejs/app-core@0.5.0
+  - @octanejs/rspack-plugin@0.7.0
+
 ## 0.3.12
 
 ### Patch Changes

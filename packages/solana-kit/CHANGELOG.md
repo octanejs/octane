@@ -1,5 +1,20 @@
 # @octanejs/solana-kit
 
+## 0.0.68
+
+### Patch Changes
+
+- Updated dependencies [7e8111c]
+- Updated dependencies [2a07c1f]
+- Updated dependencies [aa8f075]
+- Updated dependencies [e8ee682]
+- Updated dependencies [e940942]
+- Updated dependencies [b145de1]
+- Updated dependencies [892e42a]
+- Updated dependencies [892e42a]
+  - octane@0.45.0
+  - @octanejs/tanstack-query@0.1.97
+
 ## 0.0.67
 
 ### Patch Changes
