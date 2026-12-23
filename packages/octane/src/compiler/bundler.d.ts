@@ -58,8 +58,9 @@ export interface OctaneCompilerOptions extends Pick<
 	/**
 	 * Check imported functions that Strong modules call or pass as callbacks during
 	 * render, reporting the clocks, randomness, and browser globals they reach, and
-	 * check what imported custom hooks return. Follows application source; packages
-	 * stay trusted.
+	 * check what imported custom hooks return, the functions, state, and props passed
+	 * to imports, and the resources effects acquire through them. Follows application
+	 * source; packages stay trusted.
 	 * @default false
 	 */
 	strongImports?: boolean;
@@ -260,8 +261,8 @@ export interface OctaneCompiler {
 		resolveImport?: OctaneResolveImport | undefined,
 	): import('./index.js').BuiltinHookImport[];
 	/**
-	 * What the module's render calls reach in the modules it imports from, for
-	 * the `importedCall` compile option, or `null` without `strongImports` or
+	 * What the module's calls reach in the modules it imports from, for the
+	 * `importedCall` compile option, or `null` without `strongImports` or
 	 * outside application source.
 	 */
 	importedCallCheck(
