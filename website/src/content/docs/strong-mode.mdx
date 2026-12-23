@@ -297,19 +297,44 @@ export default {
 };
 ```
 
-A direct call that runs during render is then followed into the module it comes from, and
-through that module's own imports. If it reaches a clock, randomness, or a browser global,
+A call that runs during render is then followed into the module it comes from, and
+through that module's own imports. So is an imported function passed as a callback that
+render runs, such as `items.map(relativeTime)`, a `useMemo` factory, or a state updater. If it reaches a clock, randomness, or a browser global,
 the build and `octane analyze` report it at the call and name the line it reaches:
 
 ```txt
 [OCTANE_STRONG_RENDER_IMPURE_CALL] … `relativeTime()` from "./format" reaches `Date.now` at src/format.ts:4.
 ```
 
+What an imported custom hook returns is checked as if the hook were in the same module. Its
+setters, state getters, transition starts, Effect Events, and functions keep their rules, so
+calling a returned `toggle()` during render or in effect setup is reported when it updates state:
+
+```txt
+[OCTANE_STRONG_RENDER_STATE_UPDATE] … `toggle()` from "./use-toggle" reaches `setOn` at src/use-toggle.ts:5.
+```
+
+Functions you pass to an imported helper or hook are followed too. If the helper runs one during
+render, or the hook runs it in an effect, Strong checks it there and reports the problem in your
+function. A state value or prop you pass is reported if the helper mutates it.
+
+An effect that calls an imported helper is checked as well, including for a resource it leaves
+acquired. If the helper returns something, such as a cleanup, and the effect uses it, Strong
+trusts it:
+
+```tsx
+useEffect(() => {
+	subscribe(onMessage); // reported: the returned cleanup is dropped
+});
+useEffect(() => subscribe(onMessage)); // fine
+```
+
 The check follows your application's source, whether or not it is Strong. Aliased imports such
 as `@/format` resolve as your Vite, Rspack, or Rsbuild build resolves them. `octane analyze` runs
 without a bundler, so it reads aliases from `paths` in `tsconfig.json`. Packages, whose code
-your application cannot fix, and imported functions passed as callbacks are trusted. Module state writes, effects, and values an imported custom
-hook returns are not checked across modules.
+your application cannot fix, are trusted. Constructors, module state writes, the effects an
+imported hook runs with its own functions, refs an imported helper reads or writes during render,
+state updates after an `await` in an imported helper, and imported functions passed to another imported function are not checked across modules.
 
 <h2 id="migration-recipes">Migration recipes</h2>
 

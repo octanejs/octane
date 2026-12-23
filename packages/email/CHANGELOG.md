@@ -1,5 +1,22 @@
 # @octanejs/email
 
+## 0.0.48
+
+### Patch Changes
+
+- 5595b0c: Render code blocks, headings, rules, tables, and blockquotes inside tight Markdown
+  list items instead of throwing. The text of a tight item with a nested list is no
+  longer wrapped in `<p>`.
+- Updated dependencies [7e8111c]
+- Updated dependencies [2a07c1f]
+- Updated dependencies [aa8f075]
+- Updated dependencies [e8ee682]
+- Updated dependencies [e940942]
+- Updated dependencies [b145de1]
+- Updated dependencies [892e42a]
+- Updated dependencies [892e42a]
+  - octane@0.45.0
+
 ## 0.0.47
 
 ### Patch Changes

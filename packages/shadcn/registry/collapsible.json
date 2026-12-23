@@ -12,6 +12,6 @@
     }
   ],
   "dependencies": [
-    "@octanejs/base-ui@0.3.9"
+    "@octanejs/base-ui@0.3.10"
   ]
 }

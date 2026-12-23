@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/content-loader",
-  "version": "0.0.51",
+  "version": "0.0.52",
   "description": "Octane binding for react-content-loader 7.1.2 (web). Native/React Native is an explicit gap.",
   "license": "MIT",
   "type": "module",
@@ -37,7 +37,7 @@
     "typecheck": "octane-tsc -p tsconfig.json"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.44.0"
+    "octane": "workspace:^0.45.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",

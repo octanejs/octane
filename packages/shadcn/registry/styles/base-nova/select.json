@@ -12,8 +12,8 @@
     }
   ],
   "dependencies": [
-    "@octanejs/base-ui@0.3.9",
-    "@octanejs/lucide@0.1.90",
+    "@octanejs/base-ui@0.3.10",
+    "@octanejs/lucide@0.1.91",
     "cn"
   ]
 }
