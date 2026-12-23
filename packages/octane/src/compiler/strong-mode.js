@@ -1884,6 +1884,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	let exportedEffects = false;
 	/** Calls whose result nothing uses. */
 	const droppedCalls = new WeakSet();
+	/** Where a declaration's initializer resolves its names. */
+	const initialScopes = new WeakMap();
 
 	/** `reached` is the finding in another module that an imported call leads to. */
 	function report(code, node, message, suggestions = [], severity = 'error', reached = null) {
@@ -2731,7 +2733,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					if (found.length === 0) continue;
 					const effect = { callback, ref: false, dropsReturn: caller.dropped };
 					const leaks = found.some(({ code }) => code === STRONG_EFFECT_RESOURCE_LEAK);
-					runSetup(effect, origin, phase, parameters, leaks);
+					const record = runSetup(effect, origin, phase, parameters, leaks);
+					if (!leaks) finishImportedSetups(record);
 				}
 			}
 		});
@@ -2828,14 +2831,18 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	 * but the one such a call returns may release them where this module cannot see.
 	 */
 	function finishEffect(record) {
-		const { callback, setups, returned = [] } = record;
+		const { callback } = record;
 		effectPolicy.finishEffect(
 			record,
 			callback?.kind === 'callback' && callback.node.async === true,
 		);
+		finishImportedSetups(record);
+	}
+
+	function finishImportedSetups({ setups, returned = [], dropsReturn }) {
 		for (const { node, callee, target, args } of setups ?? []) {
 			if (returned.some((value) => value !== node)) continue;
-			const dropped = returned.length > 0 ? record.dropsReturn === true : droppedCalls.has(node);
+			const dropped = returned.length > 0 ? dropsReturn === true : droppedCalls.has(node);
 			const cleans = returned.length > 0 && !dropped;
 			reportReached(callee, target.check(args, { dropped, cleans }), target.request);
 		}
@@ -3826,6 +3833,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				declarationKind === 'const' || !isReassigned(identifier) ? value : OTHER_BINDING,
 			);
 		}
+		if (options.importedCall && initial) initialScopes.set(initial, scope);
 		const ambient = ambientReference(initial, scope);
 		if (ambient !== null) {
 			bindAmbientPattern(declaration.id, ambient, scope, bind);
@@ -3909,6 +3917,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					value?.kind === 'callback-choice' ||
 					value?.kind === 'effect-event' ||
 					value?.kind === 'imported-callback' ||
+					value?.request !== undefined ||
 					value?.kind === 'comparator-options' ||
 					value?.kind === 'linked-key' ||
 					value?.kind === 'constant' ||
@@ -5604,8 +5613,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		currentEffect = null;
 		try {
 			for (const cleanup of cleanups) visitCallable(cleanup, value, 'cleanup');
-			if (options.importedCall)
-				checkImportedCallback(call, scope, [], { phase: 'cleanup', caller: callerState() });
+			if (options.importedCall) {
+				const context = { phase: 'cleanup', caller: callerState() };
+				checkImportedCallback(call, initialScopes.get(unwrap(call)) ?? scope, [], context);
+			}
 		} finally {
 			currentEffect = effect;
 		}
@@ -5715,8 +5726,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		} else if (value?.kind === 'getter') {
 			if (phase === 'render' && currentFunctionChecksRenderReads) reportStateGetterCall(origin);
 		} else if (value?.kind === 'imported-callback') {
-			const setup =
-				currentEffect?.callback === value && !currentEffect.snapshot && !currentEffect.ref;
+			const setup = currentEffect?.callback === value && !currentEffect.snapshot;
 			const found = value.module.run(
 				value.callback,
 				phase,
@@ -7591,7 +7601,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		if (ref === null || currentEffect !== null)
 			return visitCallable(callback, origin, phase, parameters);
 		// What a call inside the effect returns is a cleanup only if the effect returns it.
-		runSetup({ callback, ref, dropsReturn: !setup }, origin, phase, parameters, setup);
+		runSetup({ callback, ref, dropsReturn: !setup }, origin, phase, parameters, setup && !ref);
 	}
 
 	/** Visits `callback` in an effect of another module, which `finish` completes. */

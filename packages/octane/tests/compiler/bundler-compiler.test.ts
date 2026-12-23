@@ -1849,6 +1849,7 @@ export const same = (fn: Fn) => fn;
 export const reset = (pair: any) => pair[1](0);
 export const settle = () => () => { flushSync(() => {}); };
 export function usePick(on: boolean) { return on ? () => { window.addEventListener('x', noop); } : () => { window.addEventListener('y', noop); }; }
+export function useAttach() { return { attach: () => () => { flushSync(() => {}); }, quiet: () => () => {} }; }
 export const peekPair = (pair: any) => pair[2]();
 export const mark = (seen: any) => { seen.add(1); };
 export const roll = (pair: any) => { pair[1](() => Math.random()); };
@@ -1972,6 +1973,42 @@ export const load = async (fn: Fn) => { await fetch('/x'); fn(); };
 				'a leak in a callback a hook runs beside another setup call',
 				"useEffect(() => { useSync(() => { window.addEventListener('x', () => {}); }); listen(); });",
 				LEAK,
+			],
+			[
+				'flushSync in a cleanup behind two consts',
+				'const first = commit; useEffect(() => { const off = first; return off; });',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in a conditional cleanup in a const',
+				'useEffect(() => { const off = props.at > 1 ? commit : undefined; return off; });',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in a cleanup whose name an inner block reuses',
+				'useEffect(() => { const off = props.at > 1 ? commit : undefined; { const commit = () => {}; commit(); return off; } });',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'a cleanup whose name an outer block reuses',
+				'useEffect(() => { const commit = () => {}; const off = props.at > 1 ? commit : undefined; return off; });',
+				null,
+			],
+			['a clock behind a const', 'const read = since; String(read(1));', IMPURE],
+			[
+				'flushSync in a helper cleanup a hook returns',
+				'useReturned(() => settle());',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in the cleanup of a ref a hook returned',
+				'const { attach } = useAttach(); const view = <p ref={attach} />; view;',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'a cleanup of a ref a hook returned',
+				'const { quiet } = useAttach(); const view = <p ref={quiet} />; view;',
+				null,
 			],
 			['a plain function as the cleanup', 'useEffect(() => unlisten);', null],
 			[
