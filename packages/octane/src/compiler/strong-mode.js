@@ -5405,19 +5405,19 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				return { functions: [] };
 		}
 		const callback = callableValue(value, scope);
-		if (callback?.kind === 'imported-callback') return { functions: null };
 		if (callback === null) {
 			return { functions: staticExpressionValue(value, scope) === UNKNOWN_VALUE ? null : [] };
 		}
+		const functions = cleanupFunctions(callback, []);
+		const imported = cleanupFunctions(callback, [], 'imported-callback');
 		return {
 			value,
-			functions: cleanupFunctions(callback, []),
+			// Only its own module can tell what an imported cleanup releases.
+			functions: functions.length === 0 && imported.length > 0 ? null : functions,
+			imported,
 			nullable:
 				callback.kind === 'callback-choice' && callback.complete && callback.value !== TRUTHY_VALUE,
-			opaque:
-				callback.kind === 'callback-choice' &&
-				(!callback.complete ||
-					callback.values.some((choice) => choice.kind === 'imported-callback')),
+			opaque: imported.length > 0 || (callback.kind === 'callback-choice' && !callback.complete),
 		};
 	}
 
@@ -5425,27 +5425,30 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		// Async callbacks return a Promise, even when their resolved value is a function.
 		if (currentFunctionIsAsync) return;
 		const describe = (live, known) => describeCleanup(argument, scope, live, known);
-		const { functions, value } = effectPolicy.cleanup(currentEffect, describe, argument);
-		const returned = callableValue(argument, scope);
-		const cleanups = returned?.kind === 'imported-callback' ? [returned] : functions;
-		if (!cleanups?.length) return;
+		const {
+			functions,
+			imported = [],
+			value,
+		} = effectPolicy.cleanup(currentEffect, describe, argument);
+		const cleanups = [...(functions ?? []), ...imported];
+		if (cleanups.length === 0) return;
 		// Cleanup is a lifecycle callback of the commit, so flushSync is checked
 		// there. Its state updates stay valid, as in an event handler, so it gets
 		// its own phase rather than setup's.
 		const effect = currentEffect;
 		currentEffect = null;
 		try {
-			for (const cleanup of cleanups) visitCallable(cleanup, value ?? unwrap(argument), 'cleanup');
+			for (const cleanup of cleanups) visitCallable(cleanup, value, 'cleanup');
 		} finally {
 			currentEffect = effect;
 		}
 	}
 
-	function cleanupFunctions(value, functions) {
-		if (value?.kind === 'callback') functions.push(value);
+	function cleanupFunctions(value, functions, kind = 'callback') {
+		if (value?.kind === kind) functions.push(value);
 		else if (value?.kind === 'callback-choice') {
-			for (const callback of value.values) cleanupFunctions(callback, functions);
-		} else if (value?.kind === 'effect-event') cleanupFunctions(value.callback, functions);
+			for (const callback of value.values) cleanupFunctions(callback, functions, kind);
+		} else if (value?.kind === 'effect-event') cleanupFunctions(value.callback, functions, kind);
 		return functions;
 	}
 
@@ -7357,8 +7360,26 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			exportedArguments(args).map((argument, index) => {
 				const value = args[index];
 				// Only the importer knows the state itself.
-				if (value?.kind === 'snapshot') return { kind: 'snapshot', array: value.array };
-				return value === HELPER_PROP_BINDING ? value : exportedParameter(argument);
+				switch (value?.kind) {
+					case 'snapshot':
+						return { kind: 'snapshot', array: value.array };
+					case 'setter':
+						return { kind: 'setter', signal: value.signal };
+					case 'state-tuple':
+						return {
+							kind: 'state-tuple',
+							snapshot: { kind: 'snapshot', array: value.snapshot.array },
+							setter: { kind: 'setter' },
+							getter: value.getter,
+						};
+					case 'ref':
+						return { kind: 'ref' };
+					case 'getter':
+					case 'prop-ref':
+						return value;
+					default:
+						return exportedParameter(argument);
+				}
 			});
 		return exportedFindingsOf(RETURNED_CODES, () => {
 			({

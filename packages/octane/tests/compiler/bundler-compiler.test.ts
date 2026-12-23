@@ -1312,7 +1312,7 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 			}
 		};
 		const view = (setup: string, output = 'String(value)') =>
-			`export function App(props: { at: number }) @{\n  ${setup}\n  <div>{${output} as string}</div>\n}\n`;
+			`export function App(props: { at: number; item: { name: string } }) @{\n  ${setup}\n  <div>{${output} as string}</div>\n}\n`;
 
 		it.each([
 			['a clock', 'export function read() { return Date.now(); }', 'read()', IMPURE],
@@ -1563,10 +1563,14 @@ export function useToggle(start = false) {
   const maybe = (update: boolean) => { if (update) setOn(true); };
   const add = (list: number[]) => { list.push(1); };
   const commit = () => { flushSync(() => {}); };
+  const give = (fn: any) => fn(1);
+  const givePair = (pair: any) => pair[1](1);
+  const look = (target: { current: unknown }) => target.current;
+  const name = (item: { name: string }) => { item.name = 'x'; };
   const peek = () => box.current;
   const poke = () => { box.current = 1; };
   const tick = () => { count = 1; };
-  return { on, setOn, getOn, begin, toggle, open, event, read, later, measure, maybe, add, commit, peek, poke, tick };
+  return { on, setOn, getOn, begin, toggle, open, event, read, later, measure, maybe, add, commit, give, givePair, look, name, peek, poke, tick };
 }
 export function usePair() { return useState(0); }
 export function useItems() { return useState<number[]>([]); }
@@ -1651,6 +1655,46 @@ export function useChoice(first: boolean) {
 				'flushSync as cleanup',
 				'const { commit } = useToggle(); useEffect(() => commit);',
 				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync as conditional cleanup',
+				'const { commit } = useToggle(); useEffect(() => (props.at > 1 ? commit : undefined));',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync as cleanup behind a condition',
+				'const { commit } = useToggle(); useEffect(() => { return props.at > 1 && commit; });',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'a setter it calls',
+				'const { give } = useToggle(); const [n, set] = usePair(); n; give(set);',
+				RENDER_UPDATE,
+			],
+			[
+				'a setter it calls in an effect',
+				'const { give } = useToggle(); const [n, set] = usePair(); n; useEffect(() => { give(set); });',
+				EFFECT_UPDATE,
+			],
+			[
+				'a setter it calls in an event',
+				'const { give } = useToggle(); const [n, set] = usePair(); n; const click = () => give(set); click;',
+				null,
+			],
+			[
+				'a state tuple it updates',
+				'const { givePair } = useToggle(); const pair = usePair(); givePair(pair);',
+				RENDER_UPDATE,
+			],
+			[
+				'a ref it reads',
+				'const { look } = useToggle(); const own = useRef(0); look(own);',
+				'OCTANE_STRONG_RENDER_REF_READ',
+			],
+			[
+				'a prop it mutates',
+				'const { name } = useToggle(); name(props.item);',
+				'OCTANE_STRONG_RENDER_PROP_MUTATION',
 			],
 			[
 				'flushSync in an event',
@@ -1755,7 +1799,7 @@ export function useChoice(first: boolean) {
 				);
 				const imported = failure(
 					root,
-					`import { useEffect, useState } from 'octane';\nimport { derived$ } from 'octane/signals';\nimport { useChoice, useItems, useOpen, usePair, useToggle } from './hooks';\n${body}`,
+					`import { useEffect, useRef, useState } from 'octane';\nimport { derived$ } from 'octane/signals';\nimport { useChoice, useItems, useOpen, usePair, useToggle } from './hooks';\n${body}`,
 				);
 				expect(same?.code ?? null).toBe(code);
 				expect(imported?.code ?? null).toBe(code);
