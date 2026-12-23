@@ -2570,6 +2570,8 @@ export function setHostProps(
 	let needsCheckedInitialization = DESCRIPTOR_HOSTS_USED
 		? descriptor && prev === undefined && input !== null
 		: false;
+	let selectValue: unknown;
+	let selectDefault: unknown;
 	let inputWrites: unknown[] | null = null;
 	if (process.env.NODE_ENV !== 'production' && value != null) {
 		devValidateAriaProps(el, Object(value) as Record<string, unknown>);
@@ -2749,8 +2751,19 @@ export function setHostProps(
 		// React only honors autoFocus from the final props of the element's mount.
 		// An absent initial spread must not turn a later update into a mount.
 		if (prev !== undefined && k === 'autoFocus' && !isHtmlCustomElement(el)) continue;
-		setAttribute(el, k, v);
+		if (
+			FORM_CONTROL_ATTR &&
+			(k === 'value' || k === 'defaultValue') &&
+			v != null &&
+			el.localName === 'select'
+		) {
+			if (k === 'value') selectValue = v;
+			else selectDefault = v;
+		} else setAttribute(el, k, v);
 	}
+	// Both select writers need the final multiple mode.
+	if (FORM_CONTROL_ATTR && selectValue != null) setAttribute(el, 'value', selectValue);
+	if (FORM_CONTROL_ATTR && selectDefault != null) setAttribute(el, 'defaultValue', selectDefault);
 	if (inputWrites !== null && (flags & COLLECT_INPUT_PROPS) === 0)
 		ORDERED_INPUT_PROPS!.write(input!, inputWrites, undefined, setAttribute);
 	if (DESCRIPTOR_HOSTS_USED && needsCheckedInitialization) markInputCheckedness(input!);

@@ -28,6 +28,55 @@ const initialProps = () => ({
 afterEach(() => vi.restoreAllMocks());
 
 describe('form control sources and option projection', () => {
+	describe.each(['createElement', 'hostComponent'])('%s select', (path) => {
+		const Select: ComponentBody<Record<string, unknown>> = (props, scope) => {
+			const children = options.map(({ id }) => createElement('option', { key: id, value: id }, id));
+			if (path === 'createElement') return createElement('select', props, children);
+			hostComponent(scope, 0, 'select', props, children);
+		};
+
+		it('projects value in the final multiple mode on mount and update', () => {
+			const multi = { value: ['b', 'c'], multiple: true, onChange: noop };
+			const view = mount(Select, multi);
+			try {
+				const select = view.find('select') as HTMLSelectElement;
+				expect(selected(select)).toEqual(['b', 'c']);
+				view.update(Select, { value: 'a', multiple: false, onChange: noop });
+				expect(selected(select)).toEqual(['a']);
+				view.update(Select, multi);
+				expect(selected(select)).toEqual(['b', 'c']);
+			} finally {
+				view.unmount();
+			}
+		});
+
+		it('preserves user edits when defaultValue precedes multiple', () => {
+			const view = mount(Select, { defaultValue: ['b', 'c'], multiple: true });
+			try {
+				const select = view.find('select') as HTMLSelectElement;
+				expect(selected(select)).toEqual(['b', 'c']);
+				select.options[0].selected = true;
+				select.options[1].selected = false;
+				view.update(Select, { defaultValue: ['b', 'c'], multiple: true });
+				expect(selected(select)).toEqual(['a', 'c']);
+			} finally {
+				view.unmount();
+			}
+		});
+
+		it('applies defaultValue as soon as the selection mode changes', () => {
+			const view = mount(Select, { defaultValue: 'a', multiple: false });
+			try {
+				const select = view.find('select') as HTMLSelectElement;
+				expect(selected(select)).toEqual(['a']);
+				view.update(Select, { defaultValue: ['b', 'c'], multiple: true });
+				expect(selected(select)).toEqual(['b', 'c']);
+			} finally {
+				view.unmount();
+			}
+		});
+	});
+
 	it.each(['input', 'textarea', 'select'] as const)(
 		'keeps own-enumerable source precedence for the %s helper',
 		(tag) => {
