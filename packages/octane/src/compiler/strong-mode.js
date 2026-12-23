@@ -1,3 +1,4 @@
+import { builders as b } from '@tsrx/core';
 import {
 	analyzeStrongHookBindings,
 	analyzeStrongHookPolicies,
@@ -7259,7 +7260,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					return specifier.local;
 			}
 		}
-		return { type: 'Identifier', name };
+		return b.id(name);
 	}
 
 	let initialValueImports;
