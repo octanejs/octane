@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as volar from 'octane/compiler/volar';
 import * as stylex from '../../../stylex/src/compiler.js';
 
@@ -134,12 +134,25 @@ describe('Strong imports in an editor', () => {
 			'an extended config before one without paths',
 			{ extends: ['./config/base', './config/strict'] },
 		],
+		['a config beside a module of the same name', { extends: './config/base' }],
+		['a package that also has an entry module', { extends: 'shared-config' }],
+		[
+			'a base two extended configs share',
+			{ extends: ['./config/app.json', './config/other.json', './config/lib.json'] },
+		],
 	])('resolves an alias from %s', (_label, tsconfig) => {
 		const { codes } = project({
 			'octane.config.ts': CONFIG,
 			'tsconfig.json': JSON.stringify(tsconfig),
 			'config/strict.json': JSON.stringify({ compilerOptions: { strict: true } }),
 			'config/other.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['../no/*'] } } }),
+			'config/base.js': 'module.exports = {};\n',
+			'config/app.json': JSON.stringify({ extends: './base' }),
+			'config/lib.json': JSON.stringify({ extends: './base' }),
+			'node_modules/shared-config/index.js': 'module.exports = {};\n',
+			'node_modules/shared-config/tsconfig.json': JSON.stringify({
+				compilerOptions: { paths: { '@/*': ['../../src/*'] } },
+			}),
 			'config/base.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['../src/*'] } } }),
 		});
 		expect(codes(APP.replace('./format', '@/format'))).toEqual([IMPURE]);
@@ -186,6 +199,18 @@ describe('Strong imports in an editor', () => {
 		const { write, codes } = project({ 'octane.config.ts': CONFIG });
 		write('package.json', '{ "name": ');
 		expect(codes(`"use strong";\n${LOCAL}`)).toEqual([IMPURE]);
+	});
+
+	it('compiles without the project where there is no Node, as in a browser', async () => {
+		const { root } = project({ 'octane.config.ts': CONFIG });
+		const file = join(root, 'src/App.tsrx');
+		vi.resetModules();
+		const fresh = await import('octane/compiler/volar');
+		onTestFinished(() => void vi.unstubAllGlobals());
+		vi.stubGlobal('process', { env: {} });
+		expect(fresh.compile_to_volar_mappings(APP, file).errors).toEqual([]);
+		vi.stubGlobal('process', undefined);
+		expect(fresh.compile_to_volar_mappings(APP, file).errors).toEqual([]);
 	});
 
 	it('leaves compileToVolarMappings, which build tools call, to its options', () => {

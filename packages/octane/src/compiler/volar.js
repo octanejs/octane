@@ -1165,11 +1165,12 @@ let bundler;
  * @returns {import('./index.js').VolarCompileResult}
  */
 export function compile_to_volar_mappings(source, filename, options) {
-	// Loaded when called: this module also runs in browsers, without Node.
-	bundler ??= process.getBuiltinModule('node:module').createRequire(import.meta.url)(
+	// Loaded when called: this module also runs in browsers, which have no Node
+	// and no project to read.
+	bundler ??= globalThis.process?.getBuiltinModule?.('node:module').createRequire(import.meta.url)(
 		'./bundler.js',
 	);
-	const project = bundler.editorCompileOptions(source, filename);
+	const project = bundler?.editorCompileOptions(source, filename);
 	return compileToVolarMappings(source, filename, { ...project, ...options });
 }
 

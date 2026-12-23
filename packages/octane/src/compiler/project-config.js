@@ -61,16 +61,16 @@ export function readCompilerSettings(file) {
 }
 
 /** A tsconfig's `paths` and what their targets are relative to, `extends` included. */
-function readPaths(file, seen = new Set()) {
+function readPaths(file, children = []) {
 	const found = {};
-	if (seen.has(file)) return found;
-	seen.add(file);
+	if (children.includes(file)) return found;
 	const config = defaultExport(file, 'export default ');
 	const require = createRequire(file);
 	for (const parent of [config?.extends ?? []].flat()) {
-		for (const request of [parent, `${parent}/tsconfig.json`]) {
+		// Before the name itself, which may also be a module Node would run.
+		for (const request of [`${parent}.json`, `${parent}/tsconfig.json`, parent]) {
 			try {
-				Object.assign(found, readPaths(require.resolve(request), seen));
+				Object.assign(found, readPaths(require.resolve(request), [...children, file]));
 				break;
 			} catch {
 				// TypeScript reports a config it cannot find.
