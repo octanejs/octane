@@ -60,22 +60,37 @@ export function readCompilerSettings(file) {
 	return defaultExport(file)?.compiler ?? {};
 }
 
+/** The config that `extends: name` in `file` names, or `undefined`. */
+function extendedConfig(file, name) {
+	const { resolve } = createRequire(file);
+	const find = (request) => {
+		try {
+			const found = resolve(request);
+			// Node also finds modules, which TypeScript does not look for here.
+			return found.endsWith('.json') ? found : undefined;
+		} catch {
+			// TypeScript reports a config it cannot find.
+			return undefined;
+		}
+	};
+	const manifest = find(`${name}/package.json`);
+	const field = manifest && defaultExport(manifest, 'export default ')?.tsconfig;
+	return (
+		find(name) ??
+		find(`${name}.json`) ??
+		(field && find(`${name}/${field}`)) ??
+		find(`${name}/tsconfig.json`)
+	);
+}
+
 /** A tsconfig's `paths` and what their targets are relative to, `extends` included. */
 function readPaths(file, children = []) {
 	const found = {};
 	if (children.includes(file)) return found;
 	const config = defaultExport(file, 'export default ');
-	const require = createRequire(file);
-	for (const parent of [config?.extends ?? []].flat()) {
-		// Before the name itself, which may also be a module Node would run.
-		for (const request of [`${parent}.json`, `${parent}/tsconfig.json`, parent]) {
-			try {
-				Object.assign(found, readPaths(require.resolve(request), [...children, file]));
-				break;
-			} catch {
-				// TypeScript reports a config it cannot find.
-			}
-		}
+	for (const name of [config?.extends ?? []].flat()) {
+		const parent = extendedConfig(file, name);
+		if (parent) Object.assign(found, readPaths(parent, [...children, file]));
 	}
 	const { paths, baseUrl } = config?.compilerOptions ?? {};
 	if (paths) Object.assign(found, { paths, directory: path.dirname(file) });
