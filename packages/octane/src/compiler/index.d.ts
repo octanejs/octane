@@ -106,6 +106,16 @@ export interface BuiltinHookImport {
 }
 
 /**
+ * What a render call to `imported` from `request` reaches in the module that
+ * defines it. `args` is what the call proves about each argument, or `null` for a spread.
+ */
+export type ImportedCallCheck = (
+	request: string,
+	imported: string,
+	args: ({ value: number; primitive: unknown } | null)[] | null,
+) => { code: string; message: string; source: string; location: string }[];
+
+/**
  * The values a compiler memo export renders from its props, each a member path
  * joined with dots: `content` is a prop, `config.icon` a member of one, and `''`
  * the props object itself, so every prop.
@@ -122,6 +132,8 @@ export interface CompileOptions {
 	strong?: boolean;
 	/** Strong diagnostics check a call through one of these as a call to its built-in. Output does not change. */
 	builtinHookImports?: readonly BuiltinHookImport[];
+	/** Strong diagnostics report what this finds a render call to an import reaches. Output does not change. */
+	importedCall?: ImportedCallCheck;
 	profile?: boolean;
 	profileFilename?: string;
 	/** Include out-of-band source-origin inspection data. */

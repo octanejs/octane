@@ -345,6 +345,7 @@ export function createModuleChecker({
 }) {
 	/** @type {Map<string, import('./strong-coverage.js').StrongStatus>} */
 	const statuses = new Map();
+	const hookImports = policy?.builtinHookImports ?? builtinHookImports;
 
 	/**
 	 * One parse per module answers both the compile options and coverage.
@@ -399,7 +400,11 @@ export function createModuleChecker({
 			}
 			const options =
 				strong || preview
-					? { strong: true, builtinHookImports: builtinHookImports?.(source, absolute) ?? [] }
+					? {
+							strong: true,
+							builtinHookImports: hookImports?.(source, absolute) ?? [],
+							importedCall: policy?.importedCallCheck?.(absolute) ?? undefined,
+						}
 					: {};
 			/** @type {Finding[]} */
 			const found = [];

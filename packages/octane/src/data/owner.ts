@@ -60,7 +60,7 @@ import {
 } from './contracts.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import { browserFence, type FenceRecord, type FenceStorage } from './fence.js';
-import { frameOrders, replicaFeed } from './feeds.js';
+import { frameOrders, reconnectFeeds, replicaFeed } from './feeds.js';
 import { forwardFrameArrival, frameArrival, pulledFrames } from './transport.js';
 import {
 	createStore,
@@ -68,6 +68,7 @@ import {
 	entryKey,
 	internals,
 	invalidatedReads,
+	reportPendingError,
 	selections,
 	frameTime,
 	requestTimes,
@@ -150,6 +151,8 @@ type ToOwner =
 	| {
 			readonly t: 'request';
 			inspection?: { readonly correlationId: string };
+			/** A writer can receive its own edit on a replacement port. */
+			writer?: string;
 			readonly id: number;
 			readonly request: DataRequest;
 			/** A reload needs a new request unless the owner can order it after the change. */
@@ -290,6 +293,7 @@ type ReplicaMessage =
 	/** Another replica sent a write. */
 	| {
 			readonly t: 'write';
+			readonly writer?: string | undefined;
 			readonly op: string;
 			readonly name: string;
 			readonly raw: unknown;
@@ -918,6 +922,18 @@ export function createDataOwner(options: {
 	const newest = new Map<string, Promise<DataReply>>();
 	/** Receipts looked up, by wire key, so every tab settles a write by the same answer. */
 	const receipts = new Map<string, Promise<DataReply>>();
+	/** A receipt can say “not applied” while its write is still running here. */
+	const writing = new Map<string, Promise<void>>();
+	/** A receipt or settlement on a replacement port can overtake the old port's write. */
+	const fencedWrites = new Set<string>();
+	function fenceWrite(op: string | undefined) {
+		if (!op) return;
+		const pending = writing.get(op);
+		if (pending) return pending;
+		// Once we check the outcome, the old port must not start this write.
+		fencedWrites.add(op);
+		if (fencedWrites.size > RECEIPTS) fencedWrites.delete(fencedWrites.values().next().value!);
+	}
 
 	/** A lost port cannot return, even if its sign-in is still pending. */
 	const closed = new WeakSet<OwnerPort>();
@@ -1429,6 +1445,8 @@ export function createDataOwner(options: {
 		shown.clear();
 		journaled.clear();
 		receipts.clear();
+		writing.clear();
+		fencedWrites.clear();
 		recovering = false;
 		for (const upstream of upstreams.values()) {
 			if (process.env.NODE_ENV !== 'production') closedFeed(owner, upstream);
@@ -1664,9 +1682,23 @@ export function createDataOwner(options: {
 		if (payload.kind === 'write') {
 			// Posting to a port can retire the grant, even before the transport starts.
 			const op = payload.operationId!;
+			// Answer the old request without sending it or inventing a second outcome for its peers.
+			if (fencedWrites.delete(op))
+				return post(from, {
+					t: 'failed',
+					id,
+					error: new Error('octane/data: write superseded by receipt lookup or settlement'),
+				});
 			// A restarted owner may receive a write before any read. Date it after the old reads.
 			const after = lastStart || tick();
-			const write: ToReplica = { t: 'write', op, name: payload.name, raw: payload.input, after };
+			const write: ToReplica = {
+				t: 'write',
+				writer: message.writer,
+				op,
+				name: payload.name,
+				raw: payload.input,
+				after,
+			};
 			if (process.env.NODE_ENV !== 'production') {
 				accepted(owner, from, message);
 				if (serving !== grant) return;
@@ -1679,7 +1711,13 @@ export function createDataOwner(options: {
 				dispatch(owner, payload, payload, signal);
 				if (serving !== grant) return;
 			}
-			transport(payload, signal).then(
+			const sent = transport(payload, signal);
+			const finish = () => {
+				if (writing.get(op) === done) writing.delete(op);
+			};
+			const done = sent.then(finish, finish);
+			if (serving === grant) writing.set(op, done);
+			sent.then(
 				async (raw) => {
 					// Before the reply is validated: a read that starts meanwhile already includes the write.
 					const at = tick();
@@ -1715,6 +1753,7 @@ export function createDataOwner(options: {
 			return;
 		}
 		if (message.fresh && !receipt) heardThrough(from, id);
+		const prior = receipt && fenceWrite((payload.input as { operationId: string })?.operationId);
 		/** The key a tab saves the read under. */
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
@@ -1752,7 +1791,7 @@ export function createDataOwner(options: {
 			const read = outputs.get(payload.name);
 			/** Whether the transport answered: an aborted receipt lookup it answered is still the write's outcome. */
 			let replied = false;
-			const started = (shared = Promise.resolve()
+			const started = (shared = (prior || Promise.resolve())
 				.then(() => {
 					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
 					if (process.env.NODE_ENV !== 'production') {
@@ -1812,7 +1851,7 @@ export function createDataOwner(options: {
 				receipts.set(key, started);
 				// An answer that is not an outcome is asked for again; the oldest outcomes are forgotten.
 				started.then((reply) => (reply.ok ? reading.clear() : forget()), forget);
-				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
+				if (receipts.size > RECEIPTS) receipts.delete(receipts.keys().next().value!);
 			}
 			if (payload.kind === 'read') {
 				started.then(
@@ -2264,7 +2303,10 @@ export function createDataOwner(options: {
 					if (erasing) void erasing.then(() => serving === current && persist(port, message));
 					else persist(port, message);
 				} else if (message.t !== 'hello') {
-					if (message.t === 'settle' && message.confirmed) reading.clear();
+					if (message.t === 'settle') {
+						if (message.confirmed) reading.clear();
+						fenceWrite(message.op);
+					}
 					if (process.env.NODE_ENV !== 'production' && message.t === 'offer') {
 						const s = inspection(owner);
 						if (s) {
@@ -2471,6 +2513,15 @@ export function contractIdentity(contracts: ReadonlyArray<Contract>): string {
 		.join('\n');
 }
 
+export interface DataReplica extends DataStore {
+	/**
+	 * Replace a lost connection in the same session. Verify the new port and
+	 * bind it with `createOwnerPort` for the original account. The latest call
+	 * wins. Reads and feeds resume on admission; writes are never replayed.
+	 */
+	reconnect(next: Promise<OwnerPort>): void;
+}
+
 /**
  * Show the seed and optimistic edits immediately. A promised connection holds
  * work until the owner admits this account. Only verified local use or worker
@@ -2484,15 +2535,18 @@ export function createReplica(
 		readonly [onDataEvent]?: ((event: 'owner_local_requested') => void) | undefined;
 		readonly contracts: ReadonlyArray<Contract>;
 		readonly account?: string | undefined;
+		/** Call `reconnect` synchronously to replace an unresponsive app-supplied port. */
+		readonly onOwnerLost?: (() => void) | undefined;
 		/** The signal aborts when this replica ends, including failed setup or admission. */
 		readonly fallbackOwner?: ((signal: AbortSignal) => DataOwner | Promise<DataOwner>) | undefined;
 	},
-): DataStore {
+): DataReplica {
 	const direct = owner !== null && 'postMessage' in owner;
 	const {
 		contracts,
 		account: requested = direct ? opened.get(owner)?.account : undefined,
 		fallbackOwner,
+		onOwnerLost,
 		[onDataEvent]: observe,
 		...local
 	} = options;
@@ -2502,7 +2556,9 @@ export function createReplica(
 	let suspended: LocalGrant | undefined;
 	/** Undefined during verification, null for local use. A port still needs to accept us. */
 	let port: OwnerPort | null | undefined;
-	let waiting: Set<Offer | (() => void)> | undefined;
+	let opening: Promise<OwnerPort | null> | undefined;
+	let writes = new AbortController();
+	let waiting: Set<Offer | Extract<ToOwner, { t: 'settle' }> | (() => void)> | undefined;
 	// Acceptance can notify subscribers before the queue drains.
 	let admission: 'pending' | 'handoff' | undefined;
 	let paused = false;
@@ -2530,6 +2586,7 @@ export function createReplica(
 	>();
 	/** Other tabs' writes this tab shows and has not seen settle. */
 	const followed = new Set<string>();
+	let writer: string | undefined;
 	const send = (message: ToOwner) => {
 		if (process.env.NODE_ENV !== 'production' && message.t === 'offer' && port) {
 			const s = inspection(store);
@@ -2624,6 +2681,7 @@ export function createReplica(
 					keep: saves,
 					after: after === Infinity ? undefined : after,
 				} satisfies ToOwner;
+				if (request.kind === 'write') message.writer = writer ??= crypto.randomUUID();
 				if (process.env.NODE_ENV !== 'production') {
 					const s = inspection(store);
 					if (s) {
@@ -2653,8 +2711,8 @@ export function createReplica(
 				}
 				send(message);
 			} catch (error) {
-				// Unless an answer or a refusal during the send took it, nothing asks it again.
-				if (replies.delete(id)) {
+				// A throw proves this write was never sent, even if reconnect took it.
+				if (replies.delete(id) || (opening && request.kind === 'write')) {
 					if (process.env.NODE_ENV !== 'production') {
 						const s = inspection(store);
 						s?.emit({ ...s.links(signal), type: 'replica.unsent', requestId: id, error });
@@ -2708,7 +2766,8 @@ export function createReplica(
 				}
 			}
 		}
-		if (!waiting?.size && (!suspended || ending)) waiting = undefined;
+		// A synchronous port can start another admission in the last send.
+		if (!waiting?.size && (ending || (!suspended && admission !== 'pending'))) waiting = undefined;
 		return failure;
 	}
 
@@ -2729,6 +2788,9 @@ export function createReplica(
 			if (read) active.readDispatched?.();
 		}
 	};
+	// A queued request can resume on a verified local grant instead of a port.
+	const viaCurrentOwner: typeof ask = (request, fresh, signal, preview) =>
+		port ? ask(request, fresh, signal, preview) : localTransport(request, signal, preview);
 	const transport: Transport = (request, signal, preview) => {
 		if (!waiting && !port) {
 			if (request.kind === 'read' && signal.aborted) return Promise.reject(signal.reason);
@@ -2751,8 +2813,8 @@ export function createReplica(
 				throw unsent(error, request);
 			}
 			return defer(
-				signal,
-				() => (port ? ask(copy, fresh, signal, preview) : localTransport(copy, signal, preview)),
+				request.kind === 'write' ? AbortSignal.any([signal, writes.signal]) : signal,
+				() => viaCurrentOwner(copy, fresh, signal, preview),
 				request,
 			);
 		}
@@ -2767,6 +2829,7 @@ export function createReplica(
 		replicaKey = localFeedKey(request),
 	): AsyncIterable<FeedFrame> => ({
 		async *[Symbol.asyncIterator]() {
+			const source = port;
 			const id = ++next;
 			const queue: FeedFrame[] = [];
 			// Pending frame IDs follow the delivery queue across tooling restarts.
@@ -2833,7 +2896,7 @@ export function createReplica(
 					const s = inspection(store);
 					s?.emit({ ...s.links(signal), type: 'replica.unlisten', request, requestId: id });
 				}
-				send({ t: 'unlisten', id });
+				if (port === source) send({ t: 'unlisten', id });
 			}
 		},
 	});
@@ -2845,6 +2908,7 @@ export function createReplica(
 		readonly op: PersistOp;
 		readonly args: readonly unknown[];
 		resolve(value: any): void;
+		reject(error: unknown): void;
 		failed: boolean;
 	}
 	const asked = new Map<number, PersistCall>();
@@ -2856,15 +2920,22 @@ export function createReplica(
 		(own ??= createPersistence((grant ?? suspended)!.persist!, collect, inUse));
 	// A skipped erase must not tell the caller that the durable copy is gone.
 	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
+	// A task queued by the last owner can run before its replacement admits this tab.
+	const canForward = () => port && (admission !== 'pending' || !!ending);
 	// Once this tab signs out, it asks the owner only to clear the account's cache.
-	const persistAsk = (op: PersistOp, args: readonly unknown[], retry?: PersistCall): Promise<any> =>
+	const persistAsk = (
+		op: PersistOp,
+		args: readonly unknown[],
+		retry?: PersistCall,
+		write = op === 'journal' ? writes.signal : undefined,
+	): Promise<any> =>
 		served.then(() =>
-			ending === 'dispose' || (ending && op !== 'clear') || retry?.failed
+			ending === 'dispose' || (ending && op !== 'clear') || retry?.failed || write?.aborted
 				? skipped(op)
-				: port
-					? new Promise((resolve) => {
+				: canForward()
+					? new Promise((resolve, reject) => {
 							const id = ++next;
-							const call = { op, args, resolve, failed: false };
+							const call = { op, args, resolve, reject, failed: false };
 							asked.set(id, call);
 							try {
 								send({ t: 'persist', id, op, args });
@@ -2877,12 +2948,12 @@ export function createReplica(
 						})
 					: grant || (suspended && op === 'clear')
 						? (ownPersistence() as any)[op](...args)
-						: persistAsk(op, args, retry),
+						: persistAsk(op, args, retry, write),
 		);
 	const persistTell = (op: PersistOp, args: readonly unknown[]) =>
 		void served.then(() => {
 			if (!ending)
-				port
+				canForward()
 					? send({ t: 'persist', id: 0, op, args })
 					: grant
 						? (ownPersistence() as any)[op](...args)
@@ -2892,15 +2963,19 @@ export function createReplica(
 	/** Send what changed once per host task, as a local store saves once per task. */
 	const flush = () => {
 		if (ending) return (marked.clear(), released.clear());
-		if (!port && !grant) return void served.then(flush);
 		saveMarked();
 	};
 	function saveMarked() {
 		const keys = [...marked];
 		marked.clear();
 		for (const key of keys) {
-			if (!port) {
-				ownPersistence().mark(key);
+			// A send can replace the port even partway through the batch.
+			if (!canForward()) {
+				if (grant) ownPersistence().mark(key);
+				else if (!ending) {
+					if (!marked.size) void served.then(flush);
+					marked.add(key);
+				}
 				continue;
 			}
 			const saving = collect(key);
@@ -3014,9 +3089,14 @@ export function createReplica(
 			else if (waiting) waiting.add(markInvalidation);
 			else markInvalidation();
 		},
+		() => writes.signal,
 	);
 	const inner = internals.get(store)!;
-	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
+	inner.onSettle((op, confirmed, value) => {
+		const message: ToOwner = { t: 'settle', op, confirmed, value };
+		if (waiting) waiting.add(structuredClone(message));
+		else send(message);
+	});
 
 	// Retiring signs the account out in every tab. Until the owner confirms it, ask again:
 	// a sign-out must not be lost to a busy or restarting owner.
@@ -3085,7 +3165,10 @@ export function createReplica(
 		if (retirement) return retirement;
 		if (ending === 'retire') return retireHere();
 		if (ending === 'retry' && port) return endWaiting('retire');
-		if (ending === 'retry' || (admission === 'pending' && (!port || !direct) && !store.retired)) {
+		if (
+			ending === 'retry' ||
+			(admission === 'pending' && (!port || !direct || reconnecting) && !store.retired)
+		) {
 			// Disposal notifies subscribers, which can call retire() again.
 			retirement = Promise.reject(new Error('octane/data: sign-out could not be confirmed'));
 			retirement.catch(() => {});
@@ -3138,8 +3221,11 @@ export function createReplica(
 		const pending = [...replies.values()];
 		replies.clear();
 		for (const item of pending) {
-			if (item.request.kind === 'write' && !refused) item.reject(new Error(LOST));
-			else {
+			if (item.request.kind === 'write' && !refused) {
+				// The host can call reconnect inside postMessage. Let a throw
+				// reject the write as unsent before treating it as uncertain.
+				queueMicrotask(() => item.reject(new Error(LOST)));
+			} else {
 				try {
 					again(item.request, item.fresh, item.signal, item.preview).then(
 						item.resolve,
@@ -3154,7 +3240,8 @@ export function createReplica(
 		// Persistence calls are asked again of whatever serves this tab now.
 		const persisting = [...asked.values()];
 		asked.clear();
-		for (const call of persisting) void persistAsk(call.op, call.args, call).then(call.resolve);
+		for (const call of persisting)
+			void persistAsk(call.op, call.args, call).then(call.resolve, call.reject);
 		// Another tab's write in flight may still settle; its tab settles it once it knows.
 		for (const op of followed) {
 			const operation = inner.operation(op);
@@ -3167,22 +3254,30 @@ export function createReplica(
 
 	/** Notify before dispatch so subscribers can cancel work, even if one throws or the port replies again. */
 	function accept() {
+		const current = port ?? grant;
+		if (writes.signal.aborted) writes = new AbortController();
 		if (process.env.NODE_ENV !== 'production' && grant)
 			connectionChanged(store, 'accepted', 'local');
 		decide(!!port);
-		if (!waiting || admission === 'handoff') return inner.fence(false);
-		if (ending) return;
-		admission = 'handoff';
-		let failure;
-		try {
-			inner.fence(false);
-		} catch (error) {
-			failure = { error };
+		if (!waiting || admission === 'handoff') inner.fence(false);
+		else if (!ending) {
+			admission = 'handoff';
+			let failure;
+			try {
+				inner.fence(false);
+			} catch (error) {
+				failure = { error };
+			}
+			const sending = drain();
+			if (port || grant) admission = undefined;
+			if (failure) throw failure.error;
+			if (sending) throw sending.error;
 		}
-		const sending = drain();
-		if (port || grant) admission = undefined;
-		if (failure) throw failure.error;
-		if (sending) throw sending.error;
+		// A subscriber or a synchronous send can start another admission.
+		if (reconnecting && !ending && !waiting && current && (port ?? grant) === current) {
+			reconnecting = false;
+			inner.resettle();
+		}
 	}
 
 	/** No work or persistence may reach the local backend before its grant is checked. */
@@ -3296,6 +3391,14 @@ export function createReplica(
 	let accepted = false;
 	function lost() {
 		if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'lost', 'disconnected');
+		if (!ending && port && !opened.get(port)?.reopen && onOwnerLost) {
+			try {
+				onOwnerLost();
+			} catch (error) {
+				reportPendingError(error);
+			}
+			if (!port || ending) return;
+		}
 		const reopened = port && opened.get(port)?.reopen?.();
 		if (!reopened) return accepted ? becomeLocal(false) : retired('owner-lost');
 		inner.fence(true);
@@ -3343,6 +3446,8 @@ export function createReplica(
 			checking = progress ? invalidation : 0;
 			send(checking ? { t: 'ping', progress: true } : { t: 'ping' });
 		} catch (error) {
+			// The host can replace a failing port from inside postMessage.
+			if (opening) return;
 			// A synchronous reply can surface a subscriber error after a successful send.
 			if (!unanswered) throw error;
 			return lost();
@@ -3401,10 +3506,16 @@ export function createReplica(
 	const identity = contractIdentity(contracts);
 
 	/** Show another replica's write, once its input validates here. */
-	async function follow(message: Extract<ToReplica, { t: 'write' }>, madeSeq: number) {
+	async function follow(
+		message: Extract<ToReplica, { t: 'write' }>,
+		madeSeq: number,
+		source: OwnerPort,
+	) {
 		const { op, name, raw, after } = message;
 		const write = byName.get(name);
-		if (!write || store.retired) {
+		// Even if we already settled it, an old request can arrive after
+		// replacement. Older owners echo only the operation ID.
+		if (!write || store.retired || (writer && message.writer === writer) || inner.operation(op)) {
 			if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'ignored');
 			return;
 		}
@@ -3420,9 +3531,11 @@ export function createReplica(
 			return;
 		}
 		followed.add(op);
-		const operation = inner.operationFor(op, write, input, raw, 'pending', madeSeq);
+		// The owner may have been lost while this peer's input was being validated.
+		const status = source === port ? 'pending' : 'uncertain';
+		const operation = inner.operationFor(op, write, input, raw, status, madeSeq);
 		if (after !== undefined) operation.after = after;
-		if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'pending', operation);
+		if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, status, operation);
 		inner.follow(operation);
 	}
 	/** Followed writes in order, so an outcome never overtakes its write. */
@@ -3436,7 +3549,7 @@ export function createReplica(
 		const { op, reply } = message;
 		followed.delete(op);
 		const operation = inner.operation(op);
-		if (!operation || store.retired) {
+		if (!operation || operation.status === 'confirmed' || store.retired) {
 			if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'ignored');
 			return;
 		}
@@ -3816,12 +3929,9 @@ export function createReplica(
 					}
 					if (process.env.NODE_ENV !== 'production' && !ending)
 						connectionChanged(store, 'accepted', 'remote', message.inspection?.clientId);
+					if (port !== next) return;
 					accepted = true;
 					accept();
-					if (reconnecting) {
-						reconnecting = false;
-						inner.resettle();
-					}
 					break;
 				case 'persisted':
 					if (message.validated) trust(message.value);
@@ -3917,7 +4027,7 @@ export function createReplica(
 				case 'write': {
 					// Dated now: this tab can confirm a removal while the input validates.
 					const madeSeq = inner.sequence();
-					inOrder(() => follow(message, madeSeq));
+					inOrder(() => follow(message, madeSeq, next));
 					break;
 				}
 				case 'outcome':
@@ -3928,20 +4038,28 @@ export function createReplica(
 					break;
 				case 'settle':
 					inOrder(() => {
-						followed.delete(message.op);
+						const peer = followed.delete(message.op);
 						const operation = inner.operation(message.op);
-						if (operation?.status === 'uncertain' && !store.retired) {
+						if (!operation || operation.status === 'confirmed' || store.retired) {
 							if (process.env.NODE_ENV !== 'production')
-								peerWrite(
-									store,
-									message,
-									message.op,
-									message.confirmed ? 'confirmed' : 'refused',
-									operation,
-								);
-							inner.settleOperation(operation, message.confirmed, message.value);
-						} else if (process.env.NODE_ENV !== 'production')
-							peerWrite(store, message, message.op, 'ignored');
+								peerWrite(store, message, message.op, 'ignored');
+							return;
+						}
+						// Only the writer expects a direct reply. Hold the peer's
+						// receipt in case that request fails.
+						if (!peer && operation.status === 'pending') {
+							operation.peerReceipt = message;
+							return;
+						}
+						if (process.env.NODE_ENV !== 'production')
+							peerWrite(
+								store,
+								message,
+								message.op,
+								message.confirmed ? 'confirmed' : 'refused',
+								operation,
+							);
+						inner.settleOperation(operation, message.confirmed, message.value);
 					});
 					break;
 			}
@@ -3964,11 +4082,68 @@ export function createReplica(
 		try {
 			connect(verified);
 		} catch (error) {
+			if (opening) return;
 			// A synchronous port can accept us and send work before hello returns.
 			if (admission === 'pending' && !ending) return retired();
 			throw error;
 		} finally {
 			if (port && !paused && !store.retired) beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
+		}
+	}
+
+	function awaitPort(connection: Promise<OwnerPort | null>) {
+		opening = connection;
+		void connection
+			.then(
+				(verified) => {
+					if (ending || opening !== connection) return closePending(verified);
+					opening = undefined;
+					if (
+						reconnecting &&
+						(account === undefined || !verified || opened.get(verified)?.account !== account)
+					) {
+						closePending(verified);
+						return retired();
+					}
+					return start(verified);
+				},
+				() => {
+					if (!ending && opening === connection) return retired();
+				},
+			)
+			.catch(reportPendingError);
+	}
+
+	function reconnect(connection: Promise<OwnerPort>) {
+		// A local owner has its own grant and lifetime. It cannot be replaced by a port.
+		if (ending || port === null) {
+			void connection.then(closePending, () => {});
+			return;
+		}
+		if (opening === connection) return;
+		const previous = port;
+		port = undefined;
+		clearHostTimeout(beat);
+		reconnecting = true;
+		previousOwner = ++next;
+		const active = admission !== 'pending';
+		if (active) served = new Promise((resolve) => (decide = resolve));
+		accepted = false;
+		paused = frozen;
+		admission = 'pending';
+		waiting ??= new Set();
+		awaitPort(connection);
+		// Only unsent writes are bound to this signal. Sent ones are uncertain.
+		writes.abort(new UnsentError(new Error(LOST)));
+		// Restore subscriptions before retrying reads so a first scan cannot miss an edit.
+		reconnectFeeds(store, active, reportPendingError);
+		if (previous) {
+			closePending(previous);
+			abandon(
+				(request, fresh, signal, preview) =>
+					defer(signal, () => viaCurrentOwner(request, fresh, signal, preview), request),
+				false,
+			);
 		}
 	}
 
@@ -3988,8 +4163,8 @@ export function createReplica(
 							: 'pending',
 		}));
 	if (owner === null || direct) start(owner);
-	else void owner.then(start, () => retired()).catch(reportPendingError);
-	return store;
+	else awaitPort(owner);
+	return Object.assign(store, { reconnect });
 }
 
 function connectionChanged(
@@ -4167,15 +4342,6 @@ export type ReplicaEvent = DataLinks &
 		| { type: 'replica.write'; status: PeerStatus }
 	);
 
-/** Surface a callback failure when the caller only has the verification or sign-out promise. */
-function reportPendingError(error: unknown) {
-	if (typeof reportError === 'function') reportError(error);
-	else
-		queueMicrotask(() => {
-			throw error;
-		});
-}
-
 /**
  * The data worker's name before its partition, with the owner protocol's
  * version, so a tab on another protocol never shares it. 3: `hello` carries the
@@ -4311,6 +4477,7 @@ const NOT: unique symbol = Symbol('not validated');
  * save: an older one, and the newer one a refresh brings before the older is saved.
  */
 const KEPT = 2;
+const RECEIPTS = 256;
 /** Adopt `value`, which the owner validated with this build's schemas, as it came. */
 const trust = (value: unknown) => {
 	if (typeof value === 'object' && value !== null) validatedReplies.add(value);

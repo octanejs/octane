@@ -14,6 +14,7 @@ import {
 	pubSubListener,
 	read,
 	receive,
+	serverListener,
 	webSocketListener,
 	write,
 	type FeedFrame,
@@ -466,6 +467,32 @@ describe('feeds', () => {
 		await vi.waitFor(() => expect(shown()[0]!.title).toBe('Atoll'));
 	});
 
+	it.each(['ends', 'fails', 'loses its last observer'])(
+		'refreshes a quiet feed when its first connection %s before opening',
+		async (mode) => {
+			const { store, connections, server } = setup();
+			const list = await observed(store.read(todos, undefined));
+			const handle = listen(store, changes);
+			const stop = handle.subscribe(() => {});
+			if (mode === 'loses its last observer') {
+				stop();
+				stops.push(handle.subscribe(() => {}));
+			} else {
+				stops.push(stop);
+				vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+				try {
+					connections[0]!.end(mode === 'fails' ? new Error('offline') : undefined);
+					await vi.advanceTimersByTimeAsync(1000);
+				} finally {
+					vi.useRealTimers();
+				}
+			}
+			server.rows[0]!.title = 'Atoll';
+			connections[1]!.send({});
+			await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
+		},
+	);
+
 	it('shares one connection, and closes it when the last observer leaves', async () => {
 		const { store, connections } = setup();
 		const handle = listen(store, changes);
@@ -650,6 +677,59 @@ function sockets(server: DataServer, origin: string, viewer: string) {
 }
 
 describe('feed presets', () => {
+	it.each(['server call', 'custom socket'])(
+		'refreshes on a quiet reconnect only once the %s subscription is active',
+		async (mode) => {
+			const server = createServer();
+			const disconnect = Promise.withResolvers<void>();
+			const subscribed = Promise.withResolvers<void>();
+			let connections = 0;
+			const handler = createDataHandler({}, (handle) => [
+				handle(todoChanges, async function* (_, { signal }) {
+					if (++connections === 1) {
+						yield {};
+						await disconnect.promise;
+						return;
+					}
+					await subscribed.promise;
+					yield {};
+					if (!signal.aborted)
+						await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
+				}),
+			]);
+			const request = new Request('https://app.test/feeds');
+			const store = createDataStore({
+				transport: server.transport,
+				listen:
+					mode === 'server call'
+						? serverListener((text, options) =>
+								handler.listen(text, { request, signal: options!.signal!, viewer: 'ada' }),
+							)
+						: webSocketListener('wss://app.test/feeds', {
+								WebSocket: sockets(handler, 'https://app.test', 'ada').WebSocket,
+								encode: (request) => devalue.stringify(request),
+								decode: (text) => devalue.parse(String(text)),
+							}),
+			});
+			const list = await observed(store.read(todos, undefined));
+			const handle = listen(store, todoChanges);
+			stops.push(
+				handle.subscribe(() => {}),
+				disconnect.resolve,
+				subscribed.resolve,
+			);
+			await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('live'));
+			expect(server.log).toEqual(['list']);
+			disconnect.resolve();
+			await vi.waitFor(() => expect(connections).toBe(2));
+
+			// An edit after the connection opens but before the source subscribes produces no event.
+			server.rows[0]!.title = 'Atoll';
+			subscribed.resolve();
+			await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
+		},
+	);
+
 	function feedServer() {
 		const heard: Array<{ viewer: string; signal: AbortSignal }> = [];
 		let push: (todo: TodoItem) => void = () => {};
@@ -659,12 +739,18 @@ describe('feed presets', () => {
 				handle(todos, () => [{ id: 'a', title: 'Tides', done: false }]),
 				handle(todoChanges, async function* (_, { viewer, signal }) {
 					heard.push({ viewer, signal });
-					while (!signal.aborted) {
-						const todo = await new Promise<TodoItem | null>((resolve) => {
+					const next = () =>
+						new Promise<TodoItem | null>((resolve) => {
 							push = resolve;
 							signal.addEventListener('abort', () => resolve(null), { once: true });
 						});
-						if (todo) yield { event: todo };
+					let pending = next();
+					yield {};
+					while (!signal.aborted) {
+						const todo = await pending;
+						if (!todo) return;
+						pending = next();
+						yield { event: todo };
 					}
 				}),
 			],

@@ -961,6 +961,78 @@ describe('octane analyze Strong migration', () => {
 		expect(reported('src/Aliased.tsrx')).toEqual(reported('src/Direct.tsrx'));
 	});
 
+	it('checks imported render calls under compiler.strongImports', async () => {
+		/** @param {string} compiler */
+		const files = (compiler) => ({
+			'octane.config.ts': `export default { compiler: { ${compiler} } };\n`,
+			'src/clock.ts': 'export const now = () => Date.now();\n',
+			'src/App.tsrx':
+				'"use strong";\n' +
+				"import { now } from './clock';\n" +
+				'export function App() @{\n\t<p>{String(now()) as string}</p>\n}\n',
+		});
+		const reported = async (/** @type {string} */ compiler) =>
+			(await run(app(files(compiler)).root))
+				.json()
+				.findings.map((/** @type {{ code: string, file: string, line: number }} */ finding) => [
+					finding.code,
+					finding.file,
+					finding.line,
+				]);
+		const expected = [['OCTANE_STRONG_RENDER_IMPURE_CALL', 'src/App.tsrx', 4]];
+		expect(await reported('strong: true, strongImports: true')).toEqual(expected);
+		expect(await reported('strongImports: true')).toEqual(expected);
+		expect(await reported('strong: true')).toEqual([]);
+	});
+
+	it('follows tsconfig paths under compiler.strongImports', async () => {
+		/** @param {string} request */
+		const calls = (request) =>
+			`"use strong";\nimport { now } from '${request}';\n` +
+			'export function App() @{\n\t<p>{String(now()) as string}</p>\n}\n';
+		const { root } = app({
+			'octane.config.ts': 'export default { compiler: { strongImports: true } };\n',
+			'tsconfig.json': { extends: './config/base.json' },
+			'config/base.json': {
+				compilerOptions: {
+					paths: {
+						'@/*': ['../src/*'],
+						'@/pure/*': ['../pure/*'],
+						'@/off/*': [],
+						clock: ['../src/clock.ts'],
+						'~/*': [],
+					},
+				},
+			},
+			'src/clock.ts': 'export const now = () => Date.now();\n',
+			'src/relay.ts': "export { now } from '@/clock';\n",
+			'pure/clock.ts': 'export const now = () => 1;\n',
+			'src/hooks.ts': "export { useEffect as useRun } from 'octane';\n",
+			'src/Deep.tsrx': calls('@/relay'),
+			'src/Exact.tsrx': calls('clock'),
+			'src/Longest.tsrx': calls('@/pure/clock'),
+			'src/Unmatched.tsrx': calls('~/clock'),
+			// TypeScript keeps the best match even when it lists no target.
+			'src/off/clock.ts': 'export const now = () => Date.now();\n',
+			'src/Empty.tsrx': calls('@/off/clock'),
+			'src/Hook.tsrx':
+				"\"use strong\";\nimport { useState } from 'octane';\nimport { useRun } from '@/hooks';\n" +
+				'export function App() @{\n\tconst [n, set] = useState(0);\n\tuseRun(() => set(1));\n\t<p>{String(n)}</p>\n}\n',
+		});
+		expect(
+			(await run(root))
+				.json()
+				.findings.map((/** @type {{ code: string, file: string }} */ { code, file }) => [
+					file,
+					code,
+				]),
+		).toEqual([
+			['src/Deep.tsrx', 'OCTANE_STRONG_RENDER_IMPURE_CALL'],
+			['src/Exact.tsrx', 'OCTANE_STRONG_RENDER_IMPURE_CALL'],
+			['src/Hook.tsrx', 'OCTANE_STRONG_EFFECT_STATE_UPDATE'],
+		]);
+	});
+
 	it('previews what Strong would reject without failing the run', async () => {
 		const { root } = app({ 'src/Cart.tsx': CART });
 

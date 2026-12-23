@@ -137,6 +137,47 @@ export function loadTsconfig(root, file = path.join(root, 'tsconfig.json')) {
 }
 
 /**
+ * What a non-relative import names under the tsconfig's `paths`, by the first
+ * target of its best match, as TypeScript picks it: an exact key, or else the
+ * pattern with the longest prefix. `null` when nothing matches, or when the
+ * best match lists no target.
+ *
+ * @param {ReturnType<typeof loadTsconfig>} tsconfig
+ * @returns {(request: string) => string | null}
+ */
+export function tsconfigPaths(tsconfig) {
+	const { paths = {}, baseUrl } = tsconfig?.config.compilerOptions ?? {};
+	// Targets are relative to `baseUrl`, or else to the config declaring `paths`.
+	const option = baseUrl === undefined ? 'paths' : 'baseUrl';
+	const declaring = tsconfig?.chain.find(
+		(file) => readJsonc(file)?.compilerOptions?.[option] !== undefined,
+	);
+	const base = path.resolve(path.dirname(declaring ?? '.'), baseUrl ?? '.');
+	const patterns = Object.entries(paths)
+		.map(([key, [target]]) => ({ parts: key.split('*'), target }))
+		.sort((a, b) => a.parts.length - b.parts.length || b.parts[0].length - a.parts[0].length);
+	return (request) => {
+		for (const { parts, target } of patterns) {
+			const [prefix, suffix] = parts;
+			const matches =
+				suffix === undefined
+					? request === prefix
+					: request.length >= prefix.length + suffix.length &&
+						request.startsWith(prefix) &&
+						request.endsWith(suffix);
+			if (!matches) continue;
+			if (typeof target !== 'string') return null;
+			const matched = request.slice(prefix.length, request.length - (suffix?.length ?? 0));
+			return path.resolve(
+				base,
+				target.replace('*', () => matched),
+			);
+		}
+		return null;
+	};
+}
+
+/**
  * Read an installed package's manifest by walking `node_modules` upwards. Done
  * by hand rather than through `require.resolve` because most packages do not
  * expose `./package.json` in their export map.
