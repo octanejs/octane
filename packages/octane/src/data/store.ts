@@ -549,6 +549,8 @@ export interface Operation {
 	/** A create's hold on later writes to its record; settles when the create does. */
 	gate: { promise: Promise<void>; resolve(): void; reject(error: unknown): void } | null;
 	status: 'pending' | 'uncertain' | 'confirmed';
+	/** A peer settled this write before its request got an answer. */
+	peerReceipt?: { readonly confirmed: boolean; readonly value: unknown };
 	/** Store sequence when the write was made here, then when it was sent, or announced by another tab. */
 	madeSeq: number;
 	/** The last owner request start before a peer write was sent. Older owners supply no proof. */
@@ -3371,7 +3373,9 @@ export function createStore(
 					throw error;
 				}
 				operation.status = 'uncertain';
-				if (scope?.aborted) missedReceipt(operation);
+				const receipt = operation.peerReceipt;
+				if (receipt) settleOperation(operation, receipt.confirmed, receipt.value);
+				else if (scope?.aborted) missedReceipt(operation);
 				throw new DataUncertainError(id, error);
 			},
 		);

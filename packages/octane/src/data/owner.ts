@@ -151,6 +151,8 @@ type ToOwner =
 	| {
 			readonly t: 'request';
 			inspection?: { readonly correlationId: string };
+			/** A writer can receive its own edit on a replacement port. */
+			writer?: string;
 			readonly id: number;
 			readonly request: DataRequest;
 			/** A reload needs a new request unless the owner can order it after the change. */
@@ -291,6 +293,7 @@ type ReplicaMessage =
 	/** Another replica sent a write. */
 	| {
 			readonly t: 'write';
+			readonly writer?: string | undefined;
 			readonly op: string;
 			readonly name: string;
 			readonly raw: unknown;
@@ -1667,7 +1670,14 @@ export function createDataOwner(options: {
 			const op = payload.operationId!;
 			// A restarted owner may receive a write before any read. Date it after the old reads.
 			const after = lastStart || tick();
-			const write: ToReplica = { t: 'write', op, name: payload.name, raw: payload.input, after };
+			const write: ToReplica = {
+				t: 'write',
+				writer: message.writer,
+				op,
+				name: payload.name,
+				raw: payload.input,
+				after,
+			};
 			if (process.env.NODE_ENV !== 'production') {
 				accepted(owner, from, message);
 				if (serving !== grant) return;
@@ -2545,6 +2555,7 @@ export function createReplica(
 	>();
 	/** Other tabs' writes this tab shows and has not seen settle. */
 	const followed = new Set<string>();
+	let writer: string | undefined;
 	const send = (message: ToOwner) => {
 		if (process.env.NODE_ENV !== 'production' && message.t === 'offer' && port) {
 			const s = inspection(store);
@@ -2639,6 +2650,7 @@ export function createReplica(
 					keep: saves,
 					after: after === Infinity ? undefined : after,
 				} satisfies ToOwner;
+				if (request.kind === 'write') message.writer = writer ??= crypto.randomUUID();
 				if (process.env.NODE_ENV !== 'production') {
 					const s = inspection(store);
 					if (s) {
@@ -3459,9 +3471,9 @@ export function createReplica(
 	) {
 		const { op, name, raw, after } = message;
 		const write = byName.get(name);
-		// The replacement port can hear our own write if it joined before the
-		// original request arrived. Its outcome settles the existing operation.
-		if (!write || store.retired || inner.operation(op)) {
+		// Even if we already settled it, an old request can arrive after
+		// replacement. Older owners echo only the operation ID.
+		if (!write || store.retired || (writer && message.writer === writer) || inner.operation(op)) {
 			if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'ignored');
 			return;
 		}
@@ -3989,25 +4001,28 @@ export function createReplica(
 					break;
 				case 'settle':
 					inOrder(() => {
-						// Only the writer may have lost its connection. Its receipt can
-						// settle a peer's pending edit before the old request ends.
 						const peer = followed.delete(message.op);
 						const operation = inner.operation(message.op);
-						if (
-							(operation?.status === 'uncertain' || (peer && operation?.status === 'pending')) &&
-							!store.retired
-						) {
+						if (!operation || operation.status === 'confirmed' || store.retired) {
 							if (process.env.NODE_ENV !== 'production')
-								peerWrite(
-									store,
-									message,
-									message.op,
-									message.confirmed ? 'confirmed' : 'refused',
-									operation,
-								);
-							inner.settleOperation(operation, message.confirmed, message.value);
-						} else if (process.env.NODE_ENV !== 'production')
-							peerWrite(store, message, message.op, 'ignored');
+								peerWrite(store, message, message.op, 'ignored');
+							return;
+						}
+						// Only the writer expects a direct reply. Hold the peer's
+						// receipt in case that request fails.
+						if (!peer && operation.status === 'pending') {
+							operation.peerReceipt = message;
+							return;
+						}
+						if (process.env.NODE_ENV !== 'production')
+							peerWrite(
+								store,
+								message,
+								message.op,
+								message.confirmed ? 'confirmed' : 'refused',
+								operation,
+							);
+						inner.settleOperation(operation, message.confirmed, message.value);
 					});
 					break;
 			}

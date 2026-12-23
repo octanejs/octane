@@ -7659,48 +7659,53 @@ describe('octane/data in a SharedWorker', () => {
 		});
 	});
 
-	it('does not apply a delayed write again through the replacement port', async () => {
-		const server = createServer();
-		const owner = createDataOwner({
-			transport: (request, signal) =>
-				request.kind === 'write'
-					? Promise.resolve({ ok: false, code: 'refused' })
-					: server.transport(request, signal),
-		});
-		const old = appPort(owner);
-		const sent = Promise.withResolvers<() => void>();
-		const first = createOwnerPort('ada', {
-			addEventListener: (_, listener) => old.addEventListener('message', listener),
-			start: () => old.start(),
-			postMessage(message) {
-				if ((message as { request?: { kind: string } }).request?.kind === 'write')
-					sent.resolve(() => old.postMessage(message));
-				else old.postMessage(message);
-			},
-		});
-		const store = createReplica(first, { contracts });
-		closers.push(() => void store.dispose());
-		const list = store.read(todos);
-		const rows = await observed(list);
-		const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
-		const deliver = await sent.promise;
-		const next = createOwnerPort('ada', appPort(owner));
-		const refused = Promise.withResolvers<void>();
-		next.addEventListener('message', ({ data }) => {
-			if ((typeof data === 'string' ? JSON.parse(data) : data).t === 'outcome') refused.resolve();
-		});
-		store.reconnect(Promise.resolve(next));
-		const error = await edit;
-		assert.instanceOf(error, DataUncertainError);
-		await list.refresh();
-		expect(done(rows)).toBe(true);
-		deliver();
-		await refused.promise;
-		await list.refresh();
-		expect(done(rows)).toBe(false);
-		store.settle(error.operationId, false);
-		expect(done(rows)).toBe(false);
-	});
+	it.each(['refusal', 'early settlement'])(
+		'does not apply a delayed write again through the replacement port (%s)',
+		async (mode) => {
+			const server = createServer();
+			const owner = createDataOwner({
+				transport: async (request, signal) => {
+					if (request.kind !== 'write') return server.transport(request, signal);
+					if (mode === 'early settlement') throw new Error('late failure');
+					return { ok: false, code: 'refused' };
+				},
+			});
+			const old = appPort(owner);
+			const sent = Promise.withResolvers<() => void>();
+			const first = createOwnerPort('ada', {
+				addEventListener: (_, listener) => old.addEventListener('message', listener),
+				start: () => old.start(),
+				postMessage(message) {
+					if ((message as { request?: { kind: string } }).request?.kind === 'write')
+						sent.resolve(() => old.postMessage(message));
+					else old.postMessage(message);
+				},
+			});
+			const store = createReplica(first, { contracts });
+			closers.push(() => void store.dispose());
+			const list = store.read(todos);
+			const rows = await observed(list);
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			const deliver = await sent.promise;
+			const next = createOwnerPort('ada', appPort(owner));
+			const outcome = Promise.withResolvers<void>();
+			next.addEventListener('message', ({ data }) => {
+				if ((typeof data === 'string' ? JSON.parse(data) : data).t === 'outcome') outcome.resolve();
+			});
+			store.reconnect(Promise.resolve(next));
+			const error = await edit;
+			assert.instanceOf(error, DataUncertainError);
+			await list.refresh();
+			expect(done(rows)).toBe(true);
+			if (mode === 'early settlement') store.settle(error.operationId, false);
+			deliver();
+			await outcome.promise;
+			await list.refresh();
+			expect(done(rows)).toBe(false);
+			store.settle(error.operationId, false);
+			expect(done(rows)).toBe(false);
+		},
+	);
 
 	it('applies a settlement even when a peer edit is still validating at owner loss', async () => {
 		const pending = Promise.withResolvers<{ value: { id: string; done: boolean } }>();
@@ -7728,8 +7733,8 @@ describe('octane/data in a SharedWorker', () => {
 		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]!.done).toBe(false));
 	});
 
-	it.each(['manual', 'receipt'])(
-		'rolls back a pending peer edit when only the writer changes ports (%s)',
+	it.each(['manual', 'receipt', 'peer receipt'])(
+		'rolls back a pending peer edit when only one tab changes ports (%s)',
 		async (mode) => {
 			const server = createServer();
 			const held = Promise.withResolvers<DataReply>();
@@ -7744,27 +7749,44 @@ describe('octane/data in a SharedWorker', () => {
 				},
 			});
 			const open = () => createOwnerPort('ada', appPort(owner));
+			const first = open();
 			const writer = createReplica(
-				open(),
+				first,
 				mode === 'receipt' ? options : { contracts: options.contracts },
 			);
-			const peer = createReplica(open(), { contracts: options.contracts });
+			const peer = createReplica(
+				open(),
+				mode === 'peer receipt' ? options : { contracts: options.contracts },
+			);
 			closers.push(
 				() => void writer.dispose(),
 				() => void peer.dispose(),
 				() => held.resolve({ ok: false, code: 'refused' }),
 			);
 			const rows = await observed(peer.read(todos));
+			const original = await observed(writer.read(todos));
 			const edit = writer.write(setDone, { id: 'a', done: true }).catch((error) => error);
 			await vi.waitFor(() => expect(done(rows)).toBe(true));
-			writer.reconnect(Promise.resolve(open()));
-			const error = await edit;
-			assert.instanceOf(error, DataUncertainError);
-			if (mode === 'manual') writer.settle(error.operationId, false);
+			if (mode === 'peer receipt') {
+				const settled = Promise.withResolvers<void>();
+				first.addEventListener('message', ({ data }) => {
+					if ((typeof data === 'string' ? JSON.parse(data) : data).t === 'settle')
+						settled.resolve();
+				});
+				peer.reconnect(Promise.resolve(open()));
+				await settled.promise;
+			} else {
+				writer.reconnect(Promise.resolve(open()));
+				const error = await edit;
+				assert.instanceOf(error, DataUncertainError);
+				if (mode === 'manual') writer.settle(error.operationId, false);
+			}
 			await vi.waitFor(() => expect(done(rows)).toBe(false));
 			held.reject(new Error('late failure'));
+			expect(await edit).toBeInstanceOf(DataUncertainError);
 			await landed();
 			expect(done(rows)).toBe(false);
+			expect(done(original)).toBe(false);
 		},
 	);
 
