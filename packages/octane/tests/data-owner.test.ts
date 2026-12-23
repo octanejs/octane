@@ -7536,6 +7536,33 @@ describe('octane/data in a SharedWorker', () => {
 		await vi.waitFor(() => expect(done(rows)).toBe(false));
 	});
 
+	it.each(['returns', 'throws'])(
+		'uses the send result when a write replaces its port and then %s',
+		async (result) => {
+			const first = replacementPort();
+			const store = createReplica(first.port, { contracts });
+			closers.push(() => void store.dispose());
+			first.send({ t: 'live' });
+			const server = createServer();
+			await store.publish(todos, undefined, server.rows);
+			const list = store.read(todos);
+			const owner = createDataOwner({ transport: server.transport });
+			const failure = new Error('not sent');
+			first.postMessage.mockImplementation((message) => {
+				if ((message as { t: string }).t !== 'request') return;
+				store.reconnect(Promise.resolve(createOwnerPort('ada', appPort(owner))));
+				if (result === 'throws') throw failure;
+			});
+			const edit = store.write(setDone, { id: 'a', done: true });
+			if (result === 'throws')
+				await expect(edit).rejects.toMatchObject({ code: 'unsent', cause: failure });
+			else await expect(edit).rejects.toBeInstanceOf(DataUncertainError);
+			expect(list.getSnapshot().value?.[0]!.done).toBe(result === 'returns');
+			await list.refresh();
+			expect(writeCount(server.log)).toBe(0);
+		},
+	);
+
 	it('sends a settlement made during replacement only once and only after admission', async () => {
 		const first = holdOneReply(createServer().transport);
 		const owner = createDataOwner({ transport: first.transport });

@@ -2667,8 +2667,8 @@ export function createReplica(
 				}
 				send(message);
 			} catch (error) {
-				// Unless an answer or a refusal during the send took it, nothing asks it again.
-				if (replies.delete(id)) {
+				// A throw proves this write was never sent, even if reconnect took it.
+				if (replies.delete(id) || (opening && request.kind === 'write')) {
 					if (process.env.NODE_ENV !== 'production') {
 						const s = inspection(store);
 						s?.emit({ ...s.links(signal), type: 'replica.unsent', requestId: id, error });
@@ -3167,8 +3167,11 @@ export function createReplica(
 		const pending = [...replies.values()];
 		replies.clear();
 		for (const item of pending) {
-			if (item.request.kind === 'write' && !refused) item.reject(new Error(LOST));
-			else {
+			if (item.request.kind === 'write' && !refused) {
+				// The host can call reconnect inside postMessage. Let a throw
+				// reject the write as unsent before treating it as uncertain.
+				queueMicrotask(() => item.reject(new Error(LOST)));
+			} else {
 				try {
 					again(item.request, item.fresh, item.signal, item.preview).then(
 						item.resolve,
