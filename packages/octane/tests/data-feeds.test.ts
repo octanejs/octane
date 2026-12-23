@@ -467,6 +467,32 @@ describe('feeds', () => {
 		await vi.waitFor(() => expect(shown()[0]!.title).toBe('Atoll'));
 	});
 
+	it.each(['ends', 'fails', 'loses its last observer'])(
+		'refreshes a quiet feed when its first connection %s before opening',
+		async (mode) => {
+			const { store, connections, server } = setup();
+			const list = await observed(store.read(todos, undefined));
+			const handle = listen(store, changes);
+			const stop = handle.subscribe(() => {});
+			if (mode === 'loses its last observer') {
+				stop();
+				stops.push(handle.subscribe(() => {}));
+			} else {
+				stops.push(stop);
+				vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+				try {
+					connections[0]!.end(mode === 'fails' ? new Error('offline') : undefined);
+					await vi.advanceTimersByTimeAsync(1000);
+				} finally {
+					vi.useRealTimers();
+				}
+			}
+			server.rows[0]!.title = 'Atoll';
+			connections[1]!.send({});
+			await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
+		},
+	);
+
 	it('shares one connection, and closes it when the last observer leaves', async () => {
 		const { store, connections } = setup();
 		const handle = listen(store, changes);
@@ -693,6 +719,7 @@ describe('feed presets', () => {
 				subscribed.resolve,
 			);
 			await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('live'));
+			expect(server.log).toEqual(['list']);
 			disconnect.resolve();
 			await vi.waitFor(() => expect(connections).toBe(2));
 

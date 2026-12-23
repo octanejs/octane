@@ -9,8 +9,8 @@
  * - The store resumes from the last cursor a frame carried, which a
  *   persistent store saves for its next session. When it may have missed
  *   events, it marks the feed's `covers` stale: on a gap frame, on an event it
- *   cannot validate or apply, and when a connection without a cursor comes
- *   back after a live one dropped.
+ *   cannot validate or apply, and on a cursorless reconnect, even if the
+ *   previous attempt ended before its first frame.
  * - The connection closes when its last observer leaves, and when the store
  *   retires. A failed connection retries with growing, jittered delays.
  */
@@ -185,7 +185,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 	const seen = new Set<string>();
 	let snapshot = CONNECTING;
 	let cursor = params === undefined ? (source.seeded.get(seedCursorKey(feed.name)) ?? null) : null;
-	/** After a live connection or a known gap, a cursorless reconnect must refresh. */
+	/** Even an attempt that never opened may have missed changes. */
 	let refreshOnReconnect = false;
 	let retryGap: 'stale' | 'all' | null = null;
 	/** Only a subscribed run reconciles page and disk after storage is ready. */
@@ -377,7 +377,6 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 						}
 						if (signal.aborted) break;
 						retryGap = null;
-						refreshOnReconnect = true;
 						set(LIVE);
 					}
 					if (gap && !signal.aborted) missed(frame, links);
@@ -387,6 +386,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 				error = cause;
 			}
 			if (signal.aborted) return;
+			refreshOnReconnect = true;
 			// A connection that ended after it was live reconnects at once; any other waits.
 			if (live && error === undefined) continue;
 			failures++;
@@ -431,6 +431,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 				if (process.env.NODE_ENV !== 'production')
 					observe(store, feed, key, params, observers, cursor, 'unsubscribe');
 				if (observers.size > 0) return;
+				refreshOnReconnect = true;
 				running?.abort();
 				running = null;
 				snapshot = CONNECTING;

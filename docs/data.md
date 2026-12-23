@@ -634,8 +634,8 @@ active. A refresh then could miss an edit made before the source subscribes.
   buffered update appear newer than a reply or error.
 - The store resumes from the last cursor, which a persistent store saves with
   the values it covers. On a gap frame, an event that fails validation, or a
-  cursorless connection returning after a live one dropped, every read in
-  `covers` is marked stale.
+  cursorless reconnect, every read in `covers` is marked stale. This also
+  applies if the previous connection ended before its first frame.
 - Failed connections retry with growing, jittered delays up to 30 seconds.
 - A store with `feeds` and no `listen` (a server render's) asks each feed for
   its position before its first read; the seed carries it. A feed handler that
