@@ -1332,7 +1332,7 @@ class OctaneBundlerCompiler {
 			parse: parseAnyModule,
 			cache: this.exportModules,
 			files,
-			resolve: this._importResolver(resolveImport),
+			resolve: this._importResolver(resolveImport, files),
 		});
 	}
 
@@ -1367,7 +1367,7 @@ class OctaneBundlerCompiler {
 			follows: (absolute) => this._isApplicationFile(absolute, collected),
 			cache: this.exportModules,
 			files,
-			resolve: this._importResolver(resolveImport),
+			resolve: this._importResolver(resolveImport, files),
 		});
 	}
 
@@ -1383,18 +1383,23 @@ class OctaneBundlerCompiler {
 	 * How the import walks resolve under `strongImports` when the host can
 	 * answer for its aliases. Its answer counts only from application source to
 	 * application source, which is all the checks follow. Every other import
-	 * resolves as it does without a host.
+	 * resolves as it does without a host. `files` also collects an answer inside
+	 * the project that a package owns, since a manifest edit can change its owner.
 	 *
 	 * @param {ResolveImport} [resolveImport]
+	 * @param {{ add: (absolute: string) => void }} [files]
 	 */
-	_importResolver(resolveImport) {
+	_importResolver(resolveImport, files) {
 		if (resolveImport === undefined || !this.defaults.strongImports) return undefined;
 		const collected = { dependencies: new Set(), missingDependencies: new Set() };
 		return (request, importer) => {
 			if (isHostRequest(request) && this._isApplicationFile(importer, collected)) {
 				const answer = cleanModuleId(resolveImport(request, importer) ?? '');
 				const file = nodePath.isAbsolute(answer) ? resolveFile(answer) : null;
-				if (file !== null && this._isApplicationFile(file, collected)) return file;
+				if (file !== null) {
+					if (this._isApplicationFile(file, collected)) return file;
+					if (this._isProjectOwnedSource(file)) files?.add(file);
+				}
 			}
 			return resolveRequest(request, importer);
 		};

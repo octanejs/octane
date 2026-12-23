@@ -998,6 +998,7 @@ describe('octane analyze Strong migration', () => {
 					paths: {
 						'@/*': ['../src/*'],
 						'@/pure/*': ['../pure/*'],
+						'@/off/*': [],
 						clock: ['../src/clock.ts'],
 						'~/*': [],
 					},
@@ -1011,6 +1012,9 @@ describe('octane analyze Strong migration', () => {
 			'src/Exact.tsrx': calls('clock'),
 			'src/Longest.tsrx': calls('@/pure/clock'),
 			'src/Unmatched.tsrx': calls('~/clock'),
+			// TypeScript keeps the best match even when it lists no target.
+			'src/off/clock.ts': 'export const now = () => Date.now();\n',
+			'src/Empty.tsrx': calls('@/off/clock'),
 			'src/Hook.tsrx':
 				"\"use strong\";\nimport { useState } from 'octane';\nimport { useRun } from '@/hooks';\n" +
 				'export function App() @{\n\tconst [n, set] = useState(0);\n\tuseRun(() => set(1));\n\t<p>{String(n)}</p>\n}\n',

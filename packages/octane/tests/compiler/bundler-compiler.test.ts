@@ -1638,6 +1638,29 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 			});
 		});
 
+		it('watches the manifest that makes an aliased module a package', () => {
+			const manifest = JSON.stringify({ name: 'kit', dependencies: { octane: '*' } });
+			const files = {
+				'kit/package.json': manifest,
+				'kit/clock.ts': 'export const now = () => Date.now();\n',
+			};
+			project(files, (root) => {
+				const compiler = createOctaneCompiler({ root, strong: true, strongImports: true });
+				const app = join(root, 'src/App.tsrx');
+				const run = () =>
+					compiler.transform(
+						`import { now } from '@kit/clock';\n${view('const value = now();')}`,
+						app,
+						{ resolveImport: () => join(root, 'kit/clock.ts') },
+					);
+				expect(run()?.dependencies).toContain(join(root, 'kit/package.json'));
+				// Without its own package, the module is application source.
+				rmSync(join(root, 'kit/package.json'));
+				compiler.invalidate(join(root, 'kit/package.json'));
+				expect(run).toThrow(IMPURE);
+			});
+		});
+
 		it('compiles at once, without a resolver, when there are no import checks to make', () => {
 			project({}, (root) => {
 				const resolve = () => {

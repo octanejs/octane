@@ -139,7 +139,8 @@ export function loadTsconfig(root, file = path.join(root, 'tsconfig.json')) {
 /**
  * What a non-relative import names under the tsconfig's `paths`, by the first
  * target of its best match, as TypeScript picks it: an exact key, or else the
- * pattern with the longest prefix. `null` when nothing matches.
+ * pattern with the longest prefix. `null` when nothing matches, or when the
+ * best match lists no target.
  *
  * @param {ReturnType<typeof loadTsconfig>} tsconfig
  * @returns {(request: string) => string | null}
@@ -154,24 +155,23 @@ export function tsconfigPaths(tsconfig) {
 	const base = path.resolve(path.dirname(declaring ?? '.'), baseUrl ?? '.');
 	const patterns = Object.entries(paths)
 		.map(([key, [target]]) => ({ parts: key.split('*'), target }))
-		.filter(({ target }) => typeof target === 'string')
 		.sort((a, b) => a.parts.length - b.parts.length || b.parts[0].length - a.parts[0].length);
 	return (request) => {
 		for (const { parts, target } of patterns) {
 			const [prefix, suffix] = parts;
-			if (suffix === undefined) {
-				if (request === prefix) return path.resolve(base, target);
-			} else if (
-				request.length >= prefix.length + suffix.length &&
-				request.startsWith(prefix) &&
-				request.endsWith(suffix)
-			) {
-				const matched = request.slice(prefix.length, request.length - suffix.length);
-				return path.resolve(
-					base,
-					target.replace('*', () => matched),
-				);
-			}
+			const matches =
+				suffix === undefined
+					? request === prefix
+					: request.length >= prefix.length + suffix.length &&
+						request.startsWith(prefix) &&
+						request.endsWith(suffix);
+			if (!matches) continue;
+			if (typeof target !== 'string') return null;
+			const matched = request.slice(prefix.length, request.length - (suffix?.length ?? 0));
+			return path.resolve(
+				base,
+				target.replace('*', () => matched),
+			);
 		}
 		return null;
 	};
