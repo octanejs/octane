@@ -287,8 +287,16 @@ const storage = indexedDBStorage({ [onDataEvent]: count });
   `createDataOwner` and `serveDataOwner` report it once per read sent,
   including local fallback. A read rejected by an explicit grant never
   reaches the transport and does not count.
-- `createReplica` reports only `owner_local_requested`. To count reads,
-  also pass the callback to the owner that serves them.
+- `createReplica` reports `owner_local_requested` when it calls the local
+  factory. It reports `replica_live` when it accepts remote admission and
+  each heartbeat reply from its current owner, even when idle. Replies
+  discarded across a freeze or a port change do not count. A freeze during
+  admission revokes the reply on an app-supplied port, but `sharedOwner`
+  retains it for both shared and dedicated workers. Only the replica’s
+  callback receives `replica_live`. If you previously counted every callback
+  as a fallback, check for `owner_local_requested` instead.
+  A heartbeat says nothing about the outcome of a read. To count dispatches,
+  pass a callback to the owner.
 - `indexedDBStorage` reports `storage_index_failed` for a failed index,
   `storage_get_found`, `storage_get_empty` or `storage_get_failed` per get,
   and `storage_commit_succeeded` or `storage_commit_failed` per batch.
