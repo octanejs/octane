@@ -107,13 +107,17 @@ export interface BuiltinHookImport {
 
 /**
  * What a render call to `imported` from `request` reaches in the module that
- * defines it. `args` is what the call proves about each argument, or `null` for a spread.
+ * defines it, and an opaque description of what the call returns. `args` is what
+ * the call proves about each argument, or `null` for a spread.
  */
 export type ImportedCallCheck = (
 	request: string,
 	imported: string,
 	args: ({ value: number; primitive: unknown } | null)[] | null,
-) => { code: string; message: string; source: string; location: string }[];
+) => {
+	found: { code: string; message: string; source: string; location: string }[];
+	returned: unknown;
+};
 
 /**
  * The values a compiler memo export renders from its props, each a member path

@@ -146,8 +146,9 @@ export interface OctaneRspackLoaderOptions {
 	 */
 	strong?: boolean;
 	/**
-	 * Check render calls to imported functions in Strong modules, reporting the
-	 * clocks, randomness, and browser globals they reach at the call.
+	 * Check imported functions that Strong modules call or pass as callbacks during
+	 * render, reporting the clocks, randomness, and browser globals they reach, and
+	 * check what imported custom hooks return.
 	 * @default false
 	 */
 	strongImports?: boolean;

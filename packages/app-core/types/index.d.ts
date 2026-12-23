@@ -501,9 +501,10 @@ export interface OctaneConfigOptions {
 		 */
 		strongDependencies?: { require?: boolean; allow?: readonly string[] };
 		/**
-		 * Check render calls to imported functions in Strong modules, reporting the
-		 * clocks, randomness, and browser globals they reach at the call. Follows
-		 * application source; packages stay trusted.
+		 * Check imported functions that Strong modules call or pass as callbacks during
+		 * render, reporting the clocks, randomness, and browser globals they reach, and
+		 * check what imported custom hooks return. Follows application source; packages
+		 * stay trusted.
 		 * @default false
 		 */
 		strongImports?: boolean;

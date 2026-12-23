@@ -254,6 +254,17 @@ export const STRONG_RENDER_PROP_MUTATION = 'OCTANE_STRONG_RENDER_PROP_MUTATION';
 export const STRONG_RETAINED_ROW_MUTATION = 'OCTANE_STRONG_RETAINED_ROW_MUTATION';
 export const STRONG_RENDER_IMPURE_CALL = 'OCTANE_STRONG_RENDER_IMPURE_CALL';
 export const STRONG_RENDER_EFFECT_EVENT_CALL = 'OCTANE_STRONG_RENDER_EFFECT_EVENT_CALL';
+// What an importer hears about: from the body of an export it calls, and from a
+// function that call returned, which can also update the state of the hook.
+const CALLED_CODES = new Set([STRONG_RENDER_IMPURE_CALL, STRONG_RENDER_AMBIENT_READ]);
+const RETURNED_CODES = new Set([
+	...CALLED_CODES,
+	STRONG_RENDER_STATE_UPDATE,
+	STRONG_RENDER_STATE_GETTER_CALL,
+	STRONG_RENDER_EFFECT_EVENT_CALL,
+	STRONG_EFFECT_STATE_UPDATE,
+	STRONG_REF_STATE_UPDATE,
+]);
 export const STRONG_EFFECT_EVENT_DEPENDENCY = 'OCTANE_STRONG_EFFECT_EVENT_DEPENDENCY';
 export const STRONG_EFFECT_CHAIN = 'OCTANE_STRONG_EFFECT_CHAIN';
 export const STRONG_LAYOUT_SNAPSHOT_ASYNC = 'OCTANE_STRONG_LAYOUT_SNAPSHOT_ASYNC';
@@ -1491,8 +1502,8 @@ function strongLocalityDiagnostics(ast, source, filename, isReassigned, hookName
  * nodes, so compile, SSR, hydration extraction, and Volar share one contract.
  *
  * With `exportedCalls`, it returns only `checkExportedCall`, which answers what
- * another module's render call to an export reaches. `importedCall` answers the
- * same for the calls this module makes; without it, imports are trusted.
+ * another module's render call to an export reaches and returns. `importedCall`
+ * answers the same for the calls this module makes; without it, imports are trusted.
  *
  * @param {any} ast
  * @param {string} source
@@ -1793,7 +1804,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		scheduler: renderPolicy.scheduler,
 		argumentAt,
 		fetchFunction,
-		hookOf: (state) => importedHook(rootState(state)?.callee, moduleScope),
+		hookOf: stateHook,
 	});
 
 	function predeclareHoistedVars(node, scope) {
@@ -1845,14 +1856,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	// While an importer's call is checked, what it reaches belongs to that call.
 	let exportedFindings = null;
+	let exportedCodes = CALLED_CODES;
 
 	/** `reached` is the finding in another module that an imported call leads to. */
 	function report(code, node, message, suggestions = [], severity = 'error', reached = null) {
 		if (exportedFindings !== null) {
-			if (
-				(code === STRONG_RENDER_IMPURE_CALL || code === STRONG_RENDER_AMBIENT_READ) &&
-				!exportedFindings.some((finding) => finding.code === code)
-			) {
+			if (exportedCodes.has(code) && !exportedFindings.some((finding) => finding.code === code)) {
 				exportedFindings.push({
 					code,
 					message,
@@ -2646,33 +2655,39 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	 * What a call's arguments prove to a function in another module: a constant,
 	 * a defined value, or `null` for anything else. A spread proves nothing.
 	 */
-	function exportedArguments(args, scope) {
-		const values = argumentValues(args, scope);
-		if (values === null) return null;
-		return values.map((value) =>
-			value?.kind === 'constant'
-				? { value: value.value, primitive: value.primitive }
-				: definitelyDefined(value)
-					? { value: TRUTHY_VALUE, primitive: UNKNOWN_PRIMITIVE }
-					: null,
+	function exportedArguments(values) {
+		return (
+			values &&
+			values.map((value) =>
+				value?.kind === 'constant'
+					? { value: value.value, primitive: value.primitive }
+					: definitelyDefined(value)
+						? { value: TRUTHY_VALUE, primitive: UNKNOWN_PRIMITIVE }
+						: null,
+			)
 		);
 	}
 
-	/** Reports what a call that runs during render reaches in the module it is imported from. */
-	function checkImportedCall(node, callee, scope) {
+	/**
+	 * Reports what running an imported `callee` during render reaches in its own
+	 * module. Returns what the call returns, or null when that is unknown.
+	 */
+	function checkImportedCall(callee, scope, args) {
 		const target = importedCallee(callee, scope);
-		if (target === null) return;
+		if (target === null) return null;
 		const { request, imported } = target;
-		for (const found of options.importedCall(
-			request,
-			imported,
-			exportedArguments(node.arguments, scope),
-		)) {
+		const result = options.importedCall(request, imported, exportedArguments(args));
+		reportReached(callee, result.found, request);
+		return result.returned && { ...result, request };
+	}
+
+	function reportReached(node, found, request) {
+		for (const finding of found) {
 			const message =
-				found.code === STRONG_RENDER_IMPURE_CALL
-					? renderPolicy.impureMessage(callee, found.message)
-					: found.message;
-			report(found.code, callee, message, [], 'error', { ...found, request });
+				finding.code === STRONG_RENDER_IMPURE_CALL && exportedFindings === null
+					? renderPolicy.impureMessage(node, finding.message)
+					: finding.message;
+			report(finding.code, node, message, [], 'error', { ...finding, request });
 		}
 	}
 
@@ -3733,6 +3748,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					value?.kind === 'callback' ||
 					value?.kind === 'callback-choice' ||
 					value?.kind === 'effect-event' ||
+					value?.kind === 'imported-callback' ||
 					value?.kind === 'comparator-options' ||
 					value?.kind === 'linked-key' ||
 					value?.kind === 'constant' ||
@@ -4025,19 +4041,30 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	// Each call of a custom hook owns separate state. Keep the provenance, but
 	// never let two calls of one hook read as the same state in effect graphs.
 	// A value the hook received from its caller keeps the caller's identity.
+	// An imported hook receives no state, so all it returns is its own.
 	function derivedState(owner, state) {
 		const anchor = state.type === undefined ? state.call : state;
-		if (!(anchor?.start >= owner.fn.start && anchor.end <= owner.fn.end)) return state;
+		if (!owner.module && !(anchor?.start >= owner.fn.start && anchor.end <= owner.fn.end))
+			return state;
 		let states = derivedStates.get(owner.call);
 		if (states === undefined) derivedStates.set(owner.call, (states = new Map()));
 		let derived = states.get(state);
-		if (derived === undefined) states.set(state, (derived = { call: owner.call, state }));
+		if (derived === undefined)
+			states.set(state, (derived = { call: owner.call, state, module: owner.module }));
 		return derived;
 	}
 
 	function rootState(state) {
 		while (state != null && state.type === undefined) state = state.state;
 		return state;
+	}
+
+	/** The hook that owns a state, which only its own module can name. */
+	function stateHook(state) {
+		for (; state != null && state.type === undefined; state = state.state) {
+			if (state.module) return state.module.stateHook(state.state);
+		}
+		return importedHook(state?.callee, moduleScope);
 	}
 
 	// The identity an effect reads or writes, seen from the calls being visited.
@@ -4068,6 +4095,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			case 'setter':
 				return value.state ? { kind: 'setter', state: derivedState(owner, value.state) } : value;
 			case 'callback':
+			case 'imported-callback':
+				// Only the module that returned a function can visit its body.
+				if (owner.module)
+					return { kind: 'imported-callback', callback: value, module: owner.module };
+				if (value.kind === 'imported-callback') return value;
 				// Its body is visited again where the caller invokes it.
 				return { ...value, owners: [...(value.owners ?? []), owner] };
 			case 'callback-choice':
@@ -4517,7 +4549,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			value?.kind === 'callback-choice' ||
 			value?.kind === 'effect-event' ||
 			value?.kind === 'setter' ||
-			value?.kind === 'getter'
+			value?.kind === 'getter' ||
+			value?.kind === 'imported-callback'
 		);
 	}
 
@@ -5357,6 +5390,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		let callback = callableValue(value, scope);
 		if (callback === null && isCallableValue(callShapes.get(value)))
 			callback = callShapes.get(value);
+		if (callback?.kind === 'imported-callback') return { functions: null };
 		if (callback === null) {
 			return { functions: staticExpressionValue(value, scope) === UNKNOWN_VALUE ? null : [] };
 		}
@@ -5365,7 +5399,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			functions: cleanupFunctions(callback, []),
 			nullable:
 				callback.kind === 'callback-choice' && callback.complete && callback.value !== TRUTHY_VALUE,
-			opaque: callback.kind === 'callback-choice' && !callback.complete,
+			opaque:
+				callback.kind === 'callback-choice' &&
+				(!callback.complete ||
+					callback.values.some((choice) => choice.kind === 'imported-callback')),
 		};
 	}
 
@@ -5490,7 +5527,27 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			if (phase === 'render' || phase === 'effect') reportSetter(origin, phase, value.signal);
 		} else if (value?.kind === 'getter') {
 			if (phase === 'render' && currentFunctionChecksRenderReads) reportStateGetterCall(origin);
+		} else if (value?.kind === 'imported-callback') {
+			if ((phase !== 'render' && phase !== 'effect') || derivedWritePhaseActive(phase)) return;
+			const found = value.module.run(value.callback, phase, currentEffect?.ref === true);
+			reportReached(
+				origin,
+				found.filter(
+					({ code }) =>
+						(currentFunctionChecksImpureCalls || !CALLED_CODES.has(code)) &&
+						(currentFunctionChecksRenderReads || code !== STRONG_RENDER_STATE_GETTER_CALL),
+				),
+				value.module.request,
+			);
 		}
+	}
+
+	/** Runs the function that `expression` names, here or in the module it is imported from. */
+	function visitCallbackArgument(expression, scope, phase, args = null) {
+		const callback = callableValue(expression, scope);
+		if (callback !== null) visitCallable(callback, unwrap(expression), phase, args);
+		else if (options.importedCall && phase === 'render' && currentFunctionChecksImpureCalls)
+			checkImportedCall(unwrap(expression), scope, args);
 	}
 
 	function effectEventNodes(value, nodes = []) {
@@ -5561,7 +5618,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		// Keep its existing state/ref/Effect Event checks at the synchronous render phase.
 		if (lazyInitializer) currentFunctionChecksImpureCalls = false;
 		try {
-			visitCallable(callableValue(value, scope), unwrap(value), phase);
+			visitCallbackArgument(value, scope, phase);
 		} finally {
 			currentFunctionChecksImpureCalls = checkImpureCalls;
 		}
@@ -5570,7 +5627,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	// Octane evaluates queued updaters and reducers while their owner renders and
 	// can replay them over held transition values, so their bodies follow the
 	// render checks. The state they receive is the owner's state value.
-	function visitPureCallback(value, origin, args) {
+	function visitPureCallback(value, scope, args) {
 		const enclosingPure = insidePureCallback;
 		const enclosingEffect = currentEffect;
 		const enclosingRetainedRowScope = currentRetainedRowScope;
@@ -5581,7 +5638,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		currentRetainedRowScope = null;
 		currentFunctionChecksImpureCalls = currentFunctionChecksRenderReads = true;
 		try {
-			visitCallable(value, origin, 'render', args);
+			visitCallbackArgument(value, scope, 'render', args);
 		} finally {
 			insidePureCallback = enclosingPure;
 			currentEffect = enclosingEffect;
@@ -5592,18 +5649,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	function visitStateCallback(node, hook, value, setters, scope) {
-		const callback = callableValue(value, scope);
-		if (callback === null) return;
-		const origin = unwrap(value);
 		if (hook === 'useReducer') {
-			visitPureCallback(callback, origin, [stateTupleBinding(node, scope).snapshot, OTHER_BINDING]);
+			visitPureCallback(value, scope, [stateTupleBinding(node, scope).snapshot, OTHER_BINDING]);
 		} else if (hook === 'useOptimistic') {
 			const passthrough = snapshotBinding(argumentAt(node.arguments, 0), scope) ?? OTHER_BINDING;
-			visitPureCallback(callback, origin, [passthrough, OTHER_BINDING]);
+			visitPureCallback(value, scope, [passthrough, OTHER_BINDING]);
 		} else {
 			for (const setter of setters) {
 				const snapshot = stateTuples.get(rootState(setter.state))?.snapshot ?? OTHER_BINDING;
-				visitPureCallback(callback, origin, [snapshot]);
+				visitPureCallback(value, scope, [snapshot]);
 			}
 		}
 	}
@@ -6476,9 +6530,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 				const arrayCallback = node.arguments?.[arrayCallbackIndex];
 				if (arrayCallback !== undefined && arrayCallback.type !== 'SpreadElement') {
-					visitCallable(
-						callableValue(arrayCallback, scope),
-						unwrap(arrayCallback),
+					visitCallbackArgument(
+						arrayCallback,
+						scope,
 						executionPhase === 'render' ? 'render' : 'deferred',
 						ARRAY_CALLBACK_ARGUMENTS,
 					);
@@ -6600,7 +6654,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					reportFlushSync(callee, executionPhase);
 				if (executionPhase === 'render' && currentFunctionChecksImpureCalls) {
 					renderPolicy.call(node, callee, scope, !insidePureCallback);
-					if (hook === null && options.importedCall) checkImportedCall(node, callee, scope);
+					if (hook === null && options.importedCall) {
+						const args = argumentValues(node.arguments, scope);
+						const module = checkImportedCall(callee, scope, args);
+						if (module === null) callShapes.delete(node);
+						else callShapes.set(node, deriveMember({ call: node, module }, module.returned));
+					}
 				}
 				// Lazy initializers skip the impure-call checks above but still run in
 				// render, so they may not schedule work either. Updaters and reducers
@@ -6653,7 +6712,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 				if (currentEffect !== null && hook === null) {
 					const callback = callableValue(callee, scope);
-					if (callback === null) {
+					if (callback === null || callback.kind === 'imported-callback') {
 						// Transitions, microtasks, timers, frames, idle callbacks, and
 						// settled promises only defer their callbacks: that is still setup.
 						const immediate = transitionStart(callee, scope)
@@ -6708,7 +6767,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				) {
 					// Render and cleanup run these callbacks now too, so their checks apply.
 					for (const argument of node.arguments ?? [])
-						visitCallable(callableValue(argument, scope), unwrap(argument), executionPhase);
+						visitCallbackArgument(argument, scope, executionPhase);
 				}
 				checkDerivedDomWrite(callee, callee, node.arguments ?? [], scope, executionPhase);
 				if (
@@ -6752,9 +6811,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						}
 						if (collector !== null && collector.shapes.length !== 0) {
 							const shape = mergeShapes(collector.shapes);
-							if (shape !== null) {
-								callShapes.set(node, deriveMember({ call: node, fn: invoked.node }, shape));
-							}
+							if (shape === null) callShapes.delete(node);
+							else callShapes.set(node, deriveMember({ call: node, fn: invoked.node }, shape));
 						}
 					}
 				} else if (hook === null) {
@@ -6802,12 +6860,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					executor,
 				);
 				if (executor && phase === 'render') {
-					visitCallable(
-						callableValue(executor, scope),
-						unwrap(executor),
-						executionPhase,
-						EXECUTOR_ARGUMENTS,
-					);
+					visitCallbackArgument(executor, scope, executionPhase, EXECUTOR_ARGUMENTS);
 				}
 				if (
 					executionPhase === 'render' &&
@@ -6857,9 +6910,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					FUNCTION_TYPES.has(tag?.type)
 				) {
 					const substitutions = argumentValues(node.quasi?.expressions, scope);
-					visitCallable(
-						callableValue(tag, scope),
+					visitCallbackArgument(
 						tag,
+						scope,
 						executionPhase,
 						substitutions === null
 							? null
@@ -7201,16 +7254,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			reportLocalReassignment(entry.node);
 		}
 	}
-	/**
-	 * What calling the export `name` during render reaches, for the module that
-	 * imports it. The body is visited as a same-module helper's is, with what
-	 * the call proves about its arguments.
-	 *
-	 * @type {ExportedCall}
-	 */
-	function checkExportedCall(name, args) {
+	/** What `visitBody` reaches when an importer's code runs it. */
+	function exportedFindingsOf(codes, visitBody) {
 		const outer = {
 			exportedFindings,
+			exportedCodes,
 			currentEffect,
 			insidePureCallback,
 			insideDerivedCallback,
@@ -7219,23 +7267,16 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			currentFunctionChecksRenderReads,
 		};
 		const found = (exportedFindings = []);
+		exportedCodes = codes;
 		currentEffect = returnCollector = null;
 		insidePureCallback = insideDerivedCallback = false;
 		currentFunctionChecksImpureCalls = currentFunctionChecksRenderReads = true;
 		try {
-			const value = exportedValue(name);
-			visitCallable(
-				callableValue(value, moduleScope),
-				value,
-				'render',
-				args &&
-					args.map((argument) =>
-						argument === null ? OTHER_BINDING : { kind: 'constant', ...argument },
-					),
-			);
+			visitBody();
 		} finally {
 			({
 				exportedFindings,
+				exportedCodes,
 				currentEffect,
 				insidePureCallback,
 				insideDerivedCallback,
@@ -7245,6 +7286,48 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			} = outer);
 		}
 		return found;
+	}
+
+	/**
+	 * What calling the export `name` during render reaches and returns, for the
+	 * module that imports it. The body is visited as a same-module helper's is,
+	 * with what the call proves about its arguments.
+	 *
+	 * @type {ExportedCall}
+	 */
+	function checkExportedCall(name, args) {
+		const shapes = [];
+		const found = exportedFindingsOf(CALLED_CODES, () => {
+			const value = exportedValue(name);
+			const callback = callableValue(value, moduleScope);
+			if (callback?.kind === 'callback' && callback.node.async !== true)
+				returnCollector = { fn: callback.node, shapes };
+			visitCallable(
+				callback,
+				value,
+				'render',
+				args &&
+					args.map((argument) =>
+						argument === null ? OTHER_BINDING : { kind: 'constant', ...argument },
+					),
+			);
+		});
+		return { found, returned: mergeShapes(shapes), run: runReturned, stateHook };
+	}
+
+	/** What a function this module returned reaches where an importer runs it. */
+	function runReturned(callback, phase, ref) {
+		return exportedFindingsOf(RETURNED_CODES, () => {
+			if (phase === 'render') return visitCallable(callback, null, phase);
+			const record = { callback, reads: new Set(), writes: new Set(), snapshot: false, ref };
+			const enclosingPolicy = effectPolicy.enterEffect(record);
+			currentEffect = record;
+			try {
+				visitCallable(callback, null, phase);
+			} finally {
+				effectPolicy.exitEffect(enclosingPolicy);
+			}
+		});
 	}
 
 	/** The expression or declaration this module exports as `name`. */
@@ -7431,9 +7514,20 @@ export function assertStrongMode(ast, source, filename, options) {
  *
  * @typedef {{ code: string, message: string, source: string, location: string }} ReachedFinding
  *
+ * What such a call reaches, and the shape it returns, or null when unknown. Only
+ * the module that answered can `run` a function in that shape, or name the hook
+ * that owns a state in it.
+ *
+ * @typedef {{
+ *   found: ReachedFinding[],
+ *   returned: any,
+ *   run?: (callback: any, phase: 'render' | 'effect', ref: boolean) => ReachedFinding[],
+ *   stateHook?: (state: any) => string | null,
+ * }} ReachedCall
+ *
  * What a caller proves about one argument, or `null` for nothing.
  *
  * @typedef {{ value: number, primitive: unknown } | null} ExportedArgument
- * @typedef {(name: string, args: ExportedArgument[] | null) => ReachedFinding[]} ExportedCall
- * @typedef {(request: string, imported: string, args: ExportedArgument[] | null) => ReachedFinding[]} ImportedCall
+ * @typedef {(name: string, args: ExportedArgument[] | null) => ReachedCall} ExportedCall
+ * @typedef {(request: string, imported: string, args: ExportedArgument[] | null) => ReachedCall} ImportedCall
  */

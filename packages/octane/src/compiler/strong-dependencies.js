@@ -777,7 +777,7 @@ export function findBuiltinHookImports({
 }
 
 /**
- * Answers what calling an import during render reaches, for Strong diagnostics
+ * Answers what calling an import during render reaches and returns, for Strong diagnostics
  * (see `checkExportedCall` in strong-mode.js, which `analyze` returns). Only a
  * call that render makes is ever followed, so a module nobody calls is not
  * analyzed. An import the walk cannot resolve, `follows` rejects, or the
@@ -814,28 +814,24 @@ export function createImportedCallCheck({
 	/** @returns {ReturnType<ImportedCall>} */
 	const check = (request, imported, args, importer) => {
 		const origin = originOf([request, imported], importer);
-		if (origin == null || origin.absolute === null || !follows(origin.absolute)) return [];
+		if (origin == null || origin.absolute === null || !follows(origin.absolute)) return NOTHING;
 		const { absolute, name } = origin;
 		const key = `${absolute}\0${name}\0${args === null ? '...' : args.map(argumentKey).join()}`;
 		const known = results.get(key);
 		if (known !== undefined) return known;
 		// A call back into one being checked adds nothing to it.
-		results.set(key, []);
+		results.set(key, NOTHING);
 		const module = moduleAt(absolute);
 		depth++;
-		let found = [];
+		let result = NOTHING;
 		try {
 			// Its own render roots are its own build's to check, so nothing they
 			// call is followed while the analyzer first reads it.
-			module.follow ??= () => [];
+			module.follow ??= () => NOTHING;
 			module.call ??= analyze(module.text, absolute, (...call) => module.follow(...call));
-			const outer = module.follow;
+			// It stays, because the importer may still run what the call returned.
 			module.follow = (request, imported, args) => check(request, imported, args, absolute);
-			try {
-				found = module.call(name, args);
-			} finally {
-				module.follow = outer;
-			}
+			result = module.call(name, args);
 		} catch {
 			// The module's own build reports what the analyzer cannot read.
 		} finally {
@@ -843,13 +839,16 @@ export function createImportedCallCheck({
 		}
 		// Inside a cycle a result can lack what only its caller reaches. The
 		// outermost call saw everything, so only its result outlives a finding.
-		if (depth === 0 && found.length > 0) results.clear();
-		results.set(key, found);
-		return found;
+		if (depth === 0 && result.found.length > 0) results.clear();
+		results.set(key, result);
+		return result;
 	};
 	const importer = realPath(root);
 	return (request, imported, args) => check(request, imported, args, importer);
 }
+
+/** What a trusted import answers. */
+const NOTHING = { found: [], returned: null };
 
 /** @param {{ value: number, primitive: unknown } | null} argument */
 const argumentKey = (argument) =>
