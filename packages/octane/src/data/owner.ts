@@ -3917,13 +3917,14 @@ export function createReplica(
 					? received(store, message, inner.retired, replies, feeds, asked)
 					: undefined;
 			switch (message.t) {
-				case 'live':
+				case 'live': {
 					owed--;
 					if (stale > 0) {
 						stale--;
 						break;
 					}
 					if (paused || (frozen && !binding?.reopen)) return;
+					const cycle = freezes;
 					if (!owed && checking) {
 						dateInvalidations(checking, message.at, message.oldest);
 						checking = 0;
@@ -3935,10 +3936,13 @@ export function createReplica(
 					try {
 						accept();
 					} finally {
-						// A subscriber can throw, replace the port or revoke admission on freeze.
-						if (observe && port === next && !ending && accepted) notify(observe, 'replica_live');
+						// A subscriber can freeze and resume synchronously. Only an app port
+						// loses this admission, even if its next reply already arrived.
+						if (observe && port === next && !ending && (binding?.reopen || cycle === freezes))
+							notify(observe, 'replica_live');
 					}
 					break;
+				}
 				case 'persisted':
 					if (message.validated) trust(message.value);
 					asked

@@ -7932,6 +7932,28 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
+	it('counts only the new confirmation if an app port resumes synchronously during admission', async () => {
+		const first = replacementPort();
+		const report = vi.fn();
+		const store = createReplica(first.port, { contracts, [onDataEvent]: report });
+		closers.push(() => void store.dispose());
+		await store.publish(todos, undefined, createServer().rows);
+		const list = store.read(todos);
+		document.dispatchEvent(new Event('freeze'));
+		document.dispatchEvent(new Event('resume'));
+		first.send({ t: 'live' });
+		const stop = list.subscribe(() => {
+			if (!list.getSnapshot().value) return;
+			stop();
+			document.dispatchEvent(new Event('freeze'));
+			first.postMessage.mockImplementationOnce(() => first.send({ t: 'live' }));
+			document.dispatchEvent(new Event('resume'));
+		});
+		first.send({ t: 'live' });
+		expect(list.getSnapshot().value?.[0]?.title).toBe('Tides');
+		expect(report.mock.calls).toEqual([['replica_live']]);
+	});
+
 	it.each(['shared', 'dedicated', 'app'])(
 		'reports a %s reply only if it stays accepted when a subscriber freezes the page',
 		async (kind) => {
