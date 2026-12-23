@@ -77,8 +77,8 @@ same rules as a state setter call. A module function that writes a signal is
 checked only where a component or hook calls it while rendering, so actions
 called from event handlers stay valid. They do not prove arbitrary imported
 functions or mutable containers, except that `compiler.strongImports` follows a
-direct render call through application source and reports the clocks, randomness,
-and browser globals it reaches. External subscriptions, event-driven updates,
+direct render call through application source, resolving aliases as the bundler
+does, and reports the clocks, randomness, and browser globals it reaches. External subscriptions, event-driven updates,
 and effect cleanup remain supported.
 
 ```tsrx

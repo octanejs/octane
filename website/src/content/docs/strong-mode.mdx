@@ -305,9 +305,10 @@ the build and `octane analyze` report it at the call and name the line it reache
 [OCTANE_STRONG_RENDER_IMPURE_CALL] … `relativeTime()` from "./format" reaches `Date.now` at src/format.ts:4.
 ```
 
-The check follows your application's source, whether or not it is Strong. It trusts
-packages, whose code your application cannot fix, imports resolved through a bundler alias, and imported
-functions passed as callbacks. Module state writes, effects, and values an imported custom
+The check follows your application's source, whether or not it is Strong. Aliased imports such
+as `@/format` resolve as your Vite, Rspack, or Rsbuild build resolves them. `octane analyze` runs
+without a bundler, so it reads aliases from `paths` in `tsconfig.json`. Packages, whose code
+your application cannot fix, and imported functions passed as callbacks are trusted. Module state writes, effects, and values an imported custom
 hook returns are not checked across modules.
 
 <h2 id="migration-recipes">Migration recipes</h2>
