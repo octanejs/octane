@@ -2532,7 +2532,8 @@ export function createReplica(
 	owner: OwnerPort | null | Promise<OwnerPort | null>,
 	options: Omit<DataStoreOptions, 'transport' | 'listen'> & {
 		/** @internal */
-		readonly [onDataEvent]?: ((event: 'owner_local_requested') => void) | undefined;
+		readonly [onDataEvent]?:
+			((event: 'owner_local_requested' | 'replica_live') => void) | undefined;
 		readonly contracts: ReadonlyArray<Contract>;
 		readonly account?: string | undefined;
 		/** Call `reconnect` synchronously to replace an unresponsive app-supplied port. */
@@ -3932,6 +3933,8 @@ export function createReplica(
 					if (port !== next) return;
 					accepted = true;
 					accept();
+					// Admission can synchronously replace the port or end the replica.
+					if (observe && port === next && !ending && !frozen) notify(observe, 'replica_live');
 					break;
 				case 'persisted':
 					if (message.validated) trust(message.value);

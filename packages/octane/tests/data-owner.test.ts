@@ -7870,25 +7870,78 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
+	it('reports admission and idle heartbeats only to the accepting replica', async () => {
+		const clock = installTestClock();
+		closers.push(() => clock.uninstall());
+		const report = vi.fn(() => {
+			throw new Error('observer');
+		});
+		const global = vi.fn();
+		closers.push(observeData(global));
+		const first = replacementPort();
+		const peer = replacementPort();
+		const store = createReplica(first.port, { contracts, [onDataEvent]: report });
+		const other = createReplica(peer.port, { contracts });
+		closers.push(
+			() => void store.dispose(),
+			() => void other.dispose(),
+		);
+		peer.send({ t: 'live' });
+		await clock.advance(5_000);
+		expect(report).not.toHaveBeenCalled();
+		first.send({ t: 'live' });
+		first.send({ t: 'live' });
+		await clock.advance(5_000);
+		first.send({ t: 'live' });
+		expect(report.mock.calls).toEqual([['replica_live'], ['replica_live'], ['replica_live']]);
+		expect(global).not.toHaveBeenCalledWith('replica_live');
+		await store.dispose();
+		first.send({ t: 'live' });
+		expect(report).toHaveBeenCalledTimes(3);
+	});
+
+	it('skips a reply when admission itself replaces the port', async () => {
+		const first = replacementPort();
+		const next = replacementPort();
+		const report = vi.fn();
+		const store = createReplica(first.port, { contracts, [onDataEvent]: report });
+		closers.push(() => void store.dispose());
+		await store.publish(todos, undefined, createServer().rows);
+		const list = store.read(todos);
+		document.dispatchEvent(new Event('freeze'));
+		document.dispatchEvent(new Event('resume'));
+		const stop = list.subscribe(() => {
+			if (list.getSnapshot().value) store.reconnect(Promise.resolve(next.port));
+		});
+		first.send({ t: 'live' });
+		first.send({ t: 'live' });
+		stop();
+		await Promise.resolve();
+		expect(report).not.toHaveBeenCalled();
+		next.send({ t: 'live' });
+		expect(report.mock.calls).toEqual([['replica_live']]);
+	});
+
 	it('keeps the account hidden across replacement while frozen until the new owner confirms resume', async () => {
-		const first = createOwnerPort('ada', { postMessage() {}, addEventListener() {} });
-		const store = createReplica(first, { contracts });
+		const first = replacementPort();
+		const report = vi.fn();
+		const store = createReplica(first.port, { contracts, [onDataEvent]: report });
 		closers.push(() => void store.dispose());
 		const list = store.read(todos);
 		await store.publish(todos, undefined, createServer().rows);
 		document.dispatchEvent(new Event('freeze'));
-		let reply!: Parameters<OwnerPort['addEventListener']>[1];
-		const next = createOwnerPort('ada', {
-			addEventListener: (_, listener) => (reply = listener),
-			postMessage() {},
-		});
-		store.reconnect(Promise.resolve(next));
+		first.send({ t: 'live' });
+		const next = replacementPort();
+		store.reconnect(Promise.resolve(next.port));
 		await Promise.resolve();
 		document.dispatchEvent(new Event('resume'));
-		reply({ data: { t: 'live' } });
+		first.send({ t: 'live' });
+		next.send({ t: 'live' });
 		expect(list.getSnapshot().value).toBeUndefined();
-		reply({ data: { t: 'live' } });
+		expect(report).not.toHaveBeenCalled();
+		next.send({ t: 'live' });
 		expect(list.getSnapshot().value?.[0]?.title).toBe('Tides');
+		expect(report.mock.calls).toEqual([['replica_live']]);
 	});
 
 	it('cannot confirm sign-out through a replacement that has not admitted the account', async () => {
