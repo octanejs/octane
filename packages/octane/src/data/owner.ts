@@ -2532,7 +2532,8 @@ export function createReplica(
 	owner: OwnerPort | null | Promise<OwnerPort | null>,
 	options: Omit<DataStoreOptions, 'transport' | 'listen'> & {
 		/** @internal */
-		readonly [onDataEvent]?: ((event: 'owner_local_requested') => void) | undefined;
+		readonly [onDataEvent]?:
+			((event: 'owner_local_requested' | 'replica_live') => void) | undefined;
 		readonly contracts: ReadonlyArray<Contract>;
 		readonly account?: string | undefined;
 		/** Call `reconnect` synchronously to replace an unresponsive app-supplied port. */
@@ -3916,13 +3917,14 @@ export function createReplica(
 					? received(store, message, inner.retired, replies, feeds, asked)
 					: undefined;
 			switch (message.t) {
-				case 'live':
+				case 'live': {
 					owed--;
 					if (stale > 0) {
 						stale--;
 						break;
 					}
 					if (paused || (frozen && !binding?.reopen)) return;
+					const cycle = freezes;
 					if (!owed && checking) {
 						dateInvalidations(checking, message.at, message.oldest);
 						checking = 0;
@@ -3931,8 +3933,16 @@ export function createReplica(
 						connectionChanged(store, 'accepted', 'remote', message.inspection?.clientId);
 					if (port !== next) return;
 					accepted = true;
-					accept();
+					try {
+						accept();
+					} finally {
+						// A subscriber can freeze and resume synchronously. Only an app port
+						// loses this admission, even if its next reply already arrived.
+						if (observe && port === next && !ending && (binding?.reopen || cycle === freezes))
+							notify(observe, 'replica_live');
+					}
 					break;
+				}
 				case 'persisted':
 					if (message.validated) trust(message.value);
 					asked
