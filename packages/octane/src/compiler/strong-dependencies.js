@@ -811,6 +811,7 @@ export function createImportedCallCheck({
 	/** @type {Map<string, ReturnType<ImportedCall>>} */
 	const results = new Map();
 	let depth = 0;
+	let cyclic = false;
 	/** @returns {ReturnType<ImportedCall>} */
 	const check = (request, imported, args, importer) => {
 		const origin = originOf([request, imported], importer);
@@ -818,9 +819,10 @@ export function createImportedCallCheck({
 		const { absolute, name } = origin;
 		const key = `${absolute}\0${name}\0${args === null ? '...' : args.map(argumentKey).join()}`;
 		const known = results.get(key);
+		if (known === IN_PROGRESS) cyclic = true;
 		if (known !== undefined) return known;
 		// A call back into one being checked adds nothing to it.
-		results.set(key, NOTHING);
+		results.set(key, IN_PROGRESS);
 		const module = moduleAt(absolute);
 		depth++;
 		let result = NOTHING;
@@ -837,9 +839,12 @@ export function createImportedCallCheck({
 		} finally {
 			depth--;
 		}
-		// Inside a cycle a result can lack what only its caller reaches. The
-		// outermost call saw everything, so only its result outlives a finding.
-		if (depth === 0 && result.found.length > 0) results.clear();
+		// Inside a cycle a result can lack what only its caller reaches or returns.
+		// The outermost call saw everything, so only its result outlives a cycle.
+		if (depth === 0 && cyclic) {
+			results.clear();
+			cyclic = false;
+		}
 		results.set(key, result);
 		return result;
 	};
@@ -849,6 +854,7 @@ export function createImportedCallCheck({
 
 /** What a trusted import answers. */
 const NOTHING = { found: [], returned: null };
+const IN_PROGRESS = { ...NOTHING };
 
 /** @param {{ value: number, primitive: unknown } | null} argument */
 const argumentKey = (argument) =>

@@ -1506,6 +1506,21 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 				'OCTANE_STRONG_IMPURE_UPDATER',
 			],
 			['a promise executor', 'const value = new Promise(read);', IMPURE],
+			[
+				'one of two choices',
+				'const value = props.list.map(props.at > 1 ? read : () => 1).length;',
+				IMPURE,
+			],
+			[
+				'a fallback',
+				'const value = props.list.map((props.at > 1 && read) || (() => 1)).length;',
+				IMPURE,
+			],
+			[
+				'a choice never taken',
+				'const value = props.list.map(false ? read : () => 1).length;',
+				null,
+			],
 			['a template tag', 'const value = read`x`;', IMPURE],
 			['a lazy initializer', 'const [value, set] = useState(read); set;', null],
 			['an event callback', 'const value = 1; const log = () => props.list.map(read); log;', null],
@@ -1532,7 +1547,9 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 
 		const RENDER_UPDATE = 'OCTANE_STRONG_RENDER_STATE_UPDATE';
 		const EFFECT_UPDATE = 'OCTANE_STRONG_EFFECT_STATE_UPDATE';
-		const TOGGLE = `import { useCallback, useEffectEvent, useState, useTransition } from 'octane';
+		const TOGGLE = `import { useCallback, useEffectEvent, useRef, useState, useTransition, flushSync } from 'octane';
+let count = 0;
+export function useOpen() { const [on, setOn] = useState(false); String(on); return () => setOn(true); }
 export function useToggle(start = false) {
   const [on, setOn, getOn] = useState(start);
   const [, begin] = useTransition();
@@ -1542,7 +1559,14 @@ export function useToggle(start = false) {
   const read = () => Date.now();
   const later = () => { setTimeout(() => setOn(true), 10); };
   const measure = () => setOn(document.body.getBoundingClientRect().height > 1);
-  return { on, setOn, getOn, begin, toggle, open, event, read, later, measure };
+  const box = useRef(0);
+  const maybe = (update: boolean) => { if (update) setOn(true); };
+  const add = (list: number[]) => { list.push(1); };
+  const commit = () => { flushSync(() => {}); };
+  const peek = () => box.current;
+  const poke = () => { box.current = 1; };
+  const tick = () => { count = 1; };
+  return { on, setOn, getOn, begin, toggle, open, event, read, later, measure, maybe, add, commit, peek, poke, tick };
 }
 export function usePair() { return useState(0); }
 export function useItems() { return useState<number[]>([]); }
@@ -1594,6 +1618,79 @@ export function useChoice(first: boolean) {
 				'a measuring callback in an effect',
 				'const { measure } = useToggle(); useEffect(() => { measure(); });',
 				EFFECT_UPDATE,
+			],
+			[
+				'a constant argument that updates',
+				'const { maybe } = useToggle(); maybe(true);',
+				RENDER_UPDATE,
+			],
+			['a constant argument that does not', 'const { maybe } = useToggle(); maybe(false);', null],
+			[
+				'a state value it mutates',
+				'const { add } = useToggle(); const [items] = useItems(); add(items);',
+				'OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION',
+			],
+			[
+				'a state value it mutates in an event',
+				'const { add } = useToggle(); const [items] = useItems(); const click = () => add(items); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			['a function called at once', 'useOpen()();', RENDER_UPDATE],
+			['a function passed at once', 'useEffect(useOpen());', EFFECT_UPDATE],
+			[
+				'flushSync in an effect',
+				'const { commit } = useToggle(); useEffect(() => { commit(); });',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in cleanup',
+				'const { commit } = useToggle(); useEffect(() => () => commit());',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync as cleanup',
+				'const { commit } = useToggle(); useEffect(() => commit);',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in an event',
+				'const { commit } = useToggle(); const click = () => commit(); click;',
+				null,
+			],
+			[
+				'a ref read in render',
+				'const { peek } = useToggle(); peek();',
+				'OCTANE_STRONG_RENDER_REF_READ',
+			],
+			[
+				'a ref write in render',
+				'const { poke } = useToggle(); poke();',
+				'OCTANE_STRONG_RENDER_REF_WRITE',
+			],
+			[
+				'a ref write in an effect',
+				'const { poke } = useToggle(); useEffect(() => { poke(); });',
+				null,
+			],
+			[
+				'a module write in render',
+				'const { tick } = useToggle(); tick();',
+				'OCTANE_STRONG_RENDER_MODULE_STATE_WRITE',
+			],
+			[
+				'scheduling in render',
+				'const { later } = useToggle(); later();',
+				'OCTANE_STRONG_RENDER_SIDE_EFFECT',
+			],
+			[
+				'an update inside derived$',
+				'const { open } = useToggle(); const twice$ = derived$(() => { open(); return 1; }); twice$;',
+				'OCTANE_STRONG_DERIVED_WRITE',
+			],
+			[
+				'a clock inside derived$',
+				'const { read } = useToggle(); const twice$ = derived$(() => read()); twice$;',
+				null,
 			],
 			[
 				'an Effect Event in render',
@@ -1654,16 +1751,59 @@ export function useChoice(first: boolean) {
 			project({ 'src/hooks.ts': TOGGLE }, (root) => {
 				const same = failure(
 					root,
-					TOGGLE.replaceAll('export ', '').replace('useCallback,', 'useCallback, useEffect,') +
-						body,
+					`import { derived$ } from 'octane/signals';\n${TOGGLE.replaceAll('export ', '').replace('useCallback,', 'useCallback, useEffect,')}${body}`,
 				);
 				const imported = failure(
 					root,
-					`import { useEffect, useState } from 'octane';\nimport { useChoice, useItems, usePair, useToggle } from './hooks';\n${body}`,
+					`import { useEffect, useState } from 'octane';\nimport { derived$ } from 'octane/signals';\nimport { useChoice, useItems, useOpen, usePair, useToggle } from './hooks';\n${body}`,
 				);
 				expect(same?.code ?? null).toBe(code);
 				expect(imported?.code ?? null).toBe(code);
 			});
+		});
+
+		it('leaves the effects of a returned hook to its own module', () => {
+			project(
+				{
+					'src/create.ts':
+						"import { useEffect, useState } from 'octane';\n" +
+						'export const createHook = (start: number) => function useValue() {\n' +
+						'  const [value, set] = useState(start);\n  useEffect(() => set(1));\n  return value;\n};\n',
+				},
+				(root) => {
+					const source = `import { createHook } from './create';\nconst useValue = createHook(1);\nexport const useNow = () => createHook(2)();\n${view('const value = useValue();')}`;
+					expect(failure(root, source)).toBe(null);
+				},
+			);
+		});
+
+		it('keeps what a hook in an import cycle returns', () => {
+			project(
+				{
+					'src/a.ts':
+						"import { useB } from './b';\nexport function useA(n: number) { if (n > 1) useB(n); return n; }\n",
+					'src/b.ts':
+						"import { useState } from 'octane';\nimport { useA } from './a';\nimport { useC } from './c';\n" +
+						'export function useB(n: number) { useA(n); return useC(n); }\n',
+					'src/c.ts':
+						"import { useState } from 'octane';\nimport { useB } from './b';\n" +
+						'export function useC(n: number) { const [, set] = useState(0); if (n > 9) useB(n); return set; }\n' +
+						'export function useD(n: number) { return useB(n); }\n',
+				},
+				(root) => {
+					const code = (setup: string) =>
+						failure(
+							root,
+							`import { useA } from './a';\nimport { useB } from './b';\nimport { useC, useD } from './c';\n${view(`${setup} const value = 1;`)}`,
+						)?.code ?? null;
+
+					expect(code('const set = useB(props.at); set(1);')).toBe(RENDER_UPDATE);
+					expect(code('useC(props.at); const set = useB(props.at); set(1);')).toBe(RENDER_UPDATE);
+					expect(code('useA(props.at); useD(props.at); const set = useB(props.at); set(1);')).toBe(
+						RENDER_UPDATE,
+					);
+				},
+			);
 		});
 
 		it('names what a returned callback reaches, through every module that passes it on', () => {
@@ -1682,12 +1822,12 @@ export function useChoice(first: boolean) {
 					expect(error?.code).toBe(RENDER_UPDATE);
 					expect(error?.loc?.line).toBe(3);
 					expect(error?.message).toContain(
-						'`toggle()` from "./lib" reaches `setOn` at src/lib/toggle.ts:5.',
+						'`toggle()` from "./lib" reaches `setOn` at src/lib/toggle.ts:7.',
 					);
 					expect(run('const { setOn } = useMenu(); setOn(true);')?.code).toBe(RENDER_UPDATE);
 					const clock = run('const { read } = useMenu(); read();');
 					expect(clock?.code).toBe(IMPURE);
-					expect(clock?.message).toContain('reaches `Date.now` at src/lib/toggle.ts:8.');
+					expect(clock?.message).toContain('reaches `Date.now` at src/lib/toggle.ts:10.');
 					const ref = failure(
 						root,
 						`import useMenu from './lib';\nexport function App() @{\n  const { open } = useMenu();\n  <div ref={open}>{'x'}</div>\n}\n`,

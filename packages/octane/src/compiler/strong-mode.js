@@ -15,6 +15,7 @@ import { createStrongEffectPolicy } from './strong-effects.js';
 import { analyzeStrongWorkerNotes } from './strong-worker.js';
 import { moveToWorker } from './strong-worker-move.js';
 import {
+	STRONG_IMPURE_UPDATER,
 	createStrongStatePolicy,
 	SNAPSHOT_MUTATION_MESSAGE,
 	STRONG_SNAPSHOT_MUTATION,
@@ -254,17 +255,6 @@ export const STRONG_RENDER_PROP_MUTATION = 'OCTANE_STRONG_RENDER_PROP_MUTATION';
 export const STRONG_RETAINED_ROW_MUTATION = 'OCTANE_STRONG_RETAINED_ROW_MUTATION';
 export const STRONG_RENDER_IMPURE_CALL = 'OCTANE_STRONG_RENDER_IMPURE_CALL';
 export const STRONG_RENDER_EFFECT_EVENT_CALL = 'OCTANE_STRONG_RENDER_EFFECT_EVENT_CALL';
-// What an importer hears about: from the body of an export it calls, and from a
-// function that call returned, which can also update the state of the hook.
-const CALLED_CODES = new Set([STRONG_RENDER_IMPURE_CALL, STRONG_RENDER_AMBIENT_READ]);
-const RETURNED_CODES = new Set([
-	...CALLED_CODES,
-	STRONG_RENDER_STATE_UPDATE,
-	STRONG_RENDER_STATE_GETTER_CALL,
-	STRONG_RENDER_EFFECT_EVENT_CALL,
-	STRONG_EFFECT_STATE_UPDATE,
-	STRONG_REF_STATE_UPDATE,
-]);
 export const STRONG_EFFECT_EVENT_DEPENDENCY = 'OCTANE_STRONG_EFFECT_EVENT_DEPENDENCY';
 export const STRONG_EFFECT_CHAIN = 'OCTANE_STRONG_EFFECT_CHAIN';
 export const STRONG_LAYOUT_SNAPSHOT_ASYNC = 'OCTANE_STRONG_LAYOUT_SNAPSHOT_ASYNC';
@@ -276,6 +266,29 @@ export const STRONG_EVENT_HANDLER_LOCALITY = 'OCTANE_STRONG_EVENT_HANDLER_LOCALI
 export const STRONG_NESTED_COMPONENT = 'OCTANE_STRONG_NESTED_COMPONENT';
 export const STRONG_TRY_JSX = 'OCTANE_STRONG_TRY_JSX';
 export const STRONG_DERIVED_WRITE = 'OCTANE_STRONG_DERIVED_WRITE';
+// What an importer hears about the body of an export it calls, and about a
+// function that call returned, where the rules depend on when the importer runs it.
+const CALLED_CODES = new Set([STRONG_RENDER_IMPURE_CALL, STRONG_RENDER_AMBIENT_READ]);
+const RETURNED_CODES = new Set([
+	...CALLED_CODES,
+	STRONG_RENDER_STATE_UPDATE,
+	STRONG_RENDER_STATE_GETTER_CALL,
+	STRONG_RENDER_EFFECT_EVENT_CALL,
+	STRONG_RENDER_MODULE_STATE_READ,
+	STRONG_RENDER_MODULE_STATE_WRITE,
+	STRONG_RENDER_REF_READ,
+	STRONG_RENDER_REF_WRITE,
+	STRONG_RENDER_SNAPSHOT_MUTATION,
+	STRONG_RENDER_PROP_MUTATION,
+	'OCTANE_STRONG_RENDER_SIDE_EFFECT',
+	'OCTANE_STRONG_RENDER_LOCALE_FORMAT',
+	STRONG_SNAPSHOT_MUTATION,
+	STRONG_IMPURE_UPDATER,
+	STRONG_EFFECT_STATE_UPDATE,
+	STRONG_REF_STATE_UPDATE,
+	STRONG_FLUSH_SYNC,
+	STRONG_DERIVED_WRITE,
+]);
 export const STRONG_LOCAL_REASSIGNMENT = 'OCTANE_STRONG_LOCAL_REASSIGNMENT';
 
 function primitiveValueMask(value) {
@@ -4682,7 +4695,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				values.every((value) => value.complete),
 			);
 		}
-		return node?.type === 'CallExpression' ? (callResult(node, scope)?.callback ?? null) : null;
+		if (node?.type !== 'CallExpression') return null;
+		const returned = callResult(node, scope)?.callback ?? callShapes.get(node);
+		return isCallableValue(returned) ? returned : null;
 	}
 
 	function optionalCallCanSkip(node, scope) {
@@ -5137,6 +5152,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	function visitEffect(node, scope, snapshot = false) {
+		// An importer hears about the effects it runs, not those of the hook it calls.
+		if (exportedFindings !== null) return;
 		const enclosingEffect = currentEffect;
 		const enclosingOwnsWrites = effectOwnsWrites;
 		const enclosingCollectReads = collectEffectReads;
@@ -5387,9 +5404,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			)
 				return { functions: [] };
 		}
-		let callback = callableValue(value, scope);
-		if (callback === null && isCallableValue(callShapes.get(value)))
-			callback = callShapes.get(value);
+		const callback = callableValue(value, scope);
 		if (callback?.kind === 'imported-callback') return { functions: null };
 		if (callback === null) {
 			return { functions: staticExpressionValue(value, scope) === UNKNOWN_VALUE ? null : [] };
@@ -5411,14 +5426,16 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		if (currentFunctionIsAsync) return;
 		const describe = (live, known) => describeCleanup(argument, scope, live, known);
 		const { functions, value } = effectPolicy.cleanup(currentEffect, describe, argument);
-		if (!functions?.length) return;
+		const returned = callableValue(argument, scope);
+		const cleanups = returned?.kind === 'imported-callback' ? [returned] : functions;
+		if (!cleanups?.length) return;
 		// Cleanup is a lifecycle callback of the commit, so flushSync is checked
 		// there. Its state updates stay valid, as in an event handler, so it gets
 		// its own phase rather than setup's.
 		const effect = currentEffect;
 		currentEffect = null;
 		try {
-			for (const cleanup of functions) visitCallable(cleanup, value, 'cleanup');
+			for (const cleanup of cleanups) visitCallable(cleanup, value ?? unwrap(argument), 'cleanup');
 		} finally {
 			currentEffect = effect;
 		}
@@ -5528,17 +5545,14 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		} else if (value?.kind === 'getter') {
 			if (phase === 'render' && currentFunctionChecksRenderReads) reportStateGetterCall(origin);
 		} else if (value?.kind === 'imported-callback') {
-			if ((phase !== 'render' && phase !== 'effect') || derivedWritePhaseActive(phase)) return;
-			const found = value.module.run(value.callback, phase, currentEffect?.ref === true);
-			reportReached(
-				origin,
-				found.filter(
-					({ code }) =>
-						(currentFunctionChecksImpureCalls || !CALLED_CODES.has(code)) &&
-						(currentFunctionChecksRenderReads || code !== STRONG_RENDER_STATE_GETTER_CALL),
-				),
-				value.module.request,
-			);
+			const found = value.module.run(value.callback, phase, args, {
+				ref: currentEffect && currentEffect.ref === true,
+				insidePureCallback,
+				insideDerivedCallback,
+				currentFunctionChecksImpureCalls,
+				currentFunctionChecksRenderReads,
+			});
+			reportReached(origin, found, value.module.request);
 		}
 	}
 
@@ -5546,8 +5560,25 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function visitCallbackArgument(expression, scope, phase, args = null) {
 		const callback = callableValue(expression, scope);
 		if (callback !== null) visitCallable(callback, unwrap(expression), phase, args);
-		else if (options.importedCall && phase === 'render' && currentFunctionChecksImpureCalls)
-			checkImportedCall(unwrap(expression), scope, args);
+		if (options.importedCall && phase === 'render' && currentFunctionChecksImpureCalls)
+			checkImportedCallback(expression, scope, args);
+	}
+
+	function checkImportedCallback(expression, scope, args) {
+		const node = unwrap(expression);
+		if (node?.type === 'SequenceExpression') {
+			checkImportedCallback(node.expressions[node.expressions.length - 1], scope, args);
+		} else if (node?.type === 'ConditionalExpression' || node?.type === 'LogicalExpression') {
+			const logical = node.type === 'LogicalExpression';
+			const branches = logical
+				? logicalExpressionBranches(node, scope)
+				: conditionalExpressionBranches(node, scope);
+			// `&&` passes on its left side only when that is not callable.
+			if ((branches & 1) !== 0 && node.operator !== '&&')
+				checkImportedCallback(logical ? node.left : node.consequent, scope, args);
+			if ((branches & 2) !== 0)
+				checkImportedCallback(logical ? node.right : node.alternate, scope, args);
+		} else checkImportedCall(node, scope, args);
 	}
 
 	function effectEventNodes(value, nodes = []) {
@@ -6823,7 +6854,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					let callback = callableValue(callee, scope);
 					const effectEvent = callback?.kind === 'effect-event';
 					if (effectEvent) callback = callback.callback;
-					if (callback?.kind === 'callback' || callback?.kind === 'callback-choice') {
+					if (
+						callback?.kind === 'callback' ||
+						callback?.kind === 'callback-choice' ||
+						callback?.kind === 'imported-callback'
+					) {
 						const args = argumentValues(node.arguments, scope);
 						if (
 							(executionPhase === 'deferred' && !effectEvent) ||
@@ -7302,28 +7337,42 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			const callback = callableValue(value, moduleScope);
 			if (callback?.kind === 'callback' && callback.node.async !== true)
 				returnCollector = { fn: callback.node, shapes };
-			visitCallable(
-				callback,
-				value,
-				'render',
-				args &&
-					args.map((argument) =>
-						argument === null ? OTHER_BINDING : { kind: 'constant', ...argument },
-					),
-			);
+			visitCallable(callback, value, 'render', args && args.map(exportedParameter));
 		});
 		return { found, returned: mergeShapes(shapes), run: runReturned, stateHook };
 	}
 
-	/** What a function this module returned reaches where an importer runs it. */
-	function runReturned(callback, phase, ref) {
+	/** @param {ExportedArgument} argument */
+	function exportedParameter(argument) {
+		return argument === null ? OTHER_BINDING : { kind: 'constant', ...argument };
+	}
+
+	/**
+	 * What a function this module returned reaches where an importer runs it.
+	 * `caller` is the importer's state there, with `ref` null outside effects.
+	 */
+	function runReturned(callback, phase, args, { ref, ...caller }) {
+		const parameters =
+			args &&
+			exportedArguments(args).map((argument, index) => {
+				const value = args[index];
+				// Only the importer knows the state itself.
+				if (value?.kind === 'snapshot') return { kind: 'snapshot', array: value.array };
+				return value === HELPER_PROP_BINDING ? value : exportedParameter(argument);
+			});
 		return exportedFindingsOf(RETURNED_CODES, () => {
-			if (phase === 'render') return visitCallable(callback, null, phase);
+			({
+				insidePureCallback,
+				insideDerivedCallback,
+				currentFunctionChecksImpureCalls,
+				currentFunctionChecksRenderReads,
+			} = caller);
+			if (ref === null) return visitCallable(callback, null, phase, parameters);
 			const record = { callback, reads: new Set(), writes: new Set(), snapshot: false, ref };
 			const enclosingPolicy = effectPolicy.enterEffect(record);
 			currentEffect = record;
 			try {
-				visitCallable(callback, null, phase);
+				visitCallable(callback, null, phase, parameters);
 			} finally {
 				effectPolicy.exitEffect(enclosingPolicy);
 			}
@@ -7521,7 +7570,7 @@ export function assertStrongMode(ast, source, filename, options) {
  * @typedef {{
  *   found: ReachedFinding[],
  *   returned: any,
- *   run?: (callback: any, phase: 'render' | 'effect', ref: boolean) => ReachedFinding[],
+ *   run?: (callback: any, phase: string, args: any[] | null, caller: any) => ReachedFinding[],
  *   stateHook?: (state: any) => string | null,
  * }} ReachedCall
  *
