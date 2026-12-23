@@ -10917,6 +10917,34 @@ describe('octane/data in a SharedWorker', () => {
 		expect(workers).toHaveLength(2);
 	});
 
+	it('retries an in-flight read on the verified local owner after a freeze and worker load failure', async () => {
+		const server = createServer();
+		const workers = dedicatedWorkers(unshared);
+		const local = createDataOwner({
+			transport: server.transport,
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		await local.activate('ada');
+		const first = replacementPort();
+		const store = createReplica(first.port, { contracts, fallbackOwner: () => local });
+		closers.push(() => void store.dispose());
+		first.send({ t: 'live' });
+		document.dispatchEvent(new Event('freeze'));
+		document.dispatchEvent(new Event('resume'));
+		first.send({ t: 'live' });
+		const list = store.read(todos);
+		const loading = list.refresh();
+		await vi.waitFor(() =>
+			expect(first.postMessage).toHaveBeenCalledWith(expect.objectContaining({ t: 'request' })),
+		);
+		store.reconnect(Promise.resolve(sharedOwner('ada', '/replacement.js')!));
+		workers[0]!.fail();
+		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.title).toBe('Tides'));
+		await loading;
+		expect(server.log).toEqual(['list']);
+	});
+
 	it('allows new writes after a replacement worker fails to load and a local grant is verified', async () => {
 		const server = createServer();
 		const workers = dedicatedWorkers(unshared);

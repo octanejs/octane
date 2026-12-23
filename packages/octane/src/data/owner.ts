@@ -2788,6 +2788,9 @@ export function createReplica(
 			if (read) active.readDispatched?.();
 		}
 	};
+	// A queued request can resume on a verified local grant instead of a port.
+	const viaCurrentOwner: typeof ask = (request, fresh, signal, preview) =>
+		port ? ask(request, fresh, signal, preview) : localTransport(request, signal, preview);
 	const transport: Transport = (request, signal, preview) => {
 		if (!waiting && !port) {
 			if (request.kind === 'read' && signal.aborted) return Promise.reject(signal.reason);
@@ -2811,7 +2814,7 @@ export function createReplica(
 			}
 			return defer(
 				request.kind === 'write' ? AbortSignal.any([signal, writes.signal]) : signal,
-				() => (port ? ask(copy, fresh, signal, preview) : localTransport(copy, signal, preview)),
+				() => viaCurrentOwner(copy, fresh, signal, preview),
 				request,
 			);
 		}
@@ -4138,7 +4141,7 @@ export function createReplica(
 			closePending(previous);
 			abandon(
 				(request, fresh, signal, preview) =>
-					defer(signal, () => ask(request, fresh, signal, preview), request),
+					defer(signal, () => viaCurrentOwner(request, fresh, signal, preview), request),
 				false,
 			);
 		}
