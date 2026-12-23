@@ -124,6 +124,9 @@ it.each<[string, UserConfig]>([
 	await expect(run()).resolves.toBeDefined();
 	write('src/clock.ts', 'export const now = () => Date.now();\n');
 	server.watcher.emit('change', join(root, 'src/clock.ts'));
+	// Vite drops the old result only once its change hooks have run.
+	const [module] = client.moduleGraph.getModulesByFile(join(root, 'src/App.tsrx'))!;
+	await expect.poll(() => module.transformResult).toBe(null);
 	await expect(serve()).rejects.toThrow(failure);
 	await expect(run()).rejects.toThrow(failure);
 });
