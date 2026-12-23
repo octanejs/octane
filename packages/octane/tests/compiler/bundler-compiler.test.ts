@@ -1564,13 +1564,18 @@ export function useToggle(start = false) {
   const add = (list: number[]) => { list.push(1); };
   const commit = () => { flushSync(() => {}); };
   const give = (fn: any) => fn(1);
+  const flipPair = (pair: any) => pair[1](() => Math.random());
+  const pushPair = (pair: any) => pair[1]((list: number[]) => { list.push(1); return list; });
+  const mark = (seen: any) => { seen.add(1); };
+  const markPair = (pair: any) => { pair[0].add(1); };
+  const tag = (item: any) => { item.tags.push('x'); };
   const givePair = (pair: any) => pair[1](1);
   const look = (target: { current: unknown }) => target.current;
   const name = (item: { name: string }) => { item.name = 'x'; };
   const peek = () => box.current;
   const poke = () => { box.current = 1; };
   const tick = () => { count = 1; };
-  return { on, setOn, getOn, begin, toggle, open, event, read, later, measure, maybe, add, commit, give, givePair, look, name, peek, poke, tick };
+  return { on, setOn, getOn, begin, toggle, open, event, read, later, measure, maybe, add, commit, flipPair, pushPair, mark, markPair, tag, give, givePair, look, name, peek, poke, tick };
 }
 export function usePair() { return useState(0); }
 export function useItems() { return useState<number[]>([]); }
@@ -1685,6 +1690,31 @@ export function useChoice(first: boolean) {
 				'a state tuple it updates',
 				'const { givePair } = useToggle(); const pair = usePair(); givePair(pair);',
 				RENDER_UPDATE,
+			],
+			[
+				'an impure updater it gives a state tuple',
+				'const { flipPair } = useToggle(); const pair = useState(0); String(pair[0]); const click = () => flipPair(pair); click;',
+				'OCTANE_STRONG_IMPURE_UPDATER',
+			],
+			[
+				'an updater it gives a state tuple that mutates',
+				'const { pushPair } = useToggle(); const pair = useState([] as number[]); String(pair[0]); const click = () => pushPair(pair); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			[
+				'a Set in state it mutates',
+				'const { mark } = useToggle(); const pair = useState(new Set()); String(pair[0]); const click = () => mark(pair[0]); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			[
+				'a Set in a state tuple it mutates',
+				'const { markPair } = useToggle(); const pair = useState(new Set()); String(pair[0]); const click = () => markPair(pair); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			[
+				'an array inside state it mutates',
+				'const { tag } = useToggle(); const pair = useState({ tags: [] as string[] }); String(pair[0]); const click = () => tag(pair[0]); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
 			],
 			[
 				'a ref it reads',
@@ -1846,6 +1876,19 @@ export function useChoice(first: boolean) {
 					expect(code('useA(props.at); useD(props.at); const set = useB(props.at); set(1);')).toBe(
 						RENDER_UPDATE,
 					);
+				},
+			);
+		});
+
+		it('reports what an updater inside a called hook reaches', () => {
+			project(
+				{
+					'src/time.ts':
+						"import { useReducer } from 'octane';\nexport function useNow() { const [at] = useReducer(() => Date.now(), 0); return at; }\n",
+				},
+				(root) => {
+					const source = `import { useNow } from './time';\n${view('const value = useNow();')}`;
+					expect(failure(root, source)?.code).toBe(IMPURE);
 				},
 			);
 		});

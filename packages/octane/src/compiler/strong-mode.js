@@ -1873,6 +1873,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	/** `reached` is the finding in another module that an imported call leads to. */
 	function report(code, node, message, suggestions = [], severity = 'error', reached = null) {
+		if (insidePureCallback) {
+			const pure = statePolicy.pureDiagnostic(code);
+			// An importer that hears nothing about updaters still hears what one reaches.
+			if (pure !== null && (exportedFindings === null || exportedCodes.has(pure.code))) {
+				code = pure.code;
+				message = pure.message;
+				suggestions = [];
+			}
+		}
 		if (exportedFindings !== null) {
 			if (exportedCodes.has(code) && !exportedFindings.some((finding) => finding.code === code)) {
 				exportedFindings.push({
@@ -1883,14 +1892,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				});
 			}
 			return;
-		}
-		if (insidePureCallback) {
-			const pure = statePolicy.pureDiagnostic(code);
-			if (pure !== null) {
-				code = pure.code;
-				message = pure.message;
-				suggestions = [];
-			}
 		}
 		if (reached !== null) {
 			message += ` \`${source.slice(node.start, node.end)}()\` from ${JSON.stringify(reached.request)} reaches \`${reached.source}\` at ${reached.location}.`;
@@ -4238,7 +4239,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		}
 		const parent = snapshotBinding(node.object, scope);
 		if (parent === null) return null;
-		if (!parent.state) return SNAPSHOT_BINDING;
 		return (
 			(parent.shape == null
 				? null
@@ -5548,7 +5548,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		} else if (value?.kind === 'getter') {
 			if (phase === 'render' && currentFunctionChecksRenderReads) reportStateGetterCall(origin);
 		} else if (value?.kind === 'imported-callback') {
-			const found = value.module.run(value.callback, phase, args, {
+			const found = value.module.run(value.callback, phase, transferredArguments(args), {
 				ref: currentEffect && currentEffect.ref === true,
 				insidePureCallback,
 				insideDerivedCallback,
@@ -5690,8 +5690,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			visitPureCallback(value, scope, [passthrough, OTHER_BINDING]);
 		} else {
 			for (const setter of setters) {
-				const snapshot = stateTuples.get(rootState(setter.state))?.snapshot ?? OTHER_BINDING;
-				visitPureCallback(value, scope, [snapshot]);
+				visitPureCallback(value, scope, [updatedValue(setter)]);
 			}
 		}
 	}
@@ -7355,32 +7354,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	 * `caller` is the importer's state there, with `ref` null outside effects.
 	 */
 	function runReturned(callback, phase, args, { ref, ...caller }) {
-		const parameters =
-			args &&
-			exportedArguments(args).map((argument, index) => {
-				const value = args[index];
-				// Only the importer knows the state itself.
-				switch (value?.kind) {
-					case 'snapshot':
-						return { kind: 'snapshot', array: value.array };
-					case 'setter':
-						return { kind: 'setter', signal: value.signal };
-					case 'state-tuple':
-						return {
-							kind: 'state-tuple',
-							snapshot: { kind: 'snapshot', array: value.snapshot.array },
-							setter: { kind: 'setter' },
-							getter: value.getter,
-						};
-					case 'ref':
-						return { kind: 'ref' };
-					case 'getter':
-					case 'prop-ref':
-						return value;
-					default:
-						return exportedParameter(argument);
-				}
-			});
 		return exportedFindingsOf(RETURNED_CODES, () => {
 			({
 				insidePureCallback,
@@ -7388,16 +7361,60 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				currentFunctionChecksImpureCalls,
 				currentFunctionChecksRenderReads,
 			} = caller);
-			if (ref === null) return visitCallable(callback, null, phase, parameters);
+			if (ref === null) return visitCallable(callback, null, phase, args);
 			const record = { callback, reads: new Set(), writes: new Set(), snapshot: false, ref };
 			const enclosingPolicy = effectPolicy.enterEffect(record);
 			currentEffect = record;
 			try {
-				visitCallable(callback, null, phase, parameters);
+				visitCallable(callback, null, phase, args);
 			} finally {
 				effectPolicy.exitEffect(enclosingPolicy);
 			}
 		});
+	}
+
+	/** What a function another module returned gets, as that module's bindings. */
+	function transferredArguments(args) {
+		return (
+			args &&
+			exportedArguments(args).map(
+				(argument, index) => transferredValue(args[index]) ?? exportedParameter(argument),
+			)
+		);
+	}
+
+	/**
+	 * A value this module passes with the rules it has here, or null for one
+	 * without any. Only this module knows the state itself.
+	 */
+	function transferredValue(value) {
+		switch (value?.kind) {
+			case 'snapshot':
+				return { kind: 'snapshot', array: value.array, shape: value.shape };
+			case 'setter':
+				return { kind: 'setter', signal: value.signal, updates: updatedValue(value) };
+			case 'state-tuple':
+				return {
+					kind: 'state-tuple',
+					snapshot: transferredValue(value.snapshot),
+					setter: transferredValue(value.setter),
+					getter: value.getter,
+				};
+			case 'ref':
+				return { kind: 'ref' };
+			case 'getter':
+			case 'prop-ref':
+				return value;
+			default:
+				return null;
+		}
+	}
+
+	/** What a setter passes its updater function, or undefined when it takes none. */
+	function updatedValue(setter) {
+		if (setter.updates !== undefined || !statePolicy.takesUpdater(setter)) return setter.updates;
+		const snapshot = setter.state && stateTuples.get(rootState(setter.state))?.snapshot;
+		return transferredValue(snapshot) ?? OTHER_BINDING;
 	}
 
 	/** The expression or declaration this module exports as `name`. */
