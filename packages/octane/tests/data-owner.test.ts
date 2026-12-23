@@ -9,7 +9,7 @@ import { observeData, onDataEvent, type DataEvent } from 'octane/internal/data-o
 import { installTestClock } from 'octane/testing';
 import { postHostTask } from '../src/host-task.js';
 import { entryKey } from '../src/data/store.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	contractIdentity,
 	createDataOwner,
@@ -5916,7 +5916,7 @@ describe('octane/data replies validated by the owner', () => {
 			(at) => new Date(at),
 			{ count: 2 },
 		);
-		const [first, second] = stores as [DataStore, DataStore];
+		const [first, second] = stores;
 		const there = await observed(second.read(meeting));
 		const here = first.read(meeting);
 		await observed(here);
@@ -5933,7 +5933,7 @@ describe('octane/data replies validated by the owner', () => {
 			(at) => at,
 			{ count: 2 },
 		);
-		const [first, second] = stores as [DataStore, DataStore];
+		const [first, second] = stores;
 		const day = { on: new Date('2026-11-24T00:00:00Z') };
 		const there = await observed(second.read(meeting, day));
 		const here = first.read(meeting, day);
@@ -6265,7 +6265,7 @@ describe('octane/data previews, writes and feed events validated by the owner', 
 						}
 					: { ok: true, value: at(9) },
 		});
-		const [mine, theirs] = stores as [DataStore, DataStore];
+		const [mine, theirs] = stores;
 		const here = await observed(mine.read(page.meeting));
 		const there = await observed(theirs.read(page.meeting));
 		const output = await mine.write(page.move, { start: date(14) });
@@ -7514,6 +7514,9 @@ describe('octane/data in a SharedWorker', () => {
 	);
 
 	it('checks a durable write receipt even if its replacement accepts synchronously', async () => {
+		const report = vi.fn();
+		vi.stubGlobal('reportError', report);
+		const failure = new Error('failed to share the receipt');
 		const options = journalOptions();
 		const first = holdOneReply(createServer().transport);
 		const owner = createDataOwner({ transport: first.transport, persist: () => options.persist });
@@ -7527,6 +7530,7 @@ describe('octane/data in a SharedWorker', () => {
 		postMessage.mockImplementation((message) => {
 			const { t, id, request } = message as { t: string; id: number; request?: DataRequest };
 			if (t === 'hello') send({ t: 'live' });
+			if (t === 'settle') throw failure;
 			if (request?.name === options.persist.journal.receipt.name)
 				send({ t: 'reply', id, reply: { ok: true, value: { applied: false } } });
 		});
@@ -7534,6 +7538,7 @@ describe('octane/data in a SharedWorker', () => {
 		first.release();
 		expect(await edit).toBeInstanceOf(DataUncertainError);
 		await vi.waitFor(() => expect(done(rows)).toBe(false));
+		expect(report).toHaveBeenCalledWith(failure);
 	});
 
 	it.each(['returns', 'throws'])(
@@ -7575,7 +7580,9 @@ describe('octane/data in a SharedWorker', () => {
 		const next = Promise.withResolvers<OwnerPort>();
 		store.reconnect(next.promise);
 		first.release();
-		const { operationId } = await edit;
+		const error = await edit;
+		assert.instanceOf(error, DataUncertainError);
+		const { operationId } = error;
 		store.settle(operationId, false);
 		expect(done(rows)).toBe(false);
 		const { port, postMessage, send } = replacementPort();
@@ -7649,8 +7656,9 @@ describe('octane/data in a SharedWorker', () => {
 			const edit = writer.write(setDone, { id: 'a', done: true }).catch((error) => error);
 			await vi.waitFor(() => expect(done(rows)).toBe(true));
 			writer.reconnect(Promise.resolve(open()));
-			const { operationId } = await edit;
-			if (mode === 'manual') writer.settle(operationId, false);
+			const error = await edit;
+			assert.instanceOf(error, DataUncertainError);
+			if (mode === 'manual') writer.settle(error.operationId, false);
 			await vi.waitFor(() => expect(done(rows)).toBe(false));
 			held.reject(new Error('late failure'));
 			await landed();

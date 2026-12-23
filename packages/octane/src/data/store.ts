@@ -141,6 +141,15 @@ export function loading(store: DataStore, handle: ReadHandle<unknown>): Promise<
 	return internals.get(store)!.loading(handle);
 }
 
+/** @internal Report a callback failure when no caller can catch it. */
+export function reportPendingError(error: unknown) {
+	if (typeof reportError === 'function') reportError(error);
+	else
+		queueMicrotask(() => {
+			throw error;
+		});
+}
+
 /** The write may have reached the server. Its edit stays visible until `settle`. */
 export class DataUncertainError extends Error {
 	readonly operationId: string;
@@ -3079,13 +3088,15 @@ export function createStore(
 
 	/** Settle an uncertain durable write by its receipt; one whose receipt cannot be read stays uncertain. */
 	function settleByReceipt(operation: Operation): void {
-		void receipt(operation.id).then(
-			({ applied, value }) => {
-				// Peers that stayed connected need the receipt's decision too.
-				if (!retired) store.settle(operation.id, applied, value);
-			},
-			() => {},
-		);
+		void receipt(operation.id)
+			.then(
+				({ applied, value }) => {
+					// Peers that stayed connected need the receipt's decision too.
+					if (!retired) store.settle(operation.id, applied, value);
+				},
+				() => {},
+			)
+			.catch(reportPendingError);
 	}
 
 	// A synchronous replacement can finish its receipt scan before an abandoned

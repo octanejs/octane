@@ -68,6 +68,7 @@ import {
 	entryKey,
 	internals,
 	invalidatedReads,
+	reportPendingError,
 	selections,
 	frameTime,
 	requestTimes,
@@ -4278,15 +4279,6 @@ export type ReplicaEvent = DataLinks &
 		  }
 		| { type: 'replica.write'; status: PeerStatus }
 	);
-
-/** Surface a callback failure when the caller only has the verification or sign-out promise. */
-function reportPendingError(error: unknown) {
-	if (typeof reportError === 'function') reportError(error);
-	else
-		queueMicrotask(() => {
-			throw error;
-		});
-}
 
 /**
  * The data worker's name before its partition, with the owner protocol's
