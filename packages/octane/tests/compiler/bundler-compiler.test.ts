@@ -1409,6 +1409,50 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 			);
 		});
 
+		it.each([
+			['a function', 'export default function read() { return Date.now(); }', IMPURE],
+			['an unnamed function', 'export default function () { return Date.now(); }', IMPURE],
+			['an arrow', 'export default () => window.innerWidth;', AMBIENT],
+			['a local', 'const read = () => Math.random();\nexport default read;', IMPURE],
+			['an import', "import { now } from './clock';\nexport default now;", IMPURE],
+			[
+				'a namespace member',
+				"import * as clock from './clock';\nexport default clock.now;",
+				IMPURE,
+			],
+			['a pure function', 'export default function read() { return 1; }', null],
+			['nothing: `export *` leaves it out', "export * from './clock';", null],
+		])('follows a default export of %s', (_name, helper, code) => {
+			project(
+				{
+					'src/clock.ts': 'export const now = () => Date.now();\nexport default now;\n',
+					'src/read.ts': `${helper}\n`,
+					'src/index.ts': "export { default as read } from './read';\n",
+				},
+				(root) => {
+					const body = view('const value = read();');
+					for (const imports of ["import read from './read';", "import { read } from './index';"])
+						expect(failure(root, `${imports}\n${body}`)?.code ?? null).toBe(code);
+				},
+			);
+		});
+
+		it('checks a built-in hook that a module re-exports from a default export', () => {
+			project(
+				{
+					'src/state.ts': "import { useState } from 'octane';\nexport default useState;\n",
+					'src/index.ts': "export { default as useValue } from './state';\n",
+				},
+				(root) => {
+					const body = (hook: string) => view(`const [value] = ${hook}(props.at);`);
+					const direct = failure(root, `import { useState } from 'octane';\n${body('useState')}`);
+					const renamed = failure(root, `import { useValue } from './index';\n${body('useValue')}`);
+					expect(direct?.code).toBe('OCTANE_STRONG_READ_ONLY_STATE');
+					expect(renamed?.code).toBe(direct?.code);
+				},
+			);
+		});
+
 		it('checks imported calls only where the call runs during render', () => {
 			project(
 				{

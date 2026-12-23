@@ -626,6 +626,8 @@ function passedExports(ast) {
 			} else if (declaration?.id) {
 				exports.set(declaration.id.name, null);
 			}
+		} else if (statement.type === 'ExportDefaultDeclaration') {
+			exports.set('default', passed(statement.declaration, new Set()));
 		}
 	}
 	return { exports, stars: opaque ? [] : stars };
@@ -693,6 +695,8 @@ function createExportWalk({ read, parse, cache, files }) {
 		const own = summary?.exports.get(name);
 		if (own !== undefined)
 			return own === null ? { absolute, name } : (originOf(own, absolute, seen) ?? null);
+		// `export *` never passes on a default export.
+		if (name === 'default') return undefined;
 		// Two `export *`s that provide a name as different bindings make
 		// importing it a link error, so only a star known to export it as
 		// something else voids another's proof, never one the walk cannot read.
