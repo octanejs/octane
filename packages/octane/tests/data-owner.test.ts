@@ -97,6 +97,7 @@ function tabs(
 	feedListener?: Listener,
 	persist?: PersistOptions,
 	observe?: (event: 'read_dispatched') => void,
+	registered: Parameters<typeof createReplica>[1]['contracts'] = contracts,
 ): DataStore[] {
 	const owner = createDataOwner({
 		[onDataEvent]: observe,
@@ -107,7 +108,7 @@ function tabs(
 	return Array.from({ length: count }, () => {
 		const channel = new MessageChannel();
 		owner.connect(channel.port1);
-		const store = createReplica(channel.port2, { ...replicaOptions, persist });
+		const store = createReplica(channel.port2, { contracts: registered, persist });
 		closers.push(() => {
 			void store.dispose();
 			channel.port1.close();
@@ -2037,6 +2038,104 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
+	it.each(['removal', 'invalidation'])('accepts a later peer write after a %s', async (change) => {
+		const row = { id: 'a', title: 'Wake', done: false };
+		const list = {
+			...todos,
+			tags: ['list'],
+			fresh: 60_000,
+			entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+		};
+		const marker = read({ name: 'marker', output: schema(() => true) });
+		const started = Promise.withResolvers<void>();
+		const first = Promise.withResolvers<DataReply>();
+		let calls = 0;
+		const [reader, writer] = tabs(async (request) => {
+			if (request.kind === 'write')
+				return {
+					ok: true,
+					value: undefined,
+					refreshed: request.refresh!.map((item) => ({ ...item, value: [row] })),
+				};
+			if (request.name === marker.name) return { ok: true, value: true };
+			if (++calls > 1) throw new Error('offline');
+			started.resolve();
+			return first.promise;
+		}, 2);
+		closers.push(() => first.resolve({ ok: true, value: [] }));
+		await reader!.publish(list, undefined, []);
+		reader!.invalidate(['list']);
+		const waiting = reader!.prefetch(list, undefined);
+		await started.promise;
+		if (change === 'removal') await reader!.write(removeTodo, { id: 'b' });
+		else {
+			reader!.invalidate(['todo']);
+			// Advance the owner's request clock past the acknowledged invalidation.
+			await reader!.read(marker).refresh();
+		}
+		await writer!.publish(list, undefined, [{ ...row, title: 'Old' }]);
+		closers.push(writer!.read(list).subscribe(() => {}));
+		await writer!.write(setAllDone, { done: true });
+		await waiting;
+		expect(reader!.read(list).getSnapshot()).toMatchObject({
+			value: [row],
+			stale: false,
+			error: undefined,
+		});
+	});
+
+	it.each(['before', 'after'])(
+		'keeps a prefetch waiting when a peer write supplies a list from before a removal (announced %s)',
+		async (order) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const release = Promise.withResolvers<void>();
+			const [reader, writer] = tabs(async (request, signal) => {
+				if (request.name === todos.name) await release.promise;
+				return held.transport(request, signal);
+			}, 2);
+			const list = {
+				...todos,
+				fresh: 60_000,
+				tags: ['list'],
+				entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+			};
+			// A page reply confirms that the owner has handled earlier messages from this tab.
+			const flush = () => reader!.read(todoPages).refresh();
+			await writer!.publish(list, undefined, [...server.rows]);
+			const stop = writer!.read(list).subscribe(() => {});
+			await reader!.publish(list, undefined, []);
+			closers.push(
+				held.release,
+				release.resolve,
+				reader!.read(list).subscribe(() => {}, { fetch: false }),
+			);
+
+			reader!.invalidate(['list']);
+			const done = vi.fn(() => reader!.read(list).getSnapshot().value);
+			const pending = reader!.prefetch(list, undefined).then(done);
+			await flush();
+
+			held.hold();
+			const write = writer!.write(setAllDone, { done: true });
+			await held.answered;
+			stop();
+			server.rows.length = 0;
+
+			// The owner has sent the announcement. The reader hears it on its next turn.
+			if (order === 'before') await flush();
+			receive(reader!, [{ remove: Todo, id: 'a' }]);
+			reader!.invalidate(['list']);
+			await flush();
+			held.release();
+			await write;
+			await flush();
+			expect(done).not.toHaveBeenCalled();
+			release.resolve();
+			expect(await pending).toEqual([]);
+		},
+	);
+
 	it('keeps a view refreshed after a write the peer announced late', async () => {
 		const server = createServer();
 		const write = holdOneReply(server.transport);
@@ -3610,6 +3709,480 @@ describe('octane/data owner and replicas', () => {
 		);
 	});
 
+	it.each([
+		['before', 'unrelated'],
+		['before', 'deletion'],
+		['before', 'last tag'],
+		['before', 'custom unrelated'],
+		['before', 'custom deletion'],
+		['before', 'custom earlier deletion'],
+		['after', 'unrelated'],
+		['after', 'deletion'],
+		['after', 'custom unrelated'],
+		['after', 'custom deletion'],
+	])('orders tag overflow %s joining a list (%s)', async (when, change) => {
+		const custom = change.startsWith('custom');
+		const tags = Array.from({ length: 513 }, (_, i) => 'other' + i);
+		const list = custom
+			? read({ name: todos.name, output: Todo.list, entities: (rows) => Todo.from(rows) })
+			: read({ name: todos.name, output: Todo.list });
+		const server = createServer();
+		const marker = read({ name: 'marker', output: schema(() => true) });
+		let calls = 0;
+		const held = holdOneReply(async (request, signal) => {
+			if (request.name === marker.name) return { ok: true, value: true };
+			if (request.name === list.name && ++calls > 1 && change.endsWith('unrelated'))
+				throw new Error('offline');
+			return server.transport(request, signal);
+		});
+		const [peer, reader] = tabs(held.transport, 2, undefined, undefined, undefined, [list, marker]);
+		if (custom) receive(reader!, [{ invalidates: ['other0'] }]);
+		held.hold();
+		const first = peer!.prefetch(list, undefined);
+		await held.answered;
+		if (change.endsWith('deletion')) receive(reader!, [{ remove: Todo, id: 'a' }]);
+		if (change === 'custom earlier deletion')
+			receive(reader!, [{ invalidates: Array.from({ length: 513 }, (_, i) => 'earlier' + i) }]);
+		if (change === 'last tag') tags.push(Todo.name);
+		if (when === 'before') receive(reader!, [{ invalidates: tags }]);
+		const joined = reader!.prefetch(list, undefined);
+		await reader!.read(marker).refresh();
+		if (when === 'after') receive(reader!, [{ invalidates: tags }]);
+		if (!change.endsWith('unrelated')) server.rows.length = 0;
+		held.release();
+		await Promise.all([first, joined]);
+		expect(reader!.read(list).getSnapshot()).toMatchObject({
+			value: server.rows,
+			error: undefined,
+		});
+	});
+
+	it.each([
+		'paused',
+		'active',
+		'deletion',
+		'read tag',
+		'unrelated to tag',
+		'dynamic',
+		'dynamic tag',
+		'custom',
+		'custom deletion',
+		'custom omission',
+		'custom new type',
+	])('orders a newer peer list after tag overflow (%s)', async (change) => {
+		const tags = change.startsWith('dynamic')
+			? () => ['list']
+			: change.endsWith('tag')
+				? ['list']
+				: [];
+		const other = entity('other', Todo.one);
+		const list = change.startsWith('custom')
+			? read({
+					name: todos.name,
+					output: Todo.list,
+					fresh: 60_000,
+					entities: (rows) => {
+						if (rows[0]?.title === 'New') {
+							if (change === 'custom omission') return [];
+							if (change === 'custom new type') return other.from(rows);
+						}
+						return Todo.from(rows);
+					},
+				})
+			: read({ name: todos.name, output: Todo.list, tags, fresh: 60_000 });
+		const marker = read({ name: 'marker', output: schema(() => true) });
+		const server = createServer();
+		let calls = 0;
+		const held = holdOneReply(async (request, signal) => {
+			if (request.name === marker.name) return { ok: true, value: true };
+			if (++calls > 2) throw new Error('offline');
+			return server.transport(request, signal);
+		});
+		const [reader, peer] = tabs(held.transport, 2, undefined, undefined, undefined, [list, marker]);
+		await reader!.prefetch(list, undefined);
+		const handle = reader!.read(list);
+		closers.push(
+			handle.subscribe(() => {}, { fetch: ['active', 'dynamic', 'custom'].includes(change) }),
+		);
+		server.rows[0]!.title = 'New';
+		held.hold();
+		const pending = peer!.read(list).refresh();
+		await held.answered;
+		if (change.endsWith('deletion')) receive(reader!, [{ remove: Todo, id: 'a' }]);
+		const unrelated = Array.from({ length: 513 }, (_, i) => 'other' + i);
+		const invalidated = change === 'read tag' || change === 'dynamic tag';
+		if (invalidated) unrelated.push('list');
+		receive(reader!, [{ invalidates: unrelated }]);
+		held.release();
+		await pending;
+		await reader!.read(marker).refresh();
+		const uncertain = change === 'custom omission' || change === 'custom new type';
+		const expected =
+			invalidated || uncertain ? 'Tides' : change.endsWith('deletion') ? undefined : 'New';
+		expect(handle.getSnapshot().value?.[0]?.title).toBe(expected);
+		expect(handle.getSnapshot()).toMatchObject({ refreshing: false, error: undefined });
+	});
+
+	it('keeps an edit that arrives after a replacement while a peer page is pending', async () => {
+		const page = { ...todoPages, fresh: 60_000 };
+		const marker = read({ name: 'marker', output: schema(() => true) });
+		const row = { id: 'a', title: 'Wake', done: false };
+		const edited = { ...row, title: 'Waves' };
+		const requests = Array.from({ length: 3 }, () => Promise.withResolvers<DataReply>());
+		let calls = 0;
+		const [reader, peer] = tabs(async ({ name }) => {
+			if (name !== page.name || ++calls === 1) return { ok: true, value: [row] };
+			return requests[calls - 2]!.promise;
+		}, 2);
+		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		closers.push(
+			() => now.mockRestore(),
+			() => requests.forEach((r) => r.resolve({ ok: true, value: [] })),
+		);
+		const flush = () => reader!.read(marker).refresh();
+		await reader!.prefetch(page, undefined);
+		now.mockReturnValue(Date.now() + 10);
+		reader!.invalidate(['todo']);
+		const pending = reader!.prefetch(page, undefined);
+		await flush();
+		reader!.invalidate(['todo']);
+		await flush();
+		const earlier = peer!.read(page).refresh();
+		await peer!.read(marker).refresh();
+		requests[1]!.resolve({ ok: true, value: [row] });
+		await pending;
+		receive(reader!, [{ put: Todo, value: edited }]);
+		requests[2]!.resolve({ ok: true, value: [] });
+		await earlier;
+		await flush();
+		expect(reader!.read(page).getSnapshot().value).toEqual([edited]);
+	});
+
+	it.each(['reject', 'refresh'])('guards against a peer selector that can %s', async (action) => {
+		let refresh: Promise<void> | undefined;
+		const fresh = Promise.withResolvers<DataReply>();
+		const old = { id: 'a', title: 'Wake', done: false };
+		const latest = { ...old, title: 'Waves' };
+		const checking = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const held = Promise.withResolvers<DataReply>();
+		const list = {
+			...todos,
+			fresh: 60_000,
+			output: {
+				'~standard': {
+					...todos.output['~standard'],
+					async validate(value: unknown) {
+						if ((value as TodoItem[])[0]?.title === latest.title) {
+							checking.resolve();
+							await resume.promise;
+						}
+						return todos.output['~standard'].validate(value);
+					},
+				},
+			},
+			entities: (rows: TodoItem[]) => {
+				if (rows[0]?.title === 'bad') {
+					if (action === 'reject') throw new Error('selector refused');
+					refresh ??= handle.refresh();
+				}
+				return Todo.from(rows);
+			},
+		};
+		let calls = 0;
+		const [reader, peer] = tabs(async (request) => {
+			if (request.kind === 'write')
+				return {
+					ok: true,
+					value: undefined,
+					refreshed: request.refresh!.map((item) => ({ ...item, value: [latest] })),
+				};
+			if (request.name !== list.name) return { ok: true, value: [] };
+			if (++calls === 1) return held.promise;
+			if (calls > 2) return fresh.promise;
+			return { ok: true, value: [{ ...old, title: 'bad' }] };
+		}, 2);
+		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		const handle = reader!.read(list);
+		await reader!.publish(list, undefined, [old]);
+		const marker = read({ name: 'marker', output: schema(() => true) });
+		closers.push(handle.subscribe(() => {}, { fetch: false }));
+		now.mockReturnValue(Date.now() + 61000);
+		closers.push(
+			() => now.mockRestore(),
+			resume.resolve,
+			() => fresh.resolve({ ok: true, value: [] }),
+			() => held.resolve({ ok: true, value: [] }),
+			handle.subscribe(() => {}),
+		);
+		const pending = reader!.prefetch(list, undefined);
+		await reader!.read(marker).refresh();
+		await reader!.write(setAllDone, { done: true });
+		await checking.promise;
+		now.mockReturnValue(Date.now() + 10);
+		await peer!.read(marker).refresh();
+		if (action === 'reject')
+			await expect(peer!.read(list).refresh()).rejects.toThrow('selector refused');
+		else await peer!.read(todos).refresh();
+		await reader!.read(marker).refresh();
+		if (action === 'refresh') {
+			expect(refresh).toBeDefined();
+			expect(handle.getSnapshot()).toMatchObject({ value: [old], refreshing: true });
+			fresh.resolve({ ok: true, value: [latest] });
+		}
+		resume.resolve();
+		await Promise.all([pending, refresh]);
+		expect(handle.getSnapshot()).toMatchObject({
+			value: [latest],
+			stale: false,
+			refreshing: false,
+			error: undefined,
+		});
+	});
+
+	it.each(['success', 'offline', 'forget'])(
+		'ignores a peer fallback its selector rejects or supersedes (%s)',
+		async (outcome) => {
+			const offline = outcome === 'offline';
+			const old = { id: 'a', title: 'Wake', done: false };
+			const latest = { ...old, title: 'Waves' };
+			const refused = vi.fn(() => {
+				if (outcome === 'forget') {
+					void reader!.forget(list, undefined);
+					return [];
+				}
+				throw new Error('selector refused');
+			});
+			const list = {
+				...todos,
+				tags: ['list'],
+				fresh: 60_000,
+				entities: (rows: TodoItem[]) => (rows[0]?.title === 'bad' ? refused() : Todo.from(rows)),
+			};
+			const held = Promise.withResolvers<DataReply>();
+			let calls = 0;
+			const [reader, peer] = tabs(async ({ name }) => {
+				if (name !== list.name) return { ok: true, value: [] };
+				if (++calls === 2) return { ok: true, value: [{ ...old, title: 'bad' }] };
+				return held.promise;
+			}, 2);
+			const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+			closers.push(
+				() => now.mockRestore(),
+				() => held.resolve({ ok: false, code: 'offline' }),
+			);
+			const flush = () => reader!.read(todoPages).refresh();
+			await reader!.publish(list, undefined, [old]);
+			reader!.invalidate(['list']);
+			const pending = reader!.prefetch(list, undefined);
+			await flush();
+			now.mockReturnValue(Date.now() + 10);
+			await peer!.read(todos).refresh();
+			await flush();
+			now.mockReturnValue(Date.now() + 10);
+			reader!.invalidate(['list']);
+			await flush();
+			expect(refused).toHaveBeenCalled();
+			if (outcome === 'forget') {
+				await pending;
+				expect(reader!.read(list).getSnapshot().status).toBe('pending');
+				return;
+			}
+			held.resolve(offline ? { ok: false, code: 'offline' } : { ok: true, value: [latest] });
+			await pending;
+			expect(reader!.read(list).getSnapshot()).toMatchObject({
+				value: offline ? [old] : [latest],
+				stale: offline,
+				error: offline ? new DataError('offline') : undefined,
+			});
+		},
+	);
+
+	it('does not replay a confirmed edit on a newer peer fallback', async () => {
+		const list = { ...todos, tags: ['list'] };
+		const marker = read({ name: 'marker', output: schema(() => true) });
+		const first = { id: 'a', title: 'Wake', done: false };
+		const newest = { ...first, title: 'Waves' };
+		const held = Promise.withResolvers<DataReply>();
+		let calls = 0;
+		const [reader, peer] = tabs(async ({ name }) => {
+			if (name !== list.name) return { ok: true, value: undefined };
+			if (++calls === 1) return { ok: true, value: [first] };
+			if (calls === 3) return { ok: true, value: [newest] };
+			return held.promise;
+		}, 2);
+		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		closers.push(
+			() => now.mockRestore(),
+			() => held.resolve({ ok: false, code: 'offline' }),
+		);
+		const flush = () => reader!.read(marker).refresh();
+		const handle = reader!.read(list);
+		await reader!.prefetch(list, undefined);
+		now.mockReturnValue(Date.now() + 10);
+		await reader!.write(setDone, { id: first.id, done: true });
+		expect(handle.getSnapshot().value).toEqual([{ ...first, done: true }]);
+		const pending = reader!.prefetch(list, undefined);
+		await flush();
+		now.mockReturnValue(Date.now() + 10);
+		await peer!.read(list).refresh();
+		await flush();
+		now.mockReturnValue(Date.now() + 10);
+		reader!.invalidate(['list']);
+		await flush();
+		expect(handle.getSnapshot().value).toEqual([newest]);
+		held.resolve({ ok: false, code: 'offline' });
+		await pending;
+		expect(handle.getSnapshot()).toMatchObject({ value: [newest], stale: true });
+	});
+
+	it.each(['list', 'empty page', 'nonempty page'])(
+		'keeps a newer view when a stale peer %s arrives',
+		async (kind) => {
+			const page = kind !== 'list';
+			const source = page ? todoPages : { ...todos, tags: ['list'] };
+			const current = { ...todoPages, name: 'current', fresh: 60_000 };
+			const marker = read({ name: 'marker', output: schema(() => true) });
+			const old = { id: 'a', title: 'Wake', done: false };
+			const newer = kind === 'nonempty page' ? [] : [{ ...old, title: 'Waves' }];
+			const held = Promise.withResolvers<DataReply>();
+			let calls = 0;
+			const [reader, peer] = tabs(async ({ name }) => {
+				if (name === current.name) return { ok: true, value: newer };
+				if (name !== source.name || ++calls === 1) return { ok: true, value: [] };
+				if (calls === 3) return { ok: true, value: kind === 'empty page' ? [] : [old] };
+				return held.promise;
+			}, 2);
+			const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+			closers.push(
+				() => now.mockRestore(),
+				() => held.resolve({ ok: false, code: 'offline' }),
+			);
+			const flush = () => reader!.read(marker).refresh();
+			await reader!.prefetch(source, undefined);
+			// A first subscriber lets prefetch reload an aged page without a tag invalidation.
+			if (kind === 'nonempty page')
+				closers.push(reader!.read(source, undefined).subscribe(() => {}));
+			else reader!.invalidate([page ? 'todo' : 'list']);
+			const pending = reader!.prefetch(source, undefined);
+			await flush();
+			now.mockReturnValue(Date.now() + 10);
+			await peer!.read(source, undefined).refresh();
+			await flush();
+			now.mockReturnValue(Date.now() + 10);
+			await reader!.prefetch(current, undefined);
+			const view = reader!.read(current);
+			const refresh = page
+				? reader!.read(source, undefined).refresh()
+				: reader!.invalidate(['list']);
+			await flush();
+			expect(view.getSnapshot()).toMatchObject({ value: newer, stale: false });
+			held.resolve({ ok: false, code: 'offline' });
+			await Promise.all([pending, refresh]);
+			expect(view.getSnapshot()).toMatchObject({ value: newer, stale: false });
+		},
+	);
+
+	it.each([
+		'removal',
+		'put after an empty page',
+		'put after an old page',
+		'put after an empty list',
+	])('keeps a later %s when a peer predates a failed recheck', async (edit) => {
+		const held = Promise.withResolvers<DataReply>();
+		const row = { id: 'a', title: 'Wake', done: false };
+		const updated = { ...row, title: 'Waves' };
+		const remove = edit === 'removal';
+		const list = {
+			...todos,
+			tags: ['list'],
+			entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+		};
+		const target = edit === 'put after an empty list' ? list : todoPages;
+		const marker = read({ name: 'marker', output: schema(() => true) });
+		let calls = 0;
+		const [reader, peer] = tabs(async ({ name }) => {
+			if (name !== target.name) return { ok: true, value: [] };
+			if (++calls === 1) return { ok: true, value: remove ? [] : [row] };
+			if (calls === 2) return held.promise;
+			if (calls === 3) return { ok: true, value: edit.includes('empty') ? [] : [row] };
+			throw new Error('offline');
+		}, 2);
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		closers.push(
+			() => now.mockRestore(),
+			() => held.resolve({ ok: true, value: [] }),
+		);
+		await reader!.prefetch(target, undefined);
+		reader!.invalidate(['todo']);
+		const pending = reader!.prefetch(target, undefined);
+		const flush = () => reader!.read(marker).refresh();
+		await flush();
+		now.mockReturnValue(start + 1);
+		// Advance the owner's clock within the millisecond of the edit.
+		await flush();
+		await peer!.read(target, undefined).refresh();
+		await flush();
+		if (remove) now.mockReturnValue(start + 2);
+		receive(reader!, [remove ? { remove: Todo, id: row.id } : { put: Todo, value: updated }]);
+		await pending;
+		await flush();
+		expect(reader!.read(target, undefined).getSnapshot()).toMatchObject({
+			value: remove ? [] : [updated],
+			stale: true,
+			error: new Error('offline'),
+		});
+	});
+
+	it.each([
+		['feed reload', 0],
+		['refresh', 0],
+		['prefetch', 0],
+		['prefetch', 1],
+		['prefetch', 515],
+	] as const)(
+		'takes a peer read after a %s confirmed an edit in the same millisecond (%i unrelated tags)',
+		async (method, unrelated) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const [reader, peer] = tabs(held.transport, 2);
+			const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+			closers.push(() => now.mockRestore());
+			await reader!.publish(todos, undefined, [{ ...server.rows[0] }]);
+			server.rows[0].title = 'Wake';
+			const edit = { put: Todo, value: { ...server.rows[0] } };
+			held.hold();
+			if (method === 'feed reload') {
+				closers.push(reader!.read(todos).subscribe(() => {}));
+				receive(reader!, [edit, { invalidates: ['todo'] }]);
+			} else {
+				reader!.invalidate(['todo']);
+				receive(reader!, [edit]);
+			}
+			const pending =
+				method === 'refresh' ? reader!.read(todos).refresh() : reader!.prefetch(todos, undefined);
+			await held.answered;
+			if (unrelated) {
+				const invalidates = Array.from({ length: unrelated }, (_, i) => 'weather' + i);
+				receive(reader!, [{ invalidates }]);
+			}
+			// With more changes than the store remembers, the observer needs a recheck.
+			if (unrelated === 515) closers.push(reader!.read(todos).subscribe(() => {}));
+			held.release();
+			await pending;
+			server.rows[0].title = 'Waves';
+			await peer!.read(todos).refresh();
+			await vi.waitFor(() =>
+				expect(reader!.read(todos).getSnapshot()).toMatchObject({
+					value: server.rows,
+					refreshing: false,
+					error: undefined,
+				}),
+			);
+		},
+	);
+
 	it('shows another tab’s older refresh in a view that took a removal without reloading', async () => {
 		const server = createServer();
 		server.rows.push({ id: 'b', title: 'Waves', done: false });
@@ -3902,6 +4475,37 @@ describe('octane/data owner and replicas', () => {
 			await first;
 		},
 	);
+
+	it('rechecks a shared request that started before this tab removed a row', async () => {
+		const clock = installTestClock();
+		closers.push(() => clock.uninstall());
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [a, b] = tabs(held.transport, 2);
+		const list = {
+			...todos,
+			fresh: 0,
+			entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+		};
+		held.hold();
+		const first = a!.prefetch(list, undefined);
+		await held.answered;
+		await b!.publish(list, undefined, server.rows.slice());
+		server.rows[0] = { id: 'b', title: 'Wake', done: false };
+		receive(b!, [{ remove: Todo, id: 'a' }]);
+		const handle = b!.read(list);
+		closers.push(handle.subscribe(() => {}, { fetch: false }));
+		expect(handle.getSnapshot().value).toEqual([]);
+		const waiting = b!.prefetch(list, undefined).then(() => handle.getSnapshot());
+		await b!.read({ ...firstTodo, entities: undefined }).refresh();
+		held.release();
+		await first;
+		expect(await waiting).toMatchObject({
+			value: server.rows,
+			error: undefined,
+			refreshing: false,
+		});
+	});
 
 	it.each(['tag', 'new entity', 'unrelated'])(
 		'orders a paused tab’s peer reads around an invalidation in the same millisecond (%s)',

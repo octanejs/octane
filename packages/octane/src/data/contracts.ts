@@ -100,6 +100,12 @@ export interface Served<Context> {
 /** The entity each `one` and `list` schema holds, so a contract can select it without restating it. */
 const holds = new WeakMap<object, Entity<any>>();
 
+/** @internal A custom selector can name other entities even with a one or list schema. */
+export function inferredEntity(read: Read<any, any>): Entity<any> | undefined {
+	const entity = holds.get(read.output);
+	return entity && read.entities === entity.from ? entity : undefined;
+}
+
 /**
  * A record with an identity. Reads that select it share its fields: a write
  * that patches, creates or removes one updates every cached copy.

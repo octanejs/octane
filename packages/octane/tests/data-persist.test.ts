@@ -551,6 +551,92 @@ describe('octane/data persistent cache', () => {
 		await store.dispose();
 	});
 
+	it('rechecks an invalidated entity without waiting for storage after its cached list expires', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const key = Promise.withResolvers<string>();
+		const held = Promise.withResolvers<DataReply>();
+		const transport = vi
+			.fn<Transport>()
+			.mockReturnValueOnce(held.promise)
+			.mockResolvedValue({ ok: true, value: [] });
+		const store = createDataStore({
+			transport,
+			persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+		});
+		const list = {
+			...shelf,
+			tags: ['list'],
+			expire: 10,
+			entities: (rows: Book[]) => (rows.length ? Book.from(rows) : []),
+		};
+		await store.publish(list, undefined, []);
+		store.invalidate(['list']);
+		const waiting = store
+			.prefetch(list, undefined)
+			.then(() => store.read(list).getSnapshot().value);
+		store.invalidate([Book.name]);
+		await vi.advanceTimersByTimeAsync(10);
+		held.resolve({ ok: true, value: books() });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await Promise.race([waiting, 'pending'])).toEqual([]);
+		key.resolve(KEY);
+		await store.dispose();
+	});
+
+	it('keeps a prefetch live when its cached value expires before invalidation', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const key = Promise.withResolvers<string>();
+		const transport = vi
+			.fn<Transport>()
+			.mockImplementationOnce(() => new Promise(() => {}))
+			.mockResolvedValue({ ok: true, value: 4 });
+		const store = createDataStore({
+			transport,
+			persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+		});
+		const contract = { ...count, tags: ['books'], expire: 10 };
+		const handle = store.read(contract);
+		await store.publish(contract, undefined, 3);
+		store.invalidate(['books']);
+		const waiting = store.prefetch(contract, undefined).then(() => handle.getSnapshot().value);
+		await vi.advanceTimersByTimeAsync(10);
+		expect(handle.getSnapshot().status).toBe('pending');
+		store.invalidate(['books']);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await Promise.race([waiting, 'pending'])).toBe(4);
+		key.resolve(KEY);
+		await store.dispose();
+	});
+
+	it.each([false, true])(
+		'cancels a replacement after a reader used a saved value unless a prefetch is waiting (prefetch: %s)',
+		async (prefetch) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(count, undefined);
+			await before.dispose();
+
+			const contract = { ...count, cancel: true, restore: 'concurrent' as const, tags: ['books'] };
+			const live = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>(() => live.promise);
+			const store = createDataStore({ transport, persist });
+			const handle = store.read(contract);
+			const waiting = loading(store, handle);
+			const request = prefetch ? store.prefetch(contract, undefined) : undefined;
+			await waiting;
+			expect(handle.getSnapshot()).toMatchObject({ value: 3, refreshing: true });
+			const stop = handle.subscribe(() => {});
+			store.invalidate(['books']);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			stop();
+			expect(transport.mock.calls[1]![1].aborted).toBe(!prefetch);
+			live.resolve({ ok: true, value: 4 });
+			await request;
+			expect(handle.getSnapshot().value).toBe(prefetch ? 4 : 3);
+			await store.dispose();
+		},
+	);
+
 	it('can show a late cache value alongside an earlier live failure', async () => {
 		const storage = memoryStorage();
 		const before = createDataStore({
@@ -3499,6 +3585,69 @@ describe('octane/data persistence through a shared owner', () => {
 			await next.dispose();
 		},
 	);
+
+	it('keeps a local invalidation when storage answers during a replacement prefetch', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const item = { ...count, tags: ['count'], fresh: 60_000, restore: 'concurrent' as const };
+		const before = createDataStore({ transport: server([]).transport, persist });
+		await before.prefetch(count, undefined);
+		await before.dispose();
+
+		const disk = heldValidation(item);
+		const change = heldValidation({ ...setRead, output: count.output });
+		stops.push(disk.release, change.release);
+		const live = Promise.withResolvers<DataReply>();
+		const owner = createDataOwner({
+			persist: () => persist,
+			async transport(request) {
+				if (request.name === 'count') return live.promise;
+				return { ok: true, value: request.kind === 'write' ? 1 : 'ok' };
+			},
+		});
+		const open = (contract: typeof item, seed?: string) => {
+			const { port1, port2 } = new MessageChannel();
+			owner.connect(port1);
+			closing.push(() => (port1.close(), port2.close()));
+			return createReplica(port2, {
+				contracts: [contract, change.contract, secret],
+				persist,
+				seed,
+			});
+		};
+		const store = open(disk.contract);
+		const page = createDataStore({ transport: server(books()).transport });
+		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+		// A round trip on each port puts all earlier messages before the next step.
+		await store.read(secret).refresh();
+		const writing = store.write(change.contract, { id: 'a', read: true });
+		await change.entered;
+		now.mockReturnValue(Date.now() + 100);
+		await page.prefetch(item, undefined);
+		now.mockReturnValue(Date.now() + 100);
+		const handle = store.read(disk.contract);
+		store.invalidate(['count']);
+		const waiting = store.prefetch(disk.contract, undefined);
+		await disk.entered;
+		change.release();
+		await writing;
+		await store.read(secret).refresh();
+		disk.release();
+		await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(0));
+
+		const peer = open(item, page.dehydrate());
+		expect(peer.read(item).getSnapshot().value).toBe(3);
+		await peer.read(secret).refresh();
+		await store.read(secret).refresh();
+		live.reject(new Error('offline'));
+		await waiting;
+		await store.read(secret).refresh();
+		expect(handle.getSnapshot()).toMatchObject({
+			value: 0,
+			stale: true,
+			error: new Error('offline'),
+		});
+		await Promise.all([page.dispose(), store.dispose(), peer.dispose()]);
+	});
 
 	it('restores the same cached read for concurrent offline replicas without fetching', async () => {
 		const storage = memoryStorage();

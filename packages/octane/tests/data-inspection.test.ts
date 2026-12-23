@@ -5,6 +5,7 @@ import {
 	createDataOwner,
 	createMemoryFenceStorage,
 	read,
+	receive,
 	write,
 	createReplica,
 	createDataStore,
@@ -28,7 +29,16 @@ import {
 	type DataEvent,
 	type DataObservation,
 } from 'octane/internal/data-observe';
-import { createServer, holdOneReply, todos, setDone, renameTodo, schema } from './_data-todos.js';
+import {
+	createServer,
+	holdOneReply,
+	Todo,
+	todos,
+	setDone,
+	renameTodo,
+	schema,
+	type TodoItem,
+} from './_data-todos.js';
 
 const close: Array<() => unknown> = [];
 afterEach(async () => {
@@ -99,6 +109,27 @@ function synchronousReplica(
 }
 
 describe('development data inspection', () => {
+	it('reports an ignored peer reply that missed a removal', async () => {
+		const list = { ...todos, entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []) };
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const owner = createDataOwner({ contracts: [list], transport: held.transport });
+		const reader = synchronousReplica(owner, [list]);
+		const peer = synchronousReplica(owner, [list]);
+		const { events } = record(reader);
+		await reader.publish(list, undefined, []);
+		held.hold();
+		const pending = peer.read(list).refresh();
+		await held.answered;
+		receive(reader, [{ remove: Todo, id: server.rows[0]!.id }]);
+		held.release();
+		await pending;
+		expect(reader.read(list).getSnapshot().value).toEqual([]);
+		expect(events.filter((e) => e.type === 'replica.peer')).toMatchObject([
+			{ result: 'ignored', reason: 'outdated' },
+		]);
+	});
+
 	it('takes a passive snapshot, isolates consumers and stops collecting on unsubscribe', async () => {
 		const server = createServer();
 		const store = createDataStore({ transport: server.transport });
