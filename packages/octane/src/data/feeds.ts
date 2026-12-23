@@ -531,6 +531,7 @@ function applyChanges(
 		persisted,
 		invalidate,
 		invalidateSeeds,
+		conflictSeed,
 		discardSeed,
 		sequence,
 		viewed,
@@ -615,6 +616,20 @@ function applyChanges(
 	}
 	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
 	let arrival: ((entry: Entry) => boolean) | undefined;
+	// Replacing a read can synchronously abort its transport and open another seed mid-frame.
+	if (conflictSeed) {
+		for (const change of changes) {
+			if ('put' in change) conflictSeed(change.put.name);
+			else if ('remove' in change) conflictSeed(change.remove.name);
+			else if ('read' in change && change.read.entities) {
+				// An unheld replacement never runs its selector. Use known names when available.
+				const prior = entries.get(entryKey(change.read.name, change.input))?.names;
+				if (prior?.size) {
+					for (const name of prior) conflictSeed(name);
+				} else conflictSeed();
+			}
+		}
+	}
 	for (const change of changes) {
 		if ('invalidates' in change) {
 			tags.push(...change.invalidates);

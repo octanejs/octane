@@ -5,9 +5,11 @@ import {
 	DataError,
 	DataRetiredError,
 	DataUncertainError,
+	entity,
 	feed,
 	httpTransport,
 	listen,
+	memoryStorage,
 	pubSubListener,
 	receive,
 	read,
@@ -25,7 +27,9 @@ import {
 	holdOneReply,
 	isTodo,
 	removeTodo,
+	renameTodo,
 	schema,
+	setAllDone,
 	setDone,
 	Todo,
 	todoPages,
@@ -1079,6 +1083,202 @@ describe('octane/data server render and hydration', () => {
 		const saved = client.write(setDone, { id: 'a', done: true });
 		expect(list.getSnapshot().value![0].done).toBe(true);
 		await saved;
+	});
+
+	it('does not restore a feed removal from an unopened seeded page', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(todoPages, undefined);
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		await client.prefetch(todos, undefined);
+		server.rows.length = 0;
+		receive(client, [{ remove: Todo, id: 'a' }]);
+
+		const page = client.read(todoPages);
+		expect(page.getSnapshot().value ?? []).toEqual([]);
+		await client.prefetch(todoPages, undefined);
+		expect(page.getSnapshot().value).toEqual([]);
+		await client.retire();
+		await rendering.retire();
+	});
+
+	it.each(['empty selection', 'unheld replacement'])(
+		'reloads a seeded page after an %s',
+		async (change) => {
+			const server = createServer();
+			const page = { ...todoPages, fresh: Infinity };
+			const rendering = createDataStore({ transport: server.transport });
+			await rendering.prefetch(page, undefined);
+			const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+			await rendering.retire();
+
+			if (change === 'empty selection') {
+				server.rows.length = 0;
+				const list = {
+					...todos,
+					entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+				};
+				await client.prefetch(list, undefined);
+			} else {
+				server.rows[0]!.title = 'Revised';
+				receive(client, [{ read: todos, input: undefined, value: server.rows }]);
+			}
+
+			expect(client.read(page).getSnapshot().status).toBe('pending');
+			await client.prefetch(page, undefined);
+			expect(client.read(page).getSnapshot().value).toEqual(server.rows);
+			await client.retire();
+		},
+	);
+
+	it('keeps an unrelated page seeded when a held list is replaced', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(todoPages, undefined);
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		await rendering.retire();
+
+		const archived = read({ name: 'archive', output: entity('archived', Todo.schema).list });
+		await client.publish(archived, undefined, []);
+		receive(client, [{ read: archived, input: undefined, value: server.rows }]);
+		expect(client.read(todoPages).getSnapshot().value).toEqual(server.rows);
+		await client.retire();
+	});
+
+	it('keeps a removal out of the seeded page a detail subscriber opens during notification', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(todoPages, undefined);
+		await rendering.prefetch(firstTodo, undefined);
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		const detail = client.read({ ...firstTodo, fresh: Infinity });
+		const stop = detail.subscribe(() => client.read(todoPages), { fetch: false });
+
+		server.rows.length = 0;
+		receive(client, [{ remove: Todo, id: 'a' }, { invalidates: ['todo'] }]);
+		expect(client.read(todoPages).getSnapshot().value ?? []).toEqual([]);
+		stop();
+		await client.retire();
+		await rendering.retire();
+	});
+
+	it('keeps a removal out of the seeded page opened by a replacement’s abort listener', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(todoPages, undefined);
+		const count = read({ name: 'count', output: schema<number>((v) => typeof v === 'number') });
+		const sent = Promise.withResolvers<void>();
+		const client = createDataStore({
+			seed: rendering.dehydrate(),
+			transport(request, signal) {
+				if (request.name !== count.name) return server.transport(request, signal);
+				const answer = Promise.withResolvers<DataReply>();
+				signal.addEventListener('abort', () => {
+					client.read(todoPages);
+					answer.resolve({ ok: true, value: 1 });
+				});
+				sent.resolve();
+				return answer.promise;
+			},
+		});
+		const loading = client.prefetch(count, undefined);
+		await sent.promise;
+		server.rows.length = 0;
+		receive(client, [
+			{ remove: Todo, id: 'a' },
+			{ read: count, input: undefined, value: 2 },
+		]);
+		await loading;
+		await client.prefetch(todoPages, undefined);
+		expect(client.read(todoPages).getSnapshot().value).toEqual([]);
+		await client.retire();
+		await rendering.retire();
+	});
+
+	it('does not restore a removed row from an unopened seeded list', async () => {
+		const server = createServer();
+		const client = createDataStore({
+			transport: server.transport,
+			seed: await serverRender(server),
+		});
+		await client.write(removeTodo, { id: 'a' });
+
+		await client.prefetch(todos, undefined);
+		expect(client.read(todos).getSnapshot().value).toEqual([]);
+		await client.retire();
+	});
+
+	it.each(['todo', 'todos:all'])(
+		'reloads a seeded list after a bulk write invalidates %s',
+		async (tag) => {
+			const server = createServer();
+			const list = { ...todos, tags: ['todos:all'] };
+			const seed = await serverRender(server, list);
+			const client = createDataStore({ transport: server.transport, seed });
+			await client.write({ ...setAllDone, invalidates: [tag] }, { done: true });
+			await client.prefetch(list, undefined);
+			expect(client.read(list).getSnapshot().value?.[0]?.done).toBe(true);
+			await client.retire();
+		},
+	);
+
+	it('rechecks an empty seeded selection after a write invalidates its tag', async () => {
+		const server = createServer();
+		server.rows.length = 0;
+		const list = {
+			...todos,
+			tags: ['todos:all'],
+			entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+		};
+		const seed = await serverRender(server, list);
+		const client = createDataStore({ transport: server.transport, seed });
+		await client.write({ ...addTodo, invalidates: ['todos:all'] }, { title: 'New' });
+		await client.prefetch(list, undefined);
+		expect(client.read(list).getSnapshot().value).toMatchObject([{ title: 'New' }]);
+		await client.retire();
+	});
+
+	it('does not restore a rejected seeded page from disk after eviction', async () => {
+		const server = createServer();
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+		const page = { ...todoPages, fresh: Infinity, persist: true };
+		const first = createDataStore({ transport: server.transport, persist });
+		await first.prefetch(page, undefined);
+		const seed = first.dehydrate();
+		await first.dispose();
+
+		server.rows.length = 0;
+		const client = createDataStore({ transport: server.transport, persist, seed });
+		await client.prefetch(page, { limit: 3 });
+		const brief = { ...page, keep: 0 };
+		const stop = client.read(brief).subscribe(() => {}, { fetch: false });
+		stop();
+		await settled();
+		await client.prefetch(page, undefined);
+		expect(client.read(page).getSnapshot().value).toEqual([]);
+		expect(client.read(page, { limit: 3 }).getSnapshot().value).toEqual([]);
+		await client.retire();
+	});
+
+	it('does not replay an older confirmed edit over a newer row in a seeded detail', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.publish(firstTodo, undefined, { todo: { ...server.rows[0]!, title: 'C' } });
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		await client.prefetch(todos, undefined);
+		await client.write(renameTodo, { id: 'a', title: 'B' });
+		server.rows[0]!.title = 'C';
+		await client.prefetch(todoPages, undefined);
+
+		const detail = { ...firstTodo, fresh: Infinity };
+		await client.prefetch(detail, undefined);
+		expect(client.read(detail).getSnapshot().value?.todo.title).toBe('C');
+		await client.retire();
+		await rendering.retire();
 	});
 
 	it('hydrates a route that prefetches its reads without loading them again', async () => {

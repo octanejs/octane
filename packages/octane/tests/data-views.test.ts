@@ -675,6 +675,38 @@ describe('octane/data views', () => {
 		expect(titles(store.read(bookmarks, undefined))).toEqual(['Book 02', 'Book 04', 'Book 06']);
 	});
 
+	it('reloads a seeded window opened by an abort listener as a removal shifts it', async () => {
+		const server = libraryServer(30);
+		const rendered = createDataStore({ transport: server.transport });
+		const input = { offset: 21 };
+		const page = { ...library, fresh: Infinity };
+		await rendered.prefetch(page, input);
+		const held = holdOneReply(server.transport);
+		let opened = false;
+		const store: DataStore = createDataStore({
+			seed: rendered.dehydrate(),
+			transport(request, signal) {
+				if (request.name === search.name)
+					signal.addEventListener('abort', () => {
+						opened = true;
+						store.read(page, input);
+					});
+				return held.transport(request, signal);
+			},
+		});
+		held.hold();
+		const stop = store.read({ ...search, tags: ['book'] }, { q: 'Book' }).subscribe(() => {});
+		await held.answered;
+		await store.write(remove, { id: 'b0' });
+		held.release();
+		await store.prefetch(page, input);
+		expect(opened).toBe(true);
+		expect(titles(store.read(page, input))).toEqual(['Book 22', 'Book 23', 'Book 24']);
+		stop();
+		await store.retire();
+		await rendered.retire();
+	});
+
 	it("shows a record its own removal's reply still lists, and one added back later", async () => {
 		const server = libraryServer(2);
 		const archive = { ...remove, invalidates: ['archive'] };

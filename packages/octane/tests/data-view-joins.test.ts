@@ -646,6 +646,23 @@ describe('octane/data views with relations', () => {
 		expect(authors(list)).toEqual(['Ada', 'Brook', 'Ada']);
 	});
 
+	it('keeps a missing author out of a live inbox when opening a seeded directory', async () => {
+		const server = chatServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(people, undefined);
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		server.users.delete('u0');
+		await client.prefetch(inbox, undefined);
+		const list = client.read(inbox);
+		expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+
+		await client.prefetch(people, undefined);
+		await client.prefetch(texts, undefined);
+		expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+		await client.retire();
+		await rendering.retire();
+	});
+
 	it('hydrates from a server render with its related records and no request', async () => {
 		const server = chatServer();
 		const rendering = createDataStore({ transport: server.transport });
