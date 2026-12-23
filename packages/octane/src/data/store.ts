@@ -3081,8 +3081,8 @@ export function createStore(
 	function settleByReceipt(operation: Operation): void {
 		void receipt(operation.id).then(
 			({ applied, value }) => {
-				if (!retired && operation.status === 'uncertain')
-					settleOperation(operation, applied, value);
+				// Peers that stayed connected need the receipt's decision too.
+				if (!retired) store.settle(operation.id, applied, value);
 			},
 			() => {},
 		);

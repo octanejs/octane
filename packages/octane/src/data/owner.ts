@@ -3380,6 +3380,8 @@ export function createReplica(
 			checking = progress ? invalidation : 0;
 			send(checking ? { t: 'ping', progress: true } : { t: 'ping' });
 		} catch (error) {
+			// The host can replace a failing port from inside postMessage.
+			if (opening) return;
 			// A synchronous reply can surface a subscriber error after a successful send.
 			if (!unanswered) throw error;
 			return lost();
@@ -4014,6 +4016,7 @@ export function createReplica(
 		try {
 			connect(verified);
 		} catch (error) {
+			if (opening) return;
 			// A synchronous port can accept us and send work before hello returns.
 			if (admission === 'pending' && !ending) return retired();
 			throw error;

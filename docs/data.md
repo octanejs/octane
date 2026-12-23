@@ -719,9 +719,10 @@ dependency that shows every edit at once is not built in.
   a gap in a feed can interrupt an unobserved `prefetch()`. Subscribe to
   keep a read current or await `handle.refresh()` to wait for its replacement.
   Writes sent without a reply become uncertain. Writes not yet sent or
-  started during replacement reject as unsent. If you call `settle()`
-  during replacement, the replica forwards the decision to peers after
-  admission. A page freeze still hides values until the owner
+  started during replacement reject as unsent. After admission the replica
+  shares receipt decisions and calls to `settle()` with connected peers.
+  A peer that misses a decision for a write without a journal entry needs
+  the app to settle it. A page freeze still hides values until the owner
   confirms the account again on resume.
 - If Octane detects heartbeat loss on an app-supplied port, it calls
   `onOwnerLost()`. Call `reconnect` before returning to start replacement.

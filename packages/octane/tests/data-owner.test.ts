@@ -7473,7 +7473,7 @@ describe('octane/data in a SharedWorker', () => {
 		return { port, postMessage, send: (data: unknown) => receive({ data }) };
 	}
 
-	it('checks a durable write receipt even if its replacement accepts synchronously', async () => {
+	function journalOptions() {
 		const receipt = read({
 			name: 'receipt',
 			input: schema<{ operationId: string }>(() => true),
@@ -7485,12 +7485,39 @@ describe('octane/data in a SharedWorker', () => {
 			key: 'a session secret of at least sixteen bytes',
 			journal: { writes: [setDone], receipt },
 		};
+		return { contracts: [...contracts, receipt], persist };
+	}
+
+	it.each(['hello', 'ping'])(
+		'ignores a %s failure after the host replaces that port',
+		async (step) => {
+			const clock = installTestClock();
+			closers.push(() => clock.uninstall());
+			const first = replacementPort();
+			const store = createReplica(Promise.resolve(first.port), { contracts });
+			closers.push(() => void store.dispose());
+			const owner = createDataOwner({ transport: createServer().transport });
+			first.postMessage.mockImplementation((message) => {
+				const { t } = message as { t: string };
+				if (t === step) {
+					store.reconnect(Promise.resolve(createOwnerPort('ada', appPort(owner))));
+					throw new Error('old port failed');
+				}
+				if (t === 'hello') first.send({ t: 'live' });
+			});
+			await Promise.resolve();
+			if (step === 'ping') await clock.advance(5_000);
+			expect(store.retired).toBe(false);
+			const rows = await observed(store.read(todos));
+			expect(rows()[0]!.title).toBe('Tides');
+		},
+	);
+
+	it('checks a durable write receipt even if its replacement accepts synchronously', async () => {
+		const options = journalOptions();
 		const first = holdOneReply(createServer().transport);
-		const owner = createDataOwner({ transport: first.transport, persist: () => persist });
-		const store = createReplica(createOwnerPort('ada', appPort(owner)), {
-			contracts: [...contracts, receipt],
-			persist,
-		});
+		const owner = createDataOwner({ transport: first.transport, persist: () => options.persist });
+		const store = createReplica(createOwnerPort('ada', appPort(owner)), options);
 		closers.push(() => void store.dispose());
 		const rows = await observed(store.read(todos));
 		first.hold();
@@ -7500,7 +7527,7 @@ describe('octane/data in a SharedWorker', () => {
 		postMessage.mockImplementation((message) => {
 			const { t, id, request } = message as { t: string; id: number; request?: DataRequest };
 			if (t === 'hello') send({ t: 'live' });
-			if (request?.name === receipt.name)
+			if (request?.name === options.persist.journal.receipt.name)
 				send({ t: 'reply', id, reply: { ok: true, value: { applied: false } } });
 		});
 		store.reconnect(Promise.resolve(port));
@@ -7565,51 +7592,50 @@ describe('octane/data in a SharedWorker', () => {
 		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]!.done).toBe(false));
 	});
 
-	it('rolls back a pending peer edit when only the writer changes ports', async () => {
-		const server = createServer();
-		const held = Promise.withResolvers<DataReply>();
-		const owner = createDataOwner({
-			transport: (request, signal) =>
-				request.kind === 'write' ? held.promise : server.transport(request, signal),
-		});
-		const open = () => createOwnerPort('ada', appPort(owner));
-		const writer = createReplica(open(), { contracts });
-		const peer = createReplica(open(), { contracts });
-		closers.push(
-			() => void writer.dispose(),
-			() => void peer.dispose(),
-			() => held.resolve({ ok: false, code: 'refused' }),
-		);
-		const rows = await observed(peer.read(todos));
-		const edit = writer.write(setDone, { id: 'a', done: true }).catch((error) => error);
-		await vi.waitFor(() => expect(done(rows)).toBe(true));
-		writer.reconnect(Promise.resolve(open()));
-		const { operationId } = await edit;
-		writer.settle(operationId, false);
-		await vi.waitFor(() => expect(done(rows)).toBe(false));
-		held.reject(new Error('late failure'));
-		await landed();
-		expect(done(rows)).toBe(false);
-	});
+	it.each(['manual', 'receipt'])(
+		'rolls back a pending peer edit when only the writer changes ports (%s)',
+		async (mode) => {
+			const server = createServer();
+			const held = Promise.withResolvers<DataReply>();
+			const options = journalOptions();
+			const owner = createDataOwner({
+				persist: () => options.persist,
+				transport: (request, signal) => {
+					if (request.kind === 'write') return held.promise;
+					if (request.name === options.persist.journal.receipt.name)
+						return Promise.resolve({ ok: true, value: { applied: false } });
+					return server.transport(request, signal);
+				},
+			});
+			const open = () => createOwnerPort('ada', appPort(owner));
+			const writer = createReplica(
+				open(),
+				mode === 'receipt' ? options : { contracts: options.contracts },
+			);
+			const peer = createReplica(open(), { contracts: options.contracts });
+			closers.push(
+				() => void writer.dispose(),
+				() => void peer.dispose(),
+				() => held.resolve({ ok: false, code: 'refused' }),
+			);
+			const rows = await observed(peer.read(todos));
+			const edit = writer.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			await vi.waitFor(() => expect(done(rows)).toBe(true));
+			writer.reconnect(Promise.resolve(open()));
+			const { operationId } = await edit;
+			if (mode === 'manual') writer.settle(operationId, false);
+			await vi.waitFor(() => expect(done(rows)).toBe(false));
+			held.reject(new Error('late failure'));
+			await landed();
+			expect(done(rows)).toBe(false);
+		},
+	);
 
 	it.each(['admission', 'save'])(
 		'rolls back a write waiting on its journal before the new owner answers (%s)',
 		async (phase) => {
-			const receipt = read({
-				name: 'receipt',
-				input: schema<{ operationId: string }>(() => true),
-				output: schema<{ applied: boolean }>(() => true),
-			});
 			const first = replacementPort();
-			const store = createReplica(first.port, {
-				contracts: [...contracts, receipt],
-				persist: {
-					storage: memoryStorage(),
-					partition: 'ada',
-					key: 'a session secret of at least sixteen bytes',
-					journal: { writes: [setDone], receipt },
-				},
-			});
+			const store = createReplica(first.port, journalOptions());
 			closers.push(() => void store.dispose());
 			if (phase === 'save') first.send({ t: 'live' });
 			await store.publish(todos, undefined, createServer().rows);
