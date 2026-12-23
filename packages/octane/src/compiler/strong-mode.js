@@ -2710,9 +2710,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	function passedFunction(value, origin) {
+		const updates = value.kind === 'setter' ? updatedValue(value) : value.updates;
 		return {
 			kind: 'function',
-			updates: value.kind === 'setter' ? updatedValue(value) : value.updates,
+			updates: updates?.kind === 'snapshot' ? passedSnapshot(updates) : updates,
 			value: callableTruthiness(value),
 			run: (_callback, phase, args, caller) => runPassed(value, origin, phase, args, caller),
 		};
@@ -7624,8 +7625,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	/** What a setter passes its updater function, or undefined when it takes none. */
 	function updatedValue(setter) {
 		if (setter.updates !== undefined || !statePolicy.takesUpdater(setter)) return setter.updates;
-		const snapshot = setter.state && stateTuples.get(rootState(setter.state))?.snapshot;
-		return snapshot ? passedSnapshot(snapshot) : OTHER_BINDING;
+		return stateTuples.get(rootState(setter.state))?.snapshot ?? OTHER_BINDING;
 	}
 
 	/** The expression or declaration this module exports as `name`. */
