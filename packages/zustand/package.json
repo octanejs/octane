@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/zustand",
-  "version": "0.1.97",
+  "version": "0.1.98",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -50,7 +50,7 @@
     "zustand": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.44.0"
+    "octane": "workspace:^0.45.0"
   },
   "devDependencies": {
     "@tsrx/react": "catalog:default",

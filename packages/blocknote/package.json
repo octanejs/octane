@@ -9,7 +9,7 @@
     "react-dom": "catalog:default",
     "vitest": "catalog:default"
   },
-  "version": "0.1.40",
+  "version": "0.1.41",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -50,7 +50,7 @@
     "@blocknote/core": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.44.0"
+    "octane": "workspace:^0.45.0"
   },
   "octane": {
     "hookSlots": {
