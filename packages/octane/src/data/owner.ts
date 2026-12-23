@@ -922,6 +922,10 @@ export function createDataOwner(options: {
 	const newest = new Map<string, Promise<DataReply>>();
 	/** Receipts looked up, by wire key, so every tab settles a write by the same answer. */
 	const receipts = new Map<string, Promise<DataReply>>();
+	/** A receipt can say “not applied” while its write is still running here. */
+	const writing = new Map<string, Promise<void>>();
+	/** A settlement on a replacement port can overtake the old port's write. */
+	const settledWrites = new Set<string>();
 
 	/** A lost port cannot return, even if its sign-in is still pending. */
 	const closed = new WeakSet<OwnerPort>();
@@ -1433,6 +1437,8 @@ export function createDataOwner(options: {
 		shown.clear();
 		journaled.clear();
 		receipts.clear();
+		writing.clear();
+		settledWrites.clear();
 		recovering = false;
 		for (const upstream of upstreams.values()) {
 			if (process.env.NODE_ENV !== 'production') closedFeed(owner, upstream);
@@ -1683,14 +1689,20 @@ export function createDataOwner(options: {
 				if (serving !== grant) return;
 				tagRequest(owner, write, payload);
 			}
-			others(from, write);
+			if (!settledWrites.delete(op)) others(from, write);
 			if (serving !== grant) return;
 			const signal = new AbortController().signal;
 			if (process.env.NODE_ENV !== 'production') {
 				dispatch(owner, payload, payload, signal);
 				if (serving !== grant) return;
 			}
-			transport(payload, signal).then(
+			const sent = transport(payload, signal);
+			const finish = () => {
+				if (writing.get(op) === done) writing.delete(op);
+			};
+			const done = sent.then(finish, finish);
+			if (serving === grant) writing.set(op, done);
+			sent.then(
 				async (raw) => {
 					// Before the reply is validated: a read that starts meanwhile already includes the write.
 					const at = tick();
@@ -1763,7 +1775,8 @@ export function createDataOwner(options: {
 			const read = outputs.get(payload.name);
 			/** Whether the transport answered: an aborted receipt lookup it answered is still the write's outcome. */
 			let replied = false;
-			const started = (shared = Promise.resolve()
+			const prior = receipt && writing.get((payload.input as { operationId: string })?.operationId);
+			const started = (shared = (prior || Promise.resolve())
 				.then(() => {
 					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
 					if (process.env.NODE_ENV !== 'production') {
@@ -1823,7 +1836,7 @@ export function createDataOwner(options: {
 				receipts.set(key, started);
 				// An answer that is not an outcome is asked for again; the oldest outcomes are forgotten.
 				started.then((reply) => (reply.ok ? reading.clear() : forget()), forget);
-				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
+				if (receipts.size > RECEIPTS) receipts.delete(receipts.keys().next().value!);
 			}
 			if (payload.kind === 'read') {
 				started.then(
@@ -2275,7 +2288,14 @@ export function createDataOwner(options: {
 					if (erasing) void erasing.then(() => serving === current && persist(port, message));
 					else persist(port, message);
 				} else if (message.t !== 'hello') {
-					if (message.t === 'settle' && message.confirmed) reading.clear();
+					if (message.t === 'settle') {
+						if (message.confirmed) reading.clear();
+						if (!writing.has(message.op)) {
+							settledWrites.add(message.op);
+							if (settledWrites.size > RECEIPTS)
+								settledWrites.delete(settledWrites.values().next().value!);
+						}
+					}
 					if (process.env.NODE_ENV !== 'production' && message.t === 'offer') {
 						const s = inspection(owner);
 						if (s) {
@@ -4440,6 +4460,7 @@ const NOT: unique symbol = Symbol('not validated');
  * save: an older one, and the newer one a refresh brings before the older is saved.
  */
 const KEPT = 2;
+const RECEIPTS = 256;
 /** Adopt `value`, which the owner validated with this build's schemas, as it came. */
 const trust = (value: unknown) => {
 	if (typeof value === 'object' && value !== null) validatedReplies.add(value);

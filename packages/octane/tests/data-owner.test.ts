@@ -7682,9 +7682,14 @@ describe('octane/data in a SharedWorker', () => {
 				},
 			});
 			const store = createReplica(first, { contracts });
-			closers.push(() => void store.dispose());
+			const peer = createReplica(createOwnerPort('ada', appPort(owner)), { contracts });
+			closers.push(
+				() => void store.dispose(),
+				() => void peer.dispose(),
+			);
 			const list = store.read(todos);
 			const rows = await observed(list);
+			const other = await observed(peer.read(todos));
 			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
 			const deliver = await sent.promise;
 			const next = createOwnerPort('ada', appPort(owner));
@@ -7697,13 +7702,18 @@ describe('octane/data in a SharedWorker', () => {
 			assert.instanceOf(error, DataUncertainError);
 			await list.refresh();
 			expect(done(rows)).toBe(true);
-			if (mode === 'early settlement') store.settle(error.operationId, false);
+			if (mode === 'early settlement') {
+				store.settle(error.operationId, false);
+				await list.refresh();
+			}
 			deliver();
 			await outcome.promise;
 			await list.refresh();
 			expect(done(rows)).toBe(false);
 			store.settle(error.operationId, false);
 			expect(done(rows)).toBe(false);
+			await peer.read(todos).refresh();
+			expect(done(other)).toBe(false);
 		},
 	);
 
@@ -7733,18 +7743,25 @@ describe('octane/data in a SharedWorker', () => {
 		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]!.done).toBe(false));
 	});
 
-	it.each(['manual', 'receipt', 'peer receipt'])(
-		'rolls back a pending peer edit when only one tab changes ports (%s)',
+	it.each(['manual', 'receipt', 'peer manual', 'peer receipt', 'peer success'])(
+		'settles the same edit in both replicas when only one tab changes ports (%s)',
 		async (mode) => {
 			const server = createServer();
 			const held = Promise.withResolvers<DataReply>();
 			const options = journalOptions();
+			let operationId!: string;
+			const receipt = vi.fn(async () => ({
+				ok: true as const,
+				value: { applied: server.rows[0]!.done },
+			}));
 			const owner = createDataOwner({
 				persist: () => options.persist,
 				transport: (request, signal) => {
-					if (request.kind === 'write') return held.promise;
-					if (request.name === options.persist.journal.receipt.name)
-						return Promise.resolve({ ok: true, value: { applied: false } });
+					if (request.kind === 'write') {
+						operationId = request.operationId!;
+						return held.promise;
+					}
+					if (request.name === options.persist.journal.receipt.name) return receipt();
 					return server.transport(request, signal);
 				},
 			});
@@ -7756,7 +7773,9 @@ describe('octane/data in a SharedWorker', () => {
 			);
 			const peer = createReplica(
 				open(),
-				mode === 'peer receipt' ? options : { contracts: options.contracts },
+				mode === 'peer receipt' || mode === 'peer success'
+					? options
+					: { contracts: options.contracts },
 			);
 			closers.push(
 				() => void writer.dispose(),
@@ -7767,26 +7786,42 @@ describe('octane/data in a SharedWorker', () => {
 			const original = await observed(writer.read(todos));
 			const edit = writer.write(setDone, { id: 'a', done: true }).catch((error) => error);
 			await vi.waitFor(() => expect(done(rows)).toBe(true));
-			if (mode === 'peer receipt') {
+			const replacing = mode.startsWith('peer') ? peer : writer;
+			replacing.reconnect(Promise.resolve(open()));
+			if (mode === 'peer manual') {
 				const settled = Promise.withResolvers<void>();
 				first.addEventListener('message', ({ data }) => {
 					if ((typeof data === 'string' ? JSON.parse(data) : data).t === 'settle')
 						settled.resolve();
 				});
-				peer.reconnect(Promise.resolve(open()));
+				peer.settle(operationId, false);
 				await settled.promise;
-			} else {
-				writer.reconnect(Promise.resolve(open()));
+			} else if (mode === 'manual') {
 				const error = await edit;
 				assert.instanceOf(error, DataUncertainError);
-				if (mode === 'manual') writer.settle(error.operationId, false);
+				writer.settle(error.operationId, false);
+			} else {
+				// The server applies the edit only when the request finishes.
+				// An unrelated read can finish now, but a receipt would say false.
+				await replacing.read(todos).refresh();
+				expect(receipt).not.toHaveBeenCalled();
+				expect(done(rows)).toBe(true);
+				expect(done(original)).toBe(true);
 			}
-			await vi.waitFor(() => expect(done(rows)).toBe(false));
-			held.reject(new Error('late failure'));
-			expect(await edit).toBeInstanceOf(DataUncertainError);
-			await landed();
-			expect(done(rows)).toBe(false);
-			expect(done(original)).toBe(false);
+			const applied = mode === 'peer success';
+			if (applied) {
+				server.rows[0]!.done = true;
+				held.resolve({ ok: true, value: undefined });
+				await edit;
+			} else {
+				held.reject(new Error('late failure'));
+				expect(await edit).toBeInstanceOf(DataUncertainError);
+			}
+			if (!mode.includes('manual')) await vi.waitFor(() => expect(receipt).toHaveBeenCalledOnce());
+			await vi.waitFor(() => {
+				expect(done(rows)).toBe(applied);
+				expect(done(original)).toBe(applied);
+			});
 		},
 	);
 
