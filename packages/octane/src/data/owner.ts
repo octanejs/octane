@@ -2862,6 +2862,7 @@ export function createReplica(
 		readonly op: PersistOp;
 		readonly args: readonly unknown[];
 		resolve(value: any): void;
+		reject(error: unknown): void;
 		failed: boolean;
 	}
 	const asked = new Map<number, PersistCall>();
@@ -2873,6 +2874,8 @@ export function createReplica(
 		(own ??= createPersistence((grant ?? suspended)!.persist!, collect, inUse));
 	// A skipped erase must not tell the caller that the durable copy is gone.
 	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
+	// A task queued by the last owner can run before its replacement admits this tab.
+	const canForward = () => port && (admission !== 'pending' || !!ending);
 	// Once this tab signs out, it asks the owner only to clear the account's cache.
 	const persistAsk = (
 		op: PersistOp,
@@ -2883,10 +2886,10 @@ export function createReplica(
 		served.then(() =>
 			ending === 'dispose' || (ending && op !== 'clear') || retry?.failed || write?.aborted
 				? skipped(op)
-				: port
-					? new Promise((resolve) => {
+				: canForward()
+					? new Promise((resolve, reject) => {
 							const id = ++next;
-							const call = { op, args, resolve, failed: false };
+							const call = { op, args, resolve, reject, failed: false };
 							asked.set(id, call);
 							try {
 								send({ t: 'persist', id, op, args });
@@ -2904,7 +2907,7 @@ export function createReplica(
 	const persistTell = (op: PersistOp, args: readonly unknown[]) =>
 		void served.then(() => {
 			if (!ending)
-				port
+				canForward()
 					? send({ t: 'persist', id: 0, op, args })
 					: grant
 						? (ownPersistence() as any)[op](...args)
@@ -2914,15 +2917,19 @@ export function createReplica(
 	/** Send what changed once per host task, as a local store saves once per task. */
 	const flush = () => {
 		if (ending) return (marked.clear(), released.clear());
-		if (!port && !grant) return void served.then(flush);
 		saveMarked();
 	};
 	function saveMarked() {
 		const keys = [...marked];
 		marked.clear();
 		for (const key of keys) {
-			if (!port) {
-				ownPersistence().mark(key);
+			// A send can replace the port even partway through the batch.
+			if (!canForward()) {
+				if (grant) ownPersistence().mark(key);
+				else if (!ending) {
+					if (!marked.size) void served.then(flush);
+					marked.add(key);
+				}
 				continue;
 			}
 			const saving = collect(key);
@@ -3187,7 +3194,8 @@ export function createReplica(
 		// Persistence calls are asked again of whatever serves this tab now.
 		const persisting = [...asked.values()];
 		asked.clear();
-		for (const call of persisting) void persistAsk(call.op, call.args, call).then(call.resolve);
+		for (const call of persisting)
+			void persistAsk(call.op, call.args, call).then(call.resolve, call.reject);
 		// Another tab's write in flight may still settle; its tab settles it once it knows.
 		for (const op of followed) {
 			const operation = inner.operation(op);
@@ -3451,7 +3459,9 @@ export function createReplica(
 	) {
 		const { op, name, raw, after } = message;
 		const write = byName.get(name);
-		if (!write || store.retired) {
+		// The replacement port can hear our own write if it joined before the
+		// original request arrived. Its outcome settles the existing operation.
+		if (!write || store.retired || inner.operation(op)) {
 			if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'ignored');
 			return;
 		}

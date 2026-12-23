@@ -7473,6 +7473,14 @@ describe('octane/data in a SharedWorker', () => {
 		return { port, postMessage, send: (data: unknown) => receive({ data }) };
 	}
 
+	function cacheOptions() {
+		return {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+	}
+
 	function journalOptions() {
 		const receipt = read({
 			name: 'receipt',
@@ -7480,13 +7488,64 @@ describe('octane/data in a SharedWorker', () => {
 			output: schema<{ applied: boolean }>(() => true),
 		});
 		const persist = {
-			storage: memoryStorage(),
-			partition: 'ada',
-			key: 'a session secret of at least sixteen bytes',
+			...cacheOptions(),
 			journal: { writes: [setDone], receipt },
 		};
 		return { contracts: [...contracts, receipt], persist };
 	}
+
+	it.each(['before', 'during'])(
+		'waits for admission when the owner changes %s a batch of saves',
+		async (when) => {
+			const first = replacementPort();
+			const next = replacementPort();
+			const store = createReplica(first.port, {
+				contracts: [...contracts, firstTodo],
+				persist: cacheOptions(),
+			});
+			closers.push(() => void store.dispose());
+			first.send({ t: 'live' });
+			const replace = () => store.reconnect(Promise.resolve(next.port));
+			if (when === 'during')
+				first.postMessage.mockImplementation((message) => {
+					if ((message as { op?: string }).op === 'save') replace();
+				});
+			const { rows } = createServer();
+			await Promise.all([
+				store.publish(todos, undefined, rows),
+				store.publish(firstTodo, undefined, { todo: rows[0]! }),
+			]);
+			if (when === 'before') replace();
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			expect(next.postMessage).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ t: 'hello' }),
+			);
+			next.send({ t: 'live' });
+			await vi.waitFor(() =>
+				expect(next.postMessage).toHaveBeenCalledTimes(when === 'before' ? 3 : 2),
+			);
+			expect(next.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ op: 'save' }));
+		},
+	);
+
+	it('reports a failed erase send on the replacement port to the original caller', async () => {
+		const first = replacementPort();
+		const next = replacementPort();
+		const store = createReplica(first.port, { contracts, persist: cacheOptions() });
+		closers.push(() => void store.dispose());
+		first.send({ t: 'live' });
+		const erase = store.forget(todos, undefined);
+		await Promise.resolve();
+		expect(first.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ op: 'forget' }));
+		store.reconnect(Promise.resolve(next.port));
+		await Promise.resolve();
+		const failure = new Error('send failed');
+		next.postMessage.mockImplementationOnce(() => {
+			throw failure;
+		});
+		next.send({ t: 'live' });
+		await expect(erase).rejects.toBe(failure);
+	});
 
 	it.each(['hello', 'ping'])(
 		'ignores a %s failure after the host replaces that port',
@@ -7598,6 +7657,49 @@ describe('octane/data in a SharedWorker', () => {
 			confirmed: false,
 			value: undefined,
 		});
+	});
+
+	it('does not apply a delayed write again through the replacement port', async () => {
+		const server = createServer();
+		const owner = createDataOwner({
+			transport: (request, signal) =>
+				request.kind === 'write'
+					? Promise.resolve({ ok: false, code: 'refused' })
+					: server.transport(request, signal),
+		});
+		const old = appPort(owner);
+		const sent = Promise.withResolvers<() => void>();
+		const first = createOwnerPort('ada', {
+			addEventListener: (_, listener) => old.addEventListener('message', listener),
+			start: () => old.start(),
+			postMessage(message) {
+				if ((message as { request?: { kind: string } }).request?.kind === 'write')
+					sent.resolve(() => old.postMessage(message));
+				else old.postMessage(message);
+			},
+		});
+		const store = createReplica(first, { contracts });
+		closers.push(() => void store.dispose());
+		const list = store.read(todos);
+		const rows = await observed(list);
+		const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+		const deliver = await sent.promise;
+		const next = createOwnerPort('ada', appPort(owner));
+		const refused = Promise.withResolvers<void>();
+		next.addEventListener('message', ({ data }) => {
+			if ((typeof data === 'string' ? JSON.parse(data) : data).t === 'outcome') refused.resolve();
+		});
+		store.reconnect(Promise.resolve(next));
+		const error = await edit;
+		assert.instanceOf(error, DataUncertainError);
+		await list.refresh();
+		expect(done(rows)).toBe(true);
+		deliver();
+		await refused.promise;
+		await list.refresh();
+		expect(done(rows)).toBe(false);
+		store.settle(error.operationId, false);
+		expect(done(rows)).toBe(false);
 	});
 
 	it('applies a settlement even when a peer edit is still validating at owner loss', async () => {
