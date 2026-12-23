@@ -277,8 +277,8 @@ const storage = indexedDBStorage({ [onDataEvent]: count });
   discarded across a freeze or a port change do not count. Only the replica’s
   callback receives `replica_live`. If you previously counted every callback
   as a fallback, check for `owner_local_requested` instead.
-  A heartbeat says nothing about the
-  outcome of a read. To count dispatches, pass a callback to the owner.
+  A heartbeat says nothing about the outcome of a read. To count dispatches,
+  pass a callback to the owner.
 - `indexedDBStorage` reports `storage_index_failed` for a failed index,
   `storage_get_found`, `storage_get_empty` or `storage_get_failed` per get,
   and `storage_commit_succeeded` or `storage_commit_failed` per batch.

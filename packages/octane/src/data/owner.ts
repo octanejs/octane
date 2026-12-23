@@ -3932,9 +3932,12 @@ export function createReplica(
 						connectionChanged(store, 'accepted', 'remote', message.inspection?.clientId);
 					if (port !== next) return;
 					accepted = true;
-					accept();
-					// Admission can synchronously replace the port or end the replica.
-					if (observe && port === next && !ending && !frozen) notify(observe, 'replica_live');
+					try {
+						accept();
+					} finally {
+						// A subscriber can throw or replace the port during admission.
+						if (observe && port === next && !ending && !frozen) notify(observe, 'replica_live');
+					}
 					break;
 				case 'persisted':
 					if (message.validated) trust(message.value);

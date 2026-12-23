@@ -7900,27 +7900,37 @@ describe('octane/data in a SharedWorker', () => {
 		expect(report).toHaveBeenCalledTimes(3);
 	});
 
-	it('skips a reply when admission itself replaces the port', async () => {
-		const first = replacementPort();
-		const next = replacementPort();
-		const report = vi.fn();
-		const store = createReplica(first.port, { contracts, [onDataEvent]: report });
-		closers.push(() => void store.dispose());
-		await store.publish(todos, undefined, createServer().rows);
-		const list = store.read(todos);
-		document.dispatchEvent(new Event('freeze'));
-		document.dispatchEvent(new Event('resume'));
-		const stop = list.subscribe(() => {
-			if (list.getSnapshot().value) store.reconnect(Promise.resolve(next.port));
-		});
-		first.send({ t: 'live' });
-		first.send({ t: 'live' });
-		stop();
-		await Promise.resolve();
-		expect(report).not.toHaveBeenCalled();
-		next.send({ t: 'live' });
-		expect(report.mock.calls).toEqual([['replica_live']]);
-	});
+	it.each(['throws', 'replaces the port'])(
+		'reports only a still-current reply when a subscriber %s on resume',
+		async (action) => {
+			const first = replacementPort();
+			const next = replacementPort();
+			const report = vi.fn();
+			const store = createReplica(first.port, { contracts, [onDataEvent]: report });
+			closers.push(() => void store.dispose());
+			await store.publish(todos, undefined, createServer().rows);
+			const list = store.read(todos);
+			document.dispatchEvent(new Event('freeze'));
+			document.dispatchEvent(new Event('resume'));
+			const stop = list.subscribe(() => {
+				if (!list.getSnapshot().value) return;
+				if (action === 'throws') throw new Error('subscriber');
+				store.reconnect(Promise.resolve(next.port));
+			});
+			first.send({ t: 'live' });
+			if (action === 'throws') {
+				expect(() => first.send({ t: 'live' })).toThrow('subscriber');
+				expect(list.getSnapshot().value?.[0]?.title).toBe('Tides');
+			} else {
+				first.send({ t: 'live' });
+				await Promise.resolve();
+				expect(report).not.toHaveBeenCalled();
+				next.send({ t: 'live' });
+			}
+			stop();
+			expect(report.mock.calls).toEqual([['replica_live']]);
+		},
+	);
 
 	it('keeps the account hidden across replacement while frozen until the new owner confirms resume', async () => {
 		const first = replacementPort();
