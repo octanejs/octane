@@ -164,6 +164,7 @@ export function createStrongStatePolicy(api) {
 
 	// A signal setter belongs to no state, so only callers that accept it opt in.
 	function setterValues(value, signals = false) {
+		if (signals && value?.updates) return [value];
 		if (value?.kind === 'setter') return value.state || (signals && value.signal) ? [value] : [];
 		if (value?.kind === 'callback-choice') {
 			return value.values.flatMap((choice) => setterValues(choice, signals));
@@ -228,12 +229,15 @@ export function createStrongStatePolicy(api) {
 
 		/** Setters whose single argument may be an updater function. */
 		updaterSetters(callee, scope) {
-			return setterValues(callableValue(callee, scope), true).filter((setter) => {
-				// A signal's functional update can replay over a held transition too.
-				if (setter.signal) return true;
-				const hook = hookOf(setter.state);
-				return hook === 'useState' || hook === 'useLinkedState';
-			});
+			return setterValues(callableValue(callee, scope), true).filter(this.takesUpdater);
+		},
+
+		takesUpdater(setter) {
+			// A signal's functional update can replay over a held transition too.
+			// Another module's setter brings the value it updates.
+			if (setter.signal || setter.updates) return true;
+			const hook = hookOf(setter.state);
+			return hook === 'useState' || hook === 'useLinkedState';
 		},
 
 		/** The Strong diagnostic that replaces a render diagnostic inside an updater or reducer. */

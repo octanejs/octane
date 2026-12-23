@@ -1564,13 +1564,18 @@ export function useToggle(start = false) {
   const add = (list: number[]) => { list.push(1); };
   const commit = () => { flushSync(() => {}); };
   const give = (fn: any) => fn(1);
+  const flipPair = (pair: any) => pair[1](() => Math.random());
+  const pushPair = (pair: any) => pair[1]((list: number[]) => { list.push(1); return list; });
+  const mark = (seen: any) => { seen.add(1); };
+  const markPair = (pair: any) => { pair[0].add(1); };
+  const tag = (item: any) => { item.tags.push('x'); };
   const givePair = (pair: any) => pair[1](1);
   const look = (target: { current: unknown }) => target.current;
   const name = (item: { name: string }) => { item.name = 'x'; };
   const peek = () => box.current;
   const poke = () => { box.current = 1; };
   const tick = () => { count = 1; };
-  return { on, setOn, getOn, begin, toggle, open, event, read, later, measure, maybe, add, commit, give, givePair, look, name, peek, poke, tick };
+  return { on, setOn, getOn, begin, toggle, open, event, read, later, measure, maybe, add, commit, flipPair, pushPair, mark, markPair, tag, give, givePair, look, name, peek, poke, tick };
 }
 export function usePair() { return useState(0); }
 export function useItems() { return useState<number[]>([]); }
@@ -1685,6 +1690,31 @@ export function useChoice(first: boolean) {
 				'a state tuple it updates',
 				'const { givePair } = useToggle(); const pair = usePair(); givePair(pair);',
 				RENDER_UPDATE,
+			],
+			[
+				'an impure updater it gives a state tuple',
+				'const { flipPair } = useToggle(); const pair = useState(0); String(pair[0]); const click = () => flipPair(pair); click;',
+				'OCTANE_STRONG_IMPURE_UPDATER',
+			],
+			[
+				'an updater it gives a state tuple that mutates',
+				'const { pushPair } = useToggle(); const pair = useState([] as number[]); String(pair[0]); const click = () => pushPair(pair); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			[
+				'a Set in state it mutates',
+				'const { mark } = useToggle(); const pair = useState(new Set()); String(pair[0]); const click = () => mark(pair[0]); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			[
+				'a Set in a state tuple it mutates',
+				'const { markPair } = useToggle(); const pair = useState(new Set()); String(pair[0]); const click = () => markPair(pair); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			[
+				'an array inside state it mutates',
+				'const { tag } = useToggle(); const pair = useState({ tags: [] as string[] }); String(pair[0]); const click = () => tag(pair[0]); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
 			],
 			[
 				'a ref it reads',
@@ -1817,10 +1847,17 @@ export const pass = (value: number, fn: (value: number) => unknown) => fn(value)
 export const hold = (fn: Fn) => ({ fn });
 export const same = (fn: Fn) => fn;
 export const reset = (pair: any) => pair[1](0);
+export const peekPair = (pair: any) => pair[2]();
+export const mark = (seen: any) => { seen.add(1); };
+export const roll = (pair: any) => { pair[1](() => Math.random()); };
+export function useQuiet(fn: Fn) { useEffect(() => { fn(); return () => {}; }); }
+export function useReturned(fn: Fn) { useEffect(() => fn()); }
+export function useSubscribe() { return { attach: () => { window.addEventListener('x', noop); }, watch: () => { window.addEventListener('x', noop); return unlisten; } }; }
 export const push = (pair: any) => pair[0].push(1);
 export const sort = (list: number[]) => list.sort();
 export const first = (list: number[]) => list[0];
 export const each = (list: number[], fn: (list: number[]) => unknown) => fn(list);
+export const since = (at: number) => Date.now() - at;
 export const rename = (item: { name: string }) => { item.name = 'x'; };
 export function useMount(effect: () => unknown) { useEffect(effect, []); }
 export function useSync(fn: Fn) { useEffect(() => { fn(); }); }
@@ -1851,6 +1888,85 @@ export const load = async (fn: Fn) => { await fetch('/x'); fn(); };
 				null,
 			],
 			['a state tuple it mutates', 'const pair = useState<number[]>([]); push(pair);', SNAPSHOT],
+			[
+				'a getter in a state tuple it calls',
+				'const pair = useState(0); String(pair[0]); peekPair(pair);',
+				'OCTANE_STRONG_RENDER_STATE_GETTER_CALL',
+			],
+			[
+				'a getter in a state tuple it calls in an event',
+				'const pair = useState(0); String(pair[0]); const click = () => peekPair(pair); click;',
+				null,
+			],
+			[
+				'a Set in state it mutates',
+				'const [seen] = useState(() => new Set()); const click = () => mark(seen); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			[
+				'an impure updater it gives a state tuple',
+				'const pair = useState(0); String(pair[0]); const click = () => roll(pair); click;',
+				'OCTANE_STRONG_IMPURE_UPDATER',
+			],
+			[
+				'a prop it mutates in a lazy initializer',
+				'const [made, remake] = useState(() => { rename(props.item); return 1; }); String(made); remake;',
+				'OCTANE_STRONG_RENDER_PROP_MUTATION',
+			],
+			[
+				'a clock in a lazy initializer that gets a prop',
+				'const [made, remake] = useState(() => since(props.at)); String(made); remake;',
+				null,
+			],
+			['flushSync as the cleanup', 'useEffect(() => commit);', 'OCTANE_STRONG_FLUSH_SYNC'],
+			[
+				'flushSync as a conditional cleanup',
+				'useEffect(() => (props.at > 1 ? commit : undefined));',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			['a plain function as the cleanup', 'useEffect(() => unlisten);', null],
+			[
+				'a cleanup an async effect returns',
+				'useEffect(async () => { return subscribe(() => {}); });',
+				LEAK,
+			],
+			[
+				'a cleanup an async effect keeps',
+				'useEffect(async () => { const off = subscribe(() => {}); box.current = off as any; });',
+				null,
+				LEAK,
+			],
+			[
+				'a leak in a callback a hook runs in its effect',
+				"useSync(() => { window.addEventListener('x', () => {}); });",
+				LEAK,
+			],
+			[
+				'a cleanup a hook drops',
+				"useSync(() => { const on = () => {}; window.addEventListener('x', on); return () => window.removeEventListener('x', on); });",
+				LEAK,
+			],
+			[
+				'a cleanup a hook returns',
+				"useReturned(() => { const on = () => {}; window.addEventListener('x', on); return () => window.removeEventListener('x', on); });",
+				null,
+			],
+			[
+				'a leak in a callback of a hook with its own cleanup',
+				"useQuiet(() => { window.addEventListener('x', () => {}); });",
+				null,
+				LEAK,
+			],
+			[
+				'a leak in a function a hook returned',
+				'const { attach } = useSubscribe(); useEffect(() => { attach(); });',
+				LEAK,
+			],
+			[
+				'a cleanup from a function a hook returned',
+				'const { watch } = useSubscribe(); useEffect(() => watch());',
+				null,
+			],
 			['a callback it runs in render', 'run(() => setN(1));', RENDER_UPDATE],
 			['a setter it runs in render', 'run(setN as any);', RENDER_UPDATE],
 			['a callback two helpers run', 'twice(() => setN(1));', RENDER_UPDATE],
@@ -2078,6 +2194,19 @@ export const load = async (fn: Fn) => { await fetch('/x'); fn(); };
 					expect(code('useA(props.at); useD(props.at); const set = useB(props.at); set(1);')).toBe(
 						RENDER_UPDATE,
 					);
+				},
+			);
+		});
+
+		it('reports what an updater inside a called hook reaches', () => {
+			project(
+				{
+					'src/time.ts':
+						"import { useReducer } from 'octane';\nexport function useNow() { const [at] = useReducer(() => Date.now(), 0); return at; }\n",
+				},
+				(root) => {
+					const source = `import { useNow } from './time';\n${view('const value = useNow();')}`;
+					expect(failure(root, source)?.code).toBe(IMPURE);
 				},
 			);
 		});

@@ -1886,6 +1886,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	/** `reached` is the finding in another module that an imported call leads to. */
 	function report(code, node, message, suggestions = [], severity = 'error', reached = null) {
+		if (insidePureCallback) {
+			const pure = statePolicy.pureDiagnostic(code);
+			// An importer that hears nothing about updaters still hears what one reaches.
+			if (pure !== null && (exportedFindings === null || exportedCodes.has(pure.code))) {
+				code = pure.code;
+				message = pure.message;
+				suggestions = [];
+			}
+		}
 		if (exportedFindings !== null) {
 			if (exportedCodes.has(code) && !exportedFindings.some((finding) => finding.code === code)) {
 				exportedFindings.push({
@@ -1896,14 +1905,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				});
 			}
 			return;
-		}
-		if (insidePureCallback) {
-			const pure = statePolicy.pureDiagnostic(code);
-			if (pure !== null) {
-				code = pure.code;
-				message = pure.message;
-				suggestions = [];
-			}
 		}
 		if (reached !== null) {
 			message += ` \`${source.slice(node.start, node.end)}()\` from ${JSON.stringify(reached.request)} reaches \`${reached.source}\` at ${reached.location}.`;
@@ -2689,10 +2690,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (value?.kind === 'constant') return { value: value.value, primitive: value.primitive };
 				const node = nodes ? unwrap(nodes[index]) : origin;
 				if (isCallableValue(value)) return passedFunction(value, node);
-				if (value?.kind === 'snapshot') return { kind: 'snapshot', array: value.array };
+				if (value?.kind === 'snapshot') return passedSnapshot(value);
 				if (value?.kind === 'state-tuple') {
 					const setter = passedFunction(value.setter, node);
-					return { kind: 'state-tuple', array: value.snapshot.array, setter };
+					return { ...passedSnapshot(value.snapshot), kind: 'state-tuple', setter };
 				}
 				if (value?.kind === 'ref') return { kind: 'ref' };
 				if (value === HELPER_PROP_BINDING) return { kind: 'prop' };
@@ -2703,9 +2704,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		);
 	}
 
+	/** Only this module knows the state itself, so just its rules go along. */
+	function passedSnapshot({ array, shape }) {
+		return { kind: 'snapshot', array, shape };
+	}
+
 	function passedFunction(value, origin) {
 		return {
 			kind: 'function',
+			updates: value.kind === 'setter' ? updatedValue(value) : value.updates,
 			value: callableTruthiness(value),
 			run: (_callback, phase, args, caller) => runPassed(value, origin, phase, args, caller),
 		};
@@ -2713,7 +2720,14 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	/** Runs a function this module passed to another, where that module calls it. */
 	function runPassed(value, origin, phase, args, caller) {
-		preservingCaller(() => runFor(caller, value, origin, phase, args));
+		preservingCaller(() => {
+			if (caller.dropped === undefined) runFor(caller, value, origin, phase, args);
+			else if (leaksOf(value, args, caller.dropped).length > 0) {
+				const parameters = args && args.map(exportedParameter);
+				const effect = { callback: value, ref: false, dropsReturn: caller.dropped };
+				runSetup(effect, origin, phase, parameters, true);
+			}
+		});
 		// What it reaches is reported here, in its own body.
 		return NO_FINDINGS;
 	}
@@ -2738,20 +2752,29 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	 * it as setup does; elsewhere only a state value or a function it gets matters.
 	 */
 	function followImportedCall(node, callee, scope, phase) {
-		if (importedCallee(callee, scope) === null) return;
-		const args = argumentValues(node.arguments, scope);
 		const setup = phase === 'effect' && currentEffect !== null;
+		const target = importedCallee(callee, scope);
+		if (target === null) {
+			const value = setup ? callableValue(callee, scope) : null;
+			if (value?.kind === 'imported-callback')
+				trackImportedSetup(node, callee, argumentValues(node.arguments, scope), {
+					request: value.module.request,
+					check: (args, context) => value.module.run(value.callback, phase, args, context),
+				});
+			return;
+		}
+		const args = argumentValues(node.arguments, scope);
 		const passes = args?.some(runsImporter);
 		if (exportedCodes === NO_CODES && exportedFindings !== null && !passes) return;
 		if (
 			!setup &&
 			phase !== 'cleanup' &&
-			!(phase === 'render' && passes) &&
+			!(phase === 'render' && (passes || args?.includes(HELPER_PROP_BINDING))) &&
 			!args?.some((value) => value?.kind === 'snapshot' || value?.kind === 'state-tuple')
 		)
 			return;
 		checkImportedCall(callee, scope, args, node.arguments, { phase, caller: callerState() });
-		if (setup) trackImportedSetup(node, callee, scope, args);
+		if (setup) trackImportedSetup(node, callee, args, importedSetup(target));
 	}
 
 	/** Whether a call that gets `value` can run a function of this module. */
@@ -2772,15 +2795,22 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		};
 	}
 
+	function importedSetup({ request, imported }) {
+		return {
+			request,
+			check: (args, context) => options.importedCall(request, imported, args, context).found,
+		};
+	}
+
 	/** Remembers a call that may acquire a resource until its effect is complete. */
-	function trackImportedSetup(node, callee, scope, args) {
+	function trackImportedSetup(node, callee, args, target) {
 		if (currentEffect.ref || currentEffect.snapshot || currentEffect.iteration) return;
 		// Whether it runs the functions it got was already checked.
 		const values = args?.map((value) => (runsImporter(value) ? DEFINED_ARGUMENT : value));
 		(currentEffect.setups ??= []).push({
 			node,
 			callee,
-			target: importedCallee(callee, scope),
+			target,
 			args: exportedArguments(values ?? null),
 		});
 	}
@@ -2798,8 +2828,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		for (const { node, callee, target, args } of setups ?? []) {
 			if (returned.some((value) => value !== node)) continue;
 			const dropped = returned.length > 0 ? record.dropsReturn === true : droppedCalls.has(node);
-			const { found } = options.importedCall(target.request, target.imported, args, { dropped });
-			reportReached(callee, found, target.request);
+			reportReached(callee, target.check(args, { dropped }), target.request);
 		}
 	}
 
@@ -4347,7 +4376,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		}
 		const parent = snapshotBinding(node.object, scope);
 		if (parent === null) return null;
-		if (!parent.state) return SNAPSHOT_BINDING;
 		return (
 			(parent.shape == null
 				? null
@@ -5304,7 +5332,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			if (callback !== null) visitCallable(callback, setup, 'effect');
 			else if (options.importedCall && !snapshot && importedCallee(setup, scope) !== null) {
 				checkImportedCall(setup, scope, [], [], { phase: 'effect', caller: callerState() });
-				trackImportedSetup(setup, setup, scope, []);
+				trackImportedSetup(setup, setup, [], importedSetup(importedCallee(setup, scope)));
 				record.returned = [setup];
 			}
 			if (snapshot)
@@ -5540,7 +5568,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	function markEffectCleanup(argument, scope) {
 		// Async callbacks return a Promise, even when their resolved value is a function.
-		if (currentFunctionIsAsync) return;
+		if (currentFunctionIsAsync) {
+			if (argument != null) droppedCalls.add(unwrap(argument));
+			return;
+		}
 		const call = effectPolicy.localInit(argument) ?? argument;
 		if (currentEffect.dropsReturn) {
 			currentEffect.returned = [unwrap(call)];
@@ -5556,7 +5587,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			currentEffect.returnsValue = true;
 		if (functions?.length !== 0) (currentEffect.returned ??= []).push(unwrap(call));
 		const cleanups = [...(functions ?? []), ...imported];
-		if (cleanups.length === 0) return;
+		if (cleanups.length === 0 && !options.importedCall) return;
 		// Cleanup is a lifecycle callback of the commit, so flushSync is checked
 		// there. Its state updates stay valid, as in an event handler, so it gets
 		// its own phase rather than setup's.
@@ -5564,6 +5595,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		currentEffect = null;
 		try {
 			for (const cleanup of cleanups) visitCallable(cleanup, value, 'cleanup');
+			if (options.importedCall)
+				checkImportedCallback(argument, scope, [], { phase: 'cleanup', caller: callerState() });
 		} finally {
 			currentEffect = effect;
 		}
@@ -5693,10 +5726,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			checkImportedCallback(expression, scope, args);
 	}
 
-	function checkImportedCallback(expression, scope, args) {
+	function checkImportedCallback(expression, scope, args, context) {
 		const node = unwrap(expression);
 		if (node?.type === 'SequenceExpression') {
-			checkImportedCallback(node.expressions[node.expressions.length - 1], scope, args);
+			checkImportedCallback(node.expressions[node.expressions.length - 1], scope, args, context);
 		} else if (node?.type === 'ConditionalExpression' || node?.type === 'LogicalExpression') {
 			const logical = node.type === 'LogicalExpression';
 			const branches = logical
@@ -5704,10 +5737,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				: conditionalExpressionBranches(node, scope);
 			// `&&` passes on its left side only when that is not callable.
 			if ((branches & 1) !== 0 && node.operator !== '&&')
-				checkImportedCallback(logical ? node.left : node.consequent, scope, args);
+				checkImportedCallback(logical ? node.left : node.consequent, scope, args, context);
 			if ((branches & 2) !== 0)
-				checkImportedCallback(logical ? node.right : node.alternate, scope, args);
-		} else checkImportedCall(node, scope, args);
+				checkImportedCallback(logical ? node.right : node.alternate, scope, args, context);
+		} else checkImportedCall(node, scope, args, null, context);
 	}
 
 	function effectEventNodes(value, nodes = []) {
@@ -5816,8 +5849,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			visitPureCallback(value, scope, [passthrough, OTHER_BINDING]);
 		} else {
 			for (const setter of setters) {
-				const snapshot = stateTuples.get(rootState(setter.state))?.snapshot ?? OTHER_BINDING;
-				visitPureCallback(value, scope, [snapshot]);
+				visitPureCallback(value, scope, [updatedValue(setter)]);
 			}
 		}
 	}
@@ -7479,6 +7511,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		const codes = new Set(CALLED_CODES);
 		// A state value or prop is the importer's, so what a call does to it is too.
 		if (passes('snapshot', 'state-tuple')) codes.add(STRONG_RENDER_SNAPSHOT_MUTATION);
+		if (passes('state-tuple')) codes.add(STRONG_RENDER_STATE_GETTER_CALL);
 		if (passes('prop')) codes.add(STRONG_RENDER_PROP_MUTATION);
 		if (context) {
 			const { phase, caller } = context;
@@ -7504,11 +7537,16 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			case undefined:
 				return argument === null ? OTHER_BINDING : { kind: 'constant', ...argument };
 			case 'function':
-				return { kind: 'imported-callback', value: argument.value, module: argument };
+				return {
+					kind: 'imported-callback',
+					value: argument.value,
+					updates: argument.updates,
+					module: argument,
+				};
 			case 'state-tuple':
 				return {
 					kind: 'state-tuple',
-					snapshot: { kind: 'snapshot', array: argument.array },
+					snapshot: passedSnapshot(argument),
 					setter: exportedParameter(argument.setter),
 					getter: STATE_GETTER_BINDING,
 				};
@@ -7521,6 +7559,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	/** What a function this module returned reaches where an importer runs it. */
 	function runReturned(callback, phase, args, caller) {
+		if (caller.dropped !== undefined) return leaksOf(callback, args, caller.dropped);
 		return exportedFindingsOf(RETURNED_CODES, () => runFor(caller, callback, null, phase, args));
 	}
 
@@ -7580,6 +7619,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			released = !dropped && (callback.node.async === true || record.returnsValue === true);
 		});
 		return released ? NO_FINDINGS : found;
+	}
+
+	/** What a setter passes its updater function, or undefined when it takes none. */
+	function updatedValue(setter) {
+		if (setter.updates !== undefined || !statePolicy.takesUpdater(setter)) return setter.updates;
+		const snapshot = setter.state && stateTuples.get(rootState(setter.state))?.snapshot;
+		return snapshot ? passedSnapshot(snapshot) : OTHER_BINDING;
 	}
 
 	/** The expression or declaration this module exports as `name`. */
@@ -7786,6 +7832,8 @@ export function assertStrongMode(ast, source, filename, options) {
  *   value?: number,
  *   primitive?: unknown,
  *   array?: boolean,
+ *   shape?: any,
+ *   updates?: any,
  *   run?: ReachedCall['run'],
  *   setter?: ExportedArgument,
  * } | null} ExportedArgument
