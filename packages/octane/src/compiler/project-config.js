@@ -63,22 +63,23 @@ export function readCompilerSettings(file) {
 /** The config that `extends: name` in `file` names, or `undefined`. */
 function extendedConfig(file, name) {
 	const { resolve } = createRequire(file);
-	const find = (request) => {
-		try {
-			const found = resolve(request);
-			// Node also finds modules, which TypeScript does not look for here.
-			return found.endsWith('.json') ? found : undefined;
-		} catch {
-			// TypeScript reports a config it cannot find.
-			return undefined;
+	const find = (name) => {
+		for (const request of [name, `${name}.json`]) {
+			try {
+				const found = resolve(request);
+				// Node also finds modules, which TypeScript does not look for here.
+				if (found.endsWith('.json')) return found;
+			} catch {
+				// TypeScript reports a config it cannot find.
+			}
 		}
 	};
 	const manifest = find(`${name}/package.json`);
-	const field = manifest && defaultExport(manifest, 'export default ')?.tsconfig;
+	const { exports, tsconfig } = (manifest && defaultExport(manifest, 'export default ')) ?? {};
 	return (
-		find(name) ??
-		find(`${name}.json`) ??
-		(field && find(`${name}/${field}`)) ??
+		// Without `exports`, Node resolves a package to its `main`, which is no config.
+		find(manifest && !exports ? `${name}.json` : name) ??
+		(tsconfig && find(`${name}/${tsconfig}`)) ??
 		find(`${name}/tsconfig.json`)
 	);
 }

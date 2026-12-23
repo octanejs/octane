@@ -137,6 +137,8 @@ describe('Strong imports in an editor', () => {
 		['a config beside a module of the same name', { extends: './config/base' }],
 		['a package that also has an entry module', { extends: 'shared-config' }],
 		["the config a package's tsconfig field names", { extends: 'field-config' }],
+		['a package whose main is another JSON file', { extends: 'main-config' }],
+		['a tsconfig field beside a module of the same name', { extends: 'bare-field-config' }],
 		['the config a package exports', { extends: '@org/exported-config' }],
 		[
 			'a base two extended configs share',
@@ -161,6 +163,16 @@ describe('Strong imports in an editor', () => {
 			}),
 			'node_modules/field-config/tsconfig.json': JSON.stringify({
 				compilerOptions: { paths: { '@/*': ['../../no/*'] } },
+			}),
+			'node_modules/main-config/package.json': JSON.stringify({ main: './schema.json' }),
+			'node_modules/main-config/schema.json': '{}',
+			'node_modules/main-config/tsconfig.json': JSON.stringify({
+				compilerOptions: { paths: { '@/*': ['../../src/*'] } },
+			}),
+			'node_modules/bare-field-config/package.json': JSON.stringify({ tsconfig: './app' }),
+			'node_modules/bare-field-config/app.js': 'module.exports = {};\n',
+			'node_modules/bare-field-config/app.json': JSON.stringify({
+				compilerOptions: { paths: { '@/*': ['../../src/*'] } },
 			}),
 			'node_modules/@org/exported-config/package.json': JSON.stringify({
 				exports: { '.': './app.json', './tsconfig.json': './tsconfig.json' },
