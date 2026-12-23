@@ -583,7 +583,8 @@
         "Markdown accepts its source through a string children prop; JSX children compile to children blocks and are rejected rather than invoked as render props.",
         "Refs are ordinary Octane ref props rather than forwardRef components.",
         "Head uses Octane's metadata-hoisting channel; render reconstructs the consumer-visible document head around hoisted tags.",
-        "Tailwind transforms fully rendered static HTML rather than cloning a React element tree, allowing natural .tsrx children and nested compiled components."
+        "Tailwind transforms fully rendered static HTML rather than cloning a React element tree, allowing natural .tsrx children and nested compiled components.",
+        "Markdown keeps the text of a tight list item bare when the item also holds a nested list or another block, as react-email does from 6.11.9. The pinned 6.9.2 wraps the text beside a nested list in <p> and throws on a code block, heading, rule, table, or blockquote."
       ],
       "ssr": "Supported and tested through renderToStaticMarkup: output has the React Email XHTML Transitional doctype and no hydration markers.",
       "verified": "2026-08-10",

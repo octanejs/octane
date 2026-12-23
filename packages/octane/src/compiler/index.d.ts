@@ -106,14 +106,16 @@ export interface BuiltinHookImport {
 }
 
 /**
- * What a render call to `imported` from `request` reaches in the module that
- * defines it, and an opaque description of what the call returns. `args` is what
- * the call proves about each argument, or `null` for a spread.
+ * What a call to `imported` from `request` reaches in the module that defines
+ * it, and an opaque description of what the call returns. `args` describes what
+ * the call proves about each argument, or is `null` for a spread. `context` says
+ * where a call outside render runs.
  */
 export type ImportedCallCheck = (
 	request: string,
 	imported: string,
-	args: ({ value: number; primitive: unknown } | null)[] | null,
+	args: readonly unknown[] | null,
+	context?: unknown,
 ) => {
 	found: { code: string; message: string; source: string; location: string }[];
 	returned: unknown;

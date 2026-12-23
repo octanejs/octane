@@ -208,6 +208,22 @@ Neither renderer's `use` accepts a read handle.
   sending it again; without one, the write had no effect.
 - `dehydrate()` returns text safe inside `<script type="application/json">`.
   Call it on a server store after the render completes, then retire the store.
+- `dehydrateReads([store.read(contract, input), ...])` sends only the
+  confirmed, unexpired reads selected by those handles. A view includes its
+  fetched window and bounds. Chunks omit form state and feed positions.
+- Before starting a request, call `const accept = store.seedReceiver(handles)`
+  on the receiving store. Call `accept(chunk, seedAge?)` for each delivery.
+  The first compatible chunk fills each empty read. A load or invalidation
+  during the request takes precedence. A read already stale stays stale.
+  Authorize every request and check that the store still belongs to the
+  current session on each delivery.
+- Chunks stay in the receiving store's memory. They do not overwrite saved
+  reads or go to other tabs. After eviction, the store skips the saved copy
+  until a live result or `publish()` replaces the chunk. A new store can
+  restore the original saved copy. Each store can protect 512 distinct
+  persisted read and input pairs at once. At that limit, it skips new
+  persisted pairs in chunks. Use `prefetch` or a fetching subscription
+  to load skipped reads.
 
 ## Observing store and owner decisions
 
@@ -271,8 +287,16 @@ const storage = indexedDBStorage({ [onDataEvent]: count });
   `createDataOwner` and `serveDataOwner` report it once per read sent,
   including local fallback. A read rejected by an explicit grant never
   reaches the transport and does not count.
-- `createReplica` reports only `owner_local_requested`. To count reads,
-  also pass the callback to the owner that serves them.
+- `createReplica` reports `owner_local_requested` when it calls the local
+  factory. It reports `replica_live` when it accepts remote admission and
+  each heartbeat reply from its current owner, even when idle. Replies
+  discarded across a freeze or a port change do not count. A freeze during
+  admission revokes the reply on an app-supplied port, but `sharedOwner`
+  retains it for both shared and dedicated workers. Only the replica’s
+  callback receives `replica_live`. If you previously counted every callback
+  as a fallback, check for `owner_local_requested` instead.
+  A heartbeat says nothing about the outcome of a read. To count dispatches,
+  pass a callback to the owner.
 - `indexedDBStorage` reports `storage_index_failed` for a failed index,
   `storage_get_found`, `storage_get_empty` or `storage_get_failed` per get,
   and `storage_commit_succeeded` or `storage_commit_failed` per batch.
