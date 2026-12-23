@@ -31,6 +31,9 @@ export const STALE = 'OCTANE_STRONG_COVERAGE_STALE';
  * @property {((input: { roots: string[], display: (absolute: string) => string }) => StrongDependencies) | null} findStrongDependencies
  *   what Strong modules reach in other packages that is not Strong, as the
  *   compiler decides it; `null` when the installed octane predates the answer
+ * @property {((absolute: string) => unknown) | null} importedCallCheck the
+ *   `importedCall` compile option for one module, which the compiler answers
+ *   `null` for without `compiler.strongImports`
  * @property {boolean} requireDependencies `compiler.strongDependencies.require`
  * @property {((source: string, absolute: string) => DependencyViolation[]) | null} dependencyViolations
  *   what that requirement rejects in one module
@@ -82,6 +85,7 @@ export async function loadStrongPolicy(project, { required }) {
 	let configured = false;
 	/** @type {{ require?: boolean, allow?: string[] } | undefined} */
 	let strongDependencies;
+	let strongImports = false;
 	if (project.octaneConfigPath !== null) {
 		const file = path.basename(project.octaneConfigPath);
 		const load = await resolveConfigLoader(project.root);
@@ -94,6 +98,7 @@ export async function loadStrongPolicy(project, { required }) {
 			const { compiler } = await load(project.root);
 			configured = compiler?.strong === true;
 			strongDependencies = compiler?.strongDependencies;
+			strongImports = compiler?.strongImports === true;
 		} catch (error) {
 			return unavailable(
 				`${file} failed to load, so its compiler.strong setting is unknown: ${
@@ -103,7 +108,7 @@ export async function loadStrongPolicy(project, { required }) {
 		}
 	}
 
-	if (!required && !configured) return { policy: null };
+	if (!required && !configured && !strongImports) return { policy: null };
 
 	let bundler;
 	try {
@@ -115,6 +120,7 @@ export async function loadStrongPolicy(project, { required }) {
 		root: project.root,
 		strong: configured,
 		...(strongDependencies === undefined ? null : { strongDependencies }),
+		strongImports,
 	});
 	if (
 		typeof compiler?.strongModuleStatus !== 'function' ||
@@ -133,6 +139,10 @@ export async function loadStrongPolicy(project, { required }) {
 			findStrongDependencies:
 				typeof compiler.findStrongDependencies === 'function'
 					? (input) => compiler.findStrongDependencies(input)
+					: null,
+			importedCallCheck:
+				typeof compiler.importedCallCheck === 'function'
+					? (absolute) => compiler.importedCallCheck(absolute)
 					: null,
 			requireDependencies: strongDependencies?.require === true,
 			dependencyViolations:

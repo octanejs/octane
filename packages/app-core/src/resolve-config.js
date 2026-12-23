@@ -206,6 +206,12 @@ export function resolveOctaneConfig(raw, options = {}) {
 	if (raw.compiler?.strong !== undefined && typeof raw.compiler.strong !== 'boolean') {
 		throw new Error('[octane] compiler.strong must be a boolean when provided.');
 	}
+	if (
+		raw.compiler?.strongImports !== undefined &&
+		typeof raw.compiler.strongImports !== 'boolean'
+	) {
+		throw new Error('[octane] compiler.strongImports must be a boolean when provided.');
+	}
 	const strongDependencies = raw.compiler?.strongDependencies;
 	if (strongDependencies !== undefined) {
 		if (
@@ -327,6 +333,7 @@ export function resolveOctaneConfig(raw, options = {}) {
 				require: strongDependencies?.require ?? false,
 				allow: [...(strongDependencies?.allow ?? [])],
 			},
+			strongImports: raw.compiler?.strongImports ?? false,
 			// App config declares no Valdi target, so its normalized form has none.
 			renderers: /** @type {ResolvedOctaneConfig['compiler']['renderers']} */ (
 				normalizeRendererConfig(raw.compiler?.renderers)

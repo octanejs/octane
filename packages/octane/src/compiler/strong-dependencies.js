@@ -632,6 +632,97 @@ function passedExports(ast) {
 }
 
 /**
+ * Reads modules and finds where the names they export are defined.
+ *
+ * Each cache entry is checked against its file's current text, because a
+ * transform that fails registers no watch files, so an edit to a module it read
+ * may never reach `invalidate`. `files` collects every module the walk read.
+ *
+ * @param {{
+ *   read: (absolute: string) => string,
+ *   parse: (source: string, absolute: string) => any,
+ *   cache: Map<string, ExportModule>,
+ *   files?: { add: (absolute: string) => void },
+ * }} input
+ */
+function createExportWalk({ read, parse, cache, files }) {
+	/** @type {Map<string, ExportModule>} one read of each module per walk */
+	const modules = new Map();
+	/** @param {string} absolute */
+	const moduleAt = (absolute) => {
+		let entry = modules.get(absolute);
+		if (entry !== undefined) return entry;
+		files?.add(absolute);
+		let text = null;
+		try {
+			text = read(absolute);
+		} catch {
+			// Unreadable: it proves nothing, and its own build reports it.
+		}
+		entry = cache.get(absolute);
+		if (entry?.text !== text) {
+			let summary = null;
+			try {
+				if (text !== null) summary = passedExports(parse(text, absolute));
+			} catch {
+				// Unparseable: likewise.
+			}
+			cache.set(absolute, (entry = { text, summary }));
+		}
+		modules.set(absolute, entry);
+		return entry;
+	};
+	/**
+	 * Where `name` read from `request` is defined: the module and the name it
+	 * exports there, with a `null` module for a built-in hook of `octane`.
+	 * `null` means the walk cannot tell which binding it is, and `undefined`
+	 * that the module does not export it or cannot be read.
+	 *
+	 * @param {[string, string]} passed
+	 * @param {string} importer
+	 * @param {Set<string>} [seen]
+	 * @returns {{ absolute: string | null, name: string } | null | undefined}
+	 */
+	const originOf = ([request, name], importer, seen = new Set()) => {
+		if (request === 'octane') return HOOK_NAMES.has(name) ? { absolute: null, name } : undefined;
+		const absolute = /^octane(?:\/|$)/.test(request) ? null : resolveRequest(request, importer);
+		const key = `${absolute}\0${name}`;
+		if (absolute === null || seen.has(key)) return undefined;
+		seen.add(key);
+		const { summary } = moduleAt(absolute);
+		const own = summary?.exports.get(name);
+		if (own !== undefined)
+			return own === null ? { absolute, name } : (originOf(own, absolute, seen) ?? null);
+		// Two `export *`s that provide a name as different bindings make
+		// importing it a link error, so only a star known to export it as
+		// something else voids another's proof, never one the walk cannot read.
+		let provided;
+		for (const star of summary?.stars ?? []) {
+			const origin = originOf([star, name], absolute, seen);
+			if (origin === undefined) continue;
+			if (
+				provided !== undefined &&
+				(provided?.absolute !== origin?.absolute || provided?.name !== origin?.name)
+			)
+				return null;
+			provided = origin;
+		}
+		return provided;
+	};
+	return { moduleAt, originOf };
+}
+
+/** @param {string} file */
+function realPath(file) {
+	try {
+		return realpathSync(file);
+	} catch {
+		// Not on disk yet: its requests still resolve from where it will be.
+		return file;
+	}
+}
+
+/**
  * The `use*` imports of a module that are Octane's built-in hooks under another
  * name, as `{ source, imported, hook }`. Strong diagnostics check a call
  * through one as a call to `hook`.
@@ -643,87 +734,122 @@ function passedExports(ast) {
  * the dependency walk it resolves requests as a client build does and does
  * not follow bundler aliases, so an alias it cannot prove is only unchecked.
  *
- * Pass the same `cache` to repeated walks. Each entry is checked against its
- * file's current text, because a transform that fails registers no watch
- * files, so an edit to a module it read may never reach `invalidate`. `files`
- * collects every module the walk read.
+ * Pass the same `cache` to repeated walks (see createExportWalk).
  *
  * @param {{
  *   root: string,
  *   source: string,
  *   read: (absolute: string) => string,
  *   parse: (source: string, absolute: string) => any,
- *   cache?: Map<string, { text: string | null, summary: ReturnType<typeof passedExports> | null }>,
- *   files?: Set<string>,
+ *   cache?: Map<string, ExportModule>,
+ *   files?: { add: (absolute: string) => void },
  * }} input
  * @returns {{ source: string, imported: string, hook: string }[]}
  */
 export function findBuiltinHookImports({ root, source, read, parse, cache = new Map(), files }) {
-	try {
-		root = realpathSync(root);
-	} catch {
-		// Not on disk yet: its requests still resolve from where it will be.
-	}
-	/** @param {string} absolute */
-	const exportsAt = (absolute) => {
-		files?.add(absolute);
-		let text = null;
-		try {
-			text = read(absolute);
-		} catch {
-			// Unreadable: it proves nothing, and its own build reports it.
-		}
-		let entry = cache.get(absolute);
-		if (entry?.text !== text) {
-			let summary = null;
-			try {
-				if (text !== null) summary = passedExports(parse(text, absolute));
-			} catch {
-				// Unparseable: likewise.
-			}
-			cache.set(absolute, (entry = { text, summary }));
-		}
-		return entry.summary;
-	};
-	/**
-	 * The built-in that `name` read from `request` is, `null` when the module
-	 * exports it as something else, or `undefined` when it does not export it
-	 * or cannot be read.
-	 *
-	 * @param {[string, string]} passed
-	 * @param {string} importer
-	 * @param {Set<string>} seen
-	 * @returns {string | null | undefined}
-	 */
-	const builtin = ([request, name], importer, seen) => {
-		if (request === 'octane') return HOOK_NAMES.has(name) ? name : undefined;
-		const absolute = /^octane(?:\/|$)/.test(request) ? null : resolveRequest(request, importer);
-		const key = `${absolute}\0${name}`;
-		if (absolute === null || seen.has(key)) return undefined;
-		seen.add(key);
-		const summary = exportsAt(absolute);
-		const own = summary?.exports.get(name);
-		if (own !== undefined) return own === null ? null : (builtin(own, absolute, seen) ?? null);
-		// Two `export *`s that provide a name as different bindings make
-		// importing it a link error, so only a star known to export it as
-		// something else voids another's proof, never one the walk cannot read.
-		let provided;
-		for (const star of summary?.stars ?? []) {
-			const hook = builtin([star, name], absolute, seen);
-			if (hook === undefined) continue;
-			if (provided !== undefined && provided !== hook) return null;
-			provided = hook;
-		}
-		return provided;
-	};
+	const { originOf } = createExportWalk({ read, parse, cache, files });
+	const importer = realPath(root);
 	const found = [];
 	for (const { request, reexport, bindings } of runtimeRequests(source)) {
 		if (reexport) continue;
 		for (const [imported] of bindings) {
 			if (!/^use[A-Z]/.test(imported) || /^octane(?:\/|$)/.test(request)) continue;
-			const hook = builtin([request, imported], root, new Set());
-			if (typeof hook === 'string') found.push({ source: request, imported, hook });
+			const origin = originOf([request, imported], importer);
+			if (origin?.absolute === null) found.push({ source: request, imported, hook: origin.name });
 		}
 	}
 	return found;
 }
+
+/**
+ * Answers what calling an import during render reaches, for Strong diagnostics
+ * (see `checkExportedCall` in strong-mode.js, which `analyze` returns). Only a
+ * call that render makes is ever followed, so a module nobody calls is not
+ * analyzed. An import the walk cannot resolve, `follows` rejects, or the
+ * analyzer cannot read is trusted, as every import is without this.
+ *
+ * Pass the same `cache` to repeated walks (see createExportWalk).
+ *
+ * @param {{
+ *   root: string,
+ *   read: (absolute: string) => string,
+ *   parse: (source: string, absolute: string) => any,
+ *   analyze: (source: string, absolute: string, importedCall: ImportedCall) => ExportedCall,
+ *   follows: (absolute: string) => boolean,
+ *   cache?: Map<string, ExportModule>,
+ *   files?: { add: (absolute: string) => void },
+ * }} input
+ * @returns {ImportedCall}
+ */
+export function createImportedCallCheck({
+	root,
+	read,
+	parse,
+	analyze,
+	follows,
+	cache = new Map(),
+	files,
+}) {
+	const { moduleAt, originOf } = createExportWalk({ read, parse, cache, files });
+	/** @type {Map<string, ReturnType<ImportedCall>>} */
+	const results = new Map();
+	let depth = 0;
+	/** @returns {ReturnType<ImportedCall>} */
+	const check = (request, imported, args, importer) => {
+		const origin = originOf([request, imported], importer);
+		if (origin == null || origin.absolute === null || !follows(origin.absolute)) return [];
+		const { absolute, name } = origin;
+		const key = `${absolute}\0${name}\0${args === null ? '...' : args.map(argumentKey).join()}`;
+		const known = results.get(key);
+		if (known !== undefined) return known;
+		// A call back into one being checked adds nothing to it.
+		results.set(key, []);
+		const module = moduleAt(absolute);
+		depth++;
+		let found = [];
+		try {
+			// Its own render roots are its own build's to check, so nothing they
+			// call is followed while the analyzer first reads it.
+			module.follow ??= () => [];
+			module.call ??= analyze(module.text, absolute, (...call) => module.follow(...call));
+			const outer = module.follow;
+			module.follow = (request, imported, args) => check(request, imported, args, absolute);
+			try {
+				found = module.call(name, args);
+			} finally {
+				module.follow = outer;
+			}
+		} catch {
+			// The module's own build reports what the analyzer cannot read.
+		} finally {
+			depth--;
+		}
+		// Inside a cycle a result can lack what only its caller reaches. The
+		// outermost call saw everything, so only its result outlives a finding.
+		if (depth === 0 && found.length > 0) results.clear();
+		results.set(key, found);
+		return found;
+	};
+	const importer = realPath(root);
+	return (request, imported, args) => check(request, imported, args, importer);
+}
+
+/** @param {{ value: number, primitive: unknown } | null} argument */
+const argumentKey = (argument) =>
+	argument === null
+		? ''
+		: `${argument.value}:${typeof argument.primitive}:${JSON.stringify(String(argument.primitive))}`;
+
+/**
+ * A module the export walk has read, and, once render calls one of its
+ * exports, the analyzer's answer for them and where its own imports lead.
+ *
+ * @typedef {{
+ *   text: string | null,
+ *   summary: ReturnType<typeof passedExports> | null,
+ *   call?: ExportedCall,
+ *   follow?: ImportedCall,
+ * }} ExportModule
+ * @typedef {import('./strong-mode.js').ExportedCall} ExportedCall
+ * @typedef {import('./strong-mode.js').ImportedCall} ImportedCall
+ */

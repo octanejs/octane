@@ -474,7 +474,13 @@ function predeclareStatements(statements, scope) {
 						scope.bindings.set(specifier.local.name, { kind: 'other' });
 					}
 				} else {
-					scope.bindings.set(specifier.local.name, { kind: 'other' });
+					const imported =
+						specifier.type === 'ImportSpecifier'
+							? (specifier.imported?.name ?? specifier.imported?.value)
+							: specifier.type === 'ImportNamespaceSpecifier'
+								? '*'
+								: 'default';
+					scope.bindings.set(specifier.local.name, { kind: 'other', request, imported });
 				}
 			}
 		} else if (node?.type === 'VariableDeclaration') {
@@ -1483,10 +1489,14 @@ function strongLocalityDiagnostics(ast, source, filename, isReassigned, hookName
  * read-only: scope information stays in local maps instead of annotating AST
  * nodes, so compile, SSR, hydration extraction, and Volar share one contract.
  *
+ * With `exportedCalls`, it returns only `checkExportedCall`, which answers what
+ * another module's render call to an export reaches. `importedCall` answers the
+ * same for the calls this module makes; without it, imports are trusted.
+ *
  * @param {any} ast
  * @param {string} source
  * @param {string | undefined} filename
- * @param {{ strong?: boolean }} [options]
+ * @param {{ strong?: boolean, exportedCalls?: boolean, importedCall?: ImportedCall }} [options]
  */
 export function analyzeStrongMode(ast, source, filename, options = {}) {
 	if (options.strong !== true && !source.includes('use strong')) {
@@ -1832,7 +1842,25 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		}
 	}
 
-	function report(code, node, message, suggestions = [], severity = 'error') {
+	// While an importer's call is checked, what it reaches belongs to that call.
+	let exportedFindings = null;
+
+	/** `reached` is the finding in another module that an imported call leads to. */
+	function report(code, node, message, suggestions = [], severity = 'error', reached = null) {
+		if (exportedFindings !== null) {
+			if (
+				(code === STRONG_RENDER_IMPURE_CALL || code === STRONG_RENDER_AMBIENT_READ) &&
+				!exportedFindings.some((finding) => finding.code === code)
+			) {
+				exportedFindings.push({
+					code,
+					message,
+					source: reached?.source ?? source.slice(node.start, node.end),
+					location: reached?.location ?? `${filename}:${sourcePosition(node, 'start').line}`,
+				});
+			}
+			return;
+		}
 		if (insidePureCallback) {
 			const pure = statePolicy.pureDiagnostic(code);
 			if (pure !== null) {
@@ -1840,6 +1868,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				message = pure.message;
 				suggestions = [];
 			}
+		}
+		if (reached !== null) {
+			message += ` \`${source.slice(node.start, node.end)}()\` from ${JSON.stringify(reached.request)} reaches \`${reached.source}\` at ${reached.location}.`;
 		}
 		let codes = reportedDiagnostics.get(node);
 		if (codes?.has(code)) return;
@@ -2595,6 +2626,53 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		message = 'Strong mode does not allow nondeterministic calls during render. Read time or randomness outside render and pass the result as a prop or state snapshot.',
 	) {
 		report(STRONG_RENDER_IMPURE_CALL, node, renderPolicy.impureMessage(node, message));
+	}
+
+	/** The module request and export an unshadowed imported callee names, or null. */
+	function importedCallee(callee, scope) {
+		const node = unwrap(callee);
+		const object = node?.type === 'MemberExpression' ? unwrap(node.object) : node;
+		if (object?.type !== 'Identifier') return null;
+		const binding = resolve(scope, object.name);
+		if (binding?.request === undefined || (object === node) === (binding.imported === '*'))
+			return null;
+		if (object === node) return binding;
+		const imported = ambientPropertyKey(node, scope);
+		return typeof imported === 'string' ? { request: binding.request, imported } : null;
+	}
+
+	/**
+	 * What a call's arguments prove to a function in another module: a constant,
+	 * a defined value, or `null` for anything else. A spread proves nothing.
+	 */
+	function exportedArguments(args, scope) {
+		const values = argumentValues(args, scope);
+		if (values === null) return null;
+		return values.map((value) =>
+			value?.kind === 'constant'
+				? { value: value.value, primitive: value.primitive }
+				: definitelyDefined(value)
+					? { value: TRUTHY_VALUE, primitive: UNKNOWN_PRIMITIVE }
+					: null,
+		);
+	}
+
+	/** Reports what a call that runs during render reaches in the module it is imported from. */
+	function checkImportedCall(node, callee, scope) {
+		const target = importedCallee(callee, scope);
+		if (target === null) return;
+		const { request, imported } = target;
+		for (const found of options.importedCall(
+			request,
+			imported,
+			exportedArguments(node.arguments, scope),
+		)) {
+			const message =
+				found.code === STRONG_RENDER_IMPURE_CALL
+					? renderPolicy.impureMessage(callee, found.message)
+					: found.message;
+			report(found.code, callee, message, [], 'error', { ...found, request });
+		}
 	}
 
 	function unshadowedGlobal(node, scope, name) {
@@ -6521,6 +6599,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					reportFlushSync(callee, executionPhase);
 				if (executionPhase === 'render' && currentFunctionChecksImpureCalls) {
 					renderPolicy.call(node, callee, scope, !insidePureCallback);
+					if (hook === null && options.importedCall) checkImportedCall(node, callee, scope);
 				}
 				// Lazy initializers skip the impure-call checks above but still run in
 				// render, so they may not schedule work either. Updaters and reducers
@@ -7104,6 +7183,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	for (const statement of ast.body ?? []) visit(statement, moduleScope, 'module');
+	if (options.exportedCalls === true) return { checkExportedCall };
 	const escapeQueue = [...escapedLocalCallbacks];
 	for (let i = 0; i < escapeQueue.length; i++) {
 		const edges = localHelperCallEdges.get(escapeQueue[i]);
@@ -7120,6 +7200,68 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			reportLocalReassignment(entry.node);
 		}
 	}
+	/**
+	 * What calling the export `name` during render reaches, for the module that
+	 * imports it. The body is visited as a same-module helper's is, with what
+	 * the call proves about its arguments.
+	 *
+	 * @type {ExportedCall}
+	 */
+	function checkExportedCall(name, args) {
+		const outer = {
+			exportedFindings,
+			currentEffect,
+			insidePureCallback,
+			insideDerivedCallback,
+			returnCollector,
+			currentFunctionChecksImpureCalls,
+			currentFunctionChecksRenderReads,
+		};
+		const found = (exportedFindings = []);
+		currentEffect = returnCollector = null;
+		insidePureCallback = insideDerivedCallback = false;
+		currentFunctionChecksImpureCalls = currentFunctionChecksRenderReads = true;
+		try {
+			const value = exportedValue(name);
+			visitCallable(
+				callableValue(value, moduleScope),
+				value,
+				'render',
+				args &&
+					args.map((argument) =>
+						argument === null ? OTHER_BINDING : { kind: 'constant', ...argument },
+					),
+			);
+		} finally {
+			({
+				exportedFindings,
+				currentEffect,
+				insidePureCallback,
+				insideDerivedCallback,
+				returnCollector,
+				currentFunctionChecksImpureCalls,
+				currentFunctionChecksRenderReads,
+			} = outer);
+		}
+		return found;
+	}
+
+	/** The expression or declaration this module exports as `name`. */
+	function exportedValue(name) {
+		for (const statement of ast.body ?? []) {
+			if (statement.type === 'ExportDefaultDeclaration' && name === 'default')
+				return statement.declaration;
+			for (const specifier of statement.specifiers ?? []) {
+				if (
+					statement.type === 'ExportNamedDeclaration' &&
+					(specifier.exported.name ?? specifier.exported.value) === name
+				)
+					return specifier.local;
+			}
+		}
+		return { type: 'Identifier', name };
+	}
+
 	let initialValueImports;
 	function initialValueSuggestion({ decl, call, scope }) {
 		if (!options.rendererRegionResolver(call)) return [];
@@ -7281,3 +7423,16 @@ export function assertStrongMode(ast, source, filename, options) {
 	error.end = violation.end.offset;
 	throw error;
 }
+
+/**
+ * What a render call reaches in another module: the code and message of the
+ * finding, and the source and location of the expression it is about.
+ *
+ * @typedef {{ code: string, message: string, source: string, location: string }} ReachedFinding
+ *
+ * What a caller proves about one argument, or `null` for nothing.
+ *
+ * @typedef {{ value: number, primitive: unknown } | null} ExportedArgument
+ * @typedef {(name: string, args: ExportedArgument[] | null) => ReachedFinding[]} ExportedCall
+ * @typedef {(request: string, imported: string, args: ExportedArgument[] | null) => ReachedFinding[]} ImportedCall
+ */

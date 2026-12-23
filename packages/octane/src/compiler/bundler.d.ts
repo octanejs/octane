@@ -55,6 +55,13 @@ export interface OctaneCompilerOptions extends Pick<
 	 * @default false
 	 */
 	strong?: boolean;
+	/**
+	 * Check render calls to imported functions in Strong modules, reporting the
+	 * clocks, randomness, and browser globals they reach at the call. Follows
+	 * application source; packages stay trusted.
+	 * @default false
+	 */
+	strongImports?: boolean;
 	/** What Strong application modules may import from other packages. */
 	strongDependencies?: OctaneStrongDependenciesOptions;
 	/** Path fragments excluded from Octane's plain `.ts`/`.js` hook-slot pass. */
@@ -243,8 +250,17 @@ export interface OctaneCompiler {
 	builtinHookImports(
 		code: string,
 		id: string,
-		files?: Set<string>,
+		files?: { add(absolute: string): void },
 	): import('./index.js').BuiltinHookImport[];
+	/**
+	 * What the module's render calls reach in the modules it imports from, for
+	 * the `importedCall` compile option, or `null` without `strongImports` or
+	 * outside application source.
+	 */
+	importedCallCheck(
+		id: string,
+		files?: { add(absolute: string): void },
+	): import('./index.js').ImportedCallCheck | null;
 	/**
 	 * What `strongDependencies.require` rejects in one application module, each
 	 * located at the module's own import that leads there.

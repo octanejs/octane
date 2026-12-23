@@ -592,6 +592,7 @@ export const docsMeta: DocMeta[] = [
 			'strong mode',
 			'compiler.strong',
 			'strongDependencies',
+			'strongImports',
 			'--strong-dependencies',
 			'OCTANE_STRONG',
 			'OCTANE_STRONG_DEPENDENCY',
