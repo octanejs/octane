@@ -950,7 +950,7 @@ function markNativeTemplateBodies(root) {
  * The optional `intrinsics` selects the virtual TSX's JSX type namespace
  * independently of the runtime renderer and any authored pragma.
  * `defaultIntrinsics` supplies the project JSX source for files without an authored pragma.
- * @param {{ loose?: boolean, renderers?: unknown, intrinsics?: string, defaultIntrinsics?: string, strong?: boolean, builtinHookImports?: readonly import('./index.js').BuiltinHookImport[], knownAttributeSpreads?: readonly import('./index.js').KnownAttributeSpread[] }} [options]
+ * @param {{ loose?: boolean, renderers?: unknown, intrinsics?: string, defaultIntrinsics?: string, strong?: boolean, builtinHookImports?: readonly import('./index.js').BuiltinHookImport[], knownAttributeSpreads?: readonly import('./index.js').KnownAttributeSpread[], importedCall?: import('./index.js').ImportedCallCheck }} [options]
  * @returns {import('./index.js').VolarCompileResult}
  */
 export function compileToVolarMappings(source, filename, options) {
@@ -1150,6 +1150,29 @@ export function compileToVolarMappings(source, filename, options) {
 
 // ── Type-only INSPECTION ────────────────────────────────────────────────────
 //
+/** @type {typeof import('./bundler.js') | undefined} */
+let bundler;
+
+/**
+ * `compileToVolarMappings` with the project's own `compiler.strongImports`
+ * checks. TSRX's editor plugin, content mapper, and `tsrx-tsc` call a compiler
+ * by this name first, with only the file. Build tools call the other one, and
+ * pass the options themselves.
+ *
+ * @param {string} source
+ * @param {string} filename
+ * @param {{ loose?: boolean, knownAttributeSpreads?: readonly import('./index.js').KnownAttributeSpread[] }} [options]
+ * @returns {import('./index.js').VolarCompileResult}
+ */
+export function compile_to_volar_mappings(source, filename, options) {
+	// Loaded when called: this module also runs in browsers, without Node.
+	bundler ??= process.getBuiltinModule('node:module').createRequire(import.meta.url)(
+		'./bundler.js',
+	);
+	const project = bundler.editorCompileOptions(source, filename);
+	return compileToVolarMappings(source, filename, { ...project, ...options });
+}
+
 // `compileToVolarMappings` above is the EDITOR's pipeline: its mappings carry
 // Volar capability data, are shaped for the language server's position
 // queries, and any change to them changes hover, go-to-definition, diagnostics

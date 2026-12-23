@@ -336,6 +336,17 @@ your application cannot fix, are trusted. Constructors, module state writes, the
 imported hook runs with its own functions, refs an imported helper reads or writes during render,
 state updates after an `await` in an imported helper, and imported functions passed to another imported function are not checked across modules.
 
+With `strongImports: true`, your editor, `tsrx-tsc`, and TypeScript 7 with
+`@tsrx/content-mapper` report the same errors in `.tsrx` files. They also apply `strong: true`,
+including its JSX types, to modules without a `"use strong"` directive. The nearest
+`octane.config.ts` decides. It is read without being run, so write both settings as literal
+values; settings in a Vite or Rspack config are not seen. Aliases come from `paths` in
+`tsconfig.json`.
+
+An editor checks a file as you type in it, against the saved version of the modules it imports.
+After you change a helper, save it, then edit or reopen the component that calls it to refresh
+its errors.
+
 <h2 id="migration-recipes">Migration recipes</h2>
 
 Each recipe shows a React pattern Strong rejects next to the version that compiles.
