@@ -3935,8 +3935,8 @@ export function createReplica(
 					try {
 						accept();
 					} finally {
-						// A subscriber can throw or replace the port during admission.
-						if (observe && port === next && !ending && !frozen) notify(observe, 'replica_live');
+						// A subscriber can throw, replace the port or revoke admission on freeze.
+						if (observe && port === next && !ending && accepted) notify(observe, 'replica_live');
 					}
 					break;
 				case 'persisted':

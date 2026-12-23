@@ -274,7 +274,9 @@ const storage = indexedDBStorage({ [onDataEvent]: count });
 - `createReplica` reports `owner_local_requested` when it calls the local
   factory. It reports `replica_live` when it accepts remote admission and
   each heartbeat reply from its current owner, even when idle. Replies
-  discarded across a freeze or a port change do not count. Only the replica’s
+  discarded across a freeze or a port change do not count. A freeze during
+  admission revokes the reply on an app-supplied port, but `sharedOwner`
+  retains it for both shared and dedicated workers. Only the replica’s
   callback receives `replica_live`. If you previously counted every callback
   as a fallback, check for `owner_local_requested` instead.
   A heartbeat says nothing about the outcome of a read. To count dispatches,

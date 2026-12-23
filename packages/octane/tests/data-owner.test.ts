@@ -7932,6 +7932,42 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
+	it.each(['shared', 'dedicated', 'app'])(
+		'reports a %s reply only if it stays accepted when a subscriber freezes the page',
+		async (kind) => {
+			const { transport } = createServer();
+			if (kind === 'shared') sharedWorkers(transport);
+			if (kind === 'dedicated') dedicatedWorkers(transport);
+			const port =
+				kind === 'app'
+					? createOwnerPort('ada', appPort(createDataOwner({ transport })))
+					: sharedOwner('refreeze');
+			const report = vi.fn();
+			const store = createReplica(port, { contracts, [onDataEvent]: report });
+			closers.push(() => void store.dispose());
+			const list = store.read(todos);
+			await observed(list);
+			report.mockClear();
+			document.dispatchEvent(new Event('freeze'));
+			let refrozen = false;
+			const stop = list.subscribe(() => {
+				if (!list.getSnapshot().value || refrozen) return;
+				refrozen = true;
+				document.dispatchEvent(new Event('freeze'));
+			});
+			document.dispatchEvent(new Event('resume'));
+			await vi.waitFor(() => expect(refrozen).toBe(true));
+			stop();
+			expect(list.getSnapshot().value).toBeUndefined();
+			// Only an app-supplied port loses its admission on freeze.
+			expect(report.mock.calls).toEqual(kind === 'app' ? [] : [['replica_live']]);
+			report.mockClear();
+			document.dispatchEvent(new Event('resume'));
+			await vi.waitFor(() => expect(list.getSnapshot().value).toBeDefined());
+			expect(report.mock.calls).toEqual([['replica_live']]);
+		},
+	);
+
 	it('keeps the account hidden across replacement while frozen until the new owner confirms resume', async () => {
 		const first = replacementPort();
 		const report = vi.fn();
