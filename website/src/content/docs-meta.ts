@@ -615,6 +615,7 @@ export const docsMeta: DocMeta[] = [
 			{ id: 'enable-strong-mode', title: 'Enable Strong mode' },
 			{ id: 'adopt-strong-mode', title: 'Adopt it in an existing app' },
 			{ id: 'strong-dependencies', title: 'Strong dependencies' },
+			{ id: 'imported-functions', title: 'Imported functions' },
 			{ id: 'migration-recipes', title: 'Migration recipes' },
 			{ id: 'recipe-initial-value', title: 'Capture an initial render value', level: 3 },
 			{ id: 'recipe-next-state-value', title: 'Use the value you just set', level: 3 },
