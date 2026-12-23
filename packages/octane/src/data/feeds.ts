@@ -370,7 +370,10 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 								}
 							}
 							if (reload.size) source.finish(reload, [], new Set());
-						} else if ((refreshOnReconnect && cursor === null) || (retryGap && gap)) {
+						} else if (
+							(cursor === null && (refreshOnReconnect || feed.refreshOnConnect)) ||
+							(retryGap && gap)
+						) {
 							// Catch changes since the early refresh before the last observer can leave on LIVE.
 							missed(frame, links);
 							gap = false;
