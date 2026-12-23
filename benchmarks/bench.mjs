@@ -2183,7 +2183,7 @@ function formatRatioBounds(guard) {
 				const rerunRatio = again.suggestions[0]?.observedRatio;
 				console.log(
 					`  ${stands ? '✗ CONFIRMED' : '! not repeated'} ${b.suite} ${b.op}: ${b.target}/${b.reference} = ` +
-						`${b.ratio.toFixed(2)}x, then ${rerunRatio ? `${rerunRatio.toFixed(2)}x` : 'not measured'}`,
+						`${b.ratio.toFixed(2)}x, then ${rerunRatio === undefined ? 'not measured' : `${rerunRatio.toFixed(2)}x`}`,
 				);
 			}
 		}
