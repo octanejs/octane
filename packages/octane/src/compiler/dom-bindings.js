@@ -16,6 +16,7 @@ import {
 	VOID_ELEMENTS,
 	isUnitlessStyleProp,
 	isEnumeratedBooleanAttr,
+	isSvgBooleanAttr,
 	hyphenateStyleName,
 } from '../dom-tables.js';
 import {
@@ -164,7 +165,8 @@ function bindingKind(tag, name) {
 				: name.startsWith('aria-') ||
 					  name.startsWith('data-') ||
 					  name === 'value' ||
-					  isEnumeratedBooleanAttr(name.toLowerCase())
+					  isEnumeratedBooleanAttr(name.toLowerCase()) ||
+					  isSvgBooleanAttr(name)
 					? 'aria'
 					: BOOLEAN_ATTR_PROPS.has(name.toLowerCase())
 						? 'boolean'
@@ -1330,7 +1332,8 @@ function planView(fn, filename, source, imports, lexical, native = null, reactHo
 							: name.startsWith('aria-') ||
 								  name.startsWith('data-') ||
 								  name === 'value' ||
-								  isEnumeratedBooleanAttr(lower)
+								  isEnumeratedBooleanAttr(lower) ||
+								  isSvgBooleanAttr(name)
 								? 'aria'
 								: BOOLEAN_ATTR_PROPS.has(lower)
 									? 'boolean'

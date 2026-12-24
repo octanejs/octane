@@ -57,3 +57,13 @@ export function PendingSprite(props: { href?: string; read: () => string }) @{
 		<Reader read={props.read} />
 	</>
 }
+
+export function SvgBooleans(props) @{
+	<svg focusable={false} {...props.attrs}>
+		<animateMotion autoReverse={true} />
+		<x-custom focusable={false} preserveAlpha={props.alpha} />
+		<filter>
+			<feConvolveMatrix preserveAlpha={props.alpha} />
+		</filter>
+	</svg>
+}

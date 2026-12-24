@@ -198,3 +198,47 @@ it('recoerces metadata objects, removes omitted attrs, and repairs external head
 	expect(meta.isConnected).toBe(false);
 	expect(title.isConnected).toBe(false);
 });
+
+describe('SVG boolean attributes', () => {
+	const props = { attrs: { externalResourcesRequired: false }, alpha: true };
+
+	it('writes boolean strings and removes a null filter setting', () => {
+		const view = mount(client.SvgBooleans, props);
+		try {
+			const svg = view.find('svg');
+			expect(svg.getAttribute('focusable')).toBe('false');
+			expect(svg.getAttribute('externalResourcesRequired')).toBe('false');
+			expect(view.find('animateMotion').getAttribute('autoReverse')).toBe('true');
+			expect(view.find('x-custom').hasAttribute('focusable')).toBe(false);
+			expect(view.find('x-custom').hasAttribute('preserveAlpha')).toBe(false);
+			const matrix = view.find('feConvolveMatrix');
+			expect(matrix.getAttribute('preserveAlpha')).toBe('true');
+			view.update(client.SvgBooleans, { ...props, alpha: false });
+			expect(matrix.getAttribute('preserveAlpha')).toBe('false');
+			view.update(client.SvgBooleans, { ...props, alpha: null });
+			expect(matrix.hasAttribute('preserveAlpha')).toBe(false);
+		} finally {
+			view.unmount();
+		}
+	});
+
+	it('serializes the authored SVG names and hydrates the filter', () => {
+		const { html } = renderToString(server.SvgBooleans, props);
+		expect(html).toContain('autoReverse="true"');
+		expect(html).toContain('externalResourcesRequired="false"');
+		expect(html).toContain('<x-custom></x-custom>');
+		const container = document.createElement('div');
+		container.innerHTML = html;
+		expect(container.querySelector('svg')!.getAttribute('focusable')).toBe('false');
+		const matrix = container.querySelector('feConvolveMatrix')!;
+		expect(matrix.getAttribute('preserveAlpha')).toBe('true');
+		const root = hydrateRoot(container, client.SvgBooleans, props);
+		try {
+			flushSync(() => root.render(client.SvgBooleans, { ...props, alpha: false }));
+			expect(container.querySelector('feConvolveMatrix')).toBe(matrix);
+			expect(matrix.getAttribute('preserveAlpha')).toBe('false');
+		} finally {
+			root.unmount();
+		}
+	});
+});

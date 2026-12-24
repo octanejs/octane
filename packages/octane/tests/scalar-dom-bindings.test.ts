@@ -24,7 +24,7 @@ const LINKS = `export function Links(props) @{
   <nav title={props.title}>
     <a href={props.href}>{props.label as string}</a>
     <img src={props.src} alt="" />
-    <svg><use href={props.icon} /></svg>
+    <svg focusable={props.focusable}><use href={props.icon} /></svg>
   </nav>
 }`;
 
@@ -166,6 +166,22 @@ describe.each([
 				view.adopt(nav, view, state),
 		};
 	}
+
+	it('writes SVG boolean strings on adoption and removes them on update', () => {
+		const { nav, adopt } = links();
+		const svg = nav.querySelector('svg')!;
+		const model = source({ ...linked, focusable: false });
+		const handle = adopt(model.state);
+		try {
+			expect(svg.getAttribute('focusable')).toBe('false');
+			model.publish({ focusable: true });
+			expect(svg.getAttribute('focusable')).toBe('true');
+			model.publish({ focusable: null });
+			expect(svg.hasAttribute('focusable')).toBe(false);
+		} finally {
+			handle.dispose();
+		}
+	});
 
 	function panel(hidden: boolean) {
 		const { server, artifact } = compile(PANEL, 'Panel', dev);
