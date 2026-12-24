@@ -302,6 +302,8 @@ export interface StoreInternals {
 	/** Tags changed before the seeds and saved values that may hold them were adopted. */
 	invalidateSeeds(tags: Iterable<string>): void;
 	discardSeed(key: string): void;
+	/** Record tags this store found outdated without a date from the shared owner. */
+	markInvalidated(tags: readonly string[]): void;
 	dateInvalidations(seq: number, at: number | undefined, oldest: number): boolean;
 	beforeInvalidation(tag: string, at: number): boolean;
 	readonly entries: ReadonlyMap<string, Entry>;
@@ -2850,6 +2852,28 @@ export function createStore(
 		return next;
 	}
 
+	/**
+	 * Record a change this store heard about itself, so a load can tell whether a
+	 * request another tab started, or an entity its reply names, predates it.
+	 */
+	function markInvalidated(tags: readonly string[]): void {
+		if (!tags.length || (!forwarded && !inflight.size)) return;
+		const seq = ++sequence;
+		const mark = {
+			seq,
+			at: undefined,
+			local: hostDateNow(),
+			until: forwarded ? Infinity : seq,
+		};
+		invalidations ??= new Map();
+		for (const tag of tags) {
+			invalidations.delete(tag);
+			invalidations.set(tag, mark);
+		}
+		trimInvalidations();
+		onInvalidate?.(seq);
+	}
+
 	function invalidate(
 		tags: readonly string[],
 		after?: number,
@@ -3949,22 +3973,7 @@ export function createStore(
 		},
 		invalidate(tags) {
 			assertLive();
-			if (tags.length && (forwarded || inflight.size)) {
-				const seq = ++sequence;
-				const mark = {
-					seq,
-					at: undefined,
-					local: hostDateNow(),
-					until: forwarded ? Infinity : seq,
-				};
-				invalidations ??= new Map();
-				for (const tag of tags) {
-					invalidations.delete(tag);
-					invalidations.set(tag, mark);
-				}
-				trimInvalidations();
-				onInvalidate?.(mark.seq);
-			}
+			markInvalidated(tags);
 			invalidate(tags);
 		},
 		settle(operationId, confirmed, value) {
@@ -4155,6 +4164,7 @@ export function createStore(
 		invalidate,
 		invalidateSeeds,
 		discardSeed,
+		markInvalidated,
 		dateInvalidations(seq, at, oldest) {
 			if (!invalidations) return false;
 			let waiting = false;
