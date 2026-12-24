@@ -17,6 +17,7 @@ import {
 	type Transport,
 } from '../src/data/index.js';
 import { createDataHandler } from '../src/data/server.js';
+import { loading } from '../src/data/store.js';
 import { installTestClock } from 'octane/testing';
 import {
 	addTodo,
@@ -45,6 +46,44 @@ async function observe<T>(handle: { getSnapshot(): { value: T | undefined }; sub
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('octane/data store', () => {
+	it('wakes a suspended first reader when a replacement refresh supplies the value', async () => {
+		const count = read({
+			name: 'count',
+			output: schema<number>((value) => typeof value === 'number'),
+			cancel: true,
+			persist: false,
+		});
+		const older = Promise.withResolvers<DataReply>();
+		const newer = Promise.withResolvers<DataReply>();
+		const transport = vi
+			.fn<Transport>()
+			.mockImplementationOnce(() => older.promise)
+			.mockImplementationOnce(() => newer.promise);
+		const store = createDataStore({ transport });
+		const handle = store.read(count);
+		let awake = false;
+		const suspended = loading(store, handle).then(() => (awake = true));
+		try {
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+			const refresh = handle.refresh();
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			expect(awake).toBe(false);
+			newer.resolve({ ok: true, value: 42 });
+			await refresh;
+			await settled();
+			expect(handle.getSnapshot()).toMatchObject({ status: 'ready', value: 42 });
+			expect(awake).toBe(true);
+			older.resolve({ ok: true, value: 10 });
+			await suspended;
+			expect(handle.getSnapshot().value).toBe(42);
+		} finally {
+			older.resolve({ ok: true, value: 10 });
+			newer.resolve({ ok: true, value: 42 });
+			await suspended;
+			await store.dispose();
+		}
+	});
+
 	it.each(['retire', 'dispose'] as const)('signals retirement once when %s starts', async (end) => {
 		const store = createDataStore({ transport: createServer().transport });
 		const signal = store.retirementSignal;
