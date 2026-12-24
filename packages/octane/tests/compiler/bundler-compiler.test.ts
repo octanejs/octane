@@ -2211,7 +2211,34 @@ export const load = async (fn: Fn) => { await fetch('/x'); fn(); };
 						expect(error?.code).toBe(RENDER_UPDATE);
 						expect(error?.loc?.line).toBe(7);
 						expect(error?.message).not.toContain('reaches');
+						expect(error?.message).toContain(
+							`The function passed to \`${call}()\` from "./${call}" runs during render.`,
+						);
 					}
+				},
+			);
+		});
+
+		it.each([
+			['a callback the import runs now', 'watch((n) => setN(n))', true],
+			['a setter passed directly', 'watch(setN)', true],
+			['a callback that reaches an import', 'watch(() => stamp(setN))', true],
+			['a call in the effect itself', 'watch(() => {}); setN(1)', false],
+		])('says which import runs %s in effect setup', (_name, body, named) => {
+			project(
+				{
+					'src/tool.ts':
+						'export const watch = (fn: (n: number) => void) => fn(1);\nexport const stamp = (fn: (n: number) => void) => fn(2);\n',
+				},
+				(root) => {
+					const error = failure(
+						root,
+						`import { useEffect, useState } from 'octane';\nimport { stamp, watch } from './tool';\nexport function App() @{\n  const [n, setN] = useState(0);\n  useEffect(() => { ${body}; });\n  <div>{n as string}</div>\n}\n`,
+					);
+					expect(error?.code).toBe('OCTANE_STRONG_EFFECT_STATE_UPDATE');
+					const note = 'runs during effect setup.';
+					if (named) expect(error?.message).toContain(`from "./tool" ${note}`);
+					else expect(error?.message).not.toContain(note);
 				},
 			);
 		});
