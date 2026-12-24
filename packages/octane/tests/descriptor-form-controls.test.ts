@@ -28,6 +28,32 @@ const initialProps = () => ({
 afterEach(() => vi.restoreAllMocks());
 
 describe('form control sources and option projection', () => {
+	describe.each(['createElement', 'hostComponent'])('%s text controls', (path) => {
+		it.each(['input', 'textarea'] as const)('keeps a draft when %s gets a late default', (tag) => {
+			const Field: ComponentBody<Record<string, unknown>> = (props, scope) => {
+				if (path === 'createElement') return createElement(tag, props);
+				hostComponent(scope, 0, tag, props, null);
+			};
+			const view = mount(Field, { name: 'note' });
+			const form = document.createElement('form');
+			view.container.before(form);
+			form.append(view.container);
+			try {
+				const field = view.find(tag) as HTMLInputElement | HTMLTextAreaElement;
+				field.value = 'draft';
+				field.dispatchEvent(new Event('input', { bubbles: true }));
+				view.update(Field, { name: 'note', defaultValue: 'server' });
+				expect(view.find(tag)).toBe(field);
+				expect(new FormData(form).get('note')).toBe('draft');
+				form.reset();
+				expect(field.value).toBe('server');
+			} finally {
+				view.unmount();
+				form.remove();
+			}
+		});
+	});
+
 	describe.each(['createElement', 'hostComponent'])('%s select', (path) => {
 		const Select: ComponentBody<Record<string, unknown>> = (props, scope) => {
 			const children = options.map(({ id }) => createElement('option', { key: id, value: id }, id));

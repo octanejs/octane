@@ -2045,6 +2045,7 @@ export function setInputProps(
 	previous?: unknown[],
 	writeConstraint?: typeof setAttribute,
 	compareLive = false,
+	initial?: boolean,
 	formSources?: Map<string, HostPropWriter>,
 	applySources?: typeof applyInputSources,
 ): void {
@@ -2120,7 +2121,7 @@ export function setInputProps(
 						setValue(input, value);
 						break;
 					case 'defaultValue':
-						setDefaultValue(input, value);
+						setDefaultValue(input, value, initial);
 						break;
 					case 'checked':
 						setChecked(input, value);
@@ -2259,6 +2260,7 @@ function setHostPropSources(
 				undefined,
 				setAttribute,
 				false,
+				undefined,
 				deferControl ? undefined : props!,
 				applyInput,
 			);
@@ -2751,21 +2753,32 @@ export function setHostProps(
 		// React only honors autoFocus from the final props of the element's mount.
 		// An absent initial spread must not turn a later update into a mount.
 		if (prev !== undefined && k === 'autoFocus' && !isHtmlCustomElement(el)) continue;
-		if (
-			FORM_CONTROL_ATTR &&
-			(k === 'value' || k === 'defaultValue') &&
-			v != null &&
-			el.localName === 'select'
-		) {
-			if (k === 'value') selectValue = v;
-			else selectDefault = v;
-		} else setAttribute(el, k, v);
+		if (FORM_CONTROL_ATTR && (k === 'value' || k === 'defaultValue') && v != null) {
+			const tag = el.localName;
+			if (tag === 'select') {
+				if (k === 'value') selectValue = v;
+				else selectDefault = v;
+				continue;
+			}
+			if (tag === 'textarea' && k === 'defaultValue') {
+				setDefaultValue(el, v, prev === undefined);
+				continue;
+			}
+		}
+		setAttribute(el, k, v);
 	}
 	// Both select writers need the final multiple mode.
 	if (FORM_CONTROL_ATTR && selectValue != null) setAttribute(el, 'value', selectValue);
 	if (FORM_CONTROL_ATTR && selectDefault != null) setAttribute(el, 'defaultValue', selectDefault);
 	if (inputWrites !== null && (flags & COLLECT_INPUT_PROPS) === 0)
-		ORDERED_INPUT_PROPS!.write(input!, inputWrites, undefined, setAttribute);
+		ORDERED_INPUT_PROPS!.write(
+			input!,
+			inputWrites,
+			undefined,
+			setAttribute,
+			false,
+			prev === undefined,
+		);
 	if (DESCRIPTOR_HOSTS_USED && needsCheckedInitialization) markInputCheckedness(input!);
 	if (process.env.NODE_ENV !== 'production') queueDevFormDiagnostic(el, mountScope);
 	return inputWrites;
