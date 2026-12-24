@@ -1882,8 +1882,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	let exportedCodes = CALLED_CODES;
 	/** Whether the importer passed the called export a function its effects may run. */
 	let exportedEffects = false;
-	/** What a diagnostic adds while an import runs a function this module passed it. */
-	let passedNote = '';
+	/** The import running a function this module passed it: its callee, request, and phase. */
+	let passedTo = null;
 	/** Calls whose result nothing uses. */
 	const droppedCalls = new WeakSet();
 	/** Where a declaration's initializer resolves its names. */
@@ -1914,7 +1914,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		if (reached !== null) {
 			message += ` \`${source.slice(node.start, node.end)}()\` from ${JSON.stringify(reached.request)} reaches \`${reached.source}\` at ${reached.location}.`;
 		}
-		message += passedNote;
+		if (passedTo !== null) {
+			const { callee, request, phase } = passedTo;
+			const when =
+				phase === 'render' ? ' during render' : phase === 'effect' ? ' during effect setup' : '';
+			message += ` The function passed to \`${source.slice(callee.start, callee.end)}()\` from ${JSON.stringify(request)} runs${when}.`;
+		}
 		let codes = reportedDiagnostics.get(node);
 		if (codes?.has(code)) return;
 		if (codes === undefined) reportedDiagnostics.set(node, (codes = new Set()));
@@ -2724,15 +2729,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			updates: updates?.kind === 'snapshot' ? passedSnapshot(updates) : updates,
 			value: callableTruthiness(value),
 			run: (_callback, phase, args, caller) => {
-				const enclosingNote = passedNote;
-				const { callee, request } = importer;
-				const when =
-					phase === 'render' ? ' during render' : phase === 'effect' ? ' during effect setup' : '';
-				passedNote = ` The function passed to \`${source.slice(callee.start, callee.end)}()\` from ${JSON.stringify(request)} runs${when}.`;
+				const enclosing = passedTo;
+				passedTo = { ...importer, phase };
 				try {
 					return runPassed(value, origin, phase, args, caller);
 				} finally {
-					passedNote = enclosingNote;
+					passedTo = enclosing;
 				}
 			},
 		};
@@ -5745,13 +5747,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			if (phase === 'render' && currentFunctionChecksRenderReads) reportStateGetterCall(origin);
 		} else if (value?.kind === 'imported-callback') {
 			const setup = currentEffect?.callback === value && !currentEffect.snapshot;
+			// A function an import handed over has no request of its own, but came from there.
+			const request = value.module.request ?? passedTo?.request;
 			const found = value.module.run(
 				value.callback,
 				phase,
-				exportedArguments(args, null, origin, value.module.request),
+				exportedArguments(args, null, origin, request),
 				callerState(setup),
 			);
-			reportReached(origin, found, value.module.request);
+			reportReached(origin, found, request);
 		}
 	}
 

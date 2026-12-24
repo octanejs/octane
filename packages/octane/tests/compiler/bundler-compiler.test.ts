@@ -2223,17 +2223,18 @@ export const load = async (fn: Fn) => { await fetch('/x'); fn(); };
 			['a callback the import runs now', 'watch((n) => setN(n))', true],
 			['a setter passed directly', 'watch(setN)', true],
 			['a callback that reaches an import', 'watch(() => stamp(setN))', true],
+			['a callback given to a function it hands over', 'hand((run) => run(() => setN(1)))', true],
 			['a call in the effect itself', 'watch(() => {}); setN(1)', false],
 		])('says which import runs %s in effect setup', (_name, body, named) => {
 			project(
 				{
 					'src/tool.ts':
-						'export const watch = (fn: (n: number) => void) => fn(1);\nexport const stamp = (fn: (n: number) => void) => fn(2);\n',
+						'export const watch = (fn: (n: number) => void) => fn(1);\nexport const stamp = (fn: (n: number) => void) => fn(2);\nexport const hand = (fn: (run: (inner: () => void) => void) => void) => fn((inner) => inner());\n',
 				},
 				(root) => {
 					const error = failure(
 						root,
-						`import { useEffect, useState } from 'octane';\nimport { stamp, watch } from './tool';\nexport function App() @{\n  const [n, setN] = useState(0);\n  useEffect(() => { ${body}; });\n  <div>{n as string}</div>\n}\n`,
+						`import { useEffect, useState } from 'octane';\nimport { hand, stamp, watch } from './tool';\nexport function App() @{\n  const [n, setN] = useState(0);\n  useEffect(() => { ${body}; });\n  <div>{n as string}</div>\n}\n`,
 					);
 					expect(error?.code).toBe('OCTANE_STRONG_EFFECT_STATE_UPDATE');
 					const note = 'runs during effect setup.';
