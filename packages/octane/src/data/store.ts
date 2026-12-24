@@ -2964,6 +2964,8 @@ export function createStore(
 							trace.activity(store, 'unsubscribe', created);
 						if (retired) return;
 						if ((created.abort || created.startup?.pending) && unwanted(created)) {
+							// A restored value still owes the live read this cancels.
+							if (created.startup && created.hasBase && created.baseSeq === 0) created.stale = true;
 							supersede(created, true);
 							restoreCached(created);
 							touch(created);
