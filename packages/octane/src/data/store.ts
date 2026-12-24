@@ -816,7 +816,7 @@ export const refreshes = new WeakMap<
 	}
 >();
 
-/** @internal Entity types changed by a feed while a publication was still validating. */
+/** @internal Entity types changed or invalidated while a publication was still validating. */
 export const publicationChanges = new WeakMap<Promise<void>, Set<string>>();
 
 /** @internal Loads have an abort signal. A publication that takes over the refresh has only its validation. */
@@ -2863,6 +2863,17 @@ export function createStore(
 		}
 		persisted?.invalidated(tags, after);
 		invalidateSeeds(tags);
+		// A publication may select a type its cached value did not. A dated change
+		// comes from a feed frame, which may predate the publication.
+		if (after === undefined) {
+			for (const entry of inflight) {
+				const work = entry.inflight;
+				if (!work || !entry.read.entities || entry.abort || work === entry.storage) continue;
+				let missed = publicationChanges.get(work);
+				if (!missed) publicationChanges.set(work, (missed = new Set()));
+				for (const tag of tags) missed.add(tag);
+			}
+		}
 		for (const entry of entries.values()) {
 			if (!deferred?.has(entry) && affects(entry, tags)) {
 				invalidateEntry(entry, after, tags, through);
