@@ -1,4 +1,12 @@
-import { Suspense, ErrorBoundary, use, useEffect, useLayoutEffect, useState } from 'octane';
+import {
+	Suspense,
+	ErrorBoundary,
+	use,
+	useEffect,
+	useLayoutEffect,
+	useLayoutSnapshot,
+	useState,
+} from 'octane';
 
 export function Suspender(props) @{
 	const v = use(props.promise);
@@ -150,6 +158,77 @@ export function EffectErrorHost(props: EffectFailureProps) @{
 		)}
 	>
 		<EffectFailure phase={props.phase} />
+	</ErrorBoundary>
+}
+
+function EffectFallback(props: { log: string[] }) @{
+	useLayoutEffect(() => {
+		props.log.push('layout');
+	}, []);
+	useEffect(() => {
+		props.log.push('passive');
+	}, []);
+	<strong
+		ref={(node) => {
+			props.log.push(node ? 'attach' : 'detach');
+		}}
+	>
+		caught
+	</strong>
+}
+
+export function LayoutErrorHost(props: { fail: boolean; log: string[] }) @{
+	<ErrorBoundary fallback={<EffectFallback log={props.log} />}>
+		<span
+			ref={(node) => {
+				props.log.push(node ? 'primary' : 'release');
+			}}
+		>
+			ready
+		</span>
+		@if (props.fail) {
+			<>
+				<EffectFailure phase="layout" />
+				<EffectFailure phase="layout" />
+			</>
+		}
+	</ErrorBoundary>
+}
+
+function VersionFallback(props: { version: number; log: string[] }) @{
+	useLayoutEffect(() => {
+		props.log.push('version ' + props.version);
+	}, [props.version]);
+	<strong>caught</strong>
+}
+
+export function QueuedUpdateLayoutErrorHost(props: { log: string[] }) @{
+	const [version, setVersion] = useState(0);
+	useLayoutEffect(() => setVersion(1), []);
+	<ErrorBoundary fallback={<VersionFallback version={version} log={props.log} />}>
+		<EffectFailure phase="layout" />
+	</ErrorBoundary>
+}
+
+function MeasurementFailure(props: { log: string[] }) @{
+	useLayoutSnapshot(() => {
+		throw new Error('measurement failed');
+	});
+	<span
+		ref={(node) => {
+			props.log.push(node ? 'primary' : 'release');
+		}}
+	/>
+}
+
+function MeasuredFallback() @{
+	const text = useLayoutSnapshot(() => 'measured', { initial: 'initial' });
+	<strong>{text as string}</strong>
+}
+
+export function MeasurementErrorHost(props: { log: string[] }) @{
+	<ErrorBoundary fallback={<MeasuredFallback />}>
+		<MeasurementFailure log={props.log} />
 	</ErrorBoundary>
 }
 
