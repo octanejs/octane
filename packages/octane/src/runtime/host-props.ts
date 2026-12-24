@@ -1180,7 +1180,11 @@ export function coerceAttrValue(el: Element, name: string, value: any): string |
 	// different state), and `true` writes "true". The generic boolean handling
 	// (false → remove) would silently flip e.g. contentEditable={false} back to
 	// inherited editability. Matched case-insensitively (JSX arrives camelCase).
-	if (t === 'boolean' && isEnumeratedBooleanAttr(name)) return value ? 'true' : 'false';
+	if (
+		t === 'boolean' &&
+		(isEnumeratedBooleanAttr(name) || (name === 'value' && !isHtmlCustomElement(el)))
+	)
+		return value ? 'true' : 'false';
 	// Function and symbol values are never meaningful attribute text (React
 	// removes them); stringifying a function would leak its source into the DOM.
 	if (t === 'function' || t === 'symbol') {
