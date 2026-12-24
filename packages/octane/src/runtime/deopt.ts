@@ -104,6 +104,7 @@ import {
 	setStyle,
 	removeHostProp,
 	isOrderedInputProp,
+	FORM_CONTROL_ATTR,
 	setInputProps,
 	formActionAttributeName,
 	DESCRIPTOR_HOST,
@@ -171,7 +172,6 @@ import {
 } from './events.js';
 import {
 	queueDevFormDiagnostic,
-	setDefaultValue,
 	DEFAULT_CHECKED_INITIALIZED,
 	isControlledHostProp,
 } from './forms.js';
@@ -558,8 +558,8 @@ function applyHostProps(state: HostComponentSlot, props: any, scope: Scope): voi
 						else selectDefault = v;
 						continue;
 					}
-					if (tag === 'textarea' && name === 'defaultValue') {
-						setDefaultValue(el, v, prev === undefined);
+					if (FORM_CONTROL_ATTR && tag === 'textarea' && name === 'defaultValue') {
+						FORM_CONTROL_ATTR(el, name, v, prev === undefined);
 						continue;
 					}
 				}

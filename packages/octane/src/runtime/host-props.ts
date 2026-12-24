@@ -646,10 +646,10 @@ export function setCustomElementListener(el: Element, name: string, value: unkno
 // `defaultChecked`) and `autoFocus` only when a spread, descriptor, or dynamic
 // factory can target a form control or button. Declared above setAttribute so
 // oxc folds these arms away in non-form spread bundles (`<div {...props} />`).
-let FORM_CONTROL_ATTR: typeof setFormControlAttr | null = null;
+export let FORM_CONTROL_ATTR: typeof setFormControlAttr | null = null;
 let AUTO_FOCUS_ATTR: typeof setAutoFocus | null = null;
 
-function setFormControlAttr(el: Element, name: string, value: unknown): boolean {
+function setFormControlAttr(el: Element, name: string, value: unknown, initial?: boolean): boolean {
 	const t = el.localName;
 	if (name === 'value') {
 		if (t === 'input' || t === 'textarea') {
@@ -671,7 +671,7 @@ function setFormControlAttr(el: Element, name: string, value: unknown): boolean 
 	}
 	if (name === 'defaultValue') {
 		if (t === 'input' || t === 'textarea' || t === 'select') {
-			setDefaultValue(el, value);
+			setDefaultValue(el, value, initial);
 			return true;
 		}
 		return false;
@@ -2765,7 +2765,7 @@ export function setHostProps(
 				continue;
 			}
 			if (tag === 'textarea' && k === 'defaultValue') {
-				setDefaultValue(el, v, prev === undefined);
+				FORM_CONTROL_ATTR(el, k, v, prev === undefined);
 				continue;
 			}
 		}
