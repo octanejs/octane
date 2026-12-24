@@ -1133,7 +1133,7 @@ function bakeStaticAttr(attrName, lv, tag, namespace = 'html') {
 		}
 		// Enumerated booleans stringify — "false" is a real state, absent means
 		// inherit (the same gate the runtimes apply to dynamic values).
-		if (isEnumeratedBooleanAttr(lower)) {
+		if (isEnumeratedBooleanAttr(lower) || (!isCustom && attrName === 'value')) {
 			return ` ${attrName}="${lv}"`;
 		}
 		if (isCustom) return lv ? ` ${attrName}` : '';
@@ -1214,6 +1214,7 @@ function needsDevStaticAttrValidation(attrName, lv, tag, namespace = 'html') {
 		return false;
 	return !(
 		attrName === 'autoFocus' ||
+		attrName === 'value' ||
 		isEnumeratedBooleanAttr(lower) ||
 		BOOLEAN_ATTR_PROPS.has(lower) ||
 		MUST_USE_PROPERTY_PROPS.has(lower) ||
@@ -18214,18 +18215,14 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 			// The option's value feeds BOTH the attribute and the select-scope
 			// compare — a dynamic value binds to a temp for single evaluation.
 			if (val == null) {
-				optValue = inheritOriginLoc(b.literal('', '""'), attr);
-				bakeLit(' value', 'value', attr.name, null);
+				optValue = inheritOriginLoc(b.literal('true'), attr);
+				bakeLit(' value="true"', 'value', attr.name, null);
 				continue;
 			}
 			const oInner = val.type === 'JSXExpressionContainer' ? val.expression : val;
 			if (oInner.type === 'Literal' && !isAfterSpread) {
 				optValue = inheritOriginLoc(b.literal(String(oInner.value)), oInner);
-				if (typeof oInner.value === 'string')
-					bakeLit(` value="${escapeAttr(oInner.value)}"`, 'value', attr.name, oInner);
-				else if (typeof oInner.value === 'number')
-					bakeLit(` value="${oInner.value}"`, 'value', attr.name, oInner);
-				else if (oInner.value === true) bakeLit(' value', 'value', attr.name, oInner);
+				bakeLit(bakeStaticAttr('value', oInner.value, tag, selfNs), 'value', attr.name, oInner);
 				continue;
 			}
 			const tmp = bindAttributeEvaluation(tsrxExprNode(oInner, ctx, name, inlinedSubs));
