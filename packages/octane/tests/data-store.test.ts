@@ -2204,6 +2204,57 @@ describe('octane/data server-assigned IDs and server transactions', () => {
 		},
 	);
 
+	it.each([
+		{ tag: 'todo', via: 'direct', refreshing: true },
+		{ tag: 'todo', via: 'feed', refreshing: true },
+		{ tag: 'other', via: 'direct', refreshing: true },
+		{ tag: 'todo', via: 'direct', refreshing: false },
+		{ tag: 'other', via: 'direct', refreshing: false },
+	])(
+		'checks a pending publication for an invalidated type it first selects ($tag, $via, refreshing: $refreshing)',
+		async ({ tag, via, refreshing }) => {
+			const row = { id: 'a', title: 'Tides', done: false };
+			const gate = Promise.withResolvers<void>();
+			const list = read({
+				name: todos.name,
+				output: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						async validate(raw: unknown) {
+							const value = raw as TodoItem[];
+							if (value.length) await gate.promise;
+							return { value };
+						},
+					},
+				},
+				entities: (rows) => (rows.length ? Todo.from(rows) : []),
+				fresh: Infinity,
+			});
+			const transport = vi.fn<Transport>(async () => ({ ok: true, value: [] }));
+			const store = createDataStore({ transport });
+			await store.publish(list, undefined, []);
+			const handle = store.read(list);
+			if (refreshing) {
+				transport.mockImplementationOnce(() => new Promise(() => {}));
+				void handle.refresh();
+				await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+			}
+			const publishing = store.publish(list, undefined, [row]);
+			if (via === 'feed') receive(store, [{ invalidates: [tag] }]);
+			else store.invalidate([tag]);
+			gate.resolve();
+			await publishing;
+			await settled();
+			const { value, stale } = handle.getSnapshot();
+			if (tag === 'other') expect({ value, stale }).toEqual({ value: [row], stale: false });
+			else expect({ value, stale }).toEqual({ value: [], stale: !refreshing });
+			// Only a refresh or an observer reloads at once; an idle list is left stale.
+			expect(transport).toHaveBeenCalledTimes(refreshing ? (tag === 'other' ? 1 : 2) : 0);
+			await store.dispose();
+		},
+	);
+
 	it('invalidates and refreshes only the reads a write computes tags for from its input', async () => {
 		const project = read({
 			name: 'project',
