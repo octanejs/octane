@@ -2732,12 +2732,20 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				const enclosing = passedTo;
 				passedTo = { ...importer, phase };
 				try {
-					return runPassed(value, origin, phase, args, caller);
+					const received = args && args.map((argument) => receivedFrom(importer.request, argument));
+					return runPassed(value, origin, phase, received, caller);
 				} finally {
 					passedTo = enclosing;
 				}
 			},
 		};
+	}
+
+	/** An argument an import gives a function of this module, whose functions are that import's. */
+	function receivedFrom(request, argument) {
+		if (argument?.kind === 'function') return { ...argument, request };
+		if (argument?.kind !== 'state-tuple') return argument;
+		return { ...argument, setter: { ...argument.setter, request } };
 	}
 
 	/** Runs a function this module passed to another, where that module calls it. */
@@ -5747,8 +5755,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			if (phase === 'render' && currentFunctionChecksRenderReads) reportStateGetterCall(origin);
 		} else if (value?.kind === 'imported-callback') {
 			const setup = currentEffect?.callback === value && !currentEffect.snapshot;
-			// A function an import handed over has no request of its own, but came from there.
-			const request = value.module.request ?? passedTo?.request;
+			const { request } = value.module;
 			const found = value.module.run(
 				value.callback,
 				phase,

@@ -2244,6 +2244,25 @@ export const load = async (fn: Fn) => { await fetch('/x'); fn(); };
 			);
 		});
 
+		it('names the import that handed a function over, not one between', () => {
+			project(
+				{
+					'src/tool.ts':
+						'export const hand = (fn: (run: (inner: () => void) => void) => void) => fn((inner) => inner());\n',
+					'src/other.ts': 'export const now = (fn: () => void) => fn();\n',
+				},
+				(root) => {
+					const error = failure(
+						root,
+						`import { useState } from 'octane';\nimport { hand } from './tool';\nimport { now } from './other';\nexport function App() @{\n  const [n, setN] = useState(0);\n  hand((run) => now(() => run(() => setN(1))));\n  <div>{n as string}</div>\n}\n`,
+					);
+					expect(error?.message).toContain(
+						'The function passed to `run()` from "./tool" runs during render.',
+					);
+				},
+			);
+		});
+
 		it('names the resource an imported call leaves acquired', () => {
 			project({ 'src/helpers.ts': HELPERS }, (root) => {
 				const error = failure(
