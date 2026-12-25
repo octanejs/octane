@@ -264,6 +264,18 @@ export interface CompileDiagnostic {
 	start: CompilePosition;
 	end: CompilePosition;
 	suggestions?: readonly (CompileSuggestion | CompileAttributeSuggestion)[];
+	/** For a call that reaches the problem in another module, under `strongImports`. */
+	cause?: CompileDiagnosticCause;
+}
+
+/** The expression a call reaches in another module. Calls that reach one share it. */
+export interface CompileDiagnosticCause {
+	/** The diagnostic's message without the call. */
+	message: string;
+	/** The expression's source text. */
+	source: string;
+	/** Its file, relative to the project root, and line: `src/clock.ts:3`. */
+	location: string;
 }
 
 export interface CompileSourceMap {
