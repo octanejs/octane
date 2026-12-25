@@ -34,13 +34,19 @@ The plugin:
 - forwards compiler source maps and registers consulted and missing manifests
   with Rspack's cache and watcher;
 - emits the webpack/Rspack HMR dialect when the compilation is hot; and
-- strips TypeScript with `builtin:swc-loader` after Octane by default.
+- strips TypeScript and compiles standard decorators with `builtin:swc-loader`
+  after Octane by default.
 
 Use an explicit environment for targets which do not identify their consumer:
 
 ```js
 new OctaneRspackPlugin({ environment: 'server' });
 ```
+
+SWC compiles to ES5 when Rspack's `target` names no ES version, as with a plain
+`web`. In ES5 output, a class with a class decorator loses its static fields and
+static blocks, so give the target a version, such as `['web', 'es2022']`, if you
+use class decorators.
 
 Set `transpile: false` when an existing rule already strips TypeScript. Set
 `hmr: false` to disable Octane HMR codegen even when Rspack HMR is active.
