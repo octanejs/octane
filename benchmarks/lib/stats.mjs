@@ -176,10 +176,14 @@ export function timingStatForJson(stat, options = {}) {
 // bootstrap makes no normality assumption, and its fixed seed makes one set of
 // samples always produce the same interval.
 export function pairedRatio(base, head, { resamples = 2000, seed = 0x9e3779b9 } = {}) {
-	const before = finiteNumbers(base);
-	const after = finiteNumbers(head);
+	const before = Array.from(base, Number);
+	const after = Array.from(head, Number);
 	if (before.length !== after.length || before.length < 2) {
 		throw new Error(`paired comparison needs equal sample counts of at least 2`);
+	}
+	// Filtering either side would change which rounds belong to a pair.
+	if (!before.every(Number.isFinite) || !after.every(Number.isFinite)) {
+		throw new Error('paired comparison needs finite samples');
 	}
 	// performance.now() can read 0 for a sub-tick sample; keep every log finite.
 	const floor = (value) => Math.max(value, 1e-3);

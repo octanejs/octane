@@ -1740,6 +1740,14 @@ describe('Pull request benchmark report', () => {
 		assert.ok(prBenchCommentWorkflow.includes('comment.body?.startsWith(COMMENT_MARKER)'));
 	});
 
+	// A GitHub 503 on the comment listing used to fail the job and leave no report.
+	test('retries GitHub API errors, except when creating the comment', () => {
+		assert.equal(prBenchCommentWorkflow.match(/^ {10}retries: 3$/gm)?.length, 2);
+		const post = stepScript(prBenchCommentWorkflow, 'Post or update sticky comment');
+		assert.match(post, /createComment\(\{[^}]*request: \{ retries: 0 \},\n\s*\}\);/);
+		assert.doesNotMatch(post, /updateComment\([^)]*retries/);
+	});
+
 	// A newer cancelled rerun, or a run that produced no report, used to hide real data.
 	test('picks the newest completed run for the commit that produced data', async () => {
 		const sha = 'a'.repeat(40);

@@ -18,6 +18,9 @@ import { compareCoverage, isOctaneModule, loadJsxPragma, projectPath } from './s
  * @property {{ start: number, end: number, text: string }[]} [edits] the
  *   source edits `--fix` applies, as offsets into the file's current text
  * @property {string} [url] where the code is documented
+ * @property {{ message: string, source: string, location: string }} [cause] the
+ *   expression in another module that the call at this position reaches, and
+ *   the message without the call
  * @property {true} [preview] only reported because `--strong-preview`
  *   compiled a module that is not Strong as if it were
  */
@@ -122,6 +125,7 @@ export function findingOf(diagnostic, file) {
 	}
 	const url = STRONG_CODES[diagnostic.code]?.url;
 	if (url !== undefined) finding.url = url;
+	if (diagnostic.cause) finding.cause = diagnostic.cause;
 	return finding;
 }
 
@@ -345,6 +349,7 @@ export function createModuleChecker({
 }) {
 	/** @type {Map<string, import('./strong-coverage.js').StrongStatus>} */
 	const statuses = new Map();
+	const hookImports = policy?.builtinHookImports ?? builtinHookImports;
 
 	/**
 	 * One parse per module answers both the compile options and coverage.
@@ -399,7 +404,11 @@ export function createModuleChecker({
 			}
 			const options =
 				strong || preview
-					? { strong: true, builtinHookImports: builtinHookImports?.(source, absolute) ?? [] }
+					? {
+							strong: true,
+							builtinHookImports: hookImports?.(source, absolute) ?? [],
+							importedCall: policy?.importedCallCheck?.(absolute) ?? undefined,
+						}
 					: {};
 			/** @type {Finding[]} */
 			const found = [];

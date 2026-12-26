@@ -67,7 +67,7 @@ describe('Strong cache scope and declaration lifetimes', () => {
 	it.each([false, true])('preserves locals visible to direct eval in dev=%s', (dev) => {
 		const seen: number[] = [];
 		const { App } = loadCompiledFixtureSource(
-			`"use strong"; import { useEffect } from 'octane'; export function App(props) @{ const options = { items: [] }; eval('options.items.push(props.value)'); useEffect(() => props.observe(options.items.length, props.tick)); <span>{props.tick as string}</span> }`,
+			`"use strong"; import { useEffect } from 'octane'; function useOptions(props) { const options = { items: [] }; eval('options.items.push(props.value)'); useEffect(() => props.observe(options.items.length, props.tick)); } export function App(props) @{ useOptions(props); <span>{props.tick as string}</span> }`,
 			{ id: '/src/ReflectiveOwner.tsrx', mode: 'client', compileOptions: { dev, hmr: false } },
 		);
 		const props = { value: 'one', tick: 0, observe: (length: number) => seen.push(length) };

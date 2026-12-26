@@ -38,6 +38,8 @@ import { profileTrackComponent } from './profile-probes.js';
 import type { DescriptorChildrenMarker, PropSlotProps } from '../tsrx-boundary.js';
 import type {
 	ComponentBody,
+	RootRenderTransaction,
+	TransitionActionBatch,
 	HookSlot,
 	Scope,
 	SignalRetryLocation,
@@ -55,6 +57,7 @@ import {
 	DEOPT_REF_DETACH,
 	MEMO_BAIL,
 	installMemoBail,
+	bagRecord,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	ensureHydrationSlots,
@@ -160,8 +163,18 @@ import {
 } from './branches.js';
 import { hostElementBody, hostStringTagBody, journalRootChildShape } from './deopt.js';
 import { forEachSubtreeChild } from './activity.js';
+import { queuedStyleScope } from './host-props.js';
 import { type ForSlot, removeRange } from './lists.js';
 import {
+	BAG_QUEUED,
+	BAG_SIZE,
+	BINDING_BAG_ARITY,
+	journalObjectOnce,
+	commitQueuedBag,
+	JOURNAL_BAG,
+	JOURNAL_INPUTS,
+	JOURNAL_RENDER,
+	JOURNAL_PROP,
 	slotNext,
 	slotFrontier,
 	usesFrontier,
@@ -2105,6 +2118,182 @@ function refreshContext(root: Block, self: boolean): void {
 	else forEachSubtreeChild(root, visitScope, false);
 }
 
+// A restarted parent has to render over the latest urgent state. Only the
+// local bindings and style writes of completed props-only memo rows can
+// travel to the new transaction. The old transaction always rolls back.
+interface InterruptedRow {
+	body: ComponentBody;
+	before: any;
+	props: any;
+	bag: any;
+	cells: any[] | null;
+	styles: { ops: any[]; cache: any[] } | null;
+}
+
+interface RowStyleRange {
+	first: number;
+	last: number;
+	count: number;
+	snapshot?: any;
+}
+
+let interruptedRows: WeakMap<TransitionActionBatch, WeakMap<Block, InterruptedRow>> | null = null;
+
+export function clearInterruptedRows(batch?: TransitionActionBatch): void {
+	if (batch === undefined) interruptedRows = null;
+	else interruptedRows?.delete(batch);
+}
+
+function plainMemoRow(block: Block): boolean {
+	return (
+		block.parentBlock?.forSlot != null &&
+		block.mounted &&
+		!block.pending &&
+		block.renderStatus === RENDER_VALID &&
+		block.hooks === null &&
+		block.effectSlots === null &&
+		block.rare === null &&
+		block.compilerMemo === null &&
+		block.$$ctxReads === null &&
+		block.signalOwner == null &&
+		block.cleanups === null &&
+		block.refFields === null &&
+		block.children === null &&
+		block._slots === null &&
+		block.slots.length === 1
+	);
+}
+
+export function saveInterruptedRows(tx: RootRenderTransaction): void {
+	const log = tx.log;
+	if (log === null || tx.batches?.length !== 1 || tx.created !== null || tx.hasDeletions) return;
+	// Locate the style operations and the snapshot that protects their
+	// compiler cache. Other operations or snapshots still veto the attempt.
+	let styled: Map<Block, RowStyleRange> | undefined;
+	for (let i = 0; i < tx.ops.length; i += 2) {
+		const op = tx.ops[i];
+		if (op === commitQueuedBag) continue;
+		const scope = queuedStyleScope(op, tx.ops[i + 1]);
+		if (!scope || scope !== scope.block || !scope.block.parentBlock?.forSlot) return;
+		const range = styled?.get(scope.block);
+		if (range) {
+			range.last = i;
+			range.count++;
+		} else (styled ??= new Map()).set(scope.block, { first: i, last: i, count: 1 });
+	}
+	for (let i = 0; i < log.length; i += 4) {
+		const tag = log[i];
+		if (tag === JOURNAL_RENDER || tag === JOURNAL_INPUTS) continue;
+		if (tag === JOURNAL_BAG) {
+			const owner = log[i + 3];
+			const range = styled?.get(owner);
+			if (!range || log[i + 1] !== owner.slots[0] || range.snapshot) return;
+			range.snapshot = log[i + 2];
+			continue;
+		}
+		if (tag !== JOURNAL_PROP) return;
+		// Row props and parent list / compiler memo metadata.
+		const key = log[i + 2];
+		if (key !== 'props' && key !== 'env' && key !== 'cachedDeps' && key !== 'auto') return;
+	}
+	const batch = tx.batches[0];
+	let rows = interruptedRows?.get(batch);
+	for (let i = 0; i < log.length; i += 4) {
+		if (log[i] !== JOURNAL_PROP || log[i + 2] !== 'props') continue;
+		const block = log[i + 1] as Block;
+		if (
+			!plainMemoRow(block) ||
+			(block.body as any).__memo !== true ||
+			(block.body as any).__compare
+		)
+			continue;
+		const before = log[i + 3];
+		const saved = rows?.get(block);
+		if (saved && saved.before === before && saved.props === block.props) continue;
+		const bag = block.slots[0];
+		if (!bag) continue;
+		const range = styled?.get(block);
+		const size = bag.$ & BAG_SIZE;
+		const cells = bag.$ & BAG_QUEUED ? bag.next : null;
+		if (!cells && !range) continue;
+		if (cells && (cells[size] !== block || tx.ops[cells[size + 1] + 1] !== bag)) continue;
+		let styles: InterruptedRow['styles'] = null;
+		if (range) {
+			const arity = bag[BINDING_BAG_ARITY];
+			if (!range.snapshot || arity === undefined || arity < 0) continue;
+			// Keep the bag op in its original position among the style writes.
+			// The contiguous range must contain only this row's operations.
+			const pos = cells ? cells[size + 1] : range.first;
+			const first = Math.min(pos, range.first);
+			const end = Math.max(pos, range.last) + 2;
+			if (end - first !== (range.count + (cells ? 1 : 0)) * 2) continue;
+			const cache: any[] = [];
+			for (let k = 0; k < arity; k++) {
+				// Packed fields a..p. Staging flags, pooled cells and journal
+				// windows always belong to the current transaction.
+				const key = String.fromCharCode(97 + k);
+				const previous = range.snapshot[key];
+				if (!Object.is(previous, bag[key])) cache.push(key, previous, bag[key]);
+			}
+			styles = { ops: tx.ops.slice(first, end), cache };
+		}
+		if (!rows) (interruptedRows ??= new WeakMap()).set(batch, (rows = new WeakMap()));
+		// Rollback makes the array available to an intervening urgent render.
+		rows.set(block, {
+			body: block.body,
+			before,
+			props: block.props,
+			bag,
+			cells: cells && cells.slice(0, size),
+			styles,
+		});
+	}
+}
+
+function replayInterruptedRow(block: Block, props: any): boolean {
+	const tx = ROOT_RENDER_TRANSACTION;
+	if (hydrating || !TRANSITION_JOURNAL || tx?.batches?.length !== 1) return false;
+	const row = interruptedRows!.get(tx.batches[0])?.get(block);
+	if (
+		!row ||
+		block.body !== row.body ||
+		block.props !== row.before ||
+		block.slots[0] !== row.bag ||
+		row.bag.$ > BAG_SIZE ||
+		!plainMemoRow(block) ||
+		!shallowEqualProps(row.props, props)
+	)
+		return false;
+	const { bag, styles } = row;
+	if (styles) {
+		const { cache } = styles;
+		for (let i = 0; i < cache.length; i += 3) {
+			if (!Object.is(bag[cache[i]], cache[i + 1])) return false;
+		}
+	}
+	journalRootProperty(block, 'props', block.props);
+	block.props = row.props;
+	TRANSITION_JOURNAL.push(JOURNAL_RENDER, block, null, null);
+	if (styles) {
+		const { cache, ops } = styles;
+		journalObjectOnce(bag, block);
+		for (let i = 0; i < cache.length; i += 3) bag[cache[i]] = cache[i + 2];
+		for (let i = 0; i < ops.length; i += 2) {
+			if (ops[i] === commitQueuedBag) replayCells(block, row);
+			else tx.ops.push(ops[i], ops[i + 1]);
+		}
+	} else replayCells(block, row);
+	return true;
+}
+
+function replayCells(block: Block, row: InterruptedRow): void {
+	const cells = row.cells!;
+	let next: any[] | null = null;
+	for (let i = 0; i < cells.length; i++) {
+		if (cells[i] !== row.bag) next = bagRecord(block, next, i, cells[i], row.bag);
+	}
+}
+
 // React.memo's bail, shared by BOTH same-component update paths (componentSlot for
 // compiled component positions, childSlot for value-position children — provider
 // children, `.ts` binding trees). Skip the body when new props compare equal to the
@@ -2127,7 +2316,11 @@ export function tryMemoBail(block: Block, comp: any, props: any): boolean {
 			? (compare as (prev: any, next: any, scope: Scope) => boolean)(block.props, props, block)
 			: compare(block.props, props)
 		: shallowEqualProps(block.props, props);
-	if (!equal) return false;
+	if (!equal) {
+		if (TRANSITION_ROOT_DRIVER && interruptedRows && !compare)
+			return replayInterruptedRow(block, props);
+		return false;
+	}
 	if (CONTEXT_DEPENDENCIES) {
 		if (!CONTEXT_DEPENDENCIES.clean(block)) return false;
 		CONTEXT_DEPENDENCIES.restamp(block);

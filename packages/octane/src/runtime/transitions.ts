@@ -5,6 +5,7 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 import { isSuspenseException } from './use.js';
+import { saveInterruptedRows, clearInterruptedRows } from './component-slots.js';
 import { isStoreOwner } from '../store.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
@@ -35,6 +36,7 @@ import {
 	TRANSITION_FALL_RENDER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	NATIVE_READ_DRIVER,
+	MEMO_BAIL,
 	EFFECT_EVENT_INVOCATION_DEPTH,
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
@@ -523,6 +525,7 @@ export let CONSUMED_TRANSITION_BLOCKS: Map<Block, number> | null = null;
 /** Render a ready batch's blocks at transition priority. */
 export function clearFlushedTransitions(): void {
 	SLICE_STARTS = null;
+	if (MEMO_BAIL) clearInterruptedRows();
 	FLUSHED_TRANSITION_BATCHES.length = 0;
 	CONSUMED_TRANSITION_BLOCKS = null;
 }
@@ -533,6 +536,7 @@ export function scheduleTransitionBatch(
 	owner?: RootRenderOwner,
 ): void {
 	if (batch.blocks.length === 0) return;
+	if (MEMO_BAIL && fresh) clearInterruptedRows(batch);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
 		// A queued update that settles on the committed value is not a cause.
 		const profile = batch.profile;
@@ -1521,11 +1525,7 @@ function isSafeArmedBlock(
 	);
 }
 
-function canBypassPausedEntry(
-	paused: PausedTransition,
-	block: Block,
-	visibilityOwner: ScheduledVisibilityOwner | null,
-): boolean {
+function canReusePausedWork(paused: PausedTransition): boolean {
 	const tx = paused.transaction;
 	if (
 		!paused.singleOrigin ||
@@ -1546,6 +1546,15 @@ function canBypassPausedEntry(
 			(NATIVE_READ_DRIVER && hasNativeReadCapture(NATIVE_READ_DRIVER, capture)))
 	)
 		return false;
+	return true;
+}
+
+function canBypassPausedEntry(
+	paused: PausedTransition,
+	block: Block,
+	visibilityOwner: ScheduledVisibilityOwner | null,
+): boolean {
+	if (!canReusePausedWork(paused)) return false;
 	const urgentRoot =
 		visibilityOwner === null
 			? block
@@ -2173,6 +2182,15 @@ function abortPausedEntry(
 	const owner = paused.owner;
 	const tx = paused.transaction;
 	const returnedFalls = releasePausedArmedFalls(owner, intoActiveDrain);
+	if (
+		MEMO_BAIL &&
+		requeue &&
+		!intoActiveDrain &&
+		SLICE_STARTS?.has(paused.origin) &&
+		!paused.contextMutated &&
+		canReusePausedWork(paused)
+	)
+		saveInterruptedRows(tx);
 	restoreTransitionMemos(tx, requeue);
 	rollbackPausedTx(owner, tx, true);
 	discardSliceTasks(paused.work, 0, false);
