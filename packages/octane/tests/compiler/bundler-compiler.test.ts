@@ -1839,6 +1839,75 @@ export function useChoice(first: boolean) {
 			});
 		});
 
+		const UPDATER = 'OCTANE_STRONG_IMPURE_UPDATER';
+		it.each<[string, string, string | null, (string | null)?]>([
+			['an updater', 'useEffect(() => { set(() => window.innerWidth); });', UPDATER],
+			[
+				'an updater in a layout effect',
+				'useLayoutEffect(() => { set(() => window.innerWidth); });',
+				UPDATER,
+			],
+			[
+				'an updater in a timer',
+				'useEffect(() => { const id = setInterval(() => set(() => Date.now()), 9); return () => clearInterval(id); });',
+				UPDATER,
+			],
+			[
+				'an updater in a callback it subscribes',
+				"const go = () => set(() => Date.now()); useEffect(() => { window.addEventListener('x', go); return () => window.removeEventListener('x', go); });",
+				UPDATER,
+			],
+			['an updater in a hook it calls', 'useTick(set);', UPDATER],
+			[
+				'an updater a helper gives a state tuple',
+				'const pair = useState(0); String(pair[0]); useEffect(() => { roll(pair); });',
+				UPDATER,
+			],
+			[
+				'a pure updater',
+				"const go = () => set((n) => n + 1); useEffect(() => { window.addEventListener('x', go); return () => window.removeEventListener('x', go); });",
+				null,
+			],
+			['a clock', 'useEffect(() => { console.log(Date.now()); });', null],
+			// The effect's own mistakes are for its module's check to report.
+			['a state update', 'useEffect(() => { set(1); });', EFFECT_UPDATE, null],
+			[
+				'a listener with no cleanup',
+				"useEffect(() => { window.addEventListener('x', () => {}); });",
+				'OCTANE_STRONG_EFFECT_RESOURCE_LEAK',
+				null,
+			],
+		])('checks %s in the effect of an imported hook', (_name, effect, code, across = code) => {
+			const helpers = `import { useEffect } from 'octane';
+export const roll = (pair: any) => { pair[1](() => Math.random()); };
+export function useTick(set: any) { useEffect(() => { set(() => Date.now()); }); }
+`;
+			const hook = `import { useEffect, useLayoutEffect, useState } from 'octane';
+export function useValue() { const [value, set] = useState(0); const own = set; own; ${effect} return value; }
+`;
+			const body = view('const value = useValue();');
+			const local = (source: string) => source.replaceAll('export ', '');
+			project(
+				{
+					'src/helpers.ts': helpers,
+					'src/hook.ts': `import { roll, useTick } from './helpers';\n${hook}`,
+				},
+				(root) => {
+					const same = failure(
+						root,
+						`${local(hook)}${local(helpers).replace(/^import.*\n/, '')}${body}`,
+					);
+					const imported = failure(root, `import { useValue } from './hook';\n${body}`);
+					expect(same?.code ?? null).toBe(code);
+					expect(imported?.code ?? null).toBe(across);
+					if (across !== null)
+						expect(imported?.message).toMatch(
+							/`useValue\(\)` from ".\/hook" reaches `.+` at src\//,
+						);
+				},
+			);
+		});
+
 		const LEAK = 'OCTANE_STRONG_EFFECT_RESOURCE_LEAK';
 		const SNAPSHOT = 'OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION';
 		const HELPERS = `import { useCallback, useEffect, useMemo, useRef, flushSync } from 'octane';
@@ -2360,7 +2429,7 @@ export const load = async (fn: Fn) => { await fetch('/x'); fn(); };
 				},
 				(root) => {
 					const source = `import { useNow } from './time';\n${view('const value = useNow();')}`;
-					expect(failure(root, source)?.code).toBe(IMPURE);
+					expect(failure(root, source)?.code).toBe(UPDATER);
 				},
 			);
 		});
