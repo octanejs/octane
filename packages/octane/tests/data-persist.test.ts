@@ -810,6 +810,33 @@ describe('octane/data persistent cache', () => {
 		await store.dispose();
 	});
 
+	it('retries a cancelled live read after a fresh concurrent restore', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const before = createDataStore({ transport: server(books()).transport, persist });
+		await before.prefetch(count, undefined);
+		await before.dispose();
+
+		const live = Promise.withResolvers<DataReply>();
+		const transport = vi.fn<Transport>(() => live.promise);
+		const store = createDataStore({ transport, persist });
+		const handle = store.read({ ...count, restore: 'concurrent', fresh: Infinity, cancel: true });
+		const stop = handle.subscribe(() => {});
+		await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(3));
+		stop();
+		expect(transport.mock.calls[0]![1].aborted).toBe(true);
+
+		const resume = handle.subscribe(() => {});
+		expect(handle.getSnapshot()).toMatchObject({ value: 3, refreshing: true });
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+		live.resolve({ ok: true, value: 4 });
+		await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(4));
+		resume();
+		const again = handle.subscribe(() => {});
+		expect(handle.getSnapshot()).toMatchObject({ value: 4, refreshing: false, stale: false });
+		again();
+		await store.dispose();
+	});
+
 	it('retries a cancelled concurrent restore when a later observer subscribes', async () => {
 		const storage = memoryStorage();
 		const before = createDataStore({

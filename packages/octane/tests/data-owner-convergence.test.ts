@@ -33,6 +33,7 @@ async function setup(
 	itemOutput = output,
 	expire = Infinity,
 	lastEvent = output,
+	replacement?: number,
 ) {
 	const item = read({
 		name: 'item',
@@ -47,7 +48,8 @@ async function setup(
 		name: 'changes',
 		event: output,
 		covers: ['item'],
-		changes: () => ({ invalidates: ['item'] }),
+		changes: () =>
+			replacement === undefined ? { invalidates: ['item'] } : { read: item, value: replacement },
 	});
 	const contracts = [item, changes, update, marker, list];
 	const change = Promise.withResolvers<number | void>();
@@ -1071,6 +1073,85 @@ it.each(['feed event', 'confirmed write'])(
 		}
 	},
 );
+
+it('shares the replacement for a refresh already running when a write commits', async () => {
+	const env = await setup();
+	const start = Date.now();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+	try {
+		const fresh = env.reads[1]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+		const resume = env.holdDelivery();
+		await env.stores[0]!.write(update, 1);
+		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+		now.mockReturnValue(start + 15);
+		resume();
+		await env.reloading();
+		// The second tab was already refreshing. Wait for its request after the outcome.
+		await env.stores[1]!.read(marker).refresh();
+		expect(env.requests).toHaveLength(3);
+
+		// A later refresh can finish before the shared request it supersedes.
+		const later = env.reads[0]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(4));
+		await env.answer(3);
+		await later;
+		await env.stores[1]!.read(marker).refresh();
+		env.requests[2]!.resolve({ ok: true, value: 2 });
+		await fresh;
+		await env.converged(3);
+	} finally {
+		now.mockRestore();
+		await env.dispose();
+	}
+});
+
+it('does not replace a refresh with a shared request from before a feed update', async () => {
+	const event = holdValidation(1);
+	const env = await setup(2, 60_000, { ...output }, Infinity, event.itemOutput, 2);
+	try {
+		env.stopFirstFeed();
+		const fresh = env.reads[1]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+		const resume = env.holdDelivery();
+		await env.stores[0]!.write(update, 1);
+		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+		env.change.resolve();
+		await env.stores[0]!.read(marker).refresh();
+		resume();
+		await vi.waitFor(() => expect(event.validating).toHaveBeenCalledOnce());
+		await vi.waitFor(() => expect(env.requests).toHaveLength(4));
+		event.release.resolve();
+		env.requests[2]!.resolve({ ok: true, value: 1 });
+		env.requests[3]!.resolve({ ok: true, value: 2 });
+		await fresh;
+		await env.converged(2);
+	} finally {
+		event.release.resolve();
+		await env.dispose();
+	}
+});
+
+it('does not hide a failed refresh with a peer value from before the call', async () => {
+	const env = await setup();
+	try {
+		const values = env.holdPeerValues();
+		const deliver = await env.delaySecond('confirmed write');
+		await env.answer(1);
+		const fresh = env.reads[1]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+		deliver();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(4));
+		values();
+		env.requests[3]!.reject(new Error('offline'));
+		await fresh;
+		await env.stores[1]!.read(marker).refresh();
+		expect(env.snapshots()[1]).toMatchObject({ value: 0, stale: true });
+		expect(env.snapshots()[1]!.error).toBeTruthy();
+	} finally {
+		await env.dispose();
+	}
+});
 
 it('does not replace a refresh with a peer reload started before the call', async () => {
 	const env = await setup();

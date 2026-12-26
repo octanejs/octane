@@ -161,6 +161,8 @@ type ToOwner =
 			readonly invalidated?: number | undefined;
 			/** A strict lower bound on start time, if a reload can join another request. */
 			readonly after?: number | undefined;
+			/** A refresh replacement must also follow any intervening feed frame. */
+			readonly refreshAfter?: number | undefined;
 			/** A write's receipt, which every tab asking for it shares. */
 			readonly receipt: boolean;
 			/** This tab saves the read's value, so the owner keeps its reply to save for it. */
@@ -917,6 +919,7 @@ export function createDataOwner(options: {
 	 * tab can compare it with its own clock.
 	 */
 	let lastStart = 0;
+	let beforeFrame = 0;
 	const tick = () => (lastStart = Math.max(lastStart + 2 ** -10, hostDateNow()));
 	/** The newest read started for each wire key: only its value is told to the others. */
 	const newest = new Map<string, Promise<DataReply>>();
@@ -1660,14 +1663,15 @@ export function createDataOwner(options: {
 		return asking.after !== undefined && !asking.sole;
 	}
 
-	function sharedRead(
-		key: string,
-		{ receipt, fresh, after, invalidated }: Extract<ToOwner, { t: 'request' }>,
-	) {
+	function sharedRead(key: string, message: Extract<ToOwner, { t: 'request' }>) {
+		const { receipt, fresh, refreshAfter, after = refreshAfter, invalidated } = message;
 		if (receipt) return receipts.get(key);
 		const pending = reading.get(key);
 		if (after !== undefined && pending) {
 			const asking = asked.get(pending)!;
+			// The joining tab dates the refresh by its new request ID. An event
+			// between the two requests would look older than the value it followed.
+			if (refreshAfter !== undefined && asking.at <= beforeFrame) return;
 			return asking.after === after && asking.at > after ? pending : undefined;
 		}
 		if (invalidated !== undefined && pending && asked.get(pending)!.at > invalidated)
@@ -1762,11 +1766,12 @@ export function createDataOwner(options: {
 		const sharing = process.env.NODE_ENV !== 'production' && !!shared;
 		if (!shared) {
 			const at = tick();
+			const after = message.after ?? message.refreshAfter;
 			const asking: Asking = {
 				cacheKey,
 				at,
-				after: message.after,
-				sole: message.after === undefined ? null : from,
+				after,
+				sole: after === undefined ? null : from,
 				cancelled: undefined,
 				waiting: [],
 				keep: false,
@@ -2047,6 +2052,7 @@ export function createDataOwner(options: {
 			let error: unknown;
 			try {
 				const arrival = frameArrival(current.abort.signal, () => {
+					beforeFrame = lastStart;
 					reloads.readers++;
 					return { receivedAt: frameTime(), ordinal: ++frameOrdinal, before: reloads };
 				});
@@ -2646,7 +2652,6 @@ export function createReplica(
 			if (signal.aborted) return reject(signal.reason);
 			const id = ++next;
 			const refresh = refreshes.get(signal);
-			if (refresh) refresh.order.id = id;
 			replies.set(id, { request, fresh, signal, preview, resolve, reject });
 			let announcing = false;
 			signal.addEventListener(
@@ -2680,7 +2685,8 @@ export function createReplica(
 					invalidated: invalidated === Infinity ? undefined : invalidated,
 					receipt,
 					keep: saves,
-					after: after === Infinity ? undefined : after,
+					after: refresh || after === Infinity ? undefined : after,
+					refreshAfter: refresh && after !== Infinity ? after : undefined,
 				} satisfies ToOwner;
 				if (request.kind === 'write') message.writer = writer ??= crypto.randomUUID();
 				if (process.env.NODE_ENV !== 'production') {
@@ -2711,6 +2717,7 @@ export function createReplica(
 					}
 				}
 				send(message);
+				if (refresh) refresh.order.id = id;
 			} catch (error) {
 				// A throw proves this write was never sent, even if reconnect took it.
 				if (replies.delete(id) || (opening && request.kind === 'write')) {
