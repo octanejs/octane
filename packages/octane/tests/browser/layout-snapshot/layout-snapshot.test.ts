@@ -7,23 +7,34 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launchBrowser } from '../../../../../test-utils/playwright-browser.js';
 import { compile } from '../../../src/compiler/index.js';
 import type * as Runtime from '../../../src/index.js';
+import type { ClientArea } from '../../_fixtures/client-size.tsrx';
 import type { Scroller } from '../../_fixtures/horizontal-overflow.tsrx';
 import type { Rail } from '../../_fixtures/horizontal-scroll-edges.tsrx';
+import type { Sample as FirstPost } from '../../_fixtures/first-intersection-post.tsrx';
 import type { ViewportSample } from '../../_fixtures/intersection-ratio.tsrx';
 import type { Deferred, EffectResize } from './effect-resize.tsrx';
-import type { Measured, MeasuredSibling, Observed, SnapshotResize } from './measurement.tsrx';
+import type {
+	Measured,
+	MeasuredSibling,
+	Observed,
+	Mailbox,
+	SnapshotResize,
+} from './measurement.tsrx';
 
 declare global {
 	interface Window {
 		OctaneLayoutSnapshot: Pick<typeof Runtime, 'createRoot' | 'createElement' | 'flushSync'> & {
 			Measured: typeof Measured;
 			Observed: typeof Observed;
+			ClientArea: typeof ClientArea;
 			Scroller: typeof Scroller;
 			Rail: typeof Rail;
+			FirstPost: typeof FirstPost;
 			ViewportSample: typeof ViewportSample;
 			Deferred: typeof Deferred;
 			EffectResize: typeof EffectResize;
 			MeasuredSibling: typeof MeasuredSibling;
+			Mailbox: typeof Mailbox;
 			SnapshotResize: typeof SnapshotResize;
 		};
 	}
@@ -43,9 +54,11 @@ async function bundle(mode: Mode): Promise<string> {
 		stdin: {
 			contents: `
 				export { createRoot, createElement, flushSync } from 'octane';
-				export { Measured, MeasuredSibling, Observed, SnapshotResize } from ${JSON.stringify(fixture)};
+				export { Measured, MeasuredSibling, Observed, Mailbox, SnapshotResize } from ${JSON.stringify(fixture)};
+				export { ClientArea } from './tests/_fixtures/client-size.tsrx';
 				export { Scroller } from './tests/_fixtures/horizontal-overflow.tsrx';
 				export { Rail } from './tests/_fixtures/horizontal-scroll-edges.tsrx';
+				export { Sample as FirstPost } from './tests/_fixtures/first-intersection-post.tsrx';
 				export { ViewportSample } from './tests/_fixtures/intersection-ratio.tsrx';
 				export { Deferred, EffectResize } from ${JSON.stringify(effectResize)};
 			`,
@@ -77,7 +90,7 @@ async function bundle(mode: Mode): Promise<string> {
 						if (compiled.diagnostics.length > 0) {
 							throw new Error(JSON.stringify(compiled.diagnostics, null, 2));
 						}
-						return { contents: compiled.code, loader: 'ts', resolveDir: packageRoot };
+						return { contents: compiled.code, loader: 'ts' };
 					});
 				},
 			},
@@ -95,13 +108,17 @@ afterAll(async () => {
 	await browser?.close();
 });
 
-async function openPage(mode: Mode): Promise<{ page: Page; errors: string[] }> {
+async function openPage(mode: Mode, origin?: string): Promise<{ page: Page; errors: string[] }> {
 	const page = await browser.newPage();
 	const errors: string[] = [];
 	page.on('pageerror', (error) => errors.push(`${error.name}: ${error.message}`));
 	page.on('console', (message) => {
 		if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text());
 	});
+	if (origin) {
+		await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+		await page.goto(origin);
+	}
 	await page.setContent(`<!doctype html><style>
 		[data-width="140"] { width: 140px; height: 10px; }
 		[data-width="260"] { width: 260px; height: 10px; }
@@ -181,6 +198,43 @@ function runSiblingScenario(page: Page, write: LayoutWrite): Promise<Observation
 
 describe.sequential('layout snapshots in Chromium at the next rendering opportunity', () => {
 	for (const mode of ['production', 'development'] as const) {
+		it(`reads physical client dimensions on commits and content-box resizes in Strong ${mode}`, async () => {
+			const { page, errors } = await openPage(mode);
+			try {
+				await page.addStyleTag({
+					content: `section > div {
+						width: 100.25px; height: 40.75px; border: 4px solid;
+						transform: scale(2); writing-mode: vertical-rl;
+					}`,
+				});
+				const commits = await page.evaluate(() => {
+					const { createRoot, flushSync, ClientArea } = window.OctaneLayoutSnapshot;
+					const app = createRoot(document.getElementById('root')!);
+					return [10, 12].map((padding) => {
+						flushSync(() => app.render(ClientArea, { padding }));
+						return document.querySelector('output')!.textContent;
+					});
+				});
+				expect(commits).toEqual(['120:61', '124:65']);
+				const target = page.locator('section > div');
+				const reading = () => page.locator('output').textContent();
+				await target.evaluate((el: HTMLElement) => {
+					el.style.writingMode = 'horizontal-tb';
+					el.style.width = '150px';
+				});
+				await expect.poll(reading).toBe('174:65');
+				const withGutter = await target.evaluate((el: HTMLElement) => {
+					el.style.overflowY = 'scroll';
+					el.style.scrollbarGutter = 'stable';
+					return `${el.clientWidth}:${el.clientHeight}`;
+				});
+				await expect.poll(reading).toBe(withGutter);
+				expect(errors).toEqual([]);
+			} finally {
+				await page.close();
+			}
+		});
+
 		it(`updates edges on commit, scroll and content growth in Strong ${mode}`, async () => {
 			const { page, errors } = await openPage(mode);
 			try {
@@ -299,6 +353,74 @@ describe.sequential('layout snapshots in Chromium at the next rendering opportun
 					}, top);
 					await expect.poll(sample).toBe(expected);
 				}
+				expect(errors).toEqual([]);
+			} finally {
+				await page.close();
+			}
+		});
+
+		it(`starts a POST from one initially visible host in Strong ${mode}`, async () => {
+			const origin = 'https://octane.test';
+			const { page, errors } = await openPage(mode, origin);
+			try {
+				const [post] = await Promise.all([
+					page.waitForRequest(origin + '/output', { timeout: 5000 }),
+					page.evaluate(() => {
+						const { createRoot, FirstPost } = window.OctaneLayoutSnapshot;
+						createRoot(document.getElementById('root')!).render(FirstPost, {});
+						document.querySelector('article')!.style.height = '100px';
+					}),
+				]);
+				expect(post.method()).toBe('POST');
+				expect(post.postData()).toBe('text');
+				expect(errors).toEqual([]);
+			} finally {
+				await page.close();
+			}
+		});
+
+		it(`reports alternating layout snapshots inside flushSync in ${mode}`, async () => {
+			const { page, errors } = await openPage(mode);
+			try {
+				const result = await page.evaluate(async () => {
+					const { createRoot, flushSync, Mailbox } = window.OctaneLayoutSnapshot;
+					const container = document.getElementById('root')!;
+					const failures: string[] = [];
+					let emptyOnError = false;
+					window.addEventListener('error', (event) => {
+						failures.push(String(event.error));
+						emptyOnError = !container.hasChildNodes();
+						event.preventDefault();
+					});
+					const root = createRoot(container);
+					flushSync(() => root.render(Mailbox, { reserve: false }));
+					const synchronous = failures.length;
+					root.unmount();
+
+					const callbacks: string[] = [];
+					const handled = createRoot(container, {
+						onUncaughtError: (error) => callbacks.push(String(error)),
+					});
+					flushSync(() => handled.render(Mailbox, { reserve: false }));
+					handled.unmount();
+
+					const stable = createRoot(container);
+					flushSync(() => stable.render(Mailbox, { reserve: true }));
+					const height = container.firstElementChild?.firstElementChild?.clientHeight;
+					stable.unmount();
+					await new Promise((resolve) => setTimeout(resolve, 0));
+					return { failures, synchronous, emptyOnError, callbacks, height };
+				});
+				expect(result.synchronous).toBe(1);
+				expect(result.failures).toHaveLength(1);
+				expect(result.emptyOnError).toBe(true);
+				expect(result.callbacks).toEqual(result.failures);
+				expect(result.failures[0]).toMatch(
+					mode === 'development'
+						? /useLayoutSnapshot in ScrollPane.*did not converge/
+						: /Minified Octane error #1/,
+				);
+				expect(result.height).toBe(160);
 				expect(errors).toEqual([]);
 			} finally {
 				await page.close();

@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * A book list served from a SQLite database, a page at a time, two ways:
  *

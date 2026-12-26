@@ -37,3 +37,12 @@ test('unpaired sample sets are rejected', () => {
 	assert.throws(() => pairedRatio([1, 2, 3], [1, 2]), /equal sample counts/);
 	assert.throws(() => pairedRatio([1], [1]), /at least 2/);
 });
+
+test('paired comparisons reject non-finite samples rather than shifting the rounds', () => {
+	assert.throws(() => pairedRatio([1, NaN, 3], [1, 2, Infinity]), /finite samples/);
+	assert.throws(() => pairedRatio([1, NaN, 3], [1, NaN, 3]), /finite samples/);
+});
+
+test('unequal sample counts are rejected even when non-finite values would equalize them', () => {
+	assert.throws(() => pairedRatio([1, 2, NaN], [1, 2]), /equal sample counts/);
+});

@@ -44,6 +44,83 @@ function SlowRow(props: SlowRowProps) @{
 	<li data-id={String(props.id)}>{`${props.label}:${props.id}`}</li>
 }
 
+const MemoSlowRow = memo(SlowRow);
+const baseStyle = { color: 'blue' };
+
+function StyledRow(props: SlowRowProps) @{
+	// An overlapping declaration in the spread requires a whole-style write.
+	const style =
+		props.id === 8 && props.label === 'new'
+			? { ...baseStyle, marginTop: 1, paddingTop: 7 }
+			: baseStyle;
+	burn(props.workMs);
+	props.onRender?.(props.id, props.label);
+	<li
+		style={{ ...style, marginTop: props.label === 'new' ? 8 : 2 }}
+	>{`${props.label}:${props.id}`}</li>
+}
+const MemoStyledRow = memo(StyledRow);
+
+// Even rows stage only styles. Odd rows queue a binding between the two styles.
+function NestedStyledRow(props: SlowRowProps) @{
+	burn(props.workMs);
+	props.onRender?.(props.id, props.label);
+	const margin = props.label === 'new' ? 8 : 2;
+	<li style={{ ...baseStyle, marginTop: margin }} title={props.id % 2 ? props.label : ''}>
+		<div style={{ ...baseStyle, marginTop: margin }}>fixed</div>
+	</li>
+}
+const MemoNestedStyledRow = memo(NestedStyledRow);
+
+function StatefulRow(props: SlowRowProps) @{
+	const [suffix, setSuffix] = useState('');
+	burn(props.workMs);
+	props.onRender?.(props.id, props.label);
+	<li onClick={() => setSuffix('x')}>{`${props.label}${suffix}:${props.id}`}</li>
+}
+const MemoStatefulRow = memo(StatefulRow);
+
+export function SharedOwnerApp(props: {
+	start: (setPage: (page: string) => void) => void;
+	onRender: SlowRowProps['onRender'];
+	changesFirst?: boolean;
+	mode?: string;
+}) @{
+	const DefaultRow =
+		props.mode === 'nested styles'
+			? MemoNestedStyledRow
+			: props.mode === 'style'
+				? MemoStyledRow
+				: props.mode === 'state'
+					? MemoStatefulRow
+					: MemoSlowRow;
+	const [draft, setDraft] = useState('');
+	const [page, setPage] = useState('old');
+	const [pending, start] = useTransition();
+	props.start((value) => start(() => setPage(value)));
+
+	<section>
+		<input
+			value={draft}
+			onInput={(event: Event) => setDraft((event.currentTarget as HTMLInputElement).value)}
+		/>
+		<span>{draft as string}</span>
+		<b>{pending ? 'pending' : page}</b>
+		<ul>
+			@for (const id of Array.from({ length: 18 }, (_, i) => i); key id) {
+				const Row =
+					props.mode === 'mixed styles' && (id === 1 || id === 8) ? MemoStyledRow : DefaultRow;
+				<Row
+					id={id}
+					label={props.changesFirst && id === 0 ? page + draft : page}
+					workMs={2}
+					onRender={props.onRender}
+				/>
+			}
+		</ul>
+	</section>
+}
+
 interface SlowForListProps {
 	items: Array<{ id: number; label: string }>;
 	workMs: number;
@@ -1552,11 +1629,16 @@ export interface IntraForControls {
 
 const IntraForMemoRow = memo(function IntraForMemoRow(props: {
 	id: number;
+	label?: string | undefined;
 	exposeSet?: ((fn: (v: string) => void) => void) | undefined;
 }) @{
 	const [urgent, setUrgent] = useState('m0');
 	if (props.exposeSet !== undefined) props.exposeSet(setUrgent);
-	<li data-memo-id={String(props.id)} id={props.id === 0 ? 'intra-memo-urgent' : undefined}>
+	<li
+		data-label={props.label}
+		data-memo-id={String(props.id)}
+		id={props.id === 0 ? 'intra-memo-urgent' : undefined}
+	>
 		{props.id === 0 ? (urgent as string) : `m:${props.id}`}
 	</li>
 });
@@ -1577,6 +1659,7 @@ export function IntraForMixedListApp(props: {
 	updateCount: number;
 	workMs: number;
 	memoAfter?: boolean | undefined;
+	changeTail?: 'props' | 'move' | 'replace' | undefined;
 	expose: (controls: IntraForControls) => void;
 	onRowRender?: ((id: number, label: string) => void) | undefined;
 }) @{
@@ -1596,6 +1679,10 @@ export function IntraForMixedListApp(props: {
 		id,
 		updating: true,
 	}));
+	if (state.label !== 'init') {
+		if (props.changeTail === 'move') memoItems.reverse();
+		if (props.changeTail === 'replace') memoItems[0]!.key = 'replacement';
+	}
 	const items = state.reorder
 		? [memoItems[0]!, updateItems[0]!, ...memoItems.slice(1), ...updateItems.slice(1)]
 		: props.memoAfter
@@ -1618,7 +1705,11 @@ export function IntraForMixedListApp(props: {
 						onRowRender={props.onRowRender}
 					/>
 				} @else {
-					<IntraForMemoRow id={item.id} exposeSet={item.id === 0 ? stableExpose : undefined} />
+					<IntraForMemoRow
+						label={props.changeTail === 'props' ? state.label : 'init'}
+						id={item.id}
+						exposeSet={item.id === 0 ? stableExpose : undefined}
+					/>
 				}
 			}
 		</ul>
@@ -1712,6 +1803,7 @@ export function KeyedPrefixEdgeApp(props: {
 
 export function IntraForTryBoundaryApp(props: {
 	updateCount: number;
+	memoAfter: boolean;
 	workMs: number;
 	expose: (controls: IntraForControls) => void;
 	onRowRender?: ((id: number, label: string) => void) | undefined;
@@ -1730,6 +1822,7 @@ export function IntraForTryBoundaryApp(props: {
 			updating: true,
 		})),
 	];
+	if (props.memoAfter) items.push(items.shift()!);
 	props.expose({
 		startLabel: (next: string) => start(() => setLabel(next)),
 		setUrgent: (v: string) => urgentRef.current?.(v),

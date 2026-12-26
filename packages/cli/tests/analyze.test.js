@@ -961,6 +961,132 @@ describe('octane analyze Strong migration', () => {
 		expect(reported('src/Aliased.tsrx')).toEqual(reported('src/Direct.tsrx'));
 	});
 
+	it('checks imported render calls under compiler.strongImports', async () => {
+		/** @param {string} compiler */
+		const files = (compiler) => ({
+			'octane.config.ts': `export default { compiler: { ${compiler} } };\n`,
+			'src/clock.ts': 'export const now = () => Date.now();\n',
+			'src/App.tsrx':
+				'"use strong";\n' +
+				"import { now } from './clock';\n" +
+				'export function App() @{\n\t<p>{String(now()) as string}</p>\n}\n',
+		});
+		const reported = async (/** @type {string} */ compiler) =>
+			(await run(app(files(compiler)).root))
+				.json()
+				.findings.map((/** @type {{ code: string, file: string, line: number }} */ finding) => [
+					finding.code,
+					finding.file,
+					finding.line,
+				]);
+		const expected = [['OCTANE_STRONG_RENDER_IMPURE_CALL', 'src/App.tsrx', 4]];
+		expect(await reported('strong: true, strongImports: true')).toEqual(expected);
+		expect(await reported('strongImports: true')).toEqual(expected);
+		expect(await reported('strong: true')).toEqual([]);
+	});
+
+	it('lists the calls that reach one line of another module under that line', async () => {
+		/** @param {string} imports @param {string} value */
+		const view = (imports, value) =>
+			`${imports}\nexport function App() @{\n\t<p>{String(${value}) as string}</p>\n}\n`;
+		const { root } = app({
+			'octane.config.ts': 'export default { compiler: { strong: true, strongImports: true } };\n',
+			'src/clock.ts':
+				'export const now = () => Date.now();\nexport const roll = () => Math.random();\n',
+			'src/format.ts': "import { now } from './clock';\nexport const ago = () => now();\n",
+			'src/A.tsrx': view("import { now } from './clock';", 'now() + now()'),
+			'src/B.tsrx': view("import { ago } from './format';", 'ago()'),
+			'src/Own.tsrx': view('', 'Date.now()'),
+			'src/Roll.tsrx': view("import { roll } from './clock';", 'roll()'),
+			// A key gets its own advice, so it is not the same thing to fix.
+			'src/Key.tsrx':
+				"import { now } from './clock';\nexport function App({ rows }) @{\n\t<ul>@for (const row of rows; key now()) {\n\t\t<li>{row.name as string}</li>\n\t}</ul>\n}\n",
+		});
+
+		const { stdout, stderr, exitCode } = await runCli(['analyze', '--cwd', root]);
+		const text = (stdout + stderr).replace(/\x1b\[[0-9;]*m/g, '');
+		expect(exitCode).toBe(3);
+		const shared = text.indexOf('src/clock.ts:1  `Date.now`, reached by 3 calls in 2 files');
+		expect(shared).toBeGreaterThan(-1);
+		const group = text.slice(shared, text.indexOf('\n\n', shared));
+		expect(group.match(/OCTANE_STRONG_RENDER_IMPURE_CALL/g)).toHaveLength(1);
+		expect(group).not.toContain('reaches');
+		expect(group).toMatch(/src\/A\.tsrx  3:13, 3:21\n\s+src\/B\.tsrx  3:13$/);
+
+		// Everything else keeps its place under its own file.
+		const files = text.slice(shared + group.length);
+		expect(files).not.toMatch(/src\/[AB]\.tsrx/);
+		expect(files).toMatch(/src\/Own\.tsrx\n/);
+		expect(files).toMatch(/src\/Roll\.tsrx\n.*`roll\(\)` from "\.\/clock" reaches `Math\.random`/);
+		expect(files).toMatch(/src\/Key\.tsrx\n.*`now\(\)` from "\.\/clock" reaches `Date\.now`/);
+		expect(text).toContain('6 errors across 5 file(s)');
+
+		// Each call stays a finding of its own for tools.
+		const { findings, summary } = (await run(root)).json();
+		expect(summary.errors).toBe(6);
+		const causes = findings.map((/** @type {{ file: string, cause?: object }} */ finding) => [
+			finding.file,
+			finding.cause ?? null,
+		]);
+		const clock = { source: 'Date.now', location: 'src/clock.ts:1' };
+		expect(causes).toEqual([
+			['src/A.tsrx', expect.objectContaining(clock)],
+			['src/A.tsrx', expect.objectContaining(clock)],
+			['src/B.tsrx', expect.objectContaining(clock)],
+			['src/Key.tsrx', expect.objectContaining(clock)],
+			['src/Own.tsrx', null],
+			['src/Roll.tsrx', expect.objectContaining({ location: 'src/clock.ts:2' })],
+		]);
+	});
+
+	it('follows tsconfig paths under compiler.strongImports', async () => {
+		/** @param {string} request */
+		const calls = (request) =>
+			`"use strong";\nimport { now } from '${request}';\n` +
+			'export function App() @{\n\t<p>{String(now()) as string}</p>\n}\n';
+		const { root } = app({
+			'octane.config.ts': 'export default { compiler: { strongImports: true } };\n',
+			'tsconfig.json': { extends: './config/base.json' },
+			'config/base.json': {
+				compilerOptions: {
+					paths: {
+						'@/*': ['../src/*'],
+						'@/pure/*': ['../pure/*'],
+						'@/off/*': [],
+						clock: ['../src/clock.ts'],
+						'~/*': [],
+					},
+				},
+			},
+			'src/clock.ts': 'export const now = () => Date.now();\n',
+			'src/relay.ts': "export { now } from '@/clock';\n",
+			'pure/clock.ts': 'export const now = () => 1;\n',
+			'src/hooks.ts': "export { useEffect as useRun } from 'octane';\n",
+			'src/Deep.tsrx': calls('@/relay'),
+			'src/Exact.tsrx': calls('clock'),
+			'src/Longest.tsrx': calls('@/pure/clock'),
+			'src/Unmatched.tsrx': calls('~/clock'),
+			// TypeScript keeps the best match even when it lists no target.
+			'src/off/clock.ts': 'export const now = () => Date.now();\n',
+			'src/Empty.tsrx': calls('@/off/clock'),
+			'src/Hook.tsrx':
+				"\"use strong\";\nimport { useState } from 'octane';\nimport { useRun } from '@/hooks';\n" +
+				'export function App() @{\n\tconst [n, set] = useState(0);\n\tuseRun(() => set(1));\n\t<p>{String(n)}</p>\n}\n',
+		});
+		expect(
+			(await run(root))
+				.json()
+				.findings.map((/** @type {{ code: string, file: string }} */ { code, file }) => [
+					file,
+					code,
+				]),
+		).toEqual([
+			['src/Deep.tsrx', 'OCTANE_STRONG_RENDER_IMPURE_CALL'],
+			['src/Exact.tsrx', 'OCTANE_STRONG_RENDER_IMPURE_CALL'],
+			['src/Hook.tsrx', 'OCTANE_STRONG_EFFECT_STATE_UPDATE'],
+		]);
+	});
+
 	it('previews what Strong would reject without failing the run', async () => {
 		const { root } = app({ 'src/Cart.tsx': CART });
 

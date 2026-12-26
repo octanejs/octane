@@ -120,7 +120,8 @@ const STALE_REDUCER_MESSAGE =
  *   callableValue: (node: any, scope: any) => any,
  *   staticPrimitiveValue: (node: any, scope: any) => any,
  *   ambientPropertyKey: (node: any, scope: any) => any,
- *   isGlobalObject: (node: any, scope: any) => boolean,
+ *   scheduler: (node: any, scope: any, memberKey?: any) => any,
+ *   argumentAt: (args: any[], position: number) => any,
  *   fetchFunction: (node: any, scope: any) => boolean,
  *   hookOf: (call: any) => string | null,
  * }} api
@@ -135,7 +136,8 @@ export function createStrongStatePolicy(api) {
 		callableValue,
 		staticPrimitiveValue,
 		ambientPropertyKey,
-		isGlobalObject,
+		scheduler,
+		argumentAt,
 		fetchFunction,
 		hookOf,
 	} = api;
@@ -153,19 +155,16 @@ export function createStrongStatePolicy(api) {
 
 	// Timers and promise continuations run after the current task. Other
 	// callbacks have an unknown invocation time and stay synchronous callbacks.
-	function isAsynchronousCall(callee, scope) {
+	function asynchronousCallbackCount(callee, scope) {
 		const node = unwrap(callee);
-		if (unshadowed(node, scope, TIMER_GLOBALS) !== null) return true;
-		if (node?.type !== 'MemberExpression') return false;
-		const key = ambientPropertyKey(node, scope);
-		return (
-			PROMISE_CONTINUATIONS.has(key) ||
-			(TIMER_GLOBALS.has(key) && isGlobalObject(node.object, scope))
-		);
+		const key = node?.type === 'MemberExpression' ? ambientPropertyKey(node, scope) : null;
+		if (PROMISE_CONTINUATIONS.has(key)) return key === 'then' ? 2 : 1;
+		return scheduler(node, scope, key) !== null ? 1 : 0;
 	}
 
 	// A signal setter belongs to no state, so only callers that accept it opt in.
 	function setterValues(value, signals = false) {
+		if (signals && value?.updates) return [value];
 		if (value?.kind === 'setter') return value.state || (signals && value.signal) ? [value] : [];
 		if (value?.kind === 'callback-choice') {
 			return value.values.flatMap((choice) => setterValues(choice, signals));
@@ -211,12 +210,17 @@ export function createStrongStatePolicy(api) {
 	return {
 		/** Mark inline callbacks of a timer or promise continuation before they are visited. */
 		enterCall(node, callee, scope) {
-			if (!isAsynchronousCall(callee, scope)) return false;
-			for (const argument of node.arguments ?? []) {
+			const count = asynchronousCallbackCount(callee, scope);
+			if (count === 0) return null;
+			const callbacks = [];
+			for (let i = 0; i < count; i++) {
+				const argument = argumentAt(node.arguments, i);
+				if (argument === null) continue;
+				callbacks.push(argument);
 				const value = unwrap(argument);
 				if (FUNCTIONS.has(value?.type)) asynchronousCallbacks.add(value);
 			}
-			return true;
+			return callbacks;
 		},
 
 		isAsynchronousCallback(node) {
@@ -225,12 +229,15 @@ export function createStrongStatePolicy(api) {
 
 		/** Setters whose single argument may be an updater function. */
 		updaterSetters(callee, scope) {
-			return setterValues(callableValue(callee, scope), true).filter((setter) => {
-				// A signal's functional update can replay over a held transition too.
-				if (setter.signal) return true;
-				const hook = hookOf(setter.state);
-				return hook === 'useState' || hook === 'useLinkedState';
-			});
+			return setterValues(callableValue(callee, scope), true).filter(this.takesUpdater);
+		},
+
+		takesUpdater(setter) {
+			// A signal's functional update can replay over a held transition too.
+			// Another module's setter brings the value it updates.
+			if (setter.signal || setter.updates) return true;
+			const hook = hookOf(setter.state);
+			return hook === 'useState' || hook === 'useLinkedState';
 		},
 
 		/** The Strong diagnostic that replaces a render diagnostic inside an updater or reducer. */
@@ -243,10 +250,10 @@ export function createStrongStatePolicy(api) {
 		},
 
 		/** Report provable side effects that the render checks do not cover. */
-		checkPureCall(callee, scope) {
+		checkPureCall(callee, scope, asynchronousCall) {
 			if (fetchFunction(callee, scope))
 				report(STRONG_IMPURE_UPDATER, unwrap(callee), FETCH_MESSAGE);
-			else if (isAsynchronousCall(callee, scope)) {
+			else if (asynchronousCall) {
 				report(STRONG_IMPURE_UPDATER, unwrap(callee), SCHEDULE_MESSAGE);
 			}
 		},
