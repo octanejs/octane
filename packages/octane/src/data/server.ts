@@ -7,6 +7,7 @@
 import * as devalue from 'devalue';
 import { encodeReply } from './codec.js';
 import {
+	accountGrant,
 	DataError,
 	parse,
 	served,
@@ -116,8 +117,7 @@ export interface FormSession {
 	readonly form: FormSeed;
 }
 
-/** The explicit owner's verified sign-in, separate from the app's context keys. */
-export const accountGrant = Symbol('accountGrant');
+export { accountGrant };
 
 export interface DataCall {
 	readonly request: Request;
