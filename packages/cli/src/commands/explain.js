@@ -17,12 +17,16 @@ export function parseErrorReference(input) {
 	const code = /(?:#|errors\/)(\d+)|^\s*(\d+)\s*$/.exec(input);
 	if (!code) return null;
 
-	const args = [...input.matchAll(/args\[\]=([^&\s]*)/g)].map(([, value]) => {
-		try {
-			return decodeURIComponent(value);
-		} catch {
-			return value;
-		}
+	const query = /(?:errors\/\d+\/?|#\d+)\?([^#\s]*)/.exec(input)?.[1] ?? '';
+	const args = [...query.matchAll(/(?:^|&)([^&=]+)=([^&]*)/g)].flatMap(([, key, value]) => {
+		const [name, argument] = [key, value].map((part) => {
+			try {
+				return decodeURIComponent(part.replaceAll('+', ' '));
+			} catch {
+				return part;
+			}
+		});
+		return name === 'args[]' ? [argument] : [];
 	});
 
 	return { code: code[1] ?? code[2], args };
