@@ -1,5 +1,16 @@
 # @octanejs/cli
 
+## 0.5.1
+
+### Patch Changes
+
+- 232dc0f: `octane analyze` lists the calls that reach the same line of another module under that line, instead of repeating the error for each call. With `compiler.strongImports`, those diagnostics also carry a `cause` with the line they reach.
+- ad34df0: `compiler.strongImports` now also reports in editors, `tsrx-tsc`, and TypeScript 7 with
+  `@tsrx/content-mapper`. When `octane.config.ts` sets `strongImports: true`, they check
+  imported calls in `.tsrx` files and apply `strong: true`, including its JSX types, to
+  modules without a `"use strong"` directive. Write both settings as literal values. Other
+  projects see no change.
+
 ## 0.5.0
 
 ### Minor Changes

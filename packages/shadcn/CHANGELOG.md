@@ -1,5 +1,35 @@
 # @octanejs/shadcn
 
+## 0.0.91
+
+### Patch Changes
+
+- Updated dependencies [232dc0f]
+- Updated dependencies [586d5ba]
+- Updated dependencies [a93c5cb]
+- Updated dependencies [83ecc35]
+- Updated dependencies [8640732]
+- Updated dependencies [7d78868]
+- Updated dependencies [c8b4810]
+- Updated dependencies [236ad45]
+- Updated dependencies [25c5da7]
+- Updated dependencies [bec6f7a]
+- Updated dependencies [c868379]
+- Updated dependencies [3fdc1eb]
+- Updated dependencies [0f3393c]
+- Updated dependencies [8ca2541]
+- Updated dependencies [5c8923f]
+- Updated dependencies [36d401c]
+- Updated dependencies [104b177]
+- Updated dependencies [ad34df0]
+- Updated dependencies [cee84c1]
+  - octane@0.46.0
+  - @octanejs/aria@0.0.96
+  - @octanejs/base-ui@0.3.11
+  - @octanejs/lucide@0.1.92
+  - @octanejs/radix@0.1.100
+  - @octanejs/sonner@0.1.93
+
 ## 0.0.90
 
 ### Patch Changes
