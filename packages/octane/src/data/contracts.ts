@@ -762,8 +762,10 @@ export interface FeedRequest {
 /**
  * One message from a feed's source. `event` is an event, `id` lets the store
  * drop a duplicate, and `cursor` is the position to resume from after it.
- * `gap` says events were missed, such as a cursor too old to resume from. An
- * empty frame says the connection is open.
+ * `gap` says events were missed, such as a cursor too old to resume from.
+ * With no requested cursor, the first frame confirms the subscription is
+ * active: `{ cursor }` for a replayable source or `{}` for one without replay.
+ * It can also carry an initial event.
  */
 export interface FeedFrame {
 	readonly event?: unknown;
@@ -775,6 +777,11 @@ export interface FeedFrame {
 /**
  * Opens one connection to a feed. Frames arrive in order until the iterable
  * ends or throws; the store then connects again, from its cursor.
+ *
+ * When `request.cursor` is null, yield the opening frame promptly once the
+ * source can deliver all subsequent changes. Do not wait for an event. On
+ * reconnect the store uses this frame to refresh the reads the feed covers.
+ * Otherwise resume after the requested cursor or report `{ gap: true }` first.
  */
 export type Listener = (
 	request: FeedRequest,

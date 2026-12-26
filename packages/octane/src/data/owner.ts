@@ -46,6 +46,7 @@
  */
 import {
 	parse,
+	type EntitySelection,
 	type Feed,
 	type FeedFrame,
 	type FeedRequest,
@@ -59,7 +60,7 @@ import {
 } from './contracts.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import { browserFence, type FenceRecord, type FenceStorage } from './fence.js';
-import { frameOrders, replicaFeed } from './feeds.js';
+import { frameOrders, reconnectFeeds, replicaFeed } from './feeds.js';
 import { forwardFrameArrival, frameArrival, pulledFrames } from './transport.js';
 import {
 	createStore,
@@ -67,6 +68,7 @@ import {
 	entryKey,
 	internals,
 	invalidatedReads,
+	reportPendingError,
 	selections,
 	frameTime,
 	requestTimes,
@@ -92,7 +94,21 @@ import {
 	type Stored,
 } from './persist.js';
 import type { DATA_WORKER_NAME, DATA_WORKER_PATH } from './worker-path.js';
-import { jsonExact } from './codec.js';
+import { decode, jsonExact } from './codec.js';
+import { notify, onDataEvent, reportData, reportRead } from './observers.js';
+import {
+	cancellationInspection,
+	forwardInspection,
+	frameDeliveries,
+	arrivingFrame,
+	inspection,
+	registerInspection,
+	registerReplica,
+	type DataLinks,
+	type InspectionSession,
+} from './inspection.js';
+
+declare const process: { env: { NODE_ENV?: string } };
 
 /** The part of a `MessagePort` the owner and its replicas use. */
 export interface OwnerPort {
@@ -134,6 +150,9 @@ type ToOwner =
 	  }
 	| {
 			readonly t: 'request';
+			inspection?: { readonly correlationId: string };
+			/** A writer can receive its own edit on a replacement port. */
+			writer?: string;
 			readonly id: number;
 			readonly request: DataRequest;
 			/** A reload needs a new request unless the owner can order it after the change. */
@@ -153,6 +172,7 @@ type ToOwner =
 	| { readonly t: 'cancel'; readonly id: number }
 	| {
 			readonly t: 'listen';
+			inspection?: { readonly correlationId: string };
 			readonly id: number;
 			readonly request: FeedRequest;
 			/** A returning replica without a cursor cannot replay changes while it was away. */
@@ -162,7 +182,7 @@ type ToOwner =
 	  }
 	| { readonly t: 'unlisten'; readonly id: number }
 	/** A value this tab holds, loaded at `at`, for the others: a seed, or one newer than a seed offered. */
-	| Offer
+	| (Offer & { readonly inspection?: DataLinks })
 	| {
 			readonly t: 'settle';
 			readonly op: string;
@@ -190,7 +210,8 @@ interface Offer {
 }
 
 /** What an owner sends a replica. */
-type ToReplica =
+type ToReplica = ReplicaMessage & { readonly inspection?: DataLinks };
+type ReplicaMessage =
 	| {
 			readonly t: 'invalidated';
 			readonly id: number;
@@ -247,6 +268,7 @@ type ToReplica =
 			readonly through?: number;
 			readonly pulled?: boolean;
 			readonly receivedAt?: number;
+			readonly ordinal?: number;
 			/** A gap before the source opens. The feed key outlives this subscription's ID. */
 			readonly connecting?: string;
 			/** Both the joining replica and the opening source supplied a cursor. */
@@ -273,6 +295,7 @@ type ToReplica =
 	/** Another replica sent a write. */
 	| {
 			readonly t: 'write';
+			readonly writer?: string | undefined;
 			readonly op: string;
 			readonly name: string;
 			readonly raw: unknown;
@@ -294,6 +317,62 @@ type ToReplica =
 			readonly value: unknown;
 	  };
 
+export type OwnerEvent = DataLinks &
+	(
+		| {
+				type: 'owner.client';
+				action: 'admitted' | 'live' | 'resumed' | 'refused' | 'denied' | 'disconnected' | 'silent';
+		  }
+		| { type: 'owner.fence'; action: 'activated' | 'recorded' | 'retired'; generation: number }
+		| {
+				type: 'owner.kept';
+				action: 'retained' | 'released';
+				key: string;
+				name: string;
+				input: unknown;
+				at: number;
+		  }
+		| { type: 'owner.request'; request: DataRequest; receipt: boolean; fresh: boolean }
+		| ({ type: 'owner.receive'; clientId: string } & (
+				| { kind: 'persist'; op: PersistOp; requestId: number }
+				| { kind: 'invalidate'; requestId: number }
+				| { kind: 'offer'; name: string; input: unknown; at: number }
+				| { kind: 'settle'; writeId: string; confirmed: boolean }
+		  ))
+		| {
+				type: 'owner.flight';
+				action: 'created' | 'joined' | 'cancelled' | 'aborted';
+				key: string;
+				start: number;
+				late?: boolean;
+				replay?: boolean;
+		  }
+		| { type: 'owner.dispatch'; request: DataRequest }
+		| { type: 'owner.settled'; reply?: DataReply | undefined; error?: unknown }
+		| {
+				type: 'owner.delivery';
+				at?: number | undefined;
+				kind: Exclude<ReplicaMessage['t'], 'live' | 'retired' | 'refused'>;
+				name?: string | undefined;
+				input?: unknown;
+				reply?: DataReply | null | undefined;
+				frame?: FeedFrame | undefined;
+				value?: unknown;
+				error?: unknown;
+				confirmed?: boolean | undefined;
+				kept?: boolean | undefined;
+				validated?: boolean | undefined;
+		  }
+		| {
+				type: 'owner.feed';
+				action: 'opened' | 'joined' | 'left' | 'closed' | 'ended' | 'dispatch';
+				request?: FeedRequest;
+				reconnecting?: boolean | undefined;
+				error?: unknown;
+		  }
+		| { type: 'owner.frame'; frame: FeedFrame; receivedAt: number; ordinal: number }
+	);
+
 export interface DataOwner {
 	/** Serve a replica connected through `port`. */
 	connect(port: OwnerPort): void;
@@ -308,6 +387,8 @@ export interface DataOwner {
 
 /** A local replica uses the owner's handlers directly after admission. */
 interface LocalGrant {
+	/** Explicit grants count dispatch themselves after validating both signals. */
+	readDispatched: (() => void) | undefined;
 	transport: Transport;
 	listen: Listener | undefined;
 	persist: PersistOptions | undefined;
@@ -379,11 +460,263 @@ interface Upstream {
 	connecting: boolean;
 }
 
+function client(
+	owner: DataOwner,
+	port: OwnerPort,
+	action: Extract<OwnerEvent, { type: 'owner.client' }>['action'],
+) {
+	const s = inspection(owner);
+	if (s) s.emit({ type: 'owner.client', action, clientId: s.client(port) });
+}
+
+function left(owner: DataOwner, feed: Upstream, port: OwnerPort, id: number) {
+	const s = inspection(owner);
+	if (!s) return;
+	const subscriptions = s.feeds.get(feed.abort.signal)?.subscriptions;
+	const correlationId = subscriptions?.get(port);
+	subscriptions?.delete(port);
+	s.emit({
+		type: 'owner.feed',
+		correlationId,
+		action: 'left',
+		feedId: s.id(feed),
+		clientId: s.client(port),
+		requestId: id,
+	});
+}
+
+function closedFeed(owner: DataOwner, feed: Upstream) {
+	const s = inspection(owner);
+	if (s && !feed.abort.signal.aborted)
+		s.emit({ type: 'owner.feed', action: 'closed', feedId: s.id(feed) });
+}
+
+function dropped(owner: DataOwner, asking: Asking, waiter?: Asking['waiting'][number]) {
+	const s = inspection(owner);
+	if (s)
+		s.emit({
+			type: 'owner.flight',
+			...s.links(asking),
+			...s.links(waiter),
+			action: waiter ? 'cancelled' : 'aborted',
+			key: asking.cacheKey,
+			start: asking.at,
+			operationId: s.id(asking),
+			clientId: waiter && s.client(waiter.port),
+			requestId: waiter?.id,
+		});
+}
+
+// An inspector may attach between transport dispatch and the next join.
+// Remember only the dispatch bit for each live flight, never a request body.
+const dispatched = /* @__PURE__ */ new WeakSet<object>();
+
+function accepted(
+	owner: DataOwner,
+	from: OwnerPort,
+	message: Extract<ToOwner, { t: 'request' }>,
+	asking?: Asking,
+	shared = false,
+) {
+	const s = inspection(owner);
+	if (!s) return;
+	const { request, receipt, fresh } = message;
+	const operation = asking ?? request;
+	const writeId = receipt
+		? (request.input as { operationId?: string } | null)?.operationId
+		: request.operationId;
+	const operationId = s.id(operation);
+	if (!shared)
+		s.link(operation, {
+			originClientId: s.client(from),
+			originRequestId: message.id,
+			correlationId: message.inspection?.correlationId,
+		});
+	if (typeof writeId === 'string') s.link(operation, { writeId });
+	const links = {
+		...s.links(operation),
+		operationId,
+		clientId: s.client(from),
+		requestId: message.id,
+		correlationId: message.inspection?.correlationId,
+	};
+	s.emit({ type: 'owner.request', ...links, request, receipt, fresh });
+	if (asking)
+		s.emit({
+			type: 'owner.flight',
+			action: shared ? 'joined' : 'created',
+			...links,
+			key: asking.cacheKey,
+			start: asking.at,
+			late: shared && dispatched.has(asking),
+			replay: asking.preview !== null,
+		});
+}
+
+function dispatch(owner: DataOwner, operation: object, request: DataRequest, signal: AbortSignal) {
+	if (request.kind !== 'write') dispatched.add(operation);
+	const s = inspection(owner);
+	if (!s) return;
+	const links = { ...s.links(operation), operationId: s.id(operation) };
+	s.link(operation, links);
+	s.link(signal, links);
+	s.emit({ type: 'owner.dispatch', ...links, request });
+}
+
+function settled(owner: DataOwner, operation: object, reply?: DataReply, error?: unknown) {
+	const s = inspection(owner);
+	if (s)
+		s.emit({
+			type: 'owner.settled',
+			...s.links(operation),
+			operationId: s.id(operation),
+			reply,
+			error,
+		});
+}
+
+function tagRequest(
+	owner: DataOwner,
+	message: ToReplica,
+	operation: object,
+	waiter?: object,
+): void {
+	const s = inspection(owner);
+	if (s)
+		s.link(message, { ...s.links(operation), ...s.links(waiter), operationId: s.id(operation) });
+}
+
+function tagFeed(
+	owner: DataOwner,
+	message: ToReplica,
+	feed: Upstream,
+	port: OwnerPort,
+	frameId?: string,
+): void {
+	const s = inspection(owner);
+	if (s)
+		s.link(message, {
+			feedId: s.id(feed),
+			frameId,
+			correlationId: s.feeds.get(feed.abort.signal)?.subscriptions.get(port),
+		});
+}
+
+/** Only annotate the per-port copy, not the message shared by the whole fanout. */
+function deliver(s: InspectionSession, port: OwnerPort, body: ToReplica, text?: string): void {
+	const clientId = s.client(port);
+	if (body.t === 'live') {
+		port.postMessage({ ...body, inspection: { clientId } });
+		s.emit({ type: 'owner.client', action: 'live', clientId });
+		return;
+	}
+	if (body.t === 'retired' || body.t === 'refused') return port.postMessage(body);
+	const cause = s.links(body);
+	const links = {
+		...cause,
+		clientId,
+		requestId: 'id' in body ? body.id : undefined,
+		deliveryId: s.nextId(),
+		writeId: 'op' in body ? body.op : cause.writeId,
+	};
+	// Keep the shared JSON body encoded once, even when each recipient
+	// needs its own delivery identity. Every message has at least a tag.
+	port.postMessage(
+		text
+			? text.slice(0, -1) + ',"inspection":' + JSON.stringify(links) + '}'
+			: { ...body, inspection: links },
+	);
+	s.emit({ ...links, type: 'owner.delivery', ...deliveryDetails(body) });
+}
+
+/** Decode the owner's canonical entry key, without retaining a second copy of the input. */
+function inspectKey(key: string) {
+	const split = key.lastIndexOf('\nwire:');
+	const encoded = key.slice(split + 6);
+	return {
+		name: key.slice(0, split),
+		input: encoded === 'undefined' ? undefined : decode(encoded),
+	};
+}
+
+function inspectKept(owner: DataOwner, action: 'retained' | 'released', key: string, at: number) {
+	const s = inspection(owner);
+	if (!s) return;
+	try {
+		s.emit({ type: 'owner.kept', action, key, at, ...inspectKey(key) });
+	} catch {
+		s.emit({ type: 'gap', reason: 'unavailable' });
+	}
+}
+
+// Observe an admitted cache message once, even if there is no peer to
+// forward it to. Do not collect persistence arguments or inspect the port.
+function receiveCache(s: InspectionSession, port: OwnerPort, message: ToOwner) {
+	switch (message.t) {
+		case 'persist':
+			s.emit({
+				type: 'owner.receive',
+				kind: message.t,
+				clientId: s.client(port),
+				op: message.op,
+				requestId: message.id,
+			});
+			break;
+		case 'invalidate':
+			s.emit({
+				type: 'owner.receive',
+				kind: message.t,
+				clientId: s.client(port),
+				requestId: message.id,
+			});
+			break;
+		case 'offer':
+			s.emit({
+				type: 'owner.receive',
+				kind: message.t,
+				clientId: s.client(port),
+				name: message.name,
+				input: message.input,
+				at: message.at,
+				correlationId: message.inspection?.correlationId,
+			});
+			break;
+		case 'settle':
+			s.emit({
+				type: 'owner.receive',
+				kind: message.t,
+				clientId: s.client(port),
+				writeId: message.op,
+				confirmed: message.confirmed,
+			});
+	}
+}
+
+function deliveryDetails(
+	body: Exclude<ToReplica, { t: 'live' | 'retired' | 'refused' }>,
+): Omit<Extract<OwnerEvent, { type: 'owner.delivery' }>, 'type'> {
+	return {
+		kind: body.t,
+		at: 'at' in body ? body.at : undefined,
+		name: 'name' in body ? body.name : undefined,
+		input: 'input' in body ? body.input : body.t === 'write' ? body.raw : undefined,
+		reply: 'reply' in body ? body.reply : undefined,
+		frame: 'frame' in body ? body.frame : undefined,
+		value: 'value' in body ? body.value : undefined,
+		error: 'error' in body ? body.error : undefined,
+		confirmed: body.t === 'settle' ? body.confirmed : undefined,
+		kept: 'kept' in body ? body.kept : undefined,
+		validated: 'validated' in body ? body.validated : undefined,
+	};
+}
+
 /**
  * The owner of an account's data: its transport, and its listener for feeds.
  * Replicas connect to it with `createReplica`.
  */
 export function createDataOwner(options: {
+	/** @internal */
+	readonly [onDataEvent]?: ((event: 'read_dispatched') => void) | undefined;
 	readonly transport: Transport;
 	readonly listen?: Listener | undefined;
 	/**
@@ -409,7 +742,8 @@ export function createDataOwner(options: {
 	 */
 	readonly contracts?: ReadonlyArray<Contract> | undefined;
 }): DataOwner {
-	const { transport, listen, fence, fenceStorage } = options;
+	const { transport, listen, fence, fenceStorage, [onDataEvent]: observe } = options;
+	const readDispatched = fence === 'explicit' ? undefined : () => reportRead(observe);
 	const outputs = new Map<string, Read<any, any>>();
 	const writeContracts = new Map<string, Write<any, any>>();
 	const feedContracts = new Map<string, Feed<any, any>>();
@@ -566,6 +900,8 @@ export function createDataOwner(options: {
 	 */
 	const reading = new Map<string, Promise<DataReply>>();
 	const upstreams = new Map<string, Upstream>();
+	// Separate streams may validate in reverse order within one clock tick.
+	let frameOrdinal = 0;
 	// A validation holds the request IDs it started with. Copy only on an overlapping request.
 	let reloads = { ids: new Map<OwnerPort, number>(), readers: 0 };
 	function heardThrough(port: OwnerPort, id: number): void {
@@ -589,13 +925,29 @@ export function createDataOwner(options: {
 	const newest = new Map<string, Promise<DataReply>>();
 	/** Receipts looked up, by wire key, so every tab settles a write by the same answer. */
 	const receipts = new Map<string, Promise<DataReply>>();
+	/** A receipt can say “not applied” while its write is still running here. */
+	const writing = new Map<string, Promise<void>>();
+	/** A receipt or settlement on a replacement port can overtake the old port's write. */
+	const fencedWrites = new Set<string>();
+	function fenceWrite(op: string | undefined) {
+		if (!op) return;
+		const pending = writing.get(op);
+		if (pending) return pending;
+		// Once we check the outcome, the old port must not start this write.
+		fencedWrites.add(op);
+		if (fencedWrites.size > RECEIPTS) fencedWrites.delete(fencedWrites.values().next().value!);
+	}
 
 	/** A lost port cannot return, even if its sign-in is still pending. */
 	const closed = new WeakSet<OwnerPort>();
-	function sendTo(port: OwnerPort, message: ToReplica | string): void {
+	function sendTo(port: OwnerPort, message: ToReplica, text?: string | false): void {
 		if (closed.has(port)) return;
 		try {
-			port.postMessage(message);
+			if (process.env.NODE_ENV !== 'production') {
+				const s = inspection(owner);
+				if (s) return deliver(s, port, message, text || undefined);
+			}
+			port.postMessage(text || message);
 		} catch (error) {
 			// A synchronous adapter can report the loss from inside postMessage.
 			if (!closed.has(port)) throw error;
@@ -615,11 +967,10 @@ export function createDataOwner(options: {
 		return (port: OwnerPort) =>
 			sendTo(
 				port,
-				(readsText.has(port) &&
+				message,
+				readsText.has(port) &&
 					(text ??=
-						(proven || known(message) || jsonExact(message, new Set())) &&
-						JSON.stringify(message))) ||
-					message,
+						(proven || known(message) || jsonExact(message, new Set())) && JSON.stringify(message)),
 			);
 	};
 	const others = (from: OwnerPort, message: ToReplica) => {
@@ -641,7 +992,11 @@ export function createDataOwner(options: {
 		return build === identity;
 	}
 	const refused = new WeakSet<OwnerPort>();
-	const refuse = (port: OwnerPort) => (refused.add(port), sendTo(port, REFUSED));
+	const refuse = (port: OwnerPort) => {
+		refused.add(port);
+		if (process.env.NODE_ENV !== 'production') client(owner, port, 'refused');
+		sendTo(port, REFUSED);
+	};
 	/** When each replica was last heard from; one silent too long has gone, and is dropped. */
 	const heard = new Map<OwnerPort, number>();
 	let sweeping: unknown;
@@ -667,7 +1022,8 @@ export function createDataOwner(options: {
 	}
 	function release(port?: OwnerPort): void {
 		if (port) {
-			replicas.delete(port);
+			const removed = replicas.delete(port);
+			if (process.env.NODE_ENV !== 'production' && removed) client(owner, port, 'disconnected');
 			reloads.ids.delete(port);
 			heard.delete(port);
 			queued.get(port)?.forEach((_, tail) => {
@@ -680,18 +1036,32 @@ export function createDataOwner(options: {
 		// Detach all abandoned work before an abort listener can ask for it again.
 		const abandoned: AbortController[] = [];
 		for (const [key, upstream] of upstreams) {
-			if (port) upstream.members.delete(port);
+			if (port) {
+				const id =
+					process.env.NODE_ENV !== 'production' && inspection(owner)
+						? upstream.members.get(port)
+						: undefined;
+				upstream.members.delete(port);
+				if (process.env.NODE_ENV !== 'production' && id !== undefined)
+					left(owner, upstream, port, id);
+			}
 			if (!upstream.members.size && !keep.has(upstream)) {
 				upstreams.delete(key);
+				if (process.env.NODE_ENV !== 'production') closedFeed(owner, upstream);
 				abandoned.push(upstream.abort);
 			}
 		}
 		for (const asking of flying) {
 			// A preview can still be iterating the old list when its delivery closes a port.
-			if (port && asking.waiting.some((member) => member.port === port))
-				asking.waiting = asking.waiting.filter((member) => member.port !== port);
+			if (port && asking.waiting.some((member) => member.port === port)) {
+				const before = asking.waiting;
+				asking.waiting = before.filter((member) => member.port !== port);
+				if (process.env.NODE_ENV !== 'production' && inspection(owner))
+					for (const member of before) if (member.port === port) dropped(owner, asking, member);
+			}
 			if (!asking.waiting.length && !keep.has(asking)) {
 				asking.detach();
+				if (process.env.NODE_ENV !== 'production') dropped(owner, asking);
 				abandoned.push(asking.abort);
 			}
 		}
@@ -707,13 +1077,16 @@ export function createDataOwner(options: {
 			if (replicas.has(port) && hostDateNow() - at <= HEARTBEAT_MS * 3) continue;
 			heard.delete(port);
 			replicas.delete(port);
+			if (process.env.NODE_ENV !== 'production') client(owner, port, 'silent');
 			reloads.ids.delete(port);
 			// Its writes keep going; what it listened to stops, and connects again if it wakes.
 			for (const upstream of upstreams.values()) {
 				const id = upstream.members.get(port);
 				if (id === undefined) continue;
+				const end: ToReplica = { t: 'end', id };
+				if (process.env.NODE_ENV !== 'production') tagFeed(owner, end, upstream, port);
 				unsubscribe(port, id);
-				sendTo(port, { t: 'end', id });
+				sendTo(port, end);
 			}
 		}
 		if (heard.size > 0) sweeping = setHostTimeout(sweep, HEARTBEAT_MS);
@@ -735,14 +1108,24 @@ export function createDataOwner(options: {
 			lifetime.signal.throwIfAborted();
 			operation.throwIfAborted();
 			// Mark sibling signals aborted before any of their callbacks can dispatch.
-			return AbortSignal.any([lifetime.signal, operation]);
+			const signal = AbortSignal.any([lifetime.signal, operation]);
+			if (process.env.NODE_ENV !== 'production') forwardInspection(operation, signal, lifetime);
+			return signal;
 		}
 		return {
 			account,
 			ready: Promise.resolve(generation),
 			lifetime,
-			transport: async (request, signal, preview) =>
-				transport(request, untilRetired(signal), preview, context),
+			transport: async (request, signal, preview) => {
+				const active = untilRetired(signal);
+				const read = (reportData || observe) && request.kind === 'read';
+				// No observer may run between grant validation and transport entry.
+				try {
+					return transport(request, active, preview, context);
+				} finally {
+					if (read) reportRead(observe);
+				}
+			},
 			listen:
 				listen &&
 				((request, signal) =>
@@ -866,8 +1249,11 @@ export function createDataOwner(options: {
 				}
 				if (held) {
 					// This save supersedes every reply it is not older than.
+					const previous = process.env.NODE_ENV !== 'production' ? held.size : 0;
 					for (const waiting of held.keys()) if (waiting <= at) held.delete(waiting);
 					if (held.size === 0) kept.delete(key);
+					if (process.env.NODE_ENV !== 'production' && held.size !== previous)
+						inspectKept(owner, 'released', key, at);
 				}
 			}
 			const pending = erasing.get(key);
@@ -1033,6 +1419,9 @@ export function createDataOwner(options: {
 		// by a local store or a port that disconnects as soon as it hears the news.
 		const grant = serving;
 		serving = null;
+		const observer = process.env.NODE_ENV !== 'production' && grant ? inspection(owner) : undefined;
+		const previousGeneration = process.env.NODE_ENV !== 'production' ? generation : 0;
+		if (process.env.NODE_ENV !== 'production') observer?.revokeHostContexts();
 		generation = 0;
 		if (grant?.lifetime) {
 			const reason = new DataRetiredError();
@@ -1059,8 +1448,13 @@ export function createDataOwner(options: {
 		shown.clear();
 		journaled.clear();
 		receipts.clear();
+		writing.clear();
+		fencedWrites.clear();
 		recovering = false;
-		for (const upstream of upstreams.values()) upstream.abort.abort();
+		for (const upstream of upstreams.values()) {
+			if (process.env.NODE_ENV !== 'production') closedFeed(owner, upstream);
+			upstream.abort.abort();
+		}
 		upstreams.clear();
 		reading.clear();
 		newest.clear();
@@ -1075,13 +1469,20 @@ export function createDataOwner(options: {
 				if (source !== 'peer') failure ??= { error };
 			}
 		}
+		if (process.env.NODE_ENV !== 'production' && inspection(owner))
+			for (const port of replicas) client(owner, port, 'disconnected');
 		replicas.clear();
 		for (const port of heard.keys()) release(port);
 		for (const asking of retiring) {
 			asking.waiting.length = 0;
 			asking.detach();
+			if (process.env.NODE_ENV !== 'production' && !asking.abort.signal.aborted)
+				dropped(owner, asking);
 			asking.abort.abort();
 		}
+		// No retirement callback may start work through a still-live local grant.
+		if (process.env.NODE_ENV !== 'production')
+			observer?.emit({ type: 'owner.fence', action: 'retired', generation: previousGeneration });
 		if (failure) throw failure.error;
 		return clearing;
 	}
@@ -1091,6 +1492,10 @@ export function createDataOwner(options: {
 		if (closed.has(port)) return;
 		replicas.add(port);
 		watch(port);
+		if (process.env.NODE_ENV !== 'production') {
+			client(owner, port, 'admitted');
+			if (!serving || grants.get(port) !== serving || !replicas.has(port)) return;
+		}
 		try {
 			sendTo(port, { t: 'live' });
 		} catch (error) {
@@ -1104,6 +1509,7 @@ export function createDataOwner(options: {
 	/** A failed admission leaves the port free to try again after activation. */
 	function denyAdmission(port: OwnerPort): void {
 		grants.delete(port);
+		if (process.env.NODE_ENV !== 'production') client(owner, port, 'denied');
 		sendTo(port, RETIRED);
 	}
 
@@ -1150,6 +1556,16 @@ export function createDataOwner(options: {
 		if (activation !== activating || announced > record.generation) return deny();
 		bound ??= { account, generation: record.generation };
 		serving ??= explicitGrant(account, record.generation);
+		if (process.env.NODE_ENV !== 'production' && generation !== record.generation) {
+			const grant = serving;
+			inspection(owner)?.emit({
+				type: 'owner.fence',
+				action: 'recorded',
+				generation: record.generation,
+			});
+			// A synchronous observer can revoke the grant before admission.
+			if (activation !== activating || serving !== grant) return deny();
+		}
 		generation = record.generation;
 		accept();
 	}
@@ -1164,6 +1580,13 @@ export function createDataOwner(options: {
 		return current.ready.then(
 			(recorded) => {
 				if (serving === current) {
+					if (process.env.NODE_ENV !== 'production' && generation !== recorded)
+						inspection(owner)?.emit({
+							type: 'owner.fence',
+							action: 'recorded',
+							generation: recorded,
+						});
+					if (process.env.NODE_ENV !== 'production' && serving !== current) return deny();
 					generation = recorded;
 					// Another account was signed in while this one was being recorded.
 					if (announced > recorded) retireAll();
@@ -1211,8 +1634,13 @@ export function createDataOwner(options: {
 		// Another sign-in retired the account first, and began erasing its cache.
 		if (serving !== current) return signingOut;
 		if (from) replicas.delete(from);
-		const cleared = retireAll();
-		return from ? cleared.catch(() => {}) : cleared;
+		try {
+			const cleared = retireAll();
+			return from ? cleared.catch(() => {}) : cleared;
+		} finally {
+			// A broken peer can throw after revocation. The caller still left.
+			if (process.env.NODE_ENV !== 'production' && from) client(owner, from, 'disconnected');
+		}
 	}
 
 	/**
@@ -1258,35 +1686,84 @@ export function createDataOwner(options: {
 		if (payload.kind === 'write') {
 			// Posting to a port can retire the grant, even before the transport starts.
 			const op = payload.operationId!;
+			// Answer the old request without sending it or inventing a second outcome for its peers.
+			if (fencedWrites.delete(op))
+				return post(from, {
+					t: 'failed',
+					id,
+					error: new Error('octane/data: write superseded by receipt lookup or settlement'),
+				});
 			// A restarted owner may receive a write before any read. Date it after the old reads.
 			const after = lastStart || tick();
-			others(from, { t: 'write', op, name: payload.name, raw: payload.input, after });
+			const write: ToReplica = {
+				t: 'write',
+				writer: message.writer,
+				op,
+				name: payload.name,
+				raw: payload.input,
+				after,
+			};
+			if (process.env.NODE_ENV !== 'production') {
+				accepted(owner, from, message);
+				if (serving !== grant) return;
+				tagRequest(owner, write, payload);
+			}
+			others(from, write);
 			if (serving !== grant) return;
-			transport(payload, new AbortController().signal).then(
+			const signal = new AbortController().signal;
+			if (process.env.NODE_ENV !== 'production') {
+				dispatch(owner, payload, payload, signal);
+				if (serving !== grant) return;
+			}
+			const sent = transport(payload, signal);
+			const finish = () => {
+				if (writing.get(op) === done) writing.delete(op);
+			};
+			const done = sent.then(finish, finish);
+			if (serving === grant) writing.set(op, done);
+			sent.then(
 				async (raw) => {
 					// Before the reply is validated: a read that starts meanwhile already includes the write.
 					const at = tick();
+					if (process.env.NODE_ENV !== 'production' && serving === grant)
+						settled(owner, payload, raw);
 					const reply = await checkWrite(payload.name, raw);
 					if (serving !== grant) return;
 					if (reply.ok) reading.clear();
 					const checked = validated.has(reply);
-					post(from, { t: 'reply', id, reply, at, reload: null, validated: checked });
-					if (serving === grant) others(from, { t: 'outcome', op, reply, at, validated: checked });
+					const answer: ToReplica = { t: 'reply', id, reply, at, reload: null, validated: checked };
+					if (process.env.NODE_ENV !== 'production') tagRequest(owner, answer, payload);
+					post(from, answer);
+					if (serving === grant) {
+						const outcome: ToReplica = { t: 'outcome', op, reply, at, validated: checked };
+						if (process.env.NODE_ENV !== 'production') tagRequest(owner, outcome, payload);
+						others(from, outcome);
+					}
 				},
 				(error) => {
+					if (process.env.NODE_ENV !== 'production' && serving === grant)
+						settled(owner, payload, undefined, error);
 					if (serving !== grant) return;
-					post(from, { t: 'failed', id, error });
-					if (serving === grant) others(from, { t: 'outcome', op, reply: null });
+					const failed: ToReplica = { t: 'failed', id, error };
+					if (process.env.NODE_ENV !== 'production') tagRequest(owner, failed, payload);
+					post(from, failed);
+					if (serving === grant) {
+						const outcome: ToReplica = { t: 'outcome', op, reply: null };
+						if (process.env.NODE_ENV !== 'production') tagRequest(owner, outcome, payload);
+						others(from, outcome);
+					}
 				},
 			);
 			return;
 		}
 		if (message.fresh && !receipt) heardThrough(from, id);
+		const prior = receipt && fenceWrite((payload.input as { operationId: string })?.operationId);
 		/** The key a tab saves the read under. */
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
 		let shared = sharedRead(key, message);
 		const joined = !!shared && message.invalidated !== undefined;
+		const sharing = process.env.NODE_ENV !== 'production' && !!shared;
 		if (!shared) {
 			const at = tick();
 			const after = message.after ?? message.refreshAfter;
@@ -1309,39 +1786,68 @@ export function createDataOwner(options: {
 			const show = (value: unknown, validated: boolean) => {
 				if (serving !== grant) return;
 				asking.preview = { value, validated };
-				for (const { port, id } of asking.waiting)
-					post(port, { t: 'preview', id, value, validated });
+				for (const waiter of asking.waiting) {
+					const { port, id } = waiter;
+					const preview: ToReplica = { t: 'preview', id, value, validated };
+					if (process.env.NODE_ENV !== 'production') tagRequest(owner, preview, asking, waiter);
+					post(port, preview);
+				}
 			};
 			const read = outputs.get(payload.name);
 			/** Whether the transport answered: an aborted receipt lookup it answered is still the write's outcome. */
 			let replied = false;
-			const started = (shared = Promise.resolve()
+			const started = (shared = (prior || Promise.resolve())
 				.then(() => {
 					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
-					return transport(payload, asking.abort.signal, (raw) => {
-						if (!validating || !read || payload.kind !== 'read') return show(raw, false);
-						// Only an object can be marked as validated: the tab validates any other value itself.
-						asking.previewing = asking.previewing
-							.then(() => parsed(read.output, raw))
-							.then((value) =>
-								typeof value === 'object' && value !== null && survives(value, [value])
-									? show(value, true)
-									: show(raw, false),
-							);
-					});
+					if (process.env.NODE_ENV !== 'production') {
+						dispatch(owner, asking, payload, asking.abort.signal);
+						if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
+					}
+					const count = (reportData || observe) && payload.kind === 'read';
+					try {
+						return transport(payload, asking.abort.signal, (raw) => {
+							if (!validating || !read || payload.kind !== 'read') return show(raw, false);
+							// Only an object can be marked as validated: the tab validates any other value itself.
+							asking.previewing = asking.previewing
+								.then(() => parsed(read.output, raw))
+								.then((value) =>
+									typeof value === 'object' && value !== null && survives(value, [value])
+										? show(value, true)
+										: show(raw, false),
+								);
+						});
+					} finally {
+						if (count) readDispatched?.();
+					}
 				})
 				.then((reply) => {
 					replied = true;
+					if (
+						process.env.NODE_ENV !== 'production' &&
+						serving === grant &&
+						!asking.abort.signal.aborted
+					)
+						settled(owner, asking, reply);
 					return check(payload.name, reply, payload.input);
 				}));
 			asked.set(started, asking);
 			flying.add(asking);
 			reading.set(key, started);
 			newest.set(key, started);
-			const done = () => {
+			const done = (error?: unknown) => {
 				flying.delete(asking);
 				if (reading.get(key) === started) reading.delete(key);
 				if (newest.get(key) === started) newest.delete(key);
+				// Detaching also runs done, but only a rejection can still have a waiter.
+				if (
+					process.env.NODE_ENV !== 'production' &&
+					!replied &&
+					serving === grant &&
+					!asking.abort.signal.aborted &&
+					inspection(owner) &&
+					(asking.waiting.length || held(asking))
+				)
+					settled(owner, asking, undefined, error);
 			};
 			const forget = () => {
 				if (receipts.get(key) === started) receipts.delete(key);
@@ -1350,7 +1856,7 @@ export function createDataOwner(options: {
 				receipts.set(key, started);
 				// An answer that is not an outcome is asked for again; the oldest outcomes are forgotten.
 				started.then((reply) => (reply.ok ? reading.clear() : forget()), forget);
-				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
+				if (receipts.size > RECEIPTS) receipts.delete(receipts.keys().next().value!);
 			}
 			if (payload.kind === 'read') {
 				started.then(
@@ -1362,6 +1868,8 @@ export function createDataOwner(options: {
 						if (saves && (newestSaved.get(cacheKey) ?? 0) < at) {
 							if (held) held.set(at, reply.value);
 							else kept.set(cacheKey, new Map([[at, reply.value]]));
+							if (process.env.NODE_ENV !== 'production')
+								inspectKept(owner, 'retained', cacheKey, at);
 						}
 						// A newer read has replaced this one; its value is the one to share.
 						if (newest.get(key) !== started) return;
@@ -1378,9 +1886,12 @@ export function createDataOwner(options: {
 						};
 						// Encode once per group. Other tabs didn't participate in the shared reload.
 						const proven = exactBeside.has(reply);
+						if (process.env.NODE_ENV !== 'production') tagRequest(owner, value, asking);
 						const send = sender(value, proven);
 						const cancelled = sharedReload(asking) && asking.cancelled;
-						const paused = cancelled && sender({ ...value, shared: true }, proven);
+						const peer = cancelled && { ...value, shared: true };
+						if (process.env.NODE_ENV !== 'production' && peer) tagRequest(owner, peer, asking);
+						const paused = peer && sender(peer, proven);
 						for (const port of replicas) {
 							if (asking.waiting.some((asker) => asker.port === port)) continue;
 							if (paused && cancelled.has(port)) paused(port);
@@ -1392,7 +1903,7 @@ export function createDataOwner(options: {
 			}
 			started.then(done, done);
 		}
-		waitForRead(shared, from, id, grant, joined, keep);
+		waitForRead(shared, from, message, grant, joined, sharing);
 	}
 
 	// Keep reply callbacks out of the transport's scope so each replica's copy
@@ -1400,23 +1911,31 @@ export function createDataOwner(options: {
 	function waitForRead(
 		shared: Promise<DataReply>,
 		from: OwnerPort,
-		id: number,
+		message: Extract<ToOwner, { t: 'request' }>,
 		grant: typeof serving,
 		joined: boolean,
-		keep?: boolean,
+		sharing: boolean,
 	) {
+		const { id, keep } = message;
 		const asking = asked.get(shared)!;
 		const { at, cacheKey } = asking;
 		if (asking.sole && asking.sole !== from) asking.sole = null;
 		const waiter = { port: from, id, active: true };
 		asking.waiting.push(waiter);
+		if (process.env.NODE_ENV !== 'production')
+			inspection(owner)?.link(waiter, { correlationId: message.inspection?.correlationId });
 		asking.keep ||= !!keep;
-		if (asking.preview) post(from, { t: 'preview', id, ...asking.preview });
+		if (process.env.NODE_ENV !== 'production') accepted(owner, from, message, asking, sharing);
+		if (asking.preview) {
+			const preview: ToReplica = { t: 'preview', id, ...asking.preview };
+			if (process.env.NODE_ENV !== 'production') tagRequest(owner, preview, asking, waiter);
+			post(from, preview);
+		}
 		// A reload can cancel and rejoin the same request. Only the new ID needs the reply.
 		shared.then(
 			(reply) => {
 				if (serving !== grant || !waiter.active) return;
-				post(from, {
+				const answer: ToReplica = {
 					t: 'reply',
 					id,
 					reply,
@@ -1425,10 +1944,16 @@ export function createDataOwner(options: {
 					reload: reply.ok && sharedReload(asking) ? cacheKey : null,
 					kept: kept.get(cacheKey)?.has(at) === true,
 					validated: validated.has(reply),
-				});
+				};
+				if (process.env.NODE_ENV !== 'production') tagRequest(owner, answer, asking, waiter);
+				post(from, answer);
 			},
 			(error) => {
-				if (serving === grant && waiter.active) post(from, { t: 'failed', id, error });
+				if (serving === grant && waiter.active) {
+					const failed: ToReplica = { t: 'failed', id, error };
+					if (process.env.NODE_ENV !== 'production') tagRequest(owner, failed, asking, waiter);
+					post(from, failed);
+				}
 			},
 		);
 	}
@@ -1438,11 +1963,14 @@ export function createDataOwner(options: {
 		for (const asking of flying) {
 			const index = asking.waiting.findIndex((member) => member.port === from && member.id === id);
 			if (index < 0) continue;
-			asking.waiting[index]!.active = false;
+			const waiter = asking.waiting[index]!;
+			waiter.active = false;
 			asking.waiting.splice(index, 1);
+			if (process.env.NODE_ENV !== 'production') dropped(owner, asking, waiter);
 			if (asking.after !== undefined) (asking.cancelled ??= new WeakSet()).add(from);
 			if (asking.waiting.length === 0 && !held(asking)) {
 				asking.detach();
+				if (process.env.NODE_ENV !== 'production') dropped(owner, asking);
 				asking.abort.abort();
 			}
 			return;
@@ -1451,16 +1979,20 @@ export function createDataOwner(options: {
 
 	function subscribe(
 		from: OwnerPort,
-		{ id, request: payload, replicaKey, reconnecting }: Extract<ToOwner, { t: 'listen' }>,
+		message: Extract<ToOwner, { t: 'listen' }>,
 		missedFrame: boolean,
 	): void {
+		const { id, request: payload, replicaKey, reconnecting } = message;
 		const { listen } = serving!;
 		if (!listen) {
-			sendTo(from, {
+			const end: ToReplica = {
 				t: 'end',
 				id,
 				error: new Error('octane/data: the owner has no `listen`'),
-			});
+			};
+			if (process.env.NODE_ENV !== 'production')
+				inspection(owner)?.link(end, { correlationId: message.inspection?.correlationId });
+			sendTo(from, end);
 			return;
 		}
 		const key = entryKey(payload.name, payload.params);
@@ -1475,25 +2007,46 @@ export function createDataOwner(options: {
 		heardThrough(from, id);
 		current.members.set(from, id);
 		if (!upstream) upstreams.set(key, current);
+		if (process.env.NODE_ENV !== 'production') {
+			const s = inspection(owner);
+			if (s) {
+				s.feed(current.abort.signal).subscriptions.set(from, message.inspection?.correlationId);
+				s.emit({
+					type: 'owner.feed',
+					action: upstream ? 'joined' : 'opened',
+					feedId: s.id(current),
+					clientId: s.client(from),
+					requestId: id,
+					correlationId: message.inspection?.correlationId,
+					request: payload,
+					reconnecting,
+				});
+			}
+		}
 		const { cursor } = current;
 		const gap = missedFrame || (payload.cursor !== null && payload.cursor !== cursor);
 		if (!current.connecting) {
-			sendTo(from, {
+			const frame: ToReplica = {
 				t: 'frame',
 				id,
 				frame: cursor === null ? { gap } : { cursor, gap },
-			});
+			};
+			if (process.env.NODE_ENV !== 'production') tagFeed(owner, frame, current, from);
+			sendTo(from, frame);
 			return;
 		}
 		// A shared source can stay silent. Refresh a returning tab without declaring it live.
-		if (gap || (upstream && reconnecting))
-			sendTo(from, {
+		if (gap || (upstream && reconnecting)) {
+			const frame: ToReplica = {
 				t: 'frame',
 				id,
 				frame: { gap: true },
 				connecting: replicaKey ?? key,
 				resumed: payload.cursor !== null && cursor !== null,
-			});
+			};
+			if (process.env.NODE_ENV !== 'production') tagFeed(owner, frame, current, from);
+			sendTo(from, frame);
+		}
 		if (upstream || current.abort.signal.aborted) return;
 		void (async () => {
 			let error: unknown;
@@ -1501,12 +2054,37 @@ export function createDataOwner(options: {
 				const arrival = frameArrival(current.abort.signal, () => {
 					beforeFrame = lastStart;
 					reloads.readers++;
-					return { receivedAt: frameTime(), before: reloads };
+					return { receivedAt: frameTime(), ordinal: ++frameOrdinal, before: reloads };
 				});
+				if (process.env.NODE_ENV !== 'production') {
+					const s = inspection(owner);
+					if (s) {
+						const feedId = s.id(current);
+						s.link(current.abort.signal, { feedId });
+						s.emit({ type: 'owner.feed', action: 'dispatch', feedId, request: payload });
+						if (current.abort.signal.aborted) return;
+					}
+				}
 				for await (const raw of listen(payload, current.abort.signal)) {
 					if (current.abort.signal.aborted) return;
 					// Validated in order: the next frame waits for this one.
-					const { receivedAt, before } = arrival(raw);
+					const { receivedAt, ordinal, before } = arrival(raw);
+					let frameId: string | undefined;
+					if (process.env.NODE_ENV !== 'production') {
+						frameId = arrivingFrame(current.abort.signal, raw);
+						const s = inspection(owner);
+						if (s) {
+							frameId ??= s.nextId();
+							s.emit({
+								type: 'owner.frame',
+								feedId: s.id(current),
+								frameId,
+								frame: raw,
+								receivedAt,
+								ordinal,
+							});
+						}
+					}
 					let frame: FeedFrame;
 					try {
 						frame = await checkFrame(payload.name, raw);
@@ -1526,25 +2104,38 @@ export function createDataOwner(options: {
 							if (pending.key === key) pending.missed = true;
 					}
 					const after = options.persist && 'event' in frame ? tick() : lastStart;
-					for (const [port, member] of current.members)
-						post(port, {
+					for (const [port, member] of current.members) {
+						const update: ToReplica = {
 							t: 'frame',
 							id: member,
 							frame: opened,
 							validated: checked,
 							after,
 							receivedAt,
+							ordinal,
 							through: before.ids.get(port) ?? 0,
 							pulled: pulledFrames.has(raw),
-						});
+						};
+						if (process.env.NODE_ENV !== 'production')
+							tagFeed(owner, update, current, port, frameId);
+						post(port, update);
+					}
 				}
 			} catch (cause) {
 				error = cause;
 			}
 			if (current.abort.signal.aborted) return;
 			upstreams.delete(key);
+			if (process.env.NODE_ENV !== 'production') {
+				const s = inspection(owner);
+				if (s) s.emit({ type: 'owner.feed', action: 'ended', feedId: s.id(current), error });
+			}
 			// Each replica's feed connects again, and the first to do so opens a new upstream.
-			for (const [port, id] of current.members) post(port, { t: 'end', id, error });
+			for (const [port, id] of current.members) {
+				const end: ToReplica = { t: 'end', id, error };
+				if (process.env.NODE_ENV !== 'production') tagFeed(owner, end, current, port);
+				post(port, end);
+			}
 		})();
 	}
 
@@ -1552,8 +2143,10 @@ export function createDataOwner(options: {
 		for (const [key, upstream] of upstreams) {
 			if (upstream.members.get(from) !== id) continue;
 			upstream.members.delete(from);
+			if (process.env.NODE_ENV !== 'production') left(owner, upstream, from, id);
 			if (upstream.members.size === 0 && !held(upstream)) {
 				upstreams.delete(key);
+				if (process.env.NODE_ENV !== 'production') closedFeed(owner, upstream);
 				upstream.abort.abort();
 			}
 		}
@@ -1606,6 +2199,8 @@ export function createDataOwner(options: {
 					if (announced > next) throw new DataRetiredError();
 					generation = next;
 					serving = account === null ? null : explicitGrant(account, next);
+					if (process.env.NODE_ENV !== 'production')
+						inspection(owner)?.emit({ type: 'owner.fence', action: 'activated', generation });
 				} catch (error) {
 					await decide(null, next);
 					throw error;
@@ -1678,6 +2273,16 @@ export function createDataOwner(options: {
 				} else {
 					replicas.add(port);
 					watch(port);
+					if (process.env.NODE_ENV !== 'production') client(owner, port, 'resumed');
+				}
+				if (process.env.NODE_ENV !== 'production') {
+					const s = inspection(owner);
+					if (s) {
+						const grant = serving;
+						if (!grant || grants.get(port) !== grant) return;
+						receiveCache(s, port, message);
+						if (serving !== grant) return;
+					}
 				}
 				if (message.t === 'request') request(port, message);
 				else if (message.t === 'invalidate')
@@ -1704,7 +2309,21 @@ export function createDataOwner(options: {
 					if (erasing) void erasing.then(() => serving === current && persist(port, message));
 					else persist(port, message);
 				} else if (message.t !== 'hello') {
-					if (message.t === 'settle' && message.confirmed) reading.clear();
+					if (message.t === 'settle') {
+						if (message.confirmed) reading.clear();
+						fenceWrite(message.op);
+					}
+					if (process.env.NODE_ENV !== 'production' && message.t === 'offer') {
+						const s = inspection(owner);
+						if (s) {
+							const { inspection: metadata, ...offer } = message;
+							s.link(offer, {
+								correlationId: metadata?.correlationId,
+								originClientId: s.client(port),
+							});
+							return others(port, offer);
+						}
+					}
 					others(port, message);
 				}
 			};
@@ -1784,6 +2403,70 @@ export function createDataOwner(options: {
 			port.start?.();
 		},
 	};
+	if (process.env.NODE_ENV !== 'production') {
+		registerInspection(
+			owner,
+			(s) => {
+				// The retirement event precedes clearing these collections. A tool
+				// resampling from that callback must not rebind the old signals.
+				if (!serving)
+					return {
+						kind: 'owner',
+						fenced: !!fence,
+						persist: !!options.persist,
+						clients: [],
+						flights: [],
+						feeds: [],
+						kept: [],
+					};
+				const joinable = new Set<Asking>();
+				for (const pending of reading.values()) joinable.add(asked.get(pending)!);
+				for (const pending of receipts.values()) joinable.add(asked.get(pending)!);
+				const member = (port: OwnerPort, requestId: number) => ({
+					clientId: s.client(port),
+					requestId,
+				});
+				return {
+					kind: 'owner',
+					fenced: !!fence,
+					persist: !!options.persist,
+					clients: Array.from(replicas, (port) => s.client(port)),
+					flights: Array.from(flying, (asking) => {
+						const operationId = s.id(asking);
+						s.link(asking.abort.signal, { operationId });
+						return {
+							operationId,
+							key: asking.cacheKey,
+							...inspectKey(asking.cacheKey),
+							start: asking.at,
+							joinable: joinable.has(asking),
+							preview: asking.preview?.value,
+							members: asking.waiting.map(({ port, id }) => member(port, id)),
+						};
+					}),
+					feeds: Array.from(upstreams, ([key, feed]) => {
+						const feedId = s.id(feed);
+						s.link(feed.abort.signal, { feedId });
+						const { name, input } = inspectKey(key);
+						return {
+							feedId,
+							name,
+							params: input,
+							connecting: feed.connecting,
+							cursor: feed.cursor,
+							members: Array.from(feed.members, ([port, id]) => member(port, id)),
+						};
+					}),
+					kept: Array.from(kept, ([key, held]) => ({
+						key,
+						...inspectKey(key),
+						values: Array.from(held, ([at, value]) => ({ at, value })),
+					})),
+				};
+			},
+			(port) => serving !== null && grants.get(port) === serving && replicas.has(port),
+		);
+	}
 	localOwners.set(owner, (account, signal, persist, accept, retire) => {
 		const register = () => {
 			if (signal.aborted) return;
@@ -1793,6 +2476,7 @@ export function createDataOwner(options: {
 			members.add(retire);
 			signal.addEventListener('abort', () => members.delete(retire), { once: true });
 			accept({
+				readDispatched,
 				transport,
 				listen,
 				persist: persist && persistOptions(persist, generation),
@@ -1835,6 +2519,15 @@ export function contractIdentity(contracts: ReadonlyArray<Contract>): string {
 		.join('\n');
 }
 
+export interface DataReplica extends DataStore {
+	/**
+	 * Replace a lost connection in the same session. Verify the new port and
+	 * bind it with `createOwnerPort` for the original account. The latest call
+	 * wins. Reads and feeds resume on admission; writes are never replayed.
+	 */
+	reconnect(next: Promise<OwnerPort>): void;
+}
+
 /**
  * Show the seed and optimistic edits immediately. A promised connection holds
  * work until the owner admits this account. Only verified local use or worker
@@ -1844,17 +2537,24 @@ export function contractIdentity(contracts: ReadonlyArray<Contract>): string {
 export function createReplica(
 	owner: OwnerPort | null | Promise<OwnerPort | null>,
 	options: Omit<DataStoreOptions, 'transport' | 'listen'> & {
+		/** @internal */
+		readonly [onDataEvent]?:
+			((event: 'owner_local_requested' | 'replica_live') => void) | undefined;
 		readonly contracts: ReadonlyArray<Contract>;
 		readonly account?: string | undefined;
+		/** Call `reconnect` synchronously to replace an unresponsive app-supplied port. */
+		readonly onOwnerLost?: (() => void) | undefined;
 		/** The signal aborts when this replica ends, including failed setup or admission. */
 		readonly fallbackOwner?: ((signal: AbortSignal) => DataOwner | Promise<DataOwner>) | undefined;
 	},
-): DataStore {
+): DataReplica {
 	const direct = owner !== null && 'postMessage' in owner;
 	const {
 		contracts,
 		account: requested = direct ? opened.get(owner)?.account : undefined,
 		fallbackOwner,
+		onOwnerLost,
+		[onDataEvent]: observe,
 		...local
 	} = options;
 	let account = requested;
@@ -1863,7 +2563,9 @@ export function createReplica(
 	let suspended: LocalGrant | undefined;
 	/** Undefined during verification, null for local use. A port still needs to accept us. */
 	let port: OwnerPort | null | undefined;
-	let waiting: Set<Offer | (() => void)> | undefined;
+	let opening: Promise<OwnerPort | null> | undefined;
+	let writes = new AbortController();
+	let waiting: Set<Offer | Extract<ToOwner, { t: 'settle' }> | (() => void)> | undefined;
 	// Acceptance can notify subscribers before the queue drains.
 	let admission: 'pending' | 'handoff' | undefined;
 	let paused = false;
@@ -1884,10 +2586,35 @@ export function createReplica(
 			reject(error: unknown): void;
 		}
 	>();
-	const feeds = new Map<number, { push(frame: FeedFrame): void; end(error?: unknown): void }>();
+	type FrameMessage = Extract<ToReplica, { t: 'frame' }>;
+	const feeds = new Map<
+		number,
+		{ push(message: FrameMessage, receipt?: DataLinks): void; end(error?: unknown): void }
+	>();
 	/** Other tabs' writes this tab shows and has not seen settle. */
 	const followed = new Set<string>();
-	const send = (message: ToOwner) => port?.postMessage(message);
+	let writer: string | undefined;
+	const send = (message: ToOwner) => {
+		if (process.env.NODE_ENV !== 'production' && message.t === 'offer' && port) {
+			const s = inspection(store);
+			if (s) {
+				const correlationId = s.nextId();
+				port.postMessage({ ...message, inspection: { correlationId } });
+				const { name, input, value, at } = message;
+				s.emit({
+					type: 'replica.offer',
+					name,
+					input,
+					value,
+					at,
+					clientId: s.clientId,
+					correlationId,
+				});
+				return;
+			}
+		}
+		port?.postMessage(message);
+	};
 	/**
 	 * The reads this replica asked for most recently, by wire key: asking again
 	 * is a reload. Bounded, so a long session paging through views keeps only
@@ -1926,11 +2653,16 @@ export function createReplica(
 			const id = ++next;
 			const refresh = refreshes.get(signal);
 			replies.set(id, { request, fresh, signal, preview, resolve, reject });
+			let announcing = false;
 			signal.addEventListener(
 				'abort',
 				() => {
 					// Unless it was answered, or asked again of another owner under a new ID.
 					if (!replies.delete(id)) return;
+					if (process.env.NODE_ENV !== 'production') {
+						cancelled(store, signal, id);
+						if (announcing) return reject(signal.reason);
+					}
 					// The request settles whatever the port does: the cancel is only a courtesy.
 					try {
 						send({ t: 'cancel', id });
@@ -1944,7 +2676,7 @@ export function createReplica(
 			try {
 				const after = requestTimes.get(signal);
 				const invalidated = !fresh ? invalidatedReads.get(signal) : undefined;
-				send({
+				const message: ToOwner = {
 					t: 'request',
 					id,
 					request,
@@ -1955,11 +2687,46 @@ export function createReplica(
 					keep: saves,
 					after: refresh || after === Infinity ? undefined : after,
 					refreshAfter: refresh && after !== Infinity ? after : undefined,
-				});
+				} satisfies ToOwner;
+				if (request.kind === 'write') message.writer = writer ??= crypto.randomUUID();
+				if (process.env.NODE_ENV !== 'production') {
+					const s = inspection(store);
+					if (s) {
+						const links = sending(s, inner.retired, signal, request, id);
+						const correlationId = s.nextId();
+						message.inspection = { correlationId };
+						if (signal !== inner.retired) s.link(signal, { correlationId });
+						else s.link(deferredLookups?.get(request) ?? request, { ...links, correlationId });
+						// A disposal inside the listener rejects the queue before the
+						// port has received this request. It cannot have committed.
+						const pending = replies.get(id)!;
+						if (request.kind === 'write')
+							pending.reject = (error) => reject(unsent(error, request));
+						announcing = true;
+						s.emit({
+							...links,
+							correlationId,
+							type: 'replica.request',
+							request,
+							fresh: message.fresh,
+							receipt,
+						});
+						announcing = false;
+						if (!replies.has(id)) return;
+						pending.reject = reject;
+					}
+				}
+				send(message);
 				if (refresh) refresh.order.id = id;
 			} catch (error) {
-				// Unless an answer or a refusal during the send took it, nothing asks it again.
-				if (replies.delete(id)) throw unsent(error, request);
+				// A throw proves this write was never sent, even if reconnect took it.
+				if (replies.delete(id) || (opening && request.kind === 'write')) {
+					if (process.env.NODE_ENV !== 'production') {
+						const s = inspection(store);
+						s?.emit({ ...s.links(signal), type: 'replica.unsent', requestId: id, error });
+					}
+					throw unsent(error, request);
+				}
 			}
 		});
 
@@ -1974,6 +2741,7 @@ export function createReplica(
 			if (signal.aborted) return reject(signal.reason);
 			const cancel = () => {
 				waiting!.delete(run);
+				if (process.env.NODE_ENV !== 'production') cancelled(store, signal);
 				reject(signal.reason);
 			};
 			const run = () => {
@@ -2006,14 +2774,35 @@ export function createReplica(
 				}
 			}
 		}
-		if (!waiting?.size && (!suspended || ending)) waiting = undefined;
+		// A synchronous port can start another admission in the last send.
+		if (!waiting?.size && (ending || (!suspended && admission !== 'pending'))) waiting = undefined;
 		return failure;
 	}
 
+	const localTransport: Transport = (request, signal, preview) => {
+		const active = grant;
+		if (process.env.NODE_ENV !== 'production') {
+			const s = inspection(store);
+			s?.emit({ ...sending(s, inner.retired, signal, request), type: 'replica.local', request });
+		}
+		// The same dispatch boundary applies to queued and direct work in every build.
+		if (store.retired || !active || active !== grant)
+			return Promise.reject(unsent(new DataRetiredError(), request));
+		if (signal.aborted) return Promise.reject(unsent(signal.reason, request));
+		const read = request.kind === 'read';
+		try {
+			return active.transport(request, signal, preview);
+		} finally {
+			if (read) active.readDispatched?.();
+		}
+	};
+	// A queued request can resume on a verified local grant instead of a port.
+	const viaCurrentOwner: typeof ask = (request, fresh, signal, preview) =>
+		port ? ask(request, fresh, signal, preview) : localTransport(request, signal, preview);
 	const transport: Transport = (request, signal, preview) => {
 		if (!waiting && !port) {
 			if (request.kind === 'read' && signal.aborted) return Promise.reject(signal.reason);
-			return grant!.transport(request, signal, preview);
+			return localTransport(request, signal, preview);
 		}
 		let fresh = false;
 		if (request.kind !== 'write') {
@@ -2026,12 +2815,14 @@ export function createReplica(
 			let copy: DataRequest;
 			try {
 				copy = structuredClone(request);
+				if (process.env.NODE_ENV !== 'production' && signal === inner.retired && inspection(store))
+					(deferredLookups ??= new WeakMap()).set(copy, request);
 			} catch (error) {
 				throw unsent(error, request);
 			}
 			return defer(
-				signal,
-				() => (port ? ask(copy, fresh, signal, preview) : grant!.transport(copy, signal, preview)),
+				request.kind === 'write' ? AbortSignal.any([signal, writes.signal]) : signal,
+				() => viaCurrentOwner(copy, fresh, signal, preview),
 				request,
 			);
 		}
@@ -2046,13 +2837,22 @@ export function createReplica(
 		replicaKey = localFeedKey(request),
 	): AsyncIterable<FeedFrame> => ({
 		async *[Symbol.asyncIterator]() {
+			const source = port;
 			const id = ++next;
 			const queue: FeedFrame[] = [];
+			// Pending frame IDs follow the delivery queue across tooling restarts.
+			let deliveries: (DataLinks | undefined)[] | undefined;
 			let wake = () => {};
 			let done = false;
 			let failure: unknown;
 			feeds.set(id, {
-				push: (frame) => (queue.push(frame), wake()),
+				push(message, receipt) {
+					// A tool can restart inside the receipt callback itself.
+					if (process.env.NODE_ENV !== 'production' && receipt)
+						(deliveries ??= [])[queue.length] = receipt;
+					queue.push(message.frame);
+					wake();
+				},
 				end(error) {
 					done = true;
 					failure = error;
@@ -2065,11 +2865,34 @@ export function createReplica(
 				request.cursor === null &&
 				replicaFeed(store, replicaKey ?? entryKey(request.name, request.params))
 					?.refreshOnReconnect === true;
-			send({ t: 'listen', id, request, replicaKey, reconnecting });
+			const message: ToOwner = { t: 'listen', id, request, replicaKey, reconnecting };
+			if (process.env.NODE_ENV !== 'production') {
+				const s = inspection(store);
+				if (s) {
+					const correlationId = s.nextId();
+					message.inspection = { correlationId };
+					s.link(signal, { clientId: s.clientId, requestId: id, correlationId });
+					// A replica can be observed before, or without, its owner.
+					s.link(feeds.get(id)!, { correlationId });
+					s.emit({ ...s.links(signal), type: 'replica.listen', request, reconnecting });
+					if (signal.aborted || store.retired) {
+						feeds.delete(id);
+						signal.removeEventListener('abort', stop);
+						return;
+					}
+				}
+			}
+			send(message);
 			try {
 				while (true) {
-					if (queue.length > 0) yield queue.shift()!;
-					else if (done) {
+					if (queue.length > 0) {
+						if (process.env.NODE_ENV !== 'production') {
+							const delivery = deliveries?.shift();
+							if (delivery) frameDeliveries.set(signal, delivery);
+							else frameDeliveries.delete(signal);
+						}
+						yield queue.shift()!;
+					} else if (done) {
 						if (failure !== undefined) throw failure;
 						return;
 					} else await new Promise<void>((resolve) => (wake = resolve));
@@ -2077,7 +2900,11 @@ export function createReplica(
 			} finally {
 				feeds.delete(id);
 				signal.removeEventListener('abort', stop);
-				send({ t: 'unlisten', id });
+				if (process.env.NODE_ENV !== 'production') {
+					const s = inspection(store);
+					s?.emit({ ...s.links(signal), type: 'replica.unlisten', request, requestId: id });
+				}
+				if (port === source) send({ t: 'unlisten', id });
 			}
 		},
 	});
@@ -2089,6 +2916,7 @@ export function createReplica(
 		readonly op: PersistOp;
 		readonly args: readonly unknown[];
 		resolve(value: any): void;
+		reject(error: unknown): void;
 		failed: boolean;
 	}
 	const asked = new Map<number, PersistCall>();
@@ -2100,15 +2928,22 @@ export function createReplica(
 		(own ??= createPersistence((grant ?? suspended)!.persist!, collect, inUse));
 	// A skipped erase must not tell the caller that the durable copy is gone.
 	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
+	// A task queued by the last owner can run before its replacement admits this tab.
+	const canForward = () => port && (admission !== 'pending' || !!ending);
 	// Once this tab signs out, it asks the owner only to clear the account's cache.
-	const persistAsk = (op: PersistOp, args: readonly unknown[], retry?: PersistCall): Promise<any> =>
+	const persistAsk = (
+		op: PersistOp,
+		args: readonly unknown[],
+		retry?: PersistCall,
+		write = op === 'journal' ? writes.signal : undefined,
+	): Promise<any> =>
 		served.then(() =>
-			ending === 'dispose' || (ending && op !== 'clear') || retry?.failed
+			ending === 'dispose' || (ending && op !== 'clear') || retry?.failed || write?.aborted
 				? skipped(op)
-				: port
-					? new Promise((resolve) => {
+				: canForward()
+					? new Promise((resolve, reject) => {
 							const id = ++next;
-							const call = { op, args, resolve, failed: false };
+							const call = { op, args, resolve, reject, failed: false };
 							asked.set(id, call);
 							try {
 								send({ t: 'persist', id, op, args });
@@ -2121,12 +2956,12 @@ export function createReplica(
 						})
 					: grant || (suspended && op === 'clear')
 						? (ownPersistence() as any)[op](...args)
-						: persistAsk(op, args, retry),
+						: persistAsk(op, args, retry, write),
 		);
 	const persistTell = (op: PersistOp, args: readonly unknown[]) =>
 		void served.then(() => {
 			if (!ending)
-				port
+				canForward()
 					? send({ t: 'persist', id: 0, op, args })
 					: grant
 						? (ownPersistence() as any)[op](...args)
@@ -2136,15 +2971,19 @@ export function createReplica(
 	/** Send what changed once per host task, as a local store saves once per task. */
 	const flush = () => {
 		if (ending) return (marked.clear(), released.clear());
-		if (!port && !grant) return void served.then(flush);
 		saveMarked();
 	};
 	function saveMarked() {
 		const keys = [...marked];
 		marked.clear();
 		for (const key of keys) {
-			if (!port) {
-				ownPersistence().mark(key);
+			// A send can replace the port even partway through the batch.
+			if (!canForward()) {
+				if (grant) ownPersistence().mark(key);
+				else if (!ending) {
+					if (!marked.size) void served.then(flush);
+					marked.add(key);
+				}
 				continue;
 			}
 			const saving = collect(key);
@@ -2249,7 +3088,7 @@ export function createReplica(
 		},
 		forwarded,
 		(entry, parsed, at, signal) => {
-			if (sharedReloads.has(signal)) sharedValue(entry, parsed, at, true);
+			if (sharedReloads.has(signal)) sharedValue(signal, entry, parsed, at, true);
 		},
 		(seq) => {
 			invalidation = seq;
@@ -2258,9 +3097,14 @@ export function createReplica(
 			else if (waiting) waiting.add(markInvalidation);
 			else markInvalidation();
 		},
+		() => writes.signal,
 	);
 	const inner = internals.get(store)!;
-	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
+	inner.onSettle((op, confirmed, value) => {
+		const message: ToOwner = { t: 'settle', op, confirmed, value };
+		if (waiting) waiting.add(structuredClone(message));
+		else send(message);
+	});
 
 	// Retiring signs the account out in every tab. Until the owner confirms it, ask again:
 	// a sign-out must not be lost to a busy or restarting owner.
@@ -2285,6 +3129,7 @@ export function createReplica(
 	// A port that throws stops neither the sign-out nor this tab's end; the error still surfaces.
 	function endWaiting(reason: 'retire' | 'dispose') {
 		ending = reason;
+		if (process.env.NODE_ENV !== 'production') connectionChanged(store, reason, 'retired');
 		const live = !store.retired;
 		let failure;
 		try {
@@ -2328,7 +3173,10 @@ export function createReplica(
 		if (retirement) return retirement;
 		if (ending === 'retire') return retireHere();
 		if (ending === 'retry' && port) return endWaiting('retire');
-		if (ending === 'retry' || (admission === 'pending' && (!port || !direct) && !store.retired)) {
+		if (
+			ending === 'retry' ||
+			(admission === 'pending' && (!port || !direct || reconnecting) && !store.retired)
+		) {
 			// Disposal notifies subscribers, which can call retire() again.
 			retirement = Promise.reject(new Error('octane/data: sign-out could not be confirmed'));
 			retirement.catch(() => {});
@@ -2354,6 +3202,7 @@ export function createReplica(
 	store.dispose = () => {
 		if (store.retired) return disposeHere();
 		if (waiting) return endWaiting('dispose');
+		if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'dispose', 'disconnected');
 		try {
 			flush();
 			send({ t: 'disconnect' });
@@ -2380,8 +3229,11 @@ export function createReplica(
 		const pending = [...replies.values()];
 		replies.clear();
 		for (const item of pending) {
-			if (item.request.kind === 'write' && !refused) item.reject(new Error(LOST));
-			else {
+			if (item.request.kind === 'write' && !refused) {
+				// The host can call reconnect inside postMessage. Let a throw
+				// reject the write as unsent before treating it as uncertain.
+				queueMicrotask(() => item.reject(new Error(LOST)));
+			} else {
 				try {
 					again(item.request, item.fresh, item.signal, item.preview).then(
 						item.resolve,
@@ -2396,30 +3248,44 @@ export function createReplica(
 		// Persistence calls are asked again of whatever serves this tab now.
 		const persisting = [...asked.values()];
 		asked.clear();
-		for (const call of persisting) void persistAsk(call.op, call.args, call).then(call.resolve);
+		for (const call of persisting)
+			void persistAsk(call.op, call.args, call).then(call.resolve, call.reject);
 		// Another tab's write in flight may still settle; its tab settles it once it knows.
 		for (const op of followed) {
 			const operation = inner.operation(op);
-			if (operation?.status === 'pending') operation.status = 'uncertain';
+			if (operation?.status === 'pending') {
+				operation.status = 'uncertain';
+				if (process.env.NODE_ENV !== 'production') peerWrite(store, operation, op, 'uncertain');
+			}
 		}
 	}
 
 	/** Notify before dispatch so subscribers can cancel work, even if one throws or the port replies again. */
 	function accept() {
+		const current = port ?? grant;
+		if (writes.signal.aborted) writes = new AbortController();
+		if (process.env.NODE_ENV !== 'production' && grant)
+			connectionChanged(store, 'accepted', 'local');
 		decide(!!port);
-		if (!waiting || admission === 'handoff') return inner.fence(false);
-		if (ending) return;
-		admission = 'handoff';
-		let failure;
-		try {
-			inner.fence(false);
-		} catch (error) {
-			failure = { error };
+		if (!waiting || admission === 'handoff') inner.fence(false);
+		else if (!ending) {
+			admission = 'handoff';
+			let failure;
+			try {
+				inner.fence(false);
+			} catch (error) {
+				failure = { error };
+			}
+			const sending = drain();
+			if (port || grant) admission = undefined;
+			if (failure) throw failure.error;
+			if (sending) throw sending.error;
 		}
-		const sending = drain();
-		if (port || grant) admission = undefined;
-		if (failure) throw failure.error;
-		if (sending) throw sending.error;
+		// A subscriber or a synchronous send can start another admission.
+		if (reconnecting && !ending && !waiting && current && (port ?? grant) === current) {
+			reconnecting = false;
+			inner.resettle();
+		}
 	}
 
 	/** No work or persistence may reach the local backend before its grant is checked. */
@@ -2429,6 +3295,7 @@ export function createReplica(
 		closePending(previous);
 		clearHostTimeout(beat);
 		if (ending || !fallbackOwner) return retired(ending || unloaded ? undefined : 'owner-lost');
+		if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'fallback', 'pending');
 		admission = 'pending';
 		waiting ??= new Set();
 		if (accepted) served = new Promise((resolve) => (decide = resolve));
@@ -2465,6 +3332,8 @@ export function createReplica(
 			return retired();
 		};
 		try {
+			if (reportData) reportData('owner_local_requested');
+			if (observe) notify(observe, 'owner_local_requested');
 			const result = fallbackOwner(inner.retired);
 			const setup = 'then' in result ? result.then(attach) : attach(result);
 			if (setup) void setup.catch(failed).catch(reportPendingError);
@@ -2475,7 +3344,9 @@ export function createReplica(
 
 	async function revokeLocal() {
 		try {
-			await retired();
+			const done = retired();
+			if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'revoked', 'retired');
+			await done;
 		} finally {
 			if ((grant ?? suspended)?.persist) await ownPersistence().clear();
 		}
@@ -2496,11 +3367,13 @@ export function createReplica(
 			try {
 				return disposeHere(cause);
 			} finally {
+				if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'retired', 'retired');
 				if (connection) closePending(connection);
 				release();
 			}
 		}
 		const done = disposeHere(cause);
+		if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'retired', 'retired');
 		release();
 		return done;
 	}
@@ -2525,11 +3398,21 @@ export function createReplica(
 	let previousOwner = 0;
 	let accepted = false;
 	function lost() {
+		if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'lost', 'disconnected');
+		if (!ending && port && !opened.get(port)?.reopen && onOwnerLost) {
+			try {
+				onOwnerLost();
+			} catch (error) {
+				reportPendingError(error);
+			}
+			if (!port || ending) return;
+		}
 		const reopened = port && opened.get(port)?.reopen?.();
 		if (!reopened) return accepted ? becomeLocal(false) : retired('owner-lost');
 		inner.fence(true);
 		reconnecting = true;
-		previousOwner = next;
+		// Ordinals restart with the worker. Reserve a boundary after every old frame.
+		previousOwner = ++next;
 		connect(reopened);
 		abandon(ask, false);
 	}
@@ -2571,6 +3454,8 @@ export function createReplica(
 			checking = progress ? invalidation : 0;
 			send(checking ? { t: 'ping', progress: true } : { t: 'ping' });
 		} catch (error) {
+			// The host can replace a failing port from inside postMessage.
+			if (opening) return;
 			// A synchronous reply can surface a subscriber error after a successful send.
 			if (!unanswered) throw error;
 			return lost();
@@ -2599,6 +3484,7 @@ export function createReplica(
 				if (waiting) paused = true;
 				clearHostTimeout(beat);
 				stale = owed;
+				if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'freeze', 'pending');
 				inner.fence(true);
 			},
 			listening,
@@ -2607,6 +3493,8 @@ export function createReplica(
 			'resume',
 			() => {
 				frozen = false;
+				if (process.env.NODE_ENV !== 'production' && (paused || port))
+					connectionChanged(store, 'resume', 'pending');
 				if (paused) {
 					paused = false;
 					if (suspended) return void resumeLocal(suspended).catch(reportPendingError);
@@ -2627,16 +3515,35 @@ export function createReplica(
 
 	/** Show another replica's write, once its input validates here. */
 	async function follow(
-		{ op, name, raw, after }: Extract<ToReplica, { t: 'write' }>,
+		message: Extract<ToReplica, { t: 'write' }>,
 		madeSeq: number,
+		source: OwnerPort,
 	) {
+		const { op, name, raw, after } = message;
 		const write = byName.get(name);
-		if (!write || store.retired) return;
-		const input = await parse(write.input, raw);
-		if (store.retired) return;
+		// Even if we already settled it, an old request can arrive after
+		// replacement. Older owners echo only the operation ID.
+		if (!write || store.retired || (writer && message.writer === writer) || inner.operation(op)) {
+			if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'ignored');
+			return;
+		}
+		let input: unknown;
+		try {
+			input = await parse(write.input, raw);
+		} catch (error) {
+			if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'ignored');
+			throw error;
+		}
+		if (store.retired) {
+			if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'ignored');
+			return;
+		}
 		followed.add(op);
-		const operation = inner.operationFor(op, write, input, raw, 'pending', madeSeq);
+		// The owner may have been lost while this peer's input was being validated.
+		const status = source === port ? 'pending' : 'uncertain';
+		const operation = inner.operationFor(op, write, input, raw, status, madeSeq);
 		if (after !== undefined) operation.after = after;
+		if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, status, operation);
 		inner.follow(operation);
 	}
 	/** Followed writes in order, so an outcome never overtakes its write. */
@@ -2646,13 +3553,21 @@ export function createReplica(
 	};
 
 	/** Settle another replica's write the way it settled. */
-	async function outcome(op: string, reply: DataReply | null) {
+	async function outcome(message: Extract<ToReplica, { t: 'outcome' }>) {
+		const { op, reply } = message;
 		followed.delete(op);
 		const operation = inner.operation(op);
-		if (!operation || store.retired) return;
+		if (!operation || operation.status === 'confirmed' || store.retired) {
+			if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'ignored');
+			return;
+		}
 		if (reply === null) {
 			operation.status = 'uncertain';
+			if (process.env.NODE_ENV !== 'production')
+				peerWrite(store, message, op, 'uncertain', operation);
 		} else if (!reply.ok) {
+			if (process.env.NODE_ENV !== 'production')
+				peerWrite(store, message, op, 'refused', operation);
 			inner.remove(operation);
 		} else {
 			const { write } = operation;
@@ -2665,6 +3580,8 @@ export function createReplica(
 			} catch {
 				output = undefined;
 			}
+			if (process.env.NODE_ENV !== 'production')
+				peerWrite(store, message, op, store.retired ? 'ignored' : 'confirmed', operation);
 			if (!store.retired) inner.confirm(operation, reply, output);
 		}
 	}
@@ -2715,25 +3632,23 @@ export function createReplica(
 		} catch {}
 	}
 	/**
-	 * Whether `value`, read by a request that started at `at`, may lack a write that affects it.
+	 * Whether the selected value, read by a request started at `at`, may lack a write that affects it.
 	 * A value this tab already holds as current answers that itself: the write would have marked
 	 * it stale. A read it had not opened by then, or restored marked stale, does not.
 	 */
-	const outdated = (entry: Entry, value: unknown, at: number) => {
+	const outdated = (entry: Entry, selected: EntitySelection[], at: number) => {
 		const pending = !entry.hasBase || entry.stale;
 		if (!pending && (!invalidation || !entry.read.entities)) return false;
-		return [...entry.tags, ...selections(entry.read, value).map(({ entity }) => entity.name)].some(
-			(tag) => {
-				if (pending && at < (applied.get(tag) ?? 0)) return true;
-				// A held read already dates changes to names it knows. The owner's marker
-				// may arrive after a later request from a different port.
-				return (
-					invalidation !== 0 &&
-					inner.beforeInvalidation(tag, at) &&
-					(!entry.hasBase || (!entry.names.has(tag) && !entry.tags.includes(tag)))
-				);
-			},
-		);
+		return [...entry.tags, ...selected.map(({ entity }) => entity.name)].some((tag) => {
+			if (pending && at < (applied.get(tag) ?? 0)) return true;
+			// A held read already dates changes to names it knows. The owner's marker
+			// may arrive after a later request from a different port.
+			return (
+				invalidation !== 0 &&
+				inner.beforeInvalidation(tag, at) &&
+				(!entry.hasBase || (!entry.names.has(tag) && !entry.tags.includes(tag)))
+			);
+		});
 	};
 
 	/** When the request that read what a read holds started, which orders it among tabs' copies. */
@@ -2746,9 +3661,52 @@ export function createReplica(
 			: 0;
 
 	/** A peer's value satisfies the pending change. Its request date orders later copies. */
-	function adoptPeer(entry: Entry, parsed: unknown, at: number, requestedAt?: number) {
+	function adoptPeer(
+		cause: object,
+		entry: Entry,
+		parsed: unknown,
+		at: number,
+		requestedAt?: number,
+	) {
+		// A peer reply has no caller here. Select before replacing the local read,
+		// just as a reply that fails this replica's output validator is discarded.
+		let selected: EntitySelection[];
+		try {
+			selected = selections(entry.read, parsed);
+		} catch {
+			if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'invalid');
+			return;
+		}
+		if (outdated(entry, selected, at)) {
+			if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'outdated');
+			return;
+		}
 		const reload = new Set<Entry>();
-		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
+		if (process.env.NODE_ENV !== 'production') {
+			const s = inspection(store);
+			s?.link(reload, s.links(cause));
+		}
+		inner.rebase(
+			entry,
+			parsed,
+			false,
+			reload,
+			Math.max(0, hostDateNow() - at),
+			requestedAt,
+			undefined,
+			undefined,
+			selected,
+		);
+		if (process.env.NODE_ENV !== 'production') {
+			const s = inspection(store);
+			s?.emit({
+				...s.links(cause),
+				type: 'replica.peer',
+				result: 'applied',
+				key: entry.key,
+				value: parsed,
+			});
+		}
 		inner.finish(reload, [entry], entry.names);
 	}
 
@@ -2758,7 +3716,8 @@ export function createReplica(
 	 * confirmed, which it keeps showing, or that it opened the read after; offer
 	 * this one back if it was read later.
 	 */
-	async function offered({ name, input, value, at, validated }: Offer) {
+	async function offered(message: Offer) {
+		const { name, input, value, at, validated } = message;
 		const key = entryKey(name, input);
 		let entry = inner.wireEntry(key);
 		// A load under way may finish older than the offer: judge the offer once it lands.
@@ -2771,8 +3730,14 @@ export function createReplica(
 			}
 			entry = inner.wireEntry(key);
 		}
-		if (!entry?.hasBase || entry.inflight || store.retired || at === readAt(entry)) return;
-		if (at < readAt(entry)) return offer(entry);
+		if (!entry?.hasBase || entry.inflight || store.retired || at === readAt(entry)) {
+			if (process.env.NODE_ENV !== 'production') ignored(store, message, entry, 'unavailable');
+			return;
+		}
+		if (at < readAt(entry)) {
+			if (process.env.NODE_ENV !== 'production') ignored(store, message, entry, 'outdated');
+			return offer(entry);
+		}
 		const { forgetSeq } = entry;
 		let parsed: unknown = value;
 		if (!validated) {
@@ -2780,6 +3745,7 @@ export function createReplica(
 			try {
 				parsed = await parse(entry.read.output, value);
 			} catch {
+				if (process.env.NODE_ENV !== 'production') ignored(store, message, entry, 'invalid');
 				return;
 			} finally {
 				validatingPeers--;
@@ -2790,21 +3756,36 @@ export function createReplica(
 			entry.inflight ||
 			inner.entries.get(entry.key) !== entry ||
 			entry.forgetSeq !== forgetSeq
-		)
+		) {
+			if (process.env.NODE_ENV !== 'production') ignored(store, message, entry, 'superseded');
 			return;
-		if (at <= readAt(entry) || at < invalidatedAt(entry) || outdated(entry, parsed, at)) return;
+		}
+		if (at <= readAt(entry) || at < invalidatedAt(entry)) {
+			if (process.env.NODE_ENV !== 'production') ignored(store, message, entry, 'outdated');
+			return;
+		}
 		// Saved as of when it loaded, so the owner orders it after an erase or a newer value.
-		adoptPeer(entry, parsed, at, at);
+		adoptPeer(message, entry, parsed, at, at);
 	}
 
 	/** A paused reader may already have taken an earlier peer result for this change. */
-	function sharedValue(entry: Entry | undefined, raw: unknown, at?: number, validated?: boolean) {
-		if (!entry || at === undefined) return;
+	function sharedValue(
+		cause: object,
+		entry: Entry | undefined,
+		raw: unknown,
+		at?: number,
+		validated?: boolean,
+	) {
+		if (!entry || at === undefined) {
+			if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'unavailable');
+			return;
+		}
 		if (
 			entry.reloadAfter !== undefined ||
 			(entry.requestedAt !== undefined && entry.requestedAt < at)
 		)
-			void value(entry, raw, at, validated, true);
+			void value(cause, entry, raw, at, validated, true);
+		else if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'outdated');
 	}
 
 	/**
@@ -2814,6 +3795,7 @@ export function createReplica(
 	 * it after a write that this one may lack.
 	 */
 	async function value(
+		cause: object,
 		entry: Entry | undefined,
 		raw: unknown,
 		requestedAt?: number,
@@ -2821,7 +3803,10 @@ export function createReplica(
 		shared?: boolean,
 	) {
 		const at = requestedAt ?? hostDateNow();
-		if (!entry || store.retired) return;
+		if (!entry || store.retired) {
+			if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'missing');
+			return;
+		}
 		const wasReload = shared || entry.reloadAfter !== undefined;
 		const reload = () => wasReload || entry.reloadAfter !== undefined;
 		const older = () =>
@@ -2835,7 +3820,10 @@ export function createReplica(
 		if (entry.inflight) {
 			// This tab's own load may land older than this value: judge it by request date
 			// once the load lands, as any other value held then is.
-			if (requestedAt === undefined) return;
+			if (requestedAt === undefined) {
+				if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'unavailable');
+				return;
+			}
 			// A joined request can predate delivery to this tab. A new request can
 			// start in the invalidation millisecond even when a local change ruled out joining.
 			const earliest = Math.min(invalidatedAt(entry) - 1, entry.reloadAfter ?? Infinity);
@@ -2852,20 +3840,29 @@ export function createReplica(
 					await Promise.race([entry.inflight, paused]);
 				} else await entry.inflight;
 			} catch {
+				if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'unavailable');
 				return;
 			} finally {
 				validatingPeers--;
 				if (signal && release) signal.removeEventListener('abort', release);
 			}
 			const current = inner.entries.get(entry.key);
-			if (port !== source || store.retired || current !== entry || current.inflight) return;
+			if (port !== source || store.retired || current !== entry || current.inflight) {
+				if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
+				return;
+			}
 			if (
 				current.reloadAfter === undefined &&
 				(invalidatedAt(current) || entry.requestedAt === undefined || entry.requestedAt < earliest)
-			)
+			) {
+				if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'outdated');
 				return;
+			}
 		}
-		if (older()) return;
+		if (older()) {
+			if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'outdated');
+			return;
+		}
 		const { baseSeq } = entry;
 		let parsed: unknown = raw;
 		if (!validated) {
@@ -2873,6 +3870,7 @@ export function createReplica(
 			try {
 				parsed = await parse(entry.read.output, raw);
 			} catch {
+				if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'invalid');
 				return;
 			} finally {
 				validatingPeers--;
@@ -2887,10 +3885,11 @@ export function createReplica(
 			entry.forgetSeq !== forgetSeq ||
 			(reload() && entry.baseSeq !== baseSeq && entry.requestedAt === undefined) ||
 			older()
-		)
+		) {
+			if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
 			return;
-		if (outdated(entry, parsed, at)) return;
-		adoptPeer(entry, parsed, at, requestedAt);
+		}
+		adoptPeer(cause, entry, parsed, at, requestedAt);
 	}
 
 	/** Use `next` as this tab's owner: introduce the tab, and hear only that owner from now on. */
@@ -2907,6 +3906,8 @@ export function createReplica(
 			return;
 		}
 		port = next;
+		if (process.env.NODE_ENV !== 'production')
+			connectionChanged(store, reconnecting ? 'reconnect' : 'connect', 'pending');
 		checking = 0;
 		progress = !!invalidation;
 		unanswered = 0;
@@ -2918,25 +3919,37 @@ export function createReplica(
 			if (port !== next) return;
 			unanswered = 0;
 			const message = (typeof data === 'string' ? JSON.parse(data) : data) as ToReplica;
+			const receipt =
+				process.env.NODE_ENV !== 'production'
+					? received(store, message, inner.retired, replies, feeds, asked)
+					: undefined;
 			switch (message.t) {
-				case 'live':
+				case 'live': {
 					owed--;
 					if (stale > 0) {
 						stale--;
 						break;
 					}
 					if (paused || (frozen && !binding?.reopen)) return;
+					const cycle = freezes;
 					if (!owed && checking) {
 						dateInvalidations(checking, message.at, message.oldest);
 						checking = 0;
 					}
+					if (process.env.NODE_ENV !== 'production' && !ending)
+						connectionChanged(store, 'accepted', 'remote', message.inspection?.clientId);
+					if (port !== next) return;
 					accepted = true;
-					accept();
-					if (reconnecting) {
-						reconnecting = false;
-						inner.resettle();
+					try {
+						accept();
+					} finally {
+						// A subscriber can freeze and resume synchronously. Only an app port
+						// loses this admission, even if its next reply already arrived.
+						if (observe && port === next && !ending && (binding?.reopen || cycle === freezes))
+							notify(observe, 'replica_live');
 					}
 					break;
+				}
 				case 'persisted':
 					if (message.validated) trust(message.value);
 					asked
@@ -2952,6 +3965,7 @@ export function createReplica(
 					retired();
 					break;
 				case 'refused':
+					if (process.env.NODE_ENV !== 'production') connectionChanged(store, 'refused', 'retired');
 					if (ending === 'retry') {
 						retirement = Promise.reject(new Error('octane/data: sign-out could not be confirmed'));
 						retirement.catch(() => {});
@@ -2975,6 +3989,7 @@ export function createReplica(
 							if (pending) sharedReloads.add(pending.signal);
 							else
 								sharedValue(
+									message,
 									inner.entries.get(message.reload),
 									message.reply.value,
 									message.at,
@@ -2991,7 +4006,11 @@ export function createReplica(
 					break;
 				case 'frame':
 					if (message.connecting !== undefined) {
-						replicaFeed(store, message.connecting)?.gap(message.resumed === true);
+						replicaFeed(store, message.connecting)?.gap(
+							message.resumed === true,
+							message.frame,
+							receipt,
+						);
 						break;
 					}
 					if (message.after !== undefined) requestTimes.set(message.frame, message.after);
@@ -2999,10 +4018,11 @@ export function createReplica(
 					if (message.pulled) pulledFrames.add(message.frame);
 					frameOrders.set(message.frame, {
 						at: message.receivedAt,
+						ordinal: message.ordinal,
 						through:
 							message.through === undefined ? null : Math.max(previousOwner, message.through),
 					});
-					feeds.get(message.id)?.push(message.frame);
+					feeds.get(message.id)?.push(message, receipt);
 					break;
 				case 'end':
 					feeds.get(message.id)?.end(message.error);
@@ -3010,6 +4030,7 @@ export function createReplica(
 				case 'value':
 					if (message.kept) ownerKept(message.value, message.at!);
 					void value(
+						message,
 						inner.wireEntry(entryKey(message.name, message.input)),
 						message.value,
 						message.at,
@@ -3023,22 +4044,39 @@ export function createReplica(
 				case 'write': {
 					// Dated now: this tab can confirm a removal while the input validates.
 					const madeSeq = inner.sequence();
-					inOrder(() => follow(message, madeSeq));
+					inOrder(() => follow(message, madeSeq, next));
 					break;
 				}
 				case 'outcome':
 					if (message.validated) trust(message.reply);
 					if (message.reply && message.at !== undefined)
 						requestTimes.set(message.reply, message.at);
-					inOrder(() => outcome(message.op, message.reply));
+					inOrder(() => outcome(message));
 					break;
 				case 'settle':
 					inOrder(() => {
-						followed.delete(message.op);
+						const peer = followed.delete(message.op);
 						const operation = inner.operation(message.op);
-						if (operation?.status === 'uncertain' && !store.retired) {
-							inner.settleOperation(operation, message.confirmed, message.value);
+						if (!operation || operation.status === 'confirmed' || store.retired) {
+							if (process.env.NODE_ENV !== 'production')
+								peerWrite(store, message, message.op, 'ignored');
+							return;
 						}
+						// Only the writer expects a direct reply. Hold the peer's
+						// receipt in case that request fails.
+						if (!peer && operation.status === 'pending') {
+							operation.peerReceipt = message;
+							return;
+						}
+						if (process.env.NODE_ENV !== 'production')
+							peerWrite(
+								store,
+								message,
+								message.op,
+								message.confirmed ? 'confirmed' : 'refused',
+								operation,
+							);
+						inner.settleOperation(operation, message.confirmed, message.value);
 					});
 					break;
 			}
@@ -3061,6 +4099,7 @@ export function createReplica(
 		try {
 			connect(verified);
 		} catch (error) {
+			if (opening) return;
 			// A synchronous port can accept us and send work before hello returns.
 			if (admission === 'pending' && !ending) return retired();
 			throw error;
@@ -3069,23 +4108,256 @@ export function createReplica(
 		}
 	}
 
+	function awaitPort(connection: Promise<OwnerPort | null>) {
+		opening = connection;
+		void connection
+			.then(
+				(verified) => {
+					if (ending || opening !== connection) return closePending(verified);
+					opening = undefined;
+					if (
+						reconnecting &&
+						(account === undefined || !verified || opened.get(verified)?.account !== account)
+					) {
+						closePending(verified);
+						return retired();
+					}
+					return start(verified);
+				},
+				() => {
+					if (!ending && opening === connection) return retired();
+				},
+			)
+			.catch(reportPendingError);
+	}
+
+	function reconnect(connection: Promise<OwnerPort>) {
+		// A local owner has its own grant and lifetime. It cannot be replaced by a port.
+		if (ending || port === null) {
+			void connection.then(closePending, () => {});
+			return;
+		}
+		if (opening === connection) return;
+		const previous = port;
+		port = undefined;
+		clearHostTimeout(beat);
+		reconnecting = true;
+		previousOwner = ++next;
+		const active = admission !== 'pending';
+		if (active) served = new Promise((resolve) => (decide = resolve));
+		accepted = false;
+		paused = frozen;
+		admission = 'pending';
+		waiting ??= new Set();
+		awaitPort(connection);
+		// Only unsent writes are bound to this signal. Sent ones are uncertain.
+		writes.abort(new UnsentError(new Error(LOST)));
+		// Restore subscriptions before retrying reads so a first scan cannot miss an edit.
+		reconnectFeeds(store, active, reportPendingError);
+		if (previous) {
+			closePending(previous);
+			abandon(
+				(request, fresh, signal, preview) =>
+					defer(signal, () => viaCurrentOwner(request, fresh, signal, preview), request),
+				false,
+			);
+		}
+	}
+
 	if (!direct || account !== undefined) {
 		admission = 'pending';
 		waiting = new Set();
 	}
+	if (process.env.NODE_ENV !== 'production')
+		registerReplica(store, () => ({
+			connection:
+				store.retired || ending
+					? 'retired'
+					: grant
+						? 'local'
+						: port && accepted && !reconnecting && !paused && !frozen
+							? 'remote'
+							: 'pending',
+		}));
 	if (owner === null || direct) start(owner);
-	else void owner.then(start, () => retired()).catch(reportPendingError);
-	return store;
+	else awaitPort(owner);
+	return Object.assign(store, { reconnect });
 }
 
-/** Surface a callback failure when the caller only has the verification or sign-out promise. */
-function reportPendingError(error: unknown) {
-	if (typeof reportError === 'function') reportError(error);
-	else
-		queueMicrotask(() => {
-			throw error;
-		});
+function connectionChanged(
+	store: DataStore,
+	reason: ConnectionReason,
+	connection: ReplicaConnection,
+	admitted?: string,
+) {
+	const s =
+		reason === 'retired' || reason === 'revoked'
+			? cancellationInspection(store)
+			: inspection(store);
+	if (!s) return;
+	const clientId =
+		reason === 'accepted' || reason === 'fallback' || reason === 'reconnect'
+			? admitted
+			: s.clientId;
+	s.replica({ connection, clientId });
+	s.emit({ type: 'replica.connection', reason, connection, clientId });
 }
+
+// A deferred receipt is copied before admission. Link its delivery to the
+// original request, since receipt lookups share the retirement signal.
+let deferredLookups: WeakMap<DataRequest, DataRequest> | undefined;
+
+function sending(
+	s: NonNullable<ReturnType<typeof inspection>>,
+	retired: AbortSignal,
+	signal: AbortSignal,
+	request: DataRequest,
+	requestId?: number,
+): DataLinks {
+	const clientId = requestId === undefined ? undefined : s.clientId;
+	// Concurrent receipt lookups share the retirement signal. Never tag it with one request.
+	if (signal === retired) {
+		const writeId =
+			request.kind === 'read' ? (request.input as { operationId: string }).operationId : undefined;
+		return { clientId, requestId, writeId };
+	}
+	// A retry reuses its attempt, but not the original owner's preview or flight.
+	const { attemptId, writeId } = s.links(signal);
+	s.link(signal, { attemptId, writeId, clientId, requestId }, true);
+	return s.links(signal);
+}
+
+function cancelled(store: DataStore, signal: AbortSignal, requestId?: number) {
+	const s = cancellationInspection(store);
+	s?.emit({ ...s.links(signal), type: 'replica.cancel', requestId, reason: signal.reason });
+}
+
+// Receipt precedes validation. A cancelled request can still receive a reply,
+// and a paused reader can take that reply as a peer value.
+function received(
+	store: DataStore,
+	message: ToReplica,
+	retired: AbortSignal,
+	replies: ReadonlyMap<number, { signal: AbortSignal; request: DataRequest }>,
+	feeds: ReadonlyMap<number, object>,
+	asked: ReadonlyMap<number, unknown>,
+) {
+	const s = inspection(store);
+	// A listener may attach while a delivered frame waits in the replica's
+	// queue. Carry only the IDs already supplied by the inspected owner.
+	if (!s) return message.t === 'frame' ? message.inspection : undefined;
+	if (message.t === 'live' || message.t === 'retired' || message.t === 'refused') return;
+	const requestId = 'id' in message ? message.id : undefined;
+	const call =
+		message.t === 'reply' || message.t === 'preview' || message.t === 'failed'
+			? replies.get(message.id)
+			: undefined;
+	// Replies can be reused on synchronous ports. Only the attempt is unique.
+	const attempt =
+		call?.signal === retired ? (deferredLookups?.get(call.request) ?? call.request) : call?.signal;
+	const subscription =
+		message.t === 'frame' || message.t === 'end' ? feeds.get(message.id) : undefined;
+	if (call?.request.kind === 'read' && call.signal !== retired) s.readAttempt(call.signal);
+	const previous = s.links(attempt ?? subscription);
+	const clientId = message.inspection?.clientId ?? s.clientId;
+	// Delivery identifies a client but cannot confirm a frozen or resuming connection.
+	if (clientId !== s.clientId) s.replica({ clientId });
+	const links = {
+		...previous,
+		...message.inspection,
+		correlationId: message.inspection?.correlationId ?? previous.correlationId,
+		clientId,
+		requestId,
+		deliveryId: message.inspection?.deliveryId ?? s.nextId(),
+		operationId: message.inspection?.operationId,
+		writeId: 'op' in message ? message.op : (message.inspection?.writeId ?? previous.writeId),
+	};
+	s.link(message, links);
+	if (message.t === 'preview' && call) s.previews.set(call.signal, links);
+	else if (attempt) s.link(attempt, links);
+	if (message.t === 'persisted' && message.value && typeof message.value === 'object')
+		s.link(message.value, links);
+	const pending =
+		message.t === 'frame' || message.t === 'end'
+			? !!subscription
+			: message.t === 'persisted'
+				? asked.has(message.id)
+				: requestId === undefined || message.t === 'invalidated'
+					? undefined
+					: !!call;
+	s.emit({ ...links, type: 'replica.receive', ...deliveryDetails(message), pending });
+	return links;
+}
+
+function ignored(
+	store: DataStore,
+	source: object,
+	entry: Entry | undefined,
+	reason: PeerRejection,
+) {
+	const s = inspection(store);
+	s?.emit({
+		...s.links(source),
+		type: 'replica.peer',
+		key: entry?.key,
+		result: 'ignored',
+		reason: store.retired ? 'retired' : reason,
+	});
+}
+
+function peerWrite(
+	store: DataStore,
+	source: object,
+	writeId: string,
+	status: PeerStatus,
+	operation?: object,
+) {
+	const s = inspection(store);
+	if (!s) return;
+	const links = { ...s.links(operation), ...s.links(source), writeId };
+	if (operation) s.link(operation, links);
+	s.emit({ ...links, type: 'replica.write', status });
+}
+
+type ReplicaConnection = 'pending' | 'remote' | 'local' | 'disconnected' | 'retired';
+type ConnectionReason =
+	| 'connect'
+	| 'accepted'
+	| 'refused'
+	| 'fallback'
+	| 'revoked'
+	| 'lost'
+	| 'reconnect'
+	| 'freeze'
+	| 'resume'
+	| 'dispose'
+	| 'retire'
+	| 'retired';
+type PeerStatus = 'pending' | 'confirmed' | 'refused' | 'uncertain' | 'ignored';
+type PeerRejection = 'missing' | 'retired' | 'superseded' | 'invalid' | 'outdated' | 'unavailable';
+
+export type ReplicaEvent = DataLinks &
+	(
+		| { type: 'replica.connection'; connection: ReplicaConnection; reason: ConnectionReason }
+		| { type: 'replica.request'; request: DataRequest; fresh: boolean; receipt: boolean }
+		| { type: 'replica.offer'; name: string; input: unknown; value: unknown; at: number }
+		| { type: 'replica.local'; request: DataRequest }
+		| { type: 'replica.unsent'; error: unknown }
+		| { type: 'replica.cancel'; reason: unknown }
+		| { type: 'replica.listen'; request: FeedRequest; reconnecting: boolean }
+		| { type: 'replica.unlisten'; request: FeedRequest }
+		| ({ type: 'replica.receive'; pending: boolean | undefined } & ReturnType<
+				typeof deliveryDetails
+		  >)
+		| {
+				type: 'replica.peer';
+				key: string | undefined;
+				result: 'applied' | 'ignored';
+				reason?: PeerRejection;
+				value?: unknown;
+		  }
+		| { type: 'replica.write'; status: PeerStatus }
+	);
 
 /**
  * The data worker's name before its partition, with the owner protocol's
@@ -3174,17 +4446,22 @@ export function sharedOwner(name: string, url: string | URL = dataWorker): Owner
 	} catch {}
 	const key = `${url}\n${options.name}`;
 	if (!port) {
-		if (typeof Worker !== 'function') return null;
+		if (typeof Worker !== 'function') {
+			if (reportData) reportData('worker_unavailable');
+			return null;
+		}
 		try {
 			worker = dedicated.get(key) ?? new Worker(url, options);
 		} catch {
+			if (reportData) reportData('worker_unavailable');
 			return null;
 		}
 		dedicated.set(key, worker);
 		const channel = new MessageChannel();
 		worker.postMessage(null, [channel.port2]);
 		port = channel.port1;
-	}
+		if (reportData) reportData('worker_dedicated');
+	} else if (reportData) reportData('worker_shared');
 	// One that cannot load, unlike an error it throws, serves nobody: its tabs carry on alone.
 	let unloadable = false;
 	let tell = () => {};
@@ -3217,6 +4494,7 @@ const NOT: unique symbol = Symbol('not validated');
  * save: an older one, and the newer one a refresh brings before the older is saved.
  */
 const KEPT = 2;
+const RECEIPTS = 256;
 /** Adopt `value`, which the owner validated with this build's schemas, as it came. */
 const trust = (value: unknown) => {
 	if (typeof value === 'object' && value !== null) validatedReplies.add(value);

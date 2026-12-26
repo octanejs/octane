@@ -3705,7 +3705,7 @@ export function ssrAttr(
 	// spellcheck / contenteditable / draggable are ENUMERATED — a boolean
 	// stringifies ("false" is a real state; absent means inherit). Global
 	// attributes, so custom elements included (mirrors coerceAttrValue).
-	if (t === 'boolean' && isEnumeratedBooleanAttr(name)) {
+	if (t === 'boolean' && (isEnumeratedBooleanAttr(name) || (name === 'value' && !isCustomTag))) {
 		return ' ' + name + '="' + v + '"';
 	}
 	// data-* attributes stringify booleans on EVERY element (custom included —

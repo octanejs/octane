@@ -314,6 +314,55 @@ it.for(['paused', 'failed', 'cancelled'])(
 	},
 );
 
+it('keeps the last good list in an idle tab when a peer reply fails its entity selector', async () => {
+	const first = { id: 'first', title: 'First', done: false };
+	const last = { ...first, id: 'last' };
+	const bad = { ...first, id: 'bad' };
+	const item = read({
+		name: 'selected-list',
+		output: Todo.list,
+		entities(rows) {
+			if (rows.some((row) => row.id === bad.id)) throw Error('bad row');
+			return Todo.from(rows);
+		},
+	});
+	let next = bad;
+	const owner = createDataOwner({
+		transport: async ({ name }) => ({ ok: true, value: name === item.name ? [next] : 1 }),
+	});
+	const channels = [new MessageChannel(), new MessageChannel()];
+	const stores = channels.map(({ port1, port2 }) => {
+		owner.connect(port1);
+		return createReplica(port2, { contracts: [item, marker] });
+	});
+	const receiver = stores[0]!;
+	const caller = stores[1]!.read(item);
+	const start = Date.now();
+	const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+	try {
+		await receiver.publish(item, undefined, [first]);
+		await receiver.read(marker).refresh();
+		clock.mockReturnValue(start + 1_000);
+		await expect(caller.refresh()).rejects.toThrow('bad row');
+		// A marker exchange drains the owner's earlier replies on the receiving port.
+		await receiver.read(marker).refresh();
+		expect(receiver.read(item).getSnapshot().value).toEqual([first]);
+
+		next = last;
+		clock.mockReturnValue(start + 2_000);
+		await caller.refresh();
+		await vi.waitFor(() => expect(receiver.read(item).getSnapshot().value).toEqual([last]));
+	} finally {
+		clock.mockRestore();
+		await Promise.all(stores.map((store) => store.dispose()));
+		for (const { port1, port2 } of channels) {
+			owner.disconnect(port1);
+			port1.close();
+			port2.close();
+		}
+	}
+});
+
 it('keeps a read forgotten while validating a peer value after a failed reload', async () => {
 	const { itemOutput, release, validating } = holdValidation(2);
 	const env = await setup(2, 60_000, itemOutput);
