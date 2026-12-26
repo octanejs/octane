@@ -3147,6 +3147,7 @@ export function createStore(
 		}
 		const refreshed = new Set<Entry>();
 		const pending: Promise<() => Entry | undefined>[] = [];
+		const confirmedAt = reply && requestTimes.get(reply);
 		for (const item of reply?.refreshed ?? []) {
 			const entry = wireEntry(entryKey(item.name, item.input));
 			if (!entry) continue;
@@ -3208,6 +3209,8 @@ export function createStore(
 								older,
 								newer,
 							);
+							// Order shared copies by confirmation, not the end of local validation.
+							entry.requestedAt = confirmedAt;
 							if (process.env.NODE_ENV !== 'production') trace.apply(store, entry, 'write', reload);
 							save(entry);
 							// A write whose own tags reach the read may have changed those records too.
@@ -3234,7 +3237,7 @@ export function createStore(
 		const own = tagsFor(write.invalidates, operation.input);
 		const tags = writeTags(write, own);
 		// Saved values no entry holds now are marked too, for the session that restores them.
-		persisted?.invalidated(tags, reply && requestTimes.get(reply));
+		persisted?.invalidated(tags, confirmedAt);
 		applied?.(tags, reply);
 		for (const entry of entries.values()) {
 			// A first load of a read that selects entities has no value yet to say which ones,
@@ -3243,7 +3246,7 @@ export function createStore(
 			if (refreshed.has(entry)) continue;
 			if (unknown || affects(entry, viewTags(entry, own, tags, local))) reload.add(entry);
 		}
-		reloadAll(reload, reply && requestTimes.get(reply));
+		reloadAll(reload, confirmedAt);
 		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);
 		collect();
 		if (durable.has(operation.write)) persisted!.unjournal(operation.id);

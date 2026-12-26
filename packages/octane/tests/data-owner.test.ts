@@ -4543,6 +4543,85 @@ describe('octane/data owner and replicas', () => {
 		);
 
 		it.each([
+			['before', 41, 42],
+			['after', 43, 43],
+		] as const)(
+			'keeps the newer of a bundled write reply and a seed rendered %s confirmation, even if validation finishes later',
+			async (when, renderedValue, expected) => {
+				const validating = Promise.withResolvers<void>();
+				const release = Promise.withResolvers<void>();
+				const output: StandardSchema<unknown, number> = {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						validate(value) {
+							if (typeof value !== 'number') return { issues: [{ message: 'Expected a number' }] };
+							if (value !== 42) return { value };
+							validating.resolve();
+							return release.promise.then(() => ({ value }));
+						},
+					},
+				};
+				const item = read({ name: 'item', tags: ['item'], output, fresh: 60_000 });
+				const marker = read({ name: 'marker', output });
+				const update = write({ name: 'update', input: output, output, invalidates: ['item'] });
+				let loads = 0;
+				const owner = createDataOwner({
+					transport: async (request) => {
+						if (request.kind === 'write')
+							return {
+								ok: true,
+								value: 1,
+								refreshed: request.refresh?.map((r) => ({ ...r, value: 42 })) ?? [],
+							};
+						if (request.name === item.name) loads++;
+						return { ok: true, value: 0 };
+					},
+				});
+				function tab(seed?: string) {
+					const { port1, port2 } = new MessageChannel();
+					owner.connect(port1);
+					const store = createReplica(port2, { contracts: [item, marker, update], seed });
+					closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+					return store;
+				}
+				const rendered = createDataStore({
+					transport: async () => ({ ok: true, value: renderedValue }),
+				});
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					const editor = tab();
+					const shown = editor.read(item);
+					closers.push(shown.subscribe(() => {}));
+					await editor.prefetch(item, undefined);
+					expect(shown.getSnapshot().value).toBe(0);
+					if (when === 'before') await rendered.prefetch(item, undefined);
+					vi.setSystemTime(Date.now() + 10);
+					await editor.write(update, 1);
+					await validating.promise;
+					vi.setSystemTime(Date.now() + 10);
+					if (when === 'after') await rendered.prefetch(item, undefined);
+					vi.setSystemTime(Date.now() + 10);
+					release.resolve();
+					await editor.read(marker).refresh();
+					expect(shown.getSnapshot().value).toBe(42);
+					vi.setSystemTime(Date.now() + 10);
+					const seeded = tab(rendered.dehydrate());
+					expect(seeded.read(item).getSnapshot().value).toBe(renderedValue);
+					for (const store of [seeded, editor, seeded, editor, seeded])
+						await store.read(marker).refresh();
+					for (const store of [editor, seeded])
+						expect(store.read(item).getSnapshot()).toMatchObject({ value: expected, stale: false });
+					expect(loads).toBe(1);
+				} finally {
+					release.resolve();
+					vi.useRealTimers();
+					await rendered.dispose();
+				}
+			},
+		);
+
+		it.each([
 			['stands at another position', { cursor: 'after-render' }],
 			['has no position yet', {}],
 		] as const)(
