@@ -365,6 +365,23 @@ describe('octane/data observations', () => {
 });
 
 describe('octane/data persistent cache', () => {
+	it('keeps a first reader suspended from a cache miss until the load supplies a value', async () => {
+		const live = Promise.withResolvers<DataReply>();
+		const transport = vi.fn(() => live.promise);
+		const store = createDataStore({ transport, persist: cache(memoryStorage(), 'ada') });
+		const handle = store.read(count);
+		let shown: unknown = 'suspended';
+		const suspended = loading(store, handle).then(() => (shown = handle.getSnapshot().value));
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+		await saved();
+		expect(shown).toBe('suspended');
+
+		live.resolve({ ok: true, value: 3 });
+		await suspended;
+		expect(shown).toBe(3);
+		await store.dispose();
+	});
+
 	it.each([
 		{ name: 'stale', contract: count },
 		{ name: 'concurrent', contract: { ...count, restore: 'concurrent' as const, fresh: Infinity } },

@@ -533,6 +533,8 @@ export interface Entry {
 	preview: { readonly value: unknown } | null;
 	/** The load a `prefetch` waits on, which a read that cancels then leaves running. */
 	wanted: Promise<void> | null;
+	/** A suspended first reader waits for a usable snapshot, not a particular attempt. */
+	reader: { promise: Promise<void>; wake: () => void } | null;
 	snapshot: ReadSnapshot<any> | null;
 	/** A view entry's span; null for a read and for a view with no value. */
 	span: Span | null;
@@ -1744,6 +1746,13 @@ export function createStore(
 		for (const entry of changed) {
 			const previous = entry.snapshot;
 			const next = buildSnapshot(entry);
+			if (entry.reader) {
+				if (next.status !== 'pending') {
+					entry.reader.wake();
+					entry.reader = null;
+				} else if (!entry.inflight && !entry.startup?.pending)
+					queueMicrotask(() => supplyReader(entry));
+			}
 			if (
 				previous !== null &&
 				previous.status === next.status &&
@@ -1762,6 +1771,24 @@ export function createStore(
 		if (process.env.NODE_ENV !== 'production' && notify.length && !retired && !fenced)
 			trace.committed(store, notify);
 		for (const entry of notify) for (const reader of [...entry.subscribers]) reader();
+	}
+
+	/**
+	 * Load for a suspended first reader whose load ended without a value, such as after its key
+	 * was forgotten. Waking it with a pending snapshot would render no value. A cache miss also
+	 * commits between flights, but has started its load by the time this runs.
+	 */
+	function supplyReader(entry: Entry): void {
+		if (
+			!entry.reader ||
+			entry.inflight ||
+			entry.startup?.pending ||
+			entries.get(entry.key) !== entry ||
+			entry.snapshot?.status !== 'pending'
+		)
+			return;
+		if (fenced) void fenced.lifted.then(() => supplyReader(entry));
+		else entry.wanted = load(entry);
 	}
 
 	function touch(entry: Entry): void {
@@ -3012,6 +3039,7 @@ export function createStore(
 			expireTimer: undefined,
 			preview: null,
 			wanted: null,
+			reader: null,
 			snapshot: null,
 			span: null,
 			storage: 'unchecked',
@@ -3872,6 +3900,7 @@ export function createStore(
 		staleSeedTags = undefined;
 		forms.clear();
 		for (const entry of entries.values()) {
+			entry.reader = null;
 			stopStartup(entry);
 			if (process.env.NODE_ENV !== 'production' && entry.abort)
 				trace.cancel(store, entry, entry.abort.signal);
@@ -4313,8 +4342,16 @@ export function createStore(
 				return joined;
 			}
 			const live = prefetch(entry.read, entry.input);
-			const startup = entries.get(entry.key)?.startup;
-			return startup?.pending ? startup.promise : live;
+			const active = entries.get(entry.key);
+			if (!active) return live;
+			if (active.startup?.pending) return active.startup.promise;
+			if (!active.inflight || active.snapshot?.status !== 'pending') return live;
+			if (!active.reader) {
+				let wake!: () => void;
+				const promise = new Promise<void>((resolve) => (wake = resolve));
+				active.reader = { promise, wake };
+			}
+			return active.reader.promise;
 		},
 		fence(on) {
 			if (on === !!fenced) return;
