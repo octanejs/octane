@@ -7,6 +7,11 @@
       "reason": "Exercises Octane-specific compiler, DOM, hydration, focus, scheduling, or component integration and is not counted as React parity."
     },
     {
+      "path": "packages/aria/tests/browser/focus-handoff.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Exercises keyboard focus return across committed and cancelled Octane transitions in a Radix portal."
+    },
+    {
       "path": "packages/aria/tests/browser/token-editing.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Exercises real Chromium contenteditable insertion and deletion using native input events."
