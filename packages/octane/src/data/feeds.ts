@@ -758,7 +758,7 @@ function applyChanges(
 	if (tags.length > 0) {
 		// The owner's date orders its own frames. Without one, a later load must not
 		// join a request another tab started before this change.
-		if (after === undefined && !deferred) markInvalidated(tags);
+		if (after === undefined) markInvalidated(tags, deferred);
 		invalidate(tags, after, through ?? 0, deferred);
 	}
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.

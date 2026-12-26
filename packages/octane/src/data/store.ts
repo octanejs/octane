@@ -303,7 +303,7 @@ export interface StoreInternals {
 	invalidateSeeds(tags: Iterable<string>): void;
 	discardSeed(key: string): void;
 	/** Record tags this store found outdated without a date from the shared owner. */
-	markInvalidated(tags: readonly string[]): void;
+	markInvalidated(tags: readonly string[], deferred?: Set<Entry>): void;
 	dateInvalidations(seq: number, at: number | undefined, oldest: number): boolean;
 	beforeInvalidation(tag: string, at: number): boolean;
 	readonly entries: ReadonlyMap<string, Entry>;
@@ -1015,7 +1015,14 @@ export function createStore(
 	let operations: Operation[] = [];
 	let sequence = 0;
 	// A read can discover an entity name only after its reply validates.
-	type Invalidation = { seq: number; at: number | undefined; local: number; until: number };
+	type Invalidation = {
+		seq: number;
+		at: number | undefined;
+		local: number;
+		until: number;
+		/** Loads already due to check the frame that carried this change. */
+		skip?: Set<number>;
+	};
 	let invalidations: Map<string, Invalidation> | undefined;
 	let retired = false;
 	/** Reads show nothing until the account is confirmed, as a retired store's do. */
@@ -2582,7 +2589,7 @@ export function createStore(
 								const mark = invalidations!.get(entity.name);
 								return (
 									mark &&
-									(mark.seq > startedSeq ||
+									(changedSince(mark, startedSeq) ||
 										(joinedAt !== undefined && joinedAt <= (mark.at ?? Infinity)))
 								);
 							})
@@ -2852,14 +2859,19 @@ export function createStore(
 		return next;
 	}
 
+	function changedSince(mark: Invalidation, attempt: number): boolean {
+		return mark.seq > attempt && !mark.skip?.has(attempt);
+	}
+
 	/**
 	 * Record a change this store heard about itself, so a load can tell whether a
 	 * request another tab started, or an entity its reply names, predates it.
+	 * Loads of `deferred` reads already check this change.
 	 */
-	function markInvalidated(tags: readonly string[]): void {
+	function markInvalidated(tags: readonly string[], deferred?: Set<Entry>): void {
 		if (!tags.length || (!forwarded && !inflight.size)) return;
 		const seq = ++sequence;
-		const mark = {
+		const mark: Invalidation = {
 			seq,
 			at: undefined,
 			local: hostDateNow(),
@@ -2867,8 +2879,16 @@ export function createStore(
 		};
 		invalidations ??= new Map();
 		for (const tag of tags) {
+			let next = mark;
+			if (deferred) {
+				const earlier = invalidations.get(tag);
+				next = { ...mark, skip: new Set() };
+				// An earlier change to this tag still needs its own check.
+				for (const { attempt } of deferred)
+					if (!earlier || !changedSince(earlier, attempt)) next.skip!.add(attempt);
+			}
 			invalidations.delete(tag);
-			invalidations.set(tag, mark);
+			invalidations.set(tag, next);
 		}
 		trimInvalidations();
 		onInvalidate?.(seq);
