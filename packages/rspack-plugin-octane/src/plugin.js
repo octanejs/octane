@@ -740,7 +740,20 @@ export class OctaneRspackPlugin {
 				test: TYPESCRIPT_RULE,
 				dependency: { not: 'url' },
 				type: 'javascript/auto',
-				use: [{ loader: 'builtin:swc-loader', options: { detectSyntax: 'auto' } }],
+				use: [
+					{
+						loader: 'builtin:swc-loader',
+						options: {
+							detectSyntax: 'auto',
+							// Octane keeps decorators as authored. Without a version, SWC gives
+							// them TypeScript's legacy semantics.
+							jsc: {
+								parser: { decorators: true },
+								transform: { decoratorVersion: '2023-11' },
+							},
+						},
+					},
+				],
 			});
 		}
 		// Each page compilation's data worker, whose modules the octane/data check also reads.
