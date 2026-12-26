@@ -4746,6 +4746,74 @@ describe('octane/data owner and replicas', () => {
 			}
 		});
 
+		it.each([
+			['put', 0],
+			['put', 1],
+			['remove', 0],
+			['remove', 1],
+		] as const)(
+			'keeps a local feed %s when the peer request began %i ms earlier',
+			async (change, gap) => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				const barrier = read({ name: 'barrier', output: schema<number>((value) => value === 0) });
+				const declared = [todoPages, barrier];
+				const old = { id: 'a', title: 'Tides', done: false };
+				const edited = { ...old, title: 'Reef' };
+				const fresh = { ...old, title: 'Atoll' };
+				const started = Promise.withResolvers<void>();
+				const reply = Promise.withResolvers<DataReply>();
+				let calls = 0;
+				const owner = createDataOwner({
+					contracts: declared,
+					async transport({ name }) {
+						if (name === barrier.name) return { ok: true, value: 0 };
+						if (++calls === 1) return { ok: true, value: [old] };
+						if (calls === 2) {
+							started.resolve();
+							return reply.promise;
+						}
+						return { ok: true, value: [fresh] };
+					},
+				});
+				const peers = Array.from({ length: 2 }, () => {
+					const { port1, port2 } = new MessageChannel();
+					owner.connect(port1);
+					const store = createReplica(port2, { contracts: declared });
+					closers.push(() => {
+						void store.dispose();
+						port1.close();
+						port2.close();
+					});
+					return store;
+				});
+				const [editor, reader] = peers;
+				try {
+					await editor!.prefetch(todoPages, { offset: 0 });
+					const shown = editor!.read(todoPages, { offset: 0 });
+					const reading = reader!.read(todoPages, { offset: 0 }).refresh();
+					await started.promise;
+					vi.setSystemTime(Date.now() + gap);
+					if (change === 'put') receive(editor!, [{ put: Todo, value: edited }]);
+					else receive(editor!, [{ remove: Todo, id: old.id }]);
+					const expected = change === 'put' ? [edited] : [];
+					expect(shown.getSnapshot().value).toEqual(expected);
+					reply.resolve({ ok: true, value: [old] });
+					await reading;
+					// The barrier arrives after the peer value on the same message port.
+					await editor!.read(barrier).refresh();
+					expect(shown.getSnapshot().value).toEqual(expected);
+					// A read in a later millisecond still replaces the locally edited copy.
+					vi.setSystemTime(Date.now() + 1);
+					await reader!.read(todoPages, { offset: 0 }).refresh();
+					await editor!.read(barrier).refresh();
+					expect(shown.getSnapshot().value).toEqual([fresh]);
+				} finally {
+					reply.resolve({ ok: true, value: [old] });
+					vi.useRealTimers();
+				}
+			},
+		);
+
 		it('takes a value another tab reads after its own refresh lands, in the same millisecond', async () => {
 			vi.useFakeTimers({ toFake: ['Date'] });
 			try {

@@ -1911,6 +1911,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			}
 			return;
 		}
+		const cause = reached && { message, source: reached.source, location: reached.location };
 		if (reached !== null) {
 			message += ` \`${source.slice(node.start, node.end)}()\` from ${JSON.stringify(reached.request)} reaches \`${reached.source}\` at ${reached.location}.`;
 		}
@@ -1924,7 +1925,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		if (codes?.has(code)) return;
 		if (codes === undefined) reportedDiagnostics.set(node, (codes = new Set()));
 		codes.add(code);
-		diagnostics.push({ ...diagnostic(code, filename, node, message, suggestions), severity });
+		const found = { ...diagnostic(code, filename, node, message, suggestions), severity };
+		diagnostics.push(cause === null ? found : { ...found, cause });
 	}
 
 	function reportDerivedWrite(node, kind, detail) {

@@ -1369,6 +1369,34 @@ export function useValue(): number { return useState(1)[0]; }\n`,
 		await expect(build(false)).rejects.toThrow();
 	}, 30_000);
 
+	it('runs standard class and field decorators in a `.tsrx` module', async () => {
+		write(
+			root,
+			'src/decorated.tsrx',
+			`function label(_: unknown, context: ClassDecoratorContext) {
+	context.addInitializer(function (this: any) { this.label = context.kind; });
+}
+function double(_: undefined, context: ClassFieldDecoratorContext) {
+	return (value: number) => (context.kind === 'field' ? value * 2 : value);
+}
+@label
+class Model { static label = 'pending'; @double count = 21; }
+globalThis.${transpileGlobal} = [Model.label, new Model().count];
+`,
+		);
+		const outputPath = join(root, 'dist-decorators');
+		await compile({
+			context: root,
+			mode: 'development',
+			target: 'node',
+			entry: './src/decorated.tsrx',
+			output: { path: outputPath, filename: 'bundle.cjs' },
+			plugins: [new OctaneRspackPlugin()],
+		});
+		await import(pathToFileURL(join(outputPath, 'bundle.cjs')).href);
+		expect((globalThis as any)[transpileGlobal]).toEqual(['class', 42]);
+	}, 30_000);
+
 	it('builds one source with layer-specific compiler and runtime identities', async () => {
 		for (const [name, marker] of [
 			['background', 'background-runtime-marker'],

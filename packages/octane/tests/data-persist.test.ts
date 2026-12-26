@@ -365,6 +365,23 @@ describe('octane/data observations', () => {
 });
 
 describe('octane/data persistent cache', () => {
+	it('keeps a first reader suspended from a cache miss until the load supplies a value', async () => {
+		const live = Promise.withResolvers<DataReply>();
+		const transport = vi.fn(() => live.promise);
+		const store = createDataStore({ transport, persist: cache(memoryStorage(), 'ada') });
+		const handle = store.read(count);
+		let shown: unknown = 'suspended';
+		const suspended = loading(store, handle).then(() => (shown = handle.getSnapshot().value));
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+		await saved();
+		expect(shown).toBe('suspended');
+
+		live.resolve({ ok: true, value: 3 });
+		await suspended;
+		expect(shown).toBe(3);
+		await store.dispose();
+	});
+
 	it.each([
 		{ name: 'stale', contract: count },
 		{ name: 'concurrent', contract: { ...count, restore: 'concurrent' as const, fresh: Infinity } },
@@ -790,6 +807,33 @@ describe('octane/data persistent cache', () => {
 		await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual(books()));
 		expect(handle.getSnapshot().error).toBe(offline);
 		stopAgain();
+		await store.dispose();
+	});
+
+	it('retries a cancelled live read after a fresh concurrent restore', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const before = createDataStore({ transport: server(books()).transport, persist });
+		await before.prefetch(count, undefined);
+		await before.dispose();
+
+		const live = Promise.withResolvers<DataReply>();
+		const transport = vi.fn<Transport>(() => live.promise);
+		const store = createDataStore({ transport, persist });
+		const handle = store.read({ ...count, restore: 'concurrent', fresh: Infinity, cancel: true });
+		const stop = handle.subscribe(() => {});
+		await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(3));
+		stop();
+		expect(transport.mock.calls[0]![1].aborted).toBe(true);
+
+		const resume = handle.subscribe(() => {});
+		expect(handle.getSnapshot()).toMatchObject({ value: 3, refreshing: true });
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+		live.resolve({ ok: true, value: 4 });
+		await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(4));
+		resume();
+		const again = handle.subscribe(() => {});
+		expect(handle.getSnapshot()).toMatchObject({ value: 4, refreshing: false, stale: false });
+		again();
 		await store.dispose();
 	});
 
