@@ -778,6 +778,10 @@ export interface StoreInst<T> {
 	/** The snapshot read during the render that queued this entry; committed to
 	 *  `value` at drain (React binds it as updateStoreInstance's nextSnapshot arg). */
 	pending: T;
+	/** The snapshot the owner's latest render attempt read, committed or not. A
+	 *  Suspense replay reuses that attempt's use() reads, so a store that moves
+	 *  off it, even back to `value`, must schedule a render with new inputs. */
+	rendered: T;
 	/** The subscribe last seen at enqueue — a store swap re-arms the tear check. */
 	subscribe: (onStoreChange: () => void) => () => void;
 	/** Immutable passive-effect deps, replaced only when subscribe changes. */

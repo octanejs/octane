@@ -42,6 +42,15 @@ export interface OctaneVitePluginOptions {
 	 * @default false
 	 */
 	strong?: boolean;
+	/**
+	 * Check imported functions that Strong modules call or pass as callbacks during
+	 * render, reporting the clocks, randomness, and browser globals they reach, and
+	 * check what imported custom hooks return, the functions, state, and props passed
+	 * to imports, and the resources effects acquire through them. Follows application
+	 * source; packages stay trusted.
+	 * @default false
+	 */
+	strongImports?: boolean;
 	/** What Strong application modules may import from other packages; see `createOctaneCompiler`. */
 	strongDependencies?: import('./bundler.js').OctaneStrongDependenciesOptions;
 	/** Trusted adapter output shapes; imported calls keep one evaluation per native host. */

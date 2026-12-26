@@ -29,6 +29,7 @@
  *   mounted component is showing are never purged.
  */
 import * as devalue from 'devalue';
+import { onDataEvent, notify, type DataStorageEvent } from './observers.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import { decode, jsonExact } from './codec.js';
 import type { Read, StandardSchema, Write } from './contracts.js';
@@ -955,7 +956,14 @@ export const done = (transaction: IDBTransaction) =>
  * A storage adapter over IndexedDB: one database, with metadata and values in
  * separate stores so the index loads without reading any value.
  */
-export function indexedDBStorage(options: { name?: string } = {}): PersistentStorage {
+export function indexedDBStorage(
+	options: {
+		name?: string;
+		/** @internal */
+		readonly [onDataEvent]?: ((event: DataStorageEvent) => void) | undefined;
+	} = {},
+): PersistentStorage {
+	const observe = options[onDataEvent];
 	let database: Promise<IDBDatabase> | undefined;
 	const open = () =>
 		(database ??= (() => {
@@ -970,27 +978,51 @@ export function indexedDBStorage(options: { name?: string } = {}): PersistentSto
 	const range = (partition: string) => IDBKeyRange.bound([partition], [partition, []]);
 	return {
 		async index(partition) {
-			const db = await open();
-			return request(db.transaction('meta').objectStore('meta').getAll(range(partition)));
+			try {
+				const db = await open();
+				const result = request(db.transaction('meta').objectStore('meta').getAll(range(partition)));
+				if (!observe) return result;
+				return await result;
+			} catch (error) {
+				if (observe) notify(observe, 'storage_index_failed');
+				throw error;
+			}
 		},
 		async get(partition, key) {
-			const db = await open();
-			return request(db.transaction('value').objectStore('value').get([partition, key]));
+			try {
+				const db = await open();
+				const result = request(db.transaction('value').objectStore('value').get([partition, key]));
+				if (!observe) return result;
+				const value = await result;
+				notify(observe, value === undefined ? 'storage_get_empty' : 'storage_get_found');
+				return value;
+			} catch (error) {
+				if (observe) notify(observe, 'storage_get_failed');
+				throw error;
+			}
 		},
 		async commit(partition, put, remove) {
-			const db = await open();
-			const transaction = db.transaction(['meta', 'value'], 'readwrite');
-			const meta = transaction.objectStore('meta');
-			const value = transaction.objectStore('value');
-			for (const item of put) {
-				meta.put(item.meta, [partition, item.meta.key]);
-				if (item.value !== undefined) value.put(item.value, [partition, item.meta.key]);
+			try {
+				const db = await open();
+				const transaction = db.transaction(['meta', 'value'], 'readwrite');
+				const meta = transaction.objectStore('meta');
+				const value = transaction.objectStore('value');
+				for (const item of put) {
+					meta.put(item.meta, [partition, item.meta.key]);
+					if (item.value !== undefined) value.put(item.value, [partition, item.meta.key]);
+				}
+				for (const key of remove) {
+					meta.delete([partition, key]);
+					value.delete([partition, key]);
+				}
+				const result = done(transaction);
+				if (!observe) return result;
+				await result;
+				notify(observe, 'storage_commit_succeeded');
+			} catch (error) {
+				if (observe) notify(observe, 'storage_commit_failed');
+				throw error;
 			}
-			for (const key of remove) {
-				meta.delete([partition, key]);
-				value.delete([partition, key]);
-			}
-			return done(transaction);
 		},
 		async clear(partition) {
 			const db = await open();

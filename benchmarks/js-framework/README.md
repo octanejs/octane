@@ -7,9 +7,8 @@ sweeps list permutations the canonical suite never touches. Drives the shared
 button + table fixture against `octane` and times each operation via
 Playwright.
 
-This complements the Node-only [`tracked-values`](../tracked-values.js)
-micro-suite by measuring end-to-end render performance — which is where the
-auto-callback transform and stable event-bundle optimization pay off.
+The [benchmark runner](../bench.mjs) builds and starts the fixtures for both
+suites. The Playwright harnesses can also drive servers you start yourself.
 
 ## Layout
 
@@ -23,6 +22,7 @@ benchmarks/js-framework/
 ├── vue-vapor/      # Vite app, dev server on :5180 — Vue 3.6 Vapor (<script setup vapor> SFC)
 ├── preact/         # Vite app, dev server on :5260 — native Preact hooks
 ├── svelte/         # Vite app, dev server on :5271 — Svelte 5 runes + keyed #each
+├── inferno/        # Vite app, dev server on :5320 — native Inferno
 ├── run.mjs             # Playwright harness — the canonical krausest ops
 ├── run-reorder.mjs     # Playwright harness — the keyed-reorder matrix (see below)
 ├── package.json        # umbrella; depends on playwright
@@ -31,7 +31,7 @@ benchmarks/js-framework/
 ```
 
 Both harnesses compare octane-tsrx / octane-jsx / react / preact / ripple /
-solid / svelte / vue-vapor, with octane-tsrx as the ratio baseline.
+solid / svelte / vue-vapor / inferno, with octane-tsrx as the ratio baseline.
 
 The octane app is authored **twice** over the same octane core — once in `.tsrx`
 (directive syntax) and once in React-style `.tsx` (JSX). Both emit the same DOM
@@ -90,7 +90,7 @@ and expose the same button + table contract:
 # 1. From the repo root, install + sync workspaces:
 pnpm install
 
-# 2. Production-build, preview, and drive all eight targets:
+# 2. Production-build, preview, and drive all nine targets:
 node benchmarks/bench.mjs --quick js-framework js-framework-reorder
 node benchmarks/bench.mjs js-framework js-framework-reorder
 ```
@@ -434,7 +434,7 @@ the state setter (never in-place mutation):
 | op                          | shape                                                       |
 | --------------------------- | ----------------------------------------------------------- |
 | `reverse`                   | `rows.toReversed()` — every survivor moves                  |
-| `shuffle`                   | seeded Fisher–Yates; the seed advances deterministically per click (module-level mulberry32, fixed seed 42 — identical permutations across all eight targets) |
+| `shuffle`                   | seeded Fisher–Yates; the seed advances deterministically per click (module-level mulberry32, fixed seed 42 — identical permutations across all nine targets) |
 | `rotatef`                   | rotate forward by 1 — last row to front                     |
 | `rotateb`                   | rotate backward by 1 — first row to end                     |
 | `prepend100` / `append100`  | 100 fresh-id rows at head / tail                            |
@@ -519,7 +519,7 @@ change; see [browser sample preparation](../README.md#browser-sample-preparation
   storage, and an explicit browser garbage collection bounds retained observed
   scratch backing storage to 128 KiB.
 
-Run it against the same eight targets as `run.mjs`:
+Run it against the same nine targets as `run.mjs`:
 
 ```bash
 node run-reorder.mjs           # 8 iterations

@@ -118,7 +118,18 @@ describe('OctaneRspackPlugin', () => {
 			test: expect.any(RegExp),
 			dependency: { not: 'url' },
 			type: 'javascript/auto',
-			use: [{ loader: 'builtin:swc-loader', options: { detectSyntax: 'auto' } }],
+			use: [
+				{
+					loader: 'builtin:swc-loader',
+					options: {
+						detectSyntax: 'auto',
+						jsc: {
+							parser: { decorators: true },
+							transform: { decoratorVersion: '2023-11' },
+						},
+					},
+				},
+			],
 		});
 
 		const compilation = { fileDependencies: new Set(), missingDependencies: new Set() };
@@ -289,13 +300,22 @@ describe('OctaneRspackPlugin', () => {
 				style: 'object' as const,
 			},
 		];
-		applyPlugin(new OctaneRspackPlugin({ strong, knownAttributeSpreads }), compiler);
+		applyPlugin(
+			new OctaneRspackPlugin({ strong, strongImports: strong, knownAttributeSpreads }),
+			compiler,
+		);
 
 		expect(mocks.createOctaneCompiler).toHaveBeenCalledWith(
-			expect.objectContaining({ root: '/project', strong, knownAttributeSpreads }),
+			expect.objectContaining({
+				root: '/project',
+				strong,
+				strongImports: strong,
+				knownAttributeSpreads,
+			}),
 		);
 		expect(compiler.options.module.rules[0].use[0].options).toMatchObject({
 			strong,
+			strongImports: strong,
 			knownAttributeSpreads,
 		});
 	});
@@ -514,6 +534,11 @@ describe('OctaneRspackPlugin', () => {
 		applyPlugin(new OctaneRspackPlugin({ strong: true }), strong);
 		applyPlugin(new OctaneRspackPlugin({ strong: false }), explicitCompatibility);
 		expect((strong.options as any).cache.version).not.toBe((dom.options as any).cache.version);
+		const strongImports = createCachedCompiler();
+		applyPlugin(new OctaneRspackPlugin({ strong: true, strongImports: true }), strongImports);
+		expect((strongImports.options as any).cache.version).not.toBe(
+			(strong.options as any).cache.version,
+		);
 		expect((explicitCompatibility.options as any).cache.version).toBe(
 			(dom.options as any).cache.version,
 		);

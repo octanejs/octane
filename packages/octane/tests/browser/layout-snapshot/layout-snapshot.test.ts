@@ -10,6 +10,7 @@ import type * as Runtime from '../../../src/index.js';
 import type { ClientArea } from '../../_fixtures/client-size.tsrx';
 import type { Scroller } from '../../_fixtures/horizontal-overflow.tsrx';
 import type { Rail } from '../../_fixtures/horizontal-scroll-edges.tsrx';
+import type { Sample as FirstPost } from '../../_fixtures/first-intersection-post.tsrx';
 import type { ViewportSample } from '../../_fixtures/intersection-ratio.tsrx';
 import type { Deferred, EffectResize } from './effect-resize.tsrx';
 import type {
@@ -28,6 +29,7 @@ declare global {
 			ClientArea: typeof ClientArea;
 			Scroller: typeof Scroller;
 			Rail: typeof Rail;
+			FirstPost: typeof FirstPost;
 			ViewportSample: typeof ViewportSample;
 			Deferred: typeof Deferred;
 			EffectResize: typeof EffectResize;
@@ -56,6 +58,7 @@ async function bundle(mode: Mode): Promise<string> {
 				export { ClientArea } from './tests/_fixtures/client-size.tsrx';
 				export { Scroller } from './tests/_fixtures/horizontal-overflow.tsrx';
 				export { Rail } from './tests/_fixtures/horizontal-scroll-edges.tsrx';
+				export { Sample as FirstPost } from './tests/_fixtures/first-intersection-post.tsrx';
 				export { ViewportSample } from './tests/_fixtures/intersection-ratio.tsrx';
 				export { Deferred, EffectResize } from ${JSON.stringify(effectResize)};
 			`,
@@ -87,7 +90,7 @@ async function bundle(mode: Mode): Promise<string> {
 						if (compiled.diagnostics.length > 0) {
 							throw new Error(JSON.stringify(compiled.diagnostics, null, 2));
 						}
-						return { contents: compiled.code, loader: 'ts', resolveDir: packageRoot };
+						return { contents: compiled.code, loader: 'ts' };
 					});
 				},
 			},
@@ -105,13 +108,17 @@ afterAll(async () => {
 	await browser?.close();
 });
 
-async function openPage(mode: Mode): Promise<{ page: Page; errors: string[] }> {
+async function openPage(mode: Mode, origin?: string): Promise<{ page: Page; errors: string[] }> {
 	const page = await browser.newPage();
 	const errors: string[] = [];
 	page.on('pageerror', (error) => errors.push(`${error.name}: ${error.message}`));
 	page.on('console', (message) => {
 		if (message.type() === 'error' || message.type() === 'warning') errors.push(message.text());
 	});
+	if (origin) {
+		await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+		await page.goto(origin);
+	}
 	await page.setContent(`<!doctype html><style>
 		[data-width="140"] { width: 140px; height: 10px; }
 		[data-width="260"] { width: 260px; height: 10px; }
@@ -346,6 +353,26 @@ describe.sequential('layout snapshots in Chromium at the next rendering opportun
 					}, top);
 					await expect.poll(sample).toBe(expected);
 				}
+				expect(errors).toEqual([]);
+			} finally {
+				await page.close();
+			}
+		});
+
+		it(`starts a POST from one initially visible host in Strong ${mode}`, async () => {
+			const origin = 'https://octane.test';
+			const { page, errors } = await openPage(mode, origin);
+			try {
+				const [post] = await Promise.all([
+					page.waitForRequest(origin + '/output', { timeout: 5000 }),
+					page.evaluate(() => {
+						const { createRoot, FirstPost } = window.OctaneLayoutSnapshot;
+						createRoot(document.getElementById('root')!).render(FirstPost, {});
+						document.querySelector('article')!.style.height = '100px';
+					}),
+				]);
+				expect(post.method()).toBe('POST');
+				expect(post.postData()).toBe('text');
 				expect(errors).toEqual([]);
 			} finally {
 				await page.close();

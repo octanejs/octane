@@ -179,6 +179,7 @@ function configSignature(config, strongOverride) {
 			renderers: config.compiler.renderers.signature,
 			strong: strongOverride ?? config.compiler.strong,
 			strongDependencies: config.compiler.strongDependencies,
+			strongImports: config.compiler.strongImports,
 		},
 	});
 }
@@ -292,6 +293,7 @@ export function pluginOctane(inlineOptions = {}) {
 			assertSupportedHydration(initialConfig);
 			const strong = inlineOptions.strong ?? initialConfig?.compiler.strong;
 			const strongDependencies = initialConfig?.compiler.strongDependencies;
+			const strongImports = initialConfig?.compiler.strongImports;
 			const appEnabled = hasRoutes(initialConfig);
 			const buildTargetPlan =
 				initialConfig?.build.target === undefined
@@ -302,6 +304,7 @@ export function pluginOctane(inlineOptions = {}) {
 						root,
 						...(strong === undefined ? null : { strong }),
 						...(strongDependencies === undefined ? null : { strongDependencies }),
+						...(strongImports === undefined ? null : { strongImports }),
 					})
 				: null;
 			let currentConfig = initialConfig;
@@ -612,6 +615,7 @@ export function pluginOctane(inlineOptions = {}) {
 							: { textTypes: inlineOptions.textTypes }),
 						...(strong === undefined ? null : { strong }),
 						...(strongDependencies === undefined ? null : { strongDependencies }),
+						...(strongImports === undefined ? null : { strongImports }),
 						...(inlineOptions.hmr === undefined ? null : { hmr: inlineOptions.hmr }),
 						...(inlineOptions.profile === undefined
 							? null

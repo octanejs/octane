@@ -1,6 +1,6 @@
 {
   "name": "octane",
-  "version": "0.43.1",
+  "version": "0.45.0",
   "license": "MIT",
   "type": "module",
   "sideEffects": [
@@ -138,6 +138,7 @@
     "./internal/hydration-query": "./src/signals/hydration-query-input.ts",
     "./internal/server-rpc": "./src/internal/server-rpc.ts",
     "./internal/data-client": "./src/internal/data-client.ts",
+    "./internal/data-observe": "./src/internal/data-observe.ts",
     "./internal/worker-rpc": "./src/internal/worker-rpc.ts",
     "./static": "./src/static/index.ts",
     "./testing": "./src/testing.ts",
@@ -341,6 +342,11 @@
         "types": "./dist/internal/data-client.d.ts",
         "node": "./dist/node/internal/data-client.js",
         "default": "./dist/internal/data-client.js"
+      },
+      "./internal/data-observe": {
+        "types": "./dist/internal/data-observe.d.ts",
+        "node": "./dist/node/internal/data-observe.js",
+        "default": "./dist/internal/data-observe.js"
       },
       "./internal/worker-rpc": {
         "types": "./dist/internal/worker-rpc.d.ts",
