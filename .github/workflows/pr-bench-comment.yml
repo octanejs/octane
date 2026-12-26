@@ -42,6 +42,9 @@ jobs:
         id: runs
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
+          # The GitHub API occasionally answers 503. This step only reads, so
+          # retry before failing the run.
+          retries: 3
           script: |
             const { owner, repo } = context.repo;
             const sha = context.payload.workflow_run.head_sha;
@@ -92,6 +95,9 @@ jobs:
         env:
           REPORT_DIR: ${{ runner.temp }}/pr-bench/report
         with:
+          # The reads and the comment update can repeat safely, so retry them
+          # on a transient GitHub API error.
+          retries: 3
           script: |
             const fs = require("node:fs");
             const path = require("node:path");
@@ -140,5 +146,12 @@ jobs:
             if (existing) {
               await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
             } else {
-              await github.rest.issues.createComment({ owner, repo, issue_number: pull.number, body });
+              // Not retried: a create that failed after it landed would leave two reports.
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pull.number,
+                body,
+                request: { retries: 0 },
+              });
             }

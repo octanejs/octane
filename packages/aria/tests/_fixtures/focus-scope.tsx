@@ -38,6 +38,32 @@ export function RestoreScope() {
 	);
 }
 
+export function NestedRestoreScope(props: {
+	open?: boolean;
+	closed?: 'empty' | 'disabled' | 'all disabled';
+}) {
+	return (
+		<FocusScope>
+			<button id="outer" disabled={props.closed === 'all disabled'}>
+				Next
+			</button>
+			<FocusScope>
+				{props.closed === 'empty' ? null : (
+					<section>
+						{!props.closed && <button id="trigger">Edit</button>}
+						<input disabled />
+						{props.open && (
+							<FocusScope restoreFocus>
+								<button id="save">Save</button>
+							</FocusScope>
+						)}
+					</section>
+				)}
+			</FocusScope>
+		</FocusScope>
+	);
+}
+
 // autoFocus on mount: the walker skips non-focusable content and lands on the
 // first focusable element in the scope.
 export function AutoFocusScope() {

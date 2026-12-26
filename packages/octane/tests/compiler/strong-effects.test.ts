@@ -907,7 +907,7 @@ export function App(props) @{
 		],
 		[
 			'this receivers of the awaited call',
-			'try { const value = await this.api.get(props.id); if (!ignore) setData(value); } catch (e) { if (!ignore) setError(e); }',
+			'const task = { api, async run() { try { const value = await this.api.get(props.id); if (!ignore) setData(value); } catch (e) { if (!ignore) setError(e); } } }; await task.run();',
 		],
 		[
 			"import.meta reads in the awaited call's arguments",
@@ -2867,6 +2867,494 @@ export function useTicker(tick, enabled, other) {
 		const wrong = source.replace('mode !== 1', 'mode === 1');
 		rejects(wrong, LEAK);
 		expect(errors(wrong)).toEqual([LEAK]);
+	});
+
+	const loopTicker = (loop: string, exit: string) =>
+		component(`const { mode, enabled, tick } = props;
+    useEffect(() => { let id;
+      ${loop}
+      ${exit}
+    });`);
+	const continuing = `switch (mode) { case 1: ${start} continue; }`;
+
+	it.each([
+		`[1, 2].forEach(() => id = setInterval(tick, 1));`,
+		`${start} [1].forEach(() => { ${start} });`,
+		`function drop() { id = null; } ${start} props.items.forEach(drop);`,
+		`if (enabled) ${start} (enabled ? [1] : []).forEach(() => { id = null; });`,
+		`props.items.forEach(enabled ? () => { ${start} } : () => { ${stop} });`,
+		`props.items.forEach(item => { if (item) return; ${start} });`,
+		`props.items.forEach(item => { ${start} if (item) return; ${stop} });`,
+		`props.items.forEach(() => { ${start} return () => { ${stop} }; });`,
+		`function run() { if (enabled) ${stop} ${start} } props.items.forEach(run);`,
+		`const begin = () => { ${start} }; props.items?.forEach(() => begin());`,
+		`[1, 1].forEach(item => { if (item === 1) ${start} });`,
+		`props.items.forEach((item, i) => { if (i === 0) ${stop} ${start} });`,
+		`const items = [1]; items.push(2); items.forEach(() => { ${start} });`,
+		`new Set([1, 2]).forEach((v, key) => { if (key === 0) return; ${start} });`,
+		`props.items.forEach(item => { if (item) ${stop} ${start} if (!item) ${stop} });`,
+	])('reports a live handle overwritten by forEach: %s', (each) => {
+		const source = loopTicker(each, `return () => { ${stop} };`);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it.each([
+		`props.items.forEach(() => { if (id != null) ${stop} ${start} });`,
+		`props.items.forEach(() => { if (id != null) return; ${start} });`,
+		`props.items.forEach(() => { try { ${start} return; } finally { ${stop} } });`,
+		`props.items.forEach(() => { if (enabled) ${stop} ${start} if (!enabled) ${stop} });`,
+		`[1].forEach(() => { ${start} });`,
+		`[, 1,,].forEach(() => { ${start} });`,
+		`[1, 2].forEach(item => { if (item === 1) ${start} });`,
+		`Array.of(1).forEach(() => { ${start} });`,
+		`Array(4).forEach(() => { ${start} });`,
+		`props.items.forEach((item, i) => { if (i) return; ${start} });`,
+		`props.items.forEach((item, i) => { if (!i) ${start} });`,
+		`[1, 2].forEach((item, i) => { ${start} if (i === 0) ${stop} });`,
+		`[1, 2,,,].forEach((item, i) => { ${start} if (i === 0) ${stop} });`,
+		`${start} [1].forEach(() => { ${stop} ${start} });`,
+		`${start} ${stop} [1].forEach(() => { ${start} });`,
+		`${start} [].forEach(() => { id = null; });`,
+		`if (enabled) ${start} [1].forEach(enabled ? () => {} : () => { id = null; });`,
+		`if (enabled) ${start} (enabled ? [] : [1]).forEach(() => { id = null; });`,
+		`props.items.forEach(enabled ? () => { ${stop} ${start} } : () => {});`,
+		`props.items.forEach((item, i) => { if (i === 0) ${start} });`,
+		`props.items.forEach((item, i) => { if (i > 0) ${stop} ${start} });`,
+		`props.items.forEach(() => { var ${start} ${stop} });`,
+		`props.items.forEach(() => {}, () => { ${start} });`,
+		`props.items.forEach(() => { props.register(() => { ${start} }); });`,
+		`const custom = { forEach(fn) { fn(); } }; custom.forEach(() => { ${start} });`,
+	])('allows forEach without losing a handle: %s', (each) => {
+		accepts(loopTicker(each, `return () => { ${stop} };`));
+	});
+
+	it('distinguishes shared fields from handles retained per forEach invocation', () => {
+		const source = loopTicker(
+			`const all = [], shared = {};
+      props.items.forEach(() => {
+        const box = shared;
+        box.id = setInterval(tick, 1);
+        all.push(() => clearInterval(box.id));
+      });`,
+			'return () => all.forEach(dispose => dispose());',
+		);
+		rejects(source, LEAK);
+		accepts(source.replace('const box = shared', 'const box = {}'));
+		accepts(
+			source.replace(
+				'all.push(() => clearInterval(box.id))',
+				'const saved = box.id; all.push(() => clearInterval(saved))',
+			),
+		);
+	});
+
+	it.each(['startTransition', 'flushSync'])('follows %s inside forEach', (sync) => {
+		const source =
+			`import { ${sync} } from 'octane';` +
+			loopTicker(
+				`function begin() { ${start} } props.items.forEach(() => { ${sync}(begin); });`,
+				`return () => { ${stop} };`,
+			);
+		rejects(source, LEAK);
+		accepts(source.replace(start, stop + start));
+		const prior =
+			`import { ${sync} } from 'octane';` +
+			loopTicker(
+				`${start} [1].forEach(() => ${sync}(() => { id = null; }));`,
+				`return () => { ${stop} };`,
+			);
+		rejects(prior, LEAK);
+		accepts(prior.replace('id = null', stop + 'id = null'));
+	});
+
+	it.each(['enabled ? begin : noop', '(enabled && begin) || noop'])(
+		'follows synchronous callback choices inside forEach: %s',
+		(choice) => {
+			const source =
+				`import { flushSync } from 'octane';` +
+				loopTicker(
+					`const noop = () => {}; function begin() { ${start} }
+				 props.items.forEach(() => flushSync(${choice}));`,
+					`return () => { ${stop} };`,
+				);
+			rejects(source, LEAK);
+			accepts(source.replace(start, stop + start));
+		},
+	);
+
+	it.each(['() => {}', 'null', 'undefined'])(
+		'combines releases inside and after a synchronous callback choice in forEach: %s',
+		(fallback) => {
+			const source =
+				`import { flushSync } from 'octane';` +
+				loopTicker(
+					`props.items.forEach(() => { ${start}
+			 flushSync(enabled ? () => { ${stop} } : ${fallback});
+			 if (!enabled) ${stop} });`,
+					`return () => { ${stop} };`,
+				);
+			accepts(source);
+			rejects(source.replace('!enabled', 'enabled'), LEAK);
+		},
+	);
+
+	it('checks forEach writes inside the effect callback that acquired the handle', () => {
+		const source =
+			`import { startTransition } from 'octane';` +
+			component(
+				`const { tick, enabled } = props;
+			 useEffect(enabled ? () => { let id; ${start}
+			 [1].forEach(() => startTransition(() => { id = null; }));
+			 return () => { ${stop} };
+			 } : () => {}, [enabled, tick]);`,
+			);
+		// The effect choice also triggers the explicit-dependencies diagnostic.
+		expect(errors(source)).toContain(LEAK);
+		expect(errors(source.replace('id = null', stop + 'id = null'))).not.toContain(LEAK);
+	});
+
+	it.each([
+		`for (const item of props.items) { ${start} }`,
+		`for (let i = 0; i < 2; i++) { ${start} }`,
+		`let i = 0; while (i++ < 2) { ${start} }`,
+		`do { ${start} } while (enabled);`,
+		`for (const item of props.items) { ${continuing} }`,
+		`for (const item of props.items) { if (enabled) ${stop} ${start} }`,
+		`for (const item of props.items) { ${start} if (item) continue; ${stop} }`,
+		`for (let i = 0; i < 2; i++) { ${start} if (i === 1) ${stop} }`,
+		`for (const item of [1, 1]) { if (item === 1) ${start} }`,
+		`let i = 0; do { ${start} if (enabled) i = -1; } while (++i < 1);`,
+		`let i = 2; i = 0; while (i++ < 2) { ${start} }`,
+		`let i = 2; for (i = 0; i < 2; i++) { ${start} }`,
+		`let i = 0; do { ${start} if (enabled) i--; } while (++i < 1);`,
+		`let i = 0; do { ${start} if (enabled) i -= 1; } while (++i < 1);`,
+		`let started = false; for (const item of props.items) { if (started) continue; ${start} started = true; started &&= enabled; }`,
+		`const all = []; for (const item of props.items) { all.push(id); ${start} id = null; }`,
+		`for (const item of props.items) { try { ${start} } finally { if (enabled) ${stop} } }`,
+		`for (const item of props.items) { try { ${start} id = null; } finally { ${stop} } }`,
+		`for (const item of props.items) { try { tick(); } catch { ${start} } }`,
+		`for (const item of props.items) { try { ${start} continue; } finally { if (enabled) ${stop} } }`,
+		`for (const item of props.items) { try { ${start} return () => ${stop} } finally { id = null; } }`,
+		`id = 1; for (const item of props.items) { id &&= setInterval(tick, 1); }`,
+		`for (const item of props.items) { if (item) { id &&= 0; break; } ${stop} ${start} }`,
+		`for (const item of props.items) { id ??= clearInterval(id); ${start} }`,
+		`for (id of props.items) { ${stop} ${start} }`,
+		`for (id in props.items) { ${stop} ${start} }`,
+		`${start} for (id of [1]) {}`,
+		`for (const item of [1]) { ${start} id = null; }`,
+		`do { ${start} id = null; } while (false);`,
+		`for (let i = 0; i < 1; i++) { ${start} id = null; }`,
+		`${start} for (const item of [1]) { ${start} }`,
+		`${start} for (const item of props.items) { if (enabled) id = null; }`,
+		`let i = 0; while ((id = setInterval(tick, 1)) && i++ < 1) {}`,
+		`do {} while ((id = setInterval(tick, 1), enabled));`,
+		`let i = 0; do {} while ((id = setInterval(tick, 1), ++i < 2));`,
+		`for (let i = 0; i < 2; i++, id = setInterval(tick, 1)) { continue; }`,
+		`for (let i = 0; i < 2; (i++), id = setInterval(tick, 1)) {}`,
+		`function replace() { let ready = false; if (ready) ${stop} ${start} ready = true; } for (const item of props.items) replace();`,
+		`function replace() { const ready = tick(); if (ready) { ${stop} ${start} } else id = null; } for (const item of props.items) replace();`,
+		`function end() { if (mode === 1) ${stop} } for (const item of props.items) { ${start} end(); if (mode === 1) ${stop} }`,
+		`for (const item of '😀😀') { ${start} }`,
+		`for (const item in '😀') { ${start} }`,
+		`let done = false; function mark() { if (enabled) done = true; } for (const item of props.items) { if (done) continue; ${start} mark(); }`,
+		`const lose = () => { id = null; }; for (const item of props.items) { ${start} lose(); ${stop} }`,
+		`const lose = value => { id = null; }; for (const item of [1]) { lose(id = setInterval(tick, 1)); }`,
+		`const lose = () => { ${start} id = null; }; for (const item of [1]) lose();`,
+		`const lose = () => { ${start} }; for (const item of props.items) lose();`,
+		`const begin = value => { ${start} }; for (const item of [1]) { begin(clearInterval(id)); id = null; }`,
+		`const begin = () => { ${start} return null; }; for (const item of [1]) id = begin();`,
+		`const begin = () => { ${start} }; for (const item of [1]) id = (begin(), null);`,
+		`for (const item of [1]) id = (id = setInterval(tick, 1), null);`,
+		`for (const item of [1]) { ${start} id = enabled && id; }`,
+		`const begin = () => { ${start} return null; }; for (const item of [1]) id ??= begin();`,
+		`for (const item of [1]) id ||= (id = setInterval(tick, 1), null);`,
+		`for (const item of [1]) { (() => { ${start} id = null; })(); }`,
+		`const lose = () => { for (const x of [1]) id = null; }; for (const item of [1]) { ${start} lose(); }`,
+		`const lose = () => { if (enabled) ${stop} id = null; }; for (const item of [1]) { ${start} lose(); }`,
+		`for (const item of props.items) { if (item === 1) ${stop} ${start} if (item !== 1) ${stop} }`,
+		`${start} for (const item of [1]) { for (id of [1]) {} }`,
+		`outer: for (const item of props.items) { for (const x of [1]) { ${start} continue outer; } }`,
+		`for (const item of props.items) { if (item) ${stop} ${start} if (!item) ${stop} }`,
+	])('reports an overwritten handle even when cleanup releases the last value: %s', (loop) => {
+		const source = loopTicker(loop, `return () => { ${stop} };`);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it.each([
+		`for (const item of [1]) { ${start} }`,
+		`for (let i = 0; i < 1; i++) { ${start} }`,
+		`do { ${start} } while (false);`,
+		`for (const item of props.items) { ${start} break; }`,
+		`for (const item of props.items) { if (id != null) continue; ${start} }`,
+		`for (const item of props.items) { if (id != null) ${stop} ${start} }`,
+		`for (const item of props.items) { ${start} ${stop} }`,
+		`for (let i = 1; i > 0; i--) { ${start} }`,
+		`for (let i = 0; i < 4; i++) { if (i === 2) ${start} }`,
+		`for (let i = 0; i < 4; i++) { if (i === 2 && enabled) ${start} }`,
+		`for (let i = 0; i < 2; i++) { switch (i) { case 1: ${start} } }`,
+		`for (let i = 0; i < 2; i++) { ${start} if (i < 1) ${stop} }`,
+		`for (let i = 0; i < props.count; i++) { if (i > 0) ${stop} ${start} }`,
+		`for (const item of [0, 1]) { if (item === 1) ${start} }`,
+		`let i = 2; i = 0; while (i++ < 2) { ${stop} ${start} }`,
+		`id = 1; for (const item of props.items) { ${stop} id &&= setInterval(tick, 1); }`,
+		`for (id of props.items) { ${start} ${stop} }`,
+		`for (const item of props.items) { try { ${start} continue; } finally { ${stop} } }`,
+		`for (const item of props.items) { try { ${start} return () => ${stop} } finally { ${stop} id = null; } }`,
+		`outer: for (const item of props.items) { for (const x of [1]) { try { ${start} continue outer; } finally { ${stop} } } }`,
+		`for (const item of props.items) { try { ${stop} ${start} } catch {} }`,
+		`for (const item of props.items) { ${start} ${stop} id = null; }`,
+		`${start} ${stop} for (id of [1]) {}`,
+		`${start} for (id of []) {}`,
+		`${start} for (id of [id]) {}`,
+		`${start} for (const item of [1]) { ${stop} ${start} }`,
+		`${start} for (const item of []) { id = null; }`,
+		`${start} while (false) { id = null; }`,
+		`const end = () => { ${stop} id = null; }; for (const item of props.items) { ${start} end(); }`,
+		`const replace = () => { ${stop} ${start} }; for (const item of props.items) replace();`,
+		`const begin = value => { ${start} }; for (const item of props.items) begin(clearInterval(id));`,
+		`const begin = () => { ${start} return id; }; for (const item of [1]) id = begin();`,
+		`const begin = () => id = setInterval(tick, 1); for (const item of [1]) id = begin();`,
+		`for (const item of [1]) id = (id = setInterval(tick, 1), id);`,
+		`for (const item of [1]) id = (id = setInterval(tick, 1), false || (true && id));`,
+		`for (const item of [1]) id = enabled ? setInterval(tick, 1) : null;`,
+		`const start = () => { ${start} }; for (const item of [1]) start();`,
+		`const end = () => { for (const x of [1]) { ${stop} id = null; } }; for (const item of props.items) { ${start} end(); }`,
+		`function end() { try { return; } finally { ${stop} } } for (const item of props.items) { ${start} end(); }`,
+		`const lose = value => { value = null; }; for (const item of [1]) { ${start} lose(id); }`,
+		`for (const item of props.items) { if (mode === 1) ${stop} ${start} if (mode !== 1) ${stop} }`,
+		`${start} for (id in {}) {}`,
+		`if (enabled) ${start} for (id of enabled ? [] : [1]) {}`,
+		`for (const item of props.items) { id ??= setInterval(tick, 1); }`,
+		`for (const item of props.items) { id = id || setInterval(tick, 1); }`,
+		`while (!id) { ${start} }`,
+		`do {} while ((id = setInterval(tick, 1), false));`,
+		`let i = 0; do {} while ((id = setInterval(tick, 1), ++i < 1));`,
+		`do { ${stop} } while ((id = setInterval(tick, 1), enabled));`,
+		`for (let i = 0; i < 1; i++, id = setInterval(tick, 1)) {}`,
+		`for (let i = 0; i < 1; ((i++), id = setInterval(tick, 1))) {}`,
+		`for (let i = 0; i < 1; (i++ as number), id = setInterval(tick, 1)) {}`,
+		`let ready = false; function replace() { if (ready) ${stop} ${start} ready = true; } for (const item of props.items) replace();`,
+		`function replace() { if (enabled) { ${stop} ${start} } else id = null; } for (const item of props.items) replace();`,
+		`function end() { if (mode === 1) ${stop} } for (const item of props.items) { ${start} end(); if (mode !== 1) ${stop} }`,
+		`function end() { if (enabled) ${stop} } for (const item of props.items) { ${start} end(); if (!enabled) ${stop} }`,
+		`for (let i = 0; i < 2; i++, id = setInterval(tick, 1)) { ${stop} }`,
+		`for (const item of '😀') { ${start} }`,
+		`let done = false; function mark() { done = true; } for (const item of props.items) { if (done) continue; ${start} mark(); }`,
+		`let done = false; function mark() { done = true; return; } for (const item of props.items) { if (done) continue; ${start} mark(); }`,
+		`let started = false; for (const item of props.items) { if (started) continue; ${start} started = true; }`,
+		`let started = false; for (const item of props.items) { if (started) continue; ${start} started = true; } started = false;`,
+		`outer: for (const item of props.items) { switch (mode) { case 1: ${start} break outer; } }`,
+		`for (const item of props.items) { if (enabled) ${stop} ${start} if (!enabled) ${stop} }`,
+	])('allows a single acquisition or a release between iterations: %s', (loop) => {
+		accepts(loopTicker(loop, `return () => { ${stop} };`));
+	});
+
+	it('keeps a one-time acquisition flag when only returned cleanup resets it', () => {
+		accepts(
+			loopTicker(
+				`let started = false; for (const item of props.items) {
+      if (started) continue; ${start} started = true;
+    }`,
+				`return () => { ${stop} started = false; };`,
+			),
+		);
+	});
+
+	it('recognizes a var declaration that replaces the same handle each time', () => {
+		const source = loopTicker(
+			`for (const item of props.items) { var ${start} }`,
+			`return () => { ${stop} };`,
+		).replace('let id;', '');
+		rejects(source, LEAK);
+		accepts(source.replace('props.items', '[1]'));
+		rejects(source.replace('props.items', '[1]').replace(start, `${start} var id = null;`), LEAK);
+		rejects(
+			source
+				.replace('props.items', '[1]')
+				.replace(start, 'id = (id = setInterval(tick, 1), null);'),
+			LEAK,
+		);
+		rejects(
+			loopTicker(`${start} for (var id of [1]) {}`, `return () => { ${stop} };`).replace(
+				'let id;',
+				'var id;',
+			),
+			LEAK,
+		);
+	});
+
+	it('distinguishes an invariant selector from successive loop items', () => {
+		const loop = `outer: for (const item of props.items) {
+      switch (mode) { case 1: if (id) ${stop} ${start} continue; case 2: ${start} break outer; }
+    }`;
+		const source = loopTicker(loop, `return () => { ${stop} };`);
+		accepts(source);
+		expect(errors(source.replace('switch (mode)', 'switch (item)'))).toEqual([LEAK]);
+	});
+
+	it('distinguishes retained values from closures reading a replaced handle', () => {
+		const source = loopTicker(
+			`const ends = [];
+      for (const item of props.items) { ${start} const saved = id; ends.push(() => clearInterval(saved)); }`,
+			`return () => { for (const end of ends) end(); ${stop} };`,
+		);
+		accepts(source);
+		rejects(source.replace('clearInterval(saved)', 'clearInterval(id)'), LEAK);
+	});
+
+	it.each(['for-of', 'forEach'])(
+		'reports the overwritten observer at its acquisition, independently of the timer (%s)',
+		(kind) => {
+			const body = `{
+        ${stop} ${start}
+        observer = new ResizeObserver(tick);
+        observer.observe(item);
+      }`;
+			const source = loopTicker(
+				`let observer; ${kind === 'forEach' ? `props.items.forEach(item => ${body});` : `for (const item of props.items) ${body}`}`,
+				`return () => { observer?.disconnect(); ${stop} };`,
+			);
+			accepts(source.replace('observer = new', 'observer?.disconnect(); observer = new'));
+			for (const mode of ['client', 'server'] as const)
+				expect(() => compile(source, '/src/ticker.tsrx', { strong: true, mode })).toThrow(LEAK);
+			expect(() => slotHooks(source, '/src/ticker.ts', { strong: true })).toThrow(LEAK);
+			const { diagnostics } = compileToVolarMappings(source, '/src/ticker.tsrx', { strong: true });
+			const lines = source.split('\n');
+			const index = lines.findIndex((line) => line.includes('new ResizeObserver'));
+			expect(diagnostics.filter((item) => item.code === LEAK)).toMatchObject([
+				{
+					message: expect.stringContaining('overwrite'),
+					start: { line: index + 1, column: lines[index].indexOf('new ResizeObserver') },
+				},
+			]);
+		},
+	);
+
+	it.each([
+		`do { ${continuing} } while (false);`,
+		`while (enabled && !id) { ${continuing} break; }`,
+		`for (let i = 0; i < 1; i++) { ${continuing} }`,
+		`for (const item of [1]) { ${continuing} }`,
+		`for (const key in { a: 1 }) { ${continuing} }`,
+		`for (const item of [1]) { do { ${continuing} } while (false); }`,
+		`outer: do { for (const item of [1]) {
+       switch (mode) { case 1: ${start} continue outer; }
+     } } while (false);`,
+	])('retains resources across a switch continue: %s', (loop) => {
+		accepts(loopTicker(loop, `if (mode === 1) return () => { ${stop} };`));
+		accepts(loopTicker(loop, `return () => { if (id != null) ${stop} };`));
+		const wrong = loopTicker(loop, `return () => { if (mode !== 1) ${stop} };`);
+		rejects(wrong, LEAK);
+		expect(errors(wrong)).toEqual([LEAK]);
+	});
+
+	it.each([
+		`while (false) { ${continuing} }`,
+		`for (; false;) { ${continuing} }`,
+		`for (const item of []) { ${continuing} }`,
+		`for (const item of enabled ? [1] : []) { ${continuing} }`,
+		`while (enabled && !id) { ${continuing} break; }`,
+		`for (let i = 0; i < 1; i++, clearInterval(id)) { ${continuing} }`,
+	])('allows skipped iterations and disposal in the loop update: %s', (loop) => {
+		accepts(loopTicker(loop, `return () => { if (enabled) ${stop} };`));
+	});
+
+	it.each([
+		[`if (enabled) continue; ${stop}`, 'enabled'],
+		[`if (enabled) { ${stop} continue; }`, '!enabled'],
+	])('counts an immediate release only on paths that reach it: %s', (body, live) => {
+		const loop = `do { switch (mode) { case 1: ${start} ${body} } } while (false);`;
+		accepts(loopTicker(loop, `return () => { if (${live}) ${stop} };`));
+		const wrong = loopTicker(loop, `return () => { if (!(${live})) ${stop} };`);
+		rejects(wrong, LEAK);
+		expect(errors(wrong)).toEqual([LEAK]);
+	});
+
+	it('does not credit a previous release or one skipped by a labeled continue', () => {
+		const loop = `${stop}
+      outer: inner: for (let i = 0; i < 1; i++) {
+        switch (mode) { case 1: ${start} continue outer; }
+        ${stop}
+      }`;
+		const source = loopTicker(loop, `return () => { if (enabled) ${stop} };`);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it('retains an early cleanup after a nested loop and a jump past the inner loop', () => {
+		accepts(
+			loopTicker(
+				`for (let i = 0; i < 1; i++) {
+        do { ${continuing} } while (false);
+        if (id) return () => { ${stop} };
+      }`,
+				'',
+			),
+		);
+		const loop = `outer: for (let i = 0; i < 1; i++) {
+        ${start}
+        for (const item of [1]) { switch (mode) { case 1: continue outer; } }
+        ${stop}
+      }`;
+		accepts(loopTicker(loop, `return () => { if (mode === 1) ${stop} };`));
+		rejects(loopTicker(loop, `return () => { if (mode !== 1) ${stop} };`), LEAK);
+	});
+
+	it.each([
+		`for (const item of [1]) { ${stop} continue outer; }`,
+		`while (false) { continue outer; } ${stop} continue outer;`,
+	])('checks reachable inner iterations for immediate disposal: %s', (body) => {
+		const loop = `outer: for (const item of [1]) { switch (mode) { case 1: ${start} ${body} } }`;
+		const exit = `return () => { if (enabled) ${stop} };`;
+		accepts(loopTicker(loop, exit));
+		rejects(loopTicker(loop.replace(stop, ''), exit), LEAK);
+	});
+
+	it.each(['for (const item of [1])', 'while (1)', 'for (; 1;)'])(
+		'does not invent a skipped iteration after cleanup is returned: %s',
+		(header) => {
+			const acquire = `do { ${continuing} } while (false);`;
+			const cleanup = `return () => { ${stop} };`;
+			accepts(loopTicker(acquire, `${header} { ${cleanup} }`));
+			accepts(loopTicker(start, `${header} { ${cleanup} }`));
+			rejects(loopTicker(acquire, `${header} { if (enabled) break; ${cleanup} }`), LEAK);
+		},
+	);
+
+	it('still requires cleanup when an iterable might be empty', () => {
+		const source = loopTicker(
+			`do { ${continuing} } while (false);`,
+			`for (const item of [...props.items]) { return () => { ${stop} }; }`,
+		);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it('preserves guards and obligations established before entering a loop', () => {
+		const loop = `${start} switch (mode) { case 1: return () => { ${stop} }; }
+      while (enabled) { break; }`;
+		accepts(loopTicker(loop, `return () => { if (mode !== 1) ${stop} };`));
+		rejects(loopTicker(loop, `return () => { if (enabled) ${stop} };`), LEAK);
+	});
+
+	it('reports the continued listener without blaming the independently released timer', () => {
+		const source = loopTicker(
+			`${start} do {
+        switch (mode) { case 1: window.addEventListener('resize', tick); continue; }
+      } while (false);`,
+			`return () => { ${stop} if (enabled) window.removeEventListener('resize', tick); };`,
+		);
+		for (const mode of ['client', 'server'] as const)
+			expect(() => compile(source, '/src/ticker.tsrx', { strong: true, mode })).toThrow(LEAK);
+		expect(() => slotHooks(source, '/src/ticker.ts', { strong: true })).toThrow(LEAK);
+		const { diagnostics } = compileToVolarMappings(source, '/src/ticker.tsrx', { strong: true });
+		const lines = source.split('\n');
+		const index = lines.findIndex((line) => line.includes('window.addEventListener'));
+		expect(diagnostics.filter((item) => item.code === LEAK)).toMatchObject([
+			{ start: { line: index + 1, column: lines[index].indexOf('window.addEventListener') } },
+		]);
 	});
 
 	it('ignores unreachable duplicate breaks but keeps reachable fallthrough', () => {

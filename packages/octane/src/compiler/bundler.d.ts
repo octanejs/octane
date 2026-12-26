@@ -55,6 +55,15 @@ export interface OctaneCompilerOptions extends Pick<
 	 * @default false
 	 */
 	strong?: boolean;
+	/**
+	 * Check imported functions that Strong modules call or pass as callbacks during
+	 * render, reporting the clocks, randomness, and browser globals they reach, and
+	 * check what imported custom hooks return, the functions, state, and props passed
+	 * to imports, and the resources effects acquire through them. Follows application
+	 * source; packages stay trusted.
+	 * @default false
+	 */
+	strongImports?: boolean;
 	/** What Strong application modules may import from other packages. */
 	strongDependencies?: OctaneStrongDependenciesOptions;
 	/** Path fragments excluded from Octane's plain `.ts`/`.js` hook-slot pass. */
@@ -108,7 +117,12 @@ export interface OctaneTransformOptions
 	explicitRuntimeRequests?: boolean;
 	/** Report `voidComponentExports` for a compiled client module. */
 	collectVoidComponentExports?: boolean;
+	/** Resolves the imports `strongImports` follows as the bundler does. See `resolvingImports`. */
+	resolveImport?: OctaneResolveImport | undefined;
 }
+
+/** The module a bundler loads for `request` from `importer`, or `null`. */
+export type OctaneResolveImport = (request: string, importer: string) => string | null;
 
 /** Manifests that decided a result; a host registers them as watch dependencies. */
 export interface OctaneWatchDependencies {
@@ -243,8 +257,32 @@ export interface OctaneCompiler {
 	builtinHookImports(
 		code: string,
 		id: string,
-		files?: Set<string>,
+		files?: { add(absolute: string): void },
+		resolveImport?: OctaneResolveImport | undefined,
 	): import('./index.js').BuiltinHookImport[];
+	/**
+	 * What the module's calls reach in the modules it imports from, for the
+	 * `importedCall` compile option, or `null` without `strongImports` or
+	 * outside application source.
+	 */
+	importedCallCheck(
+		id: string,
+		files?: { add(absolute: string): void },
+		resolveImport?: OctaneResolveImport | undefined,
+	): import('./index.js').ImportedCallCheck | null;
+	/**
+	 * Runs `compile`, which passes `resolveImport` on to `transform`, resolving
+	 * with the bundler's asynchronous `resolve` every import that `strongImports`
+	 * reaches. `answers` may be shared between modules until a file changes.
+	 * Without import checks to make, it returns `compile()` as it is.
+	 */
+	resolvingImports<T>(
+		code: string,
+		id: string,
+		resolve: (request: string, importer: string) => Promise<string | null | undefined>,
+		compile: (resolveImport?: OctaneResolveImport) => T,
+		answers?: Map<string, string | null>,
+	): T | Promise<T>;
 	/**
 	 * What `strongDependencies.require` rejects in one application module, each
 	 * located at the module's own import that leads there.

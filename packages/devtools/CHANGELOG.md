@@ -1,5 +1,73 @@
 # @octanejs/devtools
 
+## 0.1.9
+
+### Patch Changes
+
+- Updated dependencies [7e8111c]
+- Updated dependencies [2a07c1f]
+- Updated dependencies [aa8f075]
+- Updated dependencies [e8ee682]
+- Updated dependencies [e940942]
+- Updated dependencies [b145de1]
+- Updated dependencies [892e42a]
+- Updated dependencies [892e42a]
+  - octane@0.45.0
+
+## 0.1.8
+
+### Patch Changes
+
+- Updated dependencies [ad55d8e]
+- Updated dependencies [48f531c]
+- Updated dependencies [48f531c]
+- Updated dependencies [acde69c]
+- Updated dependencies [371792a]
+- Updated dependencies [f8a9caa]
+  - octane@0.44.0
+
+## 0.1.7
+
+### Patch Changes
+
+- Updated dependencies [6ef0ecb]
+- Updated dependencies [85f6f9b]
+- Updated dependencies [25a0d89]
+- Updated dependencies [34226f3]
+- Updated dependencies [a134f8b]
+- Updated dependencies [a50d23d]
+- Updated dependencies [62ef851]
+- Updated dependencies [b3f05d0]
+- Updated dependencies [58eff66]
+- Updated dependencies [40d25b0]
+- Updated dependencies [db71629]
+- Updated dependencies [f8684fe]
+- Updated dependencies [d2982b3]
+- Updated dependencies [2dc1820]
+- Updated dependencies [71a948d]
+- Updated dependencies [f315423]
+- Updated dependencies [f40566a]
+- Updated dependencies [aa605aa]
+- Updated dependencies [979ac90]
+- Updated dependencies [708510c]
+- Updated dependencies [0b1e21f]
+- Updated dependencies [3f8fea3]
+- Updated dependencies [05a193b]
+- Updated dependencies [5bcb1ba]
+- Updated dependencies [7fae475]
+- Updated dependencies [8deaffb]
+- Updated dependencies [8ff32dd]
+- Updated dependencies [2c54336]
+- Updated dependencies [281a4cd]
+- Updated dependencies [fe2d72d]
+- Updated dependencies [cc11d98]
+- Updated dependencies [4e78f20]
+- Updated dependencies [0203161]
+- Updated dependencies [5c588c9]
+- Updated dependencies [de1e767]
+- Updated dependencies [8ebd0e7]
+  - octane@0.43.0
+
 ## 0.1.6
 
 ### Patch Changes
