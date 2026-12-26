@@ -246,6 +246,165 @@ describe('feeds', () => {
 		expect(server.log.length).toBe(loads);
 	});
 
+	it.each([1, 2])(
+		'keeps a valid stale list when a removal violates its minimum size %i',
+		async (minimum) => {
+			const initial = Array.from({ length: minimum }, (_, index) => ({
+				id: String(index),
+				title: 'Initial',
+				done: false,
+			}));
+			const latest = initial.map((row) => ({ ...row, id: 'new-' + row.id }));
+			const list = read({
+				name: 'todos.minimum',
+				output: schema<TodoItem[]>(
+					(value) => Array.isArray(value) && value.length >= minimum && value.every(isTodo),
+				),
+				entities: (rows) => Todo.from(rows),
+				fresh: 60_000,
+			});
+			const store = createDataStore({ transport: async () => ({ ok: true, value: latest }) });
+			const handle = store.read(list);
+			await store.publish(list, undefined, initial);
+
+			receive(store, [{ remove: Todo, id: initial[0]!.id }]);
+			expect(handle.getSnapshot()).toMatchObject({ value: initial, stale: true });
+
+			await handle.refresh();
+			expect(handle.getSnapshot()).toMatchObject({ value: latest, stale: false });
+			await store.dispose();
+		},
+	);
+
+	it('reloads rather than exposing an unchecked removal with an async output schema', async () => {
+		const initial = [{ id: 'a', title: 'Initial', done: false }];
+		const latest = [{ id: 'b', title: 'Replacement', done: false }];
+		const list = read({
+			name: 'todos.asyncMinimum',
+			output: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					async validate(value) {
+						if (!Array.isArray(value) || value.length === 0 || !value.every(isTodo))
+							throw new Error('Expected at least one todo');
+						return { value: value as TodoItem[] };
+					},
+				},
+			},
+			entities: (rows: TodoItem[]) => Todo.from(rows),
+			fresh: 60_000,
+		});
+		const store = createDataStore({ transport: async () => ({ ok: true, value: latest }) });
+		const handle = store.read(list);
+		await store.publish(list, undefined, initial);
+
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		expect(handle.getSnapshot()).toMatchObject({ value: initial, stale: true });
+		await handle.refresh();
+		expect(handle.getSnapshot()).toMatchObject({ value: latest, stale: false });
+		await store.dispose();
+	});
+
+	it('reloads when a removal would need to transform a confirmed read again', async () => {
+		const rows = [
+			{ id: 'a', title: 'Initial', done: false },
+			{ id: 'b', title: 'Remaining', done: false },
+		];
+		const initial = { rows, count: 2 };
+		const latest = { rows: rows.slice(1), count: 1 };
+		const list = read({
+			name: 'todos.summary',
+			output: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					validate(value) {
+						const input = value as typeof initial;
+						return { value: { ...input, count: input.rows.length } };
+					},
+				},
+			},
+			entities: (value) => Todo.from(value.rows),
+			fresh: 60_000,
+		});
+		const store = createDataStore({ transport: async () => ({ ok: true, value: latest }) });
+		const handle = store.read(list);
+		await store.publish(list, undefined, initial);
+
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		expect(handle.getSnapshot()).toMatchObject({ value: initial, stale: true });
+		await handle.refresh();
+		expect(handle.getSnapshot()).toMatchObject({ value: latest, stale: false });
+		await store.dispose();
+	});
+
+	it('a valid removal keeps its remaining row when the schema returns an equivalent clone', async () => {
+		const initial = [
+			{ id: 'a', title: 'Initial', done: false },
+			{ id: 'b', title: 'Remaining', done: false },
+		];
+		const list = read({
+			name: 'todos.cloned',
+			output: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					validate(value) {
+						return { value: (value as TodoItem[]).map((row) => ({ ...row })) };
+					},
+				},
+			},
+			entities: (rows) => Todo.from(rows),
+			fresh: 60_000,
+		});
+		const transport = vi.fn<Transport>(async () => ({ ok: true, value: initial.slice(1) }));
+		const store = createDataStore({ transport });
+		const handle = store.read(list);
+		await store.publish(list, undefined, initial);
+		const remaining = handle.getSnapshot().value![1];
+
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		expect(handle.getSnapshot()).toMatchObject({ value: [remaining], stale: false });
+		expect(handle.getSnapshot().value![0]).toBe(remaining);
+		expect(transport).not.toHaveBeenCalled();
+		await store.dispose();
+	});
+
+	it('does not overwrite a newer replacement made during removal validation', async () => {
+		const initial = [
+			{ id: 'a', title: 'Initial', done: false },
+			{ id: 'b', title: 'Remaining', done: false },
+		];
+		const latest = [{ id: 'c', title: 'Replacement', done: false }];
+		let duringEdit: (() => void) | undefined;
+		const list = read({
+			name: 'todos.reentrantRemoval',
+			output: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					validate(value) {
+						const replace = duringEdit;
+						duringEdit = undefined;
+						replace?.();
+						return { value: value as TodoItem[] };
+					},
+				},
+			},
+			entities: (rows) => Todo.from(rows),
+			fresh: 60_000,
+		});
+		const store = createDataStore({ transport: async () => ({ ok: true, value: latest }) });
+		const handle = store.read(list);
+		await store.publish(list, undefined, initial);
+		duringEdit = () => receive(store, [{ read: list, value: latest }]);
+
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		expect(handle.getSnapshot()).toMatchObject({ value: latest, stale: false });
+		await store.dispose();
+	});
+
 	it('reloads a window lower in a view when a new record lands above it', async () => {
 		const { server, store, connections } = setup();
 		server.rows.splice(
