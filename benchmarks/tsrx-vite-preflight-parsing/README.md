@@ -47,7 +47,9 @@ the same plugin; both passes must return the unchanged pass-through result for
 every module. The isolated
 control runs the descriptor-import and descriptor-export classifiers either on
 the source string twice or on one explicitly shared `@tsrx/core` AST, requiring
-identical classification checksums before publishing timings.
+identical classification checksums before publishing timings. Each control
+sample is the median of nine back-to-back classifications of one kind, so a
+single garbage-collection pause cannot decide it.
 
 ```bash
 node benchmarks/bench.mjs --quick --ratios tsrx-vite-preflight-parsing
@@ -74,7 +76,7 @@ The valid-source adapter/authoritative/total parse matrix changed from `3/1/4`,
 now stops after one failed adapter preflight plus the compiler-owned descriptor
 fallback, for `2/1/3` in development client and production server transforms.
 The final isolated ratio is
-`105.083 / 209.627 = 0.5013`, below the committed `0.65` ceiling. Both isolated
+`105.083 / 209.627 = 0.5013`, below the `0.65` ceiling committed then. Both isolated
 targets must publish classification checksum
 `ce336f36e31d0df9ab509e0e526bf8e588bbb732a507b2fff6990d04b99dd607`
 before the ratio is accepted.

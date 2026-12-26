@@ -2921,6 +2921,7 @@ export function attemptHiddenReveal(
 	scheduledMode?: 'urgent' | 'transition',
 	reason: 'update' | 'parent' | 'retry' = 'update',
 	refreshPending = false,
+	source?: Block,
 ): boolean {
 	let effectiveState = state;
 	for (
@@ -2933,6 +2934,11 @@ export function attemptHiddenReveal(
 	) {
 		effectiveState = outer;
 	}
+	// The drain consumed the pending flag of the update that scheduled this retry,
+	// which renders from the outermost hidden primary. Invalidate the path to it,
+	// as renderVisibleTry does, or an equal-props memo bails above the updated
+	// Block. The invalid status outlives a retry that suspends or is deferred.
+	if (source !== undefined) invalidateRender(source, effectiveState.tryBlock);
 	if (
 		TRANSITION_ROOT_DRIVER &&
 		ROOT_RENDER_TRANSACTION === null &&

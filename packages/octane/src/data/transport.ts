@@ -1,4 +1,5 @@
 import * as devalue from 'devalue';
+import { enqueueFrame } from './inspection.js';
 import { decodeReply } from './codec.js';
 import type {
 	DataReply,
@@ -8,6 +9,8 @@ import type {
 	Listener,
 	Transport,
 } from './contracts.js';
+
+declare const process: { env: { NODE_ENV?: string } };
 
 /**
  * A request as the transports send it: devalue, which every server reads, and
@@ -90,8 +93,9 @@ export function forwardFrameArrival(from: AbortSignal, to: AbortSignal): AbortSi
  * Other listeners deliver directly to the iterator. */
 export function frameArrival<T>(signal: AbortSignal, capture: () => T) {
 	const queued = new WeakMap<FeedFrame, T>();
-	pushedFrames.set(signal, (frame) => {
-		if (queued.has(frame)) frame = { ...frame };
+	pushedFrames.set(signal, (raw) => {
+		const frame = queued.has(raw) ? { ...raw } : raw;
+		if (process.env.NODE_ENV !== 'production') enqueueFrame(signal, raw, frame);
 		queued.set(frame, capture());
 		return frame;
 	});
@@ -145,7 +149,8 @@ function pushed(
  * first sends the request, then reads one frame per message. By default it
  * speaks the protocol of `DataServer.accept`. For an existing socket service,
  * `encode` writes the message that subscribes, and `decode` reads a message
- * as a frame, or as null to skip it.
+ * as a frame, or as null to skip it. With no requested cursor, decode the
+ * service's subscription acknowledgment as `{ cursor }` or `{}`.
  */
 export function webSocketListener(
 	url: string | URL,
@@ -165,8 +170,8 @@ export function webSocketListener(
 			const socket = new (options.WebSocket ?? WebSocket)(url, options.protocols);
 			socket.addEventListener('open', () => {
 				socket.send(encode(request));
-				// `accept` says the feed is open once it has read the request; another service may say nothing.
-				if (options.decode) push({});
+				// A custom service may resume silently. Socket open alone cannot confirm a new subscription.
+				if (options.decode && request.cursor !== null) push({});
 			});
 			socket.addEventListener('message', (message) => {
 				try {
@@ -193,10 +198,11 @@ export function webSocketListener(
 /**
  * Listen to feeds through a message broker the page already uses, such as
  * one over its own socket. `subscribe` delivers each message on `topic` and
- * returns how to stop. A message is the event unless `decode` reads it as a
- * frame, or as null to skip it. A broker without retained history has no
- * cursor, so when a dropped subscription comes back, the store reloads what
- * the feed covers.
+ * must be listening when it returns how to stop. For asynchronous setup,
+ * use a `Listener` that waits for the broker's acknowledgment before opening.
+ * A message is the event unless `decode` reads it as a frame, or as null to
+ * skip it. A broker without retained history has no cursor, so when a dropped
+ * subscription comes back, the store reloads what the feed covers.
  */
 export function pubSubListener(
 	subscribe: (topic: string, deliver: (message: unknown) => void) => () => void,

@@ -5,7 +5,7 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './signal-owners.js';
-import type { OpaqueRef } from '../jsx-runtime.js';
+import { opaqueRefs } from '../opaque-refs.js';
 import { __profileCount, ProfileCounter } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import type {
@@ -281,19 +281,6 @@ export function discardSubtreeRefAttachesFrom(
 // keep the `ref(null)` detach contract.
 const refCleanups = new WeakMap<(el: any) => unknown, WeakMap<object, () => void>>();
 const refLastCleanupTarget = new WeakMap<(el: any) => unknown, object>();
-
-// Only package-owned bindings can issue tokens. Neither the token nor a
-// queued ref contains the callback, and there is no exported resolver.
-let opaqueRefs: WeakMap<OpaqueRef, (el: Element | null) => void | (() => void)> | null = null;
-
-export function createOpaqueRef(attach: (el: Element) => void | (() => void)): OpaqueRef {
-	// Starting from a plain object lets frozen tokens share a hidden class.
-	const token: OpaqueRef = Object.freeze(Object.setPrototypeOf({}, null));
-	(opaqueRefs ??= new WeakMap()).set(token, (el) => {
-		if (el !== null) return attach(el);
-	});
-	return token;
-}
 
 interface ArrayRefAttachment {
 	host?: boolean;

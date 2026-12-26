@@ -76,7 +76,12 @@ handle whose name ends in `$`, such as `count$` or `props.value$`, follows the
 same rules as a state setter call. A module function that writes a signal is
 checked only where a component or hook calls it while rendering, so actions
 called from event handlers stay valid. They do not prove arbitrary imported
-functions or mutable containers. External subscriptions, event-driven updates,
+functions or mutable containers, except that `compiler.strongImports` follows a
+render call or callback through application source, resolving aliases as the
+bundler does, and reports the clocks, randomness, and browser globals it reaches.
+It also checks what an imported custom hook returns as it does a same-module one,
+follows functions, state, and props passed to an import, and reports a resource an
+effect acquires through an import and never releases. External subscriptions, event-driven updates,
 and effect cleanup remain supported.
 
 ```tsrx

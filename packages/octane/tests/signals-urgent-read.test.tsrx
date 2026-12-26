@@ -1,6 +1,13 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { startTransition, Suspense, useLayoutEffect, useState } from 'octane';
-import { createScope, type SignalHandle } from 'octane/signals';
+import {
+	startTransition,
+	Suspense,
+	useCallback,
+	useLayoutEffect,
+	useState,
+	useSyncExternalStore,
+} from 'octane';
+import { createScope, readSignalBinding, type SignalHandle } from 'octane/signals';
 import { act, mount } from './_helpers';
 import { deferred } from './_fixtures/signals-async-controls.js';
 
@@ -191,4 +198,126 @@ it('keeps urgent signal readers together and presents a queued transition once',
 	await act(() => {});
 	expect(view.container.textContent).toBe('22');
 	expect(commits).toEqual([1, 1, 2]);
+});
+
+// A source kept current only while someone listens, which delivers its current
+// value when a listener connects: a lazily connected feed, or a
+// BehaviorSubject-style store.
+function connectingStore() {
+	let upstream = 0;
+	let value = 0;
+	let listener: (() => void) | null = null;
+	return {
+		publish(next: number) {
+			upstream = next;
+			if (listener === null) return;
+			value = next;
+			listener();
+		},
+		subscribe(notify: () => void) {
+			listener = notify;
+			value = upstream;
+			notify();
+			return () => {
+				listener = null;
+			};
+		},
+		read: () => value,
+	};
+}
+
+type ConnectingStore = ReturnType<typeof connectingStore>;
+
+function StoreReader({
+	reads,
+	store,
+	expose,
+}: {
+	reads: SignalHandle<number>[];
+	store: ConnectingStore;
+	expose?: (set: (n: number) => void) => void;
+}) @{
+	const [local, setLocal] = useState(0);
+	expose?.(setLocal);
+	const parity = reads.map((read$) => read$.get()).join(',');
+	const value = useSyncExternalStore(store.subscribe, store.read);
+	<output>{parity + '|' + local + '|' + value}</output>
+}
+
+for (const count of [1, 2]) {
+	it(`renders a store change delivered on subscribe while ${count} equal derived read${count === 1 ? ' is' : 's are'} pending`, async () => {
+		const scope = createScope({ scopeKey: 'connect-' + count });
+		onTestFinished(() => scope.dispose());
+		const input$ = scope.signal$(null, 1);
+		const reads = Array.from({ length: count }, () => scope.derived$(null, () => input$.get() % 2));
+		const store = connectingStore();
+		const view = mount(StoreReader, { reads, store });
+		onTestFinished(view.unmount);
+		const parity = reads.map(() => '1').join(',');
+		expect(view.container.textContent).toBe(parity + '|0|0');
+		// Before the subscription effect runs: an equal derived value wakes the
+		// reader, and the store changes while nothing listens.
+		input$.set(3);
+		store.publish(1);
+		await act(() => {});
+		expect(view.container.textContent).toBe(parity + '|0|1');
+	});
+}
+
+it('renders a store change delivered on subscribe while a state update is pending', async () => {
+	const store = connectingStore();
+	let setLocal!: (n: number) => void;
+	const view = mount(StoreReader, { reads: [], store, expose: (set) => (setLocal = set) });
+	onTestFinished(view.unmount);
+	setLocal(1);
+	store.publish(1);
+	await act(() => {});
+	expect(view.container.textContent).toBe('|1|1');
+});
+
+function useConnectedSignal(handle$: SignalHandle<string>) {
+	const subscribe = useCallback((notify: () => void) => handle$.subscribe(notify), [handle$]);
+	const read = useCallback(() => readSignalBinding(handle$), [handle$]);
+	return useSyncExternalStore(subscribe, read);
+}
+
+function Thanks({
+	author$,
+	thanks$,
+}: {
+	author$: SignalHandle<string>;
+	thanks$: SignalHandle<string>;
+}) @{
+	const author = author$.get();
+	const thanks = useConnectedSignal(thanks$);
+	<output>{author + ': ' + thanks}</output>
+}
+
+it('renders a watched signal that connects after an equal derived read woke its reader', async () => {
+	const scope = createScope({ scopeKey: 'feed' });
+	onTestFinished(() => scope.dispose());
+	const roster$ = scope.signal$(null, ['Ash', 'Kit']);
+	const author$ = scope.derived$(null, () => roster$.get()[0]);
+	// The feed updates the signal only while it is watched, and sends its
+	// current value when a watcher connects.
+	let upstream = 0;
+	let listener: ((n: number) => void) | null = null;
+	const count$ = scope.signal$(null, upstream, {
+		watched() {
+			listener = (n) => count$.set(n);
+			listener(upstream);
+			return () => {
+				listener = null;
+			};
+		},
+	});
+	const thanks$ = scope.derived$(null, () => `${count$.get()} thanks`);
+	const view = mount(Thanks, { author$, thanks$ });
+	onTestFinished(view.unmount);
+	expect(view.container.textContent).toBe('Ash: 0 thanks');
+	roster$.set(['Ash', 'Bo']);
+	upstream = 1;
+	listener?.(upstream);
+	await act(() => {});
+	expect(view.container.textContent).toBe('Ash: 1 thanks');
 });
