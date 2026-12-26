@@ -2821,10 +2821,15 @@ export function createStore(
 			const fetching = hasDemand(entry);
 			// Entity edits can leave the original request date intact. A local change
 			// has no owner date, so a fetching reader needs its own request.
-			const join =
-				entry.hasBase &&
-				entry.requestedAt !== undefined &&
-				(pending !== undefined || (!entry.inflight && !entry.stale));
+			// A first load has no value to date. It can share unless a local
+			// change reached the read or its tags before the entry was opened.
+			const join = entry.hasBase
+				? entry.requestedAt !== undefined &&
+					(pending !== undefined || (!entry.inflight && !entry.stale))
+				: entry.abort &&
+					(pending !== undefined || !entry.stale) &&
+					!entry.peerSince &&
+					!invalidatedReads.has(entry.abort.signal);
 			if (entry.read.entities || (fetching && !join)) {
 				after = Infinity;
 			} else {
@@ -2991,6 +2996,8 @@ export function createStore(
 							trace.activity(store, 'unsubscribe', created);
 						if (retired) return;
 						if ((created.abort || created.startup?.pending) && unwanted(created)) {
+							// A restored value still owes the live read this cancels.
+							if (created.startup && created.hasBase && created.baseSeq === 0) created.stale = true;
 							supersede(created, true);
 							restoreCached(created);
 							touch(created);
@@ -3145,6 +3152,7 @@ export function createStore(
 		}
 		const refreshed = new Set<Entry>();
 		const pending: Promise<() => Entry | undefined>[] = [];
+		const confirmedAt = reply && requestTimes.get(reply);
 		for (const item of reply?.refreshed ?? []) {
 			const entry = wireEntry(entryKey(item.name, item.input));
 			if (!entry) continue;
@@ -3206,6 +3214,8 @@ export function createStore(
 								older,
 								newer,
 							);
+							// Order shared copies by confirmation, not the end of local validation.
+							entry.requestedAt = confirmedAt;
 							if (process.env.NODE_ENV !== 'production') trace.apply(store, entry, 'write', reload);
 							save(entry);
 							// A write whose own tags reach the read may have changed those records too.
@@ -3232,7 +3242,7 @@ export function createStore(
 		const own = tagsFor(write.invalidates, operation.input);
 		const tags = writeTags(write, own);
 		// Saved values no entry holds now are marked too, for the session that restores them.
-		persisted?.invalidated(tags, reply && requestTimes.get(reply));
+		persisted?.invalidated(tags, confirmedAt);
 		applied?.(tags, reply);
 		for (const entry of entries.values()) {
 			// A first load of a read that selects entities has no value yet to say which ones,
@@ -3241,7 +3251,7 @@ export function createStore(
 			if (refreshed.has(entry)) continue;
 			if (unknown || affects(entry, viewTags(entry, own, tags, local))) reload.add(entry);
 		}
-		reloadAll(reload, reply && requestTimes.get(reply));
+		reloadAll(reload, confirmedAt);
 		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);
 		collect();
 		if (durable.has(operation.write)) persisted!.unjournal(operation.id);
@@ -4255,8 +4265,9 @@ export function createStore(
 			} else {
 				const previous = pendingRefresh(entry);
 				const abort = detach(entry);
-				// As old as another tab's request, which only the clock orders here.
-				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
+				// The owner orders requests by fractions of a millisecond. A local edit has
+				// only the wall clock, so a peer request within that millisecond may predate it.
+				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt < at + 1;
 				adopt(
 					entry,
 					value,

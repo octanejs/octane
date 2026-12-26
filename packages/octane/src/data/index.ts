@@ -1,5 +1,5 @@
 /** Contracts and the data store. This entry imports no renderer and no compiler. */
-export { DataError, entity, feed, read, view, write } from './contracts.js';
+export { accountGrant, DataError, entity, feed, read, view, write } from './contracts.js';
 export { createDataStore, DataRetiredError, DataUncertainError } from './store.js';
 export {
 	httpTransport,
