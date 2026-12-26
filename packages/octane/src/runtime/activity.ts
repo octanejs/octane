@@ -44,7 +44,7 @@ import {
 	blockSubtreeDisposed,
 	refAttachWasDiscarded,
 	type ActivityRefState,
-	attachRef,
+	commitRef,
 	type FragmentRefValue,
 	type FragmentInstance,
 } from './refs.js';
@@ -775,7 +775,7 @@ export function detachRegisteredSubtreeRefs(
 					if (ref == null) continue;
 					out.push({ ref, el, scope: current });
 					if (shouldDetach && !refAttachWasDiscarded(uncommitted, el, ref)) {
-						attachRef(ref, null, el);
+						commitRef(ref, null, el);
 					}
 				}
 			}
@@ -790,7 +790,7 @@ export function detachRegisteredSubtreeRefs(
 				if (ref != null) {
 					out.push({ ref, el: s.el, scope: current });
 					if (shouldDetach && !refAttachWasDiscarded(uncommitted, s.el, ref)) {
-						attachRef(ref, null, s.el);
+						commitRef(ref, null, s.el);
 					}
 				}
 			}
@@ -837,7 +837,7 @@ export function detachDeoptTreeRefs(
 				// Suspense-hide: detach NOW (the caller re-attaches on reveal).
 				out.push({ ref, el: node as Element, scope: ownerScope! });
 				if (shouldDetach && !refAttachWasDiscarded(uncommitted, node as Element, ref)) {
-					attachRef(ref, null, node as Element);
+					commitRef(ref, null, node as Element);
 				}
 			} else {
 				// Teardown: DEFER the detach to commit (drainRefDetaches), before the

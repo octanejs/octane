@@ -13,7 +13,7 @@
 // back should not restart the example.
 'use strong';
 
-import { useEffect, useLayoutSnapshot, useRef, useState } from 'octane';
+import { useEffect, useLayoutSnapshot, useRef, useState, useSyncExternalStore } from 'octane';
 import { bundleUrl, loadExample, resolveEntry, type LoadedExample } from './example-data.ts';
 import { DeviceScan } from './DeviceScan.tsrx';
 import { LynxPreview } from './LynxPreview.tsrx';
@@ -49,6 +49,8 @@ interface GoProps {
 	mode?: WebPreviewMode;
 }
 
+const neverChanges = () => () => {};
+
 export function Go(props: GoProps) @{
 	const panel = useRef<HTMLDivElement | null>(null);
 	const body = useRef<HTMLDivElement | null>(null);
@@ -57,6 +59,12 @@ export function Go(props: GoProps) @{
 		initial: true,
 	});
 	const near = intersecting || !needsObserver;
+	// The server does not know which origin serves the page.
+	const origin = useSyncExternalStore(
+		neverChanges,
+		() => window.location.origin,
+		() => '',
+	);
 	const [loaded, setLoaded] = useState<LoadedExample | null>(null);
 	const [error, setError] = useState('');
 	const [openFile, setOpenFile] = useState('');
@@ -550,8 +558,8 @@ export function Go(props: GoProps) @{
 							}
 						</div>
 						<div class="go-pane" hidden={tab !== 'device'}>
-							@if (near && nativeBundle) {
-								<DeviceScan url={bundleUrl(props.example, nativeBundle)} />
+							@if (near && nativeBundle && origin) {
+								<DeviceScan url={bundleUrl(origin, props.example, nativeBundle)} />
 							}
 						</div>
 					</div>
