@@ -12,7 +12,7 @@
     }
   ],
   "dependencies": [
-    "@octanejs/aria@0.0.94",
+    "@octanejs/aria@0.0.95",
     "class-variance-authority",
     "cn"
   ],

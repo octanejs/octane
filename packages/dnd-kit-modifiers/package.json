@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/dnd-kit-modifiers",
-  "version": "0.0.29",
+  "version": "0.0.30",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -42,7 +42,7 @@
   },
   "peerDependencies": {
     "@octanejs/dnd-kit-core": "workspace:*",
-    "octane": "workspace:^0.44.0"
+    "octane": "workspace:^0.45.0"
   },
   "devDependencies": {
     "@dnd-kit/core": "catalog:default",

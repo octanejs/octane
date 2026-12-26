@@ -47,45 +47,43 @@ export function useFirstIntersectionPost(
 		output.sent.add(key);
 		post(output.path, body);
 	});
-	return useMemo(() => createOpaqueRef((element) => observe(element, output, key, committed)));
-}
-
-function observe(
-	element: Element,
-	output: Output,
-	key: string,
-	committed: (expected: Output, item: string) => void,
-) {
-	if (output.sent.has(key) || typeof IntersectionObserver !== 'function') return;
-	// Each attachment owns its queue. A stale sample for a recycled host
-	// cannot qualify the next item occupying the same element.
-	let active = true;
-	const observer = new IntersectionObserver(
-		(entries) => {
-			if (!active) return;
-			for (const entry of entries) {
-				if (
-					entry.target !== element ||
-					!entry.isIntersecting ||
-					entry.intersectionRatio < output.ratio ||
-					entry.intersectionRect.width <= 0 ||
-					entry.intersectionRect.height <= 0
-				)
-					continue;
-				stop();
-				committed(output, key);
-				break;
+	// The attachment closes over this hook's committed event. No observer
+	// argument can substitute a different callback at delivery.
+	return useMemo(() =>
+		createOpaqueRef((element) => {
+			const { sent, ratio } = output;
+			if (sent.has(key) || typeof IntersectionObserver !== 'function') return;
+			// Each attachment owns its queue. A stale sample for a recycled host
+			// cannot qualify the next item occupying the same element.
+			let active = true;
+			const observer = new IntersectionObserver(
+				(entries) => {
+					if (!active) return;
+					for (const entry of entries) {
+						if (
+							entry.target !== element ||
+							!entry.isIntersecting ||
+							entry.intersectionRatio < ratio ||
+							entry.intersectionRect.width <= 0 ||
+							entry.intersectionRect.height <= 0
+						)
+							continue;
+						stop();
+						committed(output, key);
+						break;
+					}
+				},
+				{ threshold: ratio },
+			);
+			function stop() {
+				if (!active) return;
+				active = false;
+				observer.disconnect();
 			}
-		},
-		{ threshold: output.ratio },
+			observer.observe(element);
+			return stop;
+		}),
 	);
-	function stop() {
-		if (!active) return;
-		active = false;
-		observer.disconnect();
-	}
-	observer.observe(element);
-	return stop;
 }
 
 async function post(path: string, body: string) {

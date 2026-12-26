@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/image-crop",
-  "version": "0.0.53",
+  "version": "0.0.54",
   "description": "react-image-crop for Octane with matching crop interaction behavior.",
   "license": "ISC",
   "type": "module",
@@ -44,7 +44,7 @@
     "typecheck": "octane-tsc -p tsconfig.json -p tsconfig.tests.json"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.44.0"
+    "octane": "workspace:^0.45.0"
   },
   "devDependencies": {
     "octane": "workspace:*",

@@ -1,5 +1,40 @@
 # octane
 
+## 0.45.0
+
+### Minor Changes
+
+- 7e8111c: Report `replica_live` through a replica’s internal `onDataEvent` callback on remote
+  admission and each accepted heartbeat reply. Callers counting local fallback
+  requests should check for `owner_local_requested`.
+- 2a07c1f: Wait for the feed source to confirm a cursorless subscription before refreshing
+  covered reads on reconnect. When the requested cursor is null, handlers and
+  custom listeners must now send `{ cursor }` (with replay) or `{}` (without
+  replay) as soon as they can deliver subsequent changes. Custom WebSocket
+  decoders must forward that acknowledgment even on a quiet feed.
+- aa8f075: Replace a lost app-supplied connection with `replica.reconnect(next)`.
+  Pass a promise for a verified port bound to the same account. The replica
+  keeps confirmed values and resumes reads and feeds without replaying writes.
+  Use `onOwnerLost` to start replacement when Octane detects a failed heartbeat.
+- e8ee682: Send selected server reads with `dehydrateReads` and apply chunks to an open
+  store or worker-backed replica with `seedReceiver`.
+- e940942: Add `compiler.strongImports`, which checks imported functions that a Strong
+  component or hook calls during render. A call that reaches a clock, randomness,
+  or a browser global in application source is reported at the call, with the line
+  it reaches. Packages stay trusted. It is off by default and does not change compiled
+  output.
+- b145de1: `compiler.strongImports` now follows imports that an alias resolves to application
+  source, such as `@/format`. Vite, Rspack, and Rsbuild builds use the bundler's own
+  resolver, and `octane analyze` reads `paths` from `tsconfig.json`.
+- 892e42a: `compiler.strongImports` now checks imported functions passed as callbacks that run
+  during render, such as `items.map(format)`, `useMemo` factories, and state updaters.
+  It also checks what an imported custom hook returns: a setter, state getter, Effect
+  Event, or updating function keeps the rules it has when the hook is in the same module.
+- 892e42a: `compiler.strongImports` now follows functions passed to imported helpers and hooks, and
+  reports a problem in the function itself when they run it during render or in an effect.
+  It also reports state and props an imported helper mutates, and a listener, timer, or
+  observer that an effect acquires through an imported helper and never releases.
+
 ## 0.44.1
 
 ### Patch Changes

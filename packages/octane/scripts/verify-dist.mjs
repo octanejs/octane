@@ -727,7 +727,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 	'./compiler/diagnostics': ['compilerDiagnostics', 'strongDiagnostics'],
 	'./compiler/typescript': ['createTextTypeProject', 'findDeprecatedUses'],
 	'./compiler/vite': ['discoverOctaneSourceDependencies', 'octane'],
-	'./compiler/volar': ['compileToVolarMappings'],
+	'./compiler/volar': ['compile_to_volar_mappings', 'compileToVolarMappings'],
 	'./tsrx-iterable': ['map_iterable', 'map_iterable_async'],
 	'./tsrx-boundary': ['Suspense', 'TsrxErrorBoundary'],
 	'./tsrx-spread': ['normalize_spread_props', 'normalize_spread_props_for_ref_attr'],

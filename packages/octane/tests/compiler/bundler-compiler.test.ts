@@ -1308,11 +1308,14 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 				compiler.transform(source, join(root, 'src/App.tsrx'));
 				return null;
 			} catch (error) {
-				return error as Error & { code?: string; loc?: { line: number } };
+				const failed = error as Error & { code?: string; loc?: { line: number } };
+				// Without a code the compiler itself broke, which is no verdict.
+				if (failed.code === undefined) throw error;
+				return failed;
 			}
 		};
 		const view = (setup: string, output = 'String(value)') =>
-			`export function App(props: { at: number }) @{\n  ${setup}\n  <div>{${output} as string}</div>\n}\n`;
+			`export function App(props: { at: number; item: { name: string } }) @{\n  ${setup}\n  <div>{${output} as string}</div>\n}\n`;
 
 		it.each([
 			['a clock', 'export function read() { return Date.now(); }', 'read()', IMPURE],
@@ -1477,6 +1480,951 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 					);
 					expect(updater?.code).toBe('OCTANE_STRONG_IMPURE_UPDATER');
 					expect(updater?.message).toContain('src/clock.ts:1');
+				},
+			);
+		});
+
+		it.each([
+			['a useMemo factory', 'const value = useMemo(read);', IMPURE],
+			['an array callback', 'const value = props.list.map(read).length;', IMPURE],
+			['a namespace member', 'const value = props.list.map(source.read).length;', IMPURE],
+			[
+				'a linked state source',
+				'const [value, set] = useLinkedState(props.at, read); set;',
+				IMPURE,
+			],
+			[
+				'a linked state comparator',
+				'const [value, set] = useLinkedState(props.at, (at) => at, { valueEqual: read }); set;',
+				IMPURE,
+			],
+			[
+				'an updater',
+				'const [value, set] = useState(0); const next = () => set(read); next;',
+				'OCTANE_STRONG_IMPURE_UPDATER',
+			],
+			[
+				'a reducer',
+				'const [value, send] = useReducer(read, 0); send;',
+				'OCTANE_STRONG_IMPURE_UPDATER',
+			],
+			['a promise executor', 'const value = new Promise(read);', IMPURE],
+			[
+				'one of two choices',
+				'const value = props.list.map(props.at > 1 ? read : () => 1).length;',
+				IMPURE,
+			],
+			[
+				'a fallback',
+				'const value = props.list.map((props.at > 1 && read) || (() => 1)).length;',
+				IMPURE,
+			],
+			[
+				'a choice never taken',
+				'const value = props.list.map(false ? read : () => 1).length;',
+				null,
+			],
+			['a template tag', 'const value = read`x`;', IMPURE],
+			['a lazy initializer', 'const [value, set] = useState(read); set;', null],
+			['an event callback', 'const value = 1; const log = () => props.list.map(read); log;', null],
+			['an effect', 'const value = 1; useEffect(read);', null],
+		])('reports an imported function passed as %s as it does in one file', (_name, setup, code) => {
+			const hooks =
+				"import { useEffect, useLinkedState, useMemo, useReducer, useState } from 'octane';\n";
+			const read = 'export const read = (...args: any[]): any => Date.now();\n';
+			project({ 'src/read.ts': read }, (root) => {
+				const body = view(setup).replace('at: number', 'at: number; list: number[]');
+				const same = failure(
+					root,
+					`${hooks}${read}${body}`.replace('source.read', 'read').replace('export const', 'const'),
+				);
+				const imported = failure(
+					root,
+					`${hooks}import * as source from './read';\nimport { read } from './read';\n${body}`,
+				);
+				expect(same?.code ?? null).toBe(code);
+				expect(imported?.code ?? null).toBe(code);
+				if (code !== null) expect(imported?.message).toContain('at src/read.ts:1');
+			});
+		});
+
+		const RENDER_UPDATE = 'OCTANE_STRONG_RENDER_STATE_UPDATE';
+		const EFFECT_UPDATE = 'OCTANE_STRONG_EFFECT_STATE_UPDATE';
+		const TOGGLE = `import { useCallback, useEffectEvent, useRef, useState, useTransition, flushSync } from 'octane';
+let count = 0;
+export function useOpen() { const [on, setOn] = useState(false); String(on); return () => setOn(true); }
+export function useToggle(start = false) {
+  const [on, setOn, getOn] = useState(start);
+  const [, begin] = useTransition();
+  const toggle = () => setOn(!on);
+  const open = useCallback(() => { setOn(true); }, []);
+  const event = useEffectEvent(() => setOn(true));
+  const read = () => Date.now();
+  const later = () => { setTimeout(() => setOn(true), 10); };
+  const measure = () => setOn(document.body.getBoundingClientRect().height > 1);
+  const box = useRef(0);
+  const maybe = (update: boolean) => { if (update) setOn(true); };
+  const add = (list: number[]) => { list.push(1); };
+  const commit = () => { flushSync(() => {}); };
+  const give = (fn: any) => fn(1);
+  const flipPair = (pair: any) => pair[1](() => Math.random());
+  const pushPair = (pair: any) => pair[1]((list: number[]) => { list.push(1); return list; });
+  const mark = (seen: any) => { seen.add(1); };
+  const markPair = (pair: any) => { pair[0].add(1); };
+  const tag = (item: any) => { item.tags.push('x'); };
+  const givePair = (pair: any) => pair[1](1);
+  const look = (target: { current: unknown }) => target.current;
+  const name = (item: { name: string }) => { item.name = 'x'; };
+  const peek = () => box.current;
+  const poke = () => { box.current = 1; };
+  const tick = () => { count = 1; };
+  return { on, setOn, getOn, begin, toggle, open, event, read, later, measure, maybe, add, commit, flipPair, pushPair, mark, markPair, tag, give, givePair, look, name, peek, poke, tick };
+}
+export function usePair() { return useState(0); }
+export function useItems() { return useState<number[]>([]); }
+export function useChoice(first: boolean) {
+  const [value, set] = useState(0);
+  if (first) return { value, set, extra: set };
+  return { value, set };
+}
+`;
+		it.each([
+			['a setter called in render', 'const { setOn } = useToggle(); setOn(true);', RENDER_UPDATE],
+			['a member setter', 'const state = useToggle(); state.setOn(true);', RENDER_UPDATE],
+			[
+				'an updating callback in render',
+				'const { toggle } = useToggle(); toggle();',
+				RENDER_UPDATE,
+			],
+			['a useCallback callback', 'const { open } = useToggle(); open();', RENDER_UPDATE],
+			['a state tuple', 'const [n, set] = usePair(); set(n + 1);', RENDER_UPDATE],
+			['a setter every return has', 'const { set } = useChoice(true); set(1);', RENDER_UPDATE],
+			['a setter one return lacks', 'const { extra } = useChoice(props.at > 1); extra?.(1);', null],
+			[
+				'a mutated state value',
+				'const [items] = useItems(); items.push(1);',
+				'OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION',
+			],
+			[
+				'a setter in an effect',
+				'const { setOn } = useToggle(); useEffect(() => setOn(true));',
+				EFFECT_UPDATE,
+			],
+			[
+				'a callback in an effect',
+				'const { toggle } = useToggle(); useEffect(() => { toggle(); });',
+				EFFECT_UPDATE,
+			],
+			['a callback as the effect', 'const { open } = useToggle(); useEffect(open);', EFFECT_UPDATE],
+			[
+				'an Effect Event in an effect',
+				'const { event } = useToggle(); useEffect(() => { event(); });',
+				EFFECT_UPDATE,
+			],
+			[
+				'a transition start in an effect',
+				'const { begin, open } = useToggle(); useEffect(() => { begin(open); });',
+				EFFECT_UPDATE,
+			],
+			[
+				'a measuring callback in an effect',
+				'const { measure } = useToggle(); useEffect(() => { measure(); });',
+				EFFECT_UPDATE,
+			],
+			[
+				'a constant argument that updates',
+				'const { maybe } = useToggle(); maybe(true);',
+				RENDER_UPDATE,
+			],
+			['a constant argument that does not', 'const { maybe } = useToggle(); maybe(false);', null],
+			[
+				'a state value it mutates',
+				'const { add } = useToggle(); const [items] = useItems(); add(items);',
+				'OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION',
+			],
+			[
+				'a state value it mutates in an event',
+				'const { add } = useToggle(); const [items] = useItems(); const click = () => add(items); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			['a function called at once', 'useOpen()();', RENDER_UPDATE],
+			['a function passed at once', 'useEffect(useOpen());', EFFECT_UPDATE],
+			[
+				'flushSync in an effect',
+				'const { commit } = useToggle(); useEffect(() => { commit(); });',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in cleanup',
+				'const { commit } = useToggle(); useEffect(() => () => commit());',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync as cleanup',
+				'const { commit } = useToggle(); useEffect(() => commit);',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync as conditional cleanup',
+				'const { commit } = useToggle(); useEffect(() => (props.at > 1 ? commit : undefined));',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync as cleanup behind a condition',
+				'const { commit } = useToggle(); useEffect(() => { return props.at > 1 && commit; });',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'a setter it calls',
+				'const { give } = useToggle(); const [n, set] = usePair(); n; give(set);',
+				RENDER_UPDATE,
+			],
+			[
+				'a setter it calls in an effect',
+				'const { give } = useToggle(); const [n, set] = usePair(); n; useEffect(() => { give(set); });',
+				EFFECT_UPDATE,
+			],
+			[
+				'a setter it calls in an event',
+				'const { give } = useToggle(); const [n, set] = usePair(); n; const click = () => give(set); click;',
+				null,
+			],
+			[
+				'a state tuple it updates',
+				'const { givePair } = useToggle(); const pair = usePair(); givePair(pair);',
+				RENDER_UPDATE,
+			],
+			[
+				'an impure updater it gives a state tuple',
+				'const { flipPair } = useToggle(); const pair = useState(0); String(pair[0]); const click = () => flipPair(pair); click;',
+				'OCTANE_STRONG_IMPURE_UPDATER',
+			],
+			[
+				'an updater it gives a state tuple that mutates',
+				'const { pushPair } = useToggle(); const pair = useState([] as number[]); String(pair[0]); const click = () => pushPair(pair); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			[
+				'a Set in state it mutates',
+				'const { mark } = useToggle(); const pair = useState(new Set()); String(pair[0]); const click = () => mark(pair[0]); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			[
+				'a Set in a state tuple it mutates',
+				'const { markPair } = useToggle(); const pair = useState(new Set()); String(pair[0]); const click = () => markPair(pair); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			[
+				'an array inside state it mutates',
+				'const { tag } = useToggle(); const pair = useState({ tags: [] as string[] }); String(pair[0]); const click = () => tag(pair[0]); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			[
+				'a ref it reads',
+				'const { look } = useToggle(); const own = useRef(0); look(own);',
+				'OCTANE_STRONG_RENDER_REF_READ',
+			],
+			[
+				'a prop it mutates',
+				'const { name } = useToggle(); name(props.item);',
+				'OCTANE_STRONG_RENDER_PROP_MUTATION',
+			],
+			[
+				'flushSync in an event',
+				'const { commit } = useToggle(); const click = () => commit(); click;',
+				null,
+			],
+			[
+				'a ref read in render',
+				'const { peek } = useToggle(); peek();',
+				'OCTANE_STRONG_RENDER_REF_READ',
+			],
+			[
+				'a ref write in render',
+				'const { poke } = useToggle(); poke();',
+				'OCTANE_STRONG_RENDER_REF_WRITE',
+			],
+			[
+				'a ref write in an effect',
+				'const { poke } = useToggle(); useEffect(() => { poke(); });',
+				null,
+			],
+			[
+				'a module write in render',
+				'const { tick } = useToggle(); tick();',
+				'OCTANE_STRONG_RENDER_MODULE_STATE_WRITE',
+			],
+			[
+				'scheduling in render',
+				'const { later } = useToggle(); later();',
+				'OCTANE_STRONG_RENDER_SIDE_EFFECT',
+			],
+			[
+				'an update inside derived$',
+				'const { open } = useToggle(); const twice$ = derived$(() => { open(); return 1; }); twice$;',
+				'OCTANE_STRONG_DERIVED_WRITE',
+			],
+			[
+				'a clock inside derived$',
+				'const { read } = useToggle(); const twice$ = derived$(() => read()); twice$;',
+				null,
+			],
+			[
+				'an Effect Event in render',
+				'const { event } = useToggle(); event();',
+				'OCTANE_STRONG_RENDER_EFFECT_EVENT_CALL',
+			],
+			[
+				'a getter in render',
+				'const { getOn } = useToggle(); getOn();',
+				'OCTANE_STRONG_RENDER_STATE_GETTER_CALL',
+			],
+			['a clock callback in render', 'const { read } = useToggle(); read();', IMPURE],
+			[
+				'a clock callback in useState',
+				'const { read } = useToggle(); const [at, setAt] = useState(() => read()); const s = [at, setAt]; s;',
+				null,
+			],
+			[
+				'an impure updater',
+				'const { setOn } = useToggle(); const flip = () => setOn(() => Math.random() > 1); flip;',
+				'OCTANE_STRONG_IMPURE_UPDATER',
+			],
+			[
+				'an updating callback in an updater',
+				'const { open } = useToggle(); const [n, set] = usePair(); const next = () => set((v) => { open(); return v; }); next; n;',
+				'OCTANE_STRONG_IMPURE_UPDATER',
+			],
+			[
+				'a setter in an event',
+				'const { setOn } = useToggle(); const click = () => setOn(true); click;',
+				null,
+			],
+			[
+				'a callback in an event',
+				'const { toggle } = useToggle(); const click = () => toggle(); click;',
+				null,
+			],
+			[
+				'a deferred update in render',
+				'const { later } = useToggle(); const run = () => later(); run;',
+				null,
+			],
+			[
+				'a subscription in an effect',
+				"const { open } = useToggle(); useEffect(() => { window.addEventListener('x', open); return () => window.removeEventListener('x', open); });",
+				null,
+			],
+			[
+				'a callback returned as cleanup',
+				'const { later } = useToggle(); useEffect(() => later);',
+				null,
+			],
+			['a hook that forwards the result', 'const { flip } = useForward(); flip();', RENDER_UPDATE],
+		])('checks %s from a custom hook as it does in one file', (_name, setup, code) => {
+			const forward =
+				'function useForward() { const { toggle } = useToggle(); return { flip: toggle }; }\n';
+			const body = `${forward}${view(`${setup} const value = 1;`)}`;
+			project({ 'src/hooks.ts': TOGGLE }, (root) => {
+				const same = failure(
+					root,
+					`import { derived$ } from 'octane/signals';\n${TOGGLE.replaceAll('export ', '').replace('useCallback,', 'useCallback, useEffect,')}${body}`,
+				);
+				const imported = failure(
+					root,
+					`import { useEffect, useRef, useState } from 'octane';\nimport { derived$ } from 'octane/signals';\nimport { useChoice, useItems, useOpen, usePair, useToggle } from './hooks';\n${body}`,
+				);
+				expect(same?.code ?? null).toBe(code);
+				expect(imported?.code ?? null).toBe(code);
+			});
+		});
+
+		const LEAK = 'OCTANE_STRONG_EFFECT_RESOURCE_LEAK';
+		const SNAPSHOT = 'OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION';
+		const HELPERS = `import { useCallback, useEffect, useMemo, useRef, flushSync } from 'octane';
+type Fn = () => unknown;
+export const run = (fn: Fn) => fn();
+export const twice = (fn: Fn) => { run(fn); run(fn); };
+export const runIf = (on: boolean, fn?: Fn) => { if (on) fn?.(); };
+export const pass = (value: number, fn: (value: number) => unknown) => fn(value);
+export const hold = (fn: Fn) => ({ fn });
+export const same = (fn: Fn) => fn;
+export const reset = (pair: any) => pair[1](0);
+export const settle = () => () => { flushSync(() => {}); };
+export function usePick(on: boolean) { return on ? () => { window.addEventListener('x', noop); } : () => { window.addEventListener('y', noop); }; }
+export function useAttach() { return { attach: () => () => { flushSync(() => {}); }, quiet: () => () => {} }; }
+export const peekPair = (pair: any) => pair[2]();
+export const mark = (seen: any) => { seen.add(1); };
+export const roll = (pair: any) => { pair[1](() => Math.random()); };
+export function useQuiet(fn: Fn) { useEffect(() => { fn(); return () => {}; }); }
+export function useReturned(fn: Fn) { useEffect(() => fn()); }
+export function useSubscribe() { return { attach: () => { window.addEventListener('x', noop); }, watch: () => { window.addEventListener('x', noop); return unlisten; } }; }
+export const push = (pair: any) => pair[0].push(1);
+export const sort = (list: number[]) => list.sort();
+export const first = (list: number[]) => list[0];
+export const each = (list: number[], fn: (list: number[]) => unknown) => fn(list);
+export const since = (at: number) => Date.now() - at;
+export const rename = (item: { name: string }) => { item.name = 'x'; };
+export function useMount(effect: () => unknown) { useEffect(effect, []); }
+export function useSync(fn: Fn) { useEffect(() => { fn(); }); }
+export function useKey(fn: Fn) { useEffect(() => { window.addEventListener('keydown', fn); return () => window.removeEventListener('keydown', fn); }); }
+export function useValue(fn: Fn) { return useMemo(() => fn()); }
+export function useLatest(fn: Fn) { const ref = useRef(fn); useEffect(() => { ref.current = fn; }); return useCallback(() => ref.current()); }
+export function useStable(fn: Fn) { return useCallback(() => fn()); }
+export function usePair(pair: any) { return pair; }
+export function useNamed(pair: any) { const own = usePair(pair); return { own }; }
+export const commit = () => { flushSync(() => {}); };
+const noop = () => {};
+export const listen = () => { window.addEventListener('x', noop); };
+export const unlisten = () => { window.removeEventListener('x', noop); };
+export const subscribe = (fn: Fn) => { window.addEventListener('x', fn); return () => window.removeEventListener('x', fn); };
+export const forget = (fn: Fn) => { window.addEventListener('x', fn); return () => {}; };
+export const poll = (fn: Fn) => setInterval(fn, 10);
+export const start = () => listen();
+export const load = async (fn: Fn) => { await fetch('/x'); fn(); };
+`;
+		it.each<[string, string, string | null, (string | null)?]>([
+			['a state tuple it updates', 'const pair = useState(0); reset(pair);', RENDER_UPDATE],
+			[
+				'a state tuple it updates in an effect',
+				'const pair = useState(0); useEffect(() => { reset(pair); });',
+				EFFECT_UPDATE,
+			],
+			[
+				'a state tuple it updates in an event',
+				'const pair = useState(0); String(pair[0]); const click = () => reset(pair); click;',
+				null,
+			],
+			['a state tuple it mutates', 'const pair = useState<number[]>([]); push(pair);', SNAPSHOT],
+			[
+				'a getter in a state tuple it calls',
+				'const pair = useState(0); String(pair[0]); peekPair(pair);',
+				'OCTANE_STRONG_RENDER_STATE_GETTER_CALL',
+			],
+			[
+				'a getter in a state tuple it calls in an event',
+				'const pair = useState(0); String(pair[0]); const click = () => peekPair(pair); click;',
+				null,
+			],
+			[
+				'a Set in state it mutates',
+				'const [seen] = useState(() => new Set()); const click = () => mark(seen); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			[
+				'an impure updater it gives a state tuple',
+				'const pair = useState(0); String(pair[0]); const click = () => roll(pair); click;',
+				'OCTANE_STRONG_IMPURE_UPDATER',
+			],
+			[
+				'a prop it mutates in a lazy initializer',
+				'const [made, remake] = useState(() => { rename(props.item); return 1; }); String(made); remake;',
+				'OCTANE_STRONG_RENDER_PROP_MUTATION',
+			],
+			[
+				'a clock in a lazy initializer that gets a prop',
+				'const [made, remake] = useState(() => since(props.at)); String(made); remake;',
+				null,
+			],
+			['flushSync as the cleanup', 'useEffect(() => commit);', 'OCTANE_STRONG_FLUSH_SYNC'],
+			[
+				'flushSync as a conditional cleanup',
+				'useEffect(() => (props.at > 1 ? commit : undefined));',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync as a cleanup in a const',
+				'useEffect(() => { const off = commit; return off; });',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in the cleanup it returns',
+				'useEffect(() => settle());',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			['flushSync in a cleanup an effect drops', 'useEffect(() => { settle(); });', null],
+			[
+				'flushSync in a cleanup an effect keeps',
+				'useEffect(() => { box.current = settle() as any; });',
+				null,
+			],
+			[
+				'a leak in one of two functions a hook returned',
+				'const pick = usePick(props.at > 1); useEffect(() => { pick(); });',
+				LEAK,
+			],
+			[
+				'a leak in one of two callbacks a hook runs',
+				"const one = () => {}; const two = () => { window.addEventListener('x', () => {}); }; useSync(props.at > 1 ? one : two);",
+				LEAK,
+			],
+			[
+				'two callbacks without a leak that a hook runs',
+				'const one = () => {}; const two = () => {}; useSync(props.at > 1 ? one : two);',
+				null,
+			],
+			[
+				'flushSync in the cleanup of a helper as the effect',
+				'useEffect(settle);',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in a cleanup a hook returns',
+				'useReturned(() => () => flushSync(() => {}));',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			['flushSync in a cleanup a hook drops', 'useSync(() => () => flushSync(() => {}));', null],
+			[
+				'a leak in a callback a hook runs beside another setup call',
+				"useEffect(() => { useSync(() => { window.addEventListener('x', () => {}); }); listen(); });",
+				LEAK,
+			],
+			[
+				'flushSync in a cleanup behind two consts',
+				'const first = commit; useEffect(() => { const off = first; return off; });',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in a conditional cleanup in a const',
+				'useEffect(() => { const off = props.at > 1 ? commit : undefined; return off; });',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in a cleanup whose name an inner block reuses',
+				'useEffect(() => { const off = props.at > 1 ? commit : undefined; { const commit = () => {}; commit(); return off; } });',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'a cleanup whose name an outer block reuses',
+				'useEffect(() => { const commit = () => {}; const off = props.at > 1 ? commit : undefined; return off; });',
+				null,
+			],
+			['a clock behind a const', 'const read = since; String(read(1));', IMPURE],
+			[
+				'flushSync in a helper cleanup a hook returns',
+				'useReturned(() => settle());',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'flushSync in the cleanup of a ref a hook returned',
+				'const { attach } = useAttach(); const view = <p ref={attach} />; view;',
+				'OCTANE_STRONG_FLUSH_SYNC',
+			],
+			[
+				'a cleanup of a ref a hook returned',
+				'const { quiet } = useAttach(); const view = <p ref={quiet} />; view;',
+				null,
+			],
+			['a plain function as the cleanup', 'useEffect(() => unlisten);', null],
+			[
+				'a cleanup an async effect returns',
+				'useEffect(async () => { return subscribe(() => {}); });',
+				LEAK,
+			],
+			[
+				'a cleanup an async effect keeps',
+				'useEffect(async () => { const off = subscribe(() => {}); box.current = off as any; });',
+				null,
+				LEAK,
+			],
+			[
+				'a leak in a callback a hook runs in its effect',
+				"useSync(() => { window.addEventListener('x', () => {}); });",
+				LEAK,
+			],
+			[
+				'a cleanup a hook drops',
+				"useSync(() => { const on = () => {}; window.addEventListener('x', on); return () => window.removeEventListener('x', on); });",
+				LEAK,
+			],
+			[
+				'a cleanup a hook returns',
+				"useReturned(() => { const on = () => {}; window.addEventListener('x', on); return () => window.removeEventListener('x', on); });",
+				null,
+			],
+			[
+				'a leak in a callback of a hook with its own cleanup',
+				"useQuiet(() => { window.addEventListener('x', () => {}); });",
+				null,
+				LEAK,
+			],
+			[
+				'a leak in a function a hook returned',
+				'const { attach } = useSubscribe(); useEffect(() => { attach(); });',
+				LEAK,
+			],
+			[
+				'a cleanup from a function a hook returned',
+				'const { watch } = useSubscribe(); useEffect(() => watch());',
+				null,
+			],
+			['a callback it runs in render', 'run(() => setN(1));', RENDER_UPDATE],
+			['a setter it runs in render', 'run(setN as any);', RENDER_UPDATE],
+			['a callback two helpers run', 'twice(() => setN(1));', RENDER_UPDATE],
+			['a clock in a callback', 'run(() => Date.now());', IMPURE],
+			['a ref read in a callback', 'run(() => box.current);', 'OCTANE_STRONG_RENDER_REF_READ'],
+			['a nested callback', 'run(() => run(() => setN(1)));', null],
+			['a callback for a pure result', 'run(() => n + 1);', null],
+			['a callback behind a true flag', 'runIf(true, () => setN(1));', RENDER_UPDATE],
+			['a callback behind a false flag', 'runIf(false, () => setN(1));', null],
+			['a callback it only holds', 'hold(() => setN(1));', null],
+			['a callback it returns', 'same(() => setN(1))();', RENDER_UPDATE],
+			['a callback an event runs', 'const click = () => run(() => setN(1)); click;', null],
+			['a callback given a constant', 'pass(1, (v) => { if (v) setN(v); });', RENDER_UPDATE],
+			['a state value it mutates', 'sort(items);', SNAPSHOT],
+			['a state value it reads', 'first(items);', null],
+			['a copy it mutates', 'sort([...items]);', null],
+			[
+				'a state value it mutates in an event',
+				'const click = () => sort(items); click;',
+				'OCTANE_STRONG_SNAPSHOT_MUTATION',
+			],
+			['a state value it hands back', 'each(items, (list) => list.sort());', SNAPSHOT],
+			['a state tuple a hook returns', 'const [v, set] = usePair(useState(0)); v; set;', null],
+			[
+				'state a hook hands back to update in render',
+				'const [v, set] = usePair(useState(0)); v; set(1);',
+				RENDER_UPDATE,
+			],
+			[
+				'state a hook hands back to update after an await',
+				"const pair = useState(0); const [v] = usePair(pair); const click = async () => { await fetch('/x'); pair[1](v + 1); }; click;",
+				'OCTANE_STRONG_STALE_STATE_UPDATE',
+			],
+			[
+				'state a hook hands back through a hook of its own',
+				'const { own } = useNamed(useState(0)); const [v, set] = own; useEffect(() => { set(v + 1); });',
+				EFFECT_UPDATE,
+			],
+			['a prop it mutates', 'rename(props.item);', 'OCTANE_STRONG_RENDER_PROP_MUTATION'],
+			['a callback a hook uses as its effect', 'useMount(() => { setN(1); });', EFFECT_UPDATE],
+			['a callback a hook runs in its effect', 'useSync(() => setN(1));', EFFECT_UPDATE],
+			['a setter a hook runs in its effect', 'useSync(setN as any);', EFFECT_UPDATE],
+			['a callback a hook subscribes', 'useKey(() => setN(1));', null],
+			['a callback a hook memoizes', 'useValue(() => setN(1));', RENDER_UPDATE],
+			['a callback a hook keeps in a ref', 'useLatest(() => setN(1));', null],
+			['a callback a hook returns', 'const go = useStable(() => setN(1)); go();', RENDER_UPDATE],
+			[
+				'a returned callback in an event',
+				'const go = useStable(() => setN(1)); const click = () => go(); click;',
+				null,
+			],
+			[
+				'a leak in a hook callback',
+				"useMount(() => { window.addEventListener('x', () => {}); });",
+				LEAK,
+			],
+			[
+				'a released resource in a hook callback',
+				"useMount(() => { const f = () => {}; window.addEventListener('x', f); return () => window.removeEventListener('x', f); });",
+				null,
+				'OCTANE_STRONG_EXPLICIT_DEPENDENCIES',
+			],
+			['a callback in an effect', 'useEffect(() => { run(() => setN(1)); });', EFFECT_UPDATE],
+			['a subscribed update in an effect', 'useEffect(() => subscribe(() => setN(1)));', null],
+			['flushSync in an effect', 'useEffect(() => { commit(); });', 'OCTANE_STRONG_FLUSH_SYNC'],
+			['flushSync in cleanup', 'useEffect(() => () => commit());', 'OCTANE_STRONG_FLUSH_SYNC'],
+			['a listener with no cleanup', 'useEffect(() => { listen(); });', LEAK],
+			['a listener a second helper adds', 'useEffect(() => { start(); });', LEAK],
+			['a listener with no cleanup to return', 'useEffect(() => listen());', LEAK],
+			['a helper as the effect', 'useEffect(listen);', LEAK],
+			['a helper with cleanup as the effect', 'useEffect(subscribe as any);', null],
+			[
+				'a listener another helper removes',
+				'useEffect(() => { listen(); return () => unlisten(); });',
+				null,
+			],
+			['a returned cleanup', 'useEffect(() => subscribe(() => {}));', null],
+			[
+				'a stored and returned cleanup',
+				'useEffect(() => { const off = subscribe(() => {}); return off; });',
+				null,
+			],
+			[
+				'a cleanup called from another',
+				'useEffect(() => { const off = subscribe(() => {}); return () => off(); });',
+				null,
+				LEAK,
+			],
+			['a dropped cleanup', 'useEffect(() => { subscribe(() => {}); });', LEAK],
+			['a cleanup that releases nothing', 'useEffect(() => forget(() => {}));', null, LEAK],
+			['a dropped timer', 'useEffect(() => { poll(() => {}); });', LEAK],
+			[
+				'a cleared timer',
+				'useEffect(() => { const id = poll(() => {}); return () => clearInterval(id); });',
+				null,
+				LEAK,
+			],
+			['a listener in an event', 'const click = () => listen(); click;', null],
+		])(
+			'checks %s in an imported function as it does in one file',
+			(_name, setup, code, one = code) => {
+				const body = `export function App(props: { at: number; item: { name: string } }) @{
+  const [n, setN] = useState(0);
+  const [items, setItems] = useState<number[]>([]);
+  const box = useRef(0);
+  n; items; box;
+  ${setup}
+  <button onClick={() => { setN(2); setItems([]); }}>{'x'}</button>
+}
+`;
+				// Only a module that is not Strong may write this dependency array.
+				const strict = setup.includes('useMount')
+					? HELPERS
+					: HELPERS.replace(/^export function useMount.*\n/m, '');
+				const names = [...HELPERS.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
+				const octane = 'useCallback, useEffect, useMemo, useRef, useState, flushSync';
+				project({ 'src/helpers.ts': HELPERS }, (root) => {
+					const same = failure(
+						root,
+						`import { ${octane} } from 'octane';\n${strict.slice(strict.indexOf('\n')).replaceAll('export ', '')}${body}`,
+					);
+					const imported = failure(
+						root,
+						`import { ${octane} } from 'octane';\nimport { ${names.join(', ')} } from './helpers';\n${body}`,
+					);
+					expect(same?.code ?? null).toBe(one);
+					expect(imported?.code ?? null).toBe(code);
+				});
+			},
+		);
+
+		it('reports a passed function in its own body, through every module that passes it on', () => {
+			project(
+				{
+					'src/run.ts': 'export const run = (fn: () => unknown) => fn();\n',
+					'src/batch.ts':
+						"import { run } from './run';\nexport const batch = (fn: () => unknown) => run(() => fn());\n",
+					'src/loop.ts':
+						"import { back } from './back';\nexport const loop = (fn: () => unknown): unknown => back(() => fn());\n",
+					'src/back.ts':
+						"import { loop } from './loop';\nexport const back = (fn: () => unknown): unknown => { loop(fn); return fn(); };\n",
+				},
+				(root) => {
+					const run = (call: string) =>
+						failure(
+							root,
+							`import { useState } from 'octane';\nimport { batch } from './batch';\nimport { loop } from './loop';\nexport function App() @{\n  const [n, setN] = useState(0);\n  ${call}(() => {\n    setN(1);\n  });\n  <div>{n as string}</div>\n}\n`,
+						);
+					for (const call of ['batch', 'loop']) {
+						const error = run(call);
+						expect(error?.code).toBe(RENDER_UPDATE);
+						expect(error?.loc?.line).toBe(7);
+						expect(error?.message).not.toContain('reaches');
+						expect(error?.message).toContain(
+							`The function passed to \`${call}()\` from "./${call}" runs during render.`,
+						);
+					}
+				},
+			);
+		});
+
+		it.each([
+			['a callback the import runs now', 'watch((n) => setN(n))', true],
+			['a setter passed directly', 'watch(setN)', true],
+			['a callback that reaches an import', 'watch(() => stamp(setN))', true],
+			['a callback given to a function it hands over', 'hand((run) => run(() => setN(1)))', true],
+			['a call in the effect itself', 'watch(() => {}); setN(1)', false],
+		])('says which import runs %s in effect setup', (_name, body, named) => {
+			project(
+				{
+					'src/tool.ts':
+						'export const watch = (fn: (n: number) => void) => fn(1);\nexport const stamp = (fn: (n: number) => void) => fn(2);\nexport const hand = (fn: (run: (inner: () => void) => void) => void) => fn((inner) => inner());\n',
+				},
+				(root) => {
+					const error = failure(
+						root,
+						`import { useEffect, useState } from 'octane';\nimport { hand, stamp, watch } from './tool';\nexport function App() @{\n  const [n, setN] = useState(0);\n  useEffect(() => { ${body}; });\n  <div>{n as string}</div>\n}\n`,
+					);
+					expect(error?.code).toBe('OCTANE_STRONG_EFFECT_STATE_UPDATE');
+					const note = 'runs during effect setup.';
+					if (named) expect(error?.message).toContain(`from "./tool" ${note}`);
+					else expect(error?.message).not.toContain(note);
+				},
+			);
+		});
+
+		it('names the import that handed a function over, not one between', () => {
+			project(
+				{
+					'src/tool.ts':
+						'export const hand = (fn: (run: (inner: () => void) => void) => void) => fn((inner) => inner());\n',
+					'src/other.ts': 'export const now = (fn: () => void) => fn();\n',
+				},
+				(root) => {
+					const error = failure(
+						root,
+						`import { useState } from 'octane';\nimport { hand } from './tool';\nimport { now } from './other';\nexport function App() @{\n  const [n, setN] = useState(0);\n  hand((run) => now(() => run(() => setN(1))));\n  <div>{n as string}</div>\n}\n`,
+					);
+					expect(error?.message).toContain(
+						'The function passed to `run()` from "./tool" runs during render.',
+					);
+				},
+			);
+		});
+
+		it('names the resource an imported call leaves acquired', () => {
+			project({ 'src/helpers.ts': HELPERS }, (root) => {
+				const error = failure(
+					root,
+					`import { useEffect } from 'octane';\nimport { start } from './helpers';\nexport function App() @{\n  useEffect(() => {\n    start();\n  });\n  <div>{'x'}</div>\n}\n`,
+				);
+				expect(error?.code).toBe(LEAK);
+				expect(error?.loc?.line).toBe(5);
+				expect(error?.message).toContain('`start()` from "./helpers" reaches `window.addEvent');
+			});
+		});
+
+		it.each([
+			[
+				'module state a helper in a lazy initializer writes for itself',
+				'let count = 0; export const useTool = (fn: () => number) => { count = 1; return fn(); };',
+				'const [value, setValue] = useState(() => useTool(() => 1)); const bump = () => setValue(2); bump;',
+			],
+			[
+				'state the hook mutates for itself',
+				'export function useTool(props: object) { const [list] = useState<number[]>([]); list.push(1); return props; }',
+				'const value = String(useTool(props));',
+			],
+			[
+				'a resource a callback ref acquires',
+				"export function useTool() { return useCallback((node: Element) => { if (node) window.addEventListener('x', () => {}); }); }",
+				'const value = 1; const tool = useTool();',
+				'<div ref={tool}>{value as string}</div>',
+			],
+			[
+				'an update after an await the helper guards',
+				'export async function useTool(live: { on: boolean }, fn: (v: unknown) => void) { const v = await fetch("/x"); if (live.on) fn(v); }',
+				'const [value, setValue] = useState<unknown>(0); const live = useRef({ on: true });\n  useEffect(() => { useTool(live.current, (v) => setValue(v)); return () => { live.current.on = false; }; });',
+			],
+		])(
+			'does not report %s',
+			(_name, tool, setup, output = '<div>{String(value) as string}</div>') => {
+				const octane = "import { useCallback, useEffect, useRef, useState } from 'octane';\n";
+				project({ 'src/tool.ts': `${octane}${tool}\n` }, (root) => {
+					const source = `${octane}import { useTool } from './tool';\nexport function App(props: object) @{\n  ${setup}\n  ${output}\n}\n`;
+					expect(failure(root, source)).toBe(null);
+				});
+			},
+		);
+
+		it('leaves the effects of a returned hook to its own module', () => {
+			project(
+				{
+					'src/create.ts':
+						"import { useEffect, useState } from 'octane';\n" +
+						'export const createHook = (start: number) => function useValue() {\n' +
+						'  const [value, set] = useState(start);\n  useEffect(() => set(1));\n  return value;\n};\n',
+				},
+				(root) => {
+					const source = `import { createHook } from './create';\nconst useValue = createHook(1);\nexport const useNow = () => createHook(2)();\n${view('const value = useValue();')}`;
+					expect(failure(root, source)).toBe(null);
+				},
+			);
+		});
+
+		it('keeps what a hook in an import cycle returns', () => {
+			project(
+				{
+					'src/a.ts':
+						"import { useB } from './b';\nexport function useA(n: number) { if (n > 1) useB(n); return n; }\n",
+					'src/b.ts':
+						"import { useState } from 'octane';\nimport { useA } from './a';\nimport { useC } from './c';\n" +
+						'export function useB(n: number) { useA(n); return useC(n); }\n',
+					'src/c.ts':
+						"import { useState } from 'octane';\nimport { useB } from './b';\n" +
+						'export function useC(n: number) { const [, set] = useState(0); if (n > 9) useB(n); return set; }\n' +
+						'export function useD(n: number) { return useB(n); }\n',
+				},
+				(root) => {
+					const code = (setup: string) =>
+						failure(
+							root,
+							`import { useA } from './a';\nimport { useB } from './b';\nimport { useC, useD } from './c';\n${view(`${setup} const value = 1;`)}`,
+						)?.code ?? null;
+
+					expect(code('const set = useB(props.at); set(1);')).toBe(RENDER_UPDATE);
+					expect(code('useC(props.at); const set = useB(props.at); set(1);')).toBe(RENDER_UPDATE);
+					expect(code('useA(props.at); useD(props.at); const set = useB(props.at); set(1);')).toBe(
+						RENDER_UPDATE,
+					);
+				},
+			);
+		});
+
+		it('reports what an updater inside a called hook reaches', () => {
+			project(
+				{
+					'src/time.ts':
+						"import { useReducer } from 'octane';\nexport function useNow() { const [at] = useReducer(() => Date.now(), 0); return at; }\n",
+				},
+				(root) => {
+					const source = `import { useNow } from './time';\n${view('const value = useNow();')}`;
+					expect(failure(root, source)?.code).toBe(IMPURE);
+				},
+			);
+		});
+
+		it('names what a returned callback reaches, through every module that passes it on', () => {
+			project(
+				{
+					'src/lib/toggle.ts': TOGGLE,
+					'src/lib/menu.ts':
+						"import { useToggle } from './toggle';\n" +
+						'export function useMenu() { const { toggle, setOn, open, read } = useToggle(); return { toggle, setOn, open, read }; }\n',
+					'src/lib/index.ts': "export { useMenu as default } from './menu';\n",
+				},
+				(root) => {
+					const run = (setup: string) =>
+						failure(root, `import useMenu from './lib';\n${view(`${setup} const value = 1;`)}`);
+					const error = run('const { toggle } = useMenu(); toggle();');
+					expect(error?.code).toBe(RENDER_UPDATE);
+					expect(error?.loc?.line).toBe(3);
+					expect(error?.message).toContain(
+						'`toggle()` from "./lib" reaches `setOn` at src/lib/toggle.ts:7.',
+					);
+					expect(run('const { setOn } = useMenu(); setOn(true);')?.code).toBe(RENDER_UPDATE);
+					const clock = run('const { read } = useMenu(); read();');
+					expect(clock?.code).toBe(IMPURE);
+					expect(clock?.message).toContain('reaches `Date.now` at src/lib/toggle.ts:10.');
+					const ref = failure(
+						root,
+						`import useMenu from './lib';\nexport function App() @{\n  const { open } = useMenu();\n  <div ref={open}>{'x'}</div>\n}\n`,
+					);
+					expect(ref?.code).toBe('OCTANE_STRONG_REF_STATE_UPDATE');
+				},
+			);
+		});
+
+		it('trusts what a package hook returns, and forgets what an edited hook no longer returns', () => {
+			project(
+				{
+					'node_modules/kit/package.json': JSON.stringify({ name: 'kit', exports: './index.ts' }),
+					'node_modules/kit/index.ts': TOGGLE,
+					'src/toggle.ts': TOGGLE,
+					'src/menu.ts':
+						"import { useToggle } from './toggle';\n" +
+						'function useInner() { return useToggle(); }\n' +
+						'export function useMenu() { const { toggle } = useInner(); return { toggle }; }\n',
+				},
+				(root, write) => {
+					const compiler = createOctaneCompiler({ root, strong: true, strongImports: true });
+					const code = (hook: string, request: string) =>
+						failure(
+							root,
+							`import { ${hook} } from '${request}';\n${view(`const { toggle } = ${hook}(); toggle(); const value = 1;`)}`,
+							{},
+							compiler,
+						)?.code ?? null;
+					expect(code('useToggle', 'kit')).toBe(null);
+					expect(code('useMenu', './menu')).toBe(RENDER_UPDATE);
+					write(
+						'src/toggle.ts',
+						'export const useToggle = () => ({ toggle: globalThis.toggle });\n',
+					);
+					expect(code('useMenu', './menu')).not.toBe(RENDER_UPDATE);
+					write('src/toggle.ts', TOGGLE);
+					expect(code('useMenu', './menu')).toBe(RENDER_UPDATE);
 				},
 			);
 		});

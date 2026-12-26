@@ -20,9 +20,17 @@ declare const storage: (event: DataStorageEvent) => void;
 createDataStore({ transport, [onDataEvent]: read });
 createDataOwner({ transport, [onDataEvent]: read });
 serveDataOwner({ transport, [onDataEvent]: read });
-createReplica(null, { contracts: [], [onDataEvent]: fallback });
+createReplica(null, {
+	contracts: [],
+	[onDataEvent]: (event) => {
+		if (event === 'replica_live') return;
+		fallback(event);
+	},
+});
 indexedDBStorage({ [onDataEvent]: storage });
 
+// @ts-expect-error A fallback-only callback would count remote replies as local requests.
+createReplica(null, { contracts: [], [onDataEvent]: fallback });
 // @ts-expect-error Replicas forward reads. Only the owner observes dispatch.
 createReplica(null, { contracts: [], [onDataEvent]: read });
 // @ts-expect-error A storage callback must handle all six outcomes.

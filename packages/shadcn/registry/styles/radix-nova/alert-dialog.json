@@ -12,7 +12,7 @@
     }
   ],
   "dependencies": [
-    "@octanejs/radix@0.1.98",
+    "@octanejs/radix@0.1.99",
     "cn"
   ],
   "registryDependencies": [

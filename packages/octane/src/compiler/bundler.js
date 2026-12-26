@@ -64,6 +64,7 @@ import {
 import { lexStaticImportRequests, rewriteServerRuntimeRequests } from './runtime-requests.js';
 import { SERVER_RUNTIME_REQUESTS } from './server-runtime-requests.js';
 import { assertNativeReadOptions } from './native-read-diagnostics.js';
+import { readCompilerSettings, tsconfigPaths } from './project-config.js';
 import { findCssModuleImportRequests } from './css-module-imports.js';
 import {
 	assertNoLiveClientOnlyImports,
@@ -82,6 +83,7 @@ export {
 	validateCssModuleConstants,
 } from './css-module-imports.js';
 export { reexportedContract };
+export { tsconfigPaths };
 export { HYDRATE_QUERY_PARAM } from './hydrate-boundaries.js';
 export { DATA_WORKER_PATH } from '../data/worker-path.js';
 export { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../worker-path.js';
@@ -2514,6 +2516,43 @@ export function createOctaneCompiler(options = {}) {
 }
 
 /** Backwards-compatible convenience for callers that only need package names. */
+/** The compiler an editor keeps for each project, by its root. */
+const editorCompilers = new Map();
+
+/**
+ * The options that give `compileToVolarMappings` the checks a build makes under
+ * `compiler.strongImports`, for an editor, which has no bundler to pass them.
+ * The nearest `octane.config.ts` decides, and is read again for every file.
+ *
+ * @param {string} source
+ * @param {string} file
+ */
+export function editorCompileOptions(source, file) {
+	let root = nodePath.dirname(file);
+	while (!nodeFs.existsSync(nodePath.join(root, 'octane.config.ts'))) {
+		const parent = nodePath.dirname(root);
+		if (parent === root) return {};
+		root = parent;
+	}
+	const settings = readCompilerSettings(nodePath.join(root, 'octane.config.ts'));
+	if (settings.strongImports !== true) return {};
+	const applied = settings.strong === true;
+	let compiler = editorCompilers.get(root);
+	if (compiler?.defaults.strong !== applied) {
+		compiler = createOctaneCompiler({ root, strong: applied, strongImports: true });
+		editorCompilers.set(root, compiler);
+	}
+	// `compileToVolarMappings` reads the module's own directive.
+	const { strong } = compiler.strongModuleStatus('', file);
+	if (!strong && !source.includes('use strong')) return {};
+	const resolveImport = tsconfigPaths(nodePath.join(root, 'tsconfig.json'));
+	return {
+		strong,
+		importedCall: compiler.importedCallCheck(file, undefined, resolveImport) ?? undefined,
+		builtinHookImports: compiler.builtinHookImports(source, file, undefined, resolveImport),
+	};
+}
+
 export function discoverOctaneSourceDependencies(projectRoot) {
 	return createOctaneCompiler({ root: projectRoot }).discoverSourceDependencies().packages;
 }

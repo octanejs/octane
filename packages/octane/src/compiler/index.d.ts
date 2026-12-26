@@ -106,14 +106,20 @@ export interface BuiltinHookImport {
 }
 
 /**
- * What a render call to `imported` from `request` reaches in the module that
- * defines it. `args` is what the call proves about each argument, or `null` for a spread.
+ * What a call to `imported` from `request` reaches in the module that defines
+ * it, and an opaque description of what the call returns. `args` describes what
+ * the call proves about each argument, or is `null` for a spread. `context` says
+ * where a call outside render runs.
  */
 export type ImportedCallCheck = (
 	request: string,
 	imported: string,
-	args: ({ value: number; primitive: unknown } | null)[] | null,
-) => { code: string; message: string; source: string; location: string }[];
+	args: readonly unknown[] | null,
+	context?: unknown,
+) => {
+	found: { code: string; message: string; source: string; location: string }[];
+	returned: unknown;
+};
 
 /**
  * The values a compiler memo export renders from its props, each a member path
@@ -258,6 +264,18 @@ export interface CompileDiagnostic {
 	start: CompilePosition;
 	end: CompilePosition;
 	suggestions?: readonly (CompileSuggestion | CompileAttributeSuggestion)[];
+	/** For a call that reaches the problem in another module, under `strongImports`. */
+	cause?: CompileDiagnosticCause;
+}
+
+/** The expression a call reaches in another module. Calls that reach one share it. */
+export interface CompileDiagnosticCause {
+	/** The diagnostic's message without the call. */
+	message: string;
+	/** The expression's source text. */
+	source: string;
+	/** Its file, relative to the project root, and line: `src/clock.ts:3`. */
+	location: string;
 }
 
 export interface CompileSourceMap {

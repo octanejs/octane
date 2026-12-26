@@ -1759,6 +1759,214 @@ describe('octane/data persistent cache', () => {
 		expect(remote.log).toEqual(['read shelf']);
 	});
 
+	it.each(['fresh', 'stale', 'overtaken'])(
+		'seeds a paused read without waiting for its cache lookup (%s)',
+		async (state) => {
+			const total = read({ name: 'count', output: count.output, tags: ['count'], fresh: Infinity });
+			const key = Promise.withResolvers<string>();
+			const api = server(books());
+			const rendering = createDataStore({ transport: api.transport });
+			const client = createDataStore({
+				transport: api.transport,
+				persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+			});
+			try {
+				await rendering.prefetch(total, undefined);
+				if (state === 'stale') rendering.invalidate(['count']);
+				const handle = client.read(total);
+				handle.subscribe(() => {}, { fetch: false });
+				const accept = client.seedReceiver([handle]);
+				api.books.pop();
+				if (state === 'overtaken') await client.write(setRead, { id: 'a', read: true });
+				accept(rendering.dehydrateReads([rendering.read(total)]));
+				if (state === 'overtaken') {
+					expect(handle.getSnapshot().status).toBe('pending');
+					return;
+				}
+				expect(handle.getSnapshot().value).toBe(3);
+				const reload = state === 'stale' && client.prefetch(total, undefined);
+				key.resolve(KEY);
+				if (reload) await reload;
+				await vi.waitFor(() => expect(handle.getSnapshot().refreshing).toBe(false));
+				expect(handle.getSnapshot().value).toBe(state === 'stale' ? 2 : 3);
+				expect(api.log).toEqual(state === 'stale' ? ['read count', 'read count'] : ['read count']);
+			} finally {
+				key.resolve(KEY);
+				await client.retire();
+				await rendering.retire();
+			}
+		},
+	);
+
+	it.each(['eviction', 'restart'])(
+		'keeps a chunk in memory without replacing a saved read across %s',
+		async (event) => {
+			const api = server(books());
+			const persist = cache(memoryStorage(), 'ada');
+			const total = { ...count, fresh: Infinity, keep: 10 };
+			const before = createDataStore({ transport: server(books().slice(0, 1)).transport, persist });
+			await before.prefetch(total, undefined);
+			await before.dispose();
+			const rendering = createDataStore({ transport: api.transport });
+			const client = createDataStore({ transport: api.transport, persist });
+			try {
+				await rendering.prefetch(total, undefined);
+				const handle = client.read(total);
+				client.seedReceiver([handle])(rendering.dehydrateReads([rendering.read(total)]), 60_000);
+				expect(handle.getSnapshot().value).toBe(3);
+				await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('pending'));
+				api.books.pop();
+				if (event === 'restart') await client.dispose();
+				const current =
+					event === 'restart' ? createDataStore({ transport: api.transport, persist }) : client;
+				await current.prefetch(total, undefined);
+				expect(current.read(total).getSnapshot().value).toBe(event === 'restart' ? 1 : 2);
+				expect(api.log).toHaveLength(event === 'restart' ? 1 : 2);
+				await current.dispose();
+			} finally {
+				await client.retire();
+				await rendering.retire();
+			}
+		},
+	);
+
+	it.each(['unrelated', 'expired'])(
+		'still restores a saved list after an %s chunk',
+		async (route) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const api = server(books());
+			const before = createDataStore({ transport: api.transport, persist });
+			const detail = read({ name: 'detail', output: Book.one });
+			await before.publish(detail, undefined, { ...books()[0]!, title: 'Different' });
+			await before.prefetch(shelf, undefined);
+			await before.dispose();
+			const rendering = createDataStore({ transport: api.transport });
+			const client = createDataStore({ transport: api.transport, persist });
+			try {
+				if (route === 'unrelated') {
+					await client.prefetch(detail, undefined);
+					await rendering.prefetch(count, undefined);
+					client.seedReceiver([client.read(count)])(
+						rendering.dehydrateReads([rendering.read(count)]),
+					);
+				} else {
+					api.books[0]!.title = 'Changed';
+					const transient = { ...unread, persist: false, expire: 100 };
+					await rendering.prefetch(transient, undefined);
+					const page = client.read(transient);
+					client.seedReceiver([page])(rendering.dehydrateReads([rendering.read(transient)]));
+					expect(page.getSnapshot().value?.[0]?.title).toBe('Changed');
+					await vi.waitFor(() => expect(page.getSnapshot().status).toBe('pending'));
+				}
+				const list = client.read(shelf);
+				list.subscribe(() => {}, { fetch: false });
+				await vi.waitFor(() => expect(list.getSnapshot().status).toBe('ready'));
+				expect(list.getSnapshot()).toMatchObject({ value: books(), stale: false });
+			} finally {
+				await client.retire();
+				await rendering.retire();
+			}
+		},
+	);
+
+	it('keeps a live row eligible for saving when a streamed detail uses it', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const api = server(books());
+		const detail = read({ name: 'detail', output: Book.one });
+		const rendering = createDataStore({ transport: api.transport });
+		let client = createDataStore({ transport: api.transport, persist });
+		try {
+			await rendering.publish(detail, undefined, { ...api.books[0]! });
+			const chunk = rendering.dehydrateReads([rendering.read(detail)]);
+			await client.prefetch(unread, undefined);
+			await client.dispose();
+			client = createDataStore({ transport: api.transport, persist });
+			await client.prefetch(unread, undefined);
+			const handle = client.read(detail);
+			const receive = client.seedReceiver([handle]);
+			api.books[0]!.title = 'Changed';
+			await client.read(unread).refresh();
+			receive(chunk);
+			expect(handle.getSnapshot().value?.title).toBe('Changed');
+			await client.dispose();
+
+			client = createDataStore({ transport: api.transport, persist });
+			await client.prefetch(unread, undefined);
+			expect(client.read(unread).getSnapshot().value?.[0]?.title).toBe('Changed');
+			expect(api.log).toEqual(['read unread', 'read unread']);
+		} finally {
+			await client.retire();
+			await rendering.retire();
+		}
+	});
+
+	it('loads a window whose saved records disagree with a streamed list', async ({
+		onTestFinished,
+	}) => {
+		const persist = cache(memoryStorage(), 'ada');
+		const api = server(books());
+		const before = createDataStore({ transport: api.transport, persist });
+		await before.prefetch(unread, undefined);
+		await before.dispose();
+		api.books[0]!.title = 'Changed';
+		const rendering = createDataStore({ transport: api.transport });
+		const client = createDataStore({ transport: api.transport, persist });
+		try {
+			await rendering.prefetch(shelf, undefined);
+			client.seedReceiver([client.read(shelf)])(rendering.dehydrateReads([rendering.read(shelf)]));
+			const events: DataEvent[] = [];
+			onTestFinished(observeData((event) => events.push(event)));
+			await client.prefetch(unread, undefined);
+			expect(events.filter((event) => event.startsWith('restore_'))).toEqual([
+				'restore_started',
+				'restore_superseded',
+			]);
+			expect(client.read(unread).getSnapshot().value?.[0]?.title).toBe('Changed');
+			expect(api.log).toEqual(['read unread', 'read shelf', 'read unread']);
+		} finally {
+			await client.retire();
+			await rendering.retire();
+		}
+	});
+
+	it('keeps conflicting streamed records in memory without saving them through another window', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const api = server(books());
+		const before = createDataStore({ transport: api.transport, persist });
+		await before.prefetch(unread, undefined);
+		await before.dispose();
+
+		api.books[0]!.title = 'Changed';
+		const rendering = createDataStore({ transport: api.transport });
+		let client = createDataStore({ transport: api.transport, persist });
+		try {
+			const input = { limit: 1 };
+			const transient = { ...unread, persist: false };
+			await rendering.prefetch(transient, input);
+			const streamed = client.read(transient, input);
+			client.seedReceiver([streamed])(
+				rendering.dehydrateReads([rendering.read(transient, input)]),
+				60_000,
+			);
+			expect(streamed.getSnapshot().value?.[0]?.title).toBe('Changed');
+
+			const restored = client.read(unread);
+			restored.subscribe(() => {}, { fetch: false });
+			await vi.waitFor(() => expect(restored.getSnapshot().status).toBe('ready'));
+			expect(restored.getSnapshot().value?.[0]?.title).toBe('Changed');
+			expect(streamed.getSnapshot().value?.[0]?.title).toBe('Changed');
+			await client.dispose();
+			client = createDataStore({ transport: api.transport, persist });
+			const saved = client.read(unread);
+			saved.subscribe(() => {}, { fetch: false });
+			await vi.waitFor(() => expect(saved.getSnapshot().status).toBe('ready'));
+			expect(saved.getSnapshot().value?.[0]?.title).toBe('Kindred');
+		} finally {
+			await client.retire();
+			await rendering.retire();
+		}
+	});
+
 	it('restores a view with the part of its order it held', async () => {
 		const storage = memoryStorage();
 		const before = createDataStore({
@@ -3499,6 +3707,52 @@ describe('octane/data persistence through a shared owner', () => {
 			await next.dispose();
 		},
 	);
+
+	it('bypasses a replica’s older saved read until the owner saves a live replacement', async () => {
+		const storage = memoryStorage();
+		const total = { ...count, fresh: Infinity, keep: 10 };
+		const before = createDataStore({
+			transport: server(books().slice(0, 1)).transport,
+			persist: cache(storage, 'ada'),
+		});
+		await before.prefetch(total, undefined);
+		await before.dispose();
+		const remote = server(books());
+		const client = tab(ownerOver(storage, remote), memoryStorage());
+		const rendering = createDataStore({ transport: remote.transport });
+		try {
+			await rendering.prefetch(total, undefined);
+			const page = read({
+				name: 'page',
+				input: schema<number>(Number.isInteger),
+				output: count.output,
+			});
+			const ids = Array.from({ length: 512 }, (_, i) => i);
+			await Promise.all(ids.map((id) => rendering.publish(page, id, id)));
+			const handle = client.read(total);
+			const pages = ids.map((id) => client.read(page, id));
+			client.seedReceiver([handle, ...pages])(
+				rendering.dehydrateReads([
+					rendering.read(total),
+					...ids.map((id) => rendering.read(page, id)),
+				]),
+			);
+			expect(handle.getSnapshot().value).toBe(3);
+			expect(pages[510]!.getSnapshot().value).toBe(510);
+			expect(pages[511]!.getSnapshot().status).toBe('pending');
+			await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('pending'));
+			remote.books.pop();
+			await client.prefetch(total, undefined);
+			expect(client.read(total).getSnapshot().value).toBe(2);
+			await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('pending'));
+			await client.prefetch(total, undefined);
+			expect(client.read(total).getSnapshot().value).toBe(2);
+			expect(remote.log).toEqual(['read count', 'read count']);
+		} finally {
+			await client.dispose();
+			await rendering.retire();
+		}
+	});
 
 	it('restores the same cached read for concurrent offline replicas without fetching', async () => {
 		const storage = memoryStorage();
