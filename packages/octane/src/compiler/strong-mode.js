@@ -273,7 +273,11 @@ export const STRONG_TRY_JSX = 'OCTANE_STRONG_TRY_JSX';
 export const STRONG_DERIVED_WRITE = 'OCTANE_STRONG_DERIVED_WRITE';
 // What an importer hears about the body of an export it calls, and about a
 // function that call returned, where the rules depend on when the importer runs it.
-const CALLED_CODES = new Set([STRONG_RENDER_IMPURE_CALL, STRONG_RENDER_AMBIENT_READ]);
+const CALLED_CODES = new Set([
+	STRONG_RENDER_IMPURE_CALL,
+	STRONG_RENDER_AMBIENT_READ,
+	STRONG_IMPURE_UPDATER,
+]);
 const RETURNED_CODES = new Set([
 	...CALLED_CODES,
 	STRONG_RENDER_STATE_UPDATE,
@@ -288,7 +292,6 @@ const RETURNED_CODES = new Set([
 	'OCTANE_STRONG_RENDER_SIDE_EFFECT',
 	'OCTANE_STRONG_RENDER_LOCALE_FORMAT',
 	STRONG_SNAPSHOT_MUTATION,
-	STRONG_IMPURE_UPDATER,
 	STRONG_EFFECT_STATE_UPDATE,
 	STRONG_REF_STATE_UPDATE,
 	STRONG_FLUSH_SYNC,
@@ -297,7 +300,8 @@ const RETURNED_CODES = new Set([
 ]);
 const LEAK_CODES = new Set([STRONG_EFFECT_RESOURCE_LEAK]);
 const CLEANUP_CODES = new Set([STRONG_EFFECT_RESOURCE_LEAK, STRONG_FLUSH_SYNC]);
-const NO_CODES = new Set();
+// An updater runs while the importer renders, wherever the hook queues it.
+const HOOK_EFFECT_CODES = new Set([STRONG_IMPURE_UPDATER]);
 const NO_FINDINGS = [];
 export const STRONG_LOCAL_REASSIGNMENT = 'OCTANE_STRONG_LOCAL_REASSIGNMENT';
 
@@ -1880,8 +1884,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	// While an importer's call is checked, what it reaches belongs to that call.
 	let exportedFindings = null;
 	let exportedCodes = CALLED_CODES;
-	/** Whether the importer passed the called export a function its effects may run. */
-	let exportedEffects = false;
 	/** The import running a function this module passed it: its callee, request, and phase. */
 	let passedTo = null;
 	/** Calls whose result nothing uses. */
@@ -2804,7 +2806,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		}
 		const args = argumentValues(node.arguments, scope);
 		const passes = args?.some(runsImporter);
-		if (exportedCodes === NO_CODES && exportedFindings !== null && !passes) return;
+		if (exportedCodes === HOOK_EFFECT_CODES && exportedFindings !== null && !passes) return;
 		if (
 			!setup &&
 			phase !== 'cleanup' &&
@@ -5339,10 +5341,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	function visitEffect(node, scope, snapshot = false) {
 		// An importer hears about the effects it runs, not those of the hook it
-		// calls, except for the functions it passed there.
-		if (exportedFindings !== null && !exportedEffects) return;
+		// calls, except for updaters and the functions it passed there.
 		const enclosingCodes = exportedCodes;
-		if (exportedFindings !== null) exportedCodes = NO_CODES;
+		if (exportedFindings !== null) exportedCodes = HOOK_EFFECT_CODES;
 		const enclosingEffect = currentEffect;
 		const enclosingOwnsWrites = effectOwnsWrites;
 		const enclosingCollectReads = collectEffectReads;
@@ -7505,15 +7506,14 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 	/** What `visitBody` reaches when an importer's code runs it. */
 	function exportedFindingsOf(codes, visitBody) {
-		const outer = { exportedFindings, exportedCodes, exportedEffects, currentEffect };
+		const outer = { exportedFindings, exportedCodes, currentEffect };
 		const found = (exportedFindings = []);
 		exportedCodes = codes;
-		exportedEffects = false;
 		currentEffect = null;
 		try {
 			preservingCaller(visitBody);
 		} finally {
-			({ exportedFindings, exportedCodes, exportedEffects, currentEffect } = outer);
+			({ exportedFindings, exportedCodes, currentEffect } = outer);
 		}
 		return found;
 	}
@@ -7566,14 +7566,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		if (context) {
 			const { phase, caller } = context;
 			const found = exportedFindingsOf(phase === 'render' ? codes : RETURNED_CODES, () => {
-				exportedEffects = passes('function', 'state-tuple');
 				runFor(caller, callback, null, phase, args);
 			});
 			return { found, returned: null };
 		}
 		const shapes = [];
 		const found = exportedFindingsOf(codes, () => {
-			exportedEffects = passes('function', 'state-tuple');
 			if (callback?.kind === 'callback' && callback.node.async !== true)
 				returnCollector = { fn: callback.node, shapes };
 			visitCallable(callback, value, 'render', args && args.map(exportedParameter));

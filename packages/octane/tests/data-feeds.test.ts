@@ -337,6 +337,163 @@ describe('feeds', () => {
 		]);
 	});
 
+	it.each(['none', 'remove', 'put', 'view'] as const)(
+		'keeps the latest rows after two failed refreshes with queued lists (%s)',
+		async (between) => {
+			const delayed = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			const connected = Promise.withResolvers<(value: number) => void>();
+			const started = Promise.withResolvers<void>();
+			const offline = { ok: false, code: 'offline' } as const;
+			const finish = Promise.withResolvers<typeof offline>();
+			const validating = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const applied = Promise.withResolvers<void>();
+			const number = schema<number>(Number.isInteger);
+			const updates = feed({
+				name: 'updates',
+				covers: [],
+				event: {
+					'~standard': {
+						...number['~standard'],
+						async validate(value) {
+							if (value === 1) {
+								delayed.resolve();
+								await resume.promise;
+							} else if (value === 2) {
+								validating.resolve();
+								await release.promise;
+							}
+							return number['~standard'].validate(value);
+						},
+					},
+				},
+				changes(value) {
+					if (value === 2) applied.resolve();
+					return { read: todos, value: [{ id: 'a', title: String(value), done: false }] };
+				},
+			});
+			let requests = 0;
+			const store = createDataStore({
+				listen: pubSubListener((_, push) => {
+					connected.resolve(push);
+					return () => {};
+				}),
+				async transport(request) {
+					if (request.name === todoPages.name) return { ok: true, value: first, start: 0 };
+					if (++requests === 1) return offline;
+					started.resolve();
+					return finish.promise;
+				},
+			});
+			const first = [{ id: 'a', title: '0', done: false }];
+			if (between === 'view') await store.prefetch(todoPages, undefined);
+			await store.publish(todos, undefined, first);
+			const handle = store.read(todos);
+			const pages = store.read(todoPages);
+			const stop = listen(store, updates).subscribe(() => {});
+			try {
+				const push = await connected.promise;
+				push(1);
+				push(2);
+				await delayed.promise;
+				await handle.refresh();
+				resume.resolve();
+				await validating.promise;
+				if (between === 'remove') receive(store, [{ remove: Todo, id: 'a' }]);
+				if (between === 'put')
+					receive(store, [{ put: Todo, value: { id: 'a', title: '3', done: false } }]);
+				const retry = handle.refresh();
+				await started.promise;
+				release.resolve();
+				await applied.promise;
+				finish.resolve(offline);
+				await retry;
+				const titles = handle.getSnapshot().value?.map((row) => row.title);
+				expect(titles).toEqual({ none: ['2'], view: ['2'], remove: [], put: ['3'] }[between]);
+				if (between === 'view')
+					expect(pages.getSnapshot().value?.map((row) => row.title)).toEqual(['2']);
+			} finally {
+				stop();
+				await store.dispose();
+			}
+		},
+	);
+
+	it('keeps the second queued update as stale when the refresh and retry fail', async () => {
+		const number = schema<number>(Number.isInteger);
+		const count = read({ name: 'count', output: number, fresh: Infinity });
+		const delayed = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const connected = Promise.withResolvers<(value: number) => void>();
+		const started = Promise.withResolvers<void>();
+		const offline = { ok: false, code: 'offline' } as const;
+		const finish = Promise.withResolvers<typeof offline>();
+		const validating = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const applied = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'updates',
+			covers: [],
+			event: {
+				'~standard': {
+					...number['~standard'],
+					async validate(value) {
+						if (value === 1) {
+							delayed.resolve();
+							await resume.promise;
+						} else if (value === 2) {
+							validating.resolve();
+							await release.promise;
+						}
+						return number['~standard'].validate(value);
+					},
+				},
+			},
+			changes(value) {
+				if (value === 2) applied.resolve();
+				return { read: count, value };
+			},
+		});
+		let requests = 0;
+		const store = createDataStore({
+			listen: pubSubListener((_, push) => {
+				connected.resolve(push);
+				return () => {};
+			}),
+			async transport() {
+				if (++requests === 1) return offline;
+				started.resolve();
+				return finish.promise;
+			},
+		});
+		const handle = store.read(count);
+		const stop = listen(store, updates).subscribe(() => {});
+		try {
+			const push = await connected.promise;
+			push(1);
+			push(2);
+			await delayed.promise;
+			await handle.refresh();
+			resume.resolve();
+			await validating.promise;
+			const retry = handle.refresh();
+			await started.promise;
+			release.resolve();
+			await applied.promise;
+			finish.resolve(offline);
+			await retry;
+			expect(handle.getSnapshot()).toMatchObject({
+				value: 2,
+				stale: true,
+				error: { code: 'offline' },
+			});
+		} finally {
+			stop();
+			await store.dispose();
+		}
+	});
+
 	it.each(lists)(
 		'keeps a rename from the feed when an earlier write returns $name',
 		async ({ read }) => {
@@ -419,6 +576,258 @@ describe('feeds', () => {
 		await vi.waitFor(() => expect(page().map((todo) => todo.title)).toEqual(['Amber']));
 		expect(list()).toEqual([]);
 		expect(server.log.length).toBe(loads);
+	});
+
+	it.each([1, 2])(
+		'keeps a valid stale list when a removal violates its minimum size %i',
+		async (minimum) => {
+			const initial = Array.from({ length: minimum }, (_, index) => ({
+				id: String(index),
+				title: 'Initial',
+				done: false,
+			}));
+			const latest = initial.map((row) => ({ ...row, id: 'new-' + row.id }));
+			const list = read({
+				name: 'todos.minimum',
+				output: schema<TodoItem[]>(
+					(value) => Array.isArray(value) && value.length >= minimum && value.every(isTodo),
+				),
+				entities: (rows) => Todo.from(rows),
+				fresh: 60_000,
+			});
+			const store = createDataStore({ transport: async () => ({ ok: true, value: latest }) });
+			const handle = store.read(list);
+			await store.publish(list, undefined, initial);
+
+			receive(store, [{ remove: Todo, id: initial[0]!.id }]);
+			expect(handle.getSnapshot()).toMatchObject({ value: initial, stale: true });
+
+			await handle.refresh();
+			expect(handle.getSnapshot()).toMatchObject({ value: latest, stale: false });
+			await store.dispose();
+		},
+	);
+
+	it('reloads rather than exposing an unchecked removal with an async output schema', async () => {
+		const initial = [{ id: 'a', title: 'Initial', done: false }];
+		const latest = [{ id: 'b', title: 'Replacement', done: false }];
+		const list = read({
+			name: 'todos.asyncMinimum',
+			output: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					async validate(value) {
+						if (!Array.isArray(value) || value.length === 0 || !value.every(isTodo))
+							throw new Error('Expected at least one todo');
+						return { value: value as TodoItem[] };
+					},
+				},
+			},
+			entities: (rows: TodoItem[]) => Todo.from(rows),
+			fresh: 60_000,
+		});
+		const store = createDataStore({ transport: async () => ({ ok: true, value: latest }) });
+		const handle = store.read(list);
+		await store.publish(list, undefined, initial);
+
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		expect(handle.getSnapshot()).toMatchObject({ value: initial, stale: true });
+		await handle.refresh();
+		expect(handle.getSnapshot()).toMatchObject({ value: latest, stale: false });
+		await store.dispose();
+	});
+
+	it('reloads when a removal would need to transform a confirmed read again', async () => {
+		const rows = [
+			{ id: 'a', title: 'Initial', done: false },
+			{ id: 'b', title: 'Remaining', done: false },
+		];
+		const initial = { rows, count: 2 };
+		const latest = { rows: rows.slice(1), count: 1 };
+		const list = read({
+			name: 'todos.summary',
+			output: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					validate(value) {
+						const input = value as typeof initial;
+						return { value: { ...input, count: input.rows.length } };
+					},
+				},
+			},
+			entities: (value) => Todo.from(value.rows),
+			fresh: 60_000,
+		});
+		const store = createDataStore({ transport: async () => ({ ok: true, value: latest }) });
+		const handle = store.read(list);
+		await store.publish(list, undefined, initial);
+
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		expect(handle.getSnapshot()).toMatchObject({ value: initial, stale: true });
+		await handle.refresh();
+		expect(handle.getSnapshot()).toMatchObject({ value: latest, stale: false });
+		await store.dispose();
+	});
+
+	it('a valid removal keeps its remaining row when the schema returns an equivalent clone', async () => {
+		const initial = [
+			{ id: 'a', title: 'Initial', done: false },
+			{ id: 'b', title: 'Remaining', done: false },
+		];
+		const list = read({
+			name: 'todos.cloned',
+			output: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					validate(value) {
+						return { value: (value as TodoItem[]).map((row) => ({ ...row })) };
+					},
+				},
+			},
+			entities: (rows) => Todo.from(rows),
+			fresh: 60_000,
+		});
+		const transport = vi.fn<Transport>(async () => ({ ok: true, value: initial.slice(1) }));
+		const store = createDataStore({ transport });
+		const handle = store.read(list);
+		await store.publish(list, undefined, initial);
+		const remaining = handle.getSnapshot().value![1];
+
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		expect(handle.getSnapshot()).toMatchObject({ value: [remaining], stale: false });
+		expect(handle.getSnapshot().value![0]).toBe(remaining);
+		expect(transport).not.toHaveBeenCalled();
+		await store.dispose();
+	});
+
+	it.each([1, 2])(
+		'keeps rows an in-place validator changes while checking a removal (minimum %i)',
+		async (minimum) => {
+			const initial = [
+				{ id: 'a', title: 'Initial', done: false },
+				{ id: 'b', title: 'Remaining', done: false },
+			];
+			let checking = false;
+			const list = read({
+				name: 'todos.inPlace',
+				output: schema<TodoItem[]>((value) => {
+					const rows = value as TodoItem[];
+					if (checking) for (const row of rows) row.title += ' (checked)';
+					return rows.length >= minimum;
+				}),
+				entities: (rows) => Todo.from(rows),
+				fresh: 60_000,
+			});
+			const store = createDataStore({ transport: async () => ({ ok: true, value: initial }) });
+			const handle = store.read(list);
+			await store.publish(list, undefined, structuredClone(initial));
+
+			checking = true;
+			receive(store, [{ remove: Todo, id: 'a' }]);
+			// The check changed what it was given, so the held list stays until it reloads.
+			expect(handle.getSnapshot()).toMatchObject({ value: initial, stale: true });
+			await store.dispose();
+		},
+	);
+
+	it('stops editing held reads when validating a removal retires the store', async () => {
+		const initial = [
+			{ id: 'a', title: 'Initial', done: false },
+			{ id: 'b', title: 'Remaining', done: false },
+		];
+		let duringEdit: (() => void) | undefined;
+		const checked = read({
+			name: 'todos.retiring',
+			output: schema<TodoItem[]>((value) => {
+				duringEdit?.();
+				return Array.isArray(value);
+			}),
+			entities: (rows) => Todo.from(rows),
+			fresh: 60_000,
+		});
+		const { store } = setup();
+		await store.publish(checked, undefined, initial);
+		await store.publish(todos, undefined, initial);
+		const later = store.read(todos);
+		const seen = vi.fn();
+		later.subscribe(seen, { fetch: false });
+		duringEdit = () => void store.retire();
+
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		// Retirement notifies once. An edit after it would notify again.
+		expect(seen).toHaveBeenCalledTimes(1);
+		expect(later.getSnapshot().status).toBe('pending');
+	});
+
+	it('stops applying a frame when validating its first removal retires the store', async () => {
+		const list = read({
+			name: 'todos.retiringFrame',
+			output: schema<TodoItem[]>((value) => {
+				duringEdit?.();
+				return Array.isArray(value);
+			}),
+			entities: (rows) => Todo.from(rows),
+			fresh: 60_000,
+		});
+		let duringEdit: (() => void) | undefined;
+		const { store, server } = setup();
+		const row = { id: 'a', title: 'Initial', done: false };
+		await store.publish(list, undefined, [row, { ...row, id: 'b' }]);
+		const handle = store.read(list);
+		handle.subscribe(() => {}, { fetch: false });
+		server.log.length = 0;
+		const checks = vi.fn(() => void store.retire());
+		duringEdit = checks;
+		const id = vi.fn(() => 'b');
+		receive(store, [
+			{ remove: Todo, id: 'a' },
+			{
+				remove: Todo,
+				get id() {
+					return id();
+				},
+			},
+		]);
+		expect(checks).toHaveBeenCalledTimes(1);
+		expect(id).not.toHaveBeenCalled();
+		expect(handle.getSnapshot().status).toBe('pending');
+	});
+
+	it('does not overwrite a newer replacement made during removal validation', async () => {
+		const initial = [
+			{ id: 'a', title: 'Initial', done: false },
+			{ id: 'b', title: 'Remaining', done: false },
+		];
+		const latest = [{ id: 'c', title: 'Replacement', done: false }];
+		let duringEdit: (() => void) | undefined;
+		const list = read({
+			name: 'todos.reentrantRemoval',
+			output: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					validate(value) {
+						const replace = duringEdit;
+						duringEdit = undefined;
+						replace?.();
+						return { value: value as TodoItem[] };
+					},
+				},
+			},
+			entities: (rows) => Todo.from(rows),
+			fresh: 60_000,
+		});
+		const store = createDataStore({ transport: async () => ({ ok: true, value: latest }) });
+		const handle = store.read(list);
+		await store.publish(list, undefined, initial);
+		duringEdit = () => receive(store, [{ read: list, value: latest }]);
+
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		expect(handle.getSnapshot()).toMatchObject({ value: latest, stale: false });
+		await store.dispose();
 	});
 
 	it('reloads a window lower in a view when a new record lands above it', async () => {
