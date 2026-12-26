@@ -175,7 +175,13 @@ Neither renderer's `use` accepts a read handle.
   settled. A related record is kept while a view holds a row that points at
   it.
 - A seed is adopted when its read is first asked for, and keeps its age
-  (`seedAge` adds time spent in a cache).
+  (`seedAge` adds time spent in a cache). The read's `version` must match
+  and its output schema must accept the value. Otherwise only that read
+  loads normally. Older servers did not record the read's version, so an
+  unmarked seed matches only the default (`''`). Older tabs skip reads with
+  a nonempty version in new seeds. Removing the version makes those values
+  visible to older tabs again. If a value's meaning changes, use a new
+  nonempty version and keep it until those tabs retire.
 - A value no reader has shown yet, from a seed or a `prefetch`, is not
   reloaded for its age by its first reader or by another `prefetch`, so a
   route that prefetches hydrates without loading, and a link prefetched on
@@ -202,6 +208,174 @@ Neither renderer's `use` accepts a read handle.
   sending it again; without one, the write had no effect.
 - `dehydrate()` returns text safe inside `<script type="application/json">`.
   Call it on a server store after the render completes, then retire the store.
+- `dehydrateReads([store.read(contract, input), ...])` sends only the
+  confirmed, unexpired reads selected by those handles. A view includes its
+  fetched window and bounds. Chunks omit form state and feed positions.
+- Before starting a request, call `const accept = store.seedReceiver(handles)`
+  on the receiving store. Call `accept(chunk, seedAge?)` for each delivery.
+  The first compatible chunk fills each empty read. A load or invalidation
+  during the request takes precedence. A read already stale stays stale.
+  Authorize every request and check that the store still belongs to the
+  current session on each delivery.
+- Chunks stay in the receiving store's memory. They do not overwrite saved
+  reads or go to other tabs. After eviction, the store skips the saved copy
+  until a live result or `publish()` replaces the chunk. A new store can
+  restore the original saved copy. Each store can protect 512 distinct
+  persisted read and input pairs at once. At that limit, it skips new
+  persisted pairs in chunks. Use `prefetch` or a fetching subscription
+  to load skipped reads.
+
+## Observing store and owner decisions
+
+`octane/internal/data-observe` is an unsupported experiment for tooling only.
+It may change or disappear without a major version bump. Tools can count
+decisions in production without receiving application data.
+
+```ts
+import { observeData, type DataEvent } from 'octane/internal/data-observe';
+
+const counts = new Map<DataEvent, number>();
+const stop = observeData(event => counts.set(event, (counts.get(event) ?? 0) + 1));
+// Open stores and use them here.
+stop();
+```
+
+Each registration sees future events from **all** stores and owners using the
+same module instance. Register separately in a worker. On a server, counts
+can span requests. Each event is just a string, with no names, keys, values
+or errors. The callback runs synchronously, including during render. Keep it
+short and do not start data work or change the store from it. A thrown error
+does not interrupt other observers or the store.
+
+- Each new read entry reports `seed_absent`, `seed_accepted` or
+  `seed_rejected`. An expired seed or one that cannot validate synchronously
+  counts as rejected. Reading the same entry again does not count.
+- `restore_started` counts attempts to read persistent storage. A saved value
+  can be `restore_adopted` (even if stale) or `restore_superseded` (the entry
+  no longer needs it). `restore_unavailable` means no value came back or the
+  value expired or failed validation. It includes storage adapter errors that
+  the cache treats as a miss. `restore_failed` means the restore promise
+  rejected, for example because a replica could not reach its owner.
+- `load_started` counts live read attempts, including refreshes. Joining an
+  attempt does not count again.
+- `read_dispatched` counts calls to a store or owner's read transport,
+  including receipt lookups. It excludes reads cancelled before dispatch and
+  requests forwarded to the owner. If two tabs share one request, each tab
+  sees a load start and the worker sees one dispatch. A custom transport can
+  answer from a cache, so this does not count HTTP requests.
+- `sharedOwner` reports `worker_shared`, `worker_dedicated` or
+  `worker_unavailable` per call, including retries and reuse. A replica
+  reports `owner_local_requested` when it calls its fallback owner factory.
+  Neither choice proves that the owner admitted the replica.
+
+### Counting one store, owner or storage adapter
+
+Pass a callback under the internal `onDataEvent` symbol when creating the
+instance. It receives only event names, runs synchronously and lasts as
+long as the instance. A thrown error does not change the result. There is
+no need to register a module observer.
+
+```ts
+import { createDataOwner, indexedDBStorage } from 'octane/data';
+import { onDataEvent } from 'octane/internal/data-observe';
+
+const owner = createDataOwner({ transport, [onDataEvent]: count });
+const storage = indexedDBStorage({ [onDataEvent]: count });
+```
+
+- `createDataStore` reports `read_dispatched` for its own transport.
+  `createDataOwner` and `serveDataOwner` report it once per read sent,
+  including local fallback. A read rejected by an explicit grant never
+  reaches the transport and does not count.
+- `createReplica` reports `owner_local_requested` when it calls the local
+  factory. It reports `replica_live` when it accepts remote admission and
+  each heartbeat reply from its current owner, even when idle. Replies
+  discarded across a freeze or a port change do not count. A freeze during
+  admission revokes the reply on an app-supplied port, but `sharedOwner`
+  retains it for both shared and dedicated workers. Only the replica’s
+  callback receives `replica_live`. If you previously counted every callback
+  as a fallback, check for `owner_local_requested` instead.
+  A heartbeat says nothing about the outcome of a read. To count dispatches,
+  pass a callback to the owner.
+- `indexedDBStorage` reports `storage_index_failed` for a failed index,
+  `storage_get_found`, `storage_get_empty` or `storage_get_failed` per get,
+  and `storage_commit_succeeded` or `storage_commit_failed` per batch.
+  Metadata calls count too. A successful index and `clear` are silent.
+  These events describe adapter calls before the cache handles errors.
+  Only this callback receives them. They are absent from `observeData`.
+
+Worker admission checks implemented by the host and the result a caller
+sees after reading a snapshot remain the host's own observations.
+
+### Inspecting a store or owner in development
+
+Use `inspectData` only in a trusted local tool. Unlike the counters above, this
+subscription can expose raw keys, inputs, values, frames and errors. Keep the
+copies local. Production builds return `undefined` from all three inspection
+helpers. For browser builds, substitute `process.env.NODE_ENV` with
+`"production"` at build time. Node reads the environment at module load. For esbuild bundles
+targeting Node, also define `__DEV__` as `false` to remove the inspection
+code. Setting that flag to `true` cannot enable inspection in production.
+
+```ts
+import { inspectData } from 'octane/internal/data-observe';
+
+const session = inspectData(store, event => {
+  if (event.type === 'commit') showChanges(event.entries);
+});
+if (session) showCache(session.initial);
+// Later, read session.snapshot() if needed.
+session?.unsubscribe();
+```
+
+Subscribe separately to the store and the owner, before connecting replicas
+when possible. The initial snapshot and subsequent events share a source ID
+and sequence. A new session after the last unsubscribe starts a new source.
+Use sequence for ordering within a source. The epoch time in `observedAt` is
+for display across sources. A gap means a copy could not be made or the
+session detached. Tooling copies plain data and common built-ins. It reports gaps for
+accessors, shared memory and unsupported objects. Errors from another
+realm omit their stack to avoid invoking foreign accessors. Resample after a
+gap. There is no event history or replay.
+
+- Snapshots read existing state without mounting a reader, evaluating a view
+  or extending retention. An unread seed can show its base with
+  `projected: false`. An `apply` identifies a new base revision. A `commit`
+  identifies the snapshots that changed together, including previews and
+  optimistic edits. A validated `preview` may be hidden by a confirmed
+  value. Read the projected values after the commit. A `replica.offer`
+  records a seed or newer value sent to the owner for other replicas.
+- A replica request has a correlation ID. A shared operation can serve
+  several requests. Direct replies use the waiter's ID and passive updates
+  carry the initiating ID. Frames and end messages carry each member's
+  own listen ID when the tool observed the subscription.
+  An `owner.receive` records an admitted cache message (persistence,
+  invalidation, offer or settlement), including when no peer is present.
+  The optional `at` on deliveries and receipts is the time assigned by
+  the owner or originating replica. It is separate from `observedAt`.
+  A frame keeps its arrival ID through validation and fanout, even if
+  inspection restarts while that frame is in progress.
+  An owner delivery means the port accepted a send.
+  Receipt, validation and cache application are separate events. Use the
+  delivery ID to connect those that occurred. Links can be absent for work
+  that started before inspection or ran in an unobserved process.
+- `dataClientId(owner, port)` lets a tool associate an admitted port with
+  its client while inspecting the owner. A local fallback has no remote client.
+  An `owner.client` event with action `admitted` identifies admission.
+  A replica reports `replica.connection` with reason `accepted` for each
+  live confirmation, including heartbeats. Use these to refresh liveness.
+- Inside a transport or feed, `dataInspectionContext(signal)?.report(name,
+  detail, frame)` attaches local evidence to that call. Pass the same optional
+  frame object that the feed yields to connect an observation to its arrival
+  and invalidations. Look up the context again for later observations. The
+  tool cannot recover host state before it attached. Position probes and
+  journal receipt lookups can share one retirement signal. Their host
+  reports have no per-request ID. The receipt dispatch and outcome carry
+  the write ID.
+
+Callbacks run synchronously. Keep them short and use structured-cloneable
+data. Calling the unsubscribe function releases the subscription. It does
+not dispose the store or stop work.
 
 ## Pages
 
@@ -283,7 +457,7 @@ error page.
 
 Feeds use a `Listener`, `(request: { name, params, cursor }, signal, accountGrant?) =>
 AsyncIterable<FeedFrame>`, where a frame is `{ event?, id?, cursor?, gap? }`.
-An empty frame says the connection is open.
+The source sends the [opening frame](#feeds) once it can deliver changes.
 
 ## Handler
 
@@ -453,6 +627,18 @@ dependency that shows every edit at once is not built in.
 
 ## Feeds
 
+When `call.cursor` (or a custom `Listener`'s `request.cursor`) is `null`,
+the source must promptly send an opening frame, both on the first connection
+and on reconnect. Send it once the subscription can deliver every subsequent
+change, even if no event arrives. Send `{ cursor }` with the starting position
+if the source can replay, or `{}` if it cannot. The frame can include an
+initial event. For a requested cursor, resume after it or report
+`{ gap: true }` first if it has expired.
+
+On a cursorless reconnect this frame triggers a refresh of covered reads.
+Opening a socket or creating an iterator does not mean the subscription is
+active. A refresh then could miss an edit made before the source subscribes.
+
 - One connection per store, feed and parameters, open while observed and
   closed when the last observer leaves or the store retires.
 - Frames apply in order. Event IDs seen recently (256 per feed) apply once.
@@ -472,8 +658,8 @@ dependency that shows every edit at once is not built in.
   buffered update appear newer than a reply or error.
 - The store resumes from the last cursor, which a persistent store saves with
   the values it covers. On a gap frame, an event that fails validation, or a
-  cursorless connection returning after a live one dropped, every read in
-  `covers` is marked stale.
+  cursorless reconnect, every read in `covers` is marked stale. This also
+  applies if the previous connection ended before its first frame.
 - Failed connections retry with growing, jittered delays up to 30 seconds.
 - A store with `feeds` and no `listen` (a server render's) asks each feed for
   its position before its first read; the seed carries it. A feed handler that
@@ -540,8 +726,9 @@ dependency that shows every edit at once is not built in.
   came when a structured clone keeps it unchanged. A write's input and seeds
   are validated in the tab, since its optimistic edit and hydration use them
   in the same task, as is everything when the owner has no `contracts`.
-- `createReplica(connection, { contracts, account?, fallbackOwner?, seed?, seedAge?, form?, persist?, feeds? })`
-  returns a store immediately. `contracts` lists every read, write and feed
+- `createReplica(connection, { contracts, account?, onOwnerLost?, fallbackOwner?, seed?, seedAge?, form?, persist?, feeds? })`
+  returns a `DataReplica` immediately. It is a `DataStore` with a `reconnect`
+  method. `contracts` lists every read, write and feed
   the app uses. A direct `sharedOwner(account)` port can supply the account.
   An app-supplied port bound with `createOwnerPort` can also supply it,
   directly or through a promise. Otherwise, pass `account` explicitly if
@@ -552,10 +739,31 @@ dependency that shows every edit at once is not built in.
   handshake sends the account. Use fresh logical ports when switching
   accounts and route late replies to the original port. Octane calls the
   port's optional `close()` when it drops that connection.
-- Octane cannot reopen an app-supplied port. If the heartbeat times out or
-  fails to send before confirmation, the replica retires. After a page
-  freeze, the owner must confirm the account again on resume. Only loss
-  after confirmation can open a fallback owner, using the same account.
+- If the host detects a lost connection in the same session, call
+  `replica.reconnect(next)` with a promise for a fresh port. Verify it and
+  bind it with `createOwnerPort` for the original account before resolving.
+  Pass `account` up front if the first port might not arrive. The latest
+  call wins. A rejected promise, unbound port, account mismatch or denied
+  admission retires the replica. A local owner cannot switch to a port.
+  End the replica when the session ends, even if the next user signs in
+  to the same account.
+- The replica keeps showing confirmed values. Active feeds report
+  `connecting` until the next owner delivers a frame. On admission the replica
+  resumes those feeds and retries unanswered reads. A feed without a cursor
+  refreshes the reads it covers, even if the first owner never sent a frame.
+  As with other invalidations,
+  a gap in a feed can interrupt an unobserved `prefetch()`. Subscribe to
+  keep a read current or await `handle.refresh()` to wait for its replacement.
+  Writes sent without a reply become uncertain. Writes not yet sent or
+  started during replacement reject as unsent. After admission the replica
+  shares receipt decisions and calls to `settle()` with connected peers.
+  A peer that misses a decision for a write without a journal entry needs
+  the app to settle it. A page freeze still hides values until the owner
+  confirms the account again on resume.
+- If Octane detects heartbeat loss on an app-supplied port, it calls
+  `onOwnerLost()`. Call `reconnect` before returning to start replacement.
+  Otherwise the replica retires or, only after confirmation, uses the
+  fallback owner. A refusal or sign-out never calls `onOwnerLost`.
 - To show a seed and optimistic edits while you verify a session, pass
   a `Promise<OwnerPort | null>`. Set your own verification deadline.
   Resolve with a port, or with `null` only after you verify local use.
@@ -619,10 +827,10 @@ dependency that shows every edit at once is not built in.
   sent and settle it the same way. Equal reads in flight can share one request.
   When a feed event or a confirmed write triggers a reload of a plain read,
   replicas can share a request the owner started after the change. This
-  requires a value dated by the owner and no independent invalidation or
-  pending local update. Reads that select entities, including views, reload
-  separately because an edit can change a record without changing the
-  read's date. No replica joins a request
+  requires a value dated by the owner or a first load still in progress,
+  with no independent invalidation or pending local update. Reads that
+  select entities, including views, reload separately because an edit can
+  change a record without changing the read’s date. No replica joins a request
   that started before a write since confirmed or settled as applied. So a
   tab's first read after a write includes that write. A tab that
   opens a read with `fetch: false` after a write takes no value from another tab
@@ -779,7 +987,7 @@ dependency that shows every edit at once is not built in.
   shape. The first build served sets the owner's contract identity. A tab
   of an incompatible build is refused and retired.
 - Tabs and owners check on each other every 5 seconds. After three unanswered
-  pings, a tab fences its reads, reopens the worker and asks the new owner
+  pings, a tab using `sharedOwner` fences its reads, reopens the worker and asks the new owner
   for each unanswered read. The tab rejects unanswered writes sent to the
   old owner as uncertain and never resends them. Writes still queued in the
   tab can go to the new owner.

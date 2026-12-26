@@ -87,17 +87,25 @@ let classificationChecksum;
 let failure;
 let parseCounts = [];
 
+// One sample is the median of this many back-to-back classifications of one
+// kind, so a single garbage-collection pause, such as one left by the other
+// kind's discarded ASTs, cannot decide the sample.
+const CLASSIFICATIONS_PER_SAMPLE = 9;
+
 function measureClassification(kind) {
-	const started = performance.now();
-	const value =
-		kind === 'reparsed'
-			? descriptorClassificationFromStrings(classificationSource, classificationId)
-			: descriptorClassificationFromSharedAst(classificationSource, classificationId);
-	const elapsed = performance.now() - started;
-	const checksum = valueDigest(value);
-	classificationChecksum ??= EXPECTED_CLASSIFICATION_CHECKSUM;
-	assert.equal(checksum, classificationChecksum, `${kind} descriptor classification changed`);
-	return elapsed;
+	const times = [];
+	for (let call = 0; call < CLASSIFICATIONS_PER_SAMPLE; call++) {
+		const started = performance.now();
+		const value =
+			kind === 'reparsed'
+				? descriptorClassificationFromStrings(classificationSource, classificationId)
+				: descriptorClassificationFromSharedAst(classificationSource, classificationId);
+		times.push(performance.now() - started);
+		const checksum = valueDigest(value);
+		classificationChecksum ??= EXPECTED_CLASSIFICATION_CHECKSUM;
+		assert.equal(checksum, classificationChecksum, `${kind} descriptor classification changed`);
+	}
+	return times.sort((a, b) => a - b)[CLASSIFICATIONS_PER_SAMPLE >> 1];
 }
 
 async function measureIntegrated(entry) {
@@ -161,6 +169,7 @@ if (!failure) {
 			meta: {
 				classifications: ['descriptor-children-imports', 'descriptor-children-exports'],
 				classificationChecksum,
+				classificationsPerSample: CLASSIFICATIONS_PER_SAMPLE,
 				sourceBytes: Buffer.byteLength(classificationSource),
 				correctness: 'pass',
 			},

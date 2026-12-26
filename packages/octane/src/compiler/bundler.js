@@ -52,11 +52,19 @@ import {
 	slotHooks,
 } from './slot-hooks.js';
 import { parseModule as parseAuthoredModule } from '#octane/compiler-parser';
-import { declaresStrongMode } from './strong-mode.js';
-import { findBuiltinHookImports, findStrongDependencies } from './strong-dependencies.js';
+import { analyzeStrongMode, declaresStrongMode } from './strong-mode.js';
+import {
+	createImportedCallCheck,
+	findBuiltinHookImports,
+	findStrongDependencies,
+	resolveFile,
+	resolveRequest,
+	runtimeRequests,
+} from './strong-dependencies.js';
 import { lexStaticImportRequests, rewriteServerRuntimeRequests } from './runtime-requests.js';
 import { SERVER_RUNTIME_REQUESTS } from './server-runtime-requests.js';
 import { assertNativeReadOptions } from './native-read-diagnostics.js';
+import { readCompilerSettings, tsconfigPaths } from './project-config.js';
 import { findCssModuleImportRequests } from './css-module-imports.js';
 import {
 	assertNoLiveClientOnlyImports,
@@ -75,6 +83,7 @@ export {
 	validateCssModuleConstants,
 } from './css-module-imports.js';
 export { reexportedContract };
+export { tsconfigPaths };
 export { HYDRATE_QUERY_PARAM } from './hydrate-boundaries.js';
 export { DATA_WORKER_PATH } from '../data/worker-path.js';
 export { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../worker-path.js';
@@ -1019,11 +1028,23 @@ export function findComponentContracts(source, id) {
 	};
 }
 
+/**
+ * The module the host loads for `request` from `importer`, or `null`.
+ *
+ * @typedef {(request: string, importer: string) => string | null} ResolveImport
+ */
+
+/** Whether a bundler's configuration may decide what the import walks load. */
+const isHostRequest = (request) => !/^(?:\.|node:|octane(?:\/|$))/.test(request);
+
 class OctaneBundlerCompiler {
 	constructor(options) {
 		assertNativeReadOptions(options);
 		if (options.strong !== undefined && typeof options.strong !== 'boolean') {
 			throw new TypeError('Octane compiler `strong` must be a boolean when provided.');
+		}
+		if (options.strongImports !== undefined && typeof options.strongImports !== 'boolean') {
+			throw new TypeError('Octane compiler `strongImports` must be a boolean when provided.');
 		}
 		const strongDependencies = normalizeStrongDependencies(options.strongDependencies);
 		if (strongDependencies.require && options.strong !== true) {
@@ -1046,6 +1067,7 @@ class OctaneBundlerCompiler {
 			profile: options.profile === true,
 			inlineHookMemo: options.inlineHookMemo !== false,
 			strong: options.strong === true,
+			strongImports: options.strongImports === true,
 			knownAttributeSpreads: options.knownAttributeSpreads,
 			domBindingFixedProps: options.domBindingFixedProps,
 			opaqueSignalHandles: options.opaqueSignalHandles === true,
@@ -1084,8 +1106,8 @@ class OctaneBundlerCompiler {
 		// walk passed, both reset by `invalidate`.
 		this.strongDependencyModules = new Map();
 		this.strongDependencyPassed = new Map();
-		// What each module the built-in hook walk parsed passes on, by its text.
-		this.builtinHookModules = new Map();
+		// What each module the import walks parsed passes on, by its text.
+		this.exportModules = new Map();
 	}
 
 	/** Clear cached manifest/discovery decisions after a watched path changes. */
@@ -1296,21 +1318,153 @@ class OctaneBundlerCompiler {
 	/**
 	 * The module's imports that are Octane built-in hooks under another name,
 	 * which Strong diagnostics check as those built-ins (see
-	 * findBuiltinHookImports). `files` collects every module the walk read.
+	 * findBuiltinHookImports). `files` collects every module the walk read, and
+	 * `resolveImport` is the host's resolver (see `_importResolver`).
 	 *
 	 * @param {string} code
 	 * @param {string} id
-	 * @param {Set<string>} [files]
+	 * @param {{ add: (absolute: string) => void }} [files]
+	 * @param {ResolveImport} [resolveImport]
 	 */
-	builtinHookImports(code, id, files) {
+	builtinHookImports(code, id, files, resolveImport) {
 		return findBuiltinHookImports({
 			root: nodePath.resolve(this.root, cleanModuleId(id)),
 			source: code,
 			read: (absolute) => nodeFs.readFileSync(absolute, 'utf8'),
 			parse: parseAnyModule,
-			cache: this.builtinHookModules,
+			cache: this.exportModules,
 			files,
+			resolve: this._importResolver(resolveImport, files),
 		});
+	}
+
+	/**
+	 * What the module's render calls reach in the modules it imports from, which
+	 * Strong diagnostics report at the call, or `null` without `strongImports` or
+	 * outside application source. It follows application source, whether or not
+	 * it is Strong, and trusts packages: an application cannot fix what a
+	 * package's function reads. `files` collects every module the check reads,
+	 * as the calls are made, and `resolveImport` is the host's resolver (see
+	 * `_importResolver`).
+	 *
+	 * @param {string} id
+	 * @param {{ add: (absolute: string) => void }} [files]
+	 * @param {ResolveImport} [resolveImport]
+	 */
+	importedCallCheck(id, files, resolveImport) {
+		const root = nodePath.resolve(this.root, cleanModuleId(id));
+		const collected = { dependencies: new Set(), missingDependencies: new Set() };
+		if (!this.defaults.strongImports || !this._isApplicationSource(root, collected)) return null;
+		return createImportedCallCheck({
+			root,
+			read: (absolute) => nodeFs.readFileSync(absolute, 'utf8'),
+			parse: parseAnyModule,
+			analyze: (source, absolute, importedCall) =>
+				analyzeStrongMode(
+					parseAnyModule(source, absolute),
+					source,
+					nodePath.relative(this.realRoot, absolute).split(nodePath.sep).join('/'),
+					{ strong: true, exportedCalls: true, importedCall },
+				).checkExportedCall,
+			follows: (absolute) => this._isApplicationFile(absolute, collected),
+			cache: this.exportModules,
+			files,
+			resolve: this._importResolver(resolveImport, files),
+		});
+	}
+
+	/** `_isApplicationSource` for a real path, when the root may itself be a link. */
+	_isApplicationFile(absolute, collected) {
+		return this._isApplicationSource(
+			nodePath.resolve(this.root, nodePath.relative(this.realRoot, absolute)),
+			collected,
+		);
+	}
+
+	/**
+	 * How the import walks resolve under `strongImports` when the host can
+	 * answer for its aliases. Its answer counts only from application source to
+	 * application source, which is all the checks follow. Every other import
+	 * resolves as it does without a host. `files` also collects an answer inside
+	 * the project that a package owns, since a manifest edit can change its owner.
+	 *
+	 * @param {ResolveImport} [resolveImport]
+	 * @param {{ add: (absolute: string) => void }} [files]
+	 */
+	_importResolver(resolveImport, files) {
+		if (resolveImport === undefined || !this.defaults.strongImports) return undefined;
+		const collected = { dependencies: new Set(), missingDependencies: new Set() };
+		return (request, importer) => {
+			if (isHostRequest(request) && this._isApplicationFile(importer, collected)) {
+				const answer = cleanModuleId(resolveImport(request, importer) ?? '');
+				const file = nodePath.isAbsolute(answer) ? resolveFile(answer) : null;
+				if (file !== null) {
+					if (this._isApplicationFile(file, collected)) return file;
+					if (this._isProjectOwnedSource(file)) files?.add(file);
+				}
+			}
+			return resolveRequest(request, importer);
+		};
+	}
+
+	/**
+	 * Runs `compile`, which passes the `resolveImport` it is given on to
+	 * `transform`, for a host whose own `resolve` is asynchronous. The module's
+	 * own imports are resolved first. The checks may then reach an import of
+	 * another module, which is resolved before compiling again. `answers` keeps
+	 * what was resolved, so a host that shares it between modules rarely
+	 * compiles one twice. With no import checks to make, `compile` runs at once
+	 * and its result is returned as it is.
+	 *
+	 * @template T
+	 * @param {string} code
+	 * @param {string} id
+	 * @param {(request: string, importer: string) => Promise<string | null | undefined>} resolve
+	 * @param {(resolveImport?: ResolveImport) => T} compile
+	 * @param {Map<string, string | null>} [answers]
+	 * @returns {T | Promise<T>}
+	 */
+	resolvingImports(code, id, resolve, compile, answers = new Map()) {
+		const file = nodePath.resolve(this.root, cleanModuleId(id));
+		const collected = { dependencies: new Set(), missingDependencies: new Set() };
+		if (
+			!this.defaults.strongImports ||
+			!(this.defaults.strong || code.includes('use strong')) ||
+			!this._isApplicationSource(file, collected)
+		) {
+			return compile();
+		}
+		/** @type {Map<string, [string, string]>} */
+		const unanswered = new Map();
+		const resolveImport = (request, importer) => {
+			const key = `${importer}\0${request}`;
+			const answer = answers.get(key);
+			if (answer === undefined) unanswered.set(key, [request, importer]);
+			return answer ?? null;
+		};
+		const importer = realPathOrSelf(file);
+		for (const { request, reexport } of runtimeRequests(code)) {
+			if (!reexport && isHostRequest(request)) resolveImport(request, importer);
+		}
+		const attempt = async () => {
+			const asked = [...unanswered];
+			unanswered.clear();
+			await Promise.all(
+				asked.map(async ([key, [request, from]]) => {
+					// The bundler reports an import it cannot resolve.
+					const answer = await resolve(request, from).catch(() => null);
+					answers.set(key, answer ?? null);
+				}),
+			);
+			let result;
+			try {
+				result = compile(resolveImport);
+			} catch (error) {
+				if (unanswered.size === 0) throw error;
+			}
+			return unanswered.size === 0 ? result : attempt();
+		};
+		return attempt();
 	}
 
 	/**
@@ -1957,15 +2111,20 @@ class OctaneBundlerCompiler {
 		if (strong && this.strongDependencies.require && this._isApplicationSource(file, collected)) {
 			this._assertStrongDependencies(code, nodePath.resolve(this.root, file), collected);
 		}
-		// Strong diagnostics check a call through an import that only renames a
-		// built-in hook as that built-in. Compiled output does not change.
-		const builtinHookImports = () => {
+		// What Strong diagnostics know about the module's imports: which only
+		// rename a built-in hook, and what a render call to one reaches. The
+		// compiler asks the second as it finds the calls. Compiled output does
+		// not change.
+		const strongImportFacts = () => {
 			if (!strong && !code.includes('use strong')) return null;
 			const absolute = nodePath.resolve(this.root, file);
-			const files = new Set();
-			const found = this.builtinHookImports(code, absolute, files);
-			this._watchWalk(files, absolute, collected);
-			return found.length === 0 ? null : { builtinHookImports: found };
+			const files = { add: (read) => this._watchWalk([read], absolute, collected) };
+			const found = this.builtinHookImports(code, absolute, files, options.resolveImport);
+			const importedCall = this.importedCallCheck(absolute, files, options.resolveImport);
+			return {
+				...(found.length === 0 ? null : { builtinHookImports: found }),
+				...(importedCall === null ? null : { importedCall }),
+			};
 		};
 		const universalRuntime = normalizeUniversalRuntime(
 			options.universalRuntime ?? this.defaults.universalRuntime,
@@ -2126,7 +2285,7 @@ class OctaneBundlerCompiler {
 				profileFilename,
 				...(inlineHookMemo ? null : { inlineHookMemo: false }),
 				...(strong ? { strong: true } : null),
-				...builtinHookImports(),
+				...strongImportFacts(),
 				...(universalRuntime === undefined ? null : { universalRuntime }),
 				// Keep the established DOM compiler call byte-for-byte equivalent. A
 				// renderer descriptor is an orthogonal compiler input only for the
@@ -2327,7 +2486,7 @@ class OctaneBundlerCompiler {
 				inlineHookMemo: inlinePlainMemo,
 				...(manualSlots ? { manualSlots: true } : owned ? { owned: true } : null),
 				...(strong ? { strong: true } : null),
-				...builtinHookImports(),
+				...strongImportFacts(),
 				renderer,
 				...(specializeVoidRoot
 					? {
@@ -2357,6 +2516,43 @@ export function createOctaneCompiler(options = {}) {
 }
 
 /** Backwards-compatible convenience for callers that only need package names. */
+/** The compiler an editor keeps for each project, by its root. */
+const editorCompilers = new Map();
+
+/**
+ * The options that give `compileToVolarMappings` the checks a build makes under
+ * `compiler.strongImports`, for an editor, which has no bundler to pass them.
+ * The nearest `octane.config.ts` decides, and is read again for every file.
+ *
+ * @param {string} source
+ * @param {string} file
+ */
+export function editorCompileOptions(source, file) {
+	let root = nodePath.dirname(file);
+	while (!nodeFs.existsSync(nodePath.join(root, 'octane.config.ts'))) {
+		const parent = nodePath.dirname(root);
+		if (parent === root) return {};
+		root = parent;
+	}
+	const settings = readCompilerSettings(nodePath.join(root, 'octane.config.ts'));
+	if (settings.strongImports !== true) return {};
+	const applied = settings.strong === true;
+	let compiler = editorCompilers.get(root);
+	if (compiler?.defaults.strong !== applied) {
+		compiler = createOctaneCompiler({ root, strong: applied, strongImports: true });
+		editorCompilers.set(root, compiler);
+	}
+	// `compileToVolarMappings` reads the module's own directive.
+	const { strong } = compiler.strongModuleStatus('', file);
+	if (!strong && !source.includes('use strong')) return {};
+	const resolveImport = tsconfigPaths(nodePath.join(root, 'tsconfig.json'));
+	return {
+		strong,
+		importedCall: compiler.importedCallCheck(file, undefined, resolveImport) ?? undefined,
+		builtinHookImports: compiler.builtinHookImports(source, file, undefined, resolveImport),
+	};
+}
+
 export function discoverOctaneSourceDependencies(projectRoot) {
 	return createOctaneCompiler({ root: projectRoot }).discoverSourceDependencies().packages;
 }

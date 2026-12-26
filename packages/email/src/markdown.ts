@@ -165,7 +165,7 @@ export function renderMarkdown(source: string, customStyles?: MarkdownStyles): s
 	renderer.link = ({ href, title, tokens }) =>
 		`<a href="${escapeAttribute(href)}" target="_blank"${title ? ` title="${escapeAttribute(title)}"` : ''}${styleAttribute(finalStyles.link)}>${renderer.parser.parseInline(tokens)}</a>`;
 	renderer.listitem = ({ tokens, loose }) =>
-		`<${styled('li', finalStyles.li)}>${loose || tokens.some((token) => token.type === 'list') ? renderer.parser.parse(tokens) : renderer.parser.parseInline(tokens)}</li>\n`;
+		`<${styled('li', finalStyles.li)}>${renderer.parser.parse(tokens, !!loose)}</li>\n`;
 	renderer.list = ({ items, ordered, start }) => {
 		const tag = ordered ? 'ol' : 'ul';
 		return `<${styled(tag + (ordered && start !== 1 ? ` start="${start}"` : ''), finalStyles[tag as 'ol' | 'ul'])}>\n${items.map((item) => renderer.listitem(item)).join('')}</${tag}>\n`;

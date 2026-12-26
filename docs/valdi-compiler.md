@@ -427,6 +427,12 @@ the authored component name for diagnostics.
   value. Return the same function without invoking it. The adapter decides
   where to render it. Modules using this helper require ABI 7.
 
+With this capability, a component child such as `<Slot>{read()}</Slot>`
+evaluates once at each site that renders it, even when it has no siblings.
+If the receiver skips the child, `read()` never runs. Inline render props
+and local JSX helpers stay callable. Use `children={value}` to pass a value
+or callback directly, including an imported callback.
+
 The compiler checks the highest ABI the emitted module needs. Writers without
 this capability keep their existing text and callback handling.
 

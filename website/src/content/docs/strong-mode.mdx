@@ -282,6 +282,71 @@ With `require: true`, any app import reaching a non-Strong Octane module or
 Strong, eligible components can also render inside the caller's block instead of
 allocating their own.
 
+<h2 id="imported-functions">Imported functions</h2>
+
+Strong mode checks a function in the same module when a component calls it, but trusts an
+imported one. To check imported functions too, set `strongImports` in `octane.config.ts`:
+
+```ts
+// octane.config.ts
+export default {
+	compiler: {
+		strong: true,
+		strongImports: true,
+	},
+};
+```
+
+A call that runs during render is then followed into the module it comes from, and
+through that module's own imports. So is an imported function passed as a callback that
+render runs, such as `items.map(relativeTime)`, a `useMemo` factory, or a state updater. If it reaches a clock, randomness, or a browser global,
+the build and `octane analyze` report it at the call and name the line it reaches:
+
+```txt
+[OCTANE_STRONG_RENDER_IMPURE_CALL] … `relativeTime()` from "./format" reaches `Date.now` at src/format.ts:4.
+```
+
+What an imported custom hook returns is checked as if the hook were in the same module. Its
+setters, state getters, transition starts, Effect Events, and functions keep their rules, so
+calling a returned `toggle()` during render or in effect setup is reported when it updates state:
+
+```txt
+[OCTANE_STRONG_RENDER_STATE_UPDATE] … `toggle()` from "./use-toggle" reaches `setOn` at src/use-toggle.ts:5.
+```
+
+Functions you pass to an imported helper or hook are followed too. If the helper runs one during
+render, or the hook runs it in an effect, Strong checks it there and reports the problem in your
+function. A state value or prop you pass is reported if the helper mutates it.
+
+An effect that calls an imported helper is checked as well, including for a resource it leaves
+acquired. If the helper returns something, such as a cleanup, and the effect uses it, Strong
+trusts it:
+
+```tsx
+useEffect(() => {
+	subscribe(onMessage); // reported: the returned cleanup is dropped
+});
+useEffect(() => subscribe(onMessage)); // fine
+```
+
+The check follows your application's source, whether or not it is Strong. Aliased imports such
+as `@/format` resolve as your Vite, Rspack, or Rsbuild build resolves them. `octane analyze` runs
+without a bundler, so it reads aliases from `paths` in `tsconfig.json`. Packages, whose code
+your application cannot fix, are trusted. Constructors, module state writes, the effects an
+imported hook runs with its own functions, refs an imported helper reads or writes during render,
+state updates after an `await` in an imported helper, and imported functions passed to another imported function are not checked across modules.
+
+With `strongImports: true`, your editor, `tsrx-tsc`, and TypeScript 7 with
+`@tsrx/content-mapper` report the same errors in `.tsrx` files. They also apply `strong: true`,
+including its JSX types, to modules without a `"use strong"` directive. The nearest
+`octane.config.ts` decides. It is read without being run, so write both settings as literal
+values; settings in a Vite or Rspack config are not seen. Aliases come from `paths` in
+`tsconfig.json`.
+
+An editor checks a file as you type in it, against the saved version of the modules it imports.
+After you change a helper, save it, then edit or reopen the component that calls it to refresh
+its errors.
+
 <h2 id="migration-recipes">Migration recipes</h2>
 
 Each recipe shows a React pattern Strong rejects next to the version that compiles.
@@ -1535,6 +1600,16 @@ A `flushSync` call that runs during render, including in render callbacks, updat
 **Replacement.** Call `flushSync` from the event handler that causes the update, or from an interval, external subscription, or pending promise callback, when later code in the same task must observe the commit. The updates inside its callback follow the rules of the code that calls it.
 
 **Category.** Performance. **Doctor.** advisory.
+
+<h4 id="octane-strong-renderer-scope">
+	<code>OCTANE_STRONG_RENDERER_SCOPE</code>
+</h4>
+
+A template or recognized component accepts extra or rest parameters, reads its implicit `arguments` or `this`, binds or references `__s`, `__block` or `__extra`, or calls direct `eval`. These can expose private renderer inputs, including through deferred handlers.
+
+**Replacement.** Accept one props parameter and destructure values from it. Object rest inside props is supported. Alias conflicting prop names. Use ordinary functions for helpers or handlers that need their own arguments or receiver.
+
+**Category.** Bugs. **Doctor.** opt-in-only.
 
 <h4 id="octane-strong-element-api">
 	<code>OCTANE_STRONG_ELEMENT_API</code>
