@@ -643,6 +643,40 @@ describe('feeds', () => {
 		expect(later.getSnapshot().status).toBe('pending');
 	});
 
+	it('stops applying a frame when validating its first removal retires the store', async () => {
+		const list = read({
+			name: 'todos.retiringFrame',
+			output: schema<TodoItem[]>((value) => {
+				duringEdit?.();
+				return Array.isArray(value);
+			}),
+			entities: (rows) => Todo.from(rows),
+			fresh: 60_000,
+		});
+		let duringEdit: (() => void) | undefined;
+		const { store, server } = setup();
+		const row = { id: 'a', title: 'Initial', done: false };
+		await store.publish(list, undefined, [row, { ...row, id: 'b' }]);
+		const handle = store.read(list);
+		handle.subscribe(() => {}, { fetch: false });
+		server.log.length = 0;
+		const checks = vi.fn(() => void store.retire());
+		duringEdit = checks;
+		const id = vi.fn(() => 'b');
+		receive(store, [
+			{ remove: Todo, id: 'a' },
+			{
+				remove: Todo,
+				get id() {
+					return id();
+				},
+			},
+		]);
+		expect(checks).toHaveBeenCalledTimes(1);
+		expect(id).not.toHaveBeenCalled();
+		expect(handle.getSnapshot().status).toBe('pending');
+	});
+
 	it('does not overwrite a newer replacement made during removal validation', async () => {
 		const initial = [
 			{ id: 'a', title: 'Initial', done: false },

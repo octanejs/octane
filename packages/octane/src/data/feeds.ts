@@ -777,9 +777,9 @@ function applyChanges(
 				edit(entry, entity, id, value, pending);
 		}
 		for (const entry of held) {
-			// Validating the previous read's edit can retire the store.
-			if (store.retired) return;
 			if (!entry.inflight && !overtaken(entry)) edit(entry, entity, id, value);
+			// Validating a removal can retire the store. Nothing after it may apply.
+			if (store.retired) return;
 		}
 	}
 	// The live request checks deferred values. Edits and tags from the same
