@@ -84,6 +84,49 @@ describe('octane/data store', () => {
 		}
 	});
 
+	it.each(['invalidate', 'forget', 'refused publication'] as const)(
+		'reloads a superseded first read before waking its suspended reader (%s)',
+		async (cause) => {
+			const count = read({
+				name: 'count',
+				output: schema<number>((value) => typeof value === 'number'),
+				tags: ['count'],
+				cancel: true,
+				persist: false,
+			});
+			const older = Promise.withResolvers<DataReply>();
+			const newer = Promise.withResolvers<DataReply>();
+			const transport = vi
+				.fn<Transport>()
+				.mockImplementationOnce(() => older.promise)
+				.mockImplementationOnce(() => newer.promise);
+			const store = createDataStore({ transport });
+			const handle = store.read(count);
+			const snapshots: Array<ReturnType<typeof handle.getSnapshot>> = [];
+			const waiting = loading(store, handle).then(() => snapshots.push(handle.getSnapshot()));
+			try {
+				await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+				if (cause === 'invalidate') store.invalidate(['count']);
+				else if (cause === 'forget') await store.forget(count, undefined);
+				else
+					await expect(
+						store.publish(count, undefined, 'invalid' as unknown as number),
+					).rejects.toThrow();
+				await settled();
+				expect(snapshots).toEqual([]);
+				await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+				newer.resolve({ ok: true, value: 42 });
+				await waiting;
+				expect(snapshots).toEqual([expect.objectContaining({ status: 'ready', value: 42 })]);
+			} finally {
+				older.resolve({ ok: true, value: 10 });
+				newer.resolve({ ok: true, value: 42 });
+				await store.dispose();
+				await waiting;
+			}
+		},
+	);
+
 	it.each(['retire', 'dispose'] as const)('signals retirement once when %s starts', async (end) => {
 		const store = createDataStore({ transport: createServer().transport });
 		const signal = store.retirementSignal;

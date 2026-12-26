@@ -1746,12 +1746,12 @@ export function createStore(
 		for (const entry of changed) {
 			const previous = entry.snapshot;
 			const next = buildSnapshot(entry);
-			if (
-				entry.reader &&
-				(next.status !== 'pending' || (!entry.inflight && !entry.startup?.pending))
-			) {
-				entry.reader.wake();
-				entry.reader = null;
+			if (entry.reader) {
+				if (next.status !== 'pending') {
+					entry.reader.wake();
+					entry.reader = null;
+				} else if (!entry.inflight && !entry.startup?.pending)
+					queueMicrotask(() => supplyReader(entry));
 			}
 			if (
 				previous !== null &&
@@ -1771,6 +1771,24 @@ export function createStore(
 		if (process.env.NODE_ENV !== 'production' && notify.length && !retired && !fenced)
 			trace.committed(store, notify);
 		for (const entry of notify) for (const reader of [...entry.subscribers]) reader();
+	}
+
+	/**
+	 * Load for a suspended first reader whose load ended without a value, such as after its key
+	 * was forgotten. Waking it with a pending snapshot would render no value. A cache miss also
+	 * commits between flights, but has started its load by the time this runs.
+	 */
+	function supplyReader(entry: Entry): void {
+		if (
+			!entry.reader ||
+			entry.inflight ||
+			entry.startup?.pending ||
+			entries.get(entry.key) !== entry ||
+			entry.snapshot?.status !== 'pending'
+		)
+			return;
+		if (fenced) void fenced.lifted.then(() => supplyReader(entry));
+		else entry.wanted = load(entry);
 	}
 
 	function touch(entry: Entry): void {
