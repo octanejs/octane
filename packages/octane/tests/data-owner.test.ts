@@ -2795,6 +2795,95 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
+	it.each([
+		{ held: 'another read', deferred: true, before: false },
+		{ held: 'another read', deferred: false, before: false },
+		{ held: 'the updated list', deferred: true, before: false },
+		{ held: 'the updated list', deferred: true, before: true },
+	])(
+		'checks a type first named by $held after a stream update (deferred: $deferred, invalidated before: $before)',
+		async ({ held, deferred, before }) => {
+			const own = held === 'the updated list';
+			const row = (title: string) => ({ id: 'a', title, done: false });
+			const updated = read({
+				name: 'updated',
+				output: Todo.list,
+				// The value shown before the refresh names no type.
+				entities: (rows) => (own && rows.length ? Todo.from(rows) : []),
+				fresh: Infinity,
+			});
+			const other = { ...updated, name: 'other', entities: (rows: TodoItem[]) => Todo.from(rows) };
+			const applied = Promise.withResolvers<void>();
+			const events = feed({
+				name: 'rows',
+				covers: [],
+				event: Todo.one,
+				changes(value) {
+					applied.resolve();
+					return [{ read: updated, value: [value] }, { invalidates: [Todo.name] }];
+				},
+			});
+			let updates!: ReadableStreamDefaultController<string>;
+			const stream = new ReadableStream<string>({
+				start(controller) {
+					updates = controller;
+				},
+			});
+			const replies = new Map<string, PromiseWithResolvers<DataReply>>();
+			const transport = vi.fn<Transport>(({ name }) => {
+				const reply = Promise.withResolvers<DataReply>();
+				replies.set(name, reply);
+				return reply.promise;
+			});
+			const store = createDataStore({ listen: serverListener(() => stream), transport });
+			const loads = (name: string) =>
+				transport.mock.calls.filter(([request]) => request.name === name).length;
+			await store.publish(updated, undefined, []);
+			const handle = store.read(updated);
+			const stop = listen(store, events).subscribe(() => {});
+			try {
+				const refreshing = deferred ? handle.refresh() : undefined;
+				const loading = own ? undefined : store.prefetch(other, undefined);
+				await vi.waitFor(() =>
+					expect(transport).toHaveBeenCalledTimes(Number(deferred) + Number(!own)),
+				);
+				if (before) store.invalidate([Todo.name]);
+				updates.enqueue(devalue.stringify({ event: row('Waves') }));
+				await applied.promise;
+				await landed();
+				// A refresh holds the update back until its own reply can check it.
+				expect(handle.getSnapshot().value).toEqual(deferred ? [] : [row('Waves')]);
+
+				if (loading) {
+					replies.get('other')!.resolve({ ok: true, value: [row('Tides')] });
+					await vi.waitFor(() => expect(loads('other')).toBe(2));
+					replies.get('other')!.resolve({ ok: true, value: [row('Waves')] });
+					await loading;
+					expect(store.read(other).getSnapshot()).toMatchObject({
+						value: [row('Waves')],
+						stale: false,
+					});
+				}
+				if (refreshing) {
+					replies.get('updated')!.resolve({ ok: true, value: [row('Waves')] });
+					if (before) {
+						await vi.waitFor(() => expect(loads('updated')).toBe(2));
+						replies.get('updated')!.resolve({ ok: true, value: [row('Waves')] });
+					}
+					await landed();
+					// A reply that confirms the update needs no second check.
+					expect(loads('updated')).toBe(before ? 2 : 1);
+					await refreshing;
+					expect(handle.getSnapshot()).toMatchObject({ value: [row('Waves')], stale: false });
+				}
+			} finally {
+				stop();
+				updates.close();
+				await store.dispose();
+			}
+		},
+	);
+
 	const feedOrders = [
 		'local',
 		'error',
@@ -3890,17 +3979,23 @@ describe('octane/data owner and replicas', () => {
 		{ before: '', after: 'list', expected: 'Waves' },
 		{ before: '', after: 'todo', expected: 'Waves' },
 		{ before: 'list', after: 'list', expected: 'Waves', fail: true },
+		{ before: 'list', after: 'other', expected: 'Tides', viaFeed: true },
+		{ before: 'todo', after: 'other', expected: 'Tides', viaFeed: true },
+		{ before: '', after: 'list', expected: 'Waves', viaFeed: true },
+		{ before: '', after: 'todo', expected: 'Waves', viaFeed: true },
 	])(
-		'shares only eligible requests when a cold tab invalidates $before before and $after after a read',
-		async ({ before, after, expected, fail }) => {
+		'shares only eligible requests when a cold tab invalidates $before before and $after after a read (feed: $viaFeed)',
+		async ({ before, after, expected, fail, viaFeed }) => {
 			const server = createServer();
 			const held = holdOneReply(server.transport);
 			const [a, b] = tabs(held.transport, 2);
 			const list = { ...todos, tags: ['list'], fresh: Infinity };
+			const invalidate = (invalidates: string[]) =>
+				viaFeed ? receive(b!, [{ invalidates }]) : b!.invalidate(invalidates);
 			// A reply on this port confirms the owner saw the preceding messages.
 			const barrier = () => b!.read({ ...firstTodo, entities: undefined }).refresh();
 			if (before) {
-				b!.invalidate([before]);
+				invalidate([before]);
 				await barrier();
 			}
 			held.hold();
@@ -3916,7 +4011,7 @@ describe('octane/data owner and replicas', () => {
 				} finally {
 					post.mockRestore();
 				}
-			} else b!.invalidate([after, ...Array.from({ length: 512 }, (_, i) => `project:${i}`)]);
+			} else invalidate([after, ...Array.from({ length: 512 }, (_, i) => `project:${i}`)]);
 			const next = b!.prefetch(list, undefined);
 			await barrier();
 			held.release();
@@ -3925,6 +4020,30 @@ describe('octane/data owner and replicas', () => {
 			expect(result.stale).toBe(false);
 			expect(result.value![0]!.title).toBe(expected);
 			await first;
+		},
+	);
+
+	it.each(['list', 'todo'])(
+		'does not join an older tab’s request for a held read after a feed invalidates %s',
+		async (tag) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const [a, b] = tabs(held.transport, 2);
+			const list = { ...todos, tags: ['list'], fresh: Infinity };
+			held.hold();
+			const first = a!.prefetch(list, undefined);
+			await held.answered;
+			await b!.publish(list, undefined, server.rows.slice());
+			server.rows[0] = { ...server.rows[0]!, title: 'Waves' };
+			receive(b!, [{ invalidates: [tag] }]);
+			const next = b!.prefetch(list, undefined);
+			// A reply on this port confirms the owner saw the preceding messages.
+			await b!.read({ ...firstTodo, entities: undefined }).refresh();
+			held.release();
+			await Promise.all([first, next]);
+			const result = b!.read(list).getSnapshot();
+			expect(result.stale).toBe(false);
+			expect(result.value![0]!.title).toBe('Waves');
 		},
 	);
 
