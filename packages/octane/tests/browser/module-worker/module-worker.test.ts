@@ -462,18 +462,20 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			await a.close();
 			await e.close();
 			if (browserName === 'webkit') {
-				// WebKit stops the worker once the tab that started it has gone: at
-				// once on macOS, and on Linux at times when another tab leaves after
-				// it (#3599), so calls go on for a second. Each reaches the worker,
-				// or rejects as one the stopped worker never answered, and is never
-				// sent again, so the next call starts the worker afresh.
+				// WebKit stops the worker once the tab that runs it has gone: at once
+				// on macOS, and on Linux at times when another tab leaves after it
+				// (#3599), so calls go on for a second. It may start the worker again
+				// in the other closing tab, so each of the two can stop it once. Each
+				// call reaches the worker, or rejects as one the stopped worker never
+				// answered, and is never sent again. A later call starts afresh.
 				const until = Date.now() + 1000;
 				let count = 8;
-				while (Date.now() < until) {
+				let stops = 0;
+				while (count === 0 || Date.now() < until) {
 					const result = await settle(c);
 					if (result === STOPPED) {
-						expect(await next(c)).toBe(1);
-						count = 1;
+						expect(++stops).toBeLessThanOrEqual(2);
+						count = 0;
 					} else {
 						expect([count + 1, 1]).toContain(result);
 						count = result as number;

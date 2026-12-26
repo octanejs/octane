@@ -1882,6 +1882,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	let exportedCodes = CALLED_CODES;
 	/** Whether the importer passed the called export a function its effects may run. */
 	let exportedEffects = false;
+	/** The import running a function this module passed it: its callee, request, and phase. */
+	let passedTo = null;
 	/** Calls whose result nothing uses. */
 	const droppedCalls = new WeakSet();
 	/** Where a declaration's initializer resolves its names. */
@@ -1909,14 +1911,22 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			}
 			return;
 		}
+		const cause = reached && { message, source: reached.source, location: reached.location };
 		if (reached !== null) {
 			message += ` \`${source.slice(node.start, node.end)}()\` from ${JSON.stringify(reached.request)} reaches \`${reached.source}\` at ${reached.location}.`;
+		}
+		if (passedTo !== null) {
+			const { callee, request, phase } = passedTo;
+			const when =
+				phase === 'render' ? ' during render' : phase === 'effect' ? ' during effect setup' : '';
+			message += ` The function passed to \`${source.slice(callee.start, callee.end)}()\` from ${JSON.stringify(request)} runs${when}.`;
 		}
 		let codes = reportedDiagnostics.get(node);
 		if (codes?.has(code)) return;
 		if (codes === undefined) reportedDiagnostics.set(node, (codes = new Set()));
 		codes.add(code);
-		diagnostics.push({ ...diagnostic(code, filename, node, message, suggestions), severity });
+		const found = { ...diagnostic(code, filename, node, message, suggestions), severity };
+		diagnostics.push(cause === null ? found : { ...found, cause });
 	}
 
 	function reportDerivedWrite(node, kind, detail) {
@@ -2684,18 +2694,20 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	/**
 	 * What a call's arguments prove to a function in another module, or `null`
 	 * for nothing. A spread proves nothing. A function goes along as a way to run
-	 * it here, and one it passes on is reported at `nodes` or, without them, `origin`.
+	 * it here, and one it passes on is reported at `nodes` or, without them, `origin`,
+	 * the function of `request` that gets it.
 	 */
-	function exportedArguments(values, nodes, origin) {
+	function exportedArguments(values, nodes, origin, request) {
+		const importer = { callee: origin, request };
 		return (
 			values &&
 			values.map((value, index) => {
 				if (value?.kind === 'constant') return { value: value.value, primitive: value.primitive };
 				const node = nodes ? unwrap(nodes[index]) : origin;
-				if (isCallableValue(value)) return passedFunction(value, node);
+				if (isCallableValue(value)) return passedFunction(value, node, importer);
 				if (value?.kind === 'snapshot') return passedSnapshot(value);
 				if (value?.kind === 'state-tuple') {
-					const setter = passedFunction(value.setter, node);
+					const setter = passedFunction(value.setter, node, importer);
 					return { ...passedSnapshot(value.snapshot), kind: 'state-tuple', setter, tuple: value };
 				}
 				if (value?.kind === 'ref') return { kind: 'ref' };
@@ -2712,14 +2724,30 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		return { kind: 'snapshot', array, shape };
 	}
 
-	function passedFunction(value, origin) {
+	function passedFunction(value, origin, importer) {
 		const updates = value.kind === 'setter' ? updatedValue(value) : value.updates;
 		return {
 			kind: 'function',
 			updates: updates?.kind === 'snapshot' ? passedSnapshot(updates) : updates,
 			value: callableTruthiness(value),
-			run: (_callback, phase, args, caller) => runPassed(value, origin, phase, args, caller),
+			run: (_callback, phase, args, caller) => {
+				const enclosing = passedTo;
+				passedTo = { ...importer, phase };
+				try {
+					const received = args && args.map((argument) => receivedFrom(importer.request, argument));
+					return runPassed(value, origin, phase, received, caller);
+				} finally {
+					passedTo = enclosing;
+				}
+			},
 		};
+	}
+
+	/** An argument an import gives a function of this module, whose functions are that import's. */
+	function receivedFrom(request, argument) {
+		if (argument?.kind === 'function') return { ...argument, request };
+		if (argument?.kind !== 'state-tuple') return argument;
+		return { ...argument, setter: { ...argument.setter, request } };
 	}
 
 	/** Runs a function this module passed to another, where that module calls it. */
@@ -2751,7 +2779,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		const target = importedCallee(callee, scope);
 		if (target === null) return null;
 		const { request, imported } = target;
-		const values = exportedArguments(args, nodes, callee);
+		const values = exportedArguments(args, nodes, callee, request);
 		const result = options.importedCall(request, imported, values, context);
 		reportReached(callee, result.found, request);
 		return result.returned && { ...result, request };
@@ -5729,13 +5757,14 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			if (phase === 'render' && currentFunctionChecksRenderReads) reportStateGetterCall(origin);
 		} else if (value?.kind === 'imported-callback') {
 			const setup = currentEffect?.callback === value && !currentEffect.snapshot;
+			const { request } = value.module;
 			const found = value.module.run(
 				value.callback,
 				phase,
-				exportedArguments(args, null, origin),
+				exportedArguments(args, null, origin, request),
 				callerState(setup),
 			);
-			reportReached(origin, found, value.module.request);
+			reportReached(origin, found, request);
 		}
 	}
 

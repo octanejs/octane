@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { Sample } from './_fixtures/first-intersection-post.tsrx';
+import { Button, Sample } from './_fixtures/first-intersection-post.tsrx';
 import { mount } from './_helpers';
 
 function setup() {
@@ -143,4 +143,34 @@ it('does not send if viewport observation is unavailable', () => {
 	const view = mount(Sample, {});
 	view.unmount();
 	expect(post).not.toHaveBeenCalled();
+});
+
+it('keeps an authored click handler out of hook dispatch and intersection delivery', () => {
+	const { post, observers } = setup();
+	const onClick = vi.fn();
+	const mutations = new MutationObserver(() => {});
+	const view = mount(Button, { onClick, body: 'first' });
+	try {
+		view.update(Button, { onClick, body: 'latest' });
+		expect(onClick).not.toHaveBeenCalled();
+		expect(post).not.toHaveBeenCalled();
+		mutations.observe(document, {
+			subtree: true,
+			attributes: true,
+			childList: true,
+			characterData: true,
+		});
+		observers[0]!.sample();
+		expect(mutations.takeRecords()).toHaveLength(0);
+		expect(post).toHaveBeenCalledExactlyOnceWith(
+			window.location.origin + '/output',
+			expect.objectContaining({ body: 'latest' }),
+		);
+		expect(onClick).not.toHaveBeenCalled();
+		view.click('button');
+		expect(onClick).toHaveBeenCalledOnce();
+	} finally {
+		mutations.disconnect();
+		view.unmount();
+	}
 });

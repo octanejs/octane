@@ -646,10 +646,10 @@ export function setCustomElementListener(el: Element, name: string, value: unkno
 // `defaultChecked`) and `autoFocus` only when a spread, descriptor, or dynamic
 // factory can target a form control or button. Declared above setAttribute so
 // oxc folds these arms away in non-form spread bundles (`<div {...props} />`).
-let FORM_CONTROL_ATTR: typeof setFormControlAttr | null = null;
+export let FORM_CONTROL_ATTR: typeof setFormControlAttr | null = null;
 let AUTO_FOCUS_ATTR: typeof setAutoFocus | null = null;
 
-function setFormControlAttr(el: Element, name: string, value: unknown): boolean {
+function setFormControlAttr(el: Element, name: string, value: unknown, initial?: boolean): boolean {
 	const t = el.localName;
 	if (name === 'value') {
 		if (t === 'input' || t === 'textarea') {
@@ -671,7 +671,7 @@ function setFormControlAttr(el: Element, name: string, value: unknown): boolean 
 	}
 	if (name === 'defaultValue') {
 		if (t === 'input' || t === 'textarea' || t === 'select') {
-			setDefaultValue(el, value);
+			setDefaultValue(el, value, initial);
 			return true;
 		}
 		return false;
@@ -1180,7 +1180,11 @@ export function coerceAttrValue(el: Element, name: string, value: any): string |
 	// different state), and `true` writes "true". The generic boolean handling
 	// (false → remove) would silently flip e.g. contentEditable={false} back to
 	// inherited editability. Matched case-insensitively (JSX arrives camelCase).
-	if (t === 'boolean' && isEnumeratedBooleanAttr(name)) return value ? 'true' : 'false';
+	if (
+		t === 'boolean' &&
+		(isEnumeratedBooleanAttr(name) || (name === 'value' && !isHtmlCustomElement(el)))
+	)
+		return value ? 'true' : 'false';
 	// Function and symbol values are never meaningful attribute text (React
 	// removes them); stringifying a function would leak its source into the DOM.
 	if (t === 'function' || t === 'symbol') {
@@ -2045,6 +2049,7 @@ export function setInputProps(
 	previous?: unknown[],
 	writeConstraint?: typeof setAttribute,
 	compareLive = false,
+	initial?: boolean,
 	formSources?: Map<string, HostPropWriter>,
 	applySources?: typeof applyInputSources,
 ): void {
@@ -2120,7 +2125,7 @@ export function setInputProps(
 						setValue(input, value);
 						break;
 					case 'defaultValue':
-						setDefaultValue(input, value);
+						setDefaultValue(input, value, initial);
 						break;
 					case 'checked':
 						setChecked(input, value);
@@ -2259,6 +2264,7 @@ function setHostPropSources(
 				undefined,
 				setAttribute,
 				false,
+				undefined,
 				deferControl ? undefined : props!,
 				applyInput,
 			);
@@ -2751,21 +2757,32 @@ export function setHostProps(
 		// React only honors autoFocus from the final props of the element's mount.
 		// An absent initial spread must not turn a later update into a mount.
 		if (prev !== undefined && k === 'autoFocus' && !isHtmlCustomElement(el)) continue;
-		if (
-			FORM_CONTROL_ATTR &&
-			(k === 'value' || k === 'defaultValue') &&
-			v != null &&
-			el.localName === 'select'
-		) {
-			if (k === 'value') selectValue = v;
-			else selectDefault = v;
-		} else setAttribute(el, k, v);
+		if (FORM_CONTROL_ATTR && (k === 'value' || k === 'defaultValue') && v != null) {
+			const tag = el.localName;
+			if (tag === 'select') {
+				if (k === 'value') selectValue = v;
+				else selectDefault = v;
+				continue;
+			}
+			if (tag === 'textarea' && k === 'defaultValue') {
+				FORM_CONTROL_ATTR(el, k, v, prev === undefined);
+				continue;
+			}
+		}
+		setAttribute(el, k, v);
 	}
 	// Both select writers need the final multiple mode.
 	if (FORM_CONTROL_ATTR && selectValue != null) setAttribute(el, 'value', selectValue);
 	if (FORM_CONTROL_ATTR && selectDefault != null) setAttribute(el, 'defaultValue', selectDefault);
 	if (inputWrites !== null && (flags & COLLECT_INPUT_PROPS) === 0)
-		ORDERED_INPUT_PROPS!.write(input!, inputWrites, undefined, setAttribute);
+		ORDERED_INPUT_PROPS!.write(
+			input!,
+			inputWrites,
+			undefined,
+			setAttribute,
+			false,
+			prev === undefined,
+		);
 	if (DESCRIPTOR_HOSTS_USED && needsCheckedInitialization) markInputCheckedness(input!);
 	if (process.env.NODE_ENV !== 'production') queueDevFormDiagnostic(el, mountScope);
 	return inputWrites;

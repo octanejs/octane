@@ -519,7 +519,7 @@ change; see [browser sample preparation](../README.md#browser-sample-preparation
   storage, and an explicit browser garbage collection bounds retained observed
   scratch backing storage to 128 KiB.
 
-Run it against the same eight targets as `run.mjs`:
+Run it against the same nine targets as `run.mjs`:
 
 ```bash
 node run-reorder.mjs           # 8 iterations

@@ -28,3 +28,11 @@ export function Sample(props: {
 		<aside ref={props.retain ? initial : props.pair ? ref : null} />
 	</section>
 }
+
+export function Button({ onClick: _$withSlot, body }: { onClick: () => void; body: string }) @{
+	const scope = useIntersectionPostScope('/output', 0.5);
+	const ref = useFirstIntersectionPost(scope, 'first', body);
+	<button ref={ref} onClick={_$withSlot}>
+		Open
+	</button>
+}
