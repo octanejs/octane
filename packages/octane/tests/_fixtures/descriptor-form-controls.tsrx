@@ -13,3 +13,15 @@ export function Controls(props) @{
 		<output>{(props.read?.() ?? 'ready') as string}</output>
 	</form>
 }
+
+export function BooleanOptions(props) @{
+	<form>
+		<select name="active" value="false" onChange={props.onChange}>
+			<option value={true}>Yes</option>
+			<option value={false}>No</option>
+			<option value={props.value}>Dynamic</option>
+			<option {...props.option}>Spread</option>
+			<option value="other">Other</option>
+		</select>
+	</form>
+}

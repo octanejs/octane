@@ -118,7 +118,18 @@ describe('OctaneRspackPlugin', () => {
 			test: expect.any(RegExp),
 			dependency: { not: 'url' },
 			type: 'javascript/auto',
-			use: [{ loader: 'builtin:swc-loader', options: { detectSyntax: 'auto' } }],
+			use: [
+				{
+					loader: 'builtin:swc-loader',
+					options: {
+						detectSyntax: 'auto',
+						jsc: {
+							parser: { decorators: true },
+							transform: { decoratorVersion: '2023-11' },
+						},
+					},
+				},
+			],
 		});
 
 		const compilation = { fileDependencies: new Set(), missingDependencies: new Set() };

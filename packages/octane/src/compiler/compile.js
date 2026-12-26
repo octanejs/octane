@@ -1133,7 +1133,7 @@ function bakeStaticAttr(attrName, lv, tag, namespace = 'html') {
 		}
 		// Enumerated booleans stringify — "false" is a real state, absent means
 		// inherit (the same gate the runtimes apply to dynamic values).
-		if (isEnumeratedBooleanAttr(lower)) {
+		if (isEnumeratedBooleanAttr(lower) || (!isCustom && attrName === 'value')) {
 			return ` ${attrName}="${lv}"`;
 		}
 		if (isCustom) return lv ? ` ${attrName}` : '';
@@ -1214,6 +1214,7 @@ function needsDevStaticAttrValidation(attrName, lv, tag, namespace = 'html') {
 		return false;
 	return !(
 		attrName === 'autoFocus' ||
+		attrName === 'value' ||
 		isEnumeratedBooleanAttr(lower) ||
 		BOOLEAN_ATTR_PROPS.has(lower) ||
 		MUST_USE_PROPERTY_PROPS.has(lower) ||
@@ -1709,8 +1710,8 @@ function runtimeAliasForContext(ctx, name) {
 function requireRuntimeForContext(ctx, name) {
 	const alias = ctx._universalRuntimeUnit?.generatedRuntimeAliases?.[name];
 	if (alias !== undefined) return alias;
-	ctx.runtimeNeeded.add(name);
 	if (
+		name === 'withSlot' ||
 		name === 'isContext' ||
 		name === 'checkDynamicTag' ||
 		name === '__delegateEvents' ||
@@ -1732,14 +1733,22 @@ function requireRuntimeForContext(ctx, name) {
 		HOOK_MEMO_RUNTIME_HELPERS.has(name) ||
 		NATIVE_READ_RUNTIME_HELPERS.has(name)
 	) {
-		let local = ctx.privateRuntimeAliases?.get(name);
-		if (local === undefined) {
-			local = allocCompilerName(ctx, rtAlias(name));
-			(ctx.privateRuntimeAliases ??= new Map()).set(name, local);
-		}
-		return local;
+		return requirePrivateRuntime(ctx, name);
 	}
+	ctx.runtimeNeeded.add(name);
 	return rtAlias(name);
+}
+
+// Hook dispatch and ref bindings run in authored scopes. Use the same
+// collision-free local for the generated import and every call site.
+function requirePrivateRuntime(ctx, name) {
+	ctx.runtimeNeeded.add(name);
+	let local = ctx.privateRuntimeAliases?.get(name);
+	if (local === undefined) {
+		local = allocCompilerName(ctx, rtAlias(name));
+		(ctx.privateRuntimeAliases ??= new Map()).set(name, local);
+	}
+	return local;
 }
 
 // Mark a freshly-built (compiler-owned) node so esrap prints a leading
@@ -18206,18 +18215,14 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 			// The option's value feeds BOTH the attribute and the select-scope
 			// compare — a dynamic value binds to a temp for single evaluation.
 			if (val == null) {
-				optValue = inheritOriginLoc(b.literal('', '""'), attr);
-				bakeLit(' value', 'value', attr.name, null);
+				optValue = inheritOriginLoc(b.literal('true'), attr);
+				bakeLit(' value="true"', 'value', attr.name, null);
 				continue;
 			}
 			const oInner = val.type === 'JSXExpressionContainer' ? val.expression : val;
 			if (oInner.type === 'Literal' && !isAfterSpread) {
 				optValue = inheritOriginLoc(b.literal(String(oInner.value)), oInner);
-				if (typeof oInner.value === 'string')
-					bakeLit(` value="${escapeAttr(oInner.value)}"`, 'value', attr.name, oInner);
-				else if (typeof oInner.value === 'number')
-					bakeLit(` value="${oInner.value}"`, 'value', attr.name, oInner);
-				else if (oInner.value === true) bakeLit(' value', 'value', attr.name, oInner);
+				bakeLit(bakeStaticAttr('value', oInner.value, tag, selfNs), 'value', attr.name, oInner);
 				continue;
 			}
 			const tmp = bindAttributeEvaluation(tsrxExprNode(oInner, ctx, name, inlinedSubs));
@@ -32734,11 +32739,6 @@ function planJsx(
 		if (b.kind === 'hostCommit') {
 			if (ctx.nativeReads) b.readStyle = requireRuntimeForContext(ctx, 'readNativeDomStyle');
 			if (b.formSourceInstaller) ctx.runtimeNeeded.add(b.formSourceInstaller);
-			if (b.signalHostSources) ctx.runtimeNeeded.add('bindCompiledSignalHostPropSources');
-			else {
-				ctx.runtimeNeeded.add('setCompiledHostPropSources');
-				ctx.runtimeNeeded.add('queueOwnRefDetach');
-			}
 		}
 		// A commit-phase collector takes the element's props as one grouped call,
 		// so each source's name literal — not the shared helper — is what claims
@@ -32785,18 +32785,7 @@ function planJsx(
 				b.kind === 'nativeStyle' ? 'nativeStyleBinding' : 'nativeProjectionBinding',
 			);
 		}
-		if (b.kind === 'spread') {
-			ctx.runtimeNeeded.add('setSpread');
-			ctx.runtimeNeeded.add('queueOwnRefDetach'); // unmount-detach of a spread-supplied ref
-		}
-		if (b.kind === 'ref') {
-			ctx.runtimeNeeded.add('queueRefAttach'); // deferred mount attach (commit-phase timing)
-			ctx.runtimeNeeded.add('queueRefDetach'); // deferred unmount detach (same phasing)
-			if (!b.mountOnly) ctx.runtimeNeeded.add('replaceRef'); // changed-ref commit-phase update
-		}
 		if (b.kind === 'fragmentRef') {
-			ctx.runtimeNeeded.add('mountFragmentRef');
-			if (!b.mountOnly) ctx.runtimeNeeded.add('replaceRef'); // changed-ref commit-phase update
 			// Fragment refs need a SECOND template-walked node for the end
 			// marker; emitBindingMount expects a single elVar so we resolve
 			// the end-marker var here and stash it on the binding for the
@@ -32931,7 +32920,8 @@ function planJsx(
 					: b.id(f.local);
 		const rootArg = () => (single ? b.id('_root') : b.literal(null));
 		const commits = commit !== null && commit.size() > 0;
-		ctx.runtimeNeeded.add(
+		const factory = requirePrivateRuntime(
+			ctx,
 			bag.fields.length <= BAG_FACTORY_MAX ? `bag${bag.fields.length}` : 'bagOf',
 		);
 		const factoryLine = (commitName) => {
@@ -32944,7 +32934,7 @@ function planJsx(
 							'=',
 							b.id(bag.names.bag),
 							b.call(
-								`_$bag${bag.fields.length}`,
+								factory,
 								b.id('__s'),
 								rootArg(),
 								...(commits
@@ -32968,7 +32958,7 @@ function planJsx(
 						'=',
 						b.id(bag.names.bag),
 						b.call(
-							'_$bagOf',
+							factory,
 							b.id('__s'),
 							rootArg(),
 							b.object([
@@ -34501,6 +34491,7 @@ function makeBag(ctx) {
 		return r;
 	};
 	return {
+		runtime: (name) => requirePrivateRuntime(ctx, name),
 		/**
 		 * Mount-time reference for `key` — the pre-declared local, or a host-backed
 		 * field's const (read-only: host() returned false, so nothing assigns it).
@@ -34781,8 +34772,8 @@ function commitSourceRows(sources, valueOf) {
 
 // Preserve the authored rest site's identity through known-spread expansion.
 // Its authored spread ordinal is not the eventual host-source row index.
-function presentationHostSourcesCall(bind, ...args) {
-	const call = b.call('_$bindCompiledSignalHostPropSources', ...args);
+function presentationHostSourcesCall(bag, bind, ...args) {
+	const call = b.call(bag.runtime('bindCompiledSignalHostPropSources'), ...args);
 	const receipts = bind.sources.flatMap(({ binding }, source) =>
 		binding.bindingRest ? [{ ...binding.bindingRest, source }] : [],
 	);
@@ -35119,7 +35110,13 @@ function emitBindingMount(bind, elVar, bag) {
 			// `expr` is the spread's INNER argument; the `_$snapshotSpread(…)`
 			// wrapper is compiler scaffolding rebuilt here.
 			return st(
-				b.stmt(b.assignment('=', local(`_sp$${bind.id}`), b.call('_$snapshotSpread', bind.expr))),
+				b.stmt(
+					b.assignment(
+						'=',
+						local(`_sp$${bind.id}`),
+						b.call(bag.runtime('snapshotSpread'), bind.expr),
+					),
+				),
 			);
 		}
 		case 'hostCommit': {
@@ -35138,6 +35135,7 @@ function emitBindingMount(bind, elVar, bag) {
 								'=',
 								propsLocal,
 								presentationHostSourcesCall(
+									bag,
 									bind,
 									b.id('__s'),
 									undefinedNode(),
@@ -35157,7 +35155,7 @@ function emitBindingMount(bind, elVar, bag) {
 			const cleanup = b.arrow(
 				[],
 				b.call(
-					'_$queueOwnRefDetach',
+					bag.runtime('queueOwnRefDetach'),
 					bagFieldNode(bag, `_host$${bind.id}`),
 					bagFieldNode(bag, `_el$${bind.id}`),
 				),
@@ -35170,7 +35168,7 @@ function emitBindingMount(bind, elVar, bag) {
 							'=',
 							propsLocal,
 							b.call(
-								'_$setCompiledHostPropSources',
+								bag.runtime('setCompiledHostPropSources'),
 								el(),
 								sources,
 								undefinedNode(),
@@ -35350,7 +35348,7 @@ function emitBindingMount(bind, elVar, bag) {
 			const cleanup = b.arrow(
 				[],
 				b.call(
-					'_$queueOwnRefDetach',
+					bag.runtime('queueOwnRefDetach'),
 					bagFieldNode(bag, `_sp$${bind.id}`),
 					bagFieldNode(bag, `_el$${bind.id}`),
 				),
@@ -35358,7 +35356,9 @@ function emitBindingMount(bind, elVar, bag) {
 			return st(
 				b.block([
 					b.const('_v', bind.expr),
-					b.stmt(b.call('_$setSpread', el(), V(), undefinedNode(), b.id('__s'), ...flags)),
+					b.stmt(
+						b.call(bag.runtime('setSpread'), el(), V(), undefinedNode(), b.id('__s'), ...flags),
+					),
 					...hostMount,
 					b.stmt(b.assignment('=', spLocal, V())),
 					cleanupsPush(bag, cleanup),
@@ -35426,7 +35426,7 @@ function emitBindingMount(bind, elVar, bag) {
 				b.block([
 					b.stmt(
 						b.call(
-							'_$queueRefAttach',
+							bag.runtime('queueRefAttach'),
 							b.id('__s'),
 							b.assignment('=', local(`_ref$${bind.id}`), bind.expr),
 							initializeHost ? b.assignment('=', local(hostKey), el()) : local(hostKey),
@@ -35437,7 +35437,7 @@ function emitBindingMount(bind, elVar, bag) {
 						b.arrow(
 							[],
 							b.call(
-								'_$queueRefDetach',
+								bag.runtime('queueRefDetach'),
 								bagFieldNode(bag, `_ref$${bind.id}`),
 								bagFieldNode(bag, `_el$${bind.id}`),
 							),
@@ -35458,7 +35458,13 @@ function emitBindingMount(bind, elVar, bag) {
 					b.assignment(
 						'=',
 						local(`_fi$${bind.id}`),
-						b.call('_$mountFragmentRef', b.id('__s'), el(), hostVarNode(bind.endElVar), bind.expr),
+						b.call(
+							bag.runtime('mountFragmentRef'),
+							b.id('__s'),
+							el(),
+							hostVarNode(bind.endElVar),
+							bind.expr,
+						),
 					),
 				),
 			);
@@ -35665,8 +35671,9 @@ function commitResumedDeclaration(ctx) {
 // it again. `reset` when holes record after it: a bag its commit function
 // already wrote (back under 256) stages afresh; a queued one keeps its cells.
 function commitDoneStatement(ctx, origin, reset = false) {
-	ctx.runtimeNeeded.add('bagDone');
-	const done = b.stmt(b.call('_$bagDone', b.id('__s'), b.id(ctx.bagNames.bag)));
+	const done = b.stmt(
+		b.call(requirePrivateRuntime(ctx, 'bagDone'), b.id('__s'), b.id(ctx.bagNames.bag)),
+	);
 	return inheritOriginLoc(
 		b.if(
 			b.binary(
@@ -35742,7 +35749,7 @@ function emitCommitBindingUpdate(bind, bag, commit, F, org, inline) {
 			b.assignment(
 				'=',
 				b.id(bag.names.next),
-				b.call(`_$${helper}`, first, b.id(bag.names.next), b.literal(i), value, ...rest),
+				b.call(bag.runtime(helper), first, b.id(bag.names.next), b.literal(i), value, ...rest),
 			),
 		);
 	const record = (helper, i, value, ...rest) =>
@@ -35867,7 +35874,7 @@ function emitCommitBindingUpdate(bind, bag, commit, F, org, inline) {
 					F('_host'),
 					bind.signalSite !== null
 						? b.call(
-								'_$commitCompiledHostSources',
+								bag.runtime('commitCompiledHostSources'),
 								scope,
 								F('_host'),
 								F('_el'),
@@ -35877,7 +35884,7 @@ function emitCommitBindingUpdate(bind, bag, commit, F, org, inline) {
 								...readStyle(),
 							)
 						: b.call(
-								'_$commitPlainHostSources',
+								bag.runtime('commitPlainHostSources'),
 								scope,
 								F('_host'),
 								F('_el'),
@@ -36243,7 +36250,9 @@ function emitBindingUpdate(bind, bag, inlineBindingGuards = false, commit = null
 		}
 		case 'hostSpread': {
 			// Same wrapper re-derivation as the mount.
-			return st(b.stmt(b.assignment('=', F('_sp'), b.call('_$snapshotSpread', bind.expr))));
+			return st(
+				b.stmt(b.assignment('=', F('_sp'), b.call(bag.runtime('snapshotSpread'), bind.expr))),
+			);
 		}
 		case 'hostCommit': {
 			const sources = commitSourceRows(bind.sources, (binding, spread) =>
@@ -36256,6 +36265,7 @@ function emitBindingUpdate(bind, bag, inlineBindingGuards = false, commit = null
 							'=',
 							F('_host'),
 							presentationHostSourcesCall(
+								bag,
 								bind,
 								b.id('__s'),
 								F('_host'),
@@ -36275,7 +36285,7 @@ function emitBindingUpdate(bind, bag, inlineBindingGuards = false, commit = null
 						'=',
 						F('_host'),
 						b.call(
-							'_$setCompiledHostPropSources',
+							bag.runtime('setCompiledHostPropSources'),
 							F('_el'),
 							sources,
 							F('_host'),
@@ -36534,7 +36544,9 @@ function emitBindingUpdate(bind, bag, inlineBindingGuards = false, commit = null
 					b.if(
 						b.binary('!==', F('_sp'), V()),
 						b.block([
-							b.stmt(b.call('_$setSpread', F('_el'), V(), F('_sp'), b.id('__s'), ...flags)),
+							b.stmt(
+								b.call(bag.runtime('setSpread'), F('_el'), V(), F('_sp'), b.id('__s'), ...flags),
+							),
 							b.stmt(b.assignment('=', F('_sp'), V())),
 						]),
 						null,
@@ -36598,7 +36610,13 @@ function emitBindingUpdate(bind, bag, inlineBindingGuards = false, commit = null
 							b.assignment(
 								'=',
 								F('_ref'),
-								b.call('_$replaceRef', b.id('__s'), F('_ref'), b.id(bag.names.update), F('_el')),
+								b.call(
+									bag.runtime('replaceRef'),
+									b.id('__s'),
+									F('_ref'),
+									b.id(bag.names.update),
+									F('_el'),
+								),
 							),
 						),
 						null,
@@ -36625,7 +36643,7 @@ function emitBindingUpdate(bind, bag, inlineBindingGuards = false, commit = null
 							b.assignment(
 								'=',
 								cur(),
-								b.call('_$replaceRef', b.id('__s'), cur(), b.id(bag.names.update), fi()),
+								b.call(bag.runtime('replaceRef'), b.id('__s'), cur(), b.id(bag.names.update), fi()),
 							),
 						),
 						null,
@@ -37424,7 +37442,6 @@ function emitElementHtml(
 		// routes each key (class / style / on… / attr / ref) and diffs against
 		// the prior spread object to clear removed keys.
 		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') {
-			ctx.runtimeNeeded.add('snapshotSpread');
 			const binding = {
 				id: bindings.length,
 				kind: 'hostSpread',
