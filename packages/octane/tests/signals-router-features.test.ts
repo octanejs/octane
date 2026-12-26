@@ -9,8 +9,10 @@ import {
 	createRouter,
 	fileRoute,
 	notFound,
+	parseSearch,
 	redirect,
 	route,
+	stringifySearch,
 	type Route,
 	type Router,
 	type RouterOptions,
@@ -164,6 +166,34 @@ describe('octane/router features', () => {
 		await settle();
 		return { a, history, router: router! };
 	}
+
+	it('reads JSON search values and preserves the same text when sent as strings', () => {
+		const text = {
+			query: 'new shoes',
+			empty: '',
+			number: ' \t\r\n-1.5e2 ',
+			page: '2',
+			yes: 'true',
+			no: 'false',
+			none: 'null',
+			quoted: '"red"',
+			list: '["red"]',
+			filter: '{"size":3}',
+			malformed: '[red]',
+		};
+		expect(parseSearch(new URLSearchParams(text).toString())).toEqual({
+			...text,
+			number: -150,
+			page: 2,
+			yes: true,
+			no: false,
+			none: null,
+			quoted: 'red',
+			list: ['red'],
+			filter: { size: 3 },
+		});
+		expect(parseSearch(stringifySearch(text))).toEqual(text);
+	});
 
 	it('validates search params, shares them structurally and keys loaders by the keys they read', async () => {
 		const { a, router } = await mount('/list?page=2');
