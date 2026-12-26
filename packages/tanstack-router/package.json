@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/tanstack-router",
-  "version": "0.3.31",
+  "version": "0.3.32",
   "license": "MIT",
   "type": "module",
   "engines": {

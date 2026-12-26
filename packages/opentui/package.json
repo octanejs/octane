@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/opentui",
-  "version": "0.0.52",
+  "version": "0.0.53",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -52,7 +52,7 @@
   },
   "peerDependencies": {
     "@opentui/core": ">=0.5.8 <0.6.0",
-    "octane": "workspace:^0.45.0"
+    "octane": "workspace:^0.46.0"
   },
   "devDependencies": {
     "@opentui/core": "catalog:default",
