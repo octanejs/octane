@@ -3900,7 +3900,6 @@ export function createStore(
 		staleSeedTags = undefined;
 		forms.clear();
 		for (const entry of entries.values()) {
-			entry.reader?.wake();
 			entry.reader = null;
 			stopStartup(entry);
 			if (process.env.NODE_ENV !== 'production' && entry.abort)

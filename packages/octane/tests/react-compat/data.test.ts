@@ -152,6 +152,26 @@ describe('octane/data/octane', () => {
 
 		expect(text(container, '[data-octane-error]')).toBe('offline');
 	});
+
+	it.each(['dispose', 'retire'] as const)(
+		'stays pending when its store ends during the first load (%s)',
+		async (end) => {
+			const store = createDataStore({
+				transport: (_, signal) =>
+					new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+			});
+			let mounted!: ReturnType<typeof mount>;
+			await run(() => {
+				mounted = mount(DataPage, { store, island: false });
+				dispose.push(() => mounted.unmount());
+			});
+			await settle();
+
+			await run(() => store[end]());
+			await settle();
+			expect(text(mounted.container, 'p')).toBe('Octane loading');
+		},
+	);
 });
 
 describe('octane/data/octane writes in a transition', () => {
