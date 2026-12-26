@@ -2071,6 +2071,7 @@ export function createStore(
 		frame?: FrameOrderCheck,
 		before?: EntitySelection[],
 		receivedAt?: number,
+		write?: Operation,
 	): boolean {
 		if (entry.localOrder?.seq !== baseSeq) entry.localOrder = undefined;
 		const refresh = entry.refresh;
@@ -2128,6 +2129,7 @@ export function createStore(
 			const change = held?.change ?? removed.get(key);
 			const laterCopy =
 				(held && refreshing && held.seq > startedSeq) ||
+				(held && write && predatesValue(write, held.localOrder, held.origin)) ||
 				// A late seed cannot replace a known row or fill a join that found it missing.
 				(seed &&
 					(held ? order === hasBase || streamedValue(held.value) : missingJoin(key, order))) ||
@@ -2254,7 +2256,10 @@ export function createStore(
 						retry = true;
 					continue;
 				}
-				if (record.change && predates(record.change, recordKey(of, id))) {
+				if (
+					(write && predatesValue(write, record.localOrder, record.origin)) ||
+					(record.change && predates(record.change, recordKey(of, id)))
+				) {
 					kept = true;
 					continue;
 				}
@@ -3601,6 +3606,10 @@ export function createStore(
 								undefined,
 								older,
 								newer,
+								undefined,
+								undefined,
+								undefined,
+								operation,
 							);
 							// Order shared copies by confirmation, not the end of local validation.
 							entry.requestedAt = confirmedAt;

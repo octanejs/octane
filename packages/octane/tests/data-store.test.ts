@@ -391,6 +391,38 @@ describe('octane/data store', () => {
 		},
 	);
 
+	it.each(['changed', 'added'])(
+		'keeps a row %s since a bundled page was read, even after forgetting its newer list',
+		async (change) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			const page = store.read({ ...todoPages, fresh: Infinity }, undefined);
+			const stop = page.subscribe(() => {});
+			try {
+				await store.prefetch(todoPages, undefined);
+				const row = server.rows[0]!;
+				if (change === 'added') server.rows.pop();
+				held.hold();
+				const edit = store.write(setAllDone, { done: false });
+				await held.answered;
+				if (change === 'added') server.rows.push(row);
+				row.done = true;
+				await store.prefetch(todos, undefined);
+				await store.forget(todos, undefined);
+				expect(page.getSnapshot().value).toEqual(server.rows);
+				held.release();
+				await edit;
+				await settled();
+				expect(page.getSnapshot().value).toEqual(server.rows);
+			} finally {
+				held.release();
+				stop();
+				await store.dispose();
+			}
+		},
+	);
+
 	it('removes only the rejected edit and keeps newer server data', async () => {
 		const server = createServer();
 		const store = createDataStore({ transport: server.transport });
