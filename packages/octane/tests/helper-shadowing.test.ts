@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { compile } from 'octane/compiler';
+import { renderToString } from 'octane/server';
 import ts from 'typescript';
 import { mount } from './_helpers';
 import { loadCompiledFixtureSource } from './_server-fixture';
@@ -21,6 +22,31 @@ import {
 // user's state setter).
 
 describe('helper shadowing — user bindings named after runtime helpers', () => {
+	it('renders a hook method on the server without calling similarly named props', () => {
+		const { Card } = loadCompiledFixtureSource(
+			`
+'use strong'
+export function Card({ hooks, _$withSlot, _$withSlot$1 }) @{
+	const label = hooks.useLabel();
+	<output>{label as string}</output>
+}
+`,
+			{
+				id: 'hook-method-shadowing.tsrx',
+				mode: 'server',
+				compileOptions: { hmr: false, dev: process.env.OCTANE_TEST_COMPILE_MODE !== 'prod' },
+			},
+		);
+		const redirect = vi.fn(() => 'wrong');
+		const { html } = renderToString(Card, {
+			hooks: { useLabel: () => 'ready' },
+			_$withSlot: redirect,
+			_$withSlot$1: redirect,
+		});
+		expect(html).toContain('<output>ready</output>');
+		expect(redirect).not.toHaveBeenCalled();
+	});
+
 	it('keeps host refs out of authored event closures', () => {
 		const { Card } = loadCompiledFixtureSource(
 			`

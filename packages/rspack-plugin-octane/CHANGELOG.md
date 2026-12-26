@@ -1,5 +1,50 @@
 # @octanejs/rspack-plugin
 
+## 0.7.0
+
+### Minor Changes
+
+- e940942: Add `compiler.strongImports`, which checks imported functions that a Strong
+  component or hook calls during render. A call that reaches a clock, randomness,
+  or a browser global in application source is reported at the call, with the line
+  it reaches. Packages stay trusted. It is off by default and does not change compiled
+  output.
+- b145de1: `compiler.strongImports` now follows imports that an alias resolves to application
+  source, such as `@/format`. Vite, Rspack, and Rsbuild builds use the bundler's own
+  resolver, and `octane analyze` reads `paths` from `tsconfig.json`.
+
+### Patch Changes
+
+- 892e42a: `compiler.strongImports` now checks imported functions passed as callbacks that run
+  during render, such as `items.map(format)`, `useMemo` factories, and state updaters.
+  It also checks what an imported custom hook returns: a setter, state getter, Effect
+  Event, or updating function keeps the rules it has when the hook is in the same module.
+- 892e42a: `compiler.strongImports` now follows functions passed to imported helpers and hooks, and
+  reports a problem in the function itself when they run it during render or in an effect.
+  It also reports state and props an imported helper mutates, and a listener, timer, or
+  observer that an effect acquires through an imported helper and never releases.
+- Updated dependencies [7e8111c]
+- Updated dependencies [2a07c1f]
+- Updated dependencies [aa8f075]
+- Updated dependencies [e8ee682]
+- Updated dependencies [e940942]
+- Updated dependencies [b145de1]
+- Updated dependencies [892e42a]
+- Updated dependencies [892e42a]
+  - octane@0.45.0
+
+## 0.6.6
+
+### Patch Changes
+
+- Updated dependencies [ad55d8e]
+- Updated dependencies [48f531c]
+- Updated dependencies [48f531c]
+- Updated dependencies [acde69c]
+- Updated dependencies [371792a]
+- Updated dependencies [f8a9caa]
+  - octane@0.44.0
+
 ## 0.6.5
 
 ### Patch Changes

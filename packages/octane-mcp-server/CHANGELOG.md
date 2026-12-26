@@ -1,5 +1,13 @@
 # @octanejs/mcp-server
 
+## 0.6.3
+
+### Patch Changes
+
+- Updated dependencies [e940942]
+- Updated dependencies [b145de1]
+  - @octanejs/cli@0.5.0
+
 ## 0.6.2
 
 ### Patch Changes

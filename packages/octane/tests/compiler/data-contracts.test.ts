@@ -479,7 +479,7 @@ store.read(extra);
 });
 
 describe('the browser copy of a contract module', () => {
-	const served = `import { entity, feed, read, view, write } from 'octane/data';
+	const served = `import { accountGrant, entity, feed, read, view, write } from 'octane/data';
 import { z } from 'zod';
 import { db, sql } from './db.server.ts';
 import { audit } from './audit.ts';
@@ -490,7 +490,7 @@ export const Book = entity('book', z.object({ id: z.string(), title: z.string() 
 const books = db.table('book');
 const byTitle = books.index('title');
 export const book = read({ name: 'books.one', input: z.string(), output: Book.one }, (id, call: DataCall) =>
-	byTitle.get(sql(id), call.signal),
+	byTitle.get(sql(id), call.signal, call[accountGrant]?.account),
 );
 export const shelf = view(
 	{ name: 'books.shelf', of: Book, order: shelfOrder, where: (db) => db.title !== '' },
@@ -507,8 +507,9 @@ export const changes = feed(
 `;
 
 	it('drops each function, and what only the functions used, from a client build', () => {
+		expect(analyzeDataContracts(served, '/app/books.data.ts').diagnostics).toEqual([]);
 		const client = stripDataImplementations(served, '/app/books.data.ts')!.code;
-		expect(client).not.toMatch(/db\.server|audit|sql|db\.table|books\.page|byTitle/);
+		expect(client).not.toMatch(/accountGrant|db\.server|audit|sql|db\.table|books\.page|byTitle/);
 		// The contracts stay whole, with what their options use; a `where` parameter named
 		// like the server import is its own binding.
 		expect(client).toContain("import { shelfOrder } from './order.ts'");

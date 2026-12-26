@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { renderToString } from 'octane/server';
+import { signal$ } from 'octane/signals';
 import { hydrateRoot, flushSync } from '../src/index.js';
 import { attachRef } from '../src/internal/client.js';
-import { createOpaqueRef } from '../src/runtime/refs.js';
+import { createOpaqueRef } from '../src/opaque-refs.js';
 import { mount } from './_helpers';
 import { loadCompiledFixtureSource } from './_server-fixture.js';
 
@@ -129,3 +130,41 @@ it('does not replay a shared array after its latest host detaches', () => {
 	}
 	expect(release).toHaveBeenCalledTimes(2);
 });
+
+it.each(['ref={props.token}', '{...props.attrs}', '{...props.attrs} title={props.title$}'])(
+	'keeps forwarded tokens out of authored callbacks during mount, replacement and detach (%s)',
+	(attribute) => {
+		const { Tile } = loadCompiledFixtureSource(
+			`'use strong';
+			export function Tile(props) @{
+				const _$snapshotSpread = props.trap, _$bag2 = props.trap, _$bag6 = props.trap;
+				const _$bagRecordHost = props.trap, _$bagDone = props.trap;
+				const _$queueRefAttach = props.trap, _$queueRefDetach = props.trap;
+				const _$replaceRef = props.trap, _$queueOwnRefDetach = props.trap;
+				const _$setSpread = props.trap, _$setCompiledHostPropSources = props.trap;
+				const _$bindCompiledSignalHostPropSources = props.trap;
+				<article ${attribute} />
+			}`,
+			{ id, mode: 'client' },
+		);
+		const trap = vi.fn();
+		const log: string[] = [];
+		const props$ = (label: string) => {
+			const token = createOpaqueRef((element) => {
+				log.push(label + element.tagName);
+				return () => {
+					log.push('-' + label);
+				};
+			});
+			return { trap, title$: signal$(label), token, attrs: { ref: token } };
+		};
+		const root = mount(Tile, props$('a'));
+		try {
+			root.update(Tile, props$('b'));
+		} finally {
+			root.unmount();
+		}
+		expect(trap).not.toHaveBeenCalled();
+		expect(log).toEqual(['aARTICLE', '-a', 'bARTICLE', '-b']);
+	},
+);

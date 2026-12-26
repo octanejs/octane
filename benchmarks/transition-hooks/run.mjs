@@ -711,7 +711,9 @@ try {
 const WORK_MODEL = {
 	cycle_map_gets: [10, 0],
 	updater_map_gets: [10, 0],
-	held_map_gets: [28, 1],
+	// A held boundary's ping retries its transition hold so independent
+	// transitions sharing the boundary can reveal separately: one hold lookup.
+	held_map_gets: [29, 1],
 	dispatch_map_gets: [4, 0],
 	bail_map_gets: [1, 0],
 	click_map_gets: [53, 0],
