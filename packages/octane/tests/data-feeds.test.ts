@@ -116,6 +116,74 @@ afterEach(() => {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('feeds', () => {
+	it.each(['remove', 'put', 'feed remove', 'two edits', 'included'] as const)(
+		'rechecks a list when a feed list received before a newer edit finishes validating (%s)',
+		async (edit) => {
+			const row = { id: 'a', title: 'Old', done: false };
+			const other = { ...row, id: 'b' };
+			const renamed = { ...row, title: 'New' };
+			const included = edit === 'included';
+			const latest = edit === 'put' ? [renamed] : included ? [renamed, other] : [];
+			const validating = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const applied = Promise.withResolvers<void>();
+			const list = { ...todos, fresh: Infinity };
+			const lists = feed({
+				name: 'lists',
+				covers: [],
+				event: {
+					'~standard': {
+						...todos.output['~standard'],
+						async validate(value) {
+							validating.resolve();
+							await release.promise;
+							return todos.output['~standard'].validate(value);
+						},
+					},
+				},
+				changes(value) {
+					applied.resolve();
+					return { read: list, value };
+				},
+			});
+			const removals = feed({
+				name: 'removals',
+				covers: [],
+				event: schema<string>((value) => typeof value === 'string'),
+				changes: (id) => ({ remove: Todo, id }),
+			});
+			const pushes = new Map<string, (value: unknown) => void>();
+			const store = createDataStore({
+				transport: async () => ({ ok: true, value: latest }),
+				listen: pubSubListener((name, push) => {
+					pushes.set(name, push);
+					return () => {};
+				}),
+			});
+			await store.publish(list, undefined, edit === 'two edits' ? [row, other] : [row]);
+			const handle = store.read(list);
+			stops.push(listen(store, lists).subscribe(() => {}));
+			stops.push(listen(store, removals).subscribe(() => {}));
+			pushes.get('lists')!(included ? latest : [row]);
+			await validating.promise;
+			if (edit === 'feed remove') pushes.get('removals')!('a');
+			else if (edit === 'put' || included) receive(store, [{ put: Todo, value: renamed }]);
+			else {
+				receive(store, [{ remove: Todo, id: 'a' }]);
+				// The late list lacks this row, but it still has the one removed before it.
+				if (edit === 'two edits') receive(store, [{ remove: Todo, id: 'b' }]);
+			}
+			await vi.waitFor(() => expect(handle.getSnapshot().value?.[0]?.title).toBe(latest[0]?.title));
+			release.resolve();
+			await applied.promise;
+			await settle();
+			expect(handle.getSnapshot()).toMatchObject({ value: latest, stale: !included });
+			await handle.refresh();
+			expect(handle.getSnapshot()).toMatchObject({ value: latest, stale: false });
+			await store.dispose();
+		},
+	);
+
 	const lists = [
 		{ name: todos.name, read: (store: DataStore) => store.read(todos) },
 		{ name: todoPages.name, read: (store: DataStore) => store.read(todoPages) },

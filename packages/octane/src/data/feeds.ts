@@ -554,8 +554,13 @@ function applyChanges(
 		}
 	}
 	const through = frame ? frame.through : Infinity;
-	function fallbackFrame() {
-		return { receivedAt, through: frame?.through ?? null, ordinal: frame?.ordinal, editOrdinal: 0 };
+	function fallbackFrame(at = receivedAt) {
+		return {
+			receivedAt: at,
+			through: frame?.through ?? null,
+			ordinal: frame?.ordinal,
+			editOrdinal: 0,
+		};
 	}
 
 	function pulledDuring(order: Entry['refresh'] | undefined): boolean {
@@ -587,6 +592,20 @@ function applyChanges(
 		if (frame?.ordinal !== undefined && saved.ordinal !== undefined)
 			return frame.ordinal < saved.ordinal;
 		return receivedAt < saved.receivedAt;
+	}
+
+	/** Whether a whole value received before the last edit already shows it, and no other edit is newer. */
+	function includesEdit(entry: Entry, value: unknown): boolean {
+		const edit = entry.lastEdit!;
+		if (earlier(edit.previous)) return false;
+		let found = false;
+		for (const { entity, source } of selections(entry.read, value))
+			for (const row of Array.isArray(source) ? source : [source]) {
+				if (recordKey(entity, entity.id(row)) !== edit.key) continue;
+				if (!sameWireValue(row, edit.value)) return false;
+				found = true;
+			}
+		return found || edit.value === null;
 	}
 
 	function overtaken(entry: Entry, order = entry.refresh, key?: string): boolean {
@@ -638,6 +657,10 @@ function applyChanges(
 				// frame pulled during the request may have arrived before it.
 				const uncertain = pulled && !older && pending;
 				if (pulledDuring((pending?.confirmed ?? entry.refresh)?.failedRecheck)) continue;
+				if (earlier(entry.lastEdit) && !includesEdit(entry, change.value)) {
+					if (!older) reload.add(entry);
+					continue;
+				}
 				if (order && !older && pulledDuring(entry.refresh)) {
 					// Even a frame confirmed by the reply can supersede an earlier
 					// push that is still validating.
@@ -824,9 +847,18 @@ function applyChanges(
 			if (process.env.NODE_ENV !== 'production') link(store, pending.fallback, reload);
 			return;
 		}
+		const last = entry.lastEdit;
+		const key = recordKey(entity, id);
+		if (!earlier(last))
+			entry.lastEdit = {
+				...fallbackFrame(receivedAt === Infinity ? sequence() : receivedAt),
+				key,
+				value,
+				previous: last?.key === key ? last.previous : last && { ...last, previous: undefined },
+			};
 		rebase(entry, edited, true, reload);
 		// A partial edit replaces only this projection, even if it reuses the original object.
-		entry.retained?.delete(recordKey(entity, id));
+		entry.retained?.delete(key);
 		changed.push(entry);
 	}
 }
