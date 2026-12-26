@@ -23,6 +23,17 @@ describe('Strong mode configuration', () => {
 			}),
 		).toThrow('[octane] compiler.strong must be a boolean when provided.');
 	});
+
+	it('keeps compiler.strongImports opt-in and validates it', () => {
+		expect(resolveOctaneConfig({}).compiler.strongImports).toBe(false);
+		const config = resolveOctaneConfig({ compiler: { strongImports: true } });
+		expect(config.compiler.strongImports).toBe(true);
+		expect(resolveOctaneConfig(config).compiler.strongImports).toBe(true);
+		expect(() =>
+			// @ts-expect-error JavaScript configuration still receives runtime validation.
+			resolveOctaneConfig({ compiler: { strongImports: 'yes' } }),
+		).toThrow('[octane] compiler.strongImports must be a boolean when provided.');
+	});
 });
 
 describe('proxy trust configuration', () => {

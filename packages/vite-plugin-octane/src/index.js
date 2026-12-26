@@ -1503,6 +1503,7 @@ export function octane(inlineOptions = {}) {
 	 *   profile?: boolean | 'auto',
 	 *   strong?: boolean,
 	 *   strongDependencies?: import('octane/compiler/vite').OctaneVitePluginOptions['strongDependencies'],
+	 *   strongImports?: boolean,
 	 *   textTypes?: import('octane/compiler/vite').OctaneVitePluginOptions['textTypes'],
 	 *   knownAttributeSpreads?: import('octane/compiler/vite').OctaneVitePluginOptions['knownAttributeSpreads'],
 	 *   domBindingFixedProps?: import('octane/compiler/vite').OctaneVitePluginOptions['domBindingFixedProps'],
@@ -1564,12 +1565,14 @@ export function octane(inlineOptions = {}) {
 		compilerPlugin.config = function compilerConfigWithAppOptions(userConfig, env) {
 			const projectRoot = userConfig.root ? path.resolve(userConfig.root) : process.cwd();
 			// Inline `renderers` and `strong` override app config independently.
-			// `strongDependencies` comes only from octane.config.ts, so it is always read.
+			// `strongDependencies` and `strongImports` come only from octane.config.ts,
+			// so they are always read.
 			const configPath = getOctaneConfigPath(projectRoot);
 			if (!octaneConfigExists(projectRoot)) {
 				if (inlineOptions.renderers === undefined) delete compilerOptions.renderers;
 				if (inlineOptions.strong === undefined) delete compilerOptions.strong;
 				delete compilerOptions.strongDependencies;
+				delete compilerOptions.strongImports;
 				compilerConfigWatchFiles.clear();
 				// A new app config can introduce Strong mode or renderer rules.
 				compilerConfigWatchFiles.add(path.resolve(configPath));
@@ -1585,6 +1588,7 @@ export function octane(inlineOptions = {}) {
 					compilerOptions.strong = config.config.compiler.strong;
 				}
 				compilerOptions.strongDependencies = config.config.compiler.strongDependencies;
+				compilerOptions.strongImports = config.config.compiler.strongImports;
 				compilerConfigWatchFiles.clear();
 				for (const file of [...config.dependencies, ...config.missingDependencies]) {
 					compilerConfigWatchFiles.add(path.resolve(file));

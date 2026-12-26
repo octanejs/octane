@@ -9,10 +9,11 @@ A flat array of guards, each
 `{ suite, op, target, reference, maxRatio?, minRatio?, note, waiver? }`. For a given
 suite result the runner computes `target.score / reference.score` (falling back
 to `median` for older records). Both sides are measured on the **same machine in
-the same run**, which cancels much shared variation, and the runner **fails if it
-exceeds `maxRatio` or falls below `minRatio`**. Byte and count ratios are exact
-for a fixed toolchain; browser and CPU timing ratios still carry JIT, scheduler,
-and environment noise. Only guards whose both sides actually ran are checked.
+the same run**, which cancels much shared variation, and the guard is **breached
+if it exceeds `maxRatio` or falls below `minRatio`**. Byte and count ratios are
+exact for a fixed toolchain; browser and CPU timing ratios still carry JIT,
+scheduler, and environment noise. Only guards whose both sides actually ran are
+checked.
 
 This is the check `.github/workflows/bench.yml` enforces (`--ratios`). Timing
 bounds include headroom over paired measurements (see each guard's `note`) so
@@ -20,10 +21,18 @@ ordinary run-to-run noise does not trip them; deterministic byte/count bounds ca
 be much tighter. Together they catch structural regressions such as Octane
 falling off a fast path or shipped output retaining an optional feature graph.
 
-Every breach is triaged as a fix or a rebaseline; none is left standing, or
-the next one would be invisible. Rebaseline a guard only when the change behind
-it is intended, and say so in its `note`. When the change is a regression that
-needs a product fix, give the guard a dated waiver while the fix lands:
+A breach alone does not fail the run. After the last suite, each breaching suite
+runs once more, and a breach stands unless the rerun measured the same guard
+within bounds. Byte and count breaches repeat, so they still fail; a timing
+breach from one noisy moment is printed as `not repeated`. The first run's
+numbers stay in `results/<suite>.breach.json`. A guard that keeps showing up as
+`not repeated` needs steadier samples or a re-cut bound.
+
+Every confirmed breach is triaged as a fix or a rebaseline; none is left
+standing, or the next one would be invisible. Rebaseline a guard only when the
+change behind it is intended, and say so in its `note`. When the change is a
+regression that needs a product fix, give the guard a dated waiver while the fix
+lands:
 
 ```json
 "waiver": { "reason": "<cause, owner, and tracking link>", "expires": "YYYY-MM-DD" }

@@ -951,6 +951,7 @@ export function planBindingProgram(fn, render, context) {
 						? 'url'
 						: name.startsWith('aria-') ||
 							  name.startsWith('data-') ||
+							  name === 'value' ||
 							  isEnumeratedBooleanAttr(name.toLowerCase())
 							? 'aria'
 							: BOOLEAN_ATTR_PROPS.has(name.toLowerCase())

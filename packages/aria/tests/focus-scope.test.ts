@@ -6,6 +6,7 @@ import {
 	FocusRingButton,
 	FocusRingProbe,
 	ManagedScope,
+	NestedRestoreScope,
 	RestoreScope,
 	TabbableChildProbe,
 	WalkerScope,
@@ -108,6 +109,26 @@ describe('@octanejs/aria — FocusScope restoreFocus + autoFocus', () => {
 		expect(document.activeElement).toBe(trigger);
 		r.unmount();
 	});
+
+	it.each(['empty', 'disabled', 'all disabled'] as const)(
+		'skips scopes without a focus target when the opener disappears (%s)',
+		async (closed) => {
+			const r = mount(NestedRestoreScope, {});
+			(r.find('#trigger') as HTMLElement).focus();
+			r.update(NestedRestoreScope, { open: true });
+			await act(() => {});
+			(r.find('#save') as HTMLElement).focus();
+
+			r.update(NestedRestoreScope, { closed });
+			await act(() => {});
+			await nextFrame();
+			await nextFrame();
+			expect(document.activeElement).toBe(
+				closed === 'all disabled' ? document.body : r.find('#outer'),
+			);
+			r.unmount();
+		},
+	);
 
 	it('autoFocus skips non-focusable content and lands on the first focusable element', async () => {
 		const r = mount(AutoFocusScope);

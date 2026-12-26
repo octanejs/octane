@@ -6,6 +6,8 @@ export default defineConfig({
 		strong: true,
 		// Every Octane package the site renders must compile under Strong mode.
 		strongDependencies: { require: true, allow: [] },
+		// Imported helpers may not read a clock, randomness, or a browser global in render.
+		strongImports: true,
 		renderers: threeRenderers,
 	},
 });
