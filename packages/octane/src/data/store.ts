@@ -764,6 +764,10 @@ interface FeedReceipt {
 	through: number | null;
 	ordinal: number | undefined;
 	editOrdinal: number;
+	/** The read's base sequence once this frame supplies its value. */
+	baseSeq: number | undefined;
+	/** Receipt of the last edit to that value, which a frame received earlier must not undo. */
+	editedAt: number;
 }
 
 interface RefreshOrder {
@@ -2835,6 +2839,8 @@ export function createStore(
 							fallback.newer,
 							fallback.receivedAt,
 						);
+						const frame = pending.order.fallbackFrame;
+						if (frame) frame.baseSeq = entry.baseSeq;
 						entry.stale = true;
 						entry.error = error;
 						if (process.env.NODE_ENV !== 'production') {

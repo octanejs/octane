@@ -555,8 +555,15 @@ function applyChanges(
 		}
 	}
 	const through = frame ? frame.through : Infinity;
-	function fallbackFrame() {
-		return { receivedAt, through: frame?.through ?? null, ordinal: frame?.ordinal, editOrdinal: 0 };
+	function fallbackFrame(baseSeq?: number) {
+		return {
+			receivedAt,
+			through: frame?.through ?? null,
+			ordinal: frame?.ordinal,
+			editOrdinal: 0,
+			baseSeq,
+			editedAt: 0,
+		};
 	}
 
 	function pulledDuring(order: Entry['refresh'] | undefined): boolean {
@@ -669,12 +676,17 @@ function applyChanges(
 						(uncertain || (entry.baseSeq !== entry.attempt && !overtaken(entry, pending.confirmed)))
 					) {
 						const { value } = change;
+						const { baseSeq } = entry;
 						if (uncertain && changes.length > 1) (deferred ??= new Set()).add(entry);
+						// Both frames can arrive before the first one's rows are applied.
+						const saved = entry.failedRefresh?.fallbackFrame;
+						const follows = saved?.baseSeq === baseSeq && saved.editedAt <= receivedAt;
+						const at = follows ? Math.max(receivedAt, baseSeq) : receivedAt;
 						pending.fallback = {
 							value,
 							selected: selections(entry.read, value),
 							receivedAt,
-							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
+							seq: uncertain ? entry.attempt : Math.min(at, entry.attempt - 1),
 							newer: frameOrder(receivedAt, frame),
 						};
 						pending.order.fallbackFrame = fallbackFrame();
@@ -705,7 +717,7 @@ function applyChanges(
 				// A pushed frame can replace the request directly or finish
 				// validating after it. Keep its receipt in both cases.
 				const saved = entry.failedRefresh ?? pending?.order ?? entry.refresh;
-				if (saved && receivedAt !== Infinity) saved.fallbackFrame = fallbackFrame();
+				if (saved && receivedAt !== Infinity) saved.fallbackFrame = fallbackFrame(entry.baseSeq);
 				if (fallback) {
 					entry.error = error;
 					entry.stale = true;
@@ -821,8 +833,11 @@ function applyChanges(
 		if (replace.size === 0) return;
 		const edited = rewrite(base, replace);
 		const receipt = (pending?.order ?? entry.failedRefresh)?.fallbackFrame;
-		if (receipt && frame?.ordinal !== undefined && receivedAt !== receipt.receivedAt)
-			receipt.editOrdinal = Math.max(receipt.editOrdinal, frame.ordinal);
+		if (receipt) {
+			receipt.editedAt = Math.max(receipt.editedAt, Math.min(receivedAt, sequence()));
+			if (frame?.ordinal !== undefined && receivedAt !== receipt.receivedAt)
+				receipt.editOrdinal = Math.max(receipt.editOrdinal, frame.ordinal);
+		}
 		if (pending) {
 			pending.fallback = {
 				value: edited,

@@ -218,6 +218,163 @@ describe('feeds', () => {
 		]);
 	});
 
+	it.each(['none', 'remove', 'put', 'view'] as const)(
+		'keeps the latest rows after two failed refreshes with queued lists (%s)',
+		async (between) => {
+			const delayed = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			const connected = Promise.withResolvers<(value: number) => void>();
+			const started = Promise.withResolvers<void>();
+			const offline = { ok: false, code: 'offline' } as const;
+			const finish = Promise.withResolvers<typeof offline>();
+			const validating = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const applied = Promise.withResolvers<void>();
+			const number = schema<number>(Number.isInteger);
+			const updates = feed({
+				name: 'updates',
+				covers: [],
+				event: {
+					'~standard': {
+						...number['~standard'],
+						async validate(value) {
+							if (value === 1) {
+								delayed.resolve();
+								await resume.promise;
+							} else if (value === 2) {
+								validating.resolve();
+								await release.promise;
+							}
+							return number['~standard'].validate(value);
+						},
+					},
+				},
+				changes(value) {
+					if (value === 2) applied.resolve();
+					return { read: todos, value: [{ id: 'a', title: String(value), done: false }] };
+				},
+			});
+			let requests = 0;
+			const store = createDataStore({
+				listen: pubSubListener((_, push) => {
+					connected.resolve(push);
+					return () => {};
+				}),
+				async transport(request) {
+					if (request.name === todoPages.name) return { ok: true, value: first, start: 0 };
+					if (++requests === 1) return offline;
+					started.resolve();
+					return finish.promise;
+				},
+			});
+			const first = [{ id: 'a', title: '0', done: false }];
+			if (between === 'view') await store.prefetch(todoPages, undefined);
+			await store.publish(todos, undefined, first);
+			const handle = store.read(todos);
+			const pages = store.read(todoPages);
+			const stop = listen(store, updates).subscribe(() => {});
+			try {
+				const push = await connected.promise;
+				push(1);
+				push(2);
+				await delayed.promise;
+				await handle.refresh();
+				resume.resolve();
+				await validating.promise;
+				if (between === 'remove') receive(store, [{ remove: Todo, id: 'a' }]);
+				if (between === 'put')
+					receive(store, [{ put: Todo, value: { id: 'a', title: '3', done: false } }]);
+				const retry = handle.refresh();
+				await started.promise;
+				release.resolve();
+				await applied.promise;
+				finish.resolve(offline);
+				await retry;
+				const titles = handle.getSnapshot().value?.map((row) => row.title);
+				expect(titles).toEqual({ none: ['2'], view: ['2'], remove: [], put: ['3'] }[between]);
+				if (between === 'view')
+					expect(pages.getSnapshot().value?.map((row) => row.title)).toEqual(['2']);
+			} finally {
+				stop();
+				await store.dispose();
+			}
+		},
+	);
+
+	it('keeps the second queued update as stale when the refresh and retry fail', async () => {
+		const number = schema<number>(Number.isInteger);
+		const count = read({ name: 'count', output: number, fresh: Infinity });
+		const delayed = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const connected = Promise.withResolvers<(value: number) => void>();
+		const started = Promise.withResolvers<void>();
+		const offline = { ok: false, code: 'offline' } as const;
+		const finish = Promise.withResolvers<typeof offline>();
+		const validating = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const applied = Promise.withResolvers<void>();
+		const updates = feed({
+			name: 'updates',
+			covers: [],
+			event: {
+				'~standard': {
+					...number['~standard'],
+					async validate(value) {
+						if (value === 1) {
+							delayed.resolve();
+							await resume.promise;
+						} else if (value === 2) {
+							validating.resolve();
+							await release.promise;
+						}
+						return number['~standard'].validate(value);
+					},
+				},
+			},
+			changes(value) {
+				if (value === 2) applied.resolve();
+				return { read: count, value };
+			},
+		});
+		let requests = 0;
+		const store = createDataStore({
+			listen: pubSubListener((_, push) => {
+				connected.resolve(push);
+				return () => {};
+			}),
+			async transport() {
+				if (++requests === 1) return offline;
+				started.resolve();
+				return finish.promise;
+			},
+		});
+		const handle = store.read(count);
+		const stop = listen(store, updates).subscribe(() => {});
+		try {
+			const push = await connected.promise;
+			push(1);
+			push(2);
+			await delayed.promise;
+			await handle.refresh();
+			resume.resolve();
+			await validating.promise;
+			const retry = handle.refresh();
+			await started.promise;
+			release.resolve();
+			await applied.promise;
+			finish.resolve(offline);
+			await retry;
+			expect(handle.getSnapshot()).toMatchObject({
+				value: 2,
+				stale: true,
+				error: { code: 'offline' },
+			});
+		} finally {
+			stop();
+			await store.dispose();
+		}
+	});
+
 	it.each(lists)(
 		'keeps a rename from the feed when an earlier write returns $name',
 		async ({ read }) => {
