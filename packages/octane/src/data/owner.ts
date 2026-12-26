@@ -240,6 +240,8 @@ type ReplicaMessage =
 			readonly reload: string | null;
 			/** A joined read must check any entity names discovered by its reply. */
 			readonly joined?: boolean;
+			/** Owner order of a write's dispatch, as announced to peers. */
+			readonly after?: number;
 			/**
 			 * When a read's request started, or the owner heard a write's reply: later than every
 			 * request started before it. An owner from an older build leaves it out.
@@ -300,6 +302,7 @@ type ReplicaMessage =
 			readonly name: string;
 			readonly raw: unknown;
 			readonly after?: number;
+			readonly sentAt?: number;
 	  }
 	/** How a write another replica sent ended: its reply, or uncertain. */
 	| {
@@ -1693,8 +1696,8 @@ export function createDataOwner(options: {
 					id,
 					error: new Error('octane/data: write superseded by receipt lookup or settlement'),
 				});
-			// A restarted owner may receive a write before any read. Date it after the old reads.
-			const after = lastStart || tick();
+			// Order bundled reads by dispatch even when two writes settle in reverse order.
+			const after = tick();
 			const write: ToReplica = {
 				t: 'write',
 				writer: message.writer,
@@ -1702,6 +1705,7 @@ export function createDataOwner(options: {
 				name: payload.name,
 				raw: payload.input,
 				after,
+				sentAt: frameTime(),
 			};
 			if (process.env.NODE_ENV !== 'production') {
 				accepted(owner, from, message);
@@ -1731,7 +1735,15 @@ export function createDataOwner(options: {
 					if (serving !== grant) return;
 					if (reply.ok) reading.clear();
 					const checked = validated.has(reply);
-					const answer: ToReplica = { t: 'reply', id, reply, at, reload: null, validated: checked };
+					const answer: ToReplica = {
+						t: 'reply',
+						id,
+						reply,
+						at,
+						after,
+						reload: null,
+						validated: checked,
+					};
 					if (process.env.NODE_ENV !== 'production') tagRequest(owner, answer, payload);
 					post(from, answer);
 					if (serving === grant) {
@@ -3519,7 +3531,7 @@ export function createReplica(
 		madeSeq: number,
 		source: OwnerPort,
 	) {
-		const { op, name, raw, after } = message;
+		const { op, name, raw, after, sentAt } = message;
 		const write = byName.get(name);
 		// Even if we already settled it, an old request can arrive after
 		// replacement. Older owners echo only the operation ID.
@@ -3543,6 +3555,7 @@ export function createReplica(
 		const status = source === port ? 'pending' : 'uncertain';
 		const operation = inner.operationFor(op, write, input, raw, status, madeSeq);
 		if (after !== undefined) operation.after = after;
+		operation.sentAt = sentAt;
 		if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, status, operation);
 		inner.follow(operation);
 	}
@@ -3982,6 +3995,10 @@ export function createReplica(
 					if (message.t === 'reply') {
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
 						if (message.joined) invalidatedReads.set(message.reply, message.at!);
+						if (message.after !== undefined && pending?.request.kind === 'write') {
+							const operation = inner.operation(pending.request.operationId!);
+							if (operation) operation.after = message.after;
+						}
 						if (message.validated) trust(message.reply);
 						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
 						// A reader that paused while its reply was in transit still takes peer updates.
