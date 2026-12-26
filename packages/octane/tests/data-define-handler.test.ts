@@ -106,6 +106,59 @@ async function script(server: DataServer) {
 }
 
 describe('octane/data defineHandler', () => {
+	it.each(['pending', 'finished'])(
+		'clears onabort only for finished calls with a %s nested read',
+		async (state) => {
+			const pending = Promise.withResolvers<void>();
+			const started = Promise.withResolvers<void>();
+			const stopped: string[] = [];
+			let child: Request | undefined;
+			let nested: Promise<Todos.TodoItem[]> | undefined;
+			const server = createDataHandler({}, (handle) => [
+				handle(Todos.todos, async (_, { signal }) => {
+					signal.onabort = () => stopped.push('reading');
+					started.resolve();
+					await pending.promise;
+					return [];
+				}),
+				handle(Todos.setDone, async ({ id }, call) => {
+					const { signal } = call;
+					signal.onabort = () => stopped.push(id);
+					if (id === 'refused') throw new DataError('forbidden');
+					if (id === 'waiting') {
+						nested = call.read(Todos.todos, undefined);
+						await started.promise;
+					} else child = new Request('https://app.test/child', { signal });
+				}),
+			]);
+			const request = new AbortController();
+			const transport = server.transport(
+				new Request('https://app.test/data', { signal: request.signal }),
+			);
+			const send = (id: string) =>
+				transport(
+					{ kind: 'write', name: Todos.setDone.name, input: { id, done: true }, operationId: id },
+					new AbortController().signal,
+					undefined,
+					{ account: 'ada', generation: 1 },
+				);
+			expect((await send('waiting')).ok).toBe(true);
+			expect((await send('done')).ok).toBe(true);
+			expect(await send('refused')).toMatchObject({ ok: false, code: 'forbidden' });
+			if (state === 'finished') {
+				pending.resolve();
+				await nested;
+			}
+			expect(stopped).toEqual([]);
+			expect(child?.signal.aborted).toBe(false);
+			request.abort();
+			expect(stopped).toEqual(state === 'pending' ? ['reading'] : []);
+			expect(child?.signal.aborted).toBe(true);
+			pending.resolve();
+			expect(await nested).toEqual([]);
+		},
+	);
+
 	it('serves reads, views, writes and feeds exactly as the same handlers passed to handle', async () => {
 		const one = implementations();
 		const byHandle = createDataHandler({ context }, (handle) => [

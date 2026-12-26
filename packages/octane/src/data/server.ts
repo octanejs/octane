@@ -372,12 +372,29 @@ export function createDataHandler<C extends object = {}>(
 		request: Request,
 		server?: ServerCallContext,
 		grant?: AccountGrant,
-		signal = server?.signal,
+		operation?: AbortSignal,
 	): Promise<DataReply> {
+		const scoped = operation && AbortSignal.any([request.signal, operation]);
+		const signal = scoped ?? server?.signal;
+		let finish: (() => void) | undefined;
 		try {
 			const operationId = payload.kind === 'write' ? String(payload.operationId ?? '') : '';
 			const context = await contextFor(request, server);
 			const call = callFor(context, request, operationId, signal, grant);
+			if (scoped) {
+				// Nested reads share this call's onabort slot and can outlive its reply.
+				let pending = 1;
+				finish = () => {
+					// Leave native listeners that propagate cancellation to Requests attached.
+					if (--pending === 0 && scoped.onabort) scoped.onabort = null;
+				};
+				const read = call.read;
+				call.read = (contract, input) => {
+					const result = read(contract, input);
+					pending++;
+					return result.finally(finish);
+				};
+			}
 			if (payload.kind === 'position') {
 				return { ok: true, value: await position(payload.name, payload.input, call) };
 			}
@@ -395,6 +412,8 @@ export function createDataHandler<C extends object = {}>(
 		} catch (error) {
 			if (!(error instanceof DataError)) throw error;
 			return { ok: false, code: error.code, data: error.data, issues: error.issues };
+		} finally {
+			finish?.();
 		}
 	}
 
@@ -556,9 +575,7 @@ export function createDataHandler<C extends object = {}>(
 		transport:
 			(request: Request): Transport =>
 			(payload, signal, _, grant) =>
-				grant
-					? answer(payload, request, undefined, grant, AbortSignal.any([request.signal, signal]))
-					: answer(payload, request),
+				answer(payload, request, undefined, grant, grant && signal),
 		forms,
 		// As over HTTP: a server call carries only plain data.
 		serve: async (request: string, call: ServerCallContext) => {
