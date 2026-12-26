@@ -2487,6 +2487,7 @@ export function createStore(
 		refresh = false,
 		after?: number,
 		previous?: ReturnType<typeof pendingRefresh>,
+		keepAfterFailure = true,
 	): Promise<void> {
 		if (entry.inflight && !refresh && !restoringCache(entry)) {
 			const joined = entry.inflight;
@@ -2699,6 +2700,9 @@ export function createStore(
 						return void invalidateEntry(entry);
 					}
 				} else {
+					// A delayed write can order the replacement request but not a
+					// peer value sent before the refresh. Only success dates the result.
+					if (!keepAfterFailure) entry.reloadAfter = undefined;
 					entry.failedRefresh = pending.order;
 					entry.refresh = pending.confirmed;
 					if (pending.order.recheck) pending.confirmed!.failedRecheck = pending.order;
@@ -2814,16 +2818,22 @@ export function createStore(
 		entry: Entry,
 		after?: number,
 		trigger?: object,
-		through = 0,
+		through?: number,
 		refresh = false,
 	): Promise<void> | undefined {
 		if (process.env.NODE_ENV !== 'production') trace.invalidated(store, entry, refresh, trigger);
 		const previous = pendingRefresh(entry);
 		if (previous) refresh = true;
 		if (refresh) {
-			// A feed's shared reload is a valid replacement only if the owner already
-			// had this refresh when the event arrived.
-			if (!previous || !entry.abort || entry.read.entities || previous.order.id > through)
+			// Feeds report which refreshes preceded the event. For a write, port
+			// order ensures a dispatched refresh displaces older reads for this key
+			// before the replacement reaches the owner. An unsent one cannot.
+			if (
+				!previous ||
+				!entry.abort ||
+				entry.read.entities ||
+				(through === undefined ? previous.order.id === Infinity : previous.order.id > through)
+			)
 				after = undefined;
 		} else if (after !== undefined) {
 			const pending = entry.reloadAfter;
@@ -2868,8 +2878,7 @@ export function createStore(
 		if (!needsStorage(entry) && typeof entry.storage !== 'object') persisted?.mark(entry.key);
 		let next: Promise<void> | undefined;
 		if (refresh) {
-			// The prior transport might never acknowledge the abort.
-			next = load(entry, true, after, previous);
+			next = load(entry, true, after, previous, through !== undefined);
 		} else if (hasDemand(entry)) {
 			void load(entry, false, after);
 		} else {
@@ -2886,6 +2895,7 @@ export function createStore(
 			trace.cancel(store, entry, abort.signal);
 			if (next && entry.inflight !== joined) next = activeLoad(entry, next);
 		}
+		// The prior transport might never acknowledge the abort.
 		if (next) previous?.replace(next);
 		abort?.abort();
 		return next;
@@ -3064,7 +3074,7 @@ export function createStore(
 						if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', current);
 						return activeLoad(current, joined);
 					}
-					return invalidateEntry(current, undefined, undefined, 0, true)!;
+					return invalidateEntry(current, undefined, undefined, undefined, true)!;
 				},
 			},
 			tags: tagsFor(read.tags, input),
