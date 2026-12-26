@@ -614,6 +614,19 @@ function applyChanges(
 			entry.subscribers.size > entry.paused || !!pendingRefresh(entry) || receivedAt < order.finish
 		);
 	}
+	/** Have a publication check for this change once it validates. A load has an abort signal. */
+	function recheck(entry: Entry, name: string): void {
+		const work = entry.inflight;
+		if (!work || entry.abort || work === entry.storage || receivedAt < entry.attempt) return;
+		// A clock tie cannot prove that the publication includes the change.
+		const order = pendingRefresh(entry)?.order;
+		const tied =
+			frame?.at !== undefined && order?.id === Infinity && frame.at === order.publishedAt;
+		if (!tied && overtaken(entry)) return;
+		let missed = publicationChanges.get(work);
+		if (!missed) publicationChanges.set(work, (missed = new Set()));
+		missed.add(name);
+	}
 	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
 	let arrival: ((entry: Entry) => boolean) | undefined;
 	for (const change of changes) {
@@ -723,22 +736,12 @@ function applyChanges(
 				!pending?.fallback?.selected.some((item) => item.entity.name === entity.name)
 			) {
 				// A publication may select a type its cached value did not.
-				const work = entry.inflight;
-				if (
-					work &&
-					!entry.abort &&
-					work !== entry.storage &&
-					receivedAt >= entry.attempt &&
-					!overtaken(entry)
-				) {
-					let missed = publicationChanges.get(work);
-					if (!missed) publicationChanges.set(work, (missed = new Set()));
-					missed.add(entity.name);
-				}
+				recheck(entry, entity.name);
 				continue;
 			}
 			const older = overtaken(entry);
 			if (!older) reload.add(entry);
+			else recheck(entry, entity.name);
 			// Later edits belong to the saved value if the refresh fails.
 			if (
 				pending &&

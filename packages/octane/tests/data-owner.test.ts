@@ -1710,6 +1710,70 @@ describe('octane/data owner and replicas', () => {
 		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.title).toBe('Later'));
 	});
 
+	it.each(['removed', 'renamed', 'first selected'] as const)(
+		'rechecks a publication when a feed changes its row in the same clock tick (%s)',
+		async (change) => {
+			const row = { id: 'a', title: 'Tides', done: false };
+			const old = { ...row, title: 'Old' };
+			const latest = change === 'renamed' ? [{ ...row, title: 'Renamed' }] : [];
+			const validating = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const send = Promise.withResolvers<void>();
+			const applied = Promise.withResolvers<void>();
+			const list = read({
+				name: 'todos.tied',
+				fresh: 60_000,
+				output: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						async validate(value: unknown) {
+							const rows = value as TodoItem[];
+							if (rows[0]?.title === 'Old') {
+								validating.resolve();
+								await release.promise;
+							}
+							return { value: rows };
+						},
+					},
+				},
+				entities: (rows) => (rows.length ? Todo.from(rows) : []),
+			});
+			const changes = feed({
+				name: 'todos.tiedChanges',
+				event: schema<string>((value) => typeof value === 'string'),
+				covers: ['todo'],
+				changes(id) {
+					applied.resolve();
+					return latest.length ? { put: Todo, value: latest[0]! } : { remove: Todo, id };
+				},
+			});
+			const [store] = tabs(
+				async () => ({ ok: true, value: latest }),
+				1,
+				async function* (_, signal) {
+					yield {};
+					await send.promise;
+					yield { event: 'a' };
+					if (!signal.aborted) await new Promise((done) => signal.addEventListener('abort', done));
+				},
+			);
+			closers.push(listen(store!, changes).subscribe(() => {}));
+			await store!.publish(list, undefined, change === 'first selected' ? [] : [row]);
+			const handle = store!.read(list);
+			const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+			closers.push(() => now.mockRestore());
+			const refresh = handle.refresh();
+			const publication = store!.publish(list, undefined, [old]);
+			await validating.promise;
+			send.resolve();
+			await applied.promise;
+			release.resolve();
+			await Promise.all([refresh, publication]);
+			expect(handle.getSnapshot()).toMatchObject({ value: latest, stale: false });
+		},
+	);
+
 	it('takes a newer frame while a publication replacing a refresh validates', async () => {
 		const publishing = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
