@@ -3468,20 +3468,20 @@ describe('octane/data owner and replicas', () => {
 
 		/** A server whose reads answer, with what they found, only once released by name. */
 		function heldServer(lost = false) {
-			let done = false;
+			let writes = 0;
 			const held: Array<readonly [name: string, answer: () => void]> = [];
 			const transport: Transport = async ({ kind, name, input }) => {
 				if (kind === 'write') {
-					done = true;
+					writes++;
 					if (lost) throw new Error('connection reset');
 					return { ok: true, value: input };
 				}
 				const value =
 					name === count.name
-						? Number(done)
+						? writes
 						: name === notes.name
 							? [{ id: 'n' }]
-							: [{ id: 'a', title: 'Tides', done }];
+							: [{ id: 'a', title: 'Tides', done: writes > 0 }];
 				await new Promise<void>((answer) => held.push([name, answer]));
 				return { ok: true, value };
 			};
@@ -3529,6 +3529,31 @@ describe('octane/data owner and replicas', () => {
 			closers.push(handle.subscribe(() => {}, { fetch: false }));
 			return handle;
 		};
+
+		it.each([1, 2])(
+			'shares one replacement per write during the first load in two tabs (%i writes)',
+			async (writes) => {
+				const server = heldServer();
+				const owner = createDataOwner({ transport: server.transport });
+				const writer = busyTab(owner).store;
+				const peer = busyTab(owner).store;
+				const handles = [writer.read(count), peer.read(count)];
+				for (const handle of handles) closers.push(handle.subscribe(() => {}));
+				// The peer's first load reaches the owner before this request on the same port.
+				const barrier = peer.prefetch(notes, undefined);
+				await server.answer(notes);
+				await barrier;
+				for (let i = 1; i <= writes; i++) {
+					await writer.write(finish, { id: 'a', done: true });
+					await vi.waitFor(() => expect(server.held).toHaveLength(i + 1));
+				}
+				for (let i = 0; i <= writes; i++) await server.answer(count);
+				await vi.waitFor(() =>
+					expect(handles.map((h) => h.getSnapshot().value)).toEqual([writes, writes]),
+				);
+				expect(server.held).toHaveLength(0);
+			},
+		);
 
 		it('keeps a completed refresh when a peer write was announced mid-request', async () => {
 			const server = createServer();
@@ -4662,6 +4687,85 @@ describe('octane/data owner and replicas', () => {
 		);
 
 		it.each([
+			['before', 41, 42],
+			['after', 43, 43],
+		] as const)(
+			'keeps the newer of a bundled write reply and a seed rendered %s confirmation, even if validation finishes later',
+			async (when, renderedValue, expected) => {
+				const validating = Promise.withResolvers<void>();
+				const release = Promise.withResolvers<void>();
+				const output: StandardSchema<unknown, number> = {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						validate(value) {
+							if (typeof value !== 'number') return { issues: [{ message: 'Expected a number' }] };
+							if (value !== 42) return { value };
+							validating.resolve();
+							return release.promise.then(() => ({ value }));
+						},
+					},
+				};
+				const item = read({ name: 'item', tags: ['item'], output, fresh: 60_000 });
+				const marker = read({ name: 'marker', output });
+				const update = write({ name: 'update', input: output, output, invalidates: ['item'] });
+				let loads = 0;
+				const owner = createDataOwner({
+					transport: async (request) => {
+						if (request.kind === 'write')
+							return {
+								ok: true,
+								value: 1,
+								refreshed: request.refresh?.map((r) => ({ ...r, value: 42 })) ?? [],
+							};
+						if (request.name === item.name) loads++;
+						return { ok: true, value: 0 };
+					},
+				});
+				function tab(seed?: string) {
+					const { port1, port2 } = new MessageChannel();
+					owner.connect(port1);
+					const store = createReplica(port2, { contracts: [item, marker, update], seed });
+					closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+					return store;
+				}
+				const rendered = createDataStore({
+					transport: async () => ({ ok: true, value: renderedValue }),
+				});
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					const editor = tab();
+					const shown = editor.read(item);
+					closers.push(shown.subscribe(() => {}));
+					await editor.prefetch(item, undefined);
+					expect(shown.getSnapshot().value).toBe(0);
+					if (when === 'before') await rendered.prefetch(item, undefined);
+					vi.setSystemTime(Date.now() + 10);
+					await editor.write(update, 1);
+					await validating.promise;
+					vi.setSystemTime(Date.now() + 10);
+					if (when === 'after') await rendered.prefetch(item, undefined);
+					vi.setSystemTime(Date.now() + 10);
+					release.resolve();
+					await editor.read(marker).refresh();
+					expect(shown.getSnapshot().value).toBe(42);
+					vi.setSystemTime(Date.now() + 10);
+					const seeded = tab(rendered.dehydrate());
+					expect(seeded.read(item).getSnapshot().value).toBe(renderedValue);
+					for (const store of [seeded, editor, seeded, editor, seeded])
+						await store.read(marker).refresh();
+					for (const store of [editor, seeded])
+						expect(store.read(item).getSnapshot()).toMatchObject({ value: expected, stale: false });
+					expect(loads).toBe(1);
+				} finally {
+					release.resolve();
+					vi.useRealTimers();
+					await rendered.dispose();
+				}
+			},
+		);
+
+		it.each([
 			['stands at another position', { cursor: 'after-render' }],
 			['has no position yet', {}],
 		] as const)(
@@ -4785,6 +4889,74 @@ describe('octane/data owner and replicas', () => {
 				vi.useRealTimers();
 			}
 		});
+
+		it.each([
+			['put', 0],
+			['put', 1],
+			['remove', 0],
+			['remove', 1],
+		] as const)(
+			'keeps a local feed %s when the peer request began %i ms earlier',
+			async (change, gap) => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				const barrier = read({ name: 'barrier', output: schema<number>((value) => value === 0) });
+				const declared = [todoPages, barrier];
+				const old = { id: 'a', title: 'Tides', done: false };
+				const edited = { ...old, title: 'Reef' };
+				const fresh = { ...old, title: 'Atoll' };
+				const started = Promise.withResolvers<void>();
+				const reply = Promise.withResolvers<DataReply>();
+				let calls = 0;
+				const owner = createDataOwner({
+					contracts: declared,
+					async transport({ name }) {
+						if (name === barrier.name) return { ok: true, value: 0 };
+						if (++calls === 1) return { ok: true, value: [old] };
+						if (calls === 2) {
+							started.resolve();
+							return reply.promise;
+						}
+						return { ok: true, value: [fresh] };
+					},
+				});
+				const peers = Array.from({ length: 2 }, () => {
+					const { port1, port2 } = new MessageChannel();
+					owner.connect(port1);
+					const store = createReplica(port2, { contracts: declared });
+					closers.push(() => {
+						void store.dispose();
+						port1.close();
+						port2.close();
+					});
+					return store;
+				});
+				const [editor, reader] = peers;
+				try {
+					await editor!.prefetch(todoPages, { offset: 0 });
+					const shown = editor!.read(todoPages, { offset: 0 });
+					const reading = reader!.read(todoPages, { offset: 0 }).refresh();
+					await started.promise;
+					vi.setSystemTime(Date.now() + gap);
+					if (change === 'put') receive(editor!, [{ put: Todo, value: edited }]);
+					else receive(editor!, [{ remove: Todo, id: old.id }]);
+					const expected = change === 'put' ? [edited] : [];
+					expect(shown.getSnapshot().value).toEqual(expected);
+					reply.resolve({ ok: true, value: [old] });
+					await reading;
+					// The barrier arrives after the peer value on the same message port.
+					await editor!.read(barrier).refresh();
+					expect(shown.getSnapshot().value).toEqual(expected);
+					// A read in a later millisecond still replaces the locally edited copy.
+					vi.setSystemTime(Date.now() + 1);
+					await reader!.read(todoPages, { offset: 0 }).refresh();
+					await editor!.read(barrier).refresh();
+					expect(shown.getSnapshot().value).toEqual([fresh]);
+				} finally {
+					reply.resolve({ ok: true, value: [old] });
+					vi.useRealTimers();
+				}
+			},
+		);
 
 		it('takes a value another tab reads after its own refresh lands, in the same millisecond', async () => {
 			vi.useFakeTimers({ toFake: ['Date'] });

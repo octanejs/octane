@@ -535,6 +535,8 @@ export interface Entry {
 	preview: { readonly value: unknown } | null;
 	/** The load a `prefetch` waits on, which a read that cancels then leaves running. */
 	wanted: Promise<void> | null;
+	/** A suspended first reader waits for a usable snapshot, not a particular attempt. */
+	reader: { promise: Promise<void>; wake: () => void } | null;
 	snapshot: ReadSnapshot<any> | null;
 	/** A view entry's span; null for a read and for a view with no value. */
 	span: Span | null;
@@ -1753,6 +1755,13 @@ export function createStore(
 		for (const entry of changed) {
 			const previous = entry.snapshot;
 			const next = buildSnapshot(entry);
+			if (entry.reader) {
+				if (next.status !== 'pending') {
+					entry.reader.wake();
+					entry.reader = null;
+				} else if (!entry.inflight && !entry.startup?.pending)
+					queueMicrotask(() => supplyReader(entry));
+			}
 			if (
 				previous !== null &&
 				previous.status === next.status &&
@@ -1771,6 +1780,24 @@ export function createStore(
 		if (process.env.NODE_ENV !== 'production' && notify.length && !retired && !fenced)
 			trace.committed(store, notify);
 		for (const entry of notify) for (const reader of [...entry.subscribers]) reader();
+	}
+
+	/**
+	 * Load for a suspended first reader whose load ended without a value, such as after its key
+	 * was forgotten. Waking it with a pending snapshot would render no value. A cache miss also
+	 * commits between flights, but has started its load by the time this runs.
+	 */
+	function supplyReader(entry: Entry): void {
+		if (
+			!entry.reader ||
+			entry.inflight ||
+			entry.startup?.pending ||
+			entries.get(entry.key) !== entry ||
+			entry.snapshot?.status !== 'pending'
+		)
+			return;
+		if (fenced) void fenced.lifted.then(() => supplyReader(entry));
+		else entry.wanted = load(entry);
 	}
 
 	function touch(entry: Entry): void {
@@ -2803,10 +2830,15 @@ export function createStore(
 			const fetching = hasDemand(entry);
 			// Entity edits can leave the original request date intact. A local change
 			// has no owner date, so a fetching reader needs its own request.
-			const join =
-				entry.hasBase &&
-				entry.requestedAt !== undefined &&
-				(pending !== undefined || (!entry.inflight && !entry.stale));
+			// A first load has no value to date. It can share unless a local
+			// change reached the read or its tags before the entry was opened.
+			const join = entry.hasBase
+				? entry.requestedAt !== undefined &&
+					(pending !== undefined || (!entry.inflight && !entry.stale))
+				: entry.abort &&
+					(pending !== undefined || !entry.stale) &&
+					!entry.peerSince &&
+					!invalidatedReads.has(entry.abort.signal);
 			if (entry.read.entities || (fetching && !join)) {
 				after = Infinity;
 			} else {
@@ -3008,6 +3040,8 @@ export function createStore(
 							trace.activity(store, 'unsubscribe', created);
 						if (retired) return;
 						if ((created.abort || created.startup?.pending) && unwanted(created)) {
+							// A restored value still owes the live read this cancels.
+							if (created.startup && created.hasBase && created.baseSeq === 0) created.stale = true;
 							supersede(created, true);
 							restoreCached(created);
 							touch(created);
@@ -3056,6 +3090,7 @@ export function createStore(
 			expireTimer: undefined,
 			preview: null,
 			wanted: null,
+			reader: null,
 			snapshot: null,
 			span: null,
 			storage: 'unchecked',
@@ -3161,6 +3196,7 @@ export function createStore(
 		}
 		const refreshed = new Set<Entry>();
 		const pending: Promise<() => Entry | undefined>[] = [];
+		const confirmedAt = reply && requestTimes.get(reply);
 		for (const item of reply?.refreshed ?? []) {
 			const entry = wireEntry(entryKey(item.name, item.input));
 			if (!entry) continue;
@@ -3222,6 +3258,8 @@ export function createStore(
 								older,
 								newer,
 							);
+							// Order shared copies by confirmation, not the end of local validation.
+							entry.requestedAt = confirmedAt;
 							if (process.env.NODE_ENV !== 'production') trace.apply(store, entry, 'write', reload);
 							save(entry);
 							// A write whose own tags reach the read may have changed those records too.
@@ -3248,7 +3286,7 @@ export function createStore(
 		const own = tagsFor(write.invalidates, operation.input);
 		const tags = writeTags(write, own);
 		// Saved values no entry holds now are marked too, for the session that restores them.
-		persisted?.invalidated(tags, reply && requestTimes.get(reply));
+		persisted?.invalidated(tags, confirmedAt);
 		applied?.(tags, reply);
 		for (const entry of entries.values()) {
 			// A first load of a read that selects entities has no value yet to say which ones,
@@ -3257,7 +3295,7 @@ export function createStore(
 			if (refreshed.has(entry)) continue;
 			if (unknown || affects(entry, viewTags(entry, own, tags, local))) reload.add(entry);
 		}
-		reloadAll(reload, reply && requestTimes.get(reply));
+		reloadAll(reload, confirmedAt);
 		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);
 		collect();
 		if (durable.has(operation.write)) persisted!.unjournal(operation.id);
@@ -3916,6 +3954,7 @@ export function createStore(
 		staleSeedTags = undefined;
 		forms.clear();
 		for (const entry of entries.values()) {
+			entry.reader = null;
 			stopStartup(entry);
 			if (process.env.NODE_ENV !== 'production' && entry.abort)
 				trace.cancel(store, entry, entry.abort.signal);
@@ -4256,8 +4295,9 @@ export function createStore(
 			} else {
 				const previous = pendingRefresh(entry);
 				const abort = detach(entry);
-				// As old as another tab's request, which only the clock orders here.
-				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
+				// The owner orders requests by fractions of a millisecond. A local edit has
+				// only the wall clock, so a peer request within that millisecond may predate it.
+				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt < at + 1;
 				adopt(
 					entry,
 					value,
@@ -4343,8 +4383,16 @@ export function createStore(
 				return joined;
 			}
 			const live = prefetch(entry.read, entry.input);
-			const startup = entries.get(entry.key)?.startup;
-			return startup?.pending ? startup.promise : live;
+			const active = entries.get(entry.key);
+			if (!active) return live;
+			if (active.startup?.pending) return active.startup.promise;
+			if (!active.inflight || active.snapshot?.status !== 'pending') return live;
+			if (!active.reader) {
+				let wake!: () => void;
+				const promise = new Promise<void>((resolve) => (wake = resolve));
+				active.reader = { promise, wake };
+			}
+			return active.reader.promise;
 		},
 		fence(on) {
 			if (on === !!fenced) return;

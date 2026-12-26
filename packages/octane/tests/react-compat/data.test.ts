@@ -12,6 +12,7 @@ import {
 	createDataOwner,
 	createDataStore,
 	createReplica,
+	memoryStorage,
 	type FeedFrame,
 	type Transport,
 } from '../../src/data/index.js';
@@ -109,12 +110,68 @@ describe('octane/data/octane', () => {
 		expect(text(container, 'li span')).toBe('Tides');
 	});
 
+	it('stays pending after a persistent cache miss until the load replies', async () => {
+		const server = createServer();
+		const reply = Promise.withResolvers<void>();
+		const requested = vi.fn();
+		const store = createDataStore({
+			transport: async (request, signal) => {
+				requested();
+				await reply.promise;
+				return server.transport(request, signal);
+			},
+			persist: {
+				storage: memoryStorage(),
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+			},
+		});
+		let mounted!: ReturnType<typeof mount>;
+		await run(() => {
+			mounted = mount(DataPage, { store, island: false });
+			dispose.push(() => mounted.unmount());
+		});
+		// The load starts only after the cache answers.
+		await vi.waitFor(async () => {
+			await settle();
+			expect(requested).toHaveBeenCalled();
+		});
+		await settle();
+		expect(text(mounted.container, 'p')).toBe('Octane loading');
+
+		await run(() => reply.resolve());
+		await vi.waitFor(async () => {
+			await settle();
+			expect(text(mounted.container, 'li span')).toBe('Tides');
+		});
+	});
+
 	it('shows a failed first load in @catch', async () => {
 		const page = setup(false, () => Promise.reject(new Error('offline')));
 		const container = await page.mount();
 
 		expect(text(container, '[data-octane-error]')).toBe('offline');
 	});
+
+	it.each(['dispose', 'retire'] as const)(
+		'stays pending when its store ends during the first load (%s)',
+		async (end) => {
+			const store = createDataStore({
+				transport: (_, signal) =>
+					new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+			});
+			let mounted!: ReturnType<typeof mount>;
+			await run(() => {
+				mounted = mount(DataPage, { store, island: false });
+				dispose.push(() => mounted.unmount());
+			});
+			await settle();
+
+			await run(() => store[end]());
+			await settle();
+			expect(text(mounted.container, 'p')).toBe('Octane loading');
+		},
+	);
 });
 
 describe('octane/data/octane writes in a transition', () => {
