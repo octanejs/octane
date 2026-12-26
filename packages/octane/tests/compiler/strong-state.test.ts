@@ -495,6 +495,16 @@ describe('Strong state mutation outside render', () => {
 		).toBe(RENDER_SNAPSHOT_MUTATION);
 	});
 
+	it('knows which state an updater receives', () => {
+		const code = strongCode(
+			tsx(`export function A() {
+  const [n, setN] = useState(0);
+  return <b onClick={() => setN((now) => { setTimeout(() => setN(now + 1)); return now; })}>{n}</b>;
+}`),
+		);
+		expect(code).toBe(STALE_STATE_UPDATE);
+	});
+
 	it('follows an Effect Event for the state it receives without treating its captures as stale', () => {
 		expect(
 			strongCode(

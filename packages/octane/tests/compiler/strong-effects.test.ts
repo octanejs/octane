@@ -2878,6 +2878,143 @@ export function useTicker(tick, enabled, other) {
 	const continuing = `switch (mode) { case 1: ${start} continue; }`;
 
 	it.each([
+		`[1, 2].forEach(() => id = setInterval(tick, 1));`,
+		`${start} [1].forEach(() => { ${start} });`,
+		`function drop() { id = null; } ${start} props.items.forEach(drop);`,
+		`if (enabled) ${start} (enabled ? [1] : []).forEach(() => { id = null; });`,
+		`props.items.forEach(enabled ? () => { ${start} } : () => { ${stop} });`,
+		`props.items.forEach(item => { if (item) return; ${start} });`,
+		`props.items.forEach(item => { ${start} if (item) return; ${stop} });`,
+		`props.items.forEach(() => { ${start} return () => { ${stop} }; });`,
+		`function run() { if (enabled) ${stop} ${start} } props.items.forEach(run);`,
+		`const begin = () => { ${start} }; props.items?.forEach(() => begin());`,
+		`[1, 1].forEach(item => { if (item === 1) ${start} });`,
+		`props.items.forEach((item, i) => { if (i === 0) ${stop} ${start} });`,
+		`const items = [1]; items.push(2); items.forEach(() => { ${start} });`,
+		`new Set([1, 2]).forEach((v, key) => { if (key === 0) return; ${start} });`,
+		`props.items.forEach(item => { if (item) ${stop} ${start} if (!item) ${stop} });`,
+	])('reports a live handle overwritten by forEach: %s', (each) => {
+		const source = loopTicker(each, `return () => { ${stop} };`);
+		rejects(source, LEAK);
+		expect(errors(source)).toEqual([LEAK]);
+	});
+
+	it.each([
+		`props.items.forEach(() => { if (id != null) ${stop} ${start} });`,
+		`props.items.forEach(() => { if (id != null) return; ${start} });`,
+		`props.items.forEach(() => { try { ${start} return; } finally { ${stop} } });`,
+		`props.items.forEach(() => { if (enabled) ${stop} ${start} if (!enabled) ${stop} });`,
+		`[1].forEach(() => { ${start} });`,
+		`[, 1,,].forEach(() => { ${start} });`,
+		`[1, 2].forEach(item => { if (item === 1) ${start} });`,
+		`Array.of(1).forEach(() => { ${start} });`,
+		`Array(4).forEach(() => { ${start} });`,
+		`props.items.forEach((item, i) => { if (i) return; ${start} });`,
+		`props.items.forEach((item, i) => { if (!i) ${start} });`,
+		`[1, 2].forEach((item, i) => { ${start} if (i === 0) ${stop} });`,
+		`[1, 2,,,].forEach((item, i) => { ${start} if (i === 0) ${stop} });`,
+		`${start} [1].forEach(() => { ${stop} ${start} });`,
+		`${start} ${stop} [1].forEach(() => { ${start} });`,
+		`${start} [].forEach(() => { id = null; });`,
+		`if (enabled) ${start} [1].forEach(enabled ? () => {} : () => { id = null; });`,
+		`if (enabled) ${start} (enabled ? [] : [1]).forEach(() => { id = null; });`,
+		`props.items.forEach(enabled ? () => { ${stop} ${start} } : () => {});`,
+		`props.items.forEach((item, i) => { if (i === 0) ${start} });`,
+		`props.items.forEach((item, i) => { if (i > 0) ${stop} ${start} });`,
+		`props.items.forEach(() => { var ${start} ${stop} });`,
+		`props.items.forEach(() => {}, () => { ${start} });`,
+		`props.items.forEach(() => { props.register(() => { ${start} }); });`,
+		`const custom = { forEach(fn) { fn(); } }; custom.forEach(() => { ${start} });`,
+	])('allows forEach without losing a handle: %s', (each) => {
+		accepts(loopTicker(each, `return () => { ${stop} };`));
+	});
+
+	it('distinguishes shared fields from handles retained per forEach invocation', () => {
+		const source = loopTicker(
+			`const all = [], shared = {};
+      props.items.forEach(() => {
+        const box = shared;
+        box.id = setInterval(tick, 1);
+        all.push(() => clearInterval(box.id));
+      });`,
+			'return () => all.forEach(dispose => dispose());',
+		);
+		rejects(source, LEAK);
+		accepts(source.replace('const box = shared', 'const box = {}'));
+		accepts(
+			source.replace(
+				'all.push(() => clearInterval(box.id))',
+				'const saved = box.id; all.push(() => clearInterval(saved))',
+			),
+		);
+	});
+
+	it.each(['startTransition', 'flushSync'])('follows %s inside forEach', (sync) => {
+		const source =
+			`import { ${sync} } from 'octane';` +
+			loopTicker(
+				`function begin() { ${start} } props.items.forEach(() => { ${sync}(begin); });`,
+				`return () => { ${stop} };`,
+			);
+		rejects(source, LEAK);
+		accepts(source.replace(start, stop + start));
+		const prior =
+			`import { ${sync} } from 'octane';` +
+			loopTicker(
+				`${start} [1].forEach(() => ${sync}(() => { id = null; }));`,
+				`return () => { ${stop} };`,
+			);
+		rejects(prior, LEAK);
+		accepts(prior.replace('id = null', stop + 'id = null'));
+	});
+
+	it.each(['enabled ? begin : noop', '(enabled && begin) || noop'])(
+		'follows synchronous callback choices inside forEach: %s',
+		(choice) => {
+			const source =
+				`import { flushSync } from 'octane';` +
+				loopTicker(
+					`const noop = () => {}; function begin() { ${start} }
+				 props.items.forEach(() => flushSync(${choice}));`,
+					`return () => { ${stop} };`,
+				);
+			rejects(source, LEAK);
+			accepts(source.replace(start, stop + start));
+		},
+	);
+
+	it.each(['() => {}', 'null', 'undefined'])(
+		'combines releases inside and after a synchronous callback choice in forEach: %s',
+		(fallback) => {
+			const source =
+				`import { flushSync } from 'octane';` +
+				loopTicker(
+					`props.items.forEach(() => { ${start}
+			 flushSync(enabled ? () => { ${stop} } : ${fallback});
+			 if (!enabled) ${stop} });`,
+					`return () => { ${stop} };`,
+				);
+			accepts(source);
+			rejects(source.replace('!enabled', 'enabled'), LEAK);
+		},
+	);
+
+	it('checks forEach writes inside the effect callback that acquired the handle', () => {
+		const source =
+			`import { startTransition } from 'octane';` +
+			component(
+				`const { tick, enabled } = props;
+			 useEffect(enabled ? () => { let id; ${start}
+			 [1].forEach(() => startTransition(() => { id = null; }));
+			 return () => { ${stop} };
+			 } : () => {}, [enabled, tick]);`,
+			);
+		// The effect choice also triggers the explicit-dependencies diagnostic.
+		expect(errors(source)).toContain(LEAK);
+		expect(errors(source.replace('id = null', stop + 'id = null'))).not.toContain(LEAK);
+	});
+
+	it.each([
 		`for (const item of props.items) { ${start} }`,
 		`for (let i = 0; i < 2; i++) { ${start} }`,
 		`let i = 0; while (i++ < 2) { ${start} }`,
@@ -3067,30 +3204,33 @@ export function useTicker(tick, enabled, other) {
 		rejects(source.replace('clearInterval(saved)', 'clearInterval(id)'), LEAK);
 	});
 
-	it('reports the overwritten observer at its acquisition, independently of the timer', () => {
-		const source = loopTicker(
-			`let observer;
-      for (const item of props.items) {
+	it.each(['for-of', 'forEach'])(
+		'reports the overwritten observer at its acquisition, independently of the timer (%s)',
+		(kind) => {
+			const body = `{
         ${stop} ${start}
         observer = new ResizeObserver(tick);
         observer.observe(item);
-      }`,
-			`return () => { observer?.disconnect(); ${stop} };`,
-		);
-		accepts(source.replace('observer = new', 'observer?.disconnect(); observer = new'));
-		for (const mode of ['client', 'server'] as const)
-			expect(() => compile(source, '/src/ticker.tsrx', { strong: true, mode })).toThrow(LEAK);
-		expect(() => slotHooks(source, '/src/ticker.ts', { strong: true })).toThrow(LEAK);
-		const { diagnostics } = compileToVolarMappings(source, '/src/ticker.tsrx', { strong: true });
-		const lines = source.split('\n');
-		const index = lines.findIndex((line) => line.includes('new ResizeObserver'));
-		expect(diagnostics.filter((item) => item.code === LEAK)).toMatchObject([
-			{
-				message: expect.stringContaining('overwrite'),
-				start: { line: index + 1, column: lines[index].indexOf('new ResizeObserver') },
-			},
-		]);
-	});
+      }`;
+			const source = loopTicker(
+				`let observer; ${kind === 'forEach' ? `props.items.forEach(item => ${body});` : `for (const item of props.items) ${body}`}`,
+				`return () => { observer?.disconnect(); ${stop} };`,
+			);
+			accepts(source.replace('observer = new', 'observer?.disconnect(); observer = new'));
+			for (const mode of ['client', 'server'] as const)
+				expect(() => compile(source, '/src/ticker.tsrx', { strong: true, mode })).toThrow(LEAK);
+			expect(() => slotHooks(source, '/src/ticker.ts', { strong: true })).toThrow(LEAK);
+			const { diagnostics } = compileToVolarMappings(source, '/src/ticker.tsrx', { strong: true });
+			const lines = source.split('\n');
+			const index = lines.findIndex((line) => line.includes('new ResizeObserver'));
+			expect(diagnostics.filter((item) => item.code === LEAK)).toMatchObject([
+				{
+					message: expect.stringContaining('overwrite'),
+					start: { line: index + 1, column: lines[index].indexOf('new ResizeObserver') },
+				},
+			]);
+		},
+	);
 
 	it.each([
 		`do { ${continuing} } while (false);`,

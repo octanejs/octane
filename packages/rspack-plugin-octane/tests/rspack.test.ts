@@ -83,6 +83,39 @@ async function compile(config: Record<string, unknown>, capture?: (stats: any) =
 describe('programmatic Rspack integration', () => {
 	let root: string;
 
+	it.each([true, false])(
+		'follows aliased imports into application source with strongImports (parallel: %s)',
+		async (parallel) => {
+			write(
+				root,
+				'src/App.tsrx',
+				"import { ago } from '@/format';\nexport function App() @{ <p>{String(ago()) as string}</p> }\n",
+			);
+			write(
+				root,
+				'src/format.ts',
+				"import { now } from '@/clock';\nexport const ago = () => now();\n",
+			);
+			write(root, 'src/entry.js', "export { App } from './App.tsrx';\n");
+			const build = (clock: string) => {
+				write(root, 'src/clock.ts', clock);
+				return compile({
+					context: root,
+					mode: 'production',
+					target: 'web',
+					entry: './src/entry.js',
+					output: { path: join(root, 'dist-aliases') },
+					resolve: { alias: { '@': join(root, 'src') } },
+					plugins: [new OctaneRspackPlugin({ parallel, strong: true, strongImports: true })],
+				});
+			};
+			await build('export const now = () => 1;\n');
+			await expect(build('export const now = () => Date.now();\n')).rejects.toThrow(
+				/`ago\(\)` from "@\/format" reaches `Date\.now` at src\/clock\.ts:1/,
+			);
+		},
+	);
+
 	it('publishes the executing client compilation identity even without widgets', async () => {
 		write(
 			root,
@@ -1334,6 +1367,34 @@ export function useValue(): number { return useState(1)[0]; }\n`,
 		expect((globalThis as any)[transpileGlobal]).toBe(42);
 
 		await expect(build(false)).rejects.toThrow();
+	}, 30_000);
+
+	it('runs standard class and field decorators in a `.tsrx` module', async () => {
+		write(
+			root,
+			'src/decorated.tsrx',
+			`function label(_: unknown, context: ClassDecoratorContext) {
+	context.addInitializer(function (this: any) { this.label = context.kind; });
+}
+function double(_: undefined, context: ClassFieldDecoratorContext) {
+	return (value: number) => (context.kind === 'field' ? value * 2 : value);
+}
+@label
+class Model { static label = 'pending'; @double count = 21; }
+globalThis.${transpileGlobal} = [Model.label, new Model().count];
+`,
+		);
+		const outputPath = join(root, 'dist-decorators');
+		await compile({
+			context: root,
+			mode: 'development',
+			target: 'node',
+			entry: './src/decorated.tsrx',
+			output: { path: outputPath, filename: 'bundle.cjs' },
+			plugins: [new OctaneRspackPlugin()],
+		});
+		await import(pathToFileURL(join(outputPath, 'bundle.cjs')).href);
+		expect((globalThis as any)[transpileGlobal]).toEqual(['class', 42]);
 	}, 30_000);
 
 	it('builds one source with layer-specific compiler and runtime identities', async () => {
