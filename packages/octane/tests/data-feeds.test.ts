@@ -168,6 +168,56 @@ describe('feeds', () => {
 		await store.dispose();
 	});
 
+	const count = read({ name: 'count', output: schema<number>((v) => typeof v === 'number') });
+
+	async function countedList(transport?: Transport) {
+		const list = { ...todos, tags: ['list'], fresh: Infinity };
+		const { store, server } = setup(transport);
+		await store.publish(list, undefined, [server.rows[0]]);
+		await store.publish(count, undefined, 1);
+		const rows = store.read(list);
+		const total = store.read(count);
+		const seen: number[][] = [];
+		const observe = () => seen.push([rows.getSnapshot().value!.length, total.getSnapshot().value!]);
+		const remove = (...tags: string[]) =>
+			receive(store, [
+				{ remove: Todo, id: server.rows[0].id },
+				{ read: count, value: 0 },
+				{ invalidates: ['list', ...tags] },
+			]);
+		return { store, rows, total, seen, observe, remove };
+	}
+
+	it.each([false, true])(
+		'shows a feed removal and the new count together when invalidating the list (fetch: %s)',
+		async (fetch) => {
+			const { rows, seen, observe, remove } = await countedList();
+			stops.push(rows.subscribe(observe, { fetch }));
+			remove();
+			expect(seen).toEqual([[0, 0]]);
+		},
+	);
+
+	it('makes the whole frame visible before an aborted request delivers another change', async () => {
+		const pending = read({ name: 'pending', output: todos.output, tags: ['pending'] });
+		const started = Promise.withResolvers<void>();
+		const { store, total, seen, observe, remove } = await countedList(async (_, signal) => {
+			signal.addEventListener('abort', () => receive(store, [{ read: count, value: 2 }]), {
+				once: true,
+			});
+			started.resolve();
+			return new Promise(() => {});
+		});
+		stops.push(store.read(pending).subscribe(() => {}));
+		stops.push(total.subscribe(observe, { fetch: false }));
+		await started.promise;
+		remove('pending');
+		expect(seen).toEqual([
+			[0, 0],
+			[0, 2],
+		]);
+	});
+
 	it.each(lists)(
 		'keeps a rename from the feed when an earlier write returns $name',
 		async ({ read }) => {
