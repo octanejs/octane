@@ -2821,10 +2821,15 @@ export function createStore(
 			const fetching = hasDemand(entry);
 			// Entity edits can leave the original request date intact. A local change
 			// has no owner date, so a fetching reader needs its own request.
-			const join =
-				entry.hasBase &&
-				entry.requestedAt !== undefined &&
-				(pending !== undefined || (!entry.inflight && !entry.stale));
+			// A first load has no value to date. It can share unless a local
+			// change reached the read or its tags before the entry was opened.
+			const join = entry.hasBase
+				? entry.requestedAt !== undefined &&
+					(pending !== undefined || (!entry.inflight && !entry.stale))
+				: entry.abort &&
+					(pending !== undefined || !entry.stale) &&
+					!entry.peerSince &&
+					!invalidatedReads.has(entry.abort.signal);
 			if (entry.read.entities || (fetching && !join)) {
 				after = Infinity;
 			} else {

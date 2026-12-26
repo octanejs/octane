@@ -3379,20 +3379,20 @@ describe('octane/data owner and replicas', () => {
 
 		/** A server whose reads answer, with what they found, only once released by name. */
 		function heldServer(lost = false) {
-			let done = false;
+			let writes = 0;
 			const held: Array<readonly [name: string, answer: () => void]> = [];
 			const transport: Transport = async ({ kind, name, input }) => {
 				if (kind === 'write') {
-					done = true;
+					writes++;
 					if (lost) throw new Error('connection reset');
 					return { ok: true, value: input };
 				}
 				const value =
 					name === count.name
-						? Number(done)
+						? writes
 						: name === notes.name
 							? [{ id: 'n' }]
-							: [{ id: 'a', title: 'Tides', done }];
+							: [{ id: 'a', title: 'Tides', done: writes > 0 }];
 				await new Promise<void>((answer) => held.push([name, answer]));
 				return { ok: true, value };
 			};
@@ -3440,6 +3440,31 @@ describe('octane/data owner and replicas', () => {
 			closers.push(handle.subscribe(() => {}, { fetch: false }));
 			return handle;
 		};
+
+		it.each([1, 2])(
+			'shares one replacement per write during the first load in two tabs (%i writes)',
+			async (writes) => {
+				const server = heldServer();
+				const owner = createDataOwner({ transport: server.transport });
+				const writer = busyTab(owner).store;
+				const peer = busyTab(owner).store;
+				const handles = [writer.read(count), peer.read(count)];
+				for (const handle of handles) closers.push(handle.subscribe(() => {}));
+				// The peer's first load reaches the owner before this request on the same port.
+				const barrier = peer.prefetch(notes, undefined);
+				await server.answer(notes);
+				await barrier;
+				for (let i = 1; i <= writes; i++) {
+					await writer.write(finish, { id: 'a', done: true });
+					await vi.waitFor(() => expect(server.held).toHaveLength(i + 1));
+				}
+				for (let i = 0; i <= writes; i++) await server.answer(count);
+				await vi.waitFor(() =>
+					expect(handles.map((h) => h.getSnapshot().value)).toEqual([writes, writes]),
+				);
+				expect(server.held).toHaveLength(0);
+			},
+		);
 
 		it('keeps a completed refresh when a peer write was announced mid-request', async () => {
 			const server = createServer();
