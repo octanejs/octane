@@ -769,7 +769,7 @@ interface FeedEdit extends FeedReceipt {
 	/** The record it put, or null for a removal. */
 	readonly value: unknown;
 	/** The last edit to another record. */
-	readonly previous: FeedEdit | undefined;
+	previous: FeedEdit | undefined;
 }
 
 interface RefreshOrder {

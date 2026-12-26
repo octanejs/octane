@@ -849,13 +849,17 @@ function applyChanges(
 		}
 		const last = entry.lastEdit;
 		const key = recordKey(entity, id);
-		if (!earlier(last))
+		const edit = fallbackFrame(receivedAt === Infinity ? sequence() : receivedAt);
+		if (!last || !earlier(last))
 			entry.lastEdit = {
-				...fallbackFrame(receivedAt === Infinity ? sequence() : receivedAt),
+				...edit,
 				key,
 				value,
 				previous: last?.key === key ? last.previous : last && { ...last, previous: undefined },
 			};
+		// An edit can finish validating after one received later.
+		else if (last.key !== key && !earlier(last.previous))
+			last.previous = { ...edit, key, value, previous: undefined };
 		rebase(entry, edited, true, reload);
 		// A partial edit replaces only this projection, even if it reuses the original object.
 		entry.retained?.delete(key);

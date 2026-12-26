@@ -184,6 +184,57 @@ describe('feeds', () => {
 		},
 	);
 
+	it('rechecks a list that shows the last edit but lacks one that finished validating after it', async () => {
+		const row = { id: 'a', title: 'Old', done: false };
+		const other = { ...row, id: 'b' };
+		const renamed = { ...other, title: 'New' };
+		const list = { ...todos, fresh: Infinity };
+		const gates = new Map<string, PromiseWithResolvers<void>>();
+		const pushes = new Map<string, (value: unknown) => void>();
+		const slow = (name: string, change: Parameters<typeof receive>[1][number]) => {
+			const gate = Promise.withResolvers<void>();
+			gates.set(name, gate);
+			return feed({
+				name,
+				covers: [],
+				event: {
+					'~standard': {
+						version: 1 as const,
+						vendor: 'test',
+						validate: async (value: unknown) => {
+							await gate.promise;
+							return { value };
+						},
+					},
+				},
+				changes: () => change,
+			});
+		};
+		const store = createDataStore({
+			transport: async () => ({ ok: true, value: [renamed] }),
+			listen: pubSubListener((name, push) => {
+				pushes.set(name, push);
+				return () => {};
+			}),
+		});
+		await store.publish(list, undefined, [row, other]);
+		const handle = store.read(list);
+		for (const source of [
+			slow('lists', { read: list, value: [row, renamed] }),
+			slow('removals', { remove: Todo, id: 'a' }),
+		])
+			stops.push(listen(store, source).subscribe(() => {}));
+		pushes.get('lists')!(0);
+		pushes.get('removals')!(0);
+		receive(store, [{ put: Todo, value: renamed }]);
+		gates.get('removals')!.resolve();
+		await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual([renamed]));
+		gates.get('lists')!.resolve();
+		await settle();
+		expect(handle.getSnapshot()).toMatchObject({ value: [renamed], stale: true });
+		await store.dispose();
+	});
+
 	const lists = [
 		{ name: todos.name, read: (store: DataStore) => store.read(todos) },
 		{ name: todoPages.name, read: (store: DataStore) => store.read(todoPages) },
