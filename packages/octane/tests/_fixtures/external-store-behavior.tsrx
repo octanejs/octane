@@ -1,4 +1,5 @@
 import { memo, use, useState, useSyncExternalStore, useLayoutEffect } from 'octane';
+import { derived$, type SignalHandle } from 'octane/signals';
 
 export interface ExternalStore<T> {
 	getState: () => T;
@@ -177,4 +178,86 @@ export function HeldSelectionBoundary(props: HeldSelectionProps) @{
 			<span id="held-selection-fallback">{'loading'}</span>
 		}
 	</div>
+}
+
+interface HiddenReaderProps {
+	store: ExternalStore<number>;
+	n$: SignalHandle<number>;
+	expose: (setCount: (count: number) => void) => void;
+	// While the store holds 2 the reader reads `held` in place of `ready`, then
+	// suspends on `hold`.
+	ready: Promise<string>;
+	held: Promise<string>;
+	hold: Promise<void>;
+}
+
+// Reads a derived signal, local state and an external store, so each kind of
+// update scheduled while its boundary is hidden is observable in its output.
+function HiddenRetryReader(props: HiddenReaderProps) @{
+	const parity$ = derived$(() => props.n$.get() % 2);
+	const [count, setCount] = useState(0);
+	props.expose(setCount);
+	const value = useSyncExternalStore(props.store.subscribe, props.store.getState);
+	const label = use(value === 2 ? props.held : props.ready);
+	if (value === 2) use(props.hold);
+	<output id="hidden-retry-value">{parity$.get() + '|' + count + '|' + value + '|' + label}</output>
+}
+
+const MemoHiddenRetryReader = memo(HiddenRetryReader);
+
+// Memoized, so a parent render with equal props skips it and its reader.
+const MemoHiddenRetryWrapper = memo(function MemoHiddenRetryWrapper(props: HiddenReaderProps) @{
+	<HiddenRetryReader {...props} />
+});
+
+function PlainHiddenRetryWrapper(props: HiddenReaderProps) @{
+	<HiddenRetryReader {...props} />
+}
+
+function HiddenRetrySibling(props: { pending: Promise<void> | null }) @{
+	if (props.pending !== null) use(props.pending);
+	<span id="hidden-retry-sibling">{'ready'}</span>
+}
+
+export function HiddenRetryBoundary(
+	props: HiddenReaderProps & {
+		shape: 'plain-wrapper' | 'memo-wrapper' | 'memo-reader';
+		pending: Promise<void> | null;
+	},
+) @{
+	@try {
+		<div>
+			@if (props.shape === 'memo-wrapper') {
+				<MemoHiddenRetryWrapper
+					store={props.store}
+					n$={props.n$}
+					expose={props.expose}
+					ready={props.ready}
+					held={props.held}
+					hold={props.hold}
+				/>
+			} @else if (props.shape === 'memo-reader') {
+				<MemoHiddenRetryReader
+					store={props.store}
+					n$={props.n$}
+					expose={props.expose}
+					ready={props.ready}
+					held={props.held}
+					hold={props.hold}
+				/>
+			} @else {
+				<PlainHiddenRetryWrapper
+					store={props.store}
+					n$={props.n$}
+					expose={props.expose}
+					ready={props.ready}
+					held={props.held}
+					hold={props.hold}
+				/>
+			}
+			<HiddenRetrySibling pending={props.pending} />
+		</div>
+	} @pending {
+		<span id="hidden-retry-fallback">{'loading'}</span>
+	}
 }

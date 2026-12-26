@@ -564,7 +564,11 @@ process.stdout.write(JSON.stringify({
 				),
 			);
 			const expected = compileToVolarMappings(source, filename, { loose: true });
-			expect(actual.exports).toEqual(['compileToVolarMappings', 'compileTypesInspection']);
+			expect(actual.exports).toEqual([
+				'compileToVolarMappings',
+				'compileTypesInspection',
+				'compile_to_volar_mappings',
+			]);
 			expect(actual.code).toBe(expected.code);
 			expect(actual.mappings).toEqual(expected.mappings);
 			expect(actual.errors).toEqual([]);

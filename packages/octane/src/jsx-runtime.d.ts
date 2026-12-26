@@ -22,7 +22,7 @@
  *    type's `nativeEvent`): `onInput` gets a real `InputEvent` per keystroke,
  *    `onChange` is the native change event — no synthetic normalization.
  *  - `ref` accepts a callback (with optional React-19 cleanup return), a ref
- *    object, or an ARRAY of refs — nested arrays flatten (no `forwardRef`).
+ *    object, an opaque DOM token, or an ARRAY of refs — nested arrays flatten (no `forwardRef`).
  *  - `for` is the native attribute (React's `htmlFor` alias also works).
  *  - HTML accepts both React property names and their native lowercase
  *    spellings (`tabIndex` / `tabindex`, `readOnly` / `readonly`); native
@@ -214,16 +214,28 @@ export interface NativeAttributeExtensions {}
  * A component can explicitly opt in with SignalHandle or this JSX namespace.
  */
 type BoundIntrinsicProps<P> = {
-	[K in keyof P]: K extends UnboundProps | ReactSyntheticProps
-		? P[K]
-		: K extends 'style'
-			? BoundStyle<P[K]>
-			: P[K] | SignalHandle<P[K]>;
+	[K in keyof P]: K extends 'ref'
+		? HostRef<P[K]>
+		: K extends UnboundProps | ReactSyntheticProps
+			? P[K]
+			: K extends 'style'
+				? BoundStyle<P[K]>
+				: P[K] | SignalHandle<P[K]>;
 } & NativeAttributeExtensions;
 
 type BoundIntrinsicElements = {
 	[K in keyof Octane.JSX.IntrinsicElements]: BoundIntrinsicProps<Octane.JSX.IntrinsicElements[K]>;
 };
+
+declare class HostRefToken {
+	private readonly opaqueRef: never;
+}
+
+/** A DOM ref that can be forwarded without exposing a callback or an element. */
+export type OpaqueRef = HostRefToken;
+
+// Only intrinsic elements can consume tokens. Imperative handles keep Octane.Ref.
+type HostRef<R> = R | OpaqueRef | readonly HostRef<R>[];
 
 declare namespace Octane {
 	type Key = string | number | bigint;

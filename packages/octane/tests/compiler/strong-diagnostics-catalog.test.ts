@@ -75,7 +75,11 @@ describe('Strong diagnostic catalog', () => {
 	}
 
 	const CATEGORIES = ['Security', 'Bugs', 'Performance', 'Accessibility', 'Maintainability'];
-	const OPT_IN_ONLY = ['OCTANE_STRONG_COMPAT_IMPORT', 'OCTANE_STRONG_SUPPRESSION_PROP'];
+	const OPT_IN_ONLY = [
+		'OCTANE_STRONG_COMPAT_IMPORT',
+		'OCTANE_STRONG_RENDERER_SCOPE',
+		'OCTANE_STRONG_SUPPRESSION_PROP',
+	];
 
 	it('gives every code one of the five categories', () => {
 		for (const entry of STRONG_DIAGNOSTICS)

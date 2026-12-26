@@ -7,13 +7,16 @@ import {
 	useLinkedState,
 } from 'octane';
 import {
+	useClientSize,
 	useDocumentVisibility,
 	useElementSize,
 	useHorizontalOverflow,
 	useHorizontalScrollEdges,
 	useIntersectionRatio,
 	useIsIntersecting,
+	useMediaQuery,
 	useReducedMotion,
+	useWindowScrolledPast,
 } from 'octane/dom';
 import { useLinkedState as useServerLinkedState } from 'octane/server';
 import { useLinkedState as useUniversalLinkedState } from 'octane/universal';
@@ -48,6 +51,24 @@ useDebouncedValue(query, 250, { leading: true });
 // @ts-expect-error Numeric compiler slots are not an authored key.
 useDebouncedValue(query, 250, 1);
 
+const desktop: boolean | null = useMediaQuery('(min-width: 60rem)');
+useMediaQuery(null);
+// @ts-expect-error A disabled or unavailable query has no boolean reading.
+const knownMatch: boolean = useMediaQuery('print');
+// @ts-expect-error A query cannot be a function.
+useMediaQuery(() => 'print');
+// @ts-expect-error There is no listener argument.
+useMediaQuery('print', () => {});
+
+const past: boolean | null = useWindowScrolledPast(300);
+useWindowScrolledPast(null);
+// @ts-expect-error — the server position is unknown.
+const knownPast: boolean = useWindowScrolledPast(0);
+// @ts-expect-error — a threshold is required.
+useWindowScrolledPast();
+// @ts-expect-error — no callback on crossing.
+useWindowScrolledPast(0, () => {});
+
 const reduced: boolean | null = useReducedMotion();
 // @ts-expect-error Server rendering and initial hydration have no preference reading.
 const knownPreference: boolean = useReducedMotion();
@@ -67,6 +88,16 @@ if (size) size.blockSize = 1;
 useElementSize('device-pixel-content-box');
 // @ts-expect-error Observation cannot trigger an authored callback.
 useElementSize('content-box', () => {});
+
+const [measureClient, client] = useClientSize();
+const clientRef: Octane.Ref<HTMLDivElement> = measureClient;
+const clientWidth: number | undefined = client?.width;
+// @ts-expect-error The first reading can be null.
+client.height;
+// @ts-expect-error Measurements are read-only.
+if (client) client.width = 1;
+// @ts-expect-error There is no resize callback or configuration.
+useClientSize(() => {});
 
 const [scroller, content, overflowing] = useHorizontalOverflow();
 const viewportRef: Octane.Ref<HTMLDivElement> = scroller;

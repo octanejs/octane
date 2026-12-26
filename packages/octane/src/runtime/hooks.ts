@@ -58,11 +58,8 @@ import { storeSyncQueue } from './refs.js';
 import {
 	TRANSITION_HOLDERS,
 	type EffectEventCommitAction,
-	UPDATE_DEPTH_CAUSES,
 	scheduleRender,
 	readStateHook,
-	LAYOUT_SNAPSHOT_CHANGES,
-	countLayoutSnapshotChange,
 	markLayoutSnapshotEffect,
 } from './engine.js';
 import { PASSIVE, LAYOUT, INSERTION, checkStoreChanged } from './effects.js';
@@ -1055,13 +1052,6 @@ interface LayoutSnapshotBox<T> {
 	effectSlot: symbol;
 }
 
-function settleLayoutSnapshot(cell: object, block: Block): void {
-	const record = LAYOUT_SNAPSHOT_CHANGES?.get(cell);
-	if (record === undefined) return;
-	LAYOUT_SNAPSHOT_CHANGES!.delete(cell);
-	if (UPDATE_DEPTH_CAUSES?.get(block)?.cell === cell) UPDATE_DEPTH_CAUSES.delete(block);
-}
-
 /** Read a value from the committed layout and publish changes before paint. */
 export function useLayoutSnapshot<T>(
 	measure: () => T,
@@ -1129,7 +1119,6 @@ function layoutSnapshot<T>(
 	inputs: any[] | undefined,
 	slot: HookSlot | undefined,
 ): T | undefined {
-	const block = CURRENT_BLOCK!;
 	const state = readStateHook<LayoutSnapshotBox<T> | undefined>(undefined, slot, false);
 	// Boxing preserves function-valued initial values and measurements as data,
 	// and lets a custom comparator decide whether even an identical value changes.
@@ -1145,11 +1134,7 @@ function layoutSnapshot<T>(
 		markLayoutSnapshotEffect(() => {
 			const next = measure();
 			const current = state.value!;
-			if ((options?.equal ?? Object.is)(current.value, next)) {
-				if (process.env.NODE_ENV !== 'production') settleLayoutSnapshot(state, block);
-				return;
-			}
-			if (process.env.NODE_ENV !== 'production') countLayoutSnapshotChange(state, block);
+			if ((options?.equal ?? Object.is)(current.value, next)) return;
 			return () => state.setter({ value: next, effectSlot: current.effectSlot });
 		}),
 		inputs,

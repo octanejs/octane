@@ -105,6 +105,18 @@ export function Feedback() @{
 	<output>{String(value !== undefined) as string}</output>
 }
 
+export function FeedbackBoundary(props) @{
+	@try {
+		<Feedback />
+	} @catch (error) {
+		<section data-error={error.message}>
+			@for (const value of props.values; key value) {
+				<Measured value={value} />
+			}
+		</section>
+	}
+}
+
 function ActivityMeasurement(props) @{
 	const value = useLayoutSnapshot(() => props.measure(), { initial: 'initial' });
 	<output>{value as string}</output>
@@ -519,6 +531,24 @@ describe.each([true, false])('layout snapshots (dev: %s)', (dev) => {
 			expect(view.find('p').textContent).toBe('measurement failed');
 		} finally {
 			view.unmount();
+		}
+	});
+
+	it('allows a depth error fallback to measure many siblings in one pass', async () => {
+		const { FeedbackBoundary } = fixture('client', dev);
+		const container = document.createElement('div');
+		const root = createRoot(container);
+		const values = Array.from({ length: 60 }, (_, i) => String(i));
+		try {
+			await act(() => root.render(FeedbackBoundary, { values }));
+			expect(container.querySelector('section')?.getAttribute('data-error')).toMatch(
+				/useLayoutSnapshot.*did not converge/,
+			);
+			expect(Array.from(container.querySelectorAll('output'), (el) => el.textContent)).toEqual(
+				values,
+			);
+		} finally {
+			root.unmount();
 		}
 	});
 

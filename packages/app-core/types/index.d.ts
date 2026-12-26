@@ -500,6 +500,15 @@ export interface OctaneConfigOptions {
 		 * or a list of paths in their package.json. @default { require: false, allow: [] }
 		 */
 		strongDependencies?: { require?: boolean; allow?: readonly string[] };
+		/**
+		 * Check imported functions that Strong modules call or pass as callbacks during
+		 * render, reporting the clocks, randomness, and browser globals they reach, and
+		 * check what imported custom hooks return, the functions, state, and props passed
+		 * to imports, and the resources effects acquire through them. Follows application
+		 * source; packages stay trusted.
+		 * @default false
+		 */
+		strongImports?: boolean;
 		renderers?: ExperimentalRendererConfigOptions;
 	};
 	router?: {
@@ -574,6 +583,8 @@ export interface ResolvedOctaneConfig {
 		/** @default false */
 		strong: boolean;
 		strongDependencies: { require: boolean; allow: string[] };
+		/** @default false */
+		strongImports: boolean;
 		renderers: ExperimentalResolvedRendererConfig;
 	};
 	router: {
