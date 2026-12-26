@@ -385,6 +385,24 @@ function displayPath(root, cwd, absolute) {
 }
 
 /**
+ * The findings that one change to another module may fix together: two or more
+ * calls that reach the same expression and get the same advice, the most calls
+ * first.
+ *
+ * @param {Finding[]} findings
+ * @returns {Finding[][]}
+ */
+function sharedCauses(findings) {
+	const reached = findings.filter((finding) => finding.cause);
+	const groups = Map.groupBy(reached, ({ code, cause, preview }) =>
+		JSON.stringify([code, cause, preview]),
+	);
+	return [...groups.values()]
+		.filter((calls) => calls.length > 1)
+		.sort((a, b) => b.length - a.length);
+}
+
+/**
  * @param {import('../../kernel/context.js').Ctx} ctx
  * @param {Finding[]} findings
  * @param {number} analyzed
@@ -397,22 +415,45 @@ function render(ctx, findings, analyzed) {
 		return;
 	}
 
-	for (const file of [...new Set(findings.map((finding) => finding.file))]) {
+	/** @param {Finding} finding @param {string} text */
+	const describe = (finding, text) => {
+		const mark =
+			finding.severity === 'error'
+				? colors.red(SYMBOLS.fail)
+				: finding.severity === 'hint'
+					? colors.dim('hint')
+					: colors.yellow(SYMBOLS.warn);
+		ctx.ui.log(`  ${finding.preview ? colors.dim('strong') : mark} ${text}`);
+		ctx.ui.log(
+			`      ${colors.dim(finding.url ? `${finding.code}  ${finding.url}` : finding.code)}`,
+		);
+	};
+
+	const shared = sharedCauses(findings);
+	for (const calls of shared) {
+		const { source, location, message } = /** @type {NonNullable<Finding['cause']>} */ (
+			calls[0].cause
+		);
+		const files = Map.groupBy(calls, (call) => call.file);
+		ctx.ui.log('');
+		ctx.ui.log(
+			`${colors.bold(location)}  \`${source}\`, reached by ${calls.length} calls in ${files.size} file${files.size === 1 ? '' : 's'}`,
+		);
+		describe(calls[0], message);
+		for (const [file, inFile] of files) {
+			const positions = inFile.map((call) => `${call.line}:${call.column}`).join(', ');
+			ctx.ui.log(`      ${file}  ${colors.dim(positions)}`);
+		}
+	}
+
+	const grouped = new Set(shared.flat());
+	const rest = findings.filter((finding) => !grouped.has(finding));
+	for (const file of new Set(rest.map((finding) => finding.file))) {
 		ctx.ui.log('');
 		ctx.ui.log(colors.bold(file));
 
-		for (const finding of findings.filter((entry) => entry.file === file)) {
-			const mark =
-				finding.severity === 'error'
-					? colors.red(SYMBOLS.fail)
-					: finding.severity === 'hint'
-						? colors.dim('hint')
-						: colors.yellow(SYMBOLS.warn);
-			const where = colors.dim(`${finding.line}:${finding.column}`);
-			ctx.ui.log(`  ${finding.preview ? colors.dim('strong') : mark} ${where}  ${finding.message}`);
-			ctx.ui.log(
-				`      ${colors.dim(finding.url ? `${finding.code}  ${finding.url}` : finding.code)}`,
-			);
+		for (const finding of rest.filter((entry) => entry.file === file)) {
+			describe(finding, `${colors.dim(`${finding.line}:${finding.column}`)}  ${finding.message}`);
 			for (const suggestion of finding.suggestions) {
 				ctx.ui.log(
 					`      ${colors.dim(`suggestion: ${suggestion}${finding.edits ? ' (--fix)' : ''}`)}`,

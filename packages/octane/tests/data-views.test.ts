@@ -461,44 +461,56 @@ describe('octane/data views', () => {
 		await vi.waitFor(() => expect(titles(all)).toEqual(['Book 00', 'Book 01', 'Book 02']));
 	});
 
-	it('restores a saved view with a record that was removed and then added back', async () => {
-		const server = libraryServer();
-		let offline = false;
-		const store = createDataStore({
-			transport: (request, signal) =>
-				offline ? new Promise(() => {}) : server.transport(request, signal),
-			persist: {
-				storage: memoryStorage(),
-				partition: 'ada',
-				key: 'a session secret of at least sixteen bytes',
-				delay: 0,
-			},
-		});
-		const brief = view({
-			name: library.name,
-			of: Book,
-			order: [['title', 'asc']],
-			limit: 3,
-			keep: 1,
-			persist: true,
-		});
-		const all = store.read(brief, undefined);
-		const stop = all.subscribe(() => {});
-		await vi.waitFor(() => expect(all.getSnapshot().status).toBe('ready'));
-		const book = server.books.get('b0')!;
-		await store.write(remove, { id: 'b0' });
-		server.books.set('b0', book);
-		await all.refresh();
-		expect(titles(all)).toEqual(['Book 00', 'Book 01', 'Book 02']);
-		await quiet();
-		stop();
-		// Past `keep`, only the saved copy is left.
-		await quiet();
-		offline = true;
-		const again = store.read(brief, undefined);
-		again.subscribe(() => {});
-		await vi.waitFor(() => expect(titles(again)).toEqual(['Book 00', 'Book 01', 'Book 02']));
-	});
+	it.each([false, true])(
+		'restores a saved view with a record that was removed and then added back (streamed: %s)',
+		async (streamed) => {
+			const server = libraryServer();
+			let offline = false;
+			const store = createDataStore({
+				transport: (request, signal) =>
+					offline ? new Promise(() => {}) : server.transport(request, signal),
+				persist: {
+					storage: memoryStorage(),
+					partition: 'ada',
+					key: 'a session secret of at least sixteen bytes',
+					delay: 0,
+				},
+			});
+			const brief = view({
+				name: library.name,
+				of: Book,
+				order: [['title', 'asc']],
+				limit: 3,
+				keep: 1,
+				persist: true,
+			});
+			const all = store.read(brief, undefined);
+			const stop = all.subscribe(() => {});
+			await vi.waitFor(() => expect(all.getSnapshot().status).toBe('ready'));
+			const book = server.books.get('b0')!;
+			await store.write(remove, { id: 'b0' });
+			server.books.set('b0', book);
+			await all.refresh();
+			expect(titles(all)).toEqual(['Book 00', 'Book 01', 'Book 02']);
+			await quiet();
+			stop();
+			// Past `keep`, only the saved copy is left.
+			await quiet();
+			if (streamed) {
+				const rendering = createDataStore({ transport: server.transport });
+				const input = { q: '' };
+				await rendering.publish(search, input, []);
+				store.seedReceiver([store.read(search, input)])(
+					rendering.dehydrateReads([rendering.read(search, input)]),
+				);
+				await rendering.retire();
+			}
+			offline = true;
+			const again = store.read(brief, undefined);
+			again.subscribe(() => {});
+			await vi.waitFor(() => expect(titles(again)).toEqual(['Book 00', 'Book 01', 'Book 02']));
+		},
+	);
 
 	it('remembers the last removal of a record removed twice', async () => {
 		const server = libraryServer(1100);

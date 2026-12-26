@@ -1405,7 +1405,7 @@ function isEmptyChild(node, state) {
 	);
 }
 
-// A lone expression is a children prop. Other nonempty bodies render as a sequence.
+// Template children run at the receiving site. Render props must stay callable.
 function componentChildren(node, state) {
 	let expression = null;
 	for (const child of node.children ?? []) {
@@ -1413,7 +1413,11 @@ function componentChildren(node, state) {
 		if (expression || child.type !== 'JSXExpressionContainer') return node.children;
 		expression = child;
 	}
-	return expression;
+	if (!expression || !state.templateChildren) return expression;
+	const value = unwrap(expression.expression);
+	return FUNCTION_TYPES.has(value?.type) || templateFunction(value, state)
+		? expression
+		: node.children;
 }
 
 function emitElement(node, state, keys) {

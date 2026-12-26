@@ -378,6 +378,20 @@ src/Form.tsrx
       suggestion: use `onInput` at 12:43
 ```
 
+With [`compiler.strongImports`](/docs/strong-mode#imported-functions), several calls can reach
+the same line of another module. The report starts with those lines, most calls first, and lists
+the calls under each, so you can fix the shared cause once:
+
+```text
+src/format.ts:4  `Date.now`, reached by 3 calls in 2 files
+  ✖ Strong mode does not allow nondeterministic calls during render. …
+      OCTANE_STRONG_RENDER_IMPURE_CALL
+      src/Feed.tsrx  12:18, 31:9
+      src/Post.tsrx  8:22
+```
+
+`--json` keeps one finding per call. The `cause` of each names the line it reaches.
+
 `--code <CODE>` narrows to one diagnostic, `--strict` fails the run on warnings
 as well as errors, and a file that will not parse is reported as an error
 without stopping the rest of the run. Modules that `compiler.strong` in

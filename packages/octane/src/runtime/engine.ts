@@ -16,6 +16,7 @@ import {
 	blockSubtreeDisposed,
 	discardSubtreeRefAttachesFrom,
 	attachRef,
+	commitRef,
 	type FragmentInstance,
 } from './refs.js';
 import { DISCRETE_EVENTS } from '../event-names.js';
@@ -3095,7 +3096,7 @@ function drainQueue(): { err: any } | null {
 						revealReason = deferred.reason;
 					}
 				}
-				SCHEDULED_VISIBILITY_DRIVER!.reveal!(hiddenTry, revealMode, revealReason);
+				SCHEDULED_VISIBILITY_DRIVER!.reveal!(hiddenTry, revealMode, revealReason, false, block);
 				continue;
 			}
 			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
@@ -4549,7 +4550,7 @@ export function drainQueuedRefDetaches(): void {
 		try {
 			REF_CALLBACK_DEPTH++;
 			try {
-				attachRef(q[i], null, q[i + 1]);
+				commitRef(q[i], null, q[i + 1]);
 			} finally {
 				REF_CALLBACK_DEPTH--;
 			}
@@ -4614,7 +4615,7 @@ export function drainQueuedRefAttaches(): void {
 			if (NATIVE_READ_PUBLICATIONS) NATIVE_READ_PUBLICATIONS.forgetUnpublishedRef(r.el);
 			REF_CALLBACK_DEPTH++;
 			try {
-				attachRef(r.ref, r.el, undefined, r.block);
+				commitRef(r.ref, r.el, undefined, r.block);
 			} finally {
 				REF_CALLBACK_DEPTH--;
 			}
@@ -5772,6 +5773,7 @@ function useSyncExternalStoreImpl<T>(
 			value,
 			getSnapshot,
 			pending: value,
+			rendered: value,
 			subscribe,
 			effectDeps: null,
 			forceUpdate:
@@ -5790,11 +5792,14 @@ function useSyncExternalStoreImpl<T>(
 				// renderBlock also clears pending before the body, so a notification
 				// after its snapshot read can still request a replay. Profiling and
 				// unwrapped-act diagnostics retain the ordinary scheduling path.
+				// A pending derived-read check is not such a render: it skips the
+				// body, and this store, when the derived values stay equal.
 				if (
 					CURRENT_BLOCK === null &&
 					block.pending &&
 					block.pendingMode === 'urgent' &&
 					!block.pendingDeferred &&
+					!(SIGNAL_SCOPE_DERIVED_USED && block.renderStatus === RENDER_CHECK_READS) &&
 					!(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) &&
 					(process.env.NODE_ENV === 'production' ||
 						!isActEnvironment() ||
@@ -5834,6 +5839,7 @@ function useSyncExternalStoreImpl<T>(
 			journalRootProperty(inst, 'getSnapshot', inst.getSnapshot);
 			inst.getSnapshot = getSnapshot;
 		}
+		inst.rendered = value;
 		if (!Object.is(value, inst.value) || subscribe !== inst.subscribe) {
 			enqueueStoreSync(inst, value, subscribe);
 		}
@@ -6403,7 +6409,7 @@ export function hideActivityRefs(activity: ActivitySlot): void {
 			try {
 				REF_CALLBACK_DEPTH++;
 				try {
-					attachRef(connected, null, entry.el);
+					commitRef(connected, null, entry.el);
 				} finally {
 					REF_CALLBACK_DEPTH--;
 				}

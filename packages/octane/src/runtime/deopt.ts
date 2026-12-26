@@ -104,6 +104,7 @@ import {
 	setStyle,
 	removeHostProp,
 	isOrderedInputProp,
+	FORM_CONTROL_ATTR,
 	setInputProps,
 	formActionAttributeName,
 	DESCRIPTOR_HOST,
@@ -455,6 +456,8 @@ function applyHostProps(state: HostComponentSlot, props: any, scope: Scope): voi
 	const input =
 		el.localName === 'input' && el.namespaceURI === HTML_NS ? (el as HTMLInputElement) : null;
 	let needsCheckedInitialization = prev === undefined && input !== null;
+	let selectValue: unknown;
+	let selectDefault: unknown;
 	let inputWrites: unknown[] | null = null;
 	if (ROOT_RENDER_TRANSACTION !== null && prev !== props) journalObjectOnce(state);
 	// REMOVE props/events present last render but gone now, via the shared removeHostProp
@@ -548,12 +551,27 @@ function applyHostProps(state: HostComponentSlot, props: any, scope: Scope): voi
 					el.getAttribute(name === 'htmlFor' ? 'for' : name) === v
 				)
 					continue;
+				if ((name === 'value' || name === 'defaultValue') && v != null) {
+					const tag = el.localName;
+					if (tag === 'select') {
+						if (name === 'value') selectValue = v;
+						else selectDefault = v;
+						continue;
+					}
+					if (FORM_CONTROL_ATTR && tag === 'textarea' && name === 'defaultValue') {
+						FORM_CONTROL_ATTR(el, name, v, prev === undefined);
+						continue;
+					}
+				}
 				setAttribute(el, name, v);
 			}
 		}
 	}
+	// Both select writers need the final multiple mode.
+	if (selectValue != null) setAttribute(el, 'value', selectValue);
+	if (selectDefault != null) setAttribute(el, 'defaultValue', selectDefault);
 	if (inputWrites !== null)
-		setInputProps(input!, inputWrites, undefined, setAttribute, compareLive);
+		setInputProps(input!, inputWrites, undefined, setAttribute, compareLive, prev === undefined);
 	if (needsCheckedInitialization) markInputCheckedness(input!);
 	if (process.env.NODE_ENV !== 'production') queueDevFormDiagnostic(el, scope);
 }
