@@ -822,6 +822,27 @@ function applyChanges(
 			if (process.env.NODE_ENV !== 'production') link(store, pending.fallback, reload);
 			return;
 		}
+		// A custom output schema can constrain the whole array (for example its
+		// minimum length). A removal from an entity's own list is always valid.
+		if (value === null && entry.read.output !== entity.list) {
+			const attempt = entry.attempt;
+			let valid = false;
+			try {
+				const checked = parse(entry.read.output, edited);
+				// The cached value was already transformed. As with a seed, do not
+				// adopt a second transformation or wait out of order for validation.
+				if (checked instanceof Promise) void checked.catch(() => {});
+				else valid = sameWireValue(checked, edited);
+			} catch {
+				// Only a live read can supply another validated value.
+			}
+			// A user validator can itself start a replacement or retire the store.
+			if (store.retired || entry.attempt !== attempt || entry.base !== base) return;
+			if (!valid) {
+				reload.add(entry);
+				return;
+			}
+		}
 		rebase(entry, edited, true, reload);
 		// A partial edit replaces only this projection, even if it reuses the original object.
 		entry.retained?.delete(recordKey(entity, id));
