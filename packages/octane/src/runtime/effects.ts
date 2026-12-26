@@ -603,12 +603,16 @@ export function drainRegisteredPassiveUnmounts(): void {
 }
 
 // True if the store's current snapshot differs from the inst's last-committed
-// value. A throwing getSnapshot is treated as "changed" so the render-phase read
-// re-runs and surfaces the error (React's behavior). Hoisted (not a per-render
-// closure) — the inst carries everything it needs.
+// value or from the read of its latest render attempt. React compares only the
+// committed value, but its retries always render afresh; an Octane Suspense
+// replay instead reuses the suspended attempt's use() reads unless the owner has
+// an update queued. A throwing getSnapshot is treated as "changed" so the
+// render-phase read re-runs and surfaces the error (React's behavior). Hoisted
+// (not a per-render closure) — the inst carries everything it needs.
 export function checkStoreChanged(inst: StoreInst<any>): boolean {
 	try {
-		return !Object.is(inst.value, inst.getSnapshot());
+		const snapshot = inst.getSnapshot();
+		return !Object.is(inst.value, snapshot) || !Object.is(inst.rendered, snapshot);
 	} catch {
 		return true;
 	}

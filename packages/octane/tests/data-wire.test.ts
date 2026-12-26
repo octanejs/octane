@@ -138,11 +138,12 @@ describe('octane/data replies on the wire', () => {
 });
 
 describe('octane/data feed frames on the wire', () => {
-	const ticks = feed({ name: 'ticks', event: any });
+	const ticks = feed({ name: 'ticks', event: any, changes: () => [], covers: [] });
 	/** A handler whose `ticks` feed sends `events`, then ends. */
 	const feeds = (events: unknown[]) =>
 		createDataHandler({}, (handle) => [
 			handle(ticks, async function* () {
+				yield {};
 				for (const event of events) yield { event };
 			}),
 		]);
@@ -151,6 +152,20 @@ describe('octane/data feed frames on the wire', () => {
 	const format = (text: string) => (text.startsWith('json\n') ? 'JSON' : 'devalue');
 	const plain = { id: 'a', n: 1 };
 	const dated = { at: new Date(0) };
+
+	it('opens at the source position, resumes quietly and reports an expired cursor', async () => {
+		const server = createDataHandler({}, (handle) => [
+			handle(ticks, async function* (_, { cursor }) {
+				if (cursor === null) yield { cursor: '1' };
+				else if (cursor !== '1') yield { gap: true, cursor: '1' };
+			}),
+		]);
+		const listen = serverListener((text) => server.listen(text, call));
+		const frames = (cursor: string | null) => Array.fromAsync(listen({ ...ask, cursor }, signal));
+		expect(await frames(null)).toEqual([{ cursor: '1' }]);
+		expect(await frames('1')).toEqual([{}]);
+		expect(await frames('0')).toEqual([{}, { gap: true, cursor: '1' }]);
+	});
 
 	it('sends each frame through a server call as JSON where exact, and reads them back', async () => {
 		const server = feeds([plain, dated]);

@@ -8,11 +8,13 @@ import * as devalue from 'devalue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	createDataStore,
+	entity,
 	feed,
 	listen,
 	pubSubListener,
 	read,
 	receive,
+	serverListener,
 	webSocketListener,
 	write,
 	type FeedFrame,
@@ -113,6 +115,53 @@ afterEach(() => {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('feeds', () => {
+	it('keeps a feed removal when a pending publication first selects the removed row', async () => {
+		const list = read({
+			name: 'todos.optional',
+			output: todos.output,
+			fresh: 60_000,
+			entities: (rows) => (rows.length ? Todo.from(rows) : []),
+		});
+		const { store } = setup();
+		const handle = store.read(list);
+		const rows = [{ id: 'a', title: 'Buy milk', done: false }];
+		await store.publish(list, undefined, []);
+
+		const pending = store.publish(list, undefined, rows);
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		await pending;
+		expect(handle.getSnapshot()).toMatchObject({ value: [], stale: true });
+
+		// A later publication can restore the row despite a change to a different type.
+		const other = entity('other', schema<TodoItem>(isTodo));
+		const later = store.publish(list, undefined, rows);
+		receive(store, [{ remove: other, id: 'a' }]);
+		await later;
+		expect(handle.getSnapshot()).toMatchObject({ value: rows, stale: false });
+		await store.dispose();
+	});
+
+	it('keeps a newer publication started while selecting a row removed by a feed', async () => {
+		const { store } = setup();
+		const latest = [{ id: 'b', title: 'New', done: false }];
+		let replacement: Promise<void> | undefined;
+		const list = read({
+			name: 'todos.replaced',
+			output: todos.output,
+			entities(rows) {
+				if (rows[0]?.id === 'a') replacement ??= store.publish(list, undefined, latest);
+				return rows.length ? Todo.from(rows) : [];
+			},
+		});
+		await store.publish(list, undefined, []);
+		const pending = store.publish(list, undefined, [{ id: 'a', title: 'Old', done: false }]);
+		receive(store, [{ remove: Todo, id: 'a' }]);
+		await pending;
+		await replacement;
+		expect(store.read(list).getSnapshot().value).toEqual(latest);
+		await store.dispose();
+	});
+
 	it.each([todos, todoPages])(
 		'keeps a rename from the feed when an earlier write returns $name',
 		async (read) => {
@@ -418,6 +467,32 @@ describe('feeds', () => {
 		await vi.waitFor(() => expect(shown()[0]!.title).toBe('Atoll'));
 	});
 
+	it.each(['ends', 'fails', 'loses its last observer'])(
+		'refreshes a quiet feed when its first connection %s before opening',
+		async (mode) => {
+			const { store, connections, server } = setup();
+			const list = await observed(store.read(todos, undefined));
+			const handle = listen(store, changes);
+			const stop = handle.subscribe(() => {});
+			if (mode === 'loses its last observer') {
+				stop();
+				stops.push(handle.subscribe(() => {}));
+			} else {
+				stops.push(stop);
+				vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+				try {
+					connections[0]!.end(mode === 'fails' ? new Error('offline') : undefined);
+					await vi.advanceTimersByTimeAsync(1000);
+				} finally {
+					vi.useRealTimers();
+				}
+			}
+			server.rows[0]!.title = 'Atoll';
+			connections[1]!.send({});
+			await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
+		},
+	);
+
 	it('shares one connection, and closes it when the last observer leaves', async () => {
 		const { store, connections } = setup();
 		const handle = listen(store, changes);
@@ -602,6 +677,59 @@ function sockets(server: DataServer, origin: string, viewer: string) {
 }
 
 describe('feed presets', () => {
+	it.each(['server call', 'custom socket'])(
+		'refreshes on a quiet reconnect only once the %s subscription is active',
+		async (mode) => {
+			const server = createServer();
+			const disconnect = Promise.withResolvers<void>();
+			const subscribed = Promise.withResolvers<void>();
+			let connections = 0;
+			const handler = createDataHandler({}, (handle) => [
+				handle(todoChanges, async function* (_, { signal }) {
+					if (++connections === 1) {
+						yield {};
+						await disconnect.promise;
+						return;
+					}
+					await subscribed.promise;
+					yield {};
+					if (!signal.aborted)
+						await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
+				}),
+			]);
+			const request = new Request('https://app.test/feeds');
+			const store = createDataStore({
+				transport: server.transport,
+				listen:
+					mode === 'server call'
+						? serverListener((text, options) =>
+								handler.listen(text, { request, signal: options!.signal!, viewer: 'ada' }),
+							)
+						: webSocketListener('wss://app.test/feeds', {
+								WebSocket: sockets(handler, 'https://app.test', 'ada').WebSocket,
+								encode: (request) => devalue.stringify(request),
+								decode: (text) => devalue.parse(String(text)),
+							}),
+			});
+			const list = await observed(store.read(todos, undefined));
+			const handle = listen(store, todoChanges);
+			stops.push(
+				handle.subscribe(() => {}),
+				disconnect.resolve,
+				subscribed.resolve,
+			);
+			await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('live'));
+			expect(server.log).toEqual(['list']);
+			disconnect.resolve();
+			await vi.waitFor(() => expect(connections).toBe(2));
+
+			// An edit after the connection opens but before the source subscribes produces no event.
+			server.rows[0]!.title = 'Atoll';
+			subscribed.resolve();
+			await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
+		},
+	);
+
 	function feedServer() {
 		const heard: Array<{ viewer: string; signal: AbortSignal }> = [];
 		let push: (todo: TodoItem) => void = () => {};
@@ -611,12 +739,18 @@ describe('feed presets', () => {
 				handle(todos, () => [{ id: 'a', title: 'Tides', done: false }]),
 				handle(todoChanges, async function* (_, { viewer, signal }) {
 					heard.push({ viewer, signal });
-					while (!signal.aborted) {
-						const todo = await new Promise<TodoItem | null>((resolve) => {
+					const next = () =>
+						new Promise<TodoItem | null>((resolve) => {
 							push = resolve;
 							signal.addEventListener('abort', () => resolve(null), { once: true });
 						});
-						if (todo) yield { event: todo };
+					let pending = next();
+					yield {};
+					while (!signal.aborted) {
+						const todo = await pending;
+						if (!todo) return;
+						pending = next();
+						yield { event: todo };
 					}
 				}),
 			],

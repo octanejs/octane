@@ -50,6 +50,7 @@ import {
 	PreemptedProviderApp,
 	PreemptedThemeReader,
 	SlicedCatchCapturedWorkApp,
+	SharedOwnerApp,
 	SlicedTransitionApp,
 	SlowSingleRootPairApp,
 	SuspenseHiddenRevealApp,
@@ -100,9 +101,12 @@ function burnMs(ms: number): void {
 // yield points and can expire a transition outright. Tests that assert where a
 // slice yields run on this clock instead: it advances 0.01 ms per read, so the
 // burn loops, and therefore every yield point, depend only on the work done.
-function useVirtualClock(): void {
+function useVirtualClock(): (ms: number) => void {
 	let now = 0;
 	vi.spyOn(performance, 'now').mockImplementation(() => (now += 0.01));
+	return (ms) => {
+		now += ms;
+	};
 }
 
 function nextTask(): Promise<void> {
@@ -249,6 +253,133 @@ describe('interruptible transitions', () => {
 			rows: 16,
 		});
 	});
+
+	it.each(['same props', 'changed first row', 'expired deadline', 'mixed styles'])(
+		'keeps completed rows through edits in their parent (%s)',
+		async (mode) => {
+			const changesFirst = mode === 'changed first row';
+			const mixed = mode === 'mixed styles';
+			const advanceClock = useVirtualClock();
+			let start!: (page: string) => void;
+			const calls = new Array<number>(18).fill(0);
+			const snapshots: unknown[] = [];
+			const { container } = mount(SharedOwnerApp, {
+				changesFirst,
+				mode,
+				start: (fn) => (start = fn),
+				onRender: (id, label) => {
+					if (!label.startsWith('new')) return;
+					calls[id]++;
+					if ((id === 3 || id === 9) && calls[id] === 1) {
+						postTask(() => {
+							input.value += 'x';
+							input.dispatchEvent(new Event('input', { bubbles: true }));
+							snapshots.push([echo.textContent, status.textContent, rows(), margins()]);
+							if (mode === 'expired deadline' && id === 9) advanceClock(5000);
+						});
+					}
+				},
+			});
+			const input = container.querySelector('input')!;
+			const echo = container.querySelector('span')!;
+			const status = container.querySelector('b')!;
+			const rows = () => Array.from(container.querySelectorAll('li'), (li) => li.textContent);
+			const expected = (page: string, draft: string) =>
+				calls.map((_, id) => page + (changesFirst && id === 0 ? draft : '') + ':' + id);
+			const margins = () =>
+				Array.from(container.querySelectorAll('li'), (li) => li.style.marginTop);
+			const styles = (value: string) =>
+				calls.map((_, id) => (mixed && (id === 1 || id === 8) ? value : ''));
+			const first = container.querySelector('li');
+			start('new');
+			await waitFor(() => status.textContent === 'new');
+			expect(snapshots).toEqual(
+				['x', 'xx'].map((draft) => [draft, 'pending', expected('old', draft), styles('2px')]),
+			);
+			expect(input.value).toBe('xx');
+			expect(echo.textContent).toBe('xx');
+			expect(rows()).toEqual(expected('new', 'xx'));
+			expect(container.querySelector('li')).toBe(first);
+			expect(margins()).toEqual(styles('8px'));
+			if (mixed) expect(container.querySelectorAll('li')[8].style.paddingTop).toBe('7px');
+			expect(calls).toEqual(calls.map((_, id) => (changesFirst && id === 0 ? 3 : 1)));
+
+			start('old');
+			await waitFor(() => status.textContent === 'old');
+			expect(rows()).toEqual(expected('old', 'xx'));
+			expect(margins()).toEqual(styles('2px'));
+			if (mixed) expect(container.querySelectorAll('li')[8].style.paddingTop).toBe('');
+		},
+	);
+
+	it.each([false, true])(
+		'retries style-only and interleaved writes (superseded: %s)',
+		async (replace) => {
+			useVirtualClock();
+			let start!: (page: string) => void;
+			const calls = new Array<number>(18).fill(0);
+			const { container } = mount(SharedOwnerApp, {
+				mode: 'nested styles',
+				start: (fn) => (start = fn),
+				onRender: (id, label) => {
+					if (label !== 'new' || ++calls[id] !== 1) return;
+					if (id === 3 || id === 9)
+						postTask(() => {
+							const input = container.querySelector('input')!;
+							input.value += 'x';
+							input.dispatchEvent(new Event('input', { bubbles: true }));
+							if (replace && id === 9) start('last');
+						});
+				},
+			});
+			start('new');
+			const page = replace ? 'last' : 'new';
+			await waitFor(() => container.querySelector('b')!.textContent === page);
+			expect(container.querySelector('span')!.textContent).toBe('xx');
+			if (!replace) expect(calls).toEqual(new Array(18).fill(1));
+			const rows = container.querySelectorAll('li');
+			expect(rows.length).toBe(18);
+			rows.forEach((li, id) => {
+				expect(li.title).toBe(id % 2 ? page : '');
+				expect(li.style.marginTop).toBe(replace ? '2px' : '8px');
+				expect(li.querySelector('div')!.style.marginTop).toBe(li.style.marginTop);
+			});
+		},
+	);
+
+	it.each(['style', 'state', 'replacement'])(
+		'retries a shared parent with %s changes',
+		async (mode) => {
+			useVirtualClock();
+			let start!: (page: string) => void;
+			let interrupted = false;
+			const { container } = mount(SharedOwnerApp, {
+				mode,
+				start: (fn) => (start = fn),
+				onRender: (id, label) => {
+					if (id !== 3 || label !== 'new' || interrupted) return;
+					interrupted = true;
+					postTask(() => {
+						const input = container.querySelector('input')!;
+						input.value = 'x';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						if (mode === 'replacement') start('last');
+						if (mode === 'state') container.querySelector('li')!.click();
+					});
+				},
+			});
+			start('new');
+			const page = mode === 'replacement' ? 'last' : 'new';
+			await waitFor(() => container.querySelector('b')!.textContent === page);
+			expect(container.querySelector('span')!.textContent).toBe('x');
+			const rows = container.querySelectorAll('li');
+			expect(rows.length).toBe(18);
+			rows.forEach((li, id) => {
+				expect(li.textContent).toBe(page + (mode === 'state' && id === 0 ? 'x' : '') + ':' + id);
+				if (mode === 'style') expect(li.style.marginTop).toBe('8px');
+			});
+		},
+	);
 
 	it.each(['retry', 'replace while paused', 'replace after rollback'])(
 		'keeps the five-second limit for the same transition only (%s)',

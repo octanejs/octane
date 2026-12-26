@@ -16,6 +16,7 @@ import {
 	blockSubtreeDisposed,
 	discardSubtreeRefAttachesFrom,
 	attachRef,
+	commitRef,
 	type FragmentInstance,
 } from './refs.js';
 import { DISCRETE_EVENTS } from '../event-names.js';
@@ -409,6 +410,7 @@ import {
 	retireHostRange,
 	_portalEventRanges,
 	_eventRoots,
+	reportListenerError,
 	unregisterDelegationTarget,
 	_dispatchDepth,
 	DISCRETE_DISPATCH_COUNT,
@@ -438,7 +440,7 @@ type LayoutSnapshotUpdate = { effect: PendingEffect; publish: Cleanup };
 
 // The hook registers the driver so clients without snapshots can omit the read path.
 export let LAYOUT_SNAPSHOT_DRIVER: {
-	effects: WeakSet<EffectFn>;
+	effects: WeakMap<EffectFn, Block>;
 	pending: LayoutSnapshots | null;
 	stage: typeof enqueueLayoutSnapshot;
 	measure: typeof drainLayoutSnapshots;
@@ -2168,24 +2170,26 @@ function settleNestedUpdateChain(): void {
 	NESTED_UPDATE_CHAIN_ID++;
 }
 
-export class MaximumUpdateDepthError extends Error {}
+export class MaximumUpdateDepthError extends Error {
+	declare report?: typeof reportListenerError;
+}
 
-// Development attribution for a block whose nested-update budget was spent by a
-// layout snapshot that changed on every pass, or by signals its accepted renders
-// changed (cell null). Tagged with its update chain so a later, unrelated loop
-// on the same block keeps the generic message.
-export let UPDATE_DEPTH_CAUSES: WeakMap<
+// Keep attribution and default reporting specific to the failing update chain.
+let UPDATE_DEPTH_CAUSES: WeakMap<
 	Block,
-	{ cell: object | null; chain: number; message: string }
+	{ chain: number; message: string; report?: typeof reportListenerError }
 > | null = null;
 
 export function maximumUpdateDepthError(block?: Block): Error {
 	const error = new MaximumUpdateDepthError(formatClientError(1));
-	if (process.env.NODE_ENV !== 'production' && block !== undefined) {
+	if ((process.env.NODE_ENV !== 'production' || LAYOUT_SNAPSHOT_DRIVER) && block !== undefined) {
 		const cause = UPDATE_DEPTH_CAUSES?.get(block);
 		if (cause !== undefined) {
 			UPDATE_DEPTH_CAUSES!.delete(block);
-			if (cause.chain === block.rare?.updateChain) error.message += ` ${cause.message}`;
+			if (cause.chain === block.rare?.updateChain) {
+				if (process.env.NODE_ENV !== 'production') error.message += ` ${cause.message}`;
+				if (cause.report) error.report = cause.report;
+			}
 		}
 	}
 	return error;
@@ -2199,32 +2203,36 @@ function countNestedUpdate(block: Block, flushed: boolean | undefined): void {
 		rare.updateCount = 0;
 	}
 	if (++rare.updateCount > NESTED_UPDATE_LIMIT) {
-		// Exhausted while passive effects wait to join the next render: hold
-		// them so that render carries only this budget's updates. A passive
-		// cascade re-measuring once per step settles, and its commit starts a
-		// fresh chain. A real loop schedules again and throws below. Only an
-		// outermost commit can settle the chain and release the hold, so work
-		// driven from a passive effect (flushSync there) keeps the plain error.
-		if (
-			rare.updateCount === NESTED_UPDATE_LIMIT + 1 &&
-			EFFECT_COMMIT_DEPTH <= 1 &&
-			CURRENT_EFFECT_PHASE !== PASSIVE &&
-			PASSIVE_EFFECTS &&
-			(effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)
-		) {
-			HELD_PASSIVE_CHAIN = NESTED_UPDATE_CHAIN_ID;
-		} else {
-			HELD_PASSIVE_CHAIN = -1;
-			rare.updateError = true;
-			if (process.env.NODE_ENV !== 'production' && flushed) attributeSignalUpdateDepth(block);
-		}
+		exhaustNestedUpdates(block, rare.updateCount);
+		if (process.env.NODE_ENV !== 'production' && flushed && rare.updateError)
+			attributeSignalUpdateDepth(block);
+	}
+}
+
+function exhaustNestedUpdates(block: Block, count: number): void {
+	// Exhausted while passive effects wait to join the next render: hold
+	// them so that render carries only this budget's updates. A passive
+	// cascade re-measuring once per step settles, and its commit starts a
+	// fresh chain. A real loop schedules again and throws below. Only an
+	// outermost commit can settle the chain and release the hold, so work
+	// driven from a passive effect (flushSync there) keeps the plain error.
+	if (
+		count === NESTED_UPDATE_LIMIT + 1 &&
+		EFFECT_COMMIT_DEPTH <= 1 &&
+		CURRENT_EFFECT_PHASE !== PASSIVE &&
+		PASSIVE_EFFECTS &&
+		(effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)
+	) {
+		HELD_PASSIVE_CHAIN = NESTED_UPDATE_CHAIN_ID;
+	} else {
+		HELD_PASSIVE_CHAIN = -1;
+		blockRare(block).updateError = true;
 	}
 }
 
 function attributeSignalUpdateDepth(block: Block): void {
 	const source = componentSourceLoc(block.body);
 	(UPDATE_DEPTH_CAUSES ??= new WeakMap()).set(block, {
-		cell: null,
 		chain: block.rare?.updateChain ?? -1,
 		message:
 			`Signals read by ${componentName(block)}${source ? ` (${source})` : ''} changed every time ` +
@@ -3009,6 +3017,7 @@ function drainQueue(): { err: any } | null {
 		// The root an error no boundary handled tears down, once its frame closes.
 		let uncaughtRoot: Block | null = null;
 		let uncaught: unknown;
+		let browserError: MaximumUpdateDepthError | undefined;
 		let sliceArmed = false;
 		let sliceStartedAt = 0;
 		let didSliceYield = false;
@@ -3087,7 +3096,7 @@ function drainQueue(): { err: any } | null {
 						revealReason = deferred.reason;
 					}
 				}
-				SCHEDULED_VISIBILITY_DRIVER!.reveal!(hiddenTry, revealMode, revealReason);
+				SCHEDULED_VISIBILITY_DRIVER!.reveal!(hiddenTry, revealMode, revealReason, false, block);
 				continue;
 			}
 			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
@@ -3127,7 +3136,15 @@ function drainQueue(): { err: any } | null {
 						? unhandled.failure
 						: unhandled;
 				if (!reportUncaughtError(block, reported)) {
-					if (pendingError === null) pendingError = { err: reported, all: [reported] };
+					if (
+						LAYOUT_SNAPSHOT_DRIVER &&
+						syncFlush &&
+						actScopeDepth === 0 &&
+						reported instanceof MaximumUpdateDepthError &&
+						reported.report
+					)
+						browserError = reported;
+					else if (pendingError === null) pendingError = { err: reported, all: [reported] };
 					else {
 						pendingError.all.push(reported);
 						pendingError.err =
@@ -3202,6 +3219,8 @@ function drainQueue(): { err: any } | null {
 					DOM_ROOT_DISPOSERS.get(uncaughtRoot)?.();
 				} else unmountBlock(uncaughtRoot);
 			}
+			// Browser error listeners must see the failed root already removed.
+			if (LAYOUT_SNAPSHOT_DRIVER && browserError) browserError.report!(browserError);
 		}
 		if (TRANSITION_ROOT_DRIVER && didSliceYield) {
 			const hadOtherCommits = ROOT_RENDER_TRANSACTIONS.length !== 0;
@@ -3367,11 +3386,11 @@ export function captureFocusedMovement(
 
 export function markLayoutSnapshotEffect(fn: EffectFn): EffectFn {
 	(LAYOUT_SNAPSHOT_DRIVER ??= {
-		effects: new WeakSet(),
+		effects: new WeakMap(),
 		pending: null,
 		stage: enqueueLayoutSnapshot,
 		measure: drainLayoutSnapshots,
-	}).effects.add(fn);
+	}).effects.set(fn, CURRENT_BLOCK!);
 	return fn;
 }
 
@@ -3418,7 +3437,7 @@ function layoutSnapshotIsCurrent(
 function drainLayoutSnapshots(
 	snapshots: LayoutSnapshots,
 	frame: LayoutFrameQueue | null = null,
-): void {
+): boolean {
 	const nativeFrame = NATIVE_READ_DRIVER ? NATIVE_READ_DRIVER.pauseLifecycle() : -1;
 	const transitionDepth = TRANSITION_DEPTH;
 	const actionBatch = ACTIVE_TRANSITION_ACTION_BATCH;
@@ -3446,8 +3465,9 @@ function drainLayoutSnapshots(
 		// Publish only after the whole read batch.
 		if (updates.length > 0) {
 			if (frame) frame.write(() => flushSync(() => publishLayoutSnapshots(updates)));
-			else publishLayoutSnapshots(updates);
+			else return publishLayoutSnapshots(updates);
 		}
+		return false;
 	} catch (error) {
 		if (!frame) LAYOUT_SNAPSHOT_DRIVER!.pending = null;
 		throw error;
@@ -3462,9 +3482,52 @@ function drainLayoutSnapshots(
 	}
 }
 
+// A feedback loop can alternate between owners, with each snapshot comparing
+// equal on intervening passes. Charge each root once per corrective batch.
+let snapshotPass = 0;
+const snapshotDepth = /* @__PURE__ */ new WeakMap<
+	object,
+	{ chain: number; pass: number; count: number }
+>();
+
+function countSnapshotPass(block: Block, pass: number): boolean {
+	const root = block.idState.renderOwner ?? block.idState;
+	let depth = snapshotDepth.get(root);
+	if (!depth) {
+		depth = { chain: -1, pass: 0, count: 0 };
+		snapshotDepth.set(root, depth);
+	}
+	if (depth.chain !== NESTED_UPDATE_CHAIN_ID) {
+		depth.chain = NESTED_UPDATE_CHAIN_ID;
+		depth.count = 0;
+	}
+	if (depth.pass !== pass) {
+		depth.pass = pass;
+		depth.count++;
+	}
+	if (depth.count <= NESTED_UPDATE_LIMIT) return false;
+	exhaustNestedUpdates(block, depth.count);
+	if (!block.rare?.updateError) return false;
+	// A boundary's fallback can start its own measurements in this chain.
+	depth.count = 0;
+	let message = '';
+	if (process.env.NODE_ENV !== 'production') {
+		const source = componentSourceLoc(block.body);
+		message = `useLayoutSnapshot in ${componentName(block)}${source ? ` (${source})` : ''} did not converge. Check whether rendering one measurement changes another.`;
+	}
+	(UPDATE_DEPTH_CAUSES ??= new WeakMap()).set(block, {
+		chain: NESTED_UPDATE_CHAIN_ID,
+		message,
+		report: reportListenerError,
+	});
+	return true;
+}
+
 // These updates belong to the synchronous layout cascade even though the
 // measurements have returned.
-function publishLayoutSnapshots(updates: LayoutSnapshotUpdate[]): void {
+function publishLayoutSnapshots(updates: LayoutSnapshotUpdate[]): boolean {
+	const pass = ++snapshotPass;
+	let exceeded = false;
 	const previousPhase = CURRENT_EFFECT_PHASE;
 	CURRENT_EFFECT_PHASE = LAYOUT;
 	EFFECT_BODY_DEPTH++;
@@ -3473,6 +3536,9 @@ function publishLayoutSnapshots(updates: LayoutSnapshotUpdate[]): void {
 			if (!layoutSnapshotIsCurrent(effect)) continue;
 			try {
 				publish();
+				// A control-flow scope can have a different block from the state setter.
+				const owner = LAYOUT_SNAPSHOT_DRIVER!.effects.get(effect.fn!)!;
+				if (countSnapshotPass(owner, pass)) exceeded = true;
 			} catch (error) {
 				if (error instanceof MaximumUpdateDepthError) throw error;
 				reportEffectError(effect.scope.block, error);
@@ -3482,20 +3548,24 @@ function publishLayoutSnapshots(updates: LayoutSnapshotUpdate[]): void {
 		EFFECT_BODY_DEPTH--;
 		CURRENT_EFFECT_PHASE = previousPhase;
 	}
+	return exceeded;
 }
 
 function drainLayoutUpdates(pendingError: { err: any } | null): { err: any } | null {
 	for (let guard = 0; ; guard++) {
+		let exceeded = false;
 		if (QUEUE.length === 0 && ROOT_RENDER_TRANSACTIONS.length === 0) {
 			if (!LAYOUT_SNAPSHOT_DRIVER || LAYOUT_SNAPSHOT_DRIVER.pending === null) break;
-			LAYOUT_SNAPSHOT_DRIVER.measure(LAYOUT_SNAPSHOT_DRIVER.pending);
+			exceeded = LAYOUT_SNAPSHOT_DRIVER.measure(LAYOUT_SNAPSHOT_DRIVER.pending);
 			if (QUEUE.length === 0 && ROOT_RENDER_TRANSACTIONS.length === 0) {
 				LAYOUT_SNAPSHOT_DRIVER.pending = null;
 				if (EFFECT_COMMIT_DEPTH === 0) settleNestedUpdateChain();
 				break;
 			}
 		}
-		if (guard === LAYOUT_CASCADE_LIMIT) break;
+		// Deliver a queued snapshot depth error through the normal render boundary
+		// before flushSync returns. Allow only that one extra drain.
+		if (guard > LAYOUT_CASCADE_LIMIT || (guard === LAYOUT_CASCADE_LIMIT && !exceeded)) break;
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileCount(ProfileCounter.CASCADE_LAYOUT);
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
@@ -4480,7 +4550,7 @@ export function drainQueuedRefDetaches(): void {
 		try {
 			REF_CALLBACK_DEPTH++;
 			try {
-				attachRef(q[i], null, q[i + 1]);
+				commitRef(q[i], null, q[i + 1]);
 			} finally {
 				REF_CALLBACK_DEPTH--;
 			}
@@ -4545,7 +4615,7 @@ export function drainQueuedRefAttaches(): void {
 			if (NATIVE_READ_PUBLICATIONS) NATIVE_READ_PUBLICATIONS.forgetUnpublishedRef(r.el);
 			REF_CALLBACK_DEPTH++;
 			try {
-				attachRef(r.ref, r.el, undefined, r.block);
+				commitRef(r.ref, r.el, undefined, r.block);
 			} finally {
 				REF_CALLBACK_DEPTH--;
 			}
@@ -5589,29 +5659,6 @@ export function readStateHook<T>(
 	return s;
 }
 
-// Development only: consecutive unequal measurements per snapshot cell within
-// one nested-update chain. A snapshot that settles between passes resets its count.
-export let LAYOUT_SNAPSHOT_CHANGES: WeakMap<object, { chain: number; count: number }> | null = null;
-
-export function countLayoutSnapshotChange(cell: object, block: Block): void {
-	const changes = (LAYOUT_SNAPSHOT_CHANGES ??= new WeakMap());
-	let record = changes.get(cell);
-	if (record === undefined || record.chain !== NESTED_UPDATE_CHAIN_ID) {
-		record = { chain: NESTED_UPDATE_CHAIN_ID, count: 0 };
-		changes.set(cell, record);
-	}
-	// Name the hook only once it has changed on every pass that could have spent
-	// the nested-update budget. The generic depth error reports it.
-	if (++record.count === NESTED_UPDATE_LIMIT) {
-		const source = componentSourceLoc(block.body);
-		(UPDATE_DEPTH_CAUSES ??= new WeakMap()).set(block, {
-			cell,
-			chain: NESTED_UPDATE_CHAIN_ID,
-			message: `useLayoutSnapshot in ${componentName(block)}${source ? ` (${source})` : ''} did not converge.`,
-		});
-	}
-}
-
 /**
  * React 18+ `useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot?)`.
  *
@@ -5726,6 +5773,7 @@ function useSyncExternalStoreImpl<T>(
 			value,
 			getSnapshot,
 			pending: value,
+			rendered: value,
 			subscribe,
 			effectDeps: null,
 			forceUpdate:
@@ -5744,11 +5792,14 @@ function useSyncExternalStoreImpl<T>(
 				// renderBlock also clears pending before the body, so a notification
 				// after its snapshot read can still request a replay. Profiling and
 				// unwrapped-act diagnostics retain the ordinary scheduling path.
+				// A pending derived-read check is not such a render: it skips the
+				// body, and this store, when the derived values stay equal.
 				if (
 					CURRENT_BLOCK === null &&
 					block.pending &&
 					block.pendingMode === 'urgent' &&
 					!block.pendingDeferred &&
+					!(SIGNAL_SCOPE_DERIVED_USED && block.renderStatus === RENDER_CHECK_READS) &&
 					!(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) &&
 					(process.env.NODE_ENV === 'production' ||
 						!isActEnvironment() ||
@@ -5788,6 +5839,7 @@ function useSyncExternalStoreImpl<T>(
 			journalRootProperty(inst, 'getSnapshot', inst.getSnapshot);
 			inst.getSnapshot = getSnapshot;
 		}
+		inst.rendered = value;
 		if (!Object.is(value, inst.value) || subscribe !== inst.subscribe) {
 			enqueueStoreSync(inst, value, subscribe);
 		}
@@ -6357,7 +6409,7 @@ export function hideActivityRefs(activity: ActivitySlot): void {
 			try {
 				REF_CALLBACK_DEPTH++;
 				try {
-					attachRef(connected, null, entry.el);
+					commitRef(connected, null, entry.el);
 				} finally {
 					REF_CALLBACK_DEPTH--;
 				}

@@ -1,5 +1,67 @@
 # @octanejs/codemod
 
+## 0.2.43
+
+### Patch Changes
+
+- Updated dependencies [7e8111c]
+- Updated dependencies [2a07c1f]
+- Updated dependencies [aa8f075]
+- Updated dependencies [e8ee682]
+- Updated dependencies [e940942]
+- Updated dependencies [b145de1]
+- Updated dependencies [892e42a]
+- Updated dependencies [892e42a]
+  - octane@0.45.0
+  - @octanejs/cli@0.5.0
+
+## 0.2.42
+
+### Patch Changes
+
+- Updated dependencies [966997e]
+  - octane@0.44.1
+
+## 0.2.41
+
+### Patch Changes
+
+- Updated dependencies [ad55d8e]
+- Updated dependencies [48f531c]
+- Updated dependencies [48f531c]
+- Updated dependencies [acde69c]
+- Updated dependencies [371792a]
+- Updated dependencies [f8a9caa]
+  - octane@0.44.0
+
+## 0.2.40
+
+### Patch Changes
+
+- Updated dependencies [3a39c8b]
+- Updated dependencies [c1ea38f]
+- Updated dependencies [b622d17]
+  - octane@0.43.2
+
+## 0.2.39
+
+### Patch Changes
+
+- Updated dependencies [69fb721]
+- Updated dependencies [ff6a7b3]
+- Updated dependencies [500c782]
+- Updated dependencies [1f31618]
+- Updated dependencies [53b09e6]
+- Updated dependencies [d3e7f1c]
+- Updated dependencies [fe6c2fb]
+- Updated dependencies [3323634]
+- Updated dependencies [2f9e3b7]
+- Updated dependencies [ec4ce81]
+- Updated dependencies [6e16314]
+- Updated dependencies [ed0f4cb]
+- Updated dependencies [4a25d0b]
+  - octane@0.43.1
+
 ## 0.2.38
 
 ### Patch Changes

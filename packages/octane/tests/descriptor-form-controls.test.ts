@@ -4,7 +4,7 @@ import { hostComponent, setFormControlSources } from '../src/internal/client.js'
 import { act, mount } from './_helpers.js';
 import { loadServerFixture } from './_server-fixture.js';
 import { renderToString } from 'octane/server';
-import { Controls } from './_fixtures/descriptor-form-controls.tsrx';
+import { BooleanOptions, Controls } from './_fixtures/descriptor-form-controls.tsrx';
 
 const options = [
 	{ id: 'a', label: 'Alpha', disabled: true },
@@ -28,6 +28,137 @@ const initialProps = () => ({
 afterEach(() => vi.restoreAllMocks());
 
 describe('form control sources and option projection', () => {
+	describe.each(['createElement', 'hostComponent'])('%s text controls', (path) => {
+		it.each(['input', 'textarea'] as const)('keeps a draft when %s gets a late default', (tag) => {
+			const Field: ComponentBody<Record<string, unknown>> = (props, scope) => {
+				if (path === 'createElement') return createElement(tag, props);
+				hostComponent(scope, 0, tag, props, null);
+			};
+			const view = mount(Field, { name: 'note' });
+			const form = document.createElement('form');
+			view.container.before(form);
+			form.append(view.container);
+			try {
+				const field = view.find(tag) as HTMLInputElement | HTMLTextAreaElement;
+				field.value = 'draft';
+				field.dispatchEvent(new Event('input', { bubbles: true }));
+				view.update(Field, { name: 'note', defaultValue: 'server' });
+				expect(view.find(tag)).toBe(field);
+				expect(new FormData(form).get('note')).toBe('draft');
+				form.reset();
+				expect(field.value).toBe('server');
+			} finally {
+				view.unmount();
+				form.remove();
+			}
+		});
+	});
+
+	describe.each(['createElement', 'hostComponent'])('%s select', (path) => {
+		const Select: ComponentBody<Record<string, unknown>> = (props, scope) => {
+			const children = options.map(({ id }) => createElement('option', { key: id, value: id }, id));
+			if (path === 'createElement') return createElement('select', props, children);
+			hostComponent(scope, 0, 'select', props, children);
+		};
+
+		it('projects value in the final multiple mode on mount and update', () => {
+			const multi = { value: ['b', 'c'], multiple: true, onChange: noop };
+			const view = mount(Select, multi);
+			try {
+				const select = view.find('select') as HTMLSelectElement;
+				expect(selected(select)).toEqual(['b', 'c']);
+				view.update(Select, { value: 'a', multiple: false, onChange: noop });
+				expect(selected(select)).toEqual(['a']);
+				view.update(Select, multi);
+				expect(selected(select)).toEqual(['b', 'c']);
+			} finally {
+				view.unmount();
+			}
+		});
+
+		it('preserves user edits when defaultValue precedes multiple', () => {
+			const view = mount(Select, { defaultValue: ['b', 'c'], multiple: true });
+			try {
+				const select = view.find('select') as HTMLSelectElement;
+				expect(selected(select)).toEqual(['b', 'c']);
+				select.options[0].selected = true;
+				select.options[1].selected = false;
+				view.update(Select, { defaultValue: ['b', 'c'], multiple: true });
+				expect(selected(select)).toEqual(['a', 'c']);
+			} finally {
+				view.unmount();
+			}
+		});
+
+		it('applies defaultValue as soon as the selection mode changes', () => {
+			const view = mount(Select, { defaultValue: 'a', multiple: false });
+			try {
+				const select = view.find('select') as HTMLSelectElement;
+				expect(selected(select)).toEqual(['a']);
+				view.update(Select, { defaultValue: ['b', 'c'], multiple: true });
+				expect(selected(select)).toEqual(['b', 'c']);
+			} finally {
+				view.unmount();
+			}
+		});
+	});
+
+	it('keeps boolean value attributes on buttons and list items', () => {
+		const view = mount(() =>
+			createElement(
+				'ol',
+				null,
+				createElement('li', { value: false }, createElement('button', { value: true }, 'Save')),
+			),
+		);
+		try {
+			expect(view.find('button').getAttribute('value')).toBe('true');
+			expect(view.find('li').getAttribute('value')).toBe('false');
+		} finally {
+			view.unmount();
+		}
+	});
+
+	const booleanProps = { value: true, option: { value: true }, onChange: noop };
+
+	function checkOptions(form: HTMLFormElement) {
+		const select = form.querySelector('select')!;
+		expect(Array.from(select.options, (option) => option.value)).toEqual([
+			'true',
+			'false',
+			'true',
+			'true',
+			'other',
+		]);
+		expect(new FormData(form).get('active')).toBe('false');
+	}
+
+	it('submits boolean option values instead of labels', () => {
+		const view = mount(BooleanOptions, booleanProps);
+		try {
+			checkOptions(view.find('form') as HTMLFormElement);
+		} finally {
+			view.unmount();
+		}
+	});
+
+	it('preserves boolean option values through server rendering and hydration', () => {
+		const server = loadServerFixture(
+			'packages/octane/tests/_fixtures/descriptor-form-controls.tsrx',
+		);
+		const container = document.createElement('div');
+		container.innerHTML = renderToString(server.BooleanOptions, booleanProps).html;
+		const form = container.querySelector('form')!;
+		checkOptions(form);
+		const root = hydrateRoot(container, BooleanOptions, booleanProps);
+		try {
+			expect(container.querySelector('form')).toBe(form);
+			checkOptions(form);
+		} finally {
+			root.unmount();
+		}
+	});
+
 	it.each(['input', 'textarea', 'select'] as const)(
 		'keeps own-enumerable source precedence for the %s helper',
 		(tag) => {
