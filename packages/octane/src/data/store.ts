@@ -4257,8 +4257,9 @@ export function createStore(
 			} else {
 				const previous = pendingRefresh(entry);
 				const abort = detach(entry);
-				// As old as another tab's request, which only the clock orders here.
-				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt <= at;
+				// The owner orders requests by fractions of a millisecond. A local edit has
+				// only the wall clock, so a peer request within that millisecond may predate it.
+				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt < at + 1;
 				adopt(
 					entry,
 					value,
