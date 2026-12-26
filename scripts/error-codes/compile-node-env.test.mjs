@@ -147,6 +147,34 @@ test('the compiled flag still takes a bundler substitution', async () => {
 	}
 });
 
+test('Node bundles can strip inspection even when esbuild cannot inline the module flag', async () => {
+	const compiled = compileNodeEnvReads(
+		`import { value } from './value.js';
+		export function inspect() {
+			if (process.env.NODE_ENV !== 'production') return 'DEVELOPMENT ONLY';
+			return value;
+		}`,
+		'data/owner.ts',
+	);
+	for (const development of [true, false]) {
+		const { code } = await transform(compiled, {
+			loader: 'ts',
+			format: 'esm',
+			minify: true,
+			define: { __DEV__: String(development) },
+		});
+		assert.equal(code.includes('DEVELOPMENT ONLY'), development);
+	}
+	const runnable = compiled.replace("import { value } from './value.js';", "const value = 'p';");
+	for (const mode of ['development', 'production']) {
+		const { exports, context } = await evaluate(runnable, { NODE_ENV: mode });
+		delete context.process;
+		assert.equal(exports.inspect(), mode === 'production' ? 'p' : 'DEVELOPMENT ONLY');
+		context.__DEV__ = true;
+		assert.equal(exports.inspect(), mode === 'production' ? 'p' : 'DEVELOPMENT ONLY');
+	}
+});
+
 test('modules without environment reads are returned unchanged', () => {
 	for (const source of [
 		'export const a = 1;',

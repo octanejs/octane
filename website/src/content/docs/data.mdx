@@ -1866,6 +1866,62 @@ the seed format for both. In React, call `prerender` from `react-dom/static`,
 then `store.dehydrate()`. Give the seed to the browser store before calling
 `hydrateRoot` from `react-dom/client`.
 
+### Send reads as they arrive
+
+A server can send part of a page or a later navigation to the same open
+store. Authorize each request before loading the reads. After each group
+loads, send its chunk over your existing response stream.
+
+```ts
+await requestStore.prefetch(books, undefined);
+const chunk = requestStore.dehydrateReads([requestStore.read(books)]);
+```
+
+Each handle selects one read and input. Only confirmed, unexpired values
+are included. A view includes its fetched window, including the margin and
+bounds. The server skips a window if a bound still contains an obsolete
+record. Chunks contain no form tokens or feed positions.
+
+In the browser, select the handles **before** starting the request. Capture
+the session and store, and check both before each delivery.
+
+```ts
+const session = currentSession;
+const store = session.store;
+const list = store.read(books);
+const accept = store.seedReceiver([list]);
+for await (const chunk of requestChunks()) {
+	if (currentSession !== session || currentSession.store !== store || store.retired) break;
+	accept(chunk);
+}
+```
+
+Here `requestChunks` is your app's stream of complete chunk strings. If you
+know how long a chunk spent in transit or in a cache, pass that time in
+milliseconds as the second argument to `accept`. Each read keeps its age and
+must match the receiving contract's version. Synchronous validation must
+accept the confirmed value without changing it again.
+
+The first compatible chunk fills an empty read. A load, invalidation, edit
+to a shared record, or erasure during the request takes precedence. A read
+that was already stale stays stale. If a shared record differs from the
+chunk, the store keeps its copy. It skips the conflicting read or marks
+it stale so a normal load can reconcile the two. A retired store ignores
+delivery. To observe a read while waiting without starting a competing load,
+subscribe with `{ fetch: false }`. Use a fetching subscription or `prefetch`
+afterward so missing reads load normally. Create a new receiver for each
+navigation.
+
+Chunks stay in the receiving store's memory. They do not overwrite saved
+reads or go to other tabs. If the store evicts a streamed read, it skips the
+saved copy until a live result or `publish()` replaces the chunk. A new store
+can restore the original saved copy.
+
+Each store can protect 512 distinct persisted read and input pairs at once.
+At that limit, it skips new persisted pairs in chunks. Use `prefetch` or a
+fetching subscription to load them. Reads with `persist: false` do not count
+toward this limit.
+
 <h2 id="feeds">Realtime feeds</h2>
 
 Suppose you're looking at the shelf when someone adds a book. So far, your
@@ -1963,13 +2019,26 @@ connection is open, the generator yields messages called **frames**. It stops
 when `call.signal` aborts. The frame you yield depends on what you know about
 the client's position.
 
+When `call.cursor` is `null`, **send an opening frame as soon as the source
+can deliver all subsequent changes**. This applies on first connection and
+on reconnect, even if no change arrives. Send `{ cursor }` with the starting
+position if you can replay changes, or `{}` otherwise. An initial event can
+travel in the same frame.
+
+On a reconnect without a cursor the store refreshes covered reads when it
+receives this frame. Opening a socket or creating an iterator can be too
+early: a change between that refresh and the actual subscription would be
+lost. Waiting for the next change can leave old values on screen indefinitely.
+
 - `{ event, id?, cursor? }` delivers an event. An `id` lets the store
   recognize and drop a duplicate. A `cursor` tells it where to resume after
   this event.
-- `{ gap: true }` tells the store it missed events. You might send it when the
-  client's cursor is too old for your change log.
-- `{ cursor }` on its own tells the store the connection is open and gives it
-  a starting position.
+- `{ gap: true }` tells the store it missed events. Send it first when you
+  cannot resume from the client's cursor.
+
+This example uses a complete change log. `nextChange(seen, signal)` returns
+immediately if the log already has a change after `seen`, so it cannot miss a
+change made while the handler was yielding a frame.
 
 ```ts
 import { createDataHandler } from 'octane/data/server';
@@ -1986,7 +2055,7 @@ export const handler = createDataHandler({}, (handle) => [
 				seen = position;
 				yield { event, id: String(position), cursor: String(position) };
 			}
-			await nextChange(signal);
+			await nextChange(seen, signal);
 		}
 	}),
 ]);
@@ -1995,6 +2064,17 @@ export const handler = createDataHandler({}, (handle) => [
 On reconnect, `call.cursor` gives the handler the last position the client
 saw. In the example, `changesAfter(seen)` picks up just after that position.
 The server checks every event against the feed's schema before sending it.
+
+For a source without replay, wait for a subscription that already queues
+changes and stops when `signal` aborts:
+
+```ts
+handle(shelfChanges, async function* (_, { cursor, signal }) {
+	const events = await subscribe(signal);
+	yield cursor === null ? {} : { gap: true };
+	for await (const event of events) yield { event };
+});
+```
 
 <h3 id="listeners">Connect the store</h3>
 
@@ -2009,10 +2089,13 @@ can use that too.
   then reconnects from its cursor.
 - `webSocketListener(url)` opens a WebSocket for each connection. On the
   server, `handler.accept(socket, request, caller?)` serves the socket without
-  a time limit and refuses connections from other origins.
-- `pubSubListener(subscribe)` uses the page's existing broker. If the broker
-  keeps no history, there's no cursor to resume from. After a dropped
-  subscription, the store reloads the reads the feed covers.
+  a time limit and refuses connections from other origins. With a custom
+  service, decode its subscription acknowledgment as the opening frame.
+- `pubSubListener(subscribe)` uses the page's existing broker. The subscription
+  must be active when `subscribe` returns. For an asynchronous broker, write a
+  `Listener` that waits for confirmation before yielding its opening frame.
+  If the broker keeps no history, there's no cursor to resume from. After a
+  dropped subscription, the store reloads the reads the feed covers.
 
 ```tsrx
 // data.tsrx
@@ -2503,9 +2586,34 @@ const store = createReplica(adaPort, { contracts });
 
 Pass `adaPort` directly or through a promise. It supplies the account for
 the handshake and for any fallback owner. A mismatch retires the replica
-before queued work reaches the server. If the connection fails before
-confirmation, or while the tab waits for confirmation after a freeze,
-the replica retires without calling the fallback factory.
+before queued work reaches the server.
+
+If the host can reopen a lost connection for the same session, call
+`store.reconnect(next)` as soon as it detects the loss. Pass a promise
+for a fresh port. Use the same method inside `onOwnerLost` when Octane
+detects the loss first.
+
+```ts
+const connect = async () => createOwnerPort('ada', await openVerifiedPort('ada'));
+const replica = createReplica(connect(), {
+	contracts,
+	account: 'ada',
+	onOwnerLost() {
+		replica.reconnect(connect());
+	},
+});
+```
+
+Here `openVerifiedPort` checks that Ada's session is still active. Reject
+the promise if verification fails. A rejection or denied admission ends the
+replica. If the session ends, dispose of the replica and create a new one
+for the next session.
+
+Call `reconnect` before the callback returns. The replica keeps its values,
+resumes feeds and asks again for unanswered reads. It never repeats writes.
+Unanswered writes become uncertain. Unsent writes and new writes during
+replacement reject with code `unsent`. A frozen page must still confirm
+the account on resume before showing values again.
 
 `createOwnerPort` returns the same port and throws if you bind it to
 another account. Only the opening handshake sends the account. When Grace
@@ -2549,7 +2657,7 @@ A worker can crash, and a tab can close before it has a chance to disconnect.
 The tabs and the owner check on each other every five seconds so they can
 recover in either case.
 
-- **If the owner stops answering,** the tab hides its values, marks its reads
+- **If a worker opened by `sharedOwner` stops answering,** the tab hides its values, marks its reads
   pending and reconnects to a new worker. It asks again for any reads still
   waiting for an answer. A write may already have reached the server, so the
   tab marks it uncertain and leaves it for you to settle from its receipt,
@@ -2774,7 +2882,7 @@ lost reply. You can also try it offline or with JavaScript turned off.
 | `contractIdentity`         | What `createReplica` compares to tell whether two builds can share an owner; `octane/data/manifest` exports it as `identity`.           |
 
 The store exposes `read`, `prefetch`, `write`, `form`, `invalidate`, `settle`,
-`publish`, `forget`, `retire`, `dispose` and `dehydrate`. You can check the
+`publish`, `forget`, `retire`, `dispose`, `dehydrate`, `dehydrateReads` and `seedReceiver`. You can check the
 `retired` flag to see whether the store has been retired.
 
 <h3 id="reference-server">octane/data/server</h3>

@@ -105,7 +105,8 @@ jobs:
 
       # --quick keeps every code path + correctness gate exercised at reduced
       # iterations by default. Manual full runs collect normal sample counts.
-      # --ratios enforces the committed guards; absolute baselines are not compared.
+      # --ratios enforces the committed guards, rerunning a breaching suite once to
+      # confirm it; absolute baselines are not compared.
       - name: Run benchmarks (ratio guards)
         env:
           BENCH_SUITES: ${{ inputs.suites }}

@@ -8,6 +8,7 @@ export type {
 	CSSProperties,
 	SignalCSSProperties,
 	OctaneElement,
+	OpaqueRef,
 } from './jsx-runtime.js';
 
 type StrongIntrinsicProps<P> = Omit<

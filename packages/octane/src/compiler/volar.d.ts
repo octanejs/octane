@@ -11,6 +11,17 @@ export function compileToVolarMappings(
 		strong?: boolean;
 		builtinHookImports?: readonly import('./index.js').BuiltinHookImport[];
 		knownAttributeSpreads?: readonly import('./index.js').KnownAttributeSpread[];
+		importedCall?: import('./index.js').ImportedCallCheck;
+	},
+): import('./index.js').VolarCompileResult;
+
+/** `compileToVolarMappings` with the project's own `compiler.strongImports` checks, for editors. */
+export function compile_to_volar_mappings(
+	source: string,
+	filename: string,
+	options?: {
+		loose?: boolean;
+		knownAttributeSpreads?: readonly import('./index.js').KnownAttributeSpread[];
 	},
 ): import('./index.js').VolarCompileResult;
 
