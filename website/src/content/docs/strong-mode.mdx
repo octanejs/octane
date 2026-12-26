@@ -318,6 +318,10 @@ Functions you pass to an imported helper or hook are followed too. If the helper
 render, or the hook runs it in an effect, Strong checks it there and reports the problem in your
 function. A state value or prop you pass is reported if the helper mutates it.
 
+A state updater or reducer inside an imported hook must be pure too, even if the hook queues it from
+an effect, because Octane runs it while your component renders. Any other mistake in the hook's own
+effects is reported only when the hook's module is Strong.
+
 An effect that calls an imported helper is checked as well, including for a resource it leaves
 acquired. If the helper returns something, such as a cleanup, and the effect uses it, Strong
 trusts it:

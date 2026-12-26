@@ -730,6 +730,9 @@ export type DataReply =
 			readonly issues?: ReadonlyArray<SchemaIssue> | undefined;
 	  };
 
+/** The explicit owner's verified sign-in, separate from the app's context keys. */
+export const accountGrant = Symbol('accountGrant');
+
 /** A verified sign-in, local to an explicit owner's fence. Never part of the request on the wire. */
 export interface AccountGrant {
 	readonly account: string;

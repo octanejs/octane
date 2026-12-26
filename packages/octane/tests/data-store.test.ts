@@ -5,9 +5,11 @@ import {
 	DataError,
 	DataRetiredError,
 	DataUncertainError,
+	entity,
 	feed,
 	httpTransport,
 	listen,
+	memoryStorage,
 	pubSubListener,
 	receive,
 	read,
@@ -17,6 +19,7 @@ import {
 	type Transport,
 } from '../src/data/index.js';
 import { createDataHandler } from '../src/data/server.js';
+import { loading } from '../src/data/store.js';
 import { installTestClock } from 'octane/testing';
 import {
 	addTodo,
@@ -27,6 +30,7 @@ import {
 	renameTodo,
 	removeTodo,
 	schema,
+	setAllDone,
 	setDone,
 	Todo,
 	todoPages,
@@ -45,6 +49,87 @@ async function observe<T>(handle: { getSnapshot(): { value: T | undefined }; sub
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('octane/data store', () => {
+	it('wakes a suspended first reader when a replacement refresh supplies the value', async () => {
+		const count = read({
+			name: 'count',
+			output: schema<number>((value) => typeof value === 'number'),
+			cancel: true,
+			persist: false,
+		});
+		const older = Promise.withResolvers<DataReply>();
+		const newer = Promise.withResolvers<DataReply>();
+		const transport = vi
+			.fn<Transport>()
+			.mockImplementationOnce(() => older.promise)
+			.mockImplementationOnce(() => newer.promise);
+		const store = createDataStore({ transport });
+		const handle = store.read(count);
+		let awake = false;
+		const suspended = loading(store, handle).then(() => (awake = true));
+		try {
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+			const refresh = handle.refresh();
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			expect(awake).toBe(false);
+			newer.resolve({ ok: true, value: 42 });
+			await refresh;
+			await settled();
+			expect(handle.getSnapshot()).toMatchObject({ status: 'ready', value: 42 });
+			expect(awake).toBe(true);
+			older.resolve({ ok: true, value: 10 });
+			await suspended;
+			expect(handle.getSnapshot().value).toBe(42);
+		} finally {
+			older.resolve({ ok: true, value: 10 });
+			newer.resolve({ ok: true, value: 42 });
+			await suspended;
+			await store.dispose();
+		}
+	});
+
+	it.each(['invalidate', 'forget', 'refused publication'] as const)(
+		'reloads a superseded first read before waking its suspended reader (%s)',
+		async (cause) => {
+			const count = read({
+				name: 'count',
+				output: schema<number>((value) => typeof value === 'number'),
+				tags: ['count'],
+				cancel: true,
+				persist: false,
+			});
+			const older = Promise.withResolvers<DataReply>();
+			const newer = Promise.withResolvers<DataReply>();
+			const transport = vi
+				.fn<Transport>()
+				.mockImplementationOnce(() => older.promise)
+				.mockImplementationOnce(() => newer.promise);
+			const store = createDataStore({ transport });
+			const handle = store.read(count);
+			const snapshots: Array<ReturnType<typeof handle.getSnapshot>> = [];
+			const waiting = loading(store, handle).then(() => snapshots.push(handle.getSnapshot()));
+			try {
+				await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+				if (cause === 'invalidate') store.invalidate(['count']);
+				else if (cause === 'forget') await store.forget(count, undefined);
+				else
+					await expect(
+						store.publish(count, undefined, 'invalid' as unknown as number),
+					).rejects.toThrow();
+				await settled();
+				expect(snapshots).toEqual([]);
+				await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+				newer.resolve({ ok: true, value: 42 });
+				await waiting;
+				expect(snapshots).toEqual([expect.objectContaining({ status: 'ready', value: 42 })]);
+			} finally {
+				older.resolve({ ok: true, value: 10 });
+				newer.resolve({ ok: true, value: 42 });
+				await store.dispose();
+				await waiting;
+			}
+		},
+	);
+
 	it.each(['retire', 'dispose'] as const)('signals retirement once when %s starts', async (end) => {
 		const store = createDataStore({ transport: createServer().transport });
 		const signal = store.retirementSignal;
@@ -1758,6 +1843,202 @@ describe('octane/data server render and hydration', () => {
 		await rendering.retire();
 	});
 
+	it('does not restore a feed removal from an unopened seeded page', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(todoPages, undefined);
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		await client.prefetch(todos, undefined);
+		server.rows.length = 0;
+		receive(client, [{ remove: Todo, id: 'a' }]);
+
+		const page = client.read(todoPages);
+		expect(page.getSnapshot().value ?? []).toEqual([]);
+		await client.prefetch(todoPages, undefined);
+		expect(page.getSnapshot().value).toEqual([]);
+		await client.retire();
+		await rendering.retire();
+	});
+
+	it.each(['empty selection', 'unheld replacement'])(
+		'reloads a seeded page after an %s',
+		async (change) => {
+			const server = createServer();
+			const page = { ...todoPages, fresh: Infinity };
+			const rendering = createDataStore({ transport: server.transport });
+			await rendering.prefetch(page, undefined);
+			const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+			await rendering.retire();
+
+			if (change === 'empty selection') {
+				server.rows.length = 0;
+				const list = {
+					...todos,
+					entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+				};
+				await client.prefetch(list, undefined);
+			} else {
+				server.rows[0]!.title = 'Revised';
+				receive(client, [{ read: todos, input: undefined, value: server.rows }]);
+			}
+
+			expect(client.read(page).getSnapshot().status).toBe('pending');
+			await client.prefetch(page, undefined);
+			expect(client.read(page).getSnapshot().value).toEqual(server.rows);
+			await client.retire();
+		},
+	);
+
+	it('keeps an unrelated page seeded when a held list is replaced', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(todoPages, undefined);
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		await rendering.retire();
+
+		const archived = read({ name: 'archive', output: entity('archived', Todo.schema).list });
+		await client.publish(archived, undefined, []);
+		receive(client, [{ read: archived, input: undefined, value: server.rows }]);
+		expect(client.read(todoPages).getSnapshot().value).toEqual(server.rows);
+		await client.retire();
+	});
+
+	it('keeps a removal out of the seeded page a detail subscriber opens during notification', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(todoPages, undefined);
+		await rendering.prefetch(firstTodo, undefined);
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		const detail = client.read({ ...firstTodo, fresh: Infinity });
+		const stop = detail.subscribe(() => client.read(todoPages), { fetch: false });
+
+		server.rows.length = 0;
+		receive(client, [{ remove: Todo, id: 'a' }, { invalidates: ['todo'] }]);
+		expect(client.read(todoPages).getSnapshot().value ?? []).toEqual([]);
+		stop();
+		await client.retire();
+		await rendering.retire();
+	});
+
+	it('keeps a removal out of the seeded page opened by a replacement’s abort listener', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.prefetch(todoPages, undefined);
+		const count = read({ name: 'count', output: schema<number>((v) => typeof v === 'number') });
+		const sent = Promise.withResolvers<void>();
+		const client = createDataStore({
+			seed: rendering.dehydrate(),
+			transport(request, signal) {
+				if (request.name !== count.name) return server.transport(request, signal);
+				const answer = Promise.withResolvers<DataReply>();
+				signal.addEventListener('abort', () => {
+					client.read(todoPages);
+					answer.resolve({ ok: true, value: 1 });
+				});
+				sent.resolve();
+				return answer.promise;
+			},
+		});
+		const loading = client.prefetch(count, undefined);
+		await sent.promise;
+		server.rows.length = 0;
+		receive(client, [
+			{ remove: Todo, id: 'a' },
+			{ read: count, input: undefined, value: 2 },
+		]);
+		await loading;
+		await client.prefetch(todoPages, undefined);
+		expect(client.read(todoPages).getSnapshot().value).toEqual([]);
+		await client.retire();
+		await rendering.retire();
+	});
+
+	it('does not restore a removed row from an unopened seeded list', async () => {
+		const server = createServer();
+		const client = createDataStore({
+			transport: server.transport,
+			seed: await serverRender(server),
+		});
+		await client.write(removeTodo, { id: 'a' });
+
+		await client.prefetch(todos, undefined);
+		expect(client.read(todos).getSnapshot().value).toEqual([]);
+		await client.retire();
+	});
+
+	it.each(['todo', 'todos:all'])(
+		'reloads a seeded list after a bulk write invalidates %s',
+		async (tag) => {
+			const server = createServer();
+			const list = { ...todos, tags: ['todos:all'] };
+			const seed = await serverRender(server, list);
+			const client = createDataStore({ transport: server.transport, seed });
+			await client.write({ ...setAllDone, invalidates: [tag] }, { done: true });
+			await client.prefetch(list, undefined);
+			expect(client.read(list).getSnapshot().value?.[0]?.done).toBe(true);
+			await client.retire();
+		},
+	);
+
+	it('rechecks an empty seeded selection after a write invalidates its tag', async () => {
+		const server = createServer();
+		server.rows.length = 0;
+		const list = {
+			...todos,
+			tags: ['todos:all'],
+			entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+		};
+		const seed = await serverRender(server, list);
+		const client = createDataStore({ transport: server.transport, seed });
+		await client.write({ ...addTodo, invalidates: ['todos:all'] }, { title: 'New' });
+		await client.prefetch(list, undefined);
+		expect(client.read(list).getSnapshot().value).toMatchObject([{ title: 'New' }]);
+		await client.retire();
+	});
+
+	it('does not restore a rejected seeded page from disk after eviction', async () => {
+		const server = createServer();
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+		const page = { ...todoPages, fresh: Infinity, persist: true };
+		const first = createDataStore({ transport: server.transport, persist });
+		await first.prefetch(page, undefined);
+		const seed = first.dehydrate();
+		await first.dispose();
+
+		server.rows.length = 0;
+		const client = createDataStore({ transport: server.transport, persist, seed });
+		await client.prefetch(page, { limit: 3 });
+		const brief = { ...page, keep: 0 };
+		const stop = client.read(brief).subscribe(() => {}, { fetch: false });
+		stop();
+		await settled();
+		await client.prefetch(page, undefined);
+		expect(client.read(page).getSnapshot().value).toEqual([]);
+		expect(client.read(page, { limit: 3 }).getSnapshot().value).toEqual([]);
+		await client.retire();
+	});
+
+	it('does not replay an older confirmed edit over a newer row in a seeded detail', async () => {
+		const server = createServer();
+		const rendering = createDataStore({ transport: server.transport });
+		await rendering.publish(firstTodo, undefined, { todo: { ...server.rows[0]!, title: 'C' } });
+		const client = createDataStore({ transport: server.transport, seed: rendering.dehydrate() });
+		await client.prefetch(todos, undefined);
+		await client.write(renameTodo, { id: 'a', title: 'B' });
+		server.rows[0]!.title = 'C';
+		await client.prefetch(todoPages, undefined);
+
+		const detail = { ...firstTodo, fresh: Infinity };
+		await client.prefetch(detail, undefined);
+		expect(client.read(detail).getSnapshot().value?.todo.title).toBe('C');
+		await client.retire();
+		await rendering.retire();
+	});
+
 	it('hydrates a route that prefetches its reads without loading them again', async () => {
 		const server = createServer();
 		const seed = await serverRender(server);
@@ -2181,28 +2462,32 @@ describe('octane/data server-assigned IDs and server transactions', () => {
 		await vi.waitFor(() => expect(loads).toHaveLength(7));
 	});
 
-	it.each(['todo', 'other'])(
-		'checks %s against entities discovered by a pending read',
-		async (tag) => {
-			const server = createServer();
-			const held = holdOneReply(server.transport);
-			const store = createDataStore({ transport: held.transport });
-			const list = { ...todos, fresh: Infinity };
-			held.hold();
-			const first = store.prefetch(list, undefined);
-			await held.answered;
-			server.rows[0]!.title = 'Waves';
-			store.invalidate([tag, ...Array.from({ length: 513 }, (_, i) => `project:${i}`)]);
-			const next = store.prefetch(list, undefined);
-			held.release();
-			await next;
-			const result = store.read(list).getSnapshot();
-			expect(result.stale).toBe(false);
-			expect(result.value![0]!.title).toBe(tag === 'todo' ? 'Waves' : 'Tides');
-			await first;
-			await store.dispose();
-		},
-	);
+	it.each([
+		['todo', 'direct'],
+		['other', 'direct'],
+		['todo', 'feed'],
+		['other', 'feed'],
+	])('checks %s against entities discovered by a pending read (%s)', async (tag, via) => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const store = createDataStore({ transport: held.transport });
+		const list = { ...todos, fresh: Infinity };
+		held.hold();
+		const first = store.prefetch(list, undefined);
+		await held.answered;
+		server.rows[0]!.title = 'Waves';
+		const invalidates = [tag, ...Array.from({ length: 513 }, (_, i) => `project:${i}`)];
+		if (via === 'feed') receive(store, [{ invalidates }]);
+		else store.invalidate(invalidates);
+		const next = store.prefetch(list, undefined);
+		held.release();
+		await next;
+		const result = store.read(list).getSnapshot();
+		expect(result.stale).toBe(false);
+		expect(result.value![0]!.title).toBe(tag === 'todo' ? 'Waves' : 'Tides');
+		await first;
+		await store.dispose();
+	});
 
 	it.each([
 		{ tag: 'todo', via: 'direct', refreshing: true },

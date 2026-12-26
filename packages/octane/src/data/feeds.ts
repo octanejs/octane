@@ -14,6 +14,7 @@
  * - The connection closes when its last observer leaves, and when the store
  *   retires. A failed connection retries with growing, jittered delays.
  */
+import * as devalue from 'devalue';
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
 import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
 import {
@@ -529,8 +530,9 @@ function applyChanges(
 		holding,
 		selectionKeys,
 		persisted,
-		invalidate,
+		markInvalidated,
 		invalidateSeeds,
+		conflictSeed,
 		discardSeed,
 		sequence,
 		viewed,
@@ -554,8 +556,15 @@ function applyChanges(
 		}
 	}
 	const through = frame ? frame.through : Infinity;
-	function fallbackFrame() {
-		return { receivedAt, through: frame?.through ?? null, ordinal: frame?.ordinal, editOrdinal: 0 };
+	function fallbackFrame(baseSeq?: number) {
+		return {
+			receivedAt,
+			through: frame?.through ?? null,
+			ordinal: frame?.ordinal,
+			editOrdinal: 0,
+			baseSeq,
+			editedAt: 0,
+		};
 	}
 
 	function pulledDuring(order: Entry['refresh'] | undefined): boolean {
@@ -616,6 +625,20 @@ function applyChanges(
 	}
 	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
 	let arrival: ((entry: Entry) => boolean) | undefined;
+	// Replacing a read can synchronously abort its transport and open another seed mid-frame.
+	if (conflictSeed) {
+		for (const change of changes) {
+			if ('put' in change) conflictSeed(change.put.name);
+			else if ('remove' in change) conflictSeed(change.remove.name);
+			else if ('read' in change && change.read.entities) {
+				// An unheld replacement never runs its selector. Use known names when available.
+				const prior = entries.get(entryKey(change.read.name, change.input))?.names;
+				if (prior?.size) {
+					for (const name of prior) conflictSeed(name);
+				} else conflictSeed();
+			}
+		}
+	}
 	for (const change of changes) {
 		if ('invalidates' in change) {
 			tags.push(...change.invalidates);
@@ -654,12 +677,17 @@ function applyChanges(
 						(uncertain || (entry.baseSeq !== entry.attempt && !overtaken(entry, pending.confirmed)))
 					) {
 						const { value } = change;
+						const { baseSeq } = entry;
 						if (uncertain && changes.length > 1) (deferred ??= new Set()).add(entry);
+						// Both frames can arrive before the first one's rows are applied.
+						const saved = entry.failedRefresh?.fallbackFrame;
+						const follows = saved?.baseSeq === baseSeq && saved.editedAt <= receivedAt;
+						const at = follows ? Math.max(receivedAt, baseSeq) : receivedAt;
 						pending.fallback = {
 							value,
 							selected: selections(entry.read, value),
 							receivedAt,
-							seq: uncertain ? entry.attempt : Math.min(receivedAt, entry.attempt - 1),
+							seq: uncertain ? entry.attempt : Math.min(at, entry.attempt - 1),
 							newer: frameOrder(receivedAt, frame),
 						};
 						pending.order.fallbackFrame = fallbackFrame();
@@ -690,7 +718,7 @@ function applyChanges(
 				// A pushed frame can replace the request directly or finish
 				// validating after it. Keep its receipt in both cases.
 				const saved = entry.failedRefresh ?? pending?.order ?? entry.refresh;
-				if (saved && receivedAt !== Infinity) saved.fallbackFrame = fallbackFrame();
+				if (saved && receivedAt !== Infinity) saved.fallbackFrame = fallbackFrame(entry.baseSeq);
 				if (fallback) {
 					entry.error = error;
 					entry.stale = true;
@@ -748,19 +776,24 @@ function applyChanges(
 			)
 				edit(entry, entity, id, value, pending);
 		}
-		for (const entry of held)
+		for (const entry of held) {
+			// Validating the previous read's edit can retire the store.
+			if (store.retired) return;
 			if (!entry.inflight && !overtaken(entry)) edit(entry, entity, id, value);
+		}
 	}
 	// The live request checks deferred values. Edits and tags from the same
 	// frame must not cancel that request or its recheck.
 	if (deferred) for (const entry of deferred) reload.delete(entry);
-	if (tags.length > 0) invalidate(tags, after, through ?? 0, deferred);
+	// The owner's date orders its own frames. Without one, a later load must not
+	// join a request another tab started before this change.
+	if (tags.length > 0 && after === undefined) markInvalidated(tags, deferred);
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
 	if (names.size > 0) {
 		invalidateSeeds(names);
 		persisted?.invalidated([...names], after);
 	}
-	finish(reload, changed, names, after);
+	finish(reload, changed, names, after, tags, through ?? 0, deferred);
 
 	/** Put or remove the record in a read the server ordered, which views do not cover. */
 	function edit(
@@ -804,8 +837,11 @@ function applyChanges(
 		if (replace.size === 0) return;
 		const edited = rewrite(base, replace);
 		const receipt = (pending?.order ?? entry.failedRefresh)?.fallbackFrame;
-		if (receipt && frame?.ordinal !== undefined && receivedAt !== receipt.receivedAt)
-			receipt.editOrdinal = Math.max(receipt.editOrdinal, frame.ordinal);
+		if (receipt) {
+			receipt.editedAt = Math.max(receipt.editedAt, Math.min(receivedAt, sequence()));
+			if (frame?.ordinal !== undefined && receivedAt !== receipt.receivedAt)
+				receipt.editOrdinal = Math.max(receipt.editOrdinal, frame.ordinal);
+		}
 		if (pending) {
 			pending.fallback = {
 				value: edited,
@@ -828,7 +864,8 @@ function applyChanges(
 			const attempt = entry.attempt;
 			let valid = false;
 			try {
-				const checked = parse(entry.read.output, edited);
+				// An in-place validator must not change rows the held list still shows.
+				const checked = parse(entry.read.output, devalue.parse(devalue.stringify(edited)));
 				// The cached value was already transformed. As with a seed, do not
 				// adopt a second transformation or wait out of order for validation.
 				if (checked instanceof Promise) void checked.catch(() => {});
