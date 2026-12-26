@@ -943,6 +943,39 @@ describe('feeds', () => {
 		await store.dispose();
 	});
 
+	it('reuses the selection of a feed value that kept a newer shared row', async () => {
+		const rows = (title: string) => [{ id: 'a', title, done: false }];
+		let pending: Promise<void> | undefined;
+		let replied = false;
+		const list = read({
+			name: 'todos.list',
+			output: todos.output,
+			entities(items) {
+				if (replied && items[0]?.title === 'inner') throw new Error('selected twice');
+				if (!pending && items[0]?.title === 'outer') {
+					receive(store, [{ put: Todo, value: rows('inner')[0]! }]);
+					pending = handle.refresh();
+				}
+				return Todo.from(items);
+			},
+			fresh: Infinity,
+		});
+		const reply = Promise.withResolvers<DataReply>();
+		const { store } = setup(async (request) =>
+			request.name === todoPages.name ? { ok: true, value: rows('initial') } : reply.promise,
+		);
+		await store.prefetch(todoPages, undefined);
+		await store.publish(list, undefined, rows('initial'));
+		const handle = store.read(list);
+		receive(store, [{ read: list, value: rows('outer') }]);
+		expect(handle.getSnapshot().value).toEqual(rows('inner'));
+		replied = true;
+		reply.resolve({ ok: true, value: rows('reply') });
+		await pending;
+		expect(handle.getSnapshot()).toMatchObject({ value: rows('reply'), stale: false });
+		await store.dispose();
+	});
+
 	it.each(['older put', 'queued put then list', 'queued reply', 'queued failure'])(
 		'orders shared rows when selection starts a refresh (%s)',
 		async (mode) => {

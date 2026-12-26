@@ -4644,7 +4644,7 @@ export function createStore(
 				);
 				if (keep) {
 					entry.stale = true;
-					keep.base = value;
+					keep.base = entry.base;
 					keep.before = selected;
 					keep.fallback = undefined;
 				} else {
