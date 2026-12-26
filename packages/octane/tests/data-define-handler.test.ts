@@ -5,7 +5,15 @@
  */
 import * as devalue from 'devalue';
 import { describe, expect, it } from 'vitest';
-import { DataError, entity, feed, read, write, type DataRequest } from '../src/data/index.js';
+import {
+	accountGrant,
+	DataError,
+	entity,
+	feed,
+	read,
+	write,
+	type DataRequest,
+} from '../src/data/index.js';
 import {
 	createDataHandler,
 	type DataCall,
@@ -98,6 +106,59 @@ async function script(server: DataServer) {
 }
 
 describe('octane/data defineHandler', () => {
+	it.each(['pending', 'finished'])(
+		'clears onabort only for finished calls with a %s nested read',
+		async (state) => {
+			const pending = Promise.withResolvers<void>();
+			const started = Promise.withResolvers<void>();
+			const stopped: string[] = [];
+			let child: Request | undefined;
+			let nested: Promise<Todos.TodoItem[]> | undefined;
+			const server = createDataHandler({}, (handle) => [
+				handle(Todos.todos, async (_, { signal }) => {
+					signal.onabort = () => stopped.push('reading');
+					started.resolve();
+					await pending.promise;
+					return [];
+				}),
+				handle(Todos.setDone, async ({ id }, call) => {
+					const { signal } = call;
+					signal.onabort = () => stopped.push(id);
+					if (id === 'refused') throw new DataError('forbidden');
+					if (id === 'waiting') {
+						nested = call.read(Todos.todos, undefined);
+						await started.promise;
+					} else child = new Request('https://app.test/child', { signal });
+				}),
+			]);
+			const request = new AbortController();
+			const transport = server.transport(
+				new Request('https://app.test/data', { signal: request.signal }),
+			);
+			const send = (id: string) =>
+				transport(
+					{ kind: 'write', name: Todos.setDone.name, input: { id, done: true }, operationId: id },
+					new AbortController().signal,
+					undefined,
+					{ account: 'ada', generation: 1 },
+				);
+			expect((await send('waiting')).ok).toBe(true);
+			expect((await send('done')).ok).toBe(true);
+			expect(await send('refused')).toMatchObject({ ok: false, code: 'forbidden' });
+			if (state === 'finished') {
+				pending.resolve();
+				await nested;
+			}
+			expect(stopped).toEqual([]);
+			expect(child?.signal.aborted).toBe(false);
+			request.abort();
+			expect(stopped).toEqual(state === 'pending' ? ['reading'] : []);
+			expect(child?.signal.aborted).toBe(true);
+			pending.resolve();
+			expect(await nested).toEqual([]);
+		},
+	);
+
 	it('serves reads, views, writes and feeds exactly as the same handlers passed to handle', async () => {
 		const one = implementations();
 		const byHandle = createDataHandler({ context }, (handle) => [
@@ -227,6 +288,20 @@ describe('contracts declared with the function that serves them', () => {
 			output: schema<number>((value) => typeof value === 'number'),
 		}),
 	};
+
+	it('lets an inline handler read the verified sign-in with the contract import', async () => {
+		const generation = read(
+			{ name: 'generation', output: schema<number>((value) => typeof value === 'number') },
+			(_, call) => call[accountGrant]?.generation ?? 0,
+		);
+		const server = createDataHandler({}, (_, defineHandler) => defineHandler({ generation }));
+		const transport = server.transport(new Request('https://app.test/data'));
+		const request = { kind: 'read', name: generation.name, input: undefined } as const;
+		const signal = new AbortController().signal;
+		const grant = { account: 'ada', generation: 2 };
+		expect(await transport(request, signal, undefined, grant)).toEqual({ ok: true, value: 2 });
+		expect(await transport(request, signal)).toEqual({ ok: true, value: 0 });
+	});
 
 	it('serves each by its own function, validating input and output on the server', async () => {
 		const server = createDataHandler({ context }, (_, defineHandler) =>

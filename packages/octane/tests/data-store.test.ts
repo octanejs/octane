@@ -2263,28 +2263,32 @@ describe('octane/data server-assigned IDs and server transactions', () => {
 		await vi.waitFor(() => expect(loads).toHaveLength(7));
 	});
 
-	it.each(['todo', 'other'])(
-		'checks %s against entities discovered by a pending read',
-		async (tag) => {
-			const server = createServer();
-			const held = holdOneReply(server.transport);
-			const store = createDataStore({ transport: held.transport });
-			const list = { ...todos, fresh: Infinity };
-			held.hold();
-			const first = store.prefetch(list, undefined);
-			await held.answered;
-			server.rows[0]!.title = 'Waves';
-			store.invalidate([tag, ...Array.from({ length: 513 }, (_, i) => `project:${i}`)]);
-			const next = store.prefetch(list, undefined);
-			held.release();
-			await next;
-			const result = store.read(list).getSnapshot();
-			expect(result.stale).toBe(false);
-			expect(result.value![0]!.title).toBe(tag === 'todo' ? 'Waves' : 'Tides');
-			await first;
-			await store.dispose();
-		},
-	);
+	it.each([
+		['todo', 'direct'],
+		['other', 'direct'],
+		['todo', 'feed'],
+		['other', 'feed'],
+	])('checks %s against entities discovered by a pending read (%s)', async (tag, via) => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const store = createDataStore({ transport: held.transport });
+		const list = { ...todos, fresh: Infinity };
+		held.hold();
+		const first = store.prefetch(list, undefined);
+		await held.answered;
+		server.rows[0]!.title = 'Waves';
+		const invalidates = [tag, ...Array.from({ length: 513 }, (_, i) => `project:${i}`)];
+		if (via === 'feed') receive(store, [{ invalidates }]);
+		else store.invalidate(invalidates);
+		const next = store.prefetch(list, undefined);
+		held.release();
+		await next;
+		const result = store.read(list).getSnapshot();
+		expect(result.stale).toBe(false);
+		expect(result.value![0]!.title).toBe(tag === 'todo' ? 'Waves' : 'Tides');
+		await first;
+		await store.dispose();
+	});
 
 	it.each([
 		{ tag: 'todo', via: 'direct', refreshing: true },
