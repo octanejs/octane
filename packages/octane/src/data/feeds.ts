@@ -80,7 +80,12 @@ type StoreFeed = FeedHandle & {
 };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
-type FrameOrder = { through: number | null; at: number | undefined; ordinal: number | undefined };
+type FrameOrder = {
+	through: number | null;
+	at: number | undefined;
+	ordinal: number | undefined;
+	feedAt: number | undefined;
+};
 
 /** @internal When the owner received the frame and the last request it had seen. */
 export const frameOrders = new WeakMap<FeedFrame, FrameOrder>();
@@ -748,6 +753,7 @@ function applyChanges(
 							receivedAt,
 							seq: uncertain ? entry.attempt : Math.min(at, start - 1),
 							newer: frameOrder(receivedAt, frame),
+							feedAt: frame?.feedAt,
 						};
 						pending.order.fallbackFrame = fallbackFrame();
 						if (process.env.NODE_ENV !== 'production') link(store, pending.fallback, reload);
@@ -794,6 +800,7 @@ function applyChanges(
 					before,
 					selectingAt,
 					receivedAt,
+					frame?.feedAt,
 				);
 				// A pushed frame can replace the request directly or finish
 				// validating after it. Keep its receipt in both cases.
@@ -928,6 +935,7 @@ function applyChanges(
 				receivedAt: saved?.receivedAt,
 				seq: saved?.seq ?? entry.baseSeq,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame),
+				feedAt: saved ? saved.feedAt : entry.feedAt,
 			};
 			if (process.env.NODE_ENV !== 'production') link(store, pending.fallback, reload);
 			return;

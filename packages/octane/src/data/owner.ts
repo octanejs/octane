@@ -271,6 +271,8 @@ type ReplicaMessage =
 			readonly pulled?: boolean;
 			readonly receivedAt?: number;
 			readonly ordinal?: number;
+			/** Frame receipt on the same clock as request starts, before validation. */
+			readonly feedAt?: number;
 			/** A gap before the source opens. The feed key outlives this subscription's ID. */
 			readonly connecting?: string;
 			/** Both the joining replica and the opening source supplied a cursor. */
@@ -923,7 +925,9 @@ export function createDataOwner(options: {
 	 */
 	let lastStart = 0;
 	let beforeFrame = 0;
-	const tick = () => (lastStart = Math.max(lastStart + 2 ** -10, hostDateNow()));
+	let lastTime = 0;
+	const nextTime = () => (lastTime = Math.max(lastTime + 2 ** -10, hostDateNow()));
+	const tick = () => (lastStart = nextTime());
 	/** The newest read started for each wire key: only its value is told to the others. */
 	const newest = new Map<string, Promise<DataReply>>();
 	/** Receipts looked up, by wire key, so every tab settles a write by the same answer. */
@@ -1297,7 +1301,7 @@ export function createDataOwner(options: {
 			erasure = erasing.get(key) ?? { count: 0, mark: 0, wall: 0, held: undefined };
 			erasure.count++;
 			erasure.wall = wall = hostDateNow();
-			erasure.mark = mark = lastStart = Math.max(lastStart, wall) + 2 ** -10;
+			erasure.mark = mark = lastStart = lastTime = Math.max(lastTime, wall) + 2 ** -10;
 			erasing.set(key, erasure);
 		}
 		const settled = (done: boolean) => {
@@ -2066,7 +2070,12 @@ export function createDataOwner(options: {
 				const arrival = frameArrival(current.abort.signal, () => {
 					beforeFrame = lastStart;
 					reloads.readers++;
-					return { receivedAt: frameTime(), ordinal: ++frameOrdinal, before: reloads };
+					return {
+						receivedAt: frameTime(),
+						ordinal: ++frameOrdinal,
+						before: reloads,
+						feedAt: nextTime(),
+					};
 				});
 				if (process.env.NODE_ENV !== 'production') {
 					const s = inspection(owner);
@@ -2080,7 +2089,7 @@ export function createDataOwner(options: {
 				for await (const raw of listen(payload, current.abort.signal)) {
 					if (current.abort.signal.aborted) return;
 					// Validated in order: the next frame waits for this one.
-					const { receivedAt, ordinal, before } = arrival(raw);
+					const { receivedAt, ordinal, before, feedAt } = arrival(raw);
 					let frameId: string | undefined;
 					if (process.env.NODE_ENV !== 'production') {
 						frameId = arrivingFrame(current.abort.signal, raw);
@@ -2125,6 +2134,7 @@ export function createDataOwner(options: {
 							after,
 							receivedAt,
 							ordinal,
+							feedAt,
 							through: before.ids.get(port) ?? 0,
 							pulled: pulledFrames.has(raw),
 						};
@@ -4036,6 +4046,7 @@ export function createReplica(
 					frameOrders.set(message.frame, {
 						at: message.receivedAt,
 						ordinal: message.ordinal,
+						feedAt: message.feedAt,
 						through:
 							message.through === undefined ? null : Math.max(previousOwner, message.through),
 					});

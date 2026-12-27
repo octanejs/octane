@@ -97,17 +97,19 @@ function tabs(
 	feedListener?: Listener,
 	persist?: PersistOptions,
 	observe?: (event: 'read_dispatched') => void,
+	validated?: Parameters<typeof createDataOwner>[0]['contracts'],
 ): DataStore[] {
 	const owner = createDataOwner({
 		[onDataEvent]: observe,
 		transport,
 		listen: feedListener,
+		contracts: validated,
 		persist: persist && (() => persist),
 	});
 	return Array.from({ length: count }, () => {
 		const channel = new MessageChannel();
 		owner.connect(channel.port1);
-		const store = createReplica(channel.port2, { ...replicaOptions, persist });
+		const store = createReplica(channel.port2, { contracts: validated ?? contracts, persist });
 		closers.push(() => {
 			void store.dispose();
 			channel.port1.close();
@@ -2262,6 +2264,149 @@ describe('octane/data owner and replicas', () => {
 		expect(server.log.filter((entry) => entry === 'list')).toHaveLength(1);
 		expect(detail.getSnapshot().value).toEqual({ todo });
 		expect(peer!.read(todoPages, undefined).getSnapshot().value).toEqual([todo]);
+	});
+
+	it.each([
+		['before', 'older'],
+		['before', 'newer'],
+		['during', 'older'],
+		['during', 'newer'],
+		['early join', 'older'],
+		['early join', 'newer'],
+		['detail', 'older'],
+		['offline', 'older'],
+		['deletion', 'older'],
+		['deletion', 'newer'],
+		['restored', 'older'],
+		['restored', 'newer'],
+	])('orders shared pages across feed validation (%s, %s reply first)', async (when, first) => {
+		const server = createServer();
+		const page = holdOneReply(server.transport);
+		const second = holdOneReply(page.transport);
+		const offline = when === 'offline';
+		const list = holdOneReply((request, signal) =>
+			offline && request.name === todos.name
+				? Promise.resolve<DataReply>({ ok: false, code: 'offline' })
+				: second.transport(request, signal),
+		);
+		const validating = Promise.withResolvers<void>();
+		const validated = Promise.withResolvers<void>();
+		const changes = feed({
+			name: 'lists',
+			event: {
+				'~standard': {
+					...todos.output['~standard'],
+					async validate(raw: unknown) {
+						validating.resolve();
+						await validated.promise;
+						return todos.output['~standard'].validate(raw);
+					},
+				},
+			},
+			covers: [],
+			changes: (value) => ({ read: todos, value }),
+		});
+		const ready = Promise.withResolvers<(rows: TodoItem[]) => void>();
+		const listener = pubSubListener((_, push) => {
+			ready.resolve(push);
+			return () => {};
+		});
+		const [other, peer] = tabs(list.transport, 2, listener, undefined, undefined, [
+			todos,
+			todoPages,
+			changes,
+		]);
+		const current = peer!.read({ ...todos, fresh: Infinity });
+		closers.push(
+			listen(peer!, changes).subscribe(() => {}),
+			page.release,
+			second.release,
+			list.release,
+			validated.resolve,
+		);
+		const push = await ready.promise;
+		const restored = when === 'restored';
+		const during = when !== 'before' && !restored;
+		page.hold();
+		const earlier = other!.prefetch(todoPages, undefined);
+		await page.answered;
+		const update = [{ ...server.rows[0]!, title: 'Feed' }];
+		if (offline) {
+			push(update);
+			await validating.promise;
+		}
+		list.hold();
+		const refresh = current.refresh();
+		await list.answered;
+		if (during && !offline) {
+			push(update);
+			await validating.promise;
+		}
+		server.rows[0]!.title = during ? 'Newest' : 'Feed';
+		if (offline || when === 'detail') {
+			const detail = offline ? null : peer!.read({ ...firstTodo, fresh: Infinity });
+			if (detail) await detail.refresh();
+			validated.resolve();
+			if (offline) {
+				// Let the frame reach the replica before the refresh fails.
+				await peer!.prefetch(todoPages, { offset: 60 });
+				list.release();
+			}
+			await refresh;
+			const joined = peer!.prefetch(todoPages, undefined);
+			await peer!.prefetch(todoPages, { offset: 40 });
+			page.release();
+			await Promise.all([earlier, joined]);
+			if (detail) {
+				expect(detail.getSnapshot()).toMatchObject({
+					value: { todo: server.rows[0] },
+					stale: false,
+				});
+			} else {
+				expect(current.getSnapshot()).toMatchObject({
+					value: update,
+					stale: true,
+					error: { code: 'offline' },
+				});
+			}
+			const rows = peer!.read(todoPages, undefined).getSnapshot().value;
+			expect(rows).toEqual(offline ? update : server.rows);
+			return;
+		}
+		const deleted = when === 'deletion';
+		if (deleted || restored) server.rows.length = 0;
+		second.hold();
+		const later = other!.prefetch(todoPages, { limit: 1 });
+		await second.answered;
+		if (restored) server.rows.push(...update);
+		if (!during) push(update);
+		if (when !== 'early join' && !deleted) {
+			validated.resolve();
+			await refresh;
+		}
+		const joined = peer!.prefetch(todoPages, undefined);
+		const joinedSecond = peer!.prefetch(todoPages, { limit: 1 });
+		// This port's next reply confirms the owner received both prefetches.
+		await peer!.prefetch(todoPages, { offset: 40 });
+		validated.resolve();
+		await refresh;
+		expect(current.getSnapshot().value).toEqual(update);
+		if (first === 'older') {
+			page.release();
+			await joined;
+			expect(current.getSnapshot().value).toEqual(update);
+			expect(peer!.read(todoPages, undefined).getSnapshot().value).toEqual(update);
+			second.release();
+		} else {
+			second.release();
+			await joinedSecond;
+			page.release();
+		}
+		await Promise.all([earlier, later, joined, joinedSecond]);
+		if (!deleted) expect(current.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+		expect(peer!.read(todoPages, undefined).getSnapshot().value).toEqual(server.rows);
+		expect(peer!.read(todoPages, { limit: 1 }).getSnapshot().value).toEqual(server.rows);
+		expect(server.log.filter((item) => item === 'page 0')).toHaveLength(2);
 	});
 
 	it('keeps a refresh current when its publication validates across an older joined page', async () => {

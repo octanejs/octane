@@ -349,6 +349,7 @@ export interface StoreInternals {
 		before?: EntitySelection[],
 		seq?: number,
 		receivedAt?: number,
+		feedAt?: number,
 	): void;
 	/**
 	 * A read's confirmed value as its load returned it, and when the request that read it started;
@@ -535,6 +536,8 @@ export interface Entry {
 	reloadAfter: number | undefined;
 	/** First millisecond a peer request can include this reader's local change. */
 	peerSince: number;
+	/** Owner receipt of the full feed update that supplied this value. */
+	feedAt: number | undefined;
 	/** Store sequence when the load that produced `base` started. */
 	baseSeq: number;
 	/** Store sequence of the last explicit forget. Expiry does not count. */
@@ -844,6 +847,7 @@ export const refreshes = new WeakMap<
 					receivedAt?: number | undefined;
 					seq: number;
 					newer: (entry: Entry) => boolean;
+					feedAt: number | undefined;
 			  }
 			| undefined;
 		/** A publication can fail validation and have to wait for a live reload. */
@@ -1304,21 +1308,42 @@ export function createStore(
 		return record.seq < operation.settledSeq;
 	}
 
+	/** Validation and joining a request can invert the local order of two owner values. */
+	function laterRow(
+		seq: number,
+		at: StoredRecord['origin'],
+		other: number,
+		before: StoredRecord['origin'],
+	) {
+		return typeof at === 'number' && typeof before === 'number' ? at > before : seq > other;
+	}
+
 	function viewEntries(name: string): ReadonlySet<Entry> {
 		return views.get(name) ?? NO_VIEWS;
 	}
 
-	// Skip shared-record checks unless a refresh could have overtaken the value.
+	// Skip shared-record checks unless a refresh or a full feed update could have overtaken the value.
 	// The owner dates joined requests. Local loads use their sequence, restores zero.
-	let latestRefresh = 0;
+	let latestOrder = 0;
 	let latestRefreshSeq = 0;
 	function recordRefresh(order: RefreshOrder): void {
 		latestRefreshSeq = Math.max(latestRefreshSeq, order.start);
-		latestRefresh = Math.max(latestRefresh, order.requestedAt ?? order.publishedAt ?? 0);
+		latestOrder = Math.max(latestOrder, order.requestedAt ?? order.publishedAt ?? 0);
 	}
-	function newerRefresh(seq: number, at?: number) {
-		if (seq >= latestRefreshSeq && (at === undefined || at >= latestRefresh)) return;
+	function dateFeed(entry: Entry, feedAt: number | undefined) {
+		entry.feedAt = feedAt;
+		if (feedAt !== undefined) latestOrder = Math.max(latestOrder, feedAt);
+	}
+
+	function newerRead(seq: number, at?: number) {
+		if (seq >= latestRefreshSeq && (at === undefined || at >= latestOrder)) return;
+		return newerThan(seq, at);
+	}
+
+	function newerThan(seq: number, at?: number) {
 		return (other: Entry) => {
+			const current = other.requestedAt ?? other.feedAt;
+			if (at !== undefined && current !== undefined) return current > at;
 			const order = confirmedRefresh(other);
 			if (!order) return false;
 			const time = order.requestedAt ?? order.publishedAt;
@@ -1401,12 +1426,13 @@ export function createStore(
 		write?: Operation,
 		origin?: StoredRecord['origin'],
 		receivedAt = seq,
+		localOrder = source?.localOrder,
 	): void {
 		let table = records.get(entity.name);
 		if (!table) records.set(entity.name, (table = new Map()));
 		const id = entity.id(value);
 		const old = table.get(id);
-		if (old && old.seq > seq) return;
+		if (old && laterRow(old.seq, old.origin, seq, origin)) return;
 		const change = source
 			? old?.change
 			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
@@ -1416,7 +1442,7 @@ export function createStore(
 			receivedAt: Math.min(receivedAt, seq),
 			change,
 			origin: write ? change : origin,
-			localOrder: source?.localOrder,
+			localOrder,
 		});
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
@@ -1799,6 +1825,7 @@ export function createStore(
 			// A copy of a record newer than this read's load, from a view or another read.
 			const table = records.get(entity.name);
 			if (table) {
+				const at = entry.requestedAt ?? entry.feedAt;
 				for (let index = 0; index < items.length; index++) {
 					const id = entity.id(items[index]);
 					let record = table.get(id);
@@ -1808,7 +1835,11 @@ export function createStore(
 						if (saved && (!record || saved.seq > record.seq)) record = saved;
 						else if (saved) entry.retained.delete(key);
 					}
-					if (record && record.seq > entry.baseSeq && !sameRow(record.value, items[index])) {
+					if (
+						record &&
+						laterRow(record.seq, record.origin, entry.baseSeq, at) &&
+						!sameRow(record.value, items[index])
+					) {
 						if (items === source) items = items.slice();
 						items[index] = record.value;
 					}
@@ -1988,6 +2019,7 @@ export function createStore(
 		entry.base = undefined;
 		entry.retained = null;
 		entry.hasBase = false;
+		entry.feedAt = undefined;
 		entry.names = new Set();
 		entry.snapshot = null;
 		const view = isView(entry.read) ? entry.read.view : undefined;
@@ -2072,9 +2104,9 @@ export function createStore(
 		before?: EntitySelection[],
 		receivedAt?: number,
 		write?: Operation,
+		feedAt?: number,
 	): boolean {
 		const baseSeq = start === 'edit' ? entry.baseSeq : start;
-		const origin = start === 'edit' ? (entry.requestedAt ?? frame) : frame;
 		if (entry.localOrder?.seq !== baseSeq) entry.localOrder = undefined;
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && baseSeq === entry.attempt;
@@ -2093,27 +2125,34 @@ export function createStore(
 			for (const { entity } of selected) conflictSeed(entity.name);
 		}
 		const requestedAt = typeof order === 'number' ? order : undefined;
+		const origin =
+			start === 'edit'
+				? (entry.requestedAt ?? entry.feedAt ?? frame)
+				: (requestedAt ?? feedAt ?? frame);
 		const seed = order === hasBase || order === fromChunk;
-		const refreshed = order === fromChunk && newerRefresh(startedSeq);
+		const refreshed = order === fromChunk && newerRead(startedSeq);
 		const newer = refreshed
 			? (other: Entry) => fromChunk(other) || refreshed(other)
 			: typeof order === 'function'
 				? order
-				: newerRefresh(startedSeq, requestedAt);
+				: newerRead(startedSeq, requestedAt);
 		// Only loads, restores and owner-dated replies have a request order. A bundled
 		// write or feed has its own conflict rules and may be dated at delivery.
 		const checkWindows =
 			requestedAt !== undefined ||
 			(startedSeq < sequence && (order === 'load' || startedSeq === 0));
 		// A later window can establish a row's absence without leaving a shared record.
-		function newerWindow(name: string, id: string, record: unknown) {
+		function newerWindow(
+			name: string,
+			id: string,
+			record: unknown,
+			seq: number,
+			at: StoredRecord['origin'],
+		) {
 			for (const other of viewEntries(name)) {
 				if (other === entry || !other.span!.requested) continue;
-				const later =
-					requestedAt !== undefined && other.requestedAt !== undefined
-						? other.requestedAt > requestedAt
-						: other.baseSeq > startedSeq;
-				if (later && covers(other, id, record)) return true;
+				if (laterRow(other.baseSeq, other.requestedAt, seq, at) && covers(other, id, record))
+					return true;
 			}
 			return false;
 		}
@@ -2123,19 +2162,53 @@ export function createStore(
 		let retry = false;
 		let kept = false;
 		let omitted = false;
+		let copies:
+			Map<Entry, { rows: Map<string, unknown>; newer: (entry: Entry) => boolean }> | undefined;
 		/** Share `record` unless a copy changed since is held; returns the copy that stands. */
 		const put = (entity: Entity<any>, record: unknown): unknown => {
 			const id = entity.id(record);
 			const key = recordKey(entity, id);
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
+			let seq = startedSeq;
+			let rowOrigin = origin;
+			let laterThanRow = newer;
+			let local = entry.localOrder;
+			// The first page to share a row must start with the newest confirmed
+			// copy. Later pages can then trust the shared table. A seed keeps its own row.
+			if (!held && newer && !seed) {
+				let latest: Entry | undefined;
+				for (const selector of selectors(key)) {
+					if (!newer(selector, key)) continue;
+					const at = selector.requestedAt ?? selector.feedAt;
+					if (latest && !laterRow(selector.baseSeq, at, seq, rowOrigin)) continue;
+					latest = selector;
+					seq = selector.baseSeq;
+					rowOrigin = at;
+				}
+				if (latest) {
+					copies ??= new Map();
+					let copy = copies.get(latest);
+					if (!copy) {
+						const rows = new Map<string, unknown>();
+						copy = { rows, newer: newerThan(seq, latest.requestedAt ?? latest.feedAt) };
+						copies.set(latest, copy);
+						for (const { entity, source } of selections(latest.read, latest.base))
+							for (const item of Array.isArray(source) ? source : [source])
+								rows.set(recordKey(entity, entity.id(item)), item);
+					}
+					record = copy.rows.get(key);
+					local = latest.localOrder;
+					laterThanRow = copy.newer;
+				}
+			}
 			const laterCopy =
 				// An older joined load can have borrowed the row from a newer request or publication.
 				(start === 'edit' &&
 					typeof origin === 'number' &&
 					(typeof held?.origin === 'number' ? held.origin : (held?.localOrder?.publishedAt ?? 0)) >
 						origin) ||
-				(held && refreshing && held.seq > startedSeq) ||
+				(held && refreshing && laterRow(held.seq, held.origin, startedSeq, origin)) ||
 				(held && write && predatesValue(write, held.localOrder, held.origin)) ||
 				// A late seed cannot replace a known row or fill a join that found it missing.
 				(seed &&
@@ -2144,18 +2217,17 @@ export function createStore(
 					typeof held?.origin === 'number' &&
 					held.seq <= startedSeq &&
 					held.origin > requestedAt) ||
-				(newer && hasNewerCopy(entity, id, record, newer, !!held));
+				(laterThanRow && hasNewerCopy(entity, id, record, laterThanRow, !!held));
 			// A newer copy wins outright. A newer window alone only rules out sharing this row.
 			const covered =
 				!laterCopy &&
 				checkWindows &&
 				(!held || held.seq <= startedSeq) &&
-				newerWindow(entity.name, id, record);
+				newerWindow(entity.name, id, record, seq, rowOrigin);
 			if (!laterCopy && !covered && (!change || !predates(change, key))) {
-				let seq = startedSeq;
 				// A joined page can introduce a row after a newer list selected it.
 				// Keep the row without projecting it over the list's confirmed copy.
-				if (!held && newer) {
+				if (!held && newer && seed) {
 					for (const selector of selectors(key))
 						if (newer(selector, key)) seq = Math.min(seq, selector.baseSeq);
 				}
@@ -2186,8 +2258,9 @@ export function createStore(
 					later,
 					false,
 					undefined,
-					requestedAt ?? origin,
+					rowOrigin,
 					receivedAt,
+					local,
 				);
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
@@ -2257,7 +2330,10 @@ export function createStore(
 			// An older copy inside this span that the server left out has changed since.
 			for (const [id, record] of records.get(of.name) ?? []) {
 				if (loaded.has(id) || !inSpan(entry, record.value)) continue;
-				if (record.seq >= startedSeq || (newer && hasNewerCopy(of, id, record.value, newer))) {
+				if (
+					!laterRow(startedSeq, origin, record.seq, record.origin) ||
+					(newer && hasNewerCopy(of, id, record.value, newer))
+				) {
 					if (seed && (order === hasBase || streamedValue(record.value))) kept = true;
 					if (uncertain(record) && (entry.span.start === 0 || entry.span.first !== null))
 						retry = true;
@@ -2328,7 +2404,12 @@ export function createStore(
 							}
 						}
 						// An empty window can contradict even the first search for this row.
-						if (checkWindows && !omitted && newerWindow(entity.name, id, item)) omitted = true;
+						if (
+							checkWindows &&
+							!omitted &&
+							newerWindow(entity.name, id, item, startedSeq, requestedAt)
+						)
+							omitted = true;
 						return item;
 					}
 					shared = true;
@@ -2346,7 +2427,7 @@ export function createStore(
 		rejectedSeeds?.delete(entry.key);
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
 		entry.fetchedAt = hostDateNow() - age;
-		if (start !== 'edit') entry.requestedAt = undefined;
+		if (start !== 'edit') entry.requestedAt = entry.feedAt = undefined;
 		entry.peerSince = 0;
 		entry.baseSeq = baseSeq;
 		if (startedSeq > 0) mixed?.delete(entry);
@@ -3057,7 +3138,10 @@ export function createStore(
 							fallback.newer,
 							before,
 							fallback.receivedAt,
+							undefined,
+							fallback.feedAt,
 						);
+						dateFeed(entry, fallback.feedAt);
 						const frame = pending.order.fallbackFrame;
 						if (frame) frame.baseSeq = entry.baseSeq;
 						entry.stale = true;
@@ -3423,6 +3507,7 @@ export function createStore(
 			invalidatedAt: 0,
 			reloadAfter: undefined,
 			peerSince: 0,
+			feedAt: undefined,
 			baseSeq: 0,
 			forgetSeq: 0,
 			error: undefined,
@@ -4679,11 +4764,12 @@ export function createStore(
 			before,
 			seq,
 			receivedAt,
+			feedAt,
 		) {
 			if (edited) {
 				// The rest of the value is as old, and as stale, as before, and of the same request.
 				const { stale, error } = entry;
-				({ requestedAt } = entry);
+				({ requestedAt, feedAt } = entry);
 				adopt(entry, value, 'edit', hostDateNow() - entry.fetchedAt, reload);
 				entry.stale = stale;
 				entry.error = error;
@@ -4707,6 +4793,8 @@ export function createStore(
 					frame,
 					before,
 					receivedAt,
+					undefined,
+					feedAt,
 				);
 				if (keep) {
 					entry.stale = true;
@@ -4729,6 +4817,7 @@ export function createStore(
 				}
 			}
 			entry.requestedAt = requestedAt;
+			dateFeed(entry, feedAt);
 			if (process.env.NODE_ENV !== 'production')
 				trace.apply(store, entry, receivedAt !== undefined || edited ? 'feed' : 'peer', reload);
 			save(entry);

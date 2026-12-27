@@ -563,6 +563,7 @@ describe('octane/data views with relations', () => {
 			if (data.t === 'frame') {
 				delete data.through;
 				delete data.ordinal;
+				delete data.feedAt;
 				if (timing === 'before') data.receivedAt = 1;
 				if (timing === 'in transit') data.receivedAt = 2;
 				if (timing === 'undated') delete data.receivedAt;
