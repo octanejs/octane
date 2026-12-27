@@ -1132,6 +1132,119 @@ it('does not replace a refresh with a shared request from before a feed update',
 	}
 });
 
+it.each(['peer value', 'failure'])(
+	'takes a newer peer value when its own reload fails (%s first)',
+	async (first) => {
+		const env = await setup();
+		const start = Date.now();
+		const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			const own = env.stores[1]!;
+			own.invalidate(['item']);
+			await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+			now.mockReturnValue(start + 1_000);
+			const fail = async () => {
+				env.requests[1]!.reject(new Error('offline'));
+				await vi.waitFor(() => expect(env.snapshots()[1]!.refreshing).toBe(false));
+			};
+			if (first === 'failure') await fail();
+			const later = env.reads[0]!.refresh();
+			await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+			await env.answer(2);
+			await later;
+			// The marker's reply follows the peer value on the same port.
+			await own.read(marker).refresh();
+			if (first === 'peer value') await fail();
+			await env.converged(2);
+			expect(env.snapshots()[1]!.error).toBeUndefined();
+		} finally {
+			now.mockRestore();
+			await env.dispose();
+		}
+	},
+);
+
+it('keeps a waiting peer value when a late event replaces the reload and that fails too', async () => {
+	const validating = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const lastEvent: StandardSchema<unknown, number> = {
+		'~standard': {
+			version: 1,
+			vendor: 'test',
+			async validate(value) {
+				if (value === 2) {
+					validating.resolve();
+					await release.promise;
+				}
+				return { value: value as number };
+			},
+		},
+	};
+	// Its own schema keeps the owner from validating events for the replicas.
+	const env = await setup(2, 60_000, { ...output }, Infinity, lastEvent);
+	const start = Date.now();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+	try {
+		const own = env.stores[1]!;
+		env.change.resolve(2);
+		await validating.promise;
+		await env.reloading();
+		now.mockReturnValue(start + 1_000);
+		const later = env.reads[0]!.refresh();
+		await own.read(marker).refresh();
+		const peer = env.requests.length - 1;
+		await env.answer(peer);
+		await later;
+		await own.read(marker).refresh();
+		release.resolve();
+		await own.read(marker).refresh();
+		await own.read(marker).refresh();
+		for (const [i, request] of env.requests.entries())
+			if (i !== peer) request.reject(new Error('offline'));
+		await env.converged(peer);
+	} finally {
+		release.resolve();
+		now.mockRestore();
+		await env.dispose();
+	}
+});
+
+it('does not take a peer list from before a removal when its reload fails', async () => {
+	const env = await setup();
+	const start = Date.now();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+	try {
+		const other = env.stores[0]!;
+		const own = env.stores[1]!;
+		const row = { id: 'a', title: 'Old', done: false };
+		const kept = { ...row, id: 'b' };
+		const shown = own.read(list);
+		env.stops.push(shown.subscribe(() => {}));
+		await vi.waitFor(() => expect(env.lists).toHaveLength(1));
+		env.lists[0]!.resolve({ ok: true, value: [row, kept] });
+		await vi.waitFor(() => expect(shown.getSnapshot().value).toHaveLength(2));
+		own.invalidate(['item']);
+		await vi.waitFor(() => expect(env.lists).toHaveLength(2));
+		now.mockReturnValue(start + 1_000);
+		const later = other.read(list).refresh();
+		await vi.waitFor(() => expect(env.lists).toHaveLength(3));
+		env.lists[2]!.resolve({ ok: true, value: [row, { ...kept, title: 'Peer' }] });
+		await later;
+		await own.read(marker).refresh();
+		now.mockReturnValue(start + 2_000);
+		receive(own, [{ remove: Todo, id: 'a' }]);
+		await own.read(marker).refresh();
+		for (const reply of env.lists) reply.reject(new Error('offline'));
+		await vi.waitFor(() => expect(shown.getSnapshot().refreshing).toBe(false));
+		await own.read(marker).refresh();
+		expect(shown.getSnapshot().value).not.toContainEqual({ ...kept, title: 'Peer' });
+		expect(shown.getSnapshot().stale).toBe(true);
+	} finally {
+		now.mockRestore();
+		await env.dispose();
+	}
+});
+
 it('does not hide a failed refresh with a peer value from before the call', async () => {
 	const env = await setup();
 	try {
