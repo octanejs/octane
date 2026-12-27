@@ -460,12 +460,13 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			// A server render reads the snapshot and never subscribes, so only a browser needs `listen`.
 			if (!source.listen)
 				throw new Error('octane/data: listening to a feed needs a store with `listen`');
-			observers.add(notify);
+			const observer = () => notify();
+			observers.add(observer);
 			if (process.env.NODE_ENV !== 'production')
 				observe(store, feed, key, params, observers, cursor, 'subscribe');
 			if (!running && !store.retired) start();
 			return () => {
-				if (!observers.delete(notify)) return;
+				if (!observers.delete(observer)) return;
 				if (process.env.NODE_ENV !== 'production')
 					observe(store, feed, key, params, observers, cursor, 'unsubscribe');
 				if (observers.size > 0) return;
