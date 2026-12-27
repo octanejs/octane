@@ -12,6 +12,11 @@
       "oracle": "Compares the runtime export names and value kinds with the published @dnd-kit/core@6.3.1."
     },
     {
+      "path": "packages/dnd-kit-core/tests/measuring.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Checks that measurements taken while Octane holds updates for an async action keep the values read at that time."
+    },
+    {
       "path": "packages/dnd-kit-core/tests/native-events.test.ts",
       "disposition": "octane-only-divergence",
       "reason": "Pins the native activator event contract; React passes a SyntheticEvent there, so there is no React oracle.",
