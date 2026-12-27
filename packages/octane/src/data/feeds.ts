@@ -846,16 +846,14 @@ function applyChanges(
 		names.add(entity.name);
 		const held = holding(entity, id);
 		let disputed = false;
+		const shown: Entry[] = [];
 		// A pulled frame can finish validating after a refresh that already read a newer
 		// row. Their order is unknown, so keep the confirmed row and check it again.
 		const orDisputed = (isNewer: typeof newer) => (entry: Entry, key?: string) => {
 			if (isNewer(entry, key)) return true;
-			if (pulledDuring(confirmedRefresh(entry))) {
-				disputed = true;
-				// edit() checks the lists.
-				if (entry.span && !sameWireValue(relatedRecord(entry, entity, id) ?? null, value))
-					reload.add(entry);
-			}
+			// edit() checks the lists.
+			if (entry.span) shown.push(entry);
+			disputed ||= pulledDuring(confirmedRefresh(entry));
 			return false;
 		};
 		const needed = viewed(entity, id, value, orDisputed(newerJoin), receivedAt);
@@ -867,6 +865,10 @@ function applyChanges(
 			if (hasNewerCopy(entity, id, value, orDisputed(newer))) continue;
 			if (!disputed) record(entity, id, value, reload, receivedAt, arrival ?? currentFrame);
 		} else if (value === null) streamRemoval(entity, id);
+		// Views share the kept record, so each one that disagrees needs the check.
+		if (disputed)
+			for (const entry of shown)
+				if (!sameWireValue(relatedRecord(entry, entity, id) ?? null, value)) reload.add(entry);
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {
 			if (!entry.read.entities) continue;

@@ -145,6 +145,8 @@ describe('feeds', () => {
 		['matching put', 'view'],
 		['put', 'view beside a list'],
 		['remove', 'view beside a list'],
+		['put', 'view beside another view'],
+		['remove', 'view beside another view'],
 		['put', 'list and view'],
 		['remove', 'list and view'],
 		['matching put', 'list and view'],
@@ -213,6 +215,7 @@ describe('feeds', () => {
 						await refused.promise;
 						return { ok: false, code: 'refused' };
 					}
+					if (request.name === 'todos.other') return { ok: true, value: rows };
 					calls++;
 					await pulled.promise;
 					return { ok: true, value: rows };
@@ -225,6 +228,9 @@ describe('feeds', () => {
 			const list = store.read({ ...todos, fresh: Infinity });
 			const beside = shape.endsWith('beside a list');
 			if (beside) await store.publish(todos, undefined, [row]);
+			const other = store.read({ ...todoPages, name: 'todos.other', fresh: Infinity });
+			const besideView = shape.endsWith('another view');
+			if (besideView) await other.refresh();
 			stops.push(listen(store, queued).subscribe(() => {}));
 			await validating.promise;
 			refreshed = Promise.all(handles.map((h) => h.refresh()));
@@ -239,6 +245,8 @@ describe('feeds', () => {
 			if (move) await expect(move).rejects.toMatchObject({ code: 'refused' });
 			const same = kind === 'matching put';
 			for (const h of handles) expect(h.getSnapshot()).toMatchObject({ value: rows, stale: !same });
+			// It shows the same shared row, so it needs the check even if nothing else is read.
+			if (besideView) expect(other.getSnapshot()).toMatchObject({ value: rows, stale: true });
 			if (beside) expect(list.getSnapshot()).toMatchObject({ value: [row], stale: true });
 			for (const h of handles) stops.push(h.subscribe(() => {}));
 			for (const h of handles) {
