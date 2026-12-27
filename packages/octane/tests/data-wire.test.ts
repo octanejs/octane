@@ -4,11 +4,14 @@
  * does not ask, such as a page from an earlier deploy, always gets devalue,
  * and a client reads devalue from a server that never sends JSON.
  */
+import { getEventListeners } from 'node:events';
+import { transferableAbortController } from 'node:util';
 import * as devalue from 'devalue';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	feed,
 	httpTransport,
+	pubSubListener,
 	read,
 	serverListener,
 	serverTransport,
@@ -138,11 +141,12 @@ describe('octane/data replies on the wire', () => {
 });
 
 describe('octane/data feed frames on the wire', () => {
-	const ticks = feed({ name: 'ticks', event: any });
+	const ticks = feed({ name: 'ticks', event: any, changes: () => [], covers: [] });
 	/** A handler whose `ticks` feed sends `events`, then ends. */
 	const feeds = (events: unknown[]) =>
 		createDataHandler({}, (handle) => [
 			handle(ticks, async function* () {
+				yield {};
 				for (const event of events) yield { event };
 			}),
 		]);
@@ -151,6 +155,20 @@ describe('octane/data feed frames on the wire', () => {
 	const format = (text: string) => (text.startsWith('json\n') ? 'JSON' : 'devalue');
 	const plain = { id: 'a', n: 1 };
 	const dated = { at: new Date(0) };
+
+	it('opens at the source position, resumes quietly and reports an expired cursor', async () => {
+		const server = createDataHandler({}, (handle) => [
+			handle(ticks, async function* (_, { cursor }) {
+				if (cursor === null) yield { cursor: '1' };
+				else if (cursor !== '1') yield { gap: true, cursor: '1' };
+			}),
+		]);
+		const listen = serverListener((text) => server.listen(text, call));
+		const frames = (cursor: string | null) => Array.fromAsync(listen({ ...ask, cursor }, signal));
+		expect(await frames(null)).toEqual([{ cursor: '1' }]);
+		expect(await frames('1')).toEqual([{}]);
+		expect(await frames('0')).toEqual([{}, { gap: true, cursor: '1' }]);
+	});
 
 	it('sends each frame through a server call as JSON where exact, and reads them back', async () => {
 		const server = feeds([plain, dated]);
@@ -219,11 +237,70 @@ describe('octane/data feed frames on the wire', () => {
 		const listener = webSocketListener('wss://app.test/feeds', {
 			WebSocket: Socket as unknown as typeof WebSocket,
 		});
+		const controller = transferableAbortController();
 		const frames = [];
-		for await (const frame of listener(ask, signal)) frames.push(frame);
+		for await (const frame of listener(ask, controller.signal)) frames.push(frame);
 		expect(devalue.parse(request)).toEqual({ ...ask, json: true });
 		expect(peer.map(format)).toEqual(['JSON', 'JSON', 'devalue']);
 		expect(frames).toEqual([{}, { event: plain }, { event: dated }]);
+		expect(getEventListeners(controller.signal, 'abort')).toEqual([]);
+	});
+
+	it('releases a broker abort listener when the consumer stops reading', async () => {
+		const controller = transferableAbortController();
+		const stop = vi.fn();
+		const listener = pubSubListener(() => stop);
+		for await (const frame of listener(ask, controller.signal)) {
+			expect(frame).toEqual({});
+			expect(getEventListeners(controller.signal, 'abort')).toHaveLength(1);
+			break;
+		}
+		expect(stop).toHaveBeenCalledTimes(1);
+		expect(getEventListeners(controller.signal, 'abort')).toEqual([]);
+	});
+
+	it('releases a broker abort listener when decoding fails', async () => {
+		const controller = transferableAbortController();
+		const stop = vi.fn();
+		const error = new Error('invalid frame');
+		let deliver!: (message: unknown) => void;
+		const listener = pubSubListener(
+			(_, callback) => {
+				deliver = callback;
+				return stop;
+			},
+			{
+				decode: () => {
+					throw error;
+				},
+			},
+		);
+		const iterator = listener(ask, controller.signal)[Symbol.asyncIterator]();
+		expect(await iterator.next()).toEqual({ done: false, value: {} });
+		deliver('invalid');
+		await expect(iterator.next()).rejects.toBe(error);
+		expect(stop).toHaveBeenCalledTimes(1);
+		expect(getEventListeners(controller.signal, 'abort')).toEqual([]);
+	});
+
+	it('releases a broker abort listener when subscribing fails', async () => {
+		const controller = transferableAbortController();
+		const error = new Error('broker unavailable');
+		const listener = pubSubListener(() => {
+			throw error;
+		});
+		const iterator = listener(ask, controller.signal)[Symbol.asyncIterator]();
+		await expect(iterator.next()).rejects.toBe(error);
+		expect(getEventListeners(controller.signal, 'abort')).toEqual([]);
+	});
+
+	it('does not open a broker connection for an already-aborted signal', async () => {
+		const controller = transferableAbortController();
+		controller.abort();
+		const subscribe = vi.fn(() => () => {});
+		const iterator = pubSubListener(subscribe)(ask, controller.signal)[Symbol.asyncIterator]();
+		expect(await iterator.next()).toEqual({ done: true, value: undefined });
+		expect(subscribe).not.toHaveBeenCalled();
 	});
 
 	it('sends devalue frames over a socket whose page does not ask', async () => {

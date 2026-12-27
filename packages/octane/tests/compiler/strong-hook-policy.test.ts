@@ -330,9 +330,13 @@ export function App(props) @{
 		},
 	);
 	it('keeps reflective callbacks live without requiring automatic caching', () => {
-		const source = app(
-			"const read = () => eval('props.value'); useEffect(() => console.log(read()));",
-		);
+		const source =
+			app('useRead(props);') +
+			`
+			function useRead(props) {
+				const read = () => eval('props.value');
+				useEffect(() => console.log(read()));
+			}`;
 		expect(() => compile(strong(source), '/src/Reflective.tsrx')).not.toThrow();
 		expect(compileToVolarMappings(strong(source), '/src/Reflective.tsrx').diagnostics).toEqual([]);
 	});

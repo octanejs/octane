@@ -2,9 +2,11 @@ import { describe, it, expect, vi } from 'vitest';
 import { act, mount, flushEffects } from './_helpers';
 import { flushSync, startTransition } from '../src/index.js';
 import { setIsOctaneActEnvironment } from '../src/internal/client.js';
+import { createScope } from 'octane/signals';
 import {
 	CrossComponentStoreApp,
 	HeldSelectionBoundary,
+	HiddenRetryBoundary,
 	makeStore,
 	PairedStoreConsumer,
 	RenderPhaseStoreConsumer,
@@ -14,6 +16,19 @@ import {
 	ThrowBoundary,
 	SiblingApp,
 } from './_fixtures/external-store-behavior.tsrx';
+
+// A promise use() reads synchronously, as React does for a settled thenable.
+function fulfilled<T>(value: T): Promise<T> {
+	return Object.assign(Promise.resolve(value), { status: 'fulfilled', value });
+}
+
+function deferredValue<T>(value: T): { promise: Promise<T>; resolve: () => void } {
+	let resolve!: () => void;
+	const promise = new Promise<T>((complete) => {
+		resolve = () => complete(value);
+	});
+	return { promise, resolve };
+}
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
 	let resolve!: () => void;
@@ -316,4 +331,185 @@ describe('useSyncExternalStore — live selectors and commit updates', () => {
 			flushEffects();
 		}
 	});
+});
+
+// Updates that reach a reader while a sibling holds its boundary on the fallback
+// must still show when the boundary reveals, whatever sits between them.
+describe('useSyncExternalStore — updates while a Suspense boundary is hidden', () => {
+	type Shape = 'plain-wrapper' | 'memo-wrapper' | 'memo-reader';
+
+	function hiddenRetry(shape: Shape, held: Promise<string> = fulfilled('held')) {
+		const store = makeStore(0);
+		const scope = createScope({ scopeKey: 'hidden-retry-' + shape });
+		const n$ = scope.signal$('n', 1);
+		let setCount!: (count: number) => void;
+		const expose = (next: (count: number) => void) => {
+			setCount = next;
+		};
+		const hold = deferred();
+		const props = {
+			store,
+			n$,
+			expose,
+			ready: fulfilled('ready'),
+			held,
+			hold: hold.promise,
+			shape,
+			pending: null as Promise<void> | null,
+		};
+		const r = mount(HiddenRetryBoundary, props);
+		flushEffects();
+		const pending = deferred();
+		return {
+			r,
+			store,
+			hold,
+			setN: (next: number) => n$.set(next),
+			setCount: (next: number) => setCount(next),
+			value: () => r.find('#hidden-retry-value').textContent,
+			showsFallback: () => r.container.querySelector('#hidden-retry-fallback') !== null,
+			async suspend() {
+				await act(() => r.update(HiddenRetryBoundary, { ...props, pending: pending.promise }));
+				expect(r.container.querySelector('#hidden-retry-fallback')).not.toBeNull();
+				// The reader keeps its store subscription while the fallback shows.
+				expect(store.listenerCount()).toBe(1);
+			},
+			async reveal() {
+				await act(() => pending.resolve());
+				expect(r.container.querySelector('#hidden-retry-fallback')).toBeNull();
+			},
+			dispose() {
+				r.unmount();
+				flushEffects();
+				scope.dispose();
+			},
+		};
+	}
+
+	it.each<Shape>(['plain-wrapper', 'memo-wrapper', 'memo-reader'])(
+		'shows a store change made while hidden (%s)',
+		async (shape) => {
+			const t = hiddenRetry(shape);
+			try {
+				expect(t.value()).toBe('1|0|0|ready');
+				await t.suspend();
+				await act(() => t.store.setState(1));
+				await t.reveal();
+				expect(t.value()).toBe('1|0|1|ready');
+			} finally {
+				t.dispose();
+			}
+		},
+	);
+
+	it.each<Shape>(['plain-wrapper', 'memo-wrapper', 'memo-reader'])(
+		'shows a store change batched with an equal derived update while hidden (%s)',
+		async (shape) => {
+			const t = hiddenRetry(shape);
+			try {
+				await t.suspend();
+				// The parity stays 1, so only the store change alters the output.
+				await act(() => {
+					t.setN(3);
+					t.store.setState(1);
+				});
+				await t.reveal();
+				expect(t.value()).toBe('1|0|1|ready');
+			} finally {
+				t.dispose();
+			}
+		},
+	);
+
+	it.each<Shape>(['plain-wrapper', 'memo-wrapper', 'memo-reader'])(
+		'shows local state and a store change made while hidden (%s)',
+		async (shape) => {
+			const t = hiddenRetry(shape);
+			try {
+				await t.suspend();
+				await act(() => {
+					t.setCount(1);
+					t.store.setState(1);
+				});
+				await t.reveal();
+				expect(t.value()).toBe('1|1|1|ready');
+			} finally {
+				t.dispose();
+			}
+		},
+	);
+
+	// While the store holds 2 the reader reads another promise first, then
+	// suspends. Reverting the store restores the committed inputs without
+	// scheduling an update, so the reveal must not reuse that attempt's reads.
+	it.each<Shape>(['plain-wrapper', 'memo-wrapper', 'memo-reader'])(
+		'reveals current reads once the original data settles after a reverted store change suspended the retry (%s)',
+		async (shape) => {
+			const t = hiddenRetry(shape);
+			try {
+				await t.suspend();
+				await act(() => t.store.setState(2));
+				expect(t.showsFallback()).toBe(true);
+				await act(() => t.store.setState(0));
+				await t.reveal();
+				expect(t.value()).toBe('1|0|0|ready');
+			} finally {
+				t.hold.resolve();
+				t.dispose();
+			}
+		},
+	);
+
+	it.each<Shape>(['plain-wrapper', 'memo-wrapper', 'memo-reader'])(
+		'reveals once the original data settles when the reverted read is still pending (%s)',
+		async (shape) => {
+			const held = deferredValue('held');
+			const t = hiddenRetry(shape, held.promise);
+			try {
+				await t.suspend();
+				await act(() => t.store.setState(2));
+				expect(t.showsFallback()).toBe(true);
+				await act(() => t.store.setState(0));
+				await t.reveal();
+				expect(t.value()).toBe('1|0|0|ready');
+			} finally {
+				held.resolve();
+				t.hold.resolve();
+				t.dispose();
+			}
+		},
+	);
+
+	it.each<Shape>(['plain-wrapper', 'memo-wrapper', 'memo-reader'])(
+		'reveals current reads when its own data settles after a reverted store change (%s)',
+		async (shape) => {
+			const t = hiddenRetry(shape);
+			try {
+				// No sibling suspends: the store change alone shows the fallback.
+				await act(() => t.store.setState(2));
+				expect(t.showsFallback()).toBe(true);
+				await act(() => t.store.setState(0));
+				await act(() => t.hold.resolve());
+				expect(t.showsFallback()).toBe(false);
+				expect(t.value()).toBe('1|0|0|ready');
+			} finally {
+				t.dispose();
+			}
+		},
+	);
+
+	it.each<Shape>(['plain-wrapper', 'memo-wrapper', 'memo-reader'])(
+		'shows a derived signal change made while hidden (%s)',
+		async (shape) => {
+			const t = hiddenRetry(shape);
+			try {
+				await t.suspend();
+				await act(() => t.setN(2));
+				await t.reveal();
+				expect(t.value()).toBe('0|0|0|ready');
+			} finally {
+				t.dispose();
+			}
+		},
+	);
 });

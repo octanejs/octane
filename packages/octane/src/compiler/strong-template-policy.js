@@ -1,5 +1,10 @@
 import { armJump } from './arm-exits.js';
-import { createLexicalAnalysis } from './compile-universal.js';
+import {
+	createLexicalAnalysis,
+	forEachRuntimeAstChild,
+	isIdentifierReference,
+	isJsxBindingReference,
+} from './compile-universal.js';
 import { createRendererRegionResolver } from './renderer-boundaries.js';
 import { logicalJsxSuggestion } from './strong-fixes.js';
 
@@ -25,6 +30,7 @@ const SKIP_KEYS = new Set(['type', 'loc', 'start', 'end', 'range', 'metadata', '
 // never annotates the parser tree or changes the output of valid programs.
 export function createStrongTemplatePolicy({
 	ast,
+	createFunctionScope,
 	report,
 	resolve,
 	unwrap,
@@ -37,6 +43,7 @@ export function createStrongTemplatePolicy({
 	const pending = [];
 	const seen = new WeakMap();
 	const jsxReturns = new WeakMap();
+	const localComponents = new WeakSet();
 	const templateDialect = /\.tsrx(?:[?#]|$)/.test(filename);
 	const domAt =
 		options.rendererRegionResolver ?? createRendererRegionResolver(ast, source, filename, options);
@@ -46,6 +53,114 @@ export function createStrongTemplatePolicy({
 		if (!codes) seen.set(node, (codes = new Set()));
 		codes.add(code);
 		pending.push({ code, node, message, suggestions });
+	}
+	function recordComponent(value, lazy = false) {
+		if (value?.kind === 'callback-choice') {
+			for (const choice of value.values) recordComponent(choice, lazy);
+			return;
+		}
+		if (value?.kind !== 'callback') return;
+		if (!lazy) {
+			localComponents.add(value.node);
+			return;
+		}
+		// lazy invokes the loader without renderer arguments. Follow a simple
+		// local result, leaving arbitrary thenables and imported modules opaque.
+		const { node } = value;
+		let result = unwrap(node.body);
+		if (result.type === 'BlockStatement') {
+			if (result.body.length !== 1 || result.body[0].type !== 'ReturnStatement') return;
+			result = unwrap(result.body[0].argument);
+		}
+		const scope = createFunctionScope(node, value.scope);
+		const callee = result?.type === 'CallExpression' ? unwrap(result.callee) : null;
+		if (
+			callee?.type === 'MemberExpression' &&
+			!callee.computed &&
+			callee.object.name === 'Promise' &&
+			!resolve(scope, 'Promise') &&
+			callee.property.name === 'resolve'
+		) {
+			result = unwrap(result.arguments[0]);
+		} else if (!node.async) return;
+		if (result?.type === 'ObjectExpression') {
+			const prop = result.properties.findLast(
+				(p) => p.type !== 'Property' || p.computed || (p.key.name ?? p.key.value) === 'default',
+			);
+			if (prop?.type !== 'Property' || prop.computed || prop.kind !== 'init') return;
+			result = prop.value;
+		}
+		if (result) recordComponent(callableValue(result, scope));
+	}
+	// The renderer calls bodies with (props, scope, extra) and can supply the
+	// block as the receiver. Check source before lowering, including deferred
+	// handlers and parameter defaults. Only ordinary functions own a new frame.
+	function checkRendererScope(functions, renderRoots, hookNamedRoots) {
+		if (!templateDialect) return;
+		const component = (fn) =>
+			fn.body?.type === 'JSXCodeBlock' ||
+			localComponents.has(fn) ||
+			(renderRoots.has(fn) && !hookNamedRoots.has(fn));
+		const code = 'OCTANE_STRONG_RENDERER_SCOPE';
+		const inspect = /\b(?:arguments|this|eval|__s|__block|__extra)\b|\\u/.test(source);
+		function walk(node, parent, key, frame) {
+			if (!node?.type) return;
+			if (FUNCTIONS.has(node.type)) {
+				if (component(node)) return;
+				if (node.type !== 'ArrowFunctionExpression') frame = false;
+			}
+			if (node.type === 'StaticBlock' || (parent.type === 'PropertyDefinition' && key === 'value'))
+				frame = false;
+			const name = node.type === 'ThisExpression' ? 'this' : node.name;
+			// ESM forbids runtime bindings named eval. An ambient declaration
+			// is erased and must not hide a direct call to the intrinsic.
+			if (
+				node.type === 'CallExpression' &&
+				!node.optional &&
+				unwrap(node.callee)?.name === 'eval'
+			) {
+				add(
+					code,
+					node.callee,
+					'Direct eval can read private renderer bindings. Use an ordinary function.',
+				);
+			} else if (
+				(frame && (name === 'arguments' || name === 'this')) ||
+				name === '__s' ||
+				name === '__block' ||
+				name === '__extra'
+			) {
+				const lexical = createLexicalAnalysis(ast);
+				if (
+					node.type === 'ThisExpression' ||
+					isJsxBindingReference(node, parent, key) ||
+					(node.type === 'Identifier' &&
+						(isIdentifierReference(node, parent, key, lexical) || lexical.bindingNodes.has(node)))
+				)
+					add(
+						code,
+						node,
+						`\`${name}\` can expose or shadow a private renderer input. Use a named props parameter and alias conflicting names.`,
+					);
+			}
+			forEachRuntimeAstChild(node, (child, childKey) => walk(child, node, childKey, frame));
+		}
+		for (const { node } of functions) {
+			if (!component(node)) continue;
+			const first = node.params[0]?.name === 'this' ? 1 : 0;
+			const props = node.params[first];
+			const extra = props?.type === 'RestElement' ? props : node.params[first + 1];
+			if (extra)
+				add(
+					code,
+					extra,
+					'A Strong component accepts only props. Extra or rest parameters receive private renderer inputs. Destructure additional values from props.',
+				);
+			if (inspect) {
+				if (props) walk(props, node, 'params', true);
+				walk(node.body, node, 'body', true);
+			}
+		}
 	}
 	function elementApi(name, node) {
 		add(
@@ -429,6 +544,7 @@ export function createStrongTemplatePolicy({
 			checkLogicalJSXChildren(node);
 		} else if (node.type === 'JSXOpeningElement') {
 			let root = node.name;
+			if (isJsxBindingReference(root, node, 'name')) recordComponent(resolve(scope, root.name));
 			let member = null;
 			while (root?.type === 'JSXMemberExpression') {
 				member = root;
@@ -465,6 +581,8 @@ export function createStrongTemplatePolicy({
 	}
 	return {
 		visit,
+		checkRendererScope,
+		recordComponent,
 		enterKey: checkKey,
 		exitKey() {},
 		finish() {

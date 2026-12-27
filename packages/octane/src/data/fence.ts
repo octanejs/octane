@@ -64,11 +64,31 @@ export function createMemoryFenceStorage(): FenceStorage {
 	};
 }
 
+let discardedChannels: FinalizationRegistry<BroadcastChannel> | undefined;
+
+function closeDiscardedChannel(channel: BroadcastChannel) {
+	channel.close();
+}
+
+/**
+ * The browser keeps a listening channel alive, so its handler must not hold the
+ * owner. Bind this instead of returning a closure: minifiers inline a closure's
+ * factory into `browserFence`, where the handler would share a scope with `peer`.
+ */
+function notifyPeer(
+	ref: WeakRef<{ notify: (generation: number) => void }>,
+	{ data }: MessageEvent<number>,
+) {
+	ref.deref()?.notify(data);
+}
+
 /** Keep the existing database and channel names so older workers see the same grants. */
 export const browserFence: FenceStorage['connect'] = (mode, notify) => {
 	const suffix = mode === 'explicit' ? '-explicit' : '';
 	const channel = new BroadcastChannel(`octane-data:account${suffix}`);
-	channel.onmessage = ({ data }) => notify(data);
+	const peer = { channel, notify };
+	channel.onmessage = notifyPeer.bind(null, new WeakRef(peer));
+	(discardedChannels ??= new FinalizationRegistry(closeDiscardedChannel)).register(peer, channel);
 	return {
 		async transact(update) {
 			const opening = indexedDB.open(`octane-data-account${suffix}`, 1);
@@ -82,7 +102,9 @@ export const browserFence: FenceStorage['connect'] = (mode, notify) => {
 				const next = update(current);
 				if (next) store.put(next, 0);
 				await done(transaction);
-				if (next && next.generation !== current?.generation) channel.postMessage(next.generation);
+				// An in-flight write keeps its peer alive through the broadcast.
+				if (next && next.generation !== current?.generation)
+					peer.channel.postMessage(next.generation);
 				return next ?? current;
 			} finally {
 				database.close();

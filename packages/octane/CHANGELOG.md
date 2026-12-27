@@ -1,5 +1,156 @@
 # octane
 
+## 0.45.0
+
+### Minor Changes
+
+- 7e8111c: Report `replica_live` through a replica’s internal `onDataEvent` callback on remote
+  admission and each accepted heartbeat reply. Callers counting local fallback
+  requests should check for `owner_local_requested`.
+- 2a07c1f: Wait for the feed source to confirm a cursorless subscription before refreshing
+  covered reads on reconnect. When the requested cursor is null, handlers and
+  custom listeners must now send `{ cursor }` (with replay) or `{}` (without
+  replay) as soon as they can deliver subsequent changes. Custom WebSocket
+  decoders must forward that acknowledgment even on a quiet feed.
+- aa8f075: Replace a lost app-supplied connection with `replica.reconnect(next)`.
+  Pass a promise for a verified port bound to the same account. The replica
+  keeps confirmed values and resumes reads and feeds without replaying writes.
+  Use `onOwnerLost` to start replacement when Octane detects a failed heartbeat.
+- e8ee682: Send selected server reads with `dehydrateReads` and apply chunks to an open
+  store or worker-backed replica with `seedReceiver`.
+- e940942: Add `compiler.strongImports`, which checks imported functions that a Strong
+  component or hook calls during render. A call that reaches a clock, randomness,
+  or a browser global in application source is reported at the call, with the line
+  it reaches. Packages stay trusted. It is off by default and does not change compiled
+  output.
+- b145de1: `compiler.strongImports` now follows imports that an alias resolves to application
+  source, such as `@/format`. Vite, Rspack, and Rsbuild builds use the bundler's own
+  resolver, and `octane analyze` reads `paths` from `tsconfig.json`.
+- 892e42a: `compiler.strongImports` now checks imported functions passed as callbacks that run
+  during render, such as `items.map(format)`, `useMemo` factories, and state updaters.
+  It also checks what an imported custom hook returns: a setter, state getter, Effect
+  Event, or updating function keeps the rules it has when the hook is in the same module.
+- 892e42a: `compiler.strongImports` now follows functions passed to imported helpers and hooks, and
+  reports a problem in the function itself when they run it during render or in an effect.
+  It also reports state and props an imported helper mutates, and a listener, timer, or
+  observer that an effect acquires through an imported helper and never releases.
+
+## 0.44.1
+
+### Patch Changes
+
+- 966997e: Valdi writers using `template-children` now defer a lone child expression until its component renders it. Inline render props and JSX helpers remain callable.
+
+## 0.44.0
+
+### Minor Changes
+
+- ad55d8e: Add `useIntersectionPostScope` and `useFirstIntersectionPost` to `octane/dom`. An opaque DOM ref attempts one bounded, credential-free text POST per scope and key at the first qualifying viewport sample.
+
+### Patch Changes
+
+- 48f531c: Show store, state and signal updates made while a Suspense boundary shows its fallback when the update's component sits beneath a memoized component with unchanged props.
+- 48f531c: Show current data when a Suspense boundary reveals after an external store changed and then returned to its committed value while the boundary was suspended.
+- acde69c: Add an unsupported tooling entry at `octane/internal/data-observe` for counting data decisions without exposing application data. It may change or disappear without a major version bump.
+- 371792a: Strong mode reports a resource leak when successive synchronous `forEach` callbacks in an effect overwrite a live handle before releasing it.
+- f8a9caa: Fix `useSyncExternalStore` showing a stale value when the store changes while the component is only waiting to re-check derived signals it reads. This happened when a derived value recomputed to an equal result and the store then delivered a new value, for example when a store sends its current value as its subscription connects.
+
+## 0.43.2
+
+### Patch Changes
+
+- 3a39c8b: Keep a pending publication from restoring a row removed by a feed when the cached list was empty.
+- c1ea38f: Keep a replica’s last good read when another tab receives a value its entity selector rejects, without raising an unhandled rejection in the idle tab.
+- b622d17: Check each read's `version` when adopting server-rendered data. A mismatch
+  loads that read normally without discarding other compatible values.
+
+## 0.43.1
+
+### Patch Changes
+
+- 69fb721: Preserve authored names such as `_m1` and `_b` in compiled host bindings and event handlers. A name collision could expose a ref callback or prevent ref replacement.
+- ff6a7b3: Preserve completed binding updates in eligible memoized list rows when a sibling stages a separate style write during an interrupted DOM transition.
+- 500c782: Bound commit-timed layout snapshot feedback across components in the same root. A snapshot-only loop now reports the depth error inside `flushSync`, with a layout hint in development.
+- 1f31618: Support opaque tokens from package-owned bindings in native DOM JSX refs, including nested ref arrays. Forward the host's JSX ref type to preserve a token without exposing an element or callback. Ordinary imperative refs are unchanged.
+- 53b09e6: Keep a later feed update when two streams update the same read during a refresh and the earlier event finishes validation last.
+- d3e7f1c: Reuse completed style and binding updates from eligible memoized rows when an urgent edit restarts a DOM list transition.
+- fe6c2fb: Report unhandled layout snapshot depth errors to the browser after removing the failed tree. `flushSync` returns normally, and error boundaries and root callbacks retain precedence.
+- 3323634: Keep the latest shared records in lists and detail reads after the view that loaded them leaves the cache.
+- 2f9e3b7: Keep the later of two queued feed updates when a list refresh fails after a shared view expires.
+- ec4ce81: Reuse completed binding updates from eligible memoized list rows when an urgent edit in their parent restarts a DOM transition.
+- 6e16314: Strong mode reports an effect resource leak when a later loop iteration can replace a live handle before releasing the previous resource.
+- ed0f4cb: Reject access to private renderer inputs in Strong components. Use a single props parameter, including object rest, instead of extra or rest parameters, implicit `arguments`, or the component receiver.
+- 4a25d0b: Strong mode keeps checking effect cleanup when a switch case acquires a resource and continues an enclosing loop.
+
+## 0.43.0
+
+### Minor Changes
+
+- 6ef0ecb: Add `useClientSize` to `octane/dom` to read an element's physical client width and height on layout commits and content-box resizes.
+- 25a0d89: Check `store.retirementSignal.reason?.cause` for `'owner-lost'` when a
+  replica closes after a failed heartbeat. This lets an app distinguish a
+  lost connection from an explicit refusal or sign-out.
+- b3f05d0: Add `useDocumentVisibility()` to `octane/dom`. Read `'visible'` or `'hidden'`
+  for the current document. The value is `null` on the server, during initial
+  hydration or when document visibility is unavailable.
+- 40d25b0: Pass the verified account and generation to explicitly fenced data transports,
+  feed listeners and in-process handlers. Abort pending work through its existing
+  signal when the owner retires the grant.
+- d2982b3: Add `useHorizontalOverflow` to `octane/dom` to read whether content overflows a horizontal scroller beyond a fixed pixel tolerance.
+- 2dc1820: Add `useHorizontalScrollEdges` to `octane/dom` to read which horizontal scroll directions have more than one CSS pixel remaining.
+- f315423: Add `useIsIntersecting()` to `octane/dom`. Attach the returned ref to one
+  element and read the browser's intersection flag at threshold zero. The flag
+  starts as `null` and includes viewport edge contact even when the ratio is zero.
+- aa605aa: Add `useMediaQuery` to `octane/dom` to read a reactive media query in the current window. Pass `null` to disable the subscription.
+- 3f8fea3: Add `useReducedMotion()` to `octane/dom`. The hook follows the browser's
+  reduced-motion preference. It returns `null` on the server, during initial
+  hydration or when `matchMedia` is unavailable. Check for `false` before
+  enabling nonessential motion.
+- 05a193b: Read the verified sign-in with `call[accountGrant]` using the symbol from
+  `octane/data/server`. Stop pending work when the owner sees a newer sign-in,
+  and preserve cache cleanup if an abort handler closes the replica.
+- de1e767: Valdi writers can opt into single-child text sites and callable JSX templates with `template-children`. The compiler also passes component names, supports reducer hooks and specializes native StyleX spreads. Exported signal types work with ES2019 libraries.
+- 8ebd0e7: Add `useWindowScrolledPast(thresholdPx)` to `octane/dom` for reading whether the current window has scrolled beyond a vertical threshold. Pass `null` to disable the subscription.
+
+### Patch Changes
+
+- 85f6f9b: Check pending reads for invalidated entities before showing their results. A replica's first read of an invalidated tag now asks for a fresh result.
+- 34226f3: Handle a failed ping on a custom replica port as a lost owner connection.
+  Require fresh owner confirmation after a page freeze before using a local fallback.
+  Keep checking the connection if a subscriber throws during a synchronous reply.
+- a134f8b: Fix production crashes when a directive is passed as a component prop. `<List rows={@for (const x of xs; key x) { … }} />` threw `x is not defined`, and an `@if` that guards a value read it before checking the condition.
+- a50d23d: Read what a directive value needs where the value is written when rendering on the server, as the client does. A local assigned again after `const v = @if (…) { … }` no longer renders differently on the server and cause a hydration mismatch.
+- 62ef851: Fix a directive stored in a value reading a `var` too late on the server. When the
+  `var` was declared again later, declared further down, or set by a loop, the server
+  rendered its last value while the client rendered the one at the directive.
+- 58eff66: Fetching a view page past the end of the list in `octane/data` now keeps earlier rows in the cache.
+- db71629: Keep a failed refresh visible when an earlier feed event finishes validation.
+  Recheck a read if a server stream update pulled during refresh disagrees with
+  the live reply.
+- f8684fe: Let the key of a `@for` in returned JSX, or used as a value, read its component's locals and props. A local threw `ReferenceError` on the client, and `props` read another object, so rows kept their state when the key changed.
+- 71a948d: Keep an evicted read stale in `octane/data` when its tag is invalidated before
+  the store saves it. A later session can show the cached value while it reloads.
+- f40566a: Keep explicitly slotted hooks in their own keyed `@for` row. When a parent value changed, later rows could reuse the first row's state and lose their event handlers.
+- 979ac90: Keep completed rows in a paused DOM transition when a component in a later keyed `@for` row updates independently. The edit commits immediately, and the transition resumes with the latest row state.
+- 708510c: Release a discarded browser data owner's broadcast channel and backend without
+  interrupting account-change notifications for live owners.
+- 0b1e21f: A read handle's `refresh()` now skips requests that started before the call,
+  including requests from other tabs. If a later refresh replaces the request,
+  both calls wait for the replacement. Tabs still share journal receipts.
+- 5bcb1ba: Share overlapping reloads of plain reads when the owner can tell that a
+  request started after the feed event or confirmed write that triggered them.
+  Reads that select entities and locally published values still reload separately.
+- 7fae475: Honor tag invalidations that arrive while a saved data read is being validated.
+- 8deaffb: Strong mode reports when a returned effect cleanup can skip releasing an acquired platform resource.
+- 8ff32dd: Report calls to aliased clock and randomness methods during Strong render.
+- 2c54336: Strong mode checks that an effect releases a conditionally acquired resource on the paths that acquire it.
+- 281a4cd: Strong mode reports platform resources acquired before a branch when an effect can return without the matching cleanup.
+- fe2d72d: Apply Strong render checks inside synchronous `new Promise` executors and allow them to reassign render-local variables before the constructor returns.
+- cc11d98: Strong mode now recognizes aliases of platform schedulers such as `setTimeout` when checking for stale state updates and side effects in updaters and reducers. It checks deferred callbacks passed through literal array spreads and no longer treats extra timer arguments as callbacks.
+- 4e78f20: Strong mode checks effect cleanup on the switch paths that acquire a resource, including paths that fall through to another case.
+- 0203161: Keep the five-second time-slicing limit when urgent input restarts a queued transition state update. A new transition on the same component gets a fresh limit.
+- 5c588c9: Report an unsupported nested Valdi component when a statically known local factory returns the component used in a JSX tag or a named export, including through an optional call. Ordinary JSX helpers and factories returning registered module-level components are still supported. A `var` that redeclares a JSX helper inside a function body is now rejected like any other reassignment.
+
 ## 0.42.0
 
 ### Minor Changes

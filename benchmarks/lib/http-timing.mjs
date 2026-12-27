@@ -16,6 +16,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
+import { StringDecoder } from 'node:string_decoder';
 
 export function now() {
 	return Number(process.hrtime.bigint()) / 1e6;
@@ -50,6 +51,7 @@ export function timedGet(url, { collectBody = true, timeoutMs = 30_000 } = {}) {
 			const chunks = [];
 			let body = '';
 			let firstChunk = '';
+			const decoder = collectBody ? new StringDecoder('utf8') : null;
 			res.on('data', (chunk) => {
 				if (chunk.length === 0) return;
 				const t = now();
@@ -58,10 +60,11 @@ export function timedGet(url, { collectBody = true, timeoutMs = 30_000 } = {}) {
 					if (collectBody) firstChunk = String(chunk);
 				}
 				chunks.push({ t: t - t0, bytes: chunk.length });
-				if (collectBody) body += chunk;
+				if (decoder) body += decoder.write(chunk);
 			});
 			res.on('end', () => {
 				tEnd = now();
+				if (decoder) body += decoder.end();
 				resolve({
 					status: res.statusCode,
 					t0,
