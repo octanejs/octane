@@ -156,7 +156,7 @@ export function useTransition(items: any[], config: AnyRecord) {
 		}),
 	);
 	const signature = targetKey(projected.map(({ key, style }) => ({ key, style })));
-	const signatureRef = useRef(signature);
+	const signatureRef = useRef<string | null>(signature);
 	const [entries, setEntries, getEntries] = useState(projected);
 
 	useEffect(() => {
@@ -181,7 +181,11 @@ export function useTransition(items: any[], config: AnyRecord) {
 		setEntries([...next, ...leaving]);
 		if (!leaving.length || typeof requestAnimationFrame === 'undefined') return;
 		const frame = requestAnimationFrame(() => setEntries(next));
-		return () => cancelAnimationFrame(frame);
+		return () => {
+			cancelAnimationFrame(frame);
+			// A hidden Activity runs this effect again on reveal, which must finish the leave.
+			signatureRef.current = null;
+		};
 	}, [signature]);
 
 	return (renderer: (style: AnyRecord, item: any, state: { key: any }, index: number) => unknown) =>

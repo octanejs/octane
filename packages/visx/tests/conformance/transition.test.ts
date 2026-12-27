@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'octane';
 import { drainPassiveEffects } from 'octane/internal/client';
 import { mount } from '../../../octane/tests/_helpers';
-import { TransitionRafFixture } from '../_fixtures/transition-raf.tsrx';
+import { HiddenTransitionFixture, TransitionRafFixture } from '../_fixtures/transition-raf.tsrx';
 
 describe('@octanejs/visx useTransition', () => {
 	let view: ReturnType<typeof mount> | undefined;
@@ -71,5 +71,22 @@ describe('@octanejs/visx useTransition', () => {
 		drainPassiveEffects();
 		// Octane's own scheduler queued the other frames.
 		expect(queued.filter((handle) => !frames.has(handle))).toHaveLength(1);
+	});
+
+	it('drops a removed item after an Activity hides and reveals its leave', () => {
+		view!.unmount();
+		view = mount(HiddenTransitionFixture, { items: ['a', 'b'], hidden: false });
+		const set = (items: string[], hidden: boolean) => {
+			flushSync(() => view!.update(HiddenTransitionFixture, { items, hidden }));
+			flushSync(() => drainPassiveEffects());
+		};
+		drainPassiveEffects();
+		set(['a'], false);
+		expect(rows()).toEqual(['a:update', 'b:leave']);
+		set(['a'], true);
+		frame();
+		set(['a'], false);
+		frame();
+		expect(rows()).toEqual(['a:update']);
 	});
 });
