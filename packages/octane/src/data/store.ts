@@ -572,6 +572,8 @@ export interface Entry {
 	projected: { base: unknown; parts: Map<unknown, unknown>; value: unknown } | null;
 	/** Newer copies still projected by this read after their last view left. */
 	retained: Map<string, StoredRecord> | null;
+	/** The last feed edit to this value. A whole value received earlier may lack it. */
+	lastEdit: FeedEdit | undefined;
 	/** For a view with relations, the keys of `joining` it is listed under. */
 	related: readonly string[];
 	/** Links displaced by pending edits, indexed separately from active joins. */
@@ -796,6 +798,14 @@ interface FeedReceipt {
 	baseSeq: number | undefined;
 	/** Receipt of the last edit to that value, which a frame received earlier must not undo. */
 	editedAt: number;
+}
+
+interface FeedEdit extends FeedReceipt {
+	readonly key: string;
+	/** The record it put, or null for a removal. */
+	readonly value: unknown;
+	/** The last edit to another record. */
+	previous: FeedEdit | undefined;
 }
 
 interface RefreshOrder {
@@ -3529,6 +3539,7 @@ export function createStore(
 			startup: null,
 			projected: null,
 			retained: null,
+			lastEdit: undefined,
 			related: EMPTY as string[],
 			rollback: EMPTY as string[],
 		};
