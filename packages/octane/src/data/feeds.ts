@@ -826,11 +826,24 @@ function applyChanges(
 		const held = holding(entity, id);
 		const needed = viewed(entity, id, value, newerJoin, receivedAt);
 		if (needed === 'superseded') continue;
+		let disputed = false;
 		if (needed) {
 			// Queued frames can both finish validation after a refresh.
 			if (receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame, true);
+			// A pulled frame can finish validating after a refresh that already read a newer
+			// row. Their order is unknown, so keep the confirmed row and check it again.
+			const newerRow = (entry: Entry, key?: string) => {
+				if (newer(entry, key)) return true;
+				if (!pulledDuring(confirmedRefresh(entry))) return false;
+				if (!sameWireValue(entry.span?.rows.get(id) ?? null, value)) reload.add(entry);
+				return (disputed = true);
+			};
 			// Editing another holder would publish the rejected record back into the table.
-			if (!record(entity, id, value, reload, newer, receivedAt, arrival ?? currentFrame)) continue;
+			if (
+				!record(entity, id, value, reload, newerRow, receivedAt, arrival ?? currentFrame) &&
+				!disputed
+			)
+				continue;
 		} else if (value === null) streamRemoval(entity, id);
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {
@@ -858,7 +871,8 @@ function applyChanges(
 				edit(entry, entity, id, value, pending);
 		}
 		for (const entry of held) {
-			if (!entry.inflight && !overtaken(entry)) edit(entry, entity, id, value);
+			if (!entry.inflight && !overtaken(entry))
+				edit(entry, entity, id, value, undefined, disputed || pulledDuring(entry.refresh));
 			// Validating a removal can retire the store. Nothing after it may apply.
 			if (store.retired) return;
 		}
@@ -883,6 +897,7 @@ function applyChanges(
 		id: string,
 		value: unknown,
 		pending?: ReturnType<typeof pendingRefresh>,
+		disputed = false,
 	): void {
 		// Only a load starts at its sequence. Two queued feed events may both
 		// arrive before the first edit gets a sequence, but apply in order.
@@ -900,6 +915,10 @@ function applyChanges(
 			if (selected.name !== entity.name) continue;
 			if (!Array.isArray(source)) {
 				if (entity.id(source) !== id) continue;
+				if (disputed) {
+					if (!sameWireValue(source, value)) reload.add(entry);
+					continue;
+				}
 				// A single selected record has no shape for "absent", so the read reloads.
 				if (value === null) {
 					if (!pending) reload.add(entry);
@@ -910,6 +929,10 @@ function applyChanges(
 			}
 			const at = source.findIndex((item) => entity.id(item) === id);
 			if (at < 0) continue;
+			if (disputed) {
+				if (!sameWireValue(source[at], value)) reload.add(entry);
+				continue;
+			}
 			const next = source.slice();
 			if (value === null) next.splice(at, 1);
 			else next[at] = value;

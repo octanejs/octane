@@ -117,6 +117,92 @@ afterEach(() => {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('feeds', () => {
+	it.each([
+		['put', 'list'],
+		['remove', 'list'],
+		['matching put', 'list'],
+		['put', 'view'],
+		['remove', 'view'],
+		['matching put', 'view'],
+		['put', 'view beside a list'],
+		['remove', 'view beside a list'],
+	])(
+		'keeps a refreshed row when a %s queued before the reply finishes validating after it (%s)',
+		async (kind, shape) => {
+			const row = { id: 'a', title: 'New', done: false };
+			const contract = {
+				...(shape === 'list' ? todos : todoPages),
+				fresh: Infinity,
+			} as typeof todos;
+			const validating = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const pulled = Promise.withResolvers<void>();
+			const applied = Promise.withResolvers<void>();
+			let refreshed: Promise<unknown>;
+			let calls = 0;
+			const queued = feed({
+				name: 'queued',
+				covers: [],
+				event: {
+					'~standard': {
+						version: 1 as const,
+						vendor: 'test',
+						async validate(value: unknown) {
+							if (value === 0) {
+								validating.resolve();
+								await release.promise;
+							} else {
+								pulled.resolve();
+								await refreshed;
+							}
+							return { value: value as number };
+						},
+					},
+				},
+				changes(value) {
+					if (value === 0) return [];
+					applied.resolve();
+					return kind === 'remove'
+						? { remove: Todo, id: 'a' }
+						: { put: Todo, value: kind === 'put' ? { ...row, title: 'Old' } : row };
+				},
+			});
+			const store = createDataStore({
+				listen: serverListener(async function* () {
+					yield devalue.stringify({ event: 0 });
+					yield devalue.stringify({ event: 1 });
+					await new Promise(() => {});
+				}),
+				transport: async () => {
+					calls++;
+					await pulled.promise;
+					return { ok: true, value: [row] };
+				},
+			});
+			const handle = store.read(contract);
+			const list = store.read({ ...todos, fresh: Infinity });
+			if (shape === 'view beside a list') await store.publish(todos, undefined, [row]);
+			stops.push(listen(store, queued).subscribe(() => {}));
+			await validating.promise;
+			refreshed = handle.refresh();
+			release.resolve();
+			await refreshed;
+			await applied.promise;
+			await settle();
+			const same = kind === 'matching put';
+			expect(handle.getSnapshot()).toMatchObject({ value: [row], stale: !same });
+			if (shape === 'view beside a list')
+				expect(list.getSnapshot()).toMatchObject({ value: [row], stale: true });
+			stops.push(handle.subscribe(() => {}));
+			await vi.waitFor(() => expect(handle.getSnapshot().stale).toBe(false));
+			expect(handle.getSnapshot().value).toEqual([row]);
+			expect(calls).toBe(same ? 1 : 2);
+			receive(store, [{ remove: Todo, id: 'a' }]);
+			await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual([]));
+			await store.dispose();
+		},
+	);
+
 	const lists = [
 		{ name: todos.name, read: (store: DataStore) => store.read(todos) },
 		{ name: todoPages.name, read: (store: DataStore) => store.read(todoPages) },
