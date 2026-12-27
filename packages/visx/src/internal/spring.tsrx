@@ -156,31 +156,36 @@ export function useTransition(items: any[], config: AnyRecord) {
 		}),
 	);
 	const signature = targetKey(projected.map(({ key, style }) => ({ key, style })));
-	const signatureRef = useRef(signature);
-	const [entries, setEntries] = useState(projected);
+	const signatureRef = useRef<string | null>(signature);
+	const [entries, setEntries, getEntries] = useState(projected);
 
 	useEffect(() => {
 		if (signatureRef.current === signature) return;
 		signatureRef.current = signature;
-		setEntries((previous) => {
-			const previousByKey = new Map(previous.map((entry) => [entry.key, entry]));
-			const next = projected.map(
-				(entry) => ({
-					...entry,
-					style: previousByKey.has(entry.key)
-						? transitionStyle(config, entry.item, 'update')
-						: transitionStyle(config, entry.item, 'enter'),
-				}),
-			);
-			const liveKeys = new Set(next.map((entry) => entry.key));
-			const leaving = previous.filter((entry) => !liveKeys.has(entry.key)).map(
-				(entry) => ({ ...entry, style: transitionStyle(config, entry.item, 'leave') }),
-			);
-			if (leaving.length && typeof requestAnimationFrame !== 'undefined') {
-				requestAnimationFrame(() => setEntries(next));
-			}
-			return [...next, ...leaving];
-		});
+		const previous = getEntries();
+		const previousKeys = new Set(previous.map((entry) => entry.key));
+		const next = projected.map(
+			(entry) => ({
+				...entry,
+				style: transitionStyle(
+					config,
+					entry.item,
+					previousKeys.has(entry.key) ? 'update' : 'enter',
+				),
+			}),
+		);
+		const liveKeys = new Set(next.map((entry) => entry.key));
+		const leaving = previous.filter((entry) => !liveKeys.has(entry.key)).map(
+			(entry) => ({ ...entry, style: transitionStyle(config, entry.item, 'leave') }),
+		);
+		setEntries([...next, ...leaving]);
+		if (!leaving.length || typeof requestAnimationFrame === 'undefined') return;
+		const frame = requestAnimationFrame(() => setEntries(next));
+		return () => {
+			cancelAnimationFrame(frame);
+			// A hidden Activity runs this effect again on reveal, which must finish the leave.
+			signatureRef.current = null;
+		};
 	}, [signature]);
 
 	return (renderer: (style: AnyRecord, item: any, state: { key: any }, index: number) => unknown) =>
