@@ -232,6 +232,7 @@ import {
 	MATHML_ONLY_TAGS,
 	ATTRIBUTE_ALIASES,
 	isEnumeratedBooleanAttr,
+	isSvgBooleanAttr,
 	cssStyleValue,
 	hyphenateStyleName,
 } from '../dom-tables.js';
@@ -588,6 +589,7 @@ function staticAttributeWriter(tag, name) {
 		BOOLEAN_ATTR_PROPS.has(lower) ||
 		POSITIVE_NUMERIC_ATTR_PROPS.has(lower) ||
 		isEnumeratedBooleanAttr(name) ||
+		isSvgBooleanAttr(name) ||
 		/^(?:xmlns|class|classname|style|value|checked|defaultvalue|defaultchecked|autofocus|innertext|textcontent|dangerouslysetinnerhtml|download|capture|rowspan|start|suppresscontenteditablewarning|suppressnativechangewarning|__octanenativechangediagnostic)$/.test(
 			lower,
 		)
@@ -1133,7 +1135,11 @@ function bakeStaticAttr(attrName, lv, tag, namespace = 'html') {
 		}
 		// Enumerated booleans stringify — "false" is a real state, absent means
 		// inherit (the same gate the runtimes apply to dynamic values).
-		if (isEnumeratedBooleanAttr(lower) || (!isCustom && attrName === 'value')) {
+		if (
+			isEnumeratedBooleanAttr(lower) ||
+			(!isCustom && attrName === 'value') ||
+			(isSvgBooleanAttr(attrName) && !tag?.includes('-'))
+		) {
 			return ` ${attrName}="${lv}"`;
 		}
 		if (isCustom) return lv ? ` ${attrName}` : '';
@@ -1216,6 +1222,7 @@ function needsDevStaticAttrValidation(attrName, lv, tag, namespace = 'html') {
 		attrName === 'autoFocus' ||
 		attrName === 'value' ||
 		isEnumeratedBooleanAttr(lower) ||
+		isSvgBooleanAttr(attrName) ||
 		BOOLEAN_ATTR_PROPS.has(lower) ||
 		MUST_USE_PROPERTY_PROPS.has(lower) ||
 		lower === 'download' ||
@@ -1226,6 +1233,12 @@ function needsDevStaticAttrValidation(attrName, lv, tag, namespace = 'html') {
 function canBakeHostAttr(name, value, tag, namespace, dev) {
 	return (
 		!isEventAttrName(name) &&
+		// The HTML parser lowercases these SVG names without restoring their casing.
+		!(
+			typeof value === 'boolean' &&
+			namespace === 'svg' &&
+			(name === 'autoReverse' || name === 'externalResourcesRequired')
+		) &&
 		!MUST_USE_PROPERTY_PROPS.has(name.toLowerCase()) &&
 		!(dev && needsDevStaticAttrValidation(name, value, tag, namespace))
 	);

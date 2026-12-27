@@ -16,28 +16,32 @@ export function useRect(
 	measure: (element: HTMLElement) => ClientRect = defaultMeasure,
 	fallbackRect?: ClientRect | null,
 ) {
-	const [rect, setRect] = useState<ClientRect | null>(null);
+	const [rect, setRect, getRect] = useState<ClientRect | null>(null);
 
+	// Measure outside the state updater: Octane reruns an updater that an async
+	// action holds, and the element may have changed or gone by then.
 	function measureRect() {
-		setRect((currentRect): ClientRect | null => {
-			if (!element) {
-				return null;
-			}
+		setRect(nextRect(getRect()));
+	}
 
-			if (element.isConnected === false) {
-				// Fall back to last rect we measured if the element is
-				// no longer connected to the DOM.
-				return currentRect ?? fallbackRect ?? null;
-			}
+	function nextRect(currentRect: ClientRect | null): ClientRect | null {
+		if (!element) {
+			return null;
+		}
 
-			const newRect = measure(element);
+		if (element.isConnected === false) {
+			// Fall back to last rect we measured if the element is
+			// no longer connected to the DOM.
+			return currentRect ?? fallbackRect ?? null;
+		}
 
-			if (JSON.stringify(currentRect) === JSON.stringify(newRect)) {
-				return currentRect;
-			}
+		const newRect = measure(element);
 
-			return newRect;
-		});
+		if (JSON.stringify(currentRect) === JSON.stringify(newRect)) {
+			return currentRect;
+		}
+
+		return newRect;
 	}
 
 	const mutationObserver = useMutationObserver({
