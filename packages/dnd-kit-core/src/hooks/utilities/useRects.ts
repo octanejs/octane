@@ -19,17 +19,16 @@ export function useRects(
 	const [rects, setRects] = useState<ClientRect[]>(defaultValue);
 
 	function measureRects() {
-		setRects(() => {
-			if (!elements.length) {
-				return defaultValue;
-			}
-
-			return elements.map((element) =>
-				isDocumentScrollingElement(element)
-					? (windowRect as ClientRect)
-					: new Rect(measure(element), element),
-			);
-		});
+		// Measured outside the state updater, as in useRect.
+		setRects(
+			elements.length
+				? elements.map((element) =>
+						isDocumentScrollingElement(element)
+							? (windowRect as ClientRect)
+							: new Rect(measure(element), element),
+					)
+				: defaultValue,
+		);
 	}
 
 	const resizeObserver = useResizeObserver({ callback: measureRects });
