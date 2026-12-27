@@ -138,7 +138,7 @@ import {
 	// static-markup emission of `ssrEmitElement`.
 	VOID_ELEMENTS,
 } from './constants.js';
-import { RAW_TEXT_CONTENT, READ_ONLY_VALUE_INPUT_TYPES } from './dom-tables.js';
+import { RAW_TEXT_CONTENT, READ_ONLY_VALUE_INPUT_TYPES, isSvgBooleanAttr } from './dom-tables.js';
 import { STREAM_RETRY_PROP } from './stream-protocol.js';
 import {
 	createIndependentHydrateManifest,
@@ -3787,6 +3787,7 @@ export function ssrAttr(
 		// Booleans on non-boolean attributes never serialize (client parity:
 		// `title={true}` removes).
 		if (t === 'boolean') {
+			if (isSvgBooleanAttr(name) && !tag?.includes('-')) return ' ' + name + '="' + v + '"';
 			if (PASS_DEV && process.env.NODE_ENV !== 'production' && tag !== undefined) {
 				devWarnSsrAttributeOnce(
 					name,
