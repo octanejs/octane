@@ -3033,7 +3033,10 @@ export function createReplica(
 		};
 		inUse = keyInUse;
 		return {
-			restore: (key, read) => persistAsk('restore', [key, read]),
+			async restore(key, read) {
+				const pending = released.pending(key, read);
+				return pending === undefined ? persistAsk('restore', [key, read]) : (pending ?? undefined);
+			},
 			mark(key) {
 				if (ending) return;
 				if (marked.size === 0) void served.then(() => postHostTask(flush));
@@ -3044,7 +3047,10 @@ export function createReplica(
 				if (marked.has(key)) released.collect(key, collectSaving(key));
 				else own?.release(key);
 			},
-			discard: (key, revision) => persistTell('discard', [key, revision]),
+			discard(key, revision) {
+				if (revision === undefined) released.delete(key);
+				persistTell('discard', [key, revision]);
+			},
 			journal: (write) => persistAsk('journal', [write]),
 			unjournal: (id) => persistTell('unjournal', [id]),
 			recover: () => persistAsk('recover', []),
@@ -3065,6 +3071,7 @@ export function createReplica(
 			cursor: (key) => persistAsk('cursor', [key]),
 			keepCursor: (key, cursor) => persistTell('keepCursor', [key, cursor]),
 			async forget(key) {
+				released.delete(key);
 				const result = await persistAsk('forget', [key]);
 				if (result instanceof Error) throw result;
 				if (result === ERASE_SKIPPED)

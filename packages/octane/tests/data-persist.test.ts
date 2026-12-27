@@ -1387,6 +1387,162 @@ describe('octane/data persistent cache', () => {
 			await expectSaved(storage, 1);
 		});
 
+		/** Holds the next value a store encrypts to save, once it has `started`, until `finish`. */
+		function holdEncryption() {
+			const started = Promise.withResolvers<void>();
+			const finished = Promise.withResolvers<void>();
+			const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+			vi.spyOn(crypto.subtle, 'encrypt').mockImplementationOnce(async (...args) => {
+				started.resolve();
+				await finished.promise;
+				return encrypt(...args);
+			});
+			return { started: started.promise, finish: () => finished.resolve() };
+		}
+
+		it.each([
+			{ save: 'waits for quiet', stale: false },
+			{ save: 'waits for quiet', stale: true },
+			{ save: 'is being encrypted', stale: false },
+			{ save: 'is being encrypted', stale: true },
+		])(
+			'restores an evicted value, not the older saved one, while its save $save (stale: $stale)',
+			async ({ save, stale }) => {
+				const page = hold();
+				const storage = memoryStorage();
+				const before = counting(storage, {});
+				await before.prefetch(tagged, undefined);
+				await before.dispose();
+				const store = counting(storage, { delay: 100 });
+				await store.publish(tagged, undefined, 2);
+				page.tasks();
+				page.timers(10);
+				const encryption = holdEncryption();
+				if (save === 'is being encrypted') {
+					page.timers(90);
+					page.tasks();
+					await encryption.started;
+				}
+				if (stale) store.invalidate(['books']);
+				page.end();
+				const handle = store.read(tagged, undefined);
+				const stop = handle.subscribe(() => {}, { fetch: false });
+				await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('ready'));
+				expect(handle.getSnapshot()).toMatchObject({ value: 2, stale });
+				stop();
+				encryption.finish();
+				await store.dispose();
+				await expectSaved(storage, 2, stale);
+			},
+		);
+
+		it('does not read back a value erased while its save is being encrypted', async () => {
+			const page = hold();
+			const store = counting(memoryStorage(), { delay: 0 });
+			await store.publish(tagged, undefined, 7);
+			const encryption = holdEncryption();
+			page.tasks();
+			await encryption.started;
+			const erased = store.forget(tagged, undefined);
+			page.timers(10);
+			await store.prefetch(tagged, undefined);
+			expect(store.read(tagged, undefined).getSnapshot().value).toBe(1);
+			encryption.finish();
+			await erased;
+			page.end();
+			await store.dispose();
+		});
+
+		it.each(['waits for quiet', 'is being encrypted'])(
+			'does not restore a value a feed replaced while its save %s',
+			async (save) => {
+				const page = hold();
+				const store = counting(memoryStorage(), { delay: 100 });
+				await store.publish(tagged, undefined, 7);
+				page.tasks();
+				page.timers(10);
+				const encryption = holdEncryption();
+				if (save === 'is being encrypted') {
+					page.timers(90);
+					page.tasks();
+					await encryption.started;
+				}
+				receive(store, [{ read: tagged, value: 8 }]);
+				await store.prefetch(tagged, undefined);
+				expect(store.read(tagged, undefined).getSnapshot().value).toBe(1);
+				encryption.finish();
+				page.end();
+				await store.dispose();
+			},
+		);
+
+		it('does not restore an evicted value waiting to be saved into another version of its read', async () => {
+			const page = hold();
+			const store = counting(memoryStorage(), { delay: 100 });
+			await store.publish(tagged, undefined, 7);
+			page.tasks();
+			page.timers(10);
+			const next = { ...tagged, version: '2' };
+			await store.prefetch(next, undefined);
+			expect(store.read(next, undefined).getSnapshot().value).toBe(1);
+			page.end();
+			await store.dispose();
+		});
+
+		it.each(['erased', 'replaced by a feed'])(
+			'does not restore a value %s before its replica sends the save',
+			async (change) => {
+				const page = hold();
+				const persist = cache(memoryStorage(), 'ada', { delay: 100 });
+				const channel = new MessageChannel();
+				const owner = createDataOwner({
+					transport: server(books()).transport,
+					persist: () => persist,
+				});
+				owner.connect(channel.port1);
+				const store = createReplica(channel.port2, { persist, contracts: [tagged, secret] });
+				await store.publish(tagged, undefined, 7);
+				await store.prefetch(secret, undefined);
+				page.timers(10);
+				if (change === 'erased') await store.forget(tagged, undefined);
+				else receive(store, [{ read: tagged, value: 8 }]);
+				await store.prefetch(tagged, undefined).catch(() => {});
+				expect(store.read(tagged, undefined).getSnapshot().value).not.toBe(7);
+				page.end();
+				await store.dispose();
+				channel.port1.close();
+			},
+		);
+
+		it.each(['replica', 'owner'])(
+			'restores an evicted replica value, not the older saved one, while the %s holds its save',
+			async (queue) => {
+				const page = hold();
+				const storage = memoryStorage();
+				const persist = cache(storage, 'ada', { delay: 100 });
+				const before = counting(storage, {});
+				await before.prefetch(tagged, undefined);
+				await before.dispose();
+				const channel = new MessageChannel();
+				const owner = createDataOwner({
+					transport: server(books()).transport,
+					persist: () => persist,
+				});
+				owner.connect(channel.port1);
+				const store = createReplica(channel.port2, { persist, contracts: [tagged, secret] });
+				await store.publish(tagged, undefined, 2);
+				// A round trip: the replica posts its save task only once the owner has admitted it.
+				await store.prefetch(secret, undefined);
+				if (queue === 'owner') page.tasks();
+				page.timers(10);
+				await store.prefetch(tagged, undefined);
+				expect(store.read(tagged, undefined).getSnapshot().value).toBe(2);
+				page.end();
+				await store.dispose();
+				channel.port1.close();
+			},
+		);
+
 		it.each(['local', 'replica', 'owner'])(
 			'keeps an evicted replica read stale when the %s save is delayed',
 			async (queue) => {

@@ -18,6 +18,7 @@
  *   each tag and entity name keeps the time it was last marked, and each
  *   value the time it was saved and the names it holds.
  * - Saves are coalesced into one storage transaction per host task.
+ * - A value waiting to be saved is restored from memory: storage holds an older one.
  * - A feed's cursor is saved with the stale marks, in one transaction, after
  *   the values the events before it changed. A restart resumes the feed from
  *   it, so a value saved after an event is never shown with that event lost.
@@ -437,6 +438,8 @@ export function createPersistence(
 	 * quiet window, while they wait for it: a read evicted in the meantime is saved, not removed.
 	 */
 	const collected = new SaveQueue();
+	/** The values a flush is encrypting, which `restore` finds here until each is prepared. */
+	const sealing = new SaveQueue();
 	let collecting = false;
 	const delay = Math.max(0, options.delay ?? 50);
 	let writing: Promise<void> = Promise.resolve();
@@ -580,6 +583,7 @@ export function createPersistence(
 		const saves = keys.map((key) =>
 			closing?.has(key) ? closing.get(key) : dirty.has(key) ? collect(key) : collected.value(key),
 		);
+		keys.forEach((key, i) => sealing.collect(key, saves[i]));
 		collected.clear();
 		dirty.clear();
 		// Later frames can arrive while encryption or storage is pending. Their
@@ -612,6 +616,7 @@ export function createPersistence(
 			removed.delete(name);
 			prepared.set(name, { meta, value });
 		}
+		sealing.clear();
 		for (const name of touched) {
 			const meta = metas.get(name);
 			if (meta && !prepared.has(name)) prepared.set(name, { meta });
@@ -684,6 +689,7 @@ export function createPersistence(
 		clearHostTimeout(quietTimer);
 		quietTimer = undefined;
 		collected.clear();
+		sealing.clear();
 		document?.removeEventListener('visibilitychange', hidden);
 		metas = new Map();
 		prepared.clear();
@@ -695,10 +701,20 @@ export function createPersistence(
 		closing?.clear();
 	}
 
+	/** Leave out a value not yet stored, so neither a restore nor the next save finds it. */
+	function drop(key: string): void {
+		dirty.delete(key);
+		collected.delete(key);
+		sealing.delete(key);
+	}
+
 	return {
 		async restore(key, read) {
 			await ready;
 			if (cleared) return undefined;
+			let pending = collected.pending(key, read);
+			if (pending === undefined) pending = sealing.pending(key, read);
+			if (pending !== undefined) return pending ?? undefined;
 			const name = await nameOf(key);
 			const meta = metas.get(name);
 			if (!meta) return undefined;
@@ -738,6 +754,7 @@ export function createPersistence(
 			if (dirty.delete(key)) collected.collect(key, collect(key));
 		},
 		discard(key, revision) {
+			if (revision === undefined) drop(key);
 			void ready.then(async () => {
 				const name = await nameOf(key);
 				if (!cleared && (revision === undefined || currentRevision(name, revision))) forget(name);
@@ -794,8 +811,7 @@ export function createPersistence(
 			return writes.sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1]);
 		},
 		forget(key) {
-			dirty.delete(key);
-			collected.delete(key);
+			drop(key);
 			// After any save already under way, which may hold the value.
 			const forgetting = writing.then(async () => {
 				await ready;
@@ -812,6 +828,7 @@ export function createPersistence(
 		},
 		invalidated(tags, at) {
 			collected.invalidate(tags, at);
+			sealing.invalidate(tags, at);
 			void ready.then(() => {
 				if (cleared) return;
 				// A later invalidation must outrank earlier saves, even in the same millisecond.
@@ -898,6 +915,16 @@ export class SaveQueue extends Map<string, { saving: Saving | null | undefined; 
 		return marked(null) || saving.stored.tags.some(marked)
 			? { ...saving, stored: { ...saving.stored, stale: true } }
 			: saving;
+	}
+
+	/**
+	 * What a restore shows of a value not yet stored: null when it must show nothing, undefined
+	 * when storage decides. It has no stored copy to discard, so its revision matches none.
+	 */
+	pending(key: string, read: PersistedRead): (Stored & { revision: string }) | null | undefined {
+		const saving = this.has(key) ? this.value(key) : undefined;
+		if (!saving) return saving;
+		return saving.read.version === read.version ? { ...saving.stored, revision: '' } : null;
 	}
 
 	override delete(key: string): boolean {
