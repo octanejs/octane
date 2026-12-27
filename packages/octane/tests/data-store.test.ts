@@ -48,6 +48,15 @@ async function observe<T>(handle: { getSnapshot(): { value: T | undefined }; sub
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** A list whose selector names its entity only while it holds rows. */
+const optionalTodos = read({
+	name: todos.name,
+	output: todos.output,
+	tags: ['list'],
+	fresh: 60_000,
+	entities: (rows) => (rows.length ? Todo.from(rows) : []),
+});
+
 describe('octane/data store', () => {
 	it('wakes a suspended first reader when a replacement refresh supplies the value', async () => {
 		const count = read({
@@ -1060,6 +1069,60 @@ describe('octane/data store', () => {
 		for (const release of releases) release();
 		await vi.waitFor(() => expect(list.getSnapshot().status).toBe('ready'));
 		expect(list.getSnapshot().value![0].done).toBe(true);
+	});
+
+	it.each([
+		{ write: 'removal', when: 'loading' },
+		{ write: 'create', when: 'loading' },
+		{ write: 'create', when: 'idle' },
+	])(
+		'rechecks an observed empty list that names no entity after a $write confirms while it is $when',
+		async ({ write, when }) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const store = createDataStore({ transport: held.transport });
+			if (write === 'create') server.rows.length = 0;
+			await store.publish(optionalTodos, undefined, []);
+			const list = store.read(optionalTodos);
+			list.subscribe(() => {});
+			if (when === 'loading') {
+				held.hold();
+				store.invalidate(['list']);
+				await held.answered;
+			}
+			await (write === 'create'
+				? store.write(addTodo, { title: 'Waves' })
+				: store.write(removeTodo, { id: 'a' }));
+			held.release();
+			await vi.waitFor(() =>
+				expect(list.getSnapshot()).toMatchObject({
+					value: server.rows,
+					stale: false,
+					refreshing: false,
+				}),
+			);
+			expect(server.rows).toHaveLength(write === 'create' ? 1 : 0);
+			await store.dispose();
+		},
+	);
+
+	it('does not show a removed row as current when a prefetch of an empty list replies late', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const store = createDataStore({ transport: held.transport });
+		await store.publish(optionalTodos, undefined, []);
+		store.invalidate(['list']);
+		held.hold();
+		const pending = store.prefetch(optionalTodos, undefined);
+		await held.answered;
+		await store.write(removeTodo, { id: 'a' });
+		held.release();
+		await pending;
+		const list = store.read(optionalTodos);
+		expect(list.getSnapshot().value).toEqual([]);
+		await store.prefetch(optionalTodos, undefined);
+		expect(list.getSnapshot()).toMatchObject({ value: [], stale: false });
+		await store.dispose();
 	});
 
 	it('does not restart an unrelated first load when a write confirms', async () => {
@@ -2778,6 +2841,116 @@ describe('octane/data server-assigned IDs and server transactions', () => {
 		expect(list.getSnapshot().value).toEqual(server.rows);
 		expect(seen.every((titles) => titles.includes('Second'))).toBe(true);
 		stop();
+	});
+
+	it.each([
+		{ via: 'write', during: 'delivery' },
+		{ via: 'write', during: 'validation' },
+		{ via: 'feed', during: 'delivery' },
+		{ via: 'feed', during: 'validation' },
+	])(
+		'does not restore a row removed by a $via during $during of a write that returns an older list',
+		async ({ via, during }) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const validating = Promise.withResolvers<void>();
+			const validated = Promise.withResolvers<void>();
+			const list = read({
+				name: todos.name,
+				tags: ['list'],
+				fresh: Infinity,
+				entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+				output: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						async validate(value: unknown) {
+							const rows = value as TodoItem[];
+							if (rows.length) {
+								validating.resolve();
+								await validated.promise;
+							}
+							return { value: rows };
+						},
+					},
+				},
+			});
+			const finishAll = write({
+				name: setAllDone.name,
+				input: setAllDone.input,
+				invalidates: ['list'],
+			});
+			const store = createDataStore({ transport: held.transport });
+			await store.publish(list, undefined, []);
+			const handle = store.read(list);
+			handle.subscribe(() => {});
+
+			held.hold();
+			const finishing = store.write(finishAll, { done: true });
+			await held.answered;
+			if (during === 'validation') {
+				held.release();
+				await validating.promise;
+			}
+			if (via === 'write') await store.write(removeTodo, { id: 'a' });
+			else {
+				server.rows.length = 0;
+				receive(store, [{ remove: Todo, id: 'a' }]);
+			}
+			held.release();
+			validated.resolve();
+			await finishing;
+			await settled();
+			await vi.waitFor(() =>
+				expect(handle.getSnapshot()).toMatchObject({ value: [], stale: false, refreshing: false }),
+			);
+			await store.dispose();
+		},
+	);
+
+	it('makes no extra request for a cached read whose entities are known', async () => {
+		const number = schema<number>((value) => typeof value === 'number');
+		const settings = read({ name: 'settings', output: number, fresh: Infinity });
+		const total = read({ name: 'total', output: number, fresh: Infinity, tags: ['total'] });
+		const Note = entity(
+			'note',
+			schema<{ id: string }>((value) => typeof value?.id === 'string'),
+		);
+		const addNote = write({
+			name: 'notes.add',
+			input: schema<{ text: string }>((value) => typeof value?.text === 'string'),
+			creates: Note,
+			draft: (_, id) => ({ id }),
+			invalidates: ['total'],
+		});
+		const requests: string[] = [];
+		const store = createDataStore({
+			transport: async (request) => {
+				requests.push(request.name);
+				receive(store, [{ put: Note, value: { id: 'n' } }]);
+				return {
+					ok: true,
+					value: null,
+					refreshed: [{ name: total.name, input: undefined, value: 2 }],
+				};
+			},
+		});
+		const rows = [{ id: 'a', title: 'Tides', done: false }];
+		await store.publish(settings, undefined, 0);
+		await store.publish(total, undefined, 1);
+		await store.publish(optionalTodos, undefined, rows);
+		const reads = [store.read(settings), store.read(total), store.read(optionalTodos)];
+		for (const handle of reads) handle.subscribe(() => {});
+
+		await store.write(addNote, { text: 'Low tide' });
+		await settled();
+		expect(requests).toEqual([addNote.name]);
+		expect(reads.map((handle) => handle.getSnapshot())).toMatchObject([
+			{ value: 0, stale: false },
+			{ value: 2, stale: false },
+			{ value: rows, stale: false },
+		]);
+		await store.dispose();
 	});
 
 	it('adopts every read a reply carries before notifying any reader', async () => {

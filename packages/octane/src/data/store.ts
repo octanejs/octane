@@ -1581,11 +1581,16 @@ export function createStore(
 		}
 	}
 
-	/** An entry's attempt, where a change `finish` applied to an entity it selects counts as one. */
+	/**
+	 * An entry's attempt, where a change `finish` applied to an entity it selects counts as one.
+	 * A selector that returned nothing does not say which entities those are, so any may count.
+	 */
 	function attemptOf(entry: Entry): number {
 		let { attempt } = entry;
-		if (touched.size > 0)
-			for (const name of entry.names) attempt = Math.max(attempt, touched.get(name) ?? 0);
+		if (touched.size > 0) {
+			const names = entry.read.entities && !entry.names.size ? touched.keys() : entry.names;
+			for (const name of names) attempt = Math.max(attempt, touched.get(name) ?? 0);
+		}
 		return attempt;
 	}
 
@@ -2918,7 +2923,8 @@ export function createStore(
 		else if (after !== undefined) requestTimes.set(abort.signal, after);
 		else if (forwarded && invalidations) {
 			let afterTag: number | undefined;
-			for (const tag of entry.tags) {
+			// An older reply can be empty, and so not name the entities the held value did.
+			for (const tag of [...entry.tags, ...entry.names]) {
 				const mark = invalidations.get(tag);
 				if (mark) afterTag = Math.max(afterTag ?? 0, mark.at ?? Infinity);
 			}
@@ -3760,9 +3766,9 @@ export function createStore(
 		persisted?.invalidated(tags, confirmedAt);
 		applied?.(tags, reply);
 		for (const entry of entries.values()) {
-			// A first load of a read that selects entities has no value yet to say which ones,
-			// and may predate the write. Reads that select none are untouched unless a tag names them.
-			const unknown = !entry.hasBase && entry.read.entities && tags.length > 0;
+			// A first load, or a selector that returned nothing, does not say which entities the
+			// read can show, and may predate the write. A read with no selector needs a tag.
+			const unknown = !entry.names.size && entry.read.entities && tags.length > 0;
 			if (refreshed.has(entry)) continue;
 			if (unknown || affects(entry, viewTags(entry, own, tags, local))) reload.add(entry);
 		}
