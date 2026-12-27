@@ -959,6 +959,58 @@ describe('feeds', () => {
 		expect(list()).toEqual([]);
 	});
 
+	it.each([
+		['remove', 'refresh'],
+		['remove', 'prefetch joining a refresh'],
+		['remove', 'subscriber reload'],
+		['put', 'refresh'],
+		['put', 'subscriber reload'],
+	])('keeps a feed %s when the load that replaces a %s fails', async (kind, load) => {
+		const rows = [
+			{ id: 'a', title: 'one', done: false },
+			{ id: 'b', title: 'two', done: false },
+		];
+		const edited = kind === 'remove' ? [rows[1]] : [{ ...rows[0], title: 'new' }, rows[1]];
+		const calls: Array<PromiseWithResolvers<DataReply>> = [];
+		const store = createDataStore({
+			transport: () => {
+				const call = Promise.withResolvers<DataReply>();
+				calls.push(call);
+				return call.promise;
+			},
+		});
+		const list = { ...todos, fresh: Infinity };
+		const handle = store.read(list);
+		await store.publish(list, undefined, rows);
+		if (load === 'subscriber reload') {
+			stops.push(handle.subscribe(() => {}));
+			store.invalidate(['todo']);
+		} else {
+			void handle.refresh();
+			if (load !== 'refresh') void store.prefetch(list, undefined);
+		}
+		await settle();
+		receive(store, [
+			kind === 'remove' ? { remove: Todo, id: 'a' } : { put: Todo, value: edited[0]! },
+		]);
+		await settle();
+		expect(calls).toHaveLength(2);
+		calls[1]!.resolve({ ok: false, code: 'offline' });
+		await vi.waitFor(() => expect(handle.getSnapshot().refreshing).toBe(false));
+		expect(handle.getSnapshot()).toMatchObject({
+			value: edited,
+			error: { code: 'offline' },
+			stale: true,
+		});
+		// A later reply still decides the list.
+		const retry = handle.refresh();
+		await settle();
+		calls[2]!.resolve({ ok: true, value: rows });
+		await retry;
+		expect(handle.getSnapshot()).toMatchObject({ value: rows, stale: false });
+		await store.dispose();
+	});
+
 	it.each(['incoming', 'cached', 'projection', 'fallback', 'offline'])(
 		'keeps a refresh live when entity selection throws during replacement (%s)',
 		async (mode) => {
