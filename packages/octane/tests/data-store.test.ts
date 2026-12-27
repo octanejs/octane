@@ -423,6 +423,50 @@ describe('octane/data store', () => {
 		},
 	);
 
+	it('keeps a row from the page of a later write when an earlier write replies last', async () => {
+		const any = schema<unknown>(() => true);
+		const pages = [
+			{ ...todoPages, name: 'pages.first', tags: ['first'], fresh: Infinity },
+			{ ...todoPages, name: 'pages.second', tags: ['second'], fresh: Infinity },
+		];
+		const earlier = write({ name: 'earlier', input: any, invalidates: ['second'] });
+		const later = write({ name: 'later', input: any, invalidates: ['first'] });
+		const row = { id: 'a', title: 'Old', done: false };
+		const renamed = { ...row, title: 'New' };
+		let rows = [row];
+		const replies: (() => void)[] = [];
+		const store = createDataStore({
+			transport: async (request) => {
+				if (request.kind === 'read') return { ok: true, value: rows };
+				const refreshed = request.refresh!.map((item) => ({ ...item, value: rows }));
+				await new Promise<void>((resolve) => replies.push(resolve));
+				return { ok: true, value: undefined, refreshed };
+			},
+		});
+		const [first, second] = pages.map((page) => store.read(page, undefined));
+		const stops = [first!, second!].map((page) => page.subscribe(() => {}));
+		try {
+			for (const page of pages) await store.prefetch(page, undefined);
+			const sent = store.write(earlier, null);
+			await settled();
+			rows = [renamed];
+			const next = store.write(later, null);
+			await settled();
+			replies[1]!();
+			await next;
+			await vi.waitFor(() => expect(first!.getSnapshot().value).toEqual(rows));
+			replies[0]!();
+			await sent;
+			await vi.waitFor(() => expect(second!.getSnapshot()).toMatchObject({ value: rows }));
+			await settled();
+			for (const page of [first!, second!])
+				expect(page.getSnapshot()).toMatchObject({ value: rows, stale: false });
+		} finally {
+			for (const stop of stops) stop();
+			await store.dispose();
+		}
+	});
+
 	it('removes only the rejected edit and keeps newer server data', async () => {
 		const server = createServer();
 		const store = createDataStore({ transport: server.transport });
