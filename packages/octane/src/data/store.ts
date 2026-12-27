@@ -2061,7 +2061,7 @@ export function createStore(
 	function adopt(
 		entry: Entry,
 		value: unknown,
-		baseSeq: number,
+		start: number | 'edit',
 		age = 0,
 		reload?: Set<Entry>,
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
@@ -2073,6 +2073,8 @@ export function createStore(
 		receivedAt?: number,
 		write?: Operation,
 	): boolean {
+		const baseSeq = start === 'edit' ? entry.baseSeq : start;
+		const origin = start === 'edit' ? (entry.requestedAt ?? frame) : frame;
 		if (entry.localOrder?.seq !== baseSeq) entry.localOrder = undefined;
 		const refresh = entry.refresh;
 		const refreshing = refresh && !refresh.finish && baseSeq === entry.attempt;
@@ -2128,6 +2130,11 @@ export function createStore(
 			const held = records.get(entity.name)?.get(id);
 			const change = held?.change ?? removed.get(key);
 			const laterCopy =
+				// An older joined load can have borrowed the row from a newer request or publication.
+				(start === 'edit' &&
+					typeof origin === 'number' &&
+					(typeof held?.origin === 'number' ? held.origin : (held?.localOrder?.publishedAt ?? 0)) >
+						origin) ||
 				(held && refreshing && held.seq > startedSeq) ||
 				(held && write && predatesValue(write, held.localOrder, held.origin)) ||
 				// A late seed cannot replace a known row or fill a join that found it missing.
@@ -2179,7 +2186,7 @@ export function createStore(
 					later,
 					false,
 					undefined,
-					requestedAt ?? frame,
+					requestedAt ?? origin,
 					receivedAt,
 				);
 			} else if (!held) omitted = true;
@@ -2339,7 +2346,7 @@ export function createStore(
 		rejectedSeeds?.delete(entry.key);
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
 		entry.fetchedAt = hostDateNow() - age;
-		entry.requestedAt = undefined;
+		if (start !== 'edit') entry.requestedAt = undefined;
 		entry.peerSince = 0;
 		entry.baseSeq = baseSeq;
 		if (startedSeq > 0) mixed?.delete(entry);
@@ -3039,7 +3046,8 @@ export function createStore(
 						adopt(
 							entry,
 							fallback.value,
-							fallback.seq,
+							// Without a whole replacement, only the edited rows are newer.
+							fallback.receivedAt === undefined ? 'edit' : fallback.seq,
 							0,
 							undefined,
 							undefined,
@@ -4676,7 +4684,7 @@ export function createStore(
 				// The rest of the value is as old, and as stale, as before, and of the same request.
 				const { stale, error } = entry;
 				({ requestedAt } = entry);
-				adopt(entry, value, entry.baseSeq, hostDateNow() - entry.fetchedAt, reload);
+				adopt(entry, value, 'edit', hostDateNow() - entry.fetchedAt, reload);
 				entry.stale = stale;
 				entry.error = error;
 			} else {
