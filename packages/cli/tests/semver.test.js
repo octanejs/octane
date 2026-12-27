@@ -25,6 +25,18 @@ describe('satisfies', () => {
 		expect(satisfies('1.0.0', '*')).toBe(true);
 	});
 
+	it('allows whitespace between comparator operators and versions', () => {
+		expect(satisfies('24.0.0', '>= 22.0.0')).toBe(true);
+		expect(satisfies('21.9.0', '>= 22.0.0')).toBe(false);
+		expect(satisfies('1.5.0', '>= 1.0.0 < 2.0.0')).toBe(true);
+		expect(satisfies('2.0.0', '>= 1.0.0 < 2.0.0')).toBe(false);
+		expect(satisfies('8.1.5', '^ 8.0.16')).toBe(true);
+		expect(satisfies('8.1.5', '~ 8.1.0')).toBe(true);
+		expect(satisfies('1.0.0', '= 1.0.0')).toBe(true);
+		expect(satisfies('1.0.0', '>=')).toBe(null);
+		expect(satisfies('1.0.0', '>= < 2.0.0')).toBe(null);
+	});
+
 	it('orders prereleases below their release', () => {
 		expect(satisfies('2.0.0-beta.1', '>=2.0.0')).toBe(false);
 		expect(satisfies('2.0.0', '>=2.0.0')).toBe(true);
