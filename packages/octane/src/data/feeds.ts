@@ -564,6 +564,8 @@ function applyChanges(
 		sequence,
 		viewed,
 		streamRemoval,
+		hasNewerCopy,
+		relatedRecord,
 		record,
 		rebase,
 		finish,
@@ -834,16 +836,17 @@ function applyChanges(
 			// row. Their order is unknown, so keep the confirmed row and check it again.
 			const newerRow = (entry: Entry, key?: string) => {
 				if (newer(entry, key)) return true;
-				if (!pulledDuring(confirmedRefresh(entry))) return false;
-				if (!sameWireValue(entry.span?.rows.get(id) ?? null, value)) reload.add(entry);
-				return (disputed = true);
+				if (pulledDuring(confirmedRefresh(entry))) {
+					disputed = true;
+					// edit() checks the lists.
+					if (entry.span && !sameWireValue(relatedRecord(entry, entity, id) ?? null, value))
+						reload.add(entry);
+				}
+				return false;
 			};
 			// Editing another holder would publish the rejected record back into the table.
-			if (
-				!record(entity, id, value, reload, newerRow, receivedAt, arrival ?? currentFrame) &&
-				!disputed
-			)
-				continue;
+			if (hasNewerCopy(entity, id, value, newerRow)) continue;
+			if (!disputed) record(entity, id, value, reload, receivedAt, arrival ?? currentFrame);
 		} else if (value === null) streamRemoval(entity, id);
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {

@@ -17,6 +17,7 @@ import {
 	serverListener,
 	webSocketListener,
 	write,
+	view,
 	type DataReply,
 	type DataStore,
 	type FeedFrame,
@@ -116,6 +117,18 @@ afterEach(() => {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+const Note = entity(
+	'note',
+	schema<{ id: string; todoId: string }>(() => true),
+);
+const notes = view({
+	name: 'notes.all',
+	of: Note,
+	with: { todo: [Todo, 'todoId'] },
+	order: [['id', 'asc']],
+	limit: 10,
+});
+
 describe('feeds', () => {
 	it.each([
 		['put', 'list'],
@@ -126,12 +139,21 @@ describe('feeds', () => {
 		['matching put', 'view'],
 		['put', 'view beside a list'],
 		['remove', 'view beside a list'],
+		['put', 'list and view'],
+		['remove', 'list and view'],
+		['matching put', 'list and view'],
+		['put', 'joined view'],
+		['remove', 'joined view'],
+		['matching put', 'joined view'],
 	])(
 		'keeps a refreshed row when a %s queued before the reply finishes validating after it (%s)',
 		async (kind, shape) => {
 			const row = { id: 'a', title: 'New', done: false };
+			const joined = shape === 'joined view';
+			// The note shares its todo's ID, so a check by ID alone finds the wrong row.
+			const rows = joined ? [{ id: 'a', todoId: 'a', todo: row }] : [row];
 			const contract = {
-				...(shape === 'list' ? todos : todoPages),
+				...(joined ? notes : shape.startsWith('list') ? todos : todoPages),
 				fresh: Infinity,
 			} as typeof todos;
 			const validating = Promise.withResolvers<void>();
@@ -176,29 +198,37 @@ describe('feeds', () => {
 				transport: async () => {
 					calls++;
 					await pulled.promise;
-					return { ok: true, value: [row] };
+					return { ok: true, value: rows };
 				},
 			});
 			const handle = store.read(contract);
+			const handles = [handle];
+			if (shape === 'list and view')
+				handles.push(store.read({ ...todoPages, fresh: Infinity } as typeof todos));
 			const list = store.read({ ...todos, fresh: Infinity });
 			if (shape === 'view beside a list') await store.publish(todos, undefined, [row]);
 			stops.push(listen(store, queued).subscribe(() => {}));
 			await validating.promise;
-			refreshed = handle.refresh();
+			refreshed = Promise.all(handles.map((h) => h.refresh()));
 			release.resolve();
 			await refreshed;
 			await applied.promise;
 			await settle();
 			const same = kind === 'matching put';
-			expect(handle.getSnapshot()).toMatchObject({ value: [row], stale: !same });
+			for (const h of handles) expect(h.getSnapshot()).toMatchObject({ value: rows, stale: !same });
 			if (shape === 'view beside a list')
 				expect(list.getSnapshot()).toMatchObject({ value: [row], stale: true });
-			stops.push(handle.subscribe(() => {}));
-			await vi.waitFor(() => expect(handle.getSnapshot().stale).toBe(false));
-			expect(handle.getSnapshot().value).toEqual([row]);
-			expect(calls).toBe(same ? 1 : 2);
+			for (const h of handles) stops.push(h.subscribe(() => {}));
+			for (const h of handles) {
+				await vi.waitFor(() => expect(h.getSnapshot().stale).toBe(false));
+				expect(h.getSnapshot().value).toEqual(rows);
+			}
+			expect(calls).toBe(handles.length * (same ? 1 : 2));
 			receive(store, [{ remove: Todo, id: 'a' }]);
-			await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual([]));
+			for (const h of handles)
+				await vi.waitFor(() =>
+					expect(h.getSnapshot().value).toEqual(joined ? [{ id: 'a', todoId: 'a' }] : []),
+				);
 			await store.dispose();
 		},
 	);
