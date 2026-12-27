@@ -844,26 +844,26 @@ function applyChanges(
 		const id = 'put' in change ? entity.id(change.value) : change.id;
 		names.add(entity.name);
 		const held = holding(entity, id);
-		const needed = viewed(entity, id, value, newerJoin, receivedAt);
-		if (needed === 'superseded') continue;
 		let disputed = false;
+		// A pulled frame can finish validating after a refresh that already read a newer
+		// row. Their order is unknown, so keep the confirmed row and check it again.
+		const orDisputed = (isNewer: typeof newer) => (entry: Entry, key?: string) => {
+			if (isNewer(entry, key)) return true;
+			if (pulledDuring(confirmedRefresh(entry))) {
+				disputed = true;
+				// edit() checks the lists.
+				if (entry.span && !sameWireValue(relatedRecord(entry, entity, id) ?? null, value))
+					reload.add(entry);
+			}
+			return false;
+		};
+		const needed = viewed(entity, id, value, orDisputed(newerJoin), receivedAt);
+		if (needed === 'superseded') continue;
 		if (needed) {
 			// Queued frames can both finish validation after a refresh.
 			if (receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame, true);
-			// A pulled frame can finish validating after a refresh that already read a newer
-			// row. Their order is unknown, so keep the confirmed row and check it again.
-			const newerRow = (entry: Entry, key?: string) => {
-				if (newer(entry, key)) return true;
-				if (pulledDuring(confirmedRefresh(entry))) {
-					disputed = true;
-					// edit() checks the lists.
-					if (entry.span && !sameWireValue(relatedRecord(entry, entity, id) ?? null, value))
-						reload.add(entry);
-				}
-				return false;
-			};
 			// Editing another holder would publish the rejected record back into the table.
-			if (hasNewerCopy(entity, id, value, newerRow)) continue;
+			if (hasNewerCopy(entity, id, value, orDisputed(newer))) continue;
 			if (!disputed) record(entity, id, value, reload, receivedAt, arrival ?? currentFrame);
 		} else if (value === null) streamRemoval(entity, id);
 		// A load in flight may predate the change, whether or not its value will select the record.

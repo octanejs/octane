@@ -129,6 +129,12 @@ const notes = view({
 	limit: 10,
 });
 
+const moveNote = write({
+	name: 'notes.move',
+	input: schema<{ id: string; todoId: string }>(() => true),
+	patches: Note,
+});
+
 describe('feeds', () => {
 	it.each([
 		['put', 'list'],
@@ -145,11 +151,17 @@ describe('feeds', () => {
 		['put', 'joined view'],
 		['remove', 'joined view'],
 		['matching put', 'joined view'],
+		['put', 'moved joined view'],
+		['remove', 'moved joined view'],
+		['matching put', 'moved joined view'],
+		['put', 'moved joined view beside a list'],
+		['remove', 'moved joined view beside a list'],
 	])(
 		'keeps a refreshed row when a %s queued before the reply finishes validating after it (%s)',
 		async (kind, shape) => {
 			const row = { id: 'a', title: 'New', done: false };
-			const joined = shape === 'joined view';
+			const joined = shape.includes('joined view');
+			const moved = shape.startsWith('moved');
 			// The note shares its todo's ID, so a check by ID alone finds the wrong row.
 			const rows = joined ? [{ id: 'a', todoId: 'a', todo: row }] : [row];
 			const contract = {
@@ -160,6 +172,7 @@ describe('feeds', () => {
 			const release = Promise.withResolvers<void>();
 			const pulled = Promise.withResolvers<void>();
 			const applied = Promise.withResolvers<void>();
+			const refused = Promise.withResolvers<void>();
 			let refreshed: Promise<unknown>;
 			let calls = 0;
 			const queued = feed({
@@ -195,7 +208,11 @@ describe('feeds', () => {
 					yield devalue.stringify({ event: 1 });
 					await new Promise(() => {});
 				}),
-				transport: async () => {
+				transport: async (request) => {
+					if (request.kind === 'write') {
+						await refused.promise;
+						return { ok: false, code: 'refused' };
+					}
 					calls++;
 					await pulled.promise;
 					return { ok: true, value: rows };
@@ -206,18 +223,23 @@ describe('feeds', () => {
 			if (shape === 'list and view')
 				handles.push(store.read({ ...todoPages, fresh: Infinity } as typeof todos));
 			const list = store.read({ ...todos, fresh: Infinity });
-			if (shape === 'view beside a list') await store.publish(todos, undefined, [row]);
+			const beside = shape.endsWith('beside a list');
+			if (beside) await store.publish(todos, undefined, [row]);
 			stops.push(listen(store, queued).subscribe(() => {}));
 			await validating.promise;
 			refreshed = Promise.all(handles.map((h) => h.refresh()));
 			release.resolve();
 			await refreshed;
+			// The edit arrives while a write points the note at another todo. The server refuses it.
+			const move = moved && store.write(moveNote, { id: 'a', todoId: 'b' });
+			if (move) expect(handle.getSnapshot().value).toEqual([{ id: 'a', todoId: 'b' }]);
 			await applied.promise;
 			await settle();
+			refused.resolve();
+			if (move) await expect(move).rejects.toMatchObject({ code: 'refused' });
 			const same = kind === 'matching put';
 			for (const h of handles) expect(h.getSnapshot()).toMatchObject({ value: rows, stale: !same });
-			if (shape === 'view beside a list')
-				expect(list.getSnapshot()).toMatchObject({ value: [row], stale: true });
+			if (beside) expect(list.getSnapshot()).toMatchObject({ value: [row], stale: true });
 			for (const h of handles) stops.push(h.subscribe(() => {}));
 			for (const h of handles) {
 				await vi.waitFor(() => expect(h.getSnapshot().stale).toBe(false));
