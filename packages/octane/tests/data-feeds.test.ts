@@ -236,6 +236,86 @@ describe('feeds', () => {
 		await store.dispose();
 	});
 
+	it.each(['before the refresh fails', 'after the refresh fails', 'after a rejected removal'])(
+		'keeps a removal a list lacks when that list finishes validating %s',
+		async (when) => {
+			const row = { id: 'a', title: 'Old', done: false };
+			const other = { ...row, id: 'b' };
+			const rejected = when === 'after a rejected removal';
+			const list = read({
+				name: 'todos.late',
+				output: schema<TodoItem[]>((value) => value.length >= (rejected ? 2 : 1)),
+				entities: (rows) => Todo.from(rows),
+				fresh: Infinity,
+			});
+			const gates = new Map<string, PromiseWithResolvers<void>>();
+			const pushes = new Map<string, (value: unknown) => void>();
+			const replies: PromiseWithResolvers<DataReply>[] = [];
+			const slow = (name: string) => {
+				const gate = Promise.withResolvers<void>();
+				gates.set(name, gate);
+				return feed({
+					name,
+					covers: [],
+					event: {
+						'~standard': {
+							version: 1 as const,
+							vendor: 'test',
+							validate: async (value: unknown) => {
+								await gate.promise;
+								return { value: value as TodoItem[] };
+							},
+						},
+					},
+					changes: (value) => ({ read: list, value }),
+				});
+			};
+			const store = createDataStore({
+				transport: () => {
+					const reply = Promise.withResolvers<DataReply>();
+					replies.push(reply);
+					return reply.promise;
+				},
+				listen: pubSubListener((name, push) => {
+					pushes.set(name, push);
+					return () => {};
+				}),
+			});
+			const release = async (name: string) => {
+				gates.get(name)!.resolve();
+				await settle();
+			};
+			const fail = async () => {
+				// The removal replaced the first request.
+				while (replies.length > 0) {
+					replies.pop()!.reject(new Error('offline'));
+					await settle();
+				}
+			};
+			await store.publish(list, undefined, [row, other]);
+			const handle = store.read(list);
+			for (const name of ['saved', 'late'])
+				stops.push(listen(store, slow(name)).subscribe(() => {}));
+			if (!rejected) {
+				// A list received before the refresh is saved in case the refresh fails.
+				pushes.get('saved')!([row, other]);
+				void handle.refresh().catch(() => {});
+				await release('saved');
+			}
+			pushes.get('late')!([row, other]);
+			await settle();
+			receive(store, [{ remove: Todo, id: 'a' }]);
+			if (when === 'after the refresh fails') await fail();
+			await release('late');
+			if (when === 'before the refresh fails') await fail();
+			expect(handle.getSnapshot()).toMatchObject({
+				value: rejected ? [row, other] : [other],
+				stale: true,
+			});
+			await store.dispose();
+		},
+	);
+
 	const lists = [
 		{ name: todos.name, read: (store: DataStore) => store.read(todos) },
 		{ name: todoPages.name, read: (store: DataStore) => store.read(todoPages) },

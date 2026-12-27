@@ -935,6 +935,19 @@ function applyChanges(
 		}
 		if (replace.size === 0) return;
 		const edited = rewrite(base, replace);
+		const last = entry.lastEdit;
+		const key = recordKey(entity, id);
+		const edit = fallbackFrame(receivedAt === Infinity ? sequence() : receivedAt);
+		if (!last || !earlier(last))
+			entry.lastEdit = {
+				...edit,
+				key,
+				value,
+				previous: last?.key === key ? last.previous : last && { ...last, previous: undefined },
+			};
+		// An edit can finish validating after one received later.
+		else if (last.key !== key && !earlier(last.previous))
+			last.previous = { ...edit, key, value, previous: undefined };
 		const receipt = (pending?.order ?? entry.failedRefresh)?.fallbackFrame;
 		if (receipt) {
 			receipt.editedAt = Math.max(receipt.editedAt, Math.min(receivedAt, sequence()));
@@ -980,19 +993,6 @@ function applyChanges(
 				return;
 			}
 		}
-		const last = entry.lastEdit;
-		const key = recordKey(entity, id);
-		const edit = fallbackFrame(receivedAt === Infinity ? sequence() : receivedAt);
-		if (!last || !earlier(last))
-			entry.lastEdit = {
-				...edit,
-				key,
-				value,
-				previous: last?.key === key ? last.previous : last && { ...last, previous: undefined },
-			};
-		// An edit can finish validating after one received later.
-		else if (last.key !== key && !earlier(last.previous))
-			last.previous = { ...edit, key, value, previous: undefined };
 		rebase(entry, edited, true, reload);
 		// A partial edit replaces only this projection, even if it reuses the original object.
 		entry.retained?.delete(key);
