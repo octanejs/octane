@@ -18,11 +18,12 @@ export function useDragOverlayMeasuring({
 		(entries: ResizeObserverEntry[]) => {
 			for (const { target } of entries) {
 				if (isHTMLElement(target)) {
-					setRect((rect) => {
-						const newRect = measure(target);
+					// Measured outside the state updater, as in useRect.
+					const newRect = measure(target);
 
-						return rect ? { ...rect, width: newRect.width, height: newRect.height } : newRect;
-					});
+					setRect((rect) =>
+						rect ? { ...rect, width: newRect.width, height: newRect.height } : newRect,
+					);
 					break;
 				}
 			}

@@ -40,6 +40,7 @@ change beyond that:
 - `components/DragOverlay/components/AnimationManager/AnimationManager.tsx`: marked with `descriptorChildren`, so compiled call sites pass the overlay as an element descriptor it can clone during the drop animation.
 - `components/DragOverlay/DragOverlay.tsx`, `components/DragOverlay/components/NullifiedContextProvider/NullifiedContextProvider.tsx`, `components/Accessibility/Accessibility.tsx`, `store/types.ts`: Octane imports, `memo`, and `<Context value>` providers.
 - `hooks/useDroppable.ts`, `hooks/utilities/useDroppableMeasuring.ts`, `sensors/pointer/AbstractPointerSensor.ts`: `NodeJS.Timeout` becomes `ReturnType<typeof setTimeout>`, so browser consumers type-check without Node types.
+- `hooks/utilities/{useRect,useRects,useDragOverlayMeasuring,useScrollOffsets}.ts`: read the DOM before setting state instead of inside the state updater, because Octane reruns an updater that an async action holds. The measured values are the same.
 - Every `.tsx` file carries the Octane JSX pragma; `components/Accessibility/components/RestoreFocus.tsx` and `components/DndMonitor/useDndMonitorProvider.tsx` change by that line only.
 
 ## Public surface
