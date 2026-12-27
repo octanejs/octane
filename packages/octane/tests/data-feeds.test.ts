@@ -1784,6 +1784,24 @@ describe('feeds', () => {
 		},
 	);
 
+	it('keeps the feed connected when subscribers share a callback and one leaves', async () => {
+		const { store, connections } = setup();
+		const handle = listen(store, changes);
+		const notify = vi.fn();
+		const stopFirst = handle.subscribe(notify);
+		const stopSecond = handle.subscribe(notify);
+
+		stopFirst();
+		stopFirst();
+		expect(connections[0]!.signal.aborted).toBe(false);
+		connections[0]!.send({});
+		await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+		expect(handle.getSnapshot().status).toBe('live');
+
+		stopSecond();
+		expect(connections[0]!.signal.aborted).toBe(true);
+	});
+
 	it('shares one connection, and closes it when the last observer leaves', async () => {
 		const { store, connections } = setup();
 		const handle = listen(store, changes);
