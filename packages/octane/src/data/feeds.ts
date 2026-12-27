@@ -33,6 +33,7 @@ import {
 	internals,
 	ownerValidated,
 	pendingRefresh,
+	priorSelection,
 	publicationChanges,
 	recordKey,
 	requestTimes,
@@ -79,7 +80,12 @@ type StoreFeed = FeedHandle & {
 };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
-type FrameOrder = { through: number | null; at: number | undefined; ordinal: number | undefined };
+type FrameOrder = {
+	through: number | null;
+	at: number | undefined;
+	ordinal: number | undefined;
+	feedAt: number | undefined;
+};
 
 /** @internal When the owner received the frame and the last request it had seen. */
 export const frameOrders = new WeakMap<FeedFrame, FrameOrder>();
@@ -577,7 +583,7 @@ function applyChanges(
 		}
 	}
 	const through = frame ? frame.through : Infinity;
-	function fallbackFrame(baseSeq?: number, at = receivedAt) {
+	function fallbackFrame(at = receivedAt, baseSeq?: number) {
 		return {
 			receivedAt: at,
 			through: frame?.through ?? null,
@@ -649,7 +655,7 @@ function applyChanges(
 			if (fallback) {
 				fallback.keys ??= new Set(selectionKeys(fallback.selected));
 				if (fallback.keys.has(key)) return true;
-			} else if (!entry.stale || entry.failedRefresh) return true;
+			} else if (!entry.stale || entry.failedRefresh || priorSelection(entry, pending)) return true;
 		}
 		if (!order) return false;
 		const older = predatesRefresh(receivedAt, frame, entry, order, displaced);
@@ -665,6 +671,19 @@ function applyChanges(
 			!!pendingRefresh(entry) ||
 			receivedAt < order.finish
 		);
+	}
+	/** Have a publication check for this change once it validates. A load has an abort signal. */
+	function recheck(entry: Entry, name: string): void {
+		const work = entry.inflight;
+		if (!work || entry.abort || work === entry.storage || receivedAt < entry.attempt) return;
+		// A clock tie cannot prove that the publication includes the change.
+		const order = pendingRefresh(entry)?.order;
+		const tied =
+			frame?.at !== undefined && order?.id === Infinity && frame.at === order.publishedAt;
+		if (!tied && overtaken(entry)) return;
+		let missed = publicationChanges.get(work);
+		if (!missed) publicationChanges.set(work, (missed = new Set()));
+		missed.add(name);
 	}
 	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
 	const newerJoin =
@@ -728,26 +747,57 @@ function applyChanges(
 						(uncertain || (entry.baseSeq !== entry.attempt && !overtaken(entry, pending.confirmed)))
 					) {
 						const { value } = change;
+						const { fallback } = pending;
 						const { baseSeq } = entry;
+						const selected = selections(entry.read, value);
+						// Selecting this frame may deliver a newer one synchronously.
+						if (
+							store.retired ||
+							pendingRefresh(entry) !== pending ||
+							pending.fallback !== fallback ||
+							entry.baseSeq !== baseSeq
+						)
+							continue;
 						if (uncertain && changes.length > 1) (deferred ??= new Set()).add(entry);
+						const start = pending.before ? pending.order.start : entry.attempt;
 						// Both frames can arrive before the first one's rows are applied.
 						const saved = entry.failedRefresh?.fallbackFrame;
-						const follows = saved?.baseSeq === baseSeq && saved.editedAt <= receivedAt;
+						const follows =
+							pending.before || (saved?.baseSeq === baseSeq && saved.editedAt <= receivedAt);
 						const at = follows ? Math.max(receivedAt, baseSeq) : receivedAt;
 						pending.fallback = {
 							value,
-							selected: selections(entry.read, value),
+							selected,
 							receivedAt,
-							seq: uncertain ? entry.attempt : Math.min(at, entry.attempt - 1),
+							seq: uncertain ? entry.attempt : Math.min(at, start - 1),
 							newer: frameOrder(receivedAt, frame),
+							feedAt: frame?.feedAt,
 						};
 						pending.order.fallbackFrame = fallbackFrame();
 						if (process.env.NODE_ENV !== 'production') link(store, pending.fallback, reload);
 					}
 					continue;
 				}
-				// A direct replacement has no owner reply date, just like publish().
-				if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
+				// Select before taking over the live request. A selector may start
+				// a newer refresh or deliver a replacement of its own.
+				// Earlier queued edits may have applied since receipt. Date shared
+				// rows just before selection, but keep the frame's original order.
+				const selectingAt = sequence();
+				const at = receivedAt === Infinity ? selectingAt : receivedAt;
+				const { attempt, baseSeq } = entry;
+				const start = pending?.order.start;
+				const { value } = change;
+				const selected = selections(entry.read, value);
+				if (store.retired || entry.baseSeq !== baseSeq) continue;
+				const before = entry.hasBase
+					? (priorSelection(entry, pending) ?? selections(entry.read, entry.base))
+					: undefined;
+				if (store.retired || entry.baseSeq !== baseSeq) continue;
+				let replacement;
+				if (entry.attempt !== attempt || pending?.order.start !== start) {
+					if (!entry.abort) continue;
+					replacement = pendingRefresh(entry);
+				} else if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
 				// A displaced join can become visible after this whole-read replacement.
 				if (receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame, true);
 				const { error, failedRefresh } = entry;
@@ -757,20 +807,25 @@ function applyChanges(
 					(pulledDuring(failedRefresh) || predatesRefresh(receivedAt, frame, entry, failedRefresh));
 				rebase(
 					entry,
-					change.value,
+					value,
 					false,
 					reload,
 					0,
 					undefined,
 					newer,
 					arrival ?? currentFrame,
-					undefined,
+					selected,
+					before,
+					selectingAt,
 					receivedAt,
+					frame?.feedAt,
 				);
 				// A pushed frame can replace the request directly or finish
 				// validating after it. Keep its receipt in both cases.
 				const saved = entry.failedRefresh ?? pending?.order ?? entry.refresh;
-				if (saved && receivedAt !== Infinity) saved.fallbackFrame = fallbackFrame(entry.baseSeq);
+				if (replacement) replacement.order.fallbackFrame = fallbackFrame(at);
+				else if (saved && receivedAt !== Infinity)
+					saved.fallbackFrame = fallbackFrame(receivedAt, entry.baseSeq);
 				if (fallback) {
 					entry.error = error;
 					entry.stale = true;
@@ -805,22 +860,12 @@ function applyChanges(
 				!pending?.fallback?.selected.some((item) => item.entity.name === entity.name)
 			) {
 				// A publication may select a type its cached value did not.
-				const work = entry.inflight;
-				if (
-					work &&
-					!entry.abort &&
-					work !== entry.storage &&
-					receivedAt >= entry.attempt &&
-					!overtaken(entry)
-				) {
-					let missed = publicationChanges.get(work);
-					if (!missed) publicationChanges.set(work, (missed = new Set()));
-					missed.add(entity.name);
-				}
+				recheck(entry, entity.name);
 				continue;
 			}
 			const older = overtaken(entry);
 			if (!older) reload.add(entry);
+			else recheck(entry, entity.name);
 			// Later edits belong to the saved value if the refresh fails.
 			if (
 				pending &&
@@ -908,6 +953,7 @@ function applyChanges(
 				receivedAt: saved?.receivedAt,
 				seq: saved?.seq ?? entry.baseSeq,
 				newer: saved?.newer ?? frameOrder(receivedAt, frame),
+				feedAt: saved ? saved.feedAt : entry.feedAt,
 			};
 			if (process.env.NODE_ENV !== 'production') link(store, pending.fallback, reload);
 			return;
@@ -936,7 +982,7 @@ function applyChanges(
 		}
 		const last = entry.lastEdit;
 		const key = recordKey(entity, id);
-		const edit = fallbackFrame(undefined, receivedAt === Infinity ? sequence() : receivedAt);
+		const edit = fallbackFrame(receivedAt === Infinity ? sequence() : receivedAt);
 		if (!last || !earlier(last))
 			entry.lastEdit = {
 				...edit,
