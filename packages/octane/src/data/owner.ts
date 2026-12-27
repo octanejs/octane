@@ -3024,6 +3024,11 @@ export function createReplica(
 	}
 	/** Marked values collected before their reads were evicted, for the next flush. */
 	const released = new SaveQueue();
+	/** Send nothing for a value erased or replaced: a later deletion could remove another tab's. */
+	function drop(key: string): void {
+		marked.delete(key);
+		released.delete(key);
+	}
 	const forwarded: PersistenceFactory = (collectSaving, keyInUse) => {
 		collect = (key) => {
 			if (!released.has(key)) return collectSaving(key);
@@ -3048,7 +3053,7 @@ export function createReplica(
 				else own?.release(key);
 			},
 			discard(key, revision) {
-				if (revision === undefined) released.delete(key);
+				if (revision === undefined) drop(key);
 				persistTell('discard', [key, revision]);
 			},
 			journal: (write) => persistAsk('journal', [write]),
@@ -3071,7 +3076,7 @@ export function createReplica(
 			cursor: (key) => persistAsk('cursor', [key]),
 			keepCursor: (key, cursor) => persistTell('keepCursor', [key, cursor]),
 			async forget(key) {
-				released.delete(key);
+				drop(key);
 				const result = await persistAsk('forget', [key]);
 				if (result instanceof Error) throw result;
 				if (result === ERASE_SKIPPED)

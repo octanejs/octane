@@ -1489,6 +1489,69 @@ describe('octane/data persistent cache', () => {
 			await store.dispose();
 		});
 
+		it('restores a saved value while another version of its read waits to be saved', async () => {
+			const page = hold();
+			const storage = memoryStorage();
+			const next = { ...tagged, version: '2' };
+			const before = counting(storage, {});
+			await before.prefetch(next, undefined);
+			await before.read(next, undefined).refresh();
+			await before.dispose();
+			const store = counting(storage, { delay: 100 });
+			await store.publish(tagged, undefined, 7);
+			page.tasks();
+			page.timers(10);
+			await store.prefetch(next, undefined);
+			// A new request would answer 1.
+			expect(store.read(next, undefined).getSnapshot().value).toBe(2);
+			page.end();
+			await store.dispose();
+		});
+
+		it.each(['erased', 'replaced by a feed'])(
+			'keeps a value another tab saves after this one was %s',
+			async (change) => {
+				const page = hold();
+				const tasks: Array<() => void> = [];
+				vi.stubGlobal('scheduler', { postTask: (task: () => void) => void tasks.push(task) });
+				const persist = cache(memoryStorage(), 'ada', { delay: 100 });
+				let loads = 0;
+				const owner = createDataOwner({
+					transport: async () => ({ ok: true, value: ++loads }),
+					persist: () => persist,
+				});
+				const other = { ...count, name: 'other' };
+				const ports: MessagePort[] = [];
+				const [store, second, third] = [0, 1, 2].map(() => {
+					const channel = new MessageChannel();
+					ports.push(channel.port1);
+					owner.connect(channel.port1);
+					return createReplica(channel.port2, { persist, contracts: [tagged, other] });
+				});
+				await store!.publish(tagged, undefined, 7);
+				await store!.prefetch(other, undefined);
+				page.timers(10);
+				if (change === 'erased') await store!.forget(tagged, undefined);
+				else receive(store!, [{ read: tagged, value: 8 }]);
+				// This tab's save task is still waiting when the other tab's runs.
+				const waiting = tasks.splice(0);
+				await second!.prefetch(tagged, undefined);
+				const saved = second!.read(tagged, undefined).getSnapshot().value;
+				await second!.prefetch(other, undefined);
+				// Each erase is a round trip, so the owner has that tab's save.
+				for (const task of tasks.splice(0)) task();
+				await second!.forget(other, undefined);
+				for (const task of waiting) task();
+				await store!.forget(other, undefined);
+				page.timers(10);
+				await third!.prefetch(tagged, undefined);
+				expect(third!.read(tagged, undefined).getSnapshot().value).toBe(saved);
+				page.end();
+				await Promise.all([store, second, third].map((tab) => tab!.dispose()));
+				for (const port of ports) port.close();
+			},
+		);
+
 		it.each(['erased', 'replaced by a feed'])(
 			'does not restore a value %s before its replica sends the save',
 			async (change) => {

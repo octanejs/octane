@@ -919,12 +919,13 @@ export class SaveQueue extends Map<string, { saving: Saving | null | undefined; 
 
 	/**
 	 * What a restore shows of a value not yet stored: null when it must show nothing, undefined
-	 * when storage decides. It has no stored copy to discard, so its revision matches none.
+	 * when storage decides, as for another version. It has no stored copy to discard, so its
+	 * revision matches none.
 	 */
 	pending(key: string, read: PersistedRead): (Stored & { revision: string }) | null | undefined {
 		const saving = this.has(key) ? this.value(key) : undefined;
 		if (!saving) return saving;
-		return saving.read.version === read.version ? { ...saving.stored, revision: '' } : null;
+		return saving.read.version === read.version ? { ...saving.stored, revision: '' } : undefined;
 	}
 
 	override delete(key: string): boolean {
