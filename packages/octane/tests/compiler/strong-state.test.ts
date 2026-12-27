@@ -233,6 +233,14 @@ describe('Strong pure updaters and reducers', () => {
 			'deferring fetch with a microtask',
 			`export function A() { const [n, setN] = useState(0); return <b onClick={() => setN((p) => { queueMicrotask(() => fetch('/log')); return p + 1; })}>{n}</b>; }`,
 		],
+		[
+			'scheduling via an alias in an updater',
+			`const enqueue = queueMicrotask; export function A({ log }) { const [n, setN] = useState(0); return <b onClick={() => setN(p => { enqueue(log); return p + 1; })}>{n}</b>; }`,
+		],
+		[
+			'scheduling in an updater through an alias declared after the handler',
+			`export function A({ log }) { const [n, setN] = useState(0); const click = () => setN(p => { enqueue(log); return p + 1; }); const enqueue = queueMicrotask; return <b onClick={click}>{n}</b>; }`,
+		],
 	])('rejects the rewrite %s', (_label, body) => {
 		expect(rejected(body)).toBe(IMPURE_UPDATER);
 	});
@@ -487,6 +495,16 @@ describe('Strong state mutation outside render', () => {
 		).toBe(RENDER_SNAPSHOT_MUTATION);
 	});
 
+	it('knows which state an updater receives', () => {
+		const code = strongCode(
+			tsx(`export function A() {
+  const [n, setN] = useState(0);
+  return <b onClick={() => setN((now) => { setTimeout(() => setN(now + 1)); return now; })}>{n}</b>;
+}`),
+		);
+		expect(code).toBe(STALE_STATE_UPDATE);
+	});
+
 	it('follows an Effect Event for the state it receives without treating its captures as stale', () => {
 		expect(
 			strongCode(
@@ -618,6 +636,48 @@ describe('Strong stale deferred state updates', () => {
 		[
 			'a named timer callback',
 			`export function A() { const [n, setN] = useState(0); const tick = () => setN(n + 1); return <b onClick={() => setTimeout(tick, 500)}>{n}</b>; }`,
+		],
+		[
+			'a local timer alias',
+			`export function A() { const [n, setN] = useState(0); const later = setTimeout; return <b onClick={() => later(() => setN(n + 1), 500)}>{n}</b>; }`,
+		],
+		[
+			'a timer alias declared after the handler',
+			`export function A() { const [n, setN] = useState(0); function click() { later(() => setN(n + 1), 500); } const start = setTimeout; const later = start; return <b onClick={click}>{n}</b>; }`,
+		],
+		[
+			'a timer alias initialized in a later switch case',
+			`export function A({ kind }) {
+  const [n, setN] = useState(0);
+  return <b onClick={() => {
+    let run;
+    switch (kind) {
+      case 1: run = () => later(() => setN(n + 1));
+      default: const later = setTimeout;
+    }
+    run?.();
+  }}>{n}</b>;
+}`,
+		],
+		[
+			'a later timer alias with a local platform object and computed key',
+			`export function A({ register }) { const [n, setN] = useState(0); return <b onClick={() => { const tick = () => later(() => setN(n + 1)); const host = globalThis; const key = 'setTimeout'; const later = host[key]; register(tick); }}>{n}</b>; }`,
+		],
+		[
+			'a direct call through later platform object and key bindings',
+			`export function A({ register }) { const [n, setN] = useState(0); return <b onClick={() => { const tick = () => host[key](() => setN(n + 1)); const host = globalThis; const key = 'setTimeout'; register(tick); }}>{n}</b>; }`,
+		],
+		[
+			'a named callback passed to a module timer alias',
+			`const later = globalThis.setTimeout; export function A() { const [n, setN] = useState(0); const tick = () => setN(n + 1); return <b onClick={() => later(tick, 500)}>{n}</b>; }`,
+		],
+		[
+			'a timer callback passed through a literal spread',
+			`export function A() { const [n, setN] = useState(0); return <b onClick={() => setTimeout(...[() => setN(n + 1), 500])}>{n}</b>; }`,
+		],
+		[
+			'the second then callback',
+			`export function A({ load }) { const [n, setN] = useState(0); return <b onClick={() => load().then(null, () => setN(n + 1))}>{n}</b>; }`,
 		],
 		[
 			'a helper called after await',
@@ -760,6 +820,36 @@ describe('Strong stale deferred state updates', () => {
     </b>
   );
 }`),
+			),
+		).toBeNull();
+	});
+
+	it('keeps fresh updates and shadowed or reassigned timer aliases legal', () => {
+		expectUnchangedOutput(
+			tsx(`const later = setTimeout;
+export function A() {
+  const [n, setN] = useState(0);
+  return <b onClick={() => {
+    later(() => setN(p => p + 1), 500);
+    { const later = fn => fn(); later(() => setN(n + 1)); }
+    let run = later;
+    run = fn => fn();
+    run(() => setN(n + 1));
+  }}>{n}</b>;
+}`),
+			'/src/App.tsrx',
+		);
+	});
+
+	it.each([
+		'const later = setTimeout; later(() => {}, 0, () => setN(n + 1));',
+		'const data = () => setN(n + 1); setTimeout(() => {}, 0, data);',
+	])('does not treat timer data as a deferred callback: %s', (handler) => {
+		expect(
+			strongCode(
+				tsx(
+					`export function A() { const [n, setN] = useState(0); return <b onClick={() => { ${handler} }}>{n}</b>; }`,
+				),
 			),
 		).toBeNull();
 	});

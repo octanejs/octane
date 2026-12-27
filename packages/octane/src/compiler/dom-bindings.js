@@ -163,6 +163,7 @@ function bindingKind(tag, name) {
 				? 'url'
 				: name.startsWith('aria-') ||
 					  name.startsWith('data-') ||
+					  name === 'value' ||
 					  isEnumeratedBooleanAttr(name.toLowerCase())
 					? 'aria'
 					: BOOLEAN_ATTR_PROPS.has(name.toLowerCase())
@@ -1328,6 +1329,7 @@ function planView(fn, filename, source, imports, lexical, native = null, reactHo
 							? 'url'
 							: name.startsWith('aria-') ||
 								  name.startsWith('data-') ||
+								  name === 'value' ||
 								  isEnumeratedBooleanAttr(lower)
 								? 'aria'
 								: BOOLEAN_ATTR_PROPS.has(lower)

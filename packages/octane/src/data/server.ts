@@ -7,6 +7,7 @@
 import * as devalue from 'devalue';
 import { encodeReply } from './codec.js';
 import {
+	accountGrant,
 	DataError,
 	parse,
 	served,
@@ -116,8 +117,7 @@ export interface FormSession {
 	readonly form: FormSeed;
 }
 
-/** The explicit owner's verified sign-in, separate from the app's context keys. */
-export const accountGrant = Symbol('accountGrant');
+export { accountGrant };
 
 export interface DataCall {
 	readonly request: Request;
@@ -144,11 +144,12 @@ export interface DataHandler {
  * returns that window's records in the view's order, each with the records
  * the view joins it to under their relation names.
  *
- * A feed's handler yields its frames for one connection, from just after
- * `call.cursor` when the client has one, until `call.signal` aborts. When it
- * cannot resume from that cursor it yields `{ gap: true }` first. A handler
- * that resumes yields its position first when `call.cursor` is null: a
- * server render reads it to start the page's feed from it.
+ * A feed's handler yields frames until `call.signal` aborts. When `call.cursor`
+ * is null, yield an opening frame as soon as the subscription can deliver
+ * subsequent changes, even if there are no events. Yield `{ cursor }` if
+ * the source can replay from that position (a server render reads it for
+ * the page), or `{}` otherwise. With a cursor, resume just after it or yield
+ * `{ gap: true }` first if it expired.
  */
 export type Implementation<C, T> =
 	T extends View<infer P, any, infer R>
@@ -371,12 +372,29 @@ export function createDataHandler<C extends object = {}>(
 		request: Request,
 		server?: ServerCallContext,
 		grant?: AccountGrant,
-		signal = server?.signal,
+		operation?: AbortSignal,
 	): Promise<DataReply> {
+		const scoped = operation && AbortSignal.any([request.signal, operation]);
+		const signal = scoped ?? server?.signal;
+		let finish: (() => void) | undefined;
 		try {
 			const operationId = payload.kind === 'write' ? String(payload.operationId ?? '') : '';
 			const context = await contextFor(request, server);
 			const call = callFor(context, request, operationId, signal, grant);
+			if (scoped) {
+				// Nested reads share this call's onabort slot and can outlive its reply.
+				let pending = 1;
+				finish = () => {
+					// Leave native listeners that propagate cancellation to Requests attached.
+					if (--pending === 0 && scoped.onabort) scoped.onabort = null;
+				};
+				const read = call.read;
+				call.read = (contract, input) => {
+					const result = read(contract, input);
+					pending++;
+					return result.finally(finish);
+				};
+			}
 			if (payload.kind === 'position') {
 				return { ok: true, value: await position(payload.name, payload.input, call) };
 			}
@@ -394,6 +412,8 @@ export function createDataHandler<C extends object = {}>(
 		} catch (error) {
 			if (!(error instanceof DataError)) throw error;
 			return { ok: false, code: error.code, data: error.data, issues: error.issues };
+		} finally {
+			finish?.();
 		}
 	}
 
@@ -410,10 +430,7 @@ export function createDataHandler<C extends object = {}>(
 			return new Response(null, { status: 500 });
 		}
 	};
-	/**
-	 * One feed connection's frames: an empty one once it is open, then each
-	 * event validated, until `lifetime` ends.
-	 */
+	/** One connection's frames, with each event validated, until `lifetime` ends. */
 	async function* frames(
 		payload: FeedRequest,
 		request: Request,
@@ -439,7 +456,8 @@ export function createDataHandler<C extends object = {}>(
 			signal.addEventListener('abort', () => clearHostTimeout(timer), { once: true });
 		});
 		try {
-			yield {};
+			// A resume can be quiet. Without replay, only the source knows when it is safe to refresh.
+			if (call.cursor !== null) yield {};
 			while (true) {
 				const next = await Promise.race([iterator.next(), timeUp]);
 				if (next === null || next.done) return;
@@ -557,9 +575,7 @@ export function createDataHandler<C extends object = {}>(
 		transport:
 			(request: Request): Transport =>
 			(payload, signal, _, grant) =>
-				grant
-					? answer(payload, request, undefined, grant, AbortSignal.any([request.signal, signal]))
-					: answer(payload, request),
+				answer(payload, request, undefined, grant, grant && signal),
 		forms,
 		// As over HTTP: a server call carries only plain data.
 		serve: async (request: string, call: ServerCallContext) => {

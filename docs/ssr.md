@@ -1000,11 +1000,13 @@ export const bookChanges = feed({
 });
 ```
 
-Serve it with a handler that yields frames for one connection: an event, its
-`id`, which lets the store drop a duplicate, and the `cursor` to resume from
-after it. When it cannot resume from `call.cursor`, it yields `{ gap: true }`
-first, and the store reloads what the feed covers. Stream it through a second
-`module server` function, and give the store a `serverListener` over it:
+When `call.cursor` is null, the handler must yield an [opening frame](./data.md#feeds)
+as soon as it can deliver subsequent changes: `{ cursor }` if it can replay,
+or `{}` otherwise. Do not wait for the first change. With a requested cursor,
+resume after it or yield `{ gap: true }` first if it expired. Each event frame
+can include an `id` to drop duplicates and a `cursor` to resume from.
+Stream the frames through a second `module server` function, and give the
+store a `serverListener` over it:
 
 ```tsrx
 module server {
@@ -1076,13 +1078,14 @@ handler.accept(socket, request, { viewer });
 `accept` refuses a request from another origin, because a page on any site
 can open a socket with the user's cookies. A socket service with its own
 protocol can still feed the store: pass `encode` to write the message that
-subscribes, and `decode` to read each message as a frame.
+subscribes, and `decode` to read each message as a frame. With no requested
+cursor, decode the service's subscription acknowledgment as the opening frame.
 
 `pubSubListener(subscribe, { topic, decode })` listens through a message broker
-the page already uses: `subscribe(topic, deliver)` returns how to stop. Each
-message is the event unless `decode` reads it as a frame. A broker without
-retained history has no cursor, so when a dropped subscription comes back, the
-store reloads what the feed covers.
+the page already uses: `subscribe(topic, deliver)` must be listening when it
+returns how to stop. Each message is the event unless `decode` reads it as a
+frame. A broker without retained history has no cursor, so when a dropped
+subscription comes back, the store reloads what the feed covers.
 
 ### Route seeds
 

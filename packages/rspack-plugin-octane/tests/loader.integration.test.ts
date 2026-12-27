@@ -207,6 +207,24 @@ describe('loader with the neutral compiler', () => {
 		);
 	});
 
+	it('checks imported render calls and watches the module they reach', () => {
+		const source =
+			"import { now } from './clock';\nexport function App() @{ <p>{String(now()) as string}</p> }\n";
+		const resourcePath = write(root, 'src/App.tsrx', source);
+		const clock = write(root, 'src/clock.ts', 'export const now = () => 1;\n');
+		const options = { strong: true, strongImports: true };
+		expect(transform({ root, resourcePath, source, options }).dependencies).toContain(
+			realpathSync(clock),
+		);
+		write(root, 'src/clock.ts', 'export const now = () => Date.now();\n');
+		expect(() => transform({ root, resourcePath, source, options })).toThrow(
+			/OCTANE_STRONG_RENDER_IMPURE_CALL/,
+		);
+		expect(() =>
+			transform({ root, resourcePath, source, options: { strong: true } }),
+		).not.toThrow();
+	});
+
 	it('enforces project Strong mode in plain custom-hook modules', () => {
 		const source =
 			"import { useState } from 'octane';\n" +

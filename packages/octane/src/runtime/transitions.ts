@@ -5,6 +5,7 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 import { isSuspenseException } from './use.js';
+import { saveInterruptedRows, clearInterruptedRows } from './component-slots.js';
 import { isStoreOwner } from '../store.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
@@ -35,6 +36,7 @@ import {
 	TRANSITION_FALL_RENDER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	NATIVE_READ_DRIVER,
+	MEMO_BAIL,
 	EFFECT_EVENT_INVOCATION_DEPTH,
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
@@ -522,15 +524,19 @@ export let CONSUMED_TRANSITION_BLOCKS: Map<Block, number> | null = null;
 
 /** Render a ready batch's blocks at transition priority. */
 export function clearFlushedTransitions(): void {
+	SLICE_STARTS = null;
+	if (MEMO_BAIL) clearInterruptedRows();
 	FLUSHED_TRANSITION_BATCHES.length = 0;
 	CONSUMED_TRANSITION_BLOCKS = null;
 }
 
 export function scheduleTransitionBatch(
 	batch: TransitionActionBatch,
+	fresh: boolean,
 	owner?: RootRenderOwner,
 ): void {
 	if (batch.blocks.length === 0) return;
+	if (MEMO_BAIL && fresh) clearInterruptedRows(batch);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
 		// A queued update that settles on the committed value is not a cause.
 		const profile = batch.profile;
@@ -548,6 +554,8 @@ export function scheduleTransitionBatch(
 	}
 	for (const block of batch.blocks) {
 		if (block.disposed || (owner !== undefined && block.idState.renderOwner !== owner)) continue;
+		// Only newly ready work supersedes the previous attempt's deadline.
+		if (fresh) SLICE_STARTS?.delete(block);
 		scheduleRender(block);
 		// A block already queued for its pending cue keeps this update for the task.
 		if (TRANSITION_TASK_DRIVER) TRANSITION_TASK_DRIVER.upgrade(block, 'transition');
@@ -1207,6 +1215,7 @@ function holdsBatchHook(batch: TransitionActionBatch, block: Block): boolean {
  * pending until the new request commits; an urgent one ends it.
  */
 export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): void {
+	if (owner.current !== null) SLICE_STARTS?.delete(owner.current);
 	const previous = rootRequestBatch(owner);
 	const batch = render && isTransitionUpdateContext() ? transitionActionBatchForUpdate() : null;
 	owner.requestBatch = batch;
@@ -1256,7 +1265,7 @@ export function discardHeldRoot(owner: RootRenderOwner): void {
 // appending remaining child/list continuations to SLICE_UNWIND in DFS pre-order.
 // Reversing SLICE_UNWIND onto a LIFO work stack preserves exact DFS pre-order
 // across slices. No live DOM, committed hook cells, effects, or refs publish
-// until the final slice finishes (#2043). Any urgent or superseding update for
+// until the final slice finishes (#2043). An overlapping or superseding update for
 // the same root preempts the paused slice by rolling back its RootRenderTransaction
 // and re-queueing its origins and transition falls.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1289,6 +1298,9 @@ interface PausedTransition {
 	contextMutated: boolean;
 }
 
+// Rollback discards the transaction, but its queued updates still have the
+// original deadline. A new batch or root request gets a fresh start instead.
+let SLICE_STARTS: WeakMap<Block, number> | null = null;
 let PAUSED_TRANSITIONS: Map<RootRenderOwner, PausedTransition> | null = null;
 let DEFERRED_HIDDEN_REVEALS: WeakMap<TrySlot, PendingHiddenReveal> | null = null;
 let PENDING_PAUSED_REVEAL: PendingHiddenReveal | null = null;
@@ -1422,83 +1434,98 @@ function logTouchesSubtree(log: any[] | null, root: Block, subtree: Block): bool
 				break;
 			default:
 				// Conservatively reject JOURNAL_EVENT_OWNER or any unattributed journal
-				// entry that could touch the bailed subtree.
+				// entry that could touch the urgent subtree.
 				return true;
 		}
 	}
 	return false;
 }
 
-function workTouchesSubtree(work: SliceTask[], root: Block, subtree: Block): boolean {
+const enum SliceOverlap {
+	None,
+	UnvisitedRow,
+	Conflict,
+}
+
+function sliceWorkOverlap(
+	work: SliceTask[],
+	root: Block,
+	subtree: Block,
+	overlap = SliceOverlap.None,
+): SliceOverlap {
 	for (let i = 0; i < work.length; i++) {
 		const item = work[i];
 		if (typeof item === 'number') continue;
 		if (typeof item === 'function') {
 			const target = SLICE_TASK_TARGETS?.get(item);
-			if (target === undefined) return true;
+			if (target === undefined) return SliceOverlap.Conflict;
 			if (Array.isArray(target)) {
-				if (workTouchesSubtree(target, root, subtree)) return true;
+				overlap = sliceWorkOverlap(target, root, subtree, overlap);
+				if (overlap === SliceOverlap.Conflict) return overlap;
 			} else if ('__kind' in target) {
 				if (target.__kind === 'forRange') {
-					if (blockInSubtree(target.owner, root)) return true;
+					if (blockInSubtree(target.owner, root)) return SliceOverlap.Conflict;
 					const row = findRowInForSlot(root, subtree, target.slot);
-					if (row !== null && row.itemIndex >= target.from) return true;
+					if (row !== null && row.itemIndex >= target.from) {
+						if (row !== root || overlap !== SliceOverlap.None) return SliceOverlap.Conflict;
+						overlap = SliceOverlap.UnvisitedRow;
+					}
 				} else if (target.__kind === 'forBlockSlot') {
-					if (findRowInForSlot(root, subtree, target) !== null) return true;
+					if (findRowInForSlot(root, subtree, target) !== null) return SliceOverlap.Conflict;
 				}
 			} else if (blockOverlaps(target as Block, root)) {
-				return true;
+				return SliceOverlap.Conflict;
 			}
 		} else if (blockOverlaps(item as Block, root)) {
-			return true;
+			return SliceOverlap.Conflict;
 		}
 	}
-	return false;
+	return overlap;
 }
 
-function findBailedDescendant(paused: PausedTransition, urgentRoot: Block): Block | null {
-	const bailedBlocks = paused.bailedBlocks;
+function findUntouchedDescendant(
+	paused: PausedTransition,
+	urgentRoot: Block,
+	allowUnvisited: boolean,
+): Block | null {
 	const subtree = paused.subtreeRoot;
-	if (
-		bailedBlocks === null ||
-		bailedBlocks.size === 0 ||
-		paused.contextMutated ||
-		!blockIsAncestorOf(subtree, urgentRoot)
-	)
-		return null;
+	if (paused.contextMutated || !blockIsAncestorOf(subtree, urgentRoot)) return null;
 	let bailed: Block | null = null;
+	let row: Block | null = null;
 	for (let p: Block | null = urgentRoot; p !== null && p !== subtree; p = p.parentBlock) {
-		if (bailedBlocks.has(p)) bailed = p;
+		if (paused.bailedBlocks?.has(p)) bailed = p;
+		if (allowUnvisited && p.forSlot && p !== urgentRoot) row = p;
 	}
-	if (bailed === null || bailed.disposed) return null;
+	// A prefix continuation hasn't read the remaining keys or written their
+	// rows yet. It will reconcile those rows from the latest committed state,
+	// even if the suffix turns out to move or replace the edited row.
+	const untouched = bailed ?? row;
+	if (untouched === null || untouched.disposed) return null;
+	const expected = bailed === null ? SliceOverlap.UnvisitedRow : SliceOverlap.None;
+	if (sliceWorkOverlap(paused.work, untouched, subtree) !== expected) return null;
 	const tx = paused.transaction;
 	if (tx.retired !== null && tx.retired.size !== 0) {
 		for (const retired of tx.retired) {
-			if (blockOverlaps(retired, bailed)) return null;
+			if (blockOverlaps(retired, untouched)) return null;
 		}
 	}
-	if (logTouchesSubtree(tx.log, bailed, subtree)) return null;
-	if (workTouchesSubtree(paused.work, bailed, subtree)) return null;
-	return bailed;
+	if (logTouchesSubtree(tx.log, untouched, subtree)) return null;
+	return untouched;
 }
 
 function isSafeArmedBlock(
 	other: Block,
 	urgentRoot: Block,
 	subtree: Block,
-	bailed: Block | null,
+	untouched: Block | null,
 ): boolean {
 	return (
 		!blockOverlaps(urgentRoot, other) ||
-		(bailed !== null && blockInSubtree(other, subtree) && blockIsAncestorOf(other, bailed))
+		(untouched !== null && blockInSubtree(other, subtree) && blockIsAncestorOf(other, untouched))
 	);
 }
 
-function canBypassPausedEntry(
-	paused: PausedTransition,
-	block: Block,
-	visibilityOwner: ScheduledVisibilityOwner | null,
-): boolean {
+function canReusePausedWork(paused: PausedTransition): boolean {
 	const tx = paused.transaction;
 	if (
 		!paused.singleOrigin ||
@@ -1519,6 +1546,15 @@ function canBypassPausedEntry(
 			(NATIVE_READ_DRIVER && hasNativeReadCapture(NATIVE_READ_DRIVER, capture)))
 	)
 		return false;
+	return true;
+}
+
+function canBypassPausedEntry(
+	paused: PausedTransition,
+	block: Block,
+	visibilityOwner: ScheduledVisibilityOwner | null,
+): boolean {
+	if (!canReusePausedWork(paused)) return false;
 	const urgentRoot =
 		visibilityOwner === null
 			? block
@@ -1527,10 +1563,10 @@ function canBypassPausedEntry(
 				: visibilityOwner.block;
 	if (urgentRoot === null) return false;
 	const subtree = paused.subtreeRoot;
-	let bailed: Block | null = null;
+	let untouched: Block | null = null;
 	if (blockOverlaps(urgentRoot, subtree)) {
-		bailed = findBailedDescendant(paused, urgentRoot);
-		if (bailed === null) return false;
+		untouched = findUntouchedDescendant(paused, urgentRoot, visibilityOwner === null);
+		if (untouched === null) return false;
 	}
 	if (paused.deferredSameRoot !== null) {
 		for (let k = 0; k < paused.deferredSameRoot.length; k++) {
@@ -1542,17 +1578,17 @@ function canBypassPausedEntry(
 		if (
 			batch.hook !== null &&
 			batch.hook.tentative &&
-			!isSafeArmedBlock(batch.hook.block, urgentRoot, subtree, bailed)
+			!isSafeArmedBlock(batch.hook.block, urgentRoot, subtree, untouched)
 		)
 			return false;
 		if (batch.hooks !== null) {
 			for (const hook of batch.hooks) {
-				if (hook.tentative && !isSafeArmedBlock(hook.block, urgentRoot, subtree, bailed))
+				if (hook.tentative && !isSafeArmedBlock(hook.block, urgentRoot, subtree, untouched))
 					return false;
 			}
 		}
 		for (let j = 0; j < batch.blocks.length; j++) {
-			if (!isSafeArmedBlock(batch.blocks[j], urgentRoot, subtree, bailed)) return false;
+			if (!isSafeArmedBlock(batch.blocks[j], urgentRoot, subtree, untouched)) return false;
 		}
 	}
 	for (let k = 0; k < TRANSITION_QUEUE.length; k++) {
@@ -1562,10 +1598,10 @@ function canBypassPausedEntry(
 		FLUSHED_TRANSITION_BATCHES.length !== 0 &&
 		(hasQueuedTransitionCells(block) ||
 			(urgentRoot !== block && hasQueuedTransitionCells(urgentRoot)) ||
-			(bailed !== null &&
-				bailed !== block &&
-				bailed !== urgentRoot &&
-				hasQueuedTransitionCells(bailed)))
+			(untouched !== null &&
+				untouched !== block &&
+				untouched !== urgentRoot &&
+				hasQueuedTransitionCells(untouched)))
 	)
 		return false;
 	return true;
@@ -1681,14 +1717,12 @@ function hasPendingHostInput(): boolean {
 	return hostScheduling !== null && hostScheduling.isInputPending!();
 }
 
-export function beginTransitionSlice(
-	startedAt: number,
-	existingBailed: Set<Block> | null = null,
-): number {
+export function beginTransitionSlice(origin: Block | null, paused?: PausedTransition): number {
 	const now = sliceNow();
-	const start = startedAt === 0 ? now : startedAt;
+	const start = paused?.startedAt ?? (origin === null ? now : (SLICE_STARTS?.get(origin) ?? now));
+	if (!paused && origin !== null) SLICE_STARTS?.delete(origin);
 	SLICE_UNWIND.length = 0;
-	SLICE_BAILED_BLOCKS = existingBailed;
+	SLICE_BAILED_BLOCKS = paused?.bailedBlocks ?? null;
 	sliceStartCtxEpoch = EPOCH_CELL.value;
 	inhibitedYielded = false;
 	if (now - start >= SLICE_EXPIRATION_MS) {
@@ -2035,6 +2069,8 @@ export function finishTransitionSlice(
 		flushSliceUnwind(work);
 		const txIndex = ROOT_RENDER_TRANSACTIONS.indexOf(transaction);
 		if (txIndex !== -1) ROOT_RENDER_TRANSACTIONS.splice(txIndex, 1);
+		if (transaction.batches !== null)
+			(SLICE_STARTS ??= new WeakMap()).set(effectiveOrigin, startedAt);
 		parkPausedTransition({
 			owner,
 			transaction,
@@ -2146,6 +2182,15 @@ function abortPausedEntry(
 	const owner = paused.owner;
 	const tx = paused.transaction;
 	const returnedFalls = releasePausedArmedFalls(owner, intoActiveDrain);
+	if (
+		MEMO_BAIL &&
+		requeue &&
+		!intoActiveDrain &&
+		SLICE_STARTS?.has(paused.origin) &&
+		!paused.contextMutated &&
+		canReusePausedWork(paused)
+	)
+		saveInterruptedRows(tx);
 	restoreTransitionMemos(tx, requeue);
 	rollbackPausedTx(owner, tx, true);
 	discardSliceTasks(paused.work, 0, false);
@@ -2191,7 +2236,7 @@ export function resumePausedTransitions(
 		const prevWarmEpisode = CURRENT_WARM_EPISODE;
 		setCurrentWarmEpisode(paused.warmEpisode);
 		setTransitionOrigin(paused.origin);
-		beginTransitionSlice(paused.startedAt, paused.bailedBlocks);
+		beginTransitionSlice(paused.origin, paused);
 		let uncaughtRoot: Block | null = null;
 		let yieldedPaused = false;
 		try {
@@ -2232,6 +2277,7 @@ export function resumePausedTransitions(
 				parkPausedTransition(paused);
 				yieldedPaused = true;
 			} else {
+				SLICE_STARTS?.delete(paused.origin);
 				const suspended = tx.holders !== null;
 				discardSliceTasks(SLICE_UNWIND, 0, suspended);
 				discardSliceTasks(paused.work, 0, suspended);

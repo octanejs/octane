@@ -11,9 +11,9 @@ Last reviewed against React 19 contracts.
 
 ## 1. Entangled-transition partial-commit — ✅ CLOSED for fully staged reveals
 
-**Where it shows up:** [transitions.test.ts](__tests__/transitions.test.ts) —
+**Where it shows up:** [transitions.test.ts](../tests/transitions.test.ts) —
 `'entangles sibling boundaries: holds ALL prior content until every sibling resolves,
-then reveals together'`; [conformance/entangled-commit.test.ts](__tests__/conformance/entangled-commit.test.ts).
+then reveals together'`; [conformance/entangled-commit.test.ts](../tests/conformance/entangled-commit.test.ts).
 
 **React behavior:** When a single `startTransition(fn)` causes multiple sibling
 Suspense boundaries to suspend, React holds the prior DOM of EVERY sibling until ALL
@@ -29,7 +29,7 @@ layout effects in one tree-ordered batch. Superseding inputs invalidate stale re
 and abandon paths remove the boundary so siblings are not stranded. Coordination
 covers the boundaries that hold a common transition batch: unrelated transitions
 reveal independently (React 19.3 parallel transitions,
-[conformance/parallel-transitions.test.ts](__tests__/conformance/parallel-transitions.test.ts)). A pre-timeout live
+[conformance/parallel-transitions.test.ts](../tests/conformance/parallel-transitions.test.ts)). A pre-timeout live
 retry can still discover a later dependent suspension while committing; that is the
 global-WIP limitation retained in #4, not covered by this closed fallback-visible case.
 
@@ -37,7 +37,7 @@ global-WIP limitation retained in #4, not covered by this closed fallback-visibl
 
 ## 2. `@catch (err, reset)` syntax vs React's `<ErrorBoundary>` API
 
-**Where it shows up:** [suspense.test.ts](__tests__/suspense.test.ts) —
+**Where it shows up:** [suspense.test.ts](../tests/suspense.test.ts) —
 `'catch reset() retries the try body with the latest props'`
 
 **React behavior:** React's error boundary contract uses a `<ErrorBoundary>`
@@ -58,7 +58,7 @@ remain as a documented surface difference.
 
 ## 3. Sequential `use()` waterfall — regression pin, not parity divergence
 
-**Where it shows up:** [suspense.test.ts](__tests__/suspense.test.ts) —
+**Where it shows up:** [suspense.test.ts](../tests/suspense.test.ts) —
 `'WITHOUT useMemo, sequential use() inside one body waterfalls (documents the gotcha)'`
 
 **Status:** This is NOT a divergence from React per se. React's runtime also
@@ -75,9 +75,9 @@ future optimization can't accidentally change it without a deliberate decision.
 ## 4. Per-swap off-screen rendering — cross-boundary reveal gap ✅ CLOSED
 
 **Where it shows up:**
-[differential/transition-swap-suspend.test.ts](__tests__/differential/transition-swap-suspend.test.ts),
-[differential/transition-swap-child.test.ts](__tests__/differential/transition-swap-child.test.ts),
-[conformance/entangled-commit.test.ts](__tests__/conformance/entangled-commit.test.ts),
+[differential/transition-swap-suspend.test.ts](../tests/differential/transition-swap-suspend.test.ts),
+[differential/transition-swap-child.test.ts](../tests/differential/transition-swap-child.test.ts),
+[conformance/entangled-commit.test.ts](../tests/conformance/entangled-commit.test.ts),
 and `@octanejs/tanstack-router`'s concurrent-navigation hold.
 
 **React behavior:** A transition renders the ENTIRE work-in-progress tree off the
@@ -172,7 +172,7 @@ separates cue from content, not priority. The cue's storage (`slotRef.isPending`
 rollback; only its rendered bindings revert, and an urgent re-render with the content cells
 reverted re-publishes exactly those bindings (everything else no-ops on its bag guard). The
 actual prerequisite is extending the async-Action staging batch to held synchronous
-transitions. Design and phases: [docs/transition-deferred-commit-plan.md](../../docs/transition-deferred-commit-plan.md).
+transitions. Design and phases: [docs/transition-deferred-commit-plan.md](../../../docs/transition-deferred-commit-plan.md).
 
 Single-origin synchronous state staging subsequently shipped with cell rollback and an
 old-input pending-cue render; see
@@ -257,7 +257,7 @@ child with no fallback flash, post-`await` entanglement, and urgent-update rebas
 
 **Where it shows up:** `Activity-test.js:1428` ("insertion effects are not disconnected
 when the visibility changes"); pinned by
-[activity.test.ts](__tests__/activity.test.ts) — the "insertion effects stay
+[activity.test.ts](../tests/activity.test.ts) — the "insertion effects stay
 connected while hidden" conformance pair.
 
 **React behavior:** hiding an `<Activity>` destroys its layout + passive effects but NOT
