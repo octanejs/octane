@@ -240,6 +240,8 @@ type ReplicaMessage =
 			readonly reload: string | null;
 			/** A joined read must check any entity names discovered by its reply. */
 			readonly joined?: boolean;
+			/** Owner order of a write's dispatch, as announced to peers. */
+			readonly after?: number;
 			/**
 			 * When a read's request started, or the owner heard a write's reply: later than every
 			 * request started before it. An owner from an older build leaves it out.
@@ -269,6 +271,8 @@ type ReplicaMessage =
 			readonly pulled?: boolean;
 			readonly receivedAt?: number;
 			readonly ordinal?: number;
+			/** Frame receipt on the same clock as request starts, before validation. */
+			readonly feedAt?: number;
 			/** A gap before the source opens. The feed key outlives this subscription's ID. */
 			readonly connecting?: string;
 			/** Both the joining replica and the opening source supplied a cursor. */
@@ -300,6 +304,7 @@ type ReplicaMessage =
 			readonly name: string;
 			readonly raw: unknown;
 			readonly after?: number;
+			readonly sentAt?: number;
 	  }
 	/** How a write another replica sent ended: its reply, or uncertain. */
 	| {
@@ -920,7 +925,9 @@ export function createDataOwner(options: {
 	 */
 	let lastStart = 0;
 	let beforeFrame = 0;
-	const tick = () => (lastStart = Math.max(lastStart + 2 ** -10, hostDateNow()));
+	let lastTime = 0;
+	const nextTime = () => (lastTime = Math.max(lastTime + 2 ** -10, hostDateNow()));
+	const tick = () => (lastStart = nextTime());
 	/** The newest read started for each wire key: only its value is told to the others. */
 	const newest = new Map<string, Promise<DataReply>>();
 	/** Receipts looked up, by wire key, so every tab settles a write by the same answer. */
@@ -1294,7 +1301,7 @@ export function createDataOwner(options: {
 			erasure = erasing.get(key) ?? { count: 0, mark: 0, wall: 0, held: undefined };
 			erasure.count++;
 			erasure.wall = wall = hostDateNow();
-			erasure.mark = mark = lastStart = Math.max(lastStart, wall) + 2 ** -10;
+			erasure.mark = mark = lastStart = lastTime = Math.max(lastTime, wall) + 2 ** -10;
 			erasing.set(key, erasure);
 		}
 		const settled = (done: boolean) => {
@@ -1693,8 +1700,8 @@ export function createDataOwner(options: {
 					id,
 					error: new Error('octane/data: write superseded by receipt lookup or settlement'),
 				});
-			// A restarted owner may receive a write before any read. Date it after the old reads.
-			const after = lastStart || tick();
+			// Order bundled reads by dispatch even when two writes settle in reverse order.
+			const after = tick();
 			const write: ToReplica = {
 				t: 'write',
 				writer: message.writer,
@@ -1702,6 +1709,7 @@ export function createDataOwner(options: {
 				name: payload.name,
 				raw: payload.input,
 				after,
+				sentAt: frameTime(),
 			};
 			if (process.env.NODE_ENV !== 'production') {
 				accepted(owner, from, message);
@@ -1731,7 +1739,15 @@ export function createDataOwner(options: {
 					if (serving !== grant) return;
 					if (reply.ok) reading.clear();
 					const checked = validated.has(reply);
-					const answer: ToReplica = { t: 'reply', id, reply, at, reload: null, validated: checked };
+					const answer: ToReplica = {
+						t: 'reply',
+						id,
+						reply,
+						at,
+						after,
+						reload: null,
+						validated: checked,
+					};
 					if (process.env.NODE_ENV !== 'production') tagRequest(owner, answer, payload);
 					post(from, answer);
 					if (serving === grant) {
@@ -2054,7 +2070,12 @@ export function createDataOwner(options: {
 				const arrival = frameArrival(current.abort.signal, () => {
 					beforeFrame = lastStart;
 					reloads.readers++;
-					return { receivedAt: frameTime(), ordinal: ++frameOrdinal, before: reloads };
+					return {
+						receivedAt: frameTime(),
+						ordinal: ++frameOrdinal,
+						before: reloads,
+						feedAt: nextTime(),
+					};
 				});
 				if (process.env.NODE_ENV !== 'production') {
 					const s = inspection(owner);
@@ -2068,7 +2089,7 @@ export function createDataOwner(options: {
 				for await (const raw of listen(payload, current.abort.signal)) {
 					if (current.abort.signal.aborted) return;
 					// Validated in order: the next frame waits for this one.
-					const { receivedAt, ordinal, before } = arrival(raw);
+					const { receivedAt, ordinal, before, feedAt } = arrival(raw);
 					let frameId: string | undefined;
 					if (process.env.NODE_ENV !== 'production') {
 						frameId = arrivingFrame(current.abort.signal, raw);
@@ -2113,6 +2134,7 @@ export function createDataOwner(options: {
 							after,
 							receivedAt,
 							ordinal,
+							feedAt,
 							through: before.ids.get(port) ?? 0,
 							pulled: pulledFrames.has(raw),
 						};
@@ -3519,7 +3541,7 @@ export function createReplica(
 		madeSeq: number,
 		source: OwnerPort,
 	) {
-		const { op, name, raw, after } = message;
+		const { op, name, raw, after, sentAt } = message;
 		const write = byName.get(name);
 		// Even if we already settled it, an old request can arrive after
 		// replacement. Older owners echo only the operation ID.
@@ -3543,6 +3565,7 @@ export function createReplica(
 		const status = source === port ? 'pending' : 'uncertain';
 		const operation = inner.operationFor(op, write, input, raw, status, madeSeq);
 		if (after !== undefined) operation.after = after;
+		operation.sentAt = sentAt;
 		if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, status, operation);
 		inner.follow(operation);
 	}
@@ -3982,6 +4005,10 @@ export function createReplica(
 					if (message.t === 'reply') {
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
 						if (message.joined) invalidatedReads.set(message.reply, message.at!);
+						if (message.after !== undefined && pending?.request.kind === 'write') {
+							const operation = inner.operation(pending.request.operationId!);
+							if (operation) operation.after = message.after;
+						}
 						if (message.validated) trust(message.reply);
 						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
 						// A reader that paused while its reply was in transit still takes peer updates.
@@ -4019,6 +4046,7 @@ export function createReplica(
 					frameOrders.set(message.frame, {
 						at: message.receivedAt,
 						ordinal: message.ordinal,
+						feedAt: message.feedAt,
 						through:
 							message.through === undefined ? null : Math.max(previousOwner, message.through),
 					});
