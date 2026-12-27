@@ -23,15 +23,13 @@ export function useScrollOffsets(elements: Element[]): Coordinates {
 			return;
 		}
 
-		setScrollCoordinates((scrollCoordinates) => {
-			if (!scrollCoordinates) {
-				return null;
-			}
+		// Read outside the state updater, as in useRect.
+		const coordinates = getScrollCoordinates(scrollingElement);
 
-			scrollCoordinates.set(scrollingElement, getScrollCoordinates(scrollingElement));
-
-			return new Map(scrollCoordinates);
-		});
+		setScrollCoordinates(
+			(scrollCoordinates) =>
+				scrollCoordinates && new Map(scrollCoordinates).set(scrollingElement, coordinates),
+		);
 	}, []);
 
 	useEffect(() => {
