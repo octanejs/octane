@@ -895,8 +895,12 @@ function applyChanges(
 				edit(entry, entity, id, value, pending);
 		}
 		for (const entry of held) {
-			if (!entry.inflight && !overtaken(entry))
-				edit(entry, entity, id, value, undefined, disputed || pulledDuring(entry.refresh));
+			// A list being reloaded takes the edit too, in case that load fails. A buffered
+			// value already has it.
+			if (!pendingRefresh(entry)?.fallback && !overtaken(entry)) {
+				const late = disputed || pulledDuring(confirmedRefresh(entry));
+				edit(entry, entity, id, value, undefined, late);
+			}
 			// Validating a removal can retire the store. Nothing after it may apply.
 			if (store.retired) return;
 		}
