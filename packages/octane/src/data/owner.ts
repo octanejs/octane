@@ -3847,7 +3847,8 @@ export function createReplica(
 				: at < invalidatedAt(entry));
 		const source = port;
 		const { forgetSeq } = entry;
-		if (entry.inflight) {
+		// A later change can replace the load, so wait for the one that decides the read.
+		while (entry.inflight) {
 			// This tab's own load may land older than this value: judge it by request date
 			// once the load lands, as any other value held then is.
 			if (requestedAt === undefined) {
@@ -3877,11 +3878,14 @@ export function createReplica(
 				if (signal && release) signal.removeEventListener('abort', release);
 			}
 			const current = inner.entries.get(entry.key);
-			if (port !== source || store.retired || current !== entry || current.inflight) {
+			if (port !== source || store.retired || current !== entry || entry.forgetSeq !== forgetSeq) {
 				if (process.env.NODE_ENV !== 'production') ignored(store, cause, entry, 'superseded');
 				return;
 			}
+			// A failed load leaves no newer value. older() still checks this one's date.
 			if (
+				!current.inflight &&
+				current.error === undefined &&
 				current.reloadAfter === undefined &&
 				(invalidatedAt(current) || entry.requestedAt === undefined || entry.requestedAt < earliest)
 			) {

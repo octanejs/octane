@@ -28,12 +28,7 @@ const useScreenSize = (
 
 	const handleResize = useMemo(
 		() => debounce(() => {
-			setScreenSize(
-				() => ({
-					width: window.innerWidth,
-					height: window.innerHeight,
-				}),
-			);
+			setScreenSize({ width: window.innerWidth, height: window.innerHeight });
 		}, debounceTime, { leading: enableDebounceLeadingCall }),
 		[debounceTime, enableDebounceLeadingCall],
 	);
