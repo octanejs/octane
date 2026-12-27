@@ -1283,6 +1283,11 @@ export function createStore(
 		// A joined request can be older than this tab's load.
 		if (typeof origin === 'number' && operation.after !== undefined)
 			return operation.after < origin;
+		// Another write's reply can bring the row too. The one sent last read it last.
+		if (typeof origin === 'object')
+			return operation.after !== undefined && origin.after !== undefined
+				? operation.after < origin.after
+				: operation.madeSeq < (origin.madeSeq ?? 0);
 		return (
 			!!order &&
 			(operation.madeSeq < order.seq ||
@@ -4004,7 +4009,7 @@ export function createStore(
 
 		let attempt: AbortSignal | undefined;
 		const deliver = () => {
-			operation.madeSeq = sequence;
+			operation.madeSeq = ++sequence;
 			const own = tagsFor(write.invalidates, operation.input);
 			const tags = writeTags(write, own);
 			const refresh: { name: string; input: unknown }[] = [];
