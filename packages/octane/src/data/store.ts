@@ -1801,12 +1801,13 @@ export function createStore(
 		// has the edits; each one that settles evaluates the view again.
 		if ((short || unasked || span.omitted) && !unsettled && !span.reloaded) {
 			span.reloaded = true;
-			const attempt = entry.baseSeq === 0 && streamed?.has(entry) ? entry.attempt : undefined;
+			// A load that starts before the reload does fills the window too.
+			const { attempt } = entry;
 			// Not inside the render that asked for the snapshot.
 			queueMicrotask(() => {
 				if (
 					!retired &&
-					(attempt === undefined || entry.attempt === attempt) &&
+					entry.attempt === attempt &&
 					entry.span === span &&
 					entries.get(entry.key) === entry
 				) {
@@ -2668,7 +2669,7 @@ export function createStore(
 
 	/** Whether a cancellable load has lost its last fetching subscriber and waiter. */
 	function unwanted(entry: Entry): boolean {
-		const waiting = entry.inflight ?? (entry.startup?.pending ? entry.startup.promise : null);
+		const waiting = waitingOn(entry);
 		// A prefetch or restore can set wanted after its load notified a subscriber that called refresh().
 		return (
 			entry.read.cancel &&
@@ -2815,6 +2816,37 @@ export function createStore(
 		return entry.abort ? active : (refreshes.get(active)?.publicationWait ?? active);
 	}
 
+	/** The load, restore or publication a caller joining `entry` now would wait for. */
+	function waitingOn(entry: Entry): Promise<void> | null {
+		if (entry.inflight) return activeLoad(entry, entry.inflight);
+		return entry.startup?.pending ? entry.startup.promise : null;
+	}
+
+	/** Whether a prefetch still waits for what is in flight, and so for what replaces it. */
+	function pinned(entry: Entry): boolean {
+		return entry.wanted !== null && entry.wanted === waitingOn(entry);
+	}
+
+	/** The wait that every prefetch of one load, restore or publication shares. */
+	const followed = new WeakMap<Promise<void>, Promise<void>>();
+	/** Wait for the active load, or for each replacement that takes over `wanted`. */
+	function follow(entry: Entry, loading: Promise<void>): Promise<void> {
+		const work = (entry.wanted = activeLoad(entry, loading));
+		// A refresh already hands its wait to its replacement.
+		if (pendingRefresh(entry)) return work;
+		const joined = followed.get(work);
+		if (joined) return joined;
+		// A transport that ignores its signal might never settle a replaced load.
+		const waiting = new Promise<void>((resolve, reject) => {
+			entry.abort?.signal.addEventListener('abort', () => resolve(), { once: true });
+			work.then(resolve, reject);
+		}).then(() =>
+			entry.wanted !== work && pinned(entry) ? follow(entry, entry.wanted!) : undefined,
+		);
+		followed.set(work, waiting);
+		return waiting;
+	}
+
 	// Only announce an initial restore once callers can join its installed flight.
 	function restoreStarted(entry: Entry): void {
 		if (reportData) reportData('restore_started');
@@ -2828,7 +2860,7 @@ export function createStore(
 		const done = disk.then(() => {
 			if (retired || entry.inflight !== flight) return;
 			entry.storage = 'checked';
-			const pinned = entry.wanted === done;
+			const waited = pinned(entry);
 			const dropped = unwanted(entry);
 			fly(entry, null);
 			commitReached([entry]);
@@ -2836,8 +2868,7 @@ export function createStore(
 			if (fetch && !entry.hasBase && !dropped) {
 				const loading = load(entry);
 				// A caller that waited on the restore waits on the load it led to.
-				if (pinned) entry.wanted = loading;
-				return loading;
+				return waited ? follow(entry, loading) : loading;
 			}
 			if (hasDemand(entry) && isStale(entry)) void load(entry);
 			else idle(entry);
@@ -3314,34 +3345,40 @@ export function createStore(
 			if (streamTags) (streamed ??= new WeakMap()).set(entry, ++sequence);
 			return;
 		}
+		const waited = pinned(entry);
 		const abort = detach(entry, refresh);
 		// Marking an unread entry would persist a deletion. Tag invalidation
 		// independently records staleness while its restore is outstanding.
 		if (!needsStorage(entry) && typeof entry.storage !== 'object') persisted?.mark(entry.key);
 		let next: Promise<void> | undefined;
-		if (refresh) {
-			next = load(entry, true, after, previous, through !== undefined);
-		} else if (hasDemand(entry)) {
-			void load(entry, false, after);
-		} else {
-			// A paused reader can take a peer's reload started before this tab heard the change.
-			entry.reloadAfter = Number.isFinite(after) ? after : undefined;
-			restoreCached(entry);
-			touch(entry);
-			idle(entry);
-		}
-		if (process.env.NODE_ENV !== 'production' && abort) {
-			// Keep the refresh's wait chain if a subscriber already published
-			// during load. Only follow work replaced by the cancellation callback.
-			const joined = entry.inflight;
-			trace.cancel(store, entry, abort.signal);
-			if (next && entry.inflight !== joined) next = activeLoad(entry, next);
-		}
-		// The prior transport might never acknowledge the abort.
-		if (next) previous?.replace(next);
-		if (abort) {
-			if (feedAborts) feedAborts.push(abort);
-			else abort.abort();
+		try {
+			if (refresh) {
+				next = load(entry, true, after, previous, through !== undefined);
+			} else if (hasDemand(entry)) {
+				void load(entry, false, after);
+			} else {
+				// A paused reader can take a peer's reload started before this tab heard the change.
+				entry.reloadAfter = Number.isFinite(after) ? after : undefined;
+				restoreCached(entry);
+				touch(entry);
+				idle(entry);
+			}
+		} finally {
+			// A subscriber can throw once the replacement is installed.
+			if (process.env.NODE_ENV !== 'production' && abort) {
+				// Keep the refresh's wait chain if a subscriber already published
+				// during load. Only follow work replaced by the cancellation callback.
+				const joined = entry.inflight;
+				trace.cancel(store, entry, abort.signal);
+				if (next && entry.inflight !== joined) next = follow(entry, next);
+			}
+			// The prior transport might never acknowledge the abort.
+			previous?.replace(next ?? waitingOn(entry) ?? undefined);
+			if (waited) entry.wanted = waitingOn(entry);
+			if (abort) {
+				if (feedAborts) feedAborts.push(abort);
+				else abort.abort();
+			}
 		}
 		return next;
 	}
@@ -4381,7 +4418,7 @@ export function createStore(
 		// Load when a first reader would: a value no one has been shown yet, such
 		// as a seed a hydrating route prefetches, is not reloaded for its age.
 		const current = entry.hasBase && !entry.stale && !(entry.served && isStale(entry));
-		return current ? Promise.resolve() : (entry.wanted = load(entry));
+		return current ? Promise.resolve() : follow(entry, load(entry));
 	}
 
 	function dispose(cause?: 'owner-lost'): Promise<void> {
@@ -4538,6 +4575,7 @@ export function createStore(
 			const entry = entryFor(read, input);
 			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'publish', entry);
 			const previous = pendingRefresh(entry);
+			const waited = pinned(entry);
 			const abort = detach(entry);
 			const { attempt } = entry;
 			// An invalidation can interrupt validation before the new value gets its date.
@@ -4585,8 +4623,8 @@ export function createStore(
 				);
 			function finish(): void {
 				if (!current()) return;
-				// A refused publication cannot satisfy a refresh it replaced.
-				if (refused && previous) return void invalidateEntry(entry);
+				// A refused publication cannot satisfy a refresh or prefetch it replaced.
+				if (refused && (previous || pinned(entry))) return void invalidateEntry(entry);
 				if (previous) finishOrder(entry);
 				fly(entry, null);
 				commitReached([entry]);
@@ -4602,6 +4640,7 @@ export function createStore(
 				previous.replace(waitForRefresh(entry, done, previous));
 			}
 			fly(entry, done);
+			if (waited) entry.wanted = waitingOn(entry);
 			if (process.env.NODE_ENV !== 'production' && abort) trace.cancel(store, entry, abort.signal);
 			abort?.abort();
 			touch(entry);

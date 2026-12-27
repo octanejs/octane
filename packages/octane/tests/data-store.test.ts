@@ -1737,6 +1737,29 @@ describe('octane/data server render and hydration', () => {
 		}
 	});
 
+	it('lets a prefetch replace the queued reload of a loaded window that lost its rows', async () => {
+		const server = createServer();
+		for (let id = 10; id < 60; id++)
+			server.rows.push({ id: String(id), title: `Urchin ${id}`, done: false });
+		const client = createDataStore({ transport: server.transport });
+		try {
+			await client.prefetch(todoPages, undefined);
+			const page = client.read(todoPages);
+			page.subscribe(() => {}, { fetch: false });
+			const gone = server.rows.splice(0, 40);
+			receive(
+				client,
+				gone.map(({ id }) => ({ remove: Todo, id })),
+			);
+			expect(page.getSnapshot().value).toEqual([]);
+			await client.prefetch(todoPages, undefined);
+			expect(page.getSnapshot().value).toEqual(server.rows.slice(0, 2));
+			expect(server.log).toEqual(['page 0', 'page 0']);
+		} finally {
+			await client.retire();
+		}
+	});
+
 	it('keeps a known removal ahead of a streamed window despite unrelated feed removals', async () => {
 		const server = createServer();
 		const rendering = createDataStore({ transport: server.transport });
