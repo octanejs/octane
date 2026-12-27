@@ -43,10 +43,12 @@ export function createBrowserHistory(): RouterHistory {
 	const loaded = read(window.history.state, 0);
 	let index = loaded.index;
 	const write = (method: 'pushState' | 'replaceState', to: string | undefined, state: unknown) => {
-		if (method === 'pushState') index++;
+		const next = method === 'pushState' ? index + 1 : index;
 		const key = nextKey();
-		const stored: StoredState = { __octane: { key, index }, state };
+		const stored: StoredState = { __octane: { key, index: next }, state };
+		// The browser can refuse a write by throwing, which leaves its entries as they were.
 		window.history[method](stored, '', to);
+		index = next;
 		return { href: href(), key, index, state };
 	};
 	// No router wrote the entry the page loaded on, so `read` gives it the

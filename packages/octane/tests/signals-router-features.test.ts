@@ -427,6 +427,28 @@ describe('octane/router features', () => {
 		expect($('.list')).not.toBeNull();
 	});
 
+	it('undoes a blocked browser Back after a push the browser refused', async () => {
+		window.history.replaceState(null, '', '/');
+		await mount('/', { history: createBrowserHistory() });
+		// This path resolves to `//double`, which pushState reads as a URL on another host.
+		await expect(router!.navigate('/.//double')).rejects.toThrow();
+		expect(window.location.pathname).toBe('/');
+		await act(() => router!.navigate('/list'));
+		await settle();
+
+		const unblock = router!.block(() => true);
+		window.history.back();
+		await settle();
+		expect(window.location.pathname).toBe('/list');
+		expect($('.list')).not.toBeNull();
+
+		unblock();
+		window.history.back();
+		await settle();
+		expect(window.location.pathname).toBe('/');
+		expect($('.home')).not.toBeNull();
+	});
+
 	it('creates a browser history on a page whose path starts with //', () => {
 		// The path alone would read as a URL on another host.
 		window.history.replaceState('app state', '', window.location.origin + '//double');
