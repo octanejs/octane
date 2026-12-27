@@ -457,9 +457,11 @@ interface Span {
 	readonly rows: Map<string, unknown>;
 	/**
 	 * For a view with relations, the related records its load's rows pointed at, by `name\nid`,
-	 * with false for a join missing from an explicit refresh. A row pointing elsewhere has changed since.
+	 * with false for a join missing from the reply. A row pointing elsewhere has changed since.
 	 */
 	readonly asked: ReadonlyMap<string, boolean>;
+	/** The write whose reply brought this window, which the server read after the write was sent. */
+	readonly write: WriteOrder | undefined;
 }
 
 interface LocalOrder {
@@ -472,7 +474,7 @@ interface StoredRecord {
 	readonly localOrder: LocalOrder | undefined;
 	readonly value: unknown;
 	/** Owner request start, write dispatch, or feed arrival order. */
-	readonly origin: number | Change | FrameOrderCheck | undefined;
+	readonly origin: number | WriteOrder | FrameOrderCheck | undefined;
 	/** Store sequence of the load or write that produced the value. */
 	readonly seq: number;
 	/** Receipt before validation for feed records, otherwise the store sequence. */
@@ -485,9 +487,12 @@ interface StoredRecord {
  * When this store confirmed a change to a record, or its removal: its sequence then, and the
  * time, which orders other tabs' values.
  */
-interface Change {
+interface Change extends WriteOrder {
 	readonly seq: number;
 	readonly at: number;
+}
+
+interface WriteOrder {
 	/** A write dispatched after a refresh may safely supersede the record it read. */
 	readonly madeSeq?: number;
 	readonly after?: number | undefined;
@@ -822,10 +827,7 @@ interface RefreshOrder {
 	requestedAt?: number;
 }
 
-function predatesRefresh(
-	write: Change | Operation | undefined,
-	order: RefreshOrder | null,
-): boolean {
+function predatesRefresh(write: WriteOrder | undefined, order: RefreshOrder | null): boolean {
 	return (
 		!!order &&
 		((write?.madeSeq ?? 0) < order.start ||
@@ -1249,11 +1251,16 @@ export function createStore(
 		const record = records.get(entity.name)?.get(id);
 		if (record && entry.span!.asked.get(recordKey(entity, id)) === false) {
 			const { origin } = record;
+			const { write } = entry.span!;
+			const at = write ? write.after : entry.requestedAt;
 			if (typeof origin === 'object' && predatesRefresh(origin, confirmedRefresh(entry)))
 				return undefined;
-			if (typeof origin === 'number' && entry.requestedAt !== undefined) {
-				if (origin <= entry.requestedAt) return undefined;
-			} else if (record.seq <= entry.baseSeq || (typeof origin === 'function' && origin(entry))) {
+			if (typeof origin === 'number' && at !== undefined) {
+				if (origin <= at) return undefined;
+			} else if (
+				record.seq <= (write?.madeSeq ?? entry.baseSeq) ||
+				(typeof origin === 'function' && origin(entry))
+			) {
 				return undefined;
 			}
 		}
@@ -1286,6 +1293,11 @@ export function createStore(
 		// A joined request can be older than this tab's load.
 		if (typeof origin === 'number' && operation.after !== undefined)
 			return operation.after < origin;
+		// Another write's reply can bring the row too. The one sent last read it last.
+		if (typeof origin === 'object')
+			return operation.after !== undefined && origin.after !== undefined
+				? operation.after < origin.after
+				: operation.madeSeq < (origin.madeSeq ?? 0);
 		return (
 			!!order &&
 			(operation.madeSeq < order.seq ||
@@ -2135,10 +2147,11 @@ export function createStore(
 			for (const { entity } of selected) conflictSeed(entity.name);
 		}
 		const requestedAt = typeof order === 'number' ? order : undefined;
+		const writeOrder = write && { madeSeq: write.madeSeq, after: write.after };
 		const origin =
 			start === 'edit'
 				? (entry.requestedAt ?? entry.feedAt ?? frame)
-				: (requestedAt ?? feedAt ?? frame);
+				: (requestedAt ?? feedAt ?? frame ?? writeOrder);
 		const seed = order === hasBase || order === fromChunk;
 		const refreshed = order === fromChunk && newerRead(startedSeq);
 		const newer = refreshed
@@ -2309,7 +2322,7 @@ export function createStore(
 									kept = true;
 							}
 							if (row[name] !== undefined || !keys.has(related))
-								keys.set(related, !refreshing || row[name] !== undefined);
+								keys.set(related, row[name] !== undefined);
 						}
 						if (row[name] !== undefined) put(entity, row[name]);
 					}
@@ -2329,6 +2342,7 @@ export function createStore(
 				more: false,
 				rows: new Map(),
 				asked,
+				write: writeOrder,
 			};
 			const loaded = new Set<string>();
 			for (const row of rows) {
@@ -2729,6 +2743,7 @@ export function createStore(
 					more: false,
 					rows: new Map(),
 					asked: entry.span.asked,
+					write: entry.span.write,
 				};
 				index(entry);
 			}
@@ -4005,7 +4020,7 @@ export function createStore(
 
 		let attempt: AbortSignal | undefined;
 		const deliver = () => {
-			operation.madeSeq = sequence;
+			operation.madeSeq = ++sequence;
 			const own = tagsFor(write.invalidates, operation.input);
 			const tags = writeTags(write, own);
 			const refresh: { name: string; input: unknown }[] = [];

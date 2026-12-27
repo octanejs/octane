@@ -908,7 +908,10 @@ function applyChanges(
 		if (
 			retained &&
 			retained.seq > receivedAt &&
-			(retained.origin === undefined || typeof retained.origin === 'number')
+			// A write that confirmed the row is a change. One whose reply brought it is a load.
+			(typeof retained.origin === 'object'
+				? retained.origin !== retained.change
+				: typeof retained.origin !== 'function')
 		)
 			return;
 		const saved = pending?.fallback;
