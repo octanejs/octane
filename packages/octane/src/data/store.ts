@@ -3030,7 +3030,7 @@ export function createStore(
 							trace.readOutcome(store, read.name, abort.signal, undefined, error, accepted);
 						if (current()) {
 							// A failed first selection provides no evidence the edit was unrelated.
-							if (!selected && selectionChanges.has(done)) return recheckLoad();
+							if (!selected && !entry.hasBase && selectionChanges.has(done)) return recheckLoad();
 							entry.error = error === undefined ? new Error('Entity selection failed') : error;
 							// A rejected base cannot be selected again for a fallback or projection.
 							finish(selected ? entry : undefined);
@@ -3084,8 +3084,8 @@ export function createStore(
 						trace.readOutcome(store, read.name, abort.signal, undefined, error, accepted);
 					if (!current()) return;
 					entry.preview = null;
-					// The failed reply cannot establish that a deferred feed edit is unrelated.
-					if (selectionChanges.has(done)) return recheckLoad();
+					// A failed first reply cannot establish that a deferred feed edit is unrelated.
+					if (!entry.hasBase && selectionChanges.has(done)) return recheckLoad();
 					entry.error = error;
 					finish();
 				},

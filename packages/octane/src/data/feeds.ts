@@ -673,12 +673,12 @@ function applyChanges(
 			receivedAt < order.finish
 		);
 	}
-	/** Check this type when a publication or an unknown first selection validates. */
+	/** Check this type when a publication validates, or a load whose value so far names no type. */
 	function recheck(entry: Entry, name: string): void {
 		const work = entry.inflight;
 		if (
 			!work ||
-			(entry.abort && (entry.hasBase || pendingRefresh(entry))) ||
+			(entry.abort && (entry.names.size > 0 || (!entry.hasBase && pendingRefresh(entry)))) ||
 			work === entry.storage ||
 			(!entry.abort && receivedAt < entry.attempt)
 		)
@@ -861,9 +861,9 @@ function applyChanges(
 		for (const entry of inflight) {
 			if (!entry.read.entities) continue;
 			const pending = pendingRefresh(entry);
-			// The first reply has not declared which records it selects. Let it
-			// finish and check the changed type before adopting it.
-			if (entry.abort && !entry.hasBase && !pending && !entry.tags.includes(entity.name)) {
+			// Neither a first load nor an empty list's selector may name a type yet.
+			// Let the reply finish and check the changed type before adopting it.
+			if (entry.abort && !entry.names.size && !pending && !entry.tags.includes(entity.name)) {
 				recheck(entry, entity.name);
 				continue;
 			}

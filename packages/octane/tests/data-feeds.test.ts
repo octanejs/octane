@@ -682,6 +682,81 @@ describe('feeds', () => {
 		},
 	);
 
+	it.each(
+		(['adds', 'removes'] as const).flatMap((change) =>
+			(['prefetch', 'subscriber', 'refresh'] as const).map((reader) => [change, reader] as const),
+		),
+	)(
+		'loads a cached empty list that names no entity again when a feed %s a row during its load (%s)',
+		async (change, reader) => {
+			const row = { id: 'a', title: 'Tides', done: false };
+			const list = read({
+				name: 'maybe-empty',
+				tags: ['list'],
+				fresh: Infinity,
+				output: schema<TodoItem[]>(Array.isArray),
+				entities: (rows) => (rows.length ? Todo.from(rows) : []),
+			});
+			const older = Promise.withResolvers<DataReply>();
+			const [before, after] = change === 'adds' ? [[], [row]] : [[row], []];
+			const transport = vi.fn(async (): Promise<DataReply> => ({
+				ok: true,
+				value: structuredClone(after),
+			}));
+			transport.mockReturnValueOnce(older.promise);
+			const store = createDataStore({ transport });
+			await store.publish(list, undefined, []);
+			store.invalidate(['list']);
+			const handle = store.read(list);
+			const stop = reader === 'subscriber' ? handle.subscribe(() => {}) : () => {};
+			const loaded = reader === 'refresh' ? handle.refresh() : store.prefetch(list, undefined);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalled());
+			receive(store, [
+				change === 'adds' ? { put: Todo, value: row } : { remove: Todo, id: row.id },
+			]);
+			older.resolve({ ok: true, value: before });
+			await loaded;
+			await vi.waitFor(() =>
+				expect(handle.getSnapshot()).toMatchObject({ value: after, stale: false }),
+			);
+			expect(transport).toHaveBeenCalledTimes(2);
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each(['reply', 'selector'])(
+		'reports a failed %s for an empty list that names no entity when a feed adds a row during its refresh',
+		async (failed) => {
+			const list = read({
+				name: 'maybe-empty',
+				output: schema<TodoItem[]>(Array.isArray),
+				entities: (rows) => {
+					if (rows.length) throw new Error('unreadable');
+					return [];
+				},
+			});
+			const reply = Promise.withResolvers<DataReply>();
+			const transport = vi.fn(() => reply.promise);
+			const store = createDataStore({ transport });
+			await store.publish(list, undefined, []);
+			const handle = store.read(list);
+			const refresh = handle.refresh();
+			await vi.waitFor(() => expect(transport).toHaveBeenCalled());
+			receive(store, [{ put: Todo, value: { id: 'a', title: 'Tides', done: false } }]);
+			reply.resolve(
+				failed === 'reply' ? { ok: false, code: 'offline' } : { ok: true, value: [{}] },
+			);
+			await refresh.catch(() => {});
+			expect(handle.getSnapshot()).toMatchObject({
+				value: [],
+				error: failed === 'reply' ? { code: 'offline' } : new Error('unreadable'),
+			});
+			expect(transport).toHaveBeenCalledOnce();
+			await store.dispose();
+		},
+	);
+
 	it('shows a changed record in every read that holds it, with no request', async () => {
 		const { server, store, connections } = setup();
 		const list = await observed(store.read(todos, undefined));
