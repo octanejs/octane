@@ -10,11 +10,15 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 type Identity = { file: string; fullName: string; status?: string };
 
+function identity({ file, fullName }: Identity) {
+	return { file, fullName };
+}
+
 // @parity-case pristine:zag-original-suite
-it('runs the pinned @zag-js/react 1.42.0 suite unchanged', function runsPinnedZagSuite() {
-	const expected = JSON.parse(
+it('runs the pinned @zag-js/react 2.0.0-next.9 suite unchanged', function runsPinnedZagSuite() {
+	const inventory = JSON.parse(
 		readFileSync(resolve(repoRoot, 'packages/zag/audit/pristine-runtime.json'), 'utf8'),
-	).tests as Identity[];
+	) as { tests: Identity[]; skippedTests: Identity[] };
 	const result = runPristineUpstreamSuite({ repoRoot }) as {
 		status: number | null;
 		stdout: string;
@@ -23,16 +27,14 @@ it('runs the pinned @zag-js/react 1.42.0 suite unchanged', function runsPinnedZa
 	};
 	const output = `${result.stdout}\n${result.stderr}`;
 	expect(result.status, output).toBe(0);
-	const passed = result.identities
-		.filter(function keepPassed(test: Identity) {
-			return test.status === 'passed';
-		})
-		.map(function identity(test: Identity) {
-			return { file: test.file, fullName: test.fullName };
-		});
-	expect(passed).toEqual(
-		expected.map(function expectedIdentity(test: Identity) {
-			return { file: test.file, fullName: test.fullName };
-		}),
-	);
+	const identitiesWith = function identitiesWith(status: string) {
+		return result.identities
+			.filter(function matches(test: Identity) {
+				return test.status === status;
+			})
+			.map(identity);
+	};
+	expect(identitiesWith('passed')).toEqual(inventory.tests.map(identity));
+	expect(identitiesWith('skipped')).toEqual(inventory.skippedTests.map(identity));
+	expect(result.identities).toHaveLength(inventory.tests.length + inventory.skippedTests.length);
 }, 120_000);

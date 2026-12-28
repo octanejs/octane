@@ -7,7 +7,7 @@ import * as zag from '@octanejs/zag';
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
 
 describe('@zag-js/react public surface', () => {
-	it('provides the stable exports from @zag-js/react@1.42.0', () => {
+	it('provides the stable exports from @zag-js/react@2.0.0-next.9', () => {
 		expect(Object.keys(zag).sort()).toEqual(
 			['Portal', 'mergeProps', 'normalizeProps', 'useMachine', 'useSyncExternalStore'].sort(),
 		);

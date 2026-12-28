@@ -1,21 +1,22 @@
 {
   "upstream": {
     "package": "@zag-js/react",
-    "version": "1.42.0"
+    "version": "2.0.0-next.9"
   },
-  "surface": "Complete port of the @zag-js/react@1.42.0 public adapter surface: useMachine, normalizeProps, Portal, the @zag-js/core mergeProps re-export, and the framework useSyncExternalStore re-export. The framework-agnostic @zag-js/core, @zag-js/store, @zag-js/types, and @zag-js/utils packages are reused unchanged.",
+  "surface": "Complete port of the @zag-js/react@2.0.0-next.9 public adapter surface: useMachine, normalizeProps, Portal, the @zag-js/core mergeProps re-export, and the framework useSyncExternalStore re-export. The framework-agnostic @zag-js/core, @zag-js/types, and @zag-js/utils packages are reused unchanged.",
   "divergences": [
     "normalizeProps rewrites React-style text-entry onChange to native onInput for input (non-checkbox/radio) and textarea hosts; select and checkbox/radio keep native onChange. Upstream normalizeProps is an identity transform and has no suite coverage for this export.",
+    "Two context.set calls before a render build on each other, as in Zag's Vue, Svelte, Solid and vanilla adapters. @zag-js/react passes the last committed value to the second one.",
     "Portal container refs use Octane's structural `{ current: HTMLElement | null }` ref shape rather than React.RefObject; runtime behavior is unchanged.",
     "Compiled Octane children are portalled as one lazy children block so their component scope is preserved; ordinary value children retain upstream's per-child portal behavior.",
-    "React StrictMode double-invoke suite cases stay pristine-only; Octane does not double-invoke effects, so those identities are not adapted one-for-one."
+    "React's StrictMode mounts twice in development and Octane's mounts once. Zag v2 starts a machine once either way, so its StrictMode suites run on both frameworks."
   ],
   "ssr": "Supported and tested: useMachine exposes its initial state and bindable context during server rendering, effects remain deferred, and Portal renders children in place without browser globals.",
-  "verified": "2026-08-09",
+  "verified": "2026-12-28",
   "parityEvidence": "packages/zag/audit/react-parity.json",
   "docs": ["packages/zag/UPSTREAM.md"],
   "notes": [
-    "Ported from chakra-ui/zag commit df65e4c87c75a1c84eb6eb08a8e30dac0e1bb77f, the source commit for @zag-js/react@1.42.0.",
+    "Ported from chakra-ui/zag commit ec6e8959090a28c06241bd9b8c71bbb0d283eeba, the source commit for @zag-js/react@2.0.0-next.9.",
     "Vendored upstream adapter source and Vitest suite under packages/zag/upstream with pristine and one-for-one adapted lanes; the differential machine-trace case remains supplementary evidence.",
     "Published dependencies and source contain no React or react-dom imports."
   ]

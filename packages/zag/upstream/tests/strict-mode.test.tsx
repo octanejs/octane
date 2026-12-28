@@ -1,3 +1,4 @@
+import { describe, expect, test, vi } from "vitest"
 import { act, render } from "@testing-library/react"
 import { createMachine, type Machine } from "@zag-js/core"
 import { StrictMode, useImperativeHandle, useRef } from "react"
@@ -35,11 +36,9 @@ function renderStrict(machine: Machine<any>) {
 }
 
 describe("React Strict Mode", () => {
-  test("entry-effect cleanups are composed, not overwritten, across the double mount", async () => {
-    // Regression test for chakra-ui/chakra-ui#10793 — under React 19 Strict Mode the
-    // mount → cleanup → mount cycle re-enters the initial state and runs entry effects
-    // twice. The second cleanup must not clobber the first; otherwise resources captured
-    // during the first mount (e.g. body styles, layer-stack entries) leak forever.
+  test("the double mount starts entry effects once, and closing cleans them up", async () => {
+    // chakra-ui/chakra-ui#10793: the mount → cleanup → mount cycle must leave no setup without
+    // its cleanup, or resources like body styles and layer-stack entries leak
     const setupSpy = vi.fn()
     const cleanupSpy = vi.fn()
 
@@ -69,16 +68,14 @@ describe("React Strict Mode", () => {
     const { handle } = renderStrict(machine)
     await flush()
 
-    // Strict Mode invokes the layout effect twice, so the entry effect runs twice.
-    expect(setupSpy).toHaveBeenCalledTimes(2)
+    // the discarded first mount never starts, so effects don't run twice side by side
+    expect(setupSpy).toHaveBeenCalledTimes(1)
     expect(cleanupSpy).not.toHaveBeenCalled()
 
     await act(async () => handle.current!.send({ type: "CLOSE" }))
     await flush()
 
-    // Every setup must have a matching cleanup. Before the fix, only the second cleanup
-    // would fire because Map#set clobbered the first.
-    expect(cleanupSpy).toHaveBeenCalledTimes(2)
+    expect(cleanupSpy).toHaveBeenCalledTimes(1)
   })
 
   test("mutations made by entry effects are fully reverted on close", async () => {
@@ -118,7 +115,7 @@ describe("React Strict Mode", () => {
     await flush()
 
     expect(document.body.hasAttribute(ATTR)).toBe(true)
-    expect(lockCount).toBe(2)
+    expect(lockCount).toBe(1)
 
     await act(async () => handle.current!.send({ type: "CLOSE" }))
     await flush()
@@ -154,7 +151,7 @@ describe("React Strict Mode", () => {
     const { unmount } = renderStrict(machine)
     await flush()
 
-    expect(lockCount).toBe(2)
+    expect(lockCount).toBe(1)
 
     await act(async () => unmount())
     await flush()
@@ -162,7 +159,7 @@ describe("React Strict Mode", () => {
     expect(lockCount).toBe(0)
   })
 
-  test("root-level (machine.effects) cleanups also compose under Strict Mode", async () => {
+  test("root-level (machine.effects) start once and clean up under Strict Mode", async () => {
     const setupSpy = vi.fn()
     const cleanupSpy = vi.fn()
 
@@ -187,12 +184,12 @@ describe("React Strict Mode", () => {
     const { unmount } = renderStrict(machine)
     await flush()
 
-    expect(setupSpy).toHaveBeenCalledTimes(2)
+    expect(setupSpy).toHaveBeenCalledTimes(1)
 
     await act(async () => unmount())
     await flush()
 
-    expect(cleanupSpy).toHaveBeenCalledTimes(2)
+    expect(cleanupSpy).toHaveBeenCalledTimes(1)
   })
 
   test("unmounting before the machine starts leaves no entry-effect mutations behind", async () => {

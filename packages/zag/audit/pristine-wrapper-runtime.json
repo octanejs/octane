@@ -5,9 +5,9 @@
   "files": ["packages/zag/tests/upstream-original.test.ts"],
   "tests": [
     {
-      "id": "runtime:fd0a207ca4849bac",
+      "id": "runtime:1480ca65774dafaa",
       "file": "packages/zag/tests/upstream-original.test.ts",
-      "fullName": "runs the pinned @zag-js/react 1.42.0 suite unchanged"
+      "fullName": "runs the pinned @zag-js/react 2.0.0-next.9 suite unchanged"
     }
   ]
 }

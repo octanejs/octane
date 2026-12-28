@@ -517,10 +517,11 @@ catalogs:
     vitest: ^4.1.10
     yjs: ^13.6.31
     zustand: ^5.0.15
-    "@zag-js/core": 2.0.0-next.4
-    "@zag-js/react": 2.0.0-next.4
-    "@zag-js/types": 2.0.0-next.4
-    "@zag-js/utils": 2.0.0-next.4
+    "@zag-js/core": 2.0.0-next.9
+    "@zag-js/query-input": 2.0.0-next.9
+    "@zag-js/react": 2.0.0-next.9
+    "@zag-js/types": 2.0.0-next.9
+    "@zag-js/utils": 2.0.0-next.9
     alien-signals: 3.2.1
     mitata: 1.0.34
     react-transition-group: 4.4.5

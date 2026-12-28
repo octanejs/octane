@@ -1,4 +1,4 @@
-import { noop } from '@zag-js/utils';
+import { noop } from '@zag-js/utils/functions';
 import { useEffect, useRef } from 'octane';
 
 import { subSlot } from './internal';
@@ -7,16 +7,13 @@ export const useTrack = (deps: any[], effect: VoidFunction, slot?: symbol) => {
 	const values = (deps ?? []).map((dependency) =>
 		typeof dependency === 'function' ? dependency() : dependency,
 	);
-	const previous = useRef<any[] | null>(null, subSlot(slot, 'previous'));
+	// Seeded with the initial values, so changes made inside a hidden <Activity> aren't missed.
+	const previous = useRef<any[]>(values, subSlot(slot, 'previous'));
 
-	// Compare against the last run, not a mounted flag, so effects reconnecting
-	// after a hidden <Activity> still see changes made while hidden.
 	useEffect(
 		() => {
 			const prev = previous.current;
 			previous.current = values;
-			if (prev === null) return;
-
 			const changed =
 				prev.length !== values.length ||
 				values.some((value, index) => !Object.is(value, prev[index]));

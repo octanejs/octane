@@ -1,3 +1,0 @@
-React StrictMode double-invoke is an intentional Octane non-feature. Every case
-in this suite asserts two effect records per mount; they remain pristine-oracle
-evidence in the zag-pristine lane and are not adapted one-for-one.

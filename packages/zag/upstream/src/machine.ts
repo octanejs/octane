@@ -27,10 +27,14 @@ import {
   isWatchEffect,
   MachineStatus,
   matchesState,
+  registerMachine,
   resolveStateValue,
   watchEffect,
 } from "@zag-js/core"
-import { compact, ensure, isEqual, isFunction, isString, noop, toArray, warn } from "@zag-js/utils"
+import { toArray } from "@zag-js/utils/array"
+import { noop } from "@zag-js/utils/functions"
+import { ensure, isFunction, isString, warn } from "@zag-js/utils/guard"
+import { compact, isEqual } from "@zag-js/utils/object"
 import { useMemo, useRef } from "react"
 import { flushSync } from "react-dom"
 import { useBindable } from "./bindable"
@@ -124,7 +128,11 @@ export function useMachine<T extends MachineSchema>(
   const refs: BindableRefs<T> = useRefs(machine.refs?.({ prop, context: ctx }) ?? {})
 
   const transition = useStableFn<Service<T>["send"]>((event) => {
-    if (statusRef.current !== MachineStatus.Started) return
+    if (statusRef.current !== MachineStatus.Started) {
+      // Held until the first start, e.g. the focus from `autoFocus` during commit
+      pendingEventsRef.current?.push(event)
+      return
+    }
 
     previousEventRef.current = eventRef.current
     eventRef.current = event
@@ -337,17 +345,28 @@ export function useMachine<T extends MachineSchema>(
   // improve HMR (to restart effects)
   const hydratedStateRef = useRef<string | undefined>(undefined)
   const statusRef = useRef(MachineStatus.NotStarted)
-  const mountedRef = useRef(false)
+  // `null` once started, so events sent after unmount are dropped
+  const pendingEventsRef = useRef<Parameters<Service<T>["send"]>[0][] | null>([])
 
   const getStatus = useStableFn(() => statusRef.current)
 
+  // The last committed service, and who hears each commit, for the machine registry
+  const serviceRef = useRef<Service<T> | null>(null)
+  const commitListeners = useConst(() => new Set<VoidFunction>())
   useSafeLayoutEffect(() => {
-    mountedRef.current = true
+    serviceRef.current = service
+    commitListeners.forEach((fn) => fn())
+  })
+
+  useSafeLayoutEffect(() => {
+    // per mount, so a strict-mode remount doesn't revive the discarded mount's start
+    let mounted = true
     let startedHere = false
+    let unregister: VoidFunction | undefined
 
     queueMicrotask(() => {
       // Unmounted before starting: its effects would never be cleaned up
-      if (!mountedRef.current) return
+      if (!mounted) return
       startedHere = true
       const started = statusRef.current === MachineStatus.Started
       statusRef.current = MachineStatus.Started
@@ -356,11 +375,25 @@ export function useMachine<T extends MachineSchema>(
       // start the transition
       const initialState = hydratedStateRef.current ?? state.initial!
       state.invoke(initialState, started ? state.get() : INIT_STATE)
+
+      const pendingEvents = pendingEventsRef.current
+      pendingEventsRef.current = null
+      pendingEvents?.forEach((event) => transition(event))
+
+      unregister = registerMachine({
+        machine,
+        getService: () => serviceRef.current!,
+        subscribe(fn) {
+          commitListeners.add(fn)
+          return () => commitListeners.delete(fn)
+        },
+      })
     })
 
     const fns = effects.current
     return () => {
-      mountedRef.current = false
+      mounted = false
+      unregister?.()
       const currentState = getCurrentState()
       debug("unmounting...")
       hydratedStateRef.current = currentState
@@ -387,7 +420,7 @@ export function useMachine<T extends MachineSchema>(
 
   notify = useEffectSync(reconcileEffects)
 
-  return {
+  const service = {
     state: getState(),
     send,
     context: ctx,
@@ -398,6 +431,8 @@ export function useMachine<T extends MachineSchema>(
     event: getEvent(),
     getStatus,
   } as Service<T>
+
+  return service
 }
 
 function useLiveRef<T>(value: T) {

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 
 const DISPOSITIONS_PATH = 'packages/zag/audit/runtime-case-dispositions.json';
-const ALLOWED_DISPOSITIONS = new Set(['pristine-only']);
+const ALLOWED_DISPOSITIONS = new Set(['upstream-skipped']);
 
 /**
  * Normalize a pristine or adapted inventory path to the upstream suite basename
@@ -19,6 +19,7 @@ export function normalizedIdentityKey(test) {
 	return `${normalizedSuiteKey(test.file)}\0${test.fullName}`;
 }
 
+/** The cases upstream itself skips. No case that runs on React may be set aside. */
 export function loadZagRuntimeCaseDispositions(root) {
 	const path = resolve(root, DISPOSITIONS_PATH);
 	const ledger = JSON.parse(readFileSync(path, 'utf8'));
@@ -33,92 +34,80 @@ export function loadZagRuntimeCaseDispositions(root) {
 		seen.add(entry.id);
 		if (!ALLOWED_DISPOSITIONS.has(entry.disposition))
 			throw new Error(`${DISPOSITIONS_PATH}: unsupported disposition ${entry.disposition}`);
-		if (typeof entry.fullName !== 'string' || entry.fullName.length === 0)
-			throw new Error(`${DISPOSITIONS_PATH}: ${entry.id} requires fullName`);
-		if (typeof entry.file !== 'string' || !entry.file.includes('strict-mode.test.tsx'))
-			throw new Error(`${DISPOSITIONS_PATH}: ${entry.id} must record the StrictMode suite file`);
-		if (typeof entry.rationale !== 'string' || entry.rationale.length === 0)
-			throw new Error(`${DISPOSITIONS_PATH}: ${entry.id} requires rationale`);
+		for (const field of ['file', 'fullName', 'rationale']) {
+			if (typeof entry[field] !== 'string' || entry[field].length === 0)
+				throw new Error(`${DISPOSITIONS_PATH}: ${entry.id} requires ${field}`);
+		}
 	}
 	return ledger;
 }
 
+function byIdentityKey(tests, label) {
+	const byKey = new Map();
+	for (const test of tests) {
+		const key = normalizedIdentityKey(test);
+		if (byKey.has(key))
+			throw new Error(`duplicate ${label} identity key: ${key.replace('\0', ' :: ')}`);
+		byKey.set(key, test);
+	}
+	return byKey;
+}
+
+function assertOneForOne(pristineTests, adaptedTests, label) {
+	const pristineByKey = byIdentityKey(pristineTests, `pristine ${label}`);
+	const adaptedByKey = byIdentityKey(adaptedTests, `adapted ${label}`);
+	const describeMissing = function describeMissing(from, to) {
+		return [...from]
+			.filter(function isMissing([key]) {
+				return !to.has(key);
+			})
+			.map(function describe([, test]) {
+				return `${test.file} :: ${test.fullName}`;
+			});
+	};
+	const missingAdapted = describeMissing(pristineByKey, adaptedByKey);
+	if (missingAdapted.length > 0) {
+		throw new Error(
+			`adapted ${label} inventory missing one-for-one counterparts:\n${missingAdapted.join('\n')}`,
+		);
+	}
+	const adaptedOrphans = describeMissing(adaptedByKey, pristineByKey);
+	if (adaptedOrphans.length > 0) {
+		throw new Error(
+			`adapted ${label} inventory has identities without pristine counterparts:\n${adaptedOrphans.join('\n')}`,
+		);
+	}
+}
+
 /**
- * Prove every non-dispositioned pristine identity has exactly one adapted
- * counterpart (by suite basename + fullName), and that dispositioned
- * StrictMode identities account for the residual gap.
+ * Prove every pristine identity has exactly one adapted counterpart (by suite
+ * basename + fullName), that both lanes skip the same cases, and that each skip
+ * is recorded with its reason.
  */
 export function assertPristineAdaptedCrosswalk({ pristine, adapted, dispositions }) {
-	if (!pristine?.tests || !adapted?.tests)
+	if (!pristine?.tests || !adapted?.tests || !pristine.skippedTests || !adapted.skippedTests)
 		throw new Error('zag runtime crosswalk requires pristine and adapted inventories');
 	if (!dispositions?.cases) throw new Error('zag runtime crosswalk requires case dispositions');
 
-	const pristineById = new Map(
-		pristine.tests.map(function entry(test) {
-			return [test.id, test];
-		}),
-	);
-	const adaptedByKey = new Map();
-	for (const test of adapted.tests) {
-		const key = normalizedIdentityKey(test);
-		if (adaptedByKey.has(key))
-			throw new Error(`duplicate adapted identity key: ${key.replace('\0', ' :: ')}`);
-		adaptedByKey.set(key, test);
-	}
+	assertOneForOne(pristine.tests, adapted.tests, 'runtime');
+	assertOneForOne(pristine.skippedTests, adapted.skippedTests, 'skip');
 
-	const disposedIds = new Set();
-	for (const entry of dispositions.cases) {
-		const pristineCase = pristineById.get(entry.id);
-		if (!pristineCase)
-			throw new Error(`disposition ${entry.id} is missing from pristine inventory`);
-		if (pristineCase.fullName !== entry.fullName)
-			throw new Error(`disposition ${entry.id} fullName drifted from pristine inventory`);
-		if (pristineCase.file !== entry.file)
-			throw new Error(`disposition ${entry.id} file drifted from pristine inventory`);
-		const adaptedHit = adaptedByKey.get(normalizedIdentityKey(pristineCase));
-		if (adaptedHit)
-			throw new Error(
-				`disposition ${entry.id} must stay pristine-only, but adapted inventory includes it`,
-			);
-		disposedIds.add(entry.id);
-	}
-
-	const missingAdapted = [];
-	const portableKeys = new Set();
-	for (const test of pristine.tests) {
-		if (disposedIds.has(test.id)) continue;
-		const key = normalizedIdentityKey(test);
-		portableKeys.add(key);
-		if (!adaptedByKey.has(key)) missingAdapted.push(`${test.file} :: ${test.fullName}`);
-	}
-	if (missingAdapted.length > 0) {
-		throw new Error(
-			`adapted inventory missing one-for-one counterparts:\n${missingAdapted.join('\n')}`,
+	const identitiesOf = function identitiesOf(entries) {
+		return JSON.stringify(
+			entries
+				.map(function identity({ id, file, fullName }) {
+					return `${id} ${file} :: ${fullName}`;
+				})
+				.sort(),
 		);
-	}
-
-	const adaptedOrphans = [];
-	for (const test of adapted.tests) {
-		const key = normalizedIdentityKey(test);
-		if (!portableKeys.has(key)) adaptedOrphans.push(`${test.file} :: ${test.fullName}`);
-	}
-	if (adaptedOrphans.length > 0) {
-		throw new Error(
-			`adapted inventory has identities without pristine counterparts:\n${adaptedOrphans.join('\n')}`,
-		);
-	}
-
-	const expectedAdapted = pristine.tests.length - dispositions.cases.length;
-	if (adapted.tests.length !== expectedAdapted) {
-		throw new Error(
-			`adapted inventory size ${adapted.tests.length} does not match pristine ${pristine.tests.length} minus ${dispositions.cases.length} dispositioned cases`,
-		);
-	}
+	};
+	if (identitiesOf(dispositions.cases) !== identitiesOf(pristine.skippedTests))
+		throw new Error('case dispositions differ from the skipped pristine identities');
 
 	return {
 		pristine: pristine.tests.length,
 		adapted: adapted.tests.length,
-		dispositioned: dispositions.cases.length,
+		upstreamSkipped: pristine.skippedTests.length,
 	};
 }
 

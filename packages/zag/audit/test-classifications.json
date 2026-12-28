@@ -14,12 +14,12 @@
     {
       "path": "packages/zag/tests/differential/machine.test.ts",
       "disposition": "react-octane-differential",
-      "reason": "Repo-authored differential oracle comparing Octane and @zag-js/react@1.42.0 traces; supplementary to the full adapted suite."
+      "reason": "Repo-authored differential oracle comparing Octane and @zag-js/react@2.0.0-next.9 traces; supplementary to the full adapted suite."
     },
     {
       "path": "packages/zag/tests/differential/portal.test.ts",
       "disposition": "react-octane-differential",
-      "reason": "Repo-authored differential oracle comparing Octane and @zag-js/react@1.42.0 Portal mount/disabled behavior."
+      "reason": "Repo-authored differential oracle comparing Octane and @zag-js/react@2.0.0-next.9 Portal mount/disabled behavior."
     },
     {
       "path": "packages/zag/tests/ssr/server.test.ts",
@@ -27,19 +27,74 @@
       "reason": "SSR/server rendering contract for the Octane binding; not React-parity ownership."
     },
     {
+      "path": "packages/zag/tests/upstream/activity.test.tsx",
+      "disposition": "adapted-upstream-suite",
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/activity.test.tsx."
+    },
+    {
+      "path": "packages/zag/tests/upstream/bindable.test.ts",
+      "disposition": "adapted-upstream-suite",
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/bindable.test.ts."
+    },
+    {
       "path": "packages/zag/tests/upstream/machine.test.ts",
       "disposition": "adapted-upstream-suite",
-      "oracle": "One-for-one adapted cases from pinned @zag-js/react 1.42.0 tests/machine.test.ts."
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/machine.test.ts."
     },
     {
       "path": "packages/zag/tests/upstream/nested-states.test.ts",
       "disposition": "adapted-upstream-suite",
-      "oracle": "One-for-one adapted cases from pinned @zag-js/react 1.42.0 tests/nested-states.test.ts."
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/nested-states.test.ts."
+    },
+    {
+      "path": "packages/zag/tests/upstream/pre-start-events.test.tsx",
+      "disposition": "adapted-upstream-suite",
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/pre-start-events.test.tsx."
+    },
+    {
+      "path": "packages/zag/tests/upstream/query-input.test.tsx",
+      "disposition": "adapted-upstream-suite",
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/query-input.test.tsx."
+    },
+    {
+      "path": "packages/zag/tests/upstream/registry.test.tsx",
+      "disposition": "adapted-upstream-suite",
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/registry.test.tsx."
+    },
+    {
+      "path": "packages/zag/tests/upstream/replaces.test.tsx",
+      "disposition": "adapted-upstream-suite",
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/replaces.test.tsx."
+    },
+    {
+      "path": "packages/zag/tests/upstream/stable-apis.test.ts",
+      "disposition": "adapted-upstream-suite",
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/stable-apis.test.ts."
+    },
+    {
+      "path": "packages/zag/tests/upstream/strict-mode.test.tsx",
+      "disposition": "adapted-upstream-suite",
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/strict-mode.test.tsx."
+    },
+    {
+      "path": "packages/zag/tests/upstream/unmount-before-start.test.tsx",
+      "disposition": "adapted-upstream-suite",
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/unmount-before-start.test.tsx."
+    },
+    {
+      "path": "packages/zag/tests/upstream/watch-effect-strict.test.tsx",
+      "disposition": "adapted-upstream-suite",
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/watch-effect-strict.test.tsx."
+    },
+    {
+      "path": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "disposition": "adapted-upstream-suite",
+      "oracle": "One-for-one adapted cases from pinned @zag-js/react 2.0.0-next.9 tests/watch-effect.test.tsx."
     },
     {
       "path": "packages/zag/tests/upstream-original.test.ts",
       "disposition": "unmodified-upstream-suite-wrapper",
-      "oracle": "Runs the byte-exact pinned @zag-js/react 1.42.0 Vitest suite against React after vendored-byte verification."
+      "oracle": "Runs the byte-exact pinned @zag-js/react 2.0.0-next.9 Vitest suite against React after vendored-byte verification."
     }
   ]
 }

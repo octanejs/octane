@@ -79,14 +79,14 @@ async function octanePortalTrace(options: {
 
 describe('Portal differential parity', () => {
 	// @parity-case differential:portal-container
-	it('matches @zag-js/react@1.42.0 when portalling into a container', async () => {
+	it('matches @zag-js/react@2.0.0-next.9 when portalling into a container', async () => {
 		expect(await octanePortalTrace({ useContainer: true })).toEqual(
 			await reactPortalTrace({ useContainer: true }),
 		);
 	});
 
 	// @parity-case differential:portal-disabled
-	it('matches @zag-js/react@1.42.0 when Portal is disabled', async () => {
+	it('matches @zag-js/react@2.0.0-next.9 when Portal is disabled', async () => {
 		expect(await octanePortalTrace({ disabled: true, useContainer: true })).toEqual(
 			await reactPortalTrace({ disabled: true, useContainer: true }),
 		);

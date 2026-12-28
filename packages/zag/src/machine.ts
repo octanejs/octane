@@ -25,10 +25,14 @@ import {
 	isWatchEffect,
 	MachineStatus,
 	matchesState,
+	registerMachine,
 	resolveStateValue,
 	watchEffect,
 } from '@zag-js/core';
-import { compact, ensure, isEqual, isFunction, isString, noop, toArray, warn } from '@zag-js/utils';
+import { toArray } from '@zag-js/utils/array';
+import { noop } from '@zag-js/utils/functions';
+import { ensure, isFunction, isString, warn } from '@zag-js/utils/guard';
+import { compact, isEqual } from '@zag-js/utils/object';
 import { flushSync, useMemo, useRef } from 'octane';
 
 import { useBindable } from './bindable';
@@ -151,7 +155,11 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 
 	const transition = useStableFn<Service<T>['send']>(
 		(event) => {
-			if (statusRef.current !== MachineStatus.Started) return;
+			if (statusRef.current !== MachineStatus.Started) {
+				// Held until the first start, e.g. the focus from `autoFocus` during commit.
+				pendingEventsRef.current?.push(event);
+				return;
+			}
 
 			previousEventRef.current = eventRef.current;
 			eventRef.current = event;
@@ -363,12 +371,33 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 
 	const hydratedStateRef = useRef<string | undefined>(undefined, subSlot(slot, 'hydrated-state'));
 	const statusRef = useRef(MachineStatus.NotStarted, subSlot(slot, 'status'));
+	// `null` once started, so events sent after unmount are dropped.
+	const pendingEventsRef = useRef<Parameters<Service<T>['send']>[0][] | null>(
+		[],
+		subSlot(slot, 'pending-events'),
+	);
 	const getStatus = useStableFn(() => statusRef.current, subSlot(slot, 'get-status'));
+
+	// The last committed service, and who hears each commit, for the machine registry.
+	const serviceRef = useRef<Service<T> | null>(null, subSlot(slot, 'service'));
+	const commitListeners = useConst(
+		() => new Set<VoidFunction>(),
+		subSlot(slot, 'commit-listeners'),
+	);
+	useSafeLayoutEffect(
+		() => {
+			serviceRef.current = service;
+			commitListeners.forEach((fn) => fn());
+		},
+		undefined,
+		subSlot(slot, 'commit'),
+	);
 
 	useSafeLayoutEffect(
 		() => {
 			let cancelled = false;
 			let didStart = false;
+			let unregister: VoidFunction | undefined;
 			queueMicrotask(() => {
 				if (cancelled) return;
 				const started = statusRef.current === MachineStatus.Started;
@@ -377,11 +406,25 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 				debug(started ? 'rehydrating...' : 'initializing...');
 				const initialState = hydratedStateRef.current ?? state.initial!;
 				state.invoke(initialState, started ? state.get() : INIT_STATE);
+
+				const pendingEvents = pendingEventsRef.current;
+				pendingEventsRef.current = null;
+				pendingEvents?.forEach((event) => transition(event));
+
+				unregister = registerMachine({
+					machine,
+					getService: () => serviceRef.current!,
+					subscribe(fn) {
+						commitListeners.add(fn);
+						return () => commitListeners.delete(fn);
+					},
+				});
 			});
 
 			const records = effects.current;
 			return () => {
 				cancelled = true;
+				unregister?.();
 				const currentState = getCurrentState();
 				debug('unmounting...');
 				hydratedStateRef.current = currentState;
@@ -407,7 +450,7 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 
 	notify = useEffectSync(reconcileEffects, subSlot(slot, 'reconcile-effects'));
 
-	return {
+	const service = {
 		state: getState(),
 		send,
 		context: ctx,
@@ -418,6 +461,8 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 		event: getEvent(),
 		getStatus,
 	} as Service<T>;
+
+	return service;
 }
 
 function useLiveRef<T>(value: T, slot: symbol) {

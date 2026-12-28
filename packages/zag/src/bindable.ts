@@ -1,5 +1,5 @@
 import type { Bindable, BindableParams } from '@zag-js/core';
-import { isFunction } from '@zag-js/utils';
+import { isFunction } from '@zag-js/utils/guard';
 import { flushSync, useEffect, useRef, useState } from 'octane';
 
 import { subSlot } from './internal';

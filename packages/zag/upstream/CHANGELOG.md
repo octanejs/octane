@@ -1,5 +1,66 @@
 # @zag-js/react
 
+## 2.0.0-next.9
+
+### Patch Changes
+
+- Updated dependencies [[`0552537`](https://github.com/chakra-ui/zag/commit/0552537809cb2fcba8a880e02bb1c154df01c709),
+  [`570be98`](https://github.com/chakra-ui/zag/commit/570be98ad8687dfbe2afb61e9e5885087b5db4cd)]:
+  - @zag-js/utils@2.0.0-next.9
+  - @zag-js/core@2.0.0-next.9
+  - @zag-js/types@2.0.0-next.9
+
+## 2.0.0-next.8
+
+### Patch Changes
+
+- Updated dependencies [[`9a7177c`](https://github.com/chakra-ui/zag/commit/9a7177cc8d647525ce75573e20be8eb65c9ac715),
+  [`32608c0`](https://github.com/chakra-ui/zag/commit/32608c023d368a44e910027a0f8f2c29b495d07e),
+  [`9b38f34`](https://github.com/chakra-ui/zag/commit/9b38f341dbb0eebed3e140f1f6c2432a132dcb19)]:
+  - @zag-js/types@2.0.0-next.8
+  - @zag-js/utils@2.0.0-next.8
+  - @zag-js/core@2.0.0-next.8
+
+## 2.0.0-next.7
+
+### Patch Changes
+
+- Updated dependencies [[`abb83bf`](https://github.com/chakra-ui/zag/commit/abb83bfdc29472c9595b392d4700cb26301a7752)]:
+  - @zag-js/utils@2.0.0-next.7
+  - @zag-js/core@2.0.0-next.7
+  - @zag-js/types@2.0.0-next.7
+
+## 2.0.0-next.6
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @zag-js/core@2.0.0-next.6
+  - @zag-js/types@2.0.0-next.6
+  - @zag-js/utils@2.0.0-next.6
+
+## 2.0.0-next.5
+
+### Patch Changes
+
+- [#3648](https://github.com/chakra-ui/zag/pull/3648)
+  [`3193852`](https://github.com/chakra-ui/zag/commit/3193852eb312d15617838f053e37783a5bf194f6) Thanks
+  [@github-actions](https://github.com/apps/github-actions)! - - Register each machine while it runs, so
+  `subscribeMachines` from `@zag-js/core` hears it and its changes.
+
+  - Fix machines not picking up prop changes made inside a hidden `<Activity>` before its first reveal.
+
+  - Fix Strict Mode starting a machine's effects twice in development, leaving duplicate listeners running.
+
+  - Fix events sent before the machine starts being dropped. They now run once it starts.
+
+- Updated dependencies [[`d2eea73`](https://github.com/chakra-ui/zag/commit/d2eea73a92378e76e6202d1464610dc47e3419e5),
+  [`3193852`](https://github.com/chakra-ui/zag/commit/3193852eb312d15617838f053e37783a5bf194f6),
+  [`3193852`](https://github.com/chakra-ui/zag/commit/3193852eb312d15617838f053e37783a5bf194f6)]:
+  - @zag-js/core@2.0.0-next.5
+  - @zag-js/types@2.0.0-next.5
+  - @zag-js/utils@2.0.0-next.5
+
 ## 2.0.0-next.4
 
 ### Patch Changes
@@ -17,6 +78,33 @@
   - @zag-js/utils@2.0.0-next.4
 
 ## 2.0.0-next.3
+
+## 1.49.1
+
+### Patch Changes
+
+- [`2cae647`](https://github.com/chakra-ui/zag/commit/2cae647d35184ed60d1ed5aeab6245ddc42492e5) Thanks
+  [@segunadebayo](https://github.com/segunadebayo)! - - Fix events sent before the machine starts being dropped. They
+  now run once it starts, so an input focused on mount (React `autoFocus`, a Svelte action or attachment, a vanilla
+  first render) enters its focused state and handles typing.
+- Updated dependencies []:
+  - @zag-js/core@1.49.1
+  - @zag-js/store@1.49.1
+  - @zag-js/types@1.49.1
+  - @zag-js/utils@1.49.1
+
+## 1.49.0
+
+### Patch Changes
+
+- [`95cd511`](https://github.com/chakra-ui/zag/commit/95cd5111ea861e5c23927928b25f4b66100d898d) Thanks
+  [@segunadebayo](https://github.com/segunadebayo)! - - Fix machines not picking up prop changes made while mounted
+  inside a hidden `<Activity>` before its first reveal.
+- Updated dependencies [[`e9254a1`](https://github.com/chakra-ui/zag/commit/e9254a1b7d0f86b95b33c25c1488abd5f36b477c)]:
+  - @zag-js/types@1.49.0
+  - @zag-js/core@1.49.0
+  - @zag-js/store@1.49.0
+  - @zag-js/utils@1.49.0
 
 ## 1.48.0
 

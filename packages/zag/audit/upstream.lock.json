@@ -1,178 +1,201 @@
 {
-	"schemaVersion": 1,
-	"identity": {
-		"packageName": "@zag-js/react",
-		"version": "2.0.0-next.4",
-		"repository": {
-			"owner": "chakra-ui",
-			"repo": "zag",
-			"subdirectory": "packages/frameworks/react"
-		},
-		"commit": "824e7cd992c13d92bd2783a5cea7ec510b685575",
-		"integrity": "sha512-PbQf3GkTwVLDQ+8I4N9sj5onxkfOYPgyXjWt60s8mKJZJDGv8pEhsYCxmV1E9kpxm6V23kgJCWIDfT7P0Pg7iA=="
-	},
-	"license": {
-		"spdx": "MIT",
-		"declaration": "manifest",
-		"evidence": [
-			{
-				"path": "LICENSE",
-				"sha256": "2e9d3d03c7f5bd727f8e53dda3795edc0873e6479d0cb32225b9390c1db72433"
-			}
-		],
-		"notices": []
-	},
-	"scopes": [],
-	"adaptedMappings": [
-		{
-			"fromRoot": "tests",
-			"toRoot": "tests/upstream"
-		}
-	],
-	"adaptedRewrites": [
-		{
-			"find": "\"@testing-library/react\"",
-			"replace": "\"@octanejs/testing-library\""
-		},
-		{
-			"find": "from \"../src\"",
-			"replace": "from \"@octanejs/zag\""
-		},
-		{
-			"find": "from \"react-dom\"",
-			"replace": "from \"octane\""
-		},
-		{
-			"find": "from \"react\"",
-			"replace": "from \"octane\""
-		}
-	],
-	"files": [
-		{
-			"path": "CHANGELOG.md",
-			"gitBlob": "0e2243f2228914152f4fc3bb63d644b3244cd883",
-			"size": 69329
-		},
-		{
-			"path": "package.json",
-			"gitBlob": "c3cceac753e7cd75f5ac68ee20e3dad57cbda9bb",
-			"size": 1478
-		},
-		{
-			"path": "src/bindable.ts",
-			"gitBlob": "4ac78c848b9b75dd9ede33275da2f74ef260756b",
-			"size": 2039
-		},
-		{
-			"path": "src/index.ts",
-			"gitBlob": "9363a0737d0da5655c890a1ab71920d31206aa82",
-			"size": 172
-		},
-		{
-			"path": "src/machine.ts",
-			"gitBlob": "f18ad8c34ba0f5bf07064147946e1e2c8cb6a9ab",
-			"size": 11283
-		},
-		{
-			"path": "src/normalize-props.ts",
-			"gitBlob": "3e9078e635e25aeb079d65fc8b81856d34e0374f",
-			"size": 449
-		},
-		{
-			"path": "src/portal.tsx",
-			"gitBlob": "279d7916de490c1d3b8cf69b86a843e57593b6f5",
-			"size": 837
-		},
-		{
-			"path": "src/refs.ts",
-			"gitBlob": "2ca89425831e0d789daeafd54c69c812baabae50",
-			"size": 351
-		},
-		{
-			"path": "src/stable.ts",
-			"gitBlob": "5a32d23c060a381852db318e5b4144f6379aec9d",
-			"size": 593
-		},
-		{
-			"path": "src/track.ts",
-			"gitBlob": "c532d785db98e376d1c72f52adcd6aa2f3a84dd9",
-			"size": 926
-		},
-		{
-			"path": "src/use-layout-effect.ts",
-			"gitBlob": "f148c9b161149c0a600fa24a5bda33a3edccbef2",
-			"size": 174
-		},
-		{
-			"path": "tests/activity.test.tsx",
-			"gitBlob": "2f26ebe30081659936ba41a12734ca38f4b16ed4",
-			"size": 2257
-		},
-		{
-			"path": "tests/bindable.test.ts",
-			"gitBlob": "7629b10298b5eaf9d49f5ffbd1e5f8d6a12b375f",
-			"size": 1094
-		},
-		{
-			"path": "tests/machine.test.ts",
-			"gitBlob": "1dfb22b9f98a1b8f0635f83e47ccb216a464816b",
-			"size": 27936
-		},
-		{
-			"path": "tests/nested-states.test.ts",
-			"gitBlob": "70f236116bb55d86a5ffc422e39ca7b0ee4836c6",
-			"size": 9593
-		},
-		{
-			"path": "tests/render.ts",
-			"gitBlob": "e771b5bad07562bba498d374dfe110920bc7eeee",
-			"size": 2133
-		},
-		{
-			"path": "tests/replaces.test.tsx",
-			"gitBlob": "7d20f2343557aa945d5b252f734e09aa97c97c12",
-			"size": 3106
-		},
-		{
-			"path": "tests/stable-apis.test.ts",
-			"gitBlob": "79effa2f99e3d6e19fb2020c095a7aa89a3c5d34",
-			"size": 4013
-		},
-		{
-			"path": "tests/strict-mode.test.tsx",
-			"gitBlob": "4f386699f6ded6d99c9e368c28956280e23ed731",
-			"size": 6746
-		},
-		{
-			"path": "tests/unmount-before-start.test.tsx",
-			"gitBlob": "72a5c32c681c69b6cdf3b05d866e490a41d9b4d2",
-			"size": 1432
-		},
-		{
-			"path": "tests/watch-effect-strict.test.tsx",
-			"gitBlob": "f4d1a01eec1cd390188a2b41d061ebe1a677ee64",
-			"size": 7290
-		},
-		{
-			"path": "tests/watch-effect.test.tsx",
-			"gitBlob": "caf47709669aa441a8065809dc53eb6cdb6b3945",
-			"size": 35196
-		},
-		{
-			"path": "tsconfig.json",
-			"gitBlob": "a5c290990281225fc8e64c8e710df41a6cc58580",
-			"size": 183
-		},
-		{
-			"path": "vite.config.ts",
-			"gitBlob": "fa91577310b61fdb43b42f8ec968c8b9bd57bc2a",
-			"size": 269
-		},
-		{
-			"path": "vitest.setup.ts",
-			"gitBlob": "b9e76229961eddfc8ed9129ac11faeb5732aba1c",
-			"size": 42
-		}
-	],
-	"fingerprint": "ab09571f2466c36d2c7d989b72c8b5b5741643c772c5b4b82fe38c9ccb9ca2f2"
+  "schemaVersion": 1,
+  "identity": {
+    "packageName": "@zag-js/react",
+    "version": "2.0.0-next.9",
+    "repository": {
+      "owner": "chakra-ui",
+      "repo": "zag",
+      "subdirectory": "packages/frameworks/react"
+    },
+    "commit": "ec6e8959090a28c06241bd9b8c71bbb0d283eeba",
+    "integrity": "sha512-8tFgiYyj5DJX/bmJqWf9jVYrYpIojvLk5NIbLMAK8TtUjEtpdb8z6odkARZ8rwFsf5oDUo82TaVvWIO3jzBUuQ=="
+  },
+  "license": {
+    "spdx": "MIT",
+    "declaration": "manifest",
+    "evidence": [
+      {
+        "path": "LICENSE",
+        "sha256": "2e9d3d03c7f5bd727f8e53dda3795edc0873e6479d0cb32225b9390c1db72433"
+      }
+    ],
+    "notices": []
+  },
+  "scopes": [],
+  "adaptedMappings": [
+    {
+      "fromRoot": "tests",
+      "toRoot": "tests/upstream"
+    }
+  ],
+  "adaptedRewrites": [
+    {
+      "find": "\"@testing-library/react\"",
+      "replace": "\"@octanejs/testing-library\""
+    },
+    {
+      "find": "from \"../src\"",
+      "replace": "from \"@octanejs/zag\""
+    },
+    {
+      "find": "from \"react-dom\"",
+      "replace": "from \"octane\""
+    },
+    {
+      "find": "from \"react\"",
+      "replace": "from \"octane\""
+    },
+    {
+      "find": "from \"../../../machines/query-input/src\"",
+      "replace": "from \"@zag-js/query-input\""
+    },
+    {
+      "find": "fireEvent.change(",
+      "replace": "fireEvent.input("
+    }
+  ],
+  "files": [
+    {
+      "path": "CHANGELOG.md",
+      "gitBlob": "78de4dc561591ba44d502a99bd3794365263e92e",
+      "size": 72682
+    },
+    {
+      "path": "package.json",
+      "gitBlob": "c8465bc378fee118951a1f59b5ebdcba5787bbc0",
+      "size": 1478
+    },
+    {
+      "path": "src/bindable.ts",
+      "gitBlob": "f2faa45d1aeb17da4644e32d7bfad8167cf56069",
+      "size": 2086
+    },
+    {
+      "path": "src/index.ts",
+      "gitBlob": "9363a0737d0da5655c890a1ab71920d31206aa82",
+      "size": 172
+    },
+    {
+      "path": "src/machine.ts",
+      "gitBlob": "f74d9e73f4d76e37ddee627359a713da4f052bea",
+      "size": 12525
+    },
+    {
+      "path": "src/normalize-props.ts",
+      "gitBlob": "3e9078e635e25aeb079d65fc8b81856d34e0374f",
+      "size": 449
+    },
+    {
+      "path": "src/portal.tsx",
+      "gitBlob": "279d7916de490c1d3b8cf69b86a843e57593b6f5",
+      "size": 837
+    },
+    {
+      "path": "src/refs.ts",
+      "gitBlob": "2ca89425831e0d789daeafd54c69c812baabae50",
+      "size": 351
+    },
+    {
+      "path": "src/stable.ts",
+      "gitBlob": "5a32d23c060a381852db318e5b4144f6379aec9d",
+      "size": 593
+    },
+    {
+      "path": "src/track.ts",
+      "gitBlob": "f0fa1dfc9a50beae65bf3ed23df26a565b783387",
+      "size": 850
+    },
+    {
+      "path": "src/use-layout-effect.ts",
+      "gitBlob": "f148c9b161149c0a600fa24a5bda33a3edccbef2",
+      "size": 174
+    },
+    {
+      "path": "tests/activity.test.tsx",
+      "gitBlob": "9d89d309e340e620f0541e05624603d3b3f46f77",
+      "size": 2309
+    },
+    {
+      "path": "tests/bindable.test.ts",
+      "gitBlob": "f13ebd26ed3080f896c6d6e7703190ae23ea3b2d",
+      "size": 1142
+    },
+    {
+      "path": "tests/machine.test.ts",
+      "gitBlob": "21b6f1201135c1eb2d72daf2b23c5beaabbcb513",
+      "size": 27988
+    },
+    {
+      "path": "tests/nested-states.test.ts",
+      "gitBlob": "7720be7f047dcf4c6f6b78b054c5364bac16fc31",
+      "size": 9645
+    },
+    {
+      "path": "tests/pre-start-events.test.tsx",
+      "gitBlob": "af3f619c7427bfc739b6aa0c4b739bf4a3ad4f8f",
+      "size": 2498
+    },
+    {
+      "path": "tests/query-input.test.tsx",
+      "gitBlob": "c1ad3d7c666a1f09a03a6e7bd6d83334aeb07712",
+      "size": 5241
+    },
+    {
+      "path": "tests/registry.test.tsx",
+      "gitBlob": "0cbbf7396bcdd48d3329fc9ae2d7fd5553bcfc2d",
+      "size": 4821
+    },
+    {
+      "path": "tests/render.ts",
+      "gitBlob": "e771b5bad07562bba498d374dfe110920bc7eeee",
+      "size": 2133
+    },
+    {
+      "path": "tests/replaces.test.tsx",
+      "gitBlob": "b5209e0e8feb3c60e280cf9b7c8af60a319221c3",
+      "size": 3158
+    },
+    {
+      "path": "tests/stable-apis.test.ts",
+      "gitBlob": "b279f8928078264f78aa48b9f7cb042dc79df936",
+      "size": 4065
+    },
+    {
+      "path": "tests/strict-mode.test.tsx",
+      "gitBlob": "4954fe86fb8a181a00aeeb1503dc4c77a8c97597",
+      "size": 6478
+    },
+    {
+      "path": "tests/unmount-before-start.test.tsx",
+      "gitBlob": "51d6da16c5a8a46c0ec90cdf0483791be87420b3",
+      "size": 1484
+    },
+    {
+      "path": "tests/watch-effect-strict.test.tsx",
+      "gitBlob": "3dcf9df146a59fec6a6f73368fe50266052f02a8",
+      "size": 7203
+    },
+    {
+      "path": "tests/watch-effect.test.tsx",
+      "gitBlob": "84df59e8aec525561e0aa73e8295f900b2bbdabf",
+      "size": 35260
+    },
+    {
+      "path": "tsconfig.json",
+      "gitBlob": "a5c290990281225fc8e64c8e710df41a6cc58580",
+      "size": 183
+    },
+    {
+      "path": "vite.config.ts",
+      "gitBlob": "fa91577310b61fdb43b42f8ec968c8b9bd57bc2a",
+      "size": 269
+    },
+    {
+      "path": "vitest.setup.ts",
+      "gitBlob": "b9e76229961eddfc8ed9129ac11faeb5732aba1c",
+      "size": 42
+    }
+  ],
+  "fingerprint": "14213a17b26389f3c46350998f28dfc433030dd08c622e8a3ea6c9d64e909f2b"
 }

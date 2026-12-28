@@ -3,12 +3,12 @@
   "schemaVersion": 1,
   "provenance": {
     "repo": "https://github.com/chakra-ui/zag.git",
-    "version": "1.42.0",
-    "commit": "df65e4c87c75a1c84eb6eb08a8e30dac0e1bb77f",
+    "version": "2.0.0-next.9",
+    "commit": "ec6e8959090a28c06241bd9b8c71bbb0d283eeba",
     "sourceRoot": "packages/frameworks/react",
     "testRoot": "packages/frameworks/react/tests",
     "license": "MIT",
-    "integrity": "sha256:037f857d00462559b9790acc2214c818678eb9d61970d6c394dc26dcfcd1516d",
+    "integrity": "sha256:ca2352ab703ffc0e0094442c6fe536b740591bc312f41d98e45e2e546e974b68",
     "verification": "verified"
   },
   "upstreamSuites": {
@@ -23,13 +23,14 @@
     },
     "tests": {
       "roots": ["packages/zag/tests/upstream"],
-      "include": ["\\.test\\.ts$"],
+      "include": ["\\.test\\.tsx?$"],
       "exclude": []
     }
   },
+  "materializedTests": "packages/zag",
   "adaptedRuntimeSummary": {
-    "inventoryEntries": 36,
-    "uniqueIdentities": 36,
+    "inventoryEntries": 128,
+    "uniqueIdentities": 128,
     "duplicateEntriesWithinLanes": 0,
     "identitiesSharedAcrossLanes": 0
   },
@@ -40,7 +41,7 @@
       "arch": "any",
       "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "3ff26b66c19e9d0308465dfa6124fa5730edc0d7b80640e9575c3820ec5f8a4a"
+      "lockfileSha256": "27f9d0558a09de4a41bcc807ae99df6fad89f74baa1069c822389d9a22f7727f"
     }
   },
   "lanes": [
@@ -51,7 +52,7 @@
       "environment": "workspace-node",
       "project": "zag-pristine",
       "evidenceOrigin": "upstream-suite",
-      "notes": "Runs the byte-exact @zag-js/react 1.42.0 Vitest suite against the vendored React binding and checks every passed identity against the committed inventory. Portable identities must have one-for-one adapted counterparts; the four StrictMode cases are dispositioned pristine-only in audit/runtime-case-dispositions.json.",
+      "notes": "Runs the byte-exact @zag-js/react 2.0.0-next.9 Vitest suite against the vendored React binding and checks every passed and skipped identity against the committed inventory. Every identity has a one-for-one adapted counterpart; the one case upstream skips is recorded in audit/runtime-case-dispositions.json.",
       "execution": {
         "kind": "vitest-full",
         "inventory": "packages/zag/audit/pristine-wrapper-runtime.json"
@@ -60,32 +61,32 @@
         {
           "path": "packages/zag/audit/pristine-wrapper-runtime.json",
           "role": "support",
-          "sha256": "df840493712aa51f45442aca139aa5d9253babff884dd66c42bde0bad753e64c"
+          "sha256": "d6c9898e0d4ef07f409100fb9871d85e1a662dcf9288abf54cee26747e376ab8"
         },
         {
           "path": "packages/zag/audit/pristine-runtime.json",
           "role": "support",
-          "sha256": "c431e33a0b6fadff9b1abe284ba90336716bdd19f1debf92cda44291e7e82ae8"
+          "sha256": "01f6e7642108ece77c4c1db829735bc1747460398c0e65c317c86cf8fc4921e3"
         },
         {
           "path": "packages/zag/audit/runtime-case-dispositions.json",
           "role": "support",
-          "sha256": "8ca7a9fb8ddafc13d3fb8e3d9e21944d1ba5c482539091646eea1981bdf6c40f"
+          "sha256": "19c058eee3cffcdb150c2feba56a92991f3c68c8f02ca72e5d11742c997de577"
         },
         {
           "path": "packages/zag/tests/upstream-original.test.ts",
           "role": "support",
-          "sha256": "805e50fe18c28669928817509934730df1d9767a9d0fe3e35df20b5622ac5bc7"
+          "sha256": "d99085b80e679c94d2c826fff27683480072be254ef1505ed8b36b59f0b20a2f"
         },
         {
           "path": "scripts/react-parity/zag-pristine-runtime.mjs",
           "role": "support",
-          "sha256": "ec982085164b59c832c40b92466c13cfbe73b96817b94eaed9ce37659afda637"
+          "sha256": "d2de5699b843b57101638393c5ba40110d3d66a146c644a5921b58c19ee7cf03"
         },
         {
           "path": "scripts/react-parity/zag-runtime-crosswalk.mjs",
           "role": "support",
-          "sha256": "3fc205291d23f2d867643f55ee88a3c6856c18fc4c8232232e33b91435700794"
+          "sha256": "d16daa78ebdd194de14aa51b275db1a91414b7d4bc35fd77e678c18061aef802"
         },
         {
           "path": "scripts/react-parity/run-pristine.mjs",
@@ -95,12 +96,12 @@
         {
           "path": "packages/zag/tests/upstream-vitest.config.ts",
           "role": "support",
-          "sha256": "15d603d0095c5e417ee548c517cbe012a5a5c942536b3ee006abdb3d7ee0d4dc"
+          "sha256": "e0872765dba91d0555289642423da2918232d4fcd66c669934ceeb6c769fdeee"
         },
         {
           "path": "packages/zag/audit/upstream.lock.json",
           "role": "support",
-          "sha256": "8241115c7b6af6d0a701e643aa08ddb31fdb114deca390ad27441fcb79482431"
+          "sha256": "4bd24e479d61cd03b094fde4819fc8b59e066faff3ed2ff2f1076f791fdfdb31"
         }
       ]
     },
@@ -111,7 +112,7 @@
       "environment": "workspace-node",
       "project": "zag",
       "evidenceOrigin": "upstream-suite",
-      "notes": "One-for-one adapted @zag-js/react 1.42.0 machine and nested-states suite identities against @octanejs/zag. The inventory generator and react-parity:validate enforce the normalized pristine→adapted crosswalk; StrictMode identities stay pristine-only via audit/runtime-case-dispositions.json.",
+      "notes": "The complete @zag-js/react 2.0.0-next.9 suite, StrictMode cases included, adapted one-for-one against @octanejs/zag. The inventory generator and react-parity:validate enforce the normalized pristine→adapted crosswalk.",
       "execution": {
         "kind": "vitest-full",
         "inventory": "packages/zag/audit/adapted-runtime.json"
@@ -120,37 +121,37 @@
         {
           "path": "packages/zag/audit/adapted-runtime.json",
           "role": "support",
-          "sha256": "1032d03dc2d2bdf81f44f65dd137a19f596ca7e16ad1fc65e2910358791fc1ef"
+          "sha256": "c59cdd443b805735757369ab24aa3b33c94ab96e9fe21276392ea3040b03d587"
         },
         {
           "path": "scripts/react-parity/zag-runtime-inventory.mjs",
           "role": "support",
-          "sha256": "bc7b7e6863ddbed601f20b0451ca97265c9da34262dc007dbcb4825a4cdef647"
+          "sha256": "f2081b03324098d36fcf286e6b2a4e2d79aadff2d39ebbd8d2fa1baa1ab58ca2"
+        },
+        {
+          "path": "scripts/react-parity/zag-pristine-runtime.mjs",
+          "role": "support",
+          "sha256": "d2de5699b843b57101638393c5ba40110d3d66a146c644a5921b58c19ee7cf03"
         },
         {
           "path": "scripts/react-parity/zag-runtime-crosswalk.mjs",
           "role": "support",
-          "sha256": "3fc205291d23f2d867643f55ee88a3c6856c18fc4c8232232e33b91435700794"
+          "sha256": "d16daa78ebdd194de14aa51b275db1a91414b7d4bc35fd77e678c18061aef802"
         },
         {
           "path": "packages/zag/audit/runtime-case-dispositions.json",
           "role": "support",
-          "sha256": "8ca7a9fb8ddafc13d3fb8e3d9e21944d1ba5c482539091646eea1981bdf6c40f"
+          "sha256": "19c058eee3cffcdb150c2feba56a92991f3c68c8f02ca72e5d11742c997de577"
         },
         {
           "path": "packages/zag/audit/test-classifications.json",
           "role": "support",
-          "sha256": "8097add882252cae7fff541f68cf49c1ad7917b4c9f3d022534aec8eb4563855"
+          "sha256": "2c55ba411e7d70da62fb463d8a71025330f0d7b26e7ee5608f24b016c920537c"
         },
         {
           "path": "packages/zag/audit/upstream.lock.json",
           "role": "support",
-          "sha256": "8241115c7b6af6d0a701e643aa08ddb31fdb114deca390ad27441fcb79482431"
-        },
-        {
-          "path": "packages/zag/audit/upstream-patches/tests/upstream/strict-mode.test.tsx.skip",
-          "role": "support",
-          "sha256": "761cabdd92c889edd2a4375a37377a1876b846f2ab475cabe607ecb9ae1cc52b"
+          "sha256": "4bd24e479d61cd03b094fde4819fc8b59e066faff3ed2ff2f1076f791fdfdb31"
         }
       ]
     },
@@ -161,34 +162,34 @@
       "environment": "workspace-node",
       "project": "zag-differential",
       "evidenceOrigin": "repo-authored",
-      "notes": "Supplementary differential oracle: machine and Portal fixtures through Octane and published @zag-js/react@1.42.0 on React 19.2.7.",
+      "notes": "Supplementary differential oracle: machine and Portal fixtures through Octane and published @zag-js/react@2.0.0-next.9 on React 19.2.7.",
       "files": [
         {
           "path": "packages/zag/tests/differential/machine.test.ts",
           "role": "test",
-          "sha256": "e9acb76d86048ec4a6f2c62dd6d9a2b5806e6e228e5024dfb6dee8da43a17e4d",
+          "sha256": "14697c09effbb5ade59f0267ff7cded96fe9b909fb39153b3cf5d7cc129224eb",
           "cases": [
             {
               "id": "differential:machine-trace",
-              "testName": "matches @zag-js/react@1.42.0 for transitions and bindable context",
-              "fullName": "upstream differential parity matches @zag-js/react@1.42.0 for transitions and bindable context"
+              "testName": "matches @zag-js/react@2.0.0-next.9 for transitions and bindable context",
+              "fullName": "upstream differential parity matches @zag-js/react@2.0.0-next.9 for transitions and bindable context"
             }
           ]
         },
         {
           "path": "packages/zag/tests/differential/portal.test.ts",
           "role": "test",
-          "sha256": "98743176203cbaf0b679354b304f642dcb142ae2ee2a9f8f1b0edfc923301ff4",
+          "sha256": "136e127a0ae7be35cd8ce753bc8f9658cff112eb918aa3f1bfb7dae6edd9149e",
           "cases": [
             {
               "id": "differential:portal-container",
-              "testName": "matches @zag-js/react@1.42.0 when portalling into a container",
-              "fullName": "Portal differential parity matches @zag-js/react@1.42.0 when portalling into a container"
+              "testName": "matches @zag-js/react@2.0.0-next.9 when portalling into a container",
+              "fullName": "Portal differential parity matches @zag-js/react@2.0.0-next.9 when portalling into a container"
             },
             {
               "id": "differential:portal-disabled",
-              "testName": "matches @zag-js/react@1.42.0 when Portal is disabled",
-              "fullName": "Portal differential parity matches @zag-js/react@1.42.0 when Portal is disabled"
+              "testName": "matches @zag-js/react@2.0.0-next.9 when Portal is disabled",
+              "fullName": "Portal differential parity matches @zag-js/react@2.0.0-next.9 when Portal is disabled"
             }
           ]
         },
@@ -211,7 +212,7 @@
       "environment": "workspace-node",
       "project": "zag-pristine-types",
       "evidenceOrigin": "repo-authored",
-      "notes": "Repo-authored React declaration probes against the vendored @zag-js/react 1.42.0 surface, including negative controls.",
+      "notes": "Repo-authored React declaration probes against the vendored @zag-js/react 2.0.0-next.9 surface, including negative controls.",
       "execution": {
         "kind": "typescript",
         "compiler": "tsc",
@@ -243,7 +244,7 @@
         {
           "path": "packages/zag/audit/type-parity.json",
           "role": "support",
-          "sha256": "3bac60bab74289ab8c2786f8eecd2dcc69bc14abc40e286a31cfaeef9311af07"
+          "sha256": "9a163e4dcaef3c0ed8bb737d40310ea01d922ebac5c0737bcf5ba4109236464f"
         }
       ]
     },
@@ -286,7 +287,7 @@
         {
           "path": "packages/zag/audit/type-parity.json",
           "role": "support",
-          "sha256": "3bac60bab74289ab8c2786f8eecd2dcc69bc14abc40e286a31cfaeef9311af07"
+          "sha256": "9a163e4dcaef3c0ed8bb737d40310ea01d922ebac5c0737bcf5ba4109236464f"
         }
       ]
     }
