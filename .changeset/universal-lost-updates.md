@@ -1,0 +1,5 @@
+---
+'octane': patch
+---
+
+Fix universal roots losing an update that waits for data. The props of a suspended `root.render()` no longer go back to the previous ones when another update interrupts a time-sliced transition, or when the host rejects its batch or an unmount.

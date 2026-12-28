@@ -311,6 +311,29 @@ function rowsScene() {
 	};
 }
 
+/** An app whose title 'two' waits for data, until `close` drops what reads it. */
+function titleScene() {
+	const data = deferred<string>();
+	let close!: () => void;
+	let rename!: (name: string) => void;
+	const App = defineUniversalComponent('object', (props: { title: string }) => {
+		const [open, setOpen] = useState(true, 'open');
+		const [name, setName] = useState('a', 'name');
+		close = () => startTransition(() => setOpen(false));
+		rename = setName;
+		return [
+			node('title', props.title),
+			node('name', name),
+			props.title === 'two' && open
+				? universalComponent('object', Reader, { id: 'data', source: data.promise })
+				: null,
+			universalComponent('object', Value, { id: 'first', value: 1 }),
+			universalComponent('object', Value, { id: 'second', value: 2 }),
+		];
+	});
+	return { App, close: () => close(), rename: (name: string) => rename(name) };
+}
+
 /** The nodes holding an id, in the order the render allocated their ids. */
 function idOrder(container: ObjectHostContainer): string[] {
 	const ided = container.children.flatMap((child) => {
@@ -560,6 +583,23 @@ describe('time-sliced universal transitions', () => {
 		harness.flushTasks();
 		expect(ids(harness.container)).toHaveLength(7);
 		expect(values(harness.container)).toMatchObject({ label: 'a two' });
+	});
+
+	it.each([
+		['an urgent update', (update: () => void) => update()],
+		['a newer transition', startTransition],
+	])('keeps the props of a suspended root.render when %s interrupts', (_name, interrupt) => {
+		const app = titleScene();
+		const harness = slicedRoot(1);
+		harness.root.render(app.App, { title: 'one' });
+		expect(harness.root.render(app.App, { title: 'two' }).status).toBe('suspended');
+		app.close();
+		harness.flushMicrotasks();
+		harness.flushTask();
+		expect(values(harness.container)).toMatchObject({ title: 'one' });
+		interrupt(() => app.rename('b'));
+		harness.flushTasks();
+		expect(values(harness.container)).toEqual({ title: 'two', name: 'b', first: 1, second: 2 });
 	});
 
 	it('renders a component that updates itself during render as an unsliced render does', () => {
@@ -896,6 +936,31 @@ describe('time-sliced universal transitions', () => {
 			expect(ids(harness.container)).toHaveLength(7);
 			expect(harness.log).toMatchObject({ batches: [1, 2, 3], acknowledged: [1, 2, 3] });
 		});
+
+		it.each(['batch', 'unmount'])(
+			'keeps the props of a suspended renderAsync() when the host rejects the %s',
+			async (rejected) => {
+				const app = titleScene();
+				const harness = transportedRoot(1);
+				await harness.root.renderAsync(app.App, { title: 'one' });
+				expect((await harness.root.renderAsync(app.App, { title: 'two' })).status).toBe(
+					'suspended',
+				);
+				app.close();
+				await harness.settle();
+				await harness.flushTask();
+				expect(values(harness.container)).toMatchObject({ title: 'one' });
+				harness.failNext();
+				if (rejected === 'unmount') {
+					await expect(harness.root.unmountAsync()).rejects.toThrow('rejected');
+					await harness.flushTasks();
+				} else {
+					await harness.flushTasks();
+					await expect(harness.root.flushTransport()).rejects.toThrow('rejected');
+				}
+				expect(values(harness.container)).toEqual({ title: 'two', name: 'a', first: 1, second: 2 });
+			},
+		);
 
 		it('retries a batch rejected before acknowledgement as an unsliced render does', async () => {
 			const runs = [];
