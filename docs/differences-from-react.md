@@ -1775,8 +1775,8 @@ once every component has rendered. Urgent work, a newer transition, or a direct
 `root.render()` restarts it; a sync flush, `act()`, a transported root's
 `flushTransport()`, or the 5 s starvation deadline finishes it without yielding.
 A newer transition waits for a retry that has started, as in React, instead of
-restarting it. Compact list rows and compiler leaf rows still
-render whole ([#3459](https://github.com/octanejs/octane/issues/3459)). A
+restarting it, except in a root inside a DOM boundary. Compact list rows and
+compiler leaf rows still render whole ([#3459](https://github.com/octanejs/octane/issues/3459)). A
 universal root inside a DOM boundary, such as Three's `Canvas`, renders that
 work as a DOM transition of the boundary, sharing the DOM's ~5 ms slices and
 commit; a `Canvas` prop change or first mount still renders whole. A host with no timers can pass

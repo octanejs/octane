@@ -1022,11 +1022,16 @@ describe('time-sliced universal transitions', () => {
 		 * the promise the transition passes, or each creates its own with `create`.
 		 */
 		function readersScene(
-			options: { create?: (id: string) => Promise<string>; onRow?: (id: string) => void } = {},
+			options: {
+				create?: (id: string) => Promise<string>;
+				onRow?: (id: string) => void;
+				onTitle?: (title: string) => void;
+			} = {},
 		) {
 			const mounts: string[] = [];
 			let load!: (source: Source, count: number) => void;
 			let relabel!: (label: string) => void;
+			let retitle!: (title: string) => void;
 			const Row = defineUniversalComponent('object', (props: { id: string; source: Source }) => {
 				const id = useId('id');
 				const source = useMemo(
@@ -1048,12 +1053,16 @@ describe('time-sliced universal transitions', () => {
 			const App = defineUniversalComponent('object', () => {
 				const [data, setData] = useState({ source: 'cached' as Source, count: 1 }, 'data');
 				const [label, setLabel] = useState('a', 'label');
+				const [title, setTitle] = useState('a', 'title');
 				const [pending, start] = useTransition('transition');
 				load = (source, count) => start(() => setData({ source, count }));
 				relabel = setLabel;
+				retitle = setTitle;
+				options.onTitle?.(title);
 				return [
 					node('pending', pending),
 					node('label', label),
+					node('title', title),
 					...Array.from({ length: data.count }, (_, index) =>
 						universalComponent(
 							'object',
@@ -1069,6 +1078,7 @@ describe('time-sliced universal transitions', () => {
 				mounts,
 				load: (source: Source, count: number) => load(source, count),
 				relabel: (label: string) => relabel(label),
+				retitle: (title: string) => retitle(title),
 			};
 		}
 
@@ -1295,27 +1305,220 @@ describe('time-sliced universal transitions', () => {
 			});
 		});
 
-		it.each(['before it starts', 'while it is paused'])(
-			'still commits a newer transition that starts %s when it throws',
-			async (when) => {
+		describe.each([
+			['a direct root', slicedRoot],
+			['an asynchronous transport', transportedRoot],
+		])('and a newer transition, on %s', (_name, createRoot) => {
+			/** Runs `steps`, separated by commas, once the retry waits for its first task. */
+			async function play(harness: SlicedRoot | TransportedRoot, scene: Scene, steps: string) {
+				for (const step of steps.split(', ')) {
+					if (step === 'slice') await harness.flushTask();
+					else if (step === 'microtasks') await harness.settle();
+					else if (step === 'urgent') scene.relabel('urgent');
+					else if (step === 'newer') startTransition(() => scene.retitle('newer'));
+					else if (step === 'replace') scene.load('newer', 2);
+					else if (createRoot === slicedRoot) flushUniversalSync(() => {});
+					else await harness.root.flushTransport();
+				}
+			}
+
+			const urgentWaits = [
+				['starts in an event that also updates urgently', 'slice, urgent, newer'],
+				['was waiting when an urgent update restarted it', 'slice, newer, microtasks, urgent'],
+				['starts after an urgent update restarted it', 'slice, urgent, microtasks, slice, newer'],
+			];
+
+			it.each([
+				['starts before its first slice', 'newer'],
+				['starts while it is paused', 'slice, newer'],
+				...urgentWaits,
+				['waits for a sync drain to restart it', 'slice, urgent, newer, microtasks, drain'],
+			])('still commits the one that %s when it throws', async (_when, steps) => {
 				const errors: string[] = [];
 				const scene = readersScene({
 					onRow(id) {
 						if (id === 'r4') throw new Error('r4 failed');
 					},
 				});
-				const harness = slicedRoot(1, {
+				const harness = createRoot(1, {
 					onUncaughtError: (error) => errors.push((error as Error).message),
 				});
 				await settledTransition(harness, scene, 6);
-				if (when === 'while it is paused') harness.flushTask();
-				startTransition(() => scene.relabel('b'));
-				harness.flushTasks();
+				await play(harness, scene, steps);
+				await harness.flushTasks();
 				expect(errors).toEqual(['r4 failed']);
 				expect(rows(harness.container)).toEqual(['cached']);
-				expect(values(harness.container)).toMatchObject({ pending: false, label: 'b' });
-			},
-		);
+				expect(values(harness.container)).toMatchObject({ pending: false, title: 'newer' });
+			});
+
+			it.each(urgentWaits)('commits before the one that %s', async (_when, steps) => {
+				const scene = readersScene();
+				const harness = createRoot(1);
+				await settledTransition(harness, scene, 3);
+				await play(harness, scene, steps);
+				await harness.settle();
+				const commits = ['a cached'];
+				for (let task = 0; task < 40 && harness.tasks.length > 0; task++) {
+					await harness.flushTask();
+					const shown = `${values(harness.container)['title']} ${rows(harness.container)}`;
+					if (commits.at(-1) !== shown) commits.push(shown);
+				}
+				expect(commits).toEqual(['a cached', 'a ready,ready,ready', 'newer ready,ready,ready']);
+				expect(values(harness.container)).toMatchObject({ pending: false, label: 'urgent' });
+			});
+
+			it('commits when the newer one throws', async () => {
+				const errors: string[] = [];
+				const scene = readersScene({
+					onTitle(title) {
+						if (title === 'newer') throw new Error('newer failed');
+					},
+				});
+				const harness = createRoot(1, {
+					onUncaughtError: (error) => errors.push((error as Error).message),
+				});
+				await settledTransition(harness, scene, 3);
+				await play(harness, scene, 'slice, urgent, newer');
+				await harness.flushTasks();
+				expect(errors).toEqual(['newer failed']);
+				expect(rows(harness.container)).toEqual(times(3, 'ready'));
+				expect(values(harness.container)).toMatchObject({ pending: false, title: 'a' });
+			});
+
+			it.each([
+				['a later slice', 'slice, urgent, microtasks, slice, replace'],
+				['a sync drain', 'slice, urgent, microtasks, replace, microtasks, drain'],
+			])('gives way to one that replaces the data %s suspends on', async (_when, steps) => {
+				const data = deferred<string>();
+				const scene = readersScene({
+					create: (id) => (id === 'r0' ? data.promise : new Promise<string>(() => {})),
+				});
+				const harness = createRoot(1);
+				await settledTransition(harness, scene, 3, data, 'create');
+				await play(harness, scene, steps);
+				await harness.flushTasks();
+				expect(rows(harness.container)).toEqual(times(2, 'newer'));
+				expect(values(harness.container)).toMatchObject({ pending: false, label: 'urgent' });
+			});
+		});
+
+		it('still commits a newer transition when it throws while revealing a fallback', async () => {
+			const errors: string[] = [];
+			const data = deferred<string>();
+			let set!: (source: Source) => void;
+			let grow!: () => void;
+			let retitle!: () => void;
+			const Extra = defineUniversalComponent('object', (): UniversalRenderable => {
+				throw new Error('extra failed');
+			});
+			const App = defineUniversalComponent('object', () => {
+				const [source, setSource] = useState<Source>('cached', 'source');
+				const [extra, setExtra] = useState(false, 'extra');
+				const [title, setTitle] = useState('a', 'title');
+				set = setSource;
+				grow = () => setExtra(true);
+				retitle = () => startTransition(() => setTitle('newer'));
+				return [
+					node('title', title),
+					universalTry(
+						() => universalComponent('object', Reader, { id: 'data', source }),
+						() => node('fallback', 'loading'),
+					),
+					extra ? universalComponent('object', Extra, {}) : null,
+				];
+			});
+			const harness = slicedRoot(1, {
+				onUncaughtError: (error) => errors.push((error as Error).message),
+			});
+			harness.root.render(App, undefined);
+			startTransition(() => {
+				set(data.promise);
+				grow();
+			});
+			harness.flushTasks();
+			set(data.promise);
+			harness.flushTasks();
+			expect(values(harness.container)).toEqual({ title: 'a', fallback: 'loading' });
+			retitle();
+			harness.flushMicrotasks();
+			data.resolve('ready');
+			await drainMicrotasks();
+			harness.flushTasks();
+			expect(errors).toEqual(['extra failed']);
+			expect(values(harness.container)).toEqual({ title: 'newer', data: 'ready' });
+		});
+
+		it('keeps the promises and cached results its slices created when urgent work restarts it', async () => {
+			const loads = new Map<string, Deferred<string>[]>();
+			const reads: string[] = [];
+			const read = cache((id: string) => {
+				reads.push(id);
+				return 'row';
+			});
+			const create = (id: string) => {
+				const load = deferred<string>();
+				loads.set(id, [...(loads.get(id) ?? []), load]);
+				return load.promise;
+			};
+			let grow!: () => void;
+			let relabel!: (label: string) => void;
+			const Loader = defineUniversalComponent('object', (props: { id: string }) => {
+				const source = useMemo(() => create(props.id), [props.id], 'source');
+				return [
+					...Array.from({ length: 4 }, (_, index) =>
+						universalComponent('object', Value, {
+							id: `${props.id}.${index}`,
+							value: read(props.id),
+						}),
+					),
+					universalComponent('object', Reader, { id: props.id, source }),
+				];
+			});
+			const App = defineUniversalComponent('object', () => {
+				const [ids, setIds] = useState<string[]>([], 'ids');
+				const [label, setLabel] = useState('a', 'label');
+				grow = () => startTransition(() => setIds(['first', 'second', 'third']));
+				relabel = setLabel;
+				return [
+					node('label', label),
+					...ids.map((id) => universalComponent('object', Loader, { id }, id)),
+				];
+			});
+			const harness = slicedRoot(1);
+			harness.root.render(App, undefined);
+			grow();
+			harness.flushTasks();
+			loads.get('first')![0].resolve('ready');
+			await drainMicrotasks();
+			harness.flushMicrotasks();
+			/** Restarts the retry once it has rendered `id`. */
+			const restartAfter = (id: string, label: string) => {
+				renders.length = 0;
+				while (!renders.includes(id)) harness.flushTask();
+				relabel(label);
+				harness.flushMicrotasks();
+			};
+			// The second loader has created its promise, and nothing has read it yet.
+			restartAfter('second.1', 'b');
+			restartAfter('second.1', 'c');
+			harness.flushTasks();
+			loads.get('second')![0].resolve('ready');
+			await drainMicrotasks();
+			harness.flushMicrotasks();
+			// The next retry has not reached the second loader yet.
+			restartAfter('first.1', 'd');
+			harness.flushTasks();
+			loads.get('third')![0].resolve('ready');
+			await drainMicrotasks();
+			harness.flushTasks();
+			expect(values(harness.container)).toMatchObject({ second: 'ready', third: 'ready' });
+			expect([...loads].map(([id, created]) => [id, created.length])).toEqual([
+				['first', 1],
+				['second', 1],
+				['third', 1],
+			]);
+			expect(reads).toEqual(['first', 'second', 'third']);
+		});
 
 		it('keeps the data its earlier slices read when a later one suspends', async () => {
 			const { unsliced, sliced } = await retryComparison(async (harness) => {
@@ -1548,26 +1751,6 @@ describe('time-sliced universal transitions', () => {
 				expect(rows(harness.container)).toEqual(['cached']);
 				await harness.flushTasks();
 				expect(rows(harness.container)).toEqual(times(6, 'ready'));
-				expect(harness.log.acknowledged).toEqual(harness.log.batches);
-			});
-
-			it('still commits a newer transition that waits for it when it throws', async () => {
-				const errors: string[] = [];
-				const scene = readersScene({
-					onRow(id) {
-						if (id === 'r4') throw new Error('r4 failed');
-					},
-				});
-				const harness = transportedRoot(1, {
-					onUncaughtError: (error) => errors.push((error as Error).message),
-				});
-				await settledTransition(harness, scene, 6);
-				await harness.flushTask();
-				startTransition(() => scene.relabel('b'));
-				await harness.flushTasks();
-				expect(errors).toEqual(['r4 failed']);
-				expect(rows(harness.container)).toEqual(['cached']);
-				expect(values(harness.container)).toMatchObject({ pending: false, label: 'b' });
 				expect(harness.log.acknowledged).toEqual(harness.log.batches);
 			});
 
