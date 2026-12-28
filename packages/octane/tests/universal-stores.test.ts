@@ -19,6 +19,7 @@ import { deferred } from './_fixtures/signals-async-controls.js';
 import {
 	createStore as createObjectStore,
 	Inbox,
+	KeepsPair,
 	Mailbox,
 	Message,
 	Nested,
@@ -295,6 +296,38 @@ it('retries a new reader in a mounted boundary when its store becomes ready', as
 	box.show({ store });
 	await act(() => store.set(fulfilled('Result')));
 	expect(box.read()).toBe('Result');
+});
+
+it.each([
+	['a transition', 'equal props'],
+	['a write to another store', 'equal props'],
+	['an urgent update its compare ignores', 'compare'],
+	['an urgent update of a provider around it', 'provider'],
+] as const)('keeps a memoized store reader live through %s', async (update, kept) => {
+	const { root, read } = objectRoot();
+	const [setup, content, other] = [1, 1, 1].map((value) => createObjectStore(value));
+	let setTick!: (tick: number) => void;
+	const register = (set: typeof setTick) => {
+		setTick = set;
+	};
+	const props = { kept, setup, content, other, register };
+	root.render(KeepsPair as unknown as UniversalComponent<typeof props>, props);
+	let tick = 0;
+	let written = 1;
+	const updateAround = () =>
+		act(() => {
+			if (update === 'a write to another store') other.set(++written);
+			else if (update === 'a transition') startUniversalTransition(() => setTick(++tick));
+			else setTick(++tick);
+		});
+	await updateAround();
+	await updateAround();
+	expect(read()).toBe(`tick ${tick} ${written}/setup 1/content 1`);
+	await act(() => setup.set(2));
+	expect(read()).toBe(`tick ${tick} ${written}/setup 2/content 1`);
+	await updateAround();
+	await act(() => content.set(2));
+	expect(read()).toBe(`tick ${tick} ${written}/setup 2/content 2`);
 });
 
 it.each([true, false])(

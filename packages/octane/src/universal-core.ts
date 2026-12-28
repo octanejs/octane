@@ -1646,6 +1646,7 @@ interface ComponentMemoHook<P = any> {
 	props: P;
 	value: UniversalRenderable;
 	contextReads: Map<UniversalContext<any>, unknown> | null;
+	nativeReads: ReadonlyMap<NativeReadSource, number> | null;
 }
 
 // The kernel's effect cell names its owner through a type parameter.
@@ -9532,6 +9533,14 @@ export function memo<P>(
 			}
 			if (contextsEqual) {
 				owner.seenEffects = [...owner.record.effectOrder];
+				if (NATIVE_READS && owner.hooks.has(NATIVE_READ_STATE_SLOT)) {
+					// The kept value's native reads still count, beside those its content makes
+					// again. trackNativeReads subscribes to them all with new effects.
+					owner.nativeReads = previous.nativeReads && new Map(previous.nativeReads);
+					owner.seenEffects = owner.seenEffects.filter(
+						({ slot }) => slot !== NATIVE_READ_SYNC_SLOT && slot !== NATIVE_READ_RELEASE_SLOT,
+					);
+				}
 				owner.hooks.set(memoSlot, previous);
 				mergeMemoContextReads(previous.contextReads);
 				return previous.value;
@@ -9554,6 +9563,7 @@ export function memo<P>(
 			props,
 			value,
 			contextReads: contextReads.size === 0 ? null : contextReads,
+			nativeReads: owner.nativeReads && new Map(owner.nativeReads),
 		});
 		return value;
 	};

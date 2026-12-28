@@ -1,4 +1,4 @@
-import { use, useLayoutEffect, useState } from 'octane';
+import { createContext, memo, use, useLayoutEffect, useState } from 'octane';
 import { createStore, type Store } from 'octane/signals/client';
 
 export { createStore };
@@ -57,4 +57,51 @@ export function Nested({ ready, gate }: { ready: Store<boolean>; gate: Promise<s
 	} @pending {
 		<label title="Outer" />
 	}
+}
+
+type PairProps = { setup: Store<number>; content: Store<number>; tick?: number };
+
+function Pair({ setup, content }: PairProps) @{
+	const first = use(setup);
+	<>
+		<label title={`setup ${first}`} />
+		@if (first > 0) {
+			const second = use(content);
+			<label title={`content ${second}`} />
+		}
+	</>
+}
+
+const MemoPair = memo(Pair);
+const KeptPair = memo(Pair, () => true);
+const Tick = createContext(0);
+
+/** Every new tick renders this again and keeps the memoized pair. */
+export function KeepsPair({
+	kept,
+	setup,
+	content,
+	other,
+	register,
+}: {
+	kept: 'equal props' | 'compare' | 'provider';
+	setup: Store<number>;
+	content: Store<number>;
+	other: Store<number>;
+	register: (set: (tick: number) => void) => void;
+}) @{
+	const [tick, setTick] = useState(0);
+	useLayoutEffect(() => register(setTick), []);
+	<>
+		<label title={`tick ${tick} ${use(other)}`} />
+		@if (kept === 'provider') {
+			<Tick value={tick}>
+				<MemoPair setup={setup} content={content} />
+			</Tick>
+		} @else if (kept === 'compare') {
+			<KeptPair setup={setup} content={content} tick={tick} />
+		} @else {
+			<MemoPair setup={setup} content={content} />
+		}
+	</>
 }
