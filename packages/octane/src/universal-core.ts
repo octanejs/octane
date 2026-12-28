@@ -3399,7 +3399,8 @@ function trackNativeReads(owner: DraftOwner): void {
 	);
 	const [, bump] = useState(0, NATIVE_READ_REVISION_SLOT);
 	state.notify = () => bump((revision) => revision + 1);
-	const observed = reads ?? NO_NATIVE_READS;
+	// Content that a slice defers adds its reads to this map before the commit.
+	const observed = reads ?? (UNIVERSAL_SLICE ? (owner.nativeReads = new Map()) : NO_NATIVE_READS);
 	useLayoutEffect(
 		() => {
 			const subscriptions = state.subscriptions;
@@ -3602,9 +3603,19 @@ function runInUniversalSliceContext(
 	attempt.owner = context.attemptOwner;
 	ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
 	ACTIVE_UNIVERSAL_WARM_PLANS.push(...context.warmPlans);
+	const nativeReads = NATIVE_READS;
+	let readToken = -1;
+	if (nativeReads) {
+		// Native reads belong to the component around this content. Its own read
+		// scope closed when the slice yielded.
+		let component = context.owner;
+		while (component?.record.component === null) component = component.parent;
+		readToken = nativeReads.beginRender(component);
+	}
 	try {
 		run();
 	} finally {
+		if (nativeReads) nativeReads.endRender(readToken);
 		ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
 		CURRENT_OWNER = previousOwner;
 		attempt.owner = previousAttemptOwner;
@@ -12384,7 +12395,14 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		let result: UniversalTransactionImpl<Container, PublicInstance> | UniversalSuspendedAttemptImpl;
 		try {
 			const nodes = this.materializeAttempt(attempt, component, props, current, () => {
-				runUniversalSliceWork(current, paused.work);
+				if (!runUniversalSliceWork(current, paused.work) && TRACK_NATIVE_READS) {
+					// Track the components that read nothing until a later slice.
+					for (const owner of attempt.owners) {
+						if (owner.nativeReads === null || owner.hooks.has(NATIVE_READ_STATE_SLOT)) continue;
+						CURRENT_OWNER = owner;
+						TRACK_NATIVE_READS(owner);
+					}
+				}
 				return paused.nodes;
 			});
 			if (nodes instanceof UniversalSuspendedAttemptImpl) result = nodes;
