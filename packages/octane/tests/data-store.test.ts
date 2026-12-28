@@ -1031,6 +1031,28 @@ describe('octane/data store', () => {
 		},
 	);
 
+	it('finishes a prefetch whose replacement a feed answered, not with a load started after that', async () => {
+		const transport = vi.fn<Transport>(
+			(_, signal) =>
+				new Promise((_, reject) =>
+					signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+				),
+		);
+		const store = createDataStore({ transport });
+		const contract = { ...todos, tags: ['list'] };
+		const settled = vi.fn();
+		const later = vi.fn();
+		void store.prefetch(contract, undefined).then(settled);
+		store.invalidate(['list']);
+		receive(store, [{ read: contract, value: [] }]);
+		store.invalidate(['list']);
+		void store.prefetch(contract, undefined).then(later);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(settled).toHaveBeenCalled();
+		expect(later).not.toHaveBeenCalled();
+		await store.dispose();
+	});
+
 	it('stops showing a value to a mounted reader once it expires', async () => {
 		vi.useFakeTimers();
 		try {

@@ -470,6 +470,26 @@ describe('octane/data persistent cache', () => {
 		},
 	);
 
+	it('finishes a prefetch whose restore a publication replaced, not with a load started after that', async () => {
+		const key = Promise.withResolvers<string>();
+		const store = createDataStore({
+			transport: () => new Promise(() => {}),
+			persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+		});
+		const contract = { ...count, tags: ['books'] };
+		const settled = vi.fn();
+		const later = vi.fn();
+		void store.prefetch(contract, undefined).then(settled);
+		await store.publish(contract, undefined, 4);
+		store.invalidate(['books']);
+		void store.prefetch(contract, undefined).then(later);
+		key.resolve(KEY);
+		await saved();
+		expect(settled).toHaveBeenCalled();
+		expect(later).not.toHaveBeenCalled();
+		await store.dispose();
+	});
+
 	it('keeps a prefetch waiting when an invalidation replaces the load its restore led to', async () => {
 		const live = Promise.withResolvers<DataReply>();
 		// The replaced request never answers.

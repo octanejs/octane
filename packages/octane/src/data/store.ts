@@ -2838,26 +2838,29 @@ export function createStore(
 		return waiting !== null && (entry.wanted === waiting || entry.wanted === NEVER);
 	}
 
-	/** The wait that every prefetch of one load, restore or publication shares. */
-	const followed = new WeakMap<Promise<void>, Promise<void>>();
-	/** Wait for the active load, or for each replacement that takes over `wanted`. */
+	/** The wait that every prefetch of one load, restore or publication shares, and the next one. */
+	const followed = new WeakMap<Promise<void>, { done: Promise<void>; next?: Promise<void> }>();
+	/** Wait for the active load, or for each replacement `handOver` names. */
 	function follow(entry: Entry, loading: Promise<void>): Promise<void> {
 		const work = (entry.wanted = activeLoad(entry, loading));
 		// A refresh already hands its wait to its replacement.
 		if (pendingRefresh(entry)) return work;
 		const joined = followed.get(work);
-		if (joined) return joined;
+		if (joined) return joined.done;
 		// A transport that ignores its signal might never settle a replaced load.
-		const waiting = new Promise<void>((resolve, reject) => {
+		const done = new Promise<void>((resolve, reject) => {
 			entry.abort?.signal.addEventListener('abort', () => resolve(), { once: true });
 			work.then(resolve, reject);
-		}).then(() =>
-			followed.has(work) && entry.wanted !== work && pinned(entry)
-				? follow(entry, entry.wanted!)
-				: undefined,
-		);
-		followed.set(work, waiting);
-		return waiting;
+		}).then(() => followed.get(work)!.next);
+		followed.set(work, { done });
+		return done;
+	}
+
+	/** Move the wait for `replaced` to what is in flight now, not to a load that starts later. */
+	function handOver(entry: Entry, replaced: Promise<void>): void {
+		const next = (entry.wanted = waitingOn(entry));
+		const wait = followed.get(replaced);
+		if (wait && next) wait.next = follow(entry, next);
 	}
 
 	// Only announce an initial restore once callers can join its installed flight.
@@ -3234,9 +3237,9 @@ export function createStore(
 					}
 				}
 			}
-			if (startup?.pending && entry.wanted === done) entry.wanted = startup.promise;
 			fly(entry, null);
 			entry.abort = null;
+			if (startup?.pending && entry.wanted === done) handOver(entry, done);
 			if (startup) {
 				startup.live = true;
 				finishStartup(entry, startup, rejectedBase);
@@ -3374,7 +3377,7 @@ export function createStore(
 			if (streamTags) (streamed ??= new WeakMap()).set(entry, ++sequence);
 			return;
 		}
-		const waited = pinned(entry);
+		const waited = pinned(entry) && entry.wanted;
 		const abort = detach(entry, refresh);
 		// Marking an unread entry would persist a deletion. Tag invalidation
 		// independently records staleness while its restore is outstanding.
@@ -3405,7 +3408,7 @@ export function createStore(
 			}
 			// The prior transport might never acknowledge the abort.
 			previous?.replace(next ?? waitingOn(entry) ?? undefined);
-			if (waited) entry.wanted = waitingOn(entry);
+			if (waited) handOver(entry, waited);
 			if (abort) {
 				if (feedAborts) feedAborts.push(abort);
 				else abort.abort();
@@ -4452,8 +4455,6 @@ export function createStore(
 		// as a seed a hydrating route prefetches, is not reloaded for its age.
 		const current = entry.hasBase && !entry.stale && !(entry.served && isStale(entry));
 		if (current) return Promise.resolve();
-		// Callers of a load that has ended do not wait for this one.
-		if (entry.wanted && !pinned(entry)) followed.delete(entry.wanted);
 		entry.wanted = NEVER;
 		try {
 			return follow(entry, load(entry));
@@ -4617,7 +4618,7 @@ export function createStore(
 			const entry = entryFor(read, input);
 			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'publish', entry);
 			const previous = pendingRefresh(entry);
-			const waited = pinned(entry);
+			const waited = pinned(entry) && entry.wanted;
 			const abort = detach(entry);
 			const { attempt } = entry;
 			// An invalidation can interrupt validation before the new value gets its date.
@@ -4682,7 +4683,7 @@ export function createStore(
 				previous.replace(waitForRefresh(entry, done, previous));
 			}
 			fly(entry, done);
-			if (waited) entry.wanted = waitingOn(entry);
+			if (waited) handOver(entry, waited);
 			if (process.env.NODE_ENV !== 'production' && abort) trace.cancel(store, entry, abort.signal);
 			abort?.abort();
 			touch(entry);
