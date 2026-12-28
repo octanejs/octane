@@ -32,7 +32,7 @@
 import * as devalue from 'devalue';
 import { onDataEvent, notify, type DataStorageEvent } from './observers.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
-import { decode, jsonExact } from './codec.js';
+import { decode, jsonExact, sameWireValue } from './codec.js';
 import type { Read, StandardSchema, Write } from './contracts.js';
 
 /** What the store keeps in memory about each saved value. */
@@ -207,8 +207,11 @@ export interface Persistence {
 	mark(key: string, saving?: Saving | null): void;
 	/** Collect `key`'s marked value now, before its read is evicted, so it is saved, not deleted. */
 	release(key: string): void;
-	/** Drop a saved value that failed validation or expired. */
-	discard(key: string, revision?: string): void;
+	/**
+	 * Drop a saved value that failed validation or expired, or, without a `revision`, one a feed
+	 * replaced with `value`. That one is kept if it waits to be saved, as another tab may hold it.
+	 */
+	discard(key: string, revision?: string, value?: unknown): void;
 	/** Save a durable write; resolves once it is stored, or once storage has failed. */
 	journal(write: Journaled): Promise<void>;
 	/** Remove a write from the journal once its outcome is known. */
@@ -755,7 +758,9 @@ export function createPersistence(
 		release(key) {
 			if (dirty.delete(key)) collected.collect(key, collect(key));
 		},
-		discard(key, revision) {
+		discard(key, revision, value) {
+			// Its save also replaces the stored copy.
+			if (collected.holds(key, value) || sealing.holds(key, value)) return;
 			if (revision === undefined) drop(key);
 			void ready.then(async () => {
 				const name = await nameOf(key);
@@ -928,6 +933,12 @@ export class SaveQueue extends Map<string, { saving: Saving | null | undefined; 
 		const saving = this.has(key) ? this.value(key) : undefined;
 		if (!saving) return saving;
 		return saving.read.version === read.version ? { ...saving.stored, revision: '' } : undefined;
+	}
+
+	/** Whether `value` is what waits to be saved for `key`. */
+	holds(key: string, value: unknown): boolean {
+		const saving = this.get(key)?.saving;
+		return !!saving && sameWireValue(saving.stored.value, value);
 	}
 
 	override delete(key: string): boolean {

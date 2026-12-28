@@ -1576,6 +1576,110 @@ describe('octane/data persistent cache', () => {
 			},
 		);
 
+		it.each(['waits for quiet', 'is being encrypted', 'waits in its replica'])(
+			'saves an evicted value a feed sends again while its save %s',
+			async (save) => {
+				const page = hold();
+				const storage = memoryStorage();
+				const persist = cache(storage, 'ada', { delay: 100 });
+				const channel = new MessageChannel();
+				const owner = createDataOwner({
+					transport: server(books()).transport,
+					persist: () => persist,
+				});
+				owner.connect(channel.port1);
+				const store =
+					save === 'waits in its replica'
+						? createReplica(channel.port2, { persist, contracts: [tagged, secret] })
+						: counting(storage, { delay: 100 });
+				await store.publish(tagged, undefined, 8);
+				if (save === 'waits in its replica') await store.prefetch(secret, undefined);
+				else page.tasks();
+				page.timers(10);
+				const encryption = holdEncryption();
+				if (save === 'is being encrypted') {
+					page.timers(90);
+					page.tasks();
+					await encryption.started;
+				}
+				receive(store, [{ read: tagged, value: 8 }]);
+				encryption.finish();
+				page.tasks();
+				// Each erase waits until a shared owner has the save, then until it is stored.
+				await store.forget(secret, undefined);
+				page.timers(100);
+				page.tasks();
+				await store.forget(secret, undefined);
+				page.end();
+				await store.dispose();
+				channel.port1.close();
+				await expectSaved(storage, 8, false);
+			},
+		);
+
+		it('takes a feed value its owner cannot be sent, for a read that is never saved', async () => {
+			const unhandled = vi.fn();
+			process.on('unhandledRejection', unhandled);
+			const persist = cache(memoryStorage(), 'ada');
+			const channel = new MessageChannel();
+			const owner = createDataOwner({
+				transport: server(books()).transport,
+				persist: () => persist,
+			});
+			owner.connect(channel.port1);
+			const store = createReplica(channel.port2, { persist, contracts: [tagged, secret] });
+			await store.prefetch(tagged, undefined);
+			receive(store, [{ read: secret, value: (() => {}) as never }]);
+			await store.forget(tagged, undefined);
+			await new Promise((done) => setImmediate(done));
+			process.off('unhandledRejection', unhandled);
+			expect(unhandled).not.toHaveBeenCalled();
+			await store.dispose();
+			channel.port1.close();
+		});
+
+		it.each([
+			{ tabs: 'both tabs heard', value: 8, requests: 1 },
+			{ tabs: 'only the tab without the read heard', value: 7, requests: 2 },
+		])(
+			'saves a value waiting in a shared owner only if it is the one a feed sent ($tabs)',
+			async ({ value, requests }) => {
+				const page = hold();
+				const persist = cache(memoryStorage(), 'ada', { delay: 100 });
+				let loads = 0;
+				const owner = createDataOwner({
+					transport: async ({ name }) => ({ ok: true, value: name === 'count' ? ++loads : 0 }),
+					persist: () => persist,
+				});
+				const other = { ...count, name: 'other' };
+				const ports: MessagePort[] = [];
+				const [store, second, third] = [0, 1, 2].map(() => {
+					const channel = new MessageChannel();
+					ports.push(channel.port1);
+					owner.connect(channel.port1);
+					return createReplica(channel.port2, { persist, contracts: [tagged, other] });
+				});
+				await second!.prefetch(tagged, undefined);
+				await store!.prefetch(other, undefined);
+				receive(second!, [{ read: tagged, value }]);
+				page.tasks();
+				// Each erase is a round trip, so the owner has that tab's save, then the other's discard.
+				await second!.forget(other, undefined);
+				receive(store!, [{ read: tagged, value: 8 }]);
+				await store!.forget(other, undefined);
+				page.timers(100);
+				page.tasks();
+				// An erase also waits for the owner's save.
+				await third!.forget(other, undefined);
+				await third!.prefetch(tagged, undefined);
+				expect(third!.read(tagged, undefined).getSnapshot().value).toBe(value === 8 ? 8 : 2);
+				expect(loads).toBe(requests);
+				page.end();
+				await Promise.all([store, second, third].map((tab) => tab!.dispose()));
+				for (const port of ports) port.close();
+			},
+		);
+
 		it.each(['erased', 'replaced by a feed'])(
 			'does not restore a value %s before its replica sends the save',
 			async (change) => {

@@ -3052,9 +3052,10 @@ export function createReplica(
 				if (marked.has(key)) released.collect(key, collectSaving(key));
 				else own?.release(key);
 			},
-			discard(key, revision) {
+			discard(key, revision, value) {
+				if (released.holds(key, value)) return;
 				if (revision === undefined) drop(key);
-				persistTell('discard', [key, revision]);
+				persistTell('discard', [key, revision, value]);
 			},
 			journal: (write) => persistAsk('journal', [write]),
 			unjournal: (id) => persistTell('unjournal', [id]),

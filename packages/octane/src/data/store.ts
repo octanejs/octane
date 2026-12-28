@@ -41,6 +41,7 @@
 import * as devalue from 'devalue';
 import { closeInspection, inspection, registerInspection } from './inspection.js';
 import * as trace from './inspect-store.js';
+import { sameWireValue } from './codec.js';
 import { onDataEvent, reportData, reportRead } from './observers.js';
 import {
 	DataError,
@@ -690,17 +691,6 @@ function sameRow(a: unknown, b: unknown): boolean {
 	const keys = Object.keys(a);
 	if (keys.length !== Object.keys(b).length) return false;
 	return keys.every((key) => Object.is((a as any)[key], (b as any)[key]));
-}
-
-/** Compare confirmed read outputs as the wire codec represents them. */
-export function sameWireValue(a: unknown, b: unknown): boolean {
-	if (Object.is(a, b)) return true;
-	try {
-		return devalue.stringify(a) === devalue.stringify(b);
-	} catch {
-		// A custom transport can return objects the wire codec cannot represent.
-		return false;
-	}
 }
 
 /** Canonicalize object field order while retaining the types and references used on the wire. */

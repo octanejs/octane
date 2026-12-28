@@ -16,6 +16,7 @@
  */
 import * as devalue from 'devalue';
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
+import { sameWireValue } from './codec.js';
 import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
 import {
 	arrivingFrame,
@@ -38,7 +39,6 @@ import {
 	recordKey,
 	requestTimes,
 	rewrite,
-	sameWireValue,
 	seedCursorKey,
 	selections,
 	type DataStore,
@@ -834,7 +834,8 @@ function applyChanges(
 				changed.push(entry);
 			} else {
 				discardSeed(key);
-				persisted?.discard(key);
+				// A tab may be unable to send its owner a value that is never saved.
+				persisted?.discard(key, undefined, change.read.persist ? change.value : undefined);
 			}
 			continue;
 		}
