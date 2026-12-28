@@ -24,8 +24,13 @@ const LINKS = `export function Links(props) @{
   <nav title={props.title}>
     <a href={props.href}>{props.label as string}</a>
     <img src={props.src} alt="" />
-    <svg><use href={props.icon} /></svg>
+    <svg focusable={props.focusable}><use href={props.icon} /></svg>
   </nav>
+}`;
+
+const HTML_HOST = `export function Host(props) @{
+  'use dom bindings';
+  <p preserveAlpha={props.alpha}>Fixed</p>
 }`;
 
 // List numbering and row spans are presentation, not form state.
@@ -166,6 +171,41 @@ describe.each([
 				view.adopt(nav, view, state),
 		};
 	}
+
+	it('writes SVG boolean strings on adoption and removes them on update', () => {
+		const { nav, adopt } = links();
+		const svg = nav.querySelector('svg')!;
+		const model = source({ ...linked, focusable: false });
+		const handle = adopt(model.state);
+		try {
+			expect(svg.getAttribute('focusable')).toBe('false');
+			model.publish({ focusable: true });
+			expect(svg.getAttribute('focusable')).toBe('true');
+			model.publish({ focusable: null });
+			expect(svg.hasAttribute('focusable')).toBe(false);
+		} finally {
+			handle.dispose();
+		}
+	});
+
+	it('writes camelCase SVG boolean names on an HTML host', () => {
+		const { server, artifact } = compile(HTML_HOST, 'Host', dev);
+		const view: View =
+			lane === 'scalar' ? artifact : { ...artifact, adopt: DomBindings.__adoptBindings };
+		document.body.innerHTML = renderToString(server.Host, { alpha: false }).html;
+		const host = document.querySelector('p')!;
+		const model = source({ alpha: false });
+		const handle = view.adopt(host, view, model.state);
+		try {
+			expect(host.getAttribute('preserveAlpha')).toBe('false');
+			model.publish({ alpha: true });
+			expect(host.getAttribute('preserveAlpha')).toBe('true');
+			model.publish({ alpha: null });
+			expect(host.hasAttribute('preserveAlpha')).toBe(false);
+		} finally {
+			handle.dispose();
+		}
+	});
 
 	function panel(hidden: boolean) {
 		const { server, artifact } = compile(PANEL, 'Panel', dev);
