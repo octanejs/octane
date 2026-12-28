@@ -390,6 +390,13 @@ export function App() @{ <input value={draft$.get()} /> }`,
 		expect(dev).toMatch(/'title',[^)]*_\$setAttribute\)/);
 	});
 
+	it('keeps SVG boolean attributes on the writer that stringifies booleans', () => {
+		const source = `import 'octane/signals';
+		export function Icon(props) @{ <svg focusable={props.focusable} /> }`;
+		const prod = compile(source, '/src/signal-svg.tsrx', { dev: false, hmr: false }).code;
+		expect(prod).toMatch(/'focusable',[^)]*_\$setAttribute\)/);
+	});
+
 	it('routes a non-suffixed writable alias through runtime capability validation', () => {
 		const { code } = compile(
 			`import { signal$ } from 'octane/signals';

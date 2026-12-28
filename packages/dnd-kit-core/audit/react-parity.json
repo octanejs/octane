@@ -146,7 +146,7 @@
         {
           "path": "packages/dnd-kit-core/audit/test-classifications.json",
           "role": "support",
-          "sha256": "60493418169563899461d2b73a53e925e933c6195c1c489ba206ec1a744f5e5f"
+          "sha256": "04eac1b5b12f1ef4fa6256894bf3508817982d8b1492991f87ffb7e25a2d67bd"
         },
         {
           "path": "packages/octane/tests/differential/_rig.ts",

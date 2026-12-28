@@ -460,12 +460,13 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			// A server render reads the snapshot and never subscribes, so only a browser needs `listen`.
 			if (!source.listen)
 				throw new Error('octane/data: listening to a feed needs a store with `listen`');
-			observers.add(notify);
+			const observer = () => notify();
+			observers.add(observer);
 			if (process.env.NODE_ENV !== 'production')
 				observe(store, feed, key, params, observers, cursor, 'subscribe');
 			if (!running && !store.retired) start();
 			return () => {
-				if (!observers.delete(notify)) return;
+				if (!observers.delete(observer)) return;
 				if (process.env.NODE_ENV !== 'production')
 					observe(store, feed, key, params, observers, cursor, 'unsubscribe');
 				if (observers.size > 0) return;
@@ -625,6 +626,20 @@ function applyChanges(
 		return receivedAt < saved.receivedAt;
 	}
 
+	/** Whether a whole value received before the last edit already shows it, and no other edit is newer. */
+	function includesEdit(entry: Entry, value: unknown): boolean {
+		const edit = entry.lastEdit!;
+		if (earlier(edit.previous)) return false;
+		let found = false;
+		for (const { entity, source } of selections(entry.read, value))
+			for (const row of Array.isArray(source) ? source : [source]) {
+				if (recordKey(entity, entity.id(row)) !== edit.key) continue;
+				if (!sameWireValue(row, edit.value)) return false;
+				found = true;
+			}
+		return found || edit.value === null;
+	}
+
 	function overtaken(
 		entry: Entry,
 		order = entry.refresh,
@@ -665,7 +680,7 @@ function applyChanges(
 			!work ||
 			(entry.abort && (entry.hasBase || pendingRefresh(entry))) ||
 			work === entry.storage ||
-			receivedAt < entry.attempt
+			(!entry.abort && receivedAt < entry.attempt)
 		)
 			return;
 		// A clock tie cannot prove that the publication includes the change.
@@ -719,6 +734,10 @@ function applyChanges(
 				// frame pulled during the request may have arrived before it.
 				const uncertain = pulled && !older && pending;
 				if (pulledDuring((pending?.confirmed ?? entry.refresh)?.failedRecheck)) continue;
+				if (earlier(entry.lastEdit) && !includesEdit(entry, change.value)) {
+					if (!older) reload.add(entry);
+					continue;
+				}
 				if (order && !older && pulledDuring(entry.refresh)) {
 					// Even a frame confirmed by the reply can supersede an earlier
 					// push that is still validating.
@@ -870,7 +889,9 @@ function applyChanges(
 				edit(entry, entity, id, value, pending);
 		}
 		for (const entry of held) {
-			if (!entry.inflight && !overtaken(entry)) edit(entry, entity, id, value);
+			// A list being reloaded takes the edit too, in case that load fails. A buffered
+			// value already has it.
+			if (!pendingRefresh(entry)?.fallback && !overtaken(entry)) edit(entry, entity, id, value);
 			// Validating a removal can retire the store. Nothing after it may apply.
 			if (store.retired) return;
 		}
@@ -902,7 +923,10 @@ function applyChanges(
 		if (
 			retained &&
 			retained.seq > receivedAt &&
-			(retained.origin === undefined || typeof retained.origin === 'number')
+			// A write that confirmed the row is a change. One whose reply brought it is a load.
+			(typeof retained.origin === 'object'
+				? retained.origin !== retained.change
+				: typeof retained.origin !== 'function')
 		)
 			return;
 		const saved = pending?.fallback;
@@ -929,6 +953,19 @@ function applyChanges(
 		}
 		if (replace.size === 0) return;
 		const edited = rewrite(base, replace);
+		const last = entry.lastEdit;
+		const key = recordKey(entity, id);
+		const edit = fallbackFrame(receivedAt === Infinity ? sequence() : receivedAt);
+		if (!last || !earlier(last))
+			entry.lastEdit = {
+				...edit,
+				key,
+				value,
+				previous: last?.key === key ? last.previous : last && { ...last, previous: undefined },
+			};
+		// An edit can finish validating after one received later.
+		else if (last.key !== key && !earlier(last.previous))
+			last.previous = { ...edit, key, value, previous: undefined };
 		const receipt = (pending?.order ?? entry.failedRefresh)?.fallbackFrame;
 		if (receipt) {
 			receipt.editedAt = Math.max(receipt.editedAt, Math.min(receivedAt, sequence()));
@@ -976,7 +1013,7 @@ function applyChanges(
 		}
 		rebase(entry, edited, true, reload);
 		// A partial edit replaces only this projection, even if it reuses the original object.
-		entry.retained?.delete(recordKey(entity, id));
+		entry.retained?.delete(key);
 		changed.push(entry);
 	}
 }

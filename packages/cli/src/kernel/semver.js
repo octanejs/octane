@@ -1,6 +1,6 @@
 // Minor and patch are optional so that partial ranges (`>=22`, `^8.0`) parse.
 const VERSION = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?/;
-const COMPARATOR = /^(\^|~|>=|<=|>|<|=)?\s*(.+)$/;
+const COMPARATOR = /(?:(\^|~|>=|<=|>|<|=)\s*)?(\S+)/g;
 
 /**
  * @typedef {{ parts: [number, number, number], prerelease: string | null }} Version
@@ -104,13 +104,11 @@ export function satisfies(version, range) {
 		let matched = true;
 		let evaluated = false;
 
-		for (const token of union.trim().split(/\s+/)) {
-			if (token === '') continue;
-			const parsed = COMPARATOR.exec(token);
-			const target = parsed && parseVersion(parsed[2]);
+		for (const [, operator, rawVersion] of union.matchAll(COMPARATOR)) {
+			const target = parseVersion(rawVersion);
 			if (!target) return null;
 			evaluated = true;
-			if (!test(current, parsed[1] ?? '=', target)) {
+			if (!test(current, operator ?? '=', target)) {
 				matched = false;
 				break;
 			}
