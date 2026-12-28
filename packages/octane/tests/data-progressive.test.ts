@@ -463,20 +463,125 @@ describe('octane/data reads that cancel', () => {
 		},
 	);
 
-	it('keeps a prefetch waiting for an observer’s load when a publication is refused', async () => {
-		const server = catalog(true);
-		const store = createDataStore({ transport: server.transport });
-		const input = { q: 'fern' };
-		const found = store.read(search, input);
-		const stop = found.subscribe(() => {});
-		const waiting = store.prefetch(search, input).then(() => titles(found));
-		await server.call(0);
-		await expect(store.publish(search, input, null as never)).rejects.toThrow();
-		(await server.call(1)).finish(shelf(['Fern Atlas']));
-		expect(await waiting).toEqual(['Fern Atlas']);
-		stop();
-		await store.dispose();
-	});
+	it.each([true, false])(
+		'loads again for a prefetch when the publication that replaced its load is refused (observed: %s)',
+		async (observed) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(search, input);
+			const stop = found.subscribe(() => {}, { fetch: observed });
+			const waiting = store.prefetch(search, input).then(() => titles(found));
+			await server.call(0);
+			await expect(store.publish(search, input, null as never)).rejects.toThrow();
+			(await server.call(1)).finish(shelf(['Fern Atlas']));
+			expect(await waiting).toEqual(['Fern Atlas']);
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each([
+		['read that cancels', search, false],
+		['read that cancels, with a paused reader', search, true],
+		['read that does not cancel', { ...search, cancel: false }, false],
+	])(
+		'loads again for a prefetch no one observes when a %s is invalidated',
+		async (_, contract, paused) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(contract, input);
+			if (paused) found.subscribe(() => {}, { fetch: false });
+			const waiting = store.prefetch(contract, input);
+			expect(store.prefetch(contract, input)).toBe(waiting);
+			const settled = vi.fn();
+			void waiting.then(settled);
+			const replaced = await server.call(0);
+			store.invalidate(['catalog']);
+			const reload = await server.call(1);
+			const later = store.prefetch(contract, input);
+			expect(store.prefetch(contract, input)).toBe(later);
+			replaced.finish(shelf(['Old']));
+			await quiet();
+			expect(settled).not.toHaveBeenCalled();
+			reload.finish(shelf(['Fern Atlas']));
+			await Promise.all([waiting, later]);
+			expect(titles(found)).toEqual(['Fern Atlas']);
+
+			// Nothing waits on it now.
+			store.invalidate(['catalog']);
+			await quiet();
+			expect(server.calls).toHaveLength(2);
+			await store.dispose();
+		},
+	);
+
+	it.each([
+		['once', true],
+		['once', false],
+		['every time', true],
+		['every time', false],
+	])(
+		'loads for a prefetch whose own notification invalidates the read %s (cancel: %s)',
+		async (times, cancel) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const contract = { ...search, cancel };
+			await store.publish(contract, input, shelf(['Old']));
+			const found = store.read(contract, input);
+			const notified = vi.fn(() => {
+				if (times === 'every time' || notified.mock.calls.length === 1)
+					store.invalidate(['catalog']);
+			});
+			const stop = found.subscribe(notified, { fetch: false });
+			const waiting = store.prefetch(contract, input);
+			expect(notified).toHaveBeenCalled();
+			(await server.call(0)).finish(shelf(['Fern Atlas']));
+			await waiting;
+			expect(titles(found)).toEqual(['Fern Atlas']);
+			await quiet();
+			expect(server.calls).toHaveLength(1);
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each(['forget', 'dispose', 'retire', 'refuse'] as const)(
+		'ends a prefetch without another load when its read is stopped by %s',
+		async (how) => {
+			const input = { q: 'fern' };
+			for (const during of ['notification', 'request']) {
+				const server = catalog(true);
+				const store = createDataStore({ transport: server.transport });
+				await store.publish(search, input, shelf(['Old']));
+				const found = store.read(search, input);
+				const end = async () => {
+					if (how === 'dispose' || how === 'retire') return void store[how]();
+					if (how === 'refuse') return (await server.call(0)).fail();
+					void store.forget(search, input);
+					store.invalidate(['catalog']);
+				};
+				const stop = found.subscribe(
+					() => {
+						stop();
+						if (during === 'notification') void end();
+					},
+					{ fetch: false },
+				);
+				const waiting = store.prefetch(search, input);
+				if (during === 'request') {
+					await server.call(0);
+					await end();
+				}
+				await waiting;
+				await quiet();
+				expect(server.calls).toHaveLength(during === 'request' || how === 'refuse' ? 1 : 0);
+				await store.dispose();
+			}
+		},
+	);
 
 	it('keeps the replacement a prefetch waits for when its first notification removes the last subscriber', async () => {
 		const server = catalog();

@@ -3268,7 +3268,9 @@ export function createStore(
 		if (!keepRestore && typeof entry.storage === 'object') {
 			const retry =
 				!entry.hasBase &&
-				(entry.startup || restoringCache(entry) || (entry.paused && !hasDemand(entry)));
+				(entry.startup ||
+					restoringCache(entry) ||
+					(entry.paused && !hasDemand(entry) && !pinned(entry)));
 			entry.storage = retry ? 'unchecked' : 'checked';
 		}
 		stopStartup(entry);
@@ -3290,7 +3292,7 @@ export function createStore(
 		return attempt;
 	}
 
-	/** Discard any load in flight, since it may predate the change, and reload if observed. */
+	/** Discard any load in flight, since it may predate the change, and reload if it is wanted. */
 	function invalidateEntry(
 		entry: Entry,
 		after?: number,
@@ -3326,7 +3328,9 @@ export function createStore(
 					(pending !== undefined || !entry.stale) &&
 					!entry.peerSince &&
 					!invalidatedReads.has(entry.abort.signal);
-			if (entry.read.entities || (fetching && !join)) {
+			// A prefetch that waits on a publication has no request of its own yet.
+			const publishing = !entry.abort && pinned(entry);
+			if (entry.read.entities || (fetching && !join) || publishing) {
 				after = Infinity;
 			} else {
 				// A paused reader can still take a peer value. Keep the local time
@@ -3360,7 +3364,7 @@ export function createStore(
 		try {
 			if (refresh) {
 				next = load(entry, true, after, previous, through !== undefined);
-			} else if (hasDemand(entry)) {
+			} else if (waited || hasDemand(entry)) {
 				void load(entry, false, after);
 			} else {
 				// A paused reader can take a peer's reload started before this tab heard the change.
