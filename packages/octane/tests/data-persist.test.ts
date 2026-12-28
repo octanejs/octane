@@ -1576,6 +1576,84 @@ describe('octane/data persistent cache', () => {
 			},
 		);
 
+		it.each(['saved a newer value', 'erased the read'])(
+			'does not restore a value its replica has yet to save once another tab %s',
+			async (change) => {
+				const page = hold();
+				const tasks: Array<() => void> = [];
+				vi.stubGlobal('scheduler', { postTask: (task: () => void) => void tasks.push(task) });
+				const persist = cache(memoryStorage(), 'ada');
+				let loads = 0;
+				const owner = createDataOwner({
+					transport: async () => ({ ok: true, value: ++loads }),
+					persist: () => persist,
+				});
+				const other = { ...count, name: 'other' };
+				const ports: MessagePort[] = [];
+				const [store, second] = [0, 1].map(() => {
+					const channel = new MessageChannel();
+					ports.push(channel.port1);
+					owner.connect(channel.port1);
+					return createReplica(channel.port2, { persist, contracts: [tagged, other] });
+				});
+				await store!.prefetch(tagged, undefined);
+				page.timers(10);
+				// This tab's save task is still waiting when the other tab changes the read.
+				const waiting = tasks.splice(0);
+				if (change === 'erased the read') await second!.forget(tagged, undefined);
+				else {
+					await second!.prefetch(tagged, undefined);
+					expect(second!.read(tagged, undefined).getSnapshot().value).toBe(2);
+					// Each erase is a round trip: the owner has the save, then it is stored.
+					for (const task of tasks.splice(0)) task();
+					await second!.forget(other, undefined);
+					for (const task of tasks.splice(0)) task();
+					await second!.forget(other, undefined);
+				}
+				await store!.prefetch(tagged, undefined);
+				expect(store!.read(tagged, undefined).getSnapshot().value).toBe(2);
+				expect(loads).toBe(2);
+				for (const task of waiting) task();
+				page.end();
+				await Promise.all([store, second].map((tab) => tab!.dispose()));
+				for (const port of ports) port.close();
+			},
+		);
+
+		it.each(['store', 'replica'])(
+			'does not restore a saved value a feed replaced while a %s waits to save the new one for another version',
+			async (holder) => {
+				const page = hold();
+				const storage = memoryStorage();
+				const persist = cache(storage, 'ada', { delay: 100 });
+				const next = { ...tagged, version: '2' };
+				const before = counting(storage, {});
+				await before.prefetch(next, undefined);
+				await before.publish(next, undefined, 7);
+				await before.dispose();
+				const channel = new MessageChannel();
+				const owner = createDataOwner({
+					transport: server(books()).transport,
+					persist: () => persist,
+				});
+				owner.connect(channel.port1);
+				const store =
+					holder === 'replica'
+						? createReplica(channel.port2, { persist, contracts: [tagged, secret] })
+						: createDataStore({ transport: server(books()).transport, persist });
+				await store.publish(tagged, undefined, 8);
+				await store.prefetch(secret, undefined);
+				if (holder === 'store') page.tasks();
+				page.timers(10);
+				receive(store, [{ read: next, value: 8 }]);
+				await store.prefetch(next, undefined);
+				expect(store.read(next, undefined).getSnapshot().value).toBe(3);
+				page.end();
+				await store.dispose();
+				channel.port1.close();
+			},
+		);
+
 		it.each(['waits for quiet', 'is being encrypted', 'waits in its replica'])(
 			'saves an evicted value a feed sends again while its save %s',
 			async (save) => {
@@ -1705,7 +1783,7 @@ describe('octane/data persistent cache', () => {
 			},
 		);
 
-		it.each(['replica', 'owner'])(
+		it.each(['replica', 'local replica', 'owner'])(
 			'restores an evicted replica value, not the older saved one, while the %s holds its save',
 			async (queue) => {
 				const page = hold();
@@ -1714,13 +1792,17 @@ describe('octane/data persistent cache', () => {
 				const before = counting(storage, {});
 				await before.prefetch(tagged, undefined);
 				await before.dispose();
-				const channel = new MessageChannel();
+				const channel = queue === 'local replica' ? null : new MessageChannel();
 				const owner = createDataOwner({
 					transport: server(books()).transport,
 					persist: () => persist,
 				});
-				owner.connect(channel.port1);
-				const store = createReplica(channel.port2, { persist, contracts: [tagged, secret] });
+				if (channel) owner.connect(channel.port1);
+				const store = createReplica(channel?.port2 ?? null, {
+					fallbackOwner: () => owner,
+					persist,
+					contracts: [tagged, secret],
+				});
 				await store.publish(tagged, undefined, 2);
 				// A round trip: the replica posts its save task only once the owner has admitted it.
 				await store.prefetch(secret, undefined);
@@ -1730,7 +1812,7 @@ describe('octane/data persistent cache', () => {
 				expect(store.read(tagged, undefined).getSnapshot().value).toBe(2);
 				page.end();
 				await store.dispose();
-				channel.port1.close();
+				channel?.port1.close();
 			},
 		);
 

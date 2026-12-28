@@ -3001,7 +3001,7 @@ export function createReplica(
 		for (const key of keys) {
 			// A send can replace the port even partway through the batch.
 			if (!canForward()) {
-				if (grant) ownPersistence().mark(key);
+				if (grant) ownPersistence().mark(key, released.has(key) ? collect(key) : undefined);
 				else if (!ending) {
 					if (!marked.size) void served.then(flush);
 					marked.add(key);
@@ -3038,9 +3038,10 @@ export function createReplica(
 		};
 		inUse = keyInUse;
 		return {
-			async restore(key, read) {
-				const pending = released.pending(key, read);
-				return pending === undefined ? persistAsk('restore', [key, read]) : (pending ?? undefined);
+			restore(key, read) {
+				// The owner first orders this tab's own save against the other tabs'.
+				if (released.has(key)) void served.then(flush);
+				return persistAsk('restore', [key, read]);
 			},
 			mark(key) {
 				if (ending) return;
@@ -3053,8 +3054,7 @@ export function createReplica(
 				else own?.release(key);
 			},
 			discard(key, revision, value) {
-				if (released.holds(key, value)) return;
-				if (revision === undefined) drop(key);
+				if (revision === undefined && !released.holds(key, value)) drop(key);
 				persistTell('discard', [key, revision, value]);
 			},
 			journal: (write) => persistAsk('journal', [write]),

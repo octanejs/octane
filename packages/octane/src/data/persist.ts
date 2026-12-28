@@ -759,9 +759,9 @@ export function createPersistence(
 			if (dirty.delete(key)) collected.collect(key, collect(key));
 		},
 		discard(key, revision, value) {
-			// Its save also replaces the stored copy.
-			if (collected.holds(key, value) || sealing.holds(key, value)) return;
-			if (revision === undefined) drop(key);
+			// The stored copy goes either way: another version of the read may own it.
+			if (revision === undefined && !collected.holds(key, value) && !sealing.holds(key, value))
+				drop(key);
 			void ready.then(async () => {
 				const name = await nameOf(key);
 				if (!cleared && (revision === undefined || currentRevision(name, revision))) forget(name);
