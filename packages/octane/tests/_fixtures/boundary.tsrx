@@ -195,6 +195,10 @@ export function LayoutErrorHost(props: { fail: boolean; log: string[] }) @{
 	</ErrorBoundary>
 }
 
+export function ErrorDialog() @{
+	<button autoFocus>close</button>
+}
+
 function VersionFallback(props: { version: number; log: string[] }) @{
 	useLayoutEffect(() => {
 		props.log.push('version ' + props.version);

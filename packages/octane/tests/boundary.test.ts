@@ -11,6 +11,7 @@ import {
 	RetainedResetSuspenseHost,
 	EffectErrorHost,
 	LayoutErrorHost,
+	ErrorDialog,
 	QueuedUpdateLayoutErrorHost,
 	RootReplacedPassiveErrorHost,
 	RootReplacement,
@@ -185,6 +186,25 @@ describe('<ErrorBoundary> component', () => {
 			expect(log).toEqual(['primary', 'release', 'attach', 'layout', 'passive', 'detach']);
 		},
 	);
+
+	it('focuses a root that onCaughtError renders during flushSync', () => {
+		const container = document.body.appendChild(document.createElement('div'));
+		const dialog = document.body.appendChild(document.createElement('div'));
+		const dialogRoot = createRoot(dialog);
+		const root = createRoot(container, {
+			onCaughtError: () => dialogRoot.render(ErrorDialog, {}),
+		});
+		try {
+			flushSync(() => root.render(EffectErrorHost, { phase: 'layout' }));
+			expect(container.textContent).toBe('layout failed');
+			expect(document.activeElement).toBe(dialog.querySelector('button'));
+		} finally {
+			root.unmount();
+			dialogRoot.unmount();
+			container.remove();
+			dialog.remove();
+		}
+	});
 
 	it('runs fallback layout effects once when the failed commit also queued an update', () => {
 		const root = createRoot(document.createElement('div'));

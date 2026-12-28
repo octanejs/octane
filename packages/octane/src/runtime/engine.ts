@@ -5318,6 +5318,7 @@ function finishEffectCommit(): void {
 	if (
 		syncFlush &&
 		QUEUE.length === 0 &&
+		ROOT_RENDER_TRANSACTIONS.length === 0 &&
 		(LAYOUT_SNAPSHOT_DRIVER ? LAYOUT_SNAPSHOT_DRIVER.pending === null : true)
 	)
 		commitEffects();
