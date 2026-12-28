@@ -871,8 +871,8 @@ export const refreshes = new WeakMap<
 	}
 >();
 
-/** @internal Entity types changed or invalidated while a publication was still validating. */
-export const publicationChanges = new WeakMap<Promise<void>, Set<string>>();
+/** @internal Entity types changed or invalidated while a first load or publication was discovering its selection. */
+export const selectionChanges = new WeakMap<Promise<void>, Set<string>>();
 
 /** @internal Loads have an abort signal. A publication that takes over the refresh has only its validation. */
 export function pendingRefresh(entry: Entry) {
@@ -3039,22 +3039,21 @@ export function createStore(
 					try {
 						selected = selections(read, value);
 						if (!current()) return;
+						const changed = read.entities && selectionChanges.get(done);
 						if (
-							invalidations &&
-							selected.some(({ entity }) => {
-								const mark = invalidations!.get(entity.name);
-								return (
-									mark &&
-									(changedSince(mark, startedSeq) ||
-										(joinedAt !== undefined && joinedAt <= (mark.at ?? Infinity)))
-								);
-							})
+							(changed &&
+								(!selected.length || selected.some(({ entity }) => changed.has(entity.name)))) ||
+							(invalidations &&
+								selected.some(({ entity }) => {
+									const mark = invalidations!.get(entity.name);
+									return (
+										mark &&
+										(changedSince(mark, startedSeq) ||
+											(joinedAt !== undefined && joinedAt <= (mark.at ?? Infinity)))
+									);
+								}))
 						) {
-							const pinned = entry.wanted === done;
-							invalidateEntry(entry, Infinity);
-							if (pinned && !retired && entries.get(entry.key) === entry)
-								return (entry.wanted = load(entry, false, Infinity));
-							return;
+							return recheckLoad();
 						}
 						if (!isView(read)) {
 							before = selectBase();
@@ -3065,6 +3064,8 @@ export function createStore(
 						if (process.env.NODE_ENV !== 'production')
 							trace.readOutcome(store, read.name, abort.signal, undefined, error, accepted);
 						if (current()) {
+							// A failed first selection provides no evidence the edit was unrelated.
+							if (!selected && selectionChanges.has(done)) return recheckLoad();
 							entry.error = error === undefined ? new Error('Entity selection failed') : error;
 							// A rejected base cannot be selected again for a fallback or projection.
 							finish(selected ? entry : undefined);
@@ -3118,11 +3119,19 @@ export function createStore(
 						trace.readOutcome(store, read.name, abort.signal, undefined, error, accepted);
 					if (!current()) return;
 					entry.preview = null;
+					// The failed reply cannot establish that a deferred feed edit is unrelated.
+					if (selectionChanges.has(done)) return recheckLoad();
 					entry.error = error;
 					finish();
 				},
 			);
 		const done = refresh ? waitForRefresh(entry, work, previous, abort.signal) : work;
+		function recheckLoad(): Promise<void> | undefined {
+			const pinned = entry.wanted === done;
+			invalidateEntry(entry, Infinity);
+			if (pinned && !retired && entries.get(entry.key) === entry)
+				return (entry.wanted = load(entry, false, Infinity));
+		}
 		function selectBase(): EntitySelection[] {
 			const { base } = entry;
 			const before = baseSelection(entry);
@@ -3447,8 +3456,8 @@ export function createStore(
 			for (const entry of inflight) {
 				const work = entry.inflight;
 				if (!work || !entry.read.entities || entry.abort || work === entry.storage) continue;
-				let missed = publicationChanges.get(work);
-				if (!missed) publicationChanges.set(work, (missed = new Set()));
+				let missed = selectionChanges.get(work);
+				if (!missed) selectionChanges.set(work, (missed = new Set()));
 				for (const tag of tags) missed.add(tag);
 			}
 		}
@@ -4611,7 +4620,7 @@ export function createStore(
 						if (!current()) return;
 						const selected = selections(entry.read, parsed);
 						if (!current()) return;
-						const changed = entry.read.entities && publicationChanges.get(done);
+						const changed = entry.read.entities && selectionChanges.get(done);
 						if (changed && selected.some(({ entity }) => changed.has(entity.name)))
 							return void invalidateEntry(entry, Infinity);
 						entry.localOrder = { seq: startedSeq, publishedAt };
@@ -5002,7 +5011,7 @@ export function createStore(
 				}
 				// A pending reply can introduce a row this event already removed from the server,
 				// even if the current read or view has never held that row, so a reply that
-				// predates the change is overtaken. In-flight reads have already restarted.
+				// predates the change is overtaken. In-flight reads restart or check the discovered selection.
 				for (const name of names) touched.set(name, ++sequence);
 				commitReached(changed);
 			} finally {

@@ -623,6 +623,66 @@ describe('feeds', () => {
 		},
 	);
 
+	it.each(['unrelated', 'matching', 'failed reply'] as const)(
+		'lets a first subscribed read finish before checking whether a feed edit reaches its entities (%s)',
+		async (scenario) => {
+			const matching = scenario !== 'unrelated';
+			const Weather = entity(
+				'weather',
+				schema<{ id: string; degrees: number }>(() => true),
+			);
+			const row = { id: 'a', title: 'Before', done: false };
+			const updated = { ...row, title: 'After' };
+			const list = read({
+				name: 'first-list',
+				fresh: Infinity,
+				output: schema<TodoItem[]>(Array.isArray),
+				entities: (rows) => Todo.from(rows),
+			});
+			const calls: { signal: AbortSignal; reply: (value: DataReply) => void }[] = [];
+			const store = createDataStore({
+				transport: (_, signal) => {
+					const gate = Promise.withResolvers<DataReply>();
+					calls.push({ signal, reply: gate.resolve });
+					return gate.promise;
+				},
+			});
+			const handle = store.read(list);
+			const stop = handle.subscribe(() => {});
+			try {
+				await vi.waitFor(() => expect(calls).toHaveLength(1));
+				receive(store, [
+					matching
+						? { put: Todo, value: updated }
+						: { put: Weather, value: { id: 'x', degrees: 24 } },
+				]);
+				if (!matching) {
+					for (let i = 25; i < 29; i++) {
+						receive(store, [{ put: Weather, value: { id: 'x', degrees: i } }]);
+						await settle();
+					}
+					expect(calls[0]!.signal.aborted).toBe(false);
+				}
+				calls[0]!.reply(
+					scenario === 'failed reply' ? { ok: false, code: 'offline' } : { ok: true, value: [row] },
+				);
+				if (matching) {
+					await vi.waitFor(() => expect(calls).toHaveLength(2));
+					expect(handle.getSnapshot().status).toBe('pending');
+					calls[1]!.reply({ ok: true, value: [updated] });
+				}
+				await vi.waitFor(() =>
+					expect(handle.getSnapshot().value).toEqual([matching ? updated : row]),
+				);
+				expect(calls).toHaveLength(matching ? 2 : 1);
+				expect(handle.getSnapshot().stale).toBe(false);
+			} finally {
+				stop();
+				await store.dispose();
+			}
+		},
+	);
+
 	it('shows a changed record in every read that holds it, with no request', async () => {
 		const { server, store, connections } = setup();
 		const list = await observed(store.read(todos, undefined));
