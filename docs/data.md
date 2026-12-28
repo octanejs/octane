@@ -757,9 +757,15 @@ active. A refresh then could miss an edit made before the source subscribes.
   Writes sent without a reply become uncertain. Writes not yet sent or
   started during replacement reject as unsent. After admission the replica
   shares receipt decisions and calls to `settle()` with connected peers.
-  A peer that misses a decision for a write without a journal entry needs
-  the app to settle it. A page freeze still hides values until the owner
-  confirms the account again on resume.
+  An owner remembers whether each of its last 256 writes was applied or
+  refused, by the server or by `settle()`. A replica that was away asks about
+  the writes it still shows. It rolls back a refused one and reloads the reads
+  that an applied one affects, since the owner keeps no reply values. A
+  replacement owner knows nothing of earlier writes. The app must still settle
+  a write whose outcome the owner does not know, and an applied create with
+  `serverId` in the replica that sent it, because only its reply has the ID.
+  A page freeze still hides values until the owner confirms the account again
+  on resume.
 - If Octane detects heartbeat loss on an app-supplied port, it calls
   `onOwnerLost()`. Call `reconnect` before returning to start replacement.
   Otherwise the replica retires or, only after confirmation, uses the
