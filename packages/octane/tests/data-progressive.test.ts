@@ -478,6 +478,58 @@ describe('octane/data reads that cancel', () => {
 		await store.dispose();
 	});
 
+	it('keeps the replacement a prefetch waits for when its first notification removes the last subscriber', async () => {
+		const server = catalog();
+		const store = createDataStore({ transport: server.transport });
+		const input = { q: 'fern' };
+		const found = store.read(search, input);
+		const notify = vi.fn();
+		const stop = found.subscribe(notify);
+		const waiting = store.prefetch(search, input).then(() => titles(found));
+		(await server.call(0)).preview(shelf(['Preview']));
+		notify.mockClear();
+		notify.mockImplementationOnce(stop);
+		store.invalidate(['catalog']);
+		expect(notify).toHaveBeenCalledTimes(1);
+		(await server.call(1)).finish(shelf(['Fern Atlas']));
+		expect(await waiting).toEqual(['Fern Atlas']);
+		await store.dispose();
+	});
+
+	it.each(['leaves', 'throws'])(
+		'keeps the load a prefetch starts only while it waits when the last subscriber %s',
+		async (action) => {
+			const server = catalog();
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			await store.publish(search, input, shelf(['Old']));
+			store.invalidate(['catalog']);
+			const found = store.read(search, input);
+			const notify = vi.fn();
+			const stop = found.subscribe(notify);
+			(await server.call(0)).fail();
+			await vi.waitFor(() => expect(found.getSnapshot().refreshing).toBe(false));
+			notify.mockClear();
+			if (action === 'leaves') {
+				notify.mockImplementationOnce(stop);
+				const waiting = store.prefetch(search, input);
+				expect(notify).toHaveBeenCalledTimes(1);
+				(await server.call(1)).finish(shelf(['Fern Atlas']));
+				await waiting;
+				expect(titles(found)).toEqual(['Fern Atlas']);
+			} else {
+				notify.mockImplementationOnce(() => {
+					throw new Error('subscriber');
+				});
+				expect(() => store.prefetch(search, input)).toThrow('subscriber');
+				const { signal } = await server.call(1);
+				stop();
+				expect(signal.aborted).toBe(true);
+			}
+			await store.dispose();
+		},
+	);
+
 	it('keeps the confirmed value when its reload is stopped', async () => {
 		const server = catalog();
 		const store = createDataStore({ transport: server.transport });

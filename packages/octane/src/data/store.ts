@@ -562,7 +562,10 @@ export interface Entry {
 	expireTimer: unknown | undefined;
 	/** The newest provisional value of the load in flight. */
 	preview: { readonly value: unknown } | null;
-	/** The load a `prefetch` waits on, which a read that cancels then leaves running. */
+	/**
+	 * The load a `prefetch` waits on, which a read that cancels then leaves running.
+	 * `NEVER` stands for a load that is still notifying its subscribers.
+	 */
 	wanted: Promise<void> | null;
 	/** A suspended first reader waits for a usable snapshot, not a particular attempt. */
 	reader: { promise: Promise<void>; wake: () => void } | null;
@@ -2675,7 +2678,7 @@ export function createStore(
 			entry.read.cancel &&
 			!hasDemand(entry) &&
 			waiting !== null &&
-			entry.wanted !== waiting &&
+			!pinned(entry) &&
 			!pendingRefresh(entry)
 		);
 	}
@@ -2824,7 +2827,8 @@ export function createStore(
 
 	/** Whether a prefetch still waits for what is in flight, and so for what replaces it. */
 	function pinned(entry: Entry): boolean {
-		return entry.wanted !== null && entry.wanted === waitingOn(entry);
+		const waiting = waitingOn(entry);
+		return waiting !== null && (entry.wanted === waiting || entry.wanted === NEVER);
 	}
 
 	/** The wait that every prefetch of one load, restore or publication shares. */
@@ -3351,6 +3355,8 @@ export function createStore(
 		// independently records staleness while its restore is outstanding.
 		if (!needsStorage(entry) && typeof entry.storage !== 'object') persisted?.mark(entry.key);
 		let next: Promise<void> | undefined;
+		// The last subscriber can leave as the replacement notifies it.
+		if (waited) entry.wanted = NEVER;
 		try {
 			if (refresh) {
 				next = load(entry, true, after, previous, through !== undefined);
@@ -4418,7 +4424,14 @@ export function createStore(
 		// Load when a first reader would: a value no one has been shown yet, such
 		// as a seed a hydrating route prefetches, is not reloaded for its age.
 		const current = entry.hasBase && !entry.stale && !(entry.served && isStale(entry));
-		return current ? Promise.resolve() : follow(entry, load(entry));
+		if (current) return Promise.resolve();
+		entry.wanted = NEVER;
+		try {
+			return follow(entry, load(entry));
+		} finally {
+			// A subscriber can throw before `follow` records the load.
+			if (entry.wanted === NEVER) entry.wanted = null;
+		}
 	}
 
 	function dispose(cause?: 'owner-lost'): Promise<void> {
