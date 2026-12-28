@@ -12,6 +12,8 @@ import {
 	EffectErrorHost,
 	LayoutErrorHost,
 	QueuedUpdateLayoutErrorHost,
+	RootReplacedPassiveErrorHost,
+	RootReplacement,
 	MeasurementErrorHost,
 	LifecycleErrorHost,
 	RefDetachErrorHost,
@@ -189,6 +191,20 @@ describe('<ErrorBoundary> component', () => {
 		const log: string[] = [];
 		flushSync(() => root.render(QueuedUpdateLayoutErrorHost, { log }));
 		expect(log).toEqual(['version 1']);
+		root.unmount();
+	});
+
+	it('does not commit the fallback for a passive effect error when a queued root render replaces it', () => {
+		const container = document.createElement('div');
+		const root = createRoot(container);
+		const log: string[] = [];
+		flushSync(() =>
+			root.render(RootReplacedPassiveErrorHost, {
+				log,
+				replace: () => root.render(RootReplacement, { log, container }),
+			}),
+		);
+		expect(log).toEqual(['passive throws', 'layout with replaced']);
 		root.unmount();
 	});
 

@@ -210,6 +210,28 @@ export function QueuedUpdateLayoutErrorHost(props: { log: string[] }) @{
 	</ErrorBoundary>
 }
 
+function LoggedPassiveFailure(props: { log: string[] }) @{
+	useEffect(() => {
+		props.log.push('passive throws');
+		throw new Error('passive failed');
+	}, []);
+	<span>ready</span>
+}
+
+export function RootReplacedPassiveErrorHost(props: { log: string[]; replace: () => void }) @{
+	useLayoutEffect(() => props.replace(), []);
+	<ErrorBoundary fallback={<EffectFallback log={props.log} />}>
+		<LoggedPassiveFailure log={props.log} />
+	</ErrorBoundary>
+}
+
+export function RootReplacement(props: { log: string[]; container: Element }) @{
+	useLayoutEffect(() => {
+		props.log.push('layout with ' + props.container.textContent);
+	}, []);
+	<p>replaced</p>
+}
+
 function MeasurementFailure(props: { log: string[] }) @{
 	useLayoutSnapshot(() => {
 		throw new Error('measurement failed');
