@@ -1476,6 +1476,30 @@ describe('octane/data persistent cache', () => {
 			},
 		);
 
+		it('does not save a value a feed replaced while it was being encrypted', async () => {
+			const page = hold();
+			const storage = memoryStorage();
+			const store = counting(storage, { delay: 0 });
+			await store.publish(tagged, undefined, 7);
+			const encryption = holdEncryption();
+			page.tasks();
+			await encryption.started;
+			page.timers(10);
+			receive(store, [{ read: tagged, value: 8 }]);
+			await new Promise((done) => setImmediate(done));
+			encryption.finish();
+			page.end();
+			await store.dispose();
+			const next = counting(storage, {});
+			const handle = next.read(tagged, undefined);
+			const shown: unknown[] = [];
+			const stop = handle.subscribe(() => shown.push(handle.getSnapshot().value));
+			await vi.waitFor(() => expect(shown).toContain(1));
+			expect(shown).not.toContain(7);
+			stop();
+			await next.dispose();
+		});
+
 		it('does not restore an evicted value waiting to be saved into another version of its read', async () => {
 			const page = hold();
 			const store = counting(memoryStorage(), { delay: 100 });

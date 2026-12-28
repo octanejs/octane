@@ -612,6 +612,8 @@ export function createPersistence(
 				lastUsed: now,
 				version: await versionOf(read),
 			};
+			// Erased or replaced by a feed meanwhile.
+			if (!sealing.has(key)) continue;
 			metas.set(name, meta);
 			removed.delete(name);
 			prepared.set(name, { meta, value });
