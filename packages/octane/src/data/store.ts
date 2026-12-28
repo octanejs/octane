@@ -2683,6 +2683,8 @@ export function createStore(
 		);
 	}
 
+	/** Ends a restore that was replaced before storage answered, which it may never do. */
+	const stopRestore = new WeakMap<Promise<void>, () => void>();
 	/**
 	 * Start an entry from persistent storage, as from a seed. A fresh value
 	 * needs no load; a stale one shows while its load runs.
@@ -2693,12 +2695,16 @@ export function createStore(
 			!retired && entries.get(entry.key) === entry && entry.storage === disk && !entry.hasBase;
 		const invalidated = new Set<string>();
 		restoring.add(invalidated);
-		const restored = persisted!.restore(entry.key, persistedRead(entry.read));
+		let stop!: () => void;
+		const restored = new Promise<Awaited<ReturnType<Persistence['restore']>>>((resolve, reject) => {
+			stop = () => resolve(undefined);
+			persisted!.restore(entry.key, persistedRead(entry.read)).then(resolve, reject);
+		});
 		const disk = restored.then(async (stored) => {
 			if (!stored || !current()) {
-				if (reportData) reportData(stored ? 'restore_superseded' : 'restore_unavailable');
-				if (process.env.NODE_ENV !== 'production')
-					trace.restore(store, entry, stored ? 'superseded' : 'unavailable');
+				const outcome = current() ? 'unavailable' : 'superseded';
+				if (reportData) reportData(`restore_${outcome}`);
+				if (process.env.NODE_ENV !== 'production') trace.restore(store, entry, outcome);
 				return;
 			}
 			const age = Math.max(0, hostDateNow() - stored.savedAt);
@@ -2772,6 +2778,7 @@ export function createStore(
 			if (reportData) reportData('restore_failed');
 			if (process.env.NODE_ENV !== 'production') trace.restore(store, entry, 'failed', error);
 		});
+		stopRestore.set(disk, stop);
 		entry.storage = disk;
 		return disk;
 	}
@@ -3279,6 +3286,7 @@ export function createStore(
 	/** Install a replacement before calling abort: a transport can call refresh() from its listener. */
 	function detach(entry: Entry, keepRestore = false, pause = false) {
 		if (!keepRestore && typeof entry.storage === 'object') {
+			stopRestore.get(entry.storage)!();
 			const retry =
 				!entry.hasBase &&
 				(entry.startup ||
@@ -4438,6 +4446,8 @@ export function createStore(
 		if (fenced) return fenced.lifted;
 		const entry = entryFor(read, input);
 		if (process.env.NODE_ENV !== 'production') trace.activity(store, 'prefetch', entry);
+		// A window's reload for the rows it lacks marks it stale only once its microtask runs.
+		if (entry.span?.reloaded) entry.stale = true;
 		// Load when a first reader would: a value no one has been shown yet, such
 		// as a seed a hydrating route prefetches, is not reloaded for its age.
 		const current = entry.hasBase && !entry.stale && !(entry.served && isStale(entry));

@@ -443,6 +443,33 @@ describe('octane/data persistent cache', () => {
 		},
 	);
 
+	it.each(['publish', 'receive', 'invalidate'] as const)(
+		'finishes a prefetch when %s replaces its restore while storage is still opening',
+		async (source) => {
+			const events: DataEvent[] = [];
+			const stopObserving = observeData((event) => events.push(event));
+			const key = Promise.withResolvers<string>();
+			const transport = vi.fn<Transport>(async () => ({ ok: true, value: 4 }));
+			const store = createDataStore({
+				transport,
+				persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+			});
+			const contract = { ...count, tags: ['books'] };
+			const handle = store.read(contract);
+			const settled = vi.fn();
+			void store.prefetch(contract, undefined).then(() => settled(handle.getSnapshot().value));
+			if (source === 'publish') await store.publish(contract, undefined, 4);
+			else if (source === 'receive') receive(store, [{ read: contract, value: 4 }]);
+			else store.invalidate(['books']);
+			await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(4));
+			expect(transport).toHaveBeenCalledTimes(source === 'invalidate' ? 1 : 0);
+			expect(events).toContain('restore_superseded');
+			stopObserving();
+			key.resolve(KEY);
+			await store.dispose();
+		},
+	);
+
 	it('keeps a prefetch waiting when an invalidation replaces the load its restore led to', async () => {
 		const live = Promise.withResolvers<DataReply>();
 		// The replaced request never answers.
