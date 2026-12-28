@@ -1,6 +1,8 @@
 // Time-sliced universal transitions (#3459): the longest task, what slicing
-// costs, and how long an urgent update waits. A direct root and an asynchronous
-// transport each render the same transitions sliced and, as a control, whole.
+// costs, and how long an urgent update waits, plus what a suspended transition's
+// retry and the list rows that never yield cost. A direct root and an
+// asynchronous transport each render the same transitions sliced and, as a
+// control, whole.
 process.env.NODE_ENV = 'production';
 
 import assert from 'node:assert/strict';
@@ -34,6 +36,8 @@ if (!NODE_FLAGS.every((flag) => process.execArgv.includes(flag))) {
 }
 
 const ROWS = 10_000;
+// Leaf rows only pass values through, so their labels are made beforehand.
+const ITEMS = Array.from({ length: ROWS }, (_, id) => ({ id, label: `row ${id}` }));
 const WARMUPS = 5;
 
 // What the running sample has observed.
@@ -46,6 +50,14 @@ function defineApp(runtime) {
 	const rowPlan = universalPlan(
 		'object',
 		host('row', [['id', 0]], [host('label', [['text', 1]]), host('value', [['version', 2]])]),
+	);
+	const leafPlan = universalPlan(
+		'object',
+		host('row', [
+			['id', 0],
+			['text', 1],
+			['version', 2],
+		]),
 	);
 	const Counter = defineUniversalComponent('object', () => {
 		const [count, setCount] = runtime.useState(0, 'count');
@@ -61,18 +73,47 @@ function defineApp(runtime) {
 		if (id === ROWS - 1) sample.rendered = performance.now();
 		return universalValue(rowPlan, [id, `row ${id}`, version]);
 	});
-	const List = defineUniversalComponent('object', (props) => {
-		const [{ rows, version }, setView] = runtime.useState({ rows: props.rows, version: 0 }, 'view');
+	const useView = (props) => {
+		const [view, setView] = runtime.useState({ rows: props.rows, version: 0 }, 'view');
 		sample.setView = setView;
+		return view;
+	};
+	const List = defineUniversalComponent('object', (props) => {
+		const { rows, version, source } = useView(props);
+		if (source !== undefined) runtime.use(source);
 		return Array.from({ length: rows }, (_, id) =>
 			universalComponent('object', Row, { id, version }, id),
 		);
 	});
-	return defineUniversalComponent('object', ({ rows }) => [
-		universalComponent('object', Counter, {}),
-		universalComponent('object', List, { rows }),
-	]);
+	// The call the compiler emits for a keyed @for whose body is one host. A
+	// direct root keeps such rows compact; a transported one builds each host.
+	const LeafList = defineUniversalComponent('object', (props) => {
+		const { rows, version } = useView(props);
+		return runtime.universalFor(
+			ITEMS.slice(0, rows),
+			(item) => item.id,
+			(item) => {
+				sample.rows++;
+				if (item.id === ROWS - 1) sample.rendered = performance.now();
+				return [item.id, item.label, version];
+			},
+			null,
+			true,
+			true,
+			undefined,
+			leafPlan,
+		);
+	});
+	const app = (Rows) =>
+		defineUniversalComponent('object', ({ rows }) => [
+			universalComponent('object', Counter, {}),
+			universalComponent('object', Rows, { rows }),
+		]);
+	return { components: app(List), leaves: app(LeafList) };
 }
+
+// A component row holds its version on a second child; a leaf row is one host.
+const versionOf = (row) => (row.children[1] ?? row).props.version;
 
 // Runs `run` in a host task and times it with every microtask it leads to: the
 // tick runs once none is left.
@@ -95,7 +136,12 @@ function createRoot(runtime, transported, sliced) {
 	const objectDriver = runtime.createObjectDriver();
 	const driver = {
 		...objectDriver,
-		capabilities: { ...objectDriver.capabilities, localHostCallbacks: !transported },
+		capabilities: {
+			...objectDriver.capabilities,
+			localHostCallbacks: !transported,
+			// As Three's driver declares. Only compiler leaf lists read it.
+			compilerLeafProps: true,
+		},
 		prepareBatch(target, batch, context) {
 			const staging = performance.now();
 			const prepared = objectDriver.prepareBatch(target, batch, context);
@@ -112,7 +158,7 @@ function createRoot(runtime, transported, sliced) {
 						host: staged - staging + applied - applying,
 						rows: sample.rows,
 						count: container.children[0]?.props.value,
-						version: container.children[1]?.children[1].props.version,
+						version: container.children[1] && versionOf(container.children[1]),
 					});
 				},
 			};
@@ -146,13 +192,20 @@ function createRoot(runtime, transported, sliced) {
 	return { container, root };
 }
 
+const nextTask = () => new Promise((resolve) => setImmediate(resolve));
+
 // Mounts an app of `rows` rows, then times a transition to a new version of all
 // of them. With `urgent`, an update arrives as the transition's first task
-// starts, and is delivered in the next host task, as input is. The first row
-// also spends `work` ms.
-async function measure(runtime, App, { transported, sliced }, { rows, urgent }, work) {
+// starts, and is delivered in the next host task, as input is. With `retry`, the
+// list suspends the transition, and only the retry is timed. The first
+// component row also spends `work` ms.
+async function measure(runtime, apps, { transported, sliced }, scenario, work) {
+	const { rows, urgent, retry, leaf } = scenario;
+	const App = leaf ? apps.leaves : apps.components;
 	sample = { rows: 0, work: 0, tasks: [], commits: [] };
 	const { container, root } = createRoot(runtime, transported, sliced);
+	// Otherwise the direct root's leaf rows would not be the compact ones.
+	assert.equal(root.canCompactCompilerLeafProps(), !transported);
 	await (transported ? root.renderAsync(App, { rows }) : root.render(App, { rows }));
 	const mounted = [...container.children];
 	container.commits.length = 0;
@@ -174,11 +227,20 @@ async function measure(runtime, App, { transported, sliced }, { rows, urgent }, 
 			});
 		};
 	}
+	let release;
+	const source = retry ? new Promise((resolve) => (release = resolve)) : undefined;
 	const heap = getHeapStatistics().used_heap_size;
-	runtime.startTransition(() => sample.setView({ rows: ROWS, version: 1 }));
-	do await new Promise((resolve) => setImmediate(resolve));
+	runtime.startTransition(() => sample.setView({ rows: ROWS, version: 1, source }));
+	if (retry) {
+		do await nextTask();
+		while (sample.tasks.length === 0);
+		assert.deepEqual([sample.commits.length, sample.rows], [0, 0], 'the transition suspended');
+		Object.assign(sample, { started: 0, tasks: [] });
+		release();
+	}
+	do await nextTask();
 	while (sample.commits.length < commits);
-	await new Promise((resolve) => setImmediate(resolve));
+	await nextTask();
 	const allocated = (getHeapStatistics().used_heap_size - heap) / 2 ** 20;
 
 	const [counter, ...list] = container.children;
@@ -187,8 +249,8 @@ async function measure(runtime, App, { transported, sliced }, { rows, urgent }, 
 	list.forEach((row, id) => {
 		assert.ok(mounted.length === 1 || row === mounted[id + 1], 'an update keeps its hosts');
 		assert.equal(row.props.id, id);
-		assert.equal(row.children[0].props.text, `row ${id}`);
-		assert.equal(row.children[1].props.version, 1);
+		assert.equal((row.children[0] ?? row).props.text, `row ${id}`);
+		assert.equal(versionOf(row), 1);
 	});
 	const { started, rendered, ended, tasks } = sample;
 	const [first, second] = sample.commits;
@@ -200,15 +262,21 @@ async function measure(runtime, App, { transported, sliced }, { rows, urgent }, 
 	} else {
 		assert.equal(sample.rows, ROWS, 'every row renders once');
 		if (urgent) assert.deepEqual([first.count, first.version], [0, 1]);
-		else assert.equal(tasks.length > 1, sliced, 'only the sliced render yields');
+		// Leaf rows never yield, and a retry need not.
+		else if (!leaf && !retry) {
+			assert.equal(tasks.length > 1, sliced, 'only the sliced render yields');
+		}
 	}
 	await (transported ? root.unmountAsync() : root.unmount());
 	if (urgent) {
 		const { applied } = sliced ? first : second;
 		return { latency: applied - arrived, update: applied - delivered };
 	}
+	const longest_task = Math.max(...tasks);
+	if (leaf) return { render: rendered - started, longest_task, tasks: tasks.length };
+	if (retry) return { longest_task, busy: ended - started, tasks: tasks.length };
 	return {
-		longest_task: Math.max(...tasks),
+		longest_task,
 		first_task: tasks[0],
 		// Between the root's tasks only the check for the final commit runs.
 		busy: ended - started,
@@ -225,6 +293,9 @@ const SCENARIOS = {
 	update: { rows: ROWS },
 	mount: { rows: 0 },
 	urgent: { rows: ROWS, urgent: true },
+	retry: { rows: ROWS, retry: true },
+	leaf_update: { rows: ROWS, leaf: true },
+	leaf_mount: { rows: 0, leaf: true },
 };
 const targets = [false, true].flatMap((transported) =>
 	[true, false].map((sliced) => ({
@@ -252,7 +323,7 @@ try {
 		logLevel: 'silent',
 	});
 	const runtime = await import(pathToFileURL(outfile).href);
-	const App = defineApp(runtime);
+	const apps = defineApp(runtime);
 	// Warm every scenario before timing any, or the first one timed runs slower
 	// than it would later in the process.
 	for (const count of [0, iterations]) {
@@ -263,7 +334,7 @@ try {
 				const work = iteration % 5;
 				// Each sliced sample runs next to its control, taking turns to go first.
 				for (const target of iteration % 2 === 0 ? targets : targets.toReversed()) {
-					const result = await measure(runtime, App, target, options, work);
+					const result = await measure(runtime, apps, target, options, work);
 					if (iteration < 0) continue;
 					for (const [metric, value] of Object.entries(result)) {
 						(target.samples[`${scenario}_${metric}`] ??= []).push(value);
@@ -302,10 +373,12 @@ try {
 		const ratios = (payload.targets[index].meta.ratios = {
 			urgent_latency_vs_whole: pairedRatio(whole.urgent_latency, samples.urgent_latency),
 		});
-		for (const scenario of ['update', 'mount']) {
+		for (const scenario of ['update', 'mount', 'retry']) {
 			for (const op of [`${scenario}_longest_task`, `${scenario}_busy`]) {
 				ratios[`${op}_vs_whole`] = pairedRatio(whole[op], samples[op]);
 			}
+		}
+		for (const scenario of ['update', 'mount']) {
 			for (const op of [`${scenario}_unsliced`, `${scenario}_transaction`]) {
 				ratios[`${op}_vs_longest_task`] = pairedRatio(
 					samples[`${scenario}_longest_task`],

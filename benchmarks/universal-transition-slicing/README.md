@@ -5,7 +5,8 @@ handle input in between ([#3459](https://github.com/octanejs/octane/issues/3459)
 Only the render is sliced. Building the transaction (`createTransaction`) and
 committing it still run in one go, in the same task as the last slice. This
 Node-only suite measures how much slicing shortens the longest task, what it
-costs, what is left unsliced, and how long an urgent update waits.
+costs, what is left unsliced, and how long an urgent update waits. It also times
+the retry of a suspended transition, and list rows that never yield.
 
 ```bash
 node benchmarks/universal-transition-slicing/run.mjs 30
@@ -21,12 +22,20 @@ transition:
 - `update`: every row gets a new prop;
 - `mount`: the list goes from empty to 10,000 rows;
 - `urgent`: as `update`, but the counter changes as the transition's first task
-  starts. The change is delivered in the next host task, as input is.
+  starts. The change is delivered in the next host task, as input is;
+- `retry`: as `update`, but the list suspends on one promise before rendering a
+  row. The promise then resolves, and only the retry is timed;
+- `leaf_update` and `leaf_mount`: as `update` and `mount`, but each row is one
+  host with no component, rendered by the `universalFor` call the compiler emits
+  for such an `@for`. A driver that declares `compilerLeafProps`, as Three's and
+  this suite's do, renders these rows without yielding between them. A direct
+  root keeps them in compact form. A transported root can't, so it builds each
+  row's host. The keys are increasing numbers, the cheapest kind to check.
 
 `longest_task` depends on where the last slice happens to end, by up to one 5 ms
 slice. So the first row also spends 0, 1, 2, 3 or 4 ms in turn, which spreads
 the samples over that range and adds about 2 ms to every target's `busy`. Use a
-multiple of five iterations.
+multiple of five iterations. Leaf rows have no component, so they skip this.
 
 `direct-*` targets commit synchronously to the object driver. `async-*` targets
 use an asynchronous transport that acknowledges each batch in a microtask, the
@@ -34,10 +43,15 @@ root type Lynx uses. `*-whole` targets are the control: the same transition in
 the same host task, but drained by `flushUniversalSync()` or `flushTransport()`,
 which finish it without yielding.
 
-Each sample checks the final tree, that an update keeps its hosts, that every
-row rendered once, and that only the sliced root yielded. `urgent` also checks
-that the counter committed by itself while the transition was paused, and that
-the transition then started over. If slicing stops working, the run fails.
+Each sample checks the final tree, that an update keeps its hosts, and that
+every row rendered once (a sliced `urgent` renders the first rows twice).
+`update` and `mount` check that only the sliced root yielded, so the run fails
+if a sliced render never yields. It does not fail if only later slices stop
+yielding: `tasks` and `longest_task` show that. `urgent` also checks that the
+counter committed by itself while the transition was paused, and that the
+transition then started over. `retry` checks that the transition suspended
+before any row rendered; its retry may yield or not. The `leaf_*` operations
+check that only the direct root can keep rows compact.
 
 ## What the numbers mean
 
@@ -48,6 +62,7 @@ Durations are medians in milliseconds.
 | `longest_task` | The longest host task, with its microtasks. Input cannot be handled during it. |
 | `first_task` | The first host task. The task that spends the budget also claims every row it has not rendered, so it runs past 5 ms, and by more for a longer list. |
 | `busy` | From the start of the first task to the end of the last. Only the suite's check for the final commit runs in between, for about 0.06 ms, so sliced against whole is the overhead of slicing. |
+| `render` | `leaf_*` only: from the start of the first task to the last row's render, without the transaction or the commit. |
 | `unsliced` | From the last row's render to the end of the task: the part that slicing cannot split today. The next three rows break it down. |
 | `transaction` | Octane's part of `createTransaction`, up to the call into the driver. |
 | `host` | The object driver staging (inside `createTransaction`) and applying the batch. |
@@ -101,6 +116,31 @@ Between those runs, `longest_task` and `busy` moved by up to 5%, their ratios to
 the control by up to 3%, and `transaction`'s share of the longest task by up to
 4%. Direct `urgent_update` is short enough to move by 29%.
 
+Retries and leaf rows, 2026-12-28, the same machine: the middle of five runs of
+30 samples each. The machine had other work; each run started with the CPU at
+least 75% idle and averaged at least 60% idle.
+
+| ms | direct-sliced | direct-whole | async-sliced | async-whole |
+| --- | ---: | ---: | ---: | ---: |
+| `retry_longest_task` | 48.5 | 48.5 | 48.4 | 48.3 |
+| `retry_busy` | 48.5 | 48.5 | 48.4 | 48.3 |
+| `retry_tasks` | 1 | 1 | 1 | 1 |
+| `leaf_update_render` | 1.1 | 1.0 | 2.9 | 3.3 |
+| `leaf_update_longest_task` | 9.0 | 8.9 | 11.1 | 11.5 |
+| `leaf_mount_render` | 0.8 | 0.8 | 3.0 | 2.8 |
+| `leaf_mount_longest_task` | 17.1 | 17.3 | 19.9 | 19.9 |
+
+- A retry still renders whole: one task of about 50 ms, sliced target or not.
+- 10,000 compact rows (`direct-*`) render in about 1 ms, and 10,000 leaf rows
+  built one by one (`async-*`) in about 3 ms. Both need a driver that declares
+  `compilerLeafProps`. Three's does, and its root is direct. The transaction and
+  commit take most of the task. The sliced and whole targets run the same code
+  here.
+
+Between those runs, `longest_task` moved by up to 17% and `render` by up to 39%,
+which is under 0.9 ms. The middle run read every duration in the first table
+within about 5%, except direct `urgent_update`, which is too short to repeat.
+
 ## What it does not show
 
 - The rows do almost no work of their own. Heavier components add to the part
@@ -112,6 +152,6 @@ the control by up to 3%, and `transaction`'s share of the longest task by up to
   the durations don't include it. `allocated` shows the difference in garbage.
 - `urgent_latency` is for an update that arrives in the first slice. One that
   arrives as the last task starts waits for all of `longest_task`.
+- The timings are of warmed-up code. The first render in a process is slower.
 - Roots inside a DOM boundary, such as Three's `Canvas`, share the DOM's slices
-  and are not covered. Retries of suspended content, compact list rows and
-  compiler leaf rows still render whole and are not covered either.
+  and are not covered. Nor are compiled template rows, which Lynx uses.
