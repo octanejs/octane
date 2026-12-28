@@ -11308,9 +11308,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					try {
 						attempt = this.prepareReplay(replay, this.transportDrains === 0);
 					} catch (error) {
-						const batches = new Set(replay.transitionBatches);
-						for (const batch of this.takeScheduledTransitionBatches()) batches.add(batch);
-						this.finishTransitionBatches(batches);
+						this.finishFailedReplay(replay);
 						// A resumed replay is scheduler-owned work like any other scheduled
 						// render — a root created with onUncaughtError consumes its report.
 						if (!reportUniversalUncaughtError(this, error)) throw error;
@@ -11342,9 +11340,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			attempt = this.prepareReplay(replay, UNIVERSAL_SYNC_DEPTH === 0);
 		} catch (error) {
 			pendingCaches.delete(replay.entries);
-			const batches = new Set(replay.transitionBatches);
-			for (const batch of this.takeScheduledTransitionBatches()) batches.add(batch);
-			this.finishTransitionBatches(batches);
+			this.finishFailedReplay(replay);
 			// A resumed replay is scheduler-owned work like any other scheduled
 			// render — a root created with onUncaughtError consumes its report.
 			if (!reportUniversalUncaughtError(this, error)) throw error;
@@ -11352,6 +11348,20 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		}
 		if (attempt.status === 'prepared') attempt.commit();
 		else this.ensureScheduledTransitionWork();
+	}
+
+	// Ends the transitions of a retry that threw, and any blocked one, which no
+	// other render would finish. A transition's failing updates end with it, so a
+	// newer one waiting for the retry can still render. Failing content that an
+	// urgent render committed would throw again, so then every transition ends.
+	private finishFailedReplay(replay: SuspendedMemoReplay): void {
+		const committed = !replay.transitionRender || replay.revealsFallback;
+		const batches = new Set(replay.transitionBatches);
+		for (const batch of this.scheduledTransitionBatches) {
+			if (committed || this.transitionQueueState(batch) !== 'runnable') batches.add(batch);
+		}
+		this.finishTransitionBatches(batches);
+		this.ensureScheduledTransitionWork();
 	}
 
 	// Renders a queued replay, or resumes the render of it that yielded. A paused

@@ -169,7 +169,10 @@ function slicedRoot(
  * Lynx's main thread does. `failNext` rejects the next batch before its
  * acknowledgement.
  */
-function transportedRoot(budgetUnits: number) {
+function transportedRoot(
+	budgetUnits: number,
+	options: { onUncaughtError?: (error: unknown) => void } = {},
+) {
 	clock ??= installTestClock({ budgetUnits });
 	const container = createObjectContainer();
 	const objectDriver = createObjectDriver();
@@ -222,6 +225,7 @@ function transportedRoot(budgetUnits: number) {
 			log.posted++;
 			tasks.push(callback);
 		},
+		...options,
 	});
 	roots.push(root);
 	/** Runs queued microtasks and the asynchronous work they start. */
@@ -1291,6 +1295,28 @@ describe('time-sliced universal transitions', () => {
 			});
 		});
 
+		it.each(['before it starts', 'while it is paused'])(
+			'still commits a newer transition that starts %s when it throws',
+			async (when) => {
+				const errors: string[] = [];
+				const scene = readersScene({
+					onRow(id) {
+						if (id === 'r4') throw new Error('r4 failed');
+					},
+				});
+				const harness = slicedRoot(1, {
+					onUncaughtError: (error) => errors.push((error as Error).message),
+				});
+				await settledTransition(harness, scene, 6);
+				if (when === 'while it is paused') harness.flushTask();
+				startTransition(() => scene.relabel('b'));
+				harness.flushTasks();
+				expect(errors).toEqual(['r4 failed']);
+				expect(rows(harness.container)).toEqual(['cached']);
+				expect(values(harness.container)).toMatchObject({ pending: false, label: 'b' });
+			},
+		);
+
 		it('keeps the data its earlier slices read when a later one suspends', async () => {
 			const { unsliced, sliced } = await retryComparison(async (harness) => {
 				const created: string[] = [];
@@ -1522,6 +1548,26 @@ describe('time-sliced universal transitions', () => {
 				expect(rows(harness.container)).toEqual(['cached']);
 				await harness.flushTasks();
 				expect(rows(harness.container)).toEqual(times(6, 'ready'));
+				expect(harness.log.acknowledged).toEqual(harness.log.batches);
+			});
+
+			it('still commits a newer transition that waits for it when it throws', async () => {
+				const errors: string[] = [];
+				const scene = readersScene({
+					onRow(id) {
+						if (id === 'r4') throw new Error('r4 failed');
+					},
+				});
+				const harness = transportedRoot(1, {
+					onUncaughtError: (error) => errors.push((error as Error).message),
+				});
+				await settledTransition(harness, scene, 6);
+				await harness.flushTask();
+				startTransition(() => scene.relabel('b'));
+				await harness.flushTasks();
+				expect(errors).toEqual(['r4 failed']);
+				expect(rows(harness.container)).toEqual(['cached']);
+				expect(values(harness.container)).toMatchObject({ pending: false, label: 'b' });
 				expect(harness.log.acknowledged).toEqual(harness.log.batches);
 			});
 
