@@ -57,6 +57,12 @@ const optionalTodos = read({
 	entities: (rows) => (rows.length ? Todo.from(rows) : []),
 });
 
+/** An entity none of the shared reads select. */
+const Note = entity(
+	'note',
+	schema<{ id: string }>((value) => typeof value?.id === 'string'),
+);
+
 describe('octane/data store', () => {
 	it('wakes a suspended first reader when a replacement refresh supplies the value', async () => {
 		const count = read({
@@ -2908,14 +2914,110 @@ describe('octane/data server-assigned IDs and server transactions', () => {
 		},
 	);
 
+	/** An observed, stale list. A write's reply has aborted its load and is still validating. */
+	async function replacedLoad(rows?: TodoItem[], valid = true) {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const validating = Promise.withResolvers<void>();
+		const validated = Promise.withResolvers<void>();
+		let writing = false;
+		const list = read({
+			name: todos.name,
+			tags: ['list'],
+			fresh: Infinity,
+			entities: (rows: TodoItem[]) => (rows.length ? Todo.from(rows) : []),
+			output: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					async validate(value: unknown) {
+						if (writing) {
+							writing = false;
+							validating.resolve();
+							await validated.promise;
+							if (!valid) return { issues: [{ message: 'does not match' }] };
+						}
+						return { value: value as TodoItem[] };
+					},
+				},
+			},
+		});
+		const requests: string[] = [];
+		const store = createDataStore({
+			transport: (request, signal) => {
+				requests.push(request.name);
+				return held.transport(request, signal);
+			},
+		});
+		if (rows) await store.publish(list, undefined, rows);
+		const handle = store.read(list);
+		const stop = handle.subscribe(() => {});
+		held.hold();
+		store.invalidate(['list']);
+		await held.answered;
+		writing = true;
+		await store.write({ ...setAllDone, invalidates: ['list'] }, { done: true });
+		await validating.promise;
+		requests.length = 0;
+		return { server, store, list, handle, stop, requests, validate: validated.resolve };
+	}
+
+	it.each([
+		{ list: 'loading', rows: undefined, put: Note, valid: true },
+		{ list: 'empty', rows: [], put: Note, valid: true },
+		{ list: 'empty', rows: [], put: Note, valid: false },
+		{ list: 'filled', rows: [{ id: 'a', title: 'Old', done: false }], put: Todo, valid: true },
+	])(
+		'loads a stale list once when feed events overtake the write reply that replaced its load ($list, valid: $valid)',
+		async ({ rows, put, valid }) => {
+			const { server, store, handle, requests, validate } = await replacedLoad(rows, valid);
+			for (const title of ['Waves', 'Shoals']) {
+				server.rows[0]!.title = title;
+				receive(store, [{ put, value: { ...server.rows[0]! } }]);
+			}
+			validate();
+			await vi.waitFor(() =>
+				expect(handle.getSnapshot()).toMatchObject({
+					value: server.rows,
+					stale: false,
+					refreshing: false,
+				}),
+			);
+			await settled();
+			expect(requests).toEqual([todos.name]);
+			await store.dispose();
+		},
+	);
+
+	it('leaves a stale list for its next reader when a feed event overtakes a write reply no one observes', async () => {
+		const { server, store, handle, stop, requests, validate } = await replacedLoad([]);
+		stop();
+		receive(store, [{ put: Note, value: { id: 'n' } }]);
+		validate();
+		await settled();
+		expect(handle.getSnapshot()).toMatchObject({ value: [], stale: true, refreshing: false });
+		expect(requests).toEqual([]);
+		handle.subscribe(() => {});
+		await vi.waitFor(() =>
+			expect(handle.getSnapshot()).toMatchObject({ value: server.rows, stale: false }),
+		);
+		await store.dispose();
+	});
+
+	it('does not load a stale list forgotten while the write reply that replaced its load validates', async () => {
+		const { store, list, handle, requests, validate } = await replacedLoad([]);
+		await store.forget(list, undefined);
+		validate();
+		await settled();
+		expect(handle.getSnapshot()).toMatchObject({ status: 'pending', value: undefined });
+		expect(requests).toEqual([]);
+		await store.dispose();
+	});
+
 	it('makes no extra request for a cached read whose entities are known', async () => {
 		const number = schema<number>((value) => typeof value === 'number');
 		const settings = read({ name: 'settings', output: number, fresh: Infinity });
 		const total = read({ name: 'total', output: number, fresh: Infinity, tags: ['total'] });
-		const Note = entity(
-			'note',
-			schema<{ id: string }>((value) => typeof value?.id === 'string'),
-		);
 		const addNote = write({
 			name: 'notes.add',
 			input: schema<{ text: string }>((value) => typeof value?.text === 'string'),

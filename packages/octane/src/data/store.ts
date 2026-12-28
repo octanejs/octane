@@ -3700,7 +3700,12 @@ export function createStore(
 				if (attemptOf(entry) === attempt) return true;
 				// A partial feed edit can supersede the refresh while its schema validates.
 				// The edit cannot account for the rest of the reply; a later full load can.
-				if (!entry.inflight && !entry.stale && entry.baseSeq < startedSeq)
+				// A stale read needs one too, unless a newer attempt replaced the load this reply aborted.
+				if (
+					!entry.inflight &&
+					(!entry.stale || entry.attempt <= attempt) &&
+					entry.baseSeq < startedSeq
+				)
 					invalidateEntry(entry, undefined, reload);
 				return false;
 			};
