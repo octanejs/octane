@@ -200,6 +200,24 @@ describe('octane doctor', () => {
 		expect(result.exitCode).toBe(status === 'pass' ? 0 : 3);
 	});
 
+	it.each([
+		['8.1.5', 'pass'],
+		['7.9.0', 'fail'],
+	])('evaluates spaced peer ranges for Vite %s', async (version, status) => {
+		const { root } = fixture({
+			...HEALTHY,
+			...installed('octane', '0.1.17', {
+				exports: { '.': './index.js' },
+				peerDependencies: { vite: '>= 8.0.16 < 9.0.0' },
+			}),
+			...installed('vite', version),
+		});
+
+		const result = await runCli(['doctor', '--cwd', root, '--json', '--only', 'deps.vite-peer']);
+		expect(check(result.json(), 'deps.vite-peer').status).toBe(status);
+		expect(result.exitCode).toBe(status === 'pass' ? 0 : 3);
+	});
+
 	it('does not fail the run on warning-severity findings alone', async () => {
 		const { root } = fixture({
 			...HEALTHY,

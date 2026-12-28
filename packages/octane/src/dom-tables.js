@@ -362,4 +362,14 @@ export function isEnumeratedBooleanAttr(name) {
 	return false;
 }
 
+// SVG names are case-sensitive and custom elements keep raw boolean semantics.
+export function isSvgBooleanAttr(name) {
+	return (
+		name === 'autoReverse' ||
+		name === 'externalResourcesRequired' ||
+		name === 'focusable' ||
+		name === 'preserveAlpha'
+	);
+}
+
 export { isUnitlessStyleProp, cssStyleValue, hyphenateStyleName } from './style-values.js';
