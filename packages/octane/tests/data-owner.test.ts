@@ -1764,7 +1764,8 @@ describe('octane/data owner and replicas', () => {
 			await store!.publish(list, undefined, change === 'first selected' ? [] : [row]);
 			const handle = store!.read(list);
 			const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
-			closers.push(() => now.mockRestore());
+			const date = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+			closers.push(() => (now.mockRestore(), date.mockRestore()));
 			const refresh = handle.refresh();
 			const publication = store!.publish(list, undefined, [old]);
 			await validating.promise;
@@ -2968,7 +2969,8 @@ describe('octane/data owner and replicas', () => {
 			const recheck = mode.endsWith('recheck stream');
 			if (mode === 'owner tied recheck stream') {
 				const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
-				closers.push(() => now.mockRestore());
+				const date = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+				closers.push(() => (now.mockRestore(), date.mockRestore()));
 			}
 			const rechecking = Promise.withResolvers<void>();
 			const second = Promise.withResolvers<void>();
@@ -12243,5 +12245,83 @@ describe('octane/data journal recovered through the owner', () => {
 		session();
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		expect(log).toEqual([]);
+	});
+});
+
+describe('octane/data after the computer sleeps', () => {
+	it('keeps a publication when a replica joins a request sent before it', async () => {
+		// Sleep can pause `performance.now()`, but not the date.
+		const { now } = Date;
+		const date = vi.spyOn(Date, 'now').mockImplementation(() => now() + 3_600_000);
+		closers.push(() => date.mockRestore());
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [other, peer] = tabs(held.transport, 2);
+		const page = peer!.read(todoPages, undefined);
+		await page.refresh();
+		held.hold();
+		const earlier = other!.prefetch(todos, undefined);
+		await held.answered;
+		await landed();
+		const todo = { ...server.rows[0]!, title: 'Later' };
+		const refresh = peer!.read(firstTodo).refresh();
+		await peer!.publish(firstTodo, undefined, { todo });
+		await refresh;
+		const joined = peer!.prefetch(todos, undefined);
+		await landed();
+		held.release();
+		await Promise.all([earlier, joined]);
+		expect(server.log.filter((entry) => entry === 'list')).toHaveLength(1);
+		expect(page.getSnapshot().value).toEqual([todo]);
+	});
+
+	/** The package as a tab or a worker loads it, with `performance.now()` this far behind the date. */
+	async function opened(behind: number) {
+		vi.resetModules();
+		vi.doMock('../src/host-task.js', async (original) => {
+			const host = await original<typeof import('../src/host-task.js')>();
+			return { ...host, hostNow: () => host.hostNow() - behind };
+		});
+		closers.push(() => vi.doUnmock('../src/host-task.js'));
+		return import('../src/data/index.js');
+	}
+
+	it.each([
+		['only the owner was open during a sleep', 3_600_000, 0],
+		['only the tab was open during a sleep', 0, 3_600_000],
+		['the date moved back after the tab opened', 0, -3_600_000],
+	])('orders a publication between two peer edits when %s', async (_, ownerBehind, tabBehind) => {
+		const { transport } = createServer();
+		const owner = (await opened(ownerBehind)).createDataOwner({ transport });
+		const { createReplica } = await opened(tabBehind);
+		const connect = () => {
+			const { port1, port2 } = new MessageChannel();
+			owner.connect(port1);
+			const store = createReplica(port2, replicaOptions);
+			closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+			return { port: port1, store };
+		};
+		const { store: writer } = connect();
+		const { port, store: peer } = connect();
+		const page = peer.read(todoPages, undefined);
+		closers.push(page.subscribe(() => {}, { fetch: false }));
+		await page.refresh();
+		// The peer hears of the first edit only after it publishes.
+		const late: unknown[] = [];
+		const post = vi.spyOn(port, 'postMessage').mockImplementation((message) => {
+			late.push(message);
+		});
+		await writer.write(renameTodo, { id: 'a', title: 'Earlier' });
+		await landed();
+		const refresh = peer.read(todos).refresh();
+		await peer.publish(todos, undefined, [{ id: 'a', title: 'Published', done: false }]);
+		await refresh;
+		post.mockRestore();
+		for (const message of late) port.postMessage(message);
+		await landed();
+		expect(page.getSnapshot().value?.[0]?.title).toBe('Published');
+		await writer.write(renameTodo, { id: 'a', title: 'Later' });
+		await landed();
+		expect(page.getSnapshot().value?.[0]?.title).toBe('Later');
 	});
 });

@@ -787,11 +787,23 @@ export function rewrite(value: unknown, replace: Map<unknown, unknown>): unknown
  */
 export const requestTimes = new WeakMap<DataReply | FeedFrame | AbortSignal, number>();
 
-/** A publication can replace an unsent request, leaving no owner ID to order feed frames. */
+// What `frameTime` adds to `performance.now()` to follow the date, and the last time it gave.
+let correction = 0;
+let lastFrameTime = 0;
+
+/**
+ * A publication can replace an unsent request, leaving no owner ID to order feed frames.
+ * `performance.now()` orders times within a millisecond, but it can pause while a computer
+ * sleeps, and each tab has its own. Follow the date, which every tab shares and requests carry.
+ */
 export function frameTime(): number {
-	return typeof performance === 'object' && Number.isFinite(performance.timeOrigin)
-		? performance.timeOrigin + hostNow()
-		: hostDateNow();
+	const date = hostDateNow();
+	if (typeof performance !== 'object' || !Number.isFinite(performance.timeOrigin)) return date;
+	const now = performance.timeOrigin + hostNow();
+	const time = now + correction;
+	// The next millisecond is later than every request dated in this one. Never step back to it.
+	if (time < date || (time > date + 2 && lastFrameTime < date + 1)) correction = date + 1 - now;
+	return (lastFrameTime = now + correction);
 }
 
 interface FeedReceipt {
