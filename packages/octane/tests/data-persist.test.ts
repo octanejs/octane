@@ -462,6 +462,30 @@ describe('octane/data persistent cache', () => {
 		await store.dispose();
 	});
 
+	it.each([false, true])(
+		'loads live for a prefetch no one observes when an invalidation interrupts its restore (paused reader: %s)',
+		async (paused) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(count, undefined);
+			await before.dispose();
+
+			const key = Promise.withResolvers<string>();
+			const transport = vi.fn<Transport>(async () => ({ ok: true, value: 4 }));
+			const store = createDataStore({ transport, persist: { ...persist, key: () => key.promise } });
+			const contract = { ...count, tags: ['books'] };
+			const handle = store.read(contract);
+			if (paused) handle.subscribe(() => {}, { fetch: false });
+			const waiting = store.prefetch(contract, undefined);
+			store.invalidate(['books']);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+			key.resolve(KEY);
+			await waiting;
+			expect(handle.getSnapshot().value).toBe(4);
+			await store.dispose();
+		},
+	);
+
 	it('keeps a prefetch waiting for a saved value when its live load fails first', async () => {
 		const persist = cache(memoryStorage(), 'ada');
 		const before = createDataStore({ transport: server(books()).transport, persist });

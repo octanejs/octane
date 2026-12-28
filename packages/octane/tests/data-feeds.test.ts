@@ -29,6 +29,7 @@ import {
 	addTodo,
 	createServer,
 	firstTodo,
+	holdOneReply,
 	setDone,
 	isTodo,
 	schema,
@@ -1764,6 +1765,24 @@ describe('feeds', () => {
 		connections[0]!.send({ event: { kind: 'put', todo: { id: 'a', title: '', done: false } } });
 		await vi.waitFor(() => expect(list()[0]!.title).toBe('Lagoon'));
 		expect(reloads()).toBe(3);
+	});
+
+	it('loads again for a prefetch no one observes when a gap interrupts it', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const { store, connections } = setup(held.transport);
+		stops.push(listen(store, changes).subscribe(() => {}));
+		connections[0]!.send({ cursor: 'c1' });
+		held.hold();
+		const list = { ...todos, tags: ['todo'] };
+		const waiting = store.prefetch(list, undefined);
+		await held.answered;
+		server.rows[0]!.title = 'Atoll';
+		connections[0]!.send({ gap: true });
+		await waiting;
+		expect(store.read(list).getSnapshot().value?.[0]?.title).toBe('Atoll');
+		expect(server.log).toEqual(['list', 'list']);
+		held.release();
 	});
 
 	it("reloads tagged reads an event's change does not carry", async () => {
