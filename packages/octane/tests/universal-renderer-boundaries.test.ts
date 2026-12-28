@@ -28,6 +28,7 @@ import {
 	use,
 	useContext,
 	useLayoutEffect,
+	useSyncExternalStore,
 	useState,
 	useTransition,
 	type RendererRegion,
@@ -1716,6 +1717,61 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		expect(probe!.rendered).toBeLessThan(12);
 		expect(probe!.rows).toEqual(expected(1, 'a'));
 		mounted.unmount();
+	});
+
+	it('does not commit torn external store readers inside a sliced DOM boundary', async () => {
+		let label = 'a';
+		let readCount = 0;
+		let changedAt = 0;
+		let show!: () => void;
+		const subscribe = () => () => {};
+		const getSnapshot = () => label;
+		const Row = defineUniversalComponent('object', (props: { index: number }) => {
+			const value = useSyncExternalStore(subscribe, getSnapshot);
+			burn(2);
+			if (++readCount === 1) {
+				void hostTask().then(() => {
+					changedAt = readCount;
+					label = 'b';
+				});
+			}
+			return universalValue(rowPlan, [`r${props.index}`, value]);
+		});
+		const Scene = defineUniversalComponent('object', () => {
+			const [shown, setShown] = useState(false, 'shown');
+			show = () => startTransition(() => setShown(true));
+			return shown
+				? Array.from({ length: 12 }, (_, index) =>
+						universalComponent('object', Row, { index }, `r${index}`),
+					)
+				: [];
+		});
+		const container = createObjectContainer();
+		const baseDriver = createObjectDriver();
+		const commits: string[][] = [];
+		const root = createUniversalRoot(container, {
+			...baseDriver,
+			prepareBatch(target, batch, context) {
+				const prepared = baseDriver.prepareBatch(target, batch, context);
+				return {
+					...prepared,
+					apply() {
+						prepared.apply();
+						if (target.children.length > 0) commits.push(rows(target));
+					},
+				};
+			},
+		});
+		const mounted = mount(UniversalPendingBoundaryFixture, { root, component: Scene });
+		try {
+			show();
+			await waitFor(() => container.children.length === 12);
+			expect(changedAt).toBeGreaterThan(0);
+			expect(changedAt).toBeLessThan(12);
+			expect(commits).toEqual([expected(12, 'b')]);
+		} finally {
+			mounted.unmount();
+		}
 	});
 
 	it('commits urgent work that reaches a paused transition first, then the transition', async () => {
