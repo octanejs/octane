@@ -1086,8 +1086,12 @@ version is taken when the last slice commits, so a preempted render consumes
 none and the host acknowledges versions in order. A render that discards its
 output, through a throw or a render-phase update, first runs what it deferred,
 so slicing changes neither what renders nor which error a boundary catches.
-A retry of suspended content, a compact list's rows, and compiler leaf rows
-still render whole ([#3459](https://github.com/octanejs/octane/issues/3459)).
+A suspended transition's retry in that task yields the same way, and its 5 s
+count from the retry. It differs in two ways: a newer transition waits for a
+paused retry instead of discarding it, and a retry that urgent work discards
+starts over with the promises its components had already created. A compact
+list's rows and compiler leaf rows still render whole
+([#3459](https://github.com/octanejs/octane/issues/3459)).
 A root inside a DOM boundary, such as Three's `Canvas`, renders transition work
 as a DOM transition of its owner, in the DOM's transition task: the boundary
 re-renders inside `startTransition`, and the root's render yields when the DOM
@@ -1589,8 +1593,7 @@ The remaining foundation limitations are capability/scheduler boundaries:
 - mixed-boundary suspension retains committed external content but does not yet
   drive the parent renderer's fallback or transition-hold timing, and a DOM
   Activity does not yet propagate offscreen state into an external root;
-- a retry of suspended content renders whole rather than time-sliced, and
-  `memo` has no universal bailout optimization;
+- `memo` has no universal bailout optimization;
 - `DOMRegion` proves physical reverse-DOM mounting and target moves, but it has
   no positioning, occlusion, styling, or layout contract; a future Drei `Html`
   port owns those policies;

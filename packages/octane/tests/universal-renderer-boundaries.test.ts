@@ -12,6 +12,7 @@ import {
 import { createContext as createNativeContext } from '../src/universal-native.js';
 import * as UniversalRuntime from '../src/universal.js';
 import {
+	cache,
 	createObjectContainer,
 	createObjectDriver,
 	createUniversalRoot,
@@ -28,6 +29,7 @@ import {
 	use,
 	useContext,
 	useLayoutEffect,
+	useMemo,
 	useState,
 	useTransition,
 	type RendererRegion,
@@ -1717,6 +1719,121 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		expect(probe!.rows).toEqual(expected(1, 'a'));
 		mounted.unmount();
 	});
+
+	/**
+	 * A scene whose transition grows it to 12 rows. The first of them creates the
+	 * promise it reads, so the transition suspends, and its retry, which `settle`
+	 * starts, spans several DOM slices. `onPause` runs in a host task after row 1.
+	 */
+	function retryScene(onPause: () => void, onRow: (index: number) => void = () => {}) {
+		const data = deferred<string>();
+		const counts = { created: 0, rendered: 0, read: 0 };
+		const read = cache(() => ++counts.read);
+		let settled = false;
+		let grow!: () => void;
+		const Row = defineUniversalComponent('object', (props: { index: number; load: boolean }) => {
+			const source = useMemo(
+				() => {
+					if (!props.load || props.index !== 0) return null;
+					counts.created++;
+					return data.promise;
+				},
+				[props.load],
+				'source',
+			);
+			if (source !== null) {
+				read();
+				use(source);
+			}
+			if (settled) {
+				burn(2);
+				counts.rendered++;
+				if (props.index === 1 && counts.rendered === 2) void hostTask().then(onPause);
+				onRow(props.index);
+			}
+			return universalValue(rowPlan, [`r${props.index}`, 'a']);
+		});
+		const Scene = defineUniversalComponent('object', () => {
+			const [count, setCount] = useState(1, 'count');
+			grow = () => startTransition(() => setCount(12));
+			return Array.from({ length: count }, (_, index) =>
+				universalComponent('object', Row, { index, load: count > 1 }, `r${index}`),
+			);
+		});
+		const Peer = defineUniversalComponent('object', () =>
+			universalValue(rowPlan, ['peer', read()]),
+		);
+		const peer = objectRoot();
+		return {
+			Scene,
+			counts,
+			/** Suspends the transition, then settles its data. */
+			async start() {
+				grow();
+				await settle();
+				settled = true;
+				data.resolve('ready');
+			},
+			/** Whether another root still shares what the pending render cached. */
+			shares(): boolean {
+				const { read: shared } = counts;
+				peer.root.render(Peer, undefined);
+				return peer.container.children[0]!.props['label'] === shared;
+			},
+		};
+	}
+
+	it.each([
+		['commits', null, 12],
+		['restarts with its data when the DOM renders the boundary again', 'render', 12],
+		['routes a throw from a later slice to the DOM boundary', 'throw', 0],
+		['stops when the boundary unmounts', 'unmount', 0],
+	] as const)(
+		'time-slices the retry of a suspended transition with the DOM, and %s',
+		async (_name, interruption, finalRows) => {
+			let paused: { rows: string[]; rendered: number; shares: boolean } | null = null;
+			let unmounted = false;
+			const unmount = () => {
+				if (!unmounted) mounted.unmount();
+				unmounted = true;
+			};
+			const scene = retryScene(
+				() => {
+					paused = {
+						rows: rows(container),
+						rendered: scene.counts.rendered,
+						shares: scene.shares(),
+					};
+					if (interruption === 'render') {
+						mounted.root.render(UniversalBoundaryFixture, { ...props, theme: 'dark' });
+					} else if (interruption === 'unmount') unmount();
+				},
+				(index) => {
+					if (interruption === 'throw' && index === 10) throw new Error('row 10 failed');
+				},
+			);
+			const { container, root } = objectRoot();
+			const props = {
+				root,
+				component: scene.Scene,
+				childProps: undefined,
+				theme: 'light',
+				log() {},
+				failAfterPrepare: false,
+			};
+			const mounted = mount(UniversalBoundaryFixture, props);
+			await scene.start();
+			await waitFor(() => paused !== null && rows(container).length === finalRows);
+			await settle();
+			expect(paused).toMatchObject({ rows: expected(1, 'a'), shares: true });
+			expect(paused!.rendered).toBeLessThan(12);
+			expect(rows(container)).toEqual(expected(finalRows, 'a'));
+			expect(scene.counts.created).toBe(1);
+			// Nothing it cached outlives it.
+			expect(scene.shares()).toBe(false);
+			unmount();
+		},
+	);
 
 	it('commits urgent work that reaches a paused transition first, then the transition', async () => {
 		let urgent: string[] | null = null;
