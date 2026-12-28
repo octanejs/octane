@@ -321,6 +321,8 @@ type ReplicaMessage =
 			/** When the owner heard it, as for the reply itself. */
 			readonly at?: number;
 			readonly validated?: boolean;
+			/** Recalled for a tab that was away when the others heard. */
+			readonly missed?: true;
 	  }
 	| {
 			readonly t: 'settle';
@@ -958,7 +960,7 @@ export function createDataOwner(options: {
 	const outcomes = new Map<string, ToReplica>();
 	function remember(op: string, ok: boolean, at: number) {
 		const reply: DataReply = ok ? { ok, value: undefined } : { ok, code: 'refused' };
-		outcomes.set(op, { t: 'outcome', op, reply, at, validated: true });
+		outcomes.set(op, { t: 'outcome', op, reply, at, validated: true, missed: true });
 		if (outcomes.size > RECEIPTS) outcomes.delete(outcomes.keys().next().value!);
 	}
 
@@ -3632,7 +3634,7 @@ export function createReplica(
 				peerWrite(store, message, op, 'refused', operation);
 			inner.remove(operation);
 		} else {
-			const { write, status } = operation;
+			const { write } = operation;
 			let output: unknown;
 			try {
 				output =
@@ -3647,7 +3649,7 @@ export function createReplica(
 			if (store.retired) return;
 			inner.confirm(operation, reply, output);
 			// The record may have been restored while this tab was away.
-			if (status === 'uncertain' && write.effect?.kind === 'remove')
+			if (message.missed && write.effect?.kind === 'remove')
 				store.invalidate([write.effect.entity.name]);
 		}
 	}

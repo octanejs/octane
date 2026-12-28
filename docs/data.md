@@ -607,7 +607,8 @@ by itself after a restart; within a session, deciding it is the app's.
   sent after an earlier edit to it is refused or its outcome is unknown. Only
   a record's create gates the writes after it: they wait while it is pending
   or uncertain, and are refused unsent with code `'dependency'` if it is
-  refused or never sent.
+  refused or never sent, or if a tab learns that it was applied but not the ID
+  the server gave it.
 - Writes to different records, and writes with no effect, are sent
   concurrently. The default HTTP transport sends one request per write.
 - The order is per store. Writes another tab or another client sends are not

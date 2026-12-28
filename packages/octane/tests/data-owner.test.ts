@@ -8786,6 +8786,15 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
+	const assignedTodo = write({
+		name: 'todos.assigned',
+		input: addTodo.input,
+		output: Todo.one,
+		creates: Todo,
+		draft: addTodo.draft!,
+		serverId: (todo) => todo.id,
+	});
+
 	/** Two tabs that show one edit, whose reply the test gives. */
 	async function sharedEdit(wrap = (port: OwnerPort) => port) {
 		const server = createServer();
@@ -8868,14 +8877,11 @@ describe('octane/data in a SharedWorker', () => {
 		expect(first).not.toHaveBeenCalled();
 	});
 
-	it.each(['refused', 'applied'])(
-		'tells a tab dropped as silent that a write was %s once it is heard from again',
-		async (how) => {
-			const clock = installTestClock();
-			closers.push(() => clock.uninstall());
-			// A throttled tab sends too few pings for the owner, but has not lost its port.
-			let silent = false;
-			const { end, writer, peer, rows } = await sharedEdit((port) => {
+	/** The port of a tab that sends too few pings for the owner while `silent`, but never loses it. */
+	function throttledPort() {
+		const throttled = {
+			silent: false,
+			wrap(port: OwnerPort): OwnerPort {
 				let receive!: Parameters<OwnerPort['addEventListener']>[1];
 				return {
 					addEventListener(type, listener) {
@@ -8884,17 +8890,58 @@ describe('octane/data in a SharedWorker', () => {
 					},
 					start: () => port.start?.(),
 					postMessage: (message) =>
-						silent ? receive({ data: { t: 'live' } }) : port.postMessage(message),
+						throttled.silent ? receive({ data: { t: 'live' } }) : port.postMessage(message),
 				};
-			});
-			silent = true;
+			},
+		};
+		return throttled;
+	}
+
+	/** Two tabs, one of which can fall silent, and a write whose reply the test gives. */
+	async function silentTab() {
+		const clock = installTestClock();
+		closers.push(() => clock.uninstall());
+		const server = createServer();
+		const end = Promise.withResolvers<DataReply>();
+		const owner = createDataOwner({
+			transport: (request, signal) =>
+				request.kind === 'write' ? end.promise : server.transport(request, signal),
+		});
+		const throttled = throttledPort();
+		const options = { contracts: [...contracts, assignedTodo] };
+		const writer = createReplica(createOwnerPort('ada', appPort(owner)), options);
+		const port = throttled.wrap(createOwnerPort('ada', appPort(owner)));
+		const peer = createReplica(port, options);
+		closers.push(
+			() => void writer.dispose(),
+			() => void peer.dispose(),
+		);
+		/** Until the owner drops the tab. */
+		const sleep = async () => {
+			throttled.silent = true;
+			for (let beat = 0; beat < 4; beat++) {
+				await clock.advance(5_000);
+				await landed();
+			}
+		};
+		return { clock, server, end, writer, peer, throttled, sleep };
+	}
+
+	it.each(['refused', 'applied'])(
+		'tells a tab dropped as silent that a write was %s once it is heard from again',
+		async (how) => {
+			const clock = installTestClock();
+			closers.push(() => clock.uninstall());
+			const throttled = throttledPort();
+			const { end, writer, peer, rows } = await sharedEdit(throttled.wrap);
+			throttled.silent = true;
 			for (let beat = 0; beat < 4; beat++) {
 				await clock.advance(5_000);
 				await landed();
 			}
 			end.resolve(how === 'refused' ? { ok: false, code: how } : { ok: true, value: undefined });
 			await writer.read(todos).refresh();
-			silent = false;
+			throttled.silent = false;
 			await peer.read(todos).refresh();
 			expect(done(rows)).toBe(true);
 			await clock.advance(5_000);
@@ -8902,13 +8949,18 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
-	const assignedTodo = write({
-		name: 'todos.assigned',
-		input: addTodo.input,
-		output: Todo.one,
-		creates: Todo,
-		draft: addTodo.draft!,
-		serverId: (todo) => todo.id,
+	it('shows a record restored after a removal that a tab dropped as silent missed', async () => {
+		const { clock, server, end, writer, peer, throttled, sleep } = await silentTab();
+		const rows = await observed(peer.read(todoPages));
+		const removal = writer.write(removeTodo, { id: 'a' });
+		await vi.waitFor(() => expect(rows()).toEqual([]));
+		await sleep();
+		// The server removes the record, then someone adds it again.
+		end.resolve({ ok: true, value: undefined });
+		await removal;
+		throttled.silent = false;
+		await clock.advance(5_000);
+		await vi.waitFor(() => expect(rows()).toEqual(server.rows));
 	});
 
 	it.each([
@@ -8957,6 +9009,23 @@ describe('octane/data in a SharedWorker', () => {
 			await vi.waitFor(() => expect(rows.getSnapshot().value).toEqual(server.rows));
 		},
 	);
+
+	it('refuses an edit to a peer’s draft once it hears of the create without the server’s ID', async () => {
+		const { clock, server, end, writer, peer, throttled, sleep } = await silentTab();
+		const rows = await observed(peer.read(todos));
+		const value = { id: 'server-1', title: 'Reef', done: false };
+		const added = writer.write(assignedTodo, { title: 'Reef' });
+		await vi.waitFor(() => expect(rows()).toHaveLength(2));
+		const edit = peer.write(setDone, { id: rows()[1]!.id, done: true }).catch((error) => error);
+		await sleep();
+		server.rows.push(value);
+		end.resolve({ ok: true, value });
+		await added;
+		throttled.silent = false;
+		await clock.advance(5_000);
+		expect(await edit).toMatchObject({ code: 'dependency' });
+		await vi.waitFor(() => expect(rows()).toEqual(server.rows));
+	});
 
 	it('leaves a create the server names for the app to settle with its reply', async () => {
 		const end = Promise.withResolvers<DataReply>();
