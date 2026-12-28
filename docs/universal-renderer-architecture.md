@@ -1087,13 +1087,16 @@ none and the host acknowledges versions in order. A render that discards its
 output, through a throw or a render-phase update, first runs what it deferred,
 so slicing changes neither what renders nor which error a boundary catches.
 A suspended transition's retry in that task yields the same way, and its 5 s
-count from the retry. It differs in two ways. A newer transition waits for a
-retry that has started, even if urgent work makes it start over, so a throw in
-either ends only its own updates; only a `render()` inside `startTransition`
-restarts it and renders with it. And a retry that starts over reuses the
-promises its components had already created. A compact list's rows and compiler
-leaf rows still render whole
-([#3459](https://github.com/octanejs/octane/issues/3459)).
+count from the retry. It differs in one way: a newer transition does not discard
+a paused retry, but waits for it. Once urgent work or a direct `render()` has
+discarded the retry, one render takes every scheduled transition, within the
+retry's 5 s. An uncaught error in the retry, or in that render, ends every
+scheduled transition, including one that was still waiting.
+
+A paused render that starts over reuses the `useMemo` promises and `cache()`
+results its components had created. A compact list's rows and compiler leaf rows
+still render whole ([#3459](https://github.com/octanejs/octane/issues/3459)).
+
 A root inside a DOM boundary, such as Three's `Canvas`, renders transition work
 as a DOM transition of its owner, in the DOM's transition task: the boundary
 re-renders inside `startTransition`, and the root's render yields when the DOM
@@ -1101,10 +1104,10 @@ slice rendering it spends its budget. The DOM resumes it in that slice's
 deferred work, before the DOM render commits, so a throw in a later slice
 reaches the same DOM boundary. A DOM render that preempts or discards the
 boundary's render discards the paused root render with it, which restarts with
-the boundary's next render. There a newer transition restarts a paused retry
-too, and the restart reuses only the promises created before the retry began. A
-direct render, such as a `Canvas` prop change or its first mount, still renders
-whole. Queued transition work carries the root owner and renderer identity exactly as urgent updates do;
+the boundary's next render. There a newer transition discards a paused retry too,
+and both render together. A direct render, such as a `Canvas` prop change or its
+first mount, still renders whole. Queued transition work
+carries the root owner and renderer identity exactly as urgent updates do;
 introducing a mutable renderer switch is not an option.
 
 ## 7. Explicit mixed-renderer boundaries
