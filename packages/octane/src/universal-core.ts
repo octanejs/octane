@@ -11954,6 +11954,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		) {
 			return this.resumePausedRender(paused, slice);
 		}
+		// The updates of an urgent attempt that suspended stay queued, but have no
+		// batch to requeue: this attempt supersedes it, so it must render them too.
+		if (this.suspended?.transitionRender === false) this.scheduledFullRoot = true;
 		const ownedTarget =
 			this.scheduledPreparationDepth > 0 &&
 			this.scheduledUrgent &&
