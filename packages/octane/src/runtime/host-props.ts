@@ -17,7 +17,7 @@ import {
 	POSITIVE_NUMERIC_ATTR_PROPS,
 	cssStyleValue,
 } from '../constants.js';
-import { inputValueConstraintType } from '../dom-tables.js';
+import { inputValueConstraintType, isSvgBooleanAttr } from '../dom-tables.js';
 import { hasOwnProp } from '../has-own.js';
 import {
 	isAriaAttributeName,
@@ -1240,6 +1240,7 @@ export function coerceAttrValue(el: Element, name: string, value: any): string |
 		// Booleans on NON-boolean attributes remove (React: `title={true}` must
 		// never render `title=""`), with the React DEV diagnostic.
 		if (t === 'boolean') {
+			if (isSvgBooleanAttr(name) && !el.localName.includes('-')) return value ? 'true' : 'false';
 			if (process.env.NODE_ENV !== 'production' && (el as any).__oct_loc !== undefined) {
 				devWarnAttributeOnce(
 					el,
