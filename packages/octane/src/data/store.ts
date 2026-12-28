@@ -2845,7 +2845,9 @@ export function createStore(
 			entry.abort?.signal.addEventListener('abort', () => resolve(), { once: true });
 			work.then(resolve, reject);
 		}).then(() =>
-			entry.wanted !== work && pinned(entry) ? follow(entry, entry.wanted!) : undefined,
+			followed.has(work) && entry.wanted !== work && pinned(entry)
+				? follow(entry, entry.wanted!)
+				: undefined,
 		);
 		followed.set(work, waiting);
 		return waiting;
@@ -4440,6 +4442,8 @@ export function createStore(
 		// as a seed a hydrating route prefetches, is not reloaded for its age.
 		const current = entry.hasBase && !entry.stale && !(entry.served && isStale(entry));
 		if (current) return Promise.resolve();
+		// Callers of a load that has ended do not wait for this one.
+		if (entry.wanted && !pinned(entry)) followed.delete(entry.wanted);
 		entry.wanted = NEVER;
 		try {
 			return follow(entry, load(entry));

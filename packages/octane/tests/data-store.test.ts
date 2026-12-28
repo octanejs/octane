@@ -991,6 +991,46 @@ describe('octane/data store', () => {
 		expect(list.getSnapshot().error).toBeUndefined();
 	});
 
+	it.each([
+		['answers', false],
+		['fails', false],
+		['answers', true],
+	] as const)(
+		'finishes a prefetch with its own load when a subscriber then starts one that %s later (replaced first: %s)',
+		async (next, replaced) => {
+			const first = Promise.withResolvers<DataReply>();
+			const second = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>(() => second.promise).mockReturnValueOnce(first.promise);
+			const store = createDataStore({ transport });
+			const contract = { ...todos, tags: ['list'], fresh: 0 };
+			if (replaced) transport.mockReturnValueOnce(first.promise);
+			const list = store.read(contract);
+			const later = vi.fn();
+			let started = false;
+			list.subscribe(() => {
+				if (started || !list.getSnapshot().value) return;
+				started = true;
+				void store.prefetch(contract, undefined).then(later, later);
+			});
+			const settled = vi.fn();
+			void store.prefetch(contract, undefined).then(() => settled('done'), settled);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+			if (replaced) {
+				store.invalidate(['list']);
+				await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			}
+			first.resolve({ ok: true, value: [] });
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(replaced ? 3 : 2));
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			expect(settled.mock.calls).toEqual([['done']]);
+			expect(later).not.toHaveBeenCalled();
+			second.resolve(next === 'fails' ? { ok: false, code: 'offline' } : { ok: true, value: [] });
+			await vi.waitFor(() => expect(later).toHaveBeenCalled());
+			expect(settled.mock.calls).toEqual([['done']]);
+			await store.dispose();
+		},
+	);
+
 	it('stops showing a value to a mounted reader once it expires', async () => {
 		vi.useFakeTimers();
 		try {

@@ -531,6 +531,63 @@ describe('octane/data persistent cache', () => {
 		},
 	);
 
+	it.each(['restore', 'publication'] as const)(
+		'finishes a prefetch with its own %s when a subscriber then starts another',
+		async (via) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const contract = { ...count, tags: ['count'] };
+			if (via === 'restore') {
+				const before = createDataStore({ transport: server(books()).transport, persist });
+				await before.publish(contract, undefined, 3);
+				await saved();
+				await before.dispose();
+			}
+			const transport = vi.fn<Transport>(() => new Promise(() => {}));
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const store = createDataStore({ transport, persist });
+			const read =
+				via === 'restore'
+					? contract
+					: {
+							...contract,
+							output: {
+								'~standard': {
+									...count.output['~standard'],
+									async validate(value: unknown) {
+										entered.resolve();
+										await release.promise;
+										return { value: value as number };
+									},
+								},
+							},
+						};
+			const handle = store.read(read);
+			let started = false;
+			handle.subscribe(
+				() => {
+					if (started || handle.getSnapshot().value === undefined) return;
+					started = true;
+					store.invalidate(['count']);
+					void store.prefetch(read, undefined);
+				},
+				{ fetch: false },
+			);
+			if (via === 'publication') {
+				void store.publish(read, undefined, 3);
+				await entered.promise;
+			}
+			const settled = vi.fn();
+			void store.prefetch(read, undefined).then(settled, settled);
+			release.resolve();
+			await vi.waitFor(() => expect(started).toBe(true));
+			await saved();
+			expect(transport).toHaveBeenCalledTimes(1);
+			expect(settled).toHaveBeenCalledTimes(1);
+			await store.dispose();
+		},
+	);
+
 	it('keeps a prefetch waiting for a saved value when its live load fails first', async () => {
 		const persist = cache(memoryStorage(), 'ada');
 		const before = createDataStore({ transport: server(books()).transport, persist });
