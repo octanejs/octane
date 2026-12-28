@@ -10766,9 +10766,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			this.suspended ??
 			this.paused ??
 			(this.queuedReplay?.active === true ? this.queuedReplay : null);
-		const component = pendingInput?.component ?? this.retryRenderInput?.[0] ?? this.lastComponent;
-		if (component === null) return null;
-		return [component, pendingInput?.props ?? this.retryRenderInput?.[1] ?? this.lastProps];
+		if (pendingInput !== null) return [pendingInput.component, pendingInput.props];
+		if (this.retryRenderInput !== null) return this.retryRenderInput;
+		return this.lastComponent === null ? null : [this.lastComponent, this.lastProps];
 	}
 
 	private retryRejectedScheduledAttempt(
