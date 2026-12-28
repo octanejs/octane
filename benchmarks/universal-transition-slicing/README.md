@@ -47,7 +47,7 @@ Durations are medians in milliseconds.
 | --- | --- |
 | `longest_task` | The longest host task, with its microtasks. Input cannot be handled during it. |
 | `first_task` | The first host task. The task that spends the budget also claims every row it has not rendered, so it runs past 5 ms, and by more for a longer list. |
-| `busy` | From the start of the first task to the end of the last. Nothing else runs in between, so sliced against whole is the overhead of slicing. |
+| `busy` | From the start of the first task to the end of the last. Only the suite's check for the final commit runs in between, for about 0.06 ms, so sliced against whole is the overhead of slicing. |
 | `unsliced` | From the last row's render to the end of the task: the part that slicing cannot split today. The next three rows break it down. |
 | `transaction` | Octane's part of `createTransaction`, up to the call into the driver. |
 | `host` | The object driver staging (inside `createTransaction`) and applying the batch. |

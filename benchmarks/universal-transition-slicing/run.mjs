@@ -210,7 +210,7 @@ async function measure(runtime, App, { transported, sliced }, { rows, urgent }, 
 	return {
 		longest_task: Math.max(...tasks),
 		first_task: tasks[0],
-		// The root's tasks run back to back.
+		// Between the root's tasks only the check for the final commit runs.
 		busy: ended - started,
 		unsliced: ended - rendered,
 		transaction: first.staging - rendered,
