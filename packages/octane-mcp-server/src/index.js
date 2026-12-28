@@ -150,6 +150,7 @@ export const BENCHMARK_SUITES = [
 	'memo-wrapper-shapes',
 	'runtime-object-shapes',
 	'universal-external-store',
+	'universal-transition-slicing',
 	'lynx-render',
 	'lynx-table',
 	'lynx-table-web',
