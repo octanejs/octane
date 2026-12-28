@@ -3128,6 +3128,8 @@ export function createStore(
 		const done = refresh ? waitForRefresh(entry, work, previous, abort.signal) : work;
 		function recheckLoad(): Promise<void> | undefined {
 			const pinned = entry.wanted === done;
+			// The live request already passed over storage, so its replacement need not wait for it.
+			if (entry.storage === 'unchecked') entry.storage = 'checked';
 			invalidateEntry(entry, Infinity);
 			if (pinned && !retired && entries.get(entry.key) === entry)
 				return (entry.wanted = load(entry, false, Infinity));

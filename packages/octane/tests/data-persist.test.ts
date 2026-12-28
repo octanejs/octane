@@ -486,6 +486,51 @@ describe('octane/data persistent cache', () => {
 		},
 	);
 
+	it.each(['prefetch', 'subscriber'] as const)(
+		'does not wait for storage to replace a reply that arrives out of date after the value expired (%s)',
+		async (reader) => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+			try {
+				const key = Promise.withResolvers<string>();
+				const older = Promise.withResolvers<DataReply>();
+				const transport = vi
+					.fn<Transport>(async () => ({ ok: true, value: books() }))
+					.mockReturnValueOnce(older.promise);
+				const store = createDataStore({
+					transport,
+					persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+				});
+				const contract = {
+					...shelf,
+					tags: ['shelf'],
+					expire: 50,
+					fresh: 10,
+					entities: (rows: Book[]) => (rows.length ? Book.from(rows) : []),
+				};
+				await store.publish(contract, undefined, []);
+				store.invalidate(['shelf']);
+				const handle = store.read(contract);
+				const stop = reader === 'subscriber' ? handle.subscribe(() => {}) : () => {};
+				const waiting = store.prefetch(contract, undefined);
+				await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+				store.invalidate(['book']);
+				vi.advanceTimersByTime(60);
+				vi.useRealTimers();
+				expect(handle.getSnapshot().value).toBe(undefined);
+				older.resolve({ ok: true, value: books().slice(0, 1) });
+				// Storage still waits for its key.
+				await Promise.race([waiting, saved()]);
+				expect(transport).toHaveBeenCalledTimes(2);
+				expect(handle.getSnapshot()).toMatchObject({ value: books(), stale: false });
+				key.resolve(KEY);
+				stop();
+				await store.dispose();
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
 	it('keeps a prefetch waiting for a saved value when its live load fails first', async () => {
 		const persist = cache(memoryStorage(), 'ada');
 		const before = createDataStore({ transport: server(books()).transport, persist });
