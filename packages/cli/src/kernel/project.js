@@ -119,6 +119,8 @@ export function loadTsconfig(root, file = path.join(root, 'tsconfig.json')) {
 	while (pending.length > 0 && chain.length < EXTENDS_LIMIT) {
 		const current = pending.pop();
 		if (current === undefined) break;
+		// A shared base was already merged at a higher priority.
+		if (chain.includes(current)) continue;
 		const config = readJsonc(current);
 		if (!config) continue;
 		chain.push(current);

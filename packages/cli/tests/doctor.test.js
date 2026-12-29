@@ -140,6 +140,57 @@ describe('octane doctor', () => {
 		});
 	});
 
+	it('keeps earlier inherited options when tsconfig bases share parents', async () => {
+		const { root } = fixture({
+			...HEALTHY,
+			'tsconfig.json': {
+				extends: [
+					'./configs/runtime.json',
+					'./configs/style.json',
+					'./configs/strict.json',
+					'./configs/app.json',
+				],
+			},
+			'configs/runtime.json': {
+				extends: './shared.json',
+				compilerOptions: {
+					jsxImportSource: 'react',
+					plugins: [{ name: '@tsrx/typescript-plugin' }],
+				},
+			},
+			'configs/style.json': {
+				extends: './shared.json',
+				compilerOptions: { noUnusedLocals: true },
+			},
+			'configs/strict.json': {
+				extends: './shared.json',
+				compilerOptions: { strict: true },
+			},
+			'configs/app.json': {
+				extends: './shared.json',
+				compilerOptions: { noImplicitReturns: true },
+			},
+			'configs/shared.json': {
+				extends: './common.json',
+				compilerOptions: { jsxImportSource: 'octane' },
+			},
+			'configs/common.json': {
+				compilerOptions: { module: 'esnext', jsx: 'preserve', moduleResolution: 'bundler' },
+			},
+		});
+
+		const result = await runCli(['doctor', '--cwd', root, '--json', '--category', 'typescript']);
+
+		expect(failing(result.json())).toEqual([]);
+		expect(result.exitCode).toBe(0);
+		// A later base inherits jsxImportSource from shared.json, so it wins over runtime.json.
+		expect(loadTsconfig(root)?.config.compilerOptions).toMatchObject({
+			jsxImportSource: 'octane',
+			moduleResolution: 'bundler',
+			plugins: [{ name: '@tsrx/typescript-plugin' }],
+		});
+	});
+
 	it('reports the mapper required by TypeScript 7.1', async () => {
 		const { root } = fixture({
 			...HEALTHY,
