@@ -3559,8 +3559,16 @@ function drainLayoutUpdates(pendingError: { err: any } | null): { err: any } | n
 			exceeded = LAYOUT_SNAPSHOT_DRIVER.measure(LAYOUT_SNAPSHOT_DRIVER.pending);
 			if (QUEUE.length === 0 && ROOT_RENDER_TRANSACTIONS.length === 0) {
 				LAYOUT_SNAPSHOT_DRIVER.pending = null;
-				if (EFFECT_COMMIT_DEPTH === 0) settleNestedUpdateChain();
-				break;
+				// A fallback for a failed measurement still has to commit.
+				if (syncFlush) commitEffects();
+				if (
+					QUEUE.length === 0 &&
+					ROOT_RENDER_TRANSACTIONS.length === 0 &&
+					LAYOUT_SNAPSHOT_DRIVER.pending === null
+				) {
+					if (EFFECT_COMMIT_DEPTH === 0) settleNestedUpdateChain();
+					break;
+				}
 			}
 		}
 		// Deliver a queued snapshot depth error through the normal render boundary
@@ -5305,6 +5313,15 @@ function finishEffectCommit(): void {
 	const errors = COMMIT_PHASE_ERRORS;
 	COMMIT_PHASE_ERRORS = null;
 	for (const { block, error, handler } of errors) reportEffectError(block, error, handler);
+	// flushSync arms no microtask to commit the fallbacks. Queued renders and pending
+	// snapshots already lead to a commit that covers them, so do not add one before it.
+	if (
+		syncFlush &&
+		QUEUE.length === 0 &&
+		ROOT_RENDER_TRANSACTIONS.length === 0 &&
+		(LAYOUT_SNAPSHOT_DRIVER ? LAYOUT_SNAPSHOT_DRIVER.pending === null : true)
+	)
+		commitEffects();
 }
 
 export function reportEffectError(

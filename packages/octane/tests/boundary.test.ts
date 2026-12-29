@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { flushSync } from 'octane';
+import { createRoot, flushSync } from 'octane';
 import { act, flushEffects, mount, nextPaint } from './_helpers';
 import {
 	SuspenseHost,
@@ -10,6 +10,12 @@ import {
 	RetainedResetErrorHost,
 	RetainedResetSuspenseHost,
 	EffectErrorHost,
+	LayoutErrorHost,
+	ErrorDialog,
+	QueuedUpdateLayoutErrorHost,
+	RootReplacedPassiveErrorHost,
+	RootReplacement,
+	MeasurementErrorHost,
 	LifecycleErrorHost,
 	RefDetachErrorHost,
 } from './_fixtures/boundary.tsrx';
@@ -161,6 +167,76 @@ describe('<ErrorBoundary> component', () => {
 			r.unmount();
 		},
 	);
+
+	it.each(['mount', 'update'])(
+		'commits the fallback once when two layout effects throw during flushSync on %s',
+		async (phase) => {
+			const container = document.createElement('div');
+			const root = createRoot(container);
+			const log: string[] = [];
+			try {
+				if (phase === 'update') root.render(LayoutErrorHost, { fail: false, log });
+				flushSync(() => root.render(LayoutErrorHost, { fail: true, log }));
+				expect(container.textContent).toBe('caught');
+				expect(log).toEqual(['primary', 'release', 'attach', 'layout']);
+				await expect.poll(() => log).toContain('passive');
+			} finally {
+				root.unmount();
+			}
+			expect(log).toEqual(['primary', 'release', 'attach', 'layout', 'passive', 'detach']);
+		},
+	);
+
+	it('focuses a root that onCaughtError renders during flushSync', () => {
+		const container = document.body.appendChild(document.createElement('div'));
+		const dialog = document.body.appendChild(document.createElement('div'));
+		const dialogRoot = createRoot(dialog);
+		const root = createRoot(container, {
+			onCaughtError: () => dialogRoot.render(ErrorDialog, {}),
+		});
+		try {
+			flushSync(() => root.render(EffectErrorHost, { phase: 'layout' }));
+			expect(container.textContent).toBe('layout failed');
+			expect(document.activeElement).toBe(dialog.querySelector('button'));
+		} finally {
+			root.unmount();
+			dialogRoot.unmount();
+			container.remove();
+			dialog.remove();
+		}
+	});
+
+	it('runs fallback layout effects once when the failed commit also queued an update', () => {
+		const root = createRoot(document.createElement('div'));
+		const log: string[] = [];
+		flushSync(() => root.render(QueuedUpdateLayoutErrorHost, { log }));
+		expect(log).toEqual(['version 1']);
+		root.unmount();
+	});
+
+	it('does not commit the fallback for a passive effect error when a queued root render replaces it', () => {
+		const container = document.createElement('div');
+		const root = createRoot(container);
+		const log: string[] = [];
+		flushSync(() =>
+			root.render(RootReplacedPassiveErrorHost, {
+				log,
+				replace: () => root.render(RootReplacement, { log, container }),
+			}),
+		);
+		expect(log).toEqual(['passive throws', 'layout with replaced']);
+		root.unmount();
+	});
+
+	it('commits and measures the fallback when a layout snapshot throws during flushSync', () => {
+		const container = document.createElement('div');
+		const root = createRoot(container);
+		const log: string[] = [];
+		flushSync(() => root.render(MeasurementErrorHost, { log }));
+		expect(container.textContent).toBe('measured');
+		expect(log).toEqual(['primary', 'release']);
+		root.unmount();
+	});
 
 	it('detaches a failed primary ref and runs its committed cleanup exactly once', () => {
 		const log: string[] = [];
