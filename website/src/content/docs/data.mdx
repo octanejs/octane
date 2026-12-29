@@ -999,6 +999,13 @@ applies, you can ask the server about a particular write with a
 **receipt** read. Once you have the answer, call `store.settle` to keep
 the edit or roll it back.
 
+A missing ID doesn't prove that the write failed: the server may still be
+working on it. Answer `applied: false` only when the write can no longer happen.
+For example, save the ID as refused before you answer, and have the handler
+refuse a write whose ID is saved that way. Both must use the same transaction or
+lock as the write itself. If you can't tell yet, throw a `DataError`. The edit
+stays on screen, and you can ask again later.
+
 ```ts
 // contracts.data.ts
 export const receipt = read({

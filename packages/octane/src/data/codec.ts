@@ -57,3 +57,14 @@ export function jsonExact(value: unknown, seen: Set<object>): boolean {
 		if (!jsonExact((value as Record<string, unknown>)[key], seen)) return false;
 	return true;
 }
+
+/** Compare confirmed read outputs as the wire codec represents them. */
+export function sameWireValue(a: unknown, b: unknown): boolean {
+	if (Object.is(a, b)) return true;
+	try {
+		return devalue.stringify(a) === devalue.stringify(b);
+	} catch {
+		// A custom transport can return objects the wire codec cannot represent.
+		return false;
+	}
+}
