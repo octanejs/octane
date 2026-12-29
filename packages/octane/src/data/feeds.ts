@@ -29,10 +29,10 @@ import {
 	confirmedRefresh,
 	DataRetiredError,
 	entryKey,
-	frameTime,
 	internals,
 	ownerValidated,
 	pendingRefresh,
+	publicationTime,
 	priorSelection,
 	publicationChanges,
 	recordKey,
@@ -41,7 +41,6 @@ import {
 	sameWireValue,
 	seedCursorKey,
 	selections,
-	timeOf,
 	type DataStore,
 	type Entry,
 } from './store.js';
@@ -505,10 +504,10 @@ function predatesRefresh(
 	// With no dispatched request, compare the publication and the owner's
 	// receipt of the frame. A clock tie cannot prove the frame is newer.
 	if (order.id === Infinity) {
-		const at = frame && timeOf(frame, 'at');
-		const publishedAt = timeOf(order, 'publishedAt');
-		if (at !== undefined && publishedAt !== undefined)
-			return at < publishedAt || (at === publishedAt && !!pendingRefresh(entry));
+		if (frame?.at !== undefined && order.publishedAt !== undefined)
+			return (
+				frame.at < order.publishedAt || (frame.at === order.publishedAt && !!pendingRefresh(entry))
+			);
 		return !!frame && order === entry.refresh && !!pendingRefresh(entry);
 	}
 	if (through !== null) return through < order.id;
@@ -604,9 +603,7 @@ function applyChanges(
 			!!order &&
 			(receivedAt < order.finish ||
 				(through !== null && order.id !== Infinity && through < order.id) ||
-				(frame?.at !== undefined &&
-					order.finishedAt !== undefined &&
-					timeOf(frame, 'at')! < timeOf(order, 'finishedAt')!))
+				(frame?.at !== undefined && order.finishedAt !== undefined && frame.at < order.finishedAt))
 		);
 	}
 
@@ -801,7 +798,8 @@ function applyChanges(
 				if (entry.attempt !== attempt || pending?.order.start !== start) {
 					if (!entry.abort) continue;
 					replacement = pendingRefresh(entry);
-				} else if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
+				} else if (receivedAt === Infinity && pending)
+					Object.assign(entry.refresh!, publicationTime());
 				// A displaced join can become visible after this whole-read replacement.
 				if (receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame, true);
 				const { error, failedRefresh } = entry;

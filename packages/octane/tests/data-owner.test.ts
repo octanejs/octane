@@ -86,6 +86,8 @@ const unsharedListener: Listener = () => {
 	throw new Error('this tab did not share its owner');
 };
 const replicaOptions = { contracts };
+/** It also carries the owner's clock. */
+const LIVE = expect.objectContaining({ t: 'live' });
 
 /**
  * An owner over `transport`, and `count` replicas connected to it by message
@@ -1764,8 +1766,7 @@ describe('octane/data owner and replicas', () => {
 			await store!.publish(list, undefined, change === 'first selected' ? [] : [row]);
 			const handle = store!.read(list);
 			const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
-			const date = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
-			closers.push(() => (now.mockRestore(), date.mockRestore()));
+			closers.push(() => now.mockRestore());
 			const refresh = handle.refresh();
 			const publication = store!.publish(list, undefined, [old]);
 			await validating.promise;
@@ -2969,8 +2970,7 @@ describe('octane/data owner and replicas', () => {
 			const recheck = mode.endsWith('recheck stream');
 			if (mode === 'owner tied recheck stream') {
 				const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
-				const date = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
-				closers.push(() => (now.mockRestore(), date.mockRestore()));
+				closers.push(() => now.mockRestore());
 			}
 			const rechecking = Promise.withResolvers<void>();
 			const second = Promise.withResolvers<void>();
@@ -9379,7 +9379,7 @@ describe('octane/data in a SharedWorker', () => {
 			account: 'ada',
 			identity: contractIdentity(contracts),
 		});
-		await vi.waitFor(() => expect(messages).toContainEqual({ t: 'live' }));
+		await vi.waitFor(() => expect(messages).toContainEqual(LIVE));
 		channel.port2.postMessage({ t: 'persist', id: 1, op: 'clear', args: [] });
 		await vi.waitFor(() =>
 			expect(messages).toContainEqual({ t: 'persisted', id: 1, value: undefined }),
@@ -9486,7 +9486,7 @@ describe('octane/data in a SharedWorker', () => {
 				port.postMessage({ t: 'hello', account: 'ada', identity: contractIdentity(contracts) });
 			}
 			await vi.waitFor(() => {
-				for (const { messages } of [writer, peer]) expect(messages).toContainEqual({ t: 'live' });
+				for (const { messages } of [writer, peer]) expect(messages).toContainEqual(LIVE);
 			});
 		};
 		const send = (id: number, operationId: string) =>
@@ -9533,7 +9533,7 @@ describe('octane/data in a SharedWorker', () => {
 				addEventListener: (_, listener) => (receive = listener),
 			});
 			receive({ data: { t: 'hello', account: 'alice', identity: contractIdentity(contracts) } });
-			await vi.waitFor(() => expect(heard).toContainEqual({ t: 'live' }));
+			await vi.waitFor(() => expect(heard).toContainEqual(LIVE));
 			const send = (id: number) =>
 				receive({
 					data: {
@@ -9680,7 +9680,7 @@ describe('octane/data in a SharedWorker', () => {
 			addEventListener: (_, listener) => (receive = listener),
 		});
 		receive({ data: { t: 'hello', account: 'alice', identity: contractIdentity(contracts) } });
-		await vi.waitFor(() => expect(heard).toContainEqual({ t: 'live' }));
+		await vi.waitFor(() => expect(heard).toContainEqual(LIVE));
 		const recording = Promise.withResolvers<void>();
 		holdNextRecord(recording.promise);
 		const activation = owner.activate('bob');
@@ -10069,7 +10069,7 @@ describe('octane/data in a SharedWorker', () => {
 			first.send(reload);
 			await vi.waitFor(() => {
 				expect(transport).toHaveBeenCalledOnce();
-				expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+				expect(peer.postMessage).toHaveBeenCalledWith(LIVE);
 			});
 			peer.send(reload);
 			first.disconnect();
@@ -10111,9 +10111,9 @@ describe('octane/data in a SharedWorker', () => {
 				first.send(receipt);
 				await vi.waitFor(() => {
 					expect(transport).toHaveBeenCalledTimes(2);
-					expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+					expect(peer.postMessage).toHaveBeenCalledWith(LIVE);
 				});
-				await vi.waitFor(() => expect(leaving.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+				await vi.waitFor(() => expect(leaving.postMessage).toHaveBeenCalledWith(LIVE));
 				leaving.send(receipt);
 				peer.send(read);
 				first.disconnect();
@@ -10316,7 +10316,7 @@ describe('octane/data in a SharedWorker', () => {
 				first.send(feed);
 				await vi.waitFor(() => {
 					expect(first.postMessage).toHaveBeenCalledWith(expect.objectContaining({ t: 'frame' }));
-					expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+					expect(peer.postMessage).toHaveBeenCalledWith(LIVE);
 				});
 				for (let i = 0; i < 12; i++) peer.send({ t: 'ping' });
 				peer.send(feed);
@@ -10459,7 +10459,7 @@ describe('octane/data in a SharedWorker', () => {
 				vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 				closers.push(() => vi.useRealTimers());
 				const peer = tab(owner);
-				await vi.waitFor(() => expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+				await vi.waitFor(() => expect(peer.postMessage).toHaveBeenCalledWith(LIVE));
 				await vi.advanceTimersByTimeAsync(20_000);
 				const first = tab(owner);
 				const other = tab(owner);
@@ -10472,7 +10472,7 @@ describe('octane/data in a SharedWorker', () => {
 				await vi.waitFor(() => {
 					expect(other.postMessage).toHaveBeenCalledWith(frame);
 					expect(first.postMessage).toHaveBeenCalledWith(frame);
-					expect(leaving.postMessage).toHaveBeenCalledWith({ t: 'live' });
+					expect(leaving.postMessage).toHaveBeenCalledWith(LIVE);
 				});
 
 				for (let i = 0; i < 5; i++) peer.send({ t: 'ping' });
@@ -10566,17 +10566,13 @@ describe('octane/data in a SharedWorker', () => {
 			const owner = createDataOwner({ fence: 'explicit', transport: unshared });
 			await owner.activate('ada');
 			const peer = tab(owner);
-			await vi.waitFor(() => expect(peer.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+			await vi.waitFor(() => expect(peer.postMessage).toHaveBeenCalledWith(LIVE));
 
 			const renewal = owner.activate('ada');
 			peer.hello();
 			await renewal;
 			await vi.waitFor(() =>
-				expect(peer.postMessage.mock.calls.flat()).toEqual([
-					{ t: 'live' },
-					{ t: 'retired' },
-					{ t: 'live' },
-				]),
+				expect(peer.postMessage.mock.calls.flat()).toEqual([LIVE, { t: 'retired' }, LIVE]),
 			);
 		});
 
@@ -10592,7 +10588,7 @@ describe('octane/data in a SharedWorker', () => {
 			writer.hello();
 			writer.send(edit('valid'));
 			await vi.waitFor(() => expect(server.log).toEqual(['add valid']));
-			expect(writer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+			expect(writer.postMessage).toHaveBeenCalledWith(LIVE);
 		});
 
 		it.each([
@@ -10622,7 +10618,7 @@ describe('octane/data in a SharedWorker', () => {
 				else expect(writer.hello).toThrow('could not deliver reply');
 				if (message === 'ping') writer.send({ t: 'ping' });
 				writer.send(edit('rejected'));
-				expect(await failed.promise).toEqual({ t: accepted ? 'live' : 'retired' });
+				expect(await failed.promise).toMatchObject({ t: accepted ? 'live' : 'retired' });
 				writer.postMessage.mockClear();
 
 				const activation = accepted ? undefined : owner.activate('ada');
@@ -10630,7 +10626,7 @@ describe('octane/data in a SharedWorker', () => {
 				writer.send(edit('valid'));
 				await activation;
 				await vi.waitFor(() => expect(server.log).toEqual(['add valid']));
-				expect(writer.postMessage).toHaveBeenCalledWith({ t: 'live' });
+				expect(writer.postMessage).toHaveBeenCalledWith(LIVE);
 			},
 		);
 
@@ -10638,7 +10634,7 @@ describe('octane/data in a SharedWorker', () => {
 			const server = createServer();
 			const owner = createDataOwner({ fence: true, transport: server.transport });
 			const ada = tab(owner);
-			await vi.waitFor(() => expect(ada.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+			await vi.waitFor(() => expect(ada.postMessage).toHaveBeenCalledWith(LIVE));
 			const grace = connectedTab(owner, 'grace');
 			ada.postMessage.mockImplementationOnce(() => {
 				grace.hello();
@@ -10657,7 +10653,7 @@ describe('octane/data in a SharedWorker', () => {
 			const owner = createDataOwner({ fence: 'explicit', transport: server.transport });
 			await owner.activate('ada');
 			const old = tab(owner);
-			await vi.waitFor(() => expect(old.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+			await vi.waitFor(() => expect(old.postMessage).toHaveBeenCalledWith(LIVE));
 			await owner.activate(null);
 			old.hello();
 			old.send(edit('stale'));
@@ -10672,7 +10668,7 @@ describe('octane/data in a SharedWorker', () => {
 			const server = createServer();
 			const owner = createDataOwner({ fence: true, transport: server.transport });
 			const ada = tab(owner);
-			await vi.waitFor(() => expect(ada.postMessage).toHaveBeenCalledWith({ t: 'live' }));
+			await vi.waitFor(() => expect(ada.postMessage).toHaveBeenCalledWith(LIVE));
 			ada.postMessage.mockImplementationOnce(() => {
 				// Another window joins the new account before the host reports Ada's loss.
 				tab(owner, 'grace');
@@ -10787,7 +10783,7 @@ describe('octane/data in a SharedWorker', () => {
 		expect((await observed(tab('grace').read(todos)))()).toEqual([]);
 		old.resolve({ ok: true, value: [] });
 		expect(signal.aborted).toBe(true);
-		expect(await joined.promise).toEqual({ t: 'live' });
+		expect(await joined.promise).toMatchObject({ t: 'live' });
 	});
 
 	it('gives tabs signing back in to the same account their own read, not one a disposed tab left pending', async () => {
@@ -12249,31 +12245,35 @@ describe('octane/data journal recovered through the owner', () => {
 });
 
 describe('octane/data after the computer sleeps', () => {
-	it('keeps a publication when a replica joins a request sent before it', async () => {
-		// Sleep can pause `performance.now()`, but not the date.
-		const { now } = Date;
-		const date = vi.spyOn(Date, 'now').mockImplementation(() => now() + 3_600_000);
-		closers.push(() => date.mockRestore());
-		const server = createServer();
-		const held = holdOneReply(server.transport);
-		const [other, peer] = tabs(held.transport, 2);
-		const page = peer!.read(todoPages, undefined);
-		await page.refresh();
-		held.hold();
-		const earlier = other!.prefetch(todos, undefined);
-		await held.answered;
-		await landed();
-		const todo = { ...server.rows[0]!, title: 'Later' };
-		const refresh = peer!.read(firstTodo).refresh();
-		await peer!.publish(firstTodo, undefined, { todo });
-		await refresh;
-		const joined = peer!.prefetch(todos, undefined);
-		await landed();
-		held.release();
-		await Promise.all([earlier, joined]);
-		expect(server.log.filter((entry) => entry === 'list')).toHaveLength(1);
-		expect(page.getSnapshot().value).toEqual([todo]);
-	});
+	it.each(['publish', 'receive'])(
+		'keeps a value from %s when a replica joins a request sent before it',
+		async (from) => {
+			// Sleep can pause `performance.now()`, but not the date.
+			const { now } = Date;
+			const date = vi.spyOn(Date, 'now').mockImplementation(() => now() + 3_600_000);
+			closers.push(() => date.mockRestore());
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const [other, peer] = tabs(held.transport, 2);
+			const page = peer!.read(todoPages, undefined);
+			await page.refresh();
+			held.hold();
+			const earlier = other!.prefetch(todos, undefined);
+			await held.answered;
+			await landed();
+			const todo = { ...server.rows[0]!, title: 'Later' };
+			const refresh = peer!.read(firstTodo).refresh();
+			if (from === 'publish') await peer!.publish(firstTodo, undefined, { todo });
+			else receive(peer!, [{ read: firstTodo, value: { todo } }]);
+			await refresh;
+			const joined = peer!.prefetch(todos, undefined);
+			await landed();
+			held.release();
+			await Promise.all([earlier, joined]);
+			expect(server.log.filter((entry) => entry === 'list')).toHaveLength(1);
+			expect(page.getSnapshot().value).toEqual([todo]);
+		},
+	);
 
 	/** How far the date is ahead. Every tab and the worker read the same one. */
 	let ahead = 0;
@@ -12294,24 +12294,44 @@ describe('octane/data after the computer sleeps', () => {
 		return import('../src/data/index.js');
 	}
 
+	/** Messages to a busy tab wait until it is free. */
+	function busy(port: MessagePort) {
+		const waiting: unknown[] = [];
+		const post = vi.spyOn(port, 'postMessage').mockImplementation((message) => {
+			waiting.push(message);
+		});
+		return () => {
+			post.mockRestore();
+			for (const message of waiting) port.postMessage(message);
+		};
+	}
+	const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+	/** Connects tabs to one owner. */
+	async function shareOwner(transport: Transport, ownerBehind: number, tabBehind: number) {
+		const owner = (await opened(ownerBehind)).createDataOwner({ transport });
+		const { createReplica } = await opened(tabBehind);
+		return (waiting?: 'owner' | 'tab') => {
+			const { port1, port2 } = new MessageChannel();
+			const free = waiting && busy(waiting === 'tab' ? port1 : port2);
+			owner.connect(port1);
+			const store = createReplica(port2, replicaOptions);
+			closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+			return { port: port1, store, free };
+		};
+	}
+
 	it.each([
-		['only the owner was open during a sleep', 3_600_000, 0, 0],
-		['only the tab was open during a sleep', 0, 3_600_000, 0],
-		['the date moved back after the tab opened', 0, -3_600_000, 0],
-		['the date was ahead during an edit before them', 0, 0, 3_600_000],
+		['only the owner was open during a sleep', 3_600_000, 0, 0, 0],
+		['only the tab was open during a sleep', 0, 3_600_000, 0, 0],
+		['the date moved back after the tab opened', 0, -3_600_000, 0, 0],
+		['the date was ahead during an edit before them', 0, 0, 3_600_000, 0],
+		['the date is set back after the first', 0, 0, 0, 200],
 	])(
 		'orders a publication between two peer edits when %s',
-		async (_, ownerBehind, tabBehind, by) => {
-			const { transport } = createServer();
-			const owner = (await opened(ownerBehind)).createDataOwner({ transport });
-			const { createReplica } = await opened(tabBehind);
-			const connect = () => {
-				const { port1, port2 } = new MessageChannel();
-				owner.connect(port1);
-				const store = createReplica(port2, replicaOptions);
-				closers.push(() => (void store.dispose(), port1.close(), port2.close()));
-				return { port: port1, store };
-			};
+		async (_, ownerBehind, tabBehind, by, back) => {
+			const held = holdOneReply(createServer().transport);
+			const connect = await shareOwner(held.transport, ownerBehind, tabBehind);
 			const { store: writer } = connect();
 			const { port, store: peer } = connect();
 			const page = peer.read(todoPages, undefined);
@@ -12322,24 +12342,66 @@ describe('octane/data after the computer sleeps', () => {
 			ahead = 0;
 			await landed();
 			// The peer hears of the first edit only after it publishes.
-			const late: unknown[] = [];
-			const post = vi.spyOn(port, 'postMessage').mockImplementation((message) => {
-				late.push(message);
-			});
+			const free = busy(port);
 			await writer.write(renameTodo, { id: 'a', title: 'Earlier' });
+			ahead -= back;
 			await landed();
 			const refresh = peer.read(todos).refresh();
 			await peer.publish(todos, undefined, [{ id: 'a', title: 'Published', done: false }]);
 			await refresh;
-			post.mockRestore();
-			for (const message of late) port.postMessage(message);
+			free();
 			await landed();
 			expect(page.getSnapshot().value?.[0]?.title).toBe('Published');
-			await writer.write(renameTodo, { id: 'a', title: 'Later' });
+			ahead -= back;
+			held.hold();
+			const later = writer.write(renameTodo, { id: 'a', title: 'Later' });
+			await held.answered;
+			// By then the date has passed the publication again.
+			await wait(back * 2);
+			held.release();
+			await later;
 			await landed();
 			expect(page.getSnapshot().value?.[0]?.title).toBe('Later');
 		},
 	);
+
+	it.each([
+		['the tab was busy as it connected', 'tab', 3_600_000],
+		['the owner was busy as the tab connected', 'owner', -3_600_000],
+		['the owner is from an older build', undefined, 0],
+	] as const)(
+		'orders a publication between two peer edits when %s',
+		async (_, waiting, tabBehind) => {
+			vi.useFakeTimers({ toFake: ['setTimeout'], shouldAdvanceTime: true });
+			closers.push(() => vi.useRealTimers());
+			const connect = await shareOwner(createServer().transport, 0, tabBehind);
+			const { store: writer } = connect();
+			const { port, store: peer, free: connected } = connect(waiting);
+			if (!waiting)
+				vi.spyOn(port, 'postMessage').mockImplementationOnce(({ clock, ...message }) =>
+					port.postMessage(message),
+				);
+			await wait(500);
+			connected?.();
+			// The tab asks the owner again.
+			if (waiting) await vi.advanceTimersByTimeAsync(5_000);
+			const list = peer.read(todos);
+			closers.push(list.subscribe(() => {}, { fetch: false }));
+			await list.refresh();
+			const free = busy(port);
+			await writer.write(renameTodo, { id: 'a', title: 'Earlier' });
+			await landed();
+			await publish(peer, 'Published');
+			free();
+			await landed();
+			expect(list.getSnapshot().value?.[0]?.title).toBe('Published');
+			await writer.write(renameTodo, { id: 'a', title: 'Later' });
+			await landed();
+			expect(list.getSnapshot().value?.[0]?.title).toBe('Later');
+		},
+	);
+
+	const unrelated = read({ name: 'unrelated', output: schema<number>(Number.isInteger) });
 
 	/** An owner with a feed the server sends to, and tabs that listen to it. */
 	async function shared(ownerBehind = 0) {
@@ -12374,8 +12436,10 @@ describe('octane/data after the computer sleeps', () => {
 				}
 			}),
 		});
+		const ports: MessagePort[] = [];
 		return {
 			server,
+			ports,
 			validate: validated.resolve,
 			async send(event: { list?: TodoItem[]; todo?: TodoItem; late?: boolean }) {
 				events.push(event);
@@ -12385,8 +12449,11 @@ describe('octane/data after the computer sleeps', () => {
 			async tab() {
 				const { createReplica, listen } = await opened();
 				const { port1, port2 } = new MessageChannel();
+				ports.push(port1);
 				owner.connect(port1);
-				const store = createReplica(port2, { contracts: [...contracts, firstTodo, edits] });
+				const store = createReplica(port2, {
+					contracts: [...contracts, firstTodo, edits, unrelated],
+				});
 				const stop = listen(store, edits).subscribe(() => {});
 				closers.push(() => (stop(), void store.dispose(), port1.close(), port2.close()));
 				return store;
@@ -12394,23 +12461,33 @@ describe('octane/data after the computer sleeps', () => {
 		};
 	}
 	const titled = (title: string): TodoItem => ({ id: 'a', title, done: false });
+	/** Publish a list over a refresh of it. */
+	async function publish(store: DataStore, title: string) {
+		const refresh = store.read(todos).refresh();
+		await store.publish(todos, undefined, [titled(title)]);
+		await refresh;
+		await landed();
+	}
 
-	/** A tab that shows a list and a page, and published a row while the date was ahead. */
-	async function publishedAhead({ tab, server }: Awaited<ReturnType<typeof shared>>) {
+	/** A tab that shows a list and a page, and published a row while the date was this far ahead. */
+	async function publishedAhead(
+		{ tab, server }: Awaited<ReturnType<typeof shared>>,
+		by = 3_600_000,
+	) {
 		const store = await tab();
 		const handles = [store.read(todos), store.read(todoPages)];
 		for (const handle of handles) {
 			closers.push(handle.subscribe(() => {}, { fetch: false }));
 			await handle.refresh();
 		}
-		ahead = 3_600_000;
+		ahead = by;
 		const refresh = store.read(firstTodo).refresh();
 		server.rows[0] = titled('Published');
 		await store.publish(firstTodo, undefined, { todo: titled('Published') });
 		await refresh;
 		ahead = 0;
 		await landed();
-		return { titles: () => handles.map((h) => h.getSnapshot().value![0]!.title) };
+		return { store, titles: () => handles.map((h) => h.getSnapshot().value![0]!.title) };
 	}
 
 	it.each(['another tab edits', 'another tab loads', 'the feed sends'])(
@@ -12430,6 +12507,23 @@ describe('octane/data after the computer sleeps', () => {
 			expect(titles()).toEqual(['Later', 'Later']);
 		},
 	);
+
+	it('shows what another tab loaded before a sleep', async () => {
+		const world = await shared();
+		const { store, titles } = await publishedAhead(world, 0);
+		const other = await world.tab();
+		const free = busy(world.ports[0]!);
+		world.server.rows[0] = titled('Later');
+		await other.read(todos).refresh();
+		ahead = 3_600_000;
+		// Any newer refresh makes the tab compare the dates of all of them.
+		const refresh = store.read(unrelated).refresh();
+		await store.publish(unrelated, undefined, 1);
+		await refresh;
+		free();
+		await landed();
+		expect(titles()).toEqual(['Later', 'Later']);
+	});
 
 	it('shows later changes after the date was wrong twice', async () => {
 		const world = await shared();
@@ -12498,14 +12592,8 @@ describe('octane/data after the computer sleeps', () => {
 			const list = store.read(todos);
 			closers.push(list.subscribe(() => {}));
 			await landed();
-			const publish = async (title: string) => {
-				const refresh = list.refresh();
-				await store.publish(todos, undefined, [titled(title)]);
-				await refresh;
-				await landed();
-			};
 			for (const [n, jump] of jumps.entries()) {
-				await publish(`Before ${n}`);
+				await publish(store, `Before ${n}`);
 				ahead = jump;
 				// The owner dates the second event now, but the tab takes it only after the first.
 				const late = n === jumps.length - 1;
@@ -12515,10 +12603,50 @@ describe('octane/data after the computer sleeps', () => {
 				]);
 				ahead = 0;
 			}
-			await publish('Published');
+			await publish(store, 'Published');
 			validate();
 			await landed();
 			expect(list.getSnapshot().value).toEqual([titled('Published')]);
 		},
 	);
+
+	it.each([
+		['set back by 200 ms', 0, [-200]],
+		['wrong twice', 3_600_000, [0, 3000, 0]],
+	])(
+		'shows a feed edit that a busy tab takes late after the date was %s',
+		async (_, before, changes) => {
+			const { ports, send, tab } = await shared();
+			const store = await tab();
+			const list = store.read(todos);
+			closers.push(list.subscribe(() => {}));
+			await landed();
+			ahead = before;
+			await publish(store, 'Published');
+			for (ahead of changes) await send({ todo: { ...titled('Other'), id: 'b' } });
+			const free = busy(ports[0]!);
+			await send({ todo: titled('Later') });
+			await wait(300);
+			free();
+			await landed();
+			expect(list.getSnapshot().value).toEqual([titled('Later')]);
+		},
+	);
+
+	it('shows every feed edit in a test that fakes only the date', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		closers.push(() => vi.useRealTimers());
+		const { send, tab } = await shared();
+		const store = await tab();
+		const list = store.read(todos);
+		closers.push(list.subscribe(() => {}));
+		await landed();
+		const shown: string[] = [];
+		for (let n = 0; n < 10; n++) {
+			await publish(store, 'Published');
+			await send({ todo: titled(`Later ${n}`) });
+			shown.push(list.getSnapshot().value![0]!.title);
+		}
+		expect(shown).toEqual(Array.from(shown, (_, n) => `Later ${n}`));
+	});
 });

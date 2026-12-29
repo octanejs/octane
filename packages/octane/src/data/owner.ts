@@ -219,7 +219,13 @@ type ReplicaMessage =
 			readonly oldest: number | null;
 	  }
 	/** The account is signed in; this replica may show what it holds. */
-	| { readonly t: 'live'; readonly at?: number; readonly oldest?: number | null }
+	| {
+			readonly t: 'live';
+			readonly at?: number;
+			readonly oldest?: number | null;
+			/** The owner's `frameTime()`. An owner from an older build leaves it out. */
+			readonly clock?: number;
+	  }
 	/** The account was signed out, or another signed in: show nothing more. */
 	| { readonly t: 'retired' }
 	/** This tab cannot share the owner: its build's contracts differ, or the account cannot be recorded. */
@@ -949,6 +955,7 @@ export function createDataOwner(options: {
 	const closed = new WeakSet<OwnerPort>();
 	function sendTo(port: OwnerPort, message: ToReplica, text?: string | false): void {
 		if (closed.has(port)) return;
+		if (message.t === 'live') message = { ...message, clock: frameTime() };
 		try {
 			if (process.env.NODE_ENV !== 'production') {
 				const s = inspection(owner);
@@ -3451,6 +3458,13 @@ export function createReplica(
 	 */
 	let owed = 0;
 	let stale = 0;
+	/**
+	 * Add this to the owner's `frameTime()` to get this tab's. They differ if the computer slept or
+	 * its date changed between the start of one and the other. The owner reads its clock
+	 * between `askedAt` and the arrival of its answer. Change this only if that shows it is wrong.
+	 */
+	let clockOffset = 0;
+	let askedAt = 0;
 	/** Between `freeze` and `resume`: an answer to what the tab asks then confirms nothing either. */
 	let frozen = false;
 	let freezes = 0;
@@ -3471,7 +3485,7 @@ export function createReplica(
 		if (!port) return;
 		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 		unanswered++;
-		owed++;
+		if (!owed++) askedAt = frameTime();
 		try {
 			checking = progress ? invalidation : 0;
 			send(checking ? { t: 'ping', progress: true } : { t: 'ping' });
@@ -3540,8 +3554,9 @@ export function createReplica(
 		message: Extract<ToReplica, { t: 'write' }>,
 		madeSeq: number,
 		source: OwnerPort,
+		sentAt: number | undefined,
 	) {
-		const { op, name, raw, after, sentAt } = message;
+		const { op, name, raw, after } = message;
 		const write = byName.get(name);
 		// Even if we already settled it, an old request can arrive after
 		// replacement. Older owners echo only the operation ID.
@@ -3953,6 +3968,11 @@ export function createReplica(
 			switch (message.t) {
 				case 'live': {
 					owed--;
+					if (message.clock !== undefined)
+						clockOffset = Math.min(
+							Math.max(clockOffset, askedAt - message.clock),
+							frameTime() - message.clock,
+						);
 					if (stale > 0) {
 						stale--;
 						break;
@@ -4047,10 +4067,8 @@ export function createReplica(
 					if (message.after !== undefined) requestTimes.set(message.frame, message.after);
 					if (message.validated) trust(message.frame);
 					if (message.pulled) pulledFrames.add(message.frame);
-					// `timeOf` needs to have seen the date this frame carries.
-					frameTime();
 					frameOrders.set(message.frame, {
-						at: message.receivedAt,
+						at: message.receivedAt && message.receivedAt + clockOffset,
 						ordinal: message.ordinal,
 						feedAt: message.feedAt,
 						through:
@@ -4078,7 +4096,8 @@ export function createReplica(
 				case 'write': {
 					// Dated now: this tab can confirm a removal while the input validates.
 					const madeSeq = inner.sequence();
-					inOrder(() => follow(message, madeSeq, next));
+					const sentAt = message.sentAt && message.sentAt + clockOffset;
+					inOrder(() => follow(message, madeSeq, next, sentAt));
 					break;
 				}
 				case 'outcome':
@@ -4118,6 +4137,7 @@ export function createReplica(
 		next.start?.();
 		// The new owner answers this first: what an earlier one owed went with it.
 		owed = 1;
+		askedAt = frameTime();
 		stale = frozen ? 1 : 0;
 		next.postMessage({
 			t: 'hello',

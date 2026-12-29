@@ -466,7 +466,9 @@ interface Span {
 
 interface LocalOrder {
 	readonly seq: number;
-	publishedAt: number;
+	readonly publishedAt: number;
+	/** The same moment by the clock that dates requests. Only a publication has one. */
+	readonly date?: number;
 }
 
 interface StoredRecord {
@@ -787,44 +789,25 @@ export function rewrite(value: unknown, replace: Map<unknown, unknown>): unknown
  */
 export const requestTimes = new WeakMap<DataReply | FeedFrame | AbortSignal, number>();
 
-// What `frameTime` adds to `performance.now()` to follow the date, the last time it gave, and
-// how far the date was last set back.
-let correction = 0;
-let lastFrameTime = 0;
-let setBack = 0;
-
-/**
- * A publication can replace an unsent request, leaving no owner ID to order feed frames.
- * `performance.now()` orders times within a millisecond, but it can pause while a computer
- * sleeps, and each tab has its own. Follow the date, which every tab shares and requests carry.
- */
+/** A publication can replace an unsent request, leaving no owner ID to order feed frames. */
 export function frameTime(): number {
-	const date = hostDateNow();
-	if (typeof performance !== 'object' || !Number.isFinite(performance.timeOrigin)) return date;
-	const now = performance.timeOrigin + hostNow();
-	const time = now + correction;
-	// Clocks that only drift apart leave the last time less far ahead than this.
-	const wrong = lastFrameTime > date + 10;
-	if (wrong) setBack = time - date - 1;
-	// The next millisecond is later than every request dated in this one. Never step back to it,
-	// unless the date was wrong.
-	if (wrong || time < date || (time > date + 2 && lastFrameTime < date + 1))
-		correction = date + 1 - now;
-	return (lastFrameTime = now + correction);
+	return typeof performance === 'object' && Number.isFinite(performance.timeOrigin)
+		? performance.timeOrigin + hostNow()
+		: hostDateNow();
 }
 
+/** `frameTime` can stop during sleep, so a publication also keeps the date, which requests carry. */
+export const publicationTime = () => ({ publishedAt: frameTime(), date: hostDateNow() });
+
 /**
- * The time `frameTime` gave for `holder[key]`, here or in the owner. A time after now was given
- * before the date was set back, so move it back too, for good: the date may reach it later.
+ * When a value was published, for comparing with the date of a request. In the same millisecond
+ * the publication is the later one. If the date was set back since then, counting back from now
+ * gives the time by today's date. After a sleep that count is too late, so the earlier one is right.
  */
-export function timeOf<Key extends string>(
-	holder: { [key in Key]?: number | undefined },
-	key: Key,
-): number | undefined {
-	const time = holder[key];
-	if (time === undefined || time <= hostDateNow() + 10) return time;
-	const now = frameTime();
-	return (holder[key] = Math.min(time - setBack, now));
+function publishedOn(order?: { publishedAt?: number; date?: number }): number | undefined {
+	return order?.date === undefined
+		? undefined
+		: Math.min(order.date, hostDateNow() - frameTime() + order.publishedAt!) + 1;
 }
 
 interface FeedReceipt {
@@ -854,6 +837,7 @@ interface RefreshOrder {
 	failedRecheck?: RefreshOrder;
 	finishedAt?: number;
 	publishedAt?: number;
+	date?: number;
 	start: number;
 	finish: number;
 	id: number;
@@ -1334,7 +1318,7 @@ export function createStore(
 		return (
 			!!order &&
 			(operation.madeSeq < order.seq ||
-				(operation.sentAt !== undefined && operation.sentAt <= timeOf(order, 'publishedAt')!))
+				(operation.sentAt !== undefined && operation.sentAt <= order.publishedAt))
 		);
 	}
 
@@ -1383,7 +1367,7 @@ export function createStore(
 	let latestRefreshSeq = 0;
 	function recordRefresh(order: RefreshOrder): void {
 		latestRefreshSeq = Math.max(latestRefreshSeq, order.start);
-		latestOrder = Math.max(latestOrder, order.requestedAt ?? order.publishedAt ?? 0);
+		latestOrder = Math.max(latestOrder, order.requestedAt ?? (order.date ?? 0) + 1);
 	}
 	function dateFeed(entry: Entry, feedAt: number | undefined) {
 		entry.feedAt = feedAt;
@@ -1401,7 +1385,7 @@ export function createStore(
 			if (at !== undefined && current !== undefined) return current > at;
 			const order = confirmedRefresh(other);
 			if (!order) return false;
-			const time = order.requestedAt ?? timeOf(order, 'publishedAt');
+			const time = order.requestedAt ?? publishedOn(order);
 			return at !== undefined && time !== undefined ? time > at : order.start > seq;
 		};
 	}
@@ -2262,7 +2246,7 @@ export function createStore(
 				// An older joined load can have borrowed the row from a newer request or publication.
 				(start === 'edit' &&
 					typeof origin === 'number' &&
-					(typeof held?.origin === 'number' ? held.origin : (held?.localOrder?.publishedAt ?? 0)) >
+					(typeof held?.origin === 'number' ? held.origin : (publishedOn(held?.localOrder) ?? 0)) >
 						origin) ||
 				(held && refreshing && laterRow(held.seq, held.origin, startedSeq, origin)) ||
 				(held && write && predatesValue(write, held.localOrder, held.origin)) ||
@@ -4577,7 +4561,7 @@ export function createStore(
 			entry.peerSince = hostDateNow() + 1;
 			// A replacement takes the same shared-record checks as a refresh reply.
 			const startedSeq = previous ? attempt : ++sequence;
-			const publishedAt = frameTime();
+			const published = publicationTime();
 			const current = () => !retired && entry.attempt === attempt;
 			let refused = false;
 			let reason: unknown;
@@ -4592,7 +4576,7 @@ export function createStore(
 						const changed = entry.read.entities && publicationChanges.get(done);
 						if (changed && selected.some(({ entity }) => changed.has(entity.name)))
 							return void invalidateEntry(entry, Infinity);
-						entry.localOrder = { seq: startedSeq, publishedAt };
+						entry.localOrder = { seq: startedSeq, ...published };
 						const kept = adopt(entry, parsed, startedSeq, 0, undefined, undefined, selected);
 						if (process.env.NODE_ENV !== 'production') trace.apply(store, entry, 'publish');
 						if (previous && kept) return void invalidateEntry(entry);
@@ -4631,7 +4615,7 @@ export function createStore(
 				}
 			}
 			if (previous) {
-				previous.order.publishedAt = publishedAt;
+				Object.assign(previous.order, published);
 				previous.replace(waitForRefresh(entry, done, previous));
 			}
 			fly(entry, done);
