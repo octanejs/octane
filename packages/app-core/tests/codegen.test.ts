@@ -2,6 +2,10 @@
 import { runInNewContext } from 'node:vm';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { build, transform } from 'esbuild';
 import { Window } from 'happy-dom';
@@ -867,6 +871,54 @@ describe('bundler-neutral app codegen', () => {
 		};
 		expect(() => execute(null)).toThrow('Completed client build metadata is required');
 		expect(execute(clientBuild)).toEqual(clientBuild);
+	});
+
+	it('starts the server only when Node runs the entry, also through a linked folder', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'octane-server-entry-'));
+		const release = join(root, 'release');
+		const current = join(root, 'current');
+		mkdirSync(release);
+		writeFileSync(join(release, 'entry.js'), '');
+		writeFileSync(join(release, 'wrapper.js'), '');
+		symlinkSync(release, current);
+		const source = generateServerEntry({ routes: [], octaneConfigPath: '/app/config.js' });
+		// Node resolves the links in `import.meta.url`, but not in `argv[1]`.
+		const url = pathToFileURL(realpathSync(join(release, 'entry.js'))).href;
+		const { code } = await transform(source, {
+			format: 'cjs',
+			define: { 'import.meta.url': JSON.stringify(url) },
+		});
+		const require = createRequire(import.meta.url);
+		const startedPort = (script?: string) => {
+			let started: number | undefined;
+			runInNewContext(code, {
+				module: { exports: {} },
+				console: { log() {} },
+				process: { argv: ['node', script], env: { PORT: '4321' } },
+				require(id: string) {
+					if (id === 'node:fs') return { ...require(id), readFileSync: () => '' };
+					if (id.startsWith('node:')) return require(id);
+					if (id === '/app/config.js') return {};
+					if (id === '@octanejs/app-core/production') {
+						return { resolveOctaneConfig, createHandler: () => () => {} };
+					}
+					if (id === '@octanejs/app-core/node') {
+						return { createNodeServer: () => ({ listen: (port: number) => (started = port) }) };
+					}
+					return {};
+				},
+			});
+			return started;
+		};
+		try {
+			expect(startedPort(join(release, 'entry.js'))).toBe(4321);
+			expect(startedPort(join(current, 'entry.js'))).toBe(4321);
+			expect(startedPort(join(release, 'wrapper.js'))).toBeUndefined();
+			expect(startedPort('not-a-file')).toBeUndefined();
+			expect(startedPort()).toBeUndefined();
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it('applies server.trustProxy to the production nodeHandler request', async () => {
