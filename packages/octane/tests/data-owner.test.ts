@@ -1579,6 +1579,74 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
+	it('rechecks a first read joined during validation of an earlier feed edit', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const validating = Promise.withResolvers<void>();
+		const validated = Promise.withResolvers<void>();
+		const applied = Promise.withResolvers<void>();
+		const changes = {
+			...todoChanges,
+			event: {
+				'~standard': {
+					...todoChanges.event['~standard'],
+					async validate(raw: unknown) {
+						validating.resolve();
+						await validated.promise;
+						return todoChanges.event['~standard'].validate(raw);
+					},
+				},
+			},
+			changes(todo: TodoItem) {
+				applied.resolve();
+				return { put: Todo, value: todo };
+			},
+		};
+		const ready = Promise.withResolvers<(todo: TodoItem) => void>();
+		const listener = pubSubListener((_, push) => {
+			ready.resolve(push);
+			return () => {};
+		});
+		const [other, peer] = tabs(held.transport, 2, listener);
+		closers.push(
+			listen(peer!, changes).subscribe(() => {}),
+			held.release,
+			validated.resolve,
+		);
+		const push = await ready.promise;
+		held.hold();
+		const earlier = other!.prefetch(todos, undefined);
+		await held.answered;
+		const updated = { ...server.rows[0]!, title: 'Later' };
+		server.rows[0] = updated;
+		push(updated);
+		await validating.promise;
+
+		const current = peer!.read({ ...todos, fresh: Infinity });
+		const seen: string[] = [];
+		closers.push(
+			current.subscribe(() => {
+				const snapshot = current.getSnapshot();
+				if (snapshot.status === 'ready' && !snapshot.stale) seen.push(snapshot.value![0]!.title);
+			}),
+		);
+		// The marker reply confirms that the owner received this subscription.
+		await peer!.prefetch(todoPages, { offset: 40 });
+		expect(server.log.filter((entry) => entry === 'list')).toHaveLength(1);
+		validated.resolve();
+		await applied.promise;
+		held.release();
+		await earlier;
+		await vi.waitFor(() =>
+			expect(current.getSnapshot()).toMatchObject({
+				value: [updated],
+				stale: false,
+			}),
+		);
+		expect(seen).not.toContain('Tides');
+		expect(server.log.filter((entry) => entry === 'list')).toHaveLength(2);
+	});
+
 	it.each(['refresh', 'invalidate'])(
 		'keeps a refresh waiting across a later %s',
 		async (change) => {
