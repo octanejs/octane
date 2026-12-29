@@ -3028,7 +3028,7 @@ export function createReplica(
 		for (const key of keys) {
 			// A send can replace the port even partway through the batch.
 			if (!canForward()) {
-				if (grant) ownPersistence().mark(key);
+				if (grant) ownPersistence().mark(key, released.has(key) ? collect(key) : undefined);
 				else if (!ending) {
 					if (!marked.size) void served.then(flush);
 					marked.add(key);
@@ -3051,6 +3051,11 @@ export function createReplica(
 	}
 	/** Marked values collected before their reads were evicted, for the next flush. */
 	const released = new SaveQueue();
+	/** Send nothing for a value erased or replaced: a later deletion could remove another tab's. */
+	function drop(key: string): void {
+		marked.delete(key);
+		released.delete(key);
+	}
 	const forwarded: PersistenceFactory = (collectSaving, keyInUse) => {
 		collect = (key) => {
 			if (!released.has(key)) return collectSaving(key);
@@ -3060,7 +3065,11 @@ export function createReplica(
 		};
 		inUse = keyInUse;
 		return {
-			restore: (key, read) => persistAsk('restore', [key, read]),
+			restore(key, read) {
+				// The owner first orders this tab's own save against the other tabs'.
+				if (released.has(key)) void served.then(flush);
+				return persistAsk('restore', [key, read]);
+			},
 			mark(key) {
 				if (ending) return;
 				if (marked.size === 0) void served.then(() => postHostTask(flush));
@@ -3071,7 +3080,10 @@ export function createReplica(
 				if (marked.has(key)) released.collect(key, collectSaving(key));
 				else own?.release(key);
 			},
-			discard: (key, revision) => persistTell('discard', [key, revision]),
+			discard(key, revision, value) {
+				if (revision === undefined && !released.holds(key, value)) drop(key);
+				persistTell('discard', [key, revision, value]);
+			},
 			journal: (write) => persistAsk('journal', [write]),
 			unjournal: (id) => persistTell('unjournal', [id]),
 			recover: () => persistAsk('recover', []),
@@ -3092,6 +3104,7 @@ export function createReplica(
 			cursor: (key) => persistAsk('cursor', [key]),
 			keepCursor: (key, cursor) => persistTell('keepCursor', [key, cursor]),
 			async forget(key) {
+				drop(key);
 				const result = await persistAsk('forget', [key]);
 				if (result instanceof Error) throw result;
 				if (result === ERASE_SKIPPED)
