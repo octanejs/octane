@@ -2294,7 +2294,9 @@ describe('universal root error callbacks', () => {
 				setRequest(new Promise(() => {}));
 				await settle();
 				const offline = new Error('offline');
-				startTransition(() => setRequest(Promise.reject(offline)));
+				const failing = Promise.reject(offline);
+				failing.catch(() => {});
+				startTransition(() => setRequest(failing));
 				await settle();
 				await settle();
 				const visible = container.children.filter((child) => child.visible);
