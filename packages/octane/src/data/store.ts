@@ -1053,7 +1053,10 @@ export function createStore(
 	 */
 	const removed = new Map<string, Change & { receivedAt: number }>();
 	/** Feed removals outside views must not evict removals a live view still needs. */
-	let streamRemoved: Set<string> | undefined;
+	let streamRemoved: Map<string, number> | undefined;
+	/** The store sequence of a record's last removal, by `name\nid`. */
+	const removedAt = (key: string) =>
+		Math.max(removed.get(key)?.seq ?? 0, streamRemoved?.get(key) ?? 0);
 	/** The entries holding a view's span, by entity name. */
 	const views = new Map<string, Set<Entry>>();
 	/**
@@ -1076,6 +1079,8 @@ export function createStore(
 	const reached = new Set<Entry>();
 	/** The store sequence of the last change `finish` applied to each entity. */
 	const touched = new Map<string, number>();
+	/** The entities each read last selected, for `namesOf` a list that is empty now. */
+	const lastNames = new WeakMap<Read<any, any>, Set<string>>();
 	let operations: Operation[] = [];
 	let sequence = 0;
 	// A read can discover an entity name only after its reply validates.
@@ -1581,16 +1586,16 @@ export function createStore(
 		}
 	}
 
-	/**
-	 * An entry's attempt, where a change `finish` applied to an entity it selects counts as one.
-	 * A selector that returned nothing does not say which entities those are, so any may count.
-	 */
+	/** The entities a read can show, also for a list whose selector returns nothing while it is empty. */
+	function namesOf(entry: Entry): Set<string> {
+		return entry.names.size ? entry.names : (lastNames.get(entry.read) ?? entry.names);
+	}
+
+	/** An entry's attempt, where a change `finish` applied to an entity it selects counts as one. */
 	function attemptOf(entry: Entry): number {
 		let { attempt } = entry;
-		if (touched.size > 0) {
-			const names = entry.read.entities && !entry.names.size ? touched.keys() : entry.names;
-			for (const name of names) attempt = Math.max(attempt, touched.get(name) ?? 0);
-		}
+		if (touched.size > 0)
+			for (const name of entry.names) attempt = Math.max(attempt, touched.get(name) ?? 0);
 		return attempt;
 	}
 
@@ -2455,6 +2460,17 @@ export function createStore(
 		entry.hasBase = true;
 		rejectedSeeds?.delete(entry.key);
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
+		if (entry.names.size) lastNames.set(entry.read, entry.names);
+		else if (entry.read.entities && Array.isArray(value) && !lastNames.has(entry.read)) {
+			// No list of this read has held a row yet. Ask its selector, once, what it names for one.
+			const names = new Set<string>();
+			lastNames.set(entry.read, names);
+			try {
+				for (const { entity } of selections(entry.read, [{}])) names.add(entity.name);
+			} catch {
+				// It needs a real row, so they stay unknown until a list holds one.
+			}
+		}
 		entry.fetchedAt = hostDateNow() - age;
 		if (start !== 'edit') entry.requestedAt = entry.feedAt = undefined;
 		entry.peerSince = 0;
@@ -2924,7 +2940,7 @@ export function createStore(
 		else if (forwarded && invalidations) {
 			let afterTag: number | undefined;
 			// An older reply can be empty, and so not name the entities the held value did.
-			for (const tag of [...entry.tags, ...entry.names]) {
+			for (const tag of [...entry.tags, ...namesOf(entry)]) {
 				const mark = invalidations.get(tag);
 				if (mark) afterTag = Math.max(afterTag ?? 0, mark.at ?? Infinity);
 			}
@@ -3724,6 +3740,13 @@ export function createStore(
 					.then(
 						(value) => () => {
 							if (!current()) return undefined;
+							let selected: EntitySelection[] | undefined;
+							if (!entry.names.size && !isView(entry.read)) {
+								// An empty list may name no entity, so `current` misses a feed's removal of a row.
+								selected = selections(entry.read, value);
+								if (selectionKeys(selected).some((key) => removedAt(key) > operation.madeSeq))
+									return void invalidateEntry(entry, undefined, reload);
+							}
 							if (overtaken) {
 								// The feed can echo this write before its reply arrives.
 								if (!sameWireValue(entry.base, value)) invalidateEntry(entry, undefined, reload);
@@ -3742,7 +3765,7 @@ export function createStore(
 								0,
 								undefined,
 								undefined,
-								undefined,
+								selected,
 								older,
 								newer,
 								undefined,
@@ -3779,13 +3802,23 @@ export function createStore(
 		// Saved values no entry holds now are marked too, for the session that restores them.
 		persisted?.invalidated(tags, confirmedAt);
 		applied?.(tags, reply);
+		let late = false;
 		for (const entry of entries.values()) {
-			// A first load, or a selector that returned nothing, does not say which entities the
-			// read can show, and may predate the write. A read with no selector needs a tag.
-			const unknown = !entry.names.size && entry.read.entities && tags.length > 0;
+			// A first load of a read that selects entities has no value yet to say which ones,
+			// and may predate the write. Reads that select none are untouched unless a tag names them.
+			const unknown = !entry.hasBase && entry.read.entities && tags.length > 0;
 			if (refreshed.has(entry)) continue;
-			if (unknown || affects(entry, viewTags(entry, own, tags, local))) reload.add(entry);
+			const names = namesOf(entry);
+			if (
+				unknown ||
+				affects(entry, viewTags(entry, own, tags, local)) ||
+				(!entry.names.size && tags.some((tag) => names.has(tag)))
+			)
+				reload.add(entry);
+			else if (entry.inflight && entry.read.entities && !names.size) late = true;
 		}
+		// A load whose read names no entity yet may predate the write. Check it by what its reply names.
+		if (late && tags.length > 0) markInvalidated(tags);
 		reloadAll(reload, confirmedAt);
 		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);
 		collect();
@@ -4782,11 +4815,11 @@ export function createStore(
 		},
 		streamRemoval(entity, id) {
 			const key = recordKey(entity, id);
-			streamRemoved ??= new Set();
+			streamRemoved ??= new Map();
 			streamRemoved.delete(key);
-			streamRemoved.add(key);
+			streamRemoved.set(key, ++sequence);
 			if (streamRemoved.size > REMOVALS) {
-				streamRemoved.delete(streamRemoved.values().next().value!);
+				streamRemoved.delete(streamRemoved.keys().next().value!);
 				streamTags = undefined;
 			}
 		},
