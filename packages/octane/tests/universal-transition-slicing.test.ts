@@ -1,11 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installTestClock, type TestClock } from '../src/testing.js';
 import {
+	cache,
 	createContext,
 	createObjectContainer,
 	createObjectDriver,
 	createUniversalRoot,
 	defineUniversalComponent,
+	flushUniversalAct,
 	flushUniversalSync,
 	startTransition,
 	universalActivity,
@@ -20,11 +22,13 @@ import {
 	useContext,
 	useId,
 	useLayoutEffect,
+	useMemo,
 	useState,
 	useTransition,
 	type ObjectHostContainer,
 	type UniversalAsyncCommitTransport,
 	type UniversalRenderable,
+	type UniversalRoot,
 	type UniversalTransportIdentity,
 } from '../src/universal.js';
 
@@ -35,8 +39,12 @@ import {
 let clock: TestClock | null = null;
 // The components below log each render here.
 const renders: string[] = [];
+// Every root a test created: a transition one of them left pending would raise
+// useTransition's flag in the tests after it.
+const roots: UniversalRoot[] = [];
 
-afterEach(() => {
+afterEach(async () => {
+	for (const root of roots.splice(0)) await root.unmountAsync();
 	clock?.uninstall();
 	clock = null;
 	renders.length = 0;
@@ -53,6 +61,10 @@ function deferred<T>(): Deferred<T> {
 		resolve = accept;
 	});
 	return { promise, resolve };
+}
+
+function fulfilled<T>(value: T): Promise<T> {
+	return Object.assign(Promise.resolve(value), { status: 'fulfilled', value });
 }
 
 async function drainMicrotasks(turns = 12): Promise<void> {
@@ -103,7 +115,10 @@ function ids(container: ObjectHostContainer): string[] {
 
 function slicedRoot(
 	budgetUnits: number,
-	options: { onCaughtError?: (error: unknown) => void } = {},
+	options: {
+		onCaughtError?: (error: unknown) => void;
+		onUncaughtError?: (error: unknown) => void;
+	} = {},
 ) {
 	clock ??= installTestClock({ budgetUnits });
 	const container = createObjectContainer();
@@ -118,6 +133,7 @@ function slicedRoot(
 		},
 		...options,
 	});
+	roots.push(root);
 	const flushMicrotasks = () => {
 		while (microtasks.length > 0) microtasks.shift()!();
 	};
@@ -126,6 +142,7 @@ function slicedRoot(
 		root,
 		tasks,
 		flushMicrotasks,
+		settle: flushMicrotasks,
 		/** Runs the next host task, then the microtasks it queued, as a host does. */
 		flushTask() {
 			const task = tasks.shift();
@@ -152,7 +169,10 @@ function slicedRoot(
  * Lynx's main thread does. `failNext` rejects the next batch before its
  * acknowledgement.
  */
-function transportedRoot(budgetUnits: number) {
+function transportedRoot(
+	budgetUnits: number,
+	options: { onUncaughtError?: (error: unknown) => void } = {},
+) {
 	clock ??= installTestClock({ budgetUnits });
 	const container = createObjectContainer();
 	const objectDriver = createObjectDriver();
@@ -205,7 +225,9 @@ function transportedRoot(budgetUnits: number) {
 			log.posted++;
 			tasks.push(callback);
 		},
+		...options,
 	});
+	roots.push(root);
 	/** Runs queued microtasks and the asynchronous work they start. */
 	const settle = async () => {
 		for (let turn = 0; turn < 4; turn++) {
@@ -323,6 +345,7 @@ function idOrder(container: ObjectHostContainer): string[] {
 }
 
 type SlicedRoot = ReturnType<typeof slicedRoot>;
+type TransportedRoot = ReturnType<typeof transportedRoot>;
 
 /** Runs `scene` on an unsliced root, then on one that yields before nearly every owner. */
 function sliceComparison<T>(
@@ -990,5 +1013,940 @@ describe('time-sliced universal transitions', () => {
 		await drainMicrotasks();
 		harness.flushTasks();
 		expect(allValues(harness.container)).toEqual({ first: false, data: 'fresh', after: false });
+	});
+
+	describe('the retry of a transition whose data has settled', () => {
+		/**
+		 * An app whose transition mounts rows that read a promise, so the transition
+		 * suspends at the first of them and its retry renders them all. Rows read
+		 * the promise the transition passes, or each creates its own with `create`.
+		 */
+		function readersScene(
+			options: {
+				create?: (id: string) => Promise<string>;
+				onRow?: (id: string) => void;
+			} = {},
+		) {
+			const mounts: string[] = [];
+			let load!: (source: Source, count: number) => void;
+			let relabel!: (label: string) => void;
+			let retitle!: (title: string) => void;
+			const Row = defineUniversalComponent('object', (props: { id: string; source: Source }) => {
+				const id = useId('id');
+				const source = useMemo(
+					() => (props.source === 'create' ? options.create!(props.id) : props.source),
+					[props.source, props.id],
+					'source',
+				);
+				renders.push(props.id);
+				options.onRow?.(props.id);
+				useLayoutEffect(
+					() => {
+						mounts.push(props.id);
+					},
+					[],
+					'mount',
+				);
+				return node(props.id, `${typeof source === 'string' ? source : use(source)} ${id}`);
+			});
+			const App = defineUniversalComponent('object', () => {
+				const [data, setData] = useState({ source: 'cached' as Source, count: 1 }, 'data');
+				const [label, setLabel] = useState('a', 'label');
+				const [title, setTitle] = useState('a', 'title');
+				const [pending, start] = useTransition('transition');
+				load = (source, count) => start(() => setData({ source, count }));
+				relabel = setLabel;
+				retitle = setTitle;
+				return [
+					node('pending', pending),
+					node('label', label),
+					node('title', title),
+					...Array.from({ length: data.count }, (_, index) =>
+						universalComponent(
+							'object',
+							Row,
+							{ id: `r${index}`, source: data.source },
+							`r${index}`,
+						),
+					),
+				];
+			});
+			return {
+				App,
+				mounts,
+				load: (source: Source, count: number) => load(source, count),
+				relabel: (label: string) => relabel(label),
+				retitle: (title: string) => retitle(title),
+			};
+		}
+
+		/** The rows' values, without the ids `useId` gave them. */
+		function rows(container: ObjectHostContainer): string[] {
+			return container.children
+				.filter((child) => /^r\d/.test(child.props['id'] as string))
+				.map((child) => String(child.props['value']).split(' ')[0]);
+		}
+
+		function times(count: number, value: string): string[] {
+			return new Array(count).fill(value);
+		}
+
+		type Scene = ReturnType<typeof readersScene>;
+
+		/**
+		 * Suspends a transition to `count` rows, then settles its data, which leaves
+		 * its retry waiting for a host task.
+		 */
+		async function settledTransition(
+			harness: SlicedRoot | TransportedRoot,
+			scene: Scene,
+			count: number,
+			data = deferred<string>(),
+			source: Source = data.promise,
+		): Promise<void> {
+			await harness.root.renderAsync(scene.App, undefined);
+			scene.load(source, count);
+			await harness.flushTasks();
+			expect(rows(harness.container)).toEqual(['cached']);
+			renders.length = 0;
+			scene.mounts.length = 0;
+			data.resolve('ready');
+			await drainMicrotasks();
+			await harness.settle();
+			expect(harness.tasks).toHaveLength(1);
+		}
+
+		/** A scene whose first row creates its promise; `created` counts how often. */
+		function creatingScene(onRow: (id: string) => void = () => {}) {
+			const data = deferred<string>();
+			const counts = { created: 0 };
+			const scene = readersScene({
+				onRow,
+				create(id) {
+					if (id !== 'r0') return fulfilled('ready');
+					counts.created++;
+					return data.promise;
+				},
+			});
+			return { scene, data, counts };
+		}
+
+		/** A cached function, and what another root's urgent render reads from it. */
+		function sharedCache() {
+			let version = 0;
+			const read = cache(() => ++version);
+			const Peer = defineUniversalComponent('object', () => node('peer', read()));
+			const peer = slicedRoot(1);
+			return {
+				read,
+				latest: () => version,
+				readByPeer() {
+					peer.root.render(Peer, undefined);
+					return values(peer.container)['peer'];
+				},
+			};
+		}
+
+		/** Runs `scene` on an unsliced root, then on one that yields before nearly every owner. */
+		async function retryComparison<T>(
+			scene: (harness: SlicedRoot) => Promise<T>,
+			options: Parameters<typeof slicedRoot>[1] = {},
+		): Promise<{ unsliced: T; sliced: T }> {
+			const results: T[] = [];
+			for (const budgetUnits of [0, 1]) {
+				renders.length = 0;
+				const harness = slicedRoot(budgetUnits, options);
+				results.push(await scene(harness));
+				harness.root.unmount();
+				clock!.uninstall();
+				clock = null;
+			}
+			return { unsliced: results[0], sliced: results[1] };
+		}
+
+		it('yields between owners, publishing nothing until its last slice', async () => {
+			const scene = readersScene();
+			const harness = slicedRoot(1);
+			await settledTransition(harness, scene, 20);
+			harness.flushTask();
+			expect(rows(harness.container)).toEqual(['cached']);
+			expect(values(harness.container)).toMatchObject({ pending: true });
+			expect(harness.tasks).toHaveLength(1);
+			harness.flushTasks();
+			expect(rows(harness.container)).toEqual(times(20, 'ready'));
+			expect(values(harness.container)).toMatchObject({ pending: false });
+		});
+
+		it('renders and commits what an unsliced retry does', async () => {
+			const { unsliced, sliced } = await retryComparison(async (harness) => {
+				const scene = readersScene();
+				await settledTransition(harness, scene, 6);
+				return {
+					tasks: harness.flushTasks(),
+					renders: [...renders],
+					mounts: scene.mounts,
+					rows: rows(harness.container),
+					idOrder: idOrder(harness.container),
+				};
+			});
+			expect(unsliced.tasks).toBe(1);
+			expect(sliced.tasks).toBeGreaterThan(1);
+			expect({ ...sliced, tasks: 0 }).toEqual({ ...unsliced, tasks: 0 });
+			expect(sliced.rows).toEqual(times(6, 'ready'));
+			expect(sliced.mounts).toEqual(['r1', 'r2', 'r3', 'r4', 'r5']);
+		});
+
+		it('lets urgent work commit first, then commits without suspending again', async () => {
+			const scene = readersScene();
+			const harness = slicedRoot(1);
+			await settledTransition(harness, scene, 6);
+			harness.flushTask();
+			scene.relabel('b');
+			harness.flushMicrotasks();
+			expect(values(harness.container)).toMatchObject({ pending: true, label: 'b' });
+			expect(rows(harness.container)).toEqual(['cached']);
+			harness.flushTasks();
+			expect(values(harness.container)).toMatchObject({ pending: false, label: 'b' });
+			expect(rows(harness.container)).toEqual(times(6, 'ready'));
+			expect(scene.mounts).toEqual(['r1', 'r2', 'r3', 'r4', 'r5']);
+		});
+
+		it('finishes 5 seconds after it started when urgent work keeps restarting it, creating its data once', async () => {
+			const { scene, data, counts } = creatingScene();
+			const harness = slicedRoot(1);
+			await settledTransition(harness, scene, 6, data, 'create');
+			harness.flushTask();
+			for (const label of ['b', 'c', 'd', 'e']) {
+				await clock!.advance(1000);
+				scene.relabel(label);
+				harness.flushMicrotasks();
+				harness.flushTask();
+				expect(rows(harness.container)).toEqual(['cached']);
+			}
+			await clock!.advance(1000);
+			scene.relabel('f');
+			harness.flushMicrotasks();
+			harness.flushTask();
+			expect(rows(harness.container)).toEqual(times(6, 'ready'));
+			expect(harness.tasks).toHaveLength(0);
+			expect(counts.created).toBe(1);
+		});
+
+		it('keeps its data when a root.render() ends one of its transitions', async () => {
+			const { scene, data, counts } = creatingScene();
+			const harness = slicedRoot(1);
+			harness.root.render(scene.App, {});
+			scene.load('create', 6);
+			harness.flushTasks();
+			startTransition(() => void harness.root.render(scene.App, {}));
+			harness.flushTasks();
+			data.resolve('ready');
+			await drainMicrotasks();
+			harness.flushMicrotasks();
+			harness.flushTask();
+			const { created } = counts;
+			// It ends the other one's transition, and restarts the first.
+			harness.root.render(scene.App, {});
+			expect(rows(harness.container)).toEqual(['cached']);
+			harness.flushTasks();
+			expect(rows(harness.container)).toEqual(times(6, 'ready'));
+			expect(counts.created).toBe(created);
+		});
+
+		it('counts its 5 seconds from when it starts, not from the render that suspended', async () => {
+			const data = deferred<string>();
+			const scene = readersScene();
+			const harness = slicedRoot(1);
+			harness.root.render(scene.App, undefined);
+			scene.load(data.promise, 6);
+			harness.flushTasks();
+			await clock!.advance(6000);
+			data.resolve('ready');
+			await drainMicrotasks();
+			harness.flushTask();
+			expect(rows(harness.container)).toEqual(['cached']);
+			await clock!.advance(5000);
+			harness.flushTask();
+			expect(rows(harness.container)).toEqual(times(6, 'ready'));
+		});
+
+		// As a waiting retry does. React also finishes the lanes it is rendering
+		// before a transition that starts meanwhile.
+		it('commits before a newer transition that starts while it is paused', async () => {
+			const scene = readersScene();
+			const harness = slicedRoot(1);
+			await settledTransition(harness, scene, 3);
+			harness.flushTask();
+			expect(rows(harness.container)).toEqual(['cached']);
+			startTransition(() => scene.relabel('b'));
+			scene.load('newer', 2);
+			harness.flushMicrotasks();
+			const commits: string[] = [];
+			while (harness.tasks.length > 0) {
+				harness.flushTask();
+				const shown = `${values(harness.container)['label']} ${rows(harness.container)}`;
+				if (commits.at(-1) !== shown) commits.push(shown);
+			}
+			expect(commits).toEqual(['a ready,ready,ready', 'b newer,newer']);
+			expect(values(harness.container)).toMatchObject({ pending: false });
+		});
+
+		it('reports a throw from a later slice once and settles the transition', async () => {
+			const errors: string[] = [];
+			const { unsliced, sliced } = await retryComparison(
+				async (harness) => {
+					errors.length = 0;
+					let fail = true;
+					const scene = readersScene({
+						onRow(id) {
+							if (id === 'r4' && fail) throw new Error('r4 failed');
+						},
+					});
+					await settledTransition(harness, scene, 6);
+					const tasks = harness.flushTasks();
+					const afterThrow = {
+						rows: rows(harness.container),
+						pending: values(harness.container)['pending'],
+					};
+					fail = false;
+					scene.load('later', 6);
+					harness.flushTasks();
+					return { tasks, errors: [...errors], afterThrow, rows: rows(harness.container) };
+				},
+				{ onUncaughtError: (error) => errors.push((error as Error).message) },
+			);
+			expect(sliced.tasks).toBeGreaterThan(unsliced.tasks);
+			expect({ ...sliced, tasks: 0 }).toEqual({ ...unsliced, tasks: 0 });
+			expect(sliced).toMatchObject({
+				errors: ['r4 failed'],
+				afterThrow: { rows: ['cached'], pending: false },
+				rows: times(6, 'later'),
+			});
+		});
+
+		describe.each([
+			['a direct root', slicedRoot],
+			['an asynchronous transport', transportedRoot],
+		])('and a newer transition, on %s', (_name, createRoot) => {
+			/** Runs `steps`, separated by commas, once the retry waits for its first task. */
+			async function play(harness: SlicedRoot | TransportedRoot, scene: Scene, steps: string) {
+				for (const step of steps.split(', ')) {
+					if (step === 'slice') await harness.flushTask();
+					else if (step === 'microtasks') await harness.settle();
+					else if (step === 'urgent') scene.relabel('urgent');
+					else startTransition(() => scene.retitle('newer'));
+				}
+			}
+
+			const restarts = [
+				['starts in an event that also updates urgently', 'slice, urgent, newer'],
+				['was waiting when an urgent update restarted it', 'slice, newer, microtasks, urgent'],
+				['starts after an urgent update restarted it', 'slice, urgent, microtasks, slice, newer'],
+			];
+
+			// React does too, except in the last case: there it finishes the restarted
+			// render first.
+			it.each(restarts)('commits with the one that %s', async (_when, steps) => {
+				const scene = readersScene();
+				const harness = createRoot(1);
+				await settledTransition(harness, scene, 3);
+				await play(harness, scene, steps);
+				await harness.settle();
+				const commits = ['a cached'];
+				for (let task = 0; task < 40 && harness.tasks.length > 0; task++) {
+					await harness.flushTask();
+					const shown = `${values(harness.container)['title']} ${rows(harness.container)}`;
+					if (commits.at(-1) !== shown) commits.push(shown);
+				}
+				expect(commits).toEqual(['a cached', 'newer ready,ready,ready']);
+				expect(values(harness.container)).toMatchObject({ pending: false, label: 'urgent' });
+			});
+
+			// A transition's first render that took both ends both too.
+			it.each([
+				['starts before its first slice', 'newer'],
+				['starts while it is paused', 'slice, newer'],
+				...restarts,
+			])('ends the one that %s when it throws', async (_when, steps) => {
+				const errors: string[] = [];
+				const scene = readersScene({
+					onRow(id) {
+						if (id === 'r4') throw new Error('r4 failed');
+					},
+				});
+				const harness = createRoot(1, {
+					onUncaughtError: (error) => errors.push((error as Error).message),
+				});
+				await settledTransition(harness, scene, 6);
+				await play(harness, scene, steps);
+				await harness.flushTasks();
+				expect(errors).toEqual(['r4 failed']);
+				expect(rows(harness.container)).toEqual(['cached']);
+				expect(values(harness.container)).toMatchObject({ pending: false, title: 'a' });
+			});
+
+			// Both set the label to 'both'.
+			it.each([
+				['commits', { label: 'both', title: 'newer' }],
+				['throws', { label: 'a', title: 'a' }],
+			])('applies all of the newer one or none when it %s', async (outcome, shown) => {
+				const data = deferred<string>();
+				const scene = readersScene({
+					onRow(id) {
+						if (id === 'r4' && outcome === 'throws') throw new Error('r4 failed');
+					},
+				});
+				const harness = createRoot(1, { onUncaughtError() {} });
+				await harness.root.renderAsync(scene.App, undefined);
+				startTransition(() => {
+					scene.relabel('both');
+					scene.load(data.promise, 6);
+				});
+				await harness.flushTasks();
+				data.resolve('ready');
+				await drainMicrotasks();
+				await harness.settle();
+				await harness.flushTask();
+				startTransition(() => {
+					scene.relabel('both');
+					scene.retitle('newer');
+				});
+				await harness.flushTasks();
+				expect(values(harness.container)).toMatchObject({ pending: false, ...shown });
+			});
+		});
+
+		// A pause only lets updates arrive in the middle. The retry ends as if they
+		// had arrived just before it started, when it still renders in one piece.
+		type Updates = Record<'open' | 'edit' | 'urgent' | 'refresh' | 'render', () => void>;
+		it.each<[string, (app: Updates) => void]>([
+			['an urgent update', (app) => app.urgent()],
+			['a newer transition', (app) => startTransition(app.edit)],
+			['the same update in a newer transition', (app) => startTransition(app.open)],
+			['a refresh of what it cached', (app) => startTransition(app.refresh)],
+			[
+				'an urgent update after a newer transition',
+				(app) => {
+					startTransition(app.edit);
+					app.urgent();
+				},
+			],
+			['a root.render()', (app) => app.render()],
+		])('ends as if %s that interrupts it had arrived before it', async (_name, update) => {
+			const run = async (slices: number) => {
+				const data = deferred<string>();
+				let version = 'v1';
+				const read = cache(() => version);
+				const sets: { [name: string]: (value: any) => void } = {};
+				let setOpened!: (version: number) => void;
+				// Two components, so that a commit with half an update shows.
+				const Part = defineUniversalComponent('object', (props: { id: string }) => {
+					const [text, setText] = useState('', 'text');
+					const [count, setCount] = useState(0, 'count');
+					sets[`${props.id} text`] = setText;
+					sets[`${props.id} count`] = setCount;
+					return node(props.id, `${text}${count}`);
+				});
+				const App = defineUniversalComponent('object', (props: { title: string }) => {
+					const [opened, set] = useState(0, 'opened');
+					setOpened = set;
+					return [
+						node('title', props.title),
+						universalComponent('object', Part, { id: 'first' }, 'first'),
+						opened ? node('version', read()) : null,
+						opened
+							? universalComponent('object', Reader, { id: 'data', source: data.promise })
+							: null,
+						...fillers(8),
+						universalComponent('object', Part, { id: 'last' }, 'last'),
+					];
+				});
+				const harness = slicedRoot(1);
+				harness.root.render(App, { title: 'a' });
+				const both = (name: string, value: any) => {
+					sets[`first ${name}`](value);
+					sets[`last ${name}`](value);
+				};
+				const app: Updates = {
+					open: () => {
+						setOpened(1);
+						both('text', 'open');
+					},
+					edit: () => both('count', (count: number) => count * 2 + 1),
+					urgent: () => both('count', (count: number) => count + 3),
+					refresh: () => {
+						version = 'v2';
+						setOpened(2);
+					},
+					render: () => void harness.root.render(App, { title: 'b' }),
+				};
+				startTransition(app.open);
+				harness.flushTasks();
+				data.resolve('ready');
+				await drainMicrotasks();
+				harness.flushMicrotasks();
+				for (let slice = 0; slice < slices; slice++) harness.flushTask();
+				expect(values(harness.container)).not.toHaveProperty('data');
+				const commits: unknown[] = [];
+				const record = () => {
+					const { filler0: _filler, ...shown } = values(harness.container);
+					if (JSON.stringify(shown) !== JSON.stringify(commits.at(-1))) commits.push(shown);
+				};
+				update(app);
+				harness.flushMicrotasks();
+				record();
+				for (let task = 0; task < 60 && harness.tasks.length > 0; task++) {
+					harness.flushTask();
+					record();
+				}
+				harness.root.unmount();
+				clock!.uninstall();
+				clock = null;
+				return commits;
+			};
+			const expected = await run(0);
+			expect(expected.at(-1)).toMatchObject({ data: 'ready' });
+			for (const slices of [1, 2, 3, 4]) expect(await run(slices)).toEqual(expected);
+		});
+
+		it.each([
+			['a retry', false],
+			['a first render', true],
+		])('starts over when its unfinished Action updates again: %s', async (_name, first) => {
+			const data = deferred<string>();
+			const saved = deferred<void>();
+			const finished = deferred<void>();
+			const sets: ((value: string) => void)[] = [];
+			const Part = defineUniversalComponent('object', (props: { id: string; index: number }) => {
+				const [value, set] = useState('a', 'value');
+				sets[props.index] = set;
+				return node(props.id, value);
+			});
+			let tick!: (count: number) => void;
+			const App = defineUniversalComponent('object', (props: { open: boolean }) => {
+				tick = useState(0, 'tick')[1];
+				return [
+					universalComponent('object', Part, { id: 'first', index: 0 }, 'first'),
+					props.open
+						? universalComponent('object', Reader, { id: 'data', source: data.promise })
+						: null,
+					...fillers(6),
+					universalComponent('object', Part, { id: 'last', index: 1 }, 'last'),
+				];
+			});
+			const harness = slicedRoot(3);
+			harness.root.render(App, { open: false });
+			const update = (value: string) => sets.forEach((set) => set(value));
+			startTransition(async () => {
+				update('b');
+				harness.root.render(App, { open: true });
+				await saved.promise;
+				update('c');
+				await finished.promise;
+			});
+			harness.flushTasks();
+			data.resolve('ready');
+			await drainMicrotasks();
+			harness.flushMicrotasks();
+			if (first) {
+				// An event's update renders urgently even while an Action runs. The
+				// transition then starts over as a first render.
+				harness.root.eventScope('discrete', () => tick(1));
+				harness.flushMicrotasks();
+			}
+			// Renders the first part, and not the last.
+			harness.flushTask();
+			saved.resolve();
+			await drainMicrotasks();
+			harness.flushTasks();
+			finished.resolve();
+			await drainMicrotasks();
+			harness.flushTasks();
+			expect(values(harness.container)).toMatchObject({ first: 'c', data: 'ready', last: 'c' });
+		});
+
+		it('reveals a fallback whole after it suspends a second time', async () => {
+			const loads = [deferred<string>(), deferred<string>()];
+			let show!: () => void;
+			const App = defineUniversalComponent('object', () => {
+				const [shown, setShown] = useState(false, 'shown');
+				show = () => setShown(true);
+				return universalTry(
+					() =>
+						times(6, 'ready').map((source, index) =>
+							universalComponent('object', Reader, {
+								id: `r${index}`,
+								source: shown ? (loads[index]?.promise ?? source) : 'cached',
+							}),
+						),
+					() => node('fallback', 'loading'),
+				);
+			});
+			const harness = slicedRoot(1);
+			harness.root.render(App, undefined);
+			startTransition(show);
+			harness.flushTasks();
+			show();
+			// The urgent render commits the fallback, then the transition suspends again.
+			harness.flushTasks();
+			for (const load of loads) {
+				expect(values(harness.container)).toEqual({ fallback: 'loading' });
+				load.resolve('ready');
+				await drainMicrotasks();
+				harness.flushMicrotasks();
+			}
+			expect(rows(harness.container)).toEqual(times(6, 'ready'));
+		});
+
+		/** Components to yield between. */
+		const fillers = (count: number) =>
+			Array.from({ length: count }, (_, index) =>
+				universalComponent('object', Value, { id: `filler${index}`, value: 0 }, `filler${index}`),
+			);
+
+		it.each(['useMemo()', 'cache()'])(
+			'keeps its data when urgent work restarts it to show a fallback for %s data',
+			async (by) => {
+				const requests: Record<'main' | 'side', Deferred<string>[]> = { main: [], side: [] };
+				const request = (id: 'main' | 'side') => {
+					requests[id].push(deferred());
+					return requests[id].at(-1)!.promise;
+				};
+				const cached = cache(request);
+				const Main = defineUniversalComponent('object', () =>
+					universalComponent('object', Reader, {
+						id: 'main',
+						source: useMemo(() => request('main'), [], 'source'),
+					}),
+				);
+				const Side = defineUniversalComponent('object', () => {
+					const own = useMemo(() => by === 'useMemo()' && request('side'), [], 'own');
+					return node('side', use(own || cached('side')));
+				});
+				let open!: () => void;
+				let openSide!: () => void;
+				const App = defineUniversalComponent('object', () => {
+					const [opened, setOpened] = useState(false, 'opened');
+					const [sideOpened, setSideOpened] = useState(false, 'side');
+					open = () => startTransition(() => setOpened(true));
+					openSide = () => setSideOpened(true);
+					return [
+						sideOpened
+							? universalTry(
+									() => universalComponent('object', Side, {}),
+									() => node('fallback', 'loading'),
+								)
+							: null,
+						...(opened ? [universalComponent('object', Main, {}), ...fillers(4)] : []),
+					];
+				});
+				const harness = slicedRoot(1);
+				harness.root.render(App, undefined);
+				open();
+				harness.flushTasks();
+				requests.main[0].resolve('ready');
+				await drainMicrotasks();
+				harness.flushTask();
+				harness.flushTask();
+				openSide();
+				harness.flushMicrotasks();
+				const sideRequests = requests.side.length;
+				harness.flushTasks();
+				expect(values(harness.container)).toMatchObject({ fallback: 'loading', main: 'ready' });
+				expect(requests.main).toHaveLength(1);
+				expect(requests.side).toHaveLength(sideRequests);
+			},
+		);
+
+		it('keeps the data its earlier slices read when a later one suspends', async () => {
+			const { unsliced, sliced } = await retryComparison(async (harness) => {
+				const created: string[] = [];
+				const loads = new Map<string, Deferred<string>>();
+				const scene = readersScene({
+					create(id) {
+						created.push(id);
+						const load = deferred<string>();
+						loads.set(id, load);
+						return load.promise;
+					},
+				});
+				harness.root.render(scene.App, undefined);
+				scene.load('create', 4);
+				harness.flushTasks();
+				let retries = 0;
+				while (values(harness.container)['pending'] === true && retries < 10) {
+					retries++;
+					expect(rows(harness.container)).toEqual(['cached']);
+					for (const [id, load] of loads) load.resolve(id);
+					await drainMicrotasks();
+					harness.flushTasks();
+				}
+				return { created, retries, rows: rows(harness.container) };
+			});
+			expect(sliced).toEqual(unsliced);
+			expect(sliced).toEqual({
+				created: ['r0', 'r1', 'r2', 'r3'],
+				retries: 4,
+				rows: ['r0', 'r1', 'r2', 'r3'],
+			});
+		});
+
+		it('settles its transition when the root unmounts between its slices', async () => {
+			const scene = readersScene();
+			const harness = slicedRoot(1);
+			const observer = slicedRoot(1);
+			const Pending = defineUniversalComponent('object', () => {
+				const [pending] = useTransition('transition');
+				return node('pending', pending);
+			});
+			observer.root.render(Pending, undefined);
+			await settledTransition(harness, scene, 6);
+			harness.flushTask();
+			observer.flushTasks();
+			expect(values(observer.container)).toEqual({ pending: true });
+			harness.root.unmount();
+			// It must not hold the retry's promises for as long as the root is kept.
+			expect(harness.root).toMatchObject({ paused: null, restarted: null });
+			harness.flushTasks();
+			observer.flushTasks();
+			expect(harness.container.children).toHaveLength(0);
+			expect(scene.mounts).toEqual([]);
+			expect(values(observer.container)).toEqual({ pending: false });
+		});
+
+		it('gives up its promises when an uncaught urgent error ends its transition', async () => {
+			const Broken = defineUniversalComponent('object', (): UniversalRenderable => {
+				throw new Error('render failed');
+			});
+			const scene = readersScene();
+			const harness = slicedRoot(1);
+			await settledTransition(harness, scene, 6);
+			harness.flushTask();
+			expect(() => harness.root.render(Broken, undefined)).toThrow('render failed');
+			expect(harness.root).toMatchObject({ paused: null, restarted: null });
+			harness.flushTasks();
+			expect(values(harness.container)).toMatchObject({ pending: false });
+		});
+
+		it.each([
+			['flushUniversalSync()', flushUniversalSync],
+			['act()', flushUniversalAct],
+		])('finishes when %s drains it, without yielding', async (_name, drain) => {
+			const scene = readersScene();
+			const harness = slicedRoot(1);
+			// More slices than a drain makes passes.
+			await settledTransition(harness, scene, 300);
+			harness.flushTask();
+			drain(() => {});
+			expect(rows(harness.container)).toEqual(times(300, 'ready'));
+			expect(values(harness.container)).toMatchObject({ pending: false });
+		});
+
+		it('ends when the caller aborts the attempt a held root.render returned', async () => {
+			const data = deferred<string>();
+			const harness = slicedRoot(1);
+			const observer = slicedRoot(1);
+			const Pending = defineUniversalComponent('object', () =>
+				node('pending', useTransition('transition')[0]),
+			);
+			const App = defineUniversalComponent('object', (props: { source: Source; count: number }) =>
+				Array.from({ length: props.count }, (_, index) =>
+					universalComponent('object', Reader, { id: `r${index}`, source: props.source }),
+				),
+			);
+			observer.root.render(Pending, undefined);
+			harness.root.render(App, { source: 'cached', count: 1 });
+			let attempt!: ReturnType<typeof harness.root.render>;
+			startTransition(() => {
+				attempt = harness.root.render(App, { source: data.promise, count: 6 });
+			});
+			harness.flushTasks();
+			data.resolve('ready');
+			await drainMicrotasks();
+			harness.flushTask();
+			observer.flushTasks();
+			expect(attempt.status).toBe('suspended');
+			expect(values(observer.container)).toEqual({ pending: true });
+			attempt.abort();
+			expect(harness.root).toMatchObject({ paused: null, restarted: null });
+			harness.flushTasks();
+			observer.flushTasks();
+			expect(rows(harness.container)).toEqual(['cached']);
+			expect(values(observer.container)).toEqual({ pending: false });
+		});
+
+		it('renders whole on the microtask when it reveals a fallback an urgent render committed', async () => {
+			const data = deferred<string>();
+			let setSource!: (source: Source) => void;
+			const App = defineUniversalComponent('object', () => {
+				const [source, set] = useState<Source>('cached', 'source');
+				setSource = set;
+				return universalTry(
+					() =>
+						Array.from({ length: 6 }, (_, index) =>
+							universalComponent('object', Reader, { id: `r${index}`, source }),
+						),
+					() => node('fallback', 'loading'),
+				);
+			});
+			const harness = slicedRoot(1);
+			harness.root.render(App, undefined);
+			startTransition(() => setSource(data.promise));
+			harness.flushTasks();
+			setSource(data.promise);
+			// The urgent render commits the fallback; the transition, which suspends
+			// again, takes over its reveal.
+			harness.flushTasks();
+			expect(values(harness.container)).toEqual({ fallback: 'loading' });
+			data.resolve('ready');
+			await drainMicrotasks();
+			harness.flushMicrotasks();
+			expect(Object.values(values(harness.container))).toEqual(times(6, 'ready'));
+		});
+
+		it('renders whole on a host that runs no tasks', async () => {
+			vi.stubGlobal('setTimeout', undefined);
+			try {
+				const scene = readersScene({
+					onRow() {
+						const end = performance.now() + 2;
+						while (performance.now() < end);
+					},
+				});
+				const container = createObjectContainer();
+				const microtasks: Array<() => void> = [];
+				const root = createUniversalRoot(container, createObjectDriver(), {
+					scheduleMicrotask: (callback) => void microtasks.push(callback),
+				});
+				roots.push(root);
+				const data = deferred<string>();
+				root.render(scene.App, undefined);
+				scene.load(data.promise, 6);
+				while (microtasks.length > 0) microtasks.shift()!();
+				data.resolve('ready');
+				await drainMicrotasks();
+				microtasks.shift()!();
+				expect(rows(container)).toEqual(times(6, 'ready'));
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		});
+
+		// Other roots share a pending root's cached results until it ends, or gives
+		// up the render that read them.
+		it.each([
+			['it commits', 'ready', (harness: SlicedRoot) => harness.flushTasks()],
+			[
+				'urgent work restarts it',
+				'cached',
+				(harness: SlicedRoot, scene: Scene) => {
+					scene.relabel('b');
+					harness.flushMicrotasks();
+				},
+			],
+			['a later slice throws', 'cached', (harness: SlicedRoot) => harness.flushTasks()],
+			['its root unmounts', undefined, (harness: SlicedRoot) => harness.root.unmount()],
+		] as const)('shares its cached results until %s', async (reason, shown, end) => {
+			const { read, latest, readByPeer } = sharedCache();
+			const scene = readersScene({
+				onRow(id) {
+					if (id === 'r0') read();
+					if (id === 'r4' && reason === 'a later slice throws') throw new Error('r4 failed');
+				},
+			});
+			const harness = slicedRoot(1, { onUncaughtError() {} });
+			await settledTransition(harness, scene, 6);
+			harness.flushTask();
+			const shared = latest();
+			expect(readByPeer()).toBe(shared);
+			end(harness, scene);
+			expect(rows(harness.container)[0]).toBe(shown);
+			expect(readByPeer()).toBeGreaterThan(shared);
+		});
+
+		describe('on an asynchronous transport', () => {
+			it('publishes one acknowledged batch after its last slice', async () => {
+				const scene = readersScene();
+				const harness = transportedRoot(1);
+				await settledTransition(harness, scene, 6);
+				const before = [...harness.log.batches];
+				await harness.flushTask();
+				expect(harness.log.batches).toEqual(before);
+				expect(rows(harness.container)).toEqual(['cached']);
+				await harness.flushTasks();
+				expect(rows(harness.container)).toEqual(times(6, 'ready'));
+				expect(scene.mounts).toEqual(['r1', 'r2', 'r3', 'r4', 'r5']);
+				// The rows, then the pending flag's own update.
+				expect(harness.log.batches).toHaveLength(before.length + 2);
+				expect(harness.log.acknowledged).toEqual(harness.log.batches);
+			});
+
+			it('retries with its data when its batch is rejected before acknowledgement', async () => {
+				const { scene, data, counts } = creatingScene();
+				const harness = transportedRoot(1);
+				await settledTransition(harness, scene, 6, data, 'create');
+				const { created } = counts;
+				harness.failNext();
+				await harness.flushTask();
+				expect(rows(harness.container)).toEqual(['cached']);
+				await harness.flushTasks();
+				expect(rows(harness.container)).toEqual(times(6, 'ready'));
+				expect(values(harness.container)).toMatchObject({ pending: false });
+				expect(counts.created).toBe(created);
+				await expect(harness.root.flushTransport()).rejects.toThrow(
+					'batch rejected before acknowledgement',
+				);
+			});
+
+			it('starts over with its data and cached results when a teardown is rejected', async () => {
+				const { read, latest, readByPeer } = sharedCache();
+				const { scene, data, counts } = creatingScene((id) => id === 'r0' && read());
+				const harness = transportedRoot(1);
+				await settledTransition(harness, scene, 6, data, 'create');
+				const { created } = counts;
+				await harness.flushTask();
+				const shared = latest();
+				harness.failNext();
+				await expect(harness.root.unmountAsync()).rejects.toThrow(
+					'batch rejected before acknowledgement',
+				);
+				await harness.settle();
+				expect(rows(harness.container)).toEqual(['cached']);
+				expect(readByPeer()).toBe(shared);
+				renders.length = 0;
+				await harness.flushTasks();
+				expect(rows(harness.container)).toEqual(times(6, 'ready'));
+				expect(values(harness.container)).toMatchObject({ pending: false });
+				expect(counts.created).toBe(created);
+				expect(renders).toEqual(['r0', 'r1', 'r2', 'r3', 'r4', 'r5']);
+			});
+
+			it('lets urgent work that arrives as its task runs commit first', async () => {
+				const scene = readersScene();
+				const harness = transportedRoot(1);
+				await settledTransition(harness, scene, 6);
+				await harness.flushTask();
+				expect(harness.tasks).toHaveLength(1);
+				harness.tasks.shift()!();
+				scene.relabel('b');
+				await harness.settle();
+				expect(values(harness.container)).toMatchObject({ pending: true, label: 'b' });
+				expect(rows(harness.container)).toEqual(['cached']);
+				await harness.flushTasks();
+				expect(rows(harness.container)).toEqual(times(6, 'ready'));
+				expect(harness.log.acknowledged).toEqual(harness.log.batches);
+			});
+
+			it('finishes when flushTransport() drains it, without yielding', async () => {
+				const scene = readersScene();
+				const harness = transportedRoot(1);
+				await settledTransition(harness, scene, 150);
+				await harness.flushTask();
+				const { posted } = harness.log;
+				await harness.root.flushTransport();
+				expect(rows(harness.container)).toEqual(times(150, 'ready'));
+				expect(harness.log.posted).toBe(posted);
+			});
+		});
 	});
 });

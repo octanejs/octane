@@ -2088,6 +2088,8 @@ class UniversalSuspendedAttemptImpl implements UniversalSuspendedAttempt {
 	// The live replay prepare() cancelled for this attempt: revived if this attempt
 	// is abandoned, taken over by a successor prepare().
 	displacedReplay: SuspendedMemoReplay | null = null;
+	// Whether this is a retry that was to reveal a committed fallback.
+	revealsFallback = false;
 
 	constructor(
 		private readonly root: UniversalRootImpl<any, any>,
@@ -3551,15 +3553,19 @@ export interface UniversalPausedRender {
 	readonly work: (() => void)[];
 	// When this render, or the discarded render it restarts, started.
 	readonly started: number;
+	// If this is a retry, or restarts one: the promises that retry started with.
+	readonly retryEntries: readonly SuspendedMemoEntry[];
 	displacedReplay: SuspendedMemoReplay | null;
 }
 
 // A paused render that urgent work, a newer transition or a direct render
 // discarded. The restart that carries any of its transitions keeps its start,
-// so preemption cannot postpone the 5 s expiration forever.
+// so preemption cannot postpone the 5 s expiration forever, and a retry's
+// promises, so it does not wait for the same data again.
 interface UniversalRestartedRender {
 	readonly started: number;
-	readonly transitionBatches: ReadonlySet<UniversalTransitionBatch>;
+	readonly retryEntries: readonly SuspendedMemoEntry[];
+	readonly transitionBatches: Set<UniversalTransitionBatch>;
 }
 
 // The render context a continuation was queued in, restored when it runs.
@@ -7471,6 +7477,8 @@ function stageUniversalTransitionUpdate(
 	kind: 'state' | 'reducer',
 	value: unknown,
 ): void {
+	// Components this batch's paused render has passed would miss the update.
+	owner.root.abortPausedRender(batch);
 	enqueueUniversalHookUpdate(owner, slot, kind, value, batch);
 	batch.roots.add(owner.root);
 	let bySlot = batch.updates.get(owner);
@@ -11209,6 +11217,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		if (request !== null && request.batches.delete(batch) && request.batches.size === 0) {
 			this.request = null;
 		}
+		// Nor is there one to restart a discarded render, so its promises can go.
+		const restarted = this.restarted?.transitionBatches;
+		if (restarted?.delete(batch) && restarted.size === 0) this.restarted = null;
 		this.scheduledTransitionBatches.delete(batch);
 		this.unattemptedTransitionBatches.delete(batch);
 		for (const owner of batch.updates.keys()) {
@@ -11299,19 +11310,12 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					if (!replay.active || this.queuedReplay !== replay || this.unmounted || this.unmounting) {
 						return;
 					}
-					this.queuedReplay = null;
-					replay.active = false;
-					this.rootRetryAttempt = null;
+					// Urgent work since this task ran renders first, and discards the
+					// paused render.
+					if (this.paused !== null && this.scheduledUrgent) return;
 					let attempt: UniversalPreparedAttempt | UniversalPausedRender;
 					try {
-						attempt = this.prepareWithReplay(
-							replay.component,
-							replay.props,
-							replay.entries,
-							replay.transitionBatches,
-							replay.transitionRender,
-							false,
-						);
+						attempt = this.prepareReplay(replay, this.transportDrains === 0);
 					} catch (error) {
 						const batches = new Set(replay.transitionBatches);
 						for (const batch of this.takeScheduledTransitionBatches()) batches.add(batch);
@@ -11342,19 +11346,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			});
 			return;
 		}
-		this.queuedReplay = null;
-		replay.active = false;
-		this.rootRetryAttempt = null;
 		let attempt: UniversalPreparedAttempt | UniversalPausedRender;
 		try {
-			attempt = this.prepareWithReplay(
-				replay.component,
-				replay.props,
-				replay.entries,
-				replay.transitionBatches,
-				replay.transitionRender,
-				false,
-			);
+			attempt = this.prepareReplay(replay, UNIVERSAL_SYNC_DEPTH === 0);
 		} catch (error) {
 			pendingCaches.delete(replay.entries);
 			const batches = new Set(replay.transitionBatches);
@@ -11367,6 +11361,43 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		}
 		if (attempt.status === 'prepared') attempt.commit();
 		else this.ensureScheduledTransitionWork();
+	}
+
+	// Renders a queued replay, or resumes the render of it that yielded. A paused
+	// render leaves the replay queued with its input, transitions and cache, so the
+	// root's next task returns here before a newer transition renders, and whatever
+	// cancels a waiting retry (urgent work, an abort, an unmount) cancels a paused one.
+	private prepareReplay(
+		replay: SuspendedMemoReplay,
+		slice: boolean,
+	): UniversalPreparedAttempt | UniversalPausedRender {
+		const { paused, rootRetryAttempt } = this;
+		slice = slice && !replay.revealsFallback && this.waitsForTask();
+		this.queuedReplay = null;
+		replay.active = false;
+		this.rootRetryAttempt = null;
+		const attempt =
+			paused !== null && paused.attempt.transitionBatches === replay.transitionBatches
+				? this.resumePausedRender(paused, slice)
+				: this.prepareWithReplay(
+						replay.component,
+						replay.props,
+						replay.entries,
+						replay.transitionBatches,
+						replay.transitionRender,
+						false,
+						slice,
+						true,
+					);
+		if (attempt.status === 'paused') {
+			this.queuedReplay = replay;
+			replay.active = true;
+			this.rootRetryAttempt = rootRetryAttempt;
+		}
+		if (attempt instanceof UniversalSuspendedAttemptImpl) {
+			attempt.revealsFallback = replay.revealsFallback;
+		}
+		return attempt;
 	}
 
 	private queueReplay(replay: SuspendedMemoReplay): void {
@@ -11520,6 +11551,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				this.rootRetryAttempt = null;
 				if (this.queuedReplay !== null) this.queuedReplay.active = false;
 				this.queuedReplay = null;
+				this.abortPausedRender();
 			}
 			if (preserveTransitions) {
 				this.requeueTransitionBatches(attempt.transitionBatches);
@@ -11545,7 +11577,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			props: attempt.props,
 			transitionBatches: attempt.transitionBatches,
 			transitionRender: attempt.transitionRender,
-			revealsFallback: attempt.displacedReplay !== null,
+			revealsFallback: attempt.revealsFallback || attempt.displacedReplay !== null,
 			active: true,
 			asyncWorkQueued: false,
 			wakeables: [attempt.thenable],
@@ -12015,6 +12047,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					bridgeReplay.entries,
 					transitions,
 					!scheduledUrgent && (bridgeReplay.transitionRender || scheduledTransitions.size !== 0),
+					true,
+					slice,
+					true,
 				);
 			} catch (error) {
 				pendingCaches.delete(bridgeReplay.entries);
@@ -12118,6 +12153,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		// its attempt must rebuild that content even where inputs look unchanged.
 		allowRetain = true,
 		slice = false,
+		// Whether this renders a suspended transition's replay.
+		retry = false,
 	):
 		| UniversalTransactionImpl<Container, PublicInstance>
 		| UniversalSuspendedAttemptImpl
@@ -12148,6 +12185,16 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		const owner = draftOwner(ownerRecord, null, rootPath);
 		owner.componentProps = props;
 		owner.componentRevision = universalComponentRevision(component);
+		const restarted = transitionRender ? this.restartedBy(transitionBatches) : null;
+		// This render takes every scheduled transition: a later one starts afresh.
+		if (transitionRender) this.restarted = null;
+		const retryEntries = retry ? replayEntries : (restarted?.retryEntries ?? []);
+		if (!retry && retryEntries.length !== 0) {
+			// The urgent render that interrupted the retry may have left a replay.
+			const joined = [...replayEntries, ...retryEntries];
+			holdUniversalCache(replayEntries, joined, false);
+			replayEntries = joined;
+		}
 		const attempt: RenderAttempt = {
 			root: this,
 			owner,
@@ -12179,9 +12226,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			dirtyEpoch: this.attemptDirtyEpoch,
 		};
 		const now = slice && transitionRender ? hostNow() : -1;
-		const started = now < 0 ? -1 : this.sliceStart(transitionBatches, now);
-		// This render takes every scheduled transition: a later one starts afresh.
-		if (transitionRender) this.restarted = null;
+		const started = now < 0 ? -1 : (restarted?.started ?? now);
 		const sliced: UniversalSlice | null =
 			started < 0
 				? null
@@ -12217,6 +12262,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				nodes,
 				work: takeUniversalSliceWork(sliced, 0),
 				started,
+				retryEntries,
 				displacedReplay: null,
 			});
 		}
@@ -12347,19 +12393,18 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		this.ensureScheduledTransitionWork();
 	}
 
-	// When a sliced render of `transitionBatches` counts its 5 s from: the start
-	// of the discarded render it restarts, if it carries any of its transitions.
-	private sliceStart(
+	// The discarded render that a render of `transitionBatches` restarts: the last
+	// one, if it carried any of them.
+	private restartedBy(
 		transitionBatches: ReadonlySet<UniversalTransitionBatch>,
-		now: number,
-	): number {
+	): UniversalRestartedRender | null {
 		const restarted = this.restarted;
 		if (restarted !== null) {
 			for (const batch of transitionBatches) {
-				if (restarted.transitionBatches.has(batch)) return restarted.started;
+				if (restarted.transitionBatches.has(batch)) return restarted;
 			}
 		}
-		return now;
+		return null;
 	}
 
 	// Inside a sync drain, or 5 s after it first started (restarts included), a
@@ -12392,6 +12437,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			else result = this.transactionFor(attempt, nodes, component, props);
 		} catch (error) {
 			// As prepare() does when a scheduled transition render throws.
+			pendingCaches.delete(attempt.replayEntries);
 			this.finishTransitionBatches(attempt.transitionBatches);
 			if (paused.displacedReplay !== null)
 				this.restoreAbandonedReplay(paused.displacedReplay, true);
@@ -12402,17 +12448,24 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	}
 
 	// The paused render published nothing, so starting over only gives up its
-	// drafts and requeues its transitions, as an aborted transaction does.
-	private abortPausedRender(): void {
+	// drafts and requeues its transitions, as an aborted transaction does. With a
+	// `batch`, only a render that carries it starts over.
+	abortPausedRender(batch?: UniversalTransitionBatch): void {
 		const paused = this.paused;
 		if (paused === null) return;
+		if (batch !== undefined && !paused.attempt.transitionBatches.has(batch)) return;
 		this.paused = null;
 		this.restarted = {
 			started: paused.started,
-			transitionBatches: paused.attempt.transitionBatches,
+			retryEntries: paused.retryEntries,
+			transitionBatches: new Set(paused.attempt.transitionBatches),
 		};
 		this.discardDraftOwners(paused.attempt.owners);
-		this.requeueTransitionBatches(paused.attempt.transitionBatches);
+		// A retry's replay, if still queued, keeps its cache and transitions.
+		if (this.queuedReplay?.transitionBatches !== paused.attempt.transitionBatches) {
+			pendingCaches.delete(paused.attempt.replayEntries);
+			this.requeueTransitionBatches(paused.attempt.transitionBatches);
+		}
 		const replay = paused.displacedReplay;
 		if (replay !== null) {
 			paused.displacedReplay = null;

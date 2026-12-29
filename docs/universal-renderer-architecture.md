@@ -1086,8 +1086,24 @@ version is taken when the last slice commits, so a preempted render consumes
 none and the host acknowledges versions in order. A render that discards its
 output, through a throw or a render-phase update, first runs what it deferred,
 so slicing changes neither what renders nor which error a boundary catches.
-A retry of suspended content, a compact list's rows, and compiler leaf rows
-still render whole ([#3459](https://github.com/octanejs/octane/issues/3459)).
+An update that a running Action adds to a transition whose render is paused also
+starts that render over: the owners it has passed would miss the update.
+
+A suspended transition's retry in that task yields the same way, and its 5 s
+count from the retry. Pausing it only lets work arrive in between, and that work
+does what it does when it reaches the root just before the retry. A newer
+transition waits for the retry. Urgent work or a direct `render()` cancels it,
+and one render then takes every scheduled transition, within the retry's 5 s. An
+uncaught error in the retry, or in that render, ends every scheduled transition.
+A store that changes in a newer transition or a running Action does not cancel
+the retry, so owners it has already rendered show the old value in its commit.
+
+The render that starts over has the `useMemo` promises the retry started with, so
+it does not wait for the same data again. Promises that the retry's own slices
+created are requested again; their `cache()` results stay with the transition. A
+compact list's rows and compiler leaf rows still render whole
+([#3459](https://github.com/octanejs/octane/issues/3459)).
+
 A root inside a DOM boundary, such as Three's `Canvas`, renders transition work
 as a DOM transition of its owner, in the DOM's transition task: the boundary
 re-renders inside `startTransition`, and the root's render yields when the DOM
@@ -1095,8 +1111,9 @@ slice rendering it spends its budget. The DOM resumes it in that slice's
 deferred work, before the DOM render commits, so a throw in a later slice
 reaches the same DOM boundary. A DOM render that preempts or discards the
 boundary's render discards the paused root render with it, which restarts with
-the boundary's next render. A direct render, such as a `Canvas` prop change or
-its first mount, still renders whole. Queued transition work
+the boundary's next render. There a newer transition discards a paused retry too,
+and both render together. A direct render, such as a `Canvas` prop change or its
+first mount, still renders whole. Queued transition work
 carries the root owner and renderer identity exactly as urgent updates do;
 introducing a mutable renderer switch is not an option.
 
@@ -1589,8 +1606,7 @@ The remaining foundation limitations are capability/scheduler boundaries:
 - mixed-boundary suspension retains committed external content but does not yet
   drive the parent renderer's fallback or transition-hold timing, and a DOM
   Activity does not yet propagate offscreen state into an external root;
-- a retry of suspended content renders whole rather than time-sliced, and
-  `memo` has no universal bailout optimization;
+- `memo` has no universal bailout optimization;
 - `DOMRegion` proves physical reverse-DOM mounting and target moves, but it has
   no positioning, occlusion, styling, or layout contract; a future Drei `Html`
   port owns those policies;
