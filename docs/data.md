@@ -607,7 +607,8 @@ by itself after a restart; within a session, deciding it is the app's.
   sent after an earlier edit to it is refused or its outcome is unknown. Only
   a record's create gates the writes after it: they wait while it is pending
   or uncertain, and are refused unsent with code `'dependency'` if it is
-  refused or never sent.
+  refused or never sent, or if they already wait when a tab learns that it was
+  applied but not the ID the server gave it.
 - Writes to different records, and writes with no effect, are sent
   concurrently. The default HTTP transport sends one request per write.
 - The order is per store. Writes another tab or another client sends are not
@@ -760,9 +761,19 @@ active. A refresh then could miss an edit made before the source subscribes.
   Writes sent without a reply become uncertain. Writes not yet sent or
   started during replacement reject as unsent. After admission the replica
   shares receipt decisions and calls to `settle()` with connected peers.
-  A peer that misses a decision for a write without a journal entry needs
-  the app to settle it. A page freeze still hides values until the owner
-  confirms the account again on resume.
+  An owner remembers whether each of its last 256 writes was applied or
+  refused, by the server or by `settle()`. A replica that was away asks about
+  the writes it still shows, so it isn't told of writes that began while it was
+  away. It rolls back a refused one and reloads the reads that an applied one
+  affects, since the owner keeps no reply values. A replacement owner knows
+  nothing of earlier writes, so a replica that was away can still show one. The
+  app must settle a write whose outcome the owner does not know. `settle()`
+  reaches the other replicas even if the one it is called in has already heard
+  the outcome or doesn't show the write, so settle a write only once the server
+  can no longer apply it. The app must also settle an applied create with
+  `serverId` in the replica that sent it, because only its reply has the ID.
+  A page freeze still hides values until the owner confirms the account again
+  on resume.
 - If Octane detects heartbeat loss on an app-supplied port, it calls
   `onOwnerLost()`. Call `reconnect` before returning to start replacement.
   Otherwise the replica retires or, only after confirmation, uses the

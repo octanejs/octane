@@ -366,6 +366,8 @@ export interface StoreInternals {
 	/** Show a write another tab sent, without sending it. */
 	follow(operation: Operation): void;
 	operation(id: string): Operation | undefined;
+	/** The writes shown here that are not confirmed. */
+	outstanding(): Operation[];
 	/** Reserve a distinct sequence for each incoming feed frame or peer write before validation. */
 	sequence(): number;
 	operationFor(
@@ -4647,9 +4649,10 @@ export function createStore(
 		settle(operationId, confirmed, value) {
 			assertLive();
 			const operation = operations.find((item) => item.id === operationId);
-			if (operation?.status !== 'uncertain') return;
-			settleOperation(operation, confirmed, value);
-			// Other tabs showing this write settle it too.
+			if (operation?.status === 'pending') return;
+			if (operation?.status === 'uncertain') settleOperation(operation, confirmed, value);
+			// Other tabs showing this write settle it too, even if this one has already
+			// heard how it ended: the owner that said so can be gone.
 			settled?.(operationId, confirmed, value);
 		},
 		publish(read, input, value) {
@@ -5000,6 +5003,7 @@ export function createStore(
 			touchEdit(operation);
 		},
 		operation: (id) => operations.find((item) => item.id === id),
+		outstanding: () => operations.filter(({ status }) => status !== 'confirmed'),
 		sequence: () => ++sequence,
 		operationFor,
 		confirm(operation, reply, output) {

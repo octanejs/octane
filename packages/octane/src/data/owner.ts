@@ -15,6 +15,8 @@
  *   replica shows it from the moment it is sent, and settles it as that
  *   replica does: confirmed with the same reply, refused, or uncertain until
  *   one of them settles it.
+ *   One that was away when a write ended asks, and hears it was applied or
+ *   refused, without the reply.
  * - A read's request runs while a replica waits on it. A replica lets go of one
  *   when its store does, as a local store aborts its transport's signal; the
  *   owner aborts its own transport's once the last replica waiting has. Each
@@ -140,7 +142,12 @@ type ToOwner =
 	/** Drop only this replica; its account and other replicas remain live. */
 	| { readonly t: 'disconnect' }
 	/** Is the account still signed in? Asked by a tab resuming from being frozen. */
-	| { readonly t: 'ping'; readonly progress?: boolean }
+	| {
+			readonly t: 'ping';
+			readonly progress?: boolean;
+			/** The writes this tab shows whose end it has not heard. */
+			readonly unsettled?: readonly string[] | undefined;
+	  }
 	/** A call to the account's persistence, which the owner alone writes; `id` 0 wants no answer. */
 	| {
 			readonly t: 'persist';
@@ -314,6 +321,8 @@ type ReplicaMessage =
 			/** When the owner heard it, as for the reply itself. */
 			readonly at?: number;
 			readonly validated?: boolean;
+			/** Recalled for a tab that was away when the others heard. */
+			readonly missed?: true;
 	  }
 	| {
 			readonly t: 'settle';
@@ -944,6 +953,16 @@ export function createDataOwner(options: {
 		fencedWrites.add(op);
 		if (fencedWrites.size > RECEIPTS) fencedWrites.delete(fencedWrites.values().next().value!);
 	}
+	/**
+	 * How the last writes ended, for a tab that was away when the others heard. The values
+	 * of a reply are left out: the tab may hold newer ones by then, so it reads them again.
+	 */
+	const outcomes = new Map<string, ToReplica>();
+	function remember(op: string, ok: boolean, at: number) {
+		const reply: DataReply = ok ? { ok, value: undefined } : { ok, code: 'refused' };
+		outcomes.set(op, { t: 'outcome', op, reply, at, validated: true, missed: true });
+		if (outcomes.size > RECEIPTS) outcomes.delete(outcomes.keys().next().value!);
+	}
 
 	/** A lost port cannot return, even if its sign-in is still pending. */
 	const closed = new WeakSet<OwnerPort>();
@@ -1457,6 +1476,7 @@ export function createDataOwner(options: {
 		receipts.clear();
 		writing.clear();
 		fencedWrites.clear();
+		outcomes.clear();
 		recovering = false;
 		for (const upstream of upstreams.values()) {
 			if (process.env.NODE_ENV !== 'production') closedFeed(owner, upstream);
@@ -1751,6 +1771,7 @@ export function createDataOwner(options: {
 					if (process.env.NODE_ENV !== 'production') tagRequest(owner, answer, payload);
 					post(from, answer);
 					if (serving === grant) {
+						remember(op, reply.ok, at);
 						const outcome: ToReplica = { t: 'outcome', op, reply, at, validated: checked };
 						if (process.env.NODE_ENV !== 'production') tagRequest(owner, outcome, payload);
 						others(from, outcome);
@@ -2319,12 +2340,16 @@ export function createDataOwner(options: {
 				} else if (message.t === 'retire') {
 					const tell = () => (leaving.delete(port), sendTo(port, RETIRED));
 					void signOut(port).then(tell);
-				} else if (message.t === 'ping')
+				} else if (message.t === 'ping') {
 					sendTo(
 						port,
 						message.progress ? { t: 'live', at: lastStart, oldest: oldest() } : { t: 'live' },
 					);
-				else if (message.t === 'persist') {
+					for (const op of message.unsettled ?? []) {
+						const outcome = outcomes.get(op);
+						if (outcome) post(port, outcome);
+					}
+				} else if (message.t === 'persist') {
 					const current = serving;
 					const erasing = unerased.get(current.account);
 					// A save can outlive the port, but never the grant it came from.
@@ -2334,6 +2359,8 @@ export function createDataOwner(options: {
 					if (message.t === 'settle') {
 						if (message.confirmed) reading.clear();
 						fenceWrite(message.op);
+						// The server's own answer stands.
+						if (!outcomes.has(message.op)) remember(message.op, message.confirmed, nextTime());
 					}
 					if (process.env.NODE_ENV !== 'production' && message.t === 'offer') {
 						const s = inspection(owner);
@@ -3320,6 +3347,7 @@ export function createReplica(
 		if (reconnecting && !ending && !waiting && current && (port ?? grant) === current) {
 			reconnecting = false;
 			inner.resettle();
+			if (port && unsettled()) ping();
 		}
 	}
 
@@ -3478,16 +3506,27 @@ export function createReplica(
 		grant = active;
 		accept();
 	}
+	/** The writes whose end the owner may know: all but this tab's own still waiting for a reply. */
+	const unsettled = () => {
+		const ops = inner
+			.outstanding()
+			.filter(({ id, status }) => status === 'uncertain' || followed.has(id));
+		return ops.length ? ops.map(({ id }) => id) : undefined;
+	};
 	const heartbeat = () => {
 		if (!port || store.retired) return;
 		if (unanswered >= 3) lost();
 		if (!port) return;
 		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
+		ping();
+	};
+	function ping() {
 		unanswered++;
 		owed++;
 		try {
 			checking = progress ? invalidation : 0;
-			send(checking ? { t: 'ping', progress: true } : { t: 'ping' });
+			const missed = { unsettled: unsettled() };
+			send(checking ? { t: 'ping', progress: true, ...missed } : { t: 'ping', ...missed });
 		} catch (error) {
 			// The host can replace a failing port from inside postMessage.
 			if (opening) return;
@@ -3495,7 +3534,7 @@ export function createReplica(
 			if (!unanswered) throw error;
 			return lost();
 		}
-	};
+	}
 
 	// A tab frozen in the background may have missed a sign-out: it shows nothing it held
 	// until the owner says the account is still signed in.
@@ -3591,9 +3630,11 @@ export function createReplica(
 	/** Settle another replica's write the way it settled. */
 	async function outcome(message: Extract<ToReplica, { t: 'outcome' }>) {
 		const { op, reply } = message;
-		followed.delete(op);
+		const peer = reply ? followed.delete(op) : followed.has(op);
 		const operation = inner.operation(op);
-		if (!operation || operation.status === 'confirmed' || store.retired) {
+		// Without the reply's value, only the app can name the record this tab created.
+		const unnamed = !peer && operation?.write.serverId && reply?.ok && reply.value === undefined;
+		if (!operation || operation.status === 'confirmed' || store.retired || unnamed) {
 			if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'ignored');
 			return;
 		}
@@ -3618,7 +3659,11 @@ export function createReplica(
 			}
 			if (process.env.NODE_ENV !== 'production')
 				peerWrite(store, message, op, store.retired ? 'ignored' : 'confirmed', operation);
-			if (!store.retired) inner.confirm(operation, reply, output);
+			if (store.retired) return;
+			inner.confirm(operation, reply, output);
+			// The record may have been restored while this tab was away.
+			if (message.missed && write.effect?.kind === 'remove')
+				store.invalidate([write.effect.entity.name]);
 		}
 	}
 
