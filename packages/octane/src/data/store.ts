@@ -300,6 +300,8 @@ export interface StoreInternals {
 	invalidateSeeds(tags: Iterable<string>): void;
 	readonly conflictSeed: ((name?: string) => void) | undefined;
 	discardSeed(key: string): void;
+	/** The entities a read can show, also while it is empty and its selector returns none. */
+	namesOf(entry: Entry): Set<string>;
 	/** Record tags this store found outdated without a date from the shared owner. */
 	markInvalidated(tags: readonly string[], deferred?: Set<Entry>): void;
 	dateInvalidations(seq: number, at: number | undefined, oldest: number): boolean;
@@ -1053,7 +1055,10 @@ export function createStore(
 	 */
 	const removed = new Map<string, Change & { receivedAt: number }>();
 	/** Feed removals outside views must not evict removals a live view still needs. */
-	let streamRemoved: Set<string> | undefined;
+	let streamRemoved: Map<string, number> | undefined;
+	/** The store sequence of a record's last removal, by `name\nid`. */
+	const removedAt = (key: string) =>
+		Math.max(removed.get(key)?.seq ?? 0, streamRemoved?.get(key) ?? 0);
 	/** The entries holding a view's span, by entity name. */
 	const views = new Map<string, Set<Entry>>();
 	/**
@@ -1076,6 +1081,8 @@ export function createStore(
 	const reached = new Set<Entry>();
 	/** The store sequence of the last change `finish` applied to each entity. */
 	const touched = new Map<string, number>();
+	/** The entities each read last selected, for `namesOf` a list that is empty now. */
+	const lastNames = new WeakMap<Read<any, any>, Set<string>>();
 	let operations: Operation[] = [];
 	let sequence = 0;
 	// A read can discover an entity name only after its reply validates.
@@ -1579,6 +1586,11 @@ export function createStore(
 			relist(entry, entry.rollback, rollback, recovering);
 			entry.rollback = rollback;
 		}
+	}
+
+	/** The entities a read can show, also for a list whose selector returns nothing while it is empty. */
+	function namesOf(entry: Entry): Set<string> {
+		return entry.names.size ? entry.names : (lastNames.get(entry.read) ?? entry.names);
 	}
 
 	/** An entry's attempt, where a change `finish` applied to an entity it selects counts as one. */
@@ -2446,10 +2458,28 @@ export function createStore(
 			if (!reload) reloadAll(later);
 		}
 		streamedValues?.delete(entry);
-		entry.base = value;
+		// A list that is still empty keeps its value. A component may write whenever it changes.
+		if (
+			!entry.hasBase ||
+			!entry.read.entities ||
+			selected.length + entry.names.size > 0 ||
+			!sameWireValue(entry.base, value)
+		)
+			entry.base = value;
 		entry.hasBase = true;
 		rejectedSeeds?.delete(entry.key);
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
+		if (entry.names.size) lastNames.set(entry.read, entry.names);
+		else if (entry.read.entities && Array.isArray(value) && !lastNames.has(entry.read)) {
+			// No list of this read has held a row yet. Ask its selector, once, what it names for one.
+			const names = new Set<string>();
+			lastNames.set(entry.read, names);
+			try {
+				for (const { entity } of selections(entry.read, [{}])) names.add(entity.name);
+			} catch {
+				// It needs a real row, so they stay unknown until a list holds one.
+			}
+		}
 		entry.fetchedAt = hostDateNow() - age;
 		if (start !== 'edit') entry.requestedAt = entry.feedAt = undefined;
 		entry.peerSince = 0;
@@ -2901,6 +2931,7 @@ export function createStore(
 			entry.startup = { promise, wake, pending: true, live: false, restored: false };
 		}
 		const startup = entry.startup;
+		const first = !entry.hasBase;
 		const startedSeq = ++sequence;
 		// A replica's value ages from when its owner sent the request, however long the tab waited
 		// for the owner first, but never from before the tab asked, as for a read it joined or a
@@ -2918,7 +2949,8 @@ export function createStore(
 		else if (after !== undefined) requestTimes.set(abort.signal, after);
 		else if (forwarded && invalidations) {
 			let afterTag: number | undefined;
-			for (const tag of entry.tags) {
+			// An older reply can be empty, and so not name the entities the held value did.
+			for (const tag of [...entry.tags, ...namesOf(entry)]) {
 				const mark = invalidations.get(tag);
 				if (mark) afterTag = Math.max(afterTag ?? 0, mark.at ?? Infinity);
 			}
@@ -3030,7 +3062,7 @@ export function createStore(
 							trace.readOutcome(store, read.name, abort.signal, undefined, error, accepted);
 						if (current()) {
 							// A failed first selection provides no evidence the edit was unrelated.
-							if (!selected && selectionChanges.has(done)) return recheckLoad();
+							if (!selected && first && selectionChanges.has(done)) return recheckLoad();
 							entry.error = error === undefined ? new Error('Entity selection failed') : error;
 							// A rejected base cannot be selected again for a fallback or projection.
 							finish(selected ? entry : undefined);
@@ -3084,8 +3116,8 @@ export function createStore(
 						trace.readOutcome(store, read.name, abort.signal, undefined, error, accepted);
 					if (!current()) return;
 					entry.preview = null;
-					// The failed reply cannot establish that a deferred feed edit is unrelated.
-					if (selectionChanges.has(done)) return recheckLoad();
+					// A failed first reply cannot establish that a deferred feed edit is unrelated.
+					if (first && selectionChanges.has(done)) return recheckLoad();
 					entry.error = error;
 					finish();
 				},
@@ -3703,7 +3735,12 @@ export function createStore(
 				if (attemptOf(entry) === attempt) return true;
 				// A partial feed edit can supersede the refresh while its schema validates.
 				// The edit cannot account for the rest of the reply; a later full load can.
-				if (!entry.inflight && !entry.stale && entry.baseSeq < startedSeq)
+				// A stale read needs one too, unless a newer attempt replaced the load this reply aborted.
+				if (
+					!entry.inflight &&
+					(!entry.stale || entry.attempt <= attempt) &&
+					entry.baseSeq < startedSeq
+				)
 					invalidateEntry(entry, undefined, reload);
 				return false;
 			};
@@ -3713,6 +3750,13 @@ export function createStore(
 					.then(
 						(value) => () => {
 							if (!current()) return undefined;
+							let selected: EntitySelection[] | undefined;
+							if (!entry.names.size && !isView(entry.read)) {
+								// An empty list may name no entity, so `current` misses a feed's removal of a row.
+								selected = selections(entry.read, value);
+								if (selectionKeys(selected).some((key) => removedAt(key) > operation.madeSeq))
+									return void invalidateEntry(entry, undefined, reload);
+							}
 							if (overtaken) {
 								// The feed can echo this write before its reply arrives.
 								if (!sameWireValue(entry.base, value)) invalidateEntry(entry, undefined, reload);
@@ -3731,7 +3775,7 @@ export function createStore(
 								0,
 								undefined,
 								undefined,
-								undefined,
+								selected,
 								older,
 								newer,
 								undefined,
@@ -3768,13 +3812,23 @@ export function createStore(
 		// Saved values no entry holds now are marked too, for the session that restores them.
 		persisted?.invalidated(tags, confirmedAt);
 		applied?.(tags, reply);
+		let late = false;
 		for (const entry of entries.values()) {
 			// A first load of a read that selects entities has no value yet to say which ones,
 			// and may predate the write. Reads that select none are untouched unless a tag names them.
 			const unknown = !entry.hasBase && entry.read.entities && tags.length > 0;
 			if (refreshed.has(entry)) continue;
-			if (unknown || affects(entry, viewTags(entry, own, tags, local))) reload.add(entry);
+			const names = namesOf(entry);
+			if (
+				unknown ||
+				affects(entry, viewTags(entry, own, tags, local)) ||
+				(!entry.names.size && tags.some((tag) => names.has(tag)))
+			)
+				reload.add(entry);
+			else if (entry.inflight && entry.read.entities && !names.size) late = true;
 		}
+		// A load whose read names no entity yet may predate the write. Check it by what its reply names.
+		if (late && tags.length > 0) markInvalidated(tags);
 		reloadAll(reload, confirmedAt);
 		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);
 		collect();
@@ -4721,6 +4775,7 @@ export function createStore(
 			return seeds.size > 0 ? conflictSeed : undefined;
 		},
 		discardSeed,
+		namesOf,
 		markInvalidated,
 		dateInvalidations(seq, at, oldest) {
 			if (!invalidations) return false;
@@ -4771,11 +4826,11 @@ export function createStore(
 		},
 		streamRemoval(entity, id) {
 			const key = recordKey(entity, id);
-			streamRemoved ??= new Set();
+			streamRemoved ??= new Map();
 			streamRemoved.delete(key);
-			streamRemoved.add(key);
+			streamRemoved.set(key, ++sequence);
 			if (streamRemoved.size > REMOVALS) {
-				streamRemoved.delete(streamRemoved.values().next().value!);
+				streamRemoved.delete(streamRemoved.keys().next().value!);
 				streamTags = undefined;
 			}
 		},
