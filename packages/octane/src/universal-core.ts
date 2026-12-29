@@ -6813,11 +6813,16 @@ function tryCreateCompactTemplateUpdateTransaction(
 			owner.componentProps = draftOwner.componentProps;
 			owner.componentRevision = draftOwner.componentRevision;
 			owner.hooks = draftOwner.hooks;
-			for (const [slot, applied] of draftOwner.appliedUpdates) {
-				const queue = owner.updates.get(slot);
-				if (queue !== applied.queue || applied.lane) continue;
-				queue.splice(0, applied.consumed);
+			// This render applied every update it saw. Later ones build on the value it commits.
+			for (const [slot, queue] of owner.updates) {
+				const applied = draftOwner.appliedUpdates.get(slot);
+				const consumed = applied?.queue === queue ? applied.consumed : 0;
+				queue.splice(0, consumed);
 				if (queue.length === 0) owner.updates.delete(slot);
+				else if (queue.batches !== undefined) {
+					queue.batches.splice(0, consumed);
+					queue.baseState = (owner.hooks.get(slot) as StateHook).value;
+				}
 			}
 			root.owner = owner;
 			root.lastComponent = component;
@@ -7585,7 +7590,6 @@ function applyUniversalHookUpdateQueue<T>(
 			lane: false,
 			queue,
 			consumed,
-			baseState: value,
 		});
 		return value;
 	}
@@ -14762,15 +14766,22 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					record.visibility = draft.visibility;
 					record.mounted = true;
 					record.disposed = false;
-					for (const [slot, applied] of draft.appliedUpdates) {
-						const queue = record.updates.get(slot);
-						if (queue !== applied.queue) continue;
+					for (const [slot, queue] of record.updates) {
+						if (!draft.clonedHooks.has(slot)) continue;
+						const applied = draft.appliedUpdates.get(slot);
+						// As in React, updates this render did not see build on the value it
+						// commits, even one it set itself, unless it skipped an older update.
+						const committed = (record.hooks.get(slot) as StateHook).value;
+						if (applied?.queue !== queue) {
+							queue.baseState = committed;
+							continue;
+						}
 						if (!applied.lane) {
 							queue.splice(0, applied.consumed);
 							if (queue.batches !== undefined) {
 								queue.batches.splice(0, applied.consumed);
 								queue.rebases?.splice(0, applied.consumed);
-								queue.baseState = applied.baseState;
+								queue.baseState = committed;
 							}
 							if (queue.length === 0) record.updates.delete(slot);
 							continue;
@@ -14784,7 +14795,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 							new Array<boolean>(appendedValues.length).fill(false);
 						queue.length = 0;
 						queue.push(...applied.remainingValues, ...appendedValues);
-						queue.baseState = applied.baseState;
+						queue.baseState = applied.remainingValues.length === 0 ? committed : applied.baseState;
 						queue.batches = [...applied.remainingBatches, ...appendedBatches];
 						const rebases = [...applied.remainingRebases, ...appendedRebases];
 						if (rebases.some(Boolean)) queue.rebases = rebases;
