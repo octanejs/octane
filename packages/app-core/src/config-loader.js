@@ -157,7 +157,7 @@ async function evaluateConfigModule(root, configPath, configuredCacheDir) {
 				// lazy reference stable when the evaluated module lives in a cache dir.
 				if (args.kind === 'dynamic-import' && !isBareSpecifier(args.path)) {
 					const candidate = path.resolve(args.resolveDir, args.path);
-					const resolved = resolveLocalCandidate(candidate);
+					const resolved = resolveLocalCandidate(candidate, true);
 					if (resolved) {
 						dependencies.add(resolved);
 						return { path: pathToFileURL(resolved).href, external: true };
@@ -279,8 +279,11 @@ function isBareSpecifier(specifier) {
 	);
 }
 
-/** @param {string} candidate */
-function resolveLocalCandidate(candidate) {
+/**
+ * @param {string} candidate
+ * @param {boolean} [requireFile] Lazy imports need file URLs; esbuild resolves static imports.
+ */
+function resolveLocalCandidate(candidate, requireFile = false) {
 	for (const filename of [
 		candidate,
 		`${candidate}.ts`,
@@ -294,8 +297,12 @@ function resolveLocalCandidate(candidate) {
 		path.join(candidate, 'index.tsrx'),
 		path.join(candidate, 'index.js'),
 	]) {
-		// A directory is not an import target; continue to its index candidates.
-		if (fs.statSync(filename, { throwIfNoEntry: false })?.isFile()) return filename;
+		if (
+			requireFile
+				? fs.statSync(filename, { throwIfNoEntry: false })?.isFile()
+				: fs.existsSync(filename)
+		)
+			return filename;
 	}
 	return null;
 }

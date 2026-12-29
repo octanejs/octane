@@ -184,6 +184,22 @@ export default { platform: { env: { marker: typeof ConfigMarker, html: (await re
 		});
 	});
 
+	it.each([
+		['settings/index.json', '{"output":"directory-build"}'],
+		['settings/index.jsx', "export default { output: 'directory-build' };"],
+	])('tracks a static directory import to %s as present', async (filename, source) => {
+		write(filename, source);
+		write(
+			'octane.config.ts',
+			`import settings from './settings';\nexport default { build: { outDir: settings.output } };\n`,
+		);
+
+		const loaded = await loadOctaneConfigWithMetadata(fixtureRoot);
+		expect(loaded.config.build.outDir).toBe('directory-build');
+		expect(loaded.dependencies).toContain(path.join(fixtureRoot, filename));
+		expect(loaded.missingDependencies).toEqual([]);
+	});
+
 	it.each(['middleware.ts', 'middleware/index.ts'])(
 		'resolves a lazy middleware import to %s',
 		async (filename) => {
