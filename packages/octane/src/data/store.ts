@@ -466,7 +466,7 @@ interface Span {
 
 interface LocalOrder {
 	readonly seq: number;
-	readonly publishedAt: number;
+	publishedAt: number;
 }
 
 interface StoredRecord {
@@ -787,9 +787,11 @@ export function rewrite(value: unknown, replace: Map<unknown, unknown>): unknown
  */
 export const requestTimes = new WeakMap<DataReply | FeedFrame | AbortSignal, number>();
 
-// What `frameTime` adds to `performance.now()` to follow the date, and the last time it gave.
+// What `frameTime` adds to `performance.now()` to follow the date, the last time it gave, and
+// how far the date was last set back.
 let correction = 0;
 let lastFrameTime = 0;
+let setBack = 0;
 
 /**
  * A publication can replace an unsent request, leaving no owner ID to order feed frames.
@@ -801,9 +803,28 @@ export function frameTime(): number {
 	if (typeof performance !== 'object' || !Number.isFinite(performance.timeOrigin)) return date;
 	const now = performance.timeOrigin + hostNow();
 	const time = now + correction;
-	// The next millisecond is later than every request dated in this one. Never step back to it.
-	if (time < date || (time > date + 2 && lastFrameTime < date + 1)) correction = date + 1 - now;
+	// Clocks that only drift apart leave the last time less far ahead than this.
+	const wrong = lastFrameTime > date + 10;
+	if (wrong) setBack = time - date - 1;
+	// The next millisecond is later than every request dated in this one. Never step back to it,
+	// unless the date was wrong.
+	if (wrong || time < date || (time > date + 2 && lastFrameTime < date + 1))
+		correction = date + 1 - now;
 	return (lastFrameTime = now + correction);
+}
+
+/**
+ * The time `frameTime` gave for `holder[key]`, here or in the owner. A time after now was given
+ * before the date was set back, so move it back too, for good: the date may reach it later.
+ */
+export function timeOf<Key extends string>(
+	holder: { [key in Key]?: number | undefined },
+	key: Key,
+): number | undefined {
+	const time = holder[key];
+	if (time === undefined || time <= hostDateNow() + 10) return time;
+	const now = frameTime();
+	return (holder[key] = Math.min(time - setBack, now));
 }
 
 interface FeedReceipt {
@@ -1313,7 +1334,7 @@ export function createStore(
 		return (
 			!!order &&
 			(operation.madeSeq < order.seq ||
-				(operation.sentAt !== undefined && operation.sentAt <= order.publishedAt))
+				(operation.sentAt !== undefined && operation.sentAt <= timeOf(order, 'publishedAt')!))
 		);
 	}
 
@@ -1380,7 +1401,7 @@ export function createStore(
 			if (at !== undefined && current !== undefined) return current > at;
 			const order = confirmedRefresh(other);
 			if (!order) return false;
-			const time = order.requestedAt ?? order.publishedAt;
+			const time = order.requestedAt ?? timeOf(order, 'publishedAt');
 			return at !== undefined && time !== undefined ? time > at : order.start > seq;
 		};
 	}

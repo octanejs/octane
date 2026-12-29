@@ -41,6 +41,7 @@ import {
 	sameWireValue,
 	seedCursorKey,
 	selections,
+	timeOf,
 	type DataStore,
 	type Entry,
 } from './store.js';
@@ -504,10 +505,10 @@ function predatesRefresh(
 	// With no dispatched request, compare the publication and the owner's
 	// receipt of the frame. A clock tie cannot prove the frame is newer.
 	if (order.id === Infinity) {
-		if (frame?.at !== undefined && order.publishedAt !== undefined)
-			return (
-				frame.at < order.publishedAt || (frame.at === order.publishedAt && !!pendingRefresh(entry))
-			);
+		const at = frame && timeOf(frame, 'at');
+		const publishedAt = timeOf(order, 'publishedAt');
+		if (at !== undefined && publishedAt !== undefined)
+			return at < publishedAt || (at === publishedAt && !!pendingRefresh(entry));
 		return !!frame && order === entry.refresh && !!pendingRefresh(entry);
 	}
 	if (through !== null) return through < order.id;
@@ -603,7 +604,9 @@ function applyChanges(
 			!!order &&
 			(receivedAt < order.finish ||
 				(through !== null && order.id !== Infinity && through < order.id) ||
-				(frame?.at !== undefined && order.finishedAt !== undefined && frame.at < order.finishedAt))
+				(frame?.at !== undefined &&
+					order.finishedAt !== undefined &&
+					timeOf(frame, 'at')! < timeOf(order, 'finishedAt')!))
 		);
 	}
 

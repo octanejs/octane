@@ -4047,6 +4047,8 @@ export function createReplica(
 					if (message.after !== undefined) requestTimes.set(message.frame, message.after);
 					if (message.validated) trust(message.frame);
 					if (message.pulled) pulledFrames.add(message.frame);
+					// `timeOf` needs to have seen the date this frame carries.
+					frameTime();
 					frameOrders.set(message.frame, {
 						at: message.receivedAt,
 						ordinal: message.ordinal,

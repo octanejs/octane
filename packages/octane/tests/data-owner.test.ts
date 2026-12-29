@@ -12275,53 +12275,250 @@ describe('octane/data after the computer sleeps', () => {
 		expect(page.getSnapshot().value).toEqual([todo]);
 	});
 
+	/** How far the date is ahead. Every tab and the worker read the same one. */
+	let ahead = 0;
+	beforeEach(() => void (ahead = 0));
+
 	/** The package as a tab or a worker loads it, with `performance.now()` this far behind the date. */
-	async function opened(behind: number) {
+	async function opened(behind = 0) {
 		vi.resetModules();
 		vi.doMock('../src/host-task.js', async (original) => {
 			const host = await original<typeof import('../src/host-task.js')>();
-			return { ...host, hostNow: () => host.hostNow() - behind };
+			return {
+				...host,
+				hostNow: () => host.hostNow() - behind,
+				hostDateNow: () => host.hostDateNow() + ahead,
+			};
 		});
 		closers.push(() => vi.doUnmock('../src/host-task.js'));
 		return import('../src/data/index.js');
 	}
 
 	it.each([
-		['only the owner was open during a sleep', 3_600_000, 0],
-		['only the tab was open during a sleep', 0, 3_600_000],
-		['the date moved back after the tab opened', 0, -3_600_000],
-	])('orders a publication between two peer edits when %s', async (_, ownerBehind, tabBehind) => {
-		const { transport } = createServer();
-		const owner = (await opened(ownerBehind)).createDataOwner({ transport });
-		const { createReplica } = await opened(tabBehind);
-		const connect = () => {
-			const { port1, port2 } = new MessageChannel();
-			owner.connect(port1);
-			const store = createReplica(port2, replicaOptions);
-			closers.push(() => (void store.dispose(), port1.close(), port2.close()));
-			return { port: port1, store };
-		};
-		const { store: writer } = connect();
-		const { port, store: peer } = connect();
-		const page = peer.read(todoPages, undefined);
-		closers.push(page.subscribe(() => {}, { fetch: false }));
-		await page.refresh();
-		// The peer hears of the first edit only after it publishes.
-		const late: unknown[] = [];
-		const post = vi.spyOn(port, 'postMessage').mockImplementation((message) => {
-			late.push(message);
+		['only the owner was open during a sleep', 3_600_000, 0, 0],
+		['only the tab was open during a sleep', 0, 3_600_000, 0],
+		['the date moved back after the tab opened', 0, -3_600_000, 0],
+		['the date was ahead during an edit before them', 0, 0, 3_600_000],
+	])(
+		'orders a publication between two peer edits when %s',
+		async (_, ownerBehind, tabBehind, by) => {
+			const { transport } = createServer();
+			const owner = (await opened(ownerBehind)).createDataOwner({ transport });
+			const { createReplica } = await opened(tabBehind);
+			const connect = () => {
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				const store = createReplica(port2, replicaOptions);
+				closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+				return { port: port1, store };
+			};
+			const { store: writer } = connect();
+			const { port, store: peer } = connect();
+			const page = peer.read(todoPages, undefined);
+			closers.push(page.subscribe(() => {}, { fetch: false }));
+			await page.refresh();
+			ahead = by;
+			await writer.write(renameTodo, { id: 'a', title: 'Before' });
+			ahead = 0;
+			await landed();
+			// The peer hears of the first edit only after it publishes.
+			const late: unknown[] = [];
+			const post = vi.spyOn(port, 'postMessage').mockImplementation((message) => {
+				late.push(message);
+			});
+			await writer.write(renameTodo, { id: 'a', title: 'Earlier' });
+			await landed();
+			const refresh = peer.read(todos).refresh();
+			await peer.publish(todos, undefined, [{ id: 'a', title: 'Published', done: false }]);
+			await refresh;
+			post.mockRestore();
+			for (const message of late) port.postMessage(message);
+			await landed();
+			expect(page.getSnapshot().value?.[0]?.title).toBe('Published');
+			await writer.write(renameTodo, { id: 'a', title: 'Later' });
+			await landed();
+			expect(page.getSnapshot().value?.[0]?.title).toBe('Later');
+		},
+	);
+
+	/** An owner with a feed the server sends to, and tabs that listen to it. */
+	async function shared(ownerBehind = 0) {
+		const server = createServer();
+		const { createDataOwner, serverListener } = await opened(ownerBehind);
+		const validated = Promise.withResolvers<void>();
+		const edits = feed({
+			name: 'edits',
+			covers: [],
+			event: {
+				'~standard': {
+					version: 1 as const,
+					vendor: 'test',
+					async validate(value: any) {
+						if (value.late) await validated.promise;
+						return { value };
+					},
+				},
+			},
+			changes: ({ list, todo }: any) =>
+				list ? { read: todos, value: list } : { put: Todo, value: todo },
 		});
-		await writer.write(renameTodo, { id: 'a', title: 'Earlier' });
-		await landed();
-		const refresh = peer.read(todos).refresh();
-		await peer.publish(todos, undefined, [{ id: 'a', title: 'Published', done: false }]);
+		const events: unknown[] = [];
+		let wake = () => {};
+		const owner = createDataOwner({
+			transport: server.transport,
+			listen: serverListener(async function* () {
+				yield devalue.stringify({});
+				while (true) {
+					while (events.length) yield devalue.stringify({ event: events.shift() });
+					await new Promise<void>((resolve) => (wake = resolve));
+				}
+			}),
+		});
+		return {
+			server,
+			validate: validated.resolve,
+			async send(event: { list?: TodoItem[]; todo?: TodoItem; late?: boolean }) {
+				events.push(event);
+				wake();
+				await landed();
+			},
+			async tab() {
+				const { createReplica, listen } = await opened();
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				const store = createReplica(port2, { contracts: [...contracts, firstTodo, edits] });
+				const stop = listen(store, edits).subscribe(() => {});
+				closers.push(() => (stop(), void store.dispose(), port1.close(), port2.close()));
+				return store;
+			},
+		};
+	}
+	const titled = (title: string): TodoItem => ({ id: 'a', title, done: false });
+
+	/** A tab that shows a list and a page, and published a row while the date was ahead. */
+	async function publishedAhead({ tab, server }: Awaited<ReturnType<typeof shared>>) {
+		const store = await tab();
+		const handles = [store.read(todos), store.read(todoPages)];
+		for (const handle of handles) {
+			closers.push(handle.subscribe(() => {}, { fetch: false }));
+			await handle.refresh();
+		}
+		ahead = 3_600_000;
+		const refresh = store.read(firstTodo).refresh();
+		server.rows[0] = titled('Published');
+		await store.publish(firstTodo, undefined, { todo: titled('Published') });
 		await refresh;
-		post.mockRestore();
-		for (const message of late) port.postMessage(message);
+		ahead = 0;
 		await landed();
-		expect(page.getSnapshot().value?.[0]?.title).toBe('Published');
-		await writer.write(renameTodo, { id: 'a', title: 'Later' });
+		return { titles: () => handles.map((h) => h.getSnapshot().value![0]!.title) };
+	}
+
+	it.each(['another tab edits', 'another tab loads', 'the feed sends'])(
+		'shows what %s after a date that was ahead is corrected',
+		async (change) => {
+			const world = await shared();
+			const { titles } = await publishedAhead(world);
+			const other = await world.tab();
+			if (change === 'another tab edits')
+				await other.write(renameTodo, { id: 'a', title: 'Later' });
+			else {
+				world.server.rows[0] = titled('Later');
+				if (change === 'the feed sends') await world.send({ todo: titled('Later') });
+				else await other.read(todos).refresh();
+			}
+			await landed();
+			expect(titles()).toEqual(['Later', 'Later']);
+		},
+	);
+
+	it('shows later changes after the date was wrong twice', async () => {
+		const world = await shared();
+		const { titles } = await publishedAhead(world);
+		ahead = 3000;
+		await world.send({ todo: { id: 'b', title: 'Zebras', done: false } });
+		ahead = 0;
 		await landed();
-		expect(page.getSnapshot().value?.[0]?.title).toBe('Later');
+		for (const title of ['One', 'Two']) await world.send({ todo: titled(title) });
+		expect(titles()).toEqual(['Two', 'Two']);
 	});
+
+	it('keeps a row another tab added when the date later reaches the wrong time', async () => {
+		const { tab } = await shared();
+		const store = await tab();
+		const list = store.read(todos);
+		closers.push(list.subscribe(() => {}, { fetch: false }));
+		await list.refresh();
+		ahead = 3000;
+		const refresh = list.refresh();
+		await store.publish(todos, undefined, [titled('Published')]);
+		await refresh;
+		ahead = 0;
+		await landed();
+		const other = await tab();
+		await other.write(addTodo, { title: 'Added' });
+		await landed();
+		const rows = () => list.getSnapshot().value!.map((row) => row.title);
+		expect(rows()).toEqual(['Published', 'Added']);
+		ahead = 4000;
+		await other.write(setDone, { id: 'a', done: true });
+		await landed();
+		expect(rows()).toEqual(['Published', 'Added']);
+	});
+
+	it.each([
+		['the computer slept while only the worker was open', 3_600_000, 0],
+		['a refresh ran while the date was ahead', 0, 3_600_000],
+	])(
+		'takes lists and rows from the feed without a request after %s',
+		async (_, ownerBehind, wrong) => {
+			const { server, send, tab } = await shared(ownerBehind);
+			const store = await tab();
+			const list = store.read(todos);
+			closers.push(list.subscribe(() => {}));
+			await landed();
+			ahead = wrong;
+			await list.refresh();
+			ahead = 0;
+			await landed();
+			const requests = server.log.length;
+			for (const title of ['One', 'Two', 'Three']) {
+				server.rows[0] = titled(title);
+				await send(title === 'Two' ? { todo: titled(title) } : { list: [titled(title)] });
+				expect(list.getSnapshot().value).toEqual([titled(title)]);
+			}
+			expect(server.log).toHaveLength(requests);
+		},
+	);
+
+	it.each([[[3_600_000]], [[3_600_000, 3000]]])(
+		'keeps a publication over an event sent earlier, while the date was ahead by %j',
+		async (jumps) => {
+			const { send, tab, validate } = await shared();
+			const store = await tab();
+			const list = store.read(todos);
+			closers.push(list.subscribe(() => {}));
+			await landed();
+			const publish = async (title: string) => {
+				const refresh = list.refresh();
+				await store.publish(todos, undefined, [titled(title)]);
+				await refresh;
+				await landed();
+			};
+			for (const [n, jump] of jumps.entries()) {
+				await publish(`Before ${n}`);
+				ahead = jump;
+				// The owner dates the second event now, but the tab takes it only after the first.
+				const late = n === jumps.length - 1;
+				await Promise.all([
+					send({ todo: titled('First'), late }),
+					send({ todo: titled('Earlier') }),
+				]);
+				ahead = 0;
+			}
+			await publish('Published');
+			validate();
+			await landed();
+			expect(list.getSnapshot().value).toEqual([titled('Published')]);
+		},
+	);
 });
