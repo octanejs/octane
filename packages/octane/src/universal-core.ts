@@ -1701,6 +1701,8 @@ interface BoundaryOwner {
 	// `transition`: only transition work waits, so the owner renders it as a
 	// transition of its own renderer, in that renderer's transition task.
 	invalidate(transition: boolean): void;
+	// Whether the owner hides this root. It then invalidates the root once shown.
+	holdRetry(): boolean;
 	// Whether the owner's own time-sliced render has spent its budget. A
 	// transition render the owner prepares yields when it has, and the owner
 	// resumes it in its own deferred work (__resumeBoundary).
@@ -11392,6 +11394,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	// transition task. An urgent reveal keeps the microtask, including one a
 	// transition retry carries.
 	private scheduleReplay(replay: SuspendedMemoReplay): void {
+		// Only the retry of a pending arm on screen has a listener. While the owner
+		// hides this root, its content can't show, unless the root itself waits.
+		if (replay.listener && !this.urgentBoundarySuspension && this.bridge?.holdRetry()) return;
 		if (this.bridge !== null)
 			this.bridge.invalidate(replay.transitionRender && !replay.revealsFallback);
 		else if (replay.transitionRender && !replay.revealsFallback) this.markScheduled();
