@@ -4432,7 +4432,10 @@ function catchTryBoundary(
 		if (STORE_USED) collectSuspendedStores(attempt, owner);
 		const retained = retainCommittedTryArm(owner);
 		if (retained !== null) {
-			if (attempt.transitionRender) throw error;
+			// A transition waits rather than hide content on screen. A boundary that
+			// already shows its fallback has none.
+			const hidden = owner.children[0].record.visibility === 'suspense-hidden';
+			if (attempt.transitionRender && !hidden) throw error;
 			if (boundary.pending === null) throw error;
 			if (attempt.root.driverCapabilities().visibility !== true) {
 				throw new Error(
@@ -11151,21 +11154,19 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	}
 
 	private detachCompletedTransitionBatch(batch: UniversalTransitionBatch): void {
+		// Content that stays hidden behind a fallback was not executed by the accepted
+		// attempt. Its updates apply with the retry that reveals it.
 		const visit = (owner: UniversalOwnerRecord): void => {
-			// Retained Suspense owners were not executed by the accepted attempt. Keep
-			// their lane provenance so the boundary retry can finish the same batch.
-			if (owner.visibility !== 'suspense-hidden') {
-				for (const queue of owner.updates.values()) {
-					const batches = queue.batches;
-					if (batches === undefined || !batches.includes(batch)) continue;
-					for (let index = 0; index < batches.length; index++) {
-						if (batches[index] === batch) batches[index] = null;
-					}
-					// Keep lane metadata even when every tag is now null. A conditional hook
-					// may already have published later urgent entries as rebase clones. When
-					// the slot reappears, replaying from baseState preserves chronological
-					// replacement and functional-update ordering without double-applying them.
+			for (const queue of owner.updates.values()) {
+				const batches = queue.batches;
+				if (batches === undefined || !batches.includes(batch)) continue;
+				for (let index = 0; index < batches.length; index++) {
+					if (batches[index] === batch) batches[index] = null;
 				}
+				// Keep lane metadata even when every tag is now null. A conditional hook
+				// may already have published later urgent entries as rebase clones. When
+				// the slot reappears, replaying from baseState preserves chronological
+				// replacement and functional-update ordering without double-applying them.
 			}
 			for (const child of owner.children) visit(child);
 		};
@@ -11178,8 +11179,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			// A tagged update left on an owner that participated in the accepted tree
 			// belongs to a currently inactive conditional hook. Settle this transition
 			// without losing the update: it becomes ordinary pending work and applies if
-			// that hook call site appears again. Activity-hidden owners still execute;
-			// only Suspense-retained trees remain batch-blocking.
+			// that hook call site appears again.
 			this.detachCompletedTransitionBatch(batch);
 			if (this.transitionQueueState(batch) === 'none') {
 				finishUniversalTransitionRoot(batch, this);

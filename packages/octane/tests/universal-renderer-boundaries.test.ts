@@ -1690,6 +1690,38 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		return Array.from({ length: count }, (_, index) => `r${index}:${label}`);
 	}
 
+	it('commits a transition beside a panel that already shows its fallback', async () => {
+		const first = Promise.resolve('first');
+		const second = deferred<string>();
+		let reload!: () => void;
+		let navigate!: () => void;
+		const Scene = defineUniversalComponent('object', () => {
+			const [resource, setResource] = useState(first, 'resource');
+			const [page, setPage] = useState('home', 'page');
+			reload = () => setResource(second.promise);
+			navigate = () => startTransition(() => setPage('next'));
+			return [
+				universalTry(
+					() => universalValue(rowPlan, ['panel', use(resource)]),
+					() => universalValue(rowPlan, ['fallback', page]),
+				),
+				universalValue(rowPlan, ['page', page]),
+			];
+		});
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalPendingBoundaryFixture, { root, component: Scene });
+		await vi.waitFor(() => expect(rows(container)).toEqual(['panel:first', 'page:home']));
+		reload();
+		await vi.waitFor(() => expect(rows(container)).toContain('fallback:home'));
+
+		navigate();
+		await vi.waitFor(() => expect(rows(container)).toContain('page:next'));
+		expect(rows(container)).toContain('fallback:next');
+		second.resolve('second');
+		await vi.waitFor(() => expect(rows(container)).toEqual(['panel:second', 'page:next']));
+		mounted.unmount();
+	});
+
 	it('time-slices a transition with the DOM and publishes it after its last slice', async () => {
 		let probing = false;
 		let probe: { rows: string[]; rendered: number } | null = null;
