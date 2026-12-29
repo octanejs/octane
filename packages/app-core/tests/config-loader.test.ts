@@ -5,6 +5,7 @@ import path from 'node:path';
 import { build } from 'esbuild';
 import { createTempProject, type TempProject } from '../../octane/tests/_temp-project.js';
 import { loadOctaneConfig, loadOctaneConfigWithMetadata } from '../src/config-loader.js';
+import { compose, createContext } from '../src/server/middleware.js';
 
 // The loader resolves, caches, and watches real paths, so each case gets its
 // own throwaway project rather than a mocked filesystem.
@@ -182,6 +183,27 @@ export default { platform: { env: { marker: typeof ConfigMarker, html: (await re
 			missingDependencies: [path.join(fixtureRoot, 'missing-config-helper.ts')],
 		});
 	});
+
+	it.each(['middleware.ts', 'middleware/index.ts'])(
+		'resolves a lazy middleware import to %s',
+		async (filename) => {
+			write(filename, `export const message = 'ready';\n`);
+			write(
+				'octane.config.ts',
+				`const middleware = async () => new Response((await import('./middleware')).message);\nexport default { middlewares: [middleware] };\n`,
+			);
+
+			const loaded = await loadOctaneConfigWithMetadata(fixtureRoot);
+			const handler = compose(loaded.config.middlewares);
+			const response = await handler(
+				createContext(new Request('https://octane.test/'), {}),
+				async () => new Response('fallback'),
+			);
+			expect(await response.text()).toBe('ready');
+			expect(loaded.dependencies).toContain(path.join(fixtureRoot, filename));
+			expect(loaded.missingDependencies).toEqual([]);
+		},
+	);
 
 	it('preserves lazy app imports without traversing renderer-only assets', async () => {
 		write('lazy-app.ts', `import './renderer-asset.svg';\nexport const warm = () => {};\n`);

@@ -294,7 +294,8 @@ function resolveLocalCandidate(candidate) {
 		path.join(candidate, 'index.tsrx'),
 		path.join(candidate, 'index.js'),
 	]) {
-		if (fs.existsSync(filename)) return filename;
+		// A directory is not an import target; continue to its index candidates.
+		if (fs.statSync(filename, { throwIfNoEntry: false })?.isFile()) return filename;
 	}
 	return null;
 }
