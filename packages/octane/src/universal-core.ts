@@ -11954,9 +11954,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		) {
 			return this.resumePausedRender(paused, slice);
 		}
-		// The updates of an urgent attempt that suspended stay queued, but have no
-		// batch to requeue: this attempt supersedes it, so it must render them too.
-		if (this.suspended?.transitionRender === false) this.scheduledFullRoot = true;
 		const ownedTarget =
 			this.scheduledPreparationDepth > 0 &&
 			this.scheduledUrgent &&
@@ -15189,8 +15186,11 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		} catch (error) {
 			pendingAbortError = error;
 		}
-		// If the host rejects this unmount, the paused render starts over.
-		if (this.paused !== null) this.retryRenderInput = [this.paused.component, this.paused.props];
+		// If the host rejects this unmount, the paused render starts over. A pending
+		// request keeps its own input, which must end with it.
+		if (this.paused !== null && this.request === null) {
+			this.retryRenderInput = [this.paused.component, this.paused.props];
+		}
 		this.abortPausedRender();
 		this.templates?.expandAll(this);
 		const owners: UniversalOwnerRecord[] = [];

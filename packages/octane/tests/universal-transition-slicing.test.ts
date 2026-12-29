@@ -152,7 +152,10 @@ function slicedRoot(
  * Lynx's main thread does. `failNext` rejects the next batch before its
  * acknowledgement.
  */
-function transportedRoot(budgetUnits: number) {
+function transportedRoot(
+	budgetUnits: number,
+	options: { onUncaughtError?: (error: unknown) => void } = {},
+) {
 	clock ??= installTestClock({ budgetUnits });
 	const container = createObjectContainer();
 	const objectDriver = createObjectDriver();
@@ -205,6 +208,7 @@ function transportedRoot(budgetUnits: number) {
 			log.posted++;
 			tasks.push(callback);
 		},
+		...options,
 	});
 	/** Runs queued microtasks and the asynchronous work they start. */
 	const settle = async () => {
@@ -969,6 +973,45 @@ describe('time-sliced universal transitions', () => {
 				expect(values(harness.container)).toEqual({ title, name: 'a', first: 1, second: 2 });
 			},
 		);
+
+		it('drops a renderAsync() whose transition ended after the host rejected an unmount', async () => {
+			const data = deferred<string>();
+			let setCount!: (count: number) => void;
+			const Count = defineUniversalComponent('object', () => {
+				const [count, set] = useState(0, 'count');
+				setCount = set;
+				if (count < 0) throw new Error('failed');
+				return node('count', count);
+			});
+			const App = defineUniversalComponent('object', (props: { title: string }) => [
+				node('title', props.title),
+				universalComponent('object', Count, {}),
+				universalComponent('object', Value, { id: 'first', value: 1 }),
+				universalComponent('object', Value, { id: 'second', value: 2 }),
+				props.title === 'two'
+					? universalComponent('object', Reader, { id: 'data', source: data.promise })
+					: null,
+			]);
+			const errors: unknown[] = [];
+			const harness = transportedRoot(1, { onUncaughtError: (error) => errors.push(error) });
+			await harness.root.renderAsync(App, { title: 'one' });
+			startTransition(() => void harness.root.renderAsync(App, { title: 'two' }));
+			await harness.settle();
+			data.resolve('ready');
+			setCount(1);
+			await harness.settle();
+			// Title two renders again, and pauses between two components.
+			await harness.flushTask();
+			harness.failNext();
+			await expect(harness.root.unmountAsync()).rejects.toThrow('rejected');
+			// An uncaught error ends the transition.
+			setCount(-1);
+			await harness.settle();
+			expect(errors).toHaveLength(1);
+			setCount(2);
+			await harness.flushTasks();
+			expect(values(harness.container)).toEqual({ title: 'one', count: 2, first: 1, second: 2 });
+		});
 
 		it('retries a batch rejected before acknowledgement as an unsliced render does', async () => {
 			const runs = [];
