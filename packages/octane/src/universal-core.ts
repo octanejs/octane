@@ -1382,8 +1382,10 @@ export interface UniversalRootOptions<Container> {
 	 * thrown attempt is that API's documented result channel. Recovery
 	 * semantics are unchanged either way — the failed attempt is discarded and
 	 * committed content is retained exactly as without the option. An error from
-	 * behind a `@pending` fallback does not fail a scheduled attempt: the fallback
-	 * stays, the rest commits, and then this is called.
+	 * behind a `@pending` fallback does not fail a scheduled attempt, unless it is
+	 * a transition that updates that panel, or a DOM root renders this one: the
+	 * fallback stays, the rest commits, and then this is called. A direct call
+	 * throws such an error only if it was not reported yet.
 	 */
 	onUncaughtError?: (error: unknown) => void;
 }
@@ -10898,13 +10900,14 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	}
 
 	// Runs after the commit, so the handler can render or unmount. Without one,
-	// returns the error to throw: `thrown`, or else the first.
+	// returns the error to throw: `thrown`, or else the first. An asynchronous root
+	// holds one error for flushTransport() and drops further ones, as for any render.
 	private reportKeptErrors(thrown: unknown): unknown {
 		for (const error of this.keptErrors) {
 			this.keptErrors.delete(error);
 			if (error === undefined || reportUniversalUncaughtError(this, error)) continue;
 			if (thrown === NO_PENDING_PASSIVE_ERROR) thrown = error;
-			else
+			else if (!this.hasAsyncTransport())
 				this.__scheduleMicrotask(() => {
 					throw error;
 				});

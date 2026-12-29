@@ -2119,6 +2119,17 @@ describe('universal root error callbacks', () => {
 		(host) => {
 			type SceneProps = { left?: string; unguarded?: boolean };
 
+			function createRoot(rootOptions: UniversalRootOptions<ObjectHostContainer>) {
+				const options = {
+					scheduleMicrotask: queueMicrotask,
+					scheduleTask: (callback: () => void) => void hostTask().then(callback),
+					...rootOptions,
+				};
+				if (host === 'asynchronous') return controlledTransportObjectRoot(options);
+				const container = createObjectContainer();
+				return { container, root: createUniversalRoot(container, createObjectDriver(), options) };
+			}
+
 			// Two panels that show `loading` while they load, and nothing that catches
 			// an error unless `catches`.
 			async function panels(
@@ -2164,19 +2175,7 @@ describe('universal root error callbacks', () => {
 							universalComponent('object', Content, { id: 'unguarded', name: 'never' }),
 					];
 				});
-				const options = {
-					scheduleMicrotask: queueMicrotask,
-					scheduleTask: (callback: () => void) => void hostTask().then(callback),
-					...rootOptions,
-				};
-				const objects = createObjectContainer();
-				const { container, root } =
-					host === 'synchronous'
-						? {
-								container: objects,
-								root: createUniversalRoot(objects, createObjectDriver(), options),
-							}
-						: controlledTransportObjectRoot(options);
+				const { container, root } = createRoot(rootOptions);
 				await root.renderAsync(Scene, {});
 				return {
 					root,
@@ -2231,7 +2230,7 @@ describe('universal root error callbacks', () => {
 				await root.unmountAsync();
 			});
 
-			it('throws each error once by default', async () => {
+			it('throws an error once by default', async () => {
 				const thrown: unknown[] = [];
 				const { root, setTitle, load, shown } = await panels({
 					scheduleMicrotask: (callback) =>
@@ -2255,14 +2254,46 @@ describe('universal root error callbacks', () => {
 					}),
 				]);
 				await root.flushTransport().catch((caught) => void thrown.push(caught));
-				expect(new Set(thrown)).toEqual(new Set(errors));
+				// An asynchronous root keeps one error for flushTransport().
+				const reported = host === 'synchronous' ? errors : errors.slice(0, 1);
+				expect(new Set(thrown)).toEqual(new Set(reported));
 
 				setTitle('two');
 				await settle();
 				expect(shown()).toEqual({ title: 'two', left: 'loading', right: 'loading', count: 0 });
 				await root.flushTransport();
-				expect(thrown).toHaveLength(2);
+				expect(thrown).toHaveLength(reported.length);
 				await root.unmountAsync();
+			});
+
+			it('ends a transition that gives the hidden content a failing request', async () => {
+				let setRequest!: (request: Promise<string>) => void;
+				const Content = defineUniversalComponent('object', () => {
+					const [request, update] = useState(fulfilled('first'), 'request');
+					setRequest = update;
+					return node('panel', use(request));
+				});
+				const Status = defineUniversalComponent('object', () =>
+					node('status', useTransition('transition')[0] ? 'busy' : 'idle'),
+				);
+				const Scene = defineUniversalComponent('object', () => [
+					universalTry(
+						() => universalComponent('object', Content, {}),
+						() => node('panel', 'loading'),
+					),
+					universalComponent('object', Status, {}),
+				]);
+				const { container, root } = createRoot({ onUncaughtError() {} });
+				await root.renderAsync(Scene, {});
+				setRequest(new Promise(() => {}));
+				await settle();
+				startTransition(() => setRequest(Promise.reject(new Error('offline'))));
+				await settle();
+				await settle();
+				const visible = container.children.filter((child) => child.visible);
+				const shown = values({ ...container, children: visible });
+				await root.unmountAsync();
+				expect(shown).toEqual({ panel: 'loading', status: 'idle' });
 			});
 
 			it.each(['show an error page', 'unmount the root'] as const)(
