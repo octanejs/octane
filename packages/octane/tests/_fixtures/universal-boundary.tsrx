@@ -1,4 +1,4 @@
-import { createContext, use, useLayoutEffect, useState } from 'octane';
+import { Activity, createContext, use, useLayoutEffect, useState } from 'octane';
 import { createUniversalHostBoundary } from '../../src/universal.js';
 
 export const UniversalTheme = createContext('default');
@@ -57,12 +57,22 @@ export function UniversalSuspendingSiblingFixture(props) @{
 	useLayoutEffect(() => props.captureUpdate(setSuspend), [props.captureUpdate, setSuspend]);
 	@try {
 		<>
-			<ObjectBoundary root={props.root} component={props.component} />
+			<ObjectBoundary
+				root={props.root}
+				component={props.component}
+				props={props.childProps?.(suspend)}
+			/>
 			<SuspendAfterPrepare wait={suspend ? props.wait : null} />
 		</>
 	} @pending {
 		<p class="projected-pending">{'pending'}</p>
 	}
+}
+
+export function UniversalActivityBoundaryFixture(props: any) @{
+	<Activity mode={props.mode}>
+		<ObjectBoundary root={props.root} component={props.component} />
+	</Activity>
 }
 
 export function UniversalThrowingSiblingFixture(props) @{

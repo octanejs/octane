@@ -12340,10 +12340,11 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		return this.paused === paused ? this.resumePausedRender(paused, true) : null;
 	}
 
-	/** @internal The boundary render that paused this one was discarded: start over. */
-	__abortBoundary(paused: UniversalPausedRender): void {
-		if (this.paused !== paused) return;
-		this.abortPausedRender();
+	/** @internal The boundary dropped the render that left this one unfinished: start over. */
+	__abortBoundary(attempt: UniversalPausedRender | UniversalSuspendedAttempt): void {
+		if (attempt instanceof UniversalSuspendedAttemptImpl) attempt.abort(true);
+		else if (this.paused === attempt) this.abortPausedRender();
+		else return;
 		this.ensureScheduledTransitionWork();
 	}
 

@@ -53,6 +53,7 @@ import {
 } from './_fixtures/universal-projected-boundary.tsrx';
 import { Canvas } from './_fixtures/universal-renderer-boundaries.tsrx';
 import {
+	UniversalActivityBoundaryFixture,
 	UniversalBoundaryFixture,
 	UniversalPendingBoundaryFixture,
 	UniversalSchedulerBridgeApp,
@@ -1926,5 +1927,125 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 			domRoot.unmount();
 			element.remove();
 		}
+	});
+
+	/** A scene that shows `value`, and waits for `load` to show 'b'. */
+	function waitingScene(load: Promise<string> | null) {
+		const rendered: string[] = [];
+		let open!: () => void;
+		const Scene = defineUniversalComponent('object', () => {
+			const [value, setValue] = useState('a', 'value');
+			const [pending, startPending] = useTransition('pending');
+			open = () => startPending(() => setValue('b'));
+			rendered.push(value);
+			return universalValue(scenePlan, [
+				value === 'b' && load !== null ? use(load) : value,
+				pending,
+			]);
+		});
+		return { Scene, rendered, open: () => open() };
+	}
+
+	async function hostTasks(count: number): Promise<void> {
+		for (let task = 0; task < count; task++) await hostTask();
+	}
+
+	it.each(['scene', 'sibling'])(
+		'keeps a waiting transition when a DOM sibling waits in the same transition (%s data first)',
+		async (first) => {
+			const load = deferred<string>();
+			const wait = deferred<void>();
+			let setSuspend!: (value: boolean) => void;
+			const scene = waitingScene(load.promise);
+			const { container, root } = objectRoot();
+			const mounted = mount(UniversalSuspendingSiblingFixture, {
+				root,
+				component: scene.Scene,
+				wait: wait.promise,
+				captureUpdate: (update: typeof setSuspend) => (setSuspend = update),
+			});
+
+			scene.open();
+			startDomTransition(() => setSuspend(true));
+			await hostTasks(20);
+			expect(container.children[0].props).toEqual({ value: 'a', pending: true });
+
+			scene.rendered.length = 0;
+			if (first === 'scene') load.resolve('b');
+			else wait.resolve();
+			await hostTasks(20);
+			expect(container.children[0].props).toEqual({ value: 'a', pending: true });
+
+			if (first === 'scene') wait.resolve();
+			else load.resolve('b');
+			await waitFor(() => container.children[0].props['value'] === 'b');
+			expect(container.children[0].props).toEqual({ value: 'b', pending: false });
+			// The DOM's retry renders the update itself, not the old scene first.
+			expect(new Set(scene.rendered)).toEqual(new Set(['b']));
+			mounted.unmount();
+		},
+	);
+
+	it.each(['no data', 'data'])(
+		'keeps a transition of a hidden scene until it is shown, rendering it once (%s)',
+		async (needs) => {
+			const load = deferred<string>();
+			const scene = waitingScene(needs === 'data' ? load.promise : null);
+			const { container, root } = objectRoot();
+			const props = { root, component: scene.Scene };
+			const mounted = mount(UniversalActivityBoundaryFixture, { ...props, mode: 'visible' });
+			mounted.update(UniversalActivityBoundaryFixture, { ...props, mode: 'hidden' });
+
+			scene.rendered.length = 0;
+			scene.open();
+			await hostTasks(40);
+			expect(scene.rendered.filter((value) => value === 'b')).toHaveLength(1);
+
+			load.resolve('b');
+			await hostTasks(20);
+			mounted.update(UniversalActivityBoundaryFixture, { ...props, mode: 'visible' });
+			await waitFor(() => container.children[0].props['value'] === 'b');
+			expect(container.children[0].props).toEqual({ value: 'b', pending: false });
+			mounted.unmount();
+		},
+	);
+
+	it('finishes a DOM transition that scene transitions interrupt', async () => {
+		const load = deferred<string>();
+		let set!: (key: string) => void;
+		let setSuspend!: (value: boolean) => void;
+		// One per render of the scene, each run before the DOM's next slice.
+		const interrupts: (() => void)[] = [];
+		const Scene = defineUniversalComponent('object', (props: { suspend: boolean }) => {
+			const [state, setState] = useState({ data: 0, a: 0, b: 0 }, 'state');
+			set = (key) => setState((previous) => ({ ...previous, [key]: 1 }));
+			// Costs more than a DOM slice, so the DOM yields before the scene's sibling.
+			burn(8);
+			const interrupt = interrupts.shift();
+			if (interrupt) void hostTask().then(interrupt);
+			if (state.data === 1) use(load.promise);
+			return universalValue(scenePlan, [`${props.suspend} ${Object.values(state)}`, false]);
+		});
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalSuspendingSiblingFixture, {
+			root,
+			component: Scene,
+			childProps: (suspend: boolean) => ({ suspend }),
+			wait: null,
+			captureUpdate: (update: typeof setSuspend) => (setSuspend = update),
+		});
+
+		interrupts.push(
+			() => load.resolve('ready'),
+			() =>
+				startDomTransition(() => {
+					setSuspend(true);
+					set('a');
+				}),
+			() => startTransition(() => set('b')),
+		);
+		startTransition(() => set('data'));
+		await waitFor(() => container.children[0].props['value'] === 'true 1,1,1');
+		mounted.unmount();
 	});
 });
