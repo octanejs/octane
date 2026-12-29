@@ -39,6 +39,30 @@ export function UniversalSchedulerBridgeApp(props) @{
 	/>
 }
 
+/** With `newProps`, scenes get a new prop whenever the `@try` body renders, as a Canvas does. */
+export function UniversalScenesFixture(props: any) @{
+	const [page, setPage] = useState({ title: 'old', wait: null });
+	useLayoutEffect(() => props.captureUpdate(setPage), [props.captureUpdate, setPage]);
+	@try {
+		<>
+			@for (const root of props.roots; index i; key i) {
+				<ObjectBoundary
+					root={root}
+					component={props.component}
+					props={{
+						index: i,
+						title: page.title,
+						onSelect: props.newProps ? () => setPage(page) : null,
+					}}
+				/>
+			}
+			<SuspendAfterPrepare wait={page.wait} />
+		</>
+	} @pending {
+		<p class="projected-pending">{'pending'}</p>
+	}
+}
+
 export function UniversalPendingBoundaryFixture(props) @{
 	@try {
 		<ObjectBoundary root={props.root} component={props.component} props={props.childProps} />

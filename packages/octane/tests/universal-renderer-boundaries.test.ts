@@ -56,6 +56,7 @@ import {
 	UniversalActivityBoundaryFixture,
 	UniversalBoundaryFixture,
 	UniversalPendingBoundaryFixture,
+	UniversalScenesFixture,
 	UniversalSchedulerBridgeApp,
 	UniversalSuspendingSiblingFixture,
 	UniversalTheme,
@@ -1760,6 +1761,58 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		expect(drained).toEqual(expected(12, 'a'));
 		mounted.unmount();
 	});
+
+	it.each([
+		['one scene that gets new props', 1, true, ''],
+		['two scenes', 2, false, ''],
+		['two scenes that get new props', 2, true, ''],
+		['two scenes in a page that also loads data', 2, false, 'loads'],
+		['two scenes in a page that changes', 2, false, 'changes'],
+	])(
+		'keeps %s on screen while a transition of each loads data',
+		async (_, count, newProps, page) => {
+			const select: Array<(item: Promise<string>) => void> = [];
+			let setPage!: (page: { title: string; wait: Promise<void> | null }) => void;
+			const Scene = defineUniversalComponent(
+				'object',
+				(props: { index: number; title: string }) => {
+					const [item, setItem] = useState<Promise<string> | null>(null, 'item');
+					select[props.index] = (next) => startTransition(() => setItem(next));
+					return universalValue(rowPlan, [props.title, item === null ? 'none' : use(item)]);
+				},
+			);
+			const scenes = Array.from({ length: count }, objectRoot);
+			const shown = () => scenes.map(({ container }) => rows(container).join());
+			const mounted = mount(UniversalScenesFixture, {
+				roots: scenes.map(({ root }) => root),
+				component: Scene,
+				newProps,
+				captureUpdate: (update: typeof setPage) => (setPage = update),
+			});
+			const pageData = deferred<void>();
+			const items = scenes.map(() => deferred<string>());
+			for (const [index, item] of items.entries()) {
+				select[index](item.promise);
+				await settle();
+			}
+			const wait = page === 'loads' ? pageData.promise : null;
+			if (page !== '') startDomTransition(() => setPage({ title: 'new', wait }));
+			await settle();
+			// New props show at once. They don't wait for the scene's transition.
+			const title = page === 'changes' ? 'new' : 'old';
+			expect(shown()).toEqual(scenes.map(() => `${title}:none`));
+
+			for (const [index, item] of items.entries()) {
+				item.resolve(`item ${index}`);
+				// A transition of the page holds those of its scenes until it can show.
+				if (page !== 'loads') await waitFor(() => shown()[index] === `${title}:item ${index}`);
+			}
+			pageData.resolve();
+			const last = page === '' ? 'old' : 'new';
+			await waitFor(() => shown().every((row, index) => row === `${last}:item ${index}`));
+			mounted.unmount();
+		},
+	);
 
 	it('unmounts cleanly while a transition render is paused', async () => {
 		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
