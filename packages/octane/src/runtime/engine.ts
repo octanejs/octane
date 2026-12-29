@@ -2833,7 +2833,7 @@ function captureDrainError(
 	uncaught: unknown;
 } {
 	try {
-		handleRenderError(block, err);
+		handleRenderError(block, err, 'transition');
 		return { pendingError, uncaughtRoot: null, uncaught: undefined };
 	} catch (unhandled) {
 		const transaction = block.idState.renderOwner?.transaction;
@@ -3131,7 +3131,9 @@ function drainQueue(): { err: any } | null {
 			// tear down the failed root (React unmounts the root tree on uncaught
 			// render errors).
 			try {
-				handleRenderError(failedFrom, err);
+				// The block around a whole @try didn't render now: its own mode is an old one.
+				if (failedFrom === block) handleRenderError(block, err);
+				else handleRenderError(failedFrom, err, wasTransition ? 'transition' : 'urgent');
 			} catch (unhandled) {
 				const transaction = block.idState.renderOwner?.transaction;
 				if (transaction != null) {

@@ -280,9 +280,10 @@ function Part(props) @{
 }
 
 function Caught(props) @{
+	const [verb] = useState<any>(props.verb ?? 'caught');
 	if (props.fails) throw new Error('fallback failed');
 	<p class={props.name}>
-		{(props.name + ' caught ' + props.err.message) as string}
+		{(props.name + ' ' + (verb.then ? use(verb) : verb) + ' ' + props.err.message) as string}
 		<button onClick={props.reset}>{'again'}</button>
 	</p>
 }
@@ -343,6 +344,23 @@ export function PartsInCaughtTry(props) @{
 		<PartsInTry set={props.set} />
 	} @catch (err, reset) {
 		<Caught name="around" err={err} reset={reset} />
+	}
+}
+
+export function PartsInPanel(props) @{
+	@try {
+		<>
+			<p>{'header. '}</p>
+			@try {
+				<Parts set={props.set} />
+			} @pending {
+				<p>{'loading the panel'}</p>
+			} @catch (err) {
+				<Caught name="panel" err={err} verb={props.verb} />
+			}
+		</>
+	} @pending {
+		<p>{'loading everything'}</p>
 	}
 }
 

@@ -18,6 +18,7 @@ import {
 	PartsInNestedTry,
 	PartsInHiddenActivity,
 	PartsInCaughtTry,
+	PartsInPanel,
 	PartsInTwoCatches,
 } from './_fixtures/error-handling-heuristics.tsrx';
 
@@ -439,6 +440,11 @@ describe('an update in one part of the page, an error in another', () => {
 		set.slow('ready');
 		set.failing(new Error('failed'));
 	};
+	/** Each look at the clock uses up the time of a step. */
+	const renderInSteps = () => {
+		let now = 0;
+		vi.spyOn(performance, 'now').mockImplementation(() => (now += 10));
+	};
 
 	it.each([
 		['a transition in a @try', PartsInTry, false],
@@ -461,12 +467,41 @@ describe('an update in one part of the page, an error in another', () => {
 
 	it('reports the error of a transition that renders in several steps', async () => {
 		const { container, caught, uncaught, set, unmount } = mountParts(PartsInTry);
-		// Each look at the clock uses up the time of a step.
-		let now = 0;
-		vi.spyOn(performance, 'now').mockImplementation(() => (now += 10));
+		renderInSteps();
 		startTransition(() => updateAndFail(set));
 		await vi.waitFor(() => expect(container.textContent).toBe(''));
 		expect({ caught, uncaught }).toEqual({ caught: [], uncaught: ['failed'] });
+		unmount();
+	});
+
+	it('shows a fallback with state after a transition that renders in several steps', async () => {
+		const { container, caught, uncaught, set, unmount } = mountParts(PartsInCaughtTry);
+		renderInSteps();
+		startTransition(() => updateAndFail(set));
+		await vi.waitFor(() => expect(caught).toEqual(['failed']));
+		expect(container.querySelector('.around')?.textContent).toContain('around caught failed');
+		expect(uncaught).toEqual([]);
+		unmount();
+	});
+
+	it.each([
+		['a transition', flushSync, startTransition, false],
+		['a transition in several steps', flushSync, startTransition, true],
+		['an urgent update', startTransition, flushSync, false],
+	])('waits for the data of a fallback: %s', async (_name, before, update, inSteps) => {
+		let load!: (value: string) => void;
+		const verb = new Promise((resolve) => (load = resolve));
+		const { container, caught, uncaught, set, unmount } = mountParts(PartsInPanel, { verb });
+		await act(async () => before(() => set.slow(never())));
+		if (inSteps) renderInSteps();
+		update(() => set.slow(new Error('failed')));
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		// Only an urgent update replaces the rest of the page.
+		expect(container.textContent!.includes('loading everything')).toBe(update === flushSync);
+		vi.restoreAllMocks();
+		await act(async () => load('caught'));
+		expect(container.textContent).toBe('header. panel caught failedagain');
+		expect({ caught, uncaught }).toEqual({ caught: ['failed'], uncaught: [] });
 		unmount();
 	});
 

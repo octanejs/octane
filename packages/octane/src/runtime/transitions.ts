@@ -2250,6 +2250,8 @@ export function resumePausedTransitions(
 			const suspense = isSuspenseException(err);
 			discardSliceTasks(SLICE_UNWIND, 0, suspense);
 			discardSliceTasks(paused.work, 0, suspense);
+			// The error ends this step, and nothing later renders what a fallback would leave.
+			setSliceState(false, false);
 			// As in drainQueue, an error that leaves a whole @try is for those around it.
 			const { origin, subtreeRoot } = paused;
 			uncaughtRoot = onError(subtreeRoot.rare?.trySlot ? subtreeRoot.parentBlock! : origin, err);

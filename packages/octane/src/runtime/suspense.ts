@@ -1779,8 +1779,8 @@ function createTryBody(
 		return state.block;
 	};
 	if (!state.propagateSuspense) {
-		rare.suspenseHandler = (thenable: TrackedThenable<any>, sourceBlock: Block) => {
-			handleSuspense(state, thenable, sourceBlock);
+		rare.suspenseHandler = (thenable: TrackedThenable<any>, sourceBlock: Block, mode) => {
+			handleSuspense(state, thenable, sourceBlock, -1, mode);
 		};
 	}
 	state.tryBlock = block;
@@ -2539,6 +2539,7 @@ export function handleSuspense(
 	// every caller that renders outside an armed window (a fresh mount or a
 	// retry, neither of which has committed content to keep whole).
 	journalCheckpoint = -1,
+	mode = sourceBlock.currentRenderMode,
 ): void {
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCount(ProfileCounter.BOUNDARY_SUSPEND);
@@ -2573,7 +2574,7 @@ export function handleSuspense(
 	// through to connected hide + @pending.
 	// An urgent render supersedes the pending transition, even when it also
 	// suspends. The fallback must become visible and the old pending cue end.
-	const isTransition = sourceBlock.currentRenderMode === 'transition';
+	const isTransition = mode === 'transition';
 	if (isTransition && state.hasResolved && state.branch === 1 && state.hiddenDom === null) {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileCount(ProfileCounter.BOUNDARY_HOLD);
@@ -3751,7 +3752,7 @@ export function findTryHandler(block: Block | null): TryHandler | null {
  * everything else goes to `rare.tryHandler`. An unowned suspension retries through
  * its client root; an unclaimed application error is rethrown to the caller.
  */
-export function handleRenderError(block: Block, err: any): void {
+export function handleRenderError(block: Block, err: any, mode = block.currentRenderMode): void {
 	if (isAdoptionControl(err)) throw err;
 	// §6.3 HostContextRequest: a foreign-context read the owner could not
 	// satisfy synchronously. This is a hosted-root control signal, NOT an
@@ -3770,7 +3771,7 @@ export function handleRenderError(block: Block, err: any): void {
 		while (b) {
 			const h = b.rare?.suspenseHandler;
 			if (h) {
-				h(err.thenable, block);
+				h(err.thenable, block, mode);
 				return;
 			}
 			b = b.parentBlock;
