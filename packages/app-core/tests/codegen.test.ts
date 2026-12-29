@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -873,7 +873,7 @@ describe('bundler-neutral app codegen', () => {
 		expect(execute(clientBuild)).toEqual(clientBuild);
 	});
 
-	it('starts the server only when Node runs the entry, also through a linked folder', async () => {
+	it('starts the server once, and only when Node runs the entry, also through a link', async () => {
 		const root = mkdtempSync(join(tmpdir(), 'octane-server-entry-'));
 		const release = join(root, 'release');
 		const current = join(root, 'current');
@@ -889,9 +889,9 @@ describe('bundler-neutral app codegen', () => {
 			define: { 'import.meta.url': JSON.stringify(url) },
 		});
 		const require = createRequire(import.meta.url);
-		const startedPort = (script?: string) => {
-			let started: number | undefined;
-			runInNewContext(code, {
+		const startedPorts = (script?: string) => {
+			const ports: number[] = [];
+			const context = createContext({
 				module: { exports: {} },
 				console: { log() {} },
 				process: { argv: ['node', script], env: { PORT: '4321' } },
@@ -903,19 +903,21 @@ describe('bundler-neutral app codegen', () => {
 						return { resolveOctaneConfig, createHandler: () => () => {} };
 					}
 					if (id === '@octanejs/app-core/node') {
-						return { createNodeServer: () => ({ listen: (port: number) => (started = port) }) };
+						return { createNodeServer: () => ({ listen: (port: number) => ports.push(port) }) };
 					}
 					return {};
 				},
 			});
-			return started;
+			// With --preserve-symlinks-main, Node can run the file twice.
+			for (let run = 0; run < 2; run++) runInContext(`(() => {${code}\n})()`, context);
+			return ports;
 		};
 		try {
-			expect(startedPort(join(release, 'entry.js'))).toBe(4321);
-			expect(startedPort(join(current, 'entry.js'))).toBe(4321);
-			expect(startedPort(join(release, 'wrapper.js'))).toBeUndefined();
-			expect(startedPort('not-a-file')).toBeUndefined();
-			expect(startedPort()).toBeUndefined();
+			expect(startedPorts(join(release, 'entry.js'))).toEqual([4321]);
+			expect(startedPorts(join(current, 'entry.js'))).toEqual([4321]);
+			expect(startedPorts(join(release, 'wrapper.js'))).toEqual([]);
+			expect(startedPorts('not-a-file')).toEqual([]);
+			expect(startedPorts()).toEqual([]);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

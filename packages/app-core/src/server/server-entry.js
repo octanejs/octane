@@ -530,7 +530,11 @@ function isMainModule() {
 	}
 }
 
-if (isMainModule()) {
+// With --preserve-symlinks-main, a chunk that imports this file by its real path
+// runs it a second time.
+const started = Symbol.for('octane.server.started');
+if (isMainModule() && !globalThis[started]) {
+	globalThis[started] = true;
 	const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 	if (isNaN(port) || port < 1 || port > 65535) {
 		console.error('[octane] Invalid PORT value:', process.env.PORT);
