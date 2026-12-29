@@ -18891,7 +18891,14 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 	// returned-fragment mode; control-flow arm subs intentionally reset it.
 	const returnedFragmentTemplate = ctx._returnedFragmentTemplate === true;
 	const activityDescriptor = isActivityLongForm(node, ctx);
-	const descriptorConfig = activityDescriptor || hasKeyedSpreadConfig(node);
+	// The client renders a keyed component in returned JSX as a value hole, a
+	// one-item keyed list, unless extractFragment keeps the call in the template.
+	const keyedValue =
+		(ctx._tsxValuePos === true || returnedFragmentTemplate) &&
+		hasJsxAttribute(node, 'key') &&
+		!node._octaneBindingSite &&
+		!requiresTemplateNormalization(node, parentNs, true, ctx);
+	const descriptorConfig = activityDescriptor || keyedValue || hasKeyedSpreadConfig(node);
 	const compExpr = activityDescriptor
 		? inheritOriginLoc(b.id(requireRuntimeForContext(ctx, 'Activity')), node)
 		: tagExprNode(node, ctx);
@@ -19048,7 +19055,12 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 		}
 	}
 	if (descriptorConfig) {
-		if (ctx.strongRenderValues && !activityDescriptor && !isFragmentLongForm(node, ctx)) {
+		if (
+			ctx.strongRenderValues &&
+			!activityDescriptor &&
+			!keyedValue &&
+			!isFragmentLongForm(node, ctx)
+		) {
 			ctx.runtimeNeeded.add('ssrComponentFromConfig');
 			return ssrCall(
 				'ssrComponentFromConfig',
