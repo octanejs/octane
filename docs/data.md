@@ -652,8 +652,10 @@ active. A refresh then could miss an edit made before the source subscribes.
   takes over or after the refresh finishes, a disagreement marks the value
   stale and fetching subscribers reload it.
   A `put` or `remove` pulled during a refresh can also finish validating after
-  it. The store applies it, marks every read it changed stale, and fetching
-  subscribers reload them.
+  it. The tab that refreshed applies it, marks every read it changed stale, and
+  its fetching subscribers reload them. An event that arrives during that reload
+  starts it again. A tab that took the refreshed value from another one applies
+  the late event as current. Only the other tab's reload can correct that.
   The stream does not report when it queued a frame. The store treats a
   frame first pulled after the refresh finishes as a later event. If the owner
   and replica clocks tie and the request ID cannot establish order, the replica
