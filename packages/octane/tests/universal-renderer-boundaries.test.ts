@@ -1999,6 +1999,52 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		mounted.unmount();
 	});
 
+	it.each(['the scene updates', 'another DOM transition replaces it'])(
+		"shows a panel's data while a DOM transition makes the scene wait and %s",
+		async (event) => {
+			let update!: () => void;
+			let setPage!: (page: Promise<string>) => void;
+			const panelData = deferred<string>();
+			const Panel = defineUniversalComponent('object', () =>
+				universalValue(rowPlan, ['panel', use(panelData.promise)]),
+			);
+			const Scene = defineUniversalComponent(
+				'object',
+				(props: { version: 0 | Promise<string> }) => {
+					const [updates, setUpdates] = useState(0, 'updates');
+					update = () => setUpdates(updates + 1);
+					return [
+						universalValue(rowPlan, ['page', props.version === 0 ? 'old' : use(props.version)]),
+						universalTry(
+							() => (updates > 0 ? universalComponent('object', Panel, {}) : null),
+							() => universalValue(rowPlan, ['panel', 'loading']),
+						),
+					];
+				},
+			);
+			const { container, root } = objectRoot();
+			const mounted = mount(UniversalSchedulerBridgeApp, {
+				root,
+				component: Scene,
+				captureUpdate: (setVersion: typeof setPage) => (setPage = setVersion),
+			});
+			update();
+			await settle();
+			startDomTransition(() => setPage(new Promise(() => {})));
+			await settle();
+			if (event === 'the scene updates') update();
+			else startDomTransition(() => setPage(new Promise(() => {})));
+			await settle();
+			expect(rows(container)).toEqual(['page:old', 'panel:loading']);
+
+			// The old page stays on screen, so the panel doesn't wait for the new one.
+			panelData.resolve('ready');
+			await settle();
+			expect(rows(container)).toEqual(['page:old', 'panel:ready']);
+			mounted.unmount();
+		},
+	);
+
 	it('waits with a DOM transition a sibling suspends instead of rendering the scene again', async () => {
 		let rendered = 0;
 		let resolve!: () => void;
