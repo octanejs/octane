@@ -13,6 +13,7 @@ import {
 	type Context,
 	type Scope,
 } from './runtime.js';
+import { blockRare } from './runtime/block.js';
 import {
 	isRendererRegion,
 	type RendererRegion,
@@ -223,6 +224,7 @@ export function createUniversalHostBoundary(renderer: string): ((
 				pending: null,
 			};
 			boundaryStates.set(scope, state);
+			blockRare(scope.block).keepsTransitions = true;
 			state.root.setBridge(owner);
 		} else if (state.root !== props.root) {
 			throw new Error('Changing the root owned by a mounted universal boundary is not supported.');
