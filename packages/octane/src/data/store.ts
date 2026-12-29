@@ -2456,7 +2456,14 @@ export function createStore(
 			if (!reload) reloadAll(later);
 		}
 		streamedValues?.delete(entry);
-		entry.base = value;
+		// A list that is still empty keeps its value. A component may write whenever it changes.
+		if (
+			!entry.hasBase ||
+			!entry.read.entities ||
+			selected.length + entry.names.size > 0 ||
+			!sameWireValue(entry.base, value)
+		)
+			entry.base = value;
 		entry.hasBase = true;
 		rejectedSeeds?.delete(entry.key);
 		entry.names = new Set(selected.map(({ entity }) => entity.name));

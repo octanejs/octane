@@ -5,7 +5,9 @@
 Keep an older reply from bringing back a deleted row in a list whose `entities`
 selector returns nothing while it is empty. Such a list now loads again after a
 write to its entity, as a list with rows does, so a created row also shows in
-it. Writes to other entities leave it alone. In a tab that shares an owner,
-invalidating an entity the list holds no longer lets an older empty reply clear
-it. A list that was already reloading no longer stays stale when a feed changes
-one of its records while a write's copy of it is validating.
+it. Writes to other entities leave it alone. If the list is still empty then,
+it keeps its value, so a component that writes whenever the list changes
+settles. In a tab that shares an owner, invalidating an entity the list holds
+no longer lets an older empty reply clear it. A list that was already reloading
+no longer stays stale when a feed changes one of its records while a write's
+copy of it is validating.

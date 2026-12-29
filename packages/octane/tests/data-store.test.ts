@@ -1184,6 +1184,35 @@ describe('octane/data store', () => {
 		},
 	);
 
+	it.each([
+		{ shape: 'list', list: optionalTodos },
+		{ shape: 'object', list: optionalPage },
+	])(
+		'keeps the value of a $shape that is still empty after a write to its entity',
+		async ({ list }: { list: any }) => {
+			const row = { id: 'a', title: 'Tides', done: false };
+			const requests: string[] = [];
+			const store = createDataStore({
+				transport: async ({ kind, name }) => {
+					requests.push(name);
+					return { ok: true, value: kind === 'write' ? row : [] };
+				},
+			});
+			await store.publish(list, undefined, [row]);
+			await store.publish(list, undefined, []);
+			const handle = store.read(list, undefined);
+			handle.subscribe(() => {});
+			const before = handle.getSnapshot().value;
+			await store.write(addTodo, { title: 'Elsewhere' });
+			await vi.waitFor(() => expect(handle.getSnapshot().refreshing).toBe(false));
+			expect(requests).toEqual([addTodo.name, list.name]);
+			// A component that writes whenever its list changes would never stop otherwise.
+			expect(handle.getSnapshot()).toMatchObject({ value: before, stale: false });
+			expect(handle.getSnapshot().value).toBe(before);
+			await store.dispose();
+		},
+	);
+
 	it('shows a created row in an emptied list whose selector needs a real row', async () => {
 		const server = createServer();
 		const store = createDataStore({ transport: server.transport });
