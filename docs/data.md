@@ -751,9 +751,10 @@ active. A refresh then could miss an edit made before the source subscribes.
   `connecting` until the next owner delivers a frame. On admission the replica
   resumes those feeds and retries unanswered reads. A feed without a cursor
   refreshes the reads it covers, even if the first owner never sent a frame.
-  As with other invalidations,
-  a gap in a feed can interrupt an unobserved `prefetch()`. Subscribe to
-  keep a read current or await `handle.refresh()` to wait for its replacement.
+  As with other invalidations, a gap in a feed makes a waiting `prefetch()`
+  load again and wait for the new value, even if nothing else reads it. Once
+  the `prefetch()` has finished, an unobserved read is only marked stale.
+  Subscribe to keep it current or await `handle.refresh()` to load it again.
   Writes sent without a reply become uncertain. Writes not yet sent or
   started during replacement reject as unsent. After admission the replica
   shares receipt decisions and calls to `settle()` with connected peers.

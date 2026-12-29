@@ -410,6 +410,252 @@ describe('octane/data persistent cache', () => {
 		await after.dispose();
 	});
 
+	it.each([undefined, 'concurrent'] as const)(
+		'keeps a prefetch waiting when an invalidation interrupts its restore (restore: %s)',
+		async (restore) => {
+			const key = Promise.withResolvers<string>();
+			const live = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>(() => live.promise);
+			const offline = new Error('offline');
+			// The prefetch then waits on storage alone.
+			if (restore) transport.mockRejectedValueOnce(offline);
+			const store = createDataStore({
+				transport,
+				persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+			});
+			const contract = { ...count, tags: ['books'], restore };
+			const handle = store.read(contract);
+			const stop = handle.subscribe(() => {});
+			if (restore) await vi.waitFor(() => expect(handle.getSnapshot().error).toBe(offline));
+
+			const waiting = store.prefetch(contract, undefined).then(() => handle.getSnapshot());
+			const settled = vi.fn();
+			void waiting.then(settled);
+			store.invalidate(['books']);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(restore ? 2 : 1));
+			key.resolve(KEY);
+			await saved();
+			expect(settled).not.toHaveBeenCalled();
+			live.resolve({ ok: true, value: 4 });
+			expect(await waiting).toMatchObject({ status: 'ready', value: 4 });
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each(['publish', 'receive', 'invalidate'] as const)(
+		'finishes a prefetch when %s replaces its restore while storage is still opening',
+		async (source) => {
+			const events: DataEvent[] = [];
+			const stopObserving = observeData((event) => events.push(event));
+			const key = Promise.withResolvers<string>();
+			const transport = vi.fn<Transport>(async () => ({ ok: true, value: 4 }));
+			const store = createDataStore({
+				transport,
+				persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+			});
+			const contract = { ...count, tags: ['books'] };
+			const handle = store.read(contract);
+			const settled = vi.fn();
+			void store.prefetch(contract, undefined).then(() => settled(handle.getSnapshot().value));
+			if (source === 'publish') await store.publish(contract, undefined, 4);
+			else if (source === 'receive') receive(store, [{ read: contract, value: 4 }]);
+			else store.invalidate(['books']);
+			await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(4));
+			expect(transport).toHaveBeenCalledTimes(source === 'invalidate' ? 1 : 0);
+			expect(events).toContain('restore_superseded');
+			stopObserving();
+			key.resolve(KEY);
+			await store.dispose();
+		},
+	);
+
+	it('finishes a prefetch whose restore a publication replaced, not with a load started after that', async () => {
+		const key = Promise.withResolvers<string>();
+		const store = createDataStore({
+			transport: () => new Promise(() => {}),
+			persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+		});
+		const contract = { ...count, tags: ['books'] };
+		const settled = vi.fn();
+		const later = vi.fn();
+		void store.prefetch(contract, undefined).then(settled);
+		await store.publish(contract, undefined, 4);
+		store.invalidate(['books']);
+		void store.prefetch(contract, undefined).then(later);
+		key.resolve(KEY);
+		await saved();
+		expect(settled).toHaveBeenCalled();
+		expect(later).not.toHaveBeenCalled();
+		await store.dispose();
+	});
+
+	it('keeps a prefetch waiting when an invalidation replaces the load its restore led to', async () => {
+		const live = Promise.withResolvers<DataReply>();
+		// The replaced request never answers.
+		const transport = vi
+			.fn<Transport>(() => live.promise)
+			.mockReturnValueOnce(new Promise(() => {}));
+		const store = createDataStore({ transport, persist: cache(memoryStorage(), 'ada') });
+		const contract = { ...count, tags: ['books'] };
+		const handle = store.read(contract);
+		const stop = handle.subscribe(() => {});
+		const waiting = store.prefetch(contract, undefined).then(() => handle.getSnapshot());
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+		store.invalidate(['books']);
+		live.resolve({ ok: true, value: 4 });
+		expect(await waiting).toMatchObject({ status: 'ready', value: 4 });
+		stop();
+		await store.dispose();
+	});
+
+	it.each([false, true])(
+		'loads live for a prefetch no one observes when an invalidation interrupts its restore (paused reader: %s)',
+		async (paused) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(count, undefined);
+			await before.dispose();
+
+			const key = Promise.withResolvers<string>();
+			const transport = vi.fn<Transport>(async () => ({ ok: true, value: 4 }));
+			const store = createDataStore({ transport, persist: { ...persist, key: () => key.promise } });
+			const contract = { ...count, tags: ['books'] };
+			const handle = store.read(contract);
+			if (paused) handle.subscribe(() => {}, { fetch: false });
+			const waiting = store.prefetch(contract, undefined);
+			store.invalidate(['books']);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+			key.resolve(KEY);
+			await waiting;
+			expect(handle.getSnapshot().value).toBe(4);
+			await store.dispose();
+		},
+	);
+
+	it.each(['prefetch', 'subscriber'] as const)(
+		'does not wait for storage to replace a reply that arrives out of date after the value expired (%s)',
+		async (reader) => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+			try {
+				const key = Promise.withResolvers<string>();
+				const older = Promise.withResolvers<DataReply>();
+				const transport = vi
+					.fn<Transport>(async () => ({ ok: true, value: books() }))
+					.mockReturnValueOnce(older.promise);
+				const store = createDataStore({
+					transport,
+					persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+				});
+				const contract = {
+					...shelf,
+					tags: ['shelf'],
+					expire: 50,
+					fresh: 10,
+					entities: (rows: Book[]) => (rows.length ? Book.from(rows) : []),
+				};
+				await store.publish(contract, undefined, []);
+				store.invalidate(['shelf']);
+				const handle = store.read(contract);
+				const stop = reader === 'subscriber' ? handle.subscribe(() => {}) : () => {};
+				const waiting = store.prefetch(contract, undefined);
+				await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+				store.invalidate(['book']);
+				vi.advanceTimersByTime(60);
+				vi.useRealTimers();
+				expect(handle.getSnapshot().value).toBe(undefined);
+				older.resolve({ ok: true, value: books().slice(0, 1) });
+				// Storage still waits for its key.
+				await Promise.race([waiting, saved()]);
+				expect(transport).toHaveBeenCalledTimes(2);
+				expect(handle.getSnapshot()).toMatchObject({ value: books(), stale: false });
+				key.resolve(KEY);
+				stop();
+				await store.dispose();
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	it.each(['restore', 'publication'] as const)(
+		'finishes a prefetch with its own %s when a subscriber then starts another',
+		async (via) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const contract = { ...count, tags: ['count'] };
+			if (via === 'restore') {
+				const before = createDataStore({ transport: server(books()).transport, persist });
+				await before.publish(contract, undefined, 3);
+				await saved();
+				await before.dispose();
+			}
+			const transport = vi.fn<Transport>(() => new Promise(() => {}));
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const store = createDataStore({ transport, persist });
+			const read =
+				via === 'restore'
+					? contract
+					: {
+							...contract,
+							output: {
+								'~standard': {
+									...count.output['~standard'],
+									async validate(value: unknown) {
+										entered.resolve();
+										await release.promise;
+										return { value: value as number };
+									},
+								},
+							},
+						};
+			const handle = store.read(read);
+			let started = false;
+			handle.subscribe(
+				() => {
+					if (started || handle.getSnapshot().value === undefined) return;
+					started = true;
+					store.invalidate(['count']);
+					void store.prefetch(read, undefined);
+				},
+				{ fetch: false },
+			);
+			if (via === 'publication') {
+				void store.publish(read, undefined, 3);
+				await entered.promise;
+			}
+			const settled = vi.fn();
+			void store.prefetch(read, undefined).then(settled, settled);
+			release.resolve();
+			await vi.waitFor(() => expect(started).toBe(true));
+			await saved();
+			expect(transport).toHaveBeenCalledTimes(1);
+			expect(settled).toHaveBeenCalledTimes(1);
+			await store.dispose();
+		},
+	);
+
+	it('keeps a prefetch waiting for a saved value when its live load fails first', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const before = createDataStore({ transport: server(books()).transport, persist });
+		await before.prefetch(count, undefined);
+		await before.dispose();
+
+		const key = Promise.withResolvers<string>();
+		const offline = new Error('offline');
+		const store = createDataStore({
+			transport: () => Promise.reject(offline),
+			persist: { ...persist, key: () => key.promise },
+		});
+		const contract = { ...count, restore: 'concurrent' as const };
+		const handle = store.read(contract);
+		const waiting = store.prefetch(contract, undefined).then(() => handle.getSnapshot());
+		await vi.waitFor(() => expect(handle.getSnapshot().error).toBe(offline));
+		key.resolve(KEY);
+		expect(await waiting).toMatchObject({ status: 'ready', value: 3 });
+		await store.dispose();
+	});
+
 	it.each(['resume', 'refresh'])(
 		'starts a required live read on %s before storage unlocks',
 		async (action) => {

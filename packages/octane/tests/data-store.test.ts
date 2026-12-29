@@ -1027,6 +1027,68 @@ describe('octane/data store', () => {
 		expect(list.getSnapshot().error).toBeUndefined();
 	});
 
+	it.each([
+		['answers', false],
+		['fails', false],
+		['answers', true],
+	] as const)(
+		'finishes a prefetch with its own load when a subscriber then starts one that %s later (replaced first: %s)',
+		async (next, replaced) => {
+			const first = Promise.withResolvers<DataReply>();
+			const second = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>(() => second.promise).mockReturnValueOnce(first.promise);
+			const store = createDataStore({ transport });
+			const contract = { ...todos, tags: ['list'], fresh: 0 };
+			if (replaced) transport.mockReturnValueOnce(first.promise);
+			const list = store.read(contract);
+			const later = vi.fn();
+			let started = false;
+			list.subscribe(() => {
+				if (started || !list.getSnapshot().value) return;
+				started = true;
+				void store.prefetch(contract, undefined).then(later, later);
+			});
+			const settled = vi.fn();
+			void store.prefetch(contract, undefined).then(() => settled('done'), settled);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+			if (replaced) {
+				store.invalidate(['list']);
+				await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			}
+			first.resolve({ ok: true, value: [] });
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(replaced ? 3 : 2));
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			expect(settled.mock.calls).toEqual([['done']]);
+			expect(later).not.toHaveBeenCalled();
+			second.resolve(next === 'fails' ? { ok: false, code: 'offline' } : { ok: true, value: [] });
+			await vi.waitFor(() => expect(later).toHaveBeenCalled());
+			expect(settled.mock.calls).toEqual([['done']]);
+			await store.dispose();
+		},
+	);
+
+	it('finishes a prefetch whose replacement a feed answered, not with a load started after that', async () => {
+		const transport = vi.fn<Transport>(
+			(_, signal) =>
+				new Promise((_, reject) =>
+					signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+				),
+		);
+		const store = createDataStore({ transport });
+		const contract = { ...todos, tags: ['list'] };
+		const settled = vi.fn();
+		const later = vi.fn();
+		void store.prefetch(contract, undefined).then(settled);
+		store.invalidate(['list']);
+		receive(store, [{ read: contract, value: [] }]);
+		store.invalidate(['list']);
+		void store.prefetch(contract, undefined).then(later);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(settled).toHaveBeenCalled();
+		expect(later).not.toHaveBeenCalled();
+		await store.dispose();
+	});
+
 	it('stops showing a value to a mounted reader once it expires', async () => {
 		vi.useFakeTimers();
 		try {
@@ -1908,6 +1970,33 @@ describe('octane/data server render and hydration', () => {
 			await rendering.retire();
 		}
 	});
+
+	it.each([0, 60_000])(
+		'lets a prefetch replace the queued reload of a loaded window that lost its rows (fresh: %s)',
+		async (fresh) => {
+			const server = createServer();
+			for (let id = 10; id < 60; id++)
+				server.rows.push({ id: String(id), title: `Urchin ${id}`, done: false });
+			const client = createDataStore({ transport: server.transport });
+			const pages = { ...todoPages, fresh };
+			try {
+				await client.prefetch(pages, undefined);
+				const page = client.read(pages);
+				page.subscribe(() => {}, { fetch: false });
+				const gone = server.rows.splice(0, 40);
+				receive(
+					client,
+					gone.map(({ id }) => ({ remove: Todo, id })),
+				);
+				expect(page.getSnapshot().value).toEqual([]);
+				await client.prefetch(pages, undefined);
+				expect(page.getSnapshot().value).toEqual(server.rows.slice(0, 2));
+				expect(server.log).toEqual(['page 0', 'page 0']);
+			} finally {
+				await client.retire();
+			}
+		},
+	);
 
 	it('keeps a known removal ahead of a streamed window despite unrelated feed removals', async () => {
 		const server = createServer();
