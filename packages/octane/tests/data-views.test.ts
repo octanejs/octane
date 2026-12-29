@@ -998,6 +998,24 @@ describe('octane/data views', () => {
 		}
 	});
 
+	it.each(['asc', 'desc'] as const)(
+		'orders null and undefined by the entity key with %s sorting',
+		async (direction) => {
+			const of = entity(
+				'item',
+				schema<{ id: number; score: number | null | undefined }>(
+					(value) => typeof value?.id === 'number',
+				),
+			);
+			const sorted = view({ name: 'items.sorted', of, order: [['score', direction]] });
+			const a = { id: 1, score: null };
+			const b = { id: 2, score: undefined };
+			expect([sorted.view.compare(a, b), sorted.view.compare(b, a)]).toEqual([-1, 1]);
+			expect(await sorted.output['~standard'].validate([a, b])).toEqual({ value: [a, b] });
+			expect(await sorted.output['~standard'].validate([b, a])).toHaveProperty('issues');
+		},
+	);
+
 	it('hydrates the confirmed window after a record changes on the server render', async () => {
 		const server = libraryServer();
 		const rendering = createDataStore({ transport: server.transport });
