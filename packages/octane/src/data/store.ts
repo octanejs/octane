@@ -4525,9 +4525,10 @@ export function createStore(
 		settle(operationId, confirmed, value) {
 			assertLive();
 			const operation = operations.find((item) => item.id === operationId);
-			if (operation?.status !== 'uncertain') return;
-			settleOperation(operation, confirmed, value);
-			// Other tabs showing this write settle it too.
+			if (operation?.status === 'pending') return;
+			if (operation?.status === 'uncertain') settleOperation(operation, confirmed, value);
+			// Other tabs showing this write settle it too, even if this one has already
+			// heard how it ended: the owner that said so can be gone.
 			settled?.(operationId, confirmed, value);
 		},
 		publish(read, input, value) {

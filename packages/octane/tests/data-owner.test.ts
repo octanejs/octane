@@ -8856,6 +8856,59 @@ describe('octane/data in a SharedWorker', () => {
 		await vi.waitFor(() => expect(list.getSnapshot().value).toEqual(server.rows));
 	});
 
+	it.each([
+		['refused', 'back'],
+		['refused', 'still away'],
+		['applied', 'back'],
+		['applied', 'still away'],
+	])(
+		'settles a write as %s in a peer that is %s, after the owner that told the writer was replaced',
+		async (how, where) => {
+			const { server, end, open, writer, peer, edit } = await sharedEdit();
+			const [back, peerBack] = [writer, peer].map((store) => {
+				const next = Promise.withResolvers<OwnerPort>();
+				store.reconnect(next.promise);
+				return next.resolve;
+			});
+			const error = await edit;
+			assert.instanceOf(error, DataUncertainError);
+			end.resolve(how === 'refused' ? { ok: false, code: how } : { ok: true, value: undefined });
+			back!(open());
+			await vi.waitFor(() => expect(writer.read(todos).getSnapshot().value).toEqual(server.rows));
+
+			const replacement = createDataOwner({ transport: server.transport });
+			const reopen = () => createOwnerPort('ada', appPort(replacement));
+			writer.reconnect(Promise.resolve(reopen()));
+			await writer.read(todos).refresh();
+			const list = peer.read(todos);
+			if (where === 'back') {
+				peerBack!(reopen());
+				await list.refresh();
+				// Nobody told the peer: the new owner doesn't know the write.
+				expect(list.getSnapshot().value![0]!.done).toBe(true);
+			}
+			writer.settle(error.operationId, how === 'applied');
+			if (where === 'still away') peerBack!(reopen());
+			await vi.waitFor(() => expect(list.getSnapshot().value).toEqual(server.rows));
+			// A reader that mounts later shows the same.
+			const later = await observed(peer.read(todoPages));
+			expect(later()).toEqual(server.rows);
+		},
+	);
+
+	it('ignores a settlement in every tab while the write still waits for its reply', async () => {
+		let announced!: ReturnType<typeof heard>;
+		const { end, writer, rows, edit } = await sharedEdit((port) => {
+			announced = heard(port, 'write');
+			return port;
+		});
+		writer.settle(announced.mock.lastCall![0].op, false);
+		await landed();
+		expect(done(rows)).toBe(true);
+		end.resolve({ ok: true, value: undefined });
+		expect(await edit).toBeUndefined();
+	});
+
 	it('tells a tab once how a write still running on its return ended, and a new tab nothing', async () => {
 		const { end, open, peer, rows } = await sharedEdit();
 		const back = open();

@@ -762,9 +762,11 @@ active. A refresh then could miss an edit made before the source subscribes.
   refused, by the server or by `settle()`. A replica that was away asks about
   the writes it still shows. It rolls back a refused one and reloads the reads
   that an applied one affects, since the owner keeps no reply values. A
-  replacement owner knows nothing of earlier writes. The app must still settle
-  a write whose outcome the owner does not know, and an applied create with
-  `serverId` in the replica that sent it, because only its reply has the ID.
+  replacement owner knows nothing of earlier writes, so a replica that was away
+  can still show one. The app must settle a write whose outcome the owner does
+  not know. `settle()` reaches the other replicas even if the one it is called
+  in has already heard the outcome. The app must also settle an applied create
+  with `serverId` in the replica that sent it, because only its reply has the ID.
   A page freeze still hides values until the owner confirms the account again
   on resume.
 - If Octane detects heartbeat loss on an app-supplied port, it calls
