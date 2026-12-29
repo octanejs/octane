@@ -1865,6 +1865,10 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		['gets its data', 'an urgent update'],
 		['gets its data', 'a DOM transition that replaces a waiting transition'],
 		['reads a store that changes', 'an urgent update'],
+		[
+			'gets its data together with the old page',
+			'a DOM transition that replaces a waiting transition',
+		],
 	])('renders nothing when a panel %s while %s makes the scene wait', async (change, cause) => {
 		const { createStore } = await import('octane/signals/client');
 		const store = createStore<Promise<string>>(new Promise(() => {}));
@@ -1872,11 +1876,12 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		let openPanel!: () => void;
 		let setPage!: (page: Promise<string>) => void;
 		const panelData = deferred<string>();
+		const oldPageData = deferred<string>();
 		const pageData = deferred<string>();
 		const Panel = defineUniversalComponent('object', () =>
 			universalValue(rowPlan, [
 				'panel',
-				use(change === 'gets its data' ? panelData.promise : use(store)),
+				use(change === 'reads a store that changes' ? use(store) : panelData.promise),
 			]),
 		);
 		const Scene = defineUniversalComponent('object', () => {
@@ -1903,15 +1908,19 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		if (cause === 'an urgent update') {
 			setPage(pageData.promise);
 		} else {
-			startTransition(() => setPage(new Promise(() => {})));
+			startTransition(() => setPage(oldPageData.promise));
 			await settle();
 			startDomTransition(() => setPage(pageData.promise));
+		}
+		if (change === 'gets its data together with the old page') {
+			panelData.resolve('ready');
+			oldPageData.resolve('old');
 		}
 		await waitFor(() => mounted.container.querySelector('.projected-pending') !== null);
 
 		rendered = 0;
 		if (change === 'gets its data') panelData.resolve('ready');
-		else store.set(Promise.resolve('ready'));
+		else if (change === 'reads a store that changes') store.set(Promise.resolve('ready'));
 		await new Promise((done) => setTimeout(done, 30));
 		expect(rendered).toBe(0);
 
