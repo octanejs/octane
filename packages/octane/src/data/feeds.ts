@@ -557,6 +557,7 @@ function applyChanges(
 		inflight,
 		holding,
 		selectionKeys,
+		namesOf,
 		persisted,
 		markInvalidated,
 		invalidateSeeds,
@@ -673,12 +674,15 @@ function applyChanges(
 			receivedAt < order.finish
 		);
 	}
-	/** Check this type when a publication or an unknown first selection validates. */
+	/** Check this type when a publication, a first load or the load of an empty list validates. */
 	function recheck(entry: Entry, name: string): void {
 		const work = entry.inflight;
 		if (
 			!work ||
-			(entry.abort && (entry.hasBase || pendingRefresh(entry))) ||
+			(entry.abort &&
+				(entry.hasBase
+					? entry.names.size > 0 || !namesOf(entry).has(name)
+					: pendingRefresh(entry))) ||
 			work === entry.storage ||
 			(!entry.abort && receivedAt < entry.attempt)
 		)
