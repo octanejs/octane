@@ -1777,10 +1777,10 @@ once every component has rendered. Urgent work, a newer transition, or a direct
 A newer transition waits for a retry that has yielded, as in React. Once urgent
 work has interrupted that retry, both render and commit together, as in React,
 but a still newer transition restarts that render, where React lets it finish.
-An uncaught error in the retry, or in the render that takes both, ends all of
-these transitions. In a root inside a DOM boundary, a newer transition also
-restarts a paused retry. Compact list rows and compiler leaf rows still render
-whole ([#3459](https://github.com/octanejs/octane/issues/3459)). A
+An uncaught error in the retry, or in the render that takes both, ends every
+transition that waits for it. In a root inside a DOM boundary, a newer
+transition also restarts a paused retry. Compact list rows and compiler leaf
+rows still render whole ([#3459](https://github.com/octanejs/octane/issues/3459)). A
 universal root inside a DOM boundary, such as Three's `Canvas`, renders that
 work as a DOM transition of the boundary, sharing the DOM's ~5 ms slices and
 commit; a `Canvas` prop change or first mount still renders whole. A host with no timers can pass
@@ -2059,6 +2059,8 @@ across its Suspense retries and between roots in a Universal transition. In
 a browser, a transition preload can serve both DOM and Universal roots.
 Universal retries replay the whole root. A new reader outside a pending
 boundary in that root can reuse the same result until the boundary reveals.
+A Universal transition's render that urgent work interrupts can keep its results
+when it starts over, so they can date from before the interruption.
 Without `window`, calls outside a render or Universal transition run uncached.
 
 ## Server `cache(fn)`

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installTestClock, type TestClock } from '../src/testing.js';
 import {
 	cache,
@@ -22,7 +22,6 @@ import {
 	useContext,
 	useId,
 	useLayoutEffect,
-	useLinkedState,
 	useMemo,
 	useState,
 	useTransition,
@@ -446,43 +445,6 @@ describe('time-sliced universal transitions', () => {
 		expect(app.commits).toEqual(['1 a', '1 b', '3 b']);
 	});
 
-	it('keeps the promises of a paused render that urgent work restarts', async () => {
-		const requests: Deferred<string>[] = [];
-		const request = () => {
-			requests.push(deferred());
-			return requests.at(-1)!.promise;
-		};
-		const Loader = defineUniversalComponent('object', () => {
-			const source = useMemo(request, [], 'source');
-			return [
-				universalComponent('object', Value, { id: 'before', value: 0 }),
-				universalComponent('object', Value, { id: 'between', value: 0 }),
-				universalComponent('object', Reader, { id: 'data', source }),
-			];
-		});
-		let open!: () => void;
-		let relabel!: (label: string) => void;
-		const App = defineUniversalComponent('object', () => {
-			const [opened, setOpened] = useState(false, 'opened');
-			const [label, setLabel] = useState('a', 'label');
-			open = () => startTransition(() => setOpened(true));
-			relabel = setLabel;
-			return [node('label', label), opened ? universalComponent('object', Loader, {}) : null];
-		});
-		const harness = slicedRoot(1);
-		harness.root.render(App, undefined);
-		open();
-		harness.flushMicrotasks();
-		while (requests.length === 0) harness.flushTask();
-		relabel('b');
-		harness.flushTasks();
-		requests[0].resolve('ready');
-		await drainMicrotasks();
-		harness.flushTasks();
-		expect(values(harness.container)).toMatchObject({ label: 'b', data: 'ready' });
-		expect(requests).toHaveLength(1);
-	});
-
 	it('restarts a paused render with a newer transition, committing both together', () => {
 		const app = rowsScene();
 		const harness = slicedRoot(1);
@@ -497,51 +459,6 @@ describe('time-sliced universal transitions', () => {
 		expect(ids(harness.container)).toHaveLength(7);
 		expect(app.commits).toEqual(['1 a', '3 b']);
 	});
-
-	it.each([
-		['useState', () => useState('open', 'menu')],
-		['useLinkedState', () => useLinkedState('open', (source: string) => source, undefined, 'menu')],
-	] as const)(
-		'keeps a %s update equal to one that another transition, which then throws, has pending',
-		async (_name, useMenu) => {
-			const data = deferred<string>();
-			let navigate!: () => void;
-			let select!: () => void;
-			const Page = defineUniversalComponent('object', (): UniversalRenderable => {
-				use(data.promise);
-				throw new Error('page failed');
-			});
-			const App = defineUniversalComponent('object', () => {
-				const [menu, setMenu] = useMenu();
-				const [page, setPage] = useState(false, 'page');
-				const [item, setItem] = useState(1, 'item');
-				navigate = () => {
-					setMenu('closed');
-					setPage(true);
-				};
-				select = () => {
-					setMenu('closed');
-					setItem(2);
-				};
-				return [
-					node('menu', menu),
-					node('item', item),
-					page ? universalComponent('object', Page, {}) : null,
-				];
-			});
-			const harness = slicedRoot(1, { onUncaughtError() {} });
-			harness.root.render(App, undefined);
-			startTransition(navigate);
-			harness.flushTasks();
-			data.resolve('ready');
-			await drainMicrotasks();
-			startTransition(select);
-			// The first one's retry throws before the second is ready to render.
-			flushUniversalSync(() => {});
-			harness.flushTasks();
-			expect(values(harness.container)).toEqual({ menu: 'closed', item: 2 });
-		},
-	);
 
 	it('finishes a paused render on a synchronous drain, without yielding', () => {
 		const app = rowsScene();
@@ -1315,6 +1232,27 @@ describe('time-sliced universal transitions', () => {
 			expect(counts.created).toBe(1);
 		});
 
+		it('keeps its data when a root.render() ends one of its transitions', async () => {
+			const { scene, data, counts } = creatingScene();
+			const harness = slicedRoot(1);
+			harness.root.render(scene.App, {});
+			scene.load('create', 6);
+			harness.flushTasks();
+			startTransition(() => void harness.root.render(scene.App, {}));
+			harness.flushTasks();
+			data.resolve('ready');
+			await drainMicrotasks();
+			harness.flushMicrotasks();
+			harness.flushTask();
+			const { created } = counts;
+			// It ends the other one's transition, and restarts the first.
+			harness.root.render(scene.App, {});
+			expect(rows(harness.container)).toEqual(['cached']);
+			harness.flushTasks();
+			expect(rows(harness.container)).toEqual(times(6, 'ready'));
+			expect(counts.created).toBe(created);
+		});
+
 		it('counts its 5 seconds from when it starts, not from the render that suspended', async () => {
 			const data = deferred<string>();
 			const scene = readersScene();
@@ -1409,13 +1347,7 @@ describe('time-sliced universal transitions', () => {
 			// React does too, except in the last case: there it finishes the restarted
 			// render first.
 			it.each(restarts)('commits with the one that %s', async (_when, steps) => {
-				let requests = 0;
-				const request = cache(() => ++requests);
-				const scene = readersScene({
-					onRow(id) {
-						if (id === 'r0') request();
-					},
-				});
+				const scene = readersScene();
 				const harness = createRoot(1);
 				await settledTransition(harness, scene, 3);
 				await play(harness, scene, steps);
@@ -1428,8 +1360,6 @@ describe('time-sliced universal transitions', () => {
 				}
 				expect(commits).toEqual(['a cached', 'newer ready,ready,ready']);
 				expect(values(harness.container)).toMatchObject({ pending: false, label: 'urgent' });
-				// Once for the content on screen, then once for the transition.
-				expect(requests).toBe(2);
 			});
 
 			// A transition's first render that took both ends both too.
@@ -1456,18 +1386,14 @@ describe('time-sliced universal transitions', () => {
 			});
 
 			// Both set the label to 'both'.
-			const whole = { label: 'both', title: 'newer' };
 			it.each([
-				['commits while the newer one waits', 'wait', whole],
-				['throws while the newer one waits', 'wait', { label: 'a', title: 'a' }],
-				['throws in the event that starts the newer one', 'drain', whole],
-				["throws while the newer one's action runs", 'act', whole],
-			])('applies all of the newer one or none when it %s', async (outcome, when, shown) => {
+				['commits', { label: 'both', title: 'newer' }],
+				['throws', { label: 'a', title: 'a' }],
+			])('applies all of the newer one or none when it %s', async (outcome, shown) => {
 				const data = deferred<string>();
-				const action = deferred<void>();
 				const scene = readersScene({
 					onRow(id) {
-						if (id === 'r4' && outcome.startsWith('throws')) throw new Error('r4 failed');
+						if (id === 'r4' && outcome === 'throws') throw new Error('r4 failed');
 					},
 				});
 				const harness = createRoot(1, { onUncaughtError() {} });
@@ -1481,26 +1407,162 @@ describe('time-sliced universal transitions', () => {
 				await drainMicrotasks();
 				await harness.settle();
 				await harness.flushTask();
-				const update = () => {
+				startTransition(() => {
 					scene.relabel('both');
 					scene.retitle('newer');
-				};
-				if (when === 'act') {
-					startTransition(async () => {
-						update();
-						await action.promise;
-					});
-				} else startTransition(update);
-				if (when === 'drain') {
-					if (createRoot === slicedRoot) flushUniversalSync(() => {});
-					else await harness.root.flushTransport();
-				}
-				await harness.flushTasks();
-				action.resolve();
-				await drainMicrotasks();
+				});
 				await harness.flushTasks();
 				expect(values(harness.container)).toMatchObject({ pending: false, ...shown });
 			});
+		});
+
+		// A pause only lets updates arrive in the middle. The retry ends as if they
+		// had arrived just before it started, when it still renders in one piece.
+		type Updates = Record<'open' | 'edit' | 'urgent' | 'refresh' | 'render', () => void>;
+		it.each<[string, (app: Updates) => void]>([
+			['an urgent update', (app) => app.urgent()],
+			['a newer transition', (app) => startTransition(app.edit)],
+			['the same update in a newer transition', (app) => startTransition(app.open)],
+			['a refresh of what it cached', (app) => startTransition(app.refresh)],
+			[
+				'an urgent update after a newer transition',
+				(app) => {
+					startTransition(app.edit);
+					app.urgent();
+				},
+			],
+			['a root.render()', (app) => app.render()],
+		])('ends as if %s that interrupts it had arrived before it', async (_name, update) => {
+			const run = async (slices: number) => {
+				const data = deferred<string>();
+				let version = 'v1';
+				const read = cache(() => version);
+				const sets: { [name: string]: (value: any) => void } = {};
+				let setOpened!: (version: number) => void;
+				// Two components, so that a commit with half an update shows.
+				const Part = defineUniversalComponent('object', (props: { id: string }) => {
+					const [text, setText] = useState('', 'text');
+					const [count, setCount] = useState(0, 'count');
+					sets[`${props.id} text`] = setText;
+					sets[`${props.id} count`] = setCount;
+					return node(props.id, `${text}${count}`);
+				});
+				const App = defineUniversalComponent('object', (props: { title: string }) => {
+					const [opened, set] = useState(0, 'opened');
+					setOpened = set;
+					return [
+						node('title', props.title),
+						universalComponent('object', Part, { id: 'first' }, 'first'),
+						opened ? node('version', read()) : null,
+						opened
+							? universalComponent('object', Reader, { id: 'data', source: data.promise })
+							: null,
+						...fillers(8),
+						universalComponent('object', Part, { id: 'last' }, 'last'),
+					];
+				});
+				const harness = slicedRoot(1);
+				harness.root.render(App, { title: 'a' });
+				const both = (name: string, value: any) => {
+					sets[`first ${name}`](value);
+					sets[`last ${name}`](value);
+				};
+				const app: Updates = {
+					open: () => {
+						setOpened(1);
+						both('text', 'open');
+					},
+					edit: () => both('count', (count: number) => count * 2 + 1),
+					urgent: () => both('count', (count: number) => count + 3),
+					refresh: () => {
+						version = 'v2';
+						setOpened(2);
+					},
+					render: () => void harness.root.render(App, { title: 'b' }),
+				};
+				startTransition(app.open);
+				harness.flushTasks();
+				data.resolve('ready');
+				await drainMicrotasks();
+				harness.flushMicrotasks();
+				for (let slice = 0; slice < slices; slice++) harness.flushTask();
+				expect(values(harness.container)).not.toHaveProperty('data');
+				const commits: unknown[] = [];
+				const record = () => {
+					const { filler0: _filler, ...shown } = values(harness.container);
+					if (JSON.stringify(shown) !== JSON.stringify(commits.at(-1))) commits.push(shown);
+				};
+				update(app);
+				harness.flushMicrotasks();
+				record();
+				for (let task = 0; task < 60 && harness.tasks.length > 0; task++) {
+					harness.flushTask();
+					record();
+				}
+				harness.root.unmount();
+				clock!.uninstall();
+				clock = null;
+				return commits;
+			};
+			const expected = await run(0);
+			expect(expected.at(-1)).toMatchObject({ data: 'ready' });
+			for (const slices of [1, 2, 3, 4]) expect(await run(slices)).toEqual(expected);
+		});
+
+		it.each([
+			['a retry', false],
+			['a first render', true],
+		])('starts over when its unfinished Action updates again: %s', async (_name, first) => {
+			const data = deferred<string>();
+			const saved = deferred<void>();
+			const finished = deferred<void>();
+			const sets: ((value: string) => void)[] = [];
+			const Part = defineUniversalComponent('object', (props: { id: string; index: number }) => {
+				const [value, set] = useState('a', 'value');
+				sets[props.index] = set;
+				return node(props.id, value);
+			});
+			let tick!: (count: number) => void;
+			const App = defineUniversalComponent('object', (props: { open: boolean }) => {
+				tick = useState(0, 'tick')[1];
+				return [
+					universalComponent('object', Part, { id: 'first', index: 0 }, 'first'),
+					props.open
+						? universalComponent('object', Reader, { id: 'data', source: data.promise })
+						: null,
+					...fillers(6),
+					universalComponent('object', Part, { id: 'last', index: 1 }, 'last'),
+				];
+			});
+			const harness = slicedRoot(3);
+			harness.root.render(App, { open: false });
+			const update = (value: string) => sets.forEach((set) => set(value));
+			startTransition(async () => {
+				update('b');
+				harness.root.render(App, { open: true });
+				await saved.promise;
+				update('c');
+				await finished.promise;
+			});
+			harness.flushTasks();
+			data.resolve('ready');
+			await drainMicrotasks();
+			harness.flushMicrotasks();
+			if (first) {
+				// An event's update renders urgently even while an Action runs. The
+				// transition then starts over as a first render.
+				harness.root.eventScope('discrete', () => tick(1));
+				harness.flushMicrotasks();
+			}
+			// Renders the first part, and not the last.
+			harness.flushTask();
+			saved.resolve();
+			await drainMicrotasks();
+			harness.flushTasks();
+			finished.resolve();
+			await drainMicrotasks();
+			harness.flushTasks();
+			expect(values(harness.container)).toMatchObject({ first: 'c', data: 'ready', last: 'c' });
 		});
 
 		it('reveals a fallback whole after it suspends a second time', async () => {
@@ -1536,156 +1598,31 @@ describe('time-sliced universal transitions', () => {
 			expect(rows(harness.container)).toEqual(times(6, 'ready'));
 		});
 
-		it('keeps the promises and cached results its slices created when urgent work restarts it', async () => {
-			const loads = new Map<string, Deferred<string>[]>();
-			const reads: string[] = [];
-			const read = cache((id: string) => {
-				reads.push(id);
-				return 'row';
-			});
-			const create = (id: string) => {
-				const load = deferred<string>();
-				loads.set(id, [...(loads.get(id) ?? []), load]);
-				return load.promise;
-			};
-			let grow!: () => void;
-			let relabel!: (label: string) => void;
-			const Loader = defineUniversalComponent('object', (props: { id: string }) => {
-				const source = useMemo(() => create(props.id), [props.id], 'source');
-				return [
-					...Array.from({ length: 4 }, (_, index) =>
-						universalComponent('object', Value, {
-							id: `${props.id}.${index}`,
-							value: read(props.id),
-						}),
-					),
-					universalComponent('object', Reader, { id: props.id, source }),
-				];
-			});
-			const App = defineUniversalComponent('object', () => {
-				const [ids, setIds] = useState<string[]>([], 'ids');
-				const [label, setLabel] = useState('a', 'label');
-				grow = () => startTransition(() => setIds(['first', 'second', 'third']));
-				relabel = setLabel;
-				return [
-					node('label', label),
-					...ids.map((id) => universalComponent('object', Loader, { id }, id)),
-				];
-			});
-			const harness = slicedRoot(1);
-			harness.root.render(App, undefined);
-			grow();
-			harness.flushTasks();
-			loads.get('first')![0].resolve('ready');
-			await drainMicrotasks();
-			harness.flushMicrotasks();
-			/** Restarts the retry once it has rendered `id`. */
-			const restartAfter = (id: string, label: string) => {
-				renders.length = 0;
-				while (!renders.includes(id)) harness.flushTask();
-				relabel(label);
-				harness.flushMicrotasks();
-			};
-			// The second loader has created its promise, and nothing has read it yet.
-			restartAfter('second.1', 'b');
-			restartAfter('second.1', 'c');
-			harness.flushTasks();
-			loads.get('second')![0].resolve('ready');
-			await drainMicrotasks();
-			harness.flushMicrotasks();
-			// The next retry has not reached the second loader yet.
-			restartAfter('first.1', 'd');
-			harness.flushTasks();
-			loads.get('third')![0].resolve('ready');
-			await drainMicrotasks();
-			harness.flushTasks();
-			expect(values(harness.container)).toMatchObject({ second: 'ready', third: 'ready' });
-			expect([...loads].map(([id, created]) => [id, created.length])).toEqual([
-				['first', 1],
-				['second', 1],
-				['third', 1],
-			]);
-			expect(reads).toEqual(['first', 'second', 'third']);
-		});
-
 		/** Components to yield between. */
 		const fillers = (count: number) =>
 			Array.from({ length: count }, (_, index) =>
 				universalComponent('object', Value, { id: `filler${index}`, value: 0 }, `filler${index}`),
 			);
 
-		it('keeps a promise that two of its components share when urgent work restarts it', async () => {
-			const requests: Deferred<string>[] = [];
-			let inFlight: Promise<string> | null = null;
-			const load = () => {
-				if (inFlight === null) {
-					requests.push(deferred());
-					inFlight = requests.at(-1)!.promise;
-					void inFlight.then(() => (inFlight = null));
-				}
-				return inFlight;
-			};
-			const Header = defineUniversalComponent('object', () => {
-				useMemo(load, [], 'user');
-				return node('header', 'shown');
-			});
-			const Body = defineUniversalComponent('object', () =>
-				universalComponent('object', Reader, { id: 'body', source: useMemo(load, [], 'user') }),
-			);
-			let open!: () => void;
-			let relabel!: (label: string) => void;
-			const App = defineUniversalComponent('object', () => {
-				const [opened, setOpened] = useState(false, 'opened');
-				const [label, setLabel] = useState('a', 'label');
-				open = () => startTransition(() => setOpened(true));
-				relabel = setLabel;
-				return [
-					node('label', label),
-					...(opened
-						? [
-								universalComponent('object', Header, {}),
-								...fillers(4),
-								universalComponent('object', Body, {}),
-							]
-						: []),
-				];
-			});
-			const harness = slicedRoot(1);
-			harness.root.render(App, undefined);
-			open();
-			harness.flushTasks();
-			requests[0].resolve('ready');
-			await drainMicrotasks();
-			harness.flushTask();
-			relabel('b');
-			harness.flushTasks();
-			expect(values(harness.container)).toMatchObject({ label: 'b', body: 'ready' });
-			expect(requests).toHaveLength(1);
-		});
-
-		it.each([
-			['useMemo()', 'cache()'],
-			['cache()', 'useMemo()'],
-			['cache()', 'cache()'],
-		])(
-			'keeps its %s data when urgent work restarts it to show a fallback for %s data',
-			async (main, side) => {
-				const requests = new Map<string, Deferred<string>[]>();
-				const request = (id: string) => {
-					const load = deferred<string>();
-					requests.set(id, [...(requests.get(id) ?? []), load]);
-					return load.promise;
+		it.each(['useMemo()', 'cache()'])(
+			'keeps its data when urgent work restarts it to show a fallback for %s data',
+			async (by) => {
+				const requests: Record<'main' | 'side', Deferred<string>[]> = { main: [], side: [] };
+				const request = (id: 'main' | 'side') => {
+					requests[id].push(deferred());
+					return requests[id].at(-1)!.promise;
 				};
 				const cached = cache(request);
-				const Loader = defineUniversalComponent('object', (props: { id: string; by: string }) => {
-					const own = useMemo(() => props.by === 'useMemo()' && request(props.id), [], 'own');
-					return universalComponent('object', Reads, { id: props.id, own });
-				});
-				const Reads = defineUniversalComponent(
-					'object',
-					(props: { id: string; own: Promise<string> | false }) =>
-						node(props.id, use(props.own || cached(props.id))),
+				const Main = defineUniversalComponent('object', () =>
+					universalComponent('object', Reader, {
+						id: 'main',
+						source: useMemo(() => request('main'), [], 'source'),
+					}),
 				);
+				const Side = defineUniversalComponent('object', () => {
+					const own = useMemo(() => by === 'useMemo()' && request('side'), [], 'own');
+					return node('side', use(own || cached('side')));
+				});
 				let open!: () => void;
 				let openSide!: () => void;
 				const App = defineUniversalComponent('object', () => {
@@ -1696,84 +1633,30 @@ describe('time-sliced universal transitions', () => {
 					return [
 						sideOpened
 							? universalTry(
-									() => universalComponent('object', Loader, { id: 'side', by: side }),
+									() => universalComponent('object', Side, {}),
 									() => node('fallback', 'loading'),
 								)
 							: null,
-						...(opened
-							? [universalComponent('object', Loader, { id: 'main', by: main }), ...fillers(4)]
-							: []),
+						...(opened ? [universalComponent('object', Main, {}), ...fillers(4)] : []),
 					];
 				});
 				const harness = slicedRoot(1);
 				harness.root.render(App, undefined);
 				open();
 				harness.flushTasks();
-				requests.get('main')![0].resolve('ready');
+				requests.main[0].resolve('ready');
 				await drainMicrotasks();
 				harness.flushTask();
 				harness.flushTask();
 				openSide();
 				harness.flushMicrotasks();
-				const sideRequests = requests.get('side')!.length;
+				const sideRequests = requests.side.length;
 				harness.flushTasks();
 				expect(values(harness.container)).toMatchObject({ fallback: 'loading', main: 'ready' });
-				expect(requests.get('main')).toHaveLength(1);
-				expect(requests.get('side')).toHaveLength(sideRequests);
+				expect(requests.main).toHaveLength(1);
+				expect(requests.side).toHaveLength(sideRequests);
 			},
 		);
-
-		it('keeps the latest of many promises when urgent work changed their dependencies', async () => {
-			const gate = deferred<string>();
-			const created: number[] = [];
-			const create = (version: number) => {
-				created.push(version);
-				return fulfilled('ready');
-			};
-			let open!: () => void;
-			let setVersion!: (version: number) => void;
-			let relabel!: (label: string) => void;
-			const Row = defineUniversalComponent('object', (props: { id: string; version: number }) => {
-				const { version } = props;
-				const first = useMemo(() => create(version), [version], 'first');
-				const second = useMemo(() => create(version), [version], 'second');
-				return node(props.id, use(first) && use(second));
-			});
-			const App = defineUniversalComponent('object', () => {
-				const [opened, setOpened] = useState(false, 'opened');
-				const [version, updateVersion] = useState(1, 'version');
-				const [label, setLabel] = useState('a', 'label');
-				open = () => startTransition(() => setOpened(true));
-				setVersion = updateVersion;
-				relabel = setLabel;
-				return [
-					node('label', label),
-					...(opened
-						? [
-								...Array.from({ length: 40 }, (_, index) =>
-									universalComponent('object', Row, { id: `r${index}`, version }, index),
-								),
-								universalComponent('object', Reader, { id: 'gate', source: gate.promise }),
-							]
-						: []),
-				];
-			});
-			const harness = slicedRoot(1);
-			harness.root.render(App, undefined);
-			open();
-			harness.flushTasks();
-			expect(created).toHaveLength(80);
-			gate.resolve('ready');
-			await drainMicrotasks();
-			harness.flushTask();
-			setVersion(2);
-			harness.flushMicrotasks();
-			while (created.length < 120) harness.flushTask();
-			relabel('b');
-			harness.flushTasks();
-			expect(rows(harness.container)).toEqual(times(40, 'ready'));
-			expect(created.filter((version) => version === 2)).toHaveLength(80);
-		});
 
 		it('keeps the data its earlier slices read when a later one suspends', async () => {
 			const { unsliced, sliced } = await retryComparison(async (harness) => {
@@ -1831,6 +1714,20 @@ describe('time-sliced universal transitions', () => {
 			expect(values(observer.container)).toEqual({ pending: false });
 		});
 
+		it('gives up its promises when an uncaught urgent error ends its transition', async () => {
+			const Broken = defineUniversalComponent('object', (): UniversalRenderable => {
+				throw new Error('render failed');
+			});
+			const scene = readersScene();
+			const harness = slicedRoot(1);
+			await settledTransition(harness, scene, 6);
+			harness.flushTask();
+			expect(() => harness.root.render(Broken, undefined)).toThrow('render failed');
+			expect(harness.root).toMatchObject({ paused: null, restarted: null });
+			harness.flushTasks();
+			expect(values(harness.container)).toMatchObject({ pending: false });
+		});
+
 		it.each([
 			['flushUniversalSync()', flushUniversalSync],
 			['act()', flushUniversalAct],
@@ -1871,6 +1768,7 @@ describe('time-sliced universal transitions', () => {
 			expect(attempt.status).toBe('suspended');
 			expect(values(observer.container)).toEqual({ pending: true });
 			attempt.abort();
+			expect(harness.root).toMatchObject({ paused: null, restarted: null });
 			harness.flushTasks();
 			observer.flushTasks();
 			expect(rows(harness.container)).toEqual(['cached']);
@@ -1904,6 +1802,34 @@ describe('time-sliced universal transitions', () => {
 			await drainMicrotasks();
 			harness.flushMicrotasks();
 			expect(Object.values(values(harness.container))).toEqual(times(6, 'ready'));
+		});
+
+		it('renders whole on a host that runs no tasks', async () => {
+			vi.stubGlobal('setTimeout', undefined);
+			try {
+				const scene = readersScene({
+					onRow() {
+						const end = performance.now() + 2;
+						while (performance.now() < end);
+					},
+				});
+				const container = createObjectContainer();
+				const microtasks: Array<() => void> = [];
+				const root = createUniversalRoot(container, createObjectDriver(), {
+					scheduleMicrotask: (callback) => void microtasks.push(callback),
+				});
+				roots.push(root);
+				const data = deferred<string>();
+				root.render(scene.App, undefined);
+				scene.load(data.promise, 6);
+				while (microtasks.length > 0) microtasks.shift()!();
+				data.resolve('ready');
+				await drainMicrotasks();
+				microtasks.shift()!();
+				expect(rows(container)).toEqual(times(6, 'ready'));
+			} finally {
+				vi.unstubAllGlobals();
+			}
 		});
 
 		// Other roots share a pending root's cached results until it ends, or gives

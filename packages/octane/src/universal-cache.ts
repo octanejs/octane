@@ -62,9 +62,6 @@ export function holdUniversalCache(scope: object, replay: object, suspendedRoot:
 	if (!caches) return;
 	const storage = suspendedRoot ? captureUniversalCache(scope) : caches.get(scope);
 	if (!storage) return;
-	// A replay that joins two renders also reads what the first one held.
-	const held = caches.get(replay);
-	if (held && held !== storage) caches.set(storage, held);
 	caches.set(replay, storage);
 	// A retry that suspends again hands its publication to the next replay.
 	if (suspendedRoot) {
@@ -116,8 +113,6 @@ export function readUniversalCache(fn: Fn, args: unknown[]): unknown {
 	if (!entry || entry.expired) {
 		const preload = batch ? undefined : browser?.preload();
 		entry = preload && find(preload, fn, args);
-		const held = caches!.get(storage);
-		if (!entry && held) entry = find(held, fn, args);
 		if (!entry && (batch || browser)) entry = findPending(fn, args);
 		if (!entry) entry = compute(fn, args, callCachedFunction);
 		node.entry = entry;

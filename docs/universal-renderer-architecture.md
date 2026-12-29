@@ -1086,16 +1086,23 @@ version is taken when the last slice commits, so a preempted render consumes
 none and the host acknowledges versions in order. A render that discards its
 output, through a throw or a render-phase update, first runs what it deferred,
 so slicing changes neither what renders nor which error a boundary catches.
-A suspended transition's retry in that task yields the same way, and its 5 s
-count from the retry. It differs in one way: a newer transition does not discard
-a paused retry, but waits for it. Once urgent work or a direct `render()` has
-discarded the retry, one render takes every scheduled transition, within the
-retry's 5 s. An uncaught error in the retry, or in that render, ends every
-scheduled transition, including one that was still waiting.
+An update that a running Action adds to a transition whose render is paused also
+starts that render over: the owners it has passed would miss the update.
 
-A paused render that starts over reuses the `useMemo` promises and `cache()`
-results its components had created. A compact list's rows and compiler leaf rows
-still render whole ([#3459](https://github.com/octanejs/octane/issues/3459)).
+A suspended transition's retry in that task yields the same way, and its 5 s
+count from the retry. Pausing it only lets work arrive in between, and that work
+does what it does when it reaches the root just before the retry. A newer
+transition waits for the retry. Urgent work or a direct `render()` cancels it,
+and one render then takes every scheduled transition, within the retry's 5 s. An
+uncaught error in the retry, or in that render, ends every scheduled transition.
+A store that changes in a newer transition or a running Action does not cancel
+the retry, so owners it has already rendered show the old value in its commit.
+
+The render that starts over has the `useMemo` promises the retry started with, so
+it does not wait for the same data again. Promises that the retry's own slices
+created are requested again; their `cache()` results stay with the transition. A
+compact list's rows and compiler leaf rows still render whole
+([#3459](https://github.com/octanejs/octane/issues/3459)).
 
 A root inside a DOM boundary, such as Three's `Canvas`, renders transition work
 as a DOM transition of its owner, in the DOM's transition task: the boundary

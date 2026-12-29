@@ -3553,17 +3553,19 @@ export interface UniversalPausedRender {
 	readonly work: (() => void)[];
 	// When this render, or the discarded render it restarts, started.
 	readonly started: number;
+	// If this is a retry, or restarts one: the promises that retry started with.
+	readonly retryEntries: readonly SuspendedMemoEntry[];
 	displacedReplay: SuspendedMemoReplay | null;
 }
 
 // A paused render that urgent work, a newer transition or a direct render
 // discarded. The restart that carries any of its transitions keeps its start,
-// so preemption cannot postpone the 5 s expiration forever, and its promises, so
-// it does not request the same data again.
+// so preemption cannot postpone the 5 s expiration forever, and a retry's
+// promises, so it does not wait for the same data again.
 interface UniversalRestartedRender {
 	readonly started: number;
-	readonly replayEntries: readonly SuspendedMemoEntry[];
-	readonly transitionBatches: ReadonlySet<UniversalTransitionBatch>;
+	readonly retryEntries: readonly SuspendedMemoEntry[];
+	readonly transitionBatches: Set<UniversalTransitionBatch>;
 }
 
 // The render context a continuation was queued in, restored when it runs.
@@ -7199,21 +7201,6 @@ function collectSuspendedMemos(attempt: RenderAttempt): readonly SuspendedMemoEn
 	return entries;
 }
 
-// The promises a paused render's restart reuses: those its slices hold, and those
-// it started with for hooks they had not reached.
-function pausedMemos(attempt: RenderAttempt): readonly SuspendedMemoEntry[] {
-	const reached = collectSuspendedMemos(attempt);
-	const index = createSuspendedMemoIndex();
-	for (const entry of reached)
-		writeSuspendedMemo(suspendedMemoOwner(index, entry.ownerPath), entry);
-	return reached.concat(
-		attempt.replayEntries.filter(
-			({ ownerPath, slot }) =>
-				readSuspendedMemo(suspendedMemoOwner(index, ownerPath), slot) === null,
-		),
-	);
-}
-
 function currentAttempt(): RenderAttempt {
 	if (cachedCallScope && cachedCallScope === CURRENT_ATTEMPT?.replayEntries) {
 		throw new Error('Universal hooks cannot be used inside a cached function.');
@@ -7490,6 +7477,8 @@ function stageUniversalTransitionUpdate(
 	kind: 'state' | 'reducer',
 	value: unknown,
 ): void {
+	// Components this batch's paused render has passed would miss the update.
+	owner.root.abortPausedRender(batch);
 	enqueueUniversalHookUpdate(owner, slot, kind, value, batch);
 	batch.roots.add(owner.root);
 	let bySlot = batch.updates.get(owner);
@@ -7780,10 +7769,9 @@ export function useState<T>(
 						: projectedStateValue(record, resolved, initialValue);
 				const next = typeof value === 'function' ? (value as (previous: T) => T)(previous) : value;
 				const queue = record.updates.get(resolved);
-				// An equal value still counts while a transition's update is pending: that
-				// one may be dropped.
-				const needsRebase = queue?.batches?.some((batch) => batch !== null) === true;
-				if (Object.is(next, previous) && !needsRebase) return;
+				const needsUrgentRebase =
+					transition === null && queue?.batches?.some((batch) => batch !== null) === true;
+				if (Object.is(next, previous) && !needsUrgentRebase) return;
 				if (transition !== null) {
 					stageUniversalTransitionUpdate(transition, record, resolved, 'state', value);
 					return;
@@ -7877,8 +7865,9 @@ function universalLinkedStateHook<Source, Value>(
 				const next =
 					typeof update === 'function' ? (update as (previous: Value) => Value)(previous) : update;
 				const queue = record.updates.get(resolved);
-				const needsRebase = queue?.batches?.some((batch) => batch !== null) === true;
-				if (committed.valueEqual(previous, next) && !needsRebase) return;
+				const needsUrgentRebase =
+					transition === null && queue?.batches?.some((batch) => batch !== null) === true;
+				if (committed.valueEqual(previous, next) && !needsUrgentRebase) return;
 
 				const generation = committed.generation;
 				const apply = (previousValue: Value): Value => {
@@ -11228,6 +11217,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		if (request !== null && request.batches.delete(batch) && request.batches.size === 0) {
 			this.request = null;
 		}
+		// Nor is there one to restart a discarded render, so its promises can go.
+		const restarted = this.restarted?.transitionBatches;
+		if (restarted?.delete(batch) && restarted.size === 0) this.restarted = null;
 		this.scheduledTransitionBatches.delete(batch);
 		this.unattemptedTransitionBatches.delete(batch);
 		for (const owner of batch.updates.keys()) {
@@ -11395,6 +11387,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 						replay.transitionRender,
 						false,
 						slice,
+						true,
 					);
 		if (attempt.status === 'paused') {
 			this.queuedReplay = replay;
@@ -12056,6 +12049,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					!scheduledUrgent && (bridgeReplay.transitionRender || scheduledTransitions.size !== 0),
 					true,
 					slice,
+					true,
 				);
 			} catch (error) {
 				pendingCaches.delete(bridgeReplay.entries);
@@ -12159,6 +12153,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		// its attempt must rebuild that content even where inputs look unchanged.
 		allowRetain = true,
 		slice = false,
+		// Whether this renders a suspended transition's replay.
+		retry = false,
 	):
 		| UniversalTransactionImpl<Container, PublicInstance>
 		| UniversalSuspendedAttemptImpl
@@ -12192,11 +12188,11 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		const restarted = transitionRender ? this.restartedBy(transitionBatches) : null;
 		// This render takes every scheduled transition: a later one starts afresh.
 		if (transitionRender) this.restarted = null;
-		if (restarted !== null) {
-			// The urgent render that interrupted it may have left a replay of its own.
-			const joined = [...new Set([...restarted.replayEntries, ...replayEntries])];
+		const retryEntries = retry ? replayEntries : (restarted?.retryEntries ?? []);
+		if (!retry && retryEntries.length !== 0) {
+			// The urgent render that interrupted the retry may have left a replay.
+			const joined = [...replayEntries, ...retryEntries];
 			holdUniversalCache(replayEntries, joined, false);
-			holdUniversalCache(restarted.replayEntries, joined, false);
 			replayEntries = joined;
 		}
 		const attempt: RenderAttempt = {
@@ -12266,6 +12262,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				nodes,
 				work: takeUniversalSliceWork(sliced, 0),
 				started,
+				retryEntries,
 				displacedReplay: null,
 			});
 		}
@@ -12451,17 +12448,17 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	}
 
 	// The paused render published nothing, so starting over only gives up its
-	// drafts and requeues its transitions, as an aborted transaction does.
-	private abortPausedRender(): void {
+	// drafts and requeues its transitions, as an aborted transaction does. With a
+	// `batch`, only a render that carries it starts over.
+	abortPausedRender(batch?: UniversalTransitionBatch): void {
 		const paused = this.paused;
 		if (paused === null) return;
+		if (batch !== undefined && !paused.attempt.transitionBatches.has(batch)) return;
 		this.paused = null;
-		const replayEntries = pausedMemos(paused.attempt);
-		holdUniversalCache(paused.attempt.replayEntries, replayEntries, false);
 		this.restarted = {
 			started: paused.started,
-			replayEntries,
-			transitionBatches: paused.attempt.transitionBatches,
+			retryEntries: paused.retryEntries,
+			transitionBatches: new Set(paused.attempt.transitionBatches),
 		};
 		this.discardDraftOwners(paused.attempt.owners);
 		// A retry's replay, if still queued, keeps its cache and transitions.
@@ -15399,7 +15396,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				this.unmounting = false;
 				this.lastComponent = null;
 				this.retryRenderInput = null;
-				this.restarted = null;
 				let pendingPassiveError: unknown = NO_PENDING_PASSIVE_ERROR;
 				try {
 					this.flushPassiveTasks();
