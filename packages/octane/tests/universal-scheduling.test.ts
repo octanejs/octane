@@ -2010,21 +2010,28 @@ describe('universal root error callbacks', () => {
 	describe.each(['synchronous', 'asynchronous'] as const)(
 		'a request that fails behind a fallback, on a root with a %s host',
 		(host) => {
+			type SceneProps = { left?: string; unguarded?: boolean };
+
 			// Two panels that show `loading` while they load, and nothing that catches
 			// an error unless `catches`.
 			async function panels(
 				rootOptions: UniversalRootOptions<ObjectHostContainer> = {},
 				catches = false,
 			) {
-				const requests: Record<string, Promise<string>> = { first: fulfilled('first') };
+				const requests: Record<string, Promise<string>> = {
+					first: fulfilled('first'),
+					never: new Promise(() => {}),
+				};
 				const setName: Record<string, (name: string) => void> = {};
 				let increment!: () => void;
 				let setTitle!: (title: string) => void;
 				const Content = defineUniversalComponent('object', (props: { id: string; name: string }) =>
 					node(props.id, use(requests[props.name])),
 				);
-				const Panel = defineUniversalComponent('object', ({ id }: { id: string }) => {
-					const [name, update] = useState('first', 'name');
+				type PanelProps = { id: string; request?: string };
+				const Panel = defineUniversalComponent('object', ({ id, request }: PanelProps) => {
+					const [state, update] = useState('first', 'name');
+					const name = request ?? state;
 					setName[id] = update;
 					const panel = () =>
 						universalTry(
@@ -2038,14 +2045,16 @@ describe('universal root error callbacks', () => {
 					increment = () => setCount((value) => value + 1);
 					return node('count', count);
 				});
-				const Scene = defineUniversalComponent('object', () => {
+				const Scene = defineUniversalComponent('object', (props: SceneProps) => {
 					const [title, update] = useState('one', 'title');
 					setTitle = update;
 					return [
 						node('title', title),
-						universalComponent('object', Panel, { id: 'left' }),
+						universalComponent('object', Panel, { id: 'left', request: props.left }),
 						universalComponent('object', Panel, { id: 'right' }),
 						universalComponent('object', Counter, {}),
+						props.unguarded &&
+							universalComponent('object', Content, { id: 'unguarded', name: 'never' }),
 					];
 				});
 				const options = {
@@ -2061,9 +2070,10 @@ describe('universal root error callbacks', () => {
 								root: createUniversalRoot(objects, createObjectDriver(), options),
 							}
 						: controlledTransportObjectRoot(options);
-				await root.renderAsync(Scene, undefined);
+				await root.renderAsync(Scene, {});
 				return {
 					root,
+					Scene,
 					increment: () => increment(),
 					setTitle: (title: string) => setTitle(title),
 					// Gives a panel a request. The test then lets it load, or fail.
@@ -2114,8 +2124,7 @@ describe('universal root error callbacks', () => {
 				await root.unmountAsync();
 			});
 
-			it('throws the error once by default', async () => {
-				const error = new Error('request failed');
+			it('throws each error once by default', async () => {
 				const thrown: unknown[] = [];
 				const { root, setTitle, load, shown } = await panels({
 					scheduleMicrotask: (callback) =>
@@ -2127,18 +2136,114 @@ describe('universal root error callbacks', () => {
 							}
 						}),
 				});
-				const finish = await load('left', 'second');
-				await finish(() => {
-					throw error;
-				});
+				const finishLeft = await load('left', 'second');
+				const finishRight = await load('right', 'third');
+				const errors = [new Error('left failed'), new Error('right failed')];
+				await Promise.all([
+					finishLeft(() => {
+						throw errors[0];
+					}),
+					finishRight(() => {
+						throw errors[1];
+					}),
+				]);
 				await root.flushTransport().catch((caught) => void thrown.push(caught));
-				expect(thrown).toEqual([error]);
+				expect(new Set(thrown)).toEqual(new Set(errors));
 
 				setTitle('two');
 				await settle();
-				expect(shown()).toEqual({ title: 'two', left: 'loading', right: 'first', count: 0 });
+				expect(shown()).toEqual({ title: 'two', left: 'loading', right: 'loading', count: 0 });
 				await root.flushTransport();
-				expect(thrown).toHaveLength(1);
+				expect(thrown).toHaveLength(2);
+				await root.unmountAsync();
+			});
+
+			it.each(['show an error page', 'unmount the root'] as const)(
+				'lets the handler %s',
+				async (action) => {
+					const ErrorPage = defineUniversalComponent('object', () => node('page', 'failed'));
+					let handled: Promise<unknown> | undefined;
+					const { root, load, shown } = await panels({
+						onUncaughtError: () => {
+							handled =
+								action === 'unmount the root'
+									? root.unmountAsync()
+									: root.renderAsync(ErrorPage, undefined);
+						},
+					});
+					const finish = await load('left', 'second');
+					await finish(() => {
+						throw new Error('request failed');
+					});
+					expect(handled).toBeDefined();
+					await handled;
+					expect(shown()).toEqual(action === 'unmount the root' ? {} : { page: 'failed' });
+					await root.unmountAsync();
+				},
+			);
+
+			it('throws from the render call that brings the failed request', async () => {
+				const errors: unknown[] = [];
+				const { root, Scene, load, shown } = await panels({
+					onUncaughtError: (thrown) => void errors.push(thrown),
+				});
+				const finish = await load('right', 'second');
+				await finish(() => {
+					throw new Error('request failed');
+				});
+				await load('left', 'third');
+				const loading = { title: 'one', left: 'loading', right: 'loading', count: 0 };
+				expect(shown()).toEqual(loading);
+				expect(errors).toHaveLength(1);
+				await expect(root.renderAsync(Scene, { left: 'second' })).rejects.toThrow('request failed');
+				expect(shown()).toEqual(loading);
+				await root.unmountAsync();
+			});
+
+			it('reports a second failure once its transition commits', async () => {
+				const errors: string[] = [];
+				const { root, increment, load, shown } = await panels({
+					onUncaughtError: (thrown) => void errors.push((thrown as Error).message),
+				});
+				const fail = (message: string) => () => {
+					throw new Error(message);
+				};
+				await (
+					await load('left', 'second')
+				)(fail('second failed'));
+				let right!: ReturnType<typeof load>;
+				const finishLeft = await load('left', 'third', (set) =>
+					startTransition(() => {
+						set();
+						right = load('right', 'fourth');
+					}),
+				);
+				const finishRight = await right;
+				await finishLeft(fail('third failed'));
+				increment();
+				await settle();
+				increment();
+				await settle();
+				expect(errors).toEqual(['second failed']);
+				await finishRight(() => 'fourth');
+				expect(shown()).toEqual({ title: 'one', left: 'loading', right: 'fourth', count: 2 });
+				expect(errors).toEqual(['second failed', 'third failed']);
+				await root.unmountAsync();
+			});
+
+			it('reports the error while content without a fallback loads', async () => {
+				const errors: unknown[] = [];
+				const { root, Scene, setTitle, load } = await panels({
+					onUncaughtError: (thrown) => void errors.push(thrown),
+				});
+				const finish = await load('left', 'second');
+				void root.renderAsync(Scene, { unguarded: true }).catch(() => {});
+				await finish(() => {
+					throw new Error('request failed');
+				});
+				setTitle('two');
+				await settle();
+				expect(errors).toHaveLength(1);
 				await root.unmountAsync();
 			});
 
