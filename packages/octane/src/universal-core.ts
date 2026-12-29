@@ -1396,6 +1396,7 @@ export interface UniversalTransaction {
 
 interface UniversalRootPendingTransaction extends UniversalTransaction {
 	readonly transitionBatches: ReadonlySet<UniversalTransitionBatch>;
+	readonly hostAccepted: boolean;
 	isAwaitingTransportAcknowledgement(): boolean;
 }
 
@@ -11923,8 +11924,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		if (this.unmounted || this.unmounting) {
 			throw new Error('Cannot render an unmounted universal root.');
 		}
-		// Throws: only the host can end a batch it is applying.
-		if (this.pending?.isAwaitingTransportAcknowledgement()) this.pending.abort();
+		// Throws: a batch the host is applying or has accepted can no longer be aborted.
+		if (this.pending?.hostAccepted || this.pending?.isAwaitingTransportAcknowledgement()) {
+			this.pending.abort();
+		}
 		// The task a paused render scheduled resumes it. Urgent work (every owner
 		// and full-root update), a newer transition and any direct render start
 		// over; whatever else could change its input prepares, and so aborts it.
@@ -16252,7 +16255,7 @@ class UniversalBoundHostTransaction<
 	PublicInstance,
 > implements UniversalRootPendingTransaction {
 	private state: 'prepared' | 'committed' | 'aborted' = 'prepared';
-	private hostAccepted = false;
+	hostAccepted = false;
 	readonly transitionBatches = EMPTY_UNIVERSAL_TRANSITION_BATCHES;
 
 	constructor(
@@ -16381,7 +16384,7 @@ class UniversalTransactionImpl<Container, PublicInstance> implements UniversalTr
 	displacedReplay: SuspendedMemoReplay | null = null;
 	// The replay this attempt renders, queued again if the host rejects its batch.
 	replay: SuspendedMemoReplay | null = null;
-	private hostAccepted = false;
+	hostAccepted = false;
 	private commitStarted = false;
 	private completion: Promise<void> | null = null;
 	private acceptedCommitError: unknown = NO_PENDING_PASSIVE_ERROR;
@@ -16677,8 +16680,10 @@ function runUniversalSyncBoundary<T>(
 						FRAME_SNAPSHOT_DRIVER.flush();
 				}
 			});
+			// A root that waits for its unmount to be answered renders nothing until then.
+			// If the host refuses the unmount, resumeAfterRejectedUnmount() queues its work.
 			if (
-				SCHEDULED_UNIVERSAL_ROOTS.size === 0 &&
+				[...SCHEDULED_UNIVERSAL_ROOTS].every((root) => root.unmounting) &&
 				(!includePassives || PENDING_UNIVERSAL_PASSIVE_ROOTS.size === 0)
 			) {
 				completed = true;
