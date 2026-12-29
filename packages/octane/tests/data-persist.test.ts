@@ -611,6 +611,47 @@ describe('octane/data persistent cache', () => {
 		await store.dispose();
 	});
 
+	it('retries a failed first load that missed a feed change before a concurrent restore', async () => {
+		const storage = memoryStorage();
+		const contract = read({
+			name: shelf.name,
+			output: shelf.output,
+			fresh: shelf.fresh,
+			restore: 'concurrent',
+			entities: (rows) => (rows.length ? Book.from(rows) : []),
+		});
+		const before = createDataStore({
+			transport: server([]).transport,
+			persist: cache(storage, 'ada'),
+		});
+		await before.prefetch(contract, undefined);
+		await saved();
+		await before.dispose();
+		const disk = Promise.withResolvers<void>();
+		const get = vi.fn<PersistentStorage['get']>(async (...args) => {
+			await disk.promise;
+			return storage.get(...args);
+		});
+		const live = Promise.withResolvers<DataReply>();
+		const transport = vi.fn(async (): Promise<DataReply> => ({ ok: true, value: books() }));
+		transport.mockReturnValueOnce(live.promise);
+		const store = createDataStore({ transport, persist: cache({ ...storage, get }, 'ada') });
+		const handle = store.read(contract);
+		const stop = handle.subscribe(() => {});
+		await vi.waitFor(() => expect(get).toHaveBeenCalled());
+		expect(transport).toHaveBeenCalledOnce();
+		receive(store, [{ put: Book, value: books()[0]! }]);
+		disk.resolve();
+		await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual([]));
+		live.resolve({ ok: false, code: 'offline' });
+		await vi.waitFor(() =>
+			expect(handle.getSnapshot()).toMatchObject({ value: books(), stale: false }),
+		);
+		expect(transport).toHaveBeenCalledTimes(2);
+		stop();
+		await store.dispose();
+	});
+
 	it('exposes the live error only after a concurrent restore misses', async () => {
 		const key = Promise.withResolvers<string>();
 		const offline = new Error('offline');
