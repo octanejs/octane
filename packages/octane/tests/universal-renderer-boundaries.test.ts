@@ -1861,6 +1861,69 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		},
 	);
 
+	it.each([
+		['gets its data', 'an urgent update'],
+		['gets its data', 'a DOM transition that replaces a waiting transition'],
+		['reads a store that changes', 'an urgent update'],
+	])('renders nothing when a panel %s while %s makes the scene wait', async (change, cause) => {
+		const { createStore } = await import('octane/signals/client');
+		const store = createStore<Promise<string>>(new Promise(() => {}));
+		let rendered = 0;
+		let openPanel!: () => void;
+		let setPage!: (page: Promise<string>) => void;
+		const panelData = deferred<string>();
+		const pageData = deferred<string>();
+		const Panel = defineUniversalComponent('object', () =>
+			universalValue(rowPlan, [
+				'panel',
+				use(change === 'gets its data' ? panelData.promise : use(store)),
+			]),
+		);
+		const Scene = defineUniversalComponent('object', () => {
+			// Without this limit, a scene that keeps rendering in microtasks hangs the test.
+			if (++rendered > 100) throw new Error('The scene renders without end.');
+			const [open, setOpen] = useState(false, 'open');
+			const [page, updatePage] = useState<Promise<string> | null>(null, 'page');
+			openPanel = () => setOpen(true);
+			setPage = updatePage;
+			return [
+				universalValue(rowPlan, ['page', page === null ? 'old' : use(page)]),
+				universalTry(
+					() => (open ? universalComponent('object', Panel, {}) : null),
+					() => universalValue(rowPlan, ['panel', 'loading']),
+				),
+			];
+		});
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalPendingBoundaryFixture, { root, component: Scene });
+		openPanel();
+		await settle();
+		expect(rows(container)).toEqual(['page:old', 'panel:loading']);
+
+		if (cause === 'an urgent update') {
+			setPage(pageData.promise);
+		} else {
+			startTransition(() => setPage(new Promise(() => {})));
+			await settle();
+			startDomTransition(() => setPage(pageData.promise));
+		}
+		await waitFor(() => mounted.container.querySelector('.projected-pending') !== null);
+
+		rendered = 0;
+		if (change === 'gets its data') panelData.resolve('ready');
+		else store.set(Promise.resolve('ready'));
+		await new Promise((done) => setTimeout(done, 30));
+		expect(rendered).toBe(0);
+
+		pageData.resolve('new');
+		// The DOM keeps a fallback up for a moment before it reveals the content.
+		await vi.waitFor(() =>
+			expect(mounted.container.querySelector('.projected-pending')).toBeNull(),
+		);
+		expect(rows(container)).toEqual(['page:new', 'panel:ready']);
+		mounted.unmount();
+	});
+
 	it('waits with a DOM transition a sibling suspends instead of rendering the scene again', async () => {
 		let rendered = 0;
 		let resolve!: () => void;
