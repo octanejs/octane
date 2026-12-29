@@ -11,6 +11,7 @@ import {
 	entity,
 	feed,
 	listen,
+	pages,
 	pubSubListener,
 	read,
 	receive,
@@ -159,7 +160,7 @@ describe('feeds', () => {
 		['put', 'moved joined view beside a list'],
 		['remove', 'moved joined view beside a list'],
 	])(
-		'keeps a refreshed row when a %s queued before the reply finishes validating after it (%s)',
+		'checks a refreshed row again when a %s queued before the reply finishes validating after it (%s)',
 		async (kind, shape) => {
 			const row = { id: 'a', title: 'New', done: false };
 			const joined = shape.includes('joined view');
@@ -244,10 +245,15 @@ describe('feeds', () => {
 			refused.resolve();
 			if (move) await expect(move).rejects.toMatchObject({ code: 'refused' });
 			const same = kind === 'matching put';
-			for (const h of handles) expect(h.getSnapshot()).toMatchObject({ value: rows, stale: !same });
+			// The edit may be the newer one, so it shows until the check.
+			const edited = same ? [row] : kind === 'put' ? [{ ...row, title: 'Old' }] : [];
+			const value = joined
+				? [edited.length ? { id: 'a', todoId: 'a', todo: edited[0] } : { id: 'a', todoId: 'a' }]
+				: edited;
+			for (const h of handles) expect(h.getSnapshot()).toMatchObject({ value, stale: !same });
 			// It shows the same shared row, so it needs the check even if nothing else is read.
-			if (besideView) expect(other.getSnapshot()).toMatchObject({ value: rows, stale: true });
-			if (beside) expect(list.getSnapshot()).toMatchObject({ value: [row], stale: true });
+			if (besideView) expect(other.getSnapshot()).toMatchObject({ value, stale: true });
+			if (beside) expect(list.getSnapshot()).toMatchObject({ value: edited, stale: true });
 			for (const h of handles) stops.push(h.subscribe(() => {}));
 			for (const h of handles) {
 				await vi.waitFor(() => expect(h.getSnapshot().stale).toBe(false));
@@ -262,6 +268,153 @@ describe('feeds', () => {
 			await store.dispose();
 		},
 	);
+
+	describe('an edit received during a refresh that finishes validating after it', () => {
+		const titles = (value: TodoItem[] | undefined) => value?.map((row) => row.title).join(' ');
+
+		/** The server has rows a to h. A view shows them in pages, and a list shows them all. */
+		function late(
+			edit: { put: typeof Todo; value: TodoItem } | { remove: typeof Todo; id: string },
+		) {
+			const server = {
+				rows: [...'abcdefgh'].map((id): TodoItem => ({ id, title: id, done: false })),
+				loads: 0,
+				offline: false,
+				reply: Promise.resolve(),
+			};
+			const received = Promise.withResolvers<void>();
+			const validated = Promise.withResolvers<void>();
+			const sent = Promise.withResolvers<void>();
+			const queued = feed({
+				name: 'queued',
+				covers: [],
+				event: {
+					'~standard': {
+						version: 1 as const,
+						vendor: 'test',
+						async validate() {
+							received.resolve();
+							await validated.promise;
+							return { value: 1 };
+						},
+					},
+				},
+				changes: () => edit,
+			});
+			const store = createDataStore({
+				listen: serverListener(async function* () {
+					yield devalue.stringify({});
+					await sent.promise;
+					yield devalue.stringify({ event: 1 });
+					await new Promise(() => {});
+				}),
+				transport: async ({ input }) => {
+					server.loads++;
+					const { offset = 0, limit = 8 } = (input ?? {}) as { offset?: number; limit?: number };
+					const value = structuredClone(server.rows.slice(offset, offset + limit));
+					await server.reply;
+					return server.offline ? { ok: false, code: 'offline' } : { ok: true, value };
+				},
+			});
+			stops.push(
+				listen(store, queued).subscribe(() => {}),
+				() => void store.dispose(),
+			);
+			/** Hold the replies to requests sent from now on. */
+			const hold = () => {
+				const reply = Promise.withResolvers<void>();
+				server.reply = reply.promise;
+				return reply.resolve;
+			};
+			return {
+				server,
+				store,
+				hold,
+				/** The server answers the refresh, then someone makes the edit. */
+				async refresh(handle: { refresh(): Promise<unknown> }) {
+					const answer = hold();
+					const refreshed = handle.refresh();
+					await settle();
+					server.rows =
+						'put' in edit
+							? server.rows.map((row) => (row.id === edit.value.id ? edit.value : row))
+							: server.rows.filter((row) => row.id !== edit.id);
+					sent.resolve();
+					await received.promise;
+					answer();
+					await refreshed;
+				},
+				async apply() {
+					validated.resolve();
+					for (let i = 0; i < 5; i++) await settle();
+				},
+			};
+		}
+
+		it('moves up the pages below a removed row', async () => {
+			const { store, refresh, apply } = late({ remove: Todo, id: 'b' });
+			// With this `max` the third page's window starts below the removed row.
+			const short = view({
+				name: 'todos.short',
+				of: Todo,
+				order: [['title', 'asc']],
+				limit: 2,
+				max: 3,
+				fresh: Infinity,
+			});
+			const list = pages(store, short, undefined, 2);
+			stops.push(list.subscribe(() => {}));
+			await settle();
+			await list.loadMore();
+			await list.loadMore();
+			await settle();
+			await refresh(list);
+			expect(titles(list.getSnapshot().value)).toBe('a b c d e f');
+			await apply();
+			expect(titles(list.getSnapshot().value)).toBe('a c d e f g');
+			expect(list.getSnapshot()).toMatchObject({ stale: false, refreshing: false });
+		});
+
+		const edited = { id: 'a', title: 'a2', done: false };
+
+		it.each([
+			['list', 'fails'],
+			['view', 'fails'],
+			['list', 'waits for a fetching reader'],
+			['view', 'waits for a fetching reader'],
+		])('shows the edit in a %s when the check %s', async (kind, check) => {
+			const { server, store, refresh, apply } = late({ put: Todo, value: edited });
+			const contract = kind === 'list' ? todos : todoPages;
+			const handle = store.read({ ...contract, fresh: Infinity } as typeof todos);
+			await handle.refresh();
+			stops.push(handle.subscribe(() => {}, { fetch: check === 'fails' }));
+			await refresh(handle);
+			server.offline = check === 'fails';
+			await apply();
+			expect(handle.getSnapshot().value![0]).toEqual(edited);
+			expect(handle.getSnapshot()).toMatchObject({ stale: true, refreshing: false });
+			expect(server.loads).toBe(check === 'fails' ? 3 : 2);
+		});
+
+		it.each(['list', 'view'])('lets a newer refresh of a %s check the edit', async (kind) => {
+			const { server, store, hold, refresh, apply } = late({ put: Todo, value: edited });
+			const contract = kind === 'list' ? todos : todoPages;
+			const handle = store.read({ ...contract, fresh: Infinity } as typeof todos);
+			stops.push(handle.subscribe(() => {}));
+			await settle();
+			await refresh(handle);
+			const answer = hold();
+			const refreshed = handle.refresh();
+			await settle();
+			await apply();
+			answer();
+			await refreshed;
+			await settle();
+			expect(handle.getSnapshot().value![0]).toEqual(edited);
+			expect(handle.getSnapshot().stale).toBe(false);
+			expect(server.loads).toBe(3);
+		});
+	});
 
 	it.each(['remove', 'put', 'feed remove', 'two edits', 'included'] as const)(
 		'rechecks a list when a feed list received before a newer edit finishes validating (%s)',

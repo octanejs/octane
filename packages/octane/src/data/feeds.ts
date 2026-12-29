@@ -848,10 +848,9 @@ function applyChanges(
 		let disputed = false;
 		const shown: Entry[] = [];
 		// A pulled frame can finish validating after a refresh that already read a newer
-		// row. Their order is unknown, so keep the confirmed row and check it again.
+		// row. Their order is unknown, so apply the edit and check the row again.
 		const orDisputed = (isNewer: typeof newer) => (entry: Entry, key?: string) => {
 			if (isNewer(entry, key)) return true;
-			// edit() checks the lists.
 			if (entry.span) shown.push(entry);
 			disputed ||= pulledDuring(confirmedRefresh(entry));
 			return false;
@@ -863,12 +862,15 @@ function applyChanges(
 			if (receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame, true);
 			// Editing another holder would publish the rejected record back into the table.
 			if (hasNewerCopy(entity, id, value, orDisputed(newer))) continue;
-			if (!disputed) record(entity, id, value, reload, receivedAt, arrival ?? currentFrame);
-		} else if (value === null) streamRemoval(entity, id);
-		// Views share the kept record, so each one that disagrees needs the check.
+		}
+		// Views share the record, so each one that shows something else needs the check.
+		// A refresh that started since is the check.
 		if (disputed)
 			for (const entry of shown)
-				if (!sameWireValue(relatedRecord(entry, entity, id) ?? null, value)) reload.add(entry);
+				if (!overtaken(entry) && !sameWireValue(relatedRecord(entry, entity, id) ?? null, value))
+					reload.add(entry);
+		if (needed) record(entity, id, value, reload, receivedAt, arrival ?? currentFrame);
+		else if (value === null) streamRemoval(entity, id);
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {
 			if (!entry.read.entities) continue;
@@ -899,7 +901,9 @@ function applyChanges(
 			// value already has it.
 			if (!pendingRefresh(entry)?.fallback && !overtaken(entry)) {
 				const late = disputed || pulledDuring(confirmedRefresh(entry));
-				edit(entry, entity, id, value, undefined, late);
+				const { base } = entry;
+				edit(entry, entity, id, value);
+				if (late && !sameWireValue(base, entry.base)) reload.add(entry);
 			}
 			// Validating a removal can retire the store. Nothing after it may apply.
 			if (store.retired) return;
@@ -925,7 +929,6 @@ function applyChanges(
 		id: string,
 		value: unknown,
 		pending?: ReturnType<typeof pendingRefresh>,
-		disputed = false,
 	): void {
 		// Only a load starts at its sequence. Two queued feed events may both
 		// arrive before the first edit gets a sequence, but apply in order.
@@ -946,10 +949,6 @@ function applyChanges(
 			if (selected.name !== entity.name) continue;
 			if (!Array.isArray(source)) {
 				if (entity.id(source) !== id) continue;
-				if (disputed) {
-					if (!sameWireValue(source, value)) reload.add(entry);
-					continue;
-				}
 				// A single selected record has no shape for "absent", so the read reloads.
 				if (value === null) {
 					if (!pending) reload.add(entry);
@@ -960,10 +959,6 @@ function applyChanges(
 			}
 			const at = source.findIndex((item) => entity.id(item) === id);
 			if (at < 0) continue;
-			if (disputed) {
-				if (!sameWireValue(source[at], value)) reload.add(entry);
-				continue;
-			}
 			const next = source.slice();
 			if (value === null) next.splice(at, 1);
 			else next[at] = value;
