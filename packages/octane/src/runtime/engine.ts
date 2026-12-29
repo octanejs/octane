@@ -3022,6 +3022,9 @@ function drainQueue(): { err: any } | null {
 		let sliceStartedAt = 0;
 		let didSliceYield = false;
 		const originDeferred = TRANSITION_ROOT_DRIVER ? block.pendingDeferred : false;
+		// Whose boundaries get an error of this render. Rendering a whole @try or
+		// Activity can fail outside this block, where its own boundaries don't apply.
+		let failedFrom = block;
 		try {
 			// Entering the frame can land a held ViewTransition commit (beginRootRender),
 			// and that commit or its layout cascade can delete this block.
@@ -3060,6 +3063,7 @@ function drainQueue(): { err: any } | null {
 				hiddenActivity !== null &&
 				hiddenActivity.pendingThenable !== null
 			) {
+				failedFrom = hiddenActivity.block!;
 				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true);
 				continue;
 			}
@@ -3096,14 +3100,20 @@ function drainQueue(): { err: any } | null {
 						revealReason = deferred.reason;
 					}
 				}
+				// The retry renders from the outermost hidden @try.
+				for (let outer: TrySlot | null = hiddenTry; outer !== null;) {
+					failedFrom = outer.parentBlock;
+					outer = SCHEDULED_VISIBILITY_DRIVER!.find(failedFrom, false);
+				}
 				SCHEDULED_VISIBILITY_DRIVER!.reveal!(hiddenTry, revealMode, revealReason, false, block);
 				continue;
 			}
 			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
 				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, false, block, true);
-			else if (ROOT_SUSPENSE && visibleTry !== null)
+			else if (ROOT_SUSPENSE && visibleTry !== null) {
+				failedFrom = visibleTry.parentBlock;
 				SCHEDULED_VISIBILITY_DRIVER!.visible!(visibleTry, block);
-			else if (owner !== undefined && owner.current === block && owner.request !== null) {
+			} else if (owner !== undefined && owner.current === block && owner.request !== null) {
 				const request = owner.request;
 				owner.request = null;
 				const mode = block.pendingMode ?? 'urgent';
@@ -3121,7 +3131,7 @@ function drainQueue(): { err: any } | null {
 			// tear down the failed root (React unmounts the root tree on uncaught
 			// render errors).
 			try {
-				handleRenderError(block, err);
+				handleRenderError(failedFrom, err);
 			} catch (unhandled) {
 				const transaction = block.idState.renderOwner?.transaction;
 				if (transaction != null) {

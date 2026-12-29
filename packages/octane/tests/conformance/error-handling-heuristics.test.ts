@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mount, act, flushEffects, createLog } from '../_helpers';
-import { createRoot, flushSync } from '../../src/index.js';
+import { createRoot, flushSync, startTransition, type ComponentBody } from '../../src/index.js';
 import {
 	NonHandlingInnerBoundary,
 	RethrowingInnerBoundary,
@@ -14,6 +14,11 @@ import {
 	RenderPhaseUpdateWithError,
 	TransitionSwapThrowBranch,
 	TransitionSwapThrowValue,
+	PartsInTry,
+	PartsInNestedTry,
+	PartsInHiddenActivity,
+	PartsInCaughtTry,
+	PartsInTwoCatches,
 } from './_fixtures/error-handling-heuristics.tsrx';
 
 // Ports of ReactIncrementalErrorHandling-test.internal.js (React 19.2.7)
@@ -403,6 +408,114 @@ describe('aborted off-screen (WIP) render is discarded', () => {
 		expect(entries).not.toContain('B passive effect');
 		r.unmount();
 	});
+});
+
+// Rendering a queued update can take in the whole @try or Activity around it. An
+// error in there belongs to the boundaries around the part that threw, as in
+// React 19.2.7, and not to those around the part that was updated.
+describe('an update in one part of the page, an error in another', () => {
+	type Setters = Record<'updated' | 'failing' | 'slow' | 'slowInside', (v: unknown) => void>;
+	function mountParts(Page: ComponentBody<any>, props = {}) {
+		const container = document.body.appendChild(document.createElement('div'));
+		const caught: string[] = [];
+		const uncaught: string[] = [];
+		const set = {} as Setters;
+		const root = createRoot(container, {
+			onCaughtError: (error) => caught.push((error as Error).message),
+			onUncaughtError: (error) => uncaught.push((error as Error).message),
+		});
+		flushSync(() => root.render(Page, { set, ...props }));
+		return {
+			container,
+			caught,
+			uncaught,
+			set,
+			unmount: () => (root.unmount(), container.remove()),
+		};
+	}
+	const never = () => new Promise(() => {});
+	const updateAndFail = (set: Setters) => {
+		set.updated('new');
+		set.slow('ready');
+		set.failing(new Error('failed'));
+	};
+
+	it.each([
+		['a transition in a @try', PartsInTry, false],
+		['a @try that waits', PartsInTry, true],
+		['a @try that waits inside another one that waits', PartsInNestedTry, true],
+		['a hidden Activity that waits', PartsInHiddenActivity, true],
+	])('reports the error: %s', async (_name, Page, waits) => {
+		const { container, caught, uncaught, set, unmount } = mountParts(Page);
+		if (waits) {
+			flushSync(() => {
+				set.slowInside?.(never());
+				set.slow(never());
+			});
+		}
+		await act(async () => (waits ? flushSync : startTransition)(() => updateAndFail(set)));
+		expect({ caught, uncaught }).toEqual({ caught: [], uncaught: ['failed'] });
+		expect(container.textContent).toBe('');
+		unmount();
+	});
+
+	it('reports the error of a transition that renders in several steps', async () => {
+		const { container, caught, uncaught, set, unmount } = mountParts(PartsInTry);
+		// Each look at the clock uses up the time of a step.
+		let now = 0;
+		vi.spyOn(performance, 'now').mockImplementation(() => (now += 10));
+		startTransition(() => updateAndFail(set));
+		await vi.waitFor(() => expect(container.textContent).toBe(''));
+		expect({ caught, uncaught }).toEqual({ caught: [], uncaught: ['failed'] });
+		unmount();
+	});
+
+	it('reports data that fails after another part changed', async () => {
+		const { container, caught, uncaught, set, unmount } = mountParts(PartsInTry);
+		let load!: (value: string) => void;
+		let fail!: (error: Error) => void;
+		const data = new Promise((_resolve, reject) => (fail = reject));
+		data.catch(() => {}); // It fails before anything has read it.
+		await act(async () =>
+			startTransition(() => {
+				set.slow(new Promise((resolve) => (load = resolve)));
+				set.failing(data);
+			}),
+		);
+		await act(async () => startTransition(() => set.updated('new')));
+		await act(async () => fail(new Error('failed')));
+		await act(async () => load('ready'));
+		expect({ caught, uncaught }).toEqual({ caught: [], uncaught: ['failed'] });
+		expect(container.textContent).toBe('');
+		unmount();
+	});
+
+	it('gives each error to the nearest @catch around it', async () => {
+		const { container, caught, uncaught, set, unmount } = mountParts(PartsInCaughtTry);
+		await act(async () => startTransition(() => updateAndFail(set)));
+		expect(container.querySelector('.around')?.textContent).toContain('around caught failed');
+		await act(async () => container.querySelector('button')!.click());
+		expect(container.textContent).toBe('updated old. slow old. failing old. ');
+
+		await act(async () => startTransition(() => set.updated(new Error('also failed'))));
+		expect(container.textContent).toBe('own caught also failedagainslow old. failing old. ');
+		expect({ caught, uncaught }).toEqual({ caught: ['failed', 'also failed'], uncaught: [] });
+		unmount();
+	});
+
+	it.each([false, true])(
+		'gives the error of a fallback to the next @catch (waits=%s)',
+		async (waits) => {
+			const { container, caught, uncaught, set, unmount } = mountParts(PartsInTwoCatches, {
+				nearFails: true,
+			});
+			if (waits) flushSync(() => set.failing(never()));
+			await act(async () => startTransition(() => updateAndFail(set)));
+			expect(container.querySelector('.far')?.textContent).toContain('far caught fallback failed');
+			expect({ caught, uncaught }).toEqual({ caught: ['fallback failed'], uncaught: [] });
+			unmount();
+		},
+	);
 });
 
 // ---------------------------------------------------------------------------

@@ -2250,7 +2250,9 @@ export function resumePausedTransitions(
 			const suspense = isSuspenseException(err);
 			discardSliceTasks(SLICE_UNWIND, 0, suspense);
 			discardSliceTasks(paused.work, 0, suspense);
-			uncaughtRoot = onError(paused.origin, err);
+			// As in drainQueue, an error that leaves a whole @try is for those around it.
+			const { origin, subtreeRoot } = paused;
+			uncaughtRoot = onError(subtreeRoot.rare?.trySlot ? subtreeRoot.parentBlock! : origin, err);
 		} finally {
 			const bailedBlocks = SLICE_BAILED_BLOCKS;
 			const contextMutated = paused.contextMutated || EPOCH_CELL.value !== sliceStartCtxEpoch;

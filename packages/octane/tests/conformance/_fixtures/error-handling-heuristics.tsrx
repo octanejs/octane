@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useTransition } from 'octane';
+import { Activity, use, useState, useEffect, useLayoutEffect, useTransition } from 'octane';
 
 // Fixtures for conformance/error-handling-heuristics.test.ts — ports of
 // ReactIncrementalErrorHandling-test.internal.js outcomes onto @try/@catch.
@@ -264,4 +264,98 @@ export function TransitionSwapThrowValue(props) @{
 			<span class="caught">{('Caught an error: ' + err.message) as string}</span>
 		}
 	</div>
+}
+
+// ---------------------------------------------------------------------------
+// An update in one part of the page, an error in another
+// ---------------------------------------------------------------------------
+
+function Part(props) @{
+	const [value, setValue] = useState<any>('old');
+	props.set[props.name] = setValue;
+	if (value instanceof Error) throw value;
+	<p class={props.name}>
+		{(props.name + ' ' + (value.then ? use(value) : value) + '. ') as string}
+	</p>
+}
+
+function Caught(props) @{
+	if (props.fails) throw new Error('fallback failed');
+	<p class={props.name}>
+		{(props.name + ' caught ' + props.err.message) as string}
+		<button onClick={props.reset}>{'again'}</button>
+	</p>
+}
+
+// `updated` has a @catch of its own, `failing` doesn't.
+function Parts(props) @{
+	<>
+		@try {
+			<Part set={props.set} name="updated" />
+		} @catch (err) {
+			<Caught name="own" err={err} />
+		}
+		<Part set={props.set} name="slow" />
+		<Part set={props.set} name="failing" />
+	</>
+}
+
+export function PartsInTry(props) @{
+	@try {
+		<Parts set={props.set} />
+	} @pending {
+		<p>{'loading'}</p>
+	}
+}
+
+export function PartsInHiddenActivity(props) @{
+	<Activity mode="hidden">
+		<Parts set={props.set} />
+	</Activity>
+}
+
+// The inner @try and the one around it can both wait, with a @catch in between.
+export function PartsInNestedTry(props) @{
+	@try {
+		<>
+			@try {
+				@try {
+					<>
+						<Part set={props.set} name="updated" />
+						<Part set={props.set} name="slowInside" />
+					</>
+				} @pending {
+					<p>{'loading inside'}</p>
+				}
+			} @catch (err) {
+				<Caught name="own" err={err} />
+			}
+			<Part set={props.set} name="slow" />
+			<Part set={props.set} name="failing" />
+		</>
+	} @pending {
+		<p>{'loading'}</p>
+	}
+}
+
+export function PartsInCaughtTry(props) @{
+	@try {
+		<PartsInTry set={props.set} />
+	} @catch (err, reset) {
+		<Caught name="around" err={err} reset={reset} />
+	}
+}
+
+export function PartsInTwoCatches(props) @{
+	@try {
+		@try {
+			<Parts set={props.set} />
+		} @pending {
+			<p>{'loading'}</p>
+		} @catch (err) {
+			<Caught name="near" err={err} fails={props.nearFails} />
+		}
+	} @catch (err) {
+		<Caught name="far" err={err} />
+	}
 }
