@@ -12401,6 +12401,50 @@ describe('octane/data after the computer sleeps', () => {
 		},
 	);
 
+	it.each(['answers a busy tab', 'is from an older build'])(
+		'keeps a publication over an earlier peer edit when a new owner %s',
+		async (how) => {
+			const { transport } = createServer();
+			// Only the first owner was open during a sleep.
+			const first = (await opened(3_600_000)).createDataOwner({ transport });
+			const next = (await opened()).createDataOwner({ transport });
+			const { createReplica, createOwnerPort } = await opened();
+			function connect(owner: typeof first) {
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				closers.push(() => (port1.close(), port2.close()));
+				return { port: port1, active: createOwnerPort('ada', port2) };
+			}
+			const [writer, peer] = [connect(first), connect(first)].map(({ active }) => {
+				const store = createReplica(active, replicaOptions);
+				closers.push(() => void store.dispose());
+				return store;
+			});
+			const list = peer!.read(todos);
+			closers.push(list.subscribe(() => {}, { fetch: false }));
+			await list.refresh();
+			const { port, active } = connect(next);
+			const connected = how === 'answers a busy tab' && busy(port);
+			if (!connected)
+				vi.spyOn(port, 'postMessage').mockImplementationOnce(({ clock, ...message }) =>
+					port.postMessage(message),
+				);
+			peer!.reconnect(Promise.resolve(active));
+			writer!.reconnect(Promise.resolve(connect(next).active));
+			await wait(300);
+			if (connected) connected();
+			await landed();
+			await list.refresh();
+			const free = busy(port);
+			await writer!.write(renameTodo, { id: 'a', title: 'Earlier' });
+			await landed();
+			await publish(peer!, 'Published');
+			free();
+			await landed();
+			expect(list.getSnapshot().value?.[0]?.title).toBe('Published');
+		},
+	);
+
 	const unrelated = read({ name: 'unrelated', output: schema<number>(Number.isInteger) });
 
 	/** An owner with a feed the server sends to, and tabs that listen to it. */

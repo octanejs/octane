@@ -4138,6 +4138,7 @@ export function createReplica(
 		// The new owner answers this first: what an earlier one owed went with it.
 		owed = 1;
 		askedAt = frameTime();
+		clockOffset = 0;
 		stale = frozen ? 1 : 0;
 		next.postMessage({
 			t: 'hello',
