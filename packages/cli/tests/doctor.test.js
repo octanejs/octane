@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFixture, installed, runCli } from './helpers/fixture.js';
+import { loadTsconfig } from '../src/kernel/project.js';
 
 // Each doctor run compiles the project and builds a TypeScript program.
 vi.setConfig({ testTimeout: 30_000 });
@@ -97,6 +98,46 @@ describe('octane doctor', () => {
 
 		expect(check(result.json(), 'ts.jsx-import-source').status).toBe('pass');
 		expect(result.exitCode).toBe(0);
+	});
+
+	it('merges multiple tsconfig bases in TypeScript precedence order', async () => {
+		const { root } = fixture({
+			...HEALTHY,
+			'tsconfig.json': {
+				extends: ['./configs/base.json', './configs/app/strict.json'],
+				compilerOptions: { moduleResolution: 'bundler' },
+			},
+			'configs/base.json': {
+				compilerOptions: { strict: true, jsxImportSource: 'react' },
+			},
+			'configs/app/strict.json': {
+				extends: '../shared.json',
+				compilerOptions: { moduleResolution: 'node16', jsxImportSource: 'octane' },
+			},
+			'configs/shared.json': {
+				compilerOptions: {
+					module: 'esnext',
+					jsx: 'preserve',
+					plugins: [{ name: '@tsrx/typescript-plugin' }],
+				},
+			},
+		});
+
+		const result = await runCli(['doctor', '--cwd', root, '--json', '--category', 'typescript']);
+
+		expect(failing(result.json())).toEqual([]);
+		expect(check(result.json(), 'ts.jsx-import-source').status).toBe('pass');
+		expect(check(result.json(), 'ts.tsrx-plugin').status).toBe('pass');
+		expect(check(result.json(), 'ts.module-resolution').message).toBe(
+			'moduleResolution is "bundler"',
+		);
+		expect(result.exitCode).toBe(0);
+		expect(loadTsconfig(root)?.config.compilerOptions).toMatchObject({
+			strict: true,
+			jsxImportSource: 'octane',
+			moduleResolution: 'bundler',
+			plugins: [{ name: '@tsrx/typescript-plugin' }],
+		});
 	});
 
 	it('reports the mapper required by TypeScript 7.1', async () => {
