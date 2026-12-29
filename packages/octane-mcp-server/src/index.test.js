@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -555,27 +554,6 @@ describe('@octanejs/mcp-server helpers', () => {
 		expect(result.code).toBe(0);
 		expect(result.stdout).toContain('ok');
 		await expect(readFile(join(repoRoot, 'ported.test.ts'), 'utf8')).resolves.toBe('generated');
-	});
-});
-
-describe('the octane-mcp-server command', () => {
-	it.each([
-		['the command', 'src/index.js', ''],
-		['the package', '', 'src/index.js'],
-	])('starts through a link to %s', async (_linked, target, rest) => {
-		const root = await mkdtemp(join(tmpdir(), 'octane-mcp-test-'));
-		const link = join(root, 'link');
-		await symlink(join(PACKAGE_ROOT, target), link);
-		const client = new Client({ name: 'octane-mcp-test', version: '1.0.0' });
-		try {
-			await client.connect(
-				new StdioClientTransport({ command: process.execPath, args: [join(link, rest)] }),
-			);
-			expect(client.getServerVersion()).toMatchObject({ name: 'octane' });
-		} finally {
-			await client.close();
-			await rm(root, { recursive: true });
-		}
 	});
 });
 

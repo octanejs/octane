@@ -2,7 +2,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { spawn } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -881,16 +881,7 @@ export async function main() {
 	await server.connect(transport);
 }
 
-// npm and pnpm start the command through a link, which `argv[1]` keeps.
-function isMainModule() {
-	try {
-		return realpathSync(process.argv[1]) === realpathSync(__filename);
-	} catch {
-		return false; // `argv[1]` is missing or not a file.
-	}
-}
-
-if (isMainModule()) {
+if (process.argv[1] && resolve(process.argv[1]) === __filename) {
 	main().catch((error) => {
 		console.error(error);
 		process.exit(1);
