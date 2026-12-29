@@ -701,7 +701,9 @@ active. A refresh then could miss an edit made before the source subscribes.
   5 MB above, halved under data saver, capped at 1% of the quota.
 - `journal: { writes, receipt }` saves each listed write before sending it.
   After a restart its edit shows again and `receipt({ operationId })` decides
-  it; it is never resent. Undeclared or incompatible journal entries are kept
+  it; it is never resent. `applied: false` must be final: the server answers it
+  only once that write can no longer commit. Otherwise it refuses the lookup and
+  the write stays uncertain. Undeclared or incompatible journal entries are kept
   30 days for a compatible build.
 - `PersistentStorage` is `index`, `get`, `commit`, `clear`; it only receives hashed names and encrypted values. A fixed numeric budget does not query device quota hints. Independent stores sharing a partition do not coordinate logout: a trusted host must stop old writers before erasing or reusing that partition. Use an explicit shared owner when windows need coordinated account admission and one persistence writer.
 
@@ -1042,6 +1044,9 @@ active. A refresh then could miss an edit made before the source subscribes.
   receipt up once and gives every tab that asks the same answer, so tabs
   settle a write the same way. A write that is not journaled stays uncertain
   until the app settles it.
+- An owner refuses a write that arrives after its receipt was looked up or the
+  app settled it. It remembers the last 256 of these writes, so the server must
+  still refuse an older one.
 - A tab that recovers the journal leaves out the writes still in flight
   through the current owner: they belong to the tab that sent them.
 - A replica hydrates from its page's seed without waiting on the owner, then
