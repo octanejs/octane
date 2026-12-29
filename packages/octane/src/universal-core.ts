@@ -1688,6 +1688,8 @@ interface UniversalOwnerRecord {
 	updates: Map<unknown, UniversalHookUpdateQueue>;
 	isBoundary: boolean;
 	canHandleSuspense: boolean;
+	hasCatch: boolean;
+	// Without hasBoundaryError: the uncaught error of content that stays behind its fallback.
 	boundaryError: unknown;
 	hasBoundaryError: boolean;
 	boundaryThenable: PromiseLike<unknown> | null;
@@ -2955,6 +2957,7 @@ function createOwnerRecord(
 		updates: new Map(),
 		isBoundary: false,
 		canHandleSuspense: false,
+		hasCatch: false,
 		boundaryError: undefined,
 		hasBoundaryError: false,
 		boundaryThenable: null,
@@ -4413,6 +4416,22 @@ function materializeRawUniversalListValue(
 	);
 }
 
+// Whether a boundary that shows its fallback keeps it when the content behind it
+// throws: nothing catches the error, and dropping the attempt would drop every
+// other update with it. A transition still fails if it may have changed the content.
+function keepsFallback(attempt: RenderAttempt, owner: DraftOwner): boolean {
+	for (let child = owner.record; child.parent !== null; child = child.parent) {
+		if (child.parent.hasCatch && child.key !== 'catch') return false;
+	}
+	let changed = attempt.transitionRender && owner.record.boundaryError === undefined ? owner : null;
+	while (changed !== null && changed.appliedUpdates.size === 0) changed = changed.parent;
+	return (
+		changed === null &&
+		attempt.root.bridge === null &&
+		owner.record.children.some((arm) => arm.key === 'pending')
+	);
+}
+
 // A try boundary's output once its arm threw: the pending arm for a
 // suspension (beside the retained content of one already committed), the catch
 // arm for an error, or the throw again when the boundary cannot handle it.
@@ -4448,6 +4467,14 @@ function catchTryBoundary(
 		if (boundary.pending === null) throw error;
 		const nodes = materializeScoped(owner, [...path, 'try-arm'], 'pending', boundary.pending);
 		return ownerRange(owner, nodes);
+	}
+	if (boundary.catch === null && boundary.pending !== null && keepsFallback(attempt, owner)) {
+		// Its commit reports it, unless an earlier one did. Undefined means no error.
+		owner.boundaryError = error ?? null;
+		resetDraftChildren(owner);
+		const retained = retainCommittedTryArm(owner) ?? [];
+		const pending = materializeScoped(owner, [...path, 'try-arm'], 'pending', boundary.pending);
+		return ownerRange(owner, [...retained, ...pending]);
 	}
 	if (boundary.catch === null || branchKey === 'catch') throw error;
 	resetDraftChildren(owner);
@@ -5061,6 +5088,8 @@ function materializeValue(
 		const owner = claimChildOwner(parent, null, [...path, 'try-boundary'], null);
 		owner.isBoundary = true;
 		owner.canHandleSuspense = boundary.pending !== null;
+		owner.record.hasCatch = boundary.catch !== null;
+		if (!owner.hasBoundaryError) owner.boundaryError = undefined;
 		let branch: () => UniversalRenderable = boundary.body;
 		let branchKey: unknown = 'try';
 		if (owner.boundaryThenable !== null) {
@@ -14321,6 +14350,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			commands,
 			this.transport === null && this.driver.capabilities?.mutableBatches === true,
 		);
+		let uncaughtErrors: Set<unknown> | undefined;
 		const retryThenables = [...attempt.retryThenables];
 		const retryMemos = retryThenables.length === 0 ? ([] as const) : collectSuspendedMemos(attempt);
 		if (retryThenables.length) holdUniversalCache(attempt.replayEntries, retryMemos, false);
@@ -14756,6 +14786,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					record.contextValues = draft.contextValues;
 					record.isBoundary = draft.isBoundary;
 					record.canHandleSuspense = draft.canHandleSuspense;
+					if (draft.boundaryError !== record.boundaryError && !draft.hasBoundaryError)
+						(uncaughtErrors ??= new Set()).add(draft.boundaryError);
 					record.boundaryError = draft.boundaryError;
 					record.hasBoundaryError = draft.hasBoundaryError;
 					record.boundaryThenable = draft.boundaryThenable;
@@ -14940,6 +14972,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				// Snapshots measure after every layout effect of the commit.
 				const snapshots = LAYOUT_SNAPSHOT_DRIVER;
 				if (snapshots) tasks.push(() => snapshots(effectChanges));
+				for (const error of uncaughtErrors ?? [])
+					tasks.push(() => {
+						if (error !== undefined && !reportUniversalUncaughtError(this, error)) throw error;
+					});
 				runCommitTasks(tasks);
 			},
 			hasPassiveWork

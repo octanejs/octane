@@ -1446,7 +1446,10 @@ describe('reverse renderer owner bridge', () => {
 		root.unmount();
 	});
 
-	it('settles blocked transitions when an unrelated retained replay throws', async () => {
+	it.each([
+		['settles blocked transitions when an unrelated retained replay throws', false],
+		['keeps blocked transitions when that replay throws behind its own fallback', true],
+	] as const)('%s', async (_name, behindFallback) => {
 		const controlled = controlledObjectRoot();
 		const routed = deferred<void>();
 		let rejectReplay!: (error: Error) => void;
@@ -1479,7 +1482,7 @@ describe('reverse renderer owner bridge', () => {
 					suspendReplay = () => setResource(replayFailure);
 					return universalValue(reverseStatusPlan, [use(resource)]);
 				},
-				() => universalValue(reverseStatusPlan, ['local-pending']),
+				behindFallback ? () => universalValue(reverseStatusPlan, ['local-pending']) : null,
 			),
 		]);
 		const flushControlled = () => {
@@ -1518,6 +1521,15 @@ describe('reverse renderer owner bridge', () => {
 		expect(controlled.scheduled).not.toHaveLength(0);
 		expect(() => controlled.scheduled.shift()!()).toThrow('unrelated replay failed');
 		await flushBridgeWork();
+		if (behindFallback) {
+			routed.resolve();
+			await flushBridgeWork();
+			flushControlled();
+			await hostTask();
+			await flushBridgeWork();
+			expect(controlled.container.children[0].visible).toBe(true);
+			expect((committedDomRegion(controlled.container).props as any).count).toBe(1);
+		}
 		expect(probe.container.children[0].props.value).toBe(false);
 
 		probe.root.unmount();
