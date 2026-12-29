@@ -10769,29 +10769,16 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		return [component, pendingInput?.props ?? this.retryRenderInput?.[1] ?? this.lastProps];
 	}
 
-	private retryRejectedScheduledAttempt(
-		attempt: UniversalPreparedAttempt,
-		component: UniversalComponent<any>,
-		props: any,
-	): void {
-		if (attempt.status !== 'aborted' || this.unmounted || this.unmounting) return;
+	private retryRejectedScheduledAttempt(attempt: UniversalPreparedAttempt): void {
 		// A pre-ACK rejection publishes neither the cloned hook cells nor their
-		// consumed queues. Keep the desired input and raise a fresh urgent pass;
-		// post-ACK errors report a committed status and must never replay. A
+		// consumed queues. Raise a fresh urgent pass, which waits for an unmount that
+		// began since; post-ACK errors report a committed status and must never replay. A
 		// transition-only abort may take one harmless urgent pass before its requeued
 		// lane runs, which is preferable to missing coalesced lane-free work.
-		this.retryRenderInput = [component, props];
-		this.schedule();
+		if (attempt.status === 'aborted') this.schedule();
 	}
 
-	private restoreRejectedReplay(
-		attempt: UniversalPreparedAttempt,
-		replay: SuspendedMemoReplay,
-	): void {
-		if (attempt.status === 'aborted') this.restoreAbandonedReplay(replay, false);
-	}
-
-	private restoreAbandonedReplay(replay: SuspendedMemoReplay, resubscribe: boolean): void {
+	restoreAbandonedReplay(replay: SuspendedMemoReplay, resubscribe: boolean): void {
 		if (replay.active || this.unmounted || this.unmounting) return;
 		if (
 			(this.queuedReplay !== null && this.queuedReplay !== replay && this.queuedReplay.active) ||
@@ -10875,16 +10862,17 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				// A direct renderAsync() does not run on the scheduler's asyncWork chain.
 				// Wait for its transaction to settle before preparing the event update;
 				// otherwise prepare() would try to abort a batch already awaiting ACK.
-				while (this.pending?.isAwaitingTransportAcknowledgement()) {
-					const pending = this.pending;
+				// Either wait can end with another render or unmount already started.
+				while (this.unmounting || this.pending?.isAwaitingTransportAcknowledgement()) {
 					try {
-						await pending.commitAsync();
+						await (this.unmounting
+							? this.waitForProvisionalUnmount()
+							: this.pending!.commitAsync());
 					} catch {
 						// The direct caller owns its completion error. A pre-ACK rejection
 						// still leaves this accepted state update eligible for retry.
 					}
 				}
-				if (this.unmounting) await this.waitForProvisionalUnmount();
 				if (this.unmounted) return;
 				const input = this.scheduledRenderInput();
 				if (input === null) return;
@@ -10906,10 +10894,13 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					return;
 				}
 				if (attempt.status === 'prepared') {
+					// What to render again if the host rejects this batch. Any commit clears
+					// it, also one that starts before the catch below runs.
+					this.retryRenderInput = input;
 					try {
 						await attempt.commitAsync();
 					} catch (error) {
-						this.retryRejectedScheduledAttempt(attempt, input[0], input[1]);
+						this.retryRejectedScheduledAttempt(attempt);
 						throw error;
 					}
 				}
@@ -11324,13 +11315,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					// Commit errors have transaction-owned acceptance semantics. In
 					// particular, do not cancel unrelated blocked transitions after a
 					// post-accept lifecycle or host fault.
-					if (attempt.status === 'prepared') {
-						try {
-							await attempt.commitAsync();
-						} catch (error) {
-							this.restoreRejectedReplay(attempt, replay);
-							throw error;
-						}
+					if (attempt instanceof UniversalTransactionImpl) {
+						attempt.replay = replay;
+						await attempt.commitAsync();
 					} else {
 						this.ensureScheduledTransitionWork();
 					}
@@ -16392,6 +16379,8 @@ class UniversalTransactionImpl<Container, PublicInstance> implements UniversalTr
 	// The live replay prepare() cancelled for this attempt: revived if this attempt
 	// aborts before host acceptance, taken over by a successor prepare().
 	displacedReplay: SuspendedMemoReplay | null = null;
+	// The replay this attempt renders, queued again if the host rejects its batch.
+	replay: SuspendedMemoReplay | null = null;
 	private hostAccepted = false;
 	private commitStarted = false;
 	private completion: Promise<void> | null = null;
@@ -16585,7 +16574,8 @@ class UniversalTransactionImpl<Container, PublicInstance> implements UniversalTr
 			try {
 				this.root.finish(this);
 			} finally {
-				this.root.reviveDisplacedReplay(this);
+				if (this.replay !== null) this.root.restoreAbandonedReplay(this.replay, false);
+				else this.root.reviveDisplacedReplay(this);
 			}
 		}
 	}

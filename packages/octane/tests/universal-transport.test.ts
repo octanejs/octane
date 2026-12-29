@@ -903,6 +903,96 @@ describe('universal asynchronous transport', () => {
 		await root.unmountAsync();
 	});
 
+	it.each(['teardown', 'render'])(
+		'renders a waiting update when a %s follows a rejected teardown at once',
+		async (next) => {
+			const { loopback, root, Scene, actions, shown } = await updatableRoot();
+			const unmount = async () => {
+				loopback.rejectNext('remote teardown rollback');
+				await root.unmountAsync();
+			};
+			actions.setCount(1);
+			await Promise.resolve();
+			await unmount().catch(async () => {
+				if (next === 'render') await root.renderAsync(Scene, { label: 'next' });
+				else await expect(unmount()).rejects.toThrow('remote teardown rollback');
+			});
+			await root.flushTransport();
+
+			expect(shown()).toMatchObject({ label: next === 'render' ? 'next' : 'initial', count: 1 });
+			await root.unmountAsync();
+		},
+	);
+
+	describe.each(['a state update', 'loaded data'])('when a host rejects %s at once', (work) => {
+		// The host answers in the same turn. `next` runs as soon as the root is free again.
+		async function rejectedWork(next: 'render' | 'teardown') {
+			const container = createObjectContainer(RENDERER);
+			const driver = createObjectDriver(RENDERER);
+			let rejections = 0;
+			let afterRejection: (() => void) | null = null;
+			const transport: UniversalAsyncCommitTransport<ObjectHostContainer> = {
+				mode: 'async',
+				prepareBatch(host, batch, identity) {
+					const prepared = driver.prepareBatch(host, batch, { invokeLocalCallback() {} });
+					return {
+						async apply(acknowledge) {
+							if (rejections > 0) {
+								rejections--;
+								throw new Error('remote rollback');
+							}
+							prepared.apply();
+							acknowledge({ ...identity, type: 'ack' });
+						},
+						abort() {
+							prepared.abort();
+							if (afterRejection !== null) queueMicrotask(afterRejection);
+							afterRejection = null;
+						},
+					};
+				},
+			};
+			const root = createUniversalRoot(
+				container,
+				{ ...driver, capabilities: { ...driver.capabilities, localHostCallbacks: false } },
+				{ transport },
+			);
+			const { Scene, actions } = updatableScene();
+			await root.renderAsync(Scene, { label: 'initial' });
+			const data = work === 'loaded data' ? Promise.resolve('loaded') : undefined;
+			if (data !== undefined) await root.renderAsync(Scene, { label: 'initial', data });
+
+			let following!: Promise<unknown>;
+			rejections = next === 'render' ? 1 : 2;
+			afterRejection = () => {
+				following =
+					next === 'render' ? root.renderAsync(Scene, { label: 'newer' }) : root.unmountAsync();
+				following.catch(() => {});
+			};
+			if (data === undefined) actions.setCount(1);
+			await expect(root.flushTransport()).rejects.toThrow('remote rollback');
+			return { root, following, shown: () => container.children[0].props };
+		}
+
+		it('keeps the props of a newer render', async () => {
+			const { root, following, shown } = await rejectedWork('render');
+			await following;
+			await root.flushTransport();
+
+			expect(shown()).toMatchObject({ label: 'newer' });
+			await root.unmountAsync();
+		});
+
+		it('renders it after a teardown that is rejected too', async () => {
+			const { root, following, shown } = await rejectedWork('teardown');
+			await expect(following).rejects.toThrow('remote rollback');
+			await root.flushTransport();
+
+			expect(shown()).toMatchObject(work === 'loaded data' ? { data: 'loaded' } : { count: 1 });
+			await root.unmountAsync();
+		});
+	});
+
 	it('returns the in-flight teardown promise after acknowledgement until completion', async () => {
 		const { container, loopback, root } = transportRoot();
 		const plan = universalPlan(RENDERER, { kind: 'host', type: 'node' });
