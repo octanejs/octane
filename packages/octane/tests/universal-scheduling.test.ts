@@ -2230,15 +2230,15 @@ describe('universal root error callbacks', () => {
 				await root.unmountAsync();
 			});
 
-			it('throws an error once by default', async () => {
-				const thrown: unknown[] = [];
+			it('throws each error once by default', async () => {
+				const uncaught: unknown[] = [];
 				const { root, setTitle, load, shown } = await panels({
 					scheduleMicrotask: (callback) =>
 						queueMicrotask(() => {
 							try {
 								callback();
 							} catch (caught) {
-								thrown.push(caught);
+								uncaught.push(caught);
 							}
 						}),
 				});
@@ -2253,16 +2253,19 @@ describe('universal root error callbacks', () => {
 						throw errors[1];
 					}),
 				]);
-				await root.flushTransport().catch((caught) => void thrown.push(caught));
-				// An asynchronous root keeps one error for flushTransport().
-				const reported = host === 'synchronous' ? errors : errors.slice(0, 1);
-				expect(new Set(thrown)).toEqual(new Set(reported));
-
 				setTitle('two');
 				await settle();
 				expect(shown()).toEqual({ title: 'two', left: 'loading', right: 'loading', count: 0 });
-				await root.flushTransport();
-				expect(thrown).toHaveLength(reported.length);
+
+				// An asynchronous root throws nothing itself: each flush gets the next error.
+				const flushed: unknown[] = [];
+				for (let flush = 0; flush < 3; flush++) {
+					await root.flushTransport().catch((caught) => void flushed.push(caught));
+				}
+				const [thrown, none] = host === 'synchronous' ? [uncaught, flushed] : [flushed, uncaught];
+				expect(thrown).toHaveLength(2);
+				expect(new Set(thrown)).toEqual(new Set(errors));
+				expect(none).toEqual([]);
 				await root.unmountAsync();
 			});
 
@@ -2283,17 +2286,22 @@ describe('universal root error callbacks', () => {
 					),
 					universalComponent('object', Status, {}),
 				]);
-				const { container, root } = createRoot({ onUncaughtError() {} });
+				const errors: unknown[] = [];
+				const { container, root } = createRoot({
+					onUncaughtError: (error) => void errors.push(error),
+				});
 				await root.renderAsync(Scene, {});
 				setRequest(new Promise(() => {}));
 				await settle();
-				startTransition(() => setRequest(Promise.reject(new Error('offline'))));
+				const offline = new Error('offline');
+				startTransition(() => setRequest(Promise.reject(offline)));
 				await settle();
 				await settle();
 				const visible = container.children.filter((child) => child.visible);
 				const shown = values({ ...container, children: visible });
 				await root.unmountAsync();
 				expect(shown).toEqual({ panel: 'loading', status: 'idle' });
+				expect(errors).toEqual([offline]);
 			});
 
 			it.each(['show an error page', 'unmount the root'] as const)(

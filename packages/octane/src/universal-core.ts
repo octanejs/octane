@@ -10321,7 +10321,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			}
 			if (this.asyncWorkError !== NO_PENDING_PASSIVE_ERROR) {
 				const error = this.asyncWorkError;
-				this.asyncWorkError = NO_PENDING_PASSIVE_ERROR;
+				this.asyncWorkError = this.reportKeptErrors(NO_PENDING_PASSIVE_ERROR);
 				throw error;
 			}
 		} finally {
@@ -10901,13 +10901,17 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 
 	// Runs after the commit, so the handler can render or unmount. Without one,
 	// returns the error to throw: `thrown`, or else the first. An asynchronous root
-	// holds one error for flushTransport() and drops further ones, as for any render.
+	// keeps the others, and each flushTransport() throws the next one.
 	private reportKeptErrors(thrown: unknown): unknown {
+		const keepsOthers =
+			this.hasAsyncTransport() &&
+			universalRootErrorHandlersFor(this)?.onUncaughtError === undefined;
 		for (const error of this.keptErrors) {
+			if (keepsOthers && thrown !== NO_PENDING_PASSIVE_ERROR) break;
 			this.keptErrors.delete(error);
 			if (error === undefined || reportUniversalUncaughtError(this, error)) continue;
 			if (thrown === NO_PENDING_PASSIVE_ERROR) thrown = error;
-			else if (!this.hasAsyncTransport())
+			else
 				this.__scheduleMicrotask(() => {
 					throw error;
 				});
