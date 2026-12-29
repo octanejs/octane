@@ -899,6 +899,60 @@ describe('octane/data cursor pages', () => {
 		expect(active.size).toBe(0);
 	});
 
+	it('retries a failed refresh of a confirmed page before growing the list', async () => {
+		const { server, store, list } = await firstPage();
+		const more = list.loadMore();
+		(await server.call(1)).finish(shelf(['Tree Ferns'], 'C'));
+		await more;
+
+		const refreshed = store.read(search, { q: 'fern' }).refresh();
+		(await server.call(2)).fail();
+		await refreshed;
+		expect(list.getSnapshot().status).toBe('ready');
+		expect(titles(list)).toEqual(['Fern Atlas', 'Fern Gardens', 'Tree Ferns']);
+		expect(list.getSnapshot().error).toBeInstanceOf(Error);
+
+		const retried = list.loadMore();
+		const again = await server.call(3);
+		expect(again.input).toEqual({ q: 'fern' });
+		const joined = list.loadMore();
+		await quiet();
+		expect(server.calls).toHaveLength(4);
+		again.finish(shelf(['Bracken'], 'B'));
+		await Promise.all([retried, joined]);
+		expect(titles(list)).toEqual(['Bracken', 'Tree Ferns']);
+		expect(list.getSnapshot().error).toBeUndefined();
+
+		const next = list.loadMore();
+		const third = await server.call(4);
+		expect(third.input).toEqual({ q: 'fern', after: 'C' });
+		third.finish(shelf(['Water Ferns']));
+		await next;
+		expect(titles(list)).toEqual(['Bracken', 'Tree Ferns', 'Water Ferns']);
+	});
+
+	it('keeps a failed refresh retry available at the end of a confirmed list', async () => {
+		const { server, store, list } = await firstPage();
+		const more = list.loadMore();
+		(await server.call(1)).finish(shelf(['Tree Ferns']));
+		await more;
+
+		const refreshed = store.read(search, { q: 'fern', after: 'B' }).refresh();
+		(await server.call(2)).fail();
+		await refreshed;
+		expect(titles(list)).toEqual(['Fern Atlas', 'Fern Gardens', 'Tree Ferns']);
+		expect(list.getSnapshot()).toMatchObject({ status: 'ready', more: true });
+		expect(list.getSnapshot().error).toBeInstanceOf(Error);
+
+		const retried = list.loadMore();
+		const again = await server.call(3);
+		expect(again.input).toEqual({ q: 'fern', after: 'B' });
+		again.finish(shelf(['Water Ferns']));
+		await retried;
+		expect(titles(list)).toEqual(['Fern Atlas', 'Fern Gardens', 'Water Ferns']);
+		expect(list.getSnapshot()).toMatchObject({ error: undefined, more: false });
+	});
+
 	it('keeps the list when its first page fails to refresh, and reads that page again', async () => {
 		const { server, list } = await firstPage();
 		const more = list.loadMore();
