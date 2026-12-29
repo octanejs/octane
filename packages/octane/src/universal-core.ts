@@ -9517,7 +9517,7 @@ export function memo<P>(
 		const owner = currentDraftOwner();
 		const previous = owner.record.hooks.get(memoSlot) as ComponentMemoHook<P> | undefined;
 		const revision = universalComponentRevision(component);
-		let contextsEqual = true;
+		let readsEqual = true;
 		if (
 			previous?.kind === 'component-memo' &&
 			previous.component === component &&
@@ -9527,11 +9527,17 @@ export function memo<P>(
 		) {
 			for (const [readContext, previousValue] of previous.contextReads ?? []) {
 				if (!Object.is(readOwnerContext(owner, readContext, false), previousValue)) {
-					contextsEqual = false;
+					readsEqual = false;
 					break;
 				}
 			}
-			if (contextsEqual) {
+			for (const [source, version] of previous.nativeReads ?? []) {
+				if (source.getVersion() !== version) {
+					readsEqual = false;
+					break;
+				}
+			}
+			if (readsEqual) {
 				owner.seenEffects = [...owner.record.effectOrder];
 				if (NATIVE_READS && owner.hooks.has(NATIVE_READ_STATE_SLOT)) {
 					// The kept value's native reads still count, beside those its content makes

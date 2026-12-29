@@ -105,3 +105,17 @@ export function KeepsPair({
 		}
 	</>
 }
+
+const KeptReader = memo(ObjectReader);
+
+/** A memoized reader beside a message that can wait. */
+export function KeptInbox({ count, ...message }: MessageProps & { count: Store<number> }) @{
+	@try {
+		<>
+			<KeptReader store={count} />
+			<Message {...message} />
+		</>
+	} @pending {
+		<label title="Loading" />
+	}
+}

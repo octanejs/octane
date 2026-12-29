@@ -20,6 +20,7 @@ import {
 	createStore as createObjectStore,
 	Inbox,
 	KeepsPair,
+	KeptInbox,
 	Mailbox,
 	Message,
 	Nested,
@@ -328,6 +329,33 @@ it.each([
 	await updateAround();
 	await act(() => content.set(2));
 	expect(read()).toBe(`tick ${tick} ${written}/setup 2/content 2`);
+});
+
+it('rests while a message waits beside a memoized reader whose store changed', async () => {
+	const { root, read } = objectRoot();
+	const count = createObjectStore(1);
+	const gate = deferred<string>();
+	let renders = 0;
+	const show = (gate?: Promise<string>) =>
+		act(() => {
+			root.render(KeptInbox as unknown as UniversalComponent<MessageProps & { count: Count }>, {
+				count,
+				store: null,
+				gate,
+				// Fails instead of hanging the suite.
+				onRead() {
+					if (++renders > 100) throw new Error('Rendered without end.');
+				},
+			});
+		});
+	await show();
+	await show(gate.promise);
+	await act(() => count.set(2));
+	await show(gate.promise);
+	expect(renders).toBeLessThan(10);
+	await act(() => gate.resolve('Ready'));
+	expect(read()).toBe('2/Ready');
+	expect(renders).toBeLessThan(10);
 });
 
 it.each([true, false])(
