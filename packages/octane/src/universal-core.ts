@@ -11932,6 +11932,12 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		props: any,
 		slice = false,
 	): UniversalPreparedAttempt | UniversalPausedRender {
+		// Refuse before discarding anything, so what waits on this root still renders.
+		if (this.unmounted || this.unmounting) {
+			throw new Error('Cannot render an unmounted universal root.');
+		}
+		// Throws: only the host can end a batch it is applying.
+		if (this.pending?.isAwaitingTransportAcknowledgement()) this.pending.abort();
 		// The task a paused render scheduled resumes it. Urgent work (every owner
 		// and full-root update), a newer transition and any direct render start
 		// over; whatever else could change its input prepares, and so aborts it.
@@ -12100,8 +12106,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			if (scheduledUrgent) {
 				this.finishTransitionBatches(this.takeScheduledTransitionBatches());
 			}
-			// A transaction this attempt could not abort, such as one awaiting
-			// transport acknowledgement, keeps its replay until it ends.
+			// A transaction this attempt threw too early to abort keeps its replay
+			// until it ends.
 			if (superseded?.status === 'prepared') superseded.displacedReplay = supersededReplay;
 			else if (displacedReplay !== null) this.restoreAbandonedReplay(displacedReplay, true);
 			throw error;
@@ -12122,9 +12128,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		| UniversalTransactionImpl<Container, PublicInstance>
 		| UniversalSuspendedAttemptImpl
 		| UniversalPausedRender {
-		if (this.unmounted || this.unmounting) {
-			throw new Error('Cannot render an unmounted universal root.');
-		}
 		// Match Octane's DOM runtime: a previous commit's passive work becomes
 		// observable before the next render attempt starts. This also prevents two
 		// synchronous universal commits from collapsing the first commit's effects.

@@ -20,6 +20,7 @@ import {
 	createObjectDriver,
 	createUniversalRoot,
 	defineUniversalComponent,
+	startTransition,
 	type UniversalRoot,
 	universalComponent,
 	universalContext,
@@ -811,6 +812,94 @@ describe('universal asynchronous transport', () => {
 		await root.flushTransport();
 
 		expect(container.host.children[0].props.value).toBe('loaded');
+		await root.unmountAsync();
+	});
+
+	// One host that shows a prop, a state update, a transition, and data it can suspend on.
+	function updatableScene() {
+		const plan = universalPlan(RENDERER, { kind: 'host', type: 'node', propsSlot: 0 });
+		const actions = {} as { setCount(count: number): void; setTab(tab: string): void };
+		const Scene = defineUniversalComponent(
+			RENDERER,
+			(props: { label: string; data?: Promise<string> }) => {
+				const [count, setCount] = useState(0, 'count');
+				const [tab, setTab] = useState('home', 'tab');
+				actions.setCount = setCount;
+				actions.setTab = (next) => startTransition(() => setTab(next));
+				return universalValue(plan, [
+					universalProps([
+						['set', 'label', props.label],
+						['set', 'count', count],
+						['set', 'tab', tab],
+						['set', 'data', props.data === undefined ? 'none' : use(props.data)],
+					]),
+				]);
+			},
+		);
+		return { Scene, actions };
+	}
+
+	async function updatableRoot() {
+		const { container, loopback, root } = transportRoot();
+		const { Scene, actions } = updatableScene();
+		await root.renderAsync(Scene, { label: 'initial' });
+		return { loopback, root, Scene, actions, shown: () => container.host.children[0].props };
+	}
+
+	it('keeps a queued transition when a render is refused during a commit', async () => {
+		const { loopback, root, Scene, actions, shown } = await updatableRoot();
+		const held = loopback.holdNext();
+		actions.setCount(1);
+		await held;
+		actions.setTab('settings');
+		await Promise.resolve();
+
+		await expect(root.renderAsync(Scene, { label: 'refused' })).rejects.toThrow(
+			'awaiting transport acknowledgement',
+		);
+		loopback.release();
+		await root.flushTransport();
+
+		expect(shown()).toMatchObject({ label: 'initial', count: 1, tab: 'settings' });
+		await root.unmountAsync();
+	});
+
+	it('keeps a queued transition when a render is refused during a rejected teardown', async () => {
+		const { loopback, root, Scene, actions, shown } = await updatableRoot();
+		actions.setTab('settings');
+		await Promise.resolve();
+		loopback.rejectNext('remote teardown rollback');
+		const teardown = root.unmountAsync();
+
+		await expect(root.renderAsync(Scene, { label: 'refused' })).rejects.toThrow(
+			'Cannot render an unmounted universal root.',
+		);
+		await expect(teardown).rejects.toThrow('remote teardown rollback');
+		await root.flushTransport();
+
+		expect(shown()).toMatchObject({ label: 'initial', tab: 'settings' });
+		await root.unmountAsync();
+	});
+
+	it('keeps a suspended render when a render is refused during a rejected teardown', async () => {
+		const { loopback, root, Scene, shown } = await updatableRoot();
+		let resolve!: (value: string) => void;
+		const data = new Promise<string>((done) => {
+			resolve = done;
+		});
+		expect((await root.renderAsync(Scene, { label: 'loading', data })).status).toBe('suspended');
+		loopback.rejectNext('remote teardown rollback');
+		const teardown = root.unmountAsync();
+
+		await expect(root.renderAsync(Scene, { label: 'refused' })).rejects.toThrow(
+			'Cannot render an unmounted universal root.',
+		);
+		await expect(teardown).rejects.toThrow('remote teardown rollback');
+		resolve('loaded');
+		await data;
+		await root.flushTransport();
+
+		expect(shown()).toMatchObject({ label: 'loading', data: 'loaded' });
 		await root.unmountAsync();
 	});
 
