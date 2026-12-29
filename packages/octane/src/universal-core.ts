@@ -1841,9 +1841,10 @@ interface SuspendedMemoReplay {
 	readonly props: any;
 	transitionBatches: ReadonlySet<UniversalTransitionBatch>;
 	readonly transitionRender: boolean;
-	// A transition retry whose attempt displaced the local replay of a committed
-	// fallback also reveals that fallback, so it keeps urgent timing (scheduleReplay).
-	readonly revealsFallback: boolean;
+	// The replay of a committed fallback that this retry's attempt displaced. The
+	// retry reveals that fallback too, so it keeps urgent timing (scheduleReplay),
+	// and the replay is revived if the retry throws.
+	readonly displaced: SuspendedMemoReplay | null;
 	active: boolean;
 	asyncWorkQueued: boolean;
 	// A displaced replay can miss its settlement; reviving it resubscribes.
@@ -11251,7 +11252,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	}
 
 	// The live replay a fresh attempt cancels. Cancelling a transition replay
-	// requeues its batches instead, so only a local replay needs reviving.
+	// requeues its batches instead, so only a local replay, or the one a transition
+	// replay displaced, needs reviving.
 	private displaceableReplay(): SuspendedMemoReplay | null {
 		const replay =
 			this.awaitingReplay?.active === true
@@ -11259,7 +11261,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				: this.queuedReplay?.active === true
 					? this.queuedReplay
 					: null;
-		return replay === null || replay.transitionRender ? null : replay;
+		return replay?.transitionRender ? replay.displaced : replay;
 	}
 
 	private cancelSuspendedReplays(preserveTransitions = false): void {
@@ -11302,7 +11304,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					this.queuedReplay = null;
 					replay.active = false;
 					this.rootRetryAttempt = null;
-					let attempt: UniversalPreparedAttempt | UniversalPausedRender;
+					let attempt: ReturnType<typeof this.prepareWithReplay>;
 					try {
 						attempt = this.prepareWithReplay(
 							replay.component,
@@ -11316,6 +11318,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 						const batches = new Set(replay.transitionBatches);
 						for (const batch of this.takeScheduledTransitionBatches()) batches.add(batch);
 						this.finishTransitionBatches(batches);
+						if (replay.displaced !== null) this.restoreAbandonedReplay(replay.displaced, true);
 						// A resumed replay is scheduler-owned work like any other scheduled
 						// render — a root created with onUncaughtError consumes its report.
 						if (!reportUniversalUncaughtError(this, error)) throw error;
@@ -11332,6 +11335,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 							throw error;
 						}
 					} else {
+						attempt.displacedReplay = replay.displaced;
 						this.ensureScheduledTransitionWork();
 					}
 				} finally {
@@ -11345,7 +11349,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		this.queuedReplay = null;
 		replay.active = false;
 		this.rootRetryAttempt = null;
-		let attempt: UniversalPreparedAttempt | UniversalPausedRender;
+		let attempt: ReturnType<typeof this.prepareWithReplay>;
 		try {
 			attempt = this.prepareWithReplay(
 				replay.component,
@@ -11360,13 +11364,17 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			const batches = new Set(replay.transitionBatches);
 			for (const batch of this.takeScheduledTransitionBatches()) batches.add(batch);
 			this.finishTransitionBatches(batches);
+			if (replay.displaced !== null) this.restoreAbandonedReplay(replay.displaced, true);
 			// A resumed replay is scheduler-owned work like any other scheduled
 			// render — a root created with onUncaughtError consumes its report.
 			if (!reportUniversalUncaughtError(this, error)) throw error;
 			return;
 		}
 		if (attempt.status === 'prepared') attempt.commit();
-		else this.ensureScheduledTransitionWork();
+		else {
+			attempt.displacedReplay = replay.displaced;
+			this.ensureScheduledTransitionWork();
+		}
 	}
 
 	private queueReplay(replay: SuspendedMemoReplay): void {
@@ -11393,8 +11401,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	// transition retry carries.
 	private scheduleReplay(replay: SuspendedMemoReplay): void {
 		if (this.bridge !== null)
-			this.bridge.invalidate(replay.transitionRender && !replay.revealsFallback);
-		else if (replay.transitionRender && !replay.revealsFallback) this.markScheduled();
+			this.bridge.invalidate(replay.transitionRender && replay.displaced === null);
+		else if (replay.transitionRender && replay.displaced === null) this.markScheduled();
 		else this.__scheduleMicrotask(() => this.runReplay(replay));
 	}
 
@@ -11456,7 +11464,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			props,
 			transitionBatches: EMPTY_UNIVERSAL_TRANSITION_BATCHES,
 			transitionRender: false,
-			revealsFallback: false,
+			displaced: null,
 			active: true,
 			asyncWorkQueued: false,
 			wakeables: thenables,
@@ -11545,7 +11553,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			props: attempt.props,
 			transitionBatches: attempt.transitionBatches,
 			transitionRender: attempt.transitionRender,
-			revealsFallback: attempt.displacedReplay !== null,
+			displaced: attempt.displacedReplay,
 			active: true,
 			asyncWorkQueued: false,
 			wakeables: [attempt.thenable],
@@ -12009,13 +12017,15 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			this.rootRetryAttempt = null;
 			const transitions = new Set([...bridgeReplay.transitionBatches, ...scheduledTransitions]);
 			try {
-				return this.prepareWithReplay(
+				const attempt = this.prepareWithReplay(
 					component,
 					props,
 					bridgeReplay.entries,
 					transitions,
 					!scheduledUrgent && (bridgeReplay.transitionRender || scheduledTransitions.size !== 0),
 				);
+				attempt.displacedReplay = bridgeReplay.displaced;
+				return attempt;
 			} catch (error) {
 				pendingCaches.delete(bridgeReplay.entries);
 				this.finishTransitionBatches(transitions);
