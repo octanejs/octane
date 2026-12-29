@@ -29,6 +29,7 @@ import {
 	addTodo,
 	createServer,
 	firstTodo,
+	holdOneReply,
 	setDone,
 	isTodo,
 	schema,
@@ -621,6 +622,162 @@ describe('feeds', () => {
 			expect(list()).toEqual(server.rows);
 		},
 	);
+
+	it.each(['unrelated', 'matching', 'failed reply'] as const)(
+		'lets a first subscribed read finish before checking whether a feed edit reaches its entities (%s)',
+		async (scenario) => {
+			const matching = scenario !== 'unrelated';
+			const Weather = entity(
+				'weather',
+				schema<{ id: string; degrees: number }>(() => true),
+			);
+			const row = { id: 'a', title: 'Before', done: false };
+			const updated = { ...row, title: 'After' };
+			const list = read({
+				name: 'first-list',
+				fresh: Infinity,
+				output: schema<TodoItem[]>(Array.isArray),
+				entities: (rows) => Todo.from(rows),
+			});
+			const calls: { signal: AbortSignal; reply: (value: DataReply) => void }[] = [];
+			const store = createDataStore({
+				transport: (_, signal) => {
+					const gate = Promise.withResolvers<DataReply>();
+					calls.push({ signal, reply: gate.resolve });
+					return gate.promise;
+				},
+			});
+			const handle = store.read(list);
+			const stop = handle.subscribe(() => {});
+			try {
+				await vi.waitFor(() => expect(calls).toHaveLength(1));
+				receive(store, [
+					matching
+						? { put: Todo, value: updated }
+						: { put: Weather, value: { id: 'x', degrees: 24 } },
+				]);
+				if (!matching) {
+					for (let i = 25; i < 29; i++) {
+						receive(store, [{ put: Weather, value: { id: 'x', degrees: i } }]);
+						await settle();
+					}
+					expect(calls[0]!.signal.aborted).toBe(false);
+				}
+				calls[0]!.reply(
+					scenario === 'failed reply' ? { ok: false, code: 'offline' } : { ok: true, value: [row] },
+				);
+				if (matching) {
+					await vi.waitFor(() => expect(calls).toHaveLength(2));
+					expect(handle.getSnapshot().status).toBe('pending');
+					calls[1]!.reply({ ok: true, value: [updated] });
+				}
+				await vi.waitFor(() =>
+					expect(handle.getSnapshot().value).toEqual([matching ? updated : row]),
+				);
+				expect(calls).toHaveLength(matching ? 2 : 1);
+				expect(handle.getSnapshot().stale).toBe(false);
+			} finally {
+				stop();
+				await store.dispose();
+			}
+		},
+	);
+
+	describe('a cached empty list whose selector names no entity', () => {
+		const row = { id: 'a', title: 'Tides', done: false };
+		const list = read({
+			name: 'maybe-empty',
+			tags: ['list'],
+			fresh: Infinity,
+			output: schema<TodoItem[]>(Array.isArray),
+			entities: (rows) => (rows.length ? Todo.from(rows) : []),
+		});
+
+		/** A store that holds the list as empty and stale. Its first load waits for `older`. */
+		async function reloading(after: TodoItem[] = [], read = list) {
+			const older = Promise.withResolvers<DataReply>();
+			const transport = vi.fn(async (): Promise<DataReply> => ({
+				ok: true,
+				value: structuredClone(after),
+			}));
+			transport.mockReturnValueOnce(older.promise);
+			const store = createDataStore({ transport });
+			stops.push(() => void store.dispose());
+			await store.publish(read, undefined, []);
+			store.invalidate(['list']);
+			return { store, handle: store.read(read), transport, older };
+		}
+
+		it.each(
+			(['adds', 'removes'] as const).flatMap((change) =>
+				(['prefetch', 'subscriber', 'refresh'] as const).map((reader) => [change, reader] as const),
+			),
+		)(
+			'loads again when a feed %s a row of its entity during a load (%s)',
+			async (change, reader) => {
+				const [before, after] = change === 'adds' ? [[], [row]] : [[row], []];
+				const { store, handle, transport, older } = await reloading(after);
+				if (reader === 'subscriber') stops.push(handle.subscribe(() => {}));
+				const loaded = reader === 'refresh' ? handle.refresh() : store.prefetch(list, undefined);
+				await vi.waitFor(() => expect(transport).toHaveBeenCalled());
+				receive(store, [
+					change === 'adds' ? { put: Todo, value: row } : { remove: Todo, id: row.id },
+				]);
+				older.resolve({ ok: true, value: before });
+				await loaded;
+				await vi.waitFor(() =>
+					expect(handle.getSnapshot()).toMatchObject({ value: after, stale: false }),
+				);
+				expect(transport).toHaveBeenCalledTimes(2);
+			},
+		);
+
+		it('sends one request while a feed keeps changing another entity', async () => {
+			const Weather = entity(
+				'weather',
+				schema<{ id: string; degrees: number }>(() => true),
+			);
+			const { store, handle, transport, older } = await reloading();
+			stops.push(handle.subscribe(() => {}));
+			await vi.waitFor(() => expect(transport).toHaveBeenCalled());
+			for (let degrees = 20; degrees < 25; degrees++) {
+				receive(store, [{ put: Weather, value: { id: 'x', degrees } }]);
+				await settle();
+			}
+			older.resolve({ ok: true, value: [] });
+			await vi.waitFor(() =>
+				expect(handle.getSnapshot()).toMatchObject({ value: [], stale: false }),
+			);
+			expect(transport).toHaveBeenCalledOnce();
+		});
+
+		it.each(['reply', 'selector'])(
+			'reports a failed %s when a feed adds a row during its refresh',
+			async (failed) => {
+				const { store, handle, transport, older } = await reloading([], {
+					...list,
+					entities: (rows) => {
+						if (rows[0]?.title === 'unreadable') throw new Error('unreadable');
+						return rows.length ? Todo.from(rows) : [];
+					},
+				});
+				const refresh = handle.refresh();
+				await vi.waitFor(() => expect(transport).toHaveBeenCalled());
+				receive(store, [{ put: Todo, value: row }]);
+				older.resolve(
+					failed === 'reply'
+						? { ok: false, code: 'offline' }
+						: { ok: true, value: [{ ...row, title: 'unreadable' }] },
+				);
+				await refresh.catch(() => {});
+				expect(handle.getSnapshot()).toMatchObject({
+					value: [],
+					error: failed === 'reply' ? { code: 'offline' } : new Error('unreadable'),
+				});
+				expect(transport).toHaveBeenCalledOnce();
+			},
+		);
+	});
 
 	it('shows a changed record in every read that holds it, with no request', async () => {
 		const { server, store, connections } = setup();
@@ -1764,6 +1921,24 @@ describe('feeds', () => {
 		connections[0]!.send({ event: { kind: 'put', todo: { id: 'a', title: '', done: false } } });
 		await vi.waitFor(() => expect(list()[0]!.title).toBe('Lagoon'));
 		expect(reloads()).toBe(3);
+	});
+
+	it('loads again for a prefetch no one observes when a gap interrupts it', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const { store, connections } = setup(held.transport);
+		stops.push(listen(store, changes).subscribe(() => {}));
+		connections[0]!.send({ cursor: 'c1' });
+		held.hold();
+		const list = { ...todos, tags: ['todo'] };
+		const waiting = store.prefetch(list, undefined);
+		await held.answered;
+		server.rows[0]!.title = 'Atoll';
+		connections[0]!.send({ gap: true });
+		await waiting;
+		expect(store.read(list).getSnapshot().value?.[0]?.title).toBe('Atoll');
+		expect(server.log).toEqual(['list', 'list']);
+		held.release();
 	});
 
 	it("reloads tagged reads an event's change does not carry", async () => {

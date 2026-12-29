@@ -16,6 +16,7 @@
  */
 import * as devalue from 'devalue';
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
+import { sameWireValue } from './codec.js';
 import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
 import {
 	arrivingFrame,
@@ -34,11 +35,10 @@ import {
 	ownerValidated,
 	pendingRefresh,
 	priorSelection,
-	publicationChanges,
+	selectionChanges,
 	recordKey,
 	requestTimes,
 	rewrite,
-	sameWireValue,
 	seedCursorKey,
 	selections,
 	type DataStore,
@@ -484,7 +484,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
  * holding a put record shows it, a removed record leaves every list, a read
  * the store holds takes its new value, and reads with an `invalidates` tag
  * reload. The changes apply together, and a read with a load in flight, which
- * may predate them, reloads. Use it for an app's own subscription. Values are
+ * may predate them, reloads or checks its first selection. Use it for an app's own subscription. Values are
  * not validated, so pass only what a schema has already checked.
  */
 export function receive(store: DataStore, changes: readonly FeedChange[]): void {
@@ -557,6 +557,7 @@ function applyChanges(
 		inflight,
 		holding,
 		selectionKeys,
+		namesOf,
 		persisted,
 		markInvalidated,
 		invalidateSeeds,
@@ -673,17 +674,26 @@ function applyChanges(
 			receivedAt < order.finish
 		);
 	}
-	/** Have a publication check for this change once it validates. A load has an abort signal. */
+	/** Check this type when a publication, a first load or the load of an empty list validates. */
 	function recheck(entry: Entry, name: string): void {
 		const work = entry.inflight;
-		if (!work || entry.abort || work === entry.storage || receivedAt < entry.attempt) return;
+		if (
+			!work ||
+			(entry.abort &&
+				(entry.hasBase
+					? entry.names.size > 0 || !namesOf(entry).has(name)
+					: pendingRefresh(entry))) ||
+			work === entry.storage ||
+			(!entry.abort && receivedAt < entry.attempt)
+		)
+			return;
 		// A clock tie cannot prove that the publication includes the change.
 		const order = pendingRefresh(entry)?.order;
 		const tied =
 			frame?.at !== undefined && order?.id === Infinity && frame.at === order.publishedAt;
 		if (!tied && overtaken(entry)) return;
-		let missed = publicationChanges.get(work);
-		if (!missed) publicationChanges.set(work, (missed = new Set()));
+		let missed = selectionChanges.get(work);
+		if (!missed) selectionChanges.set(work, (missed = new Set()));
 		missed.add(name);
 	}
 	const newer = (entry: Entry, key?: string) => overtaken(entry, confirmedRefresh(entry), key);
@@ -834,7 +844,8 @@ function applyChanges(
 				changed.push(entry);
 			} else {
 				discardSeed(key);
-				persisted?.discard(key);
+				// A tab may be unable to send its owner a value that is never saved.
+				persisted?.discard(key, undefined, change.read.persist ? change.value : undefined);
 			}
 			continue;
 		}
@@ -855,6 +866,12 @@ function applyChanges(
 		for (const entry of inflight) {
 			if (!entry.read.entities) continue;
 			const pending = pendingRefresh(entry);
+			// The first reply has not declared which records it selects. Let it
+			// finish and check the changed type before adopting it.
+			if (entry.abort && !entry.hasBase && !pending && !entry.tags.includes(entity.name)) {
+				recheck(entry, entity.name);
+				continue;
+			}
 			if (
 				entry.hasBase &&
 				!entry.names.has(entity.name) &&

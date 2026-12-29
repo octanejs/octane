@@ -917,3 +917,30 @@ export function SortRows(props: { rows: Row[] }) @{
 		}
 	});
 });
+
+describe('start through npx', () => {
+	it('answers initialize when started through a symlink', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'octane-mcp-bin-'));
+		const link = join(dir, 'octane-mcp-server');
+		await symlink(resolve(PACKAGE_ROOT, 'src/index.js'), link);
+
+		const request = {
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'initialize',
+			params: {
+				protocolVersion: '2025-06-18',
+				capabilities: {},
+				clientInfo: { name: 'test', version: '1' },
+			},
+		};
+		const output = execFileSync(process.execPath, [link], {
+			input: `${JSON.stringify(request)}\n`,
+			encoding: 'utf8',
+			timeout: 15_000,
+		});
+
+		expect(output).not.toBe('');
+		expect(JSON.parse(output)).toMatchObject({ id: 1, result: { serverInfo: { name: 'octane' } } });
+	}, 20_000);
+});
