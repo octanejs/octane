@@ -56,6 +56,7 @@ interface BoundaryRoot extends UniversalRoot {
 	__prepareBoundaryScheduled(
 		component: UniversalComponent<any>,
 		props: any,
+		slice: boolean,
 	): {
 		readonly attempt: BoundaryAttempt;
 		readonly transition: boolean;
@@ -78,6 +79,8 @@ interface HostBoundaryState {
 	suspensionRetained: boolean;
 	/** A retained suspended attempt later failed while preparing its retry. */
 	retryErrored: boolean;
+	/** An urgent update of the root was rendered, but not committed yet. */
+	urgentOpen: boolean;
 	pending: BoundaryAttempt | null;
 }
 
@@ -190,23 +193,15 @@ export function createUniversalHostBoundary(renderer: string): ((
 						// A superseded attempt requeues its transitions as this render
 						// prepares. Re-rendering the boundary now would supersede this
 						// render's attempt in turn, and raise the same invalidation again,
-						// so the boundary renders again once this render commits. If it is
-						// discarded, the DOM renders it again itself (see abortDiscarded).
+						// so the boundary renders again once this render commits. If the DOM
+						// discards it or keeps it hidden, abortDiscarded applies instead.
 						if (deferred !== null) {
 							const transition = deferred;
-							let discarded = false;
 							deferred = null;
-							scheduleRenderCleanup(
-								state!.root.__scheduleMicrotask,
-								state!.root,
-								() => {
-									if (!discarded && boundaryStates.get(scope) === state)
-										owner.invalidate(transition);
-								},
-								() => {
-									discarded = transition;
-								},
-							);
+							scheduleRenderCleanup(state!.root.__scheduleMicrotask, state!.root, () => {
+								if (boundaryStates.get(scope) !== state) return;
+								if (!transition || state!.pending === null) owner.invalidate(transition);
+							});
 						}
 					}
 				},
@@ -231,6 +226,7 @@ export function createUniversalHostBoundary(renderer: string): ((
 				lifetimeCommitted: false,
 				suspensionRetained: false,
 				retryErrored: false,
+				urgentOpen: false,
 				pending: null,
 			};
 			boundaryStates.set(scope, state);
@@ -265,9 +261,20 @@ export function createUniversalHostBoundary(renderer: string): ((
 		try {
 			attempt = state.owner.prepareRoot((invalidated) => {
 				if (!invalidated) return state!.root.prepare(component, componentProps);
-				const preparation = state!.root.__prepareBoundaryScheduled(component, componentProps);
+				const { urgentOpen } = state!;
+				const preparation = state!.root.__prepareBoundaryScheduled(
+					component,
+					componentProps,
+					!urgentOpen,
+				);
 				transitionAttempt = preparation.transition;
 				projectedThenable = preparation.projectedThenable;
+				if (!transitionAttempt) state!.urgentOpen = true;
+				else if (urgentOpen && preparation.attempt.status === 'suspended') {
+					// The transition waits for data. The urgent update can't wait with it.
+					transitionAttempt = false;
+					return state!.root.prepare(component, componentProps);
+				}
 				return preparation.attempt;
 			});
 		} catch (error) {
@@ -302,7 +309,10 @@ export function createUniversalHostBoundary(renderer: string): ((
 			() => {
 				if (state!.pending !== attempt) return;
 				try {
-					if (attempt.status === 'prepared') attempt.commit();
+					if (attempt.status === 'prepared') {
+						attempt.commit();
+						state!.urgentOpen = false;
+					}
 					// Suspension commits the DOM owner's lifetime without accepting a
 					// universal host batch. Retain its bridge so settlement can retry with
 					// the same context and error owner.

@@ -11624,11 +11624,12 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 
 	/**
 	 * @internal Separates renderer-root invalidation from coalesced host input
-	 * updates. A transition render yields when its owner's render does.
+	 * updates. With `slice`, a transition render yields when its owner's render does.
 	 */
 	__prepareBoundaryScheduled(
 		component: UniversalComponent<any>,
 		props: any,
+		slice: boolean,
 	): {
 		readonly attempt: UniversalPreparedAttempt | UniversalPausedRender;
 		readonly transition: boolean;
@@ -11666,7 +11667,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			urgentSuspension === null && !this.scheduledUrgent && !urgentReplay && !inputsChanged;
 		return {
 			attempt: transition
-				? this.__prepareScheduled(component, props, true)
+				? this.__prepareScheduled(component, props, slice)
 				: this.prepare(component, props),
 			transition,
 			projectedThenable: null,

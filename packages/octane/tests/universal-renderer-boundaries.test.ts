@@ -54,6 +54,7 @@ import {
 import { Canvas } from './_fixtures/universal-renderer-boundaries.tsrx';
 import {
 	UniversalActivityBoundaryFixture,
+	UniversalActivityPageFixture,
 	UniversalBoundaryFixture,
 	UniversalPendingBoundaryFixture,
 	UniversalScenesFixture,
@@ -2062,6 +2063,248 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 			mounted.unmount();
 		},
 	);
+
+	/** A scene with an urgent update, `rename`, and a transition, `select`. Either can load data. */
+	function itemScene(slow = false) {
+		type Text = string | Promise<string>;
+		const shown: string[] = [];
+		let rename!: (title: Text) => void;
+		let select!: (item: Text) => void;
+		const read = (text: Text) => (typeof text === 'string' ? text : use(text));
+		const Item = defineUniversalComponent(
+			'object',
+			(props: { title: Text; item: Text; pending: boolean }) => {
+				const value = `${read(props.title)},${read(props.item)}`;
+				useLayoutEffect(() => void shown.push(value), [value], 'shown');
+				return universalValue(scenePlan, [value, props.pending]);
+			},
+		);
+		const Scene = defineUniversalComponent('object', () => {
+			const [title, setTitle] = useState<Text>('old', 'title');
+			const [item, setItem] = useState<Text>('none', 'item');
+			const [pending, startPending] = useTransition('pending');
+			rename = setTitle;
+			select = (next) => startPending(() => setItem(next));
+			// Costs more than a DOM slice, so a transition yields before it reads the data.
+			if (slow) burn(8);
+			return universalComponent('object', Item, { title, item, pending });
+		});
+		return {
+			Scene,
+			shown,
+			rename: (title: Text) => rename(title),
+			select: (item: Text) => select(item),
+		};
+	}
+
+	/** In real time: the DOM delays content that replaces a fallback. */
+	async function waitForScene(
+		{ children }: ReturnType<typeof createObjectContainer>,
+		value: string,
+		pending: boolean,
+	): Promise<void> {
+		await vi.waitFor(() => expect(children[0].props).toEqual({ value, pending }));
+	}
+
+	describe.each(['a DOM sibling waits', 'an Activity is hidden'])('while %s', (cause) => {
+		/** Mounts the scene and hides it. */
+		function hiddenScene() {
+			const scene = itemScene();
+			const { container, root } = objectRoot();
+			const wait = deferred<void>();
+			let setSuspend!: (value: boolean) => void;
+			const props = {
+				root,
+				component: scene.Scene,
+				wait: wait.promise,
+				captureUpdate: (update: typeof setSuspend) => (setSuspend = update),
+			};
+			const sibling = cause === 'a DOM sibling waits';
+			const Fixture = sibling
+				? UniversalSuspendingSiblingFixture
+				: UniversalActivityBoundaryFixture;
+			const mounted = mount(Fixture as any, { ...props, mode: 'visible' });
+			if (sibling) flushSync(() => setSuspend(true));
+			else mounted.update(Fixture as any, { ...props, mode: 'hidden' });
+			return {
+				...scene,
+				container,
+				show() {
+					if (sibling) wait.resolve();
+					else mounted.update(Fixture as any, { ...props, mode: 'visible' });
+				},
+				unmount: mounted.unmount,
+			};
+		}
+
+		it.each(['before', 'after'])(
+			'keeps an urgent update made %s a transition that still waits',
+			async (order) => {
+				const load = deferred<string>();
+				const view = hiddenScene();
+				if (order === 'before') view.rename('new');
+				view.select(load.promise);
+				await hostTasks(10);
+				if (order === 'after') view.rename('new');
+				await hostTasks(10);
+
+				view.show();
+				await waitForScene(view.container, 'new,none', true);
+				load.resolve('item');
+				await waitForScene(view.container, 'new,item', false);
+				view.unmount();
+			},
+		);
+
+		it('shows an urgent update together with a transition that is ready', async () => {
+			const load = deferred<string>();
+			const view = hiddenScene();
+			view.rename('new');
+			view.select(load.promise);
+			await hostTasks(10);
+			load.resolve('item');
+			await hostTasks(10);
+
+			view.shown.length = 0;
+			view.show();
+			await waitForScene(view.container, 'new,item', false);
+			expect(view.shown).toEqual(['new,item']);
+			view.unmount();
+		});
+	});
+
+	it('keeps an urgent update when a sliced DOM transition shows a scene that still waits', async () => {
+		const load = deferred<string>();
+		let setSuspend!: (value: boolean) => void;
+		const scene = itemScene(true);
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalSuspendingSiblingFixture, {
+			root,
+			component: scene.Scene,
+			wait: new Promise(() => {}),
+			captureUpdate: (update: typeof setSuspend) => (setSuspend = update),
+		});
+		flushSync(() => setSuspend(true));
+		scene.rename('new');
+		scene.select(load.promise);
+		await hostTasks(20);
+
+		startDomTransition(() => setSuspend(false));
+		await waitForScene(container, 'new,none', true);
+		load.resolve('item');
+		await waitForScene(container, 'new,item', false);
+		mounted.unmount();
+	});
+
+	it('shows an urgent update once its data is there, although a transition still waits', async () => {
+		const title = deferred<string>();
+		const item = deferred<string>();
+		const scene = itemScene();
+		const { container, root } = objectRoot();
+		const props = { root, component: scene.Scene };
+		const mounted = mount(UniversalPendingBoundaryFixture, props);
+		scene.rename(title.promise);
+		await hostTasks(10);
+		scene.select(item.promise);
+		await hostTasks(10);
+		// The page around the scene renders again.
+		mounted.update(UniversalPendingBoundaryFixture, props);
+		await hostTasks(10);
+
+		title.resolve('new');
+		await waitForScene(container, 'new,none', true);
+		item.resolve('item');
+		await waitForScene(container, 'new,item', false);
+		mounted.unmount();
+	});
+
+	it.each(['the same', 'new'])(
+		'does not render a scene that gets %s props over and over while its @try loads data',
+		async (kind) => {
+			const wait = deferred<void>();
+			let setWait!: (wait: Promise<void>) => void;
+			const scene = waitingScene(null);
+			const { container, root } = objectRoot();
+			const mounted = mount(UniversalScenesFixture, {
+				roots: [root],
+				component: scene.Scene,
+				newProps: kind === 'new',
+				captureUpdate() {},
+				captureWait: (update: typeof setWait) => (setWait = update),
+			});
+
+			scene.rendered.length = 0;
+			startDomTransition(() => setWait(wait.promise));
+			scene.open();
+			await hostTasks(100);
+			expect(scene.rendered.length).toBeLessThan(10);
+
+			wait.resolve();
+			await waitForScene(container, 'b', false);
+			mounted.unmount();
+		},
+	);
+
+	it('does not render two scenes over and over while they and their page wait in several transitions', async () => {
+		type Text = string | Promise<string>;
+		const read = (text: Text) => (typeof text === 'string' ? text : use(text));
+		const select: Array<(item: Text) => void> = [];
+		let setPage!: (page: { title: Text; wait: Promise<void> }) => void;
+		let renders = 0;
+		const Scene = defineUniversalComponent('object', (props: { index: number; title: Text }) => {
+			const [item, setItem] = useState<Text>('none', 'item');
+			select[props.index] = setItem;
+			renders++;
+			return universalValue(rowPlan, [read(props.title), read(item)]);
+		});
+		const scenes = [0, 1].map(() => ({ Scene, ...objectRoot() }));
+		const shown = () => scenes.map(({ container }) => rows(container).join());
+		const mounted = mount(UniversalActivityPageFixture, {
+			scenes,
+			mode: 'visible',
+			captureUpdate: (update: typeof setPage) => (setPage = update),
+		});
+		const item = deferred<string>();
+		const wait = deferred<void>();
+		const title = deferred<string>();
+		startTransition(() => select.forEach((set) => set(item.promise)));
+		await hostTasks(40);
+		// The first page transition holds the DOM @try, the second one finds it held.
+		startDomTransition(() => setPage({ title: 'old', wait: wait.promise }));
+		await hostTasks(40);
+		startDomTransition(() => setPage({ title: title.promise, wait: wait.promise }));
+		await hostTasks(100);
+		expect(renders).toBeLessThan(50);
+		expect(shown()).toEqual(['old:none', 'old:none']);
+
+		item.resolve('item');
+		wait.resolve();
+		title.resolve('new');
+		await vi.waitFor(() => expect(shown()).toEqual(['new:item', 'new:item']));
+		mounted.unmount();
+	});
+
+	it('keeps the transitions of two hidden scenes while their page waits for its own', async () => {
+		const wait = deferred<void>();
+		let setPage!: (page: { title: string; wait: Promise<void> }) => void;
+		const scenes = [0, 1].map(() => ({ ...waitingScene(null), ...objectRoot() }));
+		const props = { scenes, captureUpdate: (update: typeof setPage) => (setPage = update) };
+		const mounted = mount(UniversalActivityPageFixture, { ...props, mode: 'visible' });
+		mounted.update(UniversalActivityPageFixture, { ...props, mode: 'hidden' });
+		startDomTransition(() => setPage({ title: 'old', wait: wait.promise }));
+		await hostTasks(10);
+
+		for (const scene of scenes) scene.rendered.length = 0;
+		startTransition(() => scenes.forEach((scene) => scene.open()));
+		await hostTasks(100);
+		// They wait until they are shown, instead of rendering over and over.
+		for (const scene of scenes) expect(scene.rendered.length).toBeLessThan(10);
+
+		wait.resolve();
+		mounted.update(UniversalActivityPageFixture, { ...props, mode: 'visible' });
+		for (const { container } of scenes) await waitForScene(container, 'b', false);
+		mounted.unmount();
+	});
 
 	it('finishes a DOM transition that scene transitions interrupt', async () => {
 		const load = deferred<string>();
