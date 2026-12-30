@@ -921,6 +921,58 @@ function Unrelated() {
 		}
 	});
 
+	it.each([false, true])(
+		'renders and activates a widget that reads globals (dev=%s)',
+		async (dev) => {
+			// The widget's `Number` is a local, although `parse` reads the global.
+			const source = `import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import { choose } from './actions';
+export const parse = (value) => Number(value);
+export function App() @{
+  const Number = 'local';
+  <Hydrate independent when={load()}>
+    <button type="button" onClick={() => choose(window.String(Number), typeof undeclared)}>{Math.max(1, 2) + Number}</button>
+  </Hydrate>
+}`;
+			const file = '/project/src/Globals.tsrx';
+			const choose = vi.fn();
+			const evaluate = (query: string, mode: 'client' | 'server') =>
+				evaluateCompiledFixtureCode(compile(source, file + query, { mode, dev }).code, file, mode, {
+					'./actions': { choose },
+				});
+			const { App } = evaluate('', 'server');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(App, undefined, {
+				independentHydration: {
+					buildId: 'globals-test',
+					resolve: (moduleId) => ({ moduleId, styles: [] }),
+				},
+			}).html;
+			document.body.append(host);
+			const button = host.querySelector('button')!;
+			const errors: unknown[] = [];
+			const cleanup = bootstrapIndependentHydration(host, {
+				buildId: 'globals-test',
+				loadStyles() {},
+				loadModule: async () => evaluate('?octane-hydrate=0', 'client'),
+				onError: (error) => errors.push(error),
+			});
+			try {
+				await vi.waitFor(() => {
+					button.click();
+					expect(choose).toHaveBeenCalledWith('local', 'undefined');
+				});
+				expect(host.querySelector('button')).toBe(button);
+				expect(button.textContent).toBe('2local');
+				expect(errors).toEqual([]);
+			} finally {
+				cleanup();
+				host.remove();
+			}
+		},
+	);
+
 	it('loads styles then only the interacted module and passes decoded captures', async () => {
 		const first = island('widget-a', 'instance-a', 'a.js', 'Alpha');
 		const second = island('widget-b', 'instance-b', 'b.js', 'Beta');

@@ -1078,6 +1078,40 @@ export function App(props) @{
 		expect(original.column).toBe(source.split('\n')[original.line].indexOf('local'));
 	});
 
+	it.each([false, true])(
+		'hydrates a part that asks for a global which does not exist (dev=%s)',
+		async (dev) => {
+			const source = `
+import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+export function App() @{
+  <Hydrate when={load()}><button>{typeof analytics === 'undefined' ? 'off' : 'on'}</button></Hydrate>
+}
+`;
+			const evaluate = (query: string, mode: 'client' | 'server', runtimeModules = {}) =>
+				loadCompiledFixtureSource(source, {
+					id: FILE + query,
+					mode,
+					compileOptions: { dev, hmr: false },
+					runtimeModules,
+				});
+			const { App } = evaluate('', 'client', {
+				'./App.tsrx?octane-hydrate=0': evaluate('?octane-hydrate=0', 'client'),
+			});
+			const { App: ServerApp } = evaluate('', 'server');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(ServerApp).html;
+			const button = host.querySelector('button');
+			let root!: ReturnType<typeof hydrateRoot>;
+			await act(async () => {
+				root = hydrateRoot(host, App);
+			});
+			expect(host.innerHTML).toContain('off');
+			expect(host.querySelector('button')).toBe(button);
+			root.unmount();
+		},
+	);
+
 	it('only recognizes direct static Hydrate imports and respects lexical shadowing', () => {
 		const namespace = `
 import * as Octane from 'octane';

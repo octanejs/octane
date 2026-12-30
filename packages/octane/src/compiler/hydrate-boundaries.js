@@ -942,6 +942,10 @@ export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', pars
 	const boundaries = [];
 	const roots = [];
 	const styleValidation = { root: ast, absent: false };
+	// A name that the module never declares is a global. Like an import, every
+	// extracted module has it, unless a local hides it.
+	const { bindings } = createLexicalAnalysis(ast).rootScope;
+	for (const name of collectCaptures(ast.body, bindings)) imports.importBindings.add(name);
 	const relevantBindings = new Set([...imports.importBindings, ...topLevelBindingNames(ast)]);
 	const seen = new WeakSet();
 	const walk = (node, shadowed, parentBoundary) => {
