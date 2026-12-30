@@ -30,10 +30,10 @@ import {
 	confirmedRefresh,
 	DataRetiredError,
 	entryKey,
-	frameTime,
 	internals,
 	ownerValidated,
 	pendingRefresh,
+	publicationTime,
 	priorSelection,
 	selectionChanges,
 	recordKey,
@@ -808,7 +808,8 @@ function applyChanges(
 				if (entry.attempt !== attempt || pending?.order.start !== start) {
 					if (!entry.abort) continue;
 					replacement = pendingRefresh(entry);
-				} else if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
+				} else if (receivedAt === Infinity && pending)
+					Object.assign(entry.refresh!, publicationTime());
 				// A displaced join can become visible after this whole-read replacement.
 				if (receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame, true);
 				const { error, failedRefresh } = entry;
