@@ -332,6 +332,7 @@ import {
 } from './block.js';
 import {
 	type findScheduledVisibilityOwner,
+	handleStepError,
 	findHiddenActivity,
 	findTryHandler,
 	handleRenderError,
@@ -2833,7 +2834,7 @@ function captureDrainError(
 	uncaught: unknown;
 } {
 	try {
-		handleRenderError(block, err, 'transition');
+		handleStepError(block, err);
 		return { pendingError, uncaughtRoot: null, uncaught: undefined };
 	} catch (unhandled) {
 		const transaction = block.idState.renderOwner?.transaction;
@@ -3140,8 +3141,9 @@ function drainQueue(): { err: any } | null {
 			// tear down the failed root (React unmounts the root tree on uncaught
 			// render errors).
 			try {
+				if (TRANSITION_ROOT_DRIVER && sliceArmed) handleStepError(failedFrom, err);
 				// The block around a whole @try didn't render now: its own mode is an old one.
-				if (failedFrom === block) handleRenderError(block, err);
+				else if (failedFrom === block) handleRenderError(block, err);
 				else handleRenderError(failedFrom, err, wasTransition ? 'transition' : 'urgent');
 			} catch (unhandled) {
 				const transaction = block.idState.renderOwner?.transaction;
