@@ -199,7 +199,7 @@ function chatReplicas(transport: Transport) {
 	const channels = [new MessageChannel(), new MessageChannel()];
 	const replicas = channels.map(({ port1, port2 }) => {
 		owner.connect(port1);
-		return createReplica(port2, { contracts: [people, inbox, texts, renameUser] });
+		return createReplica(port2, { contracts: [people, inbox, texts, renameUser, updateInbox] });
 	});
 	return {
 		first: replicas[0]!,
@@ -903,6 +903,43 @@ describe('octane/data views with relations', () => {
 		} finally {
 			load.release();
 			old.release();
+			await dispose();
+		}
+	});
+
+	it.each(['Ada', undefined])('keeps a published author over %s in an older inbox', async (was) => {
+		const profile = read({
+			name: 'users.profile',
+			output: schema<UserRow>(isUser),
+			entities: (user) => User.from(user),
+		});
+		const server = chatServer();
+		const held = holdOneReply(server.transport);
+		const { first, second, dispose } = chatReplicas(held.transport);
+		const list = second.read(inbox, undefined);
+		const stop = list.subscribe(() => {});
+		try {
+			await second.prefetch(inbox, undefined);
+			await second.prefetch(people, undefined);
+			if (!was) server.users.delete('u0');
+			held.hold();
+			const earlier = first.read(inbox, undefined).refresh();
+			await held.answered;
+			await quiet();
+			server.users.set('u0', { id: 'u0', name: 'New' });
+			await second.publish(profile, undefined, { id: 'u0', name: 'New' });
+			held.release();
+			await earlier;
+			await quiet();
+			expect(authors(list)).toEqual(['New', 'Brook', 'New']);
+			// The reply to a later write carries the inbox, without the author.
+			server.users.delete('u0');
+			await second.write(updateInbox, { id: 'm1', authorId: 'u1', text: 'Text 1', sent: 1 });
+			await quiet();
+			expect(authors(list)).toEqual([undefined, 'Brook', undefined]);
+		} finally {
+			held.release();
+			stop();
 			await dispose();
 		}
 	});
