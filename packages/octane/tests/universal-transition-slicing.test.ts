@@ -1012,7 +1012,10 @@ describe('time-sliced universal transitions', () => {
 					hide();
 					await harness.flushTasks();
 					expect(values(harness.container)).toEqual({ empty: true });
-					await collectGarbage();
+					// V8 can hold the component a little longer, while it optimizes code on another thread.
+					for (let tries = 0; tries < 30 && shown.deref() !== undefined; tries++) {
+						await collectGarbage();
+					}
 					// The store is live, so a subscription would still hold its reader.
 					expect(shown.deref()).toBeUndefined();
 					await write(2);

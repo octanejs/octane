@@ -160,8 +160,10 @@ Neither renderer's `use` accepts a read handle.
 - Every optimistic edit is an absolute patch, an insert by ID or a delete by
   ID, so it replays over any newer value without counting twice.
 - A record is whole: a newer copy replaces an older one entirely, never field
-  by field, and only when its load started later. A read that returns part
-  of a record's fields must not select its entity.
+  by field, and only when its load started later. `publish()` counts as a load
+  that starts when you call it, so a list another tab asked for earlier does
+  not replace the published record. A read that returns part of a record's
+  fields must not select its entity.
 - A view's records are shared: one table per entity holds the newest confirmed
   copy of each record any view loaded, and every view of the entity is
   evaluated over it with outstanding edits applied. The store loads a margin
