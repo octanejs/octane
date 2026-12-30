@@ -1381,7 +1381,11 @@ export interface UniversalRootOptions<Container> {
 	 * flush. Direct `prepare()`/`render()`/`commit()` calls still throw: the
 	 * thrown attempt is that API's documented result channel. Recovery
 	 * semantics are unchanged either way — the failed attempt is discarded and
-	 * committed content is retained exactly as without the option.
+	 * committed content is retained exactly as without the option. An error from
+	 * behind a `@pending` fallback does not fail a scheduled attempt, unless it is
+	 * a transition that updates that panel, or a DOM root renders this one: the
+	 * fallback stays, the rest commits, and then this is called. A direct call
+	 * throws such an error only if it was not reported yet.
 	 */
 	onUncaughtError?: (error: unknown) => void;
 }
@@ -1690,6 +1694,8 @@ interface UniversalOwnerRecord {
 	updates: Map<unknown, UniversalHookUpdateQueue>;
 	isBoundary: boolean;
 	canHandleSuspense: boolean;
+	hasCatch: boolean;
+	// Without hasBoundaryError: the uncaught error of content that stays behind its fallback.
 	boundaryError: unknown;
 	hasBoundaryError: boolean;
 	boundaryThenable: PromiseLike<unknown> | null;
@@ -1703,6 +1709,8 @@ interface BoundaryOwner {
 	// `transition`: only transition work waits, so the owner renders it as a
 	// transition of its own renderer, in that renderer's transition task.
 	invalidate(transition: boolean): void;
+	// Whether the owner hides this root. It then invalidates the root once shown.
+	holdRetry(): boolean;
 	// Whether the owner's own time-sliced render has spent its budget. A
 	// transition render the owner prepares yields when it has, and the owner
 	// resumes it in its own deferred work (__resumeBoundary).
@@ -1728,6 +1736,7 @@ interface RenderAttempt {
 	implicitSlot: number;
 	transitionBatches: ReadonlySet<UniversalTransitionBatch>;
 	transitionRender: boolean;
+	direct: boolean;
 	bridgeContextReads: Map<UniversalContext<any>, unknown> | null;
 	// Whether this attempt may reuse committed component subtrees whose inputs
 	// are provably unchanged instead of re-rendering them. Only plain urgent
@@ -2958,6 +2967,7 @@ function createOwnerRecord(
 		updates: new Map(),
 		isBoundary: false,
 		canHandleSuspense: false,
+		hasCatch: false,
 		boundaryError: undefined,
 		hasBoundaryError: false,
 		boundaryThenable: null,
@@ -4427,6 +4437,21 @@ function materializeRawUniversalListValue(
 	);
 }
 
+// Whether a boundary that shows its fallback keeps it when the content behind it
+// throws: nothing catches the error, and dropping the attempt would drop every
+// other update with it. A direct call throws what it has not reported yet, and a
+// transition that may have changed the content still fails.
+function keepsFallback(attempt: RenderAttempt, owner: DraftOwner, error: unknown): boolean {
+	const reported = owner.record.boundaryError;
+	if (attempt.root.bridge !== null || (attempt.direct && !Object.is(reported, error))) return false;
+	for (let child = owner.record; child.parent !== null; child = child.parent) {
+		if (child.parent.hasCatch && child.key !== 'catch') return false;
+	}
+	let changed = attempt.transitionRender && reported === undefined ? owner : null;
+	while (changed !== null && changed.appliedUpdates.size === 0) changed = changed.parent;
+	return changed === null && owner.record.children.some((arm) => arm.key === 'pending');
+}
+
 // A try boundary's output once its arm threw: the pending arm for a
 // suspension (beside the retained content of one already committed), the catch
 // arm for an error, or the throw again when the boundary cannot handle it.
@@ -4446,7 +4471,10 @@ function catchTryBoundary(
 		if (STORE_USED) collectSuspendedStores(attempt, owner);
 		const retained = retainCommittedTryArm(owner);
 		if (retained !== null) {
-			if (attempt.transitionRender) throw error;
+			// A transition waits rather than hide content on screen. A boundary that
+			// already shows its fallback has none.
+			const hidden = owner.children[0].record.visibility === 'suspense-hidden';
+			if (attempt.transitionRender && !hidden) throw error;
 			if (boundary.pending === null) throw error;
 			if (attempt.root.driverCapabilities().visibility !== true) {
 				throw new Error(
@@ -4462,6 +4490,25 @@ function catchTryBoundary(
 		if (boundary.pending === null) throw error;
 		const nodes = materializeScoped(owner, [...path, 'try-arm'], 'pending', boundary.pending);
 		return ownerRange(owner, nodes);
+	}
+	const kept = error ?? null; // Undefined means no error.
+	// The fallback's own error is not one of the content behind it.
+	if (
+		branchKey === 'try' &&
+		boundary.catch === null &&
+		boundary.pending !== null &&
+		keepsFallback(attempt, owner, kept)
+	) {
+		owner.boundaryError = kept;
+		// A transition reports it once it commits, and an urgent render in any case.
+		if (!attempt.transitionRender && !Object.is(owner.record.boundaryError, kept)) {
+			owner.record.boundaryError = kept;
+			attempt.root.keptErrors.add(kept);
+		}
+		resetDraftChildren(owner);
+		const retained = retainCommittedTryArm(owner) ?? [];
+		const pending = materializeScoped(owner, [...path, 'try-arm'], 'pending', boundary.pending);
+		return ownerRange(owner, [...retained, ...pending]);
 	}
 	if (boundary.catch === null || branchKey === 'catch') throw error;
 	resetDraftChildren(owner);
@@ -5083,6 +5130,8 @@ function materializeValue(
 		const owner = claimChildOwner(parent, null, [...path, arms], null);
 		owner.isBoundary = true;
 		owner.canHandleSuspense = boundary.pending !== null;
+		owner.record.hasCatch = boundary.catch !== null;
+		if (!owner.hasBoundaryError) owner.boundaryError = undefined;
 		let branch: () => UniversalRenderable = boundary.body;
 		let branchKey: unknown = 'try';
 		if (owner.boundaryThenable !== null) {
@@ -6835,11 +6884,16 @@ function tryCreateCompactTemplateUpdateTransaction(
 			owner.componentProps = draftOwner.componentProps;
 			owner.componentRevision = draftOwner.componentRevision;
 			owner.hooks = draftOwner.hooks;
-			for (const [slot, applied] of draftOwner.appliedUpdates) {
-				const queue = owner.updates.get(slot);
-				if (queue !== applied.queue || applied.lane) continue;
-				queue.splice(0, applied.consumed);
+			// This render applied every update it saw. Later ones build on the value it commits.
+			for (const [slot, queue] of owner.updates) {
+				const applied = draftOwner.appliedUpdates.get(slot);
+				const consumed = applied?.queue === queue ? applied.consumed : 0;
+				queue.splice(0, consumed);
 				if (queue.length === 0) owner.updates.delete(slot);
+				else if (queue.batches !== undefined) {
+					queue.batches.splice(0, consumed);
+					queue.baseState = (owner.hooks.get(slot) as StateHook).value;
+				}
 			}
 			root.owner = owner;
 			root.lastComponent = component;
@@ -7607,7 +7661,6 @@ function applyUniversalHookUpdateQueue<T>(
 			lane: false,
 			queue,
 			consumed,
-			baseState: value,
 		});
 		return value;
 	}
@@ -9922,6 +9975,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	private unmountPromise: Promise<void> | null = null;
 	private asyncWork: Promise<void> = Promise.resolve();
 	private asyncWorkError: unknown = NO_PENDING_PASSIVE_ERROR;
+	// Errors behind a fallback (keepsFallback) that scheduled work has yet to report.
+	readonly keptErrors = new Set<unknown>();
 	// flushTransport() calls under way: the transition render they drain finishes
 	// without yielding.
 	private transportDrains = 0;
@@ -10274,6 +10329,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			} catch (error) {
 				if (this.asyncWorkError === NO_PENDING_PASSIVE_ERROR) this.asyncWorkError = error;
 			}
+			this.asyncWorkError = this.reportKeptErrors(this.asyncWorkError);
 		};
 		this.asyncWork = this.asyncWork.then(run, run);
 	}
@@ -10314,7 +10370,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			}
 			if (this.asyncWorkError !== NO_PENDING_PASSIVE_ERROR) {
 				const error = this.asyncWorkError;
-				this.asyncWorkError = NO_PENDING_PASSIVE_ERROR;
+				this.asyncWorkError = this.reportKeptErrors(NO_PENDING_PASSIVE_ERROR);
 				throw error;
 			}
 		} finally {
@@ -10869,7 +10925,39 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		this.restoreAbandonedReplay(replay, true);
 	}
 
-	flushScheduledWork(): void {
+	flushScheduledWork(replay: SuspendedMemoReplay | null = null): void {
+		let thrown: unknown = NO_PENDING_PASSIVE_ERROR;
+		try {
+			if (replay === null) this.renderScheduledWork();
+			else this.renderReplay(replay);
+		} catch (error) {
+			thrown = error;
+		}
+		if (!this.hasAsyncTransport()) thrown = this.reportKeptErrors(thrown);
+		if (thrown !== NO_PENDING_PASSIVE_ERROR) throw thrown;
+	}
+
+	// Runs after the commit, so the handler can render or unmount. Without one,
+	// returns the error to throw: `thrown`, or else the first. An asynchronous root
+	// keeps the others, and each flushTransport() throws the next one.
+	private reportKeptErrors(thrown: unknown): unknown {
+		const keepsOthers =
+			this.hasAsyncTransport() &&
+			universalRootErrorHandlersFor(this)?.onUncaughtError === undefined;
+		for (const error of this.keptErrors) {
+			if (keepsOthers && thrown !== NO_PENDING_PASSIVE_ERROR) break;
+			this.keptErrors.delete(error);
+			if (error === undefined || reportUniversalUncaughtError(this, error)) continue;
+			if (thrown === NO_PENDING_PASSIVE_ERROR) thrown = error;
+			else
+				this.__scheduleMicrotask(() => {
+					throw error;
+				});
+		}
+		return thrown;
+	}
+
+	private renderScheduledWork(): void {
 		if (!this.scheduled) {
 			HOST_BINDING_SUPPORT?.flush(this);
 			return;
@@ -11181,21 +11269,19 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	}
 
 	private detachCompletedTransitionBatch(batch: UniversalTransitionBatch): void {
+		// Content that stays hidden behind a fallback was not executed by the accepted
+		// attempt. Its updates apply with the retry that reveals it.
 		const visit = (owner: UniversalOwnerRecord): void => {
-			// Retained Suspense owners were not executed by the accepted attempt. Keep
-			// their lane provenance so the boundary retry can finish the same batch.
-			if (owner.visibility !== 'suspense-hidden') {
-				for (const queue of owner.updates.values()) {
-					const batches = queue.batches;
-					if (batches === undefined || !batches.includes(batch)) continue;
-					for (let index = 0; index < batches.length; index++) {
-						if (batches[index] === batch) batches[index] = null;
-					}
-					// Keep lane metadata even when every tag is now null. A conditional hook
-					// may already have published later urgent entries as rebase clones. When
-					// the slot reappears, replaying from baseState preserves chronological
-					// replacement and functional-update ordering without double-applying them.
+			for (const queue of owner.updates.values()) {
+				const batches = queue.batches;
+				if (batches === undefined || !batches.includes(batch)) continue;
+				for (let index = 0; index < batches.length; index++) {
+					if (batches[index] === batch) batches[index] = null;
 				}
+				// Keep lane metadata even when every tag is now null. A conditional hook
+				// may already have published later urgent entries as rebase clones. When
+				// the slot reappears, replaying from baseState preserves chronological
+				// replacement and functional-update ordering without double-applying them.
 			}
 			for (const child of owner.children) visit(child);
 		};
@@ -11208,8 +11294,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			// A tagged update left on an owner that participated in the accepted tree
 			// belongs to a currently inactive conditional hook. Settle this transition
 			// without losing the update: it becomes ordinary pending work and applies if
-			// that hook call site appears again. Activity-hidden owners still execute;
-			// only Suspense-retained trees remain batch-blocking.
+			// that hook call site appears again.
 			this.detachCompletedTransitionBatch(batch);
 			if (this.transitionQueueState(batch) === 'none') {
 				finishUniversalTransitionRoot(batch, this);
@@ -11317,6 +11402,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	}
 
 	private runReplay(replay: SuspendedMemoReplay): void {
+		this.flushScheduledWork(replay);
+	}
+
+	private renderReplay(replay: SuspendedMemoReplay): void {
 		if (!replay.active || this.queuedReplay !== replay || this.unmounted || this.unmounting) return;
 		if (this.hasAsyncTransport()) {
 			if (replay.asyncWorkQueued) return;
@@ -11425,6 +11514,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	// transition task. An urgent reveal keeps the microtask, including one a
 	// transition retry carries.
 	private scheduleReplay(replay: SuspendedMemoReplay): void {
+		// Only the retry of a pending arm on screen has a listener. While the owner
+		// hides this root, its content can't show, unless the root itself waits.
+		if (replay.listener && !this.urgentBoundarySuspension && this.bridge?.holdRetry()) return;
 		if (this.bridge !== null)
 			this.bridge.invalidate(replay.transitionRender && replay.displaced === null);
 		else if (replay.transitionRender && replay.displaced === null) this.markScheduled();
@@ -11470,8 +11562,15 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	private awaitReplay(replay: SuspendedMemoReplay): void {
 		this.awaitingReplay = replay;
 		const listener = (replay.listener = new SuspenseRetry(() => this.queueReplay(replay)));
-		listener.listen(this, replay.retryStores);
-		for (const wakeable of replay.wakeables) resumeOnSettle(wakeable, listener.ping);
+		// While the DOM hides this root because the root itself waits, this replay would
+		// only suspend on that again: wait for what the root waits for, or until shown.
+		// A DOM transition also leaves an urgent suspension, but no fallback on screen.
+		const waiting = this.urgentBoundarySuspension;
+		const root = waiting !== null && this.bridge?.holdRetry() ? waiting : null;
+		listener.listen(this, (root ?? replay).retryStores);
+		for (const wakeable of root ? [root.thenable] : replay.wakeables) {
+			resumeOnSettle(wakeable, listener.ping);
+		}
 	}
 
 	private publishLocalReplay(
@@ -11657,11 +11756,12 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 
 	/**
 	 * @internal Separates renderer-root invalidation from coalesced host input
-	 * updates. A transition render yields when its owner's render does.
+	 * updates. With `slice`, a transition render yields when its owner's render does.
 	 */
 	__prepareBoundaryScheduled(
 		component: UniversalComponent<any>,
 		props: any,
+		slice: boolean,
 	): {
 		readonly attempt: UniversalPreparedAttempt | UniversalPausedRender;
 		readonly transition: boolean;
@@ -11699,7 +11799,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			urgentSuspension === null && !this.scheduledUrgent && !urgentReplay && !inputsChanged;
 		return {
 			attempt: transition
-				? this.__prepareScheduled(component, props, true)
+				? this.__prepareScheduled(component, props, slice)
 				: this.prepare(component, props),
 			transition,
 			projectedThenable: null,
@@ -11783,6 +11883,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			implicitSlot: 0,
 			transitionBatches: EMPTY_UNIVERSAL_TRANSITION_BATCHES,
 			transitionRender: false,
+			direct: false,
 			bridgeContextReads: null,
 			// The owned-update guards already require a plain urgent local-driver
 			// attempt, which is exactly the retain-eligible shape.
@@ -12121,6 +12222,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				!scheduledUrgent && scheduledTransitions.size !== 0,
 				absorbedReplay === null,
 				slice,
+				direct,
 			);
 			attempt.displacedReplay = displacedReplay;
 			if (scheduledUrgent && attempt.status === 'suspended') {
@@ -12161,6 +12263,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		// its attempt must rebuild that content even where inputs look unchanged.
 		allowRetain = true,
 		slice = false,
+		direct = false,
 	):
 		| UniversalTransactionImpl<Container, PublicInstance>
 		| UniversalSuspendedAttemptImpl
@@ -12202,6 +12305,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			implicitSlot: 0,
 			transitionBatches,
 			transitionRender,
+			direct,
 			bridgeContextReads: null,
 			// Replay, transition, and bridge attempts re-execute every owner for
 			// their own bookkeeping. An ordinary transported full-root commit can
@@ -12380,10 +12484,11 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		return this.paused === paused ? this.resumePausedRender(paused, true) : null;
 	}
 
-	/** @internal The boundary render that paused this one was discarded: start over. */
-	__abortBoundary(paused: UniversalPausedRender): void {
-		if (this.paused !== paused) return;
-		this.abortPausedRender();
+	/** @internal The boundary dropped the render that left this one unfinished: start over. */
+	__abortBoundary(attempt: UniversalPausedRender | UniversalSuspendedAttempt): void {
+		if (attempt instanceof UniversalSuspendedAttemptImpl) attempt.abort(true);
+		else if (this.paused === attempt) this.abortPausedRender();
+		else return;
 		this.ensureScheduledTransitionWork();
 	}
 
@@ -14803,21 +14908,30 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					record.contextValues = draft.contextValues;
 					record.isBoundary = draft.isBoundary;
 					record.canHandleSuspense = draft.canHandleSuspense;
+					if (!draft.hasBoundaryError && !Object.is(draft.boundaryError, record.boundaryError))
+						this.keptErrors.add(draft.boundaryError);
 					record.boundaryError = draft.boundaryError;
 					record.hasBoundaryError = draft.hasBoundaryError;
 					record.boundaryThenable = draft.boundaryThenable;
 					record.visibility = draft.visibility;
 					record.mounted = true;
 					record.disposed = false;
-					for (const [slot, applied] of draft.appliedUpdates) {
-						const queue = record.updates.get(slot);
-						if (queue !== applied.queue) continue;
+					for (const [slot, queue] of record.updates) {
+						if (!draft.clonedHooks.has(slot)) continue;
+						const applied = draft.appliedUpdates.get(slot);
+						// As in React, updates this render did not see build on the value it
+						// commits, even one it set itself, unless it skipped an older update.
+						const committed = (record.hooks.get(slot) as StateHook).value;
+						if (applied?.queue !== queue) {
+							queue.baseState = committed;
+							continue;
+						}
 						if (!applied.lane) {
 							queue.splice(0, applied.consumed);
 							if (queue.batches !== undefined) {
 								queue.batches.splice(0, applied.consumed);
 								queue.rebases?.splice(0, applied.consumed);
-								queue.baseState = applied.baseState;
+								queue.baseState = committed;
 							}
 							if (queue.length === 0) record.updates.delete(slot);
 							continue;
@@ -14831,7 +14945,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 							new Array<boolean>(appendedValues.length).fill(false);
 						queue.length = 0;
 						queue.push(...applied.remainingValues, ...appendedValues);
-						queue.baseState = applied.baseState;
+						queue.baseState = applied.remainingValues.length === 0 ? committed : applied.baseState;
 						queue.batches = [...applied.remainingBatches, ...appendedBatches];
 						const rebases = [...applied.remainingRebases, ...appendedRebases];
 						if (rebases.some(Boolean)) queue.rebases = rebases;
