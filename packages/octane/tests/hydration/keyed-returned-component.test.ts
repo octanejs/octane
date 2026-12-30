@@ -138,14 +138,11 @@ describe('hydrateRoot: a keyed component in returned JSX', () => {
 		'FragmentKeyedCard',
 		'KeyedCard',
 		'TemplateEarlyReturn',
-	] as const)(
-		'adopts the server DOM through a keyed component edge case (%s)',
-		async (name) => {
-			const props = { user: 'Ada', open: true, hide: false };
-			const { html } = ServerRT.renderToString(casesServer[name], props);
-			await adoptsTypedKeyedInput(casesClient[name], html, props);
-		},
-	);
+	] as const)('adopts the server DOM through a keyed component edge case (%s)', async (name) => {
+		const props = { user: 'Ada', open: true, hide: false };
+		const { html } = ServerRT.renderToString(casesServer[name], props);
+		await adoptsTypedKeyedInput(casesClient[name], html, props);
+	});
 
 	it('adopts a keyed component activated in a default-split Hydrate next to a directive', async () => {
 		const onHydrated = vi.fn();
