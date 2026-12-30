@@ -5,10 +5,12 @@ import {
 	createObjectDriver,
 	createUniversalRoot,
 	defineUniversalComponent,
+	startTransition,
 	universalFor,
 	universalHostTemplates,
 	universalPlan,
 	universalValue,
+	useState,
 } from '../src/universal.js';
 
 // A driver that accepts prepared template programs and runs, and expands them
@@ -261,6 +263,42 @@ describe('universal template programs', () => {
 		// Reordering patched rows moves them.
 		root.render(Scene, { items: [next[2], next[0], next[1]] });
 		expect(shell.children).toEqual([rows[2], rows[0], rows[1]]);
+		root.unmount();
+	});
+
+	it('keeps a transition queued before the commit out of the next urgent update', () => {
+		let setTone!: (tone: string) => void;
+		const Scene = defineUniversalComponent('object', ({ text }: { text: string }) => {
+			const [tone, update] = useState('plain', 'tone');
+			setTone = update;
+			return universalValue(shellPlan, [
+				universalFor(
+					['a'],
+					(id) => id,
+					() => universalValue(rowPlan, [tone, () => {}, text]),
+					null,
+					false,
+					false,
+					true,
+				),
+			]);
+		});
+		const container = createObjectContainer();
+		const root = createUniversalRoot(container, createProgramDriver(), {
+			scheduleMicrotask() {},
+			scheduleTask() {},
+		});
+		root.render(Scene, { text: 'one' });
+		setTone('loud');
+		const prepared = root.prepare(Scene, { text: 'two' });
+		if (prepared.status !== 'prepared') throw new Error('Expected an update batch.');
+		startTransition(() => setTone('quiet'));
+		prepared.commit();
+		const row = container.children[0].children[0];
+		expect(row.props.tone).toBe('loud');
+		root.render(Scene, { text: 'three' });
+		expect(row.children[0].children[0].props.value).toBe('three');
+		expect(row.props.tone).toBe('loud');
 		root.unmount();
 	});
 

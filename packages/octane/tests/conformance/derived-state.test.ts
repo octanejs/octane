@@ -7,8 +7,14 @@
 // ("...updates state during render") and ReactDOMHooks-test.js. These pin
 // octane's equivalents plus the bailout edges the base suites left open.
 import { describe, it, expect, beforeEach } from 'vitest';
-import { mount, flushEffects, createLog } from '../_helpers';
+import { startTransition } from '../../src/index.js';
+import { act, mount, flushEffects, createLog } from '../_helpers';
 import {
+	type DoubledControls,
+	DoubledInActivity,
+	DoubledInParent,
+	DoubledInTry,
+	MemoDoubledInTry,
 	resetRenderCount,
 	getRenderCount,
 	DerivedFromProp,
@@ -64,6 +70,58 @@ describe('useState — unguarded render-phase update', () => {
 	it('the loop error is catchable by @try / ErrorBoundary', () => {
 		const r = mount(CaughtRenderLoop);
 		expect(r.find('#err').textContent).toMatch(/Too many re-renders/);
+		r.unmount();
+	});
+});
+
+describe('useState — render-phase update in a transition', () => {
+	const setup = () => {
+		let resolve!: (value: string) => void;
+		const data = new Promise<string>((done) => (resolve = done));
+		return { controls: {} as DoubledControls, data, resolve };
+	};
+	const waiting = [
+		['a hidden Activity', DoubledInActivity],
+		['a hidden @try', DoubledInTry],
+		['a hidden @try, in a memo() component', MemoDoubledInTry],
+	] as const;
+
+	it.each(waiting)('converges while something else waits in %s', async (_name, App) => {
+		const { controls, data, resolve } = setup();
+		const r = mount(App, { controls });
+		await act(() => controls.wait(data));
+		await act(() => startTransition(() => controls.setCount(1)));
+		await act(() => startTransition(() => controls.setCount(2)));
+		await act(() => resolve('loaded'));
+		expect(r.container.textContent).toBe('2/4 loaded');
+		r.unmount();
+	});
+
+	it.each(waiting)('still throws an endless loop in %s', async (_name, App) => {
+		const { controls, data } = setup();
+		const r = mount(App, { controls });
+		await act(() => controls.wait(data));
+		await expect(act(() => startTransition(() => controls.setCount(-1)))).rejects.toThrow(
+			/Too many re-renders/,
+		);
+		r.unmount();
+	});
+
+	it('stays out of an urgent parent render while the transition waits', async () => {
+		const { controls, data, resolve } = setup();
+		const r = mount(DoubledInParent, { controls });
+		await act(() => {
+			startTransition(() => {
+				controls.setCount(1);
+				controls.wait(data);
+			});
+			controls.setLabel('b');
+		});
+		expect(r.container.textContent).toBe('b0/0 idle');
+		await act(() => controls.setLabel('c'));
+		expect(r.container.textContent).toBe('c0/0 idle');
+		await act(() => resolve('loaded'));
+		expect(r.container.textContent).toBe('c1/2 loaded');
 		r.unmount();
 	});
 });

@@ -29,6 +29,7 @@ import {
 	type ObjectHostInstance,
 	type UniversalAsyncCommitTransport,
 	type UniversalRenderable,
+	type UniversalRootOptions,
 } from '../src/universal.js';
 import { CatchEffects, NestedCatchEffects } from './_fixtures/universal-catch-effects.object.tsrx';
 
@@ -127,7 +128,9 @@ interface RootErrorCallbackOptions {
 	onUncaughtError?: (error: unknown) => void;
 }
 
-function controlledTransportObjectRoot(rootOptions: RootErrorCallbackOptions = {}) {
+function controlledTransportObjectRoot(
+	rootOptions: UniversalRootOptions<ObjectHostContainer> = {},
+) {
 	const container = createObjectContainer();
 	const objectDriver = createObjectDriver();
 	const driver = {
@@ -687,6 +690,33 @@ describe('universal transition scheduling', () => {
 		root.unmount();
 	});
 
+	it.each([undefined, null])(
+		'retries a suspended root.render with %s as its props',
+		async (none) => {
+			const data = deferred<string>();
+			let increment!: () => void;
+			const Scene = defineUniversalComponent(
+				'object',
+				(props: { source: string } | null | undefined) => {
+					const [count, setCount] = useState(0, 'count');
+					increment = () => setCount(1);
+					return node('content', `${props ? props.source : use(data.promise)} ${count}`);
+				},
+			);
+			const { container, root, flushAll } = controlledObjectRoot();
+			root.render(Scene, { source: 'old' });
+			root.render(Scene, none);
+			increment();
+			flushAll();
+
+			data.resolve('new');
+			await drainMicrotasks();
+			flushAll();
+			expect(values(container)).toEqual({ content: 'new 1' });
+			root.unmount();
+		},
+	);
+
 	it('does not eager-bail an urgent value equal only to pending transition state', () => {
 		const first = fulfilled('first');
 		const second = deferred<string>();
@@ -714,13 +744,120 @@ describe('universal transition scheduling', () => {
 
 		revealUrgently();
 		flushAll();
+		// The urgent update hid the content, so the transition waits for nothing.
 		expect(values(container)).toEqual({
-			pending: true,
+			pending: false,
 			content: 'first',
 			fallback: 'loading',
 		});
 		expect(container.children.find((child) => child.props.id === 'content')?.visible).toBe(false);
 		expect(container.children.find((child) => child.props.id === 'fallback')?.visible).toBe(true);
+		root.unmount();
+	});
+
+	it('commits a transition beside a panel that already shows its fallback', async () => {
+		const first = fulfilled('first');
+		const second = deferred<string>();
+		const shown: string[] = [];
+		let reload!: () => void;
+		let navigate!: () => void;
+		let setDraft!: (value: string) => void;
+		const Panel = defineUniversalComponent(
+			'object',
+			(props: { resource: Promise<string>; label: string }) => {
+				const [draft, updateDraft] = useState('empty', 'draft');
+				setDraft = updateDraft;
+				const text = `${use(props.resource)} ${props.label} ${draft}`;
+				useLayoutEffect(() => void shown.push(text), [text], 'shown');
+				return node('panel', text);
+			},
+		);
+		const Scene = defineUniversalComponent('object', () => {
+			const [resource, setResource] = useState<Promise<string>>(first, 'resource');
+			const [label, setLabel] = useState('old', 'label');
+			const [page, setPage] = useState('home', 'page');
+			const [pending, start] = useTransition('transition');
+			reload = () => setResource(second.promise);
+			navigate = () =>
+				start(() => {
+					setPage('next');
+					setLabel('new');
+					setDraft('sent');
+				});
+			return [
+				node('pending', pending),
+				node('page', page),
+				universalTry(
+					() => universalComponent('object', Panel, { resource, label }),
+					() => node('fallback', `loading ${label}`),
+				),
+			];
+		});
+		const { container, root } = objectRoot();
+
+		root.render(Scene, undefined);
+		reload();
+		await settle();
+		const panel = 'first old empty';
+		const loading = { pending: false, page: 'home', panel, fallback: 'loading old' };
+		expect(values(container)).toEqual(loading);
+
+		navigate();
+		await drainMicrotasks();
+		expect(values(container)).toEqual({ ...loading, pending: true });
+		await settle();
+		expect(values(container)).toEqual({
+			pending: false,
+			page: 'next',
+			panel,
+			fallback: 'loading new',
+		});
+
+		second.resolve('second');
+		await settle();
+		expect(values(container)).toEqual({ pending: false, page: 'next', panel: 'second new sent' });
+		expect(shown).toEqual([panel, 'second new sent']);
+		root.unmount();
+	});
+
+	it('keeps content on screen that a transition suspends around a loading panel', async () => {
+		const first = fulfilled('first');
+		const inner = deferred<string>();
+		const outer = deferred<string>();
+		let reloadInner!: () => void;
+		let begin!: () => void;
+		const Scene = defineUniversalComponent('object', () => {
+			const [innerResource, setInner] = useState<Promise<string>>(first, 'inner');
+			const [outerResource, setOuter] = useState<Promise<string>>(first, 'outer');
+			const [pending, start] = useTransition('transition');
+			reloadInner = () => setInner(inner.promise);
+			begin = () => start(() => setOuter(outer.promise));
+			return [
+				node('pending', pending),
+				universalTry(
+					() => [
+						universalTry(
+							() => node('inner', use(innerResource)),
+							() => node('inner-fallback', 'loading'),
+						),
+						node('outer', use(outerResource)),
+					],
+					() => node('outer-fallback', 'loading'),
+				),
+			];
+		});
+		const { container, root } = objectRoot();
+
+		root.render(Scene, undefined);
+		reloadInner();
+		begin();
+		await settle();
+		const accepted = { inner: 'first', 'inner-fallback': 'loading', outer: 'first' };
+		expect(values(container)).toEqual({ ...accepted, pending: true });
+
+		outer.resolve('second');
+		await settle();
+		expect(values(container)).toEqual({ ...accepted, outer: 'second', pending: false });
 		root.unmount();
 	});
 
@@ -1465,6 +1602,106 @@ describe('universal transition scheduling', () => {
 		controlled.root.unmount();
 		probe.root.unmount();
 	});
+
+	describe.each(['synchronous', 'asynchronous'] as const)(
+		'a fallback beside a suspended transition, on a root with a %s host',
+		(host) => {
+			// A panel shows its fallback. A transition then waits for `pages`, and throws.
+			async function waitingPanel(pages: readonly Deferred<string>[]) {
+				const data = deferred<string>();
+				const error = new Error('page failed');
+				const errors: unknown[] = [];
+				const handles = { open() {}, navigate() {}, increment() {}, requests: 0 };
+				const Content = defineUniversalComponent('object', () => {
+					const request = useMemo(
+						() => {
+							handles.requests++;
+							return data.promise.then((value) => value);
+						},
+						[],
+						'request',
+					);
+					return node('panel', use(request));
+				});
+				const Panel = defineUniversalComponent('object', () => {
+					const [open, setOpen] = useState(false, 'open');
+					handles.open = () => setOpen(true);
+					if (!open) return null;
+					return universalTry(
+						() => universalComponent('object', Content, {}),
+						() => node('panel', 'loading'),
+					);
+				});
+				const Page = defineUniversalComponent('object', () => {
+					const [next, setNext] = useState(false, 'next');
+					handles.navigate = () => startTransition(() => setNext(true));
+					if (!next) return node('page', 'home');
+					for (const page of pages) use(page.promise);
+					throw error;
+				});
+				const Counter = defineUniversalComponent('object', () => {
+					const [count, setCount] = useState(0, 'count');
+					handles.increment = () => setCount(1);
+					return node('count', count);
+				});
+				const Scene = defineUniversalComponent('object', () =>
+					[Panel, Page, Counter].map((child) => universalComponent('object', child, {})),
+				);
+				const options = { onUncaughtError: (thrown: unknown) => void errors.push(thrown) };
+				const container = createObjectContainer();
+				const mounted =
+					host === 'synchronous'
+						? { container, root: createUniversalRoot(container, createObjectDriver(), options) }
+						: controlledTransportObjectRoot({
+								...options,
+								scheduleMicrotask: queueMicrotask,
+								scheduleTask: (callback) => void hostTask().then(callback),
+							});
+				await mounted.root.renderAsync(Scene, undefined);
+				handles.open();
+				await settle();
+				handles.navigate();
+				await settle();
+				expect(values(mounted.container)).toEqual({ panel: 'loading', page: 'home', count: 0 });
+				handles.requests = 0;
+				return { ...mounted, data, error, errors, handles };
+			}
+
+			it.each([
+				['throws', 1],
+				['suspends again and then throws', 2],
+			] as const)('loads when the retry of the transition %s', async (_case, count) => {
+				const pages = Array.from({ length: count }, () => deferred<string>());
+				const { container, root, data, error, errors, handles } = await waitingPanel(pages);
+				for (const page of pages) {
+					page.resolve('ready');
+					await settle();
+				}
+				expect(errors).toEqual([error]);
+
+				data.resolve('ready');
+				await settle();
+				expect(values(container)).toEqual({ panel: 'ready', page: 'home', count: 0 });
+				expect(handles.requests).toBe(0);
+				await root.unmountAsync();
+			});
+
+			it('loads when an urgent update replaces that retry before it throws', async () => {
+				const page = deferred<string>();
+				const { container, root, data, error, errors, handles } = await waitingPanel([page]);
+				page.resolve('ready');
+				handles.increment();
+				await settle();
+				expect(errors).toEqual([error]);
+
+				data.resolve('ready');
+				await settle();
+				expect(values(container)).toEqual({ panel: 'ready', page: 'home', count: 1 });
+				expect(handles.requests).toBe(0);
+				await root.unmountAsync();
+			});
+		},
+	);
 
 	it('reads an async transition thenable once and unwinds a throwing then method', async () => {
 		let reads = 0;
