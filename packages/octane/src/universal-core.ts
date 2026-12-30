@@ -1646,6 +1646,7 @@ interface ComponentMemoHook<P = any> {
 	props: P;
 	value: UniversalRenderable;
 	contextReads: Map<UniversalContext<any>, unknown> | null;
+	nativeReads: ReadonlyMap<NativeReadSource, number> | null;
 }
 
 // The kernel's effect cell names its owner through a type parameter.
@@ -3399,7 +3400,8 @@ function trackNativeReads(owner: DraftOwner): void {
 	);
 	const [, bump] = useState(0, NATIVE_READ_REVISION_SLOT);
 	state.notify = () => bump((revision) => revision + 1);
-	const observed = reads ?? NO_NATIVE_READS;
+	// Content that a slice defers adds its reads to this map before the commit.
+	const observed = reads ?? (UNIVERSAL_SLICE ? (owner.nativeReads = new Map()) : NO_NATIVE_READS);
 	useLayoutEffect(
 		() => {
 			const subscriptions = state.subscriptions;
@@ -3602,9 +3604,19 @@ function runInUniversalSliceContext(
 	attempt.owner = context.attemptOwner;
 	ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
 	ACTIVE_UNIVERSAL_WARM_PLANS.push(...context.warmPlans);
+	const nativeReads = NATIVE_READS;
+	let readToken = -1;
+	if (nativeReads) {
+		// Native reads belong to the component around this content. Its own read
+		// scope closed when the slice yielded.
+		let component = context.owner;
+		while (component?.record.component === null) component = component.parent;
+		readToken = nativeReads.beginRender(component);
+	}
 	try {
 		run();
 	} finally {
+		if (nativeReads) nativeReads.endRender(readToken);
 		ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
 		CURRENT_OWNER = previousOwner;
 		attempt.owner = previousAttemptOwner;
@@ -9513,7 +9525,7 @@ export function memo<P>(
 		const owner = currentDraftOwner();
 		const previous = owner.record.hooks.get(memoSlot) as ComponentMemoHook<P> | undefined;
 		const revision = universalComponentRevision(component);
-		let contextsEqual = true;
+		let readsEqual = true;
 		if (
 			previous?.kind === 'component-memo' &&
 			previous.component === component &&
@@ -9523,12 +9535,26 @@ export function memo<P>(
 		) {
 			for (const [readContext, previousValue] of previous.contextReads ?? []) {
 				if (!Object.is(readOwnerContext(owner, readContext, false), previousValue)) {
-					contextsEqual = false;
+					readsEqual = false;
 					break;
 				}
 			}
-			if (contextsEqual) {
+			for (const [source, version] of previous.nativeReads ?? []) {
+				if (source.getVersion() !== version) {
+					readsEqual = false;
+					break;
+				}
+			}
+			if (readsEqual) {
 				owner.seenEffects = [...owner.record.effectOrder];
+				if (NATIVE_READS && owner.hooks.has(NATIVE_READ_STATE_SLOT)) {
+					// The kept value's native reads still count, beside those its content makes
+					// again. trackNativeReads subscribes to them all with new effects.
+					owner.nativeReads = previous.nativeReads && new Map(previous.nativeReads);
+					owner.seenEffects = owner.seenEffects.filter(
+						({ slot }) => slot !== NATIVE_READ_SYNC_SLOT && slot !== NATIVE_READ_RELEASE_SLOT,
+					);
+				}
 				owner.hooks.set(memoSlot, previous);
 				mergeMemoContextReads(previous.contextReads);
 				return previous.value;
@@ -9551,6 +9577,7 @@ export function memo<P>(
 			props,
 			value,
 			contextReads: contextReads.size === 0 ? null : contextReads,
+			nativeReads: owner.nativeReads && new Map(owner.nativeReads),
 		});
 		return value;
 	};
@@ -12392,7 +12419,14 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		let result: UniversalTransactionImpl<Container, PublicInstance> | UniversalSuspendedAttemptImpl;
 		try {
 			const nodes = this.materializeAttempt(attempt, component, props, current, () => {
-				runUniversalSliceWork(current, paused.work);
+				if (!runUniversalSliceWork(current, paused.work) && TRACK_NATIVE_READS) {
+					// Track the components that read nothing until a later slice.
+					for (const owner of attempt.owners) {
+						if (owner.nativeReads === null || owner.hooks.has(NATIVE_READ_STATE_SLOT)) continue;
+						CURRENT_OWNER = owner;
+						TRACK_NATIVE_READS(owner);
+					}
+				}
 				return paused.nodes;
 			});
 			if (nodes instanceof UniversalSuspendedAttemptImpl) result = nodes;
