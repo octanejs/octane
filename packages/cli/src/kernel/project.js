@@ -229,6 +229,17 @@ export function findCopies(root, name) {
 			continue;
 		}
 		if (realOwner === ownerDir) continue;
+
+		// A linked package may live under an unrelated project's hoisted
+		// modules. Only search its ancestors along declared runtime edges.
+		const manifest = readJsonc(path.join(realOwner, 'package.json'));
+		if (
+			!Object.hasOwn(manifest?.dependencies ?? {}, name) &&
+			!Object.hasOwn(manifest?.peerDependencies ?? {}, name) &&
+			!Object.hasOwn(manifest?.optionalDependencies ?? {}, name)
+		)
+			continue;
+
 		const installed = readInstalled(realOwner, name);
 		if (installed) record(installed.dir, owner);
 	}

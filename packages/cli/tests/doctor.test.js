@@ -337,6 +337,52 @@ describe('octane doctor', () => {
 	});
 
 	it.each([
+		[undefined, 'pass'],
+		['devDependencies', 'pass'],
+		['peerDependencies', 'fail'],
+		['optionalDependencies', 'fail'],
+	])('checks declared runtime dependencies of linked owners (%s)', async (field, status) => {
+		const { root } = fixture({
+			'app/package.json': {
+				name: 'app',
+				dependencies: { octane: '0.1.17', 'some-lib': 'file:../linked/some-lib' },
+			},
+			'app/node_modules/octane/package.json': { name: 'octane', version: '0.1.17' },
+			'linked/node_modules/octane/package.json': { name: 'octane', version: '0.1.10' },
+			'linked/some-lib/package.json': {
+				name: 'some-lib',
+				version: '1.0.0',
+				main: 'index.cjs',
+				...(field ? { [field]: { octane: '0.1.10' } } : {}),
+			},
+			'linked/some-lib/index.cjs':
+				status === 'fail'
+					? "module.exports = require('octane/package.json').version"
+					: "module.exports = 'utility'",
+		});
+		const app = path.join(root, 'app');
+		symlinkSync(
+			path.join(root, 'linked/some-lib'),
+			path.join(app, 'node_modules/some-lib'),
+			'junction',
+		);
+
+		const appRequire = createRequire(path.join(app, 'package.json'));
+		expect(appRequire('octane/package.json').version).toBe('0.1.17');
+		expect(appRequire('some-lib')).toBe(status === 'fail' ? '0.1.10' : 'utility');
+
+		const result = await runCli([
+			'doctor',
+			'--cwd',
+			app,
+			'--json',
+			'--only',
+			'deps.octane-duplicates',
+		]);
+		expect(check(result.json(), 'deps.octane-duplicates').status).toBe(status);
+	});
+
+	it.each([
 		['8.0.0-beta.10', 'pass'],
 		['8.0.0-beta.1', 'fail'],
 	])('orders numeric prerelease identifiers for Vite %s', async (version, status) => {
