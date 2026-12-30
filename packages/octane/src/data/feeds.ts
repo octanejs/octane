@@ -10,7 +10,8 @@
  *   persistent store saves for its next session. When it may have missed
  *   events, it marks the feed's `covers` stale: on a gap frame, on an event it
  *   cannot validate or apply, and on a cursorless reconnect, even if the
- *   previous attempt ended before its first frame.
+ *   previous attempt ended before its first frame. With `refreshOnConnect`, a
+ *   cursorless first connection counts too.
  * - The connection closes when its last observer leaves, and when the store
  *   retires. A failed connection retries with growing, jittered delays.
  */
@@ -30,10 +31,10 @@ import {
 	confirmedRefresh,
 	DataRetiredError,
 	entryKey,
-	frameTime,
 	internals,
 	ownerValidated,
 	pendingRefresh,
+	publicationTime,
 	priorSelection,
 	selectionChanges,
 	recordKey,
@@ -396,7 +397,10 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 								}
 							}
 							if (reload.size) source.finish(reload, [], new Set());
-						} else if ((refreshOnReconnect && cursor === null) || (retryGap && gap)) {
+						} else if (
+							(cursor === null && (refreshOnReconnect || feed.refreshOnConnect)) ||
+							(retryGap && gap)
+						) {
 							// Catch changes since the early refresh before the last observer can leave on LIVE.
 							missed(frame, links);
 							gap = false;
@@ -566,6 +570,8 @@ function applyChanges(
 		sequence,
 		viewed,
 		streamRemoval,
+		hasNewerCopy,
+		relatedRecord,
 		record,
 		rebase,
 		finish,
@@ -808,7 +814,8 @@ function applyChanges(
 				if (entry.attempt !== attempt || pending?.order.start !== start) {
 					if (!entry.abort) continue;
 					replacement = pendingRefresh(entry);
-				} else if (receivedAt === Infinity && pending) entry.refresh!.publishedAt = frameTime();
+				} else if (receivedAt === Infinity && pending)
+					Object.assign(entry.refresh!, publicationTime());
 				// A displaced join can become visible after this whole-read replacement.
 				if (receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame, true);
 				const { error, failedRefresh } = entry;
@@ -854,14 +861,32 @@ function applyChanges(
 		const id = 'put' in change ? entity.id(change.value) : change.id;
 		names.add(entity.name);
 		const held = holding(entity, id);
-		const needed = viewed(entity, id, value, newerJoin, receivedAt);
+		let disputed = false;
+		const shown: Entry[] = [];
+		// A pulled frame can finish validating after a refresh that already read a newer
+		// row. Their order is unknown, so apply the edit and check the row again.
+		const orDisputed = (isNewer: typeof newer) => (entry: Entry, key?: string) => {
+			if (isNewer(entry, key)) return true;
+			if (entry.span) shown.push(entry);
+			disputed ||= pulledDuring(confirmedRefresh(entry));
+			return false;
+		};
+		const needed = viewed(entity, id, value, orDisputed(newerJoin), receivedAt);
 		if (needed === 'superseded') continue;
 		if (needed) {
 			// Queued frames can both finish validation after a refresh.
 			if (receivedAt !== Infinity) arrival ??= frameOrder(receivedAt, frame, true);
 			// Editing another holder would publish the rejected record back into the table.
-			if (!record(entity, id, value, reload, newer, receivedAt, arrival ?? currentFrame)) continue;
-		} else if (value === null) streamRemoval(entity, id);
+			if (hasNewerCopy(entity, id, value, orDisputed(newer))) continue;
+		}
+		// Views share the record, so each one that shows something else needs the check.
+		// A refresh that started since is the check.
+		if (disputed)
+			for (const entry of shown)
+				if (!overtaken(entry) && !sameWireValue(relatedRecord(entry, entity, id) ?? null, value))
+					reload.add(entry);
+		if (needed) record(entity, id, value, reload, receivedAt, arrival ?? currentFrame);
+		else if (value === null) streamRemoval(entity, id);
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {
 			if (!entry.read.entities) continue;
@@ -896,7 +921,12 @@ function applyChanges(
 		for (const entry of held) {
 			// A list being reloaded takes the edit too, in case that load fails. A buffered
 			// value already has it.
-			if (!pendingRefresh(entry)?.fallback && !overtaken(entry)) edit(entry, entity, id, value);
+			if (!pendingRefresh(entry)?.fallback && !overtaken(entry)) {
+				const late = disputed || pulledDuring(confirmedRefresh(entry));
+				const { base } = entry;
+				edit(entry, entity, id, value);
+				if (late && !sameWireValue(base, entry.base)) reload.add(entry);
+			}
 			// Validating a removal can retire the store. Nothing after it may apply.
 			if (store.retired) return;
 		}

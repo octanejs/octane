@@ -218,7 +218,12 @@ async function serveFiles(file: (path: string) => string, headers = {}) {
 	return {
 		origin: `http://127.0.0.1:${port}`,
 		requests,
-		close: () => new Promise((resolve) => server.close(resolve)),
+		close: () =>
+			new Promise((resolve) => {
+				server.close(resolve);
+				// Browsers also open connections they never use. close() would wait for those.
+				server.closeAllConnections();
+			}),
 	};
 }
 

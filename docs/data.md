@@ -51,7 +51,7 @@ the same task as the event that caused it.
 | `write` | `name`, `input`, `output?`, one of `creates`/`patches`/`removes`, `draft?`, `serverId?`, `record?`, `form?`, `invalidates?`, `version = ''` | `draft(input, id)` defaults to the input plus the new ID. `record(output)` locates the saved record so views take it without reloading. `invalidates` is a list, or `invalidates(input)` from the validated input. |
 | `entity` | `name`, `schema`, `key = 'id'` | `id(value)` is `String(value[key])`. `one` and `list` are output schemas of one record and of a list, validated by `schema`: a read whose `output` is one of them selects the entity without `entities`, and a `creates` or `patches` write to the entity whose `output` is `one` takes its reply as the saved record without `record`. An output of `schema` itself selects nothing. |
 | `view` | `name`, `of`, `order`, `where?`, `with?`, `input?`, `limit = 20`, `max = 500`, plus the read options | A read whose input is `{ ...params, offset, limit }` and whose value is that window's rows. `view.view.where` and `view.view.compare` are exposed for handlers. `with: { name: [Entity, key] }` joins each row to the record its `key` points at. |
-| `feed` | `name`, `params?`, `event`, `changes(event, params)`, `covers`, `version = ''` | `changes` returns `{ put, value }`, `{ remove, id }`, `{ read, input?, value }` or `{ invalidates }`, or an array of them. A write's or feed's `version` is part of the contract identity only: tabs of builds that declare different versions never share a data worker's owner. |
+| `feed` | `name`, `params?`, `event`, `changes(event, params)`, `covers`, `refreshOnConnect = false`, `version = ''` | `changes` returns `{ put, value }`, `{ remove, id }`, `{ read, input?, value }` or `{ invalidates }`, or an array of them. A write's or feed's `version` is part of the contract identity only: tabs of builds that declare different versions never share a data worker's owner. |
 
 Contracts declared in `*.data.ts` modules can be checked by the build: the
 Vite and Rspack plugins and `octane analyze` report a used contract no handler
@@ -160,8 +160,10 @@ Neither renderer's `use` accepts a read handle.
 - Every optimistic edit is an absolute patch, an insert by ID or a delete by
   ID, so it replays over any newer value without counting twice.
 - A record is whole: a newer copy replaces an older one entirely, never field
-  by field, and only when its load started later. A read that returns part
-  of a record's fields must not select its entity.
+  by field, and only when its load started later. `publish()` counts as a load
+  that starts when you call it, so a list another tab asked for earlier does
+  not replace the published record. A read that returns part of a record's
+  fields must not select its entity.
 - A view's records are shared: one table per entity holds the newest confirmed
   copy of each record any view loaded, and every view of the entity is
   evaluated over it with outstanding edits applied. The store loads a margin
@@ -642,6 +644,16 @@ active. A refresh then could miss an edit made before the source subscribes.
 
 - One connection per store, feed and parameters, open while observed and
   closed when the last observer leaves or the store retires.
+- By default, only a reconnect refreshes. A change made after a read loaded, but
+  before a first connection's source was listening, can stay unseen. Set
+  `refreshOnConnect: true` on the feed to catch it: the opening frame of a first
+  connection also marks the reads in `covers` stale. Those in use reload, and a
+  load still running starts over. This includes a tab that joins a connection
+  another tab already has open, which an opening `{ gap: true }` from the
+  source does not reach. The option does nothing if the connection starts from
+  a cursor, taken from a server render or from storage: the source then has to
+  send what came after it. With `persist`, that can be the cursor another tab
+  saved, and a change between this tab's load and that cursor stays unseen.
 - Frames apply in order. Event IDs seen recently (256 per feed) apply once.
   An event received before a failed refresh can supply a stale value alongside
   the error, even if validation finishes later.
@@ -652,6 +664,11 @@ active. A refresh then could miss an edit made before the source subscribes.
   event supersedes it. If the event finishes validation after a publication
   takes over or after the refresh finishes, a disagreement marks the value
   stale and fetching subscribers reload it.
+  A `put` or `remove` pulled during a refresh can also finish validating after
+  it. The tab that refreshed applies it, marks every read it changed stale, and
+  its fetching subscribers reload them. An event that arrives during that reload
+  starts it again. A tab that took the refreshed value from another one applies
+  the late event as current. Only the other tab's reload can correct that.
   The stream does not report when it queued a frame. The store treats a
   frame first pulled after the refresh finishes as a later event. If the owner
   and replica clocks tie and the request ID cannot establish order, the replica

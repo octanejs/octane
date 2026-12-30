@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFixture, installed, runCli } from './helpers/fixture.js';
+import { loadTsconfig } from '../src/kernel/project.js';
 
 // Each doctor run compiles the project and builds a TypeScript program.
 vi.setConfig({ testTimeout: 30_000 });
@@ -97,6 +98,97 @@ describe('octane doctor', () => {
 
 		expect(check(result.json(), 'ts.jsx-import-source').status).toBe('pass');
 		expect(result.exitCode).toBe(0);
+	});
+
+	it('merges multiple tsconfig bases in TypeScript precedence order', async () => {
+		const { root } = fixture({
+			...HEALTHY,
+			'tsconfig.json': {
+				extends: ['./configs/base.json', './configs/app/strict.json'],
+				compilerOptions: { moduleResolution: 'bundler' },
+			},
+			'configs/base.json': {
+				compilerOptions: { strict: true, jsxImportSource: 'react' },
+			},
+			'configs/app/strict.json': {
+				extends: '../shared.json',
+				compilerOptions: { moduleResolution: 'node16', jsxImportSource: 'octane' },
+			},
+			'configs/shared.json': {
+				compilerOptions: {
+					module: 'esnext',
+					jsx: 'preserve',
+					plugins: [{ name: '@tsrx/typescript-plugin' }],
+				},
+			},
+		});
+
+		const result = await runCli(['doctor', '--cwd', root, '--json', '--category', 'typescript']);
+
+		expect(failing(result.json())).toEqual([]);
+		expect(check(result.json(), 'ts.jsx-import-source').status).toBe('pass');
+		expect(check(result.json(), 'ts.tsrx-plugin').status).toBe('pass');
+		expect(check(result.json(), 'ts.module-resolution').message).toBe(
+			'moduleResolution is "bundler"',
+		);
+		expect(result.exitCode).toBe(0);
+		expect(loadTsconfig(root)?.config.compilerOptions).toMatchObject({
+			strict: true,
+			jsxImportSource: 'octane',
+			moduleResolution: 'bundler',
+			plugins: [{ name: '@tsrx/typescript-plugin' }],
+		});
+	});
+
+	it('keeps earlier inherited options when tsconfig bases share parents', async () => {
+		const { root } = fixture({
+			...HEALTHY,
+			'tsconfig.json': {
+				extends: [
+					'./configs/runtime.json',
+					'./configs/style.json',
+					'./configs/strict.json',
+					'./configs/app.json',
+				],
+			},
+			'configs/runtime.json': {
+				extends: './shared.json',
+				compilerOptions: {
+					jsxImportSource: 'react',
+					plugins: [{ name: '@tsrx/typescript-plugin' }],
+				},
+			},
+			'configs/style.json': {
+				extends: './shared.json',
+				compilerOptions: { noUnusedLocals: true },
+			},
+			'configs/strict.json': {
+				extends: './shared.json',
+				compilerOptions: { strict: true },
+			},
+			'configs/app.json': {
+				extends: './shared.json',
+				compilerOptions: { noImplicitReturns: true },
+			},
+			'configs/shared.json': {
+				extends: './common.json',
+				compilerOptions: { jsxImportSource: 'octane' },
+			},
+			'configs/common.json': {
+				compilerOptions: { module: 'esnext', jsx: 'preserve', moduleResolution: 'bundler' },
+			},
+		});
+
+		const result = await runCli(['doctor', '--cwd', root, '--json', '--category', 'typescript']);
+
+		expect(failing(result.json())).toEqual([]);
+		expect(result.exitCode).toBe(0);
+		// A later base inherits jsxImportSource from shared.json, so it wins over runtime.json.
+		expect(loadTsconfig(root)?.config.compilerOptions).toMatchObject({
+			jsxImportSource: 'octane',
+			moduleResolution: 'bundler',
+			plugins: [{ name: '@tsrx/typescript-plugin' }],
+		});
 	});
 
 	it('reports the mapper required by TypeScript 7.1', async () => {
@@ -201,14 +293,16 @@ describe('octane doctor', () => {
 	});
 
 	it.each([
-		['8.1.5', 'pass'],
-		['7.9.0', 'fail'],
-	])('evaluates spaced peer ranges for Vite %s', async (version, status) => {
+		['8.1.5', '>= 8.0.16 < 9.0.0', 'pass'],
+		['7.9.0', '>= 8.0.16 < 9.0.0', 'fail'],
+		['8.1.5', '8.x', 'pass'],
+		['8.1.5', '>8', 'fail'],
+	])('evaluates Vite %s against the peer range %s', async (version, range, status) => {
 		const { root } = fixture({
 			...HEALTHY,
 			...installed('octane', '0.1.17', {
 				exports: { '.': './index.js' },
-				peerDependencies: { vite: '>= 8.0.16 < 9.0.0' },
+				peerDependencies: { vite: range },
 			}),
 			...installed('vite', version),
 		});
@@ -320,6 +414,25 @@ describe('octane doctor --fix', () => {
 		expect(
 			JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.typecheck,
 		).toBe('tsrx-tsc --noEmit -p tsconfig.json');
+	});
+
+	it('repairs a JSX import source without disturbing adjacent JSONC comments', async () => {
+		const source = `{
+	"compilerOptions" /* compiler settings */: {
+		"jsxImportSource": /* old runtime */ "react",
+		"moduleResolution": "bundler",
+		"plugins": [{ "name": "@tsrx/typescript-plugin" }]
+	}
+}`;
+		const { root } = fixture({ ...HEALTHY, 'tsconfig.json': source });
+		const args = ['doctor', '--cwd', root, '--json', '--only', 'ts.jsx-import-source'];
+
+		await runCli([...args, '--fix', '--yes']);
+
+		expect(readFileSync(path.join(root, 'tsconfig.json'), 'utf8')).toBe(
+			source.replace('"react"', '"octane"'),
+		);
+		expect((await runCli(args)).exitCode).toBe(0);
 	});
 
 	it('is idempotent', async () => {
