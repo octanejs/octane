@@ -2227,21 +2227,18 @@ function createModuleMovePlanAst(analysis, request) {
 	const bindingsByPath = new Map();
 	const declarationsByPath = new Map();
 	const movedRecords = new Set();
+	// What moves leaves the parent, so no boundary can capture it from there.
+	const movedBindings = new Set();
 	for (const boundary of analysis.boundaries) {
 		if (boundary.disabled || hasPermanentStaticAncestor(boundary)) continue;
+		bindingsByPath.set(boundary.path, movedBindings);
 		const records = preliminaryRecordsByPath.get(boundary.path);
 		if (records === undefined) continue;
 		const ordered = [...records]
 			.filter((record) => !eagerRecords.has(record))
 			.sort((left, right) => left.order - right.order);
 		if (ordered.length === 0) continue;
-		// A boundary around this one can't capture these names for it either: they
-		// leave the parent with this boundary's declarations.
-		for (let part = boundary; part !== null; part = part.parent) {
-			const bindings = bindingsByPath.get(part.path) ?? new Set();
-			for (const record of ordered) for (const name of record.bindings) bindings.add(name);
-			bindingsByPath.set(part.path, bindings);
-		}
+		for (const record of ordered) for (const name of record.bindings) movedBindings.add(name);
 		declarationsByPath.set(boundary.path, ordered);
 		for (const record of ordered) movedRecords.add(record);
 	}

@@ -472,16 +472,27 @@ function Unrelated() {
 		},
 	);
 
-	it.each([false, true])(
-		'activates a widget whose nested part alone uses a same-module component (dev=%s)',
-		async (dev) => {
+	it.each(
+		[false, true].flatMap((dev) => [
+			{ dev, content: '<Reviews />', still: '' },
+			// The part beside it shows the same in static text, which never needs it here.
+			{ dev, content: '<Reviews />', still: '<Reviews />' },
+			{ dev, content: '<button type="button" onClick={choose}>{title}</button>', still: '{title}' },
+		]),
+	)(
+		'activates a widget whose nested part alone hydrates a same-module declaration (%j)',
+		async ({ dev, content, still }) => {
 			const source = `import { Hydrate } from 'octane';
-import { load } from 'octane/hydration';
+import { load, never } from 'octane/hydration';
 import { choose } from './actions';
+const title = 'Reviews';
 function Reviews() @{ <button type="button" onClick={choose}>Reviews</button> }
 export function App() @{
   <Hydrate independent when={load()}>
-    <section><Hydrate when={load()}><Reviews /></Hydrate></section>
+    <section>
+      <Hydrate when={load()}>${content}</Hydrate>
+      <Hydrate when={load()}><p><Hydrate split={false} when={never()}>${still}</Hydrate></p></Hydrate>
+    </section>
   </Hydrate>
 }`;
 			const file = '/project/src/NestedPart.tsrx';
@@ -493,6 +504,7 @@ export function App() @{
 				});
 			const widget = evaluate('?octane-hydrate=0', 'client', {
 				'./NestedPart.tsrx?octane-hydrate=0.0': evaluate('?octane-hydrate=0.0', 'client'),
+				'./NestedPart.tsrx?octane-hydrate=0.1': evaluate('?octane-hydrate=0.1', 'client'),
 			});
 			const { App } = evaluate('', 'server');
 			const host = document.createElement('div');

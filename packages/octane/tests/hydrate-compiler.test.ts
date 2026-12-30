@@ -1052,15 +1052,20 @@ export function App() @{
 						['0.0', '0'],
 						`<Hydrate when={load()}><div><Reviews /><Hydrate when={load()}><Reviews /></Hydrate></div></Hydrate>`,
 					],
+					[
+						'in one part and in the static text of the next',
+						['0', '1'],
+						`<main><Hydrate when={load()}><Reviews /></Hydrate><Hydrate when={load()}><p><Hydrate split={false} when={never()}><Reviews /></Hydrate></p></Hydrate></main>`,
+					],
 				] as const
 			).map(([use, paths, content]) => ({ use, dev, paths, content })),
 		),
 	)(
-		'hydrates nested parts with a same-module component used $use (dev=$dev)',
+		'hydrates parts with a same-module component used $use (dev=$dev)',
 		async ({ dev, paths, content }) => {
 			const source = `
 import { Hydrate, useState } from 'octane';
-import { load } from 'octane/hydration';
+import { load, never } from 'octane/hydration';
 function Reviews() @{
   const [count, setCount] = useState(0);
   <button onClick={() => setCount(count + 1)}>{'Reviews ' + count}</button>
@@ -1094,7 +1099,9 @@ export function App() @{ ${content} }
 					});
 				});
 				for (const button of buttons) await act(async () => button.click());
-				expect(buttons.map((button) => button.textContent)).toEqual(buttons.map(() => 'Reviews 1'));
+				expect(buttons.map((button) => button.textContent)).toEqual(
+					buttons.map((button) => (button.closest('p') ? 'Reviews 0' : 'Reviews 1')),
+				);
 				expect([...host.querySelectorAll('button')]).toEqual(buttons);
 				expect(errors).toEqual([]);
 			} finally {
