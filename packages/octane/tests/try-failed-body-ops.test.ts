@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createRoot, flushSync, hydrateRoot } from '../src/index.js';
+import { act, createRoot, flushSync, hydrateRoot, startTransition } from '../src/index.js';
 import { resetFloatResourceState } from '../src/internal/client.js';
 import { renderToString } from 'octane/server';
 import { loadCompiledFixtureSource } from './_server-fixture';
@@ -310,4 +310,421 @@ describe.each([false, true])('a @try body that throws in an urgent render (dev=%
 			}
 		},
 	);
+});
+
+// The other half: what the failed render was about to delete leaves with the
+// body. Its slots have already let go of that content, so nothing else would
+// run its cleanups, remove its portals or stop its queued updates.
+const OUTGOING_SOURCE = `
+import { createPortal, use, useEffect, useLayoutEffect, useState } from 'octane';
+function Part(props) @{
+	const { name, live } = props;
+	useEffect(() => {
+		live.add('effect ' + name);
+		return () => live.delete('effect ' + name);
+	}, []);
+	<p
+		ref={(el) => {
+			if (el === null) return;
+			live.add('ref ' + name);
+			return () => live.delete('ref ' + name);
+		}}
+	>
+		{name as string}
+	</p>
+}
+function Failing(props) @{
+	if (props.fails) throw new Error('failed');
+	<i />
+}
+function Rethrow(props) @{
+	if (props.err) throw new Error('the fallback failed');
+	<i />
+}
+function If(props) @{
+	<>
+		@if (props.fails) {
+			<Part {...props} name="new" />
+		} @else {
+			<Part {...props} name="old" />
+		}
+		<Failing {...props} />
+	</>
+}
+function Rows(props) @{
+	<>
+		@for (const name of props.fails ? ['c', 'new', 'a'] : ['a', 'b', 'c']; key name) {
+			<Part {...props} name={name} />
+		}
+		<Failing {...props} />
+	</>
+}
+function Keyed(props) @{
+	<>
+		<Part key={String(props.fails)} {...props} name="old" />
+		<Failing {...props} />
+	</>
+}
+function Portal(props) @{
+	const portal = props.fails ? null : createPortal(<Part {...props} name="old" />, props.target);
+	<>
+		{portal}
+		<Failing {...props} />
+	</>
+}
+function Nested(props) @{
+	@try {
+		<>
+			{createPortal(<Part {...props} name="old" />, props.target)}
+			<Failing {...props} />
+		</>
+	} @pending {
+		<p>{'loading'}</p>
+	}
+}
+function NestedCatch(props) @{
+	<>
+		@try {
+			<>
+				<Part {...props} name="old" />
+				<Failing {...props} />
+			</>
+		} @catch (err) {
+			<Part {...props} name="new" />
+		}
+		<Failing {...props} />
+	</>
+}
+function FailingFallback(props) @{
+	@try {
+		<>
+			<Part {...props} name="old" />
+			<Failing {...props} />
+		</>
+	} @pending {
+		<p>{'loading'}</p>
+	} @catch (err) {
+		<Rethrow err={err} />
+	}
+}
+function Slow(props) @{
+	const [left] = useState(props.left);
+	props.set.step();
+	if (left === 0) throw new Error('the fallback failed');
+	<>
+		<i />
+		<Slow {...props} left={left - 1} />
+	</>
+}
+function Field(props) @{
+	const [value, setValue] = useState<any>('ready');
+	props.set[props.name] = setValue;
+	if (value instanceof Error) throw value;
+	<Part {...props} name={value.then ? use(value) : value} />
+}
+function SlowFallback(props) @{
+	@try {
+		<Field {...props} name="first" />
+	} @pending {
+		<p>{'loading'}</p>
+	} @catch (err) {
+		<Slow {...props} left={3} />
+	}
+}
+function Fields(props) @{
+	@try {
+		<>
+			<Field {...props} name="first" />
+			<Field {...props} name="second" />
+		</>
+	} @pending {
+		<p>{'loading'}</p>
+	}
+}
+function BadCleanup(props) @{
+	const fail = () => {
+		throw new Error('the cleanup failed');
+	};
+	useEffect(() => (props.cleanup === 'effect' ? fail : undefined), []);
+	useLayoutEffect(() => (props.cleanup === 'layout effect' ? fail : undefined), []);
+	<p ref={(el) => (props.cleanup === 'ref' && el !== null ? fail : undefined)}>{'old'}</p>
+}
+function Cleanup(props) @{
+	<>
+		@if (props.fails) {
+			<i />
+		} @else {
+			<BadCleanup {...props} />
+		}
+		<Part {...props} name="beside" />
+		<Failing {...props} />
+	</>
+}
+function CleanupInTry(props) @{
+	<>
+		@try {
+			@if (props.fails) {
+				<i />
+			} @else {
+				<BadCleanup {...props} />
+			}
+		} @catch (err) {
+			<p>{('inner: ' + err.message) as string}</p>
+		}
+		<Part {...props} name="beside" />
+		<Failing {...props} />
+	</>
+}
+function CleanupInPending(props) @{
+	<>
+		@try {
+			@if (props.fails) {
+				<i />
+			} @else {
+				<BadCleanup {...props} />
+			}
+		} @pending {
+			<p>{'loading'}</p>
+		} @catch (err) {
+			<p>{('inner: ' + err.message) as string}</p>
+		}
+		<Part {...props} name="beside" />
+		<Failing {...props} />
+	</>
+}
+function CleanupInFailingCatch(props) @{
+	@try {
+		<>
+			@if (props.fails) {
+				<i />
+			} @else {
+				<BadCleanup {...props} />
+			}
+			<Failing {...props} />
+		</>
+	} @catch (err) {
+		<Rethrow err={err} />
+	}
+}
+const contents = {
+	If,
+	Rows,
+	Keyed,
+	Portal,
+	Nested,
+	NestedCatch,
+	FailingFallback,
+	SlowFallback,
+	Fields,
+	Cleanup,
+	CleanupInTry,
+	CleanupInPending,
+	CleanupInFailingCatch,
+};
+export function Page(props) @{
+	const Content = contents[props.content];
+	<main>
+		@if (props.pending === null) {
+			<Content {...props} />
+		} @else if (props.pending) {
+			@try {
+				<Content {...props} />
+			} @pending {
+				<p>{'loading the page'}</p>
+			} @catch (err) {
+				<p>{('caught: ' + err.message) as string}</p>
+			}
+		} @else {
+			@try {
+				<Content {...props} />
+			} @catch (err) {
+				<p>{('caught: ' + err.message) as string}</p>
+			}
+		}
+	</main>
+}
+`;
+
+describe.each([false, true])('content a failing @try body was deleting (dev=%s)', (dev) => {
+	function mountPage(content: string, pending: boolean | null, cleanup?: string) {
+		const { Page } = loadCompiledFixtureSource(OUTGOING_SOURCE, {
+			id: `try-failed-body-outgoing-${dev}.tsrx`,
+			mode: 'client',
+			compileOptions: { dev, hmr: false },
+		});
+		const container = document.body.appendChild(document.createElement('div'));
+		const target = document.body.appendChild(document.createElement('div'));
+		const live = new Set<string>();
+		const set: Record<string, (value: unknown) => void> = {};
+		const caught: string[] = [];
+		const uncaught: unknown[] = [];
+		const root = createRoot(container, {
+			onCaughtError: (error) => caught.push((error as Error).message),
+			onUncaughtError: (error) => uncaught.push(error),
+		});
+		return {
+			live,
+			set,
+			caught,
+			uncaught,
+			text: () => container.textContent + target.textContent,
+			render: (fails: boolean) =>
+				root.render(Page, { content, pending, cleanup, live, set, target, fails }),
+			remove() {
+				root.unmount();
+				container.remove();
+				target.remove();
+			},
+		};
+	}
+	const updates = {
+		flushSync: (update: () => void) => act(() => flushSync(update)),
+		startTransition: (update: () => void) => act(() => startTransition(update)),
+		async 'a transition in steps'(update: () => void) {
+			// Each look at the clock uses up the time of a step.
+			let now = 0;
+			const clock = vi.spyOn(performance, 'now').mockImplementation(() => (now += 10));
+			try {
+				startTransition(update);
+				for (let i = 0; i < 20; i++) await new Promise((next) => setTimeout(next, 0));
+			} finally {
+				clock.mockRestore();
+			}
+			await act(() => {});
+		},
+	};
+
+	it.each(['If', 'Rows', 'Keyed', 'Portal', 'Nested', 'NestedCatch'])(
+		'is cleaned up with the body (%s)',
+		async (content) => {
+			for (const pending of [false, true])
+				for (const [name, update] of Object.entries(updates)) {
+					const how = `${name}, ${pending ? 'with' : 'without'} @pending`;
+					const page = mountPage(content, pending);
+					try {
+						await act(() => page.render(false));
+						expect(page.live.size, how).toBeGreaterThan(1);
+						await update(() => page.render(true));
+						expect(page.text(), how).toBe('caught: failed');
+						expect([...page.live], how).toEqual([]);
+						expect(page.uncaught, how).toEqual([]);
+					} finally {
+						page.remove();
+					}
+				}
+		},
+	);
+
+	it('is cleaned up when the fallback of an inner @try fails too', async () => {
+		const page = mountPage('FailingFallback', true);
+		try {
+			await act(() => page.render(false));
+			await act(() => startTransition(() => page.render(true)));
+			expect(page.text()).toBe('caught: the fallback failed');
+			expect([...page.live]).toEqual([]);
+		} finally {
+			page.remove();
+		}
+	});
+
+	// The inner boundary took the errors of this content, but it leaves with the body.
+	it.each([
+		['effect', 'CleanupInTry'],
+		['effect', 'CleanupInPending'],
+		['ref', 'CleanupInTry'],
+		['ref', 'CleanupInPending'],
+	])(
+		'passes an error of its %s cleanup on when its own @try leaves too (%s)',
+		async (cleanup, content) => {
+			for (const pending of [false, true])
+				for (const [name, update] of Object.entries(updates)) {
+					const how = `${name}, ${pending ? 'with' : 'without'} @pending`;
+					const page = mountPage(content, pending, cleanup);
+					try {
+						await act(() => page.render(false));
+						await update(() => page.render(true));
+						expect(page.text(), how).toBe('caught: the cleanup failed');
+						expect(page.caught, how).toContain('the cleanup failed');
+						expect([...page.live], how).toEqual([]);
+						expect(page.uncaught, how).toEqual([]);
+					} finally {
+						page.remove();
+					}
+				}
+		},
+	);
+
+	it.each(['effect', 'layout effect', 'ref'])(
+		'reports the update’s error too when its %s cleanup throws',
+		async (cleanup) => {
+			for (const pending of [false, true])
+				for (const [name, update] of Object.entries(updates)) {
+					const how = `${name}, ${pending ? 'with' : 'without'} @pending`;
+					const page = mountPage('Cleanup', pending, cleanup);
+					try {
+						await act(() => page.render(false));
+						await update(() => page.render(true));
+						expect(page.text(), how).toBe('caught: the cleanup failed');
+						expect(page.caught.sort(), how).toEqual(['failed', 'the cleanup failed']);
+						expect(page.uncaught, how).toEqual([]);
+					} finally {
+						page.remove();
+					}
+				}
+		},
+	);
+
+	it('reports a failing inner fallback’s error too when a layout effect cleanup throws', async () => {
+		for (const pending of [false, true])
+			for (const [name, update] of Object.entries(updates)) {
+				const how = `${name}, ${pending ? 'with' : 'without'} @pending`;
+				const page = mountPage('CleanupInFailingCatch', pending, 'layout effect');
+				try {
+					await act(() => page.render(false));
+					await update(() => page.render(true));
+					expect(page.text(), how).toMatch(/^caught: the (fallback|cleanup) failed$/);
+					expect(page.caught, how).toContain('the fallback failed');
+					expect(page.uncaught, how).toEqual([]);
+				} finally {
+					page.remove();
+				}
+			}
+	});
+
+	it('doesn’t report an error whose fallback never showed', async () => {
+		const page = mountPage('SlowFallback', null);
+		// Each part of the fallback uses up the time of a step.
+		let now = 0;
+		const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+		page.set.step = () => (now += 10);
+		try {
+			await act(() => page.render(false));
+			startTransition(() => page.set.first(new Error('failed')));
+			for (let i = 0; i < 20; i++) await new Promise((next) => setTimeout(next, 0));
+			await act(() => {});
+			expect(page.caught).not.toContain('failed');
+		} finally {
+			clock.mockRestore();
+			page.remove();
+		}
+	});
+
+	it('doesn’t take the page with it when an earlier transition still waits', async () => {
+		const page = mountPage('Fields', true);
+		let arrive!: (value: string) => void;
+		const data = new Promise<string>((resolve) => (arrive = resolve));
+		try {
+			await act(() => page.render(false));
+			await act(() => startTransition(() => page.set.first(data)));
+			expect(page.text()).toBe('readyready');
+			await act(() => startTransition(() => page.set.second(new Error('second failed'))));
+			expect(page.text()).toBe('caught: second failed');
+			await act(async () => arrive('data'));
+			expect(page.text()).toBe('caught: second failed');
+			expect([...page.live]).toEqual([]);
+			expect(page.uncaught).toEqual([]);
+		} finally {
+			page.remove();
+		}
+	});
 });

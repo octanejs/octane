@@ -180,7 +180,11 @@ import {
 	attemptHiddenReveal,
 	rebaseOffscreenEffectSeq,
 } from './render.js';
-import { registeredEnqueueInlineCaughtError, noteRecoverableHydrationError } from './roots.js';
+import {
+	keepInlineCaughtError,
+	registeredEnqueueInlineCaughtError,
+	noteRecoverableHydrationError,
+} from './roots.js';
 import { isAdoptionControl, markHydrationDiscard } from './hydration-presentation.js';
 import { applyStyleValue, applyStyleProperty } from './host-props.js';
 import type { OctaneNode } from './elements.js';
@@ -212,6 +216,8 @@ import {
 	noteFrontierMember,
 	usesFrontier,
 	applySlotNext,
+	applyOutgoing,
+	slotDeletions,
 	journalBag,
 	journalObjectOnce,
 	rollbackTransitionJournal,
@@ -1322,16 +1328,30 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 	);
 	body.idState = state.idState;
 	if (hydrationStarted && start === state.start) body.exclusiveMarkers = true;
-	blockRare(body).tryHandler = (error: unknown) => {
-		switchErrorToCatch(state, error);
-		return state.block;
-	};
+	blockRare(body).tryHandler = (error: unknown) => catchBodyError(state, error, switchErrorToCatch);
 	state.block = body;
 	// A boundary the server left to the client renders there, catch arm included,
 	// so a body that throws takes its client-built DOM with it.
 	if (hydrationStarted && freshBoundary)
 		hydration!.suspend(() => renderErrorBody(state, body, hydration));
 	else renderErrorBody(state, body, hydration);
+}
+
+/**
+ * Show an error of `state`'s body in its catch arm, and return that arm. A
+ * cleanup of content the body deleted can throw after the boundary itself has
+ * left with its surroundings. The next boundary out takes that error.
+ */
+function catchBodyError<S extends TrySlot | ErrorSlot>(
+	state: S,
+	error: unknown,
+	switchToArm: (state: S, error: unknown) => void,
+): ReturnType<TryHandler> {
+	const outer = state.parentBlock.disposed ? findTryHandler(state.parentBlock) : null;
+	if (outer !== null) return outer(error);
+	if (ROOT_ERROR_HANDLERS) keepInlineCaughtError(state);
+	switchToArm(state, error);
+	return state.block;
 }
 
 // `unwindMark`: where the slice queue stood when the body began rendering. Its
@@ -1775,10 +1795,7 @@ function createTryBody(
 	if (hydrationStarted && start === state.start) block.exclusiveMarkers = true;
 	const rare = blockRare(block);
 	rare.trySlot = state;
-	rare.tryHandler = (error: unknown) => {
-		switchToCatch(state, error);
-		return state.block;
-	};
+	rare.tryHandler = (error: unknown) => catchBodyError(state, error, switchToCatch);
 	if (!state.propagateSuspense) {
 		rare.suspenseHandler = (thenable: TrackedThenable<any>, sourceBlock: Block, mode) => {
 			handleSuspense(state, thenable, sourceBlock, -1, mode);
@@ -3541,7 +3558,7 @@ export function switchToCatch(state: TrySlot, err: any, reportInline = false): v
 /**
  * Drop the commit work queued for a try body the catch arm replaces: its bags'
  * writes and its slots' structure, from any render of it in this transaction
- * (#2043). None of it may reach the page.
+ * (#2043). None of it may reach the page. Deletions stay (dropRootOps).
  */
 function dropBodyOps(transaction: RootRenderTransaction, body: Block): void {
 	const ops = transaction.ops;
@@ -3554,10 +3571,10 @@ function dropBodyOps(transaction: RootRenderTransaction, body: Block): void {
 				? target.next[target.$ & BAG_SIZE]?.block
 				: null;
 		if (owner == null || !blockIsAncestor(body, owner)) continue;
+		ops[i] = slot ? applyOutgoing : noop;
+		ops[i + 1] = slot ? slotDeletions(target.next) : null;
 		if (slot) target.next = null;
 		else target.$ &= BAG_SIZE;
-		ops[i] = noop;
-		ops[i + 1] = null;
 	}
 }
 
