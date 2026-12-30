@@ -169,10 +169,18 @@ export function PlainMainHydrate({
 	user,
 	onHydrated,
 }: HydrateCaseProps & { onHydrated: () => void }) {
+	const [count, setCount] = useState(0);
 	return (
 		<main>
 			<Hydrate when={load()} onHydrated={onHydrated}>
-				<Profile name={user} />
+				<p>Hi</p>
+				<label>
+					{user as string}
+					<input defaultValue="" />
+					<button type="button" onClick={() => setCount(count + 1)}>
+						{user + ':' + count}
+					</button>
+				</label>
 			</Hydrate>
 		</main>
 	);
