@@ -10793,15 +10793,17 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		// it, and urgent work renders the input it has not replaced yet.
 		const request = this.request;
 		if (request !== null) return this.scheduledUrgent ? request.base : request.input;
-		// A transition retry can inherit newer explicit props from an urgent
-		// suspension. Preserve that desired input if another urgent state update
-		// arrives before the resource settles; falling back to lastProps would
+		// A transition render can inherit newer explicit props from an urgent
+		// suspension. Preserve that desired input if another update arrives while
+		// that render is suspended or paused; falling back to lastProps would
 		// accidentally recommit the older accepted input.
 		const pendingInput =
-			this.suspended ?? (this.queuedReplay?.active === true ? this.queuedReplay : null);
-		const component = pendingInput?.component ?? this.retryRenderInput?.[0] ?? this.lastComponent;
-		if (component === null) return null;
-		return [component, pendingInput?.props ?? this.retryRenderInput?.[1] ?? this.lastProps];
+			this.suspended ??
+			this.paused ??
+			(this.queuedReplay?.active === true ? this.queuedReplay : null);
+		if (pendingInput !== null) return [pendingInput.component, pendingInput.props];
+		if (this.retryRenderInput !== null) return this.retryRenderInput;
+		return this.lastComponent === null ? null : [this.lastComponent, this.lastProps];
 	}
 
 	private retryRejectedScheduledAttempt(
@@ -15225,6 +15227,11 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			this.pending?.abort();
 		} catch (error) {
 			pendingAbortError = error;
+		}
+		// If the host rejects this unmount, the paused render starts over. A pending
+		// request keeps its own input, which must end with it.
+		if (this.paused !== null && this.request === null) {
+			this.retryRenderInput = [this.paused.component, this.paused.props];
 		}
 		this.abortPausedRender();
 		this.templates?.expandAll(this);
