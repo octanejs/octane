@@ -323,16 +323,19 @@ export interface StoreInternals {
 	): boolean | 'superseded';
 	/** Remember a feed removal outside the shared table for later streamed reads only. */
 	streamRemoval(entity: Entity<any>, id: string): void;
-	/** Apply a record or removal to the views. False means a newer copy supersedes the edit. */
+	/** Whether a read holding the record has a newer copy, which supersedes the edit. */
+	hasNewerCopy(entity: Entity<any>, id: string, value: unknown, newer: NewerCopy): boolean;
+	/** The shared record as a view shows it, or `undefined` where its load found none. */
+	relatedRecord(entry: Entry, entity: Entity<any>, id: string): unknown;
+	/** Apply a record or removal to the views. */
 	record(
 		entity: Entity<any>,
 		id: string,
 		value: unknown,
 		reload: Set<Entry>,
-		overtaken: NewerCopy,
 		receivedAt: number,
 		frame?: FrameOrderCheck,
-	): boolean;
+	): void;
 	/**
 	 * Give a read a new confirmed value; `edited` keeps its load's age and sequence, for a value
 	 * changed in part, and otherwise it loaded `age` milliseconds ago, by the shared owner's
@@ -4917,12 +4920,12 @@ export function createStore(
 				streamTags = undefined;
 			}
 		},
-		record(entity, id, value, reload, newer, receivedAt, frame) {
-			if (hasNewerCopy(entity, id, value, newer)) return false;
+		hasNewerCopy,
+		relatedRecord,
+		record(entity, id, value, reload, receivedAt, frame) {
 			const seq = ++sequence;
 			if (value === null) deleteRecord(entity, id, reload, receivedAt);
 			else putRecord(entity, value, seq, null, reload, true, undefined, frame, receivedAt);
-			return true;
 		},
 		rebase(
 			entry,
