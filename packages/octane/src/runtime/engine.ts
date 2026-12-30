@@ -2979,8 +2979,17 @@ function drainQueue(): { err: any } | null {
 		const render =
 			(TRANSITION_ROOT_DRIVER ? TRANSITION_ROOT_DRIVER.splitCue(block, i) : undefined) ??
 			renderBlock;
+		// A visible @try renders its whole body for a transition in it. For a universal
+		// root's own transition that would give the root, and other roots in the @try,
+		// new props: an urgent render, which starts their transitions over without end.
 		const visibilityOwner = SCHEDULED_VISIBILITY_DRIVER
-			? SCHEDULED_VISIBILITY_DRIVER.find(block, true, block.pendingMode ?? 'urgent')
+			? SCHEDULED_VISIBILITY_DRIVER.find(
+					block,
+					true,
+					wasTransition && block.rare?.keepsTransitions
+						? undefined
+						: (block.pendingMode ?? 'urgent'),
+				)
 			: null;
 		let hiddenActivity: ActivitySlot | null = null;
 		let hiddenTry: TrySlot | null = null;
@@ -3559,8 +3568,16 @@ function drainLayoutUpdates(pendingError: { err: any } | null): { err: any } | n
 			exceeded = LAYOUT_SNAPSHOT_DRIVER.measure(LAYOUT_SNAPSHOT_DRIVER.pending);
 			if (QUEUE.length === 0 && ROOT_RENDER_TRANSACTIONS.length === 0) {
 				LAYOUT_SNAPSHOT_DRIVER.pending = null;
-				if (EFFECT_COMMIT_DEPTH === 0) settleNestedUpdateChain();
-				break;
+				// A fallback for a failed measurement still has to commit.
+				if (syncFlush) commitEffects();
+				if (
+					QUEUE.length === 0 &&
+					ROOT_RENDER_TRANSACTIONS.length === 0 &&
+					LAYOUT_SNAPSHOT_DRIVER.pending === null
+				) {
+					if (EFFECT_COMMIT_DEPTH === 0) settleNestedUpdateChain();
+					break;
+				}
 			}
 		}
 		// Deliver a queued snapshot depth error through the normal render boundary
@@ -5305,6 +5322,15 @@ function finishEffectCommit(): void {
 	const errors = COMMIT_PHASE_ERRORS;
 	COMMIT_PHASE_ERRORS = null;
 	for (const { block, error, handler } of errors) reportEffectError(block, error, handler);
+	// flushSync arms no microtask to commit the fallbacks. Queued renders and pending
+	// snapshots already lead to a commit that covers them, so do not add one before it.
+	if (
+		syncFlush &&
+		QUEUE.length === 0 &&
+		ROOT_RENDER_TRANSACTIONS.length === 0 &&
+		(LAYOUT_SNAPSHOT_DRIVER ? LAYOUT_SNAPSHOT_DRIVER.pending === null : true)
+	)
+		commitEffects();
 }
 
 export function reportEffectError(
