@@ -14,6 +14,7 @@ import {
 	universalPlan,
 	universalProps,
 	universalFor,
+	universalIf,
 	universalTry,
 	universalValue,
 	use,
@@ -24,9 +25,16 @@ import {
 	useTransition,
 	type ObjectHostContainer,
 	type UniversalAsyncCommitTransport,
+	type UniversalComponent,
 	type UniversalRenderable,
 	type UniversalTransportIdentity,
 } from '../src/universal.js';
+import { act, collectGarbage } from './_helpers';
+import {
+	createStore,
+	readers,
+	type ReaderProps,
+} from './_fixtures/universal-resumed-reads.object.tsrx';
 
 // A transition render in its root's host task yields to the host once its
 // budget is spent. Under a test clock `budgetUnits` is that budget in owners,
@@ -790,6 +798,117 @@ describe('time-sliced universal transitions', () => {
 				});
 			},
 		);
+	});
+
+	describe.each(['direct', 'transported'] as const)('native store readers on a %s root', (host) => {
+		const kinds = ['if', 'try', 'for'] as const;
+
+		/** An app whose transition mounts two readers, each of which spends a slice before its read. */
+		async function readerScene(kind: (typeof kinds)[number], slices: number) {
+			const harness = host === 'direct' ? slicedRoot(1) : transportedRoot(1);
+			const store = createStore(1);
+			let setShown!: (component: UniversalComponent<object> | null) => void;
+			const App = defineUniversalComponent('object', () => {
+				const [Shown, set] = useState<UniversalComponent<object> | null>(null, 'shown');
+				setShown = (component) => set(() => component);
+				return Shown === null ? node('empty', true) : universalComponent('object', Shown, {});
+			});
+			function show() {
+				const Reader = readers[kind] as unknown as UniversalComponent<ReaderProps>;
+				const Readers = defineUniversalComponent('object', () =>
+					['a', 'b'].map((id) => universalComponent('object', Reader, { id, store }, id)),
+				);
+				startTransition(() => setShown(Readers));
+				return new WeakRef(Readers);
+			}
+			await harness.root.renderAsync(App, undefined);
+			const shown = show();
+			await ('settle' in harness ? harness.settle() : harness.flushMicrotasks());
+			for (let slice = 0; slice < slices; slice++) await harness.flushTask();
+			return {
+				harness,
+				store,
+				/** The component the transition shows, for as long as anything holds it. */
+				shown,
+				/** What the readers show, or null while the transition has not committed. */
+				read: () => (ids(harness.container).includes('b') ? values(harness.container) : null),
+				hide: () => setShown(null),
+				async write(value: number) {
+					await act(() => store.set(value));
+					await harness.flushTasks();
+				},
+				async end() {
+					await harness.root.unmountAsync();
+					clock!.uninstall();
+					clock = null;
+				},
+			};
+		}
+
+		it.each(kinds)('keep an @%s body that a later slice renders up to date', async (kind) => {
+			// Write after each slice in turn: before, between and after the two reads,
+			// and at last after the commit.
+			for (let slices = 0, committed = false; !committed; slices++) {
+				const { read, write, end } = await readerScene(kind, slices);
+				committed = read() !== null;
+				if (committed) expect(read()).toMatchObject({ a: 1, b: 1 });
+				await write(2);
+				expect(read()).toMatchObject({ a: 2, b: 2 });
+				await write(3);
+				expect(read()).toMatchObject({ a: 3, b: 3 });
+				await end();
+			}
+		});
+
+		it.each(kinds)(
+			'leave no subscription when a render that read in an @%s body is discarded',
+			async (kind) => {
+				for (let slices = 1; ; slices++) {
+					const { harness, read, hide, shown, write, end } = await readerScene(kind, slices);
+					if (read() !== null) return end();
+					hide();
+					await harness.flushTasks();
+					expect(values(harness.container)).toEqual({ empty: true });
+					await collectGarbage();
+					// The store is live, so a subscription would still hold its reader.
+					expect(shown.deref()).toBeUndefined();
+					await write(2);
+					await end();
+				}
+			},
+		);
+	});
+
+	it('refuses a store write from content that renders, whichever slice renders it', () => {
+		const { unsliced, sliced } = sliceComparison(
+			(harness) => {
+				const store = createStore(1);
+				let show!: () => void;
+				const App = defineUniversalComponent('object', () => {
+					const [shown, setShown] = useState(false, 'shown');
+					show = () => startTransition(() => setShown(true));
+					if (!shown) return null;
+					return universalTry(
+						() => [
+							universalComponent('object', Value, { id: 'first', value: 'child' }),
+							universalIf(true, () => {
+								store.set(2);
+								return node('written', true);
+							}),
+						],
+						null,
+						(error) => node('caught', (error as Error).name),
+					);
+				});
+				harness.root.render(App, undefined);
+				show();
+				return { tasks: harness.flushTasks(), values: values(harness.container) };
+			},
+			{ onCaughtError() {} },
+		);
+		expect(sliced.tasks).toBeGreaterThan(unsliced.tasks);
+		expect(unsliced.values).toEqual({ caught: 'SignalWriteError' });
+		expect(sliced.values).toEqual(unsliced.values);
 	});
 
 	it('holds the transition when content a committed boundary shows suspends in a later slice', async () => {

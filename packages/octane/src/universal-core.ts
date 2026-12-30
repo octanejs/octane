@@ -1646,6 +1646,7 @@ interface ComponentMemoHook<P = any> {
 	props: P;
 	value: UniversalRenderable;
 	contextReads: Map<UniversalContext<any>, unknown> | null;
+	nativeReads: ReadonlyMap<NativeReadSource, number> | null;
 }
 
 // The kernel's effect cell names its owner through a type parameter.
@@ -3399,7 +3400,8 @@ function trackNativeReads(owner: DraftOwner): void {
 	);
 	const [, bump] = useState(0, NATIVE_READ_REVISION_SLOT);
 	state.notify = () => bump((revision) => revision + 1);
-	const observed = reads ?? NO_NATIVE_READS;
+	// Content that a slice defers adds its reads to this map before the commit.
+	const observed = reads ?? (UNIVERSAL_SLICE ? (owner.nativeReads = new Map()) : NO_NATIVE_READS);
 	useLayoutEffect(
 		() => {
 			const subscriptions = state.subscriptions;
@@ -3602,9 +3604,19 @@ function runInUniversalSliceContext(
 	attempt.owner = context.attemptOwner;
 	ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
 	ACTIVE_UNIVERSAL_WARM_PLANS.push(...context.warmPlans);
+	const nativeReads = NATIVE_READS;
+	let readToken = -1;
+	if (nativeReads) {
+		// Native reads belong to the component around this content. Its own read
+		// scope closed when the slice yielded.
+		let component = context.owner;
+		while (component?.record.component === null) component = component.parent;
+		readToken = nativeReads.beginRender(component);
+	}
 	try {
 		run();
 	} finally {
+		if (nativeReads) nativeReads.endRender(readToken);
 		ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
 		CURRENT_OWNER = previousOwner;
 		attempt.owner = previousAttemptOwner;
@@ -5058,7 +5070,15 @@ function materializeValue(
 	if ((value as UniversalTryValue)?.$$kind === UNIVERSAL_TRY) {
 		const boundary = value as UniversalTryValue;
 		const parent = CURRENT_OWNER!;
-		const owner = claimChildOwner(parent, null, [...path, 'try-boundary'], null);
+		// A caught error or awaited promise belongs to the arms that handle it. Without
+		// the arms in its identity, another boundary at this position would inherit it.
+		const arms =
+			boundary.catch === null
+				? 'try-pending'
+				: boundary.pending === null
+					? 'try-catch'
+					: 'try-both';
+		const owner = claimChildOwner(parent, null, [...path, arms], null);
 		owner.isBoundary = true;
 		owner.canHandleSuspense = boundary.pending !== null;
 		let branch: () => UniversalRenderable = boundary.body;
@@ -9505,7 +9525,7 @@ export function memo<P>(
 		const owner = currentDraftOwner();
 		const previous = owner.record.hooks.get(memoSlot) as ComponentMemoHook<P> | undefined;
 		const revision = universalComponentRevision(component);
-		let contextsEqual = true;
+		let readsEqual = true;
 		if (
 			previous?.kind === 'component-memo' &&
 			previous.component === component &&
@@ -9515,12 +9535,26 @@ export function memo<P>(
 		) {
 			for (const [readContext, previousValue] of previous.contextReads ?? []) {
 				if (!Object.is(readOwnerContext(owner, readContext, false), previousValue)) {
-					contextsEqual = false;
+					readsEqual = false;
 					break;
 				}
 			}
-			if (contextsEqual) {
+			for (const [source, version] of previous.nativeReads ?? []) {
+				if (source.getVersion() !== version) {
+					readsEqual = false;
+					break;
+				}
+			}
+			if (readsEqual) {
 				owner.seenEffects = [...owner.record.effectOrder];
+				if (NATIVE_READS && owner.hooks.has(NATIVE_READ_STATE_SLOT)) {
+					// The kept value's native reads still count, beside those its content makes
+					// again. trackNativeReads subscribes to them all with new effects.
+					owner.nativeReads = previous.nativeReads && new Map(previous.nativeReads);
+					owner.seenEffects = owner.seenEffects.filter(
+						({ slot }) => slot !== NATIVE_READ_SYNC_SLOT && slot !== NATIVE_READ_RELEASE_SLOT,
+					);
+				}
 				owner.hooks.set(memoSlot, previous);
 				mergeMemoContextReads(previous.contextReads);
 				return previous.value;
@@ -9543,6 +9577,7 @@ export function memo<P>(
 			props,
 			value,
 			contextReads: contextReads.size === 0 ? null : contextReads,
+			nativeReads: owner.nativeReads && new Map(owner.nativeReads),
 		});
 		return value;
 	};
@@ -9911,7 +9946,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	private readonly publishedListeners = new Set<number>();
 	pending: UniversalRootPendingTransaction | null = null;
 	private suspended: UniversalSuspendedAttemptImpl | null = null;
-	private paused: UniversalPausedRender | null = null;
+	paused: UniversalPausedRender | null = null;
 	private restarted: UniversalRestartedRender | null = null;
 	urgentBoundarySuspension: UniversalSuspendedAttemptImpl | null = null;
 	private awaitingReplay: SuspendedMemoReplay | null = null;
@@ -11005,7 +11040,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	// transition work posts its own rather than joining one posted before input
 	// that arrived in between. A host with no task source (only a microtask hook)
 	// keeps it on the microtask flush.
-	private waitsForTask(): boolean {
+	waitsForTask(): boolean {
 		return !this.scheduledUrgent && (this.taskScheduler !== null || hostTasksRun());
 	}
 
@@ -12386,7 +12421,14 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		let result: UniversalTransactionImpl<Container, PublicInstance> | UniversalSuspendedAttemptImpl;
 		try {
 			const nodes = this.materializeAttempt(attempt, component, props, current, () => {
-				runUniversalSliceWork(current, paused.work);
+				if (!runUniversalSliceWork(current, paused.work) && TRACK_NATIVE_READS) {
+					// Track the components that read nothing until a later slice.
+					for (const owner of attempt.owners) {
+						if (owner.nativeReads === null || owner.hooks.has(NATIVE_READ_STATE_SLOT)) continue;
+						CURRENT_OWNER = owner;
+						TRACK_NATIVE_READS(owner);
+					}
+				}
 				return paused.nodes;
 			});
 			if (nodes instanceof UniversalSuspendedAttemptImpl) result = nodes;
@@ -15821,8 +15863,10 @@ function restoreDirtyHostBindings(
 function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 	const state = root.hostBindings;
 	if (state === null) return;
+	// While a render is paused, records left to check again wait for it to end: they
+	// join a new write's flush, but do not start one.
 	if (
-		(state.dirtyHosts.length === 0 && state.dirtySources.length === 0) ||
+		(state.dirtySources.length === 0 && (state.dirtyHosts.length === 0 || root.paused !== null)) ||
 		root.unmounted ||
 		root.unmounting
 	) {
@@ -15830,7 +15874,7 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 		if (!root.scheduled) SCHEDULED_UNIVERSAL_ROOTS.delete(root);
 		return;
 	}
-	if (root.pending !== null || root.scheduled) {
+	if (root.pending !== null || (root.scheduled && !root.waitsForTask())) {
 		// The queued microtask has been consumed; the pending transaction or
 		// scheduled render will arrange the next drain once it settles.
 		state.scheduled = false;
@@ -15838,7 +15882,8 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 		return;
 	}
 	state.scheduled = false;
-	SCHEDULED_UNIVERSAL_ROOTS.delete(root);
+	// A transition waiting for its task stays findable by a synchronous drain.
+	if (!root.scheduled) SCHEDULED_UNIVERSAL_ROOTS.delete(root);
 	let records = state.dirtyHosts;
 	const groups = state.dirtySources;
 	// Records queued by a commit-time staleness check read every binding; the
@@ -15868,7 +15913,8 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 		typeof mutations.prepareStyleEntry === 'function' &&
 		typeof mutations.commitStyleEntry === 'function' &&
 		checkedRecords === 0 &&
-		groupCount > 0
+		groupCount > 0 &&
+		root.paused === null
 	) {
 		let preparedCount = 0;
 		let allImmediateStyle = true;
@@ -15994,6 +16040,9 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 		}
 	}
 	groups.length = 0;
+	// A paused render may hold the values these records had before this flush. Its
+	// commit writes them, so check the records again after it.
+	if (root.paused !== null) restoreDirtyHostBindings(root, records);
 	let changedRecords: LogicalRecord[] | null = null;
 	// Per command: the program values a slot update commits (null for a record prop update).
 	let changedValues: (readonly UniversalHostTemplateProgramValue[] | null)[] | null = null;
