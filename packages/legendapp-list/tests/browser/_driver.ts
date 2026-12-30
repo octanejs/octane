@@ -11,6 +11,16 @@ type Browser = import('playwright').Browser;
 type Page = import('playwright').Page;
 export type Framework = 'octane' | 'react';
 
+declare global {
+	interface Window {
+		__nextFrame: () => Promise<void>;
+		__rendered?: string;
+		__scrolled?: Promise<void>;
+	}
+}
+
+const FRAME_MS = 16;
+
 const testRoot = dirname(fileURLToPath(import.meta.url));
 const harnessRoot = resolve(testRoot, 'harness');
 const bindingSource = resolve(testRoot, '../../src/react.ts');
@@ -124,19 +134,40 @@ export class Differential {
 				page.on('console', (message) => {
 					if (message.type() === 'error') errors.push(message.text());
 				});
+				await stopClock(page);
 				await page.goto(`${this.servers[index].origin}/?scenario=${scenario}${query}`);
 				await page.waitForFunction(() => window.__ready && window.__legend.ref.current !== null);
 				return { framework, page, errors };
 			}),
 		);
 		this.open = lanes;
-		await Promise.all(lanes.map(({ page }) => settle(page)));
+		await this.settle();
 		return lanes;
 	}
 
 	async close() {
 		await Promise.all(this.open.map(({ page }) => page.context().close()));
 		this.open = [];
+	}
+
+	/**
+	 * Advances both clocks together, one frame at a time, until 24 frames in a row (about
+	 * 400ms, past the 300ms MVCP anchor lock and the 200ms scroll-end fallback) leave both
+	 * lists unchanged. `wait` is the least time to advance before counting them.
+	 */
+	private async settle(wait = 0) {
+		const views = async () =>
+			(await Promise.all(this.open.map(({ page }) => rendered(page)))).join();
+		let previous = await views();
+		let stable = 0;
+		for (let index = -Math.ceil(wait / FRAME_MS); index < 600 && stable < 24; index++) {
+			await Promise.all(this.open.map(({ page }) => page.clock.runFor(FRAME_MS)));
+			const next = await views();
+			stable = index >= 0 && next === previous ? stable + 1 : 0;
+			previous = next;
+		}
+		// The promise of the scroll method a step called settles on the list's own timers.
+		await Promise.all(this.open.map(({ page }) => page.evaluate(() => window.__scrolled)));
 	}
 
 	/**
@@ -151,8 +182,7 @@ export class Differential {
 		{ wait = 0, order = false, unorderedLog = false, expectedErrors = 0 } = {},
 	) {
 		for (const { page } of this.open) await action(page);
-		if (wait) await Promise.all(this.open.map(({ page }) => page.waitForTimeout(wait)));
-		await Promise.all(this.open.map(({ page }) => settle(page)));
+		await this.settle(wait);
 		const [octaneLane, reactLane] = this.open;
 		const [octaneView, reactView] = (
 			await Promise.all(this.open.map(({ page }) => observe(page)))
@@ -182,19 +212,43 @@ function observe(page: Page) {
 	return page.evaluate(() => window.__snapshot());
 }
 
-// Settled means 24 consecutive animation frames (about 400ms, past the 300ms MVCP
-// anchor lock and the 200ms scroll-end fallback) observe the same list state.
-async function settle(page: Page) {
-	await page.evaluate(async () => {
-		const frame = () => new Promise((resolveFrame) => requestAnimationFrame(resolveFrame));
-		let previous = '';
-		let stable = 0;
-		for (let index = 0; index < 600 && stable < 24; index++) {
-			await frame();
-			const next = JSON.stringify(window.__snapshot());
-			stable = next === previous ? stable + 1 : 0;
-			previous = next;
+// The list renders further ahead the faster it scrolls, and only rendered rows are ever
+// measured. Speed is distance over elapsed time, so on real clocks a few dropped frames on
+// one page leave it with different measured rows for good. Both pages therefore start on a
+// stopped clock, which only settle() moves.
+async function stopClock(page: Page) {
+	const context = page.context();
+	await context.addInitScript(() => {
+		const requestFrame = window.requestAnimationFrame.bind(window);
+		// A frame the browser really rendered, then the effects both renderers post through
+		// MessageChannel.
+		window.__nextFrame = () =>
+			new Promise((done) => {
+				const { port1, port2 } = new MessageChannel();
+				port1.onmessage = () => done();
+				requestFrame(() => port2.postMessage(null));
+			});
+	});
+	// The clock starts at the epoch and cannot be paused in its past, however slow the page.
+	await page.clock.pauseAt('2026-01-01');
+	// A page applies the pause when it first reads its clock, which runs until then.
+	await context.addInitScript(() => void Date.now());
+}
+
+// Scroll and resize events still arrive with real frames, so the clock may only move again
+// once the page is quiet. After a change that takes two unchanged frames: a layout that
+// moves the scroll position sends its scroll event in the next frame.
+function rendered(page: Page) {
+	return page.evaluate(async () => {
+		let next = JSON.stringify(window.__snapshot());
+		let quiet = next === window.__rendered ? 1 : 0;
+		while (quiet < 2) {
+			const previous = next;
+			await window.__nextFrame();
+			next = JSON.stringify(window.__snapshot());
+			quiet = next === previous ? quiet + 1 : 0;
 		}
+		return (window.__rendered = next);
 	});
 }
 
@@ -213,7 +267,9 @@ export function scrollTo(offset: number, axis: 'top' | 'left' = 'top') {
 export function callRef(method: string, ...args: unknown[]) {
 	return (page: Page) =>
 		page.evaluate(
-			([name, values]) => window.__legend.ref.current[name as string](...(values as unknown[])),
+			([name, values]) => {
+				window.__scrolled = window.__legend.ref.current[name as string](...(values as unknown[]));
+			},
 			[method, args] as const,
 		);
 }

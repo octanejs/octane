@@ -28,6 +28,7 @@ import {
 	use,
 	useContext,
 	useLayoutEffect,
+	useMemo,
 	useState,
 	useTransition,
 	type RendererRegion,
@@ -1690,6 +1691,38 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		return Array.from({ length: count }, (_, index) => `r${index}:${label}`);
 	}
 
+	it('commits a transition beside a panel that already shows its fallback', async () => {
+		const first = Promise.resolve('first');
+		const second = deferred<string>();
+		let reload!: () => void;
+		let navigate!: () => void;
+		const Scene = defineUniversalComponent('object', () => {
+			const [resource, setResource] = useState(first, 'resource');
+			const [page, setPage] = useState('home', 'page');
+			reload = () => setResource(second.promise);
+			navigate = () => startTransition(() => setPage('next'));
+			return [
+				universalTry(
+					() => universalValue(rowPlan, ['panel', use(resource)]),
+					() => universalValue(rowPlan, ['fallback', page]),
+				),
+				universalValue(rowPlan, ['page', page]),
+			];
+		});
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalPendingBoundaryFixture, { root, component: Scene });
+		await vi.waitFor(() => expect(rows(container)).toEqual(['panel:first', 'page:home']));
+		reload();
+		await vi.waitFor(() => expect(rows(container)).toContain('fallback:home'));
+
+		navigate();
+		await vi.waitFor(() => expect(rows(container)).toContain('page:next'));
+		expect(rows(container)).toContain('fallback:next');
+		second.resolve('second');
+		await vi.waitFor(() => expect(rows(container)).toEqual(['panel:second', 'page:next']));
+		mounted.unmount();
+	});
+
 	it('time-slices a transition with the DOM and publishes it after its last slice', async () => {
 		let probing = false;
 		let probe: { rows: string[]; rendered: number } | null = null;
@@ -1891,6 +1924,67 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		await waitFor(() => rows(container).length === 12);
 		expect(rows(container)).toEqual(expected(12, 'a'));
 		expect(mounted.find('.after').textContent).toBe('after');
+		mounted.unmount();
+	});
+
+	it('requests the data of a waiting panel once when the DOM discards the retry of a transition', async () => {
+		const data = deferred<string>();
+		const page = deferred<string>();
+		const wait = deferred<string>();
+		let requests = 0;
+		let open!: () => void;
+		let navigate!: () => void;
+		let setSuspend!: (value: boolean) => void;
+		const Content = defineUniversalComponent('object', () => {
+			const request = useMemo(
+				() => {
+					requests++;
+					return data.promise.then((value) => value);
+				},
+				[],
+				'request',
+			);
+			return universalValue(rowPlan, ['panel', use(request)]);
+		});
+		const Panel = defineUniversalComponent('object', () => {
+			const [isOpen, setOpen] = useState(false, 'open');
+			open = () => setOpen(true);
+			if (!isOpen) return null;
+			return universalTry(
+				() => universalComponent('object', Content, {}),
+				() => universalValue(rowPlan, ['panel', 'loading']),
+			);
+		});
+		const Page = defineUniversalComponent('object', () => {
+			const [next, setNext] = useState(false, 'next');
+			navigate = () => startTransition(() => setNext(true));
+			return universalValue(rowPlan, ['page', next ? use(page.promise) : 'home']);
+		});
+		const Scene = defineUniversalComponent('object', () =>
+			[Panel, Page].map((child) => universalComponent('object', child, {})),
+		);
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalSuspendingSiblingFixture, {
+			root,
+			component: Scene,
+			wait: wait.promise,
+			captureUpdate: (update: typeof setSuspend) => (setSuspend = update),
+		});
+		open();
+		await settle();
+		navigate();
+		await settle();
+		expect(rows(container)).toEqual(['panel:loading', 'page:home']);
+
+		// The DOM render that retries the transition suspends on the sibling.
+		page.resolve('next');
+		await Promise.resolve();
+		setSuspend(true);
+		await settle();
+		wait.resolve('ready');
+		data.resolve('ready');
+		await vi.waitFor(() => expect(rows(container)).toEqual(['panel:ready', 'page:next']));
+		expect(requests).toBe(1);
 		mounted.unmount();
 	});
 
