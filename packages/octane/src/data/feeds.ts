@@ -10,7 +10,8 @@
  *   persistent store saves for its next session. When it may have missed
  *   events, it marks the feed's `covers` stale: on a gap frame, on an event it
  *   cannot validate or apply, and on a cursorless reconnect, even if the
- *   previous attempt ended before its first frame.
+ *   previous attempt ended before its first frame. With `refreshOnConnect`, a
+ *   cursorless first connection counts too.
  * - The connection closes when its last observer leaves, and when the store
  *   retires. A failed connection retries with growing, jittered delays.
  */
@@ -396,7 +397,10 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 								}
 							}
 							if (reload.size) source.finish(reload, [], new Set());
-						} else if ((refreshOnReconnect && cursor === null) || (retryGap && gap)) {
+						} else if (
+							(cursor === null && (refreshOnReconnect || feed.refreshOnConnect)) ||
+							(retryGap && gap)
+						) {
 							// Catch changes since the early refresh before the last observer can leave on LIVE.
 							missed(frame, links);
 							gap = false;

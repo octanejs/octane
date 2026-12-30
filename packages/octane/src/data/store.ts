@@ -373,6 +373,9 @@ export interface StoreInternals {
 	outstanding(): Operation[];
 	/** Reserve a distinct sequence for each incoming feed frame or peer write before validation. */
 	sequence(): number;
+	/** Note when a request the owner dated `at` started, by this tab's `frameTime()`. */
+	requestStarted(at: number, start: number): void;
+	publishedSince(order: Partial<LocalOrder> | undefined, at: number | undefined): number;
 	operationFor(
 		id: string,
 		write: Write<any, any>,
@@ -475,7 +478,7 @@ interface Span {
 interface LocalOrder {
 	readonly seq: number;
 	readonly publishedAt: number;
-	/** The same moment by the clock that dates requests. Only a publication has one. */
+	/** For a request whose start isn't known. A load has none. */
 	readonly date?: number;
 }
 
@@ -497,10 +500,7 @@ interface StoredRecord {
  * When this store confirmed a change to a record, or its removal: its sequence then, and the
  * time, which orders other tabs' values.
  */
-interface Change extends WriteOrder {
-	readonly seq: number;
-	readonly at: number;
-}
+interface Change extends WriteOrder, LocalOrder {}
 
 interface WriteOrder {
 	/** A write dispatched after a refresh may safely supersede the record it read. */
@@ -796,19 +796,8 @@ export function frameTime(): number {
 		: hostDateNow();
 }
 
-/** `frameTime` can stop during sleep, so a publication also keeps the date, which requests carry. */
+/** When this tab published or edited a value. */
 export const publicationTime = () => ({ publishedAt: frameTime(), date: hostDateNow() });
-
-/**
- * When a value was published, for comparing with the date of a request. In the same millisecond
- * the publication is the later one. If the date was set back since then, counting back from now
- * gives the time by today's date. After a sleep that count is too late, so the earlier one is right.
- */
-function publishedOn(order?: { publishedAt?: number; date?: number }): number | undefined {
-	return order?.date === undefined
-		? undefined
-		: Math.min(order.date, hostDateNow() - frameTime() + order.publishedAt!) + 1;
-}
 
 interface FeedReceipt {
 	receivedAt: number;
@@ -1280,7 +1269,7 @@ export function createStore(
 			if (typeof origin === 'number' && at !== undefined) {
 				if (origin <= at) return undefined;
 			} else if (
-				!publishedAfter(record, at) &&
+				publishedSince(record.localOrder, at) <= 0 &&
 				(record.seq <= (write?.madeSeq ?? entry.baseSeq) ||
 					(typeof origin === 'function' && origin(entry)))
 			) {
@@ -1371,9 +1360,12 @@ export function createStore(
 	// The owner dates joined requests. Local loads use their sequence, restores zero.
 	let latestOrder = 0;
 	let latestRefreshSeq = 0;
+	const requestStarts = new Map<number, number>();
+	let latestPublication: Partial<LocalOrder> = { publishedAt: 0 };
 	function recordRefresh(order: RefreshOrder): void {
 		latestRefreshSeq = Math.max(latestRefreshSeq, order.start);
-		latestOrder = Math.max(latestOrder, order.requestedAt ?? (order.date ?? 0) + 1);
+		latestOrder = Math.max(latestOrder, order.requestedAt ?? 0);
+		if (order.publishedAt! > latestPublication.publishedAt!) latestPublication = order;
 	}
 	function dateFeed(entry: Entry, feedAt: number | undefined) {
 		entry.feedAt = feedAt;
@@ -1381,15 +1373,25 @@ export function createStore(
 	}
 
 	/**
-	 * Another tab's reply can arrive after a publication that is later than its request. In the
-	 * same millisecond either can be the later one, so other checks decide.
+	 * How many ms after the start of the request that the owner dated `at` this tab published or edited
+	 * a value, or a negative number. The owner's dates never go back, so after the date was set back
+	 * they are ahead of it. They decide only if the start isn't known, or was at the same time. If the
+	 * date was set back since the publication, counting back from now gives its time by today's date.
 	 */
-	function publishedAfter({ localOrder }: Entry | StoredRecord, at: number | undefined): boolean {
-		return at !== undefined && (publishedOn(localOrder) ?? 0) > at + 1;
+	function publishedSince(order: Partial<LocalOrder> | undefined, at: number | undefined): number {
+		if (order?.date === undefined || at === undefined) return -1;
+		const sinceStart = order.publishedAt! - requestStarts.get(at)!;
+		if (sinceStart) return sinceStart;
+		const today = Math.ceil(hostDateNow() - frameTime() + order.publishedAt!);
+		return Math.min(order.date, today) - Math.floor(at);
 	}
 
 	function newerRead(seq: number, at?: number) {
-		if (seq >= latestRefreshSeq && (at === undefined || at >= latestOrder)) return;
+		if (
+			seq >= latestRefreshSeq &&
+			(at === undefined || (at >= latestOrder && publishedSince(latestPublication, at) < 0))
+		)
+			return;
 		return newerThan(seq, at);
 	}
 
@@ -1397,11 +1399,12 @@ export function createStore(
 		return (other: Entry) => {
 			const current = other.requestedAt ?? other.feedAt;
 			if (at !== undefined && current !== undefined) return current > at;
-			if (publishedAfter(other, at)) return true;
+			if (publishedSince(other.localOrder, at) > 0) return true;
 			const order = confirmedRefresh(other);
 			if (!order) return false;
-			const time = order.requestedAt ?? publishedOn(order);
-			return at !== undefined && time !== undefined ? time > at : order.start > seq;
+			if (at === undefined) return order.start > seq;
+			if (order.requestedAt !== undefined) return order.requestedAt > at;
+			return order.date === undefined ? order.start > seq : publishedSince(order, at) >= 0;
 		};
 	}
 
@@ -1489,7 +1492,7 @@ export function createStore(
 		if (old && laterRow(old.seq, old.origin, seq, origin)) return;
 		const change = source
 			? old?.change
-			: { seq, at: hostDateNow(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
+			: { seq, ...publicationTime(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
 		table.set(id, {
 			value,
 			seq,
@@ -1662,7 +1665,7 @@ export function createStore(
 		removed.delete(key);
 		removed.set(key, {
 			seq: sequence,
-			at: hostDateNow(),
+			...publicationTime(),
 			receivedAt: Math.min(receivedAt, sequence),
 		});
 		if (removed.size > REMOVALS) {
@@ -2267,8 +2270,9 @@ export function createStore(
 				// An older joined load can have borrowed the row from a newer request or publication.
 				(start === 'edit' &&
 					typeof origin === 'number' &&
-					(typeof held?.origin === 'number' ? held.origin : (publishedOn(held?.localOrder) ?? 0)) >
-						origin) ||
+					(typeof held?.origin === 'number'
+						? held.origin > origin
+						: publishedSince(held?.localOrder, origin) > 0)) ||
 				(held && refreshing && laterRow(held.seq, held.origin, startedSeq, origin)) ||
 				(held && write && predatesValue(write, held.localOrder, held.origin)) ||
 				// A late seed cannot replace a known row or fill a join that found it missing.
@@ -2278,7 +2282,7 @@ export function createStore(
 					typeof held?.origin === 'number' &&
 					held.seq <= startedSeq &&
 					held.origin > requestedAt) ||
-				(held && publishedAfter(held, requestedAt)) ||
+				publishedSince(held?.localOrder, requestedAt) > 0 ||
 				(laterThanRow && hasNewerCopy(entity, id, record, laterThanRow, !!held));
 			// A newer copy wins outright. A newer window alone only rules out sharing this row.
 			const covered =
@@ -2395,7 +2399,7 @@ export function createStore(
 				if (loaded.has(id) || !inSpan(entry, record.value)) continue;
 				if (
 					!laterRow(startedSeq, origin, record.seq, record.origin) ||
-					publishedAfter(record, requestedAt) ||
+					publishedSince(record.localOrder, requestedAt) > 0 ||
 					(newer && hasNewerCopy(of, id, record.value, newer))
 				) {
 					if (seed && (order === hasBase || streamedValue(record.value))) kept = true;
@@ -4704,7 +4708,7 @@ export function createStore(
 			entry.peerSince = hostDateNow() + 1;
 			// A replacement takes the same shared-record checks as a refresh reply.
 			const startedSeq = previous ? attempt : ++sequence;
-			const published = publicationTime();
+			const published = (latestPublication = publicationTime());
 			const current = () => !retired && entry.attempt === attempt;
 			let refused = false;
 			let reason: unknown;
@@ -4720,7 +4724,6 @@ export function createStore(
 						if (changed && selected.some(({ entity }) => changed.has(entity.name)))
 							return void invalidateEntry(entry, Infinity);
 						entry.localOrder = { seq: startedSeq, ...published };
-						latestOrder = Math.max(latestOrder, published.date);
 						const kept = adopt(entry, parsed, startedSeq, 0, undefined, undefined, selected);
 						if (process.env.NODE_ENV !== 'production') trace.apply(store, entry, 'publish');
 						if (previous && kept) return void invalidateEntry(entry);
@@ -4966,9 +4969,7 @@ export function createStore(
 				const previous = pendingRefresh(entry);
 				const keep = previous && seq !== undefined && seq < previous.order.start ? previous : null;
 				const abort = keep ? null : detach(entry);
-				// The owner orders requests by fractions of a millisecond. A local edit has
-				// only the wall clock, so a peer request within that millisecond may predate it.
-				const predates = ({ at }: Change) => requestedAt !== undefined && requestedAt < at + 1;
+				const predates = (change: Change) => publishedSince(change, requestedAt) >= 0;
 				adopt(
 					entry,
 					value,
@@ -5038,6 +5039,11 @@ export function createStore(
 		operation: (id) => operations.find((item) => item.id === id),
 		outstanding: () => operations.filter(({ status }) => status !== 'confirmed'),
 		sequence: () => ++sequence,
+		requestStarted(at, start) {
+			requestStarts.set(at, start);
+			if (requestStarts.size > 512) requestStarts.delete(requestStarts.keys().next().value!);
+		},
+		publishedSince,
 		operationFor,
 		confirm(operation, reply, output) {
 			confirm(operation, reply, output);

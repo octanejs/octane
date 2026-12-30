@@ -230,8 +230,9 @@ type ReplicaMessage =
 			readonly t: 'live';
 			readonly at?: number;
 			readonly oldest?: number | null;
-			/** The owner's `frameTime()`. An owner from an older build leaves it out. */
+			/** The owner's `frameTime()` and its date. An owner from an older build leaves them out. */
 			readonly clock?: number;
+			readonly date?: number;
 	  }
 	/** The account was signed out, or another signed in: show nothing more. */
 	| { readonly t: 'retired' }
@@ -260,6 +261,8 @@ type ReplicaMessage =
 			 * request started before it. An owner from an older build leaves it out.
 			 */
 			readonly at?: number;
+			/** For a read, the owner's `frameTime()` then. An owner from an older build leaves it out. */
+			readonly clock?: number;
 			/** The owner kept the value: a tab that validates it unchanged saves it without sending it back. */
 			readonly kept?: boolean;
 			/** The owner validated the value with the tab's own output schema. */
@@ -303,6 +306,7 @@ type ReplicaMessage =
 			readonly value: unknown;
 			/** When the request that read it started; an owner from an older build leaves it out. */
 			readonly at?: number;
+			readonly clock?: number;
 			/** The owner kept the value, and validated it, as for a reply. */
 			readonly kept?: boolean;
 			readonly validated?: boolean;
@@ -431,8 +435,9 @@ const localOwners = new WeakMap<
 interface Asking {
 	/** One encoded input shared by all replicas waiting for this read. */
 	readonly cacheKey: string;
-	/** When it started. */
+	/** When it started, by the date and by `frameTime()`. */
 	readonly at: number;
+	readonly clock: number;
 	/** A reload can only join another reload for the same owner change. */
 	readonly after: number | undefined;
 	/** The first tab on a bounded reload, until a different tab joins, even across a handoff. */
@@ -974,7 +979,7 @@ export function createDataOwner(options: {
 	const closed = new WeakSet<OwnerPort>();
 	function sendTo(port: OwnerPort, message: ToReplica, text?: string | false): void {
 		if (closed.has(port)) return;
-		if (message.t === 'live') message = { ...message, clock: frameTime() };
+		if (message.t === 'live') message = { ...message, clock: frameTime(), date: hostDateNow() };
 		try {
 			if (process.env.NODE_ENV !== 'production') {
 				const s = inspection(owner);
@@ -1814,6 +1819,7 @@ export function createDataOwner(options: {
 			const asking: Asking = {
 				cacheKey,
 				at,
+				clock: frameTime(),
 				after,
 				sole: after === undefined ? null : from,
 				cancelled: undefined,
@@ -1925,6 +1931,7 @@ export function createDataOwner(options: {
 							input: payload.input,
 							value: reply.value,
 							at,
+							clock: asking.clock,
 							kept: kept.get(cacheKey)?.has(at) === true,
 							validated: validated.has(reply),
 						};
@@ -1962,7 +1969,7 @@ export function createDataOwner(options: {
 	) {
 		const { id, keep } = message;
 		const asking = asked.get(shared)!;
-		const { at, cacheKey } = asking;
+		const { at, clock, cacheKey } = asking;
 		if (asking.sole && asking.sole !== from) asking.sole = null;
 		const waiter = { port: from, id, active: true };
 		asking.waiting.push(waiter);
@@ -1984,6 +1991,7 @@ export function createDataOwner(options: {
 					id,
 					reply,
 					at,
+					clock,
 					joined,
 					reload: reply.ok && sharedReload(asking) ? cacheKey : null,
 					kept: kept.get(cacheKey)?.has(at) === true,
@@ -3502,7 +3510,8 @@ export function createReplica(
 	/**
 	 * Add this to the owner's `frameTime()` to get this tab's. They differ if the computer slept or
 	 * its date changed between the start of one and the other. The owner reads its clock
-	 * between `askedAt` and the arrival of its answer. Change this only if that shows it is wrong.
+	 * between `askedAt` and the arrival of its answer, and sends its date along. Change this only if
+	 * one of them shows it is wrong.
 	 */
 	let clockOffset = 0;
 	let askedAt = 0;
@@ -3750,9 +3759,11 @@ export function createReplica(
 	/** When the request that read what a read holds started, which orders it among tabs' copies. */
 	const readAt = (entry: Entry) => entry.requestedAt ?? entry.fetchedAt;
 
-	/** A current, dated peer value already accounts for the last invalidation. */
+	/** A current publication or dated peer value already accounts for the last invalidation. */
 	const invalidatedAt = (entry: Entry) =>
-		entry.stale || entry.requestedAt === undefined || entry.forgetSeq > entry.baseSeq
+		entry.stale ||
+		(entry.requestedAt === undefined && entry.localOrder?.date === undefined) ||
+		entry.forgetSeq > entry.baseSeq
 			? entry.invalidatedAt
 			: 0;
 
@@ -3906,7 +3917,10 @@ export function createReplica(
 		const wasReload = shared || entry.reloadAfter !== undefined;
 		const reload = () => wasReload || entry.reloadAfter !== undefined;
 		const older = () =>
-			(entry.hasBase && at < readAt(entry)) ||
+			(entry.hasBase &&
+				(entry.localOrder?.date === undefined
+					? at < readAt(entry)
+					: inner.publishedSince(entry.localOrder, at) > 0)) ||
 			(reload() && requestedAt !== undefined && at < entry.peerSince) ||
 			(requestedAt !== undefined && entry.reloadAfter !== undefined
 				? at <= entry.reloadAfter
@@ -4019,6 +4033,8 @@ export function createReplica(
 			if (port !== next) return;
 			unanswered = 0;
 			const message = (typeof data === 'string' ? JSON.parse(data) : data) as ToReplica;
+			if ((message.t === 'reply' || message.t === 'value') && message.clock !== undefined)
+				inner.requestStarted(message.at!, message.clock + clockOffset);
 			const receipt =
 				process.env.NODE_ENV !== 'production'
 					? received(store, message, inner.retired, replies, feeds, asked)
@@ -4026,11 +4042,16 @@ export function createReplica(
 			switch (message.t) {
 				case 'live': {
 					owed--;
-					if (message.clock !== undefined)
-						clockOffset = Math.min(
-							Math.max(clockOffset, askedAt - message.clock),
-							frameTime() - message.clock,
-						);
+					if (message.clock !== undefined) {
+						const least = askedAt - message.clock;
+						const most = frameTime() - message.clock;
+						// The date tells how long the answer took, unless it was changed meanwhile.
+						const byDate =
+							message.date === undefined ? clockOffset : most - hostDateNow() + message.date;
+						// Both dates are whole milliseconds, so they can be off by a little.
+						if (clockOffset < least || clockOffset > most || Math.abs(byDate - clockOffset) > 2)
+							clockOffset = Math.min(Math.max(least, byDate), most);
+					}
 					if (stale > 0) {
 						stale--;
 						break;
