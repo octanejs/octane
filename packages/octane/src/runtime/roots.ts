@@ -371,8 +371,10 @@ const REPLACED_CATCHES = new WeakSet<Block>();
  */
 export function keepInlineCaughtError(state: TrySlot | ErrorSlot): void {
 	const block = state.block;
-	if (state.branch === 0 && block !== null && !block.idState.renderOwner?.transaction)
-		REPLACED_CATCHES.add(block);
+	if (state.branch !== 0 || block === null) return;
+	// The cleanup's error can already be rendering when it reaches this arm.
+	const open = block.idState.renderOwner?.transaction;
+	if (!open || block.createdStamp !== open.createdStamp) REPLACED_CATCHES.add(block);
 }
 
 function reportsCatch(state: TrySlot | ErrorSlot, block: Block): boolean {

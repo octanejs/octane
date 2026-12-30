@@ -492,6 +492,20 @@ function CleanupInPending(props) @{
 		<Failing {...props} />
 	</>
 }
+function CleanupInFailingCatch(props) @{
+	@try {
+		<>
+			@if (props.fails) {
+				<i />
+			} @else {
+				<BadCleanup {...props} />
+			}
+			<Failing {...props} />
+		</>
+	} @catch (err) {
+		<Rethrow err={err} />
+	}
+}
 const contents = {
 	If,
 	Rows,
@@ -505,6 +519,7 @@ const contents = {
 	Cleanup,
 	CleanupInTry,
 	CleanupInPending,
+	CleanupInFailingCatch,
 };
 export function Page(props) @{
 	const Content = contents[props.content];
@@ -658,6 +673,23 @@ describe.each([false, true])('content a failing @try body was deleting (dev=%s)'
 				}
 		},
 	);
+
+	it('reports a failing inner fallback’s error too when a layout effect cleanup throws', async () => {
+		for (const pending of [false, true])
+			for (const [name, update] of Object.entries(updates)) {
+				const how = `${name}, ${pending ? 'with' : 'without'} @pending`;
+				const page = mountPage('CleanupInFailingCatch', pending, 'layout effect');
+				try {
+					await act(() => page.render(false));
+					await update(() => page.render(true));
+					expect(page.text(), how).toMatch(/^caught: the (fallback|cleanup) failed$/);
+					expect(page.caught, how).toContain('the fallback failed');
+					expect(page.uncaught, how).toEqual([]);
+				} finally {
+					page.remove();
+				}
+			}
+	});
 
 	it('doesn’t report an error whose fallback never showed', async () => {
 		const page = mountPage('SlowFallback', null);
