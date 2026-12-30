@@ -1280,8 +1280,9 @@ export function createStore(
 			if (typeof origin === 'number' && at !== undefined) {
 				if (origin <= at) return undefined;
 			} else if (
-				record.seq <= (write?.madeSeq ?? entry.baseSeq) ||
-				(typeof origin === 'function' && origin(entry))
+				!publishedAfter(record, at) &&
+				(record.seq <= (write?.madeSeq ?? entry.baseSeq) ||
+					(typeof origin === 'function' && origin(entry)))
 			) {
 				return undefined;
 			}
@@ -1379,6 +1380,14 @@ export function createStore(
 		if (feedAt !== undefined) latestOrder = Math.max(latestOrder, feedAt);
 	}
 
+	/**
+	 * Another tab's reply can arrive after a publication that is later than its request. In the
+	 * same millisecond either can be the later one, so other checks decide.
+	 */
+	function publishedAfter({ localOrder }: Entry | StoredRecord, at: number | undefined): boolean {
+		return at !== undefined && (publishedOn(localOrder) ?? 0) > at + 1;
+	}
+
 	function newerRead(seq: number, at?: number) {
 		if (seq >= latestRefreshSeq && (at === undefined || at >= latestOrder)) return;
 		return newerThan(seq, at);
@@ -1388,6 +1397,7 @@ export function createStore(
 		return (other: Entry) => {
 			const current = other.requestedAt ?? other.feedAt;
 			if (at !== undefined && current !== undefined) return current > at;
+			if (publishedAfter(other, at)) return true;
 			const order = confirmedRefresh(other);
 			if (!order) return false;
 			const time = order.requestedAt ?? publishedOn(order);
@@ -2268,6 +2278,7 @@ export function createStore(
 					typeof held?.origin === 'number' &&
 					held.seq <= startedSeq &&
 					held.origin > requestedAt) ||
+				(held && publishedAfter(held, requestedAt)) ||
 				(laterThanRow && hasNewerCopy(entity, id, record, laterThanRow, !!held));
 			// A newer copy wins outright. A newer window alone only rules out sharing this row.
 			const covered =
@@ -2384,6 +2395,7 @@ export function createStore(
 				if (loaded.has(id) || !inSpan(entry, record.value)) continue;
 				if (
 					!laterRow(startedSeq, origin, record.seq, record.origin) ||
+					publishedAfter(record, requestedAt) ||
 					(newer && hasNewerCopy(of, id, record.value, newer))
 				) {
 					if (seed && (order === hasBase || streamedValue(record.value))) kept = true;
@@ -4708,6 +4720,7 @@ export function createStore(
 						if (changed && selected.some(({ entity }) => changed.has(entity.name)))
 							return void invalidateEntry(entry, Infinity);
 						entry.localOrder = { seq: startedSeq, ...published };
+						latestOrder = Math.max(latestOrder, published.date);
 						const kept = adopt(entry, parsed, startedSeq, 0, undefined, undefined, selected);
 						if (process.env.NODE_ENV !== 'production') trace.apply(store, entry, 'publish');
 						if (previous && kept) return void invalidateEntry(entry);

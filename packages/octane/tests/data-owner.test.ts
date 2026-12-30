@@ -13153,3 +13153,107 @@ describe('octane/data after the computer sleeps', () => {
 		expect(shown).toEqual(Array.from(shown, (_, n) => `Later ${n}`));
 	});
 });
+
+describe('octane/data publications beside another tab', () => {
+	const titled = (title: string): TodoItem => ({ id: 'a', title, done: false });
+	/** Leaves memory once a publication lands, as no reader shows it. */
+	const brief = { ...firstTodo, keep: 0 };
+
+	/** A tab shows a list and a page. It publishes a row after another tab asked for `older`. */
+	async function publishedAfter(
+		older: typeof todos | typeof todoPages,
+		published: typeof firstTodo,
+		served: TodoItem[],
+		persist?: PersistOptions,
+	) {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [other, peer] = tabs(held.transport, 2, undefined, persist);
+		const list = await observed(peer!.read(todos));
+		const page = await observed(peer!.read(todoPages, undefined));
+		server.rows.splice(0, 1, ...served);
+		held.hold();
+		const earlier = other!.read(older as typeof todos).refresh();
+		await held.answered;
+		await landed();
+		server.rows[0] = titled('Published');
+		const publish = (title: string) => peer!.publish(published, undefined, { todo: titled(title) });
+		await publish('Published');
+		await landed();
+		const requests = server.log.length;
+		held.release();
+		await earlier;
+		await landed();
+		expect(server.log).toHaveLength(requests);
+		return { server, other: other!, list, page, publish };
+	}
+
+	it.each([
+		['list', 'stays in memory', todos, firstTodo],
+		['page', 'stays in memory', todoPages, firstTodo],
+		['list', 'leaves memory', todos, brief],
+		['page', 'leaves memory', todoPages, brief],
+	])(
+		'keeps a published row over an older %s when the published read %s',
+		async (_, __, older, published) => {
+			const world = await publishedAfter(older, published, [titled('Older')]);
+			const { server, other, list, page } = world;
+			expect([list(), page()]).toEqual([[titled('Published')], [titled('Published')]]);
+			// A list asked for in the same millisecond can be the newer one.
+			const date = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+			closers.push(() => date.mockRestore());
+			await world.publish('Same millisecond');
+			server.rows[0] = titled('Newer');
+			await other.read(todos).refresh();
+			await landed();
+			expect([list(), page()]).toEqual([[titled('Newer')], [titled('Newer')]]);
+		},
+	);
+
+	it.each([
+		['stays in memory', firstTodo],
+		['leaves memory', brief],
+	])(
+		'keeps a published row that an older page does not have when the published read %s',
+		async (_, published) => {
+			const { page } = await publishedAfter(todoPages, published, []);
+			expect(page()).toEqual([titled('Published')]);
+		},
+	);
+
+	it('keeps a published row in a page that opens later and joins an older request', async () => {
+		const server = createServer();
+		const held = holdOneReply(server.transport);
+		const [other, peer] = tabs(held.transport, 2);
+		const first = await observed(peer!.read(firstTodo));
+		held.hold();
+		const earlier = other!.prefetch(todoPages, undefined);
+		await held.answered;
+		await landed();
+		server.rows[0] = titled('Published');
+		await peer!.publish(firstTodo, undefined, { todo: titled('Published') });
+		const page = peer!.read(todoPages, undefined);
+		closers.push(page.subscribe(() => {}));
+		await landed();
+		held.release();
+		await earlier;
+		await landed();
+		expect(page.getSnapshot().value).toEqual([titled('Published')]);
+		expect(first()).toEqual({ todo: titled('Published') });
+		expect(server.log).toEqual(['first', 'page 0']);
+	});
+
+	it('saves a list with the row published after another tab asked for it', async () => {
+		const persist: PersistOptions = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		await publishedAfter(todos, firstTodo, [titled('Older')], persist);
+		for (const close of closers.splice(0)) close();
+		const [next] = tabs(() => new Promise(() => {}), 1, undefined, persist);
+		const saved = await observed(next!.read(todos));
+		expect(saved()).toEqual([titled('Published')]);
+	});
+});

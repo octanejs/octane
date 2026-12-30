@@ -375,7 +375,13 @@ export interface BlockRare {
 	// Try/Suspense/Activity boundary registration on the boundary's own blocks.
 	tryHandler: TryHandler | undefined;
 	suspenseHandler:
-		((thenable: TrackedThenable<unknown>, sourceBlock: Block) => void) | null | undefined;
+		| ((
+				thenable: TrackedThenable<unknown>,
+				sourceBlock: Block,
+				mode: Block['currentRenderMode'],
+		  ) => void)
+		| null
+		| undefined;
 	trySlot: TrySlot | undefined;
 	activitySlot: ActivitySlot | undefined;
 	// `use(thenable)` state: entries plus the per-render call-order counter, which

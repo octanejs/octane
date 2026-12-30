@@ -25,6 +25,19 @@ describe('satisfies', () => {
 		expect(satisfies('1.0.0', '*')).toBe(true);
 	});
 
+	it('uses the whole matching interval for partial versions and wildcards', () => {
+		expect(satisfies('8.1.5', '8.x')).toBe(true);
+		expect(satisfies('8.1.5', '8.1')).toBe(true);
+		expect(satisfies('8.2.0', '8.1.*')).toBe(false);
+		expect(satisfies('8.1.5', '<=8')).toBe(true);
+		expect(satisfies('8.1.5', '>8')).toBe(false);
+		expect(satisfies('9.0.0', '>8')).toBe(true);
+		expect(satisfies('8.1.5', '~8')).toBe(true);
+		expect(satisfies('0.0.7', '^0.0')).toBe(true);
+		expect(satisfies('0.1.0', '^0.0')).toBe(false);
+		expect(satisfies('8.1.5', '7.x || >=8.1 <8.2')).toBe(true);
+	});
+
 	it('allows whitespace between comparator operators and versions', () => {
 		expect(satisfies('24.0.0', '>= 22.0.0')).toBe(true);
 		expect(satisfies('21.9.0', '>= 22.0.0')).toBe(false);
@@ -40,6 +53,14 @@ describe('satisfies', () => {
 	it('orders prereleases below their release', () => {
 		expect(satisfies('2.0.0-beta.1', '>=2.0.0')).toBe(false);
 		expect(satisfies('2.0.0', '>=2.0.0')).toBe(true);
+	});
+
+	it('distinguishes an explicit zero lower bound from a wildcard for prereleases', () => {
+		expect(satisfies('0.0.0-beta.1', '>=0.0.0')).toBe(false);
+		expect(satisfies('0.0.0-beta.1', '>=0.0.0 <1.0.0')).toBe(false);
+		expect(satisfies('0.0.0-beta.1', '^0.0.0')).toBe(false);
+		expect(satisfies('0.0.0-beta.1', '>=0.0.0-0')).toBe(true);
+		expect(satisfies('0.0.0-beta.1', '*')).toBe(true);
 	});
 
 	it.each([
