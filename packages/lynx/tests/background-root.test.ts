@@ -1210,6 +1210,36 @@ describe.sequential('@octanejs/lynx background root in the official JS environme
 		}
 	});
 
+	it('keeps a queued transition when root.render() is refused during a commit', async () => {
+		const { dom } = installEnvironment();
+		let select!: (tab: string) => void;
+		const App = defineUniversalComponent(
+			LYNX_TRANSPORT_RENDERER,
+			(props: { readonly title: string }) => {
+				const [tab, setTab] = useState('home', 'tab');
+				select = (next) => startTransition(() => setTab(next));
+				return universalComponent(LYNX_TRANSPORT_RENDERER, SimpleScene, {
+					id: `${props.title}-${tab}`,
+				});
+			},
+		);
+		backgroundRoot = createLynxRoot();
+		await backgroundRoot.render(App, { title: 'first' });
+		await backgroundRoot.flushTransport();
+		select('settings');
+		await Promise.resolve();
+		await Promise.resolve();
+
+		const second = backgroundRoot.render(App, { title: 'second' });
+		await expect(backgroundRoot.render(App, { title: 'third' })).rejects.toThrow(
+			'awaiting transport acknowledgement',
+		);
+		await second;
+		await backgroundRoot.flushTransport();
+
+		expect(dom.window.document.querySelector('page view')?.id).toBe('second-settings');
+	});
+
 	it('mounts, updates state/context/conditionals, reorders keyed hosts, and unmounts', async () => {
 		const { dom, main } = installEnvironment();
 		const logs: string[] = [];

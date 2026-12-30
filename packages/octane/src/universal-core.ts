@@ -1396,6 +1396,7 @@ export interface UniversalTransaction {
 
 interface UniversalRootPendingTransaction extends UniversalTransaction {
 	readonly transitionBatches: ReadonlySet<UniversalTransitionBatch>;
+	readonly hostAccepted: boolean;
 	isAwaitingTransportAcknowledgement(): boolean;
 }
 
@@ -10806,29 +10807,16 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		return this.lastComponent === null ? null : [this.lastComponent, this.lastProps];
 	}
 
-	private retryRejectedScheduledAttempt(
-		attempt: UniversalPreparedAttempt,
-		component: UniversalComponent<any>,
-		props: any,
-	): void {
-		if (attempt.status !== 'aborted' || this.unmounted || this.unmounting) return;
+	private retryRejectedScheduledAttempt(attempt: UniversalPreparedAttempt): void {
 		// A pre-ACK rejection publishes neither the cloned hook cells nor their
-		// consumed queues. Keep the desired input and raise a fresh urgent pass;
-		// post-ACK errors report a committed status and must never replay. A
+		// consumed queues. Raise a fresh urgent pass, which waits for an unmount that
+		// began since; post-ACK errors report a committed status and must never replay. A
 		// transition-only abort may take one harmless urgent pass before its requeued
 		// lane runs, which is preferable to missing coalesced lane-free work.
-		this.retryRenderInput = [component, props];
-		this.schedule();
+		if (attempt.status === 'aborted') this.schedule();
 	}
 
-	private restoreRejectedReplay(
-		attempt: UniversalPreparedAttempt,
-		replay: SuspendedMemoReplay,
-	): void {
-		if (attempt.status === 'aborted') this.restoreAbandonedReplay(replay, false);
-	}
-
-	private restoreAbandonedReplay(replay: SuspendedMemoReplay, resubscribe: boolean): void {
+	restoreAbandonedReplay(replay: SuspendedMemoReplay, resubscribe: boolean): void {
 		if (replay.active || this.unmounted || this.unmounting) return;
 		if (
 			(this.queuedReplay !== null && this.queuedReplay !== replay && this.queuedReplay.active) ||
@@ -10912,16 +10900,17 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				// A direct renderAsync() does not run on the scheduler's asyncWork chain.
 				// Wait for its transaction to settle before preparing the event update;
 				// otherwise prepare() would try to abort a batch already awaiting ACK.
-				while (this.pending?.isAwaitingTransportAcknowledgement()) {
-					const pending = this.pending;
+				// Either wait can end with another render or unmount already started.
+				while (this.unmounting || this.pending?.isAwaitingTransportAcknowledgement()) {
 					try {
-						await pending.commitAsync();
+						await (this.unmounting
+							? this.waitForProvisionalUnmount()
+							: this.pending!.commitAsync());
 					} catch {
 						// The direct caller owns its completion error. A pre-ACK rejection
 						// still leaves this accepted state update eligible for retry.
 					}
 				}
-				if (this.unmounting) await this.waitForProvisionalUnmount();
 				if (this.unmounted) return;
 				const input = this.scheduledRenderInput();
 				if (input === null) return;
@@ -10943,10 +10932,13 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					return;
 				}
 				if (attempt.status === 'prepared') {
+					// What to render again if the host rejects this batch. Any commit clears
+					// it, also one that starts before the catch below runs.
+					this.retryRenderInput = input;
 					try {
 						await attempt.commitAsync();
 					} catch (error) {
-						this.retryRejectedScheduledAttempt(attempt, input[0], input[1]);
+						this.retryRejectedScheduledAttempt(attempt);
 						throw error;
 					}
 				}
@@ -11361,13 +11353,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					// Commit errors have transaction-owned acceptance semantics. In
 					// particular, do not cancel unrelated blocked transitions after a
 					// post-accept lifecycle or host fault.
-					if (attempt.status === 'prepared') {
-						try {
-							await attempt.commitAsync();
-						} catch (error) {
-							this.restoreRejectedReplay(attempt, replay);
-							throw error;
-						}
+					if (attempt instanceof UniversalTransactionImpl) {
+						attempt.replay = replay;
+						await attempt.commitAsync();
 					} else {
 						this.ensureScheduledTransitionWork();
 					}
@@ -11969,6 +11957,14 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		props: any,
 		slice = false,
 	): UniversalPreparedAttempt | UniversalPausedRender {
+		// Refuse before discarding anything, so what waits on this root still renders.
+		if (this.unmounted || this.unmounting) {
+			throw new Error('Cannot render an unmounted universal root.');
+		}
+		// Throws: a batch the host is applying or has accepted can no longer be aborted.
+		if (this.pending?.hostAccepted || this.pending?.isAwaitingTransportAcknowledgement()) {
+			this.pending.abort();
+		}
 		// The task a paused render scheduled resumes it. Urgent work (every owner
 		// and full-root update), a newer transition and any direct render start
 		// over; whatever else could change its input prepares, and so aborts it.
@@ -12137,8 +12133,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			if (scheduledUrgent) {
 				this.finishTransitionBatches(this.takeScheduledTransitionBatches());
 			}
-			// A transaction this attempt could not abort, such as one awaiting
-			// transport acknowledgement, keeps its replay until it ends.
+			// A transaction this attempt threw too early to abort keeps its replay
+			// until it ends.
 			if (superseded?.status === 'prepared') superseded.displacedReplay = supersededReplay;
 			else if (displacedReplay !== null) this.restoreAbandonedReplay(displacedReplay, true);
 			throw error;
@@ -12159,9 +12155,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		| UniversalTransactionImpl<Container, PublicInstance>
 		| UniversalSuspendedAttemptImpl
 		| UniversalPausedRender {
-		if (this.unmounted || this.unmounting) {
-			throw new Error('Cannot render an unmounted universal root.');
-		}
 		// Match Octane's DOM runtime: a previous commit's passive work becomes
 		// observable before the next render attempt starts. This also prevents two
 		// synchronous universal commits from collapsing the first commit's effects.
@@ -16318,7 +16311,7 @@ class UniversalBoundHostTransaction<
 	PublicInstance,
 > implements UniversalRootPendingTransaction {
 	private state: 'prepared' | 'committed' | 'aborted' = 'prepared';
-	private hostAccepted = false;
+	hostAccepted = false;
 	readonly transitionBatches = EMPTY_UNIVERSAL_TRANSITION_BATCHES;
 
 	constructor(
@@ -16445,7 +16438,9 @@ class UniversalTransactionImpl<Container, PublicInstance> implements UniversalTr
 	// The live replay prepare() cancelled for this attempt: revived if this attempt
 	// aborts before host acceptance, taken over by a successor prepare().
 	displacedReplay: SuspendedMemoReplay | null = null;
-	private hostAccepted = false;
+	// The replay this attempt renders, queued again if the host rejects its batch.
+	replay: SuspendedMemoReplay | null = null;
+	hostAccepted = false;
 	private commitStarted = false;
 	private completion: Promise<void> | null = null;
 	private acceptedCommitError: unknown = NO_PENDING_PASSIVE_ERROR;
@@ -16638,7 +16633,8 @@ class UniversalTransactionImpl<Container, PublicInstance> implements UniversalTr
 			try {
 				this.root.finish(this);
 			} finally {
-				this.root.reviveDisplacedReplay(this);
+				if (this.replay !== null) this.root.restoreAbandonedReplay(this.replay, false);
+				else this.root.reviveDisplacedReplay(this);
 			}
 		}
 	}
@@ -16740,8 +16736,10 @@ function runUniversalSyncBoundary<T>(
 						FRAME_SNAPSHOT_DRIVER.flush();
 				}
 			});
+			// A root that waits for its unmount to be answered renders nothing until then.
+			// If the host refuses the unmount, resumeAfterRejectedUnmount() queues its work.
 			if (
-				SCHEDULED_UNIVERSAL_ROOTS.size === 0 &&
+				[...SCHEDULED_UNIVERSAL_ROOTS].every((root) => root.unmounting) &&
 				(!includePassives || PENDING_UNIVERSAL_PASSIVE_ROOTS.size === 0)
 			) {
 				completed = true;
