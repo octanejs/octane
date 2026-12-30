@@ -9,6 +9,15 @@ const upstreamRoot = process.env.ZAG_PRISTINE_ROOT
 export default defineConfig({
 	cacheDir: resolve(upstreamRoot, '.vite-cache'),
 	plugins: [react()],
+	resolve: {
+		alias: [
+			{
+				// The query-input cases import a sibling package's source; use its release of the same commit.
+				find: /^(?:\.\.\/)+machines\/query-input\/src$/,
+				replacement: '@zag-js/query-input',
+			},
+		],
+	},
 	test: {
 		name: 'zag-pristine',
 		root: upstreamRoot,

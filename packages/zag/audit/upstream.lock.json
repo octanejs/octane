@@ -2,17 +2,18 @@
   "schemaVersion": 1,
   "identity": {
     "packageName": "@zag-js/react",
-    "version": "1.42.0",
+    "version": "2.0.0-next.9",
     "repository": {
       "owner": "chakra-ui",
       "repo": "zag",
       "subdirectory": "packages/frameworks/react"
     },
-    "commit": "df65e4c87c75a1c84eb6eb08a8e30dac0e1bb77f",
-    "integrity": "sha512-5rVcXTpOK0i4enXwFtz+Tlwvo+uVxemJBe4loYu14D/e9QC8yJd6XY5V/AEudI4em5505/0K7h+3hGF26c6Mog=="
+    "commit": "ec6e8959090a28c06241bd9b8c71bbb0d283eeba",
+    "integrity": "sha512-8tFgiYyj5DJX/bmJqWf9jVYrYpIojvLk5NIbLMAK8TtUjEtpdb8z6odkARZ8rwFsf5oDUo82TaVvWIO3jzBUuQ=="
   },
   "license": {
     "spdx": "MIT",
+    "declaration": "manifest",
     "evidence": [
       {
         "path": "LICENSE",
@@ -21,6 +22,7 @@
     ],
     "notices": []
   },
+  "scopes": [],
   "adaptedMappings": [
     {
       "fromRoot": "tests",
@@ -35,23 +37,39 @@
     {
       "find": "from \"../src\"",
       "replace": "from \"@octanejs/zag\""
+    },
+    {
+      "find": "from \"react-dom\"",
+      "replace": "from \"octane\""
+    },
+    {
+      "find": "from \"react\"",
+      "replace": "from \"octane\""
+    },
+    {
+      "find": "from \"../../../machines/query-input/src\"",
+      "replace": "from \"@zag-js/query-input\""
+    },
+    {
+      "find": "fireEvent.change(",
+      "replace": "fireEvent.input("
     }
   ],
   "files": [
     {
       "path": "CHANGELOG.md",
-      "gitBlob": "38a4e4c45f854b758e022886a486d1e2ef970bb0",
-      "size": 61311
+      "gitBlob": "78de4dc561591ba44d502a99bd3794365263e92e",
+      "size": 72682
     },
     {
       "path": "package.json",
-      "gitBlob": "7e135b1167a4331ec1a138026202815725fb1826",
-      "size": 1473
+      "gitBlob": "c8465bc378fee118951a1f59b5ebdcba5787bbc0",
+      "size": 1478
     },
     {
       "path": "src/bindable.ts",
-      "gitBlob": "dbe0c2b94a71eb0199240ab3d8aff59acb3d51b9",
-      "size": 1925
+      "gitBlob": "f2faa45d1aeb17da4644e32d7bfad8167cf56069",
+      "size": 2086
     },
     {
       "path": "src/index.ts",
@@ -60,8 +78,8 @@
     },
     {
       "path": "src/machine.ts",
-      "gitBlob": "72d75e17e5aa9b8a0010d8db0350052681f4b329",
-      "size": 8994
+      "gitBlob": "f74d9e73f4d76e37ddee627359a713da4f052bea",
+      "size": 12525
     },
     {
       "path": "src/normalize-props.ts",
@@ -70,18 +88,23 @@
     },
     {
       "path": "src/portal.tsx",
-      "gitBlob": "b944d699a3af46a2da2d34a4c5ba65a81dc9e92e",
-      "size": 830
+      "gitBlob": "279d7916de490c1d3b8cf69b86a843e57593b6f5",
+      "size": 837
     },
     {
       "path": "src/refs.ts",
-      "gitBlob": "e342b5573aee502b4d2d91f7fb89dd03d02cb459",
-      "size": 296
+      "gitBlob": "2ca89425831e0d789daeafd54c69c812baabae50",
+      "size": 351
+    },
+    {
+      "path": "src/stable.ts",
+      "gitBlob": "5a32d23c060a381852db318e5b4144f6379aec9d",
+      "size": 593
     },
     {
       "path": "src/track.ts",
-      "gitBlob": "e9eb34d5128d5744e7b1b75b0bb43cd23d771405",
-      "size": 521
+      "gitBlob": "f0fa1dfc9a50beae65bf3ed23df26a565b783387",
+      "size": 850
     },
     {
       "path": "src/use-layout-effect.ts",
@@ -89,34 +112,79 @@
       "size": 174
     },
     {
+      "path": "tests/activity.test.tsx",
+      "gitBlob": "9d89d309e340e620f0541e05624603d3b3f46f77",
+      "size": 2309
+    },
+    {
+      "path": "tests/bindable.test.ts",
+      "gitBlob": "f13ebd26ed3080f896c6d6e7703190ae23ea3b2d",
+      "size": 1142
+    },
+    {
       "path": "tests/machine.test.ts",
-      "gitBlob": "d4cd20da17b5106d0ac40643b19f4b55242b903f",
-      "size": 26771
+      "gitBlob": "21b6f1201135c1eb2d72daf2b23c5beaabbcb513",
+      "size": 27988
     },
     {
       "path": "tests/nested-states.test.ts",
-      "gitBlob": "70f236116bb55d86a5ffc422e39ca7b0ee4836c6",
-      "size": 9593
+      "gitBlob": "7720be7f047dcf4c6f6b78b054c5364bac16fc31",
+      "size": 9645
+    },
+    {
+      "path": "tests/pre-start-events.test.tsx",
+      "gitBlob": "af3f619c7427bfc739b6aa0c4b739bf4a3ad4f8f",
+      "size": 2498
+    },
+    {
+      "path": "tests/query-input.test.tsx",
+      "gitBlob": "c1ad3d7c666a1f09a03a6e7bd6d83334aeb07712",
+      "size": 5241
+    },
+    {
+      "path": "tests/registry.test.tsx",
+      "gitBlob": "0cbbf7396bcdd48d3329fc9ae2d7fd5553bcfc2d",
+      "size": 4821
     },
     {
       "path": "tests/render.ts",
-      "gitBlob": "a51dd4db1679780be188765c6d1bd1d037995f3d",
-      "size": 472
+      "gitBlob": "e771b5bad07562bba498d374dfe110920bc7eeee",
+      "size": 2133
+    },
+    {
+      "path": "tests/replaces.test.tsx",
+      "gitBlob": "b5209e0e8feb3c60e280cf9b7c8af60a319221c3",
+      "size": 3158
+    },
+    {
+      "path": "tests/stable-apis.test.ts",
+      "gitBlob": "b279f8928078264f78aa48b9f7cb042dc79df936",
+      "size": 4065
     },
     {
       "path": "tests/strict-mode.test.tsx",
-      "gitBlob": "b5ff53b14bb4cbcb8e96c131b0eac778ca732659",
-      "size": 5563
+      "gitBlob": "4954fe86fb8a181a00aeeb1503dc4c77a8c97597",
+      "size": 6478
+    },
+    {
+      "path": "tests/unmount-before-start.test.tsx",
+      "gitBlob": "51d6da16c5a8a46c0ec90cdf0483791be87420b3",
+      "size": 1484
+    },
+    {
+      "path": "tests/watch-effect-strict.test.tsx",
+      "gitBlob": "3dcf9df146a59fec6a6f73368fe50266052f02a8",
+      "size": 7203
+    },
+    {
+      "path": "tests/watch-effect.test.tsx",
+      "gitBlob": "84df59e8aec525561e0aa73e8295f900b2bbdabf",
+      "size": 35260
     },
     {
       "path": "tsconfig.json",
       "gitBlob": "a5c290990281225fc8e64c8e710df41a6cc58580",
       "size": 183
-    },
-    {
-      "path": "tsup.config.ts",
-      "gitBlob": "da00695af0f9362ac312d842481290b9a87069f3",
-      "size": 133
     },
     {
       "path": "vite.config.ts",
@@ -125,9 +193,9 @@
     },
     {
       "path": "vitest.setup.ts",
-      "gitBlob": "d96f01d6f519c75c385ab472634b4b08dc1a45d8",
-      "size": 260
+      "gitBlob": "b9e76229961eddfc8ed9129ac11faeb5732aba1c",
+      "size": 42
     }
   ],
-  "fingerprint": "61d0ef6a4b826a6fbfc5c24b16d184939cb4c4d3e2f118e6f36a2a7cb7db065b"
+  "fingerprint": "14213a17b26389f3c46350998f28dfc433030dd08c622e8a3ea6c9d64e909f2b"
 }

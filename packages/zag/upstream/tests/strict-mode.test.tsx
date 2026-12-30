@@ -1,7 +1,9 @@
+import { describe, expect, test, vi } from "vitest"
 import { act, render } from "@testing-library/react"
 import { createMachine, type Machine } from "@zag-js/core"
 import { StrictMode, useImperativeHandle, useRef } from "react"
 import { useMachine } from "../src"
+import { flush } from "./render"
 
 interface TestHandle {
   send: (event: any) => void
@@ -33,20 +35,10 @@ function renderStrict(machine: Machine<any>) {
   return { ...utils, handle }
 }
 
-async function flushMicrotasks() {
-  // The machine startup is wrapped in queueMicrotask; a couple of awaited promises let
-  // both Strict Mode mount passes finish booting.
-  await Promise.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
-}
-
 describe("React Strict Mode", () => {
-  test("entry-effect cleanups are composed, not overwritten, across the double mount", async () => {
-    // Regression test for chakra-ui/chakra-ui#10793 — under React 19 Strict Mode the
-    // mount → cleanup → mount cycle re-enters the initial state and runs entry effects
-    // twice. The second cleanup must not clobber the first; otherwise resources captured
-    // during the first mount (e.g. body styles, layer-stack entries) leak forever.
+  test("the double mount starts entry effects once, and closing cleans them up", async () => {
+    // chakra-ui/chakra-ui#10793: the mount → cleanup → mount cycle must leave no setup without
+    // its cleanup, or resources like body styles and layer-stack entries leak
     const setupSpy = vi.fn()
     const cleanupSpy = vi.fn()
 
@@ -74,18 +66,16 @@ describe("React Strict Mode", () => {
     })
 
     const { handle } = renderStrict(machine)
-    await flushMicrotasks()
+    await flush()
 
-    // Strict Mode invokes the layout effect twice, so the entry effect runs twice.
-    expect(setupSpy).toHaveBeenCalledTimes(2)
+    // the discarded first mount never starts, so effects don't run twice side by side
+    expect(setupSpy).toHaveBeenCalledTimes(1)
     expect(cleanupSpy).not.toHaveBeenCalled()
 
     await act(async () => handle.current!.send({ type: "CLOSE" }))
-    await flushMicrotasks()
+    await flush()
 
-    // Every setup must have a matching cleanup. Before the fix, only the second cleanup
-    // would fire because Map#set clobbered the first.
-    expect(cleanupSpy).toHaveBeenCalledTimes(2)
+    expect(cleanupSpy).toHaveBeenCalledTimes(1)
   })
 
   test("mutations made by entry effects are fully reverted on close", async () => {
@@ -122,13 +112,13 @@ describe("React Strict Mode", () => {
     })
 
     const { handle } = renderStrict(machine)
-    await flushMicrotasks()
+    await flush()
 
     expect(document.body.hasAttribute(ATTR)).toBe(true)
-    expect(lockCount).toBe(2)
+    expect(lockCount).toBe(1)
 
     await act(async () => handle.current!.send({ type: "CLOSE" }))
-    await flushMicrotasks()
+    await flush()
 
     expect(lockCount).toBe(0)
     expect(document.body.hasAttribute(ATTR)).toBe(false)
@@ -159,17 +149,17 @@ describe("React Strict Mode", () => {
     })
 
     const { unmount } = renderStrict(machine)
-    await flushMicrotasks()
+    await flush()
 
-    expect(lockCount).toBe(2)
+    expect(lockCount).toBe(1)
 
     await act(async () => unmount())
-    await flushMicrotasks()
+    await flush()
 
     expect(lockCount).toBe(0)
   })
 
-  test("root-level (machine.effects) cleanups also compose under Strict Mode", async () => {
+  test("root-level (machine.effects) start once and clean up under Strict Mode", async () => {
     const setupSpy = vi.fn()
     const cleanupSpy = vi.fn()
 
@@ -192,13 +182,74 @@ describe("React Strict Mode", () => {
     })
 
     const { unmount } = renderStrict(machine)
-    await flushMicrotasks()
+    await flush()
 
-    expect(setupSpy).toHaveBeenCalledTimes(2)
+    expect(setupSpy).toHaveBeenCalledTimes(1)
 
     await act(async () => unmount())
-    await flushMicrotasks()
+    await flush()
 
-    expect(cleanupSpy).toHaveBeenCalledTimes(2)
+    expect(cleanupSpy).toHaveBeenCalledTimes(1)
+  })
+
+  test("unmounting before the machine starts leaves no entry-effect mutations behind", async () => {
+    // A dialog that mounts and unmounts in the same tick must not apply its scroll lock
+    const ATTR = "data-test-lock"
+    const lockScroll = vi.fn(() => {
+      document.body.setAttribute(ATTR, "")
+      return () => document.body.removeAttribute(ATTR)
+    })
+
+    const machine = createMachine<any>({
+      initialState() {
+        return "open"
+      },
+      states: {
+        open: {
+          effects: ["lockScroll"],
+        },
+      },
+      implementations: {
+        effects: { lockScroll },
+      },
+    })
+
+    const { unmount } = renderStrict(machine)
+    unmount()
+    await flush()
+
+    expect(lockScroll).not.toHaveBeenCalled()
+    expect(document.body.hasAttribute(ATTR)).toBe(false)
+  })
+
+  test("watch does not track the double mount as a change", async () => {
+    const notify = vi.fn()
+
+    const machine = createMachine<any>({
+      initialState() {
+        return "idle"
+      },
+      states: {
+        idle: {},
+      },
+      context({ bindable }) {
+        return { value: bindable(() => ({ defaultValue: "foo" })) }
+      },
+      watch({ track, context, action }) {
+        track([() => context.get("value")], () => {
+          action(["notify"])
+        })
+      },
+      implementations: {
+        actions: {
+          notify,
+        },
+      },
+    })
+
+    renderStrict(machine)
+    await flush()
+
+    expect(notify).not.toHaveBeenCalled()
   })
 })

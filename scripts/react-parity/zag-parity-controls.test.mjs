@@ -8,7 +8,6 @@ import { planAdaptedFiles, validateUpstreamLock } from '../react-port/materializ
 import {
 	assertPristineAdaptedCrosswalk,
 	loadZagRuntimeCaseDispositions,
-	normalizedIdentityKey,
 	verifyZagRuntimeCrosswalk,
 } from './zag-runtime-crosswalk.mjs';
 
@@ -20,30 +19,34 @@ function readInventory(relativePath) {
 
 test('committed zag inventories satisfy the pristine→adapted crosswalk', () => {
 	const summary = verifyZagRuntimeCrosswalk(REPO);
-	assert.equal(summary.pristine, 40);
-	assert.equal(summary.adapted, 36);
-	assert.equal(summary.dispositioned, 4);
+	assert.equal(summary.pristine, 128);
+	assert.equal(summary.adapted, 128);
+	assert.equal(summary.upstreamSkipped, 1);
 });
 
-test('case dispositions record the exact StrictMode pristine identities', () => {
+test('case dispositions record exactly the cases upstream skips', () => {
 	const pristine = readInventory('packages/zag/audit/pristine-runtime.json');
 	const dispositions = loadZagRuntimeCaseDispositions(REPO);
-	const strict = pristine.tests.filter(function keepStrict(test) {
-		return test.file.endsWith('/strict-mode.test.tsx');
-	});
-	assert.equal(strict.length, 4);
 	assert.deepEqual(
-		dispositions.cases
-			.map(function idOf(entry) {
-				return entry.id;
-			})
-			.sort(),
-		strict
-			.map(function idOf(test) {
-				return test.id;
-			})
-			.sort(),
+		dispositions.cases.map(function idOf(entry) {
+			return entry.id;
+		}),
+		pristine.skippedTests.map(function idOf(test) {
+			return test.id;
+		}),
 	);
+});
+
+test('the StrictMode suites run on both lanes', () => {
+	for (const lane of ['pristine', 'adapted']) {
+		const { tests } = readInventory(`packages/zag/audit/${lane}-runtime.json`);
+		for (const suite of ['/strict-mode.test.tsx', '/watch-effect-strict.test.tsx']) {
+			const cases = tests.filter(function inSuite(test) {
+				return test.file.endsWith(suite);
+			});
+			assert.equal(cases.length, 6, `${lane} ${suite}`);
+		}
+	}
 });
 
 test('omitting a portable adapted identity fails the crosswalk', () => {
@@ -79,19 +82,18 @@ test('skipping a portable adapted identity fails the crosswalk', () => {
 	const pristine = readInventory('packages/zag/audit/pristine-runtime.json');
 	const adapted = readInventory('packages/zag/audit/adapted-runtime.json');
 	const dispositions = loadZagRuntimeCaseDispositions(REPO);
-	const skippedKey = normalizedIdentityKey(adapted.tests[0]);
-	const skipped = {
-		...adapted,
-		tests: adapted.tests.filter(function keep(test) {
-			return normalizedIdentityKey(test) !== skippedKey;
-		}),
-	};
+	const [first, ...tests] = adapted.tests;
+	const skippedTests = [...adapted.skippedTests, { ...first, mode: 'skip', rationale: 'none' }];
 	assert.throws(function skip() {
-		assertPristineAdaptedCrosswalk({ pristine, adapted: skipped, dispositions });
+		assertPristineAdaptedCrosswalk({
+			pristine,
+			adapted: { ...adapted, tests, skippedTests },
+			dispositions,
+		});
 	}, /missing one-for-one counterparts/);
 });
 
-test('dropping a StrictMode disposition fails the crosswalk', () => {
+test('dropping a skip disposition fails the crosswalk', () => {
 	const pristine = readInventory('packages/zag/audit/pristine-runtime.json');
 	const adapted = readInventory('packages/zag/audit/adapted-runtime.json');
 	const dispositions = loadZagRuntimeCaseDispositions(REPO);
@@ -101,7 +103,7 @@ test('dropping a StrictMode disposition fails the crosswalk', () => {
 			adapted,
 			dispositions: { ...dispositions, cases: dispositions.cases.slice(1) },
 		});
-	}, /missing one-for-one counterparts/);
+	}, /differ from the skipped pristine identities/);
 });
 
 test('committed zag lock and patch set cover the pinned adapted surface', function lockCoverage() {
@@ -109,41 +111,44 @@ test('committed zag lock and patch set cover the pinned adapted surface', functi
 		JSON.parse(readFileSync(resolve(REPO, 'packages/zag/audit/upstream.lock.json'), 'utf8')),
 	);
 	assert.equal(lock.identity.packageName, '@zag-js/react');
-	assert.equal(lock.identity.version, '1.42.0');
+	assert.equal(lock.identity.version, '2.0.0-next.9');
 	const planned = planAdaptedFiles(lock);
 	assert.deepEqual(
 		planned.map(function targetOf(entry) {
 			return entry.targetPath;
 		}),
 		[
+			'tests/upstream/activity.test.tsx',
+			'tests/upstream/bindable.test.ts',
 			'tests/upstream/machine.test.ts',
 			'tests/upstream/nested-states.test.ts',
+			'tests/upstream/pre-start-events.test.tsx',
+			'tests/upstream/query-input.test.tsx',
+			'tests/upstream/registry.test.tsx',
 			'tests/upstream/render.ts',
+			'tests/upstream/replaces.test.tsx',
+			'tests/upstream/stable-apis.test.ts',
 			'tests/upstream/strict-mode.test.tsx',
+			'tests/upstream/unmount-before-start.test.tsx',
+			'tests/upstream/watch-effect-strict.test.tsx',
+			'tests/upstream/watch-effect.test.tsx',
 		],
 	);
-	// The lock's mechanical rewrites cover zag's whole adaptation, so a mapped
-	// file normally carries no patch at all: it regenerates as pristine bytes
-	// plus rewrites. A file may carry a divergence patch or a skip rationale,
-	// never both, and the pinned StrictMode suite must stay dispositioned out.
-	const patchesRoot = resolve(REPO, 'packages/zag/audit/upstream-patches');
-	for (const entry of planned) {
-		const hasPatch = existsSync(resolve(patchesRoot, `${entry.targetPath}.patch`));
-		const hasSkip = existsSync(resolve(patchesRoot, `${entry.targetPath}.skip`));
-		assert.ok(
-			!(hasPatch && hasSkip),
-			`${entry.targetPath} cannot have both a patch and a skip rationale`,
-		);
-	}
-	assert.ok(
-		existsSync(resolve(patchesRoot, 'tests/upstream/strict-mode.test.tsx.skip')),
-		'the StrictMode suite must keep its committed skip rationale',
-	);
+	// The lock's mechanical rewrites cover zag's whole adaptation: every mapped
+	// file regenerates as pristine bytes plus rewrites, with no patch or skip.
+	assert.ok(!existsSync(resolve(REPO, 'packages/zag/audit/upstream-patches')));
 	assert.deepEqual(
 		lock.adaptedRewrites.map(function findOf(rewrite) {
 			return rewrite.find;
 		}),
-		['"@testing-library/react"', 'from "../src"'],
+		[
+			'"@testing-library/react"',
+			'from "../src"',
+			'from "react-dom"',
+			'from "react"',
+			'from "../../../machines/query-input/src"',
+			'fireEvent.change(',
+		],
 	);
 });
 

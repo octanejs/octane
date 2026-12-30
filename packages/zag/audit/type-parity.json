@@ -10,7 +10,7 @@
     "pristine": {
       "compiler": "tsc",
       "project": "packages/zag/audit/type-probes/tsconfig.pristine.json",
-      "sourcePolicy": "repo-authored React declaration probes against vendored @zag-js/react 1.42.0"
+      "sourcePolicy": "repo-authored React declaration probes against vendored @zag-js/react 2.0.0-next.9"
     },
     "adapted": {
       "compiler": "tsrx-tsc",

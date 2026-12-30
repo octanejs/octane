@@ -1,12 +1,43 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "project": "zag",
   "roots": ["packages/zag/tests/upstream"],
   "files": [
+    "packages/zag/tests/upstream/activity.test.tsx",
+    "packages/zag/tests/upstream/bindable.test.ts",
     "packages/zag/tests/upstream/machine.test.ts",
-    "packages/zag/tests/upstream/nested-states.test.ts"
+    "packages/zag/tests/upstream/nested-states.test.ts",
+    "packages/zag/tests/upstream/pre-start-events.test.tsx",
+    "packages/zag/tests/upstream/query-input.test.tsx",
+    "packages/zag/tests/upstream/registry.test.tsx",
+    "packages/zag/tests/upstream/replaces.test.tsx",
+    "packages/zag/tests/upstream/stable-apis.test.ts",
+    "packages/zag/tests/upstream/strict-mode.test.tsx",
+    "packages/zag/tests/upstream/unmount-before-start.test.tsx",
+    "packages/zag/tests/upstream/watch-effect-strict.test.tsx",
+    "packages/zag/tests/upstream/watch-effect.test.tsx"
   ],
   "tests": [
+    {
+      "id": "runtime:0ec27800c99ec496",
+      "file": "packages/zag/tests/upstream/activity.test.tsx",
+      "fullName": "React Activity a prop changed while hidden is tracked once the Activity is visible again"
+    },
+    {
+      "id": "runtime:4ef2f4c30a8f3ee6",
+      "file": "packages/zag/tests/upstream/activity.test.tsx",
+      "fullName": "React Activity a prop changed while visible is tracked once"
+    },
+    {
+      "id": "runtime:f23f466597d2cc7c",
+      "file": "packages/zag/tests/upstream/activity.test.tsx",
+      "fullName": "React Activity showing the Activity again without a prop change does not run track"
+    },
+    {
+      "id": "runtime:3f9ac81f19734490",
+      "file": "packages/zag/tests/upstream/bindable.test.ts",
+      "fullName": "bindable reads see a value set earlier in the same task"
+    },
     {
       "id": "runtime:16857d852f9b8632",
       "file": "packages/zag/tests/upstream/machine.test.ts",
@@ -153,6 +184,11 @@
       "fullName": "uniform coverage unknown events are no-ops"
     },
     {
+      "id": "runtime:8c2afb04ae9d517a",
+      "file": "packages/zag/tests/upstream/machine.test.ts",
+      "fullName": "unmount before start does not start a machine whose component unmounts before the start runs"
+    },
+    {
       "id": "runtime:bb955e1f153ee888",
       "file": "packages/zag/tests/upstream/nested-states.test.ts",
       "fullName": "nested states ancestor matches and parent transition fallback"
@@ -186,6 +222,450 @@
       "id": "runtime:649fbd6d0b9e7868",
       "file": "packages/zag/tests/upstream/nested-states.test.ts",
       "fullName": "nested states supports relative nested targets from the transition source state"
+    },
+    {
+      "id": "runtime:5fc8f1da023ed718",
+      "file": "packages/zag/tests/upstream/pre-start-events.test.tsx",
+      "fullName": "events sent before the machine starts drops events sent after unmount"
+    },
+    {
+      "id": "runtime:cf5d4e33b50e3c9e",
+      "file": "packages/zag/tests/upstream/pre-start-events.test.tsx",
+      "fullName": "events sent before the machine starts handles events sent from a ref callback, in order"
+    },
+    {
+      "id": "runtime:bd0d51315a45299a",
+      "file": "packages/zag/tests/upstream/pre-start-events.test.tsx",
+      "fullName": "events sent before the machine starts handles the focus from autoFocus"
+    },
+    {
+      "id": "runtime:66d9a19c358733fb",
+      "file": "packages/zag/tests/upstream/pre-start-events.test.tsx",
+      "fullName": "events sent before the machine starts handles the focus from autoFocus in strict mode"
+    },
+    {
+      "id": "runtime:715580c74f215b20",
+      "file": "packages/zag/tests/upstream/query-input.test.tsx",
+      "fullName": "Enter leaves form submission available when the highlighted suggestion is disabled"
+    },
+    {
+      "id": "runtime:50185c05e9c435a3",
+      "file": "packages/zag/tests/upstream/query-input.test.tsx",
+      "fullName": "a new controlled value updates the focused DOM input and its suggestions"
+    },
+    {
+      "id": "runtime:b12de60d72ac8c8e",
+      "file": "packages/zag/tests/upstream/query-input.test.tsx",
+      "fullName": "a rejected controlled input edit restores both the DOM value and its suggestions"
+    },
+    {
+      "id": "runtime:ad1cd78281b6b435",
+      "file": "packages/zag/tests/upstream/query-input.test.tsx",
+      "fullName": "a same-text native pick reports numeric zero and leaves the next keystroke as input-change"
+    },
+    {
+      "id": "runtime:44d1ff5e9a2fe3b7",
+      "file": "packages/zag/tests/upstream/registry.test.tsx",
+      "fullName": "registry / subscribe hears an event change the context"
+    },
+    {
+      "id": "runtime:21a258df4828135b",
+      "file": "packages/zag/tests/upstream/registry.test.tsx",
+      "fullName": "registry / subscribe hears an event change the state"
+    },
+    {
+      "id": "runtime:f8ab38f9a49f4449",
+      "file": "packages/zag/tests/upstream/registry.test.tsx",
+      "fullName": "registry / subscribe hears nothing once it stops"
+    },
+    {
+      "id": "runtime:2acdf1cf092e53ec",
+      "file": "packages/zag/tests/upstream/registry.test.tsx",
+      "fullName": "registry / subscribe hears the app change a controlled value"
+    },
+    {
+      "id": "runtime:7e69fd2a76f2fc6b",
+      "file": "packages/zag/tests/upstream/registry.test.tsx",
+      "fullName": "registry a machine unmounted before it starts never registers"
+    },
+    {
+      "id": "runtime:73e0459f8e915c12",
+      "file": "packages/zag/tests/upstream/registry.test.tsx",
+      "fullName": "registry its service sends events and reads the latest props"
+    },
+    {
+      "id": "runtime:98c3cc6fbc750597",
+      "file": "packages/zag/tests/upstream/registry.test.tsx",
+      "fullName": "registry registers once under strict mode"
+    },
+    {
+      "id": "runtime:cd69c04ef710472a",
+      "file": "packages/zag/tests/upstream/registry.test.tsx",
+      "fullName": "registry registers the machine while it runs"
+    },
+    {
+      "id": "runtime:de0980038bb03ee9",
+      "file": "packages/zag/tests/upstream/replaces.test.tsx",
+      "fullName": "replaces a later event in the same tick replaces an earlier one"
+    },
+    {
+      "id": "runtime:3708833c81f5a755",
+      "file": "packages/zag/tests/upstream/replaces.test.tsx",
+      "fullName": "replaces different keys do not replace each other"
+    },
+    {
+      "id": "runtime:b72b79062f7ed70e",
+      "file": "packages/zag/tests/upstream/replaces.test.tsx",
+      "fullName": "replaces events in separate ticks are all delivered"
+    },
+    {
+      "id": "runtime:544708d4d5b42da4",
+      "file": "packages/zag/tests/upstream/replaces.test.tsx",
+      "fullName": "replaces repeating the same event in a tick runs it once"
+    },
+    {
+      "id": "runtime:913aabcfa65c4120",
+      "file": "packages/zag/tests/upstream/replaces.test.tsx",
+      "fullName": "replaces untagged events are never replaced"
+    },
+    {
+      "id": "runtime:9acc718599a4283e",
+      "file": "packages/zag/tests/upstream/stable-apis.test.ts",
+      "fullName": "stable service APIs command APIs keep the same identity across rerenders"
+    },
+    {
+      "id": "runtime:46310dfef5438747",
+      "file": "packages/zag/tests/upstream/stable-apis.test.ts",
+      "fullName": "stable service APIs stable send keeps working after prop-driven guard changes"
+    },
+    {
+      "id": "runtime:250f0e3e7f7e3c8f",
+      "file": "packages/zag/tests/upstream/stable-apis.test.ts",
+      "fullName": "stable service APIs useEffect depending on send runs once across rerenders"
+    },
+    {
+      "id": "runtime:6ec3a9e27a03a745",
+      "file": "packages/zag/tests/upstream/strict-mode.test.tsx",
+      "fullName": "React Strict Mode mutations made by entry effects are fully reverted on close"
+    },
+    {
+      "id": "runtime:edf471a07c212617",
+      "file": "packages/zag/tests/upstream/strict-mode.test.tsx",
+      "fullName": "React Strict Mode root-level (machine.effects) start once and clean up under Strict Mode"
+    },
+    {
+      "id": "runtime:ce6b67c37419656e",
+      "file": "packages/zag/tests/upstream/strict-mode.test.tsx",
+      "fullName": "React Strict Mode the double mount starts entry effects once, and closing cleans them up"
+    },
+    {
+      "id": "runtime:06f982bf782e28e4",
+      "file": "packages/zag/tests/upstream/strict-mode.test.tsx",
+      "fullName": "React Strict Mode unmount under Strict Mode also fires every entry-effect cleanup"
+    },
+    {
+      "id": "runtime:078f4213cb2d9c20",
+      "file": "packages/zag/tests/upstream/strict-mode.test.tsx",
+      "fullName": "React Strict Mode unmounting before the machine starts leaves no entry-effect mutations behind"
+    },
+    {
+      "id": "runtime:aef4f8267a24be2c",
+      "file": "packages/zag/tests/upstream/strict-mode.test.tsx",
+      "fullName": "React Strict Mode watch does not track the double mount as a change"
+    },
+    {
+      "id": "runtime:7375062a355d94b5",
+      "file": "packages/zag/tests/upstream/unmount-before-start.test.tsx",
+      "fullName": "unmount before start does not start a machine whose component unmounted before it started"
+    },
+    {
+      "id": "runtime:5179f8bba70dcb6b",
+      "file": "packages/zag/tests/upstream/unmount-before-start.test.tsx",
+      "fullName": "unmount before start does not start under strict mode either when unmounted before it started"
+    },
+    {
+      "id": "runtime:d07d585cb2d751e1",
+      "file": "packages/zag/tests/upstream/watch-effect-strict.test.tsx",
+      "fullName": "Strict Mode a transition after the double mount leaves no orphan effect"
+    },
+    {
+      "id": "runtime:07bf0d8968815b8d",
+      "file": "packages/zag/tests/upstream/watch-effect-strict.test.tsx",
+      "fullName": "Strict Mode an effect gated off at mount starts once when turned on"
+    },
+    {
+      "id": "runtime:88ac75fa93436dff",
+      "file": "packages/zag/tests/upstream/watch-effect-strict.test.tsx",
+      "fullName": "Strict Mode machine.effects at the root also start once under the double mount"
+    },
+    {
+      "id": "runtime:b428842df5a54122",
+      "file": "packages/zag/tests/upstream/watch-effect-strict.test.tsx",
+      "fullName": "Strict Mode nested states: every level starts once, and all restart together"
+    },
+    {
+      "id": "runtime:21ea3abe7cb8529b",
+      "file": "packages/zag/tests/upstream/watch-effect-strict.test.tsx",
+      "fullName": "Strict Mode setup and cleanup stay balanced across repeated on/off cycles"
+    },
+    {
+      "id": "runtime:8a9d08e037a8d106",
+      "file": "packages/zag/tests/upstream/watch-effect-strict.test.tsx",
+      "fullName": "Strict Mode unmounting while a restart is pending runs no orphan setup"
+    },
+    {
+      "id": "runtime:0a7d2032ba9290b8",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: controlled open prop (the dialog shape) open and a gating prop flipping together settles balanced"
+    },
+    {
+      "id": "runtime:9a503273092b938b",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: controlled open prop (the dialog shape) watch/track and watchEffect effects coexist"
+    },
+    {
+      "id": "runtime:8af09a0b6faea703",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: dep value semantics NaN is stable and does not restart"
+    },
+    {
+      "id": "runtime:fe221c17078644cf",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: dep value semantics adding a key to an object dep restarts"
+    },
+    {
+      "id": "runtime:1e2d3cd386dd21a6",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: dep value semantics arrays are compared structurally"
+    },
+    {
+      "id": "runtime:fa98121917cd7692",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: dep value semantics booleans toggling restart every time"
+    },
+    {
+      "id": "runtime:5746fccb316aad41",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: dep value semantics removing a key from an object dep restarts"
+    },
+    {
+      "id": "runtime:c173e702bc567f1b",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: dep value semantics undefined and null are distinct"
+    },
+    {
+      "id": "runtime:93dd0767103466d7",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: effect declaration edges a setup that never returns a cleanup restarts and exits without error"
+    },
+    {
+      "id": "runtime:3573710d42bc2e57",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: effect declaration edges an empty deps array never restarts"
+    },
+    {
+      "id": "runtime:537c7f28f44ba3c9",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: effect declaration edges deps may read context"
+    },
+    {
+      "id": "runtime:a12051e4b6ef4fce",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: effect declaration edges plain effects alongside watchEffect ones are never reconciled"
+    },
+    {
+      "id": "runtime:8edbb7ce5e448cf3",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: effect declaration edges the effect LIST is still resolved only on entry"
+    },
+    {
+      "id": "runtime:f1c29ee15e6cda3c",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: effect declaration edges the same effect name listed twice yields two independent records"
+    },
+    {
+      "id": "runtime:3ab89792bcabca75",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: issue #3302 — dialog open-state props toggled live closing tears down whatever is still active"
+    },
+    {
+      "id": "runtime:c77aceefc52762b1",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: issue #3302 — dialog open-state props toggled live maximized → minimized → maximized releases and reclaims focus/scroll, dialog stays open"
+    },
+    {
+      "id": "runtime:c78bc50ab66b720f",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: issue #3302 — dialog open-state props toggled live modal can be toggled independently of trapFocus"
+    },
+    {
+      "id": "runtime:6c6481cfd21a2fa0",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: nested states a child-target transition restarts only the child"
+    },
+    {
+      "id": "runtime:6d74a4655b8d84ce",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: nested states a dep change restarts every level, outermost first"
+    },
+    {
+      "id": "runtime:e8703156331bef6f",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: nested states a sibling transition at the deepest level exits only that level"
+    },
+    {
+      "id": "runtime:acb017c39dc721e3",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: nested states effects at every level start when the initial chain resolves"
+    },
+    {
+      "id": "runtime:3bc72ee65ac53fe5",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: nested states exiting the whole chain cleans up deepest-first"
+    },
+    {
+      "id": "runtime:da2466268e5a7630",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: nested states re-entering the chain after a full exit starts fresh records"
+    },
+    {
+      "id": "runtime:05bbcce0831cd2ae",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: nested states re-entering the compound parent replaces every record in the chain"
+    },
+    {
+      "id": "runtime:b1e5512857e5137a",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: nested states restarts inside a nested state leave nothing behind on exit"
+    },
+    {
+      "id": "runtime:cd487c005c9c96e0",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: nested states state names that are string prefixes of one another do not cross-clean"
+    },
+    {
+      "id": "runtime:0153a95a62e95301",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: restart coalescing a setup that mutates its own dep source does not loop"
+    },
+    {
+      "id": "runtime:a0c9eaa5a783bfd6",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: restart coalescing several changes in one tick cost exactly one restart"
+    },
+    {
+      "id": "runtime:22285831b3f99f39",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: scheduling and races a context write inside setup is safe when the dep does not read it"
+    },
+    {
+      "id": "runtime:443f10fb972fdd59",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: scheduling and races a dep change racing a state change settles with one live effect"
+    },
+    {
+      "id": "runtime:9d88e54c0232711c",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: scheduling and races a dep change racing a state exit does not resurrect the effect"
+    },
+    {
+      "id": "runtime:d9dbc0931e4c0861",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: scheduling and races a dep that flips back within a tick never leaks"
+    },
+    {
+      "id": "runtime:1b5c35829206597e",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: scheduling and races many rapid changes never leak an effect"
+    },
+    {
+      "id": "runtime:78693a41317528a1",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: scheduling and races send() from inside a restarted setup is delivered"
+    },
+    {
+      "id": "runtime:5fba80900628e1a3",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: scheduling and races several dep changes in one tick settle on the final value with one live effect"
+    },
+    {
+      "id": "runtime:c8e9ea6994810282",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: teardown reason a dep change tears down with 'restart'"
+    },
+    {
+      "id": "runtime:0945ba93f785ceae",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: teardown reason a plain cleanup that ignores the reason still runs"
+    },
+    {
+      "id": "runtime:0974e4fc67e1e470",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: teardown reason a state exit tears down with 'exit'"
+    },
+    {
+      "id": "runtime:7e2682d448d49d78",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: teardown reason unmount tears down with 'exit'"
+    },
+    {
+      "id": "runtime:8df37a3a1fe3712d",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: watchEffect basics any dep in the list triggers a restart"
+    },
+    {
+      "id": "runtime:2223afb8df5bf97e",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: watchEffect basics cleans up on state exit and does not resurrect"
+    },
+    {
+      "id": "runtime:439cea1f34633c8c",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: watchEffect basics cleans up on unmount"
+    },
+    {
+      "id": "runtime:57f55c0be7c6a58a",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: watchEffect basics does not re-run entry actions or the effect body on restart"
+    },
+    {
+      "id": "runtime:464046cdf138c3f3",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: watchEffect basics does not restart when an unrelated prop changes"
+    },
+    {
+      "id": "runtime:120e54d629ae075d",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: watchEffect basics restarts only the effect whose deps changed"
+    },
+    {
+      "id": "runtime:35aac8bc1233be7e",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: watchEffect basics restarts when a dep changes"
+    },
+    {
+      "id": "runtime:776ec731834c5f19",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: watchEffect basics starts an effect that was gated off at entry"
+    },
+    {
+      "id": "runtime:a381f6e9018ee014",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: watchEffect basics survives re-entry via a reenter transition"
+    },
+    {
+      "id": "runtime:d64e1547030bd72d",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: watchEffect basics works for root-level machine.effects"
+    }
+  ],
+  "skippedTests": [
+    {
+      "id": "runtime:601d1dd3deb721f0",
+      "file": "packages/zag/tests/upstream/watch-effect.test.tsx",
+      "fullName": "react: scheduling and races a restart does not subscribe the reconciler to what setup() reads",
+      "mode": "skip",
+      "rationale": "Upstream skips this case in its React adapter, where the reconciler runs after every render by design. The Octane adapter reconciles the same way, so the case does not apply to it either."
     }
   ]
 }

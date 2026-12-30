@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { collectVitestTests } from './collect-vitest-tests.mjs';
 import {
 	compareTestIdentities,
 	summarizeRuntimeInventories,
@@ -14,6 +15,7 @@ import { inventoryFromIdentities, runPristineUpstreamSuite } from './zag-pristin
 import {
 	assertPristineAdaptedCrosswalk,
 	loadZagRuntimeCaseDispositions,
+	normalizedIdentityKey,
 } from './zag-runtime-crosswalk.mjs';
 import { renderTypeInventories } from './zag-types-lib.mjs';
 
@@ -24,7 +26,7 @@ function writeInventory(destination, inventory) {
 	mkdirSync(dirname(absolute), { recursive: true });
 	writeFileSync(absolute, `${JSON.stringify(inventory, null, '\t')}\n`);
 	const count = Array.isArray(inventory.tests)
-		? `${inventory.tests.length} tests`
+		? `${inventory.tests.length} tests, ${inventory.skippedTests?.length ?? 0} skipped upstream`
 		: `${inventory.assertionGroups?.length ?? 0} assertion groups`;
 	console.log(`${destination}: ${count}`);
 }
@@ -35,60 +37,39 @@ if (pristine.status !== 0) {
 	process.stderr.write(pristine.stderr);
 	throw new Error('Zag pristine upstream suite failed while generating inventory');
 }
-const pristineInventory = inventoryFromIdentities(pristine.identities);
+const dispositions = loadZagRuntimeCaseDispositions(root);
+const rationales = new Map(
+	dispositions.cases.map(function byIdentity(entry) {
+		return [normalizedIdentityKey(entry), entry.rationale];
+	}),
+);
+function rationaleOf(test) {
+	const rationale = rationales.get(normalizedIdentityKey(test));
+	if (!rationale) throw new Error(`unreviewed upstream skip: ${test.file} :: ${test.fullName}`);
+	return rationale;
+}
+const pristineInventory = inventoryFromIdentities(pristine.identities, {
+	project: 'zag-pristine',
+	roots: ['packages/zag/upstream'],
+	rationaleOf,
+});
 writeInventory('packages/zag/audit/pristine-runtime.json', pristineInventory);
 
-const adaptedFiles = [
-	'packages/zag/tests/upstream/machine.test.ts',
-	'packages/zag/tests/upstream/nested-states.test.ts',
-];
-const idOccurrences = new Map();
-const listed = JSON.parse(
-	execFileSync(
-		process.execPath,
-		['node_modules/vitest/vitest.mjs', 'list', '--project', 'zag', '--json'],
-		{ cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
-	),
+const adaptedRoot = 'packages/zag/tests/upstream';
+const adaptedInventory = inventoryFromIdentities(
+	(await collectVitestTests(root, 'zag'))
+		.map(function mapCollected(test) {
+			return {
+				file: toPortablePath(relative(root, test.file)),
+				fullName: test.name.replaceAll(' > ', ' '),
+				status: test.mode === 'run' ? 'passed' : 'skipped',
+			};
+		})
+		.filter(function keepAdapted(test) {
+			return test.file.startsWith(`${adaptedRoot}/`);
+		}),
+	{ project: 'zag', roots: [adaptedRoot], rationaleOf },
 );
-const adaptedTests = listed
-	.map(function mapListed(test) {
-		return {
-			...test,
-			relativeFile: toPortablePath(relative(root, test.file)),
-		};
-	})
-	.filter(function keepAdapted(test) {
-		return adaptedFiles.includes(test.relativeFile);
-	})
-	.map(function toInventoryEntry(test) {
-		const fullName = test.name.replaceAll(' > ', ' ');
-		const baseId = `runtime:${createHash('sha256')
-			.update(`${test.relativeFile}\0${fullName}`)
-			.digest('hex')
-			.slice(0, 16)}`;
-		const occurrence = idOccurrences.get(baseId) ?? 0;
-		idOccurrences.set(baseId, occurrence + 1);
-		return {
-			id: occurrence === 0 ? baseId : `${baseId}:${occurrence + 1}`,
-			file: test.relativeFile,
-			fullName,
-		};
-	})
-	.sort(compareTestIdentities);
-
-const adaptedInventory = {
-	schemaVersion: 1,
-	project: 'zag',
-	roots: ['packages/zag/tests/upstream'],
-	files: [
-		...new Set(
-			adaptedTests.map(function fileOf(test) {
-				return test.file;
-			}),
-		),
-	].sort(),
-	tests: adaptedTests,
-};
 writeInventory('packages/zag/audit/adapted-runtime.json', adaptedInventory);
 
 const wrapperListed = JSON.parse(
@@ -126,7 +107,6 @@ writeInventory('packages/zag/audit/pristine-wrapper-runtime.json', {
 	tests: wrapperTests,
 });
 
-const dispositions = loadZagRuntimeCaseDispositions(root);
 const crosswalk = assertPristineAdaptedCrosswalk({
 	pristine: pristineInventory,
 	adapted: adaptedInventory,

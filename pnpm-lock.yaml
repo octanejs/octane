@@ -773,20 +773,20 @@ catalogs:
       specifier: 0.0.79
       version: 0.0.79
     '@zag-js/core':
-      specifier: 1.42.0
-      version: 1.42.0
+      specifier: 2.0.0-next.9
+      version: 2.0.0-next.9
+    '@zag-js/query-input':
+      specifier: 2.0.0-next.9
+      version: 2.0.0-next.9
     '@zag-js/react':
-      specifier: 1.42.0
-      version: 1.42.0
-    '@zag-js/store':
-      specifier: 1.42.0
-      version: 1.42.0
+      specifier: 2.0.0-next.9
+      version: 2.0.0-next.9
     '@zag-js/types':
-      specifier: 1.42.0
-      version: 1.42.0
+      specifier: 2.0.0-next.9
+      version: 2.0.0-next.9
     '@zag-js/utils':
-      specifier: 1.42.0
-      version: 1.42.0
+      specifier: 2.0.0-next.9
+      version: 2.0.0-next.9
     alien-signals:
       specifier: 3.2.1
       version: 3.2.1
@@ -4002,7 +4002,7 @@ importers:
         version: 1.170.41(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
       '@tanstack/react-router-devtools':
         specifier: 1.167.0
-        version: 1.167.0(@tanstack/react-router@1.170.41(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(@tanstack/router-core@1.171.34)(csstype@3.2.3)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
+        version: 1.167.0(@tanstack/react-router@1.170.41(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(@tanstack/router-core@1.171.34)(csstype@3.2.4)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
       '@tanstack/react-router-ssr-query':
         specifier: 1.167.1
         version: 1.167.1(@tanstack/query-core@5.102.8)(@tanstack/react-query@5.101.3(react@19.2.3))(@tanstack/react-router@1.170.41(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(@tanstack/router-core@1.171.34)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
@@ -4147,7 +4147,7 @@ importers:
         version: 0.2.9(@content-collections/core@0.14.3(typescript@5.9.3))(vite@8.1.5(@types/node@25.9.5)(esbuild@0.27.7)(jiti@2.7.0)(terser@5.49.0)(tsx@4.23.1)(yaml@2.9.0))
       '@tanstack/react-devtools':
         specifier: ^0.10.5
-        version: 0.10.8(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(bufferutil@4.1.0)(csstype@3.2.3)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(solid-js@1.9.14)(utf-8-validate@5.0.10)
+        version: 0.10.8(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(bufferutil@4.1.0)(csstype@3.2.4)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(solid-js@1.9.14)(utf-8-validate@5.0.10)
       '@tanstack/react-query-devtools':
         specifier: ^5.100.11
         version: 5.101.3(@tanstack/react-query@5.101.3(react@19.2.3))(react@19.2.3)
@@ -6067,7 +6067,7 @@ importers:
     dependencies:
       '@tanstack/devtools':
         specifier: catalog:default
-        version: 0.14.2(bufferutil@4.1.0)(csstype@3.2.3)(solid-js@1.9.14)(utf-8-validate@5.0.10)
+        version: 0.14.2(bufferutil@4.1.0)(csstype@3.2.4)(solid-js@1.9.14)(utf-8-validate@5.0.10)
       '@tanstack/devtools-event-client':
         specifier: catalog:default
         version: 0.5.0
@@ -6938,7 +6938,7 @@ importers:
     dependencies:
       goober:
         specifier: 2.1.19
-        version: 2.1.19(csstype@3.2.3)
+        version: 2.1.19(csstype@3.2.4)
     devDependencies:
       '@babel/preset-env':
         specifier: 7.29.7
@@ -9799,14 +9799,14 @@ importers:
     dependencies:
       '@tanstack/devtools':
         specifier: catalog:default
-        version: 0.14.2(bufferutil@4.1.0)(csstype@3.2.3)(solid-js@1.9.14)(utf-8-validate@5.0.10)
+        version: 0.14.2(bufferutil@4.1.0)(csstype@3.2.4)(solid-js@1.9.14)(utf-8-validate@5.0.10)
     devDependencies:
       '@octanejs/testing-library':
         specifier: workspace:*
         version: link:../testing-library
       '@tanstack/react-devtools':
         specifier: 0.10.12
-        version: 0.10.12(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(bufferutil@4.1.0)(csstype@3.2.3)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(solid-js@1.9.14)(utf-8-validate@5.0.10)
+        version: 0.10.12(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(bufferutil@4.1.0)(csstype@3.2.4)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(solid-js@1.9.14)(utf-8-validate@5.0.10)
       '@testing-library/jest-dom':
         specifier: catalog:default
         version: 6.9.1
@@ -11212,16 +11212,13 @@ importers:
     dependencies:
       '@zag-js/core':
         specifier: catalog:default
-        version: 1.42.0
-      '@zag-js/store':
-        specifier: catalog:default
-        version: 1.42.0
+        version: 2.0.0-next.9(@internationalized/date@3.12.4)
       '@zag-js/types':
         specifier: catalog:default
-        version: 1.42.0
+        version: 2.0.0-next.9
       '@zag-js/utils':
         specifier: catalog:default
-        version: 1.42.0
+        version: 2.0.0-next.9(@internationalized/date@3.12.4)
     devDependencies:
       '@octanejs/testing-library':
         specifier: workspace:*
@@ -11244,9 +11241,12 @@ importers:
       '@vitejs/plugin-react':
         specifier: catalog:default
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@7.29.7(supports-color@10.2.2))(@babel/plugin-transform-runtime@7.29.7(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2))(@babel/runtime@7.29.7)(rolldown@1.2.0)(vite@8.1.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(tsx@4.23.1)(yaml@2.9.0)))(babel-plugin-react-compiler@1.0.0)(vite@8.1.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(tsx@4.23.1)(yaml@2.9.0))
+      '@zag-js/query-input':
+        specifier: catalog:default
+        version: 2.0.0-next.9(@internationalized/date@3.12.4)
       '@zag-js/react':
         specifier: catalog:default
-        version: 1.42.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+        version: 2.0.0-next.9(@internationalized/date@3.12.4)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       esbuild:
         specifier: catalog:default
         version: 0.28.1
@@ -23720,26 +23720,37 @@ packages:
   '@xyflow/system@0.0.79':
     resolution: {integrity: sha512-czLyOh91NF0hIzbNzwi8I6GlqG23BHh2435OddfI6uiaLH3xdrdygO93gqgH1Bv9mhy8XPFQJOBn1FTq4LvEWA==}
 
-  '@zag-js/core@1.42.0':
-    resolution: {integrity: sha512-jE/sbpZvbD+/etbawzhL/L2lP1pPefed5d919je+K5h9b6GAK3lUThleaDUCww3bT53B1L7O5gtqBapW37N1ug==}
+  '@zag-js/collection@2.0.0-next.9':
+    resolution: {integrity: sha512-r40O850tneHi0utVZU7b3HOd4TyY1GyBVgGOxBF68qjHJrRoPWXQlZl3nZLdWCqG0Zx5quCeopbFSvcbNBhU4A==}
 
-  '@zag-js/dom-query@1.42.0':
-    resolution: {integrity: sha512-JgCNfp7F+YNFNb7Xmt6rXQr3N3V9Mp+pFRvZ8j5BTC3/G8ZYj/enrgOcuVwPlXPBGtA7ysvjig2x1c0Uou/6kg==}
+  '@zag-js/core@2.0.0-next.9':
+    resolution: {integrity: sha512-TKLpamrGsBnj1be3j3BTcPRaNKI2JlwvIAsF4FKfH9zOLV8nW2ALzLFUQI2O0xlCI+5ESbvizkpm8ifsDPAwMQ==}
 
-  '@zag-js/react@1.42.0':
-    resolution: {integrity: sha512-5rVcXTpOK0i4enXwFtz+Tlwvo+uVxemJBe4loYu14D/e9QC8yJd6XY5V/AEudI4em5505/0K7h+3hGF26c6Mog==}
+  '@zag-js/dom-query@2.0.0-next.9':
+    resolution: {integrity: sha512-9FL5OlmhU0ZAlr/09FV1RGvSzIiNRxv+fzx2Gf2c9ovS0qQt2y66okrIqeZfpsdTPOmxRXGslb30+XmLvYTLEA==}
+
+  '@zag-js/popper@2.0.0-next.9':
+    resolution: {integrity: sha512-toYJylWysfC3y4eQQVaViyuBAnTcbGhaZTR6VlqcB2fO73JgBtzatRAHyRf/CXgfg4tzm2rD/G9s16Ja6sUjCg==}
+
+  '@zag-js/query-input@2.0.0-next.9':
+    resolution: {integrity: sha512-7+6GKIM7EOa9Ys3IQaOLkuME44VzycKJ8opBYGnh9NaOI/rYN65vB+mlYYDJqbLFORCCfgezP6VHeWWyRA0xTQ==}
+
+  '@zag-js/react@2.0.0-next.9':
+    resolution: {integrity: sha512-8tFgiYyj5DJX/bmJqWf9jVYrYpIojvLk5NIbLMAK8TtUjEtpdb8z6odkARZ8rwFsf5oDUo82TaVvWIO3jzBUuQ==}
     peerDependencies:
       react: '>=18.0.0'
       react-dom: '>=18.0.0'
 
-  '@zag-js/store@1.42.0':
-    resolution: {integrity: sha512-qQ5LB+l2dR1rZFCsErn9PeSrOADjnsvDl1NreEN/AaKXw9RK0YiQDqaCh7ndqjjA72UAcrnzgXsS0AAqxCC+MQ==}
+  '@zag-js/types@2.0.0-next.9':
+    resolution: {integrity: sha512-y5vQ7aw2pgBu+k6ogyYq03yuSytJQcVZ4YVbYsLVV6zqTC5ARzr7lmUa2Kc2kHh03D+762tWKf8vElFa9Yfc2Q==}
 
-  '@zag-js/types@1.42.0':
-    resolution: {integrity: sha512-4ghao1wuLouepdYMheEYtyOlKpVsvL0Eg9tf//5VyAf7S9zC7cgGxD6ttGTlIMxqKqnAuxIMsYHG76qkb8tv1w==}
-
-  '@zag-js/utils@1.42.0':
-    resolution: {integrity: sha512-Km0r9hY+f6/oCJXrO4nqCIuo+4gTqbloD0V0q7B8Jq8qeWte7HN+YJSagVlk8tfADqFMRgEW4Rug0bYHzrGbVA==}
+  '@zag-js/utils@2.0.0-next.9':
+    resolution: {integrity: sha512-f1bYCg3HEmLciDyiPcAZpYYkXJrFByuFoX6hhRFwbRMW3eB/FAhpV0oGPy2Xxv3IprfdCZLEnck5+USS66XTAg==}
+    peerDependencies:
+      '@internationalized/date': '>=3.0.0'
+    peerDependenciesMeta:
+      '@internationalized/date':
+        optional: true
 
   abab@2.0.6:
     resolution: {integrity: sha512-j2afSsaIENvHZN2B8GOpF566vZ5WVk5opAiMTvWgaQT8DkbOqsTfvNAvHoRGU2zzP8cPoqys+xHTRDWW8L+/BA==}
@@ -25451,6 +25462,9 @@ packages:
   csstype@3.2.3:
     resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
 
+  csstype@3.2.4:
+    resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==}
+
   cuer@0.0.3:
     resolution: {integrity: sha512-f/UNxRMRCYtfLEGECAViByA3JNflZImOk11G9hwSd+44jvzrc99J35u5l+fbdQ2+ZG441GvOpaeGYBmWquZsbQ==}
     peerDependencies:
@@ -27073,6 +27087,7 @@ packages:
   glob@13.0.6:
     resolution: {integrity: sha512-Wjlyrolmm8uDpm/ogGyXZXb1Z+Ca2B8NbJwqBVg0axK9GbBeoS7yGV6vjXnYdGm6X53iehEuxxbyiKp8QmN4Vw==}
     engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   glob@7.2.3:
     resolution: {integrity: sha512-nFR0zLpU2YCaRxwoCJvL6UvCH2JFyFVIvwTLsIf21AuHlMskA1hhTdk+LlYJtOlYt9v6dvszD2BGRqBL+iQK9Q==}
@@ -34000,6 +34015,7 @@ packages:
 
   tw-animate-css@1.4.0:
     resolution: {integrity: sha512-7bziOlRqH0hJx80h/3mbicLW7o8qLsH5+RaLR2t+OHM3D0JlWGODQKQ4cxbK7WlvmUxpcj6Kgu6EKqjrGFe3QQ==}
+    deprecated: Versions prior to 1.5.0 are no longer maintained. Please update to version 1.5.0+
 
   tweetnacl@0.14.5:
     resolution: {integrity: sha512-KXXFFdAbFXY4geFIwoyNK+f5Z1b7swfXABfL7HXCmoIWMKU3dmS26672A4EeQtDzLKy7SXmfBu51JolvEKwtGA==}
@@ -48388,41 +48404,41 @@ snapshots:
 
   '@tanstack/devtools-event-client@0.5.0': {}
 
-  '@tanstack/devtools-ui@0.6.0(csstype@3.2.3)(solid-js@1.9.14)':
+  '@tanstack/devtools-ui@0.6.0(csstype@3.2.4)(solid-js@1.9.14)':
     dependencies:
       clsx: 2.1.1
       dayjs: 1.11.21
-      goober: 2.1.19(csstype@3.2.3)
+      goober: 2.1.19(csstype@3.2.4)
       solid-js: 1.9.14
     transitivePeerDependencies:
       - csstype
 
-  '@tanstack/devtools-ui@0.7.1(csstype@3.2.3)(solid-js@1.9.14)':
+  '@tanstack/devtools-ui@0.7.1(csstype@3.2.4)(solid-js@1.9.14)':
     dependencies:
       clsx: 2.1.1
       dayjs: 1.11.21
-      goober: 2.1.19(csstype@3.2.3)
+      goober: 2.1.19(csstype@3.2.4)
       solid-js: 1.9.14
     transitivePeerDependencies:
       - csstype
 
-  '@tanstack/devtools@0.12.5(bufferutil@4.1.0)(csstype@3.2.3)(solid-js@1.9.14)(utf-8-validate@5.0.10)':
+  '@tanstack/devtools@0.12.5(bufferutil@4.1.0)(csstype@3.2.4)(solid-js@1.9.14)(utf-8-validate@5.0.10)':
     dependencies:
       '@solid-primitives/event-listener': 2.4.6(solid-js@1.9.14)
       '@solid-primitives/keyboard': 1.3.7(solid-js@1.9.14)
       '@solid-primitives/resize-observer': 2.2.0(solid-js@1.9.14)
       '@tanstack/devtools-client': 0.0.8
       '@tanstack/devtools-event-bus': 0.4.2(bufferutil@4.1.0)(utf-8-validate@5.0.10)
-      '@tanstack/devtools-ui': 0.6.0(csstype@3.2.3)(solid-js@1.9.14)
+      '@tanstack/devtools-ui': 0.6.0(csstype@3.2.4)(solid-js@1.9.14)
       clsx: 2.1.1
-      goober: 2.1.19(csstype@3.2.3)
+      goober: 2.1.19(csstype@3.2.4)
       solid-js: 1.9.14
     transitivePeerDependencies:
       - bufferutil
       - csstype
       - utf-8-validate
 
-  '@tanstack/devtools@0.14.2(bufferutil@4.1.0)(csstype@3.2.3)(solid-js@1.9.14)(utf-8-validate@5.0.10)':
+  '@tanstack/devtools@0.14.2(bufferutil@4.1.0)(csstype@3.2.4)(solid-js@1.9.14)(utf-8-validate@5.0.10)':
     dependencies:
       '@neodrag/core': 3.0.0-next.11
       '@neodrag/solid': 3.0.0-next.11(@neodrag/core@3.0.0-next.11)(solid-js@1.9.14)
@@ -48431,9 +48447,9 @@ snapshots:
       '@solid-primitives/resize-observer': 2.2.0(solid-js@1.9.14)
       '@tanstack/devtools-client': 0.0.8
       '@tanstack/devtools-event-bus': 0.4.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
-      '@tanstack/devtools-ui': 0.7.1(csstype@3.2.3)(solid-js@1.9.14)
+      '@tanstack/devtools-ui': 0.7.1(csstype@3.2.4)(solid-js@1.9.14)
       clsx: 2.1.1
-      goober: 2.1.19(csstype@3.2.3)
+      goober: 2.1.19(csstype@3.2.4)
       solid-js: 1.9.14
     transitivePeerDependencies:
       - bufferutil
@@ -48527,9 +48543,9 @@ snapshots:
     dependencies:
       '@tanstack/query-core': 5.102.8
 
-  '@tanstack/react-devtools@0.10.12(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(bufferutil@4.1.0)(csstype@3.2.3)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(solid-js@1.9.14)(utf-8-validate@5.0.10)':
+  '@tanstack/react-devtools@0.10.12(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(bufferutil@4.1.0)(csstype@3.2.4)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(solid-js@1.9.14)(utf-8-validate@5.0.10)':
     dependencies:
-      '@tanstack/devtools': 0.14.2(bufferutil@4.1.0)(csstype@3.2.3)(solid-js@1.9.14)(utf-8-validate@5.0.10)
+      '@tanstack/devtools': 0.14.2(bufferutil@4.1.0)(csstype@3.2.4)(solid-js@1.9.14)(utf-8-validate@5.0.10)
       '@types/react': 19.2.17
       '@types/react-dom': 19.2.3(@types/react@19.2.17)
       react: 19.2.7
@@ -48540,9 +48556,9 @@ snapshots:
       - solid-js
       - utf-8-validate
 
-  '@tanstack/react-devtools@0.10.8(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(bufferutil@4.1.0)(csstype@3.2.3)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(solid-js@1.9.14)(utf-8-validate@5.0.10)':
+  '@tanstack/react-devtools@0.10.8(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(bufferutil@4.1.0)(csstype@3.2.4)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(solid-js@1.9.14)(utf-8-validate@5.0.10)':
     dependencies:
-      '@tanstack/devtools': 0.12.5(bufferutil@4.1.0)(csstype@3.2.3)(solid-js@1.9.14)(utf-8-validate@5.0.10)
+      '@tanstack/devtools': 0.12.5(bufferutil@4.1.0)(csstype@3.2.4)(solid-js@1.9.14)(utf-8-validate@5.0.10)
       '@types/react': 19.2.17
       '@types/react-dom': 19.2.3(@types/react@19.2.17)
       react: 19.2.3
@@ -48604,10 +48620,10 @@ snapshots:
       '@tanstack/query-core': 5.102.8
       react: 19.2.7
 
-  '@tanstack/react-router-devtools@1.167.0(@tanstack/react-router@1.170.41(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(@tanstack/router-core@1.171.34)(csstype@3.2.3)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)':
+  '@tanstack/react-router-devtools@1.167.0(@tanstack/react-router@1.170.41(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(@tanstack/router-core@1.171.34)(csstype@3.2.4)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)':
     dependencies:
       '@tanstack/react-router': 1.170.41(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
-      '@tanstack/router-devtools-core': 1.168.0(@tanstack/router-core@1.171.34)(csstype@3.2.3)
+      '@tanstack/router-devtools-core': 1.168.0(@tanstack/router-core@1.171.34)(csstype@3.2.4)
       react: 19.2.3
       react-dom: 19.2.3(react@19.2.3)
     optionalDependencies:
@@ -48925,13 +48941,13 @@ snapshots:
       seroval: 1.6.8
       seroval-plugins: 1.6.8(seroval@1.6.8)
 
-  '@tanstack/router-devtools-core@1.168.0(@tanstack/router-core@1.171.34)(csstype@3.2.3)':
+  '@tanstack/router-devtools-core@1.168.0(@tanstack/router-core@1.171.34)(csstype@3.2.4)':
     dependencies:
       '@tanstack/router-core': 1.171.34
       clsx: 2.1.1
-      goober: 2.1.19(csstype@3.2.3)
+      goober: 2.1.19(csstype@3.2.4)
     optionalDependencies:
-      csstype: 3.2.3
+      csstype: 3.2.4
 
   '@tanstack/router-generator@1.167.40(supports-color@10.2.2)':
     dependencies:
@@ -53002,33 +53018,63 @@ snapshots:
       d3-selection: 3.0.0
       d3-zoom: 3.0.0
 
-  '@zag-js/core@1.42.0':
+  '@zag-js/collection@2.0.0-next.9(@internationalized/date@3.12.4)':
     dependencies:
-      '@zag-js/dom-query': 1.42.0
-      '@zag-js/utils': 1.42.0
+      '@zag-js/utils': 2.0.0-next.9(@internationalized/date@3.12.4)
+    transitivePeerDependencies:
+      - '@internationalized/date'
 
-  '@zag-js/dom-query@1.42.0':
+  '@zag-js/core@2.0.0-next.9(@internationalized/date@3.12.4)':
     dependencies:
-      '@zag-js/types': 1.42.0
+      '@zag-js/dom-query': 2.0.0-next.9(@internationalized/date@3.12.4)
+      '@zag-js/types': 2.0.0-next.9
+      '@zag-js/utils': 2.0.0-next.9(@internationalized/date@3.12.4)
+    transitivePeerDependencies:
+      - '@internationalized/date'
 
-  '@zag-js/react@1.42.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
+  '@zag-js/dom-query@2.0.0-next.9(@internationalized/date@3.12.4)':
     dependencies:
-      '@zag-js/core': 1.42.0
-      '@zag-js/store': 1.42.0
-      '@zag-js/types': 1.42.0
-      '@zag-js/utils': 1.42.0
+      '@zag-js/types': 2.0.0-next.9
+      '@zag-js/utils': 2.0.0-next.9(@internationalized/date@3.12.4)
+    transitivePeerDependencies:
+      - '@internationalized/date'
+
+  '@zag-js/popper@2.0.0-next.9(@internationalized/date@3.12.4)':
+    dependencies:
+      '@floating-ui/dom': 1.8.0
+      '@zag-js/dom-query': 2.0.0-next.9(@internationalized/date@3.12.4)
+      '@zag-js/utils': 2.0.0-next.9(@internationalized/date@3.12.4)
+    transitivePeerDependencies:
+      - '@internationalized/date'
+
+  '@zag-js/query-input@2.0.0-next.9(@internationalized/date@3.12.4)':
+    dependencies:
+      '@zag-js/collection': 2.0.0-next.9(@internationalized/date@3.12.4)
+      '@zag-js/core': 2.0.0-next.9(@internationalized/date@3.12.4)
+      '@zag-js/dom-query': 2.0.0-next.9(@internationalized/date@3.12.4)
+      '@zag-js/popper': 2.0.0-next.9(@internationalized/date@3.12.4)
+      '@zag-js/types': 2.0.0-next.9
+      '@zag-js/utils': 2.0.0-next.9(@internationalized/date@3.12.4)
+    transitivePeerDependencies:
+      - '@internationalized/date'
+
+  '@zag-js/react@2.0.0-next.9(@internationalized/date@3.12.4)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
+    dependencies:
+      '@zag-js/core': 2.0.0-next.9(@internationalized/date@3.12.4)
+      '@zag-js/types': 2.0.0-next.9
+      '@zag-js/utils': 2.0.0-next.9(@internationalized/date@3.12.4)
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
+    transitivePeerDependencies:
+      - '@internationalized/date'
 
-  '@zag-js/store@1.42.0':
+  '@zag-js/types@2.0.0-next.9':
     dependencies:
-      proxy-compare: 3.0.1
+      csstype: 3.2.4
 
-  '@zag-js/types@1.42.0':
-    dependencies:
-      csstype: 3.2.3
-
-  '@zag-js/utils@1.42.0': {}
+  '@zag-js/utils@2.0.0-next.9(@internationalized/date@3.12.4)':
+    optionalDependencies:
+      '@internationalized/date': 3.12.4
 
   abab@2.0.6: {}
 
@@ -55060,6 +55106,8 @@ snapshots:
 
   csstype@3.2.3: {}
 
+  csstype@3.2.4: {}
+
   cuer@0.0.3(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(typescript@5.9.3):
     dependencies:
       qr: 0.6.0
@@ -57016,6 +57064,10 @@ snapshots:
   goober@2.1.19(csstype@3.2.3):
     dependencies:
       csstype: 3.2.3
+
+  goober@2.1.19(csstype@3.2.4):
+    dependencies:
+      csstype: 3.2.4
 
   gopd@1.2.0: {}
 

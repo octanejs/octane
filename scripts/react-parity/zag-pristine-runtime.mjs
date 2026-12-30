@@ -100,12 +100,13 @@ export function runPristineUpstreamSuite({
 	}
 }
 
-export function inventoryFromIdentities(identities) {
+/**
+ * Builds a version-2 runtime inventory. Skipped identities take their rationale
+ * from `rationaleOf`, which must reject a skip nobody has reviewed.
+ */
+export function inventoryFromIdentities(identities, { project, roots, rationaleOf }) {
 	const idOccurrences = new Map();
-	const tests = identities
-		.filter(function keepPassed(test) {
-			return test.status === 'passed';
-		})
+	const entries = identities
 		.map(function toInventoryEntry(test) {
 			const baseId = `runtime:${createHash('sha256')
 				.update(`${test.file}\0${test.fullName}`)
@@ -117,21 +118,26 @@ export function inventoryFromIdentities(identities) {
 				id: occurrence === 0 ? baseId : `${baseId}:${occurrence + 1}`,
 				file: test.file,
 				fullName: test.fullName,
+				...(test.status === 'skipped' ? { mode: 'skip', rationale: rationaleOf(test) } : {}),
 			};
 		})
 		.sort(compareTestIdentities);
 	return {
-		schemaVersion: 1,
-		project: 'zag-pristine',
-		roots: ['packages/zag/upstream'],
+		schemaVersion: 2,
+		project,
+		roots,
 		files: [
 			...new Set(
-				tests.map(function fileOf(test) {
+				entries.map(function fileOf(test) {
 					return test.file;
 				}),
 			),
 		].sort(),
-		tests,
-		snapshots: 0,
+		tests: entries.filter(function ran(test) {
+			return !test.mode;
+		}),
+		skippedTests: entries.filter(function skipped(test) {
+			return test.mode;
+		}),
 	};
 }

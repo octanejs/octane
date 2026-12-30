@@ -1,5 +1,5 @@
 import type { Bindable, BindableParams } from '@zag-js/core';
-import { isFunction } from '@zag-js/utils';
+import { isFunction } from '@zag-js/utils/guard';
 import { flushSync, useEffect, useRef, useState } from 'octane';
 
 import { subSlot } from './internal';
@@ -51,7 +51,7 @@ function useBindableValue<T>(
 		initial: initialValue,
 		ref: valueRef,
 		get() {
-			return (controlled ? props().value : valueRef.current) as T;
+			return valueRef.current as T;
 		},
 		set(nextValue: T | ((prev: T) => T)) {
 			const execute = props().sync ? flushSync : (run: () => void) => run();

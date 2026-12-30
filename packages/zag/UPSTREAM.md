@@ -5,13 +5,13 @@
 | Field | Value |
 |---|---|
 | Package | `@zag-js/react` |
-| Version | `1.42.0` |
-| Canonical tag commit | `df65e4c87c75a1c84eb6eb08a8e30dac0e1bb77f` |
-| Supported upstream range | exactly `1.42.0` |
-| React oracle | `19.2.7` with `@types/react@19.2.7` and `@types/react-dom@19.2.3` (`catalog:zag-react-oracle`) |
+| Version | `2.0.0-next.9` (prerelease, npm dist-tag `next`) |
+| Canonical tag commit | `ec6e8959090a28c06241bd9b8c71bbb0d283eeba` |
+| Supported upstream range | exactly `2.0.0-next.9` |
+| React oracle | `19.2.7` with `@types/react@19.2.7` and `@types/react-dom@19.2.3` (`catalog:zag-react-oracle`; upstream develops against `19.3.1`) |
 | Testing Library oracle | `@testing-library/react@16.3.2` (`catalog:zag-react-oracle`; satisfies upstream `^16.3.2`) |
-| jsdom oracle | `29.0.1` (`catalog:zag-react-oracle`; satisfies upstream `^29.0.1`) |
-| Pinned tree integrity | `audit/upstream.lock.json` (fingerprint `3883ca3c33ce1b95fcb8b5d8969c267081eabc0ff6a295d8415d4f2184974114`; per-file git blob shas) |
+| jsdom oracle | `29.0.1` (`catalog:zag-react-oracle`; upstream develops against `^31.0.0`) |
+| Pinned tree integrity | `audit/upstream.lock.json` (fingerprint `14213a17b26389f3c46350998f28dfc433030dd08c622e8a3ea6c9d64e909f2b`; per-file git blob shas) |
 | License | MIT, © Chakra UI (`LICENSE.upstream`, hash-matched to the lock) |
 
 Repository: `https://github.com/chakra-ui/zag.git`. The npm artifact publishes
@@ -22,18 +22,16 @@ They are committed byte-exact under `packages/zag/upstream/` and pinned by
 content address in the upstream repository — so the committed copy verifies
 offline against the pinned commit (`pnpm react-port:materialize run --check`).
 The adapted suite regenerates into `tests/upstream/` (git-ignored) from the
-pristine bytes plus the lock's mechanical `adaptedRewrites`; every mapped file
-currently needs no divergence patch, and the pinned StrictMode suite is
-dispositioned out via its committed `.skip` rationale in
-`audit/upstream-patches/`. Framework-agnostic
-`@zag-js/core`, `@zag-js/store`, `@zag-js/types`, and `@zag-js/utils` at the same
-version are reused unchanged and are not reimplemented here.
+pristine bytes plus the lock's mechanical `adaptedRewrites`; no mapped file
+needs a divergence patch or a skip. Framework-agnostic `@zag-js/core`,
+`@zag-js/types`, and `@zag-js/utils` at the same version are reused unchanged and
+are not reimplemented here. Zag v2 adapters no longer use `@zag-js/store`.
 
 ## Runtime export crosswalk
 
 | Upstream export | Octane disposition | Evidence |
 |---|---|---|
-| `useMachine` | Ported to Octane hooks in `src/machine.ts` | `tests/upstream/machine.test.ts`, `tests/upstream/nested-states.test.ts`, `tests/differential/machine.test.ts` |
+| `useMachine` | Ported to Octane hooks in `src/machine.ts` | `tests/upstream/*.test.{ts,tsx}`, `tests/differential/machine.test.ts` |
 | `normalizeProps` | Ported in `src/normalize-props.ts` with documented text-host event rewrite | Framework-contract: `tests/conformance/upstream-surface.test.ts`. Not an upstream-suite identity; see Intentional divergences. |
 | `Portal` | Ported in `src/portal.ts` | Differential: `tests/differential/portal.test.ts`. Framework-contract / SSR pins: `tests/conformance/machine.test.ts`, `tests/ssr/server.test.ts` (not counted as React-parity identities). |
 | `mergeProps` | Re-exported from `@zag-js/core` | Structural export inventory in `tests/conformance/upstream-surface.test.ts` |
@@ -50,32 +48,36 @@ version are reused unchanged and are not reimplemented here.
   …) keep native `onChange`. Upstream has no cases for this export; the rewrite
   is pinned by `tests/conformance/upstream-surface.test.ts` and recorded in
   `status.json`.
+- **Repeated `context.set` in one task.** Octane's `set` passes the value just
+  written to the next functional update and to `onChange`, as Zag's Vue, Svelte,
+  Solid and vanilla adapters do. `@zag-js/react` and `@zag-js/preact` pass the
+  last committed value, so a second `set(n => n + 1)` before a render has no
+  effect there.
 - **Portal ref / children shape.** Container refs use Octane's structural
   `{ current: HTMLElement | null }` rather than `React.RefObject`. Compiled
   Octane children blocks portal as one unit so component scope is preserved;
   ordinary value children keep upstream's per-child portal behavior. Mount /
-  disabled / root-node behavior is compared against `@zag-js/react@1.42.0` in
-  `tests/differential/portal.test.ts`.
+  disabled / root-node behavior is compared against
+  `@zag-js/react@2.0.0-next.9` in `tests/differential/portal.test.ts`.
 
 ## Test-suite disposition
 
-Upstream `@zag-js/react` ships a Vitest runtime suite under
-`packages/frameworks/react/tests` at this pin (`machine.test.ts`,
-`nested-states.test.ts`, `strict-mode.test.tsx`, plus `render.ts`,
-`vite.config.ts`, and `vitest.setup.ts`). That suite is recorded as present and
-locked under `packages/zag/upstream/`.
+The Vitest runtime suite under `packages/frameworks/react/tests` at this pin is
+locked under `packages/zag/upstream/tests` and runs on both lanes. All 128
+cases that pass on React pass on Octane, one for one.
 
-| Upstream artifact | Disposition | Octane location / notes |
+| Upstream artifact | Disposition | Notes |
 |---|---|---|
-| `tests/machine.test.ts` | Ported one-for-one | `tests/upstream/machine.test.ts` |
-| `tests/nested-states.test.ts` | Ported one-for-one | `tests/upstream/nested-states.test.ts` |
-| `tests/strict-mode.test.tsx` | Out of scope for adapted Octane lane | React StrictMode double-invoke is an intentional Octane non-feature; still executed in the pristine React lane. Exact pristine case IDs and rationale are locked in `audit/runtime-case-dispositions.json` and checked by the pristine→adapted inventory crosswalk. |
-| `tests/render.ts` | Ported helper | `tests/upstream/render.ts` |
+| `activity`, `bindable`, `machine`, `nested-states`, `pre-start-events`, `registry`, `replaces`, `stable-apis`, `unmount-before-start` | Ported one-for-one | Same file names under `tests/upstream/` |
+| `strict-mode`, `watch-effect-strict` | Ported one-for-one | React's `StrictMode` mounts twice in development and Octane's mounts once. Zag v2 starts a machine once either way, so both frameworks give the asserted results. |
+| `query-input` | Ported one-for-one | Upstream imports the sibling `query-input` source; both lanes use the published `@zag-js/query-input@2.0.0-next.9`, released from the same commit. `fireEvent.change` becomes `fireEvent.input`, Octane's per-edit event. |
+| `watch-effect` | Ported one-for-one | Upstream skips one case in its React adapter. It is skipped here for the same reason, recorded in `audit/runtime-case-dispositions.json`. |
+| `render.ts` | Ported helper | `tests/upstream/render.ts` |
 
 Parity evidence:
 
 - pristine full suite: `zag-pristine` Vitest project / `tests/upstream-original.test.ts`
-- adapted full suite: `zag` Vitest project / `tests/upstream/**/*.test.ts`
+- adapted full suite: `zag` Vitest project / `tests/upstream/**/*.test.{ts,tsx}`
 - differential (supplementary): `zag-differential` / `tests/differential/*.test.ts`
 - pristine types: `packages/zag/audit/type-probes` via `tsc`
 - adapted types: `packages/zag/typetests` via `tsrx-tsc`

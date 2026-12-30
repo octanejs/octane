@@ -47,7 +47,6 @@
   },
   "dependencies": {
     "@zag-js/core": "catalog:default",
-    "@zag-js/store": "catalog:default",
     "@zag-js/types": "catalog:default",
     "@zag-js/utils": "catalog:default"
   },
@@ -58,6 +57,7 @@
     "@tsrx/react": "catalog:default",
     "@types/react": "catalog:zag-react-oracle",
     "@types/react-dom": "catalog:zag-react-oracle",
+    "@zag-js/query-input": "catalog:default",
     "@zag-js/react": "catalog:default",
     "esbuild": "catalog:default",
     "octane": "workspace:*",

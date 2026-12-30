@@ -1,7 +1,8 @@
 "use client"
 
 import type { Bindable, BindableParams } from "@zag-js/core"
-import { identity, isFunction } from "@zag-js/utils"
+import { identity } from "@zag-js/utils/functions"
+import { isFunction } from "@zag-js/utils/guard"
 import { useEffect, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 import { useSafeLayoutEffect } from "./use-layout-effect"
@@ -32,14 +33,18 @@ export function useBindable<T>(props: () => BindableParams<T>): Bindable<T> {
       console.log(`[bindable > ${props().debug}] setValue`, { next, prev })
     }
 
-    if (!controlled) setValue(next)
+    if (!controlled) {
+      // Reads before the next render (e.g. several events in one task) see the new value
+      valueRef.current = next
+      setValue(next)
+    }
     if (!eq(next, prev)) {
       props().onChange?.(next, prev)
     }
   }
 
   function get(): T {
-    return (controlled ? props().value : value) as T
+    return valueRef.current as T
   }
 
   return {
