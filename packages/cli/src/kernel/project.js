@@ -216,7 +216,21 @@ export function findCopies(root, name) {
 
 	for (const owner of owners) {
 		if (owner === name) continue;
-		record(path.join(modules, owner, 'node_modules', name), owner);
+		const ownerDir = path.join(modules, owner);
+		record(path.join(ownerDir, 'node_modules', name), owner);
+
+		// pnpm links the direct dependency into node_modules but places its own
+		// dependencies beside the real package in the virtual store, not inside
+		// the link. Resolve from the physical owner as Node does.
+		let realOwner;
+		try {
+			realOwner = realpathSync(ownerDir);
+		} catch {
+			continue;
+		}
+		if (realOwner === ownerDir) continue;
+		const installed = readInstalled(realOwner, name);
+		if (installed) record(installed.dir, owner);
 	}
 
 	return [...found.values()];

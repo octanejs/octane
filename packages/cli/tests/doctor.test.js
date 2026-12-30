@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, symlinkSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFixture, installed, runCli } from './helpers/fixture.js';
@@ -272,6 +273,67 @@ describe('octane doctor', () => {
 		expect(duplicate.status).toBe('fail');
 		expect(duplicate.message).toMatch(/2 copies/);
 		expect(duplicate.detail.join('\n')).toMatch(/some-lib/);
+	});
+
+	it.each([
+		['0.1.10', 'fail'],
+		['0.1.17', 'pass'],
+	])('detects distinct runtimes in the pnpm virtual store (%s)', async (version, status) => {
+		const { root } = fixture({
+			'package.json': {
+				name: 'pnpm-app',
+				dependencies: { octane: '0.1.17', 'some-lib': '1.0.0' },
+			},
+			'pnpm-lock.yaml': 'lockfileVersion: 9\n',
+			'node_modules/.pnpm/octane@0.1.17/node_modules/octane/package.json': {
+				name: 'octane',
+				version: '0.1.17',
+			},
+			[`node_modules/.pnpm/octane@${version}/node_modules/octane/package.json`]: {
+				name: 'octane',
+				version,
+			},
+			'node_modules/.pnpm/some-lib@1.0.0/node_modules/some-lib/package.json': {
+				name: 'some-lib',
+				version: '1.0.0',
+				dependencies: { octane: version },
+			},
+		});
+		const modules = path.join(root, 'node_modules');
+		const store = path.join(modules, '.pnpm');
+		const owner = path.join(store, 'some-lib@1.0.0', 'node_modules');
+		symlinkSync(
+			path.join(store, 'octane@0.1.17/node_modules/octane'),
+			path.join(modules, 'octane'),
+			'junction',
+		);
+		symlinkSync(path.join(owner, 'some-lib'), path.join(modules, 'some-lib'), 'junction');
+		symlinkSync(
+			path.join(store, `octane@${version}/node_modules/octane`),
+			path.join(owner, 'octane'),
+			'junction',
+		);
+
+		// Confirm the fixture resolves the same way a real pnpm installation does.
+		const appRequire = createRequire(path.join(root, 'package.json'));
+		const ownerRequire = createRequire(appRequire.resolve('some-lib/package.json'));
+		expect(appRequire('octane/package.json').version).toBe('0.1.17');
+		expect(ownerRequire('octane/package.json').version).toBe(version);
+
+		const result = await runCli([
+			'doctor',
+			'--cwd',
+			root,
+			'--json',
+			'--only',
+			'deps.octane-duplicates',
+		]);
+		const duplicate = check(result.json(), 'deps.octane-duplicates');
+		expect(duplicate.status).toBe(status);
+		if (status === 'fail') {
+			expect(duplicate.message).toMatch(/2 copies/);
+			expect(duplicate.detail.join('\n')).toMatch(/some-lib/);
+		}
 	});
 
 	it.each([
