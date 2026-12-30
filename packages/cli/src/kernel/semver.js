@@ -1,6 +1,7 @@
+import semver from 'semver';
+
 // Minor and patch are optional so that partial ranges (`>=22`, `^8.0`) parse.
 const VERSION = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?/;
-const COMPARATOR = /(?:(\^|~|>=|<=|>|<|=)\s*)?(\S+)/g;
 
 /**
  * @typedef {{ parts: [number, number, number], prerelease: string | null }} Version
@@ -63,31 +64,15 @@ function test(version, operator, target) {
 			return order <= 0;
 		case '<':
 			return order < 0;
-		case '^': {
-			if (order < 0) return false;
-			const [major, minor] = target.parts;
-			if (major > 0) return version.parts[0] === major;
-			if (minor > 0) return version.parts[0] === 0 && version.parts[1] === minor;
-			return (
-				version.parts[0] === 0 && version.parts[1] === 0 && version.parts[2] === target.parts[2]
-			);
-		}
-		case '~':
-			return (
-				order >= 0 && version.parts[0] === target.parts[0] && version.parts[1] === target.parts[1]
-			);
 		default:
 			return order === 0;
 	}
 }
 
 /**
- * Evaluate a version against a range.
- *
- * Deliberately narrow: it understands the comparator forms that Octane and its
- * bindings actually publish, and returns `null` for anything else (`workspace:*`,
- * git URLs, tags) so callers can say "not verified" instead of inventing a
- * verdict.
+ * Let semver expand partial ranges and wildcards into comparator sets. Keep
+ * comparing prerelease identifiers here so large numeric components retain
+ * their precision. Unknown ranges (e.g. workspace links) stay unverified.
  *
  * @param {string} version
  * @param {string} range
@@ -98,24 +83,21 @@ export function satisfies(version, range) {
 	if (!current) return null;
 
 	const trimmed = String(range).trim();
-	if (trimmed === '' || trimmed === '*' || trimmed === 'x' || trimmed === 'latest') return true;
+	if (trimmed === 'latest') return true;
 
-	for (const union of trimmed.split('||')) {
-		let matched = true;
-		let evaluated = false;
-
-		for (const [, operator, rawVersion] of union.matchAll(COMPARATOR)) {
-			const target = parseVersion(rawVersion);
-			if (!target) return null;
-			evaluated = true;
-			if (!test(current, operator ?? '=', target)) {
-				matched = false;
-				break;
-			}
-		}
-
-		if (evaluated && matched) return true;
+	let parsed;
+	try {
+		// Match init's prerelease policy so >=0.0.0 isn't simplified to '*'.
+		parsed = new semver.Range(trimmed, { includePrerelease: true });
+	} catch {
+		return null;
 	}
 
-	return false;
+	return parsed.set.some((comparators) =>
+		comparators.every((comparator) => {
+			if (comparator.value === '') return true;
+			const target = parseVersion(comparator.semver.version);
+			return target !== null && test(current, comparator.operator, target);
+		}),
+	);
 }
