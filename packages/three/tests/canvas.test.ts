@@ -9,6 +9,7 @@ import {
 	CanvasApp,
 	CanvasPendingProjectionApp,
 	CanvasSceneErrorApp,
+	CanvasTransitionApp,
 	ContextCanvasApp,
 	EmptyCanvasApp,
 } from './_fixtures/canvas-app.tsrx';
@@ -482,6 +483,24 @@ describe('Canvas', () => {
 		});
 		expect(mounted.container.querySelector('.canvas-pending')).toBeNull();
 		expect(objectRef.current?.name).toBe('projected asset ready');
+	});
+
+	it('keeps the Canvas in a DOM pending boundary while a transition updates its scene', async () => {
+		const { factory } = rendererHarness();
+		const objectRef = { current: null as { name: string } | null };
+		let update!: (name: string) => void;
+		mounted = mount(CanvasTransitionApp, {
+			gl: factory,
+			objectRef,
+			captureUpdate: (next: typeof update) => (update = next),
+		});
+		ControlledResizeObserver.instances[0].emit({ width: 320, height: 180 });
+		await flushCanvasWork();
+		expect(objectRef.current?.name).toBe('before');
+
+		await act(async () => update('after'));
+		expect(mounted.container.querySelector('.canvas-shell')).not.toBeNull();
+		expect(objectRef.current?.name).toBe('after');
 	});
 
 	it('projects a rejected Three asset to the nearest DOM catch arm', async () => {

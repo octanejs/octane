@@ -100,8 +100,8 @@ function resolveExtends(spec, fromDir) {
 
 /**
  * Load a tsconfig with its `extends` chain flattened. `compilerOptions` merges
- * shallowly with the child winning, which is what TypeScript itself does and is
- * the only part the doctor checks read.
+ * shallowly with the child winning, and later bases overriding earlier ones,
+ * which is what TypeScript itself does.
  *
  * @param {string} root
  * @param {string} [file]
@@ -114,12 +114,15 @@ export function loadTsconfig(root, file = path.join(root, 'tsconfig.json')) {
 	const chain = [];
 	/** @type {any} */
 	let merged = {};
-	/** @type {string | null} */
-	let current = file;
+	const pending = [file];
 
-	while (current && chain.length < EXTENDS_LIMIT) {
+	while (pending.length > 0 && chain.length < EXTENDS_LIMIT) {
+		const current = pending.pop();
+		if (current === undefined) break;
+		// A shared base was already merged at a higher priority.
+		if (chain.includes(current)) continue;
 		const config = readJsonc(current);
-		if (!config) break;
+		if (!config) continue;
 		chain.push(current);
 
 		merged = {
@@ -128,9 +131,13 @@ export function loadTsconfig(root, file = path.join(root, 'tsconfig.json')) {
 			compilerOptions: { ...(config.compilerOptions ?? {}), ...(merged.compilerOptions ?? {}) },
 		};
 
-		const parent = config.extends;
-		if (typeof parent !== 'string') break;
-		current = resolveExtends(parent, path.dirname(current));
+		const parents = Array.isArray(config.extends) ? config.extends : [config.extends];
+		// The stack visits later bases first so their options win the merge above.
+		for (const parent of parents) {
+			if (typeof parent !== 'string') continue;
+			const resolved = resolveExtends(parent, path.dirname(current));
+			if (resolved) pending.push(resolved);
+		}
 	}
 
 	return chain.length > 0 ? { path: file, config: merged, chain } : null;
