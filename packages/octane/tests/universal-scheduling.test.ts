@@ -690,6 +690,33 @@ describe('universal transition scheduling', () => {
 		root.unmount();
 	});
 
+	it.each([undefined, null])(
+		'retries a suspended root.render with %s as its props',
+		async (none) => {
+			const data = deferred<string>();
+			let increment!: () => void;
+			const Scene = defineUniversalComponent(
+				'object',
+				(props: { source: string } | null | undefined) => {
+					const [count, setCount] = useState(0, 'count');
+					increment = () => setCount(1);
+					return node('content', `${props ? props.source : use(data.promise)} ${count}`);
+				},
+			);
+			const { container, root, flushAll } = controlledObjectRoot();
+			root.render(Scene, { source: 'old' });
+			root.render(Scene, none);
+			increment();
+			flushAll();
+
+			data.resolve('new');
+			await drainMicrotasks();
+			flushAll();
+			expect(values(container)).toEqual({ content: 'new 1' });
+			root.unmount();
+		},
+	);
+
 	it('does not eager-bail an urgent value equal only to pending transition state', () => {
 		const first = fulfilled('first');
 		const second = deferred<string>();

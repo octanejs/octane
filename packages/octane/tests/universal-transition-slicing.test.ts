@@ -14,6 +14,7 @@ import {
 	universalPlan,
 	universalProps,
 	universalFor,
+	universalIf,
 	universalTry,
 	universalValue,
 	use,
@@ -24,9 +25,16 @@ import {
 	useTransition,
 	type ObjectHostContainer,
 	type UniversalAsyncCommitTransport,
+	type UniversalComponent,
 	type UniversalRenderable,
 	type UniversalTransportIdentity,
 } from '../src/universal.js';
+import { act, collectGarbage } from './_helpers';
+import {
+	createStore,
+	readers,
+	type ReaderProps,
+} from './_fixtures/universal-resumed-reads.object.tsrx';
 
 // A transition render in its root's host task yields to the host once its
 // budget is spent. Under a test clock `budgetUnits` is that budget in owners,
@@ -152,7 +160,10 @@ function slicedRoot(
  * Lynx's main thread does. `failNext` rejects the next batch before its
  * acknowledgement.
  */
-function transportedRoot(budgetUnits: number) {
+function transportedRoot(
+	budgetUnits: number,
+	options: { onUncaughtError?: (error: unknown) => void } = {},
+) {
 	clock ??= installTestClock({ budgetUnits });
 	const container = createObjectContainer();
 	const objectDriver = createObjectDriver();
@@ -205,6 +216,7 @@ function transportedRoot(budgetUnits: number) {
 			log.posted++;
 			tasks.push(callback);
 		},
+		...options,
 	});
 	/** Runs queued microtasks and the asynchronous work they start. */
 	const settle = async () => {
@@ -309,6 +321,30 @@ function rowsScene() {
 		grow: (count: number) => setCount(count),
 		relabel: (label: string) => setLabel(label),
 	};
+}
+
+/** An app that waits for data unless its title is 'one', until `close` drops what reads it. */
+function titleScene() {
+	const data = deferred<string>();
+	let close!: () => void;
+	let rename!: (name: string) => void;
+	const App = defineUniversalComponent('object', (props: { title: string } | undefined) => {
+		const title = props?.title ?? 'none';
+		const [open, setOpen] = useState(true, 'open');
+		const [name, setName] = useState('a', 'name');
+		close = () => startTransition(() => setOpen(false));
+		rename = setName;
+		return [
+			node('title', title),
+			node('name', name),
+			title !== 'one' && open
+				? universalComponent('object', Reader, { id: 'data', source: data.promise })
+				: null,
+			universalComponent('object', Value, { id: 'first', value: 1 }),
+			universalComponent('object', Value, { id: 'second', value: 2 }),
+		];
+	});
+	return { App, close: () => close(), rename: (name: string) => rename(name) };
 }
 
 /** The nodes holding an id, in the order the render allocated their ids. */
@@ -562,6 +598,27 @@ describe('time-sliced universal transitions', () => {
 		expect(values(harness.container)).toMatchObject({ label: 'a two' });
 	});
 
+	it.each([
+		['two', 'an urgent update', (update: () => void) => update(), { title: 'two' }],
+		['two', 'a newer transition', startTransition, { title: 'two' }],
+		['none', 'an urgent update', (update: () => void) => update(), undefined],
+	])(
+		'keeps title %s of a suspended root.render when %s interrupts',
+		(title, _, interrupt, props) => {
+			const app = titleScene();
+			const harness = slicedRoot(1);
+			harness.root.render(app.App, { title: 'one' });
+			expect(harness.root.render(app.App, props).status).toBe('suspended');
+			app.close();
+			harness.flushMicrotasks();
+			harness.flushTask();
+			expect(values(harness.container)).toMatchObject({ title: 'one' });
+			interrupt(() => app.rename('b'));
+			harness.flushTasks();
+			expect(values(harness.container)).toEqual({ title, name: 'b', first: 1, second: 2 });
+		},
+	);
+
 	it('renders a component that updates itself during render as an unsliced render does', () => {
 		const { unsliced, sliced } = sliceComparison((harness) => {
 			const Child = defineUniversalComponent('object', (props: { id: string }) => {
@@ -743,6 +800,117 @@ describe('time-sliced universal transitions', () => {
 		);
 	});
 
+	describe.each(['direct', 'transported'] as const)('native store readers on a %s root', (host) => {
+		const kinds = ['if', 'try', 'for'] as const;
+
+		/** An app whose transition mounts two readers, each of which spends a slice before its read. */
+		async function readerScene(kind: (typeof kinds)[number], slices: number) {
+			const harness = host === 'direct' ? slicedRoot(1) : transportedRoot(1);
+			const store = createStore(1);
+			let setShown!: (component: UniversalComponent<object> | null) => void;
+			const App = defineUniversalComponent('object', () => {
+				const [Shown, set] = useState<UniversalComponent<object> | null>(null, 'shown');
+				setShown = (component) => set(() => component);
+				return Shown === null ? node('empty', true) : universalComponent('object', Shown, {});
+			});
+			function show() {
+				const Reader = readers[kind] as unknown as UniversalComponent<ReaderProps>;
+				const Readers = defineUniversalComponent('object', () =>
+					['a', 'b'].map((id) => universalComponent('object', Reader, { id, store }, id)),
+				);
+				startTransition(() => setShown(Readers));
+				return new WeakRef(Readers);
+			}
+			await harness.root.renderAsync(App, undefined);
+			const shown = show();
+			await ('settle' in harness ? harness.settle() : harness.flushMicrotasks());
+			for (let slice = 0; slice < slices; slice++) await harness.flushTask();
+			return {
+				harness,
+				store,
+				/** The component the transition shows, for as long as anything holds it. */
+				shown,
+				/** What the readers show, or null while the transition has not committed. */
+				read: () => (ids(harness.container).includes('b') ? values(harness.container) : null),
+				hide: () => setShown(null),
+				async write(value: number) {
+					await act(() => store.set(value));
+					await harness.flushTasks();
+				},
+				async end() {
+					await harness.root.unmountAsync();
+					clock!.uninstall();
+					clock = null;
+				},
+			};
+		}
+
+		it.each(kinds)('keep an @%s body that a later slice renders up to date', async (kind) => {
+			// Write after each slice in turn: before, between and after the two reads,
+			// and at last after the commit.
+			for (let slices = 0, committed = false; !committed; slices++) {
+				const { read, write, end } = await readerScene(kind, slices);
+				committed = read() !== null;
+				if (committed) expect(read()).toMatchObject({ a: 1, b: 1 });
+				await write(2);
+				expect(read()).toMatchObject({ a: 2, b: 2 });
+				await write(3);
+				expect(read()).toMatchObject({ a: 3, b: 3 });
+				await end();
+			}
+		});
+
+		it.each(kinds)(
+			'leave no subscription when a render that read in an @%s body is discarded',
+			async (kind) => {
+				for (let slices = 1; ; slices++) {
+					const { harness, read, hide, shown, write, end } = await readerScene(kind, slices);
+					if (read() !== null) return end();
+					hide();
+					await harness.flushTasks();
+					expect(values(harness.container)).toEqual({ empty: true });
+					await collectGarbage();
+					// The store is live, so a subscription would still hold its reader.
+					expect(shown.deref()).toBeUndefined();
+					await write(2);
+					await end();
+				}
+			},
+		);
+	});
+
+	it('refuses a store write from content that renders, whichever slice renders it', () => {
+		const { unsliced, sliced } = sliceComparison(
+			(harness) => {
+				const store = createStore(1);
+				let show!: () => void;
+				const App = defineUniversalComponent('object', () => {
+					const [shown, setShown] = useState(false, 'shown');
+					show = () => startTransition(() => setShown(true));
+					if (!shown) return null;
+					return universalTry(
+						() => [
+							universalComponent('object', Value, { id: 'first', value: 'child' }),
+							universalIf(true, () => {
+								store.set(2);
+								return node('written', true);
+							}),
+						],
+						null,
+						(error) => node('caught', (error as Error).name),
+					);
+				});
+				harness.root.render(App, undefined);
+				show();
+				return { tasks: harness.flushTasks(), values: values(harness.container) };
+			},
+			{ onCaughtError() {} },
+		);
+		expect(sliced.tasks).toBeGreaterThan(unsliced.tasks);
+		expect(unsliced.values).toEqual({ caught: 'SignalWriteError' });
+		expect(sliced.values).toEqual(unsliced.values);
+	});
+
 	it('holds the transition when content a committed boundary shows suspends in a later slice', async () => {
 		const data = deferred<string>();
 		let load!: () => void;
@@ -895,6 +1063,73 @@ describe('time-sliced universal transitions', () => {
 			await harness.flushTasks();
 			expect(ids(harness.container)).toHaveLength(7);
 			expect(harness.log).toMatchObject({ batches: [1, 2, 3], acknowledged: [1, 2, 3] });
+		});
+
+		it.each([
+			['two', 'batch', { title: 'two' }],
+			['two', 'unmount', { title: 'two' }],
+			['none', 'batch', undefined],
+			['none', 'unmount', undefined],
+		])(
+			'keeps title %s of a suspended renderAsync() when the host rejects the %s',
+			async (title, rejected, props) => {
+				const app = titleScene();
+				const harness = transportedRoot(1);
+				await harness.root.renderAsync(app.App, { title: 'one' });
+				expect((await harness.root.renderAsync(app.App, props)).status).toBe('suspended');
+				app.close();
+				await harness.settle();
+				await harness.flushTask();
+				expect(values(harness.container)).toMatchObject({ title: 'one' });
+				harness.failNext();
+				if (rejected === 'unmount') {
+					await expect(harness.root.unmountAsync()).rejects.toThrow('rejected');
+					await harness.flushTasks();
+				} else {
+					await harness.flushTasks();
+					await expect(harness.root.flushTransport()).rejects.toThrow('rejected');
+				}
+				expect(values(harness.container)).toEqual({ title, name: 'a', first: 1, second: 2 });
+			},
+		);
+
+		it('drops a renderAsync() whose transition ended after the host rejected an unmount', async () => {
+			const data = deferred<string>();
+			let setCount!: (count: number) => void;
+			const Count = defineUniversalComponent('object', () => {
+				const [count, set] = useState(0, 'count');
+				setCount = set;
+				if (count < 0) throw new Error('failed');
+				return node('count', count);
+			});
+			const App = defineUniversalComponent('object', (props: { title: string }) => [
+				node('title', props.title),
+				universalComponent('object', Count, {}),
+				universalComponent('object', Value, { id: 'first', value: 1 }),
+				universalComponent('object', Value, { id: 'second', value: 2 }),
+				props.title === 'two'
+					? universalComponent('object', Reader, { id: 'data', source: data.promise })
+					: null,
+			]);
+			const errors: unknown[] = [];
+			const harness = transportedRoot(1, { onUncaughtError: (error) => errors.push(error) });
+			await harness.root.renderAsync(App, { title: 'one' });
+			startTransition(() => void harness.root.renderAsync(App, { title: 'two' }));
+			await harness.settle();
+			data.resolve('ready');
+			setCount(1);
+			await harness.settle();
+			// Title two renders again, and pauses between two components.
+			await harness.flushTask();
+			harness.failNext();
+			await expect(harness.root.unmountAsync()).rejects.toThrow('rejected');
+			// An uncaught error ends the transition.
+			setCount(-1);
+			await harness.settle();
+			expect(errors).toHaveLength(1);
+			setCount(2);
+			await harness.flushTasks();
+			expect(values(harness.container)).toEqual({ title: 'one', count: 2, first: 1, second: 2 });
 		});
 
 		it('retries a batch rejected before acknowledgement as an unsliced render does', async () => {
