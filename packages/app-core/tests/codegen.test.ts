@@ -1,7 +1,11 @@
 // @vitest-environment node
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { build, transform } from 'esbuild';
 import { Window } from 'happy-dom';
@@ -867,6 +871,56 @@ describe('bundler-neutral app codegen', () => {
 		};
 		expect(() => execute(null)).toThrow('Completed client build metadata is required');
 		expect(execute(clientBuild)).toEqual(clientBuild);
+	});
+
+	it('starts the server once, and only when Node runs the entry, also through a link', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'octane-server-entry-'));
+		const release = join(root, 'release');
+		const current = join(root, 'current');
+		mkdirSync(release);
+		writeFileSync(join(release, 'entry.js'), '');
+		writeFileSync(join(release, 'wrapper.js'), '');
+		symlinkSync(release, current);
+		const source = generateServerEntry({ routes: [], octaneConfigPath: '/app/config.js' });
+		// Node resolves the links in `import.meta.url`, but not in `argv[1]`.
+		const url = pathToFileURL(realpathSync(join(release, 'entry.js'))).href;
+		const { code } = await transform(source, {
+			format: 'cjs',
+			define: { 'import.meta.url': JSON.stringify(url) },
+		});
+		const require = createRequire(import.meta.url);
+		const startedPorts = (script?: string) => {
+			const ports: number[] = [];
+			const context = createContext({
+				module: { exports: {} },
+				console: { log() {} },
+				process: { argv: ['node', script], env: { PORT: '4321' } },
+				require(id: string) {
+					if (id === 'node:fs') return { ...require(id), readFileSync: () => '' };
+					if (id.startsWith('node:')) return require(id);
+					if (id === '/app/config.js') return {};
+					if (id === '@octanejs/app-core/production') {
+						return { resolveOctaneConfig, createHandler: () => () => {} };
+					}
+					if (id === '@octanejs/app-core/node') {
+						return { createNodeServer: () => ({ listen: (port: number) => ports.push(port) }) };
+					}
+					return {};
+				},
+			});
+			// With --preserve-symlinks-main, Node can run the file twice.
+			for (let run = 0; run < 2; run++) runInContext(`(() => {${code}\n})()`, context);
+			return ports;
+		};
+		try {
+			expect(startedPorts(join(release, 'entry.js'))).toEqual([4321]);
+			expect(startedPorts(join(current, 'entry.js'))).toEqual([4321]);
+			expect(startedPorts(join(release, 'wrapper.js'))).toEqual([]);
+			expect(startedPorts('not-a-file')).toEqual([]);
+			expect(startedPorts()).toEqual([]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it('applies server.trustProxy to the production nodeHandler request', async () => {

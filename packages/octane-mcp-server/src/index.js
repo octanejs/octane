@@ -2,7 +2,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -150,6 +150,7 @@ export const BENCHMARK_SUITES = [
 	'memo-wrapper-shapes',
 	'runtime-object-shapes',
 	'universal-external-store',
+	'universal-transition-slicing',
 	'lynx-render',
 	'lynx-table',
 	'lynx-table-web',
@@ -881,7 +882,12 @@ export async function main() {
 	await server.connect(transport);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === __filename) {
+// npx starts the server through a symlink in node_modules/.bin. Node 23 has no import.meta.main.
+const isMain =
+	import.meta.main ??
+	(existsSync(process.argv[1] ?? '') && realpathSync(process.argv[1]) === realpathSync(__filename));
+
+if (isMain) {
 	main().catch((error) => {
 		console.error(error);
 		process.exit(1);

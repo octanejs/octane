@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
 	act,
+	Activity,
 	createContext as createDomContext,
 	createElement,
 	createRoot,
 	flushSync,
+	memo,
 	startTransition as startDomTransition,
 	useContext as useDomContext,
 	type ComponentBody,
@@ -28,6 +30,7 @@ import {
 	use,
 	useContext,
 	useLayoutEffect,
+	useMemo,
 	useState,
 	useTransition,
 	type RendererRegion,
@@ -1693,6 +1696,38 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		return Array.from({ length: count }, (_, index) => `r${index}:${label}`);
 	}
 
+	it('commits a transition beside a panel that already shows its fallback', async () => {
+		const first = Promise.resolve('first');
+		const second = deferred<string>();
+		let reload!: () => void;
+		let navigate!: () => void;
+		const Scene = defineUniversalComponent('object', () => {
+			const [resource, setResource] = useState(first, 'resource');
+			const [page, setPage] = useState('home', 'page');
+			reload = () => setResource(second.promise);
+			navigate = () => startTransition(() => setPage('next'));
+			return [
+				universalTry(
+					() => universalValue(rowPlan, ['panel', use(resource)]),
+					() => universalValue(rowPlan, ['fallback', page]),
+				),
+				universalValue(rowPlan, ['page', page]),
+			];
+		});
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalPendingBoundaryFixture, { root, component: Scene });
+		await vi.waitFor(() => expect(rows(container)).toEqual(['panel:first', 'page:home']));
+		reload();
+		await vi.waitFor(() => expect(rows(container)).toContain('fallback:home'));
+
+		navigate();
+		await vi.waitFor(() => expect(rows(container)).toContain('page:next'));
+		expect(rows(container)).toContain('fallback:next');
+		second.resolve('second');
+		await vi.waitFor(() => expect(rows(container)).toEqual(['panel:second', 'page:next']));
+		mounted.unmount();
+	});
+
 	it('time-slices a transition with the DOM and publishes it after its last slice', async () => {
 		let probing = false;
 		let probe: { rows: string[]; rendered: number } | null = null;
@@ -1837,6 +1872,70 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		}
 	});
 
+	it.each([
+		['a sibling waits', 'gets its data'],
+		['a sibling waits', 'reads a store that changes'],
+		['its Activity is hidden', 'gets its data'],
+	])('renders nothing while %s and a panel %s', async (reason, change) => {
+		const { createStore } = await import('octane/signals/client');
+		const store = createStore<Promise<string>>(new Promise(() => {}));
+		const panelData = deferred<string>();
+		const siblingData = deferred<void>();
+		let rendered = 0;
+		let openPanel!: () => void;
+		let setSuspend!: (value: boolean) => void;
+		const Panel = defineUniversalComponent('object', () =>
+			universalValue(rowPlan, [
+				'panel',
+				use(change === 'gets its data' ? panelData.promise : use(store)),
+			]),
+		);
+		const Scene = defineUniversalComponent('object', () => {
+			// Without this limit, a scene that keeps rendering in microtasks hangs the test.
+			if (++rendered > 100) throw new Error('The scene renders without end.');
+			const [open, setOpen] = useState(false, 'open');
+			openPanel = () => setOpen(true);
+			return universalTry(
+				() => (open ? universalComponent('object', Panel, {}) : null),
+				() => universalValue(rowPlan, ['panel', 'loading']),
+			);
+		});
+		const { container, root } = objectRoot();
+		const scene = { root, component: Scene };
+		// Showing this Activity doesn't render the boundary inside it.
+		const MemoBoundary = memo(UniversalPendingBoundaryFixture);
+		const ActivityPage = ({ mode }: { mode: 'visible' | 'hidden' }) =>
+			createElement(Activity, { mode }, createElement(MemoBoundary, scene));
+		const hasSibling = reason === 'a sibling waits';
+		const mounted = hasSibling
+			? mount(UniversalSuspendingSiblingFixture, {
+					...scene,
+					wait: siblingData.promise,
+					captureUpdate: (update: typeof setSuspend) => (setSuspend = update),
+				})
+			: mount(ActivityPage, { mode: 'visible' });
+		openPanel();
+		await settle();
+		if (hasSibling) setSuspend(true);
+		else mounted.update(ActivityPage, { mode: 'hidden' });
+		await settle();
+
+		rendered = 0;
+		if (change === 'gets its data') panelData.resolve('ready');
+		else store.set(Promise.resolve('ready'));
+		await new Promise((done) => setTimeout(done, 30));
+		expect(rendered).toBe(0);
+		expect(rows(container)).toEqual(['panel:loading']);
+
+		if (hasSibling) siblingData.resolve();
+		else mounted.update(ActivityPage, { mode: 'visible' });
+		await vi.waitFor(() => expect(rows(container)).toEqual(['panel:ready']));
+		await settle();
+		// The store's new promise is first read now, so the panel waits once more.
+		expect(rendered).toBe(change === 'gets its data' ? 1 : 2);
+		mounted.unmount();
+	});
+
 	it('routes a throw from a later slice to the DOM boundary around the root', async () => {
 		const scene = rowsScene((index) => {
 			if (index === 10) throw new Error('row 10 failed');
@@ -1916,6 +2015,124 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		},
 	);
 
+	it.each([
+		['gets its data', 'an urgent update'],
+		['gets its data', 'a DOM transition that replaces a waiting transition'],
+		['reads a store that changes', 'an urgent update'],
+		[
+			'gets its data together with the old page',
+			'a DOM transition that replaces a waiting transition',
+		],
+	])('renders nothing when a panel %s while %s makes the scene wait', async (change, cause) => {
+		const { createStore } = await import('octane/signals/client');
+		const store = createStore<Promise<string>>(new Promise(() => {}));
+		let rendered = 0;
+		let openPanel!: () => void;
+		let setPage!: (page: Promise<string>) => void;
+		const panelData = deferred<string>();
+		const oldPageData = deferred<string>();
+		const pageData = deferred<string>();
+		const Panel = defineUniversalComponent('object', () =>
+			universalValue(rowPlan, [
+				'panel',
+				use(change === 'reads a store that changes' ? use(store) : panelData.promise),
+			]),
+		);
+		const Scene = defineUniversalComponent('object', () => {
+			// Without this limit, a scene that keeps rendering in microtasks hangs the test.
+			if (++rendered > 100) throw new Error('The scene renders without end.');
+			const [open, setOpen] = useState(false, 'open');
+			const [page, updatePage] = useState<Promise<string> | null>(null, 'page');
+			openPanel = () => setOpen(true);
+			setPage = updatePage;
+			return [
+				universalValue(rowPlan, ['page', page === null ? 'old' : use(page)]),
+				universalTry(
+					() => (open ? universalComponent('object', Panel, {}) : null),
+					() => universalValue(rowPlan, ['panel', 'loading']),
+				),
+			];
+		});
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalPendingBoundaryFixture, { root, component: Scene });
+		openPanel();
+		await settle();
+		expect(rows(container)).toEqual(['page:old', 'panel:loading']);
+
+		if (cause === 'an urgent update') {
+			setPage(pageData.promise);
+		} else {
+			startTransition(() => setPage(oldPageData.promise));
+			await settle();
+			startDomTransition(() => setPage(pageData.promise));
+		}
+		if (change === 'gets its data together with the old page') {
+			panelData.resolve('ready');
+			oldPageData.resolve('old');
+		}
+		await waitFor(() => mounted.container.querySelector('.projected-pending') !== null);
+
+		rendered = 0;
+		if (change === 'gets its data') panelData.resolve('ready');
+		else if (change === 'reads a store that changes') store.set(Promise.resolve('ready'));
+		await new Promise((done) => setTimeout(done, 30));
+		expect(rendered).toBe(0);
+
+		pageData.resolve('new');
+		// The DOM keeps a fallback up for a moment before it reveals the content.
+		await vi.waitFor(() =>
+			expect(mounted.container.querySelector('.projected-pending')).toBeNull(),
+		);
+		expect(rows(container)).toEqual(['page:new', 'panel:ready']);
+		mounted.unmount();
+	});
+
+	it.each(['the scene updates', 'another DOM transition replaces it'])(
+		"shows a panel's data while a DOM transition makes the scene wait and %s",
+		async (event) => {
+			let update!: () => void;
+			let setPage!: (page: Promise<string>) => void;
+			const panelData = deferred<string>();
+			const Panel = defineUniversalComponent('object', () =>
+				universalValue(rowPlan, ['panel', use(panelData.promise)]),
+			);
+			const Scene = defineUniversalComponent(
+				'object',
+				(props: { version: 0 | Promise<string> }) => {
+					const [updates, setUpdates] = useState(0, 'updates');
+					update = () => setUpdates(updates + 1);
+					return [
+						universalValue(rowPlan, ['page', props.version === 0 ? 'old' : use(props.version)]),
+						universalTry(
+							() => (updates > 0 ? universalComponent('object', Panel, {}) : null),
+							() => universalValue(rowPlan, ['panel', 'loading']),
+						),
+					];
+				},
+			);
+			const { container, root } = objectRoot();
+			const mounted = mount(UniversalSchedulerBridgeApp, {
+				root,
+				component: Scene,
+				captureUpdate: (setVersion: typeof setPage) => (setPage = setVersion),
+			});
+			update();
+			await settle();
+			startDomTransition(() => setPage(new Promise(() => {})));
+			await settle();
+			if (event === 'the scene updates') update();
+			else startDomTransition(() => setPage(new Promise(() => {})));
+			await settle();
+			expect(rows(container)).toEqual(['page:old', 'panel:loading']);
+
+			// The old page stays on screen, so the panel doesn't wait for the new one.
+			panelData.resolve('ready');
+			await settle();
+			expect(rows(container)).toEqual(['page:old', 'panel:ready']);
+			mounted.unmount();
+		},
+	);
+
 	it('waits with a DOM transition a sibling suspends instead of rendering the scene again', async () => {
 		let rendered = 0;
 		let resolve!: () => void;
@@ -1946,6 +2163,67 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		await waitFor(() => rows(container).length === 12);
 		expect(rows(container)).toEqual(expected(12, 'a'));
 		expect(mounted.find('.after').textContent).toBe('after');
+		mounted.unmount();
+	});
+
+	it('requests the data of a waiting panel once when the DOM discards the retry of a transition', async () => {
+		const data = deferred<string>();
+		const page = deferred<string>();
+		const wait = deferred<string>();
+		let requests = 0;
+		let open!: () => void;
+		let navigate!: () => void;
+		let setSuspend!: (value: boolean) => void;
+		const Content = defineUniversalComponent('object', () => {
+			const request = useMemo(
+				() => {
+					requests++;
+					return data.promise.then((value) => value);
+				},
+				[],
+				'request',
+			);
+			return universalValue(rowPlan, ['panel', use(request)]);
+		});
+		const Panel = defineUniversalComponent('object', () => {
+			const [isOpen, setOpen] = useState(false, 'open');
+			open = () => setOpen(true);
+			if (!isOpen) return null;
+			return universalTry(
+				() => universalComponent('object', Content, {}),
+				() => universalValue(rowPlan, ['panel', 'loading']),
+			);
+		});
+		const Page = defineUniversalComponent('object', () => {
+			const [next, setNext] = useState(false, 'next');
+			navigate = () => startTransition(() => setNext(true));
+			return universalValue(rowPlan, ['page', next ? use(page.promise) : 'home']);
+		});
+		const Scene = defineUniversalComponent('object', () =>
+			[Panel, Page].map((child) => universalComponent('object', child, {})),
+		);
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalSuspendingSiblingFixture, {
+			root,
+			component: Scene,
+			wait: wait.promise,
+			captureUpdate: (update: typeof setSuspend) => (setSuspend = update),
+		});
+		open();
+		await settle();
+		navigate();
+		await settle();
+		expect(rows(container)).toEqual(['panel:loading', 'page:home']);
+
+		// The DOM render that retries the transition suspends on the sibling.
+		page.resolve('next');
+		await Promise.resolve();
+		setSuspend(true);
+		await settle();
+		wait.resolve('ready');
+		data.resolve('ready');
+		await vi.waitFor(() => expect(rows(container)).toEqual(['panel:ready', 'page:next']));
+		expect(requests).toBe(1);
 		mounted.unmount();
 	});
 

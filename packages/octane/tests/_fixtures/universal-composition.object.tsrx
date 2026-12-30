@@ -130,3 +130,55 @@ export function AtomicScene(props) @{
 		<AtomicChild {...props} />
 	</atomic-root>
 }
+
+function Broken(props) @{
+	throw new Error(props.message);
+	<result value="never" />
+}
+
+function Waiting(props) @{
+	const value = use(props.resource);
+	<result value={value} />
+}
+
+// Each scene's two boundaries have different arms and share one position,
+// because each is the component's whole output.
+export function CatchThenPendingScene(props) {
+	if (!props.next) {
+		return (
+			@try {
+				<Broken message="broken" />
+			} @catch (error) {
+				<caught-result value={error.message} />
+			}
+		);
+	}
+	return (
+		@try {
+			<result value="ready" />
+		} @pending {
+			<pending-result value="pending" />
+		}
+	);
+}
+
+export function CatchThenWaitingScene(props) {
+	const [next, setNext] = useState(false);
+	props.expose(setNext);
+	if (!next) {
+		return (
+			@try {
+				<result value="ready" />
+			} @catch (error) {
+				<caught-result value={error.message} />
+			}
+		);
+	}
+	return (
+		@try {
+			<Waiting resource={props.resource} />
+		} @pending {
+			<pending-result value="pending" />
+		}
+	);
+}

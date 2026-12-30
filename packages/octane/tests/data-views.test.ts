@@ -8,6 +8,7 @@ import {
 	memoryStorage,
 	pages,
 	read,
+	receive,
 	view,
 	write,
 	type DataStore,
@@ -790,6 +791,43 @@ describe('octane/data views', () => {
 		expect(server.log.filter((line) => line.startsWith('books.'))).toEqual(['books.library 0+24']);
 	});
 
+	it.each(['nothing', 'a refresh', 'an invalidation', 'a cancelled load'])(
+		'asks once for the rows a window lacks when %s comes first, and again for a later reader',
+		async (first) => {
+			const server = libraryServer(40);
+			let offline = false;
+			const transport = vi.fn<Transport>((request, signal) =>
+				offline ? Promise.reject(new Error('offline')) : server.transport(request, signal),
+			);
+			const store = createDataStore({ transport });
+			const all = store.read({ ...library, cancel: true } as typeof library, undefined);
+			const stop = all.subscribe(() => {});
+			all.subscribe(() => {}, { fetch: false });
+			await vi.waitFor(() => expect(all.getSnapshot().status).toBe('ready'));
+			transport.mockClear();
+
+			offline = true;
+			const gone = Array.from({ length: 22 }, (_, index) => `b${index}`);
+			for (const id of gone) server.books.delete(id);
+			receive(
+				store,
+				gone.map((id) => ({ remove: Book, id })),
+			);
+			expect(titles(all)).toEqual(['Book 22', 'Book 23']);
+			if (first === 'a refresh') all.refresh().catch(() => {});
+			else if (first !== 'nothing') store.invalidate(['book']);
+			if (first === 'a cancelled load') stop();
+			await quiet();
+			expect(transport).toHaveBeenCalledTimes(first === 'a cancelled load' ? 0 : 1);
+
+			offline = false;
+			stop();
+			await ready(all);
+			await vi.waitFor(() => expect(titles(all)).toEqual(['Book 22', 'Book 23', 'Book 24']));
+			expect(all.getSnapshot().error).toBeUndefined();
+		},
+	);
+
 	it('leaves a record out of a view whose newer load no longer includes it', async () => {
 		const server = libraryServer();
 		const store = createDataStore({ transport: server.transport });
@@ -959,6 +997,24 @@ describe('octane/data views', () => {
 			await vi.waitFor(() => expect(window.getSnapshot().status).toBe(status));
 		}
 	});
+
+	it.each(['asc', 'desc'] as const)(
+		'orders null and undefined by the entity key with %s sorting',
+		async (direction) => {
+			const of = entity(
+				'item',
+				schema<{ id: number; score: number | null | undefined }>(
+					(value) => typeof value?.id === 'number',
+				),
+			);
+			const sorted = view({ name: 'items.sorted', of, order: [['score', direction]] });
+			const a = { id: 1, score: null };
+			const b = { id: 2, score: undefined };
+			expect([sorted.view.compare(a, b), sorted.view.compare(b, a)]).toEqual([-1, 1]);
+			expect(await sorted.output['~standard'].validate([a, b])).toEqual({ value: [a, b] });
+			expect(await sorted.output['~standard'].validate([b, a])).toHaveProperty('issues');
+		},
+	);
 
 	it('hydrates the confirmed window after a record changes on the server render', async () => {
 		const server = libraryServer();

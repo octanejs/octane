@@ -43,6 +43,9 @@ type BoundaryAttempt = UniversalPreparedAttempt | UniversalPausedRender;
 interface BoundaryOwner {
 	readContext<T>(context: UniversalContext<T>): T;
 	invalidate(transition: boolean): void;
+	/** Whether a pending arm's retry waits until the DOM shows this boundary. */
+	holdRetry(): boolean;
+	setHidden(hidden: boolean): void;
 	shouldYield(): boolean;
 	/** Prepares the root; `invalidated`: the root has scheduled work to render. */
 	prepareRoot(prepare: (invalidated: boolean) => BoundaryAttempt): BoundaryAttempt;
@@ -98,6 +101,7 @@ const BOUNDARY_INVALIDATE_SLOT = Symbol('octane.universal.boundary.invalidate');
 const BOUNDARY_COMMIT_SLOT = Symbol('octane.universal.boundary.commit');
 const BOUNDARY_ATTEMPT_LIFETIME_SLOT = Symbol('octane.universal.boundary.attempt-lifetime');
 const BOUNDARY_LIFETIME_SLOT = Symbol('octane.universal.boundary.lifetime');
+const BOUNDARY_VISIBLE_SLOT = Symbol('octane.universal.boundary.visible');
 
 function assertRendererId(value: unknown): asserts value is string {
 	if (typeof value !== 'string' || value.trim() === '') {
@@ -163,6 +167,8 @@ export function createUniversalHostBoundary(renderer: string): ((
 			let preparing = false;
 			let deferred: boolean | null = null;
 			let discarding = false;
+			let hidden = false;
+			let heldRetry = false;
 			const rerender = () => invalidate((value) => value + 1);
 			const owner: BoundaryOwner = {
 				readContext<T>(context: UniversalContext<T>) {
@@ -177,6 +183,16 @@ export function createUniversalHostBoundary(renderer: string): ((
 						if (!discarding) startDomTransition(rerender);
 					} else rerender();
 				},
+				// The DOM drops what a hidden boundary renders, which gives the root this
+				// retry back. Raising it again at once would loop.
+				holdRetry() {
+					return (heldRetry = hidden);
+				},
+				// The DOM can show the boundary without rendering it.
+				setHidden(value) {
+					hidden = value;
+					if (!hidden && heldRetry) owner.invalidate(false);
+				},
 				// The root's transition render shares the budget of the DOM transition
 				// slice rendering this boundary.
 				shouldYield() {
@@ -185,6 +201,7 @@ export function createUniversalHostBoundary(renderer: string): ((
 				prepareRoot(prepare) {
 					const invalidated = rootInvalidated;
 					rootInvalidated = false;
+					heldRetry = false;
 					preparing = true;
 					try {
 						return prepare(invalidated);
@@ -331,6 +348,16 @@ export function createUniversalHostBoundary(renderer: string): ((
 			},
 			[attempt],
 			BOUNDARY_COMMIT_SLOT,
+		);
+		// The DOM disconnects layout effects while it hides their content.
+		const { owner } = state;
+		useDomLayoutEffect(
+			() => {
+				owner.setHidden(false);
+				return () => owner.setHidden(true);
+			},
+			[owner],
+			BOUNDARY_VISIBLE_SLOT,
 		);
 		// Host-root ownership must survive DOM Suspense/Activity deactivation.
 		// Mark each attempt separately: a prepared attempt that reaches insertion
