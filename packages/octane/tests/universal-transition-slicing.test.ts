@@ -383,7 +383,17 @@ function sliceComparison<T>(
 	return { unsliced, sliced };
 }
 
-function externalStoreMountScene(hidden = false) {
+const storeReads = ['useSyncExternalStore', 'use(store)'] as const;
+
+/**
+ * An app whose transition mounts readers of one store, or shows them if they are
+ * `hidden`. The readers throw on the value `rejects`, the first one in a boundary.
+ */
+function externalStoreMountScene(
+	read: (typeof storeReads)[number],
+	{ hidden = false, rejects }: { hidden?: boolean; rejects?: number } = {},
+) {
+	const store = createStore(1);
 	let snapshot = 1;
 	const subscribers = new Set<() => void>();
 	const subscribe = (listener: () => void) => {
@@ -392,19 +402,30 @@ function externalStoreMountScene(hidden = false) {
 	};
 	const getSnapshot = () => snapshot;
 	const Reader = defineUniversalComponent('object', (props: { id: string }) => {
-		const value = useSyncExternalStore(subscribe, getSnapshot);
+		const value = read === 'use(store)' ? use(store) : useSyncExternalStore(subscribe, getSnapshot);
 		renders.push(props.id);
+		if (value === rejects) throw new Error('rejected');
 		return node(props.id, value);
 	});
 	let show!: () => void;
 	const App = defineUniversalComponent('object', () => {
 		const [shown, setShown] = useState(false, 'shown');
 		show = () => startTransition(() => setShown(true));
+		const reader = (id: string) => universalComponent('object', Reader, { id });
 		const readers = () =>
-			(hidden ? ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] : ['a', 'b']).map((id) =>
-				universalComponent('object', Reader, { id }),
-			);
+			(hidden ? ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] : ['a', 'b']).map(reader);
 		if (hidden) return universalActivity(shown ? 'visible' : 'hidden', readers);
+		if (shown && rejects !== undefined) {
+			return [
+				universalTry(
+					() => reader('a'),
+					null,
+					() => universalComponent('object', Value, { id: 'caught', value: rejects }),
+				),
+				universalComponent('object', Value, { id: 'next', value: 0 }),
+				reader('b'),
+			];
+		}
 		return shown ? readers() : node('placeholder', 0);
 	});
 	return {
@@ -412,6 +433,7 @@ function externalStoreMountScene(hidden = false) {
 		subscribers,
 		show: () => show(),
 		setSnapshot(value: number) {
+			store.set(value);
 			snapshot = value;
 			for (const listener of subscribers) listener();
 		},
@@ -419,38 +441,40 @@ function externalStoreMountScene(hidden = false) {
 }
 
 describe('time-sliced universal transitions', () => {
-	it.each([false, true])(
-		'mounts external store readers consistently (store changes: %s)',
-		(change) => {
-			const harness = slicedRoot(1);
-			const scene = externalStoreMountScene();
-			harness.root.render(scene.App, undefined);
-			scene.show();
-			harness.flushMicrotasks();
-			for (let i = 0; renders.length === 0 && i < 10; i++) harness.flushTask();
-			expect(renders).toEqual(['a']);
-			expect(scene.subscribers.size).toBe(0);
-			expect(values(harness.container)).toEqual({ placeholder: 0 });
-			const expected = change ? 2 : 1;
-			if (change) scene.setSnapshot(expected);
-			// Observe each host-task commit before a queued consistency update can
-			// repair it. The first visible batch must already be consistent.
-			let batches = 0;
-			while (harness.tasks.length !== 0) {
-				if (++batches > 20) throw new Error('Host tasks did not stabilize.');
-				harness.tasks.shift()!();
-				const visible = values(harness.container);
-				if ('a' in visible) expect(visible).toEqual({ a: expected, b: expected });
-				harness.flushMicrotasks();
-			}
-			expect(values(harness.container)).toEqual({ a: expected, b: expected });
-			if (!change) expect(renders).toEqual(['a', 'b']);
-		},
-	);
-
-	it('reveals hidden external store readers with a consistent snapshot', () => {
+	it.each([
+		['useSyncExternalStore', false],
+		['useSyncExternalStore', true],
+		['use(store)', false],
+		['use(store)', true],
+	] as const)('mounts %s readers consistently (store changes: %s)', (read, change) => {
 		const harness = slicedRoot(1);
-		const scene = externalStoreMountScene(true);
+		const scene = externalStoreMountScene(read);
+		harness.root.render(scene.App, undefined);
+		scene.show();
+		harness.flushMicrotasks();
+		for (let i = 0; renders.length === 0 && i < 10; i++) harness.flushTask();
+		expect(renders).toEqual(['a']);
+		expect(scene.subscribers.size).toBe(0);
+		expect(values(harness.container)).toEqual({ placeholder: 0 });
+		const expected = change ? 2 : 1;
+		if (change) scene.setSnapshot(expected);
+		// Observe each host-task commit before a queued consistency update can
+		// repair it. The first visible batch must already be consistent.
+		let batches = 0;
+		while (harness.tasks.length !== 0) {
+			if (++batches > 20) throw new Error('Host tasks did not stabilize.');
+			harness.tasks.shift()!();
+			const visible = values(harness.container);
+			if ('a' in visible) expect(visible).toEqual({ a: expected, b: expected });
+			harness.flushMicrotasks();
+		}
+		expect(values(harness.container)).toEqual({ a: expected, b: expected });
+		if (!change) expect(renders).toEqual(['a', 'b']);
+	});
+
+	it.each(storeReads)('reveals hidden %s readers with a consistent snapshot', (read) => {
+		const harness = slicedRoot(1);
+		const scene = externalStoreMountScene(read, { hidden: true });
 		harness.root.render(scene.App, undefined);
 		expect(scene.subscribers.size).toBe(0);
 		expect(values(harness.container)).toEqual({});
@@ -471,8 +495,63 @@ describe('time-sliced universal transitions', () => {
 			harness.flushMicrotasks();
 		}
 		expect(values(harness.container)).toEqual({ a: 2, b: 2, c: 2, d: 2, e: 2, f: 2, g: 2, h: 2 });
-		expect(scene.subscribers.size).toBe(8);
+		if (read === 'useSyncExternalStore') expect(scene.subscribers.size).toBe(8);
 	});
+
+	it.each(storeReads)('shows a %s reader that threw on a value the store no longer has', (read) => {
+		const harness = slicedRoot(1);
+		const scene = externalStoreMountScene(read, { rejects: 1 });
+		harness.root.render(scene.App, undefined);
+		scene.show();
+		harness.flushMicrotasks();
+		for (let i = 0; !renders.includes('caught') && i < 10; i++) harness.flushTask();
+		expect(renders).not.toContain('b');
+		scene.setSnapshot(2);
+		harness.flushTasks();
+		expect(values(harness.container)).toEqual({ a: 2, next: 0, b: 2 });
+	});
+
+	it.each([false, true])(
+		'shows a store that changed after hidden content read it (content failed: %s)',
+		(failed) => {
+			const harness = slicedRoot(1);
+			const store = createStore(1);
+			let setStep!: (step: number) => void;
+			const Panel = defineUniversalComponent('object', () => {
+				const value = use(store);
+				if (failed && value === 1) throw new Error('rejected');
+				return node('panel', value);
+			});
+			const App = defineUniversalComponent('object', () => {
+				const [step, set] = useState(0, 'step');
+				setStep = set;
+				if (step === 0) return null;
+				return [
+					universalActivity(step === 1 ? 'hidden' : 'visible', () =>
+						universalTry(
+							() => universalComponent('object', Panel, {}),
+							null,
+							() => node('panel', 'caught'),
+						),
+					),
+					...['a', 'b', 'c'].map((id) => universalComponent('object', Value, { id, value: 0 }, id)),
+				];
+			});
+			harness.root.render(App, undefined);
+			startTransition(() => setStep(1));
+			harness.flushMicrotasks();
+			for (let i = 0; renders.length === 0 && i < 10; i++) harness.flushTask();
+			expect(renders).not.toContain('c');
+			store.set(2);
+			harness.flushTasks();
+			expect(values(harness.container)).toEqual({ a: 0, b: 0, c: 0 });
+			// Hidden content renders again before it shows, so its reads restart nothing.
+			// An error it caught would stay.
+			if (!failed) expect(renders).toEqual(['a', 'b', 'c']);
+			flushUniversalSync(() => setStep(2));
+			expect(values(harness.container)).toEqual({ panel: 2, a: 0, b: 0, c: 0 });
+		},
+	);
 
 	it('routes a getter that starts throwing between slices through the render boundary', () => {
 		const caught: unknown[] = [];
@@ -950,6 +1029,7 @@ describe('time-sliced universal transitions', () => {
 		async function readerScene(kind: (typeof kinds)[number], slices: number) {
 			const harness = host === 'direct' ? slicedRoot(1) : transportedRoot(1);
 			const store = createStore(1);
+			const commits: Readonly<Record<string, unknown>>[] = [];
 			let setShown!: (component: UniversalComponent<object> | null) => void;
 			const App = defineUniversalComponent('object', () => {
 				const [Shown, set] = useState<UniversalComponent<object> | null>(null, 'shown');
@@ -958,9 +1038,10 @@ describe('time-sliced universal transitions', () => {
 			});
 			function show() {
 				const Reader = readers[kind] as unknown as UniversalComponent<ReaderProps>;
-				const Readers = defineUniversalComponent('object', () =>
-					['a', 'b'].map((id) => universalComponent('object', Reader, { id, store }, id)),
-				);
+				const Readers = defineUniversalComponent('object', () => {
+					useLayoutEffect(() => void commits.push(values(harness.container)), [], 'commit');
+					return ['a', 'b'].map((id) => universalComponent('object', Reader, { id, store }, id));
+				});
 				startTransition(() => setShown(Readers));
 				return new WeakRef(Readers);
 			}
@@ -971,6 +1052,8 @@ describe('time-sliced universal transitions', () => {
 			return {
 				harness,
 				store,
+				/** What the readers' first commit shows. */
+				commits,
 				/** The component the transition shows, for as long as anything holds it. */
 				shown,
 				/** What the readers show, or null while the transition has not committed. */
@@ -992,10 +1075,12 @@ describe('time-sliced universal transitions', () => {
 			// Write after each slice in turn: before, between and after the two reads,
 			// and at last after the commit.
 			for (let slices = 0, committed = false; !committed; slices++) {
-				const { read, write, end } = await readerScene(kind, slices);
+				const { read, commits, write, end } = await readerScene(kind, slices);
 				committed = read() !== null;
 				if (committed) expect(read()).toMatchObject({ a: 1, b: 1 });
 				await write(2);
+				const first = committed ? 1 : 2;
+				expect(commits).toMatchObject([{ a: first, b: first }]);
 				expect(read()).toMatchObject({ a: 2, b: 2 });
 				await write(3);
 				expect(read()).toMatchObject({ a: 3, b: 3 });
@@ -1098,12 +1183,12 @@ describe('time-sliced universal transitions', () => {
 	});
 
 	describe('on an asynchronous transport', () => {
-		it('never transports a torn mount when an external store changes between slices', async () => {
+		it.each(storeReads)('never transports a torn mount of %s readers', async (read) => {
 			const commits: Readonly<Record<string, unknown>>[] = [];
 			const harness = transportedRoot(1, {
 				onApply: (container) => commits.push(values(container)),
 			});
-			const scene = externalStoreMountScene();
+			const scene = externalStoreMountScene(read);
 			await harness.root.renderAsync(scene.App, undefined);
 			scene.show();
 			await harness.settle();
