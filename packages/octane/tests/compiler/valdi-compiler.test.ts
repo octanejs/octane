@@ -129,6 +129,11 @@ describe('Valdi compiler option', () => {
 			/`module server` is not supported/,
 		],
 		[
+			'worker blocks',
+			'module worker { export function value() { return 1; } } export function Scene() @{ <view /> }',
+			/`module worker` is not supported/,
+		],
+		[
 			'let component bindings',
 			'export let Scene = () => @{ <view /> };',
 			/component function bindings must use const/,

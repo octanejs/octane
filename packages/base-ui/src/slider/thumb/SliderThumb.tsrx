@@ -260,7 +260,7 @@ export const SliderThumb = function SliderThumb(
 			return undefined;
 		}
 
-		const resizeObserver = React.createResizeObserver(getInsetPosition, ResizeObserverCtor);
+		const resizeObserver = new ResizeObserverCtor(getInsetPosition);
 
 		resizeObserver.observe(control);
 		resizeObserver.observe(thumb);
@@ -468,9 +468,9 @@ export const SliderThumb = function SliderThumb(
 						{childrenProp}
 						<input ref={mergedInputRef} {...inputProps} />
 						{/* Rendered with the last thumb to ensure all preceding thumbs are already in the DOM. */}
-						{inset && last && renderBeforeHydration && (
+						@if (inset && last && renderBeforeHydration) {
 							<PrehydrationScript script={prehydrationScript} />
-						)}
+						}
 					</React.Fragment>
 				),
 				id,

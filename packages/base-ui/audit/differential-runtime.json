@@ -95,9 +95,14 @@
       "fullName": "differential: @octanejs/base-ui vs real Base UI on React Collapsible: a panel without motion opens straight to idle, and closes"
     },
     {
-      "id": "runtime:fd7cf5a16eaa91ed",
+      "id": "runtime:5896a253feaf785d",
       "file": "packages/base-ui/tests/differential/parity.test.ts",
-      "fullName": "differential: @octanejs/base-ui vs real Base UI on React Collapsible: an initially open keyframe panel suppresses its first animation, closes and reopens"
+      "fullName": "differential: @octanejs/base-ui vs real Base UI on React Collapsible: an initially open keyframe panel suppresses its first animation, closes and reopens after the close settles"
+    },
+    {
+      "id": "runtime:b0d3562ee54a8c01",
+      "file": "packages/base-ui/tests/differential/parity.test.ts",
+      "fullName": "differential: @octanejs/base-ui vs real Base UI on React Collapsible: an initially open keyframe panel suppresses its first animation, closes and reopens before the close settles"
     },
     {
       "id": "runtime:c9637eb84620755e",

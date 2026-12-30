@@ -54,7 +54,8 @@ export function registerResources(server: McpServer): void {
 		}),
 		{
 			title: 'Octane agent skills',
-			description: 'Task guides: bridging React packages, migrating components, SSR setup.',
+			description:
+				'Task guides: building Octane software, bridging React packages, migrating components, Strong mode, React divergences, and SSR setup.',
 			mimeType: 'text/markdown',
 		},
 		async (uri, variables) => {

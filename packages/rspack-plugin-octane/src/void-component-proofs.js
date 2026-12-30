@@ -30,6 +30,16 @@ function strings(value) {
 	return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
 
+// `[export, paths]` pairs, as Octane publishes compilerMemoRenderedProps.
+function renderedPropsEntries(value) {
+	return (
+		Array.isArray(value) &&
+		value.every(
+			(entry) => Array.isArray(entry) && typeof entry[0] === 'string' && strings(entry[1]),
+		)
+	);
+}
+
 function importEntries(value, local) {
 	return (
 		Array.isArray(value) &&
@@ -50,6 +60,7 @@ function candidateInfo(module) {
 		!HASH.test(info.sourceHash) ||
 		!strings(info.exports) ||
 		!strings(info.memoExports) ||
+		!renderedPropsEntries(info.memoRenderedProps) ||
 		!strings(info.lite) ||
 		!strings(info.anchorless) ||
 		!strings(info.consumed) ||
@@ -298,14 +309,16 @@ function verifyFinalSources(compilation, state) {
 
 /**
  * Hint each candidate import whose target's latest build listed it as a memo
- * export, and supply a lite or anchorless proof for each proven import listed
- * as one. A rebuild over either can publish more of both (an export over a lite
- * import needs no context refresh), so callers repeat this until no importer
- * gains one. Both only accumulate from what an earlier round published, which
- * bounds the rounds by the import graph and never lets a cycle prove itself
- * lite. Hints need no final-code proof: an importer's region still reads the
- * runtime witness, so a stale hint costs only a miss. A consumed lite proof is
- * receipted like a void one. Returns the importers that gained either.
+ * export, with the props that export renders, and supply a lite or anchorless
+ * proof for each proven import listed as one. A rebuild over either can publish
+ * more of both (an export over a lite import needs no context refresh), so
+ * callers repeat this until no importer gains one. Both only accumulate from
+ * what an earlier round published, which bounds the rounds by the import graph
+ * and never lets a cycle prove itself lite. Hints need no final-code proof: an
+ * importer's region still reads the runtime witness, so a stale hint costs only
+ * a miss. The props an export renders describe the same body that witness's
+ * proof covers. A consumed lite proof is receipted like a void one. Returns the
+ * importers that gained either.
  */
 function collectHints(compilation, state, analyses) {
 	const grown = [];
@@ -317,14 +330,18 @@ function collectHints(compilation, state, analyses) {
 		const proven = new Set(
 			proof?.imports.map((entry) => voidImportKey(entry.request, entry.imported)),
 		);
-		const hints = new Set(state.memo.get(id));
+		const hints = new Map(state.memo.get(id));
 		const lite = new Set(proof?.lite);
 		const anchorless = new Set(proof?.anchorless);
 		const size = hints.size + lite.size + anchorless.size;
 		for (const { request, imported } of info.imports) {
 			const key = voidImportKey(request, imported);
 			const target = targets.get(request);
-			if (candidateInfo(target)?.memoExports.includes(imported)) hints.add(key);
+			// An export publishes its proof only once every component it renders is
+			// hinted, so the props it renders are settled by then.
+			const memo = candidateInfo(target);
+			if (memo?.memoExports.includes(imported))
+				hints.set(key, memo.memoRenderedProps.find(([name]) => name === imported)?.[1] ?? null);
 			if (!proven.has(key)) continue;
 			// Lite lists belong to the module that compiled the export, which a
 			// proven import may reach through re-exports.

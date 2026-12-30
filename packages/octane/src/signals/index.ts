@@ -1,7 +1,7 @@
 /** Stable scoped signals. This entry does not import a renderer. */
 export { createScope } from './engine.js';
 export { isSignalReadOnly, observeSignalChanges } from './graph.js';
-export { createFamily } from './family.js';
+export { createFamily, createSignalMap } from './family.js';
 export { bindSignalControl } from './control-binding.js';
 export type { SignalControlBinding } from './control-handoff.js';
 export { enableSignalDocument as __enableSignalDocument } from './document-owner.js';

@@ -16,6 +16,17 @@ import { flushEffects, mount } from './_helpers.js';
 const deferredSlot = Symbol('deferred');
 const storeSlot = Symbol('store');
 
+function hostTask(): Promise<void> {
+	return new Promise((resolve) => {
+		const channel = new MessageChannel();
+		channel.port1.onmessage = () => {
+			channel.port1.close();
+			resolve();
+		};
+		channel.port2.postMessage(null);
+	});
+}
+
 describe('optional hook arguments', () => {
 	it('distinguishes an omitted deferred preview from explicit undefined, symbol, and numeric previews', () => {
 		function Deferred(props: { mode: 'omitted' | 'undefined' | 'symbol' | 'zero'; value: string }) {
@@ -129,6 +140,9 @@ describe('optional hook arguments', () => {
 		const root = createUniversalRoot(container, createObjectDriver());
 		root.render(Preview, { value: 'final' });
 		expect(container.children[0].props.value).toBe('undefined');
+		// The deferred render runs in a host task after the preview commits.
+		for (let index = 0; index < 12; index++) await Promise.resolve();
+		await hostTask();
 		for (let index = 0; index < 12; index++) await Promise.resolve();
 		expect(container.children[0].props.value).toBe('final');
 		root.unmount();

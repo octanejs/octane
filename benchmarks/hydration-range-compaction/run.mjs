@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 
 import { summarizeSamples, timingStatForJson } from '../lib/stats.mjs';
 import { octane } from '../../packages/octane/src/compiler/vite.js';
+import { isRangeClose, isRangeOpen } from '../../packages/octane/src/hydration-protocol.ts';
 
 if (process.env.OCTANE_HYDRATION_RANGE_STACK !== '1') {
 	const { spawnSync } = await import('node:child_process');
@@ -88,41 +89,27 @@ async function setupDom() {
 	return dom;
 }
 
-function hydrationMarker(data) {
-	if (data === '[' || data === '[f0' || data === '[f1') {
-		return { kind: 'open', multiplicity: 1 };
-	}
-	if (data === ']') return { kind: 'close', multiplicity: 1 };
-	const match = /^(\[|\])([1-9]\d*)$/.exec(data);
-	if (match === null) return null;
-	const multiplicity = Number(match[2]);
-	if (!Number.isSafeInteger(multiplicity) || multiplicity < 2) return null;
-	return { kind: match[1] === '[' ? 'open' : 'close', multiplicity };
+function comments(container) {
+	const iterator = document.createNodeIterator(container, NodeFilter.SHOW_COMMENT);
+	const nodes = [];
+	for (let node = iterator.nextNode(); node !== null; node = iterator.nextNode()) nodes.push(node);
+	return nodes;
 }
 
-function hydrationMarkers(container) {
-	const iterator = document.createNodeIterator(container, NodeFilter.SHOW_COMMENT);
-	const stack = [];
-	let logicalPairs = 0;
-	let physicalPairs = 0;
-	for (let node = iterator.nextNode(); node !== null; node = iterator.nextNode()) {
-		const marker = hydrationMarker(node.data);
-		if (marker === null) continue;
-		if (marker.kind === 'open') {
-			stack.push(marker.multiplicity);
-			logicalPairs += marker.multiplicity;
-			physicalPairs++;
-			continue;
-		}
-		const openMultiplicity = stack.pop();
-		if (openMultiplicity !== marker.multiplicity) {
-			throw new Error(
-				`Unbalanced hydration close marker ${node.data}; matching open multiplicity was ${String(openMultiplicity)}.`,
-			);
+// Ranges as the runtime reads them, through the protocol's own predicates.
+function rangeCount(nodes) {
+	let depth = 0;
+	let pairs = 0;
+	for (const node of nodes) {
+		if (isRangeOpen(node.data)) {
+			depth++;
+			pairs++;
+		} else if (isRangeClose(node.data) && depth-- === 0) {
+			throw new Error('Unbalanced hydration close marker.');
 		}
 	}
-	if (stack.length !== 0) throw new Error('Hydration left unclosed marker pairs.');
-	return { logicalPairs, physicalPairs };
+	if (depth !== 0) throw new Error('Hydration left unclosed marker pairs.');
+	return pairs;
 }
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octane-hydration-range-'));
@@ -145,19 +132,28 @@ try {
 		const container = document.createElement('main');
 		document.body.appendChild(container);
 		container.innerHTML = serverHtml.get(depth);
-		const before = hydrationMarkers(container);
+		const serverComments = comments(container);
+		const before = rangeCount(serverComments);
 		const result = client.hydrateCase(container, depth);
-		const after = hydrationMarkers(container);
-		const expectedPairs = depth + 2;
-		if (
-			before.logicalPairs !== expectedPairs ||
-			before.physicalPairs !== expectedPairs ||
-			after.logicalPairs !== expectedPairs ||
-			after.physicalPairs !== before.physicalPairs
-		) {
+		const hydratedComments = comments(container);
+		const after = rangeCount(hydratedComments);
+		// A component's returned value renders inside the caller's range, so the
+		// whole wrapper chain shares the one range the root's returned value
+		// opens, at any depth. Hydration must adopt the server's comments as they
+		// are: the same nodes in the same order, none removed or added.
+		const commentsRetained =
+			hydratedComments.length === serverComments.length &&
+			hydratedComments.every((node, index) => node === serverComments[index]);
+		if (before !== 1 || after !== before || !commentsRetained) {
 			throw new Error(
-				`${depth}-wrapper hydration did not retain its server ranges: ` +
-					JSON.stringify({ before, after }),
+				`${depth}-wrapper hydration did not retain its single server range: ` +
+					JSON.stringify({
+						before,
+						after,
+						server: serverComments.map((node) => node.data),
+						hydrated: hydratedComments.map((node) => node.data),
+						commentsRetained,
+					}),
 			);
 		}
 		result.root.unmount();
@@ -188,9 +184,8 @@ try {
 			},
 			meta: {
 				correctness: 'pass',
-				logicalRanges: control.after.logicalPairs,
-				physicalPairsBefore: control.before.physicalPairs,
-				physicalPairsAfter: control.after.physicalPairs,
+				serverRanges: control.before,
+				rangesAfterHydration: control.after,
 				serverLeafAdopted: true,
 				interactionHandled: true,
 				unmountClean: true,

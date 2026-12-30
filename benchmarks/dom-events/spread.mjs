@@ -30,12 +30,27 @@ const functions = new Set([
 	'eventSlot',
 	'ssrAttrs',
 ]);
+// Entry counters, kept out of the source-work totals. The client resolves
+// through the single-pass fast resolver, which returns null on an alias
+// collision (aliases mode) so the canonical two-Map resolver runs instead.
+// Neither allocation site alone proves an update resolved its sources.
+const FAST_RESOLVER = 'tryResolveHostPropSourcesFast';
+const CANONICAL_RESOLVER = 'resolveHostPropSources';
+const resolvers = new Set([FAST_RESOLVER, CANONICAL_RESOLVER]);
 
-function instrument(source) {
+function instrument(source, client) {
 	const ast = ts.createSourceFile('runtime.js', source, ts.ScriptTarget.Latest, true);
 	const changes = [];
 	const sites = {};
+	const resolverSites = new Set();
 	function visit(node, owner) {
+		if (ts.isFunctionDeclaration(node) && resolvers.has(node.name?.text) && node.body) {
+			resolverSites.add(node.name.text);
+			changes.push([
+				node.body.getStart(ast) + 1,
+				` __spreadCount(${JSON.stringify(node.name.text)}, globalThis.__spreadResolves);`,
+			]);
+		}
 		if (ts.isFunctionDeclaration(node) && functions.has(node.name?.text)) owner = node.name.text;
 		if (owner) {
 			let kind;
@@ -59,13 +74,21 @@ function instrument(source) {
 		ts.forEachChild(node, (child) => visit(child, owner));
 	}
 	visit(ast, null);
+	// A runtime from before the fast resolver has only the canonical one; it must
+	// then resolve every update there (see the resolution check below).
+	if (client)
+		assert(
+			resolverSites.has(CANONICAL_RESOLVER),
+			`spread-hosts: the client runtime has no ${CANONICAL_RESOLVER} declaration to observe`,
+		);
 	for (const [position, value] of changes.sort((a, b) => b[0] - a[0]))
 		source = source.slice(0, position) + value + source.slice(position);
 	return {
 		source:
-			'globalThis.__spreadWork = {}; function __spreadCount(k) { const w = globalThis.__spreadWork; w[k] = (w[k] || 0) + 1; }\n' +
+			'globalThis.__spreadWork = {}; globalThis.__spreadResolves = {}; function __spreadCount(k, w = globalThis.__spreadWork) { w[k] = (w[k] || 0) + 1; }\n' +
 			source,
 		sites,
+		resolvers: [...resolverSites],
 	};
 }
 
@@ -119,12 +142,14 @@ function clientExercise(rt, timed) {
 			const samplesMs = [];
 			if (timed) for (let i = 0; i < 1000; i++) update(i);
 			globalThis.__spreadWork = {};
+			globalThis.__spreadResolves = {};
 			for (let sample = 0; sample < (timed ? 7 : 1); sample++) {
 				const start = performance.now();
 				for (let i = 0; i < iterations; i++) update(i);
 				samplesMs.push(performance.now() - start);
 			}
 			const work = { ...globalThis.__spreadWork };
+			const resolves = { ...globalThis.__spreadResolves };
 			check(parent.firstElementChild === live, 'Host identity changed');
 			check(el.title === 'fixed' && el.getAttribute('data-p0') === '1', 'Spread values missing');
 			check(
@@ -148,7 +173,7 @@ function clientExercise(rt, timed) {
 			parent.remove();
 			results[`${mode}_${size}`] = timed
 				? { iterations, samplesMs, medianMs: [...samplesMs].sort((a, b) => a - b)[3] }
-				: { iterations, work };
+				: { iterations, work, resolves };
 		}
 	}
 	return results;
@@ -207,7 +232,9 @@ try {
 			define: { 'process.env.NODE_ENV': '"production"' },
 		});
 		const original = result.outputFiles[0].text;
-		const observed = timing ? { source: original, sites: {} } : instrument(original);
+		const observed = timing
+			? { source: original, sites: {} }
+			: instrument(original, name === 'runtime');
 		bundles[name] = { ...observed, sha256: sha256(original), bytes: Buffer.byteLength(original) };
 	}
 	const serverFile = path.join(temporary, 'server.mjs');
@@ -236,6 +263,7 @@ try {
 	const client = await page.evaluate(`(${clientExercise.toString()})(__rt, ${timing})`);
 	assert.deepEqual(errors, []);
 	const targets = [];
+	const hasFastResolver = bundles.runtime.resolvers?.includes(FAST_RESOLVER) ?? false;
 	if (!timing) {
 		for (const [surface, cases] of Object.entries({ client, ssr })) {
 			for (const [name, entry] of Object.entries(cases)) {
@@ -244,8 +272,9 @@ try {
 				const mode = name.slice(0, split);
 				const actual = Object.values(entry.work).reduce((sum, n) => sum + n, 0);
 				// Explicit source-work ceilings, not theoretical engine allocation floors.
-				// Client keeps raw records, two Maps, snapshots and own-key scans;
-				// aliases need a sort array, changed event props still parse metadata.
+				// They were set for the canonical resolver path, which keeps raw records,
+				// two Maps, snapshots and own-key scans; aliases need a sort array, changed
+				// event props still parse metadata. The fast path stays well under them.
 				const perUpdate =
 					surface === 'client'
 						? size + { canonical: 9, aliases: 13, 'stable-events': 11, 'changed-events': 12 }[mode]
@@ -255,8 +284,23 @@ try {
 					source_expressions: deterministicStatForJson(deterministicCount(n)),
 				});
 				targets.push({ name: `${surface}-${name}`, ops: stat(actual) });
-				const maps = entry.work[surface === 'client' ? 'setHostPropSources:map' : 'ssrAttrs:map'];
-				assert(maps >= entry.iterations, 'Every measured update resolved its prop sources');
+				if (surface === 'client') {
+					// Pin each mode to its resolver: alias collisions fall back to the
+					// canonical resolver, every other mode resolves on the fast path.
+					const fast = entry.resolves[FAST_RESOLVER] ?? 0;
+					const canonical = entry.resolves[CANONICAL_RESOLVER] ?? 0;
+					const fastPath = hasFastResolver && mode !== 'aliases';
+					assert(
+						fastPath ? fast >= entry.iterations && canonical === 0 : canonical >= entry.iterations,
+						`Every measured update resolved its prop sources (client/${name}: ` +
+							`${FAST_RESOLVER} ${fast}, ${CANONICAL_RESOLVER} ${canonical}, ` +
+							`${entry.iterations} updates, expected the ${fastPath ? 'fast' : 'canonical'} path)`,
+					);
+				} else
+					assert(
+						entry.work['ssrAttrs:map'] >= entry.iterations,
+						'Every measured update resolved its prop sources',
+					);
 				if (!args.includes('--measure'))
 					assert(
 						actual <= budget,

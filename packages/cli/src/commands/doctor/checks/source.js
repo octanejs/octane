@@ -38,6 +38,8 @@ function relative(project, files) {
 export const sourceChecks = [
 	{
 		id: 'source.jsx-pragma',
+		docs: 'check-source-jsx-pragma',
+		scoreCategory: 'Bugs',
 		title: 'JSX pragma on .tsx files',
 		category: 'source',
 		severity: 'error',
@@ -67,6 +69,8 @@ export const sourceChecks = [
 	},
 	{
 		id: 'source.forward-ref',
+		docs: 'check-source-forward-ref',
+		scoreCategory: 'Bugs',
 		title: 'No forwardRef import',
 		category: 'source',
 		severity: 'error',
@@ -88,6 +92,8 @@ export const sourceChecks = [
 	},
 	{
 		id: 'source.react-node-type',
+		docs: 'check-source-react-node-type',
+		scoreCategory: 'Maintainability',
 		title: 'Renderable type',
 		category: 'source',
 		severity: 'info',

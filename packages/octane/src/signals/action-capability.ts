@@ -24,10 +24,17 @@ import { pendingHostRegistered, registerPendingSignals } from './transition-stat
  * Either placement is complete: every document that loads the renderer keeps
  * a transition's writes pending as soon as the graph writes.
  */
+let derivedActionsRequested = false;
+
 export function installSignalActions(): void {
-	registerPendingSignals(() => (pendingHostRegistered ? createPendingSignals() : null!));
+	registerPendingSignals(() =>
+		pendingHostRegistered
+			? (derivedActionsRequested && installPendingDerived(), createPendingSignals())
+			: null!,
+	);
 }
 
 export function installDerivedSignalActions(): void {
-	installPendingDerived();
+	derivedActionsRequested = true;
+	if (pendingHostRegistered) installPendingDerived();
 }

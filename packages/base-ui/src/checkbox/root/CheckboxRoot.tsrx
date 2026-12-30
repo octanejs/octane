@@ -392,9 +392,9 @@ export const CheckboxRoot = function CheckboxRoot(
 	return (
 		<CheckboxRootContext value={state}>
 			{element}
-			{!checked && !groupContext && name && !parent && uncheckedValue !== undefined && (
+			@if (!checked && !groupContext && name && !parent && uncheckedValue !== undefined) {
 				<input type="hidden" form={form} name={name} value={uncheckedValue} disabled={disabled} />
-			)}
+			}
 			<input {...inputProps} />
 		</CheckboxRootContext>
 	);

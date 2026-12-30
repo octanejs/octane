@@ -6,6 +6,7 @@ import { builders as b } from '@tsrx/core';
 import { REF_HOOKS } from './hook-names.js';
 import { hookMethodName } from './hook-methods.js';
 import { hasInlineMemoDirectEval } from './inline-hook-memo.js';
+import { isDirectSignalHandleExpression } from './native-attribute-reads.js';
 
 export const STRONG_AUTOMATIC_MEMO_UNSUPPORTED = 'OCTANE_STRONG_AUTOMATIC_MEMO_UNSUPPORTED';
 
@@ -38,6 +39,90 @@ const TS_VALUE_WRAPPERS = new Set([
 	'ParenthesizedExpression',
 ]);
 
+// How these nodes use a child value: `read` takes its members without sharing the
+// object, and `call` passes it as a method receiver. Any other use shares it.
+const CHILD_USES = {
+	AssignmentExpression: { left: 'write' },
+	CallExpression: { callee: 'call' },
+	ForInStatement: { left: 'write' },
+	ForOfStatement: { left: 'write' },
+	JSXExpressionContainer: { expression: 'read' },
+	JSXSpreadAttribute: { argument: 'read' },
+	SpreadElement: { argument: 'read' },
+	TaggedTemplateExpression: { tag: 'call' },
+	UpdateExpression: { argument: 'write' },
+	VariableDeclarator: { id: 'read' },
+};
+// These nodes use their child the way their own parent uses them.
+const USE_WRAPPERS = new Set([
+	...TS_VALUE_WRAPPERS,
+	'ChainExpression',
+	'ObjectPattern',
+	'ArrayPattern',
+	'AssignmentPattern',
+	'RestElement',
+	'Property',
+]);
+
+// Built-in methods that change their receiver.
+const MUTATING_METHODS = new Set([
+	'copyWithin',
+	'fill',
+	'pop',
+	'push',
+	'reverse',
+	'shift',
+	'sort',
+	'splice',
+	'unshift',
+	'set',
+	'delete',
+	'clear',
+	'add',
+]);
+// Built-in methods that only read their receiver, return something new, and run
+// any callback before they return.
+const READING_METHODS = new Set([
+	'concat',
+	'entries',
+	'every',
+	'filter',
+	'flat',
+	'flatMap',
+	'forEach',
+	'from',
+	'keys',
+	'map',
+	'reduce',
+	'reduceRight',
+	'slice',
+	'some',
+	'toReversed',
+	'toSorted',
+	'toSpliced',
+	'values',
+]);
+// Built-in methods that pass their callbacks' results into their own.
+const FEEDING_METHODS = new Set(['flatMap', 'from', 'map', 'reduce', 'reduceRight']);
+// Built-in methods that run their callbacks before they return.
+const CALLING_METHODS = new Set([
+	...READING_METHODS,
+	'find',
+	'findIndex',
+	'findLast',
+	'findLastIndex',
+	'sort',
+]);
+// An unused result of one of these leaves the results it is made of unused too.
+const RESULT_WRAPPERS = new Set([
+	...TS_VALUE_WRAPPERS,
+	'AwaitExpression',
+	'ChainExpression',
+	'ConditionalExpression',
+	'LogicalExpression',
+	'UnaryExpression',
+]);
+
 let nextBindingId = 0;
 
 function createScope(parent, kind) {
@@ -52,8 +137,8 @@ function declareName(scope, name, details = null) {
 			name,
 			scope,
 			imported: false,
-			// Inferred lists omit both kinds. Only an invariant value can also
-			// be removed from an explicitly authored list.
+			// A ref is invariant too, but its contents must not become
+			// render-time dependencies of a deferred callback.
 			dependencyOmission: null,
 			moduleImmutable: false,
 			reassigned: false,
@@ -247,6 +332,11 @@ function unwrapValue(node) {
 	return node;
 }
 
+function propertyName(property, computed) {
+	const key = unwrapValue(property);
+	return computed ? (key?.type === 'Literal' ? key.value : null) : key?.name;
+}
+
 function isUnshadowedUndefined(node, scope) {
 	const value = unwrapValue(node);
 	return (
@@ -370,7 +460,7 @@ function hasFullCompilerHookBoundary(call, importedName) {
 }
 
 // `writes`, when given, records where each binding is last assigned (the end
-// of `site`) and whether a function nested inside its own assigns it.
+// of `site`), individual sites for repeated writes and whether any is deferred.
 function markReassignedPattern(pattern, scope, writes = null, site = null) {
 	const value = unwrapValue(pattern);
 	if (!value) return;
@@ -409,6 +499,7 @@ function recordWrite(writes, binding, end, deferred) {
 	const previous = writes.get(binding);
 	if (previous === undefined) writes.set(binding, { end, deferred });
 	else {
+		(previous.sites ??= [previous.end]).push(end);
 		if (end > previous.end) previous.end = end;
 		if (deferred) previous.deferred = true;
 	}
@@ -428,6 +519,7 @@ function buildScopes(
 	const functionBodies = new WeakSet();
 	const invokedInPlace = new WeakSet();
 	const declarators = [];
+	const classes = [];
 	const candidates = [];
 	const calls = [];
 	const functions = [];
@@ -708,6 +800,11 @@ function buildScopes(
 			return;
 		}
 
+		if (!bindingsOnly && node.type === 'ClassDeclaration' && node.id) {
+			const binding = resolveBinding(scope, node.id.name);
+			if (binding !== null) classes.push({ binding, end: node.end });
+		}
+
 		if (node.type === 'VariableDeclaration') {
 			for (const decl of node.declarations || []) {
 				if (!bindingsOnly) nodeScopes.set(decl, scope);
@@ -871,6 +968,7 @@ function buildScopes(
 		nodeScopes,
 		functionScopes,
 		declarators,
+		classes,
 		candidates,
 		calls,
 		functions,
@@ -1411,8 +1509,9 @@ function markOmittedDependencyBindings(analysis, invariantCall = null) {
 					omission = 'effect-event';
 				} else if (init?.type === 'Identifier') {
 					omission = resolveBinding(scope, init.name)?.dependencyOmission;
+				} else if (REF_HOOKS.has(callName)) {
+					omission = 'ref';
 				} else if (
-					REF_HOOKS.has(callName) ||
 					isInvariantInitializer(init) ||
 					(init?.type === 'CallExpression' && invariantCall?.(init))
 				) {
@@ -1558,7 +1657,7 @@ export function methodDepFlags(method) {
 // the authored member's source range so source maps and the surgical pass's
 // offset expectations stay anchored to the authored expression, while the
 // cloned root identifier keeps its own authored position.
-function methodDepNode(dependency, helperLocal) {
+export function methodDepNode(dependency, helperLocal) {
 	// Every synthesized node is stamped with the authored member's origin — the
 	// bundler print path asserts a loc on each printed node, including the
 	// helper's callee identifier.
@@ -1578,8 +1677,9 @@ function methodDepNode(dependency, helperLocal) {
 	};
 }
 
-function collectDependencies(expression, callbackScope, analysis) {
+function collectDependencies(expression, callbackScope, analysis, deferred = false) {
 	const dependencies = [];
+	let unsupportedRead = false;
 	const seen = new Set();
 	// Only mixed guarded/unconditional captures need promotion. Keep the
 	// ordinary duplicate-read path free of dependency-array scans.
@@ -1677,7 +1777,7 @@ function collectDependencies(expression, callbackScope, analysis) {
 	// cannot be moved into render without bypassing its authored protection.
 	// Own data fields retain their values through a descriptor probe; getters
 	// and inherited fields track receivers while the callback retains the read.
-	let guardedDepth = 0;
+	let guardedDepth = deferred ? 1 : 0;
 
 	function walkGuarded(node) {
 		guardedDepth++;
@@ -1715,6 +1815,22 @@ function collectDependencies(expression, callbackScope, analysis) {
 			return;
 		}
 		if (node.type?.startsWith('TS')) return;
+		// A deferred write like sink.count++ must follow the sink, even if
+		// two sinks have the same count. A tagged call also receives its object.
+		if (deferred) {
+			if (
+				node.type === 'UpdateExpression' ||
+				(node.type === 'UnaryExpression' && node.operator === 'delete')
+			) {
+				walkAssignmentTarget(node.argument);
+				return;
+			}
+			if (node.type === 'TaggedTemplateExpression') {
+				walkAssignmentTarget(node.tag);
+				walk(node.quasi);
+				return;
+			}
+		}
 		switch (node.type) {
 			case 'BlockStatement':
 				return walkStatements(node.body);
@@ -1747,7 +1863,8 @@ function collectDependencies(expression, callbackScope, analysis) {
 				return walkGuarded(node.body) & 5;
 			case 'ForInStatement':
 			case 'ForOfStatement':
-				walkGuarded(node.left);
+				if (deferred && node.left.type !== 'VariableDeclaration') walkAssignmentTarget(node.left);
+				else walkGuarded(node.left);
 				walk(node.right);
 				return walkGuarded(node.body) & 5;
 			case 'WhileStatement':
@@ -1810,6 +1927,19 @@ function collectDependencies(expression, callbackScope, analysis) {
 				const info = staticMemberInfo(node);
 				if (info) addStaticMember(info, guardedDepth > 0);
 				else {
+					// A deferred ref cannot compare a deeper or computed field
+					// by its receiver alone, nor invoke its getters during render.
+					if (deferred) {
+						const root = callbackReferenceRoot(node);
+						const scope = root && analysis.nodeScopes.get(root);
+						const binding = scope && resolveBinding(scope, root.name);
+						if (
+							binding &&
+							!binding.dependencyOmission &&
+							!scopeIsWithin(binding.scope, callbackScope)
+						)
+							unsupportedRead = true;
+					}
 					walk(node.object);
 					if (node.computed && followsOptionalLink(node)) walkGuarded(node.property);
 					else if (node.computed) walk(node.property);
@@ -1826,7 +1956,7 @@ function collectDependencies(expression, callbackScope, analysis) {
 				walk(node.value);
 				return;
 			case 'AssignmentExpression':
-				if (node.operator === '=') walkAssignmentTarget(node.left);
+				if (deferred || node.operator === '=') walkAssignmentTarget(node.left);
 				else walk(node.left);
 				walk(node.right);
 				return;
@@ -1904,12 +2034,15 @@ function collectDependencies(expression, callbackScope, analysis) {
 
 	function walkAssignmentTarget(target) {
 		if (!target) return;
-		if (TS_VALUE_WRAPPERS.has(target.type)) {
+		if (TS_VALUE_WRAPPERS.has(target.type) || (deferred && target.type === 'ChainExpression')) {
 			walkAssignmentTarget(target.expression);
 			return;
 		}
 		switch (target.type) {
 			case 'Identifier':
+				// Include write-only captures so the reassignment check can reject
+				// a ref that would keep writing an earlier render's local binding.
+				if (deferred) addIdentifier(target);
 				return;
 			case 'MemberExpression':
 				// Writing `object[key]` reads the receiver and computed key, but not
@@ -1973,7 +2106,7 @@ function collectDependencies(expression, callbackScope, analysis) {
 	}
 
 	walk(expression);
-	return dependencies;
+	return unsupportedRead ? null : dependencies;
 }
 
 function collectCallbackReference(expression, analysis) {
@@ -2041,7 +2174,7 @@ function analyzeInternal(ast, options) {
 	if (options.inferDependencies === false) return { analysis, inferred };
 	markOmittedDependencyBindings(analysis);
 
-	const findLate = lateDependencyFinder(ast, analysis);
+	const findLate = lateDependencyFinder(analysis);
 	for (const candidate of analysis.candidates) {
 		const rawCallback = candidate.call.arguments[candidate.config.callback];
 		const callback = unwrapValue(rawCallback);
@@ -2120,7 +2253,8 @@ export function analyzeHookDependencies(ast, options = {}) {
  * later. A capture initialized after that offset, including one whose own
  * initializer holds the callback, is in its temporal dead zone or still
  * undefined there, and a reassigned one may change before the callback reads
- * it, so such a callback reports null.
+ * it, so such a callback reports null. `deferred` guards even unconditional
+ * reads against getters and tracks the receivers of deferred writes.
  */
 export function analyzeCallbackDependencies(ast, callbacks, options = {}) {
 	const analysis = buildScopes(
@@ -2129,12 +2263,17 @@ export function analyzeCallbackDependencies(ast, callbacks, options = {}) {
 		new Set(['octane', ...(options.hookRuntimeModules || [])]),
 	);
 	markOmittedDependencyBindings(analysis, options.invariantCall ?? null);
-	const declaredAt = options.evaluatedAt ? initializationEnds(ast, analysis) : null;
+	const declaredAt = options.evaluatedAt ? initializationEnds(analysis) : null;
 	const inferred = new Map();
 	for (const original of callbacks) {
 		const callback = unwrapValue(original);
 		let dependencies = isFunction(callback)
-			? collectDependencies(callback, analysis.functionScopes.get(callback) || null, analysis)
+			? collectDependencies(
+					callback,
+					analysis.functionScopes.get(callback) || null,
+					analysis,
+					options.deferred,
+				)
 			: collectCallbackReference(callback, analysis);
 		const at = declaredAt === null ? undefined : options.evaluatedAt(original);
 		if (
@@ -2159,14 +2298,14 @@ export function analyzeCallbackDependencies(ast, callbacks, options = {}) {
 // Source order says nothing about when an enclosing function or the module
 // initializes or assigns its bindings, so their bindings keep their inferred
 // dependencies.
-function lateDependencyFinder(ast, analysis) {
+function lateDependencyFinder(analysis) {
 	let initializedAt = null;
 	return (dependencies, call, scope) => {
 		const owner = nearestFunctionScope(scope);
 		for (const dependency of dependencies) {
 			const { binding } = dependency;
 			if (nearestFunctionScope(binding.scope) !== owner) continue;
-			initializedAt ??= initializationEnds(ast, analysis);
+			initializedAt ??= initializationEnds(analysis);
 			if ((initializedAt.get(binding) ?? -1) > call.start) return { dependency, assigned: false };
 			const write = analysis.writes.get(binding);
 			if (write !== undefined && (write.deferred || write.end > call.start))
@@ -2178,31 +2317,13 @@ function lateDependencyFinder(ast, analysis) {
 
 // Where each variable or class binding finishes initializing: the end of its
 // last declarator, since a repeated `var` assigns again where it appears.
-function initializationEnds(ast, analysis) {
+function initializationEnds(analysis) {
 	const ends = new Map();
 	for (const { decl, bindings } of analysis.declarators) {
 		for (const { binding } of bindings)
 			if (!(ends.get(binding) >= decl.end)) ends.set(binding, decl.end);
 	}
-	const seen = new WeakSet();
-	const visit = (node) => {
-		if (node === null || typeof node !== 'object' || seen.has(node)) return;
-		seen.add(node);
-		if (Array.isArray(node)) {
-			for (const child of node) visit(child);
-			return;
-		}
-		const scope =
-			node.type === 'ClassDeclaration' && node.id
-				? (analysis.nodeScopes.get(node.id) ?? analysis.nodeScopes.get(node))
-				: undefined;
-		if (scope !== undefined) {
-			const binding = resolveBinding(scope, node.id.name);
-			if (binding !== null && !ends.has(binding)) ends.set(binding, node.end);
-		}
-		for (const key in node) if (!AST_META_KEYS.has(key)) visit(node[key]);
-	};
-	visit(ast);
+	for (const { binding, end } of analysis.classes) if (!ends.has(binding)) ends.set(binding, end);
 	return ends;
 }
 
@@ -2211,10 +2332,6 @@ function initializationEnds(ast, analysis) {
 // free names here, would disagree on stable hooks and Effect Event exclusions.
 function strongHookNameResolver(analysis, onlyImported) {
 	const aliases = new Map();
-	function propertyName(property, computed) {
-		const key = unwrapValue(property);
-		return computed ? (key?.type === 'Literal' ? key.value : null) : key?.name;
-	}
 	for (const { decl, bindings, kind } of analysis.declarators) {
 		if (kind !== 'const' || !decl.init) continue;
 		const byPattern = new Map(bindings.map(({ pattern, binding }) => [pattern, binding]));
@@ -2300,16 +2417,18 @@ export function analyzeStrongHookBindings(ast, options = {}, builtinImports = nu
 	return { ast, analysis, callNames, onlyImported, hookRuntimeModules, builtinImports };
 }
 
-function dependencyExpressionKey(expression, analysis) {
+function dependencyExpressionKey(expression, analysis, ignoreOptional = false) {
 	const node = unwrapValue(expression);
 	if (node?.type === 'Identifier') {
 		const scope = analysis.nodeScopes.get(node);
 		const binding = scope ? resolveBinding(scope, node.name) : null;
 		return binding === null ? `global:${node.name}` : `binding:${binding.id}`;
 	}
-	if (node?.type === 'ChainExpression') return dependencyExpressionKey(node.expression, analysis);
+	if (node?.type === 'ChainExpression') {
+		return dependencyExpressionKey(node.expression, analysis, ignoreOptional);
+	}
 	if (node?.type === 'MemberExpression') {
-		const object = dependencyExpressionKey(node.object, analysis);
+		const object = dependencyExpressionKey(node.object, analysis, ignoreOptional);
 		const property = node.computed ? unwrapValue(node.property) : null;
 		const name = node.computed
 			? property?.type === 'Literal' && ['string', 'number'].includes(typeof property.value)
@@ -2318,7 +2437,7 @@ function dependencyExpressionKey(expression, analysis) {
 			: node.property?.name;
 		return object === null || name == null
 			? null
-			: `${object}${node.optional ? '?' : ''}[${JSON.stringify(name)}]`;
+			: `${object}${!ignoreOptional && node.optional ? '?' : ''}[${JSON.stringify(name)}]`;
 	}
 	return null;
 }
@@ -2332,7 +2451,10 @@ function dependencyInvariantRoot(expression, analysis) {
 	const scope = analysis.nodeScopes.get(node);
 	const binding = scope ? resolveBinding(scope, node.name) : null;
 	return (
-		binding !== null && (binding.imported === true || binding.dependencyOmission === 'invariant')
+		binding !== null &&
+		(binding.imported === true ||
+			binding.dependencyOmission === 'invariant' ||
+			binding.dependencyOmission === 'ref')
 	);
 }
 
@@ -2367,6 +2489,260 @@ function equivalentStrongDependencies(authored, callback, inferred, analysis) {
 	return actualSet.size === new Set(expected).size && expected.every((key) => actualSet.has(key));
 }
 
+function dependencyAncestorKeys(expression, analysis) {
+	const keys = [];
+	let current = unwrapValue(expression);
+	while (current != null) {
+		if (current.type === 'ChainExpression') {
+			current = unwrapValue(current.expression);
+			continue;
+		}
+		const key = dependencyExpressionKey(current, analysis, true);
+		if (key !== null) keys.push(key);
+		if (current.type === 'MemberExpression') {
+			current = unwrapValue(current.object);
+		} else {
+			break;
+		}
+	}
+	return keys;
+}
+
+function formatDependencyNode(expression) {
+	const node = unwrapValue(expression);
+	if (node?.type === 'Identifier') return node.name;
+	if (node?.type === 'ChainExpression') return formatDependencyNode(node.expression);
+	if (node?.type === 'MemberExpression') {
+		const object = formatDependencyNode(node.object);
+		if (object === null) return null;
+		const optional = node.optional ? '?.' : '';
+		if (!node.computed && node.property?.type === 'Identifier') {
+			return `${object}${optional || '.'}${node.property.name}`;
+		}
+		const prop = unwrapValue(node.property);
+		if (prop?.type === 'Literal' && ['string', 'number'].includes(typeof prop.value)) {
+			return `${object}${optional}[${JSON.stringify(prop.value)}]`;
+		}
+	}
+	return null;
+}
+
+function collectBindingReads(callback, targetBinding, analysis) {
+	const reads = [];
+	const callbackScope = analysis.functionScopes.get(callback) ?? null;
+
+	function rootOfMemberChain(node) {
+		let current = node;
+		let deepestStatic = null;
+		const chain = [];
+		while (current != null) {
+			const unwrapped = unwrapValue(current);
+			if (unwrapped?.type === 'ChainExpression') {
+				current = unwrapped.expression;
+				continue;
+			}
+			if (unwrapped?.type === 'MemberExpression') {
+				chain.push(unwrapped);
+				current = unwrapped.object;
+				continue;
+			}
+			if (unwrapped?.type === 'Identifier') {
+				const scope = analysis.nodeScopes.get(unwrapped);
+				const binding = scope ? resolveBinding(scope, unwrapped.name) : null;
+				if (binding !== targetBinding) return null;
+				deepestStatic = unwrapped;
+				for (let i = chain.length - 1; i >= 0; i--) {
+					const member = chain[i];
+					if (dependencyExpressionKey(member, analysis, true) !== null) {
+						deepestStatic = member;
+					} else {
+						break;
+					}
+				}
+				return { staticNode: deepestStatic, chain };
+			}
+			return null;
+		}
+		return null;
+	}
+
+	function walkPattern(pattern) {
+		if (!pattern || typeof pattern !== 'object') return;
+		if (TS_VALUE_WRAPPERS.has(pattern.type)) {
+			walkPattern(pattern.expression);
+			return;
+		}
+		switch (pattern.type) {
+			case 'AssignmentPattern':
+				walkPattern(pattern.left);
+				walk(pattern.right);
+				return;
+			case 'ArrayPattern':
+				for (const element of pattern.elements || []) walkPattern(element);
+				return;
+			case 'ObjectPattern':
+				for (const property of pattern.properties || []) {
+					if (property?.type === 'Property') {
+						if (property.computed) walk(property.key);
+						walkPattern(property.value);
+					} else if (property?.type === 'RestElement') {
+						walkPattern(property.argument);
+					}
+				}
+				return;
+			case 'RestElement':
+				walkPattern(pattern.argument);
+				return;
+			case 'MemberExpression':
+				walk(pattern.object);
+				if (pattern.computed) walk(pattern.property);
+				return;
+		}
+	}
+
+	function walk(node) {
+		if (!node || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const child of node) walk(child);
+			return;
+		}
+		if (TS_VALUE_WRAPPERS.has(node.type)) {
+			walk(node.expression);
+			return;
+		}
+		if (node.type?.startsWith('TS')) return;
+		switch (node.type) {
+			case 'ChainExpression':
+			case 'MemberExpression': {
+				const matched = rootOfMemberChain(node);
+				if (matched !== null) {
+					reads.push(matched.staticNode);
+					for (const member of matched.chain) {
+						if (member.computed) walk(member.property);
+					}
+					return;
+				}
+				if (node.type === 'ChainExpression') {
+					walk(node.expression);
+				} else {
+					walk(node.object);
+					if (node.computed) walk(node.property);
+				}
+				return;
+			}
+			case 'Identifier': {
+				const scope = analysis.nodeScopes.get(node);
+				if (scope && resolveBinding(scope, node.name) === targetBinding) {
+					reads.push(node);
+				}
+				return;
+			}
+			case 'Property':
+				if (node.computed) walk(node.key);
+				walk(node.value);
+				return;
+			case 'VariableDeclarator':
+				walkPattern(node.id);
+				walk(node.init);
+				return;
+			case 'AssignmentExpression':
+				if (node.operator === '=') walkPattern(node.left);
+				else walk(node.left);
+				walk(node.right);
+				return;
+			case 'FunctionDeclaration':
+			case 'FunctionExpression':
+			case 'ArrowFunctionExpression':
+				if (node !== callback && callbackScope !== null) {
+					const innerScope = analysis.functionScopes.get(node);
+					if (innerScope?.bindings.has(targetBinding.name)) return;
+				}
+				for (const param of node.params || []) walkPattern(param);
+				walk(node.body);
+				return;
+			case 'ImportDeclaration':
+			case 'ExportAllDeclaration':
+			case 'MetaProperty':
+			case 'PrivateIdentifier':
+			case 'JSXIdentifier':
+			case 'Literal':
+			case 'ThisExpression':
+			case 'Super':
+				return;
+			case 'JSXAttribute':
+			case 'Attribute':
+				walk(node.value);
+				return;
+			case 'JSXExpressionContainer':
+			case 'TSRXExpression':
+				walk(node.expression);
+				return;
+		}
+		for (const key in node) {
+			if (
+				AST_META_KEYS.has(key) ||
+				key === 'typeAnnotation' ||
+				key === 'returnType' ||
+				key === 'typeParameters'
+			) {
+				continue;
+			}
+			walk(node[key]);
+		}
+	}
+
+	walk(isFunction(callback) ? callback.body : callback);
+	return reads;
+}
+
+function missingExplicitDependencies(authored, callback, inferred, analysis) {
+	if (authored?.type !== 'ArrayExpression' || inferred === null || inferred.length === 0) {
+		return [];
+	}
+	const authoredKeys = new Set();
+	for (const element of authored.elements) {
+		if (element == null) continue;
+		if (element.type === 'SpreadElement') return [];
+		const key = dependencyExpressionKey(element, analysis, true);
+		if (key !== null) authoredKeys.add(key);
+	}
+	const missing = [];
+	for (const dependency of inferred) {
+		const ancestors = dependencyAncestorKeys(dependency.node, analysis);
+		if (ancestors.length === 0) continue;
+		if (ancestors.some((key) => authoredKeys.has(key))) continue;
+		const depKey = ancestors[0];
+		const hasDeeperAuthored =
+			dependency.binding != null &&
+			isFunction(callback) &&
+			[...authoredKeys].some((key) => key.startsWith(`${depKey}[`));
+		if (hasDeeperAuthored) {
+			const actualReads = collectBindingReads(callback, dependency.binding, analysis).filter(
+				(read) => {
+					const readKey = dependencyExpressionKey(read, analysis, true);
+					return readKey === depKey || readKey?.startsWith(`${depKey}[`);
+				},
+			);
+			if (actualReads.length === 0) {
+				missing.push(formatDependencyNode(dependency.node) ?? dependency.binding.name ?? 'value');
+				continue;
+			}
+			let matchedAll = true;
+			for (const read of actualReads) {
+				const readAncestors = dependencyAncestorKeys(read, analysis);
+				if (readAncestors.length === 0 || !readAncestors.some((key) => authoredKeys.has(key))) {
+					matchedAll = false;
+					missing.push(formatDependencyNode(read) ?? dependency.binding.name ?? 'value');
+				}
+			}
+			if (matchedAll) continue;
+		} else {
+			missing.push(formatDependencyNode(dependency.node) ?? dependency.binding?.name ?? 'value');
+		}
+	}
+	return [...new Set(missing)];
+}
+
 /**
  * Read-only policy records for authored built-in hooks in an enabled Strong
  * module. The caller owns module opt-in, diagnostic locations, and severity.
@@ -2383,7 +2759,7 @@ export function analyzeStrongHookPolicies(ast, options = {}) {
 		markOmittedDependencyBindings(analysis);
 		markedInvariants = true;
 	};
-	const findLate = lateDependencyFinder(ast, analysis);
+	const findLate = lateDependencyFinder(analysis);
 	const inferredDependencies = (callback) =>
 		isFunction(callback)
 			? collectDependencies(callback, analysis.functionScopes.get(callback) ?? null, analysis)
@@ -2391,9 +2767,32 @@ export function analyzeStrongHookPolicies(ast, options = {}) {
 	for (const { call, scope } of analysis.calls) {
 		const name = callNames.get(call);
 		const config = DEPENDENCY_HOOKS.get(name);
-		// Authored memo hooks own their dependencies; effect policies do not apply to them.
-		if (config === undefined || name === 'useMemo' || name === 'useCallback') continue;
+		// Authored `useCallback` owns its dependencies; `useMemo` checks explicit arrays for missing captures.
+		if (config === undefined || name === 'useCallback') continue;
 		const argument = call.arguments[config.deps];
+		if (name === 'useMemo') {
+			if (argument === undefined || isUnshadowedUndefined(argument, scope)) continue;
+			const authored = unwrapValue(argument);
+			if (authored?.type !== 'ArrayExpression') continue;
+			markInvariants();
+			const callback = unwrapValue(call.arguments[config.callback]);
+			const missing = missingExplicitDependencies(
+				authored,
+				callback,
+				inferredDependencies(callback),
+				analysis,
+			);
+			if (missing.length > 0) {
+				const list = missing.map((item) => `\`${item}\``).join(', ');
+				diagnostics.push({
+					code: 'OCTANE_STRONG_EXPLICIT_DEPENDENCIES',
+					node: argument,
+					severity: 'error',
+					message: `Strong mode does not allow omitting captured values from an explicit \`useMemo\` dependency list (missing ${list}). Add the missing dependencies, or omit the dependency array so the compiler infers them.`,
+				});
+			}
+			continue;
+		}
 		if (argument === undefined || isUnshadowedUndefined(argument, scope)) {
 			// Inference would run this hook on every render, which is the
 			// untracked form Strong rejects when authored as `null`.
@@ -2451,6 +2850,428 @@ export function analyzeStrongHookPolicies(ast, options = {}) {
 	return diagnostics;
 }
 
+function isHookCall(node, analysis) {
+	return (
+		node?.type === 'CallExpression' &&
+		(analysis.trustedHookNames.has(node) ||
+			/^use(?:[A-Z]|$)/.test((node.callee.property ?? node.callee).name))
+	);
+}
+
+/**
+ * The `const` declarators whose value changes in the render that computes it. A
+ * cache would hand the changed value to the next render, which changes it again.
+ *
+ * Follows what a function runs while it renders: its setup, its output, and the
+ * local functions and iteration callbacks those call. Handlers, effects, and
+ * other callbacks run later, and may rely on the cached identity, so what they
+ * change does not count. Neither does what a hook or a signal holds between
+ * renders.
+ *
+ * A call with an unused result is there for its effect, so it may change its
+ * receiver and arguments. A call with a used result is a projection, as cached
+ * calls already assume, unless it names a built-in method that changes its receiver.
+ */
+function collectChangedDeclarators(analysis) {
+	const functions = new Map();
+	const named = new Map();
+	for (const { node, scope, binding } of analysis.functions) {
+		functions.set(scope, node);
+		if (binding !== null && !binding.reassigned) named.set(binding, node);
+	}
+	const values = new Map();
+	for (const { decl, bindings, kind } of analysis.declarators) {
+		const init = unwrapValue(decl.init);
+		const root = functions.get(nearestFunctionScope(analysis.nodeScopes.get(decl)));
+		if (
+			root === undefined ||
+			kind !== 'const' ||
+			decl.id.type !== 'Identifier' ||
+			bindings.length === 0 ||
+			init == null ||
+			isFunction(init) ||
+			isHookCall(init, analysis)
+		)
+			continue;
+		if (!values.has(root)) values.set(root, new Map());
+		values.get(root).set(bindings[0].binding, decl);
+	}
+	const result = new Set();
+	// Each local's value is an expression's (`true`) or a part of it (`false`).
+	let sources;
+	// Each changed local changed itself (`true`) or only in its parts (`false`).
+	let changed;
+	let changes;
+	// Each entered function was visited with its result used (`true`) or not.
+	let entered;
+	// Whether the function being visited has its result used.
+	let returned;
+	for (const [root, declarators] of values) {
+		sources = new Map();
+		changed = new Map();
+		changes = [];
+		entered = new Map([[root, false]]);
+		returned = true;
+		visit(root.body, true);
+		for (const node of changes) change(node, true);
+		for (const [binding, decl] of declarators) if (changed.has(binding)) result.add(decl);
+	}
+	return result;
+
+	function bindingOf(node, scope = analysis.nodeScopes.get(node) ?? null) {
+		return resolveBinding(scope, node.name);
+	}
+
+	function functionOf(node) {
+		const value = unwrapValue(node);
+		if (value?.type === 'Identifier') return named.get(bindingOf(value));
+		return isFunction(value) ? value : undefined;
+	}
+
+	// `whole` is false when the target takes only a part of `value`.
+	function assign(target, value, whole, scope) {
+		target = unwrapValue(target);
+		switch (target?.type) {
+			case 'Identifier': {
+				const binding = bindingOf(target, scope);
+				if (!sources.has(binding)) sources.set(binding, []);
+				sources.get(binding).push([value, whole]);
+				return;
+			}
+			case 'MemberExpression':
+				changes.push(target.object);
+				return;
+			case 'AssignmentPattern':
+				assign(target.left, value, whole, scope);
+				assign(target.left, target.right, whole, scope);
+				return;
+			case 'ObjectPattern':
+				for (const prop of target.properties)
+					assign(prop.argument ?? prop.value, value, false, scope);
+				return;
+			case 'ArrayPattern':
+				for (const item of target.elements) assign(item?.argument ?? item, value, false, scope);
+		}
+	}
+
+	// `args` holds each argument and whether its parameter takes all of it. An
+	// unused call can change more than a used one, so it visits the body again.
+	function enter(fn, args, used) {
+		const scope = analysis.functionScopes.get(fn);
+		for (const [index, param] of fn.params.entries()) {
+			if (param.type !== 'RestElement') assign(param, ...(args[index] ?? [null, true]), scope);
+			else for (const [value] of args.slice(index)) assign(param.argument, value, false, scope);
+		}
+		const seen = entered.get(fn);
+		if (seen === false || seen === used) return;
+		entered.set(fn, used);
+		const outer = returned;
+		returned = used;
+		visit(fn.body, used);
+		returned = outer;
+	}
+
+	function visit(node, used) {
+		if (node === null || typeof node !== 'object' || isFunction(node)) return;
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child, used);
+			return;
+		}
+		switch (node.type) {
+			case 'VariableDeclarator':
+				assign(node.id, node.init, true, analysis.nodeScopes.get(node));
+				break;
+			case 'ForInStatement':
+			case 'ForOfStatement':
+			case 'JSXForExpression': {
+				const decl = node.left.declarations?.[0];
+				assign(
+					decl?.id ?? node.left,
+					node.right,
+					false,
+					analysis.nodeScopes.get(decl ?? node.left),
+				);
+				break;
+			}
+			case 'AssignmentExpression':
+				assign(node.left, node.right, true);
+				break;
+			case 'UpdateExpression':
+				assign(node.argument, null, true);
+				break;
+			case 'UnaryExpression':
+				if (node.operator === 'delete') assign(node.argument, null, true);
+				else if (node.operator === 'void') used = false;
+				break;
+			case 'SequenceExpression':
+				for (const [index, expression] of node.expressions.entries())
+					visit(expression, used && index === node.expressions.length - 1);
+				return;
+			case 'ReturnStatement':
+				visit(node.argument, returned);
+				return;
+			case 'CallExpression':
+				visitCall(node, used);
+		}
+		const wrapper = RESULT_WRAPPERS.has(node.type);
+		for (const key in node) {
+			if (AST_META_KEYS.has(key) || key === 'typeAnnotation') continue;
+			visit(
+				node[key],
+				node.type !== 'ExpressionStatement' &&
+					(!wrapper || key === 'left' || key === 'test' || used),
+			);
+		}
+	}
+
+	function visitCall(node, used) {
+		const callee = unwrapValue(node.callee);
+		const receiver = callee.type === 'MemberExpression' ? callee.object : null;
+		const method = receiver && propertyName(callee.property, callee.computed);
+		const local = functionOf(callee);
+		if (local !== undefined)
+			enter(
+				local,
+				node.arguments.map((argument) => [argument, true]),
+				used,
+			);
+		else if (MUTATING_METHODS.has(method)) changes.push(receiver);
+		else if (method === 'assign') changes.push(node.arguments[0]);
+		else if (!used && !READING_METHODS.has(method) && !takesSnapshots(node))
+			changes.push(receiver, ...node.arguments);
+		if (!CALLING_METHODS.has(method) && analysis.trustedHookNames.get(node) !== 'useMemo') return;
+		const initial = method === 'reduce' || method === 'reduceRight' ? node.arguments[1] : undefined;
+		// forEach discards each result. The others use it, or pass it on.
+		const result = method !== 'forEach' && (used || !FEEDING_METHODS.has(method));
+		for (const argument of node.arguments) {
+			const callback = functionOf(argument);
+			if (callback !== undefined)
+				enter(
+					callback,
+					callback.params.map((_, index) =>
+						index === 0 && initial ? [initial, true] : [node, false],
+					),
+					result,
+				);
+		}
+	}
+
+	// Hooks, and the state setters and other functions they return, only read what
+	// they are given. So does logging.
+	function takesSnapshots(call) {
+		const root = callbackReferenceRoot(call.callee);
+		return (
+			isHookCall(call, analysis) ||
+			root?.name === 'console' ||
+			(root !== null &&
+				sources.get(bindingOf(root))?.some(([value]) => isHookCall(unwrapValue(value), analysis)))
+		);
+	}
+
+	// Mark every local that shares what changed in this expression's value: the
+	// value itself when `own`, otherwise something it holds.
+	function change(node, own) {
+		const value = unwrapValue(node);
+		if (value == null || isDirectSignalHandleExpression(value)) return;
+		switch (value.type) {
+			case 'Identifier': {
+				const binding = bindingOf(value);
+				const known = changed.get(binding);
+				if (known === true || known === own) return;
+				changed.set(binding, own);
+				for (const [source, whole] of sources.get(binding) ?? []) change(source, own && whole);
+				return;
+			}
+			case 'MemberExpression':
+				change(value.object, false);
+				return;
+			case 'CallExpression': {
+				const callee = unwrapValue(value.callee);
+				if (isHookCall(value, analysis)) return;
+				if (callee.type !== 'MemberExpression') {
+					changeAll(value.arguments, own);
+					return;
+				}
+				const method = propertyName(callee.property, callee.computed);
+				if (method === 'assign') {
+					// The result is the target, which now holds its sources' parts.
+					change(value.arguments[0], own);
+					if (!own) changeAll(value.arguments.slice(1), false);
+				} else if (!READING_METHODS.has(method)) change(callee.object, false);
+				else if (!own) changeAll([callee.object, ...value.arguments], false);
+				return;
+			}
+			// These hold their operands' values in a new object.
+			case 'ArrayExpression':
+				if (!own) changeAll(value.elements, false);
+				return;
+			case 'NewExpression':
+				if (!own) changeAll(value.arguments, false);
+				return;
+			case 'ObjectExpression':
+				if (!own) changeAll(value.properties, false);
+				return;
+			case 'Property':
+				change(value.value, own);
+				return;
+			case 'SpreadElement':
+				change(value.argument, false);
+				return;
+			case 'AwaitExpression':
+				change(value.argument, own);
+				return;
+			case 'ChainExpression':
+				change(value.expression, own);
+				return;
+			case 'SequenceExpression':
+				change(value.expressions.at(-1), own);
+				return;
+			case 'AssignmentExpression':
+				change(value.right, own);
+				return;
+			case 'LogicalExpression':
+				changeAll([value.left, value.right], own);
+				return;
+			case 'ConditionalExpression':
+				changeAll([value.consequent, value.alternate], own);
+		}
+	}
+
+	function changeAll(nodes, own) {
+		for (const node of nodes) change(node, own);
+	}
+}
+
+/**
+ * Strong locals whose members may change after a callback captures them.
+ *
+ * Props, state, and other hook results are immutable snapshots, so only a direct
+ * member write changes one. Any other local may hold an object this render
+ * created, which setup can change through an alias, a helper, or an accessor.
+ * The exception is a plain literal whose every use copies it or reads one member:
+ * nothing else can reach that object.
+ */
+function collectChangingLocals(ast, analysis) {
+	const changing = new Set();
+	const literals = new Set();
+	const bindingOf = (node) => resolveBinding(analysis.nodeScopes.get(node) ?? null, node.name);
+	const isSnapshot = (node) => {
+		const value = unwrapValue(node);
+		switch (value?.type) {
+			case undefined:
+				return true;
+			case 'Identifier': {
+				const binding = bindingOf(value);
+				return !changing.has(binding) && !literals.has(binding);
+			}
+			case 'ChainExpression':
+				return isSnapshot(value.expression);
+			case 'MemberExpression':
+				return isSnapshot(value.object);
+			case 'LogicalExpression':
+				return isSnapshot(value.left) && isSnapshot(value.right);
+			case 'ConditionalExpression':
+				return isSnapshot(value.consequent) && isSnapshot(value.alternate);
+			case 'CallExpression':
+				return isHookCall(value, analysis);
+			default:
+				return false;
+		}
+	};
+	for (const { decl, bindings, kind } of analysis.declarators) {
+		const init = unwrapValue(decl.init);
+		const literal =
+			kind === 'const' &&
+			decl.id.type === 'Identifier' &&
+			(init?.type === 'ArrayExpression' ||
+				(init?.type === 'ObjectExpression' &&
+					init.properties.every((prop) => prop.kind !== 'get')));
+		const snapshot = !literal && isSnapshot(init);
+		for (const { binding } of bindings) {
+			if (literal) literals.add(binding);
+			else if (!snapshot || binding.reassigned) changing.add(binding);
+		}
+	}
+	visit(ast, null);
+	return changing;
+
+	function visit(node, use) {
+		if (node === null || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child, use);
+			return;
+		}
+		if (node.type === 'Identifier') {
+			const binding = bindingOf(node);
+			if (binding !== null && (use === 'write' || (use !== 'read' && literals.has(binding))))
+				changing.add(binding);
+			return;
+		}
+		if (node.type === 'MemberExpression') {
+			// Only a use of `data.x` itself reaches `data`; `data.x.y = 1` reads it.
+			const direct = unwrapValue(node.object)?.type === 'Identifier';
+			visit(node.object, (direct && use) || 'read');
+			if (node.computed) visit(node.property, null);
+			return;
+		}
+		const uses = CHILD_USES[node.type];
+		const inherited = USE_WRAPPERS.has(node.type) ? use : null;
+		for (const key in node) {
+			if (AST_META_KEYS.has(key) || (key === 'key' && !node.computed)) continue;
+			visit(node[key], node.operator === 'delete' ? 'write' : (uses?.[key] ?? inherited));
+		}
+	}
+}
+
+// Returns the stamps that tell a generated cache what it cannot see itself.
+//
+// A nested function reads its captures when it runs, so their values where it is
+// created cannot always stand for them:
+// - `_octaneLateRead`: a capture initialized or assigned after the function, or
+//   assigned by another function at a time source order cannot place;
+// - `_octaneDeferredWrite`: an owner-local read of a binding another function can assign;
+//   moving a directive arm to a helper can snapshot it before a render-time call.
+// - `_octaneAssigned`: an owner-local read of a binding that is assigned again; a
+//   directive value that renders later copies it where the value is written. Not a
+//   `let` declared further down: reading it there would throw, even for an idle arm.
+//   Every `var` counts: it can be read anywhere, and a loop or a repeat assigns it.
+// - `_octaneLateMembers`: a capture whose members may change (Strong only).
+//
+// `_octaneChanged` marks a declarator whose value changes while it renders.
+function cacheStampFinder(ast, analysis, strong) {
+	const changing = strong ? collectChangingLocals(ast, analysis) : new Set();
+	const changed = collectChangedDeclarators(analysis);
+	const initializedAt = initializationEnds(analysis);
+	const vars = new Set();
+	for (const { bindings, kind } of analysis.declarators)
+		if (kind === 'var') for (const { binding } of bindings) vars.add(binding);
+	return (node) => {
+		if (changed.has(node)) return { _octaneChanged: true };
+		// A component tag reads its binding as an identifier does.
+		if (node.type !== 'Identifier' && node.type !== 'JSXIdentifier') return null;
+		const scope = analysis.nodeScopes.get(node) ?? null;
+		const binding = resolveBinding(scope, node.name);
+		if (binding === null) return null;
+		const owner = nearestFunctionScope(binding.scope);
+		const write = analysis.writes.get(binding);
+		if (nearestFunctionScope(scope) === owner) {
+			const assigned =
+				vars.has(binding) || (write !== undefined && !(initializedAt.get(binding) > node.start));
+			const deferred = write !== undefined && write.deferred;
+			return assigned || deferred
+				? { _octaneAssigned: assigned, _octaneDeferredWrite: deferred }
+				: null;
+		}
+		if (
+			(write !== undefined && (write.deferred || write.end > node.start)) ||
+			// The module finishes initializing before a component renders.
+			(owner !== analysis.moduleScope && initializedAt.get(binding) > node.start)
+		)
+			return { _octaneLateRead: true };
+		return changing.has(binding) ? { _octaneLateMembers: true } : null;
+	};
+}
+
 /**
  * Copy-on-write rebuild carrying hook metadata: every call the scope walk
  * annotated is replaced by a shallow copy stamped with its `_octane*` props
@@ -2459,7 +3280,7 @@ export function analyzeStrongHookPolicies(ast, options = {}) {
  * Untouched subtrees stay shared with the input by reference. Returns the
  * rebuilt module plus the inference map re-keyed to the rebuilt call nodes.
  */
-/** @param {any} ast @param {any} analysis @param {Map<any, any>} inferred @param {boolean} insertDeps @param {boolean} nativeReads @param {string} helperLocal */
+/** @param {any} ast @param {any} analysis @param {Map<any, any>} inferred @param {boolean} insertDeps @param {boolean} nativeReads @param {string} helperLocal @param {((node: any) => object | null) | null} cacheStamp */
 function rebuildWithHookMetadata(
 	ast,
 	analysis,
@@ -2467,6 +3288,7 @@ function rebuildWithHookMetadata(
 	insertDeps,
 	nativeReads = false,
 	helperLocal = `_$${METHOD_DEP_IMPORT}`,
+	cacheStamp = null,
 ) {
 	const annotations = analysis.callAnnotations;
 	const rekeyedInferred = new Map();
@@ -2491,6 +3313,21 @@ function rebuildWithHookMetadata(
 				out[key] = mapped;
 			}
 		}
+		if (
+			insertDeps &&
+			node.type === 'MemberExpression' &&
+			(node.computed ? unwrapValue(node.property)?.value : node.property.name) === 'current'
+		) {
+			const root = unwrapValue(node.object);
+			if (
+				root?.type === 'Identifier' &&
+				resolveBinding(analysis.nodeScopes.get(root) ?? null, root.name)?.dependencyOmission ===
+					'ref'
+			)
+				out = { ...(out ?? node), _octaneRefCurrent: true };
+		}
+		const stamp = cacheStamp?.(node) ?? null;
+		if (stamp !== null) out = { ...(out ?? node), ...stamp };
 		const props = annotations.get(node);
 		const result = inferred.get(node);
 		if (props !== undefined || result !== undefined) {
@@ -2551,7 +3388,7 @@ export function annotateHookCalls(ast, options = {}) {
  * dependency arrays inserted at each candidate call. Copy-on-write — the input
  * AST is never modified; callers must use the returned module.
  */
-/** @param {any} ast @param {{ onlyImported?: boolean, hookRuntimeModules?: readonly string[], filename?: string, onRuntimeHelper?: (name: string) => string | void, nativeReads?: boolean }} [options] */
+/** @param {any} ast @param {{ onlyImported?: boolean, hookRuntimeModules?: readonly string[], filename?: string, onRuntimeHelper?: (name: string) => string | void, nativeReads?: boolean, strong?: boolean }} [options] */
 export function applyHookDependencies(ast, options = {}) {
 	const { analysis, inferred } = analyzeInternal(ast, options);
 	// The caller owns the runtime import and can allocate an alias that avoids
@@ -2574,6 +3411,7 @@ export function applyHookDependencies(ast, options = {}) {
 		true,
 		options.nativeReads === true,
 		helperLocal,
+		cacheStampFinder(ast, analysis, options.strong === true),
 	).ast;
 }
 
@@ -2664,21 +3502,6 @@ export function analyzeStrongMemoCandidates(ast, options = {}) {
 
 	const mutated = new Set();
 	const inLoop = new WeakSet();
-	const mutationMethods = new Set([
-		'copyWithin',
-		'fill',
-		'pop',
-		'push',
-		'reverse',
-		'shift',
-		'sort',
-		'splice',
-		'unshift',
-		'set',
-		'delete',
-		'clear',
-		'add',
-	]);
 	function rootBinding(node) {
 		let value = unwrapValue(node);
 		while (value?.type === 'MemberExpression' || value?.type === 'ChainExpression')
@@ -2782,7 +3605,7 @@ export function analyzeStrongMemoCandidates(ast, options = {}) {
 						['set', 'deleteProperty', 'defineProperty', 'setPrototypeOf'].includes(method)))
 			)
 				markMutation(node.arguments[0]);
-			if (member?.type === 'MemberExpression' && mutationMethods.has(method)) {
+			if (member?.type === 'MemberExpression' && MUTATING_METHODS.has(method)) {
 				const binding = rootBinding(member.object);
 				if (binding) mutated.add(binding);
 			}

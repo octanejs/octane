@@ -125,7 +125,7 @@ describe.each(['native', 'javascript'])(
 	(parserName) => {
 		it('checks component-runtime hooks, children, boundaries and dynamic descriptors against the adapter', () => {
 			parser.javascript = parserName === 'javascript';
-			const source = `import { createContext, useContext, useEffect, useEffectEvent, useId, useLayoutSnapshot, useLazyRef, useLinkedState, useSyncExternalStore, flushSync, ErrorBoundary, Suspense, lazy, RenderingPhase, getPhase, readLayout, writeLayout, flushLayoutSync } from 'octane';
+			const source = `import { createContext, useContext, useEffect, useEffectEvent, useId, useLayoutSnapshot, useLazyRef, useLinkedState, useReducer, useSyncExternalStore, flushSync, ErrorBoundary, Suspense, lazy, RenderingPhase, getPhase, readLayout, writeLayout, flushLayoutSync } from 'octane';
 import type { Context, FunctionComponent, OctaneNode, LayoutSnapshotOptionsWithInitial, RenderingPhase as Phase } from 'octane';
 const Theme: Context<string> = createContext('light');
 const initial: LayoutSnapshotOptionsWithInitial<number> = { initial: 0, equal: (a, b) => a === b };
@@ -133,12 +133,18 @@ export function Child(props: { children?: OctaneNode; render?: (value: number) =
 const Deferred = lazy(async () => ({ default: Child }));
 export function Scene(props: { Component: FunctionComponent<{ children?: OctaneNode; render?: (value: number) => OctaneNode }>; source: number }) @{
 	const [value, setValue, read] = useLinkedState(props.source, source => source + 1);
+	const [count, dispatch, current] = useReducer((n: number, delta: number) => n + delta, '0', Number);
+	const [flag, flip] = useReducer((on: boolean, _: undefined) => !on, false);
 	const ref = useLazyRef(() => ({ value }));
 	const id = useId();
 	const theme = useContext(Theme);
 	const size = useLayoutSnapshot(() => ref.current.value, initial);
 	const snapshot = useSyncExternalStore(() => () => {}, () => props.source);
-	const event = useEffectEvent(() => flushSync(() => setValue(read() + 1)));
+	const event = useEffectEvent(() => {
+		dispatch(current() + count);
+		if (flag) flip();
+		flushSync(() => setValue(read() + 1));
+	});
 	useEffect(() => { ref.current.value = value; }, [value]);
 	useEffect(() => readLayout(() => {
 		const phase: Phase = getPhase();
@@ -149,6 +155,19 @@ export function Scene(props: { Component: FunctionComponent<{ children?: OctaneN
 	</ErrorBoundary>
 }`;
 			const result = compile(source, '/src/Scene.tsrx', componentOptions);
+			expect(typecheck(result.code, '', {}, COMPONENT_ADAPTER)).toEqual([]);
+		});
+
+		it('type-checks component props spread from a union without reserved fields', () => {
+			parser.javascript = parserName === 'javascript';
+			const result = compile(
+				`type Size = { width: 1 } | { width: 2 };
+function Badge(props: Size & { label: string }) @{ <label value={props.label} /> }
+export function Scene({ size }: { size: Size }) @{ <Badge {...size} label="Ready" /> }`,
+				'/src/Scene.tsrx',
+				componentOptions,
+			);
+			expect(result.diagnostics).toEqual([]);
 			expect(typecheck(result.code, '', {}, COMPONENT_ADAPTER)).toEqual([]);
 		});
 
@@ -647,8 +666,10 @@ export function Scene(props: { value: number }) @{
 				Props: '/** @Component */\n/** @ViewModel */',
 				Context: '/** @Context */',
 				Scene: '/** @Component */',
+				size: '/** The badge size. */',
+				Badge: '',
 			};
-			const source = `${comments.Model}\nexport interface Model { label: string }\n${comments.Props}\nexport interface Props { model: Model }\n${comments.Context}\nexport class Context { constructor(public readonly name: string) {} }\n${comments.Scene}\nexport function Scene(props: Props) @{ <label value={props.model.label} /> }`;
+			const source = `${comments.Model}\nexport interface Model { label: string }\n${comments.Props}\nexport interface Props { model: Model }\n${comments.Context}\nexport class Context { constructor(public readonly name: string) {} }\n${comments.Scene}\nexport function Scene(props: Props) @{ <label value={props.model.label} /> }\n${comments.size}\nexport const size = 2, Badge = (props: Props) => <badge value={props.model.label} />;`;
 			const result = compile(source, '/src/Scene.tsrx', { renderer, hmr: false, output: 'ts' });
 			const parsed = ts.createSourceFile('scene.ts', result.code, ts.ScriptTarget.Latest, true);
 			for (const [name, expected] of Object.entries(comments)) {

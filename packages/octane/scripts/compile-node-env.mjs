@@ -13,8 +13,9 @@ import {
 // interceptor (~100 ns, against ~1 ns for a local), and a guard evaluated after
 // the process global disappears throws a ReferenceError that replaces the
 // diagnostic it was formatting. In the trees Node loads (build-runtime.mjs), each
-// module therefore reads the environment once, while it evaluates, into a
-// module-local boolean.
+// module therefore reads the environment once, while it evaluates, into
+// module-local booleans: whether it runs in development and, for diagnostics a
+// test runner should not report, whether it runs under test.
 //
 // A bundler can still substitute the one remaining expression. terser, swc,
 // rollup, and rolldown then fold the flag and drop the guarded branches; esbuild
@@ -22,6 +23,21 @@ import {
 // bundler tree keeps its literal guards.
 export const DEVELOPMENT_FLAG = '__octaneDev';
 export const DEVELOPMENT_FLAG_DECLARATION = `const ${DEVELOPMENT_FLAG} = process.env.NODE_ENV !== 'production';`;
+export const TEST_FLAG = '__octaneTest';
+export const TEST_FLAG_DECLARATION = `const ${TEST_FLAG} = process.env.NODE_ENV === 'test';`;
+
+// Data inspection can include raw application values. A Node bundler that
+// defines __DEV__ as false must be able to discard these branches even when
+// it cannot inline the environment flag. Keep Node's own flag first so the
+// extra guard cannot enable inspection or add a lookup in production.
+const inspectionModules = new Set([
+	'data/owner.ts',
+	'data/store.ts',
+	'data/feeds.ts',
+	'data/transport.ts',
+	'data/inspection.ts',
+]);
+const inspectionFlag = '(__octaneDev && (typeof __DEV__ === "undefined" || __DEV__))';
 
 const EQUALITY = new Map([
 	[SyntaxKind.EqualsEqualsEqualsToken, false],
@@ -43,11 +59,10 @@ function isEnvironmentRead(node) {
 	);
 }
 
-function isProductionLiteral(node) {
-	return (
-		(is.isStringLiteral(node) || is.isNoSubstitutionTemplateLiteral(node)) &&
-		node.text === 'production'
-	);
+function comparedMode(node) {
+	return is.isStringLiteral(node) || is.isNoSubstitutionTemplateLiteral(node)
+		? node.text
+		: undefined;
 }
 
 // A module-local `process` would change what both the bundler and this module
@@ -81,10 +96,10 @@ function declaresProcess(node) {
 	);
 }
 
-// Rewrites every `process.env.NODE_ENV === 'production'` comparison (either
-// operand order, strict or loose, negated or not) to the module flag. Any other
-// shape of environment read would keep a live lookup, so it fails the build
-// rather than shipping one.
+// Rewrites every `process.env.NODE_ENV === 'production'` or `=== 'test'`
+// comparison (either operand order, strict or loose, negated or not) to its
+// module flag. Any other shape of environment read would keep a live lookup, so
+// it fails the build rather than shipping one.
 export function compileNodeEnvReads(source, filename) {
 	if (!source.includes('NODE_ENV')) return source;
 	const sourceFile = parseSourceFile(
@@ -100,7 +115,9 @@ export function compileNodeEnvReads(source, filename) {
 		throw new Error(`${filename}:${line + 1}:${character + 1}: ${reason}`);
 	};
 
+	const development = inspectionModules.has(filename) ? inspectionFlag : DEVELOPMENT_FLAG;
 	const edits = [];
+	const flags = new Set();
 	let shadowed;
 	function visit(node) {
 		if (isReparsed(node)) return;
@@ -109,26 +126,33 @@ export function compileNodeEnvReads(source, filename) {
 			return;
 		}
 		if (is.isIdentifier(node)) {
-			if (node.text === DEVELOPMENT_FLAG) fail(node, `${DEVELOPMENT_FLAG} is reserved`);
+			if (node.text === DEVELOPMENT_FLAG || node.text === TEST_FLAG) {
+				fail(node, `${node.text} is reserved`);
+			}
 			if (node.text === 'process' && declaresProcess(node)) shadowed ??= node;
 			if (node.text === 'NODE_ENV') {
 				const read = node.parent;
 				const comparison = read.parent;
+				const mode =
+					is.isBinaryExpression(comparison) && EQUALITY.has(comparison.operatorToken.kind)
+						? comparedMode(comparison.left === read ? comparison.right : comparison.left)
+						: undefined;
 				if (
 					!isEnvironmentRead(read) ||
 					read.name !== node ||
-					!is.isBinaryExpression(comparison) ||
-					!EQUALITY.has(comparison.operatorToken.kind) ||
-					!isProductionLiteral(comparison.left === read ? comparison.right : comparison.left)
+					(mode !== 'production' && mode !== 'test')
 				) {
-					fail(node, "compare process.env.NODE_ENV directly with 'production'");
+					fail(node, "compare process.env.NODE_ENV directly with 'production' or 'test'");
 				}
+				// The development flag is true when NODE_ENV is not 'production', the
+				// test flag when it is 'test'.
+				const test = mode === 'test';
+				const flag = test ? TEST_FLAG : development;
+				flags.add(test ? TEST_FLAG : DEVELOPMENT_FLAG);
 				edits.push({
 					start: comparison.getStart(sourceFile),
 					end: comparison.end,
-					text: EQUALITY.get(comparison.operatorToken.kind)
-						? DEVELOPMENT_FLAG
-						: `!${DEVELOPMENT_FLAG}`,
+					text: EQUALITY.get(comparison.operatorToken.kind) === test ? `!${flag}` : flag,
 				});
 			}
 		} else if (
@@ -156,10 +180,16 @@ export function compileNodeEnvReads(source, filename) {
 		index++;
 	}
 	const insertAt = index === 0 ? 0 : statements[index - 1].end;
+	const declarations = [
+		flags.has(DEVELOPMENT_FLAG) && DEVELOPMENT_FLAG_DECLARATION,
+		flags.has(TEST_FLAG) && TEST_FLAG_DECLARATION,
+	]
+		.filter(Boolean)
+		.join('\n');
 	edits.push({
 		start: insertAt,
 		end: insertAt,
-		text: index === 0 ? `${DEVELOPMENT_FLAG_DECLARATION}\n` : `\n${DEVELOPMENT_FLAG_DECLARATION}`,
+		text: index === 0 ? `${declarations}\n` : `\n${declarations}`,
 	});
 
 	let output = source;

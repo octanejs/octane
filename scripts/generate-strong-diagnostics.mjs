@@ -1,7 +1,9 @@
-// Render the Strong diagnostic catalog into every place that documents it.
+// Render the Strong and compiler diagnostic catalogs into every place that
+// documents them.
 //
-// packages/octane/src/compiler/strong-diagnostics.js is the single source. This
-// script writes generated regions into the website's Strong mode page,
+// packages/octane/src/compiler/strong-diagnostics.js and compiler-diagnostics.js
+// are the sources. This script also writes the compiler diagnostics page and its
+// llms.txt region. For the Strong catalog it writes generated regions into the website's Strong mode page,
 // docs/strong-compiler-checks.md, and llms.txt, and a JSON copy for the MCP
 // server, which cannot import the compiler at runtime. The CLI snapshot is
 // written by scripts/generate-cli-data.mjs from the same module.
@@ -17,14 +19,25 @@ import {
 	STRONG_DIAGNOSTIC_SECTIONS,
 	STRONG_RECIPES,
 } from '../packages/octane/src/compiler/strong-diagnostics.js';
-import { STRONG_DOCS_URL, strongDocsUrl } from '../packages/octane/src/compiler/strong-fixes.js';
+import {
+	COMPILER_DIAGNOSTICS,
+	COMPILER_DIAGNOSTIC_SECTIONS,
+} from '../packages/octane/src/compiler/compiler-diagnostics.js';
+import {
+	COMPILER_DOCS_URL,
+	docsAnchor as anchor,
+	STRONG_DOCS_URL,
+	strongDocsUrl,
+} from '../packages/octane/src/compiler/docs-url.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE = 'packages/octane/src/compiler/strong-diagnostics.js';
+const COMPILER_SOURCE = 'packages/octane/src/compiler/compiler-diagnostics.js';
 const COMMAND = 'pnpm strong:diagnostics';
 
 export const OUTPUTS = {
 	page: 'website/src/content/docs/strong-mode.mdx',
+	compilerPage: 'website/src/content/docs/compiler-diagnostics.mdx',
 	checks: 'docs/strong-compiler-checks.md',
 	llms: 'website/public/llms.txt',
 	mcp: 'packages/octane-mcp-server/src/strong-diagnostics.json',
@@ -33,6 +46,8 @@ export const OUTPUTS = {
 function fail(message) {
 	throw new Error(`Invalid Strong diagnostic catalog (${SOURCE}): ${message}`);
 }
+
+const CATEGORIES = ['Security', 'Bugs', 'Performance', 'Accessibility', 'Maintainability'];
 
 export function validateCatalog() {
 	const sections = new Set(STRONG_DIAGNOSTIC_SECTIONS.map((section) => section.id));
@@ -45,6 +60,9 @@ export function validateCatalog() {
 		if (entry.severity !== 'error' && entry.severity !== 'hint') {
 			fail(`${entry.code} severity must be "error" or "hint".`);
 		}
+		if (!CATEGORIES.includes(entry.category)) fail(`${entry.code} needs a category.`);
+		const classes = entry.section === 'data' ? [undefined] : ['advisory', 'opt-in-only'];
+		if (!classes.includes(entry.doctor)) fail(`${entry.code} has the wrong doctor class.`);
 		for (const field of ['detects', 'replacement']) {
 			if (typeof entry[field] !== 'string' || entry[field].trim() === '') {
 				fail(`${entry.code} needs ${field}.`);
@@ -52,6 +70,7 @@ export function validateCatalog() {
 			assertPortableMarkdown(entry[field], `${entry.code}.${field}`);
 		}
 	}
+	validateCompilerCatalog(codes);
 	const recipes = new Set();
 	for (const recipe of STRONG_RECIPES) {
 		if (!/^[a-z][a-z-]*$/.test(recipe.id)) fail(`malformed recipe id ${recipe.id}.`);
@@ -71,6 +90,33 @@ export function validateCatalog() {
 	}
 }
 
+function validateCompilerCatalog(strongCodes) {
+	const failCompiler = (message) => {
+		throw new Error(`Invalid compiler diagnostic catalog (${COMPILER_SOURCE}): ${message}`);
+	};
+	const sections = new Set(COMPILER_DIAGNOSTIC_SECTIONS.map((section) => section.id));
+	const codes = new Set();
+	for (const entry of COMPILER_DIAGNOSTICS) {
+		if (!/^OCTANE_[A-Z0-9_]+$/.test(entry.code)) failCompiler(`malformed code ${entry.code}.`);
+		if (codes.has(entry.code)) failCompiler(`${entry.code} is listed twice.`);
+		if (strongCodes.has(entry.code)) failCompiler(`${entry.code} is also a Strong code.`);
+		codes.add(entry.code);
+		if (!sections.has(entry.section)) {
+			failCompiler(`${entry.code} has unknown section ${entry.section}.`);
+		}
+		if (!['error', 'warning', 'hint'].includes(entry.severity)) {
+			failCompiler(`${entry.code} severity must be "error", "warning", or "hint".`);
+		}
+		if (!CATEGORIES.includes(entry.category)) failCompiler(`${entry.code} needs a category.`);
+		for (const field of ['detects', 'replacement']) {
+			if (typeof entry[field] !== 'string' || entry[field].trim() === '') {
+				failCompiler(`${entry.code} needs ${field}.`);
+			}
+			assertPortableMarkdown(entry[field], `${entry.code}.${field}`);
+		}
+	}
+}
+
 // The same prose lands in MDX, a Markdown table, and plain text. Outside code
 // spans, MDX would read braces and angle brackets as JSX and a table would
 // read a pipe as a cell boundary, so the catalog keeps them inside backticks.
@@ -81,7 +127,6 @@ function assertPortableMarkdown(text, where) {
 	}
 }
 
-const anchor = (code) => code.toLowerCase().replaceAll('_', '-');
 const bySection = (id) => STRONG_DIAGNOSTICS.filter((entry) => entry.section === id);
 const withDirective = (source) => `"use strong";\n${source}`;
 
@@ -97,11 +142,13 @@ function region(text, start, end, body, file) {
 function checksTable(section) {
 	const rows = bySection(section.id).map(
 		(entry) =>
-			`| [\`${entry.code}\`](${strongDocsUrl(entry.code)}) | ${entry.detects} | ${entry.replacement} |`,
+			`| [\`${entry.code}\`](${strongDocsUrl(entry.code)}) | ${entry.category} | ${entry.doctor ?? 'n/a'} | ${entry.detects} | ${entry.replacement} |`,
 	);
-	return ['| Diagnostic | What it detects | Replacement |', '| --- | --- | --- |', ...rows].join(
-		'\n',
-	);
+	return [
+		'| Diagnostic | Category | Doctor | What it detects | Replacement |',
+		'| --- | --- | --- | --- | --- |',
+		...rows,
+	].join('\n');
 }
 
 function renderChecks(text) {
@@ -158,6 +205,8 @@ function renderReferenceMdx() {
 				'',
 				`**Replacement.** ${entry.replacement}`,
 				'',
+				`**Category.** ${entry.category}.${entry.doctor ? ` **Doctor.** ${entry.doctor}.` : ''}`,
+				'',
 			);
 		}
 	}
@@ -181,7 +230,64 @@ function renderPage(text) {
 	);
 }
 
+const compilerBySection = (id) => COMPILER_DIAGNOSTICS.filter((entry) => entry.section === id);
+
+function renderCompilerReferenceMdx() {
+	const parts = [];
+	for (const section of COMPILER_DIAGNOSTIC_SECTIONS) {
+		parts.push(`<h3 id="diagnostics-${section.id}">${section.title}</h3>`, '');
+		for (const entry of compilerBySection(section.id)) {
+			parts.push(
+				`<h4 id="${anchor(entry.code)}">`,
+				`\t<code>${entry.code}</code>`,
+				'</h4>',
+				'',
+				entry.detects,
+				'',
+				`**Fix.** ${entry.replacement}`,
+				'',
+				`**Severity.** ${entry.severity}. **Category.** ${entry.category}.`,
+				'',
+			);
+		}
+	}
+	return parts.join('\n');
+}
+
+function renderCompilerPage(text) {
+	return region(
+		text,
+		`{/* compiler-diagnostics:reference:start (generated by \`${COMMAND}\` from ${COMPILER_SOURCE}) */}`,
+		'{/* compiler-diagnostics:reference:end */}',
+		`\n${renderCompilerReferenceMdx()}`,
+		OUTPUTS.compilerPage,
+	);
+}
+
+function renderCompilerLlms(text) {
+	const lines = ['Every other compiler and CLI diagnostic and its fix:', ''];
+	for (const section of COMPILER_DIAGNOSTIC_SECTIONS) {
+		lines.push(`${section.title}:`, '');
+		for (const entry of compilerBySection(section.id)) {
+			lines.push(`- \`${entry.code}\`: ${entry.replacement}`);
+		}
+		lines.push('');
+	}
+	lines.push(`Each code is documented at ${COMPILER_DOCS_URL}#<code-in-kebab-case>.`);
+	return region(
+		text,
+		`<!-- compiler-diagnostics:llms:start (generated by \`${COMMAND}\` from ${COMPILER_SOURCE}) -->`,
+		'<!-- compiler-diagnostics:llms:end -->',
+		`\n${lines.join('\n')}\n`,
+		OUTPUTS.llms,
+	);
+}
+
 function renderLlms(text) {
+	return renderCompilerLlms(renderStrongLlms(text));
+}
+
+function renderStrongLlms(text) {
 	const lines = ['Migration recipes, React idiom → Strong replacement:', ''];
 	for (const recipe of STRONG_RECIPES) {
 		lines.push(`- ${recipe.title}: \`${recipe.react}\` → \`${recipe.strong}\``);
@@ -222,6 +328,7 @@ function renderMcp() {
 
 const RENDERERS = {
 	page: renderPage,
+	compilerPage: renderCompilerPage,
 	checks: renderChecks,
 	llms: renderLlms,
 	mcp: renderMcp,
@@ -260,8 +367,8 @@ async function main() {
 	}
 	console.log(
 		check
-			? 'Strong diagnostic documentation is up to date.'
-			: `Rendered ${STRONG_DIAGNOSTICS.length} Strong diagnostics and ${STRONG_RECIPES.length} recipes.`,
+			? 'Diagnostic documentation is up to date.'
+			: `Rendered ${STRONG_DIAGNOSTICS.length} Strong diagnostics, ${STRONG_RECIPES.length} recipes, and ${COMPILER_DIAGNOSTICS.length} compiler diagnostics.`,
 	);
 }
 

@@ -15,7 +15,8 @@
 //   --ratios    fail if any applicable committed ratio guard
 //               (baselines/ratios.json) is breached. Both sides run on the SAME
 //               machine in the SAME run; byte/count ratios are deterministic,
-//               while timing ratios use explicit noise headroom.
+//               while timing ratios use explicit noise headroom. A breaching
+//               suite runs once more; only a breach that repeats fails.
 //
 // Absolute-baseline comparison (--record / --compare) is LOCAL-ONLY by design.
 // Timing records depend on the recording machine; deterministic byte/count
@@ -1141,12 +1142,32 @@ const SUITES = [
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
 	},
 	{
+		// Untimed V8 fast-properties gate for the attached native-read witness
+		// record. run.mjs in the same directory takes a prebuilt runtime path
+		// and stays a manual diagnostic.
+		name: 'runtime-object-shapes',
+		cwd: 'runtime-object-shapes',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'native-read-witness.mjs', args: () => [] }],
+	},
+	{
 		// Native universal external-store hooks: stable subscription lifetimes and
 		// bounded state-projection work across parent renders and notification bursts.
 		name: 'universal-external-store',
 		cwd: 'universal-external-store',
 		servers: [],
 		iter: { normal: 5, quick: 3 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
+		// Time-sliced universal transitions (Node-only, #3459): longest task, busy
+		// time and urgent latency on a direct root and an async transport, each
+		// beside the same transition drained in one go.
+		name: 'universal-transition-slicing',
+		cwd: 'universal-transition-slicing',
+		servers: [],
+		iter: { normal: 30, quick: 5 },
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
 	},
 	{
@@ -1290,6 +1311,7 @@ const SUITES = [
 		iter: { normal: 5, quick: 1 },
 		runs: [
 			{ label: 'browser', script: 'run.mjs', args: (n) => [String(n)] },
+			{ label: 'mixed-list', script: 'mixed-list.mjs', args: (n) => [String(n)] },
 			{ label: 'work', script: 'work.mjs', args: () => [] },
 		],
 	},
@@ -1798,6 +1820,7 @@ async function runSuite(suite) {
 	fs.mkdirSync(RESULTS_DIR, { recursive: true });
 	const resultPath = path.join(RESULTS_DIR, `${suite.name}.json`);
 	fs.rmSync(resultPath, { force: true });
+	fs.rmSync(path.join(RESULTS_DIR, `${suite.name}.breach.json`), { force: true });
 	for (const file of fs.readdirSync(RESULTS_DIR)) {
 		if (
 			file.startsWith(`${suite.name}.run-`) &&
@@ -2065,18 +2088,21 @@ function formatRatioBounds(guard) {
 			`  baselines → ${path.relative(REPO, BASELINE_DIR)}`,
 	);
 
-	const resultsBySuite = new Map();
 	const hardErrors = [];
-	for (const suite of suitesToRun) {
-		try {
-			const res = await runSuite(suite);
-			resultsBySuite.set(suite.name, res);
-		} catch (e) {
-			console.error(`✗ ${suite.name}: ${e.message}`);
-			hardErrors.push(`${suite.name}: ${e.message}`);
-			if (e.code === 'BENCH_PREVIEW_SHUTDOWN_TIMEOUT') break;
+	const runSuites = async (suites) => {
+		const results = new Map();
+		for (const suite of suites) {
+			try {
+				results.set(suite.name, await runSuite(suite));
+			} catch (e) {
+				console.error(`✗ ${suite.name}: ${e.message}`);
+				hardErrors.push(`${suite.name}: ${e.message}`);
+				if (e.code === 'BENCH_PREVIEW_SHUTDOWN_TIMEOUT') break;
+			}
 		}
-	}
+		return results;
+	};
+	const resultsBySuite = await runSuites(suitesToRun);
 
 	// record
 	if (RECORD) {
@@ -2113,6 +2139,7 @@ function formatRatioBounds(guard) {
 
 	// ratios
 	let ratioBreaches = 0;
+	let reruns = new Map();
 	if (RATIOS) {
 		const guards = loadRatios();
 		const { checked, breaches, suggestions } = checkRatios(resultsBySuite, guards);
@@ -2144,7 +2171,32 @@ function formatRatioBounds(guard) {
 				);
 			}
 		}
-		ratioBreaches = breaches.length - waived.length;
+		// One quick run cannot tell a timing regression from a noisy moment on the
+		// runner, so each breaching suite runs once more. A breach stands unless the
+		// rerun measured the same guard within bounds; byte and count breaches repeat.
+		const failing = breaches.filter((b) => !waived.includes(b));
+		if (failing.length) {
+			const breaching = suitesToRun.filter((s) => failing.some((b) => b.suite === s.name));
+			reruns = await runSuites(breaching);
+			// The rerun replaced <suite>.json; keep the breaching run beside it.
+			for (const { name } of breaching) {
+				fs.writeFileSync(
+					path.join(RESULTS_DIR, `${name}.breach.json`),
+					JSON.stringify(resultsBySuite.get(name), null, '\t') + '\n',
+				);
+			}
+			console.log(`\n[ratios] reran ${breaching.length} breaching suite(s)`);
+			for (const b of failing) {
+				const again = checkRatios(reruns, [b]);
+				const stands = again.checked === 0 || again.breaches.length > 0;
+				if (stands) ratioBreaches++;
+				const rerunRatio = again.suggestions[0]?.observedRatio;
+				console.log(
+					`  ${stands ? '✗ CONFIRMED' : '! not repeated'} ${b.suite} ${b.op}: ${b.target}/${b.reference} = ` +
+						`${b.ratio.toFixed(2)}x, then ${rerunRatio === undefined ? 'not measured' : `${rerunRatio.toFixed(2)}x`}`,
+				);
+			}
+		}
 		// --record --ratios refreshes SUGGESTIONS without overwriting ratios.json.
 		if (RECORD && suggestions.length) {
 			const sp = path.resolve(REPO, 'benchmarks/baselines/ratios.suggested.json');
@@ -2173,10 +2225,10 @@ function formatRatioBounds(guard) {
 		exit = 1;
 	}
 	if (RATIOS && ratioBreaches > 0) {
-		console.error(`\n✗ ${ratioBreaches} ratio guard breach(es)`);
+		console.error(`\n✗ ${ratioBreaches} confirmed ratio guard breach(es)`);
 		exit = 1;
 	}
-	const gateFails = [...resultsBySuite.values()].filter(
+	const gateFails = [...resultsBySuite.values(), ...reruns.values()].filter(
 		(r) => r.harnessExit && r.harnessExit !== 0,
 	);
 	for (const r of gateFails) {

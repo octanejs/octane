@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,8 +30,10 @@ const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = resolve(PACKAGE_ROOT, '../..');
 
 /** Connect a client to a server outside any octane checkout: the user-facing tools only. */
-async function connectUserServer() {
-	const server = createServer({ repoRoot: await mkdtemp(join(tmpdir(), 'octane-mcp-test-')) });
+async function connectUserServer(repoRoot) {
+	const server = createServer({
+		repoRoot: repoRoot ?? (await mkdtemp(join(tmpdir(), 'octane-mcp-test-'))),
+	});
 	const client = new Client({ name: 'octane-mcp-test', version: '1.0.0' });
 	const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 	await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -93,6 +96,50 @@ describe('@octanejs/mcp-server helpers', () => {
 		);
 		expect(commands).toContain('./node_modules/.bin/vitest run website/tests --project website');
 		expect(commands).toContain('pnpm typecheck');
+	});
+
+	it('hands typecheck:files route paths that a shell would otherwise expand', () => {
+		const paths = [
+			'benchmarks/tanstack-com/octane/src/routes/_library/$libraryId/$version.docs.$.tsrx',
+			"website/src/routes/[slug]/it's.tsrx",
+		];
+		const command = validationFor(paths, 'feature').find((entry) =>
+			entry.startsWith('pnpm typecheck:files '),
+		);
+		// Run the command's arguments through a real shell and read back what arrives.
+		const argv = execFileSync(
+			'/bin/sh',
+			['-c', command.replace('pnpm typecheck:files', "printf '%s\\n'")],
+			{ encoding: 'utf8' },
+		);
+		expect(argv.trimEnd().split('\n')).toEqual(paths);
+	});
+
+	it('typechecks the finished change by path, leaving out paths it deleted', async () => {
+		const server = createServer({ repoRoot: resolve(PACKAGE_ROOT, '../..') });
+		const client = new Client({ name: 'octane-mcp-test', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		try {
+			await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+			const result = await client.callTool({
+				name: 'octane_validate_plan',
+				arguments: {
+					paths: [
+						'packages/zustand/src/index.ts',
+						'packages/zustand/src/deleted-in-this-change.ts',
+					],
+					taskKind: 'feature',
+				},
+			});
+			// typecheck:files rejects a path that does not exist, so naming the
+			// deleted one would fail the run before it checked anything.
+			expect(JSON.parse(result.content[0].text).commands).toContain(
+				'pnpm typecheck:files packages/zustand/src/index.ts',
+			);
+		} finally {
+			await client.close();
+			await server.close();
+		}
 	});
 
 	it('keeps the benchmark suite list in sync with the unified runner manifest', async () => {
@@ -219,6 +266,39 @@ describe('@octanejs/mcp-server helpers', () => {
 		expect(applicationPlan.requiredSkills).not.toContain('react-library-port');
 	});
 
+	it('checks application and library work in a project with tsrx-tsc and doctor', () => {
+		for (const scope of ['application', 'library']) {
+			// Plain tsc skips .tsrx, so the plan names the typechecker that reads it.
+			expect(engineeringPlanFor({ scope }).gates.correctness.join('\n')).toContain(
+				"Typecheck with tsrx-tsc: the project's typecheck script when it runs tsrx-tsc",
+			);
+			// Inside the monorepo, the validation commands typecheck every change.
+			const repoPlan = engineeringPlanFor(
+				{ scope, paths: ['packages/zustand/src/index.ts'] },
+				true,
+			);
+			expect(repoPlan.gates.correctness.join('\n')).not.toContain('tsrx-tsc');
+			expect(repoPlan.validationCommands).toContain(
+				'pnpm typecheck:files packages/zustand/src/index.ts',
+			);
+			const [gate] = engineeringPlanFor({ scope }).gates.handoff;
+			expect(gate).toContain("octane_doctor with scope 'changed'");
+			// The skill's stop condition: Strong findings are advisories, and the
+			// change must not lower the score, which doctor leaves null when it
+			// had nothing to compare.
+			expect(gate).toContain('advisories included');
+			expect(gate).toContain('scope.difference is not negative');
+			expect(gate).toContain('a null difference means there was nothing to compare');
+			// Inside the monorepo, the repository's validation commands own the handoff.
+			expect(engineeringPlanFor({ scope }, true).gates.handoff.join('\n')).not.toContain(
+				'octane_doctor',
+			);
+		}
+		expect(engineeringPlanFor({ scope: 'framework-core' }).gates.handoff.join('\n')).not.toContain(
+			'octane_doctor',
+		);
+	});
+
 	it('blocks framework-core plans when maintainer tools are unavailable', () => {
 		const plan = engineeringPlanFor({ scope: 'framework-core', changeKind: 'bug' });
 
@@ -263,6 +343,8 @@ describe('@octanejs/mcp-server helpers', () => {
 			const instructions = client.getInstructions();
 			expect(instructions).toContain('octane_engineering_plan');
 			expect(instructions.length).toBeLessThan(600);
+			// The monorepo typechecks with octane-tsc through its validation commands.
+			expect(instructions).not.toContain('tsrx-tsc');
 
 			const tools = await client.listTools();
 			expect(tools.tools.map((tool) => tool.name)).toContain('octane_engineering_plan');
@@ -277,6 +359,21 @@ describe('@octanejs/mcp-server helpers', () => {
 		} finally {
 			await client.close();
 			await server.close();
+		}
+	});
+
+	it('names the typecheck and doctor handoff at initialization outside the monorepo', async () => {
+		// Hosts that defer tool loading show only tool names, so an agent that
+		// never calls octane_engineering_plan must still see these two checks.
+		const { client, close } = await connectUserServer();
+		try {
+			const instructions = client.getInstructions();
+			expect(instructions).toContain('octane_engineering_plan');
+			expect(instructions).toContain('typecheck with tsrx-tsc');
+			expect(instructions).toContain("octane_doctor with scope 'changed'");
+			expect(instructions.length).toBeLessThan(600);
+		} finally {
+			await close();
 		}
 	});
 
@@ -350,6 +447,28 @@ describe('@octanejs/mcp-server helpers', () => {
 			]) {
 				expect(body).toContain(step);
 			}
+		} finally {
+			await close();
+		}
+	});
+
+	it('serves the doctor skill, which names the changed-scope run and no rule', async () => {
+		const { client, close } = await connectUserServer();
+		try {
+			const { tools } = await client.listTools();
+			const skill = tools.find((tool) => tool.name === 'octane_skill');
+			expect(skill?.inputSchema.properties?.name?.enum).toContain('octane-doctor');
+			expect(skill?.description).toContain('octane-doctor');
+			const result = await client.callTool({
+				name: 'octane_skill',
+				arguments: { name: 'octane-doctor' },
+			});
+			const body = result.content[0].text;
+			// The tool first, then a command that runs where no `octane` bin is installed.
+			expect(body).toContain('`octane_doctor` tool');
+			expect(body).toContain('npx @octanejs/cli doctor --scope changed --json');
+			// Rules ship with the installed octane, so a skill that named them would go stale.
+			expect(body).not.toMatch(/OCTANE_[A-Z]/);
 		} finally {
 			await close();
 		}
@@ -577,6 +696,77 @@ describe('octane_strong_explain', () => {
 	});
 });
 
+describe('octane_doctor', () => {
+	/** A project with no octane installed, which doctor fails on its setup. */
+	async function bareProject() {
+		const root = await realpath(await mkdtemp(join(tmpdir(), 'octane-mcp-doctor-')));
+		await writeFile(join(root, 'package.json'), '{ "name": "app", "private": true }\n');
+		return root;
+	}
+
+	it("returns doctor's report for the server's project, also when a finding fails the run", async () => {
+		const root = await bareProject();
+		const { client, close } = await connectUserServer(root);
+		try {
+			const result = await client.callTool({ name: 'octane_doctor', arguments: { scope: 'full' } });
+			expect(result.isError).toBeFalsy();
+			const report = JSON.parse(result.content[0].text);
+			expect(report.project.root).toBe(root);
+			expect(report.ok).toBe(false);
+			expect(report.findings.length).toBeGreaterThan(0);
+			expect(report.score.value).toBeLessThan(100);
+			expect(report.scope.mode).toBe('full');
+		} finally {
+			await close();
+		}
+	});
+
+	it('checks the changed scope against a given base, and reports a base git cannot use as an error', async () => {
+		const root = await bareProject();
+		const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+		git('init', '-q');
+		git('add', '-A');
+		git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init');
+		const { client, close } = await connectUserServer();
+		try {
+			const changed = await client.callTool({
+				name: 'octane_doctor',
+				arguments: { projectRoot: root, base: 'HEAD' },
+			});
+			const report = JSON.parse(changed.content[0].text);
+			expect(report.project.root).toBe(root);
+			expect(report.scope).toMatchObject({ mode: 'changed', baseKind: 'merge-base' });
+
+			const missing = await client.callTool({
+				name: 'octane_doctor',
+				arguments: { projectRoot: root, base: 'no-such-branch' },
+			});
+			expect(missing.isError).toBe(true);
+			expect(missing.content[0].text).toContain('no merge base of HEAD and `no-such-branch`');
+		} finally {
+			await close();
+		}
+	});
+
+	it('rejects a misnamed project path instead of checking the server cwd', async () => {
+		const root = await bareProject();
+		const { client, close } = await connectUserServer();
+		try {
+			for (const name of ['cwd', 'root']) {
+				const result = await client.callTool({
+					name: 'octane_doctor',
+					arguments: { scope: 'full', [name]: root },
+				});
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain('Unrecognized key');
+				expect(result.content[0].text).toContain(`"${name}"`);
+			}
+		} finally {
+			await close();
+		}
+	});
+});
+
 describe('agent driver tools', () => {
 	it('lists the app operations and asks for an open app before using one', async () => {
 		const { client, close } = await connectUserServer();
@@ -586,19 +776,171 @@ describe('agent driver tools', () => {
 			expect(names.sort()).toEqual([
 				'octane_app_clock',
 				'octane_app_close',
+				'octane_app_hydration',
 				'octane_app_logs',
 				'octane_app_open',
+				'octane_app_perf',
 				'octane_app_screenshot',
 				'octane_app_state',
 				'octane_app_tap',
 				'octane_app_tree',
 				'octane_app_type',
 			]);
-			const result = await client.callTool({ name: 'octane_app_tree', arguments: {} });
-			expect(result.isError).toBe(true);
-			expect(result.content[0].text).toContain('octane_app_open');
+			for (const name of ['octane_app_tree', 'octane_app_perf', 'octane_app_hydration']) {
+				const result = await client.callTool({ name, arguments: {} });
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain('octane_app_open');
+			}
 		} finally {
 			await close();
 		}
 	});
+});
+
+describe('octane_move_to_worker', () => {
+	// A project with the workspace's octane installed, and a Strong module
+	// whose handler a worker helps and whose other handler it would not.
+	const APP = `'use strong';
+import { useState } from 'octane';
+
+type Row = { id: number; n: number };
+
+export function WordCount() @{
+	const [total, setTotal] = useState(0);
+	<label>
+		{String(total)}
+		<textarea
+			onInput={(event) => {
+				let sum = 0;
+				for (const line of event.currentTarget.value.split('\\n')) sum += line.split(' ').length;
+				setTotal(sum);
+			}}
+		/>
+	</label>
+}
+
+export function SortRows(props: { rows: Row[] }) @{
+	const [sorted, setSorted] = useState(() => props.rows);
+	<button onClick={() => setSorted([...props.rows].sort((a, b) => a.n - b.n))}>
+		{String(sorted.length)}
+	</button>
+}
+`;
+	const lineOf = (needle) => APP.slice(0, APP.indexOf(needle)).split('\n').length;
+
+	async function project() {
+		const root = await mkdtemp(join(tmpdir(), 'octane-mcp-move-'));
+		await mkdir(join(root, 'node_modules'));
+		await symlink(resolve(REPO_ROOT, 'packages/octane'), join(root, 'node_modules/octane'), 'dir');
+		await mkdir(join(root, 'src'));
+		await writeFile(join(root, 'src/App.tsrx'), APP);
+		return root;
+	}
+
+	it('moves the work at the line and column the long-task warning names into the module worker block', async () => {
+		const root = await project();
+		const { client, close } = await connectUserServer(root);
+		try {
+			const line = lineOf('<textarea');
+			const result = await client.callTool({
+				name: 'octane_move_to_worker',
+				arguments: { file: 'src/App.tsrx', line, column: 2, name: 'countWords' },
+			});
+			expect(result.isError).toBeFalsy();
+			expect(result.content[0].text).toMatch(/^Moved\. .*A worker helps here/);
+			const moved = await readFile(join(root, 'src/App.tsrx'), 'utf8');
+			expect(moved).toContain('module worker {');
+			expect(moved).toContain('await countWords(event.currentTarget.value)');
+			// The rewritten module still compiles, Strong checks included.
+			const { compile } = await import('../../octane/src/compiler/index.js');
+			expect(() => compile(moved, join(root, 'src/App.tsrx'), { dev: true })).not.toThrow();
+		} finally {
+			await close();
+		}
+	});
+
+	it('answers with the verdict, and leaves the file alone, where a worker would not help', async () => {
+		const root = await project();
+		const { client, close } = await connectUserServer(root);
+		try {
+			const result = await client.callTool({
+				name: 'octane_move_to_worker',
+				arguments: { file: join(root, 'src/App.tsrx'), line: lineOf('<button') },
+			});
+			expect(result.isError).toBeFalsy();
+			expect(result.content[0].text).toMatch(/^Not moved\. .*would not help/);
+			expect(await readFile(join(root, 'src/App.tsrx'), 'utf8')).toBe(APP);
+
+			// A line with no handler, effect or render to move is an error.
+			const nothing = await client.callTool({
+				name: 'octane_move_to_worker',
+				arguments: { file: 'src/App.tsrx', line: lineOf('type Row') },
+			});
+			expect(nothing.isError).toBe(true);
+			expect(nothing.content[0].text).toContain('Nothing at src/App.tsrx:');
+		} finally {
+			await close();
+		}
+	});
+
+	it('names a compiler that cannot make the move', async () => {
+		// An octane without its compiler, and one whose compiler predates the action.
+		for (const [files, message] of [
+			[
+				{ 'package.json': '{ "name": "octane", "exports": { ".": "./index.js" } }' },
+				'`octane/compiler` does not resolve',
+			],
+			[
+				{
+					'package.json': '{ "name": "octane", "exports": { "./compiler": "./compiler.js" } }',
+					'compiler.js': 'export function compile() {}',
+				},
+				'no "Move to module worker" action',
+			],
+		]) {
+			const root = await mkdtemp(join(tmpdir(), 'octane-mcp-move-'));
+			await mkdir(join(root, 'node_modules/octane'), { recursive: true });
+			for (const [name, body] of Object.entries(files))
+				await writeFile(join(root, 'node_modules/octane', name), body);
+			await writeFile(join(root, 'App.tsrx'), APP);
+			const { client, close } = await connectUserServer(root);
+			try {
+				const result = await client.callTool({
+					name: 'octane_move_to_worker',
+					arguments: { file: 'App.tsrx', line: 1 },
+				});
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain(message);
+			} finally {
+				await close();
+			}
+		}
+	});
+});
+
+describe('start through npx', () => {
+	it('answers initialize when started through a symlink', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'octane-mcp-bin-'));
+		const link = join(dir, 'octane-mcp-server');
+		await symlink(resolve(PACKAGE_ROOT, 'src/index.js'), link);
+
+		const request = {
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'initialize',
+			params: {
+				protocolVersion: '2025-06-18',
+				capabilities: {},
+				clientInfo: { name: 'test', version: '1' },
+			},
+		};
+		const output = execFileSync(process.execPath, [link], {
+			input: `${JSON.stringify(request)}\n`,
+			encoding: 'utf8',
+			timeout: 15_000,
+		});
+
+		expect(output).not.toBe('');
+		expect(JSON.parse(output)).toMatchObject({ id: 1, result: { serverInfo: { name: 'octane' } } });
+	}, 20_000);
 });

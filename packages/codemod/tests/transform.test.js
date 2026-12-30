@@ -293,6 +293,11 @@ export function Banner({ visible, count }: { visible?: boolean; count: number })
 }`;
 		const result = transformModule(source, 'banner.tsx', { strong: true, strictNullChecks: true });
 		expect(result.rules['template-if']).toBe(1);
+		expect(compileErrors(result.code, 'banner.tsrx', true)).toEqual([]);
+		expect(result.code).toContain('@if (visible)');
+		expect(result.code).toContain(
+			'@{ const child = Boolean(count) && <b>Count</b>; <>{child}</> }',
+		);
 		const { Banner } = loadCompiledFixtureSource(result.code, {
 			id: 'banner.tsrx',
 			mode: 'server',
@@ -303,6 +308,36 @@ export function Banner({ visible, count }: { visible?: boolean; count: number })
 		);
 		expect(render({ visible: false, count: 0 })).toBe('<section>0</section>');
 		expect(render({ count: 0 })).toBe('<section>0</section>');
+		expect(render({ visible: false, count: Number.NaN })).toBe('<section>NaN</section>');
+	});
+
+	it('preserves TypeScript narrowing, single evaluation, and fresh names for unproven && guards in Strong mode', () => {
+		const source = `export function Card(props: { item?: { text: string }; child: string }) {
+	let calls = 0;
+	const check = (value?: { text: string }) => {
+		calls += 1;
+		return value;
+	};
+	return (
+		<section data-child={props.child}>
+			{props.item && <b>{props.item.text}</b>}
+			{check(props.item) && <i>{String(calls)}</i>}
+		</section>
+	);
+}`;
+		const result = transformModule(source, 'card.tsx', { strong: true, strictNullChecks: true });
+		expect(compileErrors(result.code, 'card.tsrx', true)).toEqual([]);
+		expect(result.code).toContain('const child_ =');
+		const { Card } = loadCompiledFixtureSource(result.code, {
+			id: 'card.tsrx',
+			mode: 'server',
+		});
+		expect(renderToStaticMarkup(Card, { item: { text: 'Hello' }, child: 'c' }).html).toBe(
+			'<section data-child="c"><b>Hello</b><i>1</i></section>',
+		);
+		expect(renderToStaticMarkup(Card, { child: 'c' }).html).toBe(
+			'<section data-child="c"></section>',
+		);
 	});
 
 	it('spells a hole as text only when the project proves it cannot be null', () => {
@@ -398,7 +433,7 @@ root.render(<App />);`;
 		expect(code).toContain('type Root as OctaneRoot');
 		expect(code).toContain('export const mounted: OctaneRoot = root;');
 		expect(code).toContain("import('octane').Root");
-		expect(code).toContain('root.render(App);');
+		expect(code).toContain('root.render(App, {});');
 		expect(code).not.toContain('react-dom/client');
 	});
 
@@ -407,7 +442,7 @@ root.render(<App />);`;
 			`import { createElement, StrictMode } from 'react';\nimport { createRoot, hydrateRoot } from 'react-dom/client';\nimport { renderToString } from 'react-dom/server';\nimport { App } from './App';\nconst root = createRoot(document.body);\n${call};\n`;
 		const render = (/** @type {string} */ call) =>
 			transformModule(source(call), 'main.tsx').code.split('\n').at(-2);
-		expect(render('root.render(<App />)')).toBe('root.render(App);');
+		expect(render('root.render(<App />)')).toBe('root.render(App, {});');
 		expect(render('root.render(<StrictMode><App size={2} on /></StrictMode>)')).toBe(
 			'root.render(App, { size: 2, on: true });',
 		);
@@ -415,12 +450,13 @@ root.render(<App />);`;
 			'root.render(createElement(App, { depth: 10 }));',
 		);
 		expect(render('createRoot(document.body).render(createElement(App))')).toBe(
-			'createRoot(document.body).render(App);',
+			'createRoot(document.body).render(App, {});',
 		);
 		expect(render('hydrateRoot(document.body, <App size={2} />)')).toBe(
 			'hydrateRoot(document.body, App, { size: 2 });',
 		);
-		// React's server renderers return the HTML; Octane's return `{ html, css }`.
+		// React's server renderers return the HTML; Octane's return `{ html, css }`
+		// and supply the empty props object that client roots do not.
 		expect(render('renderToString(createElement(App))')).toBe('renderToString(App).html;');
 		expect(render('renderToString(createElement(App, undefined))')).toBe(
 			'renderToString(App).html;',
@@ -506,7 +542,7 @@ export function shadow(h) {
 }`;
 		const { code } = transformModule(source, 'main.tsx');
 		expect(code).toContain('root.render(h(App, { key, label }))');
-		expect(code).toContain('root.render(App)');
+		expect(code).toContain('root.render(App, {})');
 		expect(code).toContain('hydrateRoot(host, h(App, config))');
 		expect(code).toContain('renderToStaticMarkup(h(App, config)).html');
 		expect(code).toContain('renderToStaticMarkup(h(App, { key: 1 })).html');
@@ -2502,6 +2538,30 @@ export const bound = (undefined: () => void) => sync(undefined);`;
 });
 
 describe('strengthen', () => {
+	it('keeps the inner numeric child through Strong repair', async () => {
+		const source = `export function Banner({n, m}: {n:number; m:number}) {
+    return <section>{n && <p>{m && <b>Hi</b>}</p>}</section>;
+  }`;
+		const { code } = transformModule(source, 'b.tsx', { strong: true, strictNullChecks: true });
+		const result = strengthen(await loadCompiler(import.meta.dirname), code, 'b.tsrx');
+		const { Banner } = loadCompiledFixtureSource(result.code, { id: 'b.tsrx', mode: 'server' });
+		expect(renderToStaticMarkup(Banner, { n: 2, m: 0 }).html).toBe('<section><p>0</p></section>');
+		expect(renderToStaticMarkup(Banner, { n: 2, m: NaN }).html).toBe(
+			'<section><p>NaN</p></section>',
+		);
+		expect(result.strong).toBe(true);
+	});
+
+	it('does not erase a numeric child when the compiler offers a lossy repair', async () => {
+		const code =
+			'"use strong";\nexport function Banner({ n }: { n: number }) @{ <section>{n && <span />}</section> }';
+		const result = strengthen(await loadCompiler(import.meta.dirname), code, 'b.tsrx');
+		expect(result.strong).toBe(false);
+		expect(result.blockers.map((d) => d.code)).toContain('OCTANE_STRONG_LOGICAL_JSX');
+		const { Banner } = loadCompiledFixtureSource(result.code, { id: 'b.tsrx', mode: 'server' });
+		expect(renderToStaticMarkup(Banner, { n: 0 }).html).toBe('<section>0</section>');
+	});
+
 	it('applies the compiler-guided fixes that make a module Strong', async () => {
 		const compiler = await loadCompiler(import.meta.dirname);
 		const source = fs.readFileSync(path.join(FIXTURES, 'strong.input.tsx'), 'utf8');

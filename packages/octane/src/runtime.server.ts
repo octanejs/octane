@@ -1,5 +1,19 @@
 declare const process: { env: { NODE_ENV?: string } };
 
+import {
+	CACHE_CONTEXT,
+	cacheHost,
+	type CacheStorage,
+	type RequestCache,
+	requestCache,
+	readRequest,
+} from './function-cache.js';
+import {
+	enableUniversalCache,
+	readUniversalCache,
+	universalCacheScope,
+} from './universal-cache.js';
+import { getStoreData, type Store } from './store.js';
 export { trustHTML, type TrustedHTML } from './trusted-html.js';
 export { readNativeDomStyle, readNativeDomProps } from './signals/read-protocol.js';
 /**
@@ -39,7 +53,12 @@ import type {
 	LayoutSnapshotOptionsWithInitial,
 } from './layout-snapshot-types.js';
 import type { ReducerDispatch } from './reducer-dispatch.js';
-import { bindingRootMarker, encodeBindingKey, type BindingKey } from './dom-binding-protocol.js';
+import {
+	bindingRootMarker,
+	bindingTryArm,
+	encodeBindingKey,
+	type BindingKey,
+} from './dom-binding-protocol.js';
 import {
 	BOUNDARY_CLIENT,
 	BOUNDARY_CLIENT_CAUGHT,
@@ -57,6 +76,7 @@ import {
 	selfDelimits,
 	STREAM_CATCH_COMMENT,
 } from './hydration-protocol.js';
+import { HYDRATION_SEED_ENCODER } from './hydration-seed-encoder.js';
 import {
 	ACTIVITY_TAG,
 	// Children-block tagging shares the client's key so identity holds across
@@ -118,7 +138,7 @@ import {
 	// static-markup emission of `ssrEmitElement`.
 	VOID_ELEMENTS,
 } from './constants.js';
-import { RAW_TEXT_CONTENT, READ_ONLY_VALUE_INPUT_TYPES } from './dom-tables.js';
+import { RAW_TEXT_CONTENT, READ_ONLY_VALUE_INPUT_TYPES, isSvgBooleanAttr } from './dom-tables.js';
 import { STREAM_RETRY_PROP } from './stream-protocol.js';
 import {
 	createIndependentHydrateManifest,
@@ -143,7 +163,7 @@ import {
 	unsupportedAttributeCoercionWarning,
 } from './host-property-diagnostics.js';
 import type { HydrateProps, HydrationStrategy } from './hydration/types.js';
-import type { DescriptorChildrenMarker } from './tsrx-boundary.js';
+import type { DescriptorChildrenMarker, PropSlotProps } from './tsrx-boundary.js';
 import type { IdleHydrationOptions } from './hydration/idle.js';
 import type { VisibleHydrationOptions } from './hydration/visible.js';
 import {
@@ -153,6 +173,7 @@ import {
 	HYDRATE_VISIBLE_THRESHOLD_ATTR,
 } from './hydration/strategy-attributes.js';
 import { streamedSignalBootstrapJs } from './server/early-signals.js';
+import { VALID_TAG_NAME, createLiteralTag } from './dynamic-tags.js';
 import {
 	applyElementDefaultProps,
 	childElementKey,
@@ -189,6 +210,7 @@ import {
 	markComponentFlags,
 } from './component-flags.js';
 import { formatServerError } from './error-codes.server.generated.js';
+import { type DebouncedScalar, validDebounce } from './debounced-value.js';
 import { formAuthoringDiagnostics } from './form-diagnostics.js';
 import { isRendererContext, registerServerRendererContextProvider } from './renderer-bridge.js';
 import {
@@ -809,7 +831,7 @@ let FRAME: Frame | null = null;
 // Discovery jobs surfaced THIS pass/round (innermost suspending components).
 let DEFERRED: Job[] | null = null;
 // The innermost component currently rendering, so a suspending use() can capture
-// it as a discovery job. Set by renderComponentFramed (and by render() for the
+// it as a discovery job. Set by enterComponentFrame (and by render() for the
 // root, whose bare use() has no enclosing sub-component).
 let CURRENT_COMP: ServerComponent | null = null;
 let CURRENT_PROPS: any = null;
@@ -837,6 +859,13 @@ let DEV_SSR_CUSTOM_HOST_DEPTH = 0;
 // including every production and discovery pass, so each witness site costs
 // one null check on a branch that already drops or reads the construct. The
 // environment check after it lets a production bundle drop the site entirely.
+// Cached per-pass dev check so Node SSR (where bundlers leave NODE_ENV live at
+// runtime) avoids repeated C++ `getenv()` lookups on hot paths. Defaults to
+// `true` outside a pass so direct helper calls still observe live NODE_ENV, and
+// every guarded site retains the inline production check so bundler DCE folds
+// dev branches away completely.
+let PASS_DEV = true;
+
 let SHELL_WITNESS: ShellWitnessSink | null = null;
 
 // Walk a frame to its dotted path ('' for the root). Memoized per frame.
@@ -851,25 +880,14 @@ function asyncFramePath(frame: Frame | null): string {
 	return (frame === null ? '' : framePath(frame)) + ASYNC_SCOPE;
 }
 
-// Scoped counters live in a flat [key, count, …] pair list until they outgrow
-// it: keys are the frame-relative scope suffix (short — see the call sites
-// below), so a short scan compares them directly while a Map would still pay a
-// hash per get/set. Frames seeing more distinct scopes than the limit promote
-// to a Map so a pathological fan-out still gets O(1) lookups.
-type ScopedCounts = (string | number)[] | Map<string, number>;
+// Scoped counters start as a bare string for the common single-occurrence case
+// (zero allocation on components with one @try/use/child scope), promote to a
+// flat [key, count, …] pair list for a handful of distinct scopes, and promote
+// to a Map when fan-out grows past the limit.
+type ScopedCounts = string | (string | number)[] | Map<string, number>;
 const SCOPED_COUNTS_ARRAY_LIMIT = 8;
 
-function nextScopedCount(frame: Frame, slot: 'occ' | 'scopedChildren', key: string): number {
-	let counts = frame[slot];
-	if (counts === null) {
-		frame[slot] = [key, 1];
-		return 0;
-	}
-	if (!Array.isArray(counts)) {
-		const next = counts.get(key) ?? 0;
-		counts.set(key, next + 1);
-		return next;
-	}
+function nextScopedArrayCount(counts: (string | number)[], key: string): number {
 	for (let i = 0; i < counts.length; i += 2) {
 		if (counts[i] === key) {
 			const next = counts[i + 1] as number;
@@ -877,42 +895,84 @@ function nextScopedCount(frame: Frame, slot: 'occ' | 'scopedChildren', key: stri
 			return next;
 		}
 	}
-	if (counts.length === SCOPED_COUNTS_ARRAY_LIMIT * 2) {
-		const promoted = new Map<string, number>();
-		for (let i = 0; i < counts.length; i += 2) {
-			promoted.set(counts[i] as string, counts[i + 1] as number);
-		}
-		promoted.set(key, 1);
-		frame[slot] = promoted;
-		return 0;
-	}
+	if (counts.length === SCOPED_COUNTS_ARRAY_LIMIT * 2) return -1;
 	counts.push(key, 1);
 	return 0;
 }
 
-// Every scope key reaching nextScopedCount under `frame` is frame.asyncScope or
-// a membrane extension of it (all ASYNC_SCOPE writes append to, or restore
-// toward, the active frame's scope). The suffix alone discriminates between
-// this frame's scopes, so counters key on it rather than re-scanning a shared
-// path prefix that grows with component depth. Development asserts the prefix
-// invariant: a violated scope would slice to a colliding key and silently merge
-// counters where the old full-path keys stayed unique.
+function promoteScopedCounts(counts: (string | number)[], key: string): Map<string, number> {
+	const promoted = new Map<string, number>();
+	for (let i = 0; i < counts.length; i += 2) {
+		promoted.set(counts[i] as string, counts[i + 1] as number);
+	}
+	promoted.set(key, 1);
+	return promoted;
+}
+
+// Every scope key reaching nextFrameOccurrence/nextChildSegment under `frame`
+// is frame.asyncScope or a membrane extension of it (all ASYNC_SCOPE writes
+// append to, or restore toward, the active frame's scope). The suffix alone
+// discriminates between this frame's scopes, so counters key on it rather than
+// re-scanning a shared path prefix that grows with component depth.
 function scopeSuffix(frame: Frame): string {
 	const scope = ASYNC_SCOPE;
-	if (process.env.NODE_ENV !== 'production' && !scope.startsWith(frame.asyncScope)) {
+	if (PASS_DEV && process.env.NODE_ENV !== 'production' && !scope.startsWith(frame.asyncScope)) {
 		throw new Error(formatServerError(65));
 	}
 	return scope.slice(frame.asyncScope.length);
 }
 
 function nextFrameOccurrence(frame: Frame, base: string): number {
-	const scopedBase = ASYNC_SCOPE === frame.asyncScope ? base : scopeSuffix(frame) + '\0' + base;
-	return nextScopedCount(frame, 'occ', scopedBase);
+	const key = ASYNC_SCOPE === frame.asyncScope ? base : scopeSuffix(frame) + '\0' + base;
+	const counts = frame.occ;
+	if (counts === null) {
+		frame.occ = key;
+		return 0;
+	}
+	if (typeof counts === 'string') {
+		if (counts === key) {
+			frame.occ = [key, 2];
+			return 1;
+		}
+		frame.occ = [counts, 1, key, 1];
+		return 0;
+	}
+	if (!Array.isArray(counts)) {
+		const next = counts.get(key) ?? 0;
+		counts.set(key, next + 1);
+		return next;
+	}
+	const next = nextScopedArrayCount(counts, key);
+	if (next >= 0) return next;
+	frame.occ = promoteScopedCounts(counts, key);
+	return 0;
 }
 
 function nextChildSegment(frame: Frame): number {
 	if (ASYNC_SCOPE === frame.asyncScope) return frame.nextChild++;
-	return nextScopedCount(frame, 'scopedChildren', scopeSuffix(frame));
+	const key = scopeSuffix(frame);
+	const counts = frame.scopedChildren;
+	if (counts === null) {
+		frame.scopedChildren = key;
+		return 0;
+	}
+	if (typeof counts === 'string') {
+		if (counts === key) {
+			frame.scopedChildren = [key, 2];
+			return 1;
+		}
+		frame.scopedChildren = [counts, 1, key, 1];
+		return 0;
+	}
+	if (!Array.isArray(counts)) {
+		const next = counts.get(key) ?? 0;
+		counts.set(key, next + 1);
+		return next;
+	}
+	const next = nextScopedArrayCount(counts, key);
+	if (next >= 0) return next;
+	frame.scopedChildren = promoteScopedCounts(counts, key);
+	return 0;
 }
 
 function ssrScope(parent: SSRScope | null): SSRScope {
@@ -1044,7 +1104,9 @@ export function ssrElement(
 	htmlIntegrationPoint?: boolean,
 	clientWork?: string,
 ): string {
-	if (process.env.NODE_ENV === 'production' || SSR_NESTING_WARNINGS === null) return render();
+	if (!PASS_DEV || SSR_NESTING_WARNINGS === null || process.env.NODE_ENV === 'production') {
+		return render();
+	}
 	if (clientWork !== undefined && SHELL_WITNESS !== null) {
 		for (const name of clientWork.split(' ')) {
 			reportShellWitness(
@@ -1166,7 +1228,7 @@ function witnessShellControls(tag: string, prop: (name: string) => unknown): voi
 /** Compiler ABI: validate one authored static or dynamic text child in DEV SSR. */
 export function ssrNestingText(value: unknown): string {
 	const text = ssrText(value);
-	if (process.env.NODE_ENV !== 'production' && text !== '') {
+	if (PASS_DEV && process.env.NODE_ENV !== 'production' && text !== '') {
 		const parent = CURRENT_SSR_ELEMENT;
 		if (parent !== null && parent.namespace === 'html' && SSR_NESTING_WARNINGS !== null) {
 			const message = invalidHtmlTextNesting(text, parent.tag, parent.location);
@@ -1414,7 +1476,7 @@ function copyElementConfig(config: any): any {
 }
 
 function finalizeElementDescriptor(descriptor: ElementDescriptor): ElementDescriptor {
-	if (process.env.NODE_ENV !== 'production') {
+	if (PASS_DEV && process.env.NODE_ENV !== 'production') {
 		Object.freeze(descriptor.props);
 		Object.freeze(descriptor);
 	}
@@ -1510,7 +1572,7 @@ function scopedValueDescriptor(resolve: () => ElementDescriptor): ElementDescrip
 		'__octaneInvocationSite',
 		SCOPED_VALUE_PROPERTIES['__octaneInvocationSite'],
 	);
-	if (process.env.NODE_ENV !== 'production') Object.freeze(descriptor);
+	if (PASS_DEV && process.env.NODE_ENV !== 'production') Object.freeze(descriptor);
 	return descriptor;
 }
 
@@ -1582,6 +1644,11 @@ function scopedElementDescriptor(
 	return finalizeElementDescriptor(descriptor);
 }
 
+/** Declare a host component at module scope, e.g. const Heading = tag`h2`. */
+export function tag(parts: TemplateStringsArray) {
+	return createLiteralTag(parts, createElement);
+}
+
 // Server `createElement(type, props, ...children)` — produces the SAME descriptor
 // shape as the client runtime's `createElement` (see runtime.ts). The compiler
 // lowers VALUE-position JSX (a `.map` callback, a render-prop arrow body, an array
@@ -1621,7 +1688,7 @@ export function createElementFromConfig(
 	let kids = hasPositional ? (children.length === 1 ? children[0] : children) : src?.children;
 	if (children !== undefined && children.length > 1) {
 		POSITIONAL_CHILDREN.add(children);
-		if (process.env.NODE_ENV !== 'production') Object.freeze(children);
+		if (PASS_DEV && process.env.NODE_ENV !== 'production') Object.freeze(children);
 	}
 	// Lift `key` OUT of props (React semantics — key is never a real prop), and mirror
 	// positional children into `props.children` for the same React element shape as the
@@ -2413,20 +2480,20 @@ function descriptorProps(d: ElementDescriptor): any {
 }
 
 // `keyScoped` says the caller's `child-key` membrane already encodes `d.key`.
-function ssrComponentDescriptor(
+function enterComponentDescriptor(
 	d: ElementDescriptor,
 	scope: SSRScope,
-	keyScoped?: 'key',
-	inherit?: 2,
-): string {
-	return ssrComponent(
+	keyScoped: 'key' | undefined,
+	inherit: 2 | undefined,
+): ComponentCall | string {
+	return ssrEnterComponent(
 		scope,
 		d.type as ServerComponent,
 		descriptorProps(d),
+		d.__octaneInvocationSite,
 		inherit,
 		d.key ?? undefined,
 		keyScoped,
-		d.__octaneInvocationSite,
 	);
 }
 
@@ -2478,10 +2545,11 @@ function ssrChildValue(
 	v: unknown,
 	scope: SSRScope,
 	includeKeyedSingle: boolean,
-	selfMarkItem: boolean = false,
+	// No defaults: a default copies every parameter into this recursive frame.
+	selfMarkItem?: boolean,
 	// A component's returned value (see ssrChild).
-	returned: boolean = false,
-	mapped: boolean = false,
+	returned?: boolean,
+	mapped?: boolean,
 ): string {
 	if (v !== null && typeof v === 'object' && SERVER_HTML in v) {
 		return (v as ServerHtml)[SERVER_HTML];
@@ -2548,29 +2616,7 @@ function ssrChildValue(
 		);
 	if (typeof v === 'object') {
 		if ((v as any).$$kind === ELEMENT_TAG) {
-			const d = v as ElementDescriptor;
-			// HOST descriptor (`createElement('span', …)`, from value-position JSX) →
-			// serialize the element directly; its content REPLACES the childSlot range
-			// the client adopts (de-opt host children are rebuilt, not adopted in place,
-			// so only the outer marker pair must line up). COMPONENT descriptor →
-			// ssrComponent, passing `children` through (don't drop them).
-			const render = (): string => {
-				if (typeof d.type === 'string') {
-					// Keep the established argument evaluation order and read each
-					// public descriptor field exactly once. Only the ACTUAL children
-					// handed to the serializer can prove a self-delimiting host.
-					const type = d.type;
-					const props = d.props;
-					const children = d.children;
-					const html = ssrHostElement(type, props, children, scope);
-					return inRange || (selfMarkItem && selfDelimits(type, SSR_HOST_CHILD_BLOCKS))
-						? html
-						: ssrBlock(html);
-				}
-				return ssrComponentDescriptor(d, scope, 'key', returned ? 2 : undefined);
-			};
-			const renderType = () => withAsyncIdentity('child-type', d.type, render);
-			return d.key != null ? withAsyncIdentity('child-key', d.key, renderType, true) : renderType();
+			return ssrElementChild(v as ElementDescriptor, scope, inRange, selfMarkItem, returned);
 		}
 		// A portal as a value: its body renders into a foreign target client-side —
 		// server-side the site leaves the anchor placeholder (see ssrPortal).
@@ -2580,6 +2626,43 @@ function ssrChildValue(
 		throw invalidChildError(v as object);
 	}
 	return inRange ? escapeHtml(v) : ssrBlock(escapeHtml(v));
+}
+
+// An element descriptor child under its `child-key` and `child-type` identity
+// membranes. A recursive createElement component renders its child inside this
+// frame, so the membranes are installed here rather than through callbacks.
+// HOST descriptor (`createElement('span', …)`, from value-position JSX) →
+// serialize the element directly; its content REPLACES the childSlot range
+// the client adopts (de-opt host children are rebuilt, not adopted in place,
+// so only the outer marker pair must line up). COMPONENT descriptor →
+// ssrComponent, passing `children` through (don't drop them).
+function ssrElementChild(
+	d: ElementDescriptor,
+	scope: SSRScope,
+	inRange: boolean | undefined,
+	selfMarkItem: boolean | undefined,
+	returned: boolean | undefined,
+): string {
+	const previous = ASYNC_SCOPE;
+	try {
+		if (d.key != null) ASYNC_SCOPE = previous + '|@child-key:' + asyncIdentityKey(d.key, true);
+		ASYNC_SCOPE = ASYNC_SCOPE + '|@child-type:' + asyncIdentityKey(d.type, false);
+		if (typeof d.type === 'string') {
+			// Keep the established argument evaluation order and read each
+			// public descriptor field exactly once. Only the ACTUAL children
+			// handed to the serializer can prove a self-delimiting host.
+			const type = d.type;
+			const props = d.props;
+			const children = d.children;
+			const html = ssrHostElement(type, props, children, scope);
+			return inRange || (selfMarkItem && selfDelimits(type, SSR_HOST_CHILD_BLOCKS))
+				? html
+				: ssrBlock(html);
+		}
+		return ssrRenderComponent(enterComponentDescriptor(d, scope, 'key', returned ? 2 : undefined));
+	} finally {
+		ASYNC_SCOPE = previous;
+	}
 }
 
 // An ONLY-CHILD `{expr}` value hole (the host's sole content). A primitive
@@ -2987,7 +3070,7 @@ function ssrDescriptorPart(v: unknown, scope: SSRScope): string {
 		const html =
 			typeof d.type === 'string'
 				? ssrHostElement(d.type, d.props, d.children, scope)
-				: ssrComponentDescriptor(d, scope);
+				: ssrRenderComponent(enterComponentDescriptor(d, scope, undefined, undefined));
 		SSR_DESCRIPTOR_TEXT_TAIL = false;
 		return html;
 	}
@@ -3146,15 +3229,15 @@ function asyncIdentityKey(value: unknown, objectIs: boolean, positionFallback?: 
 				const ids = RESOLVED.asyncIdentities;
 				let id = ids.get(value);
 				if (id === undefined) {
-					id = RESOLVED.nextAsyncIdentity++;
+					id = 't' + (RESOLVED.nextAsyncIdentity++).toString(36);
 					ids.set(value, id);
 				}
-				return 't' + id.toString(36);
+				return id;
 			}
 			return 's' + encodeAsyncIdentityString(value);
 		}
 		case 'number':
-			return 'n' + (objectIs && Object.is(value, -0) ? '-0' : String(value));
+			return value === 0 && objectIs && 1 / value === -Infinity ? 'n-0' : 'n' + value;
 		case 'bigint':
 			return 'i' + String(value);
 		case 'boolean':
@@ -3173,12 +3256,12 @@ function asyncIdentityKey(value: unknown, objectIs: boolean, positionFallback?: 
 					positionFallback === undefined
 						? undefined
 						: RESOLVED!.asyncPositionIdentities.get(positionFallback);
-				if (id === undefined) id = RESOLVED!.nextAsyncIdentity++;
+				if (id === undefined) id = 'o' + (RESOLVED!.nextAsyncIdentity++).toString(36);
 				ids.set(value, id);
 			}
 			if (positionFallback !== undefined)
 				RESOLVED!.asyncPositionIdentities.set(positionFallback, id);
-			return 'o' + id.toString(36);
+			return id;
 		}
 	}
 }
@@ -3232,17 +3315,36 @@ function withSsrDeoptItem(key: unknown, index: number, fn: () => string): string
 	}
 }
 
-/** Compiler-emitted identity membrane for one @if/@switch/@for instance. */
+/**
+ * Compiler-emitted identity membrane for one @if/@switch/@for instance. A
+ * recursive component renders its child inside this frame, so the membrane is
+ * entered in a completed call rather than through withAsyncIdentity's frame.
+ * It restores in a catch and after the try rather than in a finally, which
+ * takes more interpreter registers; ssrArm, ssrForItem and ssrRenderComponent,
+ * the other frames each nesting level keeps, do the same.
+ */
 export function ssrControl<T>(siteKey: string, fn: () => T): T {
+	const previous = ASYNC_SCOPE;
+	const previousSignalControl = SIGNAL_CONTROL_SITE;
+	let result: T;
+	try {
+		enterAsyncControl(siteKey);
+		result = fn();
+	} catch (error) {
+		ASYNC_SCOPE = previous;
+		SIGNAL_CONTROL_SITE = previousSignalControl;
+		throw error;
+	}
+	ASYNC_SCOPE = previous;
+	SIGNAL_CONTROL_SITE = previousSignalControl;
+	return result;
+}
+
+function enterAsyncControl(siteKey: string): void {
 	const frame = FRAME;
 	const occurrence = frame === null ? 0 : nextFrameOccurrence(frame, '@control:' + siteKey);
-	const previousSignalControl = SIGNAL_CONTROL_SITE;
 	SIGNAL_CONTROL_SITE = siteKey;
-	try {
-		return withAsyncIdentity('control:' + siteKey, occurrence, fn);
-	} finally {
-		SIGNAL_CONTROL_SITE = previousSignalControl;
-	}
+	ASYNC_SCOPE = ASYNC_SCOPE + '|@control:' + siteKey + ':' + asyncIdentityKey(occurrence, false);
 }
 
 function enterAsyncArm(armKey: unknown, mapped = false, signalSite?: string): void {
@@ -3276,17 +3378,31 @@ function enterAsyncArm(armKey: unknown, mapped = false, signalSite?: string): vo
 	ASYNC_SCOPE = previous + '|@arm:' + asyncIdentityKey(armKey, false, fallbackPosition);
 }
 
-/** Compiler-emitted identity membrane for one arm/item inside ssrControl. */
-export function ssrArm<T>(armKey: unknown, fn: () => T): T {
+/**
+ * Compiler-emitted identity membrane for one arm/item inside ssrControl. An arm
+ * body is passed with its scope, `ssrArm(key, __sarm, __s)`, rather than in a
+ * thunk, so a recursive arm keeps one less frame on the stack. A thunk ignores
+ * the arguments.
+ */
+export function ssrArm<T>(
+	armKey: unknown,
+	fn: (props: undefined, scope: SSRScope) => T,
+	scope?: SSRScope,
+): T {
 	const previous = ASYNC_SCOPE;
 	const previousSignalKeys = SIGNAL_LIST_KEYS;
+	let result: T;
 	try {
 		enterAsyncArm(armKey);
-		return fn();
-	} finally {
+		result = fn(undefined, scope!);
+	} catch (error) {
 		ASYNC_SCOPE = previous;
 		SIGNAL_LIST_KEYS = previousSignalKeys;
+		throw error;
 	}
+	ASYNC_SCOPE = previous;
+	SIGNAL_LIST_KEYS = previousSignalKeys;
+	return result;
 }
 
 /** Invoke a compiled list body without allocating a callback per item. */
@@ -3297,50 +3413,69 @@ export function ssrForItem(
 	index: number | undefined,
 	scope: SSRScope,
 	block: boolean,
-	mapped = false,
+	// No defaults here: a default copies every parameter into this recursive frame.
+	mapped?: boolean,
 	signalSite?: string,
 ): string {
 	const previous = ASYNC_SCOPE;
 	const previousSignalKeys = SIGNAL_LIST_KEYS;
-	const previousSignalOwnerActive = SERVER_SIGNAL_OWNER_ACTIVE;
-	let previousOwner: SignalOwner | null | undefined;
+	let html: string;
 	try {
 		enterAsyncArm(armKey, mapped, signalSite);
-		// Inline declarations belong to the row, while child components and
-		// discovery retries still inherit the enclosing component's identity.
-		const owner =
-			signalSite !== undefined &&
-			RESOLVED !== null &&
-			(SERVER_SIGNAL_BINDINGS_ENABLED || RESOLVED.signalOwner !== undefined)
-				? serverSignalOwner(
-						FRAME,
-						serverStructuralSignalInstanceKey(signalSite, undefined),
-						previousSignalKeys,
-					)
-				: undefined;
 		// Preserve the authored body's parameter/default evaluation and exact
 		// argument count, including an @for that declares no index binding.
-		let html: string;
-		if (owner === undefined) {
-			html = index === undefined ? fn(item, scope) : fn(item, index, scope);
-		} else {
-			SERVER_SIGNAL_OWNER_ACTIVE = true;
-			const injection = (RESOLVED?.resourceOptions as StreamOptions | undefined)?.injection;
-			if (
-				injection?.observeSignalAttempt !== undefined ||
-				(previousOwner = enterSynchronousSignalOwner(owner)) === undefined
-			) {
-				html = invokeServerSignalForItem(owner, fn, item, index, scope);
-			} else {
-				html = index === undefined ? fn(item, scope) : fn(item, index, scope);
-			}
+		// A recursive row renders its child inside this frame, so a row with
+		// signal declarations renders through its own call.
+		html =
+			signalSite !== undefined
+				? renderSignalForItem(signalSite, previousSignalKeys, fn, item, index, scope)
+				: index === undefined
+					? fn(item, scope)
+					: fn(item, index, scope);
+	} catch (error) {
+		ASYNC_SCOPE = previous;
+		SIGNAL_LIST_KEYS = previousSignalKeys;
+		throw error;
+	}
+	ASYNC_SCOPE = previous;
+	SIGNAL_LIST_KEYS = previousSignalKeys;
+	return block ? ssrBlock(html) : html;
+}
+
+// Inline declarations belong to the row, while child components and discovery
+// retries still inherit the enclosing component's identity.
+function renderSignalForItem(
+	signalSite: string,
+	enclosingKeys: ServerSignalListKeys | null,
+	fn: (...args: any[]) => string,
+	item: unknown,
+	index: number | undefined,
+	scope: SSRScope,
+): string {
+	const owner =
+		RESOLVED !== null && (SERVER_SIGNAL_BINDINGS_ENABLED || RESOLVED.signalOwner !== undefined)
+			? serverSignalOwner(
+					FRAME,
+					serverStructuralSignalInstanceKey(signalSite, undefined),
+					enclosingKeys,
+				)
+			: undefined;
+	if (owner === undefined) return index === undefined ? fn(item, scope) : fn(item, index, scope);
+	const previousSignalOwnerActive = SERVER_SIGNAL_OWNER_ACTIVE;
+	SERVER_SIGNAL_OWNER_ACTIVE = true;
+	let previousOwner: SignalOwner | null | undefined;
+	try {
+		if (
+			(RESOLVED?.resourceOptions as StreamOptions | undefined)?.injection?.observeSignalAttempt !==
+				undefined ||
+			(previousOwner = enterSynchronousSignalOwner(owner)) === undefined
+		) {
+			return invokeServerSignalForItem(owner, fn, item, index, scope);
 		}
-		return block ? ssrBlock(html) : html;
+		return index === undefined ? fn(item, scope) : fn(item, index, scope);
 	} finally {
 		if (previousOwner !== undefined) restoreSynchronousSignalOwner(previousOwner);
 		SERVER_SIGNAL_OWNER_ACTIVE = previousSignalOwnerActive;
-		ASYNC_SCOPE = previous;
-		SIGNAL_LIST_KEYS = previousSignalKeys;
 	}
 }
 
@@ -3498,14 +3633,15 @@ export function ssrAttr(
 	tag?: string,
 	namespace: AttributeNamespace = 'html',
 ): string {
-	// Hoisted env check: each `dev` use would otherwise be a fresh
-	// `process.env` lookup. Must stay the first statement — bundlers only
-	// fold the check into its uses (keeping prod bundles free of dev
-	// warnings) while it syntactically precedes other statements.
-	const dev = process.env.NODE_ENV !== 'production';
 	namespace = resolveAttributeNamespace(namespace);
 	const isCustomTag = namespace === 'html' && tag !== undefined && tag.indexOf('-') !== -1;
-	if (dev && !isCustomTag && tag !== undefined && DEV_SSR_CUSTOM_HOST_DEPTH === 0) {
+	if (
+		PASS_DEV &&
+		process.env.NODE_ENV !== 'production' &&
+		!isCustomTag &&
+		tag !== undefined &&
+		DEV_SSR_CUSTOM_HOST_DEPTH === 0
+	) {
 		const warning = isAriaAttributeName(name)
 			? ariaAttributeWarning(name, tag)
 			: hostPropertyWarning(
@@ -3531,7 +3667,12 @@ export function ssrAttr(
 		}
 		const alias = ATTRIBUTE_ALIASES.get(name);
 		if (alias !== undefined) name = alias;
-		else if (dev && (tag === 'button' || tag === 'input') && name === 'formAction') {
+		else if (
+			PASS_DEV &&
+			process.env.NODE_ENV !== 'production' &&
+			(tag === 'button' || tag === 'input') &&
+			name === 'formAction'
+		) {
 			name = 'formaction';
 		}
 	}
@@ -3564,7 +3705,7 @@ export function ssrAttr(
 	// spellcheck / contenteditable / draggable are ENUMERATED — a boolean
 	// stringifies ("false" is a real state; absent means inherit). Global
 	// attributes, so custom elements included (mirrors coerceAttrValue).
-	if (t === 'boolean' && isEnumeratedBooleanAttr(name)) {
+	if (t === 'boolean' && (isEnumeratedBooleanAttr(name) || (name === 'value' && !isCustomTag))) {
 		return ' ' + name + '="' + v + '"';
 	}
 	// data-* attributes stringify booleans on EVERY element (custom included —
@@ -3584,11 +3725,11 @@ export function ssrAttr(
 			((tag === 'form' && name === 'action') ||
 				((tag === 'button' || tag === 'input') && name === 'formaction'))
 		) {
-			if (SHELL_WITNESS !== null && dev)
+			if (SHELL_WITNESS !== null && PASS_DEV && process.env.NODE_ENV !== 'production')
 				witnessShellHost('event', name === 'action' ? name : 'formAction', tag);
 			return '';
 		}
-		if (dev && !isCustomTag && tag !== undefined) {
+		if (PASS_DEV && process.env.NODE_ENV !== 'production' && !isCustomTag && tag !== undefined) {
 			if (
 				t === 'function' &&
 				name.length > 2 &&
@@ -3625,7 +3766,7 @@ export function ssrAttr(
 		// the canonical `attr=""` presence form, falsy drops — mirroring the
 		// client's coerceAttrValue byte-for-byte (hydration parity).
 		if (BOOLEAN_ATTR_PROPS.has(lower)) {
-			if (dev && tag !== undefined) {
+			if (PASS_DEV && process.env.NODE_ENV !== 'production' && tag !== undefined) {
 				const warning = booleanAttributeStringWarning(name, v);
 				if (warning !== null) devWarnSsrAttributeOnce(name, warning);
 			}
@@ -3646,7 +3787,8 @@ export function ssrAttr(
 		// Booleans on non-boolean attributes never serialize (client parity:
 		// `title={true}` removes).
 		if (t === 'boolean') {
-			if (dev && tag !== undefined) {
+			if (isSvgBooleanAttr(name) && !tag?.includes('-')) return ' ' + name + '="' + v + '"';
+			if (PASS_DEV && process.env.NODE_ENV !== 'production' && tag !== undefined) {
 				devWarnSsrAttributeOnce(
 					name,
 					`Received \`${v}\` for a non-boolean attribute \`${name}\`. ` +
@@ -3666,7 +3808,8 @@ export function ssrAttr(
 	// A plain object has no useful attribute representation. Objects with an
 	// intentional toString retain their normal coercion and stay silent.
 	if (
-		dev &&
+		PASS_DEV &&
+		process.env.NODE_ENV !== 'production' &&
 		!isCustomTag &&
 		tag !== undefined &&
 		t === 'object' &&
@@ -3678,14 +3821,21 @@ export function ssrAttr(
 				'"[object Object]". Pass a string (or a value with a meaningful toString) instead.',
 		);
 	}
-	if (dev && !isCustomTag && tag !== undefined && t === 'number' && Number.isNaN(v)) {
+	if (
+		PASS_DEV &&
+		process.env.NODE_ENV !== 'production' &&
+		!isCustomTag &&
+		tag !== undefined &&
+		t === 'number' &&
+		Number.isNaN(v)
+	) {
 		devWarnSsrAttributeOnce(
 			name,
 			`Received NaN for the \`${name}\` attribute. If this is expected, cast the value to a string.`,
 		);
 	}
 	let s: string;
-	if (dev && !isCustomTag && tag !== undefined) {
+	if (PASS_DEV && process.env.NODE_ENV !== 'production' && !isCustomTag && tag !== undefined) {
 		try {
 			s = v === true ? '' : String(v);
 		} catch (error) {
@@ -3707,7 +3857,7 @@ export function ssrAttr(
 			(name === 'href' && tag !== undefined && tag !== 'a' && tag !== 'area') ||
 			(name === 'data' && tag === 'object'))
 	) {
-		if (dev && !isCustomTag && tag !== undefined) {
+		if (PASS_DEV && process.env.NODE_ENV !== 'production' && !isCustomTag && tag !== undefined) {
 			devWarnSsrAttributeOnce('empty:' + name, emptyResourceUrlWarning(name));
 		}
 		return '';
@@ -3717,7 +3867,6 @@ export function ssrAttr(
 }
 
 function styleObjectToCss(obj: Record<string, unknown>): string {
-	const dev = process.env.NODE_ENV !== 'production';
 	let out = '';
 	for (const k in obj) {
 		const val = obj[k];
@@ -3726,7 +3875,7 @@ function styleObjectToCss(obj: Record<string, unknown>): string {
 		if (val == null || typeof val === 'boolean') continue;
 		// React parity: numeric values get `px` (except 0 / unitless / custom props).
 		let serialized: string;
-		if (dev && SSR_NESTING_WARNINGS !== null) {
+		if (PASS_DEV && process.env.NODE_ENV !== 'production' && SSR_NESTING_WARNINGS !== null) {
 			devWarnStyleProperty(k, val, true);
 			try {
 				serialized = cssStyleValue(k, val);
@@ -3757,10 +3906,6 @@ export function ssrStyle(v: unknown): string {
 // VALID_ATTR_NAME (shared, constants.ts) rejects spread keys that would inject
 // markup (e.g. 'x onload=alert(1)' or 'a>'); the client's setAttribute applies
 // the identical gate.
-
-// Legal element tag name (React's VALID_TAG_REGEX): letters first, then
-// letters/digits/`:`/`.`/`-`/`_`. Anything else could open/close markup.
-const VALID_TAG_NAME = /^[a-zA-Z][a-zA-Z0-9:._-]*$/;
 
 // One prop entry → its ` name="value"` attribute fragment (or ''). The shared
 // filter/route used by ssrHostElement's attr loop and ssrSpread: key/ref/children
@@ -3847,7 +3992,6 @@ export function ssrAttrs(
 	skipFormControls = false,
 	readStyle?: (value: unknown) => unknown,
 ): string {
-	const dev = process.env.NODE_ENV !== 'production';
 	namespace = resolveAttributeNamespace(namespace);
 	interface PropWriter {
 		name: string;
@@ -3896,7 +4040,7 @@ export function ssrAttrs(
 		}
 	}
 
-	if (!dev && classMerges === null) {
+	if ((!PASS_DEV || process.env.NODE_ENV === 'production') && classMerges === null) {
 		let canonical = true;
 		for (const name of props.keys()) {
 			if (
@@ -3934,7 +4078,12 @@ export function ssrAttrs(
 	let needsWinningOrderSort = false;
 	// Spread writers reach the server only here; direct handler and ref props
 	// were erased by the compiler (see ssrElement).
-	if (SHELL_WITNESS !== null && dev && tag !== undefined) {
+	if (
+		SHELL_WITNESS !== null &&
+		PASS_DEV &&
+		process.env.NODE_ENV !== 'production' &&
+		tag !== undefined
+	) {
 		for (const { name, value } of props.values()) {
 			if (name === 'ref' ? value != null : isEventPropName(name) && typeof value === 'function')
 				witnessShellHost(name === 'ref' ? 'ref' : 'event', name, tag);
@@ -3971,7 +4120,12 @@ export function ssrAttrs(
 			// an earlier normalized identity without moving its Map entry.
 			needsWinningOrderSort = true;
 		}
-		writer.name = dev && (rawName === 'tabIndex' || rawName === 'htmlFor') ? rawName : name;
+		writer.name =
+			PASS_DEV &&
+			process.env.NODE_ENV !== 'production' &&
+			(rawName === 'tabIndex' || rawName === 'htmlFor')
+				? rawName
+				: name;
 		resolved.set(identity, writer);
 	}
 	if (classMerges !== null) {
@@ -3994,9 +4148,12 @@ export function ssrAttrs(
 	const style = resolved.get('style');
 	if (readStyle !== undefined && style !== undefined) style.value = readStyle(style.value);
 	let out = '';
-	const ordered = dev || needsWinningOrderSort ? [...resolved.values()] : resolved.values();
+	const ordered =
+		(PASS_DEV && process.env.NODE_ENV !== 'production') || needsWinningOrderSort
+			? [...resolved.values()]
+			: resolved.values();
 	if (needsWinningOrderSort) (ordered as PropWriter[]).sort((a, b) => a.firstOrder - b.firstOrder);
-	if (dev) {
+	if (PASS_DEV && process.env.NODE_ENV !== 'production') {
 		devValidateSsrAriaProps(
 			(ordered as PropWriter[]).map(({ name }) => name),
 			tag,
@@ -4016,7 +4173,8 @@ export function ssrAttrs(
 		}
 	}
 	if (
-		dev &&
+		PASS_DEV &&
+		process.env.NODE_ENV !== 'production' &&
 		(ordered as PropWriter[]).some(({ name, value }) => name === 'is' && typeof value === 'string')
 	) {
 		DEV_SSR_CUSTOM_HOST_DEPTH++;
@@ -4776,11 +4934,21 @@ function basicStateReducer(s: unknown, a: unknown): unknown {
 	return typeof a === 'function' ? (a as (v: unknown) => unknown)(s) : a;
 }
 
+// Keep the renderer's reference to the shared host so hooks do not need a
+// global lookup or an async storage read. A nested pass can call hooks again.
+let renderCacheContext: (typeof cacheHost)[typeof CACHE_CONTEXT];
+
+function checkCachedHook(): void {
+	if ((renderCacheContext ?? cacheHost[CACHE_CONTEXT])?.inCachedCall)
+		throw new Error(formatServerError(377));
+}
+
 function hookPosition(slot: unknown): {
 	hp: HookPass;
 	list: AnyHookRec[];
 	index: number;
 } | null {
+	checkCachedHook();
 	const hp = HOOK_PASS;
 	if (hp === null) return null;
 	const key = resolveHookSlot(slot);
@@ -4824,14 +4992,13 @@ function stateHook<S, A>(
 	slot: unknown,
 	withGetter = false,
 ): [S, (action: A) => void, (() => S)?] {
-	const hp = HOOK_PASS;
+	const position = hookPosition(slot);
 	// Defensive: a hook invoked outside any component body — single-pass shape.
-	if (hp === null) {
+	if (position === null) {
 		const value = create();
 		return withGetter ? [value, NOOP, () => value] : [value, NOOP];
 	}
-	const position = hookPosition(slot)!;
-	const { list, index: n } = position;
+	const { hp, list, index: n } = position;
 	let rec = list[n] as HookRec | undefined;
 	if (rec === undefined) {
 		const value = create();
@@ -4958,14 +5125,14 @@ function snapshotVtStack(): Array<{ candidate: VtSsrCandidate; consumed: boolean
 		: VT_SSR_STACK.map((candidate) => ({ candidate, consumed: candidate.consumed }));
 }
 function snapshotScopedCounts(counts: ScopedCounts | null | undefined): ScopedCounts | null {
-	if (counts == null) return null;
+	if (counts == null || typeof counts === 'string') return counts ?? null;
 	if (Array.isArray(counts)) {
 		return counts.length === 0 ? EMPTY_SNAPSHOT_LIST : counts.slice();
 	}
 	return snapshotMap(counts);
 }
 function restoreScopedCounts(snapshot: ScopedCounts | null): ScopedCounts | null {
-	if (snapshot === null) return null;
+	if (snapshot === null || typeof snapshot === 'string') return snapshot;
 	// Copy, never alias: the live list mutates in place, and a snapshot must
 	// restore identically on every retry that rewinds to it.
 	return Array.isArray(snapshot) ? snapshot.slice() : new Map(snapshot);
@@ -5008,8 +5175,8 @@ function captureComponentReplayState(scope: SSRScope, frame: Frame | null) {
 		vtStack: snapshotVtStack(),
 		stream,
 		streamNextId: stream?.nextId ?? 0,
-		streamActiveTryKeys: snapshotList(stream?.activeTryKeys),
-		streamActiveOwnerKeys: snapshotList(stream?.activeOwnerKeys),
+		streamActiveTryKeysLength: stream?.activeTryKeys.length ?? 0,
+		streamActiveOwnerKeysLength: stream?.activeOwnerKeys.length ?? 0,
 		streamPassBoundaryCount: stream?.activePassBoundaryKeys?.size ?? 0,
 		asyncScope: ASYNC_SCOPE,
 		streamReplayCheckpoint: stream?.replay?.length ?? 0,
@@ -5091,10 +5258,8 @@ function rewindComponentReplayState(
 				if (index++ >= snapshot.streamPassBoundaryCount) stream.activePassBoundaryKeys.delete(key);
 			}
 		}
-		stream.activeTryKeys.length = 0;
-		stream.activeTryKeys.push(...snapshot.streamActiveTryKeys);
-		stream.activeOwnerKeys.length = 0;
-		stream.activeOwnerKeys.push(...snapshot.streamActiveOwnerKeys);
+		stream.activeTryKeys.length = snapshot.streamActiveTryKeysLength;
+		stream.activeOwnerKeys.length = snapshot.streamActiveOwnerKeysLength;
 		rewindStreamBoundaryReplay(stream, snapshot.streamReplayCheckpoint);
 	}
 	scope.$$ctxValues = snapshot.context;
@@ -5412,9 +5577,24 @@ function invokeComponentBody(
 	}
 }
 
-function captureServerComponentContext() {
-	// Keep the restore state off the recursive component stack. Constructing this
-	// envelope in its own completed call also avoids retaining its initializer slots.
+/**
+ * One component call: the render state it restores when it exits, then its own
+ * bookkeeping. Server rendering recurses once per nested component, and a
+ * process's first render runs in the interpreter, where every local and every
+ * argument a function passes takes a slot in its stack frame. Compiled code
+ * runs ssrEnterComponent to completion and passes its call to
+ * ssrRenderComponent, which stays on the stack while the component's children
+ * render, so the call keeps this state on one object instead of in that frame.
+ * The frames each nesting level keeps bound how deeply a cold render can nest.
+ */
+function captureServerComponentContext(
+	frame: Frame,
+	inherit: boolean | 2 | undefined,
+	bindingMarker: string | undefined,
+	rendererListKeys: ServerSignalListKeys | null | undefined,
+	enclosingOwner: SignalRendererOwnerIdentity | undefined,
+	compiledOnly: true | undefined,
+) {
 	return {
 		scope: CURRENT_SCOPE,
 		frame: FRAME,
@@ -5427,10 +5607,28 @@ function captureServerComponentContext() {
 		signalControl: SIGNAL_CONTROL_SITE,
 		signalListKeys: SIGNAL_LIST_KEYS,
 		returnInRange: RETURN_IN_RANGE,
+		hookPass: HOOK_PASS,
+		bodyFrame: frame,
+		// Every component gets an independent replay boundary. A body with no
+		// syntactic calls can still execute user code through a getter, Proxy, or
+		// coercion; that code may call hooks or schedule render-phase updates.
+		bodyHookPass: { hooks: null, occ: null, update: false } as HookPass,
+		replaySnapshot: null as ReturnType<typeof captureComponentReplayState> | null,
+		// The warm-plan length to restore with the hook pass; -1 once restored.
+		warmPlanCheckpoint: -1,
+		nativeToken: -1,
+		nativeCompleted: false,
+		inherit,
+		bindingMarker,
+		rendererListKeys,
+		enclosingOwner,
+		compiledOnly,
 		owner: undefined as SignalRendererOwnerIdentity | undefined,
 		previousOwner: undefined as SignalOwner | null | undefined,
 	};
 }
+
+type ComponentCall = ReturnType<typeof captureServerComponentContext>;
 
 /**
  * Whether a range bounds the rendering component's output: its own frame, its
@@ -5440,11 +5638,9 @@ function captureServerComponentContext() {
  */
 let RETURN_IN_RANGE = false;
 
-// Render a component body under an explicit frame, tracking it as the innermost
-// component (so a suspending use() inside it captures it as a discovery job). The
-// output shape is byte-identical to a bare invocation: the body's HTML wrapped in
-// one hydration block range.
-function renderComponentFramed(
+// Install a component body under an explicit frame as the innermost component,
+// so a suspending use() inside it captures it as a discovery job.
+function enterComponentFrame(
 	comp: ServerComponent,
 	props: any,
 	parent: SSRScope | null,
@@ -5455,20 +5651,25 @@ function renderComponentFramed(
 	// is still created (use() path keys / seed order unchanged); the client's
 	// componentSlot(inherit) borrows the parent range instead of adopting.
 	// 2: the call is a returned value, and its component's range bounds it.
-	inherit?: boolean | 2,
-	instanceKey?: ServerSignalInstanceKey,
-	bindingMarker?: string,
+	inherit: boolean | 2 | undefined,
+	instanceKey: ServerSignalInstanceKey | undefined,
+	bindingMarker: string | undefined,
 	// A fragment renderer's frame continues the list keys pending at its call
 	// site; `undefined` starts a component's own list scope.
-	rendererListKeys?: ServerSignalListKeys | null,
+	rendererListKeys: ServerSignalListKeys | null | undefined,
 	// The owner a template block renders inside (see TEMPLATE_INVOCATION_SITE).
-	enclosingOwner?: SignalRendererOwnerIdentity,
-	// Do not default a callback here: parameter initialization enlarges every
-	// recursive frame, reducing the maximum supported nesting of ordinary SSR.
-	compiledOnly?: true,
-): string {
-	const previous = captureServerComponentContext();
-	const parentScope = parent ?? previous.scope;
+	enclosingOwner: SignalRendererOwnerIdentity | undefined,
+	compiledOnly: true | undefined,
+): ComponentCall {
+	const call = captureServerComponentContext(
+		frame,
+		inherit,
+		bindingMarker,
+		rendererListKeys,
+		enclosingOwner,
+		compiledOnly,
+	);
+	const parentScope = parent ?? call.scope;
 	const scope = ssrScope(parentScope);
 	CURRENT_SCOPE = scope;
 	FRAME = frame;
@@ -5480,97 +5681,131 @@ function renderComponentFramed(
 	if (instanceKey !== undefined) SIGNAL_COMPONENT_INSTANCE_KEY = instanceKey;
 	SIGNAL_CONTROL_SITE = '';
 	SIGNAL_LIST_KEYS = rendererListKeys ?? null;
-	const nativeToken = NATIVE_READ_COLLECTOR === null ? -1 : beginActiveNativeReadScope(scope);
-	let nativeCompleted = false;
+	if (NATIVE_READ_COLLECTOR !== null) call.nativeToken = beginActiveNativeReadScope(scope);
+	call.replaySnapshot = captureComponentReplayState(scope, frame);
+	call.warmPlanCheckpoint = ACTIVE_PU_WARM_PLANS.length;
+	HOOK_PASS = call.bodyHookPass;
+	return call;
+}
+
+/**
+ * Compiler ABI: render the call ssrEnterComponent returned. The output shape is
+ * byte-identical to a bare invocation: the body's HTML wrapped in one hydration
+ * block range. The first pass runs directly in this frame; signal owners and
+ * render-phase retries are uncommon, so their work runs in separate calls.
+ */
+export function ssrRenderComponent(call: ComponentCall | string): string {
+	// A host tag rendered during setup, or the pass is being discarded.
+	if (typeof call === 'string') return call;
+	let html: string;
 	try {
+		let out: unknown;
+		if (enterComponentSignalOwner(call)) {
+			out = CURRENT_COMP!(CURRENT_PROPS ?? {}, CURRENT_SCOPE!, undefined);
+		} else {
+			out = invokeServerSignalComponent(CURRENT_COMP!, CURRENT_PROPS, CURRENT_SCOPE!, call.owner);
+		}
+		if (call.previousOwner !== undefined) leaveComponentSignalOwner(call);
+		if (call.bodyHookPass.update) out = replayComponentCall(call);
+		leaveComponentHookPass(call);
 		// The compiled body normally returns its HTML string, but a component that
 		// early-returns non-template JSX (the de-opt path — e.g. a `.tsx` `if (…)
 		// return <div/>`) returns a `createElement` DESCRIPTOR / array / primitive
 		// instead, mirroring the client where such a return flows through the block's
 		// childSlot. Normalize it the same way (ssrChild = the server childSlot), or it
-		// would stringify to `[object Object]`.
-		// Every component gets an independent replay boundary. Invoke its first
-		// pass directly in this frame: otherwise each recursive component retains
-		// an extra invokeComponentBody frame and a legitimate 1,000-level Fizz tree
-		// exceeds the cold JavaScript stack. Render-phase retries are uncommon, so
-		// their shared loop lives behind a cold branch without charging that extra
-		// frame to normal component nesting.
-		const previousHookPass = HOOK_PASS;
-		const hookPass: HookPass = { hooks: null, occ: null, update: false };
-		const replaySnapshot = captureComponentReplayState(scope, frame);
-		const warmPlanCheckpoint = ACTIVE_PU_WARM_PLANS.length;
-		let out: unknown;
-		HOOK_PASS = hookPass;
-		try {
-			ACTIVE_PU_WARM_PLANS.length = warmPlanCheckpoint;
-			previous.owner = serverSignalOwner(frame, undefined, undefined, enclosingOwner);
-			if (previous.owner === undefined) {
-				out = comp(props ?? {}, scope, undefined);
-			} else if (
-				(RESOLVED?.resourceOptions as StreamOptions | undefined)?.injection
-					?.observeSignalAttempt !== undefined ||
-				(previous.previousOwner = enterSynchronousSignalOwner(previous.owner)) === undefined
-			) {
-				out = invokeServerSignalComponent(comp, props, scope, previous.owner);
-			} else {
-				try {
-					SERVER_SIGNAL_OWNER_ACTIVE = true;
-					out = comp(props ?? {}, scope, undefined);
-				} finally {
-					SERVER_SIGNAL_OWNER_ACTIVE = previous.signalOwnerActive;
-					restoreSynchronousSignalOwner(previous.previousOwner);
-				}
-			}
-			if (hookPass.update) {
-				out = replayUpdatedComponentBody(
-					comp,
-					props,
-					scope,
-					frame,
-					hookPass,
-					replaySnapshot,
-					warmPlanCheckpoint,
-				);
-			}
-		} finally {
-			ACTIVE_PU_WARM_PLANS.length = warmPlanCheckpoint;
-			HOOK_PASS = previousHookPass;
-		}
-		const inner = compiledOnly
+		// would stringify to `[object Object]`. A returned element renders from
+		// this frame, so a createElement tree keeps one less frame per level.
+		const inner = call.compiledOnly
 			? checkedCompiledOutput(out)
-			: serverComponentOutput(out, scope, previous.owner, true);
-		// Wrap the child's output in a hydration block range so the client's
-		// componentSlot can ADOPT it during hydration (its `<!--[-->`/`<!--]-->`
-		// become the slot's start/end markers, exactly like control-flow blocks).
-		// `renderToStaticMarkup` sets MARKERS=false — no hydration, so no markers.
-		// An inherit-range site (M3) skips the wrap: the parent's own pair bounds
-		// this output, and the client borrows it instead of adopting.
-		nativeCompleted = true;
-		if (!MARKERS || inherit) return inner;
-		const marker =
-			bindingMarker ??
-			(out !== null && typeof out === 'object'
-				? (out as { [BINDING_HTML_ROOT]?: string })[BINDING_HTML_ROOT]
-				: undefined);
-		return (marker === undefined ? BLOCK_OPEN : '<!--' + marker + '-->') + inner + BLOCK_CLOSE;
+			: call.owner === undefined && out !== null && typeof out === 'object' && !(SERVER_HTML in out)
+				? ssrChild(out, CURRENT_SCOPE!, true)
+				: serverComponentOutput(out, CURRENT_SCOPE!, call.owner, true);
+		call.nativeCompleted = true;
+		html = wrapComponentHtml(call, out, inner);
 	} catch (error) {
-		throw normalizeThrownServerThenable(error);
-	} finally {
-		if (nativeToken >= 0) NATIVE_READ_COLLECTOR!.endScope(nativeToken, nativeCompleted);
-		CURRENT_SCOPE = previous.scope;
-		FRAME = previous.frame;
-		CURRENT_COMP = previous.comp;
-		CURRENT_PROPS = previous.props;
-		CURRENT_PARENT_SCOPE = previous.parent;
-		ASYNC_SCOPE = previous.asyncScope;
-		SIGNAL_COMPONENT_INSTANCE_KEY = previous.signalInstance;
-		SERVER_SIGNAL_OWNER_ACTIVE = previous.signalOwnerActive;
-		SIGNAL_CONTROL_SITE = previous.signalControl;
-		SIGNAL_LIST_KEYS = previous.signalListKeys;
-		RETURN_IN_RANGE = previous.returnInRange;
-		if (rendererListKeys != null && frame.deferred)
-			retainRendererJobListKeys(frame, rendererListKeys);
+		const thrown = normalizeThrownServerThenable(error);
+		exitComponentFrame(call);
+		throw thrown;
 	}
+	exitComponentFrame(call);
+	return html;
+}
+
+/** Whether the body can run directly, outside invokeServerSignalComponent. */
+function enterComponentSignalOwner(call: ComponentCall): boolean {
+	const owner = serverSignalOwner(FRAME, undefined, undefined, call.enclosingOwner);
+	call.owner = owner;
+	if (owner === undefined) return true;
+	if (
+		(RESOLVED?.resourceOptions as StreamOptions | undefined)?.injection?.observeSignalAttempt !==
+		undefined
+	)
+		return false;
+	const previousOwner = enterSynchronousSignalOwner(owner);
+	if (previousOwner === undefined) return false;
+	call.previousOwner = previousOwner;
+	SERVER_SIGNAL_OWNER_ACTIVE = true;
+	return true;
+}
+
+function leaveComponentSignalOwner(call: ComponentCall): void {
+	SERVER_SIGNAL_OWNER_ACTIVE = call.signalOwnerActive;
+	restoreSynchronousSignalOwner(call.previousOwner!);
+	call.previousOwner = undefined;
+}
+
+function replayComponentCall(call: ComponentCall): unknown {
+	return replayUpdatedComponentBody(
+		CURRENT_COMP!,
+		CURRENT_PROPS,
+		CURRENT_SCOPE!,
+		call.bodyFrame,
+		call.bodyHookPass,
+		call.replaySnapshot!,
+		call.warmPlanCheckpoint,
+	);
+}
+
+function leaveComponentHookPass(call: ComponentCall): void {
+	ACTIVE_PU_WARM_PLANS.length = call.warmPlanCheckpoint;
+	HOOK_PASS = call.hookPass;
+	call.warmPlanCheckpoint = -1;
+}
+
+// Wrap the child's output in a hydration block range so the client's
+// componentSlot can ADOPT it during hydration (its `<!--[-->`/`<!--]-->`
+// become the slot's start/end markers, exactly like control-flow blocks).
+// `renderToStaticMarkup` sets MARKERS=false — no hydration, so no markers.
+// An inherit-range site (M3) skips the wrap: the parent's own pair bounds
+// this output, and the client borrows it instead of adopting.
+function wrapComponentHtml(call: ComponentCall, out: unknown, inner: string): string {
+	if (!MARKERS || call.inherit) return inner;
+	const marker =
+		call.bindingMarker ??
+		(out !== null && typeof out === 'object'
+			? (out as { [BINDING_HTML_ROOT]?: string })[BINDING_HTML_ROOT]
+			: undefined);
+	return (marker === undefined ? BLOCK_OPEN : '<!--' + marker + '-->') + inner + BLOCK_CLOSE;
+}
+
+function exitComponentFrame(call: ComponentCall): void {
+	if (call.previousOwner !== undefined) leaveComponentSignalOwner(call);
+	if (call.warmPlanCheckpoint >= 0) leaveComponentHookPass(call);
+	if (call.nativeToken >= 0)
+		NATIVE_READ_COLLECTOR!.endScope(call.nativeToken, call.nativeCompleted);
+	CURRENT_SCOPE = call.scope;
+	FRAME = call.frame;
+	CURRENT_COMP = call.comp;
+	CURRENT_PROPS = call.props;
+	CURRENT_PARENT_SCOPE = call.parent;
+	ASYNC_SCOPE = call.asyncScope;
+	SIGNAL_COMPONENT_INSTANCE_KEY = call.signalInstance;
+	SERVER_SIGNAL_OWNER_ACTIVE = call.signalOwnerActive;
+	SIGNAL_CONTROL_SITE = call.signalControl;
+	SIGNAL_LIST_KEYS = call.signalListKeys;
+	RETURN_IN_RANGE = call.returnInRange;
+	if (call.rendererListKeys != null && call.bodyFrame.deferred)
+		retainRendererJobListKeys(call.bodyFrame, call.rendererListKeys);
 }
 
 // A discovery job replays one frame on its own. The list keys a renderer frame
@@ -5608,6 +5843,40 @@ export function ssrComponent<CompiledOnly extends true | undefined = undefined>(
 	bindingMarker?: string,
 	compiledOnly?: CompiledOnly,
 ): string {
+	return ssrRenderComponent(
+		ssrEnterComponent(
+			parent,
+			comp,
+			props,
+			invocationSite,
+			inherit,
+			key,
+			identityScoped,
+			bindingMarker,
+			compiledOnly,
+		),
+	);
+}
+
+/**
+ * Compiler ABI: ssrComponent's setup, run to completion before the component
+ * renders, so a compiled call site keeps no frame of its own on the stack:
+ * `ssrRenderComponent(ssrEnterComponent(…))`. Returns the entered component call,
+ * or the finished HTML of a host tag or a discarded pass. The invocation site
+ * comes before the arguments a call site usually leaves out, so the compiler
+ * can drop those and keep the calling frame small.
+ */
+export function ssrEnterComponent(
+	parent: SSRScope,
+	comp: ServerComponent<unknown> | string | typeof Activity,
+	props: any,
+	invocationSite?: string,
+	inherit?: boolean | 2,
+	key?: unknown,
+	identityScoped?: boolean | 'key',
+	bindingMarker?: string,
+	compiledOnly?: true,
+): ComponentCall | string {
 	if (inDiscardedPass()) return '';
 	// A runtime-resolved Activity is a symbol, not a callable component. Keep its
 	// original identity for async keys, then use the stable cold body below. A
@@ -5633,11 +5902,9 @@ export function ssrComponent<CompiledOnly extends true | undefined = undefined>(
 		!renderer && SERVER_SIGNAL_BINDINGS_ENABLED && RESOLVED !== null
 			? serverStructuralSignalInstanceKey(invocationSite, key)
 			: undefined;
-	// Component recursion is one of SSR's hottest and deepest paths. Install the
-	// same async-identity membrane inline instead of recursing back through
-	// ssrComponent from two wrapper callbacks. Besides avoiding callback overhead,
-	// this keeps realistically deep function-component trees below the engine's
-	// call-stack ceiling while preserving the exact identity path bytes.
+	// Install the async-identity membrane inline instead of recursing back
+	// through ssrComponent from two wrapper callbacks. The entered call restores
+	// the scope outside it when the component exits.
 	const previousIdentityScope = ASYNC_SCOPE;
 	if (identityScoped !== true) {
 		ASYNC_SCOPE = previousIdentityScope + '|@component-type:' + asyncIdentityKey(comp, false);
@@ -5647,6 +5914,7 @@ export function ssrComponent<CompiledOnly extends true | undefined = undefined>(
 			ASYNC_SCOPE += '|@component-key:' + asyncIdentityKey(key, true);
 		}
 	}
+	let call: ComponentCall | undefined;
 	try {
 		const explicitNamespace = NEXT_COMPONENT_NAMESPACE;
 		NEXT_COMPONENT_NAMESPACE = null;
@@ -5693,7 +5961,7 @@ export function ssrComponent<CompiledOnly extends true | undefined = undefined>(
 					// convention and a stray `<!--[-->…<!--]-->` around the element's content.
 					// A non-compiled fn (a render-prop child on a tag that resolved to a
 					// string) returns a descriptor, not HTML — normalize via ssrChild, exactly
-					// like renderComponentFramed normalizes a de-opt body's return.
+					// like ssrRenderComponent normalizes a de-opt body's return.
 					const out = (kids as any)(undefined, parent);
 					const inner = serverComponentOutput(out, parent);
 					const html = ssrHostElement(tag, props, null, parent, inner);
@@ -5750,7 +6018,7 @@ export function ssrComponent<CompiledOnly extends true | undefined = undefined>(
 		// namespace through arbitrary wrapper chains; an explicitly compiled host
 		// transition (`<svg>`, `<math>`, or `<foreignObject>`) overrides it for the
 		// next component frame through ssrComponentNS.
-		return renderComponentFramed(
+		call = enterComponentFrame(
 			comp as ServerComponent,
 			props,
 			parent,
@@ -5769,8 +6037,11 @@ export function ssrComponent<CompiledOnly extends true | undefined = undefined>(
 						: authorChildrenSignalOwner(comp, props),
 			compiledOnly,
 		);
+		call.asyncScope = previousIdentityScope;
+		return call;
 	} finally {
-		if (identityScoped !== true) ASYNC_SCOPE = previousIdentityScope;
+		// A host tag, or setup that threw, leaves the membrane here.
+		if (call === undefined) ASYNC_SCOPE = previousIdentityScope;
 	}
 }
 
@@ -6663,7 +6934,7 @@ function vtSsrStrip(html: string, rawHtml: boolean): string {
  * `<ViewTransition>` — the server twin of the client boundary builtin
  * (docs/view-transitions-plan.md). Renders the children transparently in the
  * same nested-block byte shape the client produces (componentSlot's comp pair
- * around the body's childSlot pair — renderComponentFramed adds the outer
+ * around the body's childSlot pair — ssrRenderComponent adds the outer
  * frame; ssrChild already frames descriptor, primitive and array children as
  * the inner childSlot range, so the explicit ssrBlock below adds it only for
  * a compiled children body or a compiler HTML carrier), stamped with the
@@ -6862,6 +7133,7 @@ function readContext<T>(ctx: Context<T>): T {
 }
 
 export function useContext<T>(ctx: Context<T>): T {
+	checkCachedHook();
 	if (ctx && (ctx as any).$$kind === CONTEXT_TAG) return readContext(ctx);
 	// Same cold foreign-context path as `use()` (§6.4).
 	return readHostedForeignContext(ctx, 'useContext');
@@ -6879,6 +7151,17 @@ export function ssrIsSuspense(err: unknown): boolean {
 
 function normalizeThrownServerThenable(error: unknown): unknown {
 	if (error === null || typeof error !== 'object') return error;
+	if (error instanceof RangeError && FRAME !== null && isStackOverflow(error)) {
+		try {
+			return serverStackOverflowError(error, FRAME);
+		} catch {
+			// Building the message needs stack too, and fails with whatever error
+			// the exhausted stack produces (a regular expression compiles lazily,
+			// so its overflow is a SyntaxError). Rethrow the original; the next
+			// component out has more stack.
+			return error;
+		}
+	}
 	try {
 		if (typeof (error as PromiseLike<unknown>).then !== 'function') return error;
 	} catch {
@@ -6906,15 +7189,49 @@ function normalizeThrownServerThenable(error: unknown): unknown {
 	return SSR_SUSPENSE;
 }
 
+// V8's and JavaScriptCore's message for an exhausted call stack.
+function isStackOverflow(error: RangeError): boolean {
+	return error.message.startsWith('Maximum call stack size exceeded');
+}
+
+/**
+ * Server rendering recurses once per nested component and does not resume a
+ * deep subtree in a fresh task as React's Fizz does, so an exhausted stack
+ * fails the render. Name the nesting depth in the RangeError it surfaces. The
+ * innermost component whose catch has the stack to build the message
+ * converts it, keeping the original as the cause.
+ */
+function serverStackOverflowError(error: RangeError, frame: Frame): RangeError {
+	let depth = 0;
+	for (let f: Frame | null = frame; f !== null; f = f.parent) depth++;
+	return new RangeError(formatServerError(378, depth), { cause: error });
+}
+
 const HYDRATION_SITE_EVENT = Symbol('octane.ssr.hydration-site');
 
 interface HydrationSiteEvent {
-	[HYDRATION_SITE_EVENT]: string;
+	[HYDRATION_SITE_EVENT]: string | number;
 	value: unknown;
 }
 
-function recordHydrationSeed(serial: unknown[] | null, value: unknown, directSite?: string): void {
+/** A seed its thenable encoded, which the wire carries as text. */
+class EncodedSeed {
+	readonly text: string;
+	constructor(text: string) {
+		this.text = text;
+	}
+}
+
+function recordHydrationSeed(
+	serial: unknown[] | null,
+	value: unknown,
+	directSite?: string,
+	thenable?: unknown,
+): void {
 	if (serial === null) return;
+	const encode = (thenable as any)?.[HYDRATION_SEED_ENCODER];
+	const text = encode ? encode(value) : undefined;
+	if (text !== undefined) value = new EncodedSeed(text);
 	serial.push(
 		directSite === undefined
 			? value
@@ -6941,16 +7258,17 @@ function hasExternalHydrationOwner(thenable: PromiseLike<unknown>): boolean {
 // promise protocol is type-level-only (the React 19 tag gate) and poisoned —
 // mirrors the client runtime's `use()` (see NotAnElementDescriptor there).
 export function use<T>(
-	usable: Context<T> | (PromiseLike<T> & { $$kind?: never }),
+	usable: Context<T> | Store<T, never> | (PromiseLike<T> & { $$kind?: never }),
 	siteKey?: ServerHookSlot,
 	directSite?: string,
 ): T;
 export function use<T>(
-	usable: Context<T> | (PromiseLike<T> & { $$kind?: never }),
+	usable: Context<T> | Store<T, never> | (PromiseLike<T> & { $$kind?: never }),
 	siteKey?: ServerHookSlot,
 	directSite?: string,
 ): T {
-	if (process.env.NODE_ENV !== 'production' && devMemoComputeDepth !== 0) {
+	checkCachedHook();
+	if (devMemoComputeDepth !== 0 && PASS_DEV && process.env.NODE_ENV !== 'production') {
 		console.error(
 			'Do not call use() inside a useMemo() factory. Cached factories can skip context or promise reads; call use() before useMemo() and memoize the returned value instead.',
 		);
@@ -6964,6 +7282,21 @@ export function use<T>(
 	if (externalOwner) recordSkippedHydrationSite(SERIAL, directSite);
 	if (usable == null || typeof (usable as any).then !== 'function') {
 		if (!externalOwner) recordSkippedHydrationSite(SERIAL, directSite);
+		const store = getStoreData<T>(usable);
+		if (store) {
+			// A client boundary can suspend before reaching this read. Record
+			// which snapshots its visible HTML depends on, without sending values.
+			if (MARKERS && SERIAL !== null && RESOLVED !== null) {
+				const ids = (RESOLVED.storeIds ??= new Map());
+				let id = ids.get(store);
+				if (id === undefined) {
+					id = ids.size + 1;
+					ids.set(store, id);
+				}
+				SERIAL.push({ [HYDRATION_SITE_EVENT]: id });
+			}
+			return store.initial;
+		}
 		// Cold path: a FOREIGN host context inside a hosted server pass reads
 		// through the installed host hook (§6.4); anything else diagnoses.
 		return readHostedForeignContext(usable, 'use');
@@ -7002,7 +7335,7 @@ export function use<T>(
 			// Livelock-guard consumption mark (armed only after a first strike).
 			RESOLVED.pu.touched?.add(usable as PromiseLike<unknown>);
 			if ('reason' in entryT) throw entryT.reason;
-			recordHydrationSeed(serial, entryT.value, directSite);
+			recordHydrationSeed(serial, entryT.value, directSite, usable);
 			return entryT.value as T;
 		}
 	}
@@ -7024,7 +7357,7 @@ export function use<T>(
 		// render reads client data, as React's does.
 		if ('reason' in entry) throw entry.reason;
 		// Resolved → return it, and record it (in render order) for client seeding.
-		recordHydrationSeed(serial, entry.value, directSite);
+		recordHydrationSeed(serial, entry.value, directSite, usable);
 		return entry.value as T;
 	}
 	// React-compatible instrumented thenables expose their synchronous state on
@@ -7040,7 +7373,7 @@ export function use<T>(
 	let status = instrumented.status;
 	const wasUninstrumented = status === undefined;
 	if (status === 'fulfilled') {
-		recordHydrationSeed(serial, instrumented.value, directSite);
+		recordHydrationSeed(serial, instrumented.value, directSite, usable);
 		return instrumented.value as T;
 	}
 	if (status === 'rejected') throw instrumented.reason;
@@ -7067,7 +7400,7 @@ export function use<T>(
 		);
 		status = instrumented.status;
 		if (status === 'fulfilled') {
-			recordHydrationSeed(serial, instrumented.value, directSite);
+			recordHydrationSeed(serial, instrumented.value, directSite, usable);
 			return instrumented.value as T;
 		}
 		if (status === 'rejected') throw instrumented.reason;
@@ -7076,7 +7409,7 @@ export function use<T>(
 		instrumented.then(NOOP, NOOP);
 		status = instrumented.status;
 		if (status === 'fulfilled') {
-			recordHydrationSeed(serial, instrumented.value, directSite);
+			recordHydrationSeed(serial, instrumented.value, directSite, usable);
 			return instrumented.value as T;
 		}
 		if (status === 'rejected') throw instrumented.reason;
@@ -7671,7 +8004,7 @@ export function lazy<C>(load: () => PromiseLike<{ default: C } | C>): C & { disp
 // Hooks — server semantics. All accept the compiler-injected trailing slot
 // symbol. Most ignore it (a server render has no cross-render tracking), but
 // useState/useReducer key their render-phase-update records by it (see the
-// stateHook machinery above renderComponentFramed).
+// stateHook machinery above ssrRenderComponent).
 // ---------------------------------------------------------------------------
 
 export function useState<T = undefined>(): [
@@ -7762,14 +8095,13 @@ function linkedStateHook<Source, Value>(
 	const options =
 		optionsOrSlot !== null && typeof optionsOrSlot === 'object' ? optionsOrSlot : undefined;
 	const slot = maybeSlot ?? (options === undefined ? optionsOrSlot : undefined);
-	const hp = HOOK_PASS;
-	if (hp === null) {
+	const position = hookPosition(slot);
+	if (position === null) {
 		const value = reconcile(source, undefined);
 		return withGetter ? [value, NOOP, () => value] : [value, NOOP];
 	}
 
-	const position = hookPosition(slot)!;
-	const { list, index } = position;
+	const { hp, list, index } = position;
 	let record = list[index] as LinkedHookRec<Source, Value> | undefined;
 	const sourceEqual = options?.sourceEqual ?? Object.is;
 	const valueEqual = options?.valueEqual ?? Object.is;
@@ -7913,6 +8245,7 @@ export function useEffect(
 	slot?: ServerHookSlot,
 ): void;
 export function useEffect(): void {
+	checkCachedHook();
 	if (SHELL_WITNESS !== null && process.env.NODE_ENV !== 'production')
 		witnessShellHook('useEffect', useEffect);
 }
@@ -7922,6 +8255,7 @@ export function useLayoutEffect(
 	slot?: ServerHookSlot,
 ): void;
 export function useLayoutEffect(): void {
+	checkCachedHook();
 	if (SHELL_WITNESS !== null && process.env.NODE_ENV !== 'production')
 		witnessShellHook('useLayoutEffect', useLayoutEffect);
 }
@@ -7993,7 +8327,9 @@ export function useInsertionEffect(
 	deps?: readonly unknown[] | null,
 	slot?: ServerHookSlot,
 ): void;
-export function useInsertionEffect(): void {}
+export function useInsertionEffect(): void {
+	checkCachedHook();
+}
 export function useImperativeHandle<T>(
 	ref: Parameters<typeof ClientUseImperativeHandle<T>>[0],
 	factory: () => T,
@@ -8001,6 +8337,7 @@ export function useImperativeHandle<T>(
 	slot?: ServerHookSlot,
 ): void;
 export function useImperativeHandle(): void {
+	checkCachedHook();
 	if (SHELL_WITNESS !== null && process.env.NODE_ENV !== 'production')
 		witnessShellHook('useImperativeHandle', useImperativeHandle);
 }
@@ -8018,7 +8355,10 @@ function memoHookValue<T>(
 		maybeSlot ?? (Array.isArray(depsOrSlot) || depsOrSlot === null ? undefined : depsOrSlot);
 	// `null` means recompute every pass. Omitted dependency arrays reach the
 	// runtime as compiler-inferred arrays, preserving Octane's documented API.
-	if (deps === null) return compute ? (input as () => T)() : (input as T);
+	if (deps === null) {
+		checkCachedHook();
+		return compute ? (input as () => T)() : (input as T);
+	}
 	const position = hookPosition(slot);
 	if (position === null)
 		return compute ? (input as (...deps: readonly unknown[]) => T)(...deps) : (input as T);
@@ -8117,7 +8457,9 @@ export function useInitialValue<T>(initial: T | (() => T), slot?: symbol): NoInf
 
 /** React's `useDebugValue` — devtools-only on the client, no-op everywhere. */
 export function useDebugValue(_value?: unknown, _format?: unknown, _slot?: ServerHookSlot): void;
-export function useDebugValue(_value?: unknown, _format?: unknown): void {}
+export function useDebugValue(_value?: unknown, _format?: unknown): void {
+	checkCachedHook();
+}
 
 /**
  * React DOM's `requestFormReset` — a server no-op (there is no DOM form to
@@ -8128,6 +8470,7 @@ export function requestFormReset(_form?: unknown): void {}
 
 export function useId(slot?: ServerHookSlot): string;
 export function useId(): string {
+	checkCachedHook();
 	// Same root-local namespace/counter shape as the client hydration pass.
 	return formatUseId(ID_PREFIX, ID_COUNTER++);
 }
@@ -8138,6 +8481,7 @@ function throwOnServerEffectEventCall(): never {
 
 export function useEffectEvent<F extends (...args: any[]) => any>(fn: F, slot?: ServerHookSlot): F;
 export function useEffectEvent<F>(_fn: F): F {
+	checkCachedHook();
 	// A server pass may declare an Effect Event so the same component can hydrate,
 	// but invoking it during render is forbidden. React deliberately returns one
 	// shared thrower here, so server-rendered Effect Event identities are not a
@@ -8149,7 +8493,20 @@ export function useTransition(
 	slot?: ServerHookSlot,
 ): [boolean, (fn: () => void | Promise<unknown>) => void];
 export function useTransition(): [boolean, (fn: () => void | Promise<unknown>) => void] {
+	checkCachedHook();
 	return [false, NOOP];
+}
+
+/** No elapsed time on the server: hydrate from the input itself. */
+export function useDebouncedValue<T extends DebouncedScalar>(
+	value: T,
+	delayMs: number,
+	slot?: symbol,
+): T {
+	checkCachedHook();
+	if (!validDebounce(value, delayMs, slot, arguments.length))
+		throw new TypeError(formatServerError(380));
+	return value;
 }
 
 export function useDeferredValue<T>(value: T, ...rest: any[]): T;
@@ -8158,6 +8515,7 @@ export function useDeferredValue<T>(
 	initialValueOrSlot: unknown = undefined,
 	_slot?: unknown,
 ): T {
+	checkCachedHook();
 	// Optional initialValue precedes the trailing slot symbol.
 	return arguments.length >= 3 ? (initialValueOrSlot as T) : value;
 }
@@ -8173,6 +8531,7 @@ export function useSyncExternalStore<T>(
 	serverSnapshotOrSlot: unknown = undefined,
 	_slot?: unknown,
 ): T {
+	checkCachedHook();
 	// The client subscribes in a passive effect.
 	if (SHELL_WITNESS !== null && process.env.NODE_ENV !== 'production')
 		witnessShellHook('useSyncExternalStore', useSyncExternalStore);
@@ -8191,6 +8550,7 @@ export function useActionState<S>(
 	_action: unknown,
 	initialState: S,
 ): [S, (payload?: any) => void, boolean] {
+	checkCachedHook();
 	return [initialState, NOOP, false];
 }
 
@@ -8202,6 +8562,7 @@ export interface FormStatus {
 }
 export function useFormStatus(slot?: ServerHookSlot): FormStatus;
 export function useFormStatus(): FormStatus {
+	checkCachedHook();
 	return { pending: false, data: null, method: null, action: null };
 }
 
@@ -8218,6 +8579,7 @@ export function useOptimistic<S, V = S>(
 	slot?: ServerHookSlot,
 ): [S, (value: V) => void];
 export function useOptimistic<S>(passthrough: S): [S, (value: never) => void] {
+	checkCachedHook();
 	return [passthrough, NOOP];
 }
 
@@ -8337,6 +8699,7 @@ export function callWithReceiver<T>(
 
 export function withSlot<T>(sym: ServerHookSlot, fn: (...a: any[]) => T, ...args: any[]): T;
 export function withSlot<T>(sym: ServerHookSlot, fn: (...a: any[]) => T, ...args: any[]): T {
+	checkCachedHook();
 	const driver = MANUAL_HOOK_DRIVER;
 	const pending = driver?.pending;
 	const active = driver?.active ?? false;
@@ -8355,6 +8718,21 @@ export function withSlot<T>(sym: ServerHookSlot, fn: (...a: any[]) => T, ...args
 			MANUAL_HOOK_DRIVER.active = active;
 		}
 	}
+}
+
+/** Share results across this request's components, discovery and retries. */
+export function cache<F extends (...args: never[]) => unknown>(fn: F): F {
+	enableUniversalCache();
+	return ((...args: never[]) => {
+		// Server-resolved shared modules can also run in a Universal host.
+		const storage = requestCache(!universalCacheScope);
+		if (storage) return readRequest(storage, fn, args);
+		return universalCacheScope ? readUniversalCache(fn, args) : fn.apply(null, args);
+	}) as F;
+}
+
+export function cacheSignal(): AbortSignal | null {
+	return null;
 }
 
 // startTransition — on the client this bumps a priority flag and schedules
@@ -8425,6 +8803,16 @@ export function markChildrenBlock<T>(fn: T): T {
 /** Server twin of the compiler-visible descriptor-children marker. */
 export function descriptorChildren<T>(component: T): T & DescriptorChildrenMarker {
 	return component as T & DescriptorChildrenMarker;
+}
+
+/** Server twin of the client `propSlot`. */
+export function propSlot<P, K extends string>(
+	_component: (props: P) => unknown,
+	prop: K,
+): (props: PropSlotProps<P, K>) => never {
+	return () => {
+		throw new Error(formatServerError(381, prop));
+	};
 }
 
 /**
@@ -8843,10 +9231,28 @@ export function getSsrSuspenseTimeout(): number {
 	return SUSPENSE_TIMEOUT_MS;
 }
 
-function serializeSuspenseSeedJson(values: unknown[]): string {
+const SUSPENSE_SEED_UNDEFINED_WIRE = SUSPENSE_SEED_WIRE_PREFIX + 'u';
+const SUSPENSE_SEED_ESCAPED_STRING_WIRE = SUSPENSE_SEED_WIRE_PREFIX + 's';
+const SUSPENSE_SEED_ENCODED_WIRE = SUSPENSE_SEED_WIRE_PREFIX + 'c';
+
+function suspenseSeedReplacer(_key: string, value: unknown): unknown {
+	if (value === undefined) return SUSPENSE_SEED_UNDEFINED_WIRE;
+	if (typeof value === 'string') {
+		return value.charCodeAt(0) === 0 && value.startsWith(SUSPENSE_SEED_WIRE_PREFIX)
+			? SUSPENSE_SEED_ESCAPED_STRING_WIRE + value
+			: value;
+	}
+	if (value !== null && typeof value === 'object' && value instanceof EncodedSeed) {
+		return SUSPENSE_SEED_ENCODED_WIRE + value.text;
+	}
+	return value;
+}
+
+function serializeSuspenseSeedJson(values: unknown[], boundary = false): string {
 	let wireValues: unknown[] | null = null;
 	let sites: Array<[string, number]> | null = null;
 	let hasSeededSite = false;
+	let stores: number[] | undefined;
 	for (let i = 0; i < values.length; i++) {
 		let value = values[i];
 		if (
@@ -8855,15 +9261,22 @@ function serializeSuspenseSeedJson(values: unknown[]): string {
 			hasOwnProp.call(value, HYDRATION_SITE_EVENT)
 		) {
 			wireValues ??= values.slice(0, i);
-			sites ??= [];
 			const event = value as HydrationSiteEvent;
+			const site = event[HYDRATION_SITE_EVENT];
+			if (typeof site === 'number') {
+				// Positive ids match this arm's reads in order. Negative ids
+				// belong to nested arms whose HTML can be waiting behind it.
+				if (site > 0 || boundary) (stores ??= []).push(site);
+				continue;
+			}
+			sites ??= [];
 			value = event.value;
 			if (value === HYDRATION_SITE_EVENT) {
-				sites.push([event[HYDRATION_SITE_EVENT], -1]);
+				sites.push([site, -1]);
 				continue;
 			}
 			hasSeededSite = true;
-			sites.push([event[HYDRATION_SITE_EVENT], wireValues.length]);
+			sites.push([site, wireValues.length]);
 		}
 		if (wireValues !== null) wireValues.push(value);
 	}
@@ -8873,18 +9286,19 @@ function serializeSuspenseSeedJson(values: unknown[]): string {
 	// fulfilled user values cannot collide with the protocol. Unseeded site
 	// outcomes matter only when a seeded site exists in the same scope;
 	// otherwise the client can safely execute every request factory.
-	const payload = !hasSeededSite
-		? actualValues
-		: { [REJECTION_SENTINEL_KEY]: { version: 2, values: actualValues, sites: sites! } };
-	const undefinedWire = SUSPENSE_SEED_WIRE_PREFIX + 'u';
-	const escapedStringWire = SUSPENSE_SEED_WIRE_PREFIX + 's';
-	return JSON.stringify(payload, (_key, value) => {
-		if (value === undefined) return undefinedWire;
-		if (typeof value === 'string' && value.startsWith(SUSPENSE_SEED_WIRE_PREFIX)) {
-			return escapedStringWire + value;
-		}
-		return value;
-	}).replace(/</g, '\\u003c');
+	const payload =
+		!hasSeededSite && !stores
+			? actualValues
+			: {
+					[REJECTION_SENTINEL_KEY]: {
+						version: 2,
+						values: actualValues,
+						sites: sites ?? [],
+						...(stores && { stores }),
+					},
+				};
+	const json = JSON.stringify(payload, suspenseSeedReplacer);
+	return json.indexOf('<') === -1 ? json : json.replace(/</g, '\\u003c');
 }
 
 // The comment that opens every hydratable root's output names the range
@@ -8908,7 +9322,7 @@ function serializeSuspenseSeeds(
 	// `use(thenable)` that resolved to `undefined` round-trips to `undefined` on
 	// the client — not `null`. Prefix-leading user strings are escaped first, so
 	// neither sentinel-shaped objects nor user strings can collide with it.
-	const json = serializeSuspenseSeedJson(values);
+	const json = serializeSuspenseSeedJson(values, attr === SUSPENSE_RESOLVED_SEED_ATTR);
 	if (json === '[]') return '';
 	return '<script type="application/json" ' + attr + nonceAttr + '>' + json + '</script>';
 }
@@ -8958,6 +9372,9 @@ type SuspenseOutcome = SuspenseResult & {
 //              can't know the unwraps' string keys, but puMemo makes instance
 //              identity stable across passes);
 type ResolvedMap = Map<string, SuspenseOutcome> & {
+	requestCache?: RequestCache;
+	/** Request-local store identities, shared across the shell and its boundaries. */
+	storeIds?: Map<object, number>;
 	/** Pending streaming subscriptions shared across this request's settle waves. */
 	streamSettlements?: StreamSettlements | undefined;
 	/** Recoverable buffered-boundary errors are reported once across async retries. */
@@ -8976,9 +9393,9 @@ type ResolvedMap = Map<string, SuspenseOutcome> & {
 	signalIdentityKeys?: Map<string, ServerOpaqueSignalKeys>;
 	hasSignalControls?: boolean;
 	/** Render-local stable ids for non-primitive and long string control/list keys. */
-	asyncIdentities: Map<unknown, number>;
+	asyncIdentities: Map<unknown, string>;
 	/** Cross-pass fallback ids for transient object keys at one lexical position. */
-	asyncPositionIdentities: Map<string, number>;
+	asyncPositionIdentities: Map<string, string>;
 	nextAsyncIdentity: number;
 	/** Lazily allocated DEV SSR invalid-nesting warnings reported by this render. */
 	nestingWarnings?: Set<string>;
@@ -9104,6 +9521,7 @@ export function getServerRenderResourceContext(): ServerRenderResourceContext | 
 }
 
 function releaseServerRenderResources(resolved: ResolvedMap): void {
+	if (resolved.requestCache) resolved.requestCache.entries = null;
 	const settlements = resolved.streamSettlements;
 	if (settlements !== undefined) {
 		// Promise callbacks cannot be detached, but a late outcome must not retain
@@ -9203,6 +9621,7 @@ interface Ambient {
 	asyncScope: string;
 	ssrElement: SsrElementContext | null;
 	nestingWarnings: Set<string> | null | undefined;
+	passDev: boolean;
 	shellWitness: ShellWitnessSink | null;
 	vtTrySeq: number;
 	vtHasCandidates: boolean;
@@ -9243,6 +9662,7 @@ function saveAmbient(): Ambient {
 		asyncScope: ASYNC_SCOPE,
 		ssrElement: CURRENT_SSR_ELEMENT,
 		nestingWarnings: SSR_NESTING_WARNINGS,
+		passDev: PASS_DEV,
 		shellWitness: SHELL_WITNESS,
 		vtTrySeq: VT_SSR_TRY_SEQ,
 		vtHasCandidates: VT_SSR_HAS_CANDIDATES,
@@ -9303,6 +9723,7 @@ function restoreAmbient(a: Ambient): void {
 	ASYNC_SCOPE = a.asyncScope;
 	CURRENT_SSR_ELEMENT = a.ssrElement;
 	SSR_NESTING_WARNINGS = a.nestingWarnings;
+	PASS_DEV = a.passDev;
 	SHELL_WITNESS = a.shellWitness;
 	VT_SSR_TRY_SEQ = a.vtTrySeq;
 	VT_SSR_HAS_CANDIDATES = a.vtHasCandidates;
@@ -9374,10 +9795,11 @@ function runFullFramedPass(
 	RESOLVED = resolved;
 	CURRENT_SSR_ELEMENT = null;
 	SSR_NESTING_WARNINGS = resolved.nestingWarnings;
+	PASS_DEV = process.env.NODE_ENV !== 'production';
 	// A render that did not ask pays one property read; production never asks.
 	const shellWitness = resolved.resourceOptions?.shellWitness;
 	SHELL_WITNESS =
-		shellWitness === undefined || process.env.NODE_ENV === 'production'
+		shellWitness === undefined || !PASS_DEV || process.env.NODE_ENV === 'production'
 			? null
 			: (resolved.shellWitness ??= { report: shellWitness, seen: new Set(), islands: 0 });
 	const root = ssrScope(null);
@@ -9538,6 +9960,7 @@ function runDiscoveryRound(
 	RESOLVED = resolved;
 	CURRENT_SSR_ELEMENT = null;
 	SSR_NESTING_WARNINGS = null;
+	PASS_DEV = process.env.NODE_ENV !== 'production';
 	SHELL_WITNESS = null;
 	FRAME = null;
 	CURRENT_COMP = null;
@@ -9561,15 +9984,19 @@ function runDiscoveryRound(
 				namespace: undefined,
 			};
 			try {
-				renderComponentFramed(
-					job.comp,
-					job.props,
-					job.parentScope,
-					frame,
-					undefined,
-					job.signalInstanceKey,
-					undefined,
-					job.signalListKeys,
+				ssrRenderComponent(
+					enterComponentFrame(
+						job.comp,
+						job.props,
+						job.parentScope,
+						frame,
+						undefined,
+						job.signalInstanceKey,
+						undefined,
+						job.signalListKeys,
+						undefined,
+						undefined,
+					),
 				);
 			} catch (err) {
 				// A bare (@try-less) use() in the job body rethrows SSR_SUSPENSE; the
@@ -9777,16 +10204,11 @@ function waveLanded(suspended: SuspendedList, settlements: StreamSettlements): b
 	return false;
 }
 
-async function recordStreamSettlement(
+function finishStreamSettlement(
 	settlements: StreamSettlements,
 	recorder: StreamSettlementRecorder,
-): Promise<void> {
-	let outcome: SuspenseOutcome;
-	try {
-		outcome = { value: await recorder.promise, thenable: recorder.promise };
-	} catch (reason) {
-		outcome = { reason, thenable: recorder.promise };
-	}
+	outcome: SuspenseOutcome,
+): void {
 	const resolved = settlements.resolved;
 	if (resolved === null) return;
 	if (!resolved.has(recorder.key)) resolved.set(recorder.key, outcome);
@@ -9807,6 +10229,20 @@ async function recordStreamSettlement(
 	// Only a member of the current suspended list may end its wait. A vanished
 	// branch's late result can warm replay state without starting another pass.
 	if (recorder.wave === settlements.wave) settlements.wake?.();
+}
+
+function attachStreamSettlement(
+	settlements: StreamSettlements,
+	recorder: StreamSettlementRecorder,
+): void {
+	// Promise.resolve() returns native Promises directly and wraps custom
+	// thenables so even synchronous thenables resume after this loop installs
+	// the wave wake-up.
+	Promise.resolve(recorder.promise).then(
+		(value) => finishStreamSettlement(settlements, recorder, { value, thenable: recorder.promise }),
+		(reason) =>
+			finishStreamSettlement(settlements, recorder, { reason, thenable: recorder.promise }),
+	);
 }
 
 // The STREAMING settle: await only until the FIRST unresolved thenable
@@ -9867,7 +10303,7 @@ async function settleFirstOfWave(
 			// Attach once per thenable, preserving a first-writer outcome for each
 			// occurrence key. Even non-native thenables resume after this loop has
 			// installed the wake-up. A shared producer never merges its use sites.
-			void recordStreamSettlement(settlements, recorder);
+			attachStreamSettlement(settlements, recorder);
 		} else {
 			if (key !== recorder.key) (recorder.keys ??= new Set()).add(key);
 			if (key.startsWith('|pu#')) recorder.batch = true;
@@ -10075,7 +10511,7 @@ async function runBuffered(
 		// no-suspense fast path returns here after exactly one pass.
 		let pass: FullPassResult;
 		try {
-			pass = withStream(null, () =>
+			pass = withStream(null, resolved, () =>
 				runFullFramedPass(component, props, resolved, nonceAttr, identifierPrefix),
 			);
 		} catch (err) {
@@ -10124,7 +10560,9 @@ async function runBuffered(
 			}
 			lastSettled = pending;
 			if (jobs.length === 0 || !jobs.every((j) => j.frame.parent !== null)) break;
-			const round = withStream(null, () => runDiscoveryRound(jobs, resolved, identifierPrefix));
+			const round = withStream(null, resolved, () =>
+				runDiscoveryRound(jobs, resolved, identifierPrefix),
+			);
 			if (round.suspended.length === 0) break; // fully discovered → next full pass is canonical
 			pending = round.suspended;
 			jobs = round.deferred;
@@ -10352,7 +10790,7 @@ export async function prerenderToNodeStream(
 	if (getBuiltin === undefined) throw new Error(formatServerError(57));
 	const { Readable } = getBuiltin('node:stream');
 	const chunks: Uint8Array[] = [];
-	const encoder = new TextEncoder();
+	const encoder = sharedTextEncoder();
 	if (result.css !== '') chunks.push(encoder.encode(result.css));
 	chunks.push(encoder.encode(result.html));
 	return { prelude: Readable.from(chunks, { objectMode: false }) };
@@ -10479,7 +10917,7 @@ export function renderHostedAttempt(
 	HOSTED_SESSION = session;
 	let pass: FullPassResult;
 	try {
-		pass = withStream(null, () =>
+		pass = withStream(null, session.resolved, () =>
 			runFullFramedPass(
 				component,
 				props,
@@ -10527,7 +10965,7 @@ export function renderToString(
 	const resolved: ResolvedMap = newResolvedMap(options ?? null);
 	let pass: FullPassResult;
 	try {
-		pass = withStream(null, () =>
+		pass = withStream(null, resolved, () =>
 			runFullFramedPass(component, props, resolved, nonceAttr, options?.identifierPrefix ?? ''),
 		);
 		if (pass.rootSuspended) throw new Error(formatServerError(60));
@@ -10563,7 +11001,7 @@ export function renderToStaticMarkup(
 	const resolved: ResolvedMap = newResolvedMap(options ?? null);
 	let pass: FullPassResult;
 	try {
-		pass = withStream(null, () =>
+		pass = withStream(null, resolved, () =>
 			runFullFramedPass(
 				component,
 				props,
@@ -10672,6 +11110,8 @@ interface StreamBoundary {
 	html: string;
 	/** Whether the accepted segment requires quote-aware candidate stripping. */
 	rawHtml: boolean;
+	/** Whether ViewTransition candidates were active when this segment finalized. */
+	vtCandidates: boolean;
 	/** This boundary's `use()` seed slice from the resolving pass. */
 	seeds: unknown[];
 	/** Ready native values captured with this exact accepted segment. */
@@ -10692,6 +11132,8 @@ interface StreamState {
 	boundaryChildren: Map<string, Set<string>>;
 	/** Gates guard capture work; stale true values only cost one scan. */
 	hasUncapturedCatchGuards: boolean;
+	/** Gates errored-boundary scans when no boundary has errored in this stream. */
+	hasErroredBoundaries: boolean;
 	nextId: number;
 	token: string;
 	/** Boundary positions reached by the active full-tree pass, when tracked. */
@@ -10702,6 +11144,8 @@ interface StreamState {
 	activeOwnerKeys: string[];
 	/** Undo log scoped to one synchronous full pass; null between passes. */
 	replay: StreamBoundaryReplayEntry[] | null;
+	/** True once the shell has been emitted and pass.body is no longer read. */
+	discardBody: boolean;
 }
 
 function hasPendingStreamBoundary(stream: StreamState): boolean {
@@ -10751,6 +11195,7 @@ function rewindStreamBoundaryReplay(stream: StreamState, checkpoint: number): vo
 			boundary.abandoned = value.abandoned;
 			if (value.state === 'guard' && !value.catchGuardCaptured)
 				stream.hasUncapturedCatchGuards = true;
+			if (value.state === 'errored') stream.hasErroredBoundaries = true;
 			if (!stream.boundaries.has(saved.key)) restoredDeletion = true;
 			stream.boundaries.set(saved.key, boundary);
 		}
@@ -10959,6 +11404,190 @@ const SSR_RECOVER_ERRORS = false;
  * a presentation-binding view). A registered streaming boundary keeps returning
  * its pending form while the completed content or catch arm ships via its segment.
  */
+function renderSsrTryFallback(
+	stream: StreamState | null,
+	key: string,
+	armScope: string,
+	scope: SSRScope,
+	pendFn: ((arg: unknown, scope: SSRScope) => string) | null,
+	bindingMarker: string | undefined,
+	commitNative: boolean,
+): string {
+	const nativeCapture = NATIVE_READ_COLLECTOR?.beginCapture() ?? -1;
+	const previousNativeReads = NATIVE_SERVER_READS;
+	if (nativeCapture < 0) NATIVE_SERVER_READS = null;
+	let completed = false;
+	const prevScope = ASYNC_SCOPE;
+	ASYNC_SCOPE = armScope + 'pending';
+	FALLBACK_HOIST_DEPTH++;
+	if (stream !== null) stream.activeOwnerKeys.push(key);
+	try {
+		const fallback =
+			pendFn !== null
+				? vtSsrClaimArm(ssrTryBody(pendFn(undefined, scope), bindingMarker), 'exit')
+				: '';
+		completed = true;
+		return fallback;
+	} finally {
+		if (stream !== null) stream.activeOwnerKeys.pop();
+		FALLBACK_HOIST_DEPTH--;
+		ASYNC_SCOPE = prevScope;
+		// A stream placeholder is always replaced or mounted fresh by the
+		// client. Its reads never seed the root or the later content segment.
+		finishNativeSeedCapture(nativeCapture, previousNativeReads, completed && commitNative);
+	}
+}
+
+function renderSsrTryPendingForm(
+	stream: StreamState | null,
+	key: string,
+	armScope: string,
+	scope: SSRScope,
+	entry: StreamBoundary | undefined,
+	pendFn: ((arg: unknown, scope: SSRScope) => string) | null,
+	bindingMarker: string | undefined,
+	nativeFresh: boolean,
+	freshReason: string,
+	serialStart: number,
+	boundaryIds: boolean,
+	outerIdCounter: number,
+): string {
+	// In post-shell waves at shell level, pass.body is discarded; skip rendering
+	// placeholders for already-completed boundaries and for still-pending/errored
+	// boundaries that have no nested streaming descendants in their fallback.
+	if (
+		stream !== null &&
+		stream.discardBody &&
+		stream.activeTryKeys.length === 0 &&
+		entry !== undefined &&
+		(entry.state === 'done' ||
+			((entry.state === 'pending' || entry.state === 'errored') &&
+				!stream.boundaryChildren.has(key)))
+	) {
+		return '';
+	}
+	let fallback: string;
+	if (entry !== undefined && entry.state === 'done') {
+		// Once content completes, the fallback is permanently unobservable, but
+		// its HTML still supplies the balanced placeholder shape for this pass.
+		// Snapshot every pass-local output/work queue it can touch and rewind in
+		// `finally`: a nested @try may catch its own suspension and return normally,
+		// so cleanup cannot live only in the outer-suspension catch path.
+		const suspendedStart = SUSPENDED?.length ?? 0;
+		const nativeCapture = NATIVE_READ_COLLECTOR?.beginCapture() ?? -1;
+		const previousNativeReads = NATIVE_SERVER_READS;
+		if (nativeCapture < 0) NATIVE_SERVER_READS = null;
+		const deferredStart = DEFERRED?.length ?? 0;
+		const fallbackSerialStart = SERIAL?.length ?? 0;
+		const css = CSS;
+		const cssSnapshot = snapshotStyles(css);
+		const head = HEAD;
+		const headCollections = snapshotHeadCollections(head);
+		const headHtml = head?.html;
+		const headCharset = head?.charset;
+		const headViewport = head?.viewport;
+		const headHints = headCollections?.hints ?? null;
+		const headSheets = headCollections?.sheets ?? null;
+		const headHintHtml = headCollections?.hintHtml ?? null;
+		const headXfer = headCollections?.preloadXfer ?? null;
+		const vtTrySeq = VT_SSR_TRY_SEQ;
+		const vtHasCandidates = VT_SSR_HAS_CANDIDATES;
+		const vtStack = snapshotVtStack();
+		const previousStream = STREAM;
+		STREAM = null;
+		try {
+			fallback = renderSsrTryFallback(null, key, armScope, scope, pendFn, bindingMarker, false);
+		} catch (error) {
+			// A direct suspension has no nested pending arm whose HTML can be kept.
+			// The outer template remains balanced with an empty fallback range.
+			// Inline resource reads can throw before a component normalizes them;
+			// the finally below discards their registration along with use() work.
+			error = normalizeThrownServerThenable(error);
+			if (!ssrIsSuspense(error)) throw error;
+			fallback = '';
+		} finally {
+			STREAM = previousStream;
+			finishNativeSeedCapture(nativeCapture, previousNativeReads, false);
+			if (SUSPENDED !== null) SUSPENDED.length = suspendedStart;
+			if (DEFERRED !== null) DEFERRED.length = deferredStart;
+			rewindSerial(fallbackSerialStart);
+			if (css !== null && cssSnapshot !== null) {
+				css.replay = null;
+				css.clear();
+				for (const [hash, sheet] of cssSnapshot) css.set(hash, sheet);
+			}
+			if (head !== null && headHints !== null) {
+				head.replay = null;
+				head.html = headHtml!;
+				head.charset = headCharset!;
+				head.viewport = headViewport!;
+				head.hints.clear();
+				for (const hint of headHints) head.hints.add(hint);
+				if (headSheets === null) head.sheets = null;
+				else {
+					const sheets = (head.sheets ??= new Map());
+					sheets.clear();
+					for (const [href, sheetEntry] of headSheets) sheets.set(href, sheetEntry);
+				}
+				if (headHintHtml === null) head.hintHtml = null;
+				else {
+					const hintHtml = (head.hintHtml ??= new Map());
+					hintHtml.clear();
+					for (const [k, v] of headHintHtml) hintHtml.set(k, v);
+				}
+				if (headXfer === null) head.preloadXfer = null;
+				else {
+					const xfer = (head.preloadXfer ??= new Map());
+					xfer.clear();
+					for (const [k, v] of headXfer) xfer.set(k, v);
+				}
+			}
+			VT_SSR_TRY_SEQ = vtTrySeq;
+			VT_SSR_HAS_CANDIDATES = vtHasCandidates;
+			// The fallback HTML still supplies the transport placeholder, so its
+			// raw-HTML requirement survives even though its side effects do not.
+			VT_SSR_STACK.length = 0;
+			for (const snapshot of vtStack) {
+				snapshot.candidate.consumed = snapshot.consumed;
+				VT_SSR_STACK.push(snapshot.candidate);
+			}
+		}
+	} else {
+		fallback = renderSsrTryFallback(
+			stream,
+			key,
+			armScope,
+			scope,
+			pendFn,
+			bindingMarker,
+			entry === undefined && !nativeFresh,
+		);
+	}
+	if (entry !== undefined) {
+		return ssrTryArm(
+			'<template ' + STREAM_BOUNDARY_ATTR + '="' + entry.id + '"></template>' + fallback,
+			BOUNDARY_STREAMED + entry.id,
+			1,
+			bindingMarker,
+		);
+	}
+	if (pendFn === null) fallback = '';
+	if (!MARKERS || !nativeFresh) return ssrTryArm(fallback, HYDRATION_START, 1, bindingMarker);
+	// This body cannot be replayed from ready values alone. Remove its
+	// positional seeds too; the fresh client body must not shift a sibling's
+	// use() cursor. Its original useId range remains reserved by the marker.
+	rewindSerial(serialStart);
+	const idCount = Math.max(0, ID_COUNTER - (boundaryIds ? 0 : outerIdCounter));
+	return bindingMarker === undefined
+		? ssrTryArm(fallback, BOUNDARY_CLIENT + freshReason + idCount, 1, bindingMarker)
+		: ssrTryArm(
+				'<!--' + NATIVE_SIGNAL_FRESH_COMMENT + idCount + '-->' + fallback,
+				HYDRATION_START,
+				1,
+				bindingMarker,
+			);
+}
+
 export function ssrTry(
 	scope: SSRScope,
 	siteKey: string,
@@ -11003,58 +11632,38 @@ export function ssrTry(
 	const serialStart = SERIAL?.length ?? 0;
 	let ancestorKeys: string[] = EMPTY_SNAPSHOT_LIST;
 	let ownerKeys: string[] = EMPTY_SNAPSHOT_LIST;
+	let entryRecorded = false;
 	if (stream !== null) {
 		stream.activePassBoundaryKeys?.add(key);
+		entry = stream.boundaries.get(key);
+		if (
+			stream.discardBody &&
+			stream.activeTryKeys.length === 0 &&
+			entry !== undefined &&
+			entry.state === 'done' &&
+			entry.catchGuardIdCount === undefined &&
+			!stream.boundaryChildren.has(key)
+		) {
+			return '';
+		}
 		ancestorKeys = snapshotList(stream.activeTryKeys);
 		ownerKeys = snapshotList(stream.activeOwnerKeys);
-		entry = stream.boundaries.get(key);
 		if (entry !== undefined) {
-			recordStreamBoundaryMutation(stream, key);
 			if (ownerKeys.length !== 0) recordStreamBoundaryOwners(stream, key, ownerKeys);
-			entry.namespace = namespace;
-		}
-		if (entry !== undefined && entry.state === 'pending') {
-			entry.ancestors = ancestorKeys;
-			entry.owners = ownerKeys;
+			const pendingMetadataChanged =
+				entry.state === 'pending' &&
+				(entry.ancestors !== ancestorKeys || entry.owners !== ownerKeys);
+			if (entry.namespace !== namespace || pendingMetadataChanged) {
+				recordStreamBoundaryMutation(stream, key);
+				entryRecorded = true;
+				entry.namespace = namespace;
+				if (pendingMetadataChanged) {
+					entry.ancestors = ancestorKeys;
+					entry.owners = ownerKeys;
+				}
+			}
 		}
 	}
-	const withArmScope = <T>(arm: 'content' | 'pending' | 'catch', fn: () => T): T => {
-		const prev = ASYNC_SCOPE;
-		ASYNC_SCOPE = armScope + arm;
-		try {
-			return fn();
-		} finally {
-			ASYNC_SCOPE = prev;
-		}
-	};
-	const withContentArm = <T>(fn: () => T, arm: 'content' | 'catch' = 'content'): T =>
-		withArmScope(arm, () => {
-			if (stream === null) return fn();
-			stream.activeTryKeys.push(key);
-			stream.activeOwnerKeys.push(key);
-			try {
-				return fn();
-			} finally {
-				stream.activeOwnerKeys.pop();
-				stream.activeTryKeys.pop();
-			}
-		});
-	const withPendingArm = <T>(fn: () => T): T => {
-		return withArmScope('pending', () => {
-			FALLBACK_HOIST_DEPTH++;
-			try {
-				if (stream === null) return fn();
-				stream.activeOwnerKeys.push(key);
-				try {
-					return fn();
-				} finally {
-					stream.activeOwnerKeys.pop();
-				}
-			} finally {
-				FALLBACK_HOIST_DEPTH--;
-			}
-		});
-	};
 	// A boundary that actually suspends owns a useId namespace derived from its
 	// opaque stream id. That keeps sibling/content IDs independent of resolution
 	// order and prevents a pending branch from shifting already-flushed shell IDs.
@@ -11062,162 +11671,17 @@ export function ssrTry(
 	const outerIdPrefix = ID_PREFIX;
 	const outerIdCounter = ID_COUNTER;
 	let boundaryIds = false;
-	const enterBoundaryIds = (next: number): void => {
-		if (entry === undefined) return;
+	if (entry !== undefined && entry.catchGuardIdCount === undefined) {
 		ID_PREFIX = outerIdPrefix + 'b' + entry.id + '-';
-		ID_COUNTER = next;
+		ID_COUNTER = 0;
 		boundaryIds = true;
-	};
-	const restoreOuterIds = (): void => {
-		ID_PREFIX = outerIdPrefix;
-		ID_COUNTER = outerIdCounter;
-		boundaryIds = false;
-	};
-	if (entry !== undefined && entry.catchGuardIdCount === undefined) enterBoundaryIds(0);
+	}
 	let nativeFresh = false;
 	// Why the client renders an arm the server could not finish: it read values
 	// that cannot be sent, which the client does not report, or it suspended or
 	// threw, which the client reports once.
 	let freshReason = BOUNDARY_CLIENT_NATIVE;
 	const nativeFailureStart = NATIVE_SERVER_FAILURES;
-	const pendingForm = (): string => {
-		// A ViewTransition at the top of the FALLBACK arm exits when the boundary
-		// reveals — claim its vt-exit candidate (see vtSsrClaimArm).
-		const renderFallback = (): string => {
-			const nativeCapture = NATIVE_READ_COLLECTOR?.beginCapture() ?? -1;
-			const previousNativeReads = NATIVE_SERVER_READS;
-			if (nativeCapture < 0) NATIVE_SERVER_READS = null;
-			let completed = false;
-			try {
-				const fallback = withPendingArm(() =>
-					pendFn !== null
-						? vtSsrClaimArm(ssrTryBody(pendFn(undefined, scope), bindingMarker), 'exit')
-						: '',
-				);
-				completed = true;
-				return fallback;
-			} finally {
-				// A stream placeholder is always replaced or mounted fresh by the
-				// client. Its reads never seed the root or the later content segment.
-				finishNativeSeedCapture(
-					nativeCapture,
-					previousNativeReads,
-					completed && entry === undefined && !nativeFresh,
-				);
-			}
-		};
-		// Once this boundary has final content, any fallback-only descendants are
-		// doomed. Render the placeholder shape without registering new stream work.
-		let fallback: string;
-		if (entry !== undefined && entry.state === 'done') {
-			// Once content completes, the fallback is permanently unobservable, but
-			// its HTML still supplies the balanced placeholder shape for this pass.
-			// Snapshot every pass-local output/work queue it can touch and rewind in
-			// `finally`: a nested @try may catch its own suspension and return normally,
-			// so cleanup cannot live only in the outer-suspension catch path.
-			const suspendedStart = SUSPENDED?.length ?? 0;
-			const nativeCapture = NATIVE_READ_COLLECTOR?.beginCapture() ?? -1;
-			const previousNativeReads = NATIVE_SERVER_READS;
-			if (nativeCapture < 0) NATIVE_SERVER_READS = null;
-			const deferredStart = DEFERRED?.length ?? 0;
-			const serialStart = SERIAL?.length ?? 0;
-			const css = CSS;
-			const cssSnapshot = snapshotStyles(css);
-			const head = HEAD;
-			const headCollections = snapshotHeadCollections(head);
-			const headHtml = head?.html;
-			const headCharset = head?.charset;
-			const headViewport = head?.viewport;
-			const headHints = headCollections?.hints ?? null;
-			const headSheets = headCollections?.sheets ?? null;
-			const headHintHtml = headCollections?.hintHtml ?? null;
-			const headXfer = headCollections?.preloadXfer ?? null;
-			const vtTrySeq = VT_SSR_TRY_SEQ;
-			const vtHasCandidates = VT_SSR_HAS_CANDIDATES;
-			const vtStack = snapshotVtStack();
-			try {
-				fallback = withStream(null, renderFallback);
-			} catch (error) {
-				// A direct suspension has no nested pending arm whose HTML can be kept.
-				// The outer template remains balanced with an empty fallback range.
-				// Inline resource reads can throw before a component normalizes them;
-				// the finally below discards their registration along with use() work.
-				error = normalizeThrownServerThenable(error);
-				if (!ssrIsSuspense(error)) throw error;
-				fallback = '';
-			} finally {
-				finishNativeSeedCapture(nativeCapture, previousNativeReads, false);
-				if (SUSPENDED !== null) SUSPENDED.length = suspendedStart;
-				if (DEFERRED !== null) DEFERRED.length = deferredStart;
-				rewindSerial(serialStart);
-				if (css !== null && cssSnapshot !== null) {
-					css.replay = null;
-					css.clear();
-					for (const [hash, sheet] of cssSnapshot) css.set(hash, sheet);
-				}
-				if (head !== null && headHints !== null) {
-					head.replay = null;
-					head.html = headHtml!;
-					head.charset = headCharset!;
-					head.viewport = headViewport!;
-					head.hints.clear();
-					for (const hint of headHints) head.hints.add(hint);
-					if (headSheets === null) head.sheets = null;
-					else {
-						const sheets = (head.sheets ??= new Map());
-						sheets.clear();
-						for (const [href, entry] of headSheets) sheets.set(href, entry);
-					}
-					if (headHintHtml === null) head.hintHtml = null;
-					else {
-						const hintHtml = (head.hintHtml ??= new Map());
-						hintHtml.clear();
-						for (const [k, v] of headHintHtml) hintHtml.set(k, v);
-					}
-					if (headXfer === null) head.preloadXfer = null;
-					else {
-						const xfer = (head.preloadXfer ??= new Map());
-						xfer.clear();
-						for (const [k, v] of headXfer) xfer.set(k, v);
-					}
-				}
-				VT_SSR_TRY_SEQ = vtTrySeq;
-				VT_SSR_HAS_CANDIDATES = vtHasCandidates;
-				// The fallback HTML still supplies the transport placeholder, so its
-				// raw-HTML requirement survives even though its side effects do not.
-				VT_SSR_STACK.length = 0;
-				for (const snapshot of vtStack) {
-					snapshot.candidate.consumed = snapshot.consumed;
-					VT_SSR_STACK.push(snapshot.candidate);
-				}
-			}
-		} else {
-			fallback = renderFallback();
-		}
-		if (entry !== undefined) {
-			return ssrTryArm(
-				'<template ' + STREAM_BOUNDARY_ATTR + '="' + entry.id + '"></template>' + fallback,
-				BOUNDARY_STREAMED + entry.id,
-				1,
-				bindingMarker,
-			);
-		}
-		if (pendFn === null) fallback = '';
-		if (!MARKERS || !nativeFresh) return ssrTryArm(fallback, HYDRATION_START, 1, bindingMarker);
-		// This body cannot be replayed from ready values alone. Remove its
-		// positional seeds too; the fresh client body must not shift a sibling's
-		// use() cursor. Its original useId range remains reserved by the marker.
-		rewindSerial(serialStart);
-		const idCount = Math.max(0, ID_COUNTER - (boundaryIds ? 0 : outerIdCounter));
-		return bindingMarker === undefined
-			? ssrTryArm(fallback, BOUNDARY_CLIENT + freshReason + idCount, 1, bindingMarker)
-			: ssrTryArm(
-					'<!--' + NATIVE_SIGNAL_FRESH_COMMENT + idCount + '-->' + fallback,
-					HYDRATION_START,
-					1,
-					bindingMarker,
-				);
-	};
 	try {
 		try {
 			// A ViewTransition at the top of the CONTENT arm enters when the content
@@ -11227,17 +11691,21 @@ export function ssrTry(
 			if (nativeCapture < 0) NATIVE_SERVER_READS = null;
 			let nativeReads: NativeSeedReads | null = null;
 			let inner: string;
+			ASYNC_SCOPE = armScope + 'content';
+			if (stream !== null) {
+				stream.activeTryKeys.push(key);
+				stream.activeOwnerKeys.push(key);
+			}
 			try {
-				inner = vtSsrClaimArm(
-					ssrTryBody(
-						withContentArm(() =>
-							catchFn === null ? tryFn(undefined, scope) : renderWithSsrCatchScope(scope, tryFn),
-						),
-						bindingMarker,
-					),
-					'enter',
-				);
+				const rawInner =
+					catchFn === null ? tryFn(undefined, scope) : renderWithSsrCatchScope(scope, tryFn);
+				inner = vtSsrClaimArm(ssrTryBody(rawInner, bindingMarker), 'enter');
 			} finally {
+				if (stream !== null) {
+					stream.activeOwnerKeys.pop();
+					stream.activeTryKeys.pop();
+				}
+				ASYNC_SCOPE = outerAsyncScope;
 				nativeReads = finishNativeSeedCapture(nativeCapture, previousNativeReads, false);
 			}
 			if (
@@ -11260,6 +11728,7 @@ export function ssrTry(
 						serverOwnedStatic: PERMANENT_STATIC_HYDRATE_DEPTH !== 0,
 						html: '',
 						rawHtml: false,
+						vtCandidates: false,
 						seeds: [],
 						pendingIdOffset: 0,
 						namespace,
@@ -11267,11 +11736,16 @@ export function ssrTry(
 						owners: ownerKeys,
 					};
 					recordStreamBoundaryMutation(stream, key);
+					entryRecorded = true;
 					stream.boundaries.set(key, entry);
 					stream.hasUncapturedCatchGuards = true;
 					if (ownerKeys.length !== 0) recordStreamBoundaryOwners(stream, key, ownerKeys);
 				}
 				if (!entry.catchGuardCaptured) {
+					if (!entryRecorded) {
+						recordStreamBoundaryMutation(stream, key);
+						entryRecorded = true;
+					}
 					entry.catchGuardIdCount = Math.max(0, ID_COUNTER - outerIdCounter);
 					entry.catchGuardSeedCount = (SERIAL?.length ?? serialStart) - serialStart;
 				}
@@ -11288,6 +11762,10 @@ export function ssrTry(
 				// this boundary's seed slice for its segment; the surrounding pass
 				// keeps seeing the pending form so the shell shape stays stable.
 				if (entry.state === 'pending') {
+					if (!entryRecorded) {
+						recordStreamBoundaryMutation(stream!, key);
+						entryRecorded = true;
+					}
 					if (!entry.serverOwnedStatic)
 						entry.signals = NATIVE_READ_COLLECTOR?.serialize(
 							nativeReads,
@@ -11295,6 +11773,7 @@ export function ssrTry(
 						);
 					entry.state = 'done';
 					entry.rawHtml = VT_SSR_HAS_RAW_HTML;
+					entry.vtCandidates = VT_SSR_HAS_CANDIDATES || vtOuter !== null;
 					entry.html =
 						vtOuter !== null
 							? vtSsrAnnotate(inner, [
@@ -11312,7 +11791,20 @@ export function ssrTry(
 					isolateSerial(serialStart);
 				}
 				ID_COUNTER = entry.pendingIdOffset;
-				return pendingForm();
+				return renderSsrTryPendingForm(
+					stream,
+					key,
+					armScope,
+					scope,
+					entry,
+					pendFn,
+					bindingMarker,
+					nativeFresh,
+					freshReason,
+					serialStart,
+					boundaryIds,
+					outerIdCounter,
+				);
 			}
 			// Accepted boundary reads still belong to this result's HTML and its
 			// revision checks. The sidecar also keeps them available to a boundary
@@ -11323,6 +11815,14 @@ export function ssrTry(
 				// A client-owned promise can suspend even though the server resolved it.
 				const idCount = ID_COUNTER - outerIdCounter;
 				const seeds = isolateSerial(serialStart);
+				// A parent can suspend before discovering this boundary. Preserve
+				// its dependencies separately from the parent's positional reads.
+				if (SERIAL && RESOLVED?.storeIds) {
+					for (const seed of seeds) {
+						const site = (seed as HydrationSiteEvent | null)?.[HYDRATION_SITE_EVENT];
+						if (typeof site === 'number') SERIAL.push({ [HYDRATION_SITE_EVENT]: -Math.abs(site) });
+					}
+				}
 				const native = NATIVE_READ_COLLECTOR?.serialize(
 					nativeReads,
 					RESOLVED?.initialDocumentSignals,
@@ -11355,7 +11855,9 @@ export function ssrTry(
 					rewindSerial(serialStart);
 					if (entry === undefined) {
 						const pendingIdOffset = Math.max(0, ID_COUNTER - outerIdCounter);
-						restoreOuterIds();
+						ID_PREFIX = outerIdPrefix;
+						ID_COUNTER = outerIdCounter;
+						boundaryIds = false;
 						const order = stream.nextId++;
 						entry = {
 							id: stream.token + '-' + order.toString(36),
@@ -11364,6 +11866,7 @@ export function ssrTry(
 							serverOwnedStatic: PERMANENT_STATIC_HYDRATE_DEPTH !== 0,
 							html: '',
 							rawHtml: false,
+							vtCandidates: false,
 							seeds: [],
 							pendingIdOffset,
 							namespace,
@@ -11371,9 +11874,12 @@ export function ssrTry(
 							owners: ownerKeys,
 						};
 						recordStreamBoundaryMutation(stream, key);
+						entryRecorded = true;
 						stream.boundaries.set(key, entry);
 						if (ownerKeys.length !== 0) recordStreamBoundaryOwners(stream, key, ownerKeys);
-						enterBoundaryIds(pendingIdOffset);
+						ID_PREFIX = outerIdPrefix + 'b' + entry.id + '-';
+						ID_COUNTER = pendingIdOffset;
+						boundaryIds = true;
 					} else {
 						ID_COUNTER = entry.pendingIdOffset;
 					}
@@ -11386,7 +11892,20 @@ export function ssrTry(
 					nativeFresh = true;
 					freshReason = BOUNDARY_CLIENT_SUSPENDED;
 				}
-				return pendingForm();
+				return renderSsrTryPendingForm(
+					stream,
+					key,
+					armScope,
+					scope,
+					entry,
+					pendFn,
+					bindingMarker,
+					nativeFresh,
+					freshReason,
+					serialStart,
+					boundaryIds,
+					outerIdCounter,
+				);
 			}
 			if (catchFn !== null) {
 				// The failed body's positional values cannot seed a sibling, and the
@@ -11395,13 +11914,17 @@ export function ssrTry(
 				rewindSerial(serialStart);
 				if (entry?.catchGuardIdCount !== undefined) {
 					if (entry.catchGuardCaptured) {
-						restoreOuterIds();
-						enterBoundaryIds(0);
+						ID_PREFIX = outerIdPrefix + 'b' + entry.id + '-';
+						ID_COUNTER = 0;
+						boundaryIds = true;
 					} else {
 						// No retained output contains this guard: render the catch inline
 						// instead of sending a replacement for an absent sentinel.
 						pruneUnrepresentedStreamDescendants(stream!, key, '');
-						recordStreamBoundaryMutation(stream!, key);
+						if (!entryRecorded) {
+							recordStreamBoundaryMutation(stream!, key);
+							entryRecorded = true;
+						}
 						stream!.boundaries.delete(key);
 						entry = undefined;
 					}
@@ -11410,19 +11933,34 @@ export function ssrTry(
 				const previousNativeReads = NATIVE_SERVER_READS;
 				if (nativeCapture < 0) NATIVE_SERVER_READS = null;
 				let caught: string;
+				ASYNC_SCOPE = armScope + 'catch';
+				if (stream !== null) {
+					stream.activeTryKeys.push(key);
+					stream.activeOwnerKeys.push(key);
+				}
 				try {
 					caught = ssrTryBody(
-						withContentArm(() => renderCatchEntry(() => catchFn(e, scope, NOOP)), 'catch'),
+						renderCatchEntry(() => catchFn(e, scope, NOOP)),
 						bindingMarker,
 					);
 				} finally {
+					if (stream !== null) {
+						stream.activeOwnerKeys.pop();
+						stream.activeTryKeys.pop();
+					}
+					ASYNC_SCOPE = outerAsyncScope;
 					finishNativeSeedCapture(nativeCapture, previousNativeReads, false);
 					rewindSerial(serialStart);
 				}
 				if (entry !== undefined) {
 					if (entry.state === 'pending' || entry.state === 'guard') {
+						if (!entryRecorded) {
+							recordStreamBoundaryMutation(stream!, key);
+							entryRecorded = true;
+						}
 						entry.state = 'done';
 						entry.rawHtml = VT_SSR_HAS_RAW_HTML;
+						entry.vtCandidates = VT_SSR_HAS_CANDIDATES;
 						entry.html =
 							(entry.serverOwnedStatic
 								? ''
@@ -11438,12 +11976,26 @@ export function ssrTry(
 						if (stream!.hasUncapturedCatchGuards) captureCatchGuards(stream!, entry.html);
 					}
 					if (entry.catchGuardIdCount !== undefined) {
-						restoreOuterIds();
-						ID_COUNTER += entry.catchGuardIdCount;
+						ID_PREFIX = outerIdPrefix;
+						ID_COUNTER = outerIdCounter + entry.catchGuardIdCount;
+						boundaryIds = false;
 						return ssrTryArm('', BOUNDARY_CATCH_GUARD + entry.id, 0, bindingMarker);
 					}
 					ID_COUNTER = entry.pendingIdOffset;
-					return pendingForm();
+					return renderSsrTryPendingForm(
+						stream,
+						key,
+						armScope,
+						scope,
+						entry,
+						pendFn,
+						bindingMarker,
+						nativeFresh,
+						freshReason,
+						serialStart,
+						boundaryIds,
+						outerIdCounter,
+					);
 				}
 				const idCount = Math.max(0, ID_COUNTER - outerIdCounter);
 				return bindingMarker === undefined
@@ -11471,7 +12023,9 @@ export function ssrTry(
 				if (entry === undefined && PERMANENT_STATIC_HYDRATE_DEPTH !== 0) throw e;
 				if (entry === undefined) {
 					const pendingIdOffset = Math.max(0, ID_COUNTER - outerIdCounter);
-					restoreOuterIds();
+					ID_PREFIX = outerIdPrefix;
+					ID_COUNTER = outerIdCounter;
+					boundaryIds = false;
 					const order = stream.nextId++;
 					entry = {
 						id: stream.token + '-' + order.toString(36),
@@ -11481,6 +12035,7 @@ export function ssrTry(
 						error: e,
 						html: '',
 						rawHtml: false,
+						vtCandidates: false,
 						seeds: [],
 						pendingIdOffset,
 						namespace,
@@ -11488,19 +12043,41 @@ export function ssrTry(
 						owners: ownerKeys,
 					};
 					recordStreamBoundaryMutation(stream, key);
+					entryRecorded = true;
 					stream.boundaries.set(key, entry);
+					stream.hasErroredBoundaries = true;
 					if (ownerKeys.length !== 0) recordStreamBoundaryOwners(stream, key, ownerKeys);
-					enterBoundaryIds(pendingIdOffset);
+					ID_PREFIX = outerIdPrefix + 'b' + entry.id + '-';
+					ID_COUNTER = pendingIdOffset;
+					boundaryIds = true;
 				} else if (entry.state === 'pending') {
+					if (!entryRecorded) {
+						recordStreamBoundaryMutation(stream, key);
+						entryRecorded = true;
+					}
 					entry.state = 'errored';
 					entry.error = e;
+					stream.hasErroredBoundaries = true;
 					ID_COUNTER = entry.pendingIdOffset;
 				} else if (entry.state === 'errored') {
 					ID_COUNTER = entry.pendingIdOffset;
 				} else {
 					throw e;
 				}
-				const fallback = pendingForm();
+				const fallback = renderSsrTryPendingForm(
+					stream,
+					key,
+					armScope,
+					scope,
+					entry,
+					pendFn,
+					bindingMarker,
+					nativeFresh,
+					freshReason,
+					serialStart,
+					boundaryIds,
+					outerIdCounter,
+				);
 				pruneUnrepresentedStreamDescendants(stream, key, fallback);
 				return fallback;
 			}
@@ -11514,13 +12091,29 @@ export function ssrTry(
 				if (!reports.has(key)) reports.set(key, { error: e, reported: false });
 				nativeFresh = true;
 				if (bindingMarker === undefined) freshReason = BOUNDARY_CLIENT_ERROR;
-				return pendingForm();
+				return renderSsrTryPendingForm(
+					stream,
+					key,
+					armScope,
+					scope,
+					entry,
+					pendFn,
+					bindingMarker,
+					nativeFresh,
+					freshReason,
+					serialStart,
+					boundaryIds,
+					outerIdCounter,
+				);
 			}
 			throw e;
 		}
 	} finally {
 		ASYNC_SCOPE = outerAsyncScope;
-		if (boundaryIds) restoreOuterIds();
+		if (boundaryIds) {
+			ID_PREFIX = outerIdPrefix;
+			ID_COUNTER = outerIdCounter;
+		}
 	}
 }
 
@@ -11574,14 +12167,11 @@ function streamRuntimeJs(): string {
 		STREAM_ABANDON_ATTR +
 		'");s.remove();if(a){a=a.split(",");for(var i=0;i<a.length;i++)X(a[i],0,1);}return;}' +
 		'var c=P(s);if(!c)return;' +
-		'var sd=c.querySelector("script[' +
+		'for(var k=s.firstElementChild;k;){var kn=k.nextElementSibling;if(k.localName==="script"){if(k.hasAttribute("' +
 		STREAM_SEED_ATTR +
-		']");' +
-		'if(sd){S[id]=sd.textContent;sd.parentNode.removeChild(sd);}' +
-		'var ns=c.firstElementChild;while(ns&&!(ns.localName==="script"&&ns.hasAttribute("' +
+		'")){S[id]=k.textContent;k.parentNode.removeChild(k);}else if(k.hasAttribute("' +
 		NATIVE_SIGNAL_SEED_ATTR +
-		'")))ns=ns.nextElementSibling;' +
-		'if(ns){S[id+"$signals"]=ns.textContent;ns.parentNode.removeChild(ns);}' +
+		'")){S[id+"$signals"]=k.textContent;k.parentNode.removeChild(k);}}k=kn;}' +
 		'c=C(c,nc);if(!c)return;' +
 		'var n=t.nextSibling,depth=1;' +
 		'while(n){var x=n.nextSibling,v=n.nodeType===8?n.data:null;' +
@@ -11767,7 +12357,7 @@ function drain(){
    if(!rect.width&&!rect.height&&!rect.left&&!rect.top)continue;
    var parsed=reveal.parse(s);
    if(!parsed)continue;
-   if(parsed!==s)s.replaceChildren(parsed);
+   if(parsed!==s)s.firstElementChild.replaceWith(parsed);
    var content=reveal.content(s,nc);
    if(!content)continue;
    group.prepared.push([t,content,parent]);
@@ -11867,7 +12457,7 @@ interface StreamSink {
 		terminal?: boolean | 'recovery',
 		onUnaccepted?: (chunk: string) => void,
 	): void | Promise<void>;
-	shellReady(): void;
+	shellReady(hasPending: boolean): void;
 	shellError(err: unknown): void;
 	allReady(): void;
 	fatal(err: unknown): void;
@@ -11982,12 +12572,40 @@ async function prepareAutomaticSignalInjection(options: StreamOptions): Promise<
 	};
 }
 
-function withStream<T>(stream: StreamState | null, fn: () => T): T {
+// No static Node import: edge runtimes may supply their own async context,
+// or support only the synchronous part of a render.
+function createCacheStorage(): CacheStorage | undefined {
+	const host = globalThis as typeof globalThis & { AsyncLocalStorage?: new () => CacheStorage };
+	const Storage: (new () => CacheStorage) | undefined =
+		host.AsyncLocalStorage ?? host.process?.getBuiltinModule?.('async_hooks')?.AsyncLocalStorage;
+	if (Storage) return new Storage();
+}
+
+function withStream<T>(stream: StreamState | null, resolved: ResolvedMap, fn: () => T): T {
+	const context = (cacheHost[CACHE_CONTEXT] ??= {
+		current: undefined,
+		storage: undefined,
+		inCachedCall: false,
+	});
+	renderCacheContext = context;
+	const storage = (context.storage ??= createCacheStorage());
+	// An externally hosted pass has no request lifetime of its own. It
+	// must still shadow an outer render rather than borrow its cache.
+	const request =
+		resolved.resourceOptions === undefined
+			? undefined
+			: (resolved.requestCache ??= { entries: undefined });
+	const previous = context.current;
+	const wasCalling = context.inCachedCall;
+	context.inCachedCall = false;
 	const prev = STREAM;
 	STREAM = stream;
+	context.current = storage ? null : request;
 	try {
-		return fn();
+		return storage ? storage.run(request, fn) : fn();
 	} finally {
+		context.current = previous;
+		context.inCachedCall = wasCalling;
 		STREAM = prev;
 	}
 }
@@ -12012,9 +12630,71 @@ function documentTailStart(body: string): number {
 // a doctype-less `<html>` as "almost certainly a bug in React" — per
 // ReactDOMFizzServer-test.js:237, React canary b740af2). Buffered
 // renderToString/renderToStaticMarkup stay doctype-free, also per React.
-function isDocumentRoot(body: string): boolean {
+let SHARED_TEXT_ENCODER: TextEncoder | null = null;
+function sharedTextEncoder(): TextEncoder {
+	return (SHARED_TEXT_ENCODER ??= new TextEncoder());
+}
+
+const STREAM_BOUNDARY_TEMPLATE_OPEN = '<template ' + STREAM_BOUNDARY_ATTR + '="';
+const BOUNDARY_CAUGHT_PREFIX = BOUNDARY_CLIENT + BOUNDARY_CLIENT_CAUGHT;
+const BINDING_SUSPENSE_COMMENT_OPEN = '<!--' + SUSPENSE_RESOLVED_COMMENT;
+const BINDING_CATCH_COMMENT_OPEN = '<!--' + STREAM_CATCH_COMMENT + ':';
+
+function skipCommentWithPrefix(body: string, i: number, prefix: string): number {
+	if (!body.startsWith(prefix, i)) return i;
+	const end = body.indexOf('-->', i + prefix.length);
+	return end === -1 ? i : end + 3;
+}
+
+function skipEmptyStreamBoundaryTemplate(body: string, i: number, expectedId?: string): number {
+	if (!body.startsWith(STREAM_BOUNDARY_TEMPLATE_OPEN, i)) return i;
+	const idStart = i + STREAM_BOUNDARY_TEMPLATE_OPEN.length;
+	if (expectedId !== undefined) {
+		const rest = expectedId + '"></template>';
+		return body.startsWith(rest, idStart) ? idStart + rest.length : i;
+	}
+	const closeStart = body.indexOf('"></template>', idStart);
+	if (closeStart <= idStart) return i;
+	for (let j = idStart; j < closeStart; j++) {
+		const ch = body.charCodeAt(j);
+		if (ch === 34 /* " */ || ch === 60 /* < */ || ch === 62 /* > */) return i;
+	}
+	return closeStart + 13;
+}
+
+function skipLeadingDocumentPreamble(body: string): number {
 	let i = body.startsWith(PROTOCOL_MARK) ? PROTOCOL_MARK.length : 0;
-	while (body.startsWith('<!--[-->', i)) i += 8;
+	while (body.startsWith('<!--[', i)) {
+		const end = body.indexOf('-->', i + 5);
+		if (end === -1) break;
+		const data = body.slice(i + 4, end);
+		const isCatchGuard = data.startsWith(BOUNDARY_CATCH_GUARD);
+		const isCaught = data.startsWith(BOUNDARY_CAUGHT_PREFIX);
+		const tryArm = bindingTryArm(data);
+		// Never treat a pending or client-fallback arm as the document root.
+		if (
+			data.startsWith(BOUNDARY_STREAMED) ||
+			(data.startsWith(BOUNDARY_CLIENT) && !isCatchGuard && !isCaught) ||
+			tryArm === 1
+		) {
+			break;
+		}
+		i = end + 3;
+		if (isCatchGuard) {
+			const guardId = data.slice(BOUNDARY_CATCH_GUARD.length);
+			if (guardId !== '') i = skipEmptyStreamBoundaryTemplate(body, i, guardId);
+		} else if (tryArm === 0) {
+			i = skipEmptyStreamBoundaryTemplate(body, i);
+			i = skipCommentWithPrefix(body, i, BINDING_SUSPENSE_COMMENT_OPEN);
+		} else if (tryArm === 2) {
+			i = skipCommentWithPrefix(body, i, BINDING_CATCH_COMMENT_OPEN);
+		}
+	}
+	return i;
+}
+
+function isDocumentRoot(body: string): boolean {
+	const i = skipLeadingDocumentPreamble(body);
 	if (!body.startsWith('<html', i)) return false;
 	const next = body.charCodeAt(i + 5);
 	return next === 62 /* > */ || next === 32 || next === 9 || next === 10 || next === 13;
@@ -12024,8 +12704,7 @@ function isDocumentRoot(body: string): boolean {
 // template supplies <html>. That head receives hoisted metadata, but does not
 // make this an <html> root or cause the streaming doctype to be emitted.
 function isLeadingHeadRoot(body: string): boolean {
-	let i = body.startsWith(PROTOCOL_MARK) ? PROTOCOL_MARK.length : 0;
-	while (body.startsWith('<!--[-->', i)) i += 8;
+	const i = skipLeadingDocumentPreamble(body);
 	if (!body.startsWith('<head', i)) return false;
 	const next = body.charCodeAt(i + 5);
 	return next === 62 /* > */ || next === 32 || next === 9 || next === 10 || next === 13;
@@ -12097,10 +12776,13 @@ function findFragmentHeadClose(body: string, from: number): number {
 	return -1;
 }
 
+const SCRIPT_TAG_TEST_RE = /<\/?script/i;
+const SCRIPT_TAG_ESCAPE_RE = /<(\/?script)/gi;
+
 function segmentChunk(b: StreamBoundary, nonceAttr: string): string {
 	let seedScript = '';
 	if (b.seeds.length > 0) {
-		const json = serializeSuspenseSeedJson(b.seeds);
+		const json = serializeSuspenseSeedJson(b.seeds, true);
 		if (json !== '[]') {
 			seedScript =
 				'<script type="application/json" ' +
@@ -12116,28 +12798,32 @@ function segmentChunk(b: StreamBoundary, nonceAttr: string): string {
 	// them while this is still markup: once the parsing-safe carrier below turns
 	// the segment into a JSON string, vtSsrStrip can no longer recognize quoted
 	// HTML attributes inside it.
-	const html = vtSsrStrip(b.html, b.rawHtml);
+	const html = b.vtCandidates ? vtSsrStrip(b.html, b.rawHtml) : b.html;
 	const content =
 		b.namespace === 'svg'
-			? seedScript + '<svg>' + html + '</svg>'
+			? '<svg>' + html + '</svg>'
 			: b.namespace === 'mathml'
-				? seedScript + '<math>' + html + '</math>'
-				: seedScript + html;
+				? '<math>' + html + '</math>'
+				: html;
 	const hasNamespaceCarrier = b.namespace === 'html' ? '' : ',1';
 	// The resolved arm may contain trusted raw HTML with a literal `</template>`.
 	// Putting it directly inside the protocol carrier would let the HTML parser
 	// terminate that carrier early and strand nodes outside the revealed content.
-	// Store the complete markup as script-safe JSON and parse it into a detached
-	// template in $OCTRC instead. Escape both script-token directions: a closing
-	// token could terminate the carrier, while `<!--<script` could otherwise enter
-	// the HTML tokenizer's double-escaped state and swallow its real closing tag.
-	// Ordinary markup and hydration comments need no expansion.
-	const payload = JSON.stringify(content).replace(/<(?=\/?script)/gi, '\\u003c');
+	// Store the markup as script-safe JSON and parse it into a detached template
+	// in $OCTRC instead; seed scripts are already `<`-escaped JSON and ride as
+	// direct siblings inside the hidden carrier so they are never double-escaped.
+	// Escape both script-token directions: a closing token could terminate the
+	// carrier, while `<!--<script` could otherwise enter the HTML tokenizer's
+	// double-escaped state and swallow its real closing tag.
+	const rawPayload = JSON.stringify(content);
+	const payload = SCRIPT_TAG_TEST_RE.test(rawPayload)
+		? rawPayload.replace(SCRIPT_TAG_ESCAPE_RE, '\\u003c$1')
+		: rawPayload;
 	return (
 		'<div hidden ' +
 		STREAM_SEGMENT_ATTR +
 		'="' +
-		escapeAttr(b.id) +
+		b.id +
 		'"' +
 		(b.abandoned === undefined
 			? ''
@@ -12147,11 +12833,14 @@ function segmentChunk(b: StreamBoundary, nonceAttr: string): string {
 		nonceAttr +
 		'>' +
 		payload +
-		'</script></div><script ' +
+		'</script>' +
+		seedScript +
+		'</div><script ' +
 		STREAM_SCRIPT_ATTR +
 		nonceAttr +
-		'>$OCTRC(' +
-		JSON.stringify(b.id).replace(/</g, '\\u003c') +
+		'>$OCTRC("' +
+		b.id +
+		'"' +
 		hasNamespaceCarrier +
 		')</script>'
 	);
@@ -12227,18 +12916,22 @@ async function runStream(
 		boundaries: new Map(),
 		boundaryChildren: new Map(),
 		hasUncapturedCatchGuards: false,
+		hasErroredBoundaries: false,
 		nextId: 0,
 		token: createStreamToken(),
 		activePassBoundaryKeys: null,
 		activeTryKeys: [],
 		activeOwnerKeys: [],
 		replay: null,
+		discardBody: false,
 	};
-	const renderFullPass = (): {
+	const renderFullPass = (
+		trackBoundaryKeys: boolean,
+	): {
 		pass: FullPassResult;
-		boundaryKeys: Set<string>;
+		boundaryKeys: Set<string> | null;
 	} => {
-		const boundaryKeys = new Set<string>();
+		const boundaryKeys = trackBoundaryKeys ? new Set<string>() : null;
 		// This pass consumes everything that has landed (see StreamSettlements.landed).
 		resolved.streamSettlements?.landed.clear();
 		const previousBoundaryKeys = stream.activePassBoundaryKeys;
@@ -12247,7 +12940,7 @@ async function runStream(
 		stream.replay = [];
 		try {
 			return {
-				pass: withStream(stream, () =>
+				pass: withStream(stream, resolved, () =>
 					runFullFramedPass(component, props, resolved, nonceAttr, identifierPrefix),
 				),
 				boundaryKeys,
@@ -12397,6 +13090,20 @@ async function runStream(
 	const observedDone = new Set<string>();
 	const reachableDoneSegments = (): StreamBoundary[] => {
 		const done: StreamBoundary[] = [];
+		// Flat sibling boundaries (no nested owners): every done boundary is
+		// immediately reachable in one pass, and discovery order is already sorted.
+		if (stream.boundaryChildren.size === 0) {
+			let lastOrder = -1;
+			let sorted = true;
+			for (const boundary of stream.boundaries.values()) {
+				if (boundary.state !== 'done' || flushedSegments.has(boundary.id)) continue;
+				if (boundary.order < lastOrder) sorted = false;
+				lastOrder = boundary.order;
+				done.push(boundary);
+			}
+			if (!sorted) done.sort((a, b) => a.order - b.order);
+			return done;
+		}
 		const reachable = new Set(flushedSegments);
 		for (;;) {
 			const next: StreamBoundary[] = [];
@@ -12423,6 +13130,7 @@ async function runStream(
 		}
 	};
 	const reportRecoverableBoundaryErrors = (): void => {
+		if (!stream.hasErroredBoundaries) return;
 		for (const boundary of stream.boundaries.values()) {
 			if (boundary.state !== 'errored' || boundary.errorReported) continue;
 			boundary.errorReported = true;
@@ -12430,6 +13138,7 @@ async function runStream(
 		}
 	};
 	const reachableErroredBoundaries = (): StreamBoundary[] => {
+		if (!stream.hasErroredBoundaries) return [];
 		const errors: StreamBoundary[] = [];
 		for (const boundary of stream.boundaries.values()) {
 			if (boundary.state !== 'errored' || boundary.errorFlushed) continue;
@@ -12462,7 +13171,7 @@ async function runStream(
 	};
 
 	let pass: FullPassResult;
-	let shellBoundaryKeys: Set<string>;
+	let shellBoundaryKeys: Set<string> | null;
 	let preShellSuspended: SuspendedList = [];
 	// One-shot retry when batching is disabled. Keep it across shell publication
 	// so the final root retry cannot strand the same obsolete batch in the
@@ -12474,7 +13183,7 @@ async function runStream(
 	const stall: SuspenseStall = { waves: 0, since: 0, width: 0 };
 	try {
 		signal?.throwIfAborted();
-		({ pass, boundaryKeys: shellBoundaryKeys } = renderFullPass());
+		({ pass, boundaryKeys: shellBoundaryKeys } = renderFullPass(true));
 		preShellSuspended = pass.suspended;
 		// An AbortSignal can fire from user code during the shell pass. It is still
 		// a pre-shell abort: do not publish the fallback produced later in that pass.
@@ -12502,13 +13211,13 @@ async function runStream(
 			) {
 				rootAttempts--;
 			}
-			({ pass, boundaryKeys: shellBoundaryKeys } = renderFullPass());
+			({ pass, boundaryKeys: shellBoundaryKeys } = renderFullPass(true));
 			preShellSuspended = pass.suspended;
 			retryWithoutSettling = observeSuspenseWave(resolved, settledWave, pass.suspended, false);
 			signal?.throwIfAborted();
 		}
 		stall.waves = 0;
-		pruneStreamBoundariesAbsentFromShell(stream, shellBoundaryKeys);
+		if (shellBoundaryKeys !== null) pruneStreamBoundariesAbsentFromShell(stream, shellBoundaryKeys);
 	} catch (err) {
 		try {
 			completeInjection();
@@ -12647,7 +13356,7 @@ async function runStream(
 		return;
 	}
 	try {
-		sink.shellReady();
+		sink.shellReady(hasPendingStreamBoundary(stream));
 	} catch (err) {
 		try {
 			completeInjection();
@@ -12695,6 +13404,7 @@ async function runStream(
 		}
 		const initialErrorWrite = flushRecoverableBoundaryErrors();
 		if (initialErrorWrite !== undefined) await initialErrorWrite;
+		stream.discardBody = true;
 		while (hasPendingStreamBoundary(stream)) {
 			signal?.throwIfAborted();
 			if (suspended.length === 0) {
@@ -12714,7 +13424,7 @@ async function runStream(
 			) {
 				attempt--;
 			}
-			pass = renderFullPass().pass;
+			pass = renderFullPass(false).pass;
 			suspended = pass.suspended;
 			reportRecoverableBoundaryErrors();
 			let chunk = '';
@@ -12940,6 +13650,7 @@ export function renderToPipeableStream(
 		}
 	}
 	let destination: Destination | null = null;
+	let pendingPipeDest: Destination | null = null;
 	const buffered: {
 		chunk: string;
 		terminal: boolean | 'recovery';
@@ -13097,6 +13808,28 @@ export function renderToPipeableStream(
 		return operation === undefined ? undefined : trackWrite(operation);
 	};
 
+	const attachDestination = (nodeDest: Destination): void => {
+		destination = nodeDest;
+		if (nodeDest.once !== undefined) {
+			nodeDest.once('error', (err: unknown) => destinationFailure(err));
+			nodeDest.once('close', () => {
+				// close after our end() is the normal Writable lifecycle. Before
+				// end(), it means the consumer disconnected and rendering must stop.
+				if (!endCalled) destinationFailure(new Error(formatServerError(38)));
+			});
+		}
+		// Chunks accepted into the pre-pipe buffer remain deliverable even if
+		// abort() ran meanwhile (the final item is the degraded $OCTRX tail).
+		for (const item of buffered) {
+			queueWrite(
+				item.chunk,
+				item.terminal === 'recovery' ? 'recovery' : item.terminal || controller.signal.aborted,
+				item.onUnaccepted,
+			);
+		}
+		buffered.length = 0;
+		finishEnd();
+	};
 	const flushEnd = (): void => {
 		if (ended) return;
 		ended = true;
@@ -13132,8 +13865,16 @@ export function renderToPipeableStream(
 				write(chunk, terminal, onUnaccepted) {
 					return queueWrite(chunk, terminal, onUnaccepted);
 				},
-				shellReady() {
+				shellReady(hasPending) {
 					options?.onShellReady?.();
+					// Direct pipe(): flush the buffered shell onto the destination before
+					// runStream sets up wave settlement listeners/timers so TTFB is not
+					// delayed by pending-boundary bookkeeping.
+					if (hasPending && pendingPipeDest !== null && destination === null) {
+						const nodeDest = pendingPipeDest;
+						pendingPipeDest = null;
+						attachDestination(nodeDest);
+					}
 				},
 				shellError(err) {
 					cancelInjection(err);
@@ -13184,31 +13925,17 @@ export function renderToPipeableStream(
 		pipe(dest) {
 			if (pipeCalled) throw new Error(formatServerError(41));
 			pipeCalled = true;
+			const nodeDest = dest as Destination;
 			// Produce the shell into the pre-pipe buffer first. Besides retaining the
 			// established synchronous direct-pipe behavior for late destination errors,
 			// this prevents destination pressure from delaying shell readiness itself.
-			startRender();
-			const nodeDest = dest as Destination;
-			destination = nodeDest;
-			if (nodeDest.once !== undefined) {
-				nodeDest.once('error', (err: unknown) => destinationFailure(err));
-				nodeDest.once('close', () => {
-					// close after our end() is the normal Writable lifecycle. Before
-					// end(), it means the consumer disconnected and rendering must stop.
-					if (!endCalled) destinationFailure(new Error(formatServerError(38)));
-				});
+			pendingPipeDest = nodeDest;
+			try {
+				startRender();
+			} finally {
+				pendingPipeDest = null;
 			}
-			// Chunks accepted into the pre-pipe buffer remain deliverable even if
-			// abort() ran meanwhile (the final item is the degraded $OCTRX tail).
-			for (const item of buffered) {
-				queueWrite(
-					item.chunk,
-					item.terminal === 'recovery' ? 'recovery' : item.terminal || controller.signal.aborted,
-					item.onUnaccepted,
-				);
-			}
-			buffered.length = 0;
-			finishEnd();
+			if (destination === null) attachDestination(nodeDest);
 			return dest;
 		},
 		abort(reason?: unknown) {
@@ -13237,7 +13964,7 @@ export function renderToReadableStream(
 		);
 	}
 	return new Promise((resolveShell, rejectShell) => {
-		const encoder = new TextEncoder();
+		const encoder = sharedTextEncoder();
 		const renderController = new AbortController();
 		let removeOuterAbort: (() => void) | undefined;
 		if (options?.signal) {

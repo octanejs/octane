@@ -253,14 +253,17 @@ const TANSTACK_ADAPTERS: Record<string, Record<string, string>> = {
 };
 
 /**
- * React packages ported outside the binding catalog: a framework integration,
- * TanStack's own adapters, and Radix's primitive packages, which
- * `@octanejs/radix` serves as namespaces.
+ * React packages whose port the binding catalog does not name exactly: a framework
+ * integration, TanStack's own adapters, packages that a binding serves from a
+ * subpath, and Radix's primitive packages, which `@octanejs/radix` serves as
+ * namespaces.
  */
 export const PORTED_PACKAGES = {
 	'@floating-ui/react-dom': '@octanejs/floating-ui/react-dom',
 	'@tanstack/react-start': '@octanejs/tanstack-start',
 	'motion/react': '@octanejs/motion',
+	'react-aria-components': '@octanejs/aria/components',
+	'react-stately': '@octanejs/aria/stately',
 	...Object.fromEntries(
 		Object.keys(TANSTACK_ADAPTERS).map((name) => [name, name.replace('/react-', '/octane-')]),
 	),

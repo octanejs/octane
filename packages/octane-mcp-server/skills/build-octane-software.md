@@ -57,6 +57,12 @@ details but do not replace these gates.
   accessibility state, errors, loading, cleanup, and hydration when used.
 - Include empty, loading, error, repeated-interaction, and large-data cases that
   can expose stale state, duplicate work, or unbounded retention.
+- Typecheck with `tsrx-tsc`: the project's `typecheck` script when it runs
+  `tsrx-tsc`, otherwise `tsrx-tsc --noEmit -p tsconfig.json` from
+  `@tsrx/typescript-plugin`, the script `octane init` scaffolds. Inside the
+  Octane monorepo, use `octane-tsc -p <tsconfig>`. Plain `tsc` cannot read
+  `.tsrx`: it reports `.tsrx` imports as missing modules (TS2307) and checks
+  none of their types.
 - Use a production build for final validation. Measure the important user journey
   before and after performance-sensitive changes under comparable conditions.
 - For streamed interactions, measure input, request dispatch, first content read,
@@ -84,6 +90,6 @@ Before handoff, reread the complete diff and try to reject it:
 6. Are accessibility, security, diagnostics, and maintainability at least as
    strong as before?
 
-Fix findings, rerun the relevant checks, and review the final diff again. Report
-validation, measured performance evidence, improvements made during self-review,
+Fix findings, rerun the relevant checks, and review the final diff again. Finish
+with the `octane-doctor` skill. Report validation, measured performance evidence, improvements made during self-review,
 and any residual risk. Never hide an unverified path behind “all tests pass.”

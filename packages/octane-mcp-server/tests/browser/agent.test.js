@@ -55,8 +55,31 @@ describe('the agent driver', () => {
 		if (chromiumMissing) context.skip();
 		const app = await openApp({ url });
 		try {
-			expect(await app.tree()).toContain('button "Add one"');
-			expect(await app.tree()).toContain('count 0');
+			const initialTree = await app.tree();
+			expect(initialTree).toContain('button "Add one"');
+			expect(initialTree).toContain('count 0');
+			expect(initialTree).toContain('sources:');
+			expect(initialTree).toContain('main.tsrx:');
+			// The sources follow the ARIA tree as a YAML document of their own, one
+			// quoted entry per element, so a name like "Note: #1" stays one string.
+			const [aria, sourcesDocument] = initialTree.split('\n---\n');
+			expect(aria).toBe(await app.tree({ sources: false }));
+			const [heading, ...sourceLines] = sourcesDocument.split('\n');
+			expect(heading).toBe('sources:');
+			const sourceEntries = sourceLines.map((line) => JSON.parse(line.replace(/^ {2}- /, '')));
+			expect(sourceEntries).toContainEqual(
+				expect.stringMatching(/^<p> \[data-testid="note"\] "Note: #1" -> .*main\.tsrx:\d+ in App /),
+			);
+
+			const sources = await app.sources();
+			expect(
+				sources.some((entry) => entry.testId === 'add' && entry.file.endsWith('main.tsrx')),
+			).toBe(true);
+
+			// Baseline perf after initial mount.
+			const initialPerf = await app.perf();
+			expect(initialPerf.totalRenders).toBeGreaterThan(0);
+			expect(initialPerf.renders.some((entry) => entry.component === 'App')).toBe(true);
 
 			// The click commits, but its effect waits for a frame the clock holds,
 			// however much real time passes.
@@ -65,6 +88,28 @@ describe('the agent driver', () => {
 			let tree = await app.tree();
 			expect(tree).toContain('count 1');
 			expect(tree).toContain('seen 0');
+			expect(tree).toContain('score 6');
+
+			const afterTapPerf = await app.perf();
+			expect(afterTapPerf.totalRenders).toBeGreaterThan(0);
+			expect(afterTapPerf.domMutations.total).toBeGreaterThan(0);
+			// The tap's handler, located at its <button>, timed in real time.
+			expect(afterTapPerf.timings).toContainEqual(
+				expect.objectContaining({
+					kind: 'handler',
+					name: 'click',
+					component: 'App',
+					source: expect.stringMatching(/main\.tsrx:\d+:\d+$/),
+					calls: 1,
+					longTasks: 0,
+				}),
+			);
+
+			// No work between calls means zero deltas.
+			const idlePerf = await app.perf();
+			expect(idlePerf.totalRenders).toBe(0);
+			expect(idlePerf.timings).toEqual([]);
+			expect(idlePerf.domMutations.total).toBe(0);
 
 			await app.clock({ frame: true });
 			expect(await app.tree()).toContain('seen 1');
@@ -74,19 +119,88 @@ describe('the agent driver', () => {
 			expect(tree).toContain('hello Ada');
 
 			const state = await app.state();
-			expect(state).toEqual([
+			expect(state.components).toEqual([
 				{
 					name: 'App',
 					state: [1, 1, 'Ada'],
 					children: [{ name: 'Greeting', state: ['hello'], children: [] }],
 				},
 			]);
+			expect(state.signals).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						key: 'fixture:score',
+						kind: 'signal$',
+						status: 'ready',
+						value: 3,
+					}),
+					expect.objectContaining({
+						key: 'fixture:doubled',
+						kind: 'derived$',
+						status: 'ready',
+						value: 6,
+					}),
+					// Nothing has read it since the tap changed the score: the value
+					// from before the change, marked stale.
+					expect.objectContaining({
+						key: 'fixture:tripled',
+						kind: 'derived$',
+						status: 'stale',
+						value: 6,
+					}),
+				]),
+			);
+
+			expect(await app.hydration()).toEqual([]);
 
 			expect(app.logs()).toContain('info: fixture booted');
 			expect(app.logs()).toEqual([]);
 
+			// A clear() restarts each call site's deltas, however few calls follow it.
+			await app.perf();
+			await app.page.evaluate(() => globalThis.__OCTANE_PROFILER__.clear());
+			await app.tap({ testId: 'add' });
+			expect((await app.perf()).timings).toContainEqual(
+				expect.objectContaining({ kind: 'handler', name: 'click', component: 'App', calls: 1 }),
+			);
+
 			const png = Buffer.from(await app.screenshot());
 			expect(png.subarray(1, 4).toString()).toBe('PNG');
+		} finally {
+			await app.close();
+		}
+	}, 60_000);
+
+	it('reports structured hydration mismatches via app.hydration()', async (context) => {
+		if (chromiumMissing) context.skip();
+		const app = await openApp({ url: `${url}?mismatch=1` });
+		try {
+			const mismatches = await app.hydration();
+			// Each root's mismatch names the authored component that rendered it.
+			const structural = mismatches.filter((entry) => entry.kind === 'structural');
+			expect(structural.map((entry) => entry.component).sort()).toEqual([
+				'HydratedArm',
+				'HydratedExported',
+				'HydratedLabel',
+				'HydratedLabel',
+				'HydratedMismatch',
+			]);
+			for (const entry of structural) {
+				expect(entry).toEqual(expect.objectContaining({ expected: '<p>', actual: '<span>' }));
+				expect(entry.source).toContain('main.tsrx');
+			}
+			// A difference hydration keeps is reported once per pass, located by its first line.
+			expect(mismatches.filter((entry) => entry.kind === 'unpatched')).toEqual([
+				expect.objectContaining({
+					component: null,
+					expected: null,
+					actual: expect.stringContaining("static attributes or markup of the server's <p>"),
+					source: expect.stringMatching(/main\.tsrx:\d+:\d+$/),
+				}),
+			]);
+			// Subsequent call without `all` returns only new mismatches.
+			expect(await app.hydration()).toEqual([]);
+			expect((await app.hydration({ all: true })).length).toBe(mismatches.length);
 		} finally {
 			await app.close();
 		}

@@ -27,9 +27,9 @@ describe('OctaneDevtoolsEventClient', () => {
 		const panel = new OctaneDevtoolsEventClient();
 		const received = vi.fn();
 		panel.on('profile', (e) => received(e.payload));
-		app.emit('profile', { summaries: [], recentEvents: [] });
+		app.emit('profile', { summaries: [], recentEvents: [], timings: [] });
 		await Promise.resolve();
-		expect(received).toHaveBeenCalledWith({ summaries: [], recentEvents: [] });
+		expect(received).toHaveBeenCalledWith({ summaries: [], recentEvents: [], timings: [] });
 	});
 
 	it('round-trips a transition snapshot', async () => {

@@ -2,13 +2,14 @@
 
 The official Octane site — an Octane app built on `@octanejs/tanstack-start` and
 `@octanejs/tanstack-router` for file routing, SSR, and hydration. The docs content
-still uses `@octanejs/mdx` with Shiki highlighting at build time.
+uses `@octanejs/mdx` with Shiki highlighting at build time.
 
 ## Develop
 
 ```bash
 pnpm --filter website dev        # streaming dev SSR on http://localhost:5179
-pnpm exec vitest run --project website # route and browser smoke tests
+pnpm exec vitest run --project website-unit --project website-integration # unit, route, and browser tests
+pnpm --filter website typecheck  # octane-tsc over website sources
 ```
 
 ## Build & preview
@@ -29,12 +30,12 @@ The `preview` script is the local pre-deploy verification step.
 
 ## Deploy (Vercel)
 
-Deployment is handled by Nitro's Vercel preset. Vercel selects that preset from
-its build environment and the existing [vercel.json](vercel.json) runs the
-website build. TanStack Start owns the request handler, route status codes, and
-hydration payload; Nitro packages that handler and the client assets for the
-target platform. The generated function stays pinned to Node.js 24, matching
-the previous adapter.
+Deployment is handled by Nitro's Vercel preset. Automatic Vercel Git deployments
+are disabled in [vercel.json](vercel.json); manual Vercel builds select the
+preset from the build environment and run the configured build command. TanStack
+Start owns the request handler, route status codes, and hydration payload; Nitro
+packages that handler and the client assets for the target platform. The
+generated function is pinned to Node.js 24.
 
 Project settings in the Vercel dashboard:
 
@@ -43,7 +44,7 @@ Project settings in the Vercel dashboard:
 | Root Directory   | `website` (enable "Include files outside the Root Directory" — workspace deps) |
 | Framework Preset | Other (`vercel.json` supplies the build command) |
 | Install Command  | default (`pnpm install` at the repo root)    |
-| Node.js Version  | 22.x or 24.x                                |
+| Node.js Version  | 24.x (workspace baseline is Node.js >=22.22.2) |
 
 No environment variables are required.
 
@@ -67,8 +68,9 @@ Workers Builds settings (Worker `octane-website`):
 | Deploy command  | `cd website && pnpm exec wrangler deploy`        |
 | Build variables | `NODE_VERSION=24`                            |
 
-Keep non-production branch builds off until PR previews move off Vercel. Once
-on, Workers Builds builds every branch pushed to the repository. Workers Paid is
+With non-production branch builds enabled, Workers Builds builds every branch
+pushed to the repository (automatic Vercel Git deployments are disabled in
+[vercel.json](vercel.json)). Workers Paid is
 required, because the free plan's 10 ms CPU limit per request is too low for
 SSR. No runtime environment variables are required.
 
@@ -78,4 +80,15 @@ Run the Cloudflare build locally:
 NITRO_PRESET=cloudflare-module pnpm --filter website build
 cd website && pnpm exec wrangler dev
 ```
+
+In a second shell, check that the Worker renders both pages. Each command must
+print `<main`. An error page can also return HTTP 200.
+
+```bash
+curl -fsS http://localhost:8787/ | grep -aFo '<main'
+curl -fsS http://localhost:8787/docs | grep -aFo '<main'
+```
+
+Open [the Lynx guide](http://localhost:8787/docs/lynx) in a browser. Scroll to
+the first example, select **Device**, and check that a QR code appears.
 

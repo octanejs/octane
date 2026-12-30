@@ -161,7 +161,12 @@ describe('Lynx runtime compatibility evidence', () => {
 		expect(
 			runtimeSourceGraph(resolve(REPOSITORY_ROOT, 'packages/octane/src/internal/context.ts')),
 		).toEqual({
-			files: ['../octane/src/context-identity.ts', '../octane/src/internal/context.ts'],
+			files: [
+				'../octane/src/context-identity.ts',
+				'../octane/src/function-cache.ts',
+				'../octane/src/internal/context.ts',
+				'../octane/src/universal-cache.ts',
+			],
 			packages: [],
 		});
 		expect(

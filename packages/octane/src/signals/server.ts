@@ -1,8 +1,13 @@
 /** Server twin selected by the native-read compiler for octane/signals/client. */
 export * from './index.js';
-import { nativeLocalHook } from '../runtime.server.js';
+import type { Store } from '../store.js';
+import { storeFactory } from './store-factory.js';
+import { nativeLocalHook, startTransition } from '../runtime.server.js';
 import { createLocalScope } from './engine.js';
 import type { OwnerScope, WritableSignal } from './types.js';
+
+export type { Store };
+export const createStore = /* @__PURE__ */ storeFactory(startTransition);
 
 interface LocalSignalCell<T> {
 	scope: OwnerScope;

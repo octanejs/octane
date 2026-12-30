@@ -99,6 +99,7 @@ export const WRITERS = new Map(
 		releaseHiddenText: 'primitive',
 		insertPrecedenced: 'primitive',
 		applyResourceAttrs: 'primitive',
+		placeDeoptChildren: 'primitive',
 		// fresh
 		renderReturnedValue: 'fresh',
 		fragmentTemplate: 'fresh',
@@ -171,7 +172,7 @@ export const WRITERS = new Map(
 		vtSyncScopeMarker: 'commit',
 		vtApplyStyles: 'native',
 		vtRevertNames: 'native',
-		restoreFocusSelection: 'native',
+		refocusMovedElement: 'native',
 		restoreScrollAncestors: 'native',
 		vtFinalizeGroup: 'native',
 		clearHmrRange: 'fresh',
@@ -324,6 +325,14 @@ export const AUDITED_FRESH = new Map(
 		'lists.ts:forBlockImpl:write:data:end.data': [
 			1,
 			'ownEnd identifies the compiler-owned placeholder; freshSlotEnd redirects a committed parent',
+		],
+		'templates.ts:parseTemplate:write:innerHTML:t.innerHTML': [
+			2,
+			't is the detached module-level SHARED_TEMPLATE element, never connected to document',
+		],
+		'templates.ts:parseTemplate:call:removeChild:t.content.removeChild': [
+			2,
+			't.content is the detached DocumentFragment of SHARED_TEMPLATE, never connected to document',
 		],
 	}),
 );

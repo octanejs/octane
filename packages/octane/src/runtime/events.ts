@@ -6,6 +6,7 @@
 import { FORM_SUBMIT_DRIVER, clearCurrentTarget, type SubmitDispatchRec } from './actions.js';
 import { beginBindingEvent, consumeBindingEvent } from '../dom-binding-handoff.js';
 import { hydrating } from '../hydration-flag.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { setHostTimeout } from '../host-task.js';
 import { CURSOR } from './hydration.js';
 import {
@@ -25,10 +26,10 @@ import { formatClientError } from '../error-codes.client.generated.js';
 import { beginNativeEventBatch } from '../signals/native-read-events.js';
 import { nativeBatchHooks } from '../signals/read-protocol.js';
 import {
-	signalOwnerUse,
 	activeSynchronousSignalOwner,
 	activeSignalOwnerEnvironment,
 } from '../signals/owner-context.js';
+import { BINDING_HANDOFF_EVENTS_USED, SIGNAL_OWNER_ACTIVE } from '../signals/signal-flags.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import type { SignalOwner } from '../signals/types.js';
 import type { RootRenderTransaction } from './types.js';
@@ -36,7 +37,7 @@ import {
 	CONTROLLED_RESTORE_DRIVER,
 	HYDRATION_DRIVER,
 	SUBMIT_DISPATCH_DRIVER,
-	TRANSITION_ROOT_DRIVER,
+	TRANSITION_SUSPENSE_DRIVER,
 	noop,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
@@ -324,12 +325,12 @@ function publishEventOwner(next: any[]): void {
 
 // A mount installs its bundle directly unless setEventHandler has more to do:
 // journal the slot (see its ROOT_DISCARD_STAMP case) or publish authority
-// (signalOwnerUse over-approximates its owner check).
+// (SIGNAL_OWNER_ACTIVE over-approximates its owner check).
 export function evt0(el: Element, key: string, fn: any): HandlerBundle {
 	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: EMPTY_ARGS, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
-		signalOwnerUse.active ||
+		SIGNAL_OWNER_ACTIVE ||
 		(TRANSITION_JOURNAL &&
 			(TRANSITION_JOURNAL_DEPTH !== 1 ||
 				CURRENT_SCOPE?.block.createdStamp !== ROOT_DISCARD_STAMP ||
@@ -342,7 +343,7 @@ export function evt0(el: Element, key: string, fn: any): HandlerBundle {
 export function evt0u(d: HandlerBundle, fn: any): void {
 	if (d.fn !== fn) {
 		if (_dispatchDepth !== 0) preserveDispatchedBundle(d);
-		if (TRANSITION_JOURNAL) journalObjectOnce(d);
+		if (TRANSITION_JOURNAL) journalObjectOnce(d, CURRENT_SCOPE?.block);
 		d.fn = fn;
 	}
 	if (
@@ -363,7 +364,7 @@ export function evt1(el: Element, key: string, fn: any, a0: any): HandlerBundle 
 	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: 1, a0, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
-		signalOwnerUse.active ||
+		SIGNAL_OWNER_ACTIVE ||
 		(TRANSITION_JOURNAL &&
 			(TRANSITION_JOURNAL_DEPTH !== 1 ||
 				CURRENT_SCOPE?.block.createdStamp !== ROOT_DISCARD_STAMP ||
@@ -376,7 +377,7 @@ export function evt1(el: Element, key: string, fn: any, a0: any): HandlerBundle 
 export function evt1u(d: HandlerBundle, fn: any, a0: any): void {
 	if (d.fn !== fn || !Object.is(d.a0, a0)) {
 		if (_dispatchDepth !== 0) preserveDispatchedBundle(d);
-		if (TRANSITION_JOURNAL) journalObjectOnce(d);
+		if (TRANSITION_JOURNAL) journalObjectOnce(d, CURRENT_SCOPE?.block);
 		d.fn = fn;
 		d.a0 = a0;
 	}
@@ -398,7 +399,7 @@ export function evt2(el: Element, key: string, fn: any, a0: any, a1: any): Handl
 	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: 2, a0, a1, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
-		signalOwnerUse.active ||
+		SIGNAL_OWNER_ACTIVE ||
 		(TRANSITION_JOURNAL &&
 			(TRANSITION_JOURNAL_DEPTH !== 1 ||
 				CURRENT_SCOPE?.block.createdStamp !== ROOT_DISCARD_STAMP ||
@@ -411,7 +412,7 @@ export function evt2(el: Element, key: string, fn: any, a0: any, a1: any): Handl
 export function evt2u(d: HandlerBundle, fn: any, a0: any, a1: any): void {
 	if (d.fn !== fn || !Object.is(d.a0, a0) || !Object.is(d.a1, a1)) {
 		if (_dispatchDepth !== 0) preserveDispatchedBundle(d);
-		if (TRANSITION_JOURNAL) journalObjectOnce(d);
+		if (TRANSITION_JOURNAL) journalObjectOnce(d, CURRENT_SCOPE?.block);
 		d.fn = fn;
 		d.a0 = a0;
 		d.a1 = a1;
@@ -437,7 +438,7 @@ export function evt1e(el: Element, key: string, fn: any, a0: any): HandlerBundle
 	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: -1, a0, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
-		signalOwnerUse.active ||
+		SIGNAL_OWNER_ACTIVE ||
 		(TRANSITION_JOURNAL &&
 			(TRANSITION_JOURNAL_DEPTH !== 1 ||
 				CURRENT_SCOPE?.block.createdStamp !== ROOT_DISCARD_STAMP ||
@@ -451,7 +452,7 @@ export function evt2e(el: Element, key: string, fn: any, a0: any, a1: any): Hand
 	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: -2, a0, a1, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
-		signalOwnerUse.active ||
+		SIGNAL_OWNER_ACTIVE ||
 		(TRANSITION_JOURNAL &&
 			(TRANSITION_JOURNAL_DEPTH !== 1 ||
 				CURRENT_SCOPE?.block.createdStamp !== ROOT_DISCARD_STAMP ||
@@ -465,7 +466,7 @@ export function evtN(el: Element, key: string, fn: any, args: any[]): HandlerBun
 	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
-		signalOwnerUse.active ||
+		SIGNAL_OWNER_ACTIVE ||
 		(TRANSITION_JOURNAL &&
 			(TRANSITION_JOURNAL_DEPTH !== 1 ||
 				CURRENT_SCOPE?.block.createdStamp !== ROOT_DISCARD_STAMP ||
@@ -478,7 +479,7 @@ export function evtN(el: Element, key: string, fn: any, args: any[]): HandlerBun
 export function evtNu(d: HandlerBundle, fn: any, args: any[]): void {
 	if (d.fn !== fn || d.args !== args) {
 		if (_dispatchDepth !== 0) preserveDispatchedBundle(d);
-		if (TRANSITION_JOURNAL) journalObjectOnce(d);
+		if (TRANSITION_JOURNAL) journalObjectOnce(d, CURRENT_SCOPE?.block);
 		d.fn = fn;
 		d.args = args;
 	}
@@ -543,14 +544,19 @@ function prepareDelegatedEvent(event: Event, listener: Node): EventTarget[] | un
 	// One public root without portals needs only the epoch; its bubble listener
 	// can build the path once, after native target listeners have run.
 	if (_delegationTargets.size === 1 && (!PORTAL_EVENTS_USED || portalEventTargetCount === 0)) {
-		beginBindingEvent(event);
+		if (BINDING_HANDOFF_EVENTS_USED) beginBindingEvent(event);
 		if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.begin(event, true);
 		(event as any)[EVENT_ROOT_EPOCH] = eventRootEpoch;
 		return;
 	}
+	return prepareComplexDelegatedEvent(event, listener);
+}
+
+// Cold path: multi-root or portal-bearing capture preparation.
+function prepareComplexDelegatedEvent(event: Event, listener: Node): EventTarget[] {
 	const path = event.composedPath();
 	if (PORTAL_EVENTS_USED && _delegationTargets.size === 1) {
-		beginBindingEvent(event);
+		if (BINDING_HANDOFF_EVENTS_USED) beginBindingEvent(event);
 		if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.begin(event, true);
 		(event as any)[EVENT_ROOT_EPOCH] = eventRootEpoch;
 		if (portalEventTargetCount !== 0) {
@@ -562,7 +568,7 @@ function prepareDelegatedEvent(event: Event, listener: Node): EventTarget[] | un
 	for (let i = path.length - 1; i >= 0; i--) {
 		if (_delegationTargets.has(path[i] as Node)) {
 			if (path[i] === listener) {
-				beginBindingEvent(event);
+				if (BINDING_HANDOFF_EVENTS_USED) beginBindingEvent(event);
 				if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.begin(event, true);
 				(event as any)[EVENT_ROOT_EPOCH] = eventRootEpoch;
 				if (PORTAL_EVENTS_USED && portalEventTargetCount !== 0) {
@@ -1163,6 +1169,27 @@ function buildDelegatedPath(event: Event, listener: Node, path = event.composedP
 		if (i === listenerIndex) return output.length - base;
 		output.length = base;
 	}
+	return buildComplexDelegatedPath(
+		listener,
+		path,
+		output,
+		base,
+		epoch,
+		mayHavePortal,
+		listenerIndex,
+	);
+}
+
+// Cold path: multi-root or portal-crossed delegated event routing.
+function buildComplexDelegatedPath(
+	listener: Node,
+	path: EventTarget[],
+	output: DelegatedNode[],
+	base: number,
+	epoch: number,
+	mayHavePortal: boolean,
+	listenerIndex: number,
+): number {
 	let start = eventPathNode(path[0]);
 	if (start === null) return 0;
 	let startIndex = 0;
@@ -1439,7 +1466,10 @@ function dispatchDelegated(this: Node, event: Event): void {
 			// Target-only native families never transfer a handler to a root boundary.
 			if (targetOnly && current !== event.target) break;
 			const slot = CAPTURE_SLOTS[i];
-			if (slot != null && !consumeBindingEvent(event, current, false)) {
+			if (
+				slot != null &&
+				!(BINDING_HANDOFF_EVENTS_USED && consumeBindingEvent(event, current, false))
+			) {
 				setCurrentTarget(event, current, frame);
 				fireEventSlot(slot, event, CAPTURE_OWNERS?.[i]);
 				if ((frame.flags & 1) !== 0) break;
@@ -1475,8 +1505,13 @@ function dispatchDelegated(this: Node, event: Event): void {
 			if (_dispatchDepth === 0 && scheduled && (type.flags & EVENT_DISCRETE) !== 0)
 				DISCRETE_DISPATCH_COUNT++;
 			if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.finish(type);
-			if (_dispatchDepth === 0 && (type.flags & EVENT_DISCRETE) !== 0 && TRANSITION_ROOT_DRIVER)
-				TRANSITION_ROOT_DRIVER.markDiscrete();
+			if (
+				ROOT_SUSPENSE &&
+				_dispatchDepth === 0 &&
+				(type.flags & EVENT_DISCRETE) !== 0 &&
+				TRANSITION_SUSPENSE_DRIVER
+			)
+				TRANSITION_SUSPENSE_DRIVER.markDiscrete();
 		}
 	}
 }
@@ -1528,7 +1563,10 @@ function runCaptureDispatch(
 			frame = beginDelegatedPropagation(event, stop, immediate);
 			for (let i = CAPTURE_PATH.length - 1; i >= pathBase; i--) {
 				const slot = CAPTURE_SLOTS[i];
-				if (slot != null && !consumeBindingEvent(event, CAPTURE_PATH[i], true)) {
+				if (
+					slot != null &&
+					!(BINDING_HANDOFF_EVENTS_USED && consumeBindingEvent(event, CAPTURE_PATH[i], true))
+				) {
 					setCurrentTarget(event, CAPTURE_PATH[i], frame);
 					fireEventSlot(slot, event, CAPTURE_OWNERS?.[i]);
 					if ((frame.flags & 1) !== 0) break;
@@ -1556,8 +1594,13 @@ function runCaptureDispatch(
 		if (_dispatchDepth === 0 && scheduled && (type.flags & EVENT_DISCRETE) !== 0)
 			DISCRETE_DISPATCH_COUNT++;
 		finishCaptureDispatch(event, type);
-		if (_dispatchDepth === 0 && (type.flags & EVENT_DISCRETE) !== 0 && TRANSITION_ROOT_DRIVER)
-			TRANSITION_ROOT_DRIVER.markDiscrete();
+		if (
+			ROOT_SUSPENSE &&
+			_dispatchDepth === 0 &&
+			(type.flags & EVENT_DISCRETE) !== 0 &&
+			TRANSITION_SUSPENSE_DRIVER
+		)
+			TRANSITION_SUSPENSE_DRIVER.markDiscrete();
 	}
 	return stopped;
 }

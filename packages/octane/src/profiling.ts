@@ -288,6 +288,45 @@ export interface ProfileSummary {
 	truncated: boolean;
 }
 
+/**
+ * One call site's main-thread time since `clear()`. Times are self times: a
+ * call's own time, less the timed calls nested in it, such as a render that
+ * `flushSync` runs inside a handler or a child component's render.
+ */
+export interface ProfileTiming {
+	kind: 'handler' | 'effect' | 'cleanup' | 'render';
+	/**
+	 * The event type, the effect hook, or the rendered component. A render of
+	 * element children passed to `<Card>` reads `children of Card`.
+	 */
+	name: string;
+	/**
+	 * The component that owns the call site, when known. For element children
+	 * passed to `<Card>`, `children of Card`.
+	 */
+	component: string | null;
+	/**
+	 * `file:line:column` of the call site. An effect cleanup, and an effect
+	 * outside a profile compile, gives its component's; element children give
+	 * the element that passes them. Empty when unknown, as for handlers and
+	 * renders in a production-mode profile build.
+	 */
+	source: string;
+	calls: number;
+	totalTime: number;
+	maxTime: number;
+	/** Calls over 16 ms, a frame at 60 Hz. */
+	slowCalls: number;
+	/** Calls over 50 ms, the Long Tasks API threshold. Development builds warn on these. */
+	longTasks: number;
+	/**
+	 * `performance.now()` when this row began: the call site's first call since
+	 * `clear()`, or since `bufferSize` evicted it. A later row for the same site
+	 * starts its totals from zero.
+	 */
+	since: number;
+}
+
 export interface ProfilerStartOptions {
 	/** Maximum retained events. Oldest entries are discarded first. */
 	bufferSize?: number;
@@ -408,6 +447,8 @@ const componentCounts = new Map<
 	{ metadata: ComponentProfileMetadata; counts: Float64Array }
 >();
 let droppedComponents = 0;
+const TIMING_KINDS = ['handler', 'effect', 'cleanup', 'render'] as const;
+const timingRows = new Map<string, ProfileTiming>();
 let droppedEvents = 0;
 let flushPriorities = 0;
 
@@ -522,6 +563,49 @@ export function __profileEffect(
 	if (cleanup) callbacks?.delete(entry);
 	else queuedWork.delete(entry);
 	if (record !== null && record.generation === recordingGeneration) record.counts[id]++;
+}
+
+/**
+ * Runtime ABI: one timed handler, effect, cleanup or render (kind follows
+ * `TIMING_KINDS`), in milliseconds of self time.
+ */
+export function __profileTiming(
+	kind: number,
+	name: string,
+	component: string | null,
+	source: string,
+	time: number,
+): void {
+	if (!active) return;
+	const key = `${kind}\0${name}\0${component}\0${source}`;
+	let row = timingRows.get(key);
+	if (row === undefined) {
+		if (timingRows.size === bufferSize) timingRows.delete(timingRows.keys().next().value!);
+		row = {
+			kind: TIMING_KINDS[kind],
+			name,
+			component,
+			source,
+			calls: 0,
+			totalTime: 0,
+			maxTime: 0,
+			slowCalls: 0,
+			longTasks: 0,
+			since: performance.now(),
+		};
+		timingRows.set(key, row);
+	}
+	row.calls++;
+	row.totalTime += time;
+	if (time > row.maxTime) row.maxTime = time;
+	if (time > 16) row.slowCalls++;
+	if (time > 50) row.longTasks++;
+}
+
+/** Runtime ABI: a hook call site's `file:line:column`, when the compiler registered it. */
+export function __profileHookSource(slot: unknown): string | undefined {
+	const hook = typeof slot === 'symbol' ? hookMetadata.get(slot) : undefined;
+	return hook === undefined ? undefined : source(hook.file, hook.line, hook.column);
 }
 
 function orderedCommits(): CommitRecord[] {
@@ -1065,6 +1149,12 @@ export interface OctaneProfiler {
 	/** Bounded accepted-commit detail; delayed effects update their original record. */
 	getCommits(): ProfileCommitHistory;
 	summary(): ProfileSummary[];
+	/**
+	 * Main-thread time per handler, effect, cleanup and render call site since
+	 * `clear()`, most total time first. At most `bufferSize` sites; the oldest
+	 * site is evicted first.
+	 */
+	timings(): ProfileTiming[];
 	why(component: string | Function): ProfileEvent[];
 	exportTrace(): ChromeTrace;
 	/** Current counter totals; shorthand for `snapshot().counters`. */
@@ -1099,6 +1189,8 @@ export const profiler: OctaneProfiler = {
 				componentCounts.delete(componentCounts.keys().next().value!);
 				droppedComponents++;
 			}
+			while (timingRows.size > options.bufferSize)
+				timingRows.delete(timingRows.keys().next().value!);
 			resizeEventBuffer(options.bufferSize);
 		}
 		if (options?.timeline !== undefined) {
@@ -1142,6 +1234,7 @@ export const profiler: OctaneProfiler = {
 		commits = [];
 		commitHead = droppedCommits = droppedComponents = droppedEvents = flushPriorities = 0;
 		componentCounts.clear();
+		timingRows.clear();
 		discardedCaptures = new WeakSet();
 	},
 	counters() {
@@ -1238,6 +1331,11 @@ export const profiler: OctaneProfiler = {
 				};
 			})
 			.sort((a, b) => b.totalSelfTime - a.totalSelfTime);
+	},
+	timings() {
+		return Array.from(timingRows.values(), (row) => ({ ...row })).sort(
+			(a, b) => b.totalTime - a.totalTime,
+		);
 	},
 	why(component) {
 		return orderedEvents()

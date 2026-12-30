@@ -106,6 +106,23 @@ describe('devtools sourceFor', () => {
 		}
 	});
 
+	it('names the other components when one has a throwing displayName getter', () => {
+		// A hydration mismatch report names its component through the same walk.
+		function Child() {}
+		function Parent() {}
+		Object.defineProperty(Parent, 'displayName', {
+			get() {
+				throw new Error('displayName getter');
+			},
+		});
+		const parent = { kind: 'root', body: Parent, parent: null };
+		const child = { kind: 'dynamic', body: Child, parent: null, parentBlock: parent };
+		expect(sourceComponents(child).map((component) => component.name)).toEqual([
+			'Child',
+			'Unknown',
+		]);
+	});
+
 	it('locates every adopted element after hydration', async () => {
 		const container = document.createElement('div');
 		document.body.append(container);

@@ -1,4 +1,5 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	createPortal,
 	createContext,
@@ -15,6 +16,7 @@ import {
 	ViewTransition,
 	useState,
 	useTransition,
+	type OctaneNode,
 } from 'octane';
 import { renderToString } from 'octane/server';
 import {
@@ -1207,4 +1209,161 @@ it('keeps staged Activity cleanups on the commit that hid the subtree', async ()
 		view.unmount();
 		vt.restore();
 	}
+});
+
+// Main-thread work, as the profile build's clock (`performance.now()`) sees it.
+let timedClock = 0;
+function TimedApp() @{
+	const [count, setCount] = useState(0);
+	timedClock += 20;
+	useEffect(() => {
+		timedClock += 60;
+		return () => {
+			timedClock += 5;
+		};
+	}, [count]);
+	<button
+		onClick={() => {
+			timedClock += 30;
+			setCount(count + 1);
+		}}
+	>
+		{String(count)}
+	</button>
+}
+
+function timedText(ms: number): string {
+	timedClock += ms;
+	return String(ms);
+}
+
+function TimedCard(props: { title: string; children?: OctaneNode }) @{
+	<div title={props.title}>{props.children}</div>
+}
+
+// Element children render inside <TimedCard>, from the template that passes them.
+function TimedChildren() @{
+	<>
+		<TimedCard title="first">
+			<b>{timedText(30)}</b>
+		</TimedCard>
+		<TimedCard title="second">
+			<i>{timedText(40)}</i>
+		</TimedCard>
+	</>
+}
+
+describe('profile build main-thread timings', () => {
+	const nodeEnv = process.env.NODE_ENV;
+	beforeEach(() => {
+		timedClock = 0;
+		vi.spyOn(performance, 'now').mockImplementation(() => timedClock);
+	});
+	afterEach(() => {
+		process.env.NODE_ENV = nodeEnv;
+		vi.restoreAllMocks();
+	});
+
+	it('times handlers, effects, cleanups and renders per call site', async () => {
+		const lines = readFileSync('./packages/octane/tests/profiling-runtime.test.tsrx', 'utf8').split(
+			'\n',
+		);
+		const effectLine = lines.findIndex((line) => line.includes('timedClock += 60;')) - 1;
+		const effectSource = `profiling-runtime.test.tsrx:${effectLine + 1}:${lines[effectLine].indexOf('useEffect')}`;
+		// A development page names the effect's own line, which a profile compile records.
+		process.env.NODE_ENV = 'development';
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const mounted = mount(TimedApp);
+		await nextPaint();
+		await act(() => mounted.click('button'));
+		await nextPaint();
+		mounted.unmount();
+		await nextPaint();
+
+		const timings = profiler.timings();
+		expect(
+			timings.map(({ kind, name, component, calls, totalTime, maxTime, slowCalls, longTasks }) => ({
+				kind,
+				name,
+				component,
+				calls,
+				totalTime,
+				maxTime,
+				slowCalls,
+				longTasks,
+			})),
+		).toEqual([
+			{
+				kind: 'effect',
+				name: 'useEffect',
+				component: 'TimedApp',
+				calls: 2,
+				totalTime: 120,
+				maxTime: 60,
+				slowCalls: 2,
+				longTasks: 2,
+			},
+			{
+				kind: 'render',
+				name: 'TimedApp',
+				component: 'TimedApp',
+				calls: 2,
+				totalTime: 40,
+				maxTime: 20,
+				slowCalls: 2,
+				longTasks: 0,
+			},
+			{
+				kind: 'handler',
+				name: 'click',
+				// This project compiles without the dev stamps that tie an element to its component.
+				component: null,
+				calls: 1,
+				totalTime: 30,
+				maxTime: 30,
+				slowCalls: 1,
+				longTasks: 0,
+			},
+			{
+				kind: 'cleanup',
+				name: 'useEffect',
+				component: 'TimedApp',
+				calls: 2,
+				totalTime: 10,
+				maxTime: 5,
+				slowCalls: 0,
+				longTasks: 0,
+			},
+		]);
+		expect(timings[0].source).toMatch(new RegExp(`${effectSource.replace(/\./g, '\\.')}$`));
+		expect(
+			warn.mock.calls.map((call) => String(call[0]).slice(0, String(call[0]).indexOf(' ms.') + 4)),
+		).toEqual([`Octane: The \`useEffect\` at ${timings[0].source} in <TimedApp> took 60 ms.`]);
+
+		profiler.clear();
+		expect(profiler.timings()).toEqual([]);
+	});
+
+	it('keeps each site that passes element children in its own row', () => {
+		const lines = readFileSync('./packages/octane/tests/profiling-runtime.test.tsrx', 'utf8').split(
+			'\n',
+		);
+		const site = (marker: string) => {
+			const line = lines.findIndex((text) => text.includes(marker));
+			return new RegExp(
+				`profiling-runtime\\.test\\.tsrx:${line + 1}:${lines[line].indexOf(marker)}$`,
+			);
+		};
+		const mounted = mount(TimedChildren);
+		mounted.unmount();
+		const rows = profiler.timings().filter((row) => row.component === 'children of TimedCard');
+		expect(
+			rows.map(({ kind, name, calls, totalTime }) => ({ kind, name, calls, totalTime })),
+		).toEqual([
+			{ kind: 'render', name: 'children of TimedCard', calls: 1, totalTime: 40 },
+			{ kind: 'render', name: 'children of TimedCard', calls: 1, totalTime: 30 },
+		]);
+		expect(rows[0].source).toMatch(site('<TimedCard title="second">'));
+		expect(rows[1].source).toMatch(site('<TimedCard title="first">'));
+	});
 });

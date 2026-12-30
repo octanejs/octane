@@ -11,7 +11,6 @@ import {
 import {
 	hasScopedNodeBrand,
 	originalScopedNodeGet,
-	originalScopedNodeStateGetter,
 	ScopedNode,
 	scopedNodePendingSlot,
 	scopedNodeStoredState,
@@ -36,10 +35,7 @@ function nativeSource(value: unknown): value is ScopedNode {
 		!hasScopedNodeBrand(value) ||
 		Object.getPrototypeOf(value) !== ScopedNode.prototype ||
 		Object.getOwnPropertyDescriptor(value, 'get') !== undefined ||
-		ownValue(ScopedNode.prototype, 'get') !== originalScopedNodeGet ||
-		Object.getOwnPropertyDescriptor(value, 'state') !== undefined ||
-		Object.getOwnPropertyDescriptor(ScopedNode.prototype, 'state')?.get !==
-			originalScopedNodeStateGetter
+		ownValue(ScopedNode.prototype, 'get') !== originalScopedNodeGet
 	)
 		return false;
 	const flags = ownValue(value, 'flags');

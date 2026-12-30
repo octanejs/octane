@@ -7,18 +7,23 @@ import {
 	createRoot,
 	ErrorBoundary,
 	flushSync,
+	startTransition,
 	useEffect,
 	useLayoutEffect,
 	useState,
 } from '../src/index.js';
 import {
 	ActivityHost,
+	EarlyStopSiblingReplacingActivity,
+	HiddenBailAndInsertActivity,
 	InsertionActivityHost,
 	NestedActivity,
 	NestedReplacingRootActivity,
 	NestedRevealActivity,
 	OrderActivity,
 	ReplacingRootActivity,
+	SiblingReplacingRowsActivity,
+	SuspendingReplacementRoot,
 	SuspenseHideOwnershipActivity,
 	SuspenseInActivity,
 	TextActivityHost,
@@ -295,6 +300,77 @@ describe('<Activity> — toggling visibility', () => {
 		flushEffects();
 		expect((r.find('#activity-after') as HTMLElement).style.display).toBe('');
 		r.unmount();
+	});
+
+	it('keeps every root that sibling descendants replace in one commit hidden', () => {
+		let setFirst!: (value: boolean) => void;
+		let setFail!: (value: boolean) => void;
+		let setLast!: (value: boolean) => void;
+		const props = {
+			mode: 'hidden',
+			exposeFirst: (setter: typeof setFirst) => (setFirst = setter),
+			exposeFail: (setter: typeof setFail) => (setFail = setter),
+			exposeLast: (setter: typeof setLast) => (setLast = setter),
+		};
+		const r = mount(SiblingReplacingRowsActivity, props);
+		flushEffects();
+		const display = (selector: string) => (r.find(selector) as HTMLElement).style.display;
+
+		flushSync(() => {
+			setFirst(false);
+			setFail(true);
+			setLast(false);
+		});
+		flushEffects();
+		expect(display('#first-after')).toBe('none');
+		expect(display('#row-fallback')).toBe('none');
+		expect(display('#last-after')).toBe('none');
+
+		r.update(SiblingReplacingRowsActivity, { ...props, mode: 'visible' });
+		flushEffects();
+		expect(display('#first-after')).toBe('');
+		expect(display('#row-fallback')).toBe('');
+		expect(display('#last-after')).toBe('');
+		r.unmount();
+	});
+
+	it('still hides an inserted hidden root if a later commit op stops the commit early', () => {
+		let setFirst!: (value: boolean) => void;
+		let setTrigger!: (value: boolean) => void;
+		let setLast!: (value: boolean) => void;
+		const never = new Promise<string>(() => {});
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		const root = createRoot(container);
+		let detached = false;
+		root.render(EarlyStopSiblingReplacingActivity, {
+			exposeFirst: (setter: typeof setFirst) => (setFirst = setter),
+			exposeTrigger: (setter: typeof setTrigger) => (setTrigger = setter),
+			exposeLast: (setter: typeof setLast) => (setLast = setter),
+			onDetach: () => {
+				detached = true;
+				startTransition(() => {
+					root.render(SuspendingReplacementRoot, { promise: never });
+				});
+			},
+		});
+		flushEffects();
+
+		flushSync(() => {
+			setFirst(false);
+			setTrigger(false);
+			setLast(false);
+		});
+		flushEffects();
+
+		expect(detached).toBe(true);
+		const firstAfter = container.querySelector('#first-after') as HTMLElement | null;
+		expect(firstAfter).not.toBeNull();
+		expect(container.querySelector('#last-after')).toBeNull();
+		expect(firstAfter!.style.display).toBe('none');
+
+		root.unmount();
+		container.remove();
 	});
 });
 
@@ -586,6 +662,80 @@ describe('<Activity> — insertion effects stay connected while hidden (conforma
 		// already current for n=1.
 		expect(t.log).toEqual(['layout mount']);
 		t.r.unmount();
+	});
+
+	it('keeps bailed hidden Activity DOM hidden, re-hides newly mounted rows, and rolls back insertion effects on sibling suspension', async () => {
+		const log: string[] = [];
+		const r = mount(HiddenBailAndInsertActivity, {
+			urgent: 'a',
+			query: 'v1',
+			items: [0],
+			promise: null,
+			log: (s: string) => log.push(s),
+		});
+		flushEffects();
+		expect(log).toEqual(['ins:v1']);
+		const rows = () => Array.from(r.container.querySelectorAll<HTMLElement>('.ins-row'));
+		expect(rows().map((el) => [el.textContent, el.style.display])).toEqual([['v1:0', 'none']]);
+
+		// Urgent parent update where memoized hidden child bails out (zero DOM ops inside Activity).
+		log.length = 0;
+		r.update(HiddenBailAndInsertActivity, {
+			urgent: 'b',
+			query: 'v1',
+			items: [0],
+			promise: null,
+			log: (s: string) => log.push(s),
+		});
+		flushEffects();
+		expect(r.container.querySelector('#urgent-out')!.textContent).toBe('b');
+		expect(log).toEqual([]);
+		expect(rows().map((el) => [el.textContent, el.style.display])).toEqual([['v1:0', 'none']]);
+
+		// Hidden update that mounts additional rows must still re-hide every new row.
+		r.update(HiddenBailAndInsertActivity, {
+			urgent: 'b',
+			query: 'v2',
+			items: [0, 1, 2],
+			promise: null,
+			log: (s: string) => log.push(s),
+		});
+		flushEffects();
+		expect(log).toEqual(['ins-clean:v1', 'ins:v2']);
+		expect(rows().map((el) => [el.textContent, el.style.display])).toEqual([
+			['v2:0', 'none'],
+			['v2:1', 'none'],
+			['v2:2', 'none'],
+		]);
+
+		// Hidden update whose render suspends after useInsertionEffect must withhold the
+		// insertion effect and roll back its deps so the resolved retry fires it cleanly.
+		log.length = 0;
+		let resolve!: () => void;
+		const promise = new Promise<void>((res) => {
+			resolve = res;
+		});
+		r.update(HiddenBailAndInsertActivity, {
+			urgent: 'b',
+			query: 'v3',
+			items: [0, 1, 2],
+			promise,
+			log: (s: string) => log.push(s),
+		});
+		flushEffects();
+		expect(log).toEqual([]);
+
+		await act(async () => {
+			resolve();
+			await promise;
+		});
+		expect(log).toEqual(['ins-clean:v2', 'ins:v3']);
+		expect(rows().map((el) => [el.textContent, el.style.display])).toEqual([
+			['v3:0', 'none'],
+			['v3:1', 'none'],
+			['v3:2', 'none'],
+		]);
+		r.unmount();
 	});
 });
 

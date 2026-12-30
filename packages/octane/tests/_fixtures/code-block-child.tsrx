@@ -240,3 +240,79 @@ export function ChildShadowsStableSetter(props: { handler: () => void }) @{
 		}
 	</section>
 }
+
+// A render-only block in returned JSX may hold only a directive or another
+// block. Its expressions still read the locals of the returning component.
+type ReturnedBlockProps = { open: boolean; label: string; items: string[] };
+
+export function ReturnedIfBlock({ open, label }: ReturnedBlockProps) {
+	return (
+		<main>@{
+			@if (open) {
+				<p>{label}</p>
+			} @else {
+				<i>{label}</i>
+			}
+		}</main>
+	);
+}
+
+export function ReturnedForBlock({ label, items }: ReturnedBlockProps) {
+	return (
+		<main>@{
+			@for (const item of items; key item) {
+				<p>{item + label}</p>
+			}
+		}</main>
+	);
+}
+
+export function ReturnedSwitchBlock({ open, label }: ReturnedBlockProps) {
+	return (
+		<main>@{
+			@switch (open) {
+				@case true: {
+					<p>{label}</p>
+				}
+				@default: {
+					<i>{label}</i>
+				}
+			}
+		}</main>
+	);
+}
+
+export function ReturnedTryBlock({ label }: ReturnedBlockProps) {
+	return (
+		<main>@{
+			@try {
+				<p>{label}</p>
+			} @catch (error) {
+				<i>{label}</i>
+			}
+		}</main>
+	);
+}
+
+export function ReturnedNestedBlock({ label }: ReturnedBlockProps) {
+	return (
+		<main>@{
+			@{
+				<p>{label}</p>
+			}
+		}</main>
+	);
+}
+
+export function ReturnedFragmentBlock({ open, label }: ReturnedBlockProps) {
+	return (
+		<>
+			@{
+				@if (open) {
+					<p>{label}</p>
+				}
+			}
+			<b>{label}</b>
+		</>
+	);
+}

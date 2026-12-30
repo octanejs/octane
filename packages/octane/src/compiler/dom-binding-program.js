@@ -15,6 +15,7 @@ import {
 	VOID_ELEMENTS,
 	hyphenateStyleName,
 	isEnumeratedBooleanAttr,
+	isSvgBooleanAttr,
 	isUnitlessStyleProp,
 } from '../dom-tables.js';
 import { shouldSanitizeURLAttribute } from '../sanitize-url.js';
@@ -951,7 +952,9 @@ export function planBindingProgram(fn, render, context) {
 						? 'url'
 						: name.startsWith('aria-') ||
 							  name.startsWith('data-') ||
-							  isEnumeratedBooleanAttr(name.toLowerCase())
+							  name === 'value' ||
+							  isEnumeratedBooleanAttr(name.toLowerCase()) ||
+							  isSvgBooleanAttr(name)
 							? 'aria'
 							: BOOLEAN_ATTR_PROPS.has(name.toLowerCase())
 								? 'boolean'

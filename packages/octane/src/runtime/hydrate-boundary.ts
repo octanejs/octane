@@ -90,7 +90,7 @@ import {
 } from './commit.js';
 import { getFirstChild, getNextSibling, DeferredHydrationSuspension } from './templates.js';
 import { ensureHydrationSlots, ROOT_RENDER_ROLLBACK } from './drivers.js';
-import { enableHydrateDiscardTracking } from '../capability-flags.js';
+import { enableHydrateDiscardTracking, markChildrenSignalOwnersUsed } from '../capability-flags.js';
 import { HYDRATE_SUSPENSE_DRIVER } from '../hydrate-suspense-driver.js';
 import { ROOT_SUSPENSE, rollbackEntry, rollbackOnlyEntry } from '../rollback-flag.js';
 
@@ -121,7 +121,6 @@ const HYDRATE_STRATEGY_TYPES = /* @__PURE__ */ new Set<HydrationWhen>([
 // lightweight pre-root event-capture module.
 
 export const HYDRATE_STREAM_ERROR_ATTR = 'data-oct-err';
-const HYDRATE_STREAM_BOUNDARY_SELECTOR = `template[${STREAM_BOUNDARY_ATTR}]`;
 const HYDRATE_STREAM_SCAN_MASK = 1 /* SHOW_ELEMENT */ | 128; /* SHOW_COMMENT */
 
 type HydrateLoadResult = ComponentBody | { default: ComponentBody };
@@ -547,6 +546,7 @@ export function hydrateBoundaryRange(
 }
 
 function attachHydrateContentSignalOwner(contentBody: ComponentBody, get: () => unknown): void {
+	markChildrenSignalOwnersUsed();
 	Object.defineProperty(contentBody, CHILDREN_SIGNAL_OWNER, { get });
 }
 
@@ -803,7 +803,7 @@ function hasPendingHydrateStreamReveal(state: HydrateSlot): boolean {
 	// querySelector is the fast native rejection path for the overwhelmingly
 	// common non-streamed boundary. Only pay the ownership/range-aware JS walk
 	// after proving at least one renderer stream sentinel remains below it.
-	if (state.wrapper.querySelector(HYDRATE_STREAM_BOUNDARY_SELECTOR) === null) return false;
+	if (state.wrapper.querySelector(`template[${STREAM_BOUNDARY_ATTR}]`) === null) return false;
 	const walker = state.wrapper.ownerDocument.createTreeWalker(
 		state.wrapper,
 		HYDRATE_STREAM_SCAN_MASK,

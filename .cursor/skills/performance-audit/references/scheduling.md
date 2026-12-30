@@ -69,7 +69,7 @@ hop, all inside one checkpoint. Historical pre-fix measurements (not current beh
 5. **Reuse `postHostTask`; do not add a poster.** `host-task.ts` selects
    `scheduler.postTask`, then a fresh `MessageChannel`, then `setTimeout`.
    Deferred swaps, transition/producer admission, the shared elapsed budget,
-   island activation, and resize delivery use it. Post-paint scheduling and
+   and island activation use it. Post-paint scheduling and
    test checkpoints have distinct observation requirements; preserve those.
 
 6. **Never depend on rAF for progress.** Pair it with a bounded timer, as

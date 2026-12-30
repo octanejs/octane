@@ -230,9 +230,9 @@ export const SwitchRoot = function SwitchRoot(
 	return (
 		<SwitchRootContext value={state}>
 			{element}
-			{!checked && name && uncheckedValue !== undefined && (
+			@if (!checked && name && uncheckedValue !== undefined) {
 				<input type="hidden" form={form} name={name} value={uncheckedValue} disabled={disabled} />
-			)}
+			}
 			<input {...inputProps} />
 		</SwitchRootContext>
 	);

@@ -736,7 +736,7 @@ export const NavigationMenuTrigger = function NavigationMenuTrigger(
 					getButtonProps,
 				]}
 			/>
-			{isActiveItem && (
+			@if (isActiveItem) {
 				<React.Fragment>
 					<FocusGuard
 						ref={beforeOutsideRef}
@@ -781,7 +781,7 @@ export const NavigationMenuTrigger = function NavigationMenuTrigger(
 						}}
 					/>
 				</React.Fragment>
-			)}
+			}
 		</React.Fragment>
 	);
 };

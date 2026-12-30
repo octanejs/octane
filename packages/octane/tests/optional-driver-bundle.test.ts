@@ -54,9 +54,9 @@ const TRANSITION_HOOK_DECLARATIONS = [
 	'queueTransitionUpdate',
 	'transitionMemoCells',
 	'dropTransitionRender',
-	'retryTransitionHolder',
 	'keepTransitionWork',
 ];
+const TRANSITION_SUSPENSE_DECLARATIONS = ['retryTransitionHolder'];
 const COMMIT_DECLARATIONS = ['drainQueuedEffectEventUpdates', 'drainQueuedStoreSyncs'];
 const FORM_COMMIT_DECLARATIONS = [
 	'drainQueuedControlledSyncs',
@@ -416,6 +416,52 @@ const PHASE5Q_OPTIONAL_DECLARATIONS = [
 	{ name: 'isAggregatedFormControlProp', source: 'runtime/host-props.ts' },
 	{ name: 'isInputControlProp', source: 'runtime/host-props.ts' },
 ];
+const PHASE5R_OPTIONAL_DECLARATIONS = [
+	{ name: 'reconcileUnkeyed', source: 'runtime/lists.ts' },
+	{ name: 'renderLiteListItem', source: 'runtime/render.ts' },
+];
+const PHASE5S_OPTIONAL_DECLARATIONS = [
+	{ name: 'getNodeState', source: 'signals/graph.ts' },
+	{ name: 'setNodeState', source: 'signals/graph.ts' },
+	{ name: 'getNodeLastState', source: 'signals/graph.ts' },
+	{ name: 'setNodeLastState', source: 'signals/graph.ts' },
+	{ name: 'buildNodeState', source: 'signals/graph.ts' },
+	{ name: 'storeNodeStates', source: 'signals/graph.ts' },
+	{ name: 'retireNodeCold', source: 'signals/graph.ts' },
+	{ name: 'retryNode', source: 'signals/graph.ts' },
+	{ name: 'isValidLink', source: 'signals/graph.ts' },
+	{ name: 'readNode', source: 'signals/graph.ts' },
+	{ name: 'observeRead', source: 'signals/graph.ts' },
+	{ name: 'strictValue', source: 'signals/graph.ts' },
+	{ name: 'readyState', source: 'signals/graph.ts' },
+	{ name: 'retiredSnapshot', source: 'signals/graph.ts' },
+	{ name: 'SignalIdleError', source: 'signals/errors.ts' },
+	{ name: 'queueTransitionBlock', source: 'runtime/transitions.ts' },
+	{ name: 'adoptTransitionQueue', source: 'runtime/engine.ts' },
+	{ name: 'upgradeTransitionBlock', source: 'runtime/engine.ts' },
+	{ name: 'scheduleTransitionTask', source: 'runtime/engine.ts' },
+	{ name: 'postHostTask', source: 'host-task.ts' },
+	{ name: 'structuralSignalInstanceKey', source: 'runtime/signal-owners.ts' },
+	{ name: 'signalIdentityKey', source: 'runtime/signal-owners.ts' },
+	{ name: 'signalIdentityToken', source: 'runtime/signal-owners.ts' },
+];
+const PHASE5T_CORE_OPTIONAL_DECLARATIONS = [
+	{ name: 'bumpContextEpoch', source: 'context-epoch.ts' },
+	{ name: 'beginBindingEvent', source: 'dom-binding-handoff.ts' },
+	{ name: 'markBindingEvent', source: 'dom-binding-handoff.ts' },
+	{ name: 'HOST_CONTEXT_REQUEST_TAG', source: 'runtime/context.ts' },
+	{ name: 'createHostContextRequest', source: 'runtime/context.ts' },
+];
+const PHASE5T_SIGNAL_OPTIONAL_DECLARATIONS = [
+	{ name: 'setObserverObserved', source: 'signals/graph.ts' },
+	{ name: 'presentQueued', source: 'signals/graph.ts' },
+	{ name: 'stopScopeEffects', source: 'signals/graph.ts' },
+	{ name: 'hasNativeReadCapture', source: 'signals/native-read-client.ts' },
+	{ name: 'NATIVE_TRANSITION_CONSUMER', source: 'signals/read-protocol.ts' },
+	{ name: 'presentNativeBatch', source: 'signals/read-protocol.ts' },
+	{ name: 'seedKey', source: 'signals/engine.ts' },
+	{ name: 'retainNativeRetryReads', source: 'runtime/signal-owners.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -425,6 +471,7 @@ const ranges = resolveDeclarationRanges(
 			...ROOT_ERROR_DECLARATIONS,
 			...CAPTURE_DECLARATIONS,
 			...TRANSITION_HOOK_DECLARATIONS,
+			...TRANSITION_SUSPENSE_DECLARATIONS,
 			...COMMIT_DECLARATIONS,
 			...FORM_COMMIT_DECLARATIONS,
 			...REF_DECLARATIONS,
@@ -460,6 +507,32 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5N_OPTIONAL_DECLARATIONS,
 		...PHASE5P_OPTIONAL_DECLARATIONS,
 		...PHASE5Q_OPTIONAL_DECLARATIONS,
+		...PHASE5R_OPTIONAL_DECLARATIONS,
+		...PHASE5S_OPTIONAL_DECLARATIONS,
+		...PHASE5T_CORE_OPTIONAL_DECLARATIONS,
+		...PHASE5T_SIGNAL_OPTIONAL_DECLARATIONS,
+		{ name: 'DerivedBinding', source: 'signals/computations.ts' },
+		{ name: 'presentDerivedView', source: 'signals/computations.ts' },
+		{ name: 'presentScalarView', source: 'signals/scalar-computations.ts' },
+		{ name: 'promoteDeclarationView', source: 'signals/graph.ts' },
+		{ name: 'installPendingDerived', source: 'signals/pending.ts' },
+		{ name: 'CandidateUnsupportedError', source: 'signals/transition-state.ts' },
+		{ name: 'applyDerivedBridge', source: 'signals/graph.ts' },
+		{ name: 'declarationViewFork', source: 'signals/graph.ts' },
+		{ name: 'initializeScopeRetention', source: 'signals/engine.ts' },
+		{ name: 'SIGNAL_OWNER_ACTIVE', source: 'signals/signal-flags.ts' },
+		{ name: 'setEventHandler', source: 'runtime/hydration-presentation.ts' },
+		{ name: 'consumeBindingEvent', source: 'dom-binding-handoff.ts' },
+		{ name: 'beginBindingEvent', source: 'dom-binding-handoff.ts' },
+		{ name: 'initEpochCell', source: 'context-epoch.ts' },
+		{ name: 'EPOCH_CELL', source: 'context-epoch.ts' },
+		{ name: 'HostClockTimer', source: 'host-task.ts' },
+		{ name: 'RenderingPhase', source: 'layout-phases.ts' },
+		{ name: 'transitionActionBatchForUpdate', source: 'runtime/transitions.ts' },
+		{ name: 'ensureHydrationSuspense', source: 'runtime/drivers.ts' },
+		{ name: 'takeNativeFreshArm', source: 'runtime/signal-owners.ts' },
+		{ name: 'reserveHydrationIds', source: 'runtime/hydrate-boundary.ts' },
+		{ name: 'discardServerArm', source: 'runtime/suspense.ts' },
 	],
 );
 
@@ -523,9 +596,13 @@ import { signal$ } from 'octane/signals';
 
 const count$ = signal$(0);
 
+function Readout() @{
+	<span>{String(count$.get()) as string}</span>
+}
+
 function Counter() @{
 	useEffect(() => {}, []);
-	<button onClick={() => count$.set(count$.get() + 1)}>{String(count$.get()) as string}</button>
+	<button onClick={() => count$.set(count$.get() + 1)}><Readout /></button>
 }
 
 function App() @{
@@ -1272,7 +1349,7 @@ async function run(
 	const container = ownerDoc.createElement('div');
 	ownerDoc.body.append(container);
 	try {
-		return await app.run(container, scenario);
+		return await app['run'](container, scenario);
 	} finally {
 		container.remove();
 	}
@@ -1448,6 +1525,7 @@ export function run(container) {
 				...ROOT_ERROR_DECLARATIONS,
 				...CAPTURE_DECLARATIONS,
 				...TRANSITION_HOOK_DECLARATIONS,
+				...TRANSITION_SUSPENSE_DECLARATIONS,
 				...COMMIT_DECLARATIONS,
 				...FORM_COMMIT_DECLARATIONS,
 			].filter((name) => retained.has(name)),
@@ -1522,6 +1600,7 @@ export function run(container) {
 				empty: true,
 			});
 			expect(TRANSITION_HOOK_DECLARATIONS.filter((name) => !retained.has(name))).toEqual([]);
+			expect(TRANSITION_SUSPENSE_DECLARATIONS.filter((name) => retained.has(name))).toEqual([]);
 		},
 	);
 
@@ -1529,6 +1608,50 @@ export function run(container) {
 		const { retained, chunk } = await buildApp(CAPABILITIES_APP);
 		expect(OPTIONAL_DECLARATIONS.filter((name) => !retained.has(name))).toEqual([]);
 		expect(await run(chunk)).toEqual({ before: '0', after: '1', empty: true });
+	});
+
+	it('keeps explicitly slotted hooks in their keyed row when a parent capture changes', async () => {
+		// Use an isolated bundle: unrelated drivers can already install the row scope.
+		const { chunk } = await buildApp(`'use strong';
+import { createRoot, flushSync, useInitialValue } from 'octane';
+import { withSlot as callAt } from 'octane/internal/client';
+
+const site = Symbol('row');
+function rowAttrs(label, prefix) {
+	return { title: prefix + useInitialValue(label) };
+}
+
+function App(props) @{
+	<ul>
+		@for (const row of props.rows; key row.id) {
+			<li {...callAt(site, rowAttrs, row.label, props.prefix)}>{row.label as string}</li>
+		}
+	</ul>
+}
+
+export function run(container) {
+	const root = createRoot(container);
+	function render(rows, prefix) {
+		flushSync(() => root.render(App, { rows, prefix }));
+		return Array.from(container.querySelectorAll('li'), node => node.title);
+	}
+	const rows = [{ id: 1, label: 'A' }, { id: 2, label: 'B' }];
+	try {
+		return [
+			render(rows, 'first:'),
+			render(rows, 'next:'),
+			render([{ id: 2, label: 'new B' }, { id: 1, label: 'new A' }], 'last:'),
+		];
+	} finally {
+		root.unmount();
+	}
+}
+`);
+		expect(await run(chunk)).toEqual([
+			['first:A', 'first:B'],
+			['next:A', 'next:B'],
+			['last:B', 'last:A'],
+		]);
 	});
 
 	it('preserves direct and nested state when custom hooks first run during a later render', async () => {
@@ -1645,7 +1768,7 @@ describe('renderable holes in production bundles', { timeout: 60_000 }, () => {
 				'deoptItemBody',
 				'mappedDeoptItemBody',
 				'reconcileKeyed',
-				'normalizePortalBody',
+				'renderPortalState',
 				'genericPortalBody',
 			].map((name) => ({ name, source: 'runtime.ts' })),
 		);
@@ -1776,7 +1899,7 @@ export async function run(container: Element) {
 				'deoptItemBody',
 				'mappedDeoptItemBody',
 				'reconcileKeyed',
-				'normalizePortalBody',
+				'renderPortalState',
 				'genericPortalBody',
 			].filter((name) => retained.has(name)),
 		).toEqual([]);
@@ -3719,6 +3842,14 @@ export function run(container) {
 	});
 
 	it('splits native-read publications, witnesses, invocation lookup, and cold ScopedNode accessors, and gates frontierRootMount and capture restore', async () => {
+		// A transition renders in host tasks and passive effects flush after
+		// paint, so on a loaded runner either can land after any fixed sleep.
+		// Fixtures poll for the state they assert; a regression still fails at
+		// the deadline.
+		const UNTIL = `async function until(done) {
+	const deadline = performance.now() + 2000;
+	while (!done() && performance.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+}`;
 		// 1. A module-signal counter (no effects, refs, derived$, query$, memo
 		// witnesses, Suspense, or transitions) drops publication tracking, witness
 		// collection, declaration-invocation lookup, Descriptor same-capture, cold
@@ -3767,6 +3898,7 @@ export function run(container) {
 			`import { createRoot, flushSync, useEffect, useMemo, useRef, useState } from 'octane';
 import { derived$, signal$ } from 'octane/signals';
 const events = [];
+${UNTIL}
 function FullSignal() @{
 	const [factor, setFactor] = useState(2);
 	const count$ = signal$(3);
@@ -3794,7 +3926,8 @@ export async function run(container) {
 		await Promise.resolve();
 		const second = container.querySelector('span')?.textContent;
 		flushSync(() => container.querySelector('#fac').click());
-		await new Promise((r) => setTimeout(r, 20));
+		// Passive effects flush after paint: wait for the shown label's effect.
+		await until(() => events.at(-1) === 'effect:SPAN:' + container.querySelector('span')?.textContent);
 		const third = container.querySelector('span')?.textContent;
 		return { first, second, third, events: [...events] };
 	} finally {
@@ -3855,12 +3988,12 @@ export function run(container) {
 function App() @{
 	<p>{'transition-root'}</p>
 }
+${UNTIL}
 export async function run(container) {
 	const root = createRoot(container);
 	try {
 		startTransition(() => root.render(App));
-		await Promise.resolve();
-		await new Promise((r) => setTimeout(r, 20));
+		await until(() => container.textContent !== '');
 		return container.textContent;
 	} finally {
 		root.unmount();
@@ -3880,6 +4013,7 @@ import { signal$ } from 'octane/signals';
 const count$ = signal$(1);
 const log = [];
 let lateRenders = 0;
+${UNTIL}
 function LateEffect() @{
 	const rev = ++lateRenders;
 	useEffect(() => {
@@ -3912,14 +4046,15 @@ export async function run(container) {
 		startTransition(() => {
 			count$.set(2);
 		});
-		await new Promise((r) => setTimeout(r, 30));
+		// Let the transition commit before the click, so nothing preempts it.
+		await until(() => container.querySelector('#val')?.textContent !== initial);
 		const afterTransition = container.querySelector('#val')?.textContent;
 		flushSync(() => container.querySelector('#show').click());
 		// Advance the root generation before passive effects flush so the stamped
 		// publication rejects the stale effect and re-renders LateEffect.
 		count$.set(3);
 		root.render(App);
-		await new Promise((r) => setTimeout(r, 30));
+		await until(() => log.length !== 0);
 		return {
 			initial,
 			afterTransition,
@@ -6164,5 +6299,1236 @@ export function run(container) {
 		expect(await run(inputSpreadChunk)).toEqual({ val: 'hello', empty: true });
 		expect(inputSpreadRetained.has('isAggregatedFormControlProp')).toBe(true);
 		expect(inputSpreadRetained.has('isInputControlProp')).toBe(true);
+	});
+
+	it('splits reconcileKeyed, placeRoots, and renderLiteListItem out of unkeyed childSlot bundles while keeping nested arrays, component state, safe list clears, suspending newly-mounted rows, keyed reorders, and portal children sound', async () => {
+		// 1. Unkeyed array + nested array + mode switch to text drops keyed reconciler
+		//    and batch-clear machinery while preserving unkeyed component state.
+		const { retained: unkeyedRetained, chunk: unkeyedChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+let nextId = 0;
+function Tag(props) @{
+	const [id] = useState(() => ++nextId);
+	<span>{\`\${props.label}:\${id}\` as string}</span>
+}
+function List(props) @{
+	<div id="p5r-list">{props.items}</div>
+}
+export function run(container) {
+	nextId = 0;
+	const root = createRoot(container);
+	flushSync(() => root.render(List, { items: [[<Tag label="a" />, <Tag label="b" />], [<Tag label="c" />, <Tag label="d" />]] }));
+	const s1 = container.querySelector('#p5r-list').textContent;
+	flushSync(() => root.render(List, { items: [[<Tag label="a" />], [<Tag label="c2" />, <Tag label="d2" />, <Tag label="e" />]] }));
+	const s2 = container.querySelector('#p5r-list').textContent;
+	flushSync(() => root.render(List, { items: [] }));
+	const s3 = container.querySelector('#p5r-list').textContent;
+	flushSync(() => root.render(List, { items: ['x', 'y'] }));
+	const s4 = container.querySelector('#p5r-list').textContent;
+	flushSync(() => root.render(List, { items: 'plain' }));
+	const s5 = container.querySelector('#p5r-list').textContent;
+	root.unmount();
+	return { s1, s2, s3, s4, s5, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(unkeyedChunk)).toEqual({
+			s1: 'a:1b:2c:3d:4',
+			s2: 'a:1c2:3d2:4e:5',
+			s3: '',
+			s4: 'xy',
+			s5: 'plain',
+			empty: true,
+		});
+		for (const name of ['reconcileKeyed', 'placeRoots', 'renderLiteListItem']) {
+			expect(unkeyedRetained.has(name), `unkeyed childSlot app should drop ${name}`).toBe(false);
+		}
+		expect(unkeyedRetained.has('reconcileUnkeyed')).toBe(true);
+
+		// 2. Keyed descriptor list retains reconcileKeyed and preserves state across reorders.
+		const { retained: keyedRetained, chunk: keyedChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+let nextId = 0;
+function Row(props) @{
+	const [id] = useState(() => ++nextId);
+	<span>{\`\${props.label}:\${id}\` as string}</span>
+}
+function List(props) @{
+	<div id="p5r-keyed">{props.items}</div>
+}
+export function run(container) {
+	nextId = 0;
+	const root = createRoot(container);
+	flushSync(() => root.render(List, { items: [<Row key="a" label="a" />, <Row key="b" label="b" />] }));
+	const s1 = container.querySelector('#p5r-keyed').textContent;
+	flushSync(() => root.render(List, { items: [<Row key="b" label="B" />, <Row key="a" label="A" />] }));
+	const s2 = container.querySelector('#p5r-keyed').textContent;
+	root.unmount();
+	return { s1, s2, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(keyedChunk)).toEqual({
+			s1: 'a:1b:2',
+			s2: 'B:2A:1',
+			empty: true,
+		});
+		expect(keyedRetained.has('reconcileKeyed')).toBe(true);
+
+		// 3. Portal descriptors inside arrays/host descriptors keep working when
+		//    createPortal runs before any portal slot has mounted (PORTAL_CHILD guard).
+		const { chunk: portalChunk } = await buildApp(
+			`import { createPortal, createRoot, flushSync } from 'octane';
+function App(props) @{
+	<div id="p5r-host">{[createPortal(<span id="p5r-p">{props.text as string}</span>, props.target, 'k1')]}</div>
+}
+export function run(container) {
+	const target = document.createElement('div');
+	const root = createRoot(container);
+	flushSync(() => root.render(App, { text: 'one', target }));
+	const before = target.textContent;
+	flushSync(() => root.render(App, { text: 'two', target }));
+	const after = target.textContent;
+	root.unmount();
+	return { before, after, targetEmpty: target.childNodes.length === 0, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(portalChunk)).toEqual({
+			before: 'one',
+			after: 'two',
+			targetEmpty: true,
+			empty: true,
+		});
+
+		// 4. Unkeyed teardown/clear uses safe batch clear (clearItems teardown bracket:
+		//    a throwing row cleanup still runs later rows' cleanups with DOM attached)
+		//    and a newly mounted unkeyed row suspending under Suspense stops reconciling
+		//    cleanly until resolved.
+		const { chunk: clearBracketChunk } = await buildApp(
+			`import { createRoot, flushSync, useLayoutEffect } from 'octane';
+const log = [];
+const errors = [];
+function Row(props) @{
+	useLayoutEffect(() => () => {
+		const el = document.querySelector('#p5r-row-' + props.label);
+		log.push('clean:' + props.label + ':' + Boolean(el && el.isConnected));
+		if (props.fail) throw new Error('cleanup-' + props.label);
+	}, []);
+	<span id={'p5r-row-' + props.label as string}>{props.label as string}</span>
+}
+function App(props) @{
+	<div id="p5r-clear">{props.items}</div>
+}
+export function run(container) {
+	log.length = 0;
+	errors.length = 0;
+	document.body.appendChild(container);
+	try {
+		const root = createRoot(container, { onUncaughtError: (err) => errors.push(err.message) });
+		flushSync(() => root.render(App, { items: [<Row label="a" fail={true} />, <Row label="b" fail={false} />] }));
+		flushSync(() => root.render(App, { items: [] }));
+		const afterEmpty = container.querySelector('#p5r-clear').textContent;
+		flushSync(() => root.render(App, { items: [<Row label="c" fail={true} />, <Row label="d" fail={false} />] }));
+		flushSync(() => root.render(App, { items: 'done' }));
+		const afterSwitch = container.querySelector('#p5r-clear').textContent;
+		root.unmount();
+		return { afterEmpty, afterSwitch, log: [...log], errors: [...errors], empty: container.childNodes.length === 0 };
+	} finally {
+		container.remove();
+	}
+}`,
+		);
+		expect(await run(clearBracketChunk)).toEqual({
+			afterEmpty: '',
+			afterSwitch: 'done',
+			log: ['clean:a:true', 'clean:b:true', 'clean:c:true', 'clean:d:true'],
+			errors: ['cleanup-a', 'cleanup-c'],
+			empty: true,
+		});
+
+		const { retained: suspenseUnkeyedRetained, chunk: suspenseUnkeyedChunk } = await buildApp(
+			`import { Suspense, createRoot, flushSync, use } from 'octane';
+const mounted = [];
+function Row(props) @{
+	mounted.push(props.label);
+	<span>{props.label as string}</span>
+}
+function AsyncRow(props) @{
+	const text = use(props.promise);
+	<em>{text as string}</em>
+}
+function App(props) @{
+	<div id="p5r-s">
+		<Suspense fallback={<i id="p5r-fb">{'loading'}</i>}>
+			{props.items}
+		</Suspense>
+	</div>
+}
+export async function run(container) {
+	mounted.length = 0;
+	let resolveRow;
+	const p = new Promise((r) => { resolveRow = r; });
+	const root = createRoot(container);
+	flushSync(() => root.render(App, { items: [<Row label="a" />, <Row label="b" />] }));
+	const s1 = container.querySelector('#p5r-s').textContent;
+	flushSync(() => root.render(App, { items: [<Row label="a" />, <Row label="b" />, <AsyncRow promise={p} />, <Row label="d" />] }));
+	const dMountedWhileSuspended = mounted.includes('d');
+	const hasFallback = container.querySelector('#p5r-fb') !== null;
+	resolveRow('ready');
+	await p;
+	const deadline = performance.now() + 2000;
+	while (container.querySelector('#p5r-fb') !== null && performance.now() < deadline) {
+		await new Promise((r) => setTimeout(r, 15));
+	}
+	flushSync(() => {});
+	const fallbackGone = container.querySelector('#p5r-fb') === null;
+	const resolved = container.querySelector('#p5r-s').textContent;
+	root.unmount();
+	return { s1, dMountedWhileSuspended, hasFallback, fallbackGone, resolved, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(suspenseUnkeyedChunk)).toEqual({
+			s1: 'ab',
+			dMountedWhileSuspended: false,
+			hasFallback: true,
+			fallbackGone: true,
+			resolved: 'abreadyd',
+			empty: true,
+		});
+		expect(suspenseUnkeyedRetained.has('reconcileKeyed')).toBe(false);
+		expect(suspenseUnkeyedRetained.has('reconcileUnkeyed')).toBe(true);
+	});
+
+	it('Phase 5S: writable-only root signals drop stored-state, producer task queue, and structural key paths while preserving all signal semantics', async () => {
+		// 1. Root writable signal$ exercises get/set/latest/snapshot/subscribe/retire
+		//    while dropping stored-state, transition-task, and structural-key paths.
+		const { chunk: counterChunk, retained: counterRetained } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { ScopeDisposedError, signal$ } from 'octane/signals';
+const out = {};
+let subCalls = 0;
+let stopSub;
+const checks = [];
+function App() @{
+	const count$ = signal$(1);
+	<button
+		id="p5s-btn"
+		onClick={() => {
+			if (checks.length > 0) {
+				try { count$.latest(-1); } catch (e) { out.retiredError = e instanceof ScopeDisposedError; }
+				try { count$.snapshot(); } catch (e) { out.retiredSnapError = e instanceof ScopeDisposedError; }
+				return;
+			}
+			if (!stopSub) stopSub = count$.subscribe(() => { subCalls++; });
+			out.latestBefore = count$.latest(-1);
+			out.snapBefore = count$.snapshot();
+			out.snapFrozen = Object.isFrozen(out.snapBefore);
+			count$.set((n) => n + 1);
+			out.latestAfter = count$.latest(-1);
+			out.snapAfter = count$.snapshot();
+		}}
+	>
+		{String(count$.get()) as string}
+	</button>
+}
+export async function run(container) {
+	subCalls = 0;
+	stopSub = undefined;
+	checks.length = 0;
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const btn = container.querySelector('#p5s-btn');
+	const before = btn.textContent;
+	btn.click();
+	await Promise.resolve();
+	const after = btn.textContent;
+	stopSub();
+	const handler = btn.$oclick;
+	root.unmount();
+	checks.push(1);
+	handler();
+	return {
+		before,
+		after,
+		latestBefore: out.latestBefore,
+		latestAfter: out.latestAfter,
+		snapBefore: out.snapBefore,
+		snapAfter: out.snapAfter,
+		snapFrozen: out.snapFrozen,
+		subCalls,
+		retiredError: out.retiredError,
+		retiredSnapError: out.retiredSnapError,
+		empty: container.childNodes.length === 0,
+	};
+}`,
+		);
+		expect(await run(counterChunk)).toEqual({
+			before: '1',
+			after: '2',
+			latestBefore: 1,
+			latestAfter: 2,
+			snapBefore: {
+				status: 'ready',
+				value: 1,
+				refreshing: false,
+				connection: 'none',
+				complete: true,
+			},
+			snapAfter: {
+				status: 'ready',
+				value: 2,
+				refreshing: false,
+				connection: 'none',
+				complete: true,
+			},
+			snapFrozen: true,
+			subCalls: 1,
+			retiredError: true,
+			retiredSnapError: true,
+			empty: true,
+		});
+		for (const { name } of PHASE5S_OPTIONAL_DECLARATIONS) {
+			expect(
+				counterRetained.has(name),
+				`${name} should drop from writable-only root signal app`,
+			).toBe(false);
+		}
+
+		// 2. Sibling child components and @for rows preserve distinct signal instances
+		//    via STRUCTURAL_SIGNAL_INSTANCE_KEY_USED and FOR_SLOTS_USED.
+		const { chunk: instancesChunk, retained: instancesRetained } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+function Counter(props) @{
+	const count$ = signal$(props.start);
+	<button id={'p5s-c-' + props.id as string} onClick={() => count$.set(count$.get() + 1)}>
+		{String(count$.get()) as string}
+	</button>
+}
+function App() @{
+	const rows = ['x', 'y'];
+	<div>
+		<Counter id="a" start={10} />
+		<Counter id="b" start={20} />
+		@for (const r of rows; key r) {
+			const row$ = signal$(r);
+			<button id={'p5s-r-' + r as string} onClick={() => row$.set(row$.get() + '!')}>
+				{row$.get() as string}
+			</button>
+		}
+	</div>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	container.querySelector('#p5s-c-a').click();
+	container.querySelector('#p5s-r-y').click();
+	await Promise.resolve();
+	const result = {
+		a: container.querySelector('#p5s-c-a').textContent,
+		b: container.querySelector('#p5s-c-b').textContent,
+		rx: container.querySelector('#p5s-r-x').textContent,
+		ry: container.querySelector('#p5s-r-y').textContent,
+	};
+	root.unmount();
+	return { ...result, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(instancesChunk)).toEqual({
+			a: '11',
+			b: '20',
+			rx: 'x',
+			ry: 'y!',
+			empty: true,
+		});
+		expect(instancesRetained.has('structuralSignalInstanceKey')).toBe(true);
+
+		// 3. Async derived$ producer publication lazily installs TRANSITION_TASK_DRIVER
+		//    and query$.retry() installs ScopedNode.prototype.retry on demand.
+		const { chunk: asyncChunk, retained: asyncRetained } = await buildApp(
+			`import { createRoot, flushSync, Suspense } from 'octane';
+import { derived$, query$ } from 'octane/signals';
+let calls = 0;
+let retryRef;
+function App() @{
+	const d$ = derived$(async () => 'async-ok');
+	const q$ = query$(() => 'item', async (id) => {
+		calls++;
+		return id + ':' + calls;
+	});
+	retryRef = () => q$.retry({ pending: true });
+	<Suspense fallback={<span id="p5s-fb">{'loading'}</span>}>
+		<div id="p5s-out">{(d$.get() + '|' + q$.get()) as string}</div>
+	</Suspense>
+}
+export async function run(container) {
+	calls = 0;
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const wait = async (expected) => {
+		const deadline = performance.now() + 2000;
+		while (container.querySelector('#p5s-out')?.textContent !== expected && performance.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 15));
+		}
+	};
+	await wait('async-ok|item:1');
+	const first = container.querySelector('#p5s-out')?.textContent;
+	retryRef();
+	await wait('async-ok|item:2');
+	const second = container.querySelector('#p5s-out')?.textContent;
+	root.unmount();
+	return { first, second, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(asyncChunk)).toEqual({
+			first: 'async-ok|item:1',
+			second: 'async-ok|item:2',
+			empty: true,
+		});
+		expect(asyncRetained.has('retryNode')).toBe(true);
+		expect(asyncRetained.has('queueTransitionBlock')).toBe(true);
+
+		// 4. Hydrated writable-only app (NATIVE_ADOPTION_ENABLED without STORED_STATE_USED)
+		//    clears materialized stored snapshots on writes and retirement.
+		const { chunk: hydratedChunk } = await buildApp(
+			`import { createRoot, flushSync, hydrateRoot } from 'octane';
+import { signal$ } from 'octane/signals';
+const out = {};
+let checkRetired = false;
+function App() @{
+	const count$ = signal$(1);
+	<button
+		id="p5s-h-btn"
+		onClick={() => {
+			if (checkRetired) {
+				try {
+					out.retiredLatest = count$.latest(-1);
+				} catch {
+					out.retiredLatestThrew = true;
+				}
+				try {
+					out.retiredSnap = count$.snapshot();
+				} catch {
+					out.retiredSnapThrew = true;
+				}
+				return;
+			}
+			out.latestBefore = count$.latest(-1);
+			out.snapBefore = count$.snapshot().value;
+			count$.set((n) => n + 1);
+			out.latestAfter = count$.latest(-1);
+			out.snapAfter = count$.snapshot().value;
+		}}
+	>
+		{String(count$.get()) as string}
+	</button>
+}
+export async function run(container) {
+	checkRetired = false;
+	const warm = document.createElement('div');
+	const warmRoot = createRoot(warm);
+	flushSync(() => warmRoot.render(App));
+	warmRoot.unmount();
+	container.innerHTML =
+		'<!--3--><button id="p5s-h-btn">1</button><script type="application/json" data-octane-native-signals>{"version":1,"scopes":[]}</script>';
+	const btn = container.querySelector('#p5s-h-btn');
+	const root = hydrateRoot(container, <App />);
+	const adopted = container.querySelector('#p5s-h-btn') === btn;
+	flushSync(() => btn.click());
+	const afterText = btn.textContent;
+	const handler = btn.$oclick;
+	root.unmount();
+	checkRetired = true;
+	handler();
+	return {
+		adopted,
+		afterText,
+		latestBefore: out.latestBefore,
+		snapBefore: out.snapBefore,
+		latestAfter: out.latestAfter,
+		snapAfter: out.snapAfter,
+		retiredLatestThrew: out.retiredLatestThrew === true,
+		retiredSnapThrew: out.retiredSnapThrew === true,
+	};
+}`,
+		);
+		expect(await run(hydratedChunk)).toEqual({
+			adopted: true,
+			afterText: '2',
+			latestBefore: 1,
+			snapBefore: 1,
+			latestAfter: 2,
+			snapAfter: 2,
+			retiredLatestThrew: true,
+			retiredSnapThrew: true,
+		});
+	});
+
+	it('Phase 5T: trims core host/epoch/handoff hooks and optional signal machinery while keeping watched, effects, children owners, transitions, and controlled presentation sound', async () => {
+		// 1. Minimal writable-only signal counter drops all Phase 5T core and signal declarations.
+		const { chunk: minimalChunk, retained: minimalRetained } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+function App() @{
+	const count$ = signal$(0);
+	<button id="p5t-min" onClick={() => count$.set(count$.get() + 1)}>{String(count$.get()) as string}</button>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const before = container.querySelector('#p5t-min').textContent;
+	flushSync(() => container.querySelector('#p5t-min').click());
+	const after = container.querySelector('#p5t-min').textContent;
+	root.unmount();
+	return { before, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(minimalChunk)).toEqual({ before: '0', after: '1', empty: true });
+		for (const { name } of [
+			...PHASE5T_CORE_OPTIONAL_DECLARATIONS,
+			...PHASE5T_SIGNAL_OPTIONAL_DECLARATIONS,
+		]) {
+			expect(
+				minimalRetained.has(name),
+				`${name} should drop from minimal writable-only signal app`,
+			).toBe(false);
+		}
+
+		// 2. Public scope with watched(), scope.effect(), and debug trace works end to end.
+		const { chunk: scopeChunk, retained: scopeRetained } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { createScope } from 'octane/signals';
+export function run(container) {
+	const log = [];
+	const scope = createScope({ scopeKey: 'p5t-scope', debug: { traceLimit: 16 } });
+	const count$ = scope.signal$('count', 1, {
+		watched() {
+			log.push('watch');
+			return () => log.push('unwatch');
+		},
+	});
+	const seen = [];
+	scope.effect(() => {
+		seen.push(count$.get());
+		return () => log.push('effect-cleanup');
+	});
+	function View() @{
+		<button id="p5t-scope-btn" onClick={() => count$.set(count$.get() + 1)}>
+			{String(count$.get()) as string}
+		</button>
+	}
+	const root = createRoot(container);
+	flushSync(() => root.render(View));
+	const before = container.querySelector('#p5t-scope-btn').textContent;
+	flushSync(() => container.querySelector('#p5t-scope-btn').click());
+	const after = container.querySelector('#p5t-scope-btn').textContent;
+	const traceTypes = scope.inspect().trace.map((e) => e.type);
+	root.unmount();
+	scope.dispose();
+	return { before, after, seen, log, hasWriteTrace: traceTypes.includes('write') };
+}`,
+		);
+		expect(await run(scopeChunk)).toEqual({
+			before: '1',
+			after: '2',
+			seen: [1, 2],
+			log: ['watch', 'effect-cleanup', 'unwatch', 'effect-cleanup'],
+			hasWriteTrace: true,
+		});
+		expect(scopeRetained.has('setObserverObserved')).toBe(true);
+		expect(scopeRetained.has('stopScopeEffects')).toBe(true);
+
+		// 3. Compiled children through a wrapper + Context preserve declaring signal owner,
+		//    and startTransition updates a signal read before the first transition ran.
+		const { chunk: transitionChunk, retained: transitionRetained } = await buildApp(
+			`import { createContext, createRoot, flushSync, startTransition, useContext } from 'octane';
+import { signal$ } from 'octane/signals';
+const Theme = createContext('light');
+function Wrapper(props) @{
+	<Theme value={props.theme}>
+		<section>{props.children}</section>
+	</Theme>
+}
+function Card(props) @{
+	const count$ = signal$(props.start);
+	const theme = useContext(Theme);
+	<Wrapper theme={props.theme}>
+		<button
+			id={'p5t-card-' + props.id as string}
+			onClick={() => startTransition(() => count$.set(count$.get() + 1))}
+		>
+			{(theme + ':' + count$.get()) as string}
+		</button>
+	</Wrapper>
+}
+function App() @{
+	<div>
+		<Card id="a" start={1} theme="dark" />
+		<Card id="b" start={10} theme="dark" />
+	</div>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const before = [
+		container.querySelector('#p5t-card-a').textContent,
+		container.querySelector('#p5t-card-b').textContent,
+	];
+	container.querySelector('#p5t-card-a').click();
+	await new Promise((r) => setTimeout(r, 40));
+	const after = [
+		container.querySelector('#p5t-card-a').textContent,
+		container.querySelector('#p5t-card-b').textContent,
+	];
+	root.unmount();
+	return { before, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(transitionChunk)).toEqual({
+			before: ['light:1', 'light:10'],
+			after: ['light:2', 'light:10'],
+			empty: true,
+		});
+		expect(transitionRetained.has('NATIVE_TRANSITION_CONSUMER')).toBe(true);
+		expect(transitionRetained.has('bumpContextEpoch')).toBe(true);
+
+		// 4. Controlled input + signal subscription dispatching an input event exercises
+		//    presentNativeBatch / presentQueued.
+		const { chunk: controlledChunk, retained: controlledRetained } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+function App() @{
+	const value$ = signal$('init');
+	<input
+		id="p5t-input"
+		value={value$.get()}
+		onInput={(e) => {
+			if (e.target.value !== 'blocked') value$.set(e.target.value);
+		}}
+	/>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const input = container.querySelector('#p5t-input');
+	input.value = 'ok';
+	input.dispatchEvent(new Event('input', { bubbles: true }));
+	const accepted = input.value;
+	input.value = 'blocked';
+	input.dispatchEvent(new Event('input', { bubbles: true }));
+	const restored = input.value;
+	root.unmount();
+	return { accepted, restored };
+}`,
+		);
+		expect(await run(controlledChunk)).toEqual({ accepted: 'ok', restored: 'ok' });
+		expect(controlledRetained.has('presentNativeBatch')).toBe(true);
+		expect(controlledRetained.has('presentQueued')).toBe(true);
+
+		// 5. NativeReadDriver installed while ROOT_SUSPENSE is still false still forwards
+		//    suspended reads to retainNativeRetryReads once derived$ enables ROOT_SUSPENSE
+		//    later, and lite parent stand-ins normalize cleanly.
+		const { chunk: lateSuspenseChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const mode$ = signal$('wait');
+const show$ = signal$(false);
+let release;
+function LazyReader() @{
+	const mode = mode$.get();
+	const data$ = derived$(() => {
+		if (mode$.get() === 'wait') return new Promise((r) => { release = () => r('resolved'); });
+		return 'fast:' + mode$.get();
+	});
+	<span id="p5t-late-out">{(mode + '|' + data$.get()) as string}</span>
+}
+function LiteWrap(props) @{
+	<div id="p5t-lite">
+		@if (props.show) {
+			<LazyReader />
+		}
+	</div>
+}
+function App() @{
+	const local$ = signal$(0);
+	<div>
+		<button id="p5t-show" onClick={() => show$.set(true)}>{String(show$.get()) as string}</button>
+		<button id="p5t-fast" onClick={() => mode$.set('go')}>{String(local$.get()) as string}</button>
+		<LiteWrap show={show$.get()} />
+	</div>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	// Initial mount reads only writable signals while ROOT_SUSPENSE is still false.
+	flushSync(() => root.render(App));
+	const initialOut = container.querySelector('#p5t-late-out');
+	// Showing LazyReader installs derived$ (flipping ROOT_SUSPENSE true) and suspends.
+	flushSync(() => container.querySelector('#p5t-show').click());
+	const whileSuspended = container.querySelector('#p5t-late-out');
+	// Mutating the writable signal read before suspension triggers retry via retainNativeRetryReads.
+	flushSync(() => container.querySelector('#p5t-fast').click());
+	await new Promise((r) => setTimeout(r, 40));
+	const afterFast = container.querySelector('#p5t-late-out')?.textContent ?? null;
+	root.unmount();
+	return {
+		initialOut: initialOut === null,
+		whileSuspended: whileSuspended === null,
+		afterFast,
+		empty: container.childNodes.length === 0,
+	};
+}`,
+		);
+		expect(await run(lateSuspenseChunk)).toEqual({
+			initialOut: true,
+			whileSuspended: true,
+			afterFast: 'go|fast:go',
+			empty: true,
+		});
+	});
+
+	it('drops Suspense-only transition hold and discrete-reveal helpers from Suspense-free transition apps while keeping both init orders sound with Suspense', async () => {
+		const { retained: noSuspenseRetained, chunk: noSuspenseChunk } = await buildApp(
+			`import { Activity, createRoot, startTransition, useState } from 'octane';
+function Rows(props) @{
+	@for (const id of props.items; key id) {
+		<li>{(props.label + ':' + id) as string}</li>
+	}
+}
+function App() @{
+	const [label, setLabel] = useState('v1');
+	const items = label === 'v1' ? [0] : [0, 1, 2];
+	<div>
+		<button id="go" onClick={() => startTransition(() => setLabel('v2'))}>{'go'}</button>
+		<ul id="list"><Activity mode="hidden"><Rows label={label} items={items} /></Activity></ul>
+	</div>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	root.render(App);
+	container.querySelector('#go').click();
+	const deadline = performance.now() + 2000;
+	while (container.querySelectorAll('#list li').length !== 3) {
+		if (performance.now() > deadline) throw new Error('transition timed out');
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	const texts = Array.from(container.querySelectorAll('#list li'), (el) => el.textContent);
+	root.unmount();
+	return texts;
+}`,
+		);
+		expect(await run(noSuspenseChunk)).toEqual(['v2:0', 'v2:1', 'v2:2']);
+		for (const dropped of [
+			'retryTransitionHolder',
+			'unsuspendTransitionHolder',
+			'holdsUnrenderedTransition',
+			'wakeHeldTransitions',
+			'deferDiscreteHiddenReveal',
+			'markDiscreteMicrotask',
+		]) {
+			expect(noSuspenseRetained.has(dropped), `unexpectedly retained ${dropped}`).toBe(false);
+		}
+
+		// Transition initialized before Suspense, and Suspense initialized before transition:
+		// both must install TRANSITION_SUSPENSE_DRIVER and hold/reveal cleanly.
+		const { chunk: bothOrdersChunk } = await buildApp(
+			`import { createRoot, use, useState, useTransition } from 'octane';
+function Reader(props) @{
+	const val = use(props.resource);
+	<span class="val">{val as string}</span>
+}
+function TransitionFirst(props) @{
+	const [isPending, start] = useTransition();
+	const [res, setRes] = useState(props.initial);
+	<div id="tf">
+		<span class="pending">{String(isPending) as string}</span>
+		<button class="go" onClick={() => start(() => setRes(props.next))}>{'go'}</button>
+		@try {
+			<Reader resource={res} />
+		} @pending {
+			<span class="fb">{'loading'}</span>
+		}
+	</div>
+}
+export async function run(container) {
+	let resolveNext;
+	const initial = Promise.resolve('first');
+	const next = new Promise((r) => { resolveNext = () => r('second'); });
+	const root = createRoot(container);
+	root.render(TransitionFirst, { initial, next });
+	await new Promise((r) => setTimeout(r, 30));
+	const before = container.querySelector('#tf .val')?.textContent;
+	container.querySelector('#tf .go').click();
+	await new Promise((r) => setTimeout(r, 30));
+	const heldVal = container.querySelector('#tf .val')?.textContent;
+	const heldPending = container.querySelector('#tf .pending')?.textContent;
+	resolveNext();
+	const deadline = performance.now() + 2000;
+	while (container.querySelector('#tf .val')?.textContent !== 'second' || container.querySelector('#tf .pending')?.textContent !== 'false') {
+		if (performance.now() > deadline) throw new Error('reveal timed out');
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	const afterVal = container.querySelector('#tf .val')?.textContent;
+	const afterPending = container.querySelector('#tf .pending')?.textContent;
+	root.unmount();
+	return { before, heldVal, heldPending, afterVal, afterPending };
+}`,
+		);
+		expect(await run(bothOrdersChunk)).toEqual({
+			before: 'first',
+			heldVal: 'first',
+			heldPending: 'true',
+			afterVal: 'second',
+			afterPending: 'false',
+		});
+	});
+
+	it('Phase 5U: sync-only scalar derived$ drops DerivedBinding, pending derived hooks, and scope adoption while preserving thrown thenables, Scope.derived$ suspension, transitions, and lifecycle freeze/resume', async () => {
+		// 1. Scalar derived$ (using +, multi-statement scalar block, ++, and sequence expressions)
+		//    updates across signal writes and prop-driven redeclarations while dropping async derived,
+		//    pending transition hooks, and scope adoption.
+		const { retained: scalarRetained, chunk: scalarChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(1);
+function Card(props) @{
+	const sum$ = derived$(() => count$.get() + props.step);
+	const block$ = derived$(() => {
+		let n = sum$.get();
+		if (n > 5) return ++n;
+		return (count$.get(), n + 10);
+	});
+	<div id="p5u-scalar">
+		<span class="sum">{String(sum$.get()) as string}</span>
+		<span class="block">{String(block$.get()) as string}</span>
+		<button id="p5u-inc" onClick={() => count$.set((v) => v + 1)}>{'inc'}</button>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Card, { step: 2 }));
+		const initial = container.querySelector('.sum').textContent + '|' + container.querySelector('.block').textContent;
+		flushSync(() => container.querySelector('#p5u-inc').click());
+		const afterClick = container.querySelector('.sum').textContent + '|' + container.querySelector('.block').textContent;
+		flushSync(() => root.render(Card, { step: 5 }));
+		const afterProp = container.querySelector('.sum').textContent + '|' + container.querySelector('.block').textContent;
+		return { initial, afterClick, afterProp };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(scalarChunk)).toEqual({
+			initial: '3|13',
+			afterClick: '4|14',
+			afterProp: '7|8',
+		});
+		expect(scalarRetained.has('presentScalarView')).toBe(true);
+		expect(scalarRetained.has('promoteDeclarationView')).toBe(true);
+		expect(scalarRetained.has('suspendRootRender')).toBe(true);
+		for (const dropped of [
+			'DerivedBinding',
+			'presentDerivedView',
+			'installPendingDerived',
+			'CandidateUnsupportedError',
+			'applyDerivedBridge',
+			'declarationViewFork',
+			'initializeScopeRetention',
+			'consumeScopeSeed',
+			'initialScopeSeed',
+			'retainedScopeSeed',
+		]) {
+			expect(scalarRetained.has(dropped), `scalar derived$ should drop ${dropped}`).toBe(false);
+		}
+
+		// 2a. A helper call throwing a raw thenable inside a scalar derived$ (+ and block)
+		//     still drops DerivedBinding while suspending and resuming a Suspense-free root cleanly.
+		const { retained: helperThrowRetained, chunk: helperThrowChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const ready$ = signal$(false);
+let release;
+const gate = new Promise((r) => { release = r; });
+function readCache$() {
+	if (!ready$.get()) throw gate;
+	return 41;
+}
+function App(props) @{
+	const plus$ = derived$(() => readCache$() + props.delta);
+	const block$ = derived$(() => {
+		const n = readCache$();
+		return n + props.delta + 1;
+	});
+	<span id="p5u-helper-throw">{(plus$.get() + '|' + block$.get()) as string}</span>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { delta: 1 }));
+		const whilePending = container.querySelector('#p5u-helper-throw');
+		ready$.set(true);
+		release();
+		await new Promise((r) => setTimeout(r, 40));
+		const afterResume = container.querySelector('#p5u-helper-throw')?.textContent ?? null;
+		return { whilePending: whilePending === null, afterResume };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(helperThrowChunk)).toEqual({
+			whilePending: true,
+			afterResume: '42|43',
+		});
+		expect(helperThrowRetained.has('DerivedBinding')).toBe(false);
+		expect(helperThrowRetained.has('suspendRootRender')).toBe(true);
+
+		// 2b. Keyed Scope.derived$ throwing a raw thenable in a Suspense-free root suspends and resumes cleanly.
+		const { retained: scopeThrowRetained, chunk: scopeThrowChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { createScope } from 'octane/signals';
+const scope = createScope({ scopeKey: 'p5u-plain-derived' });
+const ready$ = scope.signal$('ready', false);
+let release;
+const gate = new Promise((r) => { release = r; });
+const val$ = scope.derived$('val', () => {
+	if (!ready$.get()) throw gate;
+	return 99;
+});
+function App() @{
+	<span id="p5u-scope-throw">{String(val$.get()) as string}</span>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const whilePending = container.querySelector('#p5u-scope-throw');
+		ready$.set(true);
+		release();
+		await new Promise((r) => setTimeout(r, 40));
+		const afterResume = container.querySelector('#p5u-scope-throw')?.textContent ?? null;
+		return { whilePending: whilePending === null, afterResume };
+	} finally {
+		root.unmount();
+		scope.dispose();
+	}
+}`,
+		);
+		expect(await run(scopeThrowChunk)).toEqual({
+			whilePending: true,
+			afterResume: '99',
+		});
+		expect(scopeThrowRetained.has('suspendRootRender')).toBe(true);
+
+		// 2c. Explicit throw inside a derived$ block stays on DerivedBinding and suspends/resumes
+		//     a root render cleanly even without <Suspense>.
+		const { retained: throwRetained, chunk: throwChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const ready$ = signal$(false);
+let release;
+const gate = new Promise((r) => { release = r; });
+function App() @{
+	const val$ = derived$(() => {
+		if (!ready$.get()) throw gate;
+		return 42;
+	});
+	<span id="p5u-throw">{String(val$.get()) as string}</span>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const whilePending = container.querySelector('#p5u-throw');
+		ready$.set(true);
+		release();
+		await new Promise((r) => setTimeout(r, 40));
+		const afterResume = container.querySelector('#p5u-throw')?.textContent ?? null;
+		return { whilePending: whilePending === null, afterResume };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(throwChunk)).toEqual({
+			whilePending: true,
+			afterResume: '42',
+		});
+		expect(throwRetained.has('DerivedBinding')).toBe(true);
+		expect(throwRetained.has('suspendRootRender')).toBe(true);
+
+		// 3. Scalar derived$ created before startTransition activates pending host still installs
+		//    installPendingDerived + applyDerivedBridge and keeps committed DOM during async transition.
+		const { retained: transRetained, chunk: transChunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(1);
+function App(props) @{
+	const doubled$ = derived$(() => count$.get() + props.bias);
+	<main><span id="p5u-t">{String(doubled$.get()) as string}</span></main>
+}
+export async function run(container) {
+	let release;
+	const gate = new Promise((r) => { release = r; });
+	const root = createRoot(container);
+	try {
+		// Initial mount creates the scalar derived$ BEFORE startTransition registers pending host.
+		flushSync(() => root.render(App, { bias: 10 }));
+		const before = container.querySelector('#p5u-t').textContent;
+		startTransition(async () => {
+			count$.set((v) => v + 5);
+			await gate;
+		});
+		const during = container.querySelector('#p5u-t').textContent;
+		flushSync(() => count$.set((v) => v + 1));
+		const afterUrgent = container.querySelector('#p5u-t').textContent;
+		release();
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+		flushSync(() => {});
+		return {
+			before,
+			during,
+			afterUrgent,
+			settled: container.querySelector('#p5u-t').textContent,
+		};
+	} finally {
+		release?.();
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(transChunk)).toEqual({
+			before: '11',
+			during: '11',
+			afterUrgent: '12',
+			settled: '17',
+		});
+		expect(transRetained.has('installPendingDerived')).toBe(true);
+		expect(transRetained.has('applyDerivedBridge')).toBe(true);
+
+		// 4. Scalar derived$ with installSignalDocumentLifecycle freezes on persisted pagehide and resumes live updates on pageshow.
+		const { chunk: lifecycleChunk } = await buildApp(
+			`import { installSignalDocumentLifecycle } from 'octane/hydration/streamed-signals';
+import { derived$, runWithSignalOwner, signal$ } from 'octane/signals';
+const count$ = signal$(1);
+const plusOne$ = derived$(() => count$.get() + 1);
+export function run() {
+	const lifecycle = installSignalDocumentLifecycle({
+		document,
+		buildId: 'b1',
+		documentId: 'd1',
+		readIdentity: () => ({ buildId: 'b1', documentId: 'd1' }),
+	});
+	try {
+		const owner = lifecycle.signalOwner;
+		const initial = runWithSignalOwner(owner, () => plusOne$.get());
+		const hide = new Event('pagehide');
+		Object.defineProperty(hide, 'persisted', { value: true });
+		window.dispatchEvent(hide);
+		runWithSignalOwner(owner, () => count$.set(10));
+		const whileFrozen = runWithSignalOwner(owner, () => plusOne$.get());
+		const show = new Event('pageshow');
+		Object.defineProperty(show, 'persisted', { value: true });
+		window.dispatchEvent(show);
+		const afterResume = runWithSignalOwner(owner, () => plusOne$.get());
+		return { initial, whileFrozen, afterResume };
+	} finally {
+		lifecycle.dispose();
+	}
+}`,
+		);
+		expect(await run(lifecycleChunk)).toEqual({
+			initial: 2,
+			whileFrozen: 2,
+			afterResume: 11,
+		});
+	});
+
+	it('preserves committed hidden Activity useInsertionEffect state when a Suspense-free transition slice is preempted', async () => {
+		const { chunk, retained } = await buildApp(
+			`import { Activity, createRoot, useInsertionEffect, useState, useTransition } from 'octane';
+let mounts = 0;
+let cleanups = 0;
+let v2FirstRenders = 0;
+let urgentQueued = false;
+let triggerUrgent;
+function StableEffect() @{
+	useInsertionEffect(() => {
+		mounts++;
+		return () => {
+			cleanups++;
+		};
+	}, []);
+	<span class="stable">{'ok'}</span>
+}
+function SlowRow(props) @{
+	if (props.label !== 'init') {
+		if (props.id === 0) v2FirstRenders++;
+		const end = performance.now() + 2;
+		while (performance.now() < end) {}
+		if (!urgentQueued) {
+			urgentQueued = true;
+			const ch = new MessageChannel();
+			ch.port1.onmessage = () => triggerUrgent();
+			ch.port2.postMessage(null);
+		}
+	}
+	<li>{(props.label + ':' + props.id) as string}</li>
+}
+function App() @{
+	const [urgent, setUrgent] = useState(0);
+	const [label, setLabel] = useState('init');
+	const [isPending, start] = useTransition();
+	triggerUrgent = () => setUrgent((u) => u + 1);
+	const items = Array.from({ length: 16 }, (_, id) => ({ id }));
+	<div>
+		<span id="urgent">{String(urgent) as string}</span>
+		<span id="status">{(isPending ? 'pending' : 'idle') as string}</span>
+		<button id="go" onClick={() => start(() => setLabel('v2'))}>{'go'}</button>
+		<Activity mode="hidden">
+			<StableEffect />
+			<ul id="rows">
+				@for (const item of items; key item.id) {
+					<SlowRow id={item.id} label={label} />
+				}
+			</ul>
+		</Activity>
+	</div>
+}
+export async function run(container) {
+	mounts = 0;
+	cleanups = 0;
+	v2FirstRenders = 0;
+	urgentQueued = false;
+	const root = createRoot(container);
+	root.render(App);
+	const mountDeadline = performance.now() + 2000;
+	while (mounts !== 1 || container.querySelectorAll('#rows li').length !== 16) {
+		if (performance.now() > mountDeadline) throw new Error('hidden activity initial prerender timed out');
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	const initial = { mounts, cleanups };
+	container.querySelector('#go').click();
+	const deadline = performance.now() + 2000;
+	while (
+		container.querySelector('#urgent')?.textContent !== '1' ||
+		container.querySelector('#status')?.textContent !== 'idle' ||
+		container.querySelector('#rows li')?.textContent !== 'v2:0'
+	) {
+		if (performance.now() > deadline) throw new Error('preempted hidden activity transition timed out');
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	const after = {
+		mounts,
+		cleanups,
+		preempted: v2FirstRenders >= 2,
+		urgent: container.querySelector('#urgent')?.textContent,
+		first: container.querySelector('#rows li')?.textContent,
+	};
+	root.unmount();
+	return { initial, after, unmountedCleanups: cleanups };
+}`,
+		);
+		expect(await run(chunk)).toEqual({
+			initial: { mounts: 1, cleanups: 0 },
+			after: { mounts: 1, cleanups: 0, preempted: true, urgent: '1', first: 'v2:0' },
+			unmountedCleanups: 1,
+		});
+		expect(retained.has('retryTransitionHolder')).toBe(false);
+	});
+
+	it('drops signal owner, binding handoff, context epoch, layout phase, test clock, transition batch, and hydration suspense machinery from apps that do not use them', async () => {
+		// 1. Signal-free, context-free, transition-free interactive app drops event
+		//    owner registration, binding-event handoff, context-epoch init,
+		//    RenderingPhase, HostClockTimer, and transitionActionBatchForUpdate.
+		const { retained: plainRetained, chunk: plainChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+function Counter() @{
+	const [count, setCount] = useState(0);
+	<button id="t5-btn" onClick={() => setCount(count + 1)}>
+		{String(count) as string}
+	</button>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(Counter));
+	const before = container.querySelector('#t5-btn').textContent;
+	flushSync(() => container.querySelector('#t5-btn').click());
+	const after = container.querySelector('#t5-btn').textContent;
+	root.unmount();
+	return { before, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(plainChunk)).toEqual({ before: '0', after: '1', empty: true });
+		for (const name of [
+			'SIGNAL_OWNER_ACTIVE',
+			'setEventHandler',
+			'consumeBindingEvent',
+			'beginBindingEvent',
+			'initEpochCell',
+			'EPOCH_CELL',
+			'HostClockTimer',
+			'RenderingPhase',
+			'transitionActionBatchForUpdate',
+		]) {
+			expect(plainRetained.has(name), `plain interactive app should drop ${name}`).toBe(false);
+		}
+
+		// 2. Hydration-free ErrorBoundary app drops hydration suspense, native fresh
+		//    arm claiming, hydration id reservation, and server arm discard while
+		//    catching and recovering from render throws cleanly.
+		const { retained: errRetained, chunk: errChunk } = await buildApp(
+			`import { createRoot, ErrorBoundary, flushSync, useState } from 'octane';
+function Boom(props) @{
+	if (props.fail) throw new Error('boom');
+	<span id="t5-ok">{'ok'}</span>
+}
+function App() @{
+	const [fail, setFail] = useState(false);
+	<div>
+		<button id="t5-fail" onClick={() => setFail(true)}>{'fail'}</button>
+		<ErrorBoundary
+			fallback={(err, reset) => (
+				<button
+					id="t5-reset"
+					onClick={() => {
+						setFail(false);
+						reset();
+					}}
+				>
+					{(err as Error).message}
+				</button>
+			)}
+		>
+			<Boom fail={fail} />
+		</ErrorBoundary>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const before = container.querySelector('#t5-ok')?.textContent ?? null;
+	flushSync(() => container.querySelector('#t5-fail').click());
+	const caught = container.querySelector('#t5-reset')?.textContent ?? null;
+	flushSync(() => container.querySelector('#t5-reset').click());
+	const recovered = container.querySelector('#t5-ok')?.textContent ?? null;
+	root.unmount();
+	return { before, caught, recovered, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(errChunk)).toEqual({
+			before: 'ok',
+			caught: 'boom',
+			recovered: 'ok',
+			empty: true,
+		});
+		for (const name of [
+			'ensureHydrationSuspense',
+			'takeNativeFreshArm',
+			'reserveHydrationIds',
+			'discardServerArm',
+		]) {
+			expect(errRetained.has(name), `client-only ErrorBoundary app should drop ${name}`).toBe(
+				false,
+			);
+		}
 	});
 });

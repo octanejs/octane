@@ -86,14 +86,16 @@ export function useRenderDialogRoot<Payload>(
 
 	return (
 		<DialogRootContext value={store as DialogStore<unknown>}>
-			{handle && <PopupHandleAttachment handle={handle} store={store} />}
-			{shouldRenderInteractions && (
+			@if (handle) {
+				<PopupHandleAttachment handle={handle} store={store} />
+			}
+			@if (shouldRenderInteractions) {
 				<DialogInteractions
 					store={store}
 					parentContext={parentStore?.context}
 					isDrawer={isDrawer}
 				/>
-			)}
+			}
 			{typeof children === 'function' && !React.isChildrenBlock(children)
 				? children({ payload })
 				: children}

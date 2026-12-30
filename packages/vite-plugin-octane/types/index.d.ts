@@ -57,15 +57,24 @@ export interface OctanePluginOptions {
 	cssModuleConstants?: OctaneVitePluginOptions['cssModuleConstants'];
 	/**
 	 * The app's data worker module, which calls `serveDataOwner` from
-	 * `octane/data`. Client builds emit it at `/_octane/data-worker.js`, and the
-	 * dev server serves it there, so every deploy's tabs share one owner through
-	 * `sharedOwner`. Resolved from the Vite project root.
+	 * `octane/data`. Client builds emit it at `_octane/data-worker.js` under
+	 * `base`, and the dev server serves it there, so every deploy's tabs share
+	 * one owner through `sharedOwner`. Resolved from the Vite project root.
 	 */
 	dataWorker?: OctaneVitePluginOptions['dataWorker'];
 	/** The app's data client module; see `OctaneVitePluginOptions['dataClient']`. */
 	dataClient?: OctaneVitePluginOptions['dataClient'];
+	/** Where `module sharedWorker` blocks run; see `OctaneVitePluginOptions['sharedWorkerHost']`. */
+	sharedWorkerHost?: OctaneVitePluginOptions['sharedWorkerHost'];
 	/** The `octane/data` contract check and generated `octane/data/manifest`. */
 	data?: OctaneVitePluginOptions['data'];
+	/**
+	 * Serve the dev and preview servers' responses with the COOP and COEP headers
+	 * that make the page cross-origin isolated, so a `module worker` call's
+	 * `aborted` sees the page's abort at once. Production servers must send the
+	 * same headers, the `module worker` file's included.
+	 */
+	crossOriginIsolation?: OctaneVitePluginOptions['crossOriginIsolation'];
 }
 
 /** The Octane compiler plugin plus Vite app/metaframework integration. */

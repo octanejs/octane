@@ -202,6 +202,20 @@ describe('bridge', () => {
 				},
 				{ component: 'OctaneDevtoolsPanel' },
 			],
+			timings: () => [
+				{
+					kind: 'handler',
+					name: 'click',
+					component: 'App',
+					source: 'a.tsrx:3:2',
+					calls: 1,
+					totalTime: 60,
+					maxTime: 60,
+					slowCalls: 1,
+					longTasks: 1,
+				},
+				{ kind: 'render', name: 'ProfilerTab', component: 'ProfilerTab' },
+			],
 		};
 		const client = new OctaneDevtoolsEventClient();
 		const emit = vi.spyOn(client, 'emit');
@@ -216,6 +230,19 @@ describe('bridge', () => {
 				summaries: [expect.objectContaining({ component: 'App', totalSelfTime: 3 })],
 				recentEvents: [
 					expect.objectContaining({ component: 'App', phase: 'mount', causes: ['mount'] }),
+				],
+				timings: [
+					{
+						kind: 'handler',
+						name: 'click',
+						component: 'App',
+						source: 'a.tsrx:3:2',
+						calls: 1,
+						totalTime: 60,
+						maxTime: 60,
+						slowCalls: 1,
+						longTasks: 1,
+					},
 				],
 			}),
 		);

@@ -13,6 +13,7 @@ import type {
 	SuspenseRefEntry,
 	UncommittedRefAttaches,
 	ActivitySlot,
+	EffectSlot,
 } from './types.js';
 import {
 	REF_ATTACH_DRIVER,
@@ -43,13 +44,14 @@ import {
 	blockSubtreeDisposed,
 	refAttachWasDiscarded,
 	type ActivityRefState,
-	attachRef,
+	commitRef,
 	type FragmentRefValue,
 	type FragmentInstance,
 } from './refs.js';
 import {
 	runEffectCleanupCallback,
 	journalRootProperty,
+	journalUndo,
 	activeFragments,
 	MaximumUpdateDepthError,
 	scheduleRender,
@@ -127,6 +129,9 @@ export interface FragmentProps {
  */
 export const SUSPENSE_HIDDEN_MODE = 'octane-suspense-hidden';
 
+/** The host is disconnecting the settled child before publishing new props or context. */
+export const RETAINED_HIDDEN_MODE = 'octane-retained-hidden';
+
 /** Cold descriptor/dynamic-tag path; direct compiled Activities call activityBlock. */
 export function renderActivityDescriptor(props: any, scope: Scope): void {
 	const block = scope.block;
@@ -177,10 +182,22 @@ export function registerActivityRef(block: Block, target: Element | FragmentInst
 	if (owned) refs.set(target, { connected: null, hidden: false });
 }
 
-export function registerActivityInsertionEffect(block: Block): void {
+export function registerActivityInsertionEffect(block: Block, effect: EffectSlot): void {
+	let owners: ActivitySlot[] | null = null;
 	for (let current: Block | null = block; current !== null; current = current.parentBlock) {
 		const owner: ActivitySlot | undefined = current.rare?.activitySlot;
-		if (owner !== undefined && owner.block === current) owner.hasInsertionEffects = true;
+		if (owner !== undefined && owner.block === current) {
+			(owner.insertionEffects ??= new Set()).add(effect);
+			(owners ??= []).push(owner);
+		}
+	}
+	if (owners !== null) {
+		const retained = owners;
+		const remove = () => {
+			for (let i = 0; i < retained.length; i++) retained[i].insertionEffects!.delete(effect);
+		};
+		if (ROOT_RENDER_TRANSACTION !== null) journalUndo(remove);
+		(block.cleanups ??= []).push(remove);
 	}
 }
 
@@ -285,11 +302,12 @@ function hideActivityRange(state: ActivitySlot): void {
 	texts.clear();
 }
 
-export function rehideActivityAfterDescendantRender(state: ActivitySlot): void {
+export function rehideActivityAfterDescendantRender(state: ActivitySlot, immediate = false): void {
 	// The render's frontier inserts land at commit: hide the range after them.
-	const transaction = ROOT_RENDER_TRANSACTION;
-	if (transaction !== null) transaction.ops.push(rehideActivityRange, state);
-	else rehideActivityRange(state);
+	const transaction = immediate ? null : ROOT_RENDER_TRANSACTION;
+	if (transaction !== null) {
+		if (!transaction.aborted) (transaction.rehides ??= new Set()).add(state);
+	} else rehideActivityRange(state);
 }
 
 function rehideActivityRange(state: ActivitySlot): void {
@@ -430,7 +448,7 @@ function activityBlockImpl(
 		}
 	}
 	const keepPassive = mode === SUSPENSE_HIDDEN_MODE;
-	const wantHidden = keepPassive || mode === 'hidden';
+	const wantHidden = keepPassive || mode === 'hidden' || mode === RETAINED_HIDDEN_MODE;
 	if (wantHidden) ensureActivityVisibilityDriver();
 	const parentBlock = parentScope.block;
 	const hydration = hydrating ? CURSOR : null;
@@ -492,7 +510,7 @@ function activityBlockImpl(
 			pendingThenable: null,
 			suspend: null,
 			hasRefs: false,
-			hasInsertionEffects: false,
+			insertionEffects: null,
 			pendingInsertions: null,
 			hiddenDom: null,
 			portals: null,
@@ -575,7 +593,13 @@ function activityBlockImpl(
 			state.deactivationPending = true;
 			setActivitySuspenseHandler(state, true);
 			queueActivityDeactivation(state, b, commitVersion);
-			renderHiddenActivity(state);
+			if (
+				mode !== RETAINED_HIDDEN_MODE ||
+				state.pendingThenable !== null ||
+				state.pendingInsertions !== null
+			) {
+				renderHiddenActivity(state);
+			}
 		} else {
 			// hidden → hidden: prerender (no effects), then hide any new children.
 			// If a prior visible→hidden attempt has not committed yet, replace its
@@ -588,7 +612,13 @@ function activityBlockImpl(
 			if (state.deactivationPending) {
 				queueActivityDeactivation(state, b, commitVersion);
 			}
-			if (!renderHiddenActivity(state, false, b, true)) {
+			const opsBefore = transaction !== null ? transaction.ops.length : -1;
+			if (
+				!renderHiddenActivity(state, false, b, true) &&
+				(transaction === null ||
+					b.createdStamp === transaction.createdStamp ||
+					transaction.ops.length !== opsBefore)
+			) {
 				rehideActivityAfterDescendantRender(state);
 			}
 		}
@@ -732,7 +762,8 @@ export function detachRegisteredSubtreeRefs(
 						el = bag[rm[j + 2]];
 						if (el == null) continue;
 						const spread = bag[rm[j + 1]];
-						ref = (spread?.[SIGNAL_HOST_PROP_SOURCES] === true ? spread.resolved : spread)?.ref;
+						ref = (spread?.[SIGNAL_HOST_PROP_SOURCES] !== undefined ? spread.resolved : spread)
+							?.ref;
 					} else {
 						// 'f' — <Fragment ref>: detach the FragmentInstance's current ref;
 						// reveal re-attaches the same instance.
@@ -744,7 +775,7 @@ export function detachRegisteredSubtreeRefs(
 					if (ref == null) continue;
 					out.push({ ref, el, scope: current });
 					if (shouldDetach && !refAttachWasDiscarded(uncommitted, el, ref)) {
-						attachRef(ref, null, el);
+						commitRef(ref, null, el);
 					}
 				}
 			}
@@ -759,7 +790,7 @@ export function detachRegisteredSubtreeRefs(
 				if (ref != null) {
 					out.push({ ref, el: s.el, scope: current });
 					if (shouldDetach && !refAttachWasDiscarded(uncommitted, s.el, ref)) {
-						attachRef(ref, null, s.el);
+						commitRef(ref, null, s.el);
 					}
 				}
 			}
@@ -806,7 +837,7 @@ export function detachDeoptTreeRefs(
 				// Suspense-hide: detach NOW (the caller re-attaches on reveal).
 				out.push({ ref, el: node as Element, scope: ownerScope! });
 				if (shouldDetach && !refAttachWasDiscarded(uncommitted, node as Element, ref)) {
-					attachRef(ref, null, node as Element);
+					commitRef(ref, null, node as Element);
 				}
 			} else {
 				// Teardown: DEFER the detach to commit (drainRefDetaches), before the

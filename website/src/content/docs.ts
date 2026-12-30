@@ -13,6 +13,7 @@ import Data from './docs/data.mdx';
 import Styling from './docs/styling.mdx';
 import TsrxVsTsx from './docs/tsrx-vs-tsx.mdx';
 import StrongMode from './docs/strong-mode.mdx';
+import CompilerDiagnostics from './docs/compiler-diagnostics.mdx';
 import DifferencesFromReact from './docs/differences-from-react.mdx';
 import Lynx from './docs/lynx.mdx';
 import ReactCompat from './docs/react-compat.mdx';
@@ -28,7 +29,14 @@ export type { DocSection };
 
 export interface DocEntry extends DocMeta {
 	component: (props?: Record<string, unknown>) => unknown;
+	image: string;
 }
+
+const previews = import.meta.glob<string>('../../.doc-previews/*.png', {
+	eager: true,
+	import: 'default',
+	query: '?no-inline',
+});
 
 const components: Record<string, DocEntry['component']> = {
 	'quick-start': QuickStart,
@@ -41,6 +49,7 @@ const components: Record<string, DocEntry['component']> = {
 	styling: Styling,
 	'tsrx-vs-tsx': TsrxVsTsx,
 	'strong-mode': StrongMode,
+	'compiler-diagnostics': CompilerDiagnostics,
 	'best-practices': BestPractices,
 	'differences-from-react': DifferencesFromReact,
 	lynx: Lynx,
@@ -56,7 +65,7 @@ export const docs: DocEntry[] = docsMeta.map((meta) => {
 	const component = components[meta.slug];
 	if (!component)
 		throw new Error(`docs-meta.ts entry '${meta.slug}' has no document import in docs.ts`);
-	return { ...meta, component };
+	return { ...meta, component, image: previews[`../../.doc-previews/${meta.slug}.png`] };
 });
 
 export const docGroups = ['Start here', 'Learn Octane', 'Explore'].map((title) => ({

@@ -176,7 +176,7 @@ describe('.tsx string-literal expression children — client matches server/.tsr
 		expect(countAnchors(hostParagraphTemplate(client))).toBe(1);
 		expect(countAnchors(hostParagraphTemplate(tsrx))).toBe(1);
 		expect(server).toContain('Try the ');
-		expect(server).toContain('ssrComponent');
+		expect(server).toContain('ssrEnterComponent');
 		expect(server).not.toContain('ssrText');
 	});
 
@@ -204,6 +204,6 @@ describe('.tsx string-literal expression children — client matches server/.tsr
 		expect(countAnchors(hostParagraphTemplate(client))).toBe(2);
 		expect(hostParagraphTemplate(client)).toBe('<p>Try the<!><!> page');
 		expect(server).toContain('ssrText');
-		expect(server).toContain('ssrComponent');
+		expect(server).toContain('ssrEnterComponent');
 	});
 });

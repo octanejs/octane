@@ -49,6 +49,9 @@ function transform({
 	const cacheable: boolean[] = [];
 	const module = { buildInfo: {} as Record<string, unknown> };
 	let output: LoaderOutput | undefined;
+	// Rspack's page compiler is its own `root`.
+	const compiler: Record<string, unknown> = { watchMode: true, options: { watch: true } };
+	compiler.root = compiler;
 	octaneLoader.call(
 		{
 			rootContext: root,
@@ -56,7 +59,7 @@ function transform({
 			resourcePath,
 			target,
 			hot,
-			...(watch ? { _compiler: { watchMode: true, options: { watch: true } } } : null),
+			...(watch ? { _compiler: compiler } : null),
 			mode,
 			sourceMap: true,
 			_module: module,
@@ -202,6 +205,24 @@ describe('loader with the neutral compiler', () => {
 		expect(() => transform({ root, resourcePath, source, options: { strong: false } })).toThrow(
 			/OCTANE_STRONG_RENDER_STATE_UPDATE/,
 		);
+	});
+
+	it('checks imported render calls and watches the module they reach', () => {
+		const source =
+			"import { now } from './clock';\nexport function App() @{ <p>{String(now()) as string}</p> }\n";
+		const resourcePath = write(root, 'src/App.tsrx', source);
+		const clock = write(root, 'src/clock.ts', 'export const now = () => 1;\n');
+		const options = { strong: true, strongImports: true };
+		expect(transform({ root, resourcePath, source, options }).dependencies).toContain(
+			realpathSync(clock),
+		);
+		write(root, 'src/clock.ts', 'export const now = () => Date.now();\n');
+		expect(() => transform({ root, resourcePath, source, options })).toThrow(
+			/OCTANE_STRONG_RENDER_IMPURE_CALL/,
+		);
+		expect(() =>
+			transform({ root, resourcePath, source, options: { strong: true } }),
+		).not.toThrow();
 	});
 
 	it('enforces project Strong mode in plain custom-hook modules', () => {

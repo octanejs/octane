@@ -24,6 +24,7 @@ const REGISTRY_ENTRY_KEYS = new Set([
 	'target',
 	'text',
 	'threadFunctionsModule',
+	'signalsModule',
 	'validation',
 ]);
 const BOUNDARY_ENTRY_KEYS = new Set(['childRenderer', 'ownerRenderer', 'prop', 'server']);
@@ -31,6 +32,7 @@ const VALIDATION_KEYS = new Set([
 	'allowedTags',
 	'forbiddenGlobals',
 	'forbiddenImports',
+	'forbiddenModuleBlocks',
 	'forbiddenRuntimeImports',
 	'hostProps',
 	'textHosts',
@@ -112,6 +114,13 @@ function validateGlobalName(value, path) {
 	return value;
 }
 
+function validateModuleBlockKind(value, path) {
+	if (value !== 'server' && value !== 'worker' && value !== 'sharedWorker') {
+		throw configError(`${path} must be "server", "worker" or "sharedWorker".`);
+	}
+	return value;
+}
+
 function validateHostPropPattern(value, path) {
 	if (typeof value !== 'string' || !HOST_PROP_PATTERN.test(value)) {
 		throw configError(
@@ -186,6 +195,13 @@ function normalizeValidation(value, path) {
 			validateModuleId,
 		);
 	}
+	if (value.forbiddenModuleBlocks !== undefined) {
+		validation.forbiddenModuleBlocks = normalizeValidationList(
+			value.forbiddenModuleBlocks,
+			`${path}.forbiddenModuleBlocks`,
+			validateModuleBlockKind,
+		);
+	}
 	if (value.forbiddenRuntimeImports !== undefined) {
 		validation.forbiddenRuntimeImports = normalizeValidationList(
 			value.forbiddenRuntimeImports,
@@ -208,6 +224,7 @@ function normalizeRegistryEntry(id, value, path) {
 	let capabilities;
 	let firstScreenEvents;
 	let threadFunctionsModule;
+	let signalsModule;
 	let validation;
 	if (typeof value === 'string') {
 		moduleId = validateModuleId(value, path);
@@ -248,6 +265,10 @@ function normalizeRegistryEntry(id, value, path) {
 
 		if (value.intrinsics !== undefined) {
 			intrinsics = validateModuleId(value.intrinsics, `${path}.intrinsics`);
+		}
+		if (value.signalsModule !== undefined) {
+			signalsModule = validateModuleId(value.signalsModule, `${path}.signalsModule`);
+			if (target !== 'valdi') throw configError(`${path}.signalsModule is for the Valdi writer.`);
 		}
 		if (value.threadFunctionsModule !== undefined) {
 			threadFunctionsModule = validateModuleId(
@@ -303,6 +324,7 @@ function normalizeRegistryEntry(id, value, path) {
 		capabilities,
 		...(firstScreenEvents === undefined ? {} : { firstScreenEvents }),
 		...(threadFunctionsModule === undefined ? {} : { threadFunctionsModule }),
+		...(signalsModule === undefined ? {} : { signalsModule }),
 		...(validation === undefined ? {} : { validation }),
 	});
 }
@@ -679,6 +701,7 @@ export function normalizeRendererConfig(input = {}) {
 					capabilities,
 					firstScreenEvents,
 					threadFunctionsModule,
+					signalsModule,
 					validation,
 				},
 			]) => [
@@ -692,6 +715,7 @@ export function normalizeRendererConfig(input = {}) {
 				firstScreenEvents ?? null,
 				threadFunctionsModule ?? null,
 				validation ?? null,
+				...(signalsModule === undefined ? [] : [signalsModule]),
 			],
 		),
 		rules: rules.map(({ renderer, include, exclude }) => [renderer, include, exclude]),

@@ -13,6 +13,7 @@ import {
 	type Transport,
 } from '../src/data/index.js';
 import { createDataHandler } from '../src/data/server.js';
+import { schema } from './_data-todos.js';
 
 interface Note {
 	title: string;
@@ -315,6 +316,38 @@ describe('octane/data forms on the server', () => {
 });
 
 describe('octane/data forms in the store', () => {
+	it('keeps the first validation message for a field named constructor', async () => {
+		const addCar = write({
+			name: 'cars.add',
+			input: schema<{ constructor: number }>((car) => typeof car.constructor === 'number'),
+			form: { constructor: 'number' },
+		});
+		const handler = createDataHandler(
+			{ secret: 'a test secret of at least sixteen bytes' },
+			(handle) => [handle(addCar, () => {})],
+		);
+		const transport = handler.transport(page());
+		const session = await handler.forms(page());
+		const rendered = createDataStore({ transport, form: session.form }).form(addCar);
+		const fields = rendered.hidden() as Array<[string, string]>;
+		fields.push(['constructor', 'invalid']);
+		const refused = await handler.forms(post(fields));
+		const seed = createDataStore({ transport, form: refused.form }).dehydrate();
+		const form = createDataStore({ transport, seed }).form(addCar);
+		expect(form.getSnapshot().issues['constructor']).toBe('Expected a number');
+		expect(form.getSnapshot().values['constructor']).toBe('invalid');
+
+		const data = new FormData();
+		data.append('constructor', 'invalid');
+		data.append('constructor', '2');
+		await expect(form.submit(data)).rejects.toMatchObject({ code: 'invalid' });
+		expect(form.getSnapshot().issues['constructor']).toBe('Submitted more than once');
+
+		data.set('constructor', '2');
+		await form.submit(data);
+		expect(Object.hasOwn(form.getSnapshot().issues, 'constructor')).toBe(false);
+	});
+
 	it('carries a refused submission into the page and its hydration, once', async () => {
 		const server = createServer();
 		const session = await server.handler.forms(
@@ -432,6 +465,46 @@ describe('octane/data forms in the store', () => {
 		await saving;
 		expect(server.log).toEqual(['add Tides', 'add Kelp']);
 		// The reply must not erase what the user typed after submitting.
+		expect(title.value).toBe('Kelp forest');
+		element.remove();
+	});
+
+	it.each([
+		['removed', (button: HTMLButtonElement) => button.remove()],
+		['renamed', (button: HTMLButtonElement) => (button.name = 'saving')],
+		['turned into a plain button', (button: HTMLButtonElement) => (button.type = 'button')],
+		['kept', () => {}],
+	])('resets a saved form whose submit button is %s while it saves', async (_, change) => {
+		const server = createServer();
+		const store = createDataStore({ transport: server.transport });
+		const form = store.form(addNote);
+		const element = document.createElement('form');
+		element.innerHTML =
+			'<input name="title"><input name="priority" value="1"><input name="password"><button name="pinned">Pin</button>';
+		document.body.append(element);
+		const title = element.elements.namedItem('title') as HTMLInputElement;
+		const button = element.querySelector('button')!;
+		let saving!: Promise<unknown>;
+		element.addEventListener('submit', (event) => (saving = form.submit(event)));
+
+		title.value = 'Tides';
+		element.requestSubmit(button);
+		change(button);
+		// A caller told of a failure would send the note again.
+		await saving;
+		expect(server.notes).toMatchObject([{ title: 'Tides', pinned: true }]);
+		expect(title.value).toBe('');
+
+		// What the user typed after submitting still stays.
+		button.name = 'pinned';
+		button.type = 'submit';
+		element.append(button);
+		title.value = 'Kelp';
+		element.requestSubmit(button);
+		change(button);
+		title.value = 'Kelp forest';
+		await saving;
+		expect(server.notes).toHaveLength(2);
 		expect(title.value).toBe('Kelp forest');
 		element.remove();
 	});

@@ -262,6 +262,36 @@ describe('octane/router features', () => {
 		expect($('.route-catch')?.textContent).toBe('item failed');
 	});
 
+	it('keeps the query when navigating to a fragment on the current page', async () => {
+		const { router, history, a } = await mount('/list?page=2');
+		await act(() => router.navigate('#details'));
+		await settle();
+		expect(history.current().href).toBe('/list?page=2#details');
+		expect(a.log).toEqual(['list:2']);
+	});
+
+	it('preloads a relative link against the same directory as navigation', async () => {
+		const { a, router } = await mount('/items/1');
+		await act(() => router.preloadRoute('./2'));
+		expect(a.log).toEqual(['item:1', 'item:2']);
+		await act(() => router.navigate('./2'));
+		await settle();
+		expect($('.item h1')?.textContent).toBe('Item 2');
+		expect(a.log).toEqual(['item:1', 'item:2']);
+	});
+
+	it('submits a relative action to a sibling route', async () => {
+		const { a, router } = await mount('/items/1');
+		a.titles.set('1', 'The summit');
+		const data = new FormData();
+		data.set('title', 'The actual summit');
+		await act(async () => {
+			await router.submit(data, { to: './2', revalidate: false });
+		});
+		expect(a.titles.get('1')).toBe('The summit');
+		expect(a.titles.get('2')).toBe('The actual summit');
+	});
+
 	it('preloads a route so the navigation adopts its loads', async () => {
 		const { a } = await mount('/');
 		await act(() => router!.preloadRoute('/items/1'));
@@ -455,6 +485,28 @@ describe('octane/router features', () => {
 		await settle();
 		expect(window.location.pathname).toBe('/list');
 		expect($('.list')).not.toBeNull();
+	});
+
+	it('undoes a blocked browser Back after a push the browser refused', async () => {
+		window.history.replaceState(null, '', '/');
+		await mount('/', { history: createBrowserHistory() });
+		// This path resolves to `//double`, which pushState reads as a URL on another host.
+		await expect(router!.navigate('/.//double')).rejects.toThrow();
+		expect(window.location.pathname).toBe('/');
+		await act(() => router!.navigate('/list'));
+		await settle();
+
+		const unblock = router!.block(() => true);
+		window.history.back();
+		await settle();
+		expect(window.location.pathname).toBe('/list');
+		expect($('.list')).not.toBeNull();
+
+		unblock();
+		window.history.back();
+		await settle();
+		expect(window.location.pathname).toBe('/');
+		expect($('.home')).not.toBeNull();
 	});
 
 	it('creates a browser history on a page whose path starts with //', () => {

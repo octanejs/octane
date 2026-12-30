@@ -133,7 +133,7 @@ export function collectProvenContextBindings(ast) {
 	return contexts;
 }
 
-export function isProvenContextUse(argument, contexts) {
+export function provenContextBindingName(argument, contexts) {
 	let value = argument;
 	while (
 		value?.type === 'TSAsExpression' ||
@@ -144,7 +144,31 @@ export function isProvenContextUse(argument, contexts) {
 		value?.type === 'ParenthesizedExpression'
 	)
 		value = value.expression;
-	return value?.type === 'Identifier' && contexts.has(value.name);
+	return value?.type === 'Identifier' && contexts.has(value.name) ? value.name : null;
+}
+
+export function provenProviderContextName(tagId, contexts) {
+	if (!tagId || !contexts || contexts.size === 0) return null;
+	if (tagId.type === 'Identifier' || tagId.type === 'JSXIdentifier') {
+		return contexts.has(tagId.name) ? tagId.name : null;
+	}
+	if (
+		(tagId.type === 'MemberExpression' || tagId.type === 'JSXMemberExpression') &&
+		!tagId.computed &&
+		tagId.object &&
+		(tagId.object.type === 'Identifier' || tagId.object.type === 'JSXIdentifier') &&
+		tagId.property &&
+		(tagId.property.type === 'Identifier' || tagId.property.type === 'JSXIdentifier') &&
+		tagId.property.name === 'Provider' &&
+		contexts.has(tagId.object.name)
+	) {
+		return tagId.object.name;
+	}
+	return null;
+}
+
+export function isProvenContextUse(argument, contexts) {
+	return provenContextBindingName(argument, contexts) !== null;
 }
 
 function unwrapExport(node) {

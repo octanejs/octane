@@ -35,6 +35,9 @@ its own runtime import from `octane/signals`, `octane/signals/client`, or
 `octane/signals/server`. No extra compiler option is needed. React components
 read the same handles through `octane/signals/react`.
 
+For per-key reads and a synchronous snapshot of only the defined entries,
+use [`createSignalMap`](../../docs/signals.md#sparse-signal-maps).
+
 [`octane/data`](https://octanejs.dev/docs/data) is the data layer for
 server-owned data. Declare reads, writes, views and feeds as contracts, serve
 them with `createDataHandler` from `octane/data/server`, and read them through
@@ -42,6 +45,120 @@ one store from Octane (`octane/data/octane`) or React (`octane/data/react`)
 components. The store shows optimistic edits and rolls them back, seeds
 hydration from a server render, applies realtime feeds, persists encrypted
 values for offline use, and can share one owner across tabs.
+
+## Experimental shared stores
+
+Import `createStore` from `octane/signals/client` and read it with `use` from
+`octane`. The server compiler redirects the factory to `octane/signals/server`.
+Use that entry directly in uncompiled server code.
+For Universal renderers with `signal-bindings`, the compiler redirects the same
+import to `octane/signals/universal`. DOM and Universal components can read the
+same store instance with `use(store)`.
+Each component subscribes to the stores it reads, including in a condition or loop.
+
+```tsx
+import { use } from 'octane';
+import { createStore } from 'octane/signals/client';
+
+const destination = createStore('London');
+
+export function Destination() {
+	const city = use(destination);
+	return <button onClick={() => destination.set('Kyoto')}>{city}</button>;
+}
+```
+
+`store.set(value)` replaces the value for all readers, including readers in
+other roots. It stores a function as a value rather than calling it as an
+updater. A consumer that only reads a store can accept `Store<T, never>`.
+
+Call `store.set` from an event or effect. Writing during client or server
+rendering throws `SignalWriteError`. Writes run in transitions by default.
+Wrap a write in `flushSync` when the DOM needs to reflect it immediately.
+For a controlled input, keep the text in local state or update it synchronously.
+Otherwise the input can revert to its previous value until the transition commits.
+
+A host that renders outside Octane, such as a React tree, reads a store through
+`storeBinding(store)` from `octane/signals/renderer`. Its `getSnapshot` returns
+the committed value, so a pending update shows only once its transition
+commits. Its `subscribe` notifies then and returns a cleanup function. Each call
+for the same store returns the same binding. The host supplies its own server
+snapshot.
+
+```tsx
+import { useSyncExternalStore } from 'react';
+import { storeBinding } from 'octane/signals/renderer';
+import { useSignalSubscription } from 'octane/signals/react';
+
+const binding = storeBinding(city);
+
+function Destination({ serverCity }: { serverCity: string }) {
+	const subscribe = useSignalSubscription(binding.subscribe);
+	const name = useSyncExternalStore(subscribe, binding.getSnapshot, () => serverCity);
+	return <span>{name}</span>;
+}
+```
+
+A store uses a private signal. It can have readers in multiple roots. The server
+and initial hydration render the value passed to `createStore`. If a visible
+Suspense boundary still shows that server snapshot, other readers of the same
+store in that root wait for the boundary to hydrate or unmount. Other roots
+and identified stores update independently.
+
+Hydration matches stores by request-local numbers. A boundary can suspend
+before a store has any live readers. Until the client identifies that store,
+a newly mounted reader of another unidentified store in that root can wait
+too. Create request-specific stores per request and supply the same initial
+value on the client.
+
+## Sharing a request across client components
+
+Use `cache(fn)` when independent components need the same result. For example,
+a product page can start loading a product in a transition. Its title and price
+can then read the same promise, including when Suspense retries the render.
+
+```tsx
+import { cache, startTransition, use } from 'octane';
+
+const getProduct = cache(async (id: string) => {
+	const response = await fetch('/products/' + encodeURIComponent(id));
+	if (!response.ok) throw new Error('Product unavailable');
+	return response.json() as Promise<{ title: string; price: string }>;
+});
+
+function select(id: string, show: (id: string) => void) {
+	startTransition(() => {
+		void getProduct(id);
+		show(id);
+	});
+}
+
+function Title({ id }: { id: string }) @{
+	const product = use(getProduct(id));
+	<h1>{product.title}</h1>
+}
+```
+
+Octane keys a call by the original function and its arguments. Objects and
+functions match by identity. A returned promise, a value or a thrown error
+can be reused while work is pending. A thrown promise allows another attempt
+once it settles. Keep hooks and `use()` in the component since a cache hit
+skips the function body.
+
+A fallback or hidden Activity can keep results for its own retries. A later
+independent update can fetch fresh data after the work commits. Ordinary
+promise reads still use Octane's existing compiler optimizations.
+
+Universal renderers support the same `cache` and `cacheSignal` imports. Siblings
+and Suspense retries can reuse results even without a DOM. To preload a result
+for multiple roots, call the cached function in the transition that updates
+them. In Node, calling it outside a render or a Universal transition runs the
+function each time.
+
+On the server, each render gets its own cache. Siblings and Suspense retries
+can share the same promise without sharing it with another request or sending
+it to the client. Calls after an `await` require async context support to reuse
+the result. `cacheSignal()` returns `null`.
 
 ## Dynamically selected compiled views
 
@@ -148,6 +265,22 @@ Octane transitions and `flushSync()` do not synchronously commit a
 React root. The [React interoperability guide](https://octanejs.dev/docs/react-compat)
 and [full ReactCompat reference](https://github.com/octanejs/octane/blob/main/docs/react-compat.md)
 cover setup, pending updates, SSR buffering, hydration, and nesting limits.
+
+## Builds without function-valued form actions
+
+A spread on a form, button or input can supply a function even when the
+template never mentions `action` or `formAction`. If your app and its
+dependencies only use native actions or `onSubmit`, your bundler can omit
+submit interception. With Vite, set the following build option.
+
+```js
+define: { __OCTANE_FUNCTION_FORM_ACTIONS__: false }
+```
+
+Passing a function as a form or submitter action then raises a client error.
+URL actions, `onSubmit`, and explicit transition APIs keep working. Leave the
+option unset for full form action support. The transition scheduler can drop
+out of a bundle only when nothing else uses it.
 
 ## Browser compatibility
 

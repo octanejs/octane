@@ -38,6 +38,8 @@ export interface ValdiWriter<Prototype = unknown, Constructor = unknown, Key = u
 	appendText?(value: unknown): void;
 	/** ABI 3: required for host-text-site. Values may include arrays; validate at runtime. */
 	renderText?(prototype: Prototype, value: unknown, key: Key | undefined): void;
+	/** ABI 6: the only direct child site of an intrinsic. Values may still include arrays. */
+	renderOnlyText?(prototype: Prototype, value: unknown): void;
 }
 
 /**
@@ -57,7 +59,7 @@ export interface ValdiAdapter<Prototype = unknown, Constructor = unknown, Key = 
 	readonly jsx: ValdiWriter<Prototype, Constructor, Key>;
 	defineValdiComponent<F extends (...args: any[]) => void>(
 		render: F,
-		options: { hasHooks: boolean },
+		options: { name?: string; hasHooks: boolean },
 	): F;
 	getValdiComponentConstructor(component: (...args: any[]) => void): Constructor;
 	/** Preserve part order, type, and boundaries; prototypes remain opaque. */
@@ -154,9 +156,11 @@ export interface ValdiComponentRuntimeAdapter<
 	ValdiAdapter<Prototype, Constructor, Key>,
 	'defineValdiComponent' | 'getValdiComponentConstructor'
 > {
+	/** ABI 7: callable templates passed through a child value. */
+	markValdiTemplate?<F extends () => ValdiChild<Element>>(template: F): F;
 	defineValdiComponent<Props>(
 		render: (props: Props) => void,
-		options: { hasHooks: boolean },
+		options: { name?: string; hasHooks: boolean },
 	): ValdiComponent<Props, Element>;
 	getValdiComponentConstructor(component: ValdiComponent<any, Element>): Constructor;
 	memo?<C extends ValdiComponent<any, Element>>(
@@ -185,6 +189,18 @@ export interface ValdiComponentRuntimeAdapter<
 		slot?: ValdiHookSlot,
 	): void;
 	useEffectEvent<F extends (...args: any[]) => any>(callback: F, slot?: ValdiHookSlot): F;
+	useReducer?<S, A, I = S>(
+		reducer: (state: S, action: A) => S,
+		initialArg: I,
+		initOrSlot?: ((arg: I) => S) | ValdiHookSlot,
+		slot?: ValdiHookSlot,
+	): [S, import('../reducer-dispatch.js').ReducerDispatch<A>];
+	__useReducerWithGetter?<S, A, I = S>(
+		reducer: (state: S, action: A) => S,
+		initialArg: I,
+		initOrSlot?: ((arg: I) => S) | ValdiHookSlot,
+		slot?: ValdiHookSlot,
+	): [S, import('../reducer-dispatch.js').ReducerDispatch<A>, () => S];
 	useLinkedState<Source, Value extends Previous, Previous = Value>(
 		source: Source,
 		reconcile: (
@@ -247,4 +263,35 @@ export interface ValdiComponentRuntimeAdapter<
 			ValdiComponent<Props, Element> | { default: ValdiComponent<Props, Element> }
 		>,
 	): ValdiComponent<Props, Element>;
+}
+
+/** ABI 5. Modules that bind signals require this extension of the component runtime. */
+export interface ValdiSignalRuntimeAdapter<
+	Prototype = unknown,
+	Constructor = unknown,
+	Key = unknown,
+	Element = object,
+> extends ValdiComponentRuntimeAdapter<Prototype, Constructor, Key, Element> {
+	readonly signalJsx: ValdiWriter<Prototype, Constructor, Key>;
+	enableValdiSignals(): void;
+	defineValdiComponent<Props>(
+		render: (props: Props) => void,
+		options: { name?: string; hasHooks: boolean; readsSignals?: boolean },
+	): ValdiComponent<Props, Element>;
+	setValdiSignalAttributes(props: object): void;
+	createValdiSignalChildren(render: () => void): Element;
+	signalHookSite(slot: ValdiHookSlot, site: string): ValdiHookSlot;
+	renderValdiSignalRegion(prototype: Prototype, key: Key | undefined, render: () => void): void;
+	renderValdiContextSignalRegion(
+		prototype: Prototype,
+		key: Key | undefined,
+		render: () => void,
+	): void;
+	renderValdiSignalBoundary(
+		prototype: Prototype,
+		key: Key | undefined,
+		render: () => void,
+		pending: (() => void) | undefined,
+		failure: ((error: unknown, reset: () => void) => void) | undefined,
+	): void;
 }

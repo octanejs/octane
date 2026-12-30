@@ -1,3 +1,4 @@
+import { NodeMap } from '#octane/signals/node-storage';
 import type { NativeReadSubscription } from './read-protocol.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
@@ -57,7 +58,7 @@ function step<T>(update: T | ((previous: T) => T), previous: T): T {
 		: update;
 }
 
-const managers = new WeakMap<ScopedNode, OptimisticManager<unknown>>();
+const managers = /* @__PURE__ */ new NodeMap<ScopedNode, OptimisticManager<unknown>>();
 
 class OptimisticManager<T> {
 	compareAuthority: OptimisticOptions<T>['compareAuthority'];

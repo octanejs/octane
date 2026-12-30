@@ -177,3 +177,42 @@ export let CONTEXT_USED = false;
 export function markContextUsed(): void {
 	CONTEXT_USED = true;
 }
+
+export let STRUCTURAL_SIGNAL_INSTANCE_KEY_USED = false;
+export function markStructuralSignalInstanceKeyUsed(): void {
+	STRUCTURAL_SIGNAL_INSTANCE_KEY_USED = true;
+}
+
+export let CHILDREN_SIGNAL_OWNERS_USED = false;
+export function markChildrenSignalOwnersUsed(): void {
+	CHILDREN_SIGNAL_OWNERS_USED = true;
+}
+
+export let HOST_CONTEXT_REQUEST_USED = false;
+export function markHostContextRequestUsed(): void {
+	HOST_CONTEXT_REQUEST_USED = true;
+}
+
+export let SCOPE_CTX_VALUES_USED = false;
+export function markScopeCtxValuesUsed(): void {
+	SCOPE_CTX_VALUES_USED = true;
+}
+
+// Optional visibility overlays must not add a WeakMap lookup to ordinary text
+// or style updates. Keeping their live writers here lets oxc fold them to null
+// directly in bundles that never hide DOM nodes, with zero extra flag check.
+export let hiddenTextWriter: ((node: Text, value: string) => boolean) | null = null;
+export function setHiddenTextWriter(writer: ((node: Text, value: string) => boolean) | null): void {
+	hiddenTextWriter = writer;
+}
+
+export let hiddenStyleWriter:
+	((el: HTMLElement | SVGElement, value: any, previous: any, property?: string) => boolean) | null =
+	null;
+export function setHiddenStyleWriter(
+	writer:
+		| ((el: HTMLElement | SVGElement, value: any, previous: any, property?: string) => boolean)
+		| null,
+): void {
+	hiddenStyleWriter = writer;
+}

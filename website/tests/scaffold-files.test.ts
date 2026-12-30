@@ -3,12 +3,18 @@
 // notes bolted onto it, which is the one part a generator cannot check.
 import { describe, it, expect } from 'vitest';
 import manifest from '../../packages/cli/data/scaffold-manifest.json';
-import { scaffoldTemplate, spaFiles, fullstackFiles } from '../src/content/scaffold-files.ts';
+import {
+	scaffoldTemplate,
+	spaFiles,
+	fullstackFiles,
+	dataFiles,
+} from '../src/content/scaffold-files.ts';
 
 describe('scaffoldTemplate', () => {
 	it('returns the generated paths, in the manifest’s order', () => {
 		expect(spaFiles.map((entry) => entry.path)).toEqual(manifest.templates.spa);
 		expect(fullstackFiles.map((entry) => entry.path)).toEqual(manifest.templates.fullstack);
+		expect(dataFiles.map((entry) => entry.path)).toEqual(manifest.templates.data);
 	});
 
 	it('attaches a note to the path it describes and leaves the rest bare', () => {

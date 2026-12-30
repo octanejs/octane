@@ -55,6 +55,15 @@ export interface OctaneCompilerOptions extends Pick<
 	 * @default false
 	 */
 	strong?: boolean;
+	/**
+	 * Check imported functions that Strong modules call or pass as callbacks during
+	 * render, reporting the clocks, randomness, and browser globals they reach, and
+	 * check what imported custom hooks return, the functions, state, and props passed
+	 * to imports, and the resources effects acquire through them. Follows application
+	 * source; packages stay trusted.
+	 * @default false
+	 */
+	strongImports?: boolean;
 	/** What Strong application modules may import from other packages. */
 	strongDependencies?: OctaneStrongDependenciesOptions;
 	/** Path fragments excluded from Octane's plain `.ts`/`.js` hook-slot pass. */
@@ -97,16 +106,23 @@ export interface OctaneTransformOptions
 			| 'preserveCssModuleReferences'
 			| 'isVoidComponentImport'
 			| 'isCompilerMemoImport'
+			| 'compilerMemoImportRenderedProps'
 			| 'isLiteComponentImport'
 			| 'isStrongLiteComponentImport'
 			| 'isAnchorlessComponentImport'
 			| 'isDescriptorChildrenImport'
+			| 'propSlotsForImport'
 		> {
 	/** Rewrite server runtime requests (`octane` to `octane/server`) in the output. */
 	explicitRuntimeRequests?: boolean;
 	/** Report `voidComponentExports` for a compiled client module. */
 	collectVoidComponentExports?: boolean;
+	/** Resolves the imports `strongImports` follows as the bundler does. See `resolvingImports`. */
+	resolveImport?: OctaneResolveImport | undefined;
 }
+
+/** The module a bundler loads for `request` from `importer`, or `null`. */
+export type OctaneResolveImport = (request: string, importer: string) => string | null;
 
 /** Manifests that decided a result; a host registers them as watch dependencies. */
 export interface OctaneWatchDependencies {
@@ -126,7 +142,12 @@ export interface OctaneTransformResult
 		OctaneWatchDependencies,
 		Pick<
 			CompileResult,
-			'lang' | 'streamedSignals' | 'universalRuntime' | 'compilerMemoExports' | 'bindingConstants'
+			| 'lang'
+			| 'streamedSignals'
+			| 'universalRuntime'
+			| 'compilerMemoExports'
+			| 'compilerMemoRenderedProps'
+			| 'bindingConstants'
 		> {
 	code: string;
 	map: CompileSourceMap | null;
@@ -135,9 +156,13 @@ export interface OctaneTransformResult
 	 * module. `client-only-stub`: an export-preserving server stub.
 	 * `runtime-requests`: only runtime requests were rewritten. `data-client`:
 	 * a `*.data.ts` module without the functions serving its contracts.
-	 * `server-stubs`: an `x.tsrx?server` module holding only the exports of the
-	 * file's `module server` block. `none`: the source is unchanged and returned
-	 * only to report watch dependencies.
+	 * `server-stubs` and `worker-stubs`: an `x.tsrx?server`,
+	 * `x.tsrx?octane-worker` or `x.tsrx?octane-shared-worker` module holding
+	 * only the exports of the file's `module server`, `module worker` or
+	 * `module sharedWorker` block. `worker-chunk`: an
+	 * `x.tsrx?octane-worker-chunk` or `x.tsrx?octane-shared-worker-chunk`
+	 * module, the worker block's own code. `none`:
+	 * the source is unchanged and returned only to report watch dependencies.
 	 */
 	kind:
 		| 'compile'
@@ -146,6 +171,8 @@ export interface OctaneTransformResult
 		| 'runtime-requests'
 		| 'data-client'
 		| 'server-stubs'
+		| 'worker-stubs'
+		| 'worker-chunk'
 		| 'none';
 	diagnostics?: readonly CompileDiagnostic[];
 	renderer?: OctaneResolvedRenderer;
@@ -230,8 +257,32 @@ export interface OctaneCompiler {
 	builtinHookImports(
 		code: string,
 		id: string,
-		files?: Set<string>,
+		files?: { add(absolute: string): void },
+		resolveImport?: OctaneResolveImport | undefined,
 	): import('./index.js').BuiltinHookImport[];
+	/**
+	 * What the module's calls reach in the modules it imports from, for the
+	 * `importedCall` compile option, or `null` without `strongImports` or
+	 * outside application source.
+	 */
+	importedCallCheck(
+		id: string,
+		files?: { add(absolute: string): void },
+		resolveImport?: OctaneResolveImport | undefined,
+	): import('./index.js').ImportedCallCheck | null;
+	/**
+	 * Runs `compile`, which passes `resolveImport` on to `transform`, resolving
+	 * with the bundler's asynchronous `resolve` every import that `strongImports`
+	 * reaches. `answers` may be shared between modules until a file changes.
+	 * Without import checks to make, it returns `compile()` as it is.
+	 */
+	resolvingImports<T>(
+		code: string,
+		id: string,
+		resolve: (request: string, importer: string) => Promise<string | null | undefined>,
+		compile: (resolveImport?: OctaneResolveImport) => T,
+		answers?: Map<string, string | null>,
+	): T | Promise<T>;
 	/**
 	 * What `strongDependencies.require` rejects in one application module, each
 	 * located at the module's own import that leads there.
@@ -294,6 +345,27 @@ export function cleanModuleId(id: string): string;
 /** Does `id` request only the `module server` exports of a `.tsrx`/`.tsx` file (`x.tsrx?server`)? */
 export function isServerExportsRequest(id: string): boolean;
 
+/**
+ * Which part of a `.tsrx`/`.tsx` file `id` requests: the exports of its
+ * `module server` or `module worker` block (`x.tsrx?server`,
+ * `x.tsrx?octane-worker`), the worker block's own code
+ * (`x.tsrx?octane-worker-chunk`), or that code's URL
+ * (`x.tsrx?octane-worker-url`, which the bundler plugin answers), and the
+ * same for its `module sharedWorker` block under `?octane-shared-worker`.
+ * `null` for the file itself.
+ */
+export function moduleBlockRequest(
+	id: string,
+):
+	| 'server'
+	| 'worker'
+	| 'worker-chunk'
+	| 'worker-url'
+	| 'sharedWorker'
+	| 'shared-worker-chunk'
+	| 'shared-worker-url'
+	| null;
+
 /** The stable module ID embedded in compiler output: root-relative POSIX inside the root. */
 export function canonicalModuleId(id: string, projectRoot?: string): string;
 
@@ -305,8 +377,19 @@ export function findLeadingJsxImportSourcePragma(code: string): string | null;
 
 export const HYDRATE_QUERY_PARAM: 'octane-hydrate';
 export const INDEPENDENT_HYDRATION_MANIFEST_FILENAME: 'octane-independent-hydration.json';
-/** Where the build plugins emit an app's data worker; see `sharedOwner` in `octane/data`. */
+/**
+ * Where the build plugins emit an app's data worker, under the app's base
+ * path. Off the site root, the generated `octane/data/manifest` passes the URL
+ * it is served from to `__setDataWorker` from `octane/internal/data-client`,
+ * for `sharedOwner` in `octane/data`.
+ */
 export { DATA_WORKER_PATH } from '../data/worker-path.js';
+/**
+ * Where the build plugins emit the worker that runs `module worker` blocks,
+ * under the app's base path. A `?octane-worker-url` module passes the URL it
+ * is served from to `__setWorkerHost` from `octane/internal/worker-rpc`.
+ */
+export { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../worker-path.js';
 
 /** A diagnostic from the octane/data contract check. */
 export interface DataContractDiagnostic {
@@ -380,17 +463,18 @@ export function createDataProgram(
 };
 
 /**
- * Types the `x.tsrx?server` imports under `<root>/src` through a generated
- * declaration, `src/serverImports.gen.d.ts`, since TypeScript cannot resolve a
- * query. The build plugins keep it current.
+ * Types the `x.tsrx?server` and `x.tsrx?octane-worker` imports under
+ * `<root>/src` through generated declarations, `src/serverImports.gen.d.ts`
+ * and `src/workerImports.gen.d.ts`, since TypeScript cannot resolve a query.
+ * The build plugins keep them current.
  */
 export function createServerImportTypes(root: string): {
 	/** Note a changed, added, or deleted file. Returns whether `write()` has work to do. */
 	invalidate(file: string): boolean;
 	/**
-	 * Bring the declaration up to date, writing it only when its text changed.
-	 * Returns a message for each file name two `?server` imports share, which
-	 * leaves both untyped.
+	 * Bring the declarations up to date, writing each only when its text
+	 * changed. Returns a message for each file name two imports with one query
+	 * share, which leaves both untyped.
 	 */
 	write(): string[];
 };
@@ -426,6 +510,35 @@ export function findDescriptorChildrenImports(
 	source: string | CompilerProgram,
 	id: string,
 ): { request: string; imported: string; local?: string; exported?: string }[];
+
+/** How a component asks importers to compile the JSX inside it. */
+export interface OctaneComponentContract {
+	/** Its children stay element descriptors (`descriptorChildren`). */
+	descriptorChildren: boolean;
+	/** The prop each member supplies (`propSlot`), by member name. */
+	propSlots?: ReadonlyMap<string, string>;
+}
+
+/** The contracts of the components a module declares, by export name, and its re-exports. */
+export function findComponentContracts(
+	source: string,
+	id: string,
+): {
+	contracts: Map<string, OctaneComponentContract>;
+	reexports: {
+		request: string;
+		imported: string;
+		exported?: string;
+		/** Members the module adds to the import; null replaces a slot with an ordinary one. */
+		propSlots?: ReadonlyMap<string, string | null>;
+	}[];
+};
+
+/** The contract of a re-export from its target's, which is null when it has none. */
+export function reexportedContract(
+	target: OctaneComponentContract | null,
+	reexport: { propSlots?: ReadonlyMap<string, string | null> },
+): OctaneComponentContract | null;
 
 export function isPlainCssModuleId(id: string): boolean;
 

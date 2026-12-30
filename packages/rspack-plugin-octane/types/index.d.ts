@@ -145,6 +145,14 @@ export interface OctaneRspackLoaderOptions {
 	 * @default false
 	 */
 	strong?: boolean;
+	/**
+	 * Check imported functions that Strong modules call or pass as callbacks during
+	 * render, reporting the clocks, randomness, and browser globals they reach, and
+	 * check what imported custom hooks return, the functions, state, and props passed
+	 * to imports, and the resources effects acquire through them.
+	 * @default false
+	 */
+	strongImports?: boolean;
 	/** Fixed native-attribute shapes for trusted imported spread helpers. */
 	knownAttributeSpreads?: readonly KnownAttributeSpread[];
 	/**
@@ -181,9 +189,9 @@ export interface OctaneRspackPluginOptions extends OctaneRspackLoaderOptions {
 	/**
 	 * The app's data worker module, which calls `serveDataOwner` from
 	 * `octane/data`. Client builds emit it as the `octane-data-worker` entry at
-	 * `/_octane/data-worker.js`, so every deploy's tabs share one owner through
-	 * `sharedOwner`. Leave that entry out of the pages' HTML. A request resolved
-	 * from the compiler's context.
+	 * `_octane/data-worker.js` under `output.publicPath`, so every deploy's tabs
+	 * share one owner through `sharedOwner`. Leave that entry out of the pages'
+	 * HTML. A request resolved from the compiler's context.
 	 */
 	dataWorker?: string;
 	/**
@@ -195,6 +203,16 @@ export interface OctaneRspackPluginOptions extends OctaneRspackLoaderOptions {
 	 * `data: false`. A path resolved from the compiler's context.
 	 */
 	dataClient?: string;
+	/**
+	 * Where the app's `module sharedWorker` blocks run. By default, in a worker
+	 * of their own, `_octane/shared-worker-<hash>.js`. `'dataWorker'` also
+	 * builds them into the data worker, which then serves a tab's calls and its
+	 * data store on separate ports of one worker per `sharedWorkerScope`: pass
+	 * the scope the same name the tab opens its store with. A tab whose build's
+	 * blocks the data worker doesn't run, such as one of a newer deploy, still
+	 * runs them in their own worker. Needs `dataWorker` or `dataClient`.
+	 */
+	sharedWorkerHost?: 'dataWorker';
 	/**
 	 * The `octane/data` contract check and the generated `octane/data/manifest`.
 	 * On once the app imports `octane/data/manifest`; `true` turns the check on

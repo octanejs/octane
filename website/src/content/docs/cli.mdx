@@ -26,12 +26,12 @@ pnpm dlx @octanejs/cli doctor
 ```
 
 Every command takes the same global options: `--json`, `--cwd <dir>`, `--yes`,
-`--dry-run`, `--no-color`, `--verbose`, and `--help`.
+`--dry-run`, `--no-color`, `--verbose`, `--version` (`-v`), and `--help`.
 
 <h2 id="doctor">octane doctor</h2>
 
 Octane compiles ahead of time, so a misconfiguration usually degrades instead of
-erroring. `doctor` runs 20 checks over exactly the cases where that happens:
+erroring. `doctor` runs 21 checks over exactly the cases where that happens:
 
 ```bash
 octane doctor
@@ -53,17 +53,20 @@ typescript
 
 What it looks for, in the order it reports:
 
-- **environment** — Node 22.22.2 or newer, and a package manager it can read.
+- **environment** — Node 22 or newer (published packages require 22.22.2+), and a
+  package manager it can read.
 - **dependencies** — that `octane` resolves, that there is only **one** copy of
   it, that your Vite satisfies Octane's peer range, that every installed
   `@octanejs/*` binding agrees with your runtime version, and that
   `@tsrx/typescript-plugin` is present once you have `.tsrx` files.
-- **bundler** — that exactly one Octane plugin is registered, distinguishing the
+- **bundler** — that exactly one Octane plugin is registered (distinguishing the
   client-only `octane/compiler/vite` from the full `@octanejs/vite-plugin`, and
-  reporting both being wired at once.
+  reporting both being wired at once), and that your configured browser build
+  target does not fall below Octane's required API baseline.
 - **typescript** — `jsxImportSource: "octane"`, the TSRX language-service
-  plugin, a sane `moduleResolution`, a typecheck script that runs `tsrx-tsc`
-  rather than plain `tsc`, and no wildcard `.tsrx` module declaration.
+  plugin (and `@tsrx/content-mapper` when running TypeScript 7.1 native), a sane
+  `moduleResolution`, a typecheck script that runs `tsrx-tsc` rather than plain
+  `tsc`, and no wildcard `.tsrx` module declaration.
 - **config** — that `octane.config.ts` loads, that every route entry resolves to
   a real file with no duplicate paths, and that a configured deployment adapter
   is installed.
@@ -100,6 +103,263 @@ octane doctor --category typescript
 octane doctor --only deps.octane-duplicates --only ts.jsx-import-source
 ```
 
+<h3 id="checks">The setup checks</h3>
+
+Each check has an id, which `--only` takes, and an anchor that its finding links to.
+
+<h4 id="check-env-node-version">Node.js version</h4>
+
+`env.node-version`. Node is at the supported baseline, 22.22.2 or newer.
+
+<h4 id="check-env-package-manager">Package manager</h4>
+
+`env.package-manager`. A lockfile identifies the package manager.
+
+<h4 id="check-deps-octane-installed">Octane runtime</h4>
+
+`deps.octane-installed`. `octane` resolves from the project.
+
+<h4 id="check-deps-octane-duplicates">Single Octane runtime</h4>
+
+`deps.octane-duplicates`. Only one copy of `octane` is installed. Hook state and context are keyed per runtime instance.
+
+<h4 id="check-deps-vite-peer">Vite peer range</h4>
+
+`deps.vite-peer`. The installed Vite satisfies the peer range `octane` declares.
+
+<h4 id="check-deps-binding-peers">Binding peer ranges</h4>
+
+`deps.binding-peers`. Every installed `@octanejs/*` binding agrees with the installed `octane` version.
+
+<h4 id="check-deps-tsrx-toolchain">TSRX toolchain</h4>
+
+`deps.tsrx-toolchain`. `@tsrx/typescript-plugin` is installed once the project has `.tsrx` files.
+
+<h4 id="check-bundler-plugin-present">Octane bundler plugin</h4>
+
+`bundler.plugin-present`. Exactly one Octane plugin is registered in the bundler config.
+
+<h4 id="check-bundler-build-target">Build target</h4>
+
+`bundler.build-target`. The build targets `esnext`, which Octane output expects.
+
+<h4 id="check-config-loads">octane.config loads</h4>
+
+`config.loads`. `octane.config.ts` evaluates without throwing.
+
+<h4 id="check-config-routes-resolve">Route entries</h4>
+
+`config.routes-resolve`. Every route entry resolves to a real file, with no duplicate paths.
+
+<h4 id="check-config-adapter-installed">Deployment adapter</h4>
+
+`config.adapter-installed`. A configured deployment adapter is installed.
+
+<h4 id="check-source-jsx-pragma">JSX pragma on .tsx files</h4>
+
+`source.jsx-pragma`. `.tsx` files that import Octane declare `@jsxImportSource octane`.
+
+<h4 id="check-source-forward-ref">No forwardRef import</h4>
+
+`source.forward-ref`. `forwardRef` is not imported from `octane`; refs are plain props.
+
+<h4 id="check-source-react-node-type">Renderable type</h4>
+
+`source.react-node-type`. Renderables are typed `OctaneNode`, not `ReactNode`.
+
+<h4 id="check-ts-native-content-mapper">Native TypeScript content mapper</h4>
+
+`ts.native-content-mapper`. TypeScript 7.1 has `@tsrx/content-mapper` installed and a `contentMappers` entry for `.tsrx`.
+
+<h4 id="check-ts-jsx-import-source">JSX import source</h4>
+
+`ts.jsx-import-source`. `jsxImportSource` is `octane`.
+
+<h4 id="check-ts-tsrx-plugin">TSRX language service</h4>
+
+`ts.tsrx-plugin`. `@tsrx/typescript-plugin` is in `compilerOptions.plugins`.
+
+<h4 id="check-ts-module-resolution">Module resolution</h4>
+
+`ts.module-resolution`. `moduleResolution` is `bundler`.
+
+<h4 id="check-ts-typecheck-script">Typecheck script</h4>
+
+`ts.typecheck-script`. The typecheck script runs `tsrx-tsc`, not plain `tsc`.
+
+<h4 id="check-ts-wildcard-tsrx-decl">No wildcard .tsrx declaration</h4>
+
+`ts.wildcard-tsrx-decl`. No `declare module '*.tsrx'` silences `.tsrx` resolution.
+
+<h3 id="code-findings">Code findings</h3>
+
+Beyond the setup checks, a full run compiles the project's code with the
+project's own `octane` and reports what it finds, so the findings match the
+installed version. Every finding `octane analyze` reports with its default flags
+is reported here too, at the same position. On top of those, `doctor` reports:
+
+- **Strong advisories.** Modules that have not opted into Strong mode are
+  compiled once more as if they had, and the Strong checks that make sense
+  outside Strong mode (such as `OCTANE_STRONG_INDEX_KEY`) are reported as
+  `advisory` findings. Advisory findings never fail the run. Codes that only
+  make sense after opting in, such as `OCTANE_STRONG_COMPAT_IMPORT`, are not
+  reported for a module that has not opted in. In a module that has opted in,
+  Strong findings keep the compiler's severity.
+- **Deprecated APIs.** Any use of an API marked `@deprecated` in `octane` or an
+  `@octanejs/*` package, found through the project's TypeScript 5.9 or 6, is a
+  `warning` that names the replacement. The scan is listed in `skipped` when
+  TypeScript is missing, is version 7, or the project has no `tsconfig.json`.
+
+```bash
+octane doctor --json
+```
+
+The JSON keeps `ok`, `summary`, `project`, and `checks`. `ok` is now `false`
+when any setup or code finding has `error` severity, matching exit code 3, while
+`summary` still counts setup checks only. The JSON adds:
+
+| Field           | Meaning                                                                                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schemaVersion` | `1`.                                                                                                                                                                                              |
+| `octaneVersion` | The `octane` version whose rules ran, or `null` when none was checked.                                                                                                                            |
+| `rulesSource`   | `package` (the installed `octane` supplied the rules), `legacy` (an older `octane`: build diagnostics only, from the CLI's snapshot), or `none` (no compiler installed, so code was not checked). |
+| `findings`      | Setup and code findings together, sorted by severity, file, line, column, then code.                                                                                                              |
+| `skipped`       | Scans or passes that could not run, each with a `name` and a `reason`.                                                                                                                            |
+| `partial`       | Modules whose checking stopped early, such as a file that does not parse. Fixing the finding can reveal more in the module.                                                                       |
+| `score`         | The 0-100 score, described below.                                                                                                                                                                 |
+
+Each finding has `id`, `source` (`setup`, `compiler`, `strong-advisory`, or
+`deprecation`), `code`, `category` (`Security`, `Bugs`, `Performance`,
+`Accessibility`, or `Maintainability`), `severity` (`error`, `warning`,
+`advisory`, or `info`), `file`, `line`, `column` (both 1-based), `message`, `fix`,
+and `docs`. A setup finding's `code` is the check id and its position is `null`.
+The `id` is a fingerprint of the code, file, source line, and occurrence, so it
+survives lines being inserted above it. A finding whose fix is a compiler edit
+names the command that applies it to that file, `octane analyze --fix <file>`, or
+`octane analyze --strong-preview --fix <file>` for an advisory finding in a module
+that has not opted into Strong. The path is relative to the project root.
+
+The exit code is 3 when any finding has `error` severity, setup or code. Text
+output shows the first 30 code findings and points to `--json` for the rest.
+`--only` and `--category` run setup checks and skip code analysis, and `--fix`
+repairs setup findings only.
+
+<h3 id="scope">Checking only your change</h3>
+
+```bash
+octane doctor --scope changed
+```
+
+`--scope changed` reports the code findings a change introduced, so an agent
+sees what its edit did and whether the score dropped. `--scope full` is the
+default. An agent connected through [`octane mcp`](#mcp) runs the same check
+with the `octane_doctor` tool, without installing this CLI.
+
+- **The base** is the merge base of `HEAD` with the remote default branch
+  (`origin/HEAD`), or `HEAD` when there is none. Without a remote default
+  branch, commits are not part of the change, so pass `--base <ref>` to take the
+  merge base with that branch or commit instead, such as the commit a task
+  started from. `--base` is a usage error when git finds no merge base with it,
+  and without `--scope changed`. The changed files are the diff
+  against the base (committed, staged, and unstaged) plus untracked files git
+  does not ignore. Deleted files and files outside the project root are
+  ignored, and a renamed file is compared with its old path. A `.tsx` file that
+  becomes an Octane module in the change, for example by gaining the Octane
+  pragma, has no base to compare with, so all its findings are introduced.
+- **Introduced findings.** Each changed file is checked as it is now and as it
+  was at the base, both under the current Strong policy, so a change to
+  `compiler.strong` alone introduces nothing. A current finding is introduced
+  when no base finding has the same code, file, source line text, and
+  occurrence, or when the matching base finding had a lower severity, as when a
+  module adopts `"use strong"`. Editing the line a finding sits on makes it
+  introduced. Deprecated APIs are compared the same way, so an unchanged call
+  is introduced when the change points it at a deprecated API.
+- **Whole-project findings** (`octane/data` contracts, Strong dependency errors,
+  and coverage) are reported as they stand wherever they fall, with
+  `compared: false`, because a change can break one in a file it never touched,
+  such as the Strong baseline after a listed module is deleted. Their errors
+  fail the run. They count in both scores, so they never move the difference.
+- **Setup checks always run**, and their findings are reported.
+- **The score** is reported before and after the change, over the changed
+  files and the setup findings. The `before` score counts the changed files'
+  base findings; `after` counts their current findings.
+- **The exit code** is 3 only when a reported finding has `error` severity. An
+  error already present at the base in a changed module is not reported and does
+  not fail the run.
+
+Outside a git work tree, `doctor` runs the full scope and says so. When no
+Octane module changed, there is no code score to compare and the output says so.
+
+The JSON gains `scope`:
+
+```json
+{
+	"mode": "changed",
+	"base": "5c1e0f4a...",
+	"baseKind": "merge-base",
+	"changedFiles": ["src/Cart.tsrx", "tsconfig.json"],
+	"before": { "value": 100, "scoreVersion": 1, "categories": {}, "skipped": [] },
+	"after": { "value": 98, "scoreVersion": 1, "categories": {}, "skipped": [] },
+	"difference": -2,
+	"notes": []
+}
+```
+
+`mode` is `full` for a full run, and then `base`, `before`, `after`, and
+`difference` are `null`. `baseKind` is `merge-base` or `HEAD`. `before`, `after`,
+and `difference` are also `null` when no Octane module changed. Each reported
+code finding gains `compared`, `true` for an introduced finding and `false` for a
+whole-project one. In this mode the top-level `score` is the `after` score.
+
+<h3 id="score">Score</h3>
+
+Every run ends with a 0-100 score. It is Octane's own, computed offline from the
+findings with no network call, and it makes no claim of matching any other
+tool's score. It uses the same five categories and the same colour bands, so
+it reads the same way.
+
+Each distinct code in a category costs a severity weight plus a smaller term
+that grows with the logarithm of how often it occurs:
+
+```text
+penalty(code)     = weight(severity) + 1 * log10(occurrences)
+penalty(category) = min(sum of penalty(code), 40)
+score             = max(0, round(100 - sum of penalty(category)))
+```
+
+The weights are `error` 30, `warning` 6, `advisory` 2, and `info` 0, so one
+code repeated 50 times costs less than 50 different codes. A code that appears
+at several severities counts at its highest. These constants are provisional;
+they are tuned against real projects and `scoreVersion` changes with them. They
+are chosen so that up to three distinct advisory codes stay at 75 or above, any
+error-severity finding puts the score below 75, and errors in three or more
+categories put it below 50.
+
+The JSON `score` holds `value`, `scoreVersion` (an integer, `1` today),
+`categories` (each category's `penalty` and `cap`), and `skipped`, the names of
+the sources that did not run, taken from the report's `skipped`. A run limited
+by `--only` or `--category` lists `code` there, because it checked no code.
+Two scores are comparable only when `octaneVersion`, `scoreVersion`,
+`rulesSource`, and `skipped` all match.
+
+```json
+{
+	"value": 70,
+	"scoreVersion": 1,
+	"categories": {
+		"Security": { "penalty": 0, "cap": 40 },
+		"Bugs": { "penalty": 30, "cap": 40 },
+		"Performance": { "penalty": 0, "cap": 40 },
+		"Accessibility": { "penalty": 0, "cap": 40 },
+		"Maintainability": { "penalty": 0, "cap": 40 }
+	},
+	"skipped": []
+}
+```
+
+Text output prints the score in green at 75 and above, yellow at 50 and above,
+and red below.
+
 <h2 id="analyze">octane analyze</h2>
 
 Where `doctor` checks how the project is wired, `analyze` checks the code. It
@@ -118,6 +378,20 @@ src/Form.tsrx
       suggestion: use `onInput` at 12:43
 ```
 
+With [`compiler.strongImports`](/docs/strong-mode#imported-functions), several calls can reach
+the same line of another module. The report starts with those lines, most calls first, and lists
+the calls under each, so you can fix the shared cause once:
+
+```text
+src/format.ts:4  `Date.now`, reached by 3 calls in 2 files
+  ✖ Strong mode does not allow nondeterministic calls during render. …
+      OCTANE_STRONG_RENDER_IMPURE_CALL
+      src/Feed.tsrx  12:18, 31:9
+      src/Post.tsrx  8:22
+```
+
+`--json` keeps one finding per call. The `cause` of each names the line it reaches.
+
 `--code <CODE>` narrows to one diagnostic, `--strict` fails the run on warnings
 as well as errors, and a file that will not parse is reported as an error
 without stopping the rest of the run. Modules that `compiler.strong` in
@@ -126,10 +400,13 @@ them.
 
 `--strong-preview` compiles every module as if Strong mode were on and ends with
 a count of what it would reject, by code. Findings in modules that are not Strong
-yet do not fail the run. `--fix` applies the compiler's suggested edits, such as
-React's lazy ref initialization to `useLazyRef`, then reports what remains;
-add `--dry-run` to see the fixes without
-writing them. See [Adopt it in an existing app](/docs/strong-mode#adopt-strong-mode).
+yet do not fail the run. `--fix` applies the compiler's suggested edits — converting
+lazy ref initialization to `useLazyRef`, setter-less `useState` to `useInitialValue`,
+scalar every-commit `useLayoutEffect` measurements to `useLayoutSnapshot`, trivial
+`useMemo(() => value, deps)` wrappers to `value`, and safe `{cond && <X />}`
+template children to `@if` — then reports what remains; add
+`--dry-run` to see the fixes without writing them. See
+[Adopt it in an existing app](/docs/strong-mode#adopt-strong-mode).
 
 `--strong-baseline init` records every module that compiles without Strong mode
 in `octane-strong-baseline.json`. While that file exists, every run fails on a
@@ -137,6 +414,13 @@ module that is neither Strong nor listed, such as one whose `"use strong"` was
 deleted, and on a listed name that is now Strong or gone. `--strong-baseline
 update` removes those names and never adds one, so a new exception is always a
 reviewed edit to the file.
+
+`--strong-dependencies` walks imports from your Strong modules into other Octane
+packages and lists every non-Strong Octane module and `octane/react` boundary they
+reach without failing the run. Once `compiler.strongDependencies.require` is enabled
+in `octane.config.ts`, plain `octane analyze` reports those imports as
+`OCTANE_STRONG_DEPENDENCY` errors. See
+[Strong dependencies](/docs/strong-mode#strong-dependencies).
 
 <h2 id="create">octane create</h2>
 
@@ -152,10 +436,12 @@ octane create my-app --template data       # fullstack, plus octane/data
 
 Leave an argument off and you are asked for it. Dependencies are installed with
 the package manager that ran the command, since a directory this new has no
-lockfile to go by; `--no-install` skips that and prints the list instead.
+lockfile to go by; `--package-manager <name>` overrides that detection,
+`--typescript <version>` selects a TypeScript version (such as `next` for
+TypeScript 7.1), and `--no-install` skips installing and prints the list instead.
 
 Every template opens on a landing page that links back into these docs, and each
-are a working starting point rather than a directory of things to delete.
+is a working starting point rather than a directory of things to delete.
 `spa` mounts one component into an `index.html`:
 
 <FileTree label="Files created by the spa template" entries={spaFiles} />
@@ -203,7 +489,10 @@ octane init --mode data       # fullstack, plus octane/data
 
 `spa` wires `octane/compiler/vite`. `fullstack` wires `@octanejs/vite-plugin`
 and scaffolds the same files [`create`](#create) writes, including the
-`octane.config.ts` and the entry components its routes point at.
+`octane.config.ts` and the entry components its routes point at; `data` adds the
+`octane/data` contracts, worker client, and store files on top of `fullstack`.
+`init` also accepts `--no-install`, `--package-manager <name>`, and
+`--typescript <version>`.
 
 It never overwrites a script you already defined, and it will not rewrite an
 existing bundler config: an arbitrary `vite.config.ts` cannot be edited
@@ -258,7 +547,8 @@ octane explain OCTANE_STRONG_RENDER_REF_READ
 <h2 id="mcp">octane mcp</h2>
 
 Registers the Octane MCP server with your coding agent, so it can reach the
-Octane skills, the bindings catalog, and the React-to-Octane bridging tools.
+Octane skills, the bindings catalog, the React-to-Octane bridging tools, and
+`octane doctor`.
 
 ```bash
 octane mcp add            # pick from the agents it finds
@@ -290,12 +580,12 @@ have supplied it, never a hang.
 
 Exit codes are fixed:
 
-| Code | Meaning                                  |
-| ---- | ---------------------------------------- |
-| `0`  | Success                                  |
-| `1`  | The command ran and failed               |
-| `2`  | Usage error: unknown flag, missing input |
-| `3`  | `doctor` found error-severity problems   |
+| Code | Meaning                                             |
+| ---- | --------------------------------------------------- |
+| `0`  | Success                                             |
+| `1`  | The command ran and failed                          |
+| `2`  | Usage error: unknown flag, missing input            |
+| `3`  | `doctor` or `analyze` found error-severity problems |
 
 `octane info` prints the environment and project details worth pasting into a
 bug report.

@@ -3,6 +3,7 @@
 // plain custom hooks and authored explicit slots cannot use that tier because
 // their effective slot includes the caller's withSlot path.
 
+import { undefinedNode } from './undefined-node.js';
 import { builders as b } from '@tsrx/core';
 
 const FUNCTION_TYPES = new Set([
@@ -147,9 +148,9 @@ function factoryExpression(name, fn, original) {
 	if (name === 'useCallback') return original;
 	if (fn.body.type !== 'BlockStatement') return fn.body;
 	const statements = fn.body.body || [];
-	if (statements.length === 0) return b.void0;
+	if (statements.length === 0) return undefinedNode();
 	if (statements.length === 1 && statements[0].type === 'ReturnStatement') {
-		return statements[0].argument ?? b.void0;
+		return statements[0].argument ?? undefinedNode();
 	}
 	return null;
 }
@@ -240,7 +241,7 @@ const read = (dependency) => (typeof dependency === 'string' ? id(dependency) : 
 function slotCall(entry, runtime) {
 	return entry.slot?._octaneCompilerSlot === true
 		? b.call(runtime('memoSlot'), entry.slot)
-		: b.call(runtime('memoSlot'), entry.slot ?? b.void0, b.literal(entry.name));
+		: b.call(runtime('memoSlot'), entry.slot ?? undefinedNode(), b.literal(entry.name));
 }
 
 /**
@@ -296,7 +297,7 @@ function replaceOwnReturns(root, result, label) {
 		if (node.type === 'ReturnStatement') {
 			return inheritHookMemoOrigin(
 				b.block([
-					b.stmt(assign(id(result), withoutInferredMemoName(node.argument ?? b.void0))),
+					b.stmt(assign(id(result), withoutInferredMemoName(node.argument ?? undefinedNode()))),
 					{ ...b.break, label: id(label) },
 				]),
 				node,
@@ -340,7 +341,10 @@ export function buildSlotMemoStatements(entry, { temp, runtime }, target) {
 		// A finally break/continue can cancel a pending return and let the
 		// original factory fall through. Clear its abandoned result only on
 		// normal completion; real returns break past this statement.
-		const fallthrough = inheritHookMemoOrigin(b.stmt(assign(id(value), b.void0)), entry.fn.body);
+		const fallthrough = inheritHookMemoOrigin(
+			b.stmt(assign(id(value), undefinedNode())),
+			entry.fn.body,
+		);
 		compute = [b.labeled(label, { ...body, body: [...body.body, fallthrough] })];
 	}
 	const publish = b.stmt(

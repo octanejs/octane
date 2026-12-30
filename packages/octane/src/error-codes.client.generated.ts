@@ -335,6 +335,11 @@ type ClientErrorArguments = {
 	373: [];
 	374: [];
 	375: [unknown];
+	376: [];
+	377: [];
+	379: [];
+	380: [];
+	381: [unknown];
 };
 
 export function formatClientError<Code extends keyof ClientErrorArguments>(
@@ -1485,6 +1490,28 @@ export function formatClientError<Code extends keyof ClientErrorArguments>(
 			case 375:
 				return formatDevErrorMessage(
 					"%s was called without a hook slot in a custom hook that already gave its slot to another hook, so the two would share state. Octane did not compile the module that defines the custom hook: rename it to `.tsrx`, or declare `octane` in its package.json, or pass each hook a stable symbol, e.g. useState(0, Symbol.for('my-stable-id')).",
+					args,
+				);
+			case 376:
+				return formatDevErrorMessage(
+					'This build disables function-valued action and formAction props. Remove the __OCTANE_FUNCTION_FORM_ACTIONS__ define to enable them.',
+					args,
+				);
+			case 377:
+				return formatDevErrorMessage(
+					'Hooks, including `use`, cannot be called inside a function wrapped by `cache()`. A cache hit skips the function body, so its hooks would run only on a miss. Call the hook in the component and pass the value to the cached function.',
+					args,
+				);
+			case 379:
+				return formatDevErrorMessage('storeBinding requires a store from createStore.', args);
+			case 380:
+				return formatDevErrorMessage(
+					'useDebouncedValue expects two arguments: a string, number, boolean, bigint, null, or undefined and a delay from 0 to 2147483647 milliseconds.',
+					args,
+				);
+			case 381:
+				return formatDevErrorMessage(
+					'The prop slot for `%s` was rendered as a component. Octane compiles a prop slot into its parent\'s prop, so it never renders. Write it as a direct child of its parent, import the parent by name, and declare the slot on the parent with propSlot(Component, "prop").',
 					args,
 				);
 			default:

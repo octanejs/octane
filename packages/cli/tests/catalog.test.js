@@ -87,6 +87,45 @@ describe('octane explain', () => {
 		expect(report.url).toBe('https://octanejs.dev/errors/3');
 	});
 
+	it('explains equivalent URL query encodings and pasted messages', async () => {
+		const raw = 'https://octanejs.dev/errors/3?args[]=%7Bfoo%3A%201%7D&ignored=x&args[]=a%2Bb%20c';
+		const normalized = new URL(raw);
+		normalized.searchParams.sort();
+		const report = await runCli(['explain', raw, '--json'], { exec: noExec });
+		const plain = await runCli(['explain', raw], { exec: noExec });
+		expect(report.exitCode).toBe(0);
+		expect(report.json().args).toEqual(['{foo: 1}', 'a+b c']);
+		expect(report.json().message).toContain('(found: {foo: 1})');
+		expect(plain.stdout).toContain(report.json().message);
+
+		for (const input of [
+			normalized.href,
+			raw.replace('/3?', '/3/?'),
+			normalized.href.replace('/3?', '/3/?'),
+			raw.replaceAll('args[]', '%61rgs%5b%5D'),
+			raw.replaceAll('%20', '+'),
+			'Minified Octane error #3; visit ' + normalized.href + ' for the full message',
+		]) {
+			expect(await runCli(['explain', input, '--json'], { exec: noExec })).toMatchObject({
+				exitCode: 0,
+				stdout: report.stdout,
+			});
+			expect(await runCli(['explain', input], { exec: noExec })).toMatchObject({
+				exitCode: 0,
+				stdout: plain.stdout,
+			});
+		}
+	});
+
+	it('only treats matching query keys as error arguments', async () => {
+		const url =
+			'https://octanejs.dev/errors/3?xargs[]=ignored&ignored=?args[]=nested&args%5b%5d=%ZZ&args[]=a=b#args[]=fragment';
+		const report = (await runCli(['explain', url, '--json'], { exec: noExec })).json();
+
+		expect(report.args).toEqual(['%ZZ', 'a=b']);
+		expect(report.message).toContain('(found: %ZZ)');
+	});
+
 	it('fails clearly on an unknown code', async () => {
 		const result = await runCli(['explain', '4242'], { exec: noExec });
 		expect(result.exitCode).toBe(1);

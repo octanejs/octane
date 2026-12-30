@@ -8,6 +8,7 @@ import {
 	view,
 	write,
 	type StandardSchema,
+	type Transport,
 } from '../src/data/index.js';
 import { createDataHandler } from '../src/data/server.js';
 
@@ -55,6 +56,19 @@ export const setDone = write({
 	name: 'todos.setDone',
 	input: schema<{ id: string; done: boolean }>((value) => typeof value?.done === 'boolean'),
 	patches: Todo,
+});
+/** A patch whose reply is the saved record, so views settle from it without a reload. */
+export const renameTodo = write({
+	name: 'todos.rename',
+	input: schema<{ id: string; title: string }>(isTodo),
+	output: Todo.one,
+	patches: Todo,
+});
+/** A write that names no record: it changes every todo, and says which reads that reaches. */
+export const setAllDone = write({
+	name: 'todos.setAllDone',
+	input: schema<{ done: boolean }>((value) => typeof value?.done === 'boolean'),
+	invalidates: ['todo'],
 });
 export const removeTodo = write({
 	name: 'todos.remove',
@@ -107,6 +121,17 @@ export function createServer() {
 			if (!row) throw new DataError('missing');
 			row.done = input.done;
 		}),
+		handle(setAllDone, ({ done }) => {
+			log.push('setAllDone');
+			for (const row of rows) row.done = done;
+		}),
+		handle(renameTodo, (input) => {
+			log.push('rename');
+			const row = rows.find((item) => item.id === input.id);
+			if (!row) throw new DataError('missing');
+			row.title = input.title;
+			return { ...row };
+		}),
 		handle(removeTodo, (input) => {
 			log.push('remove');
 			rows.splice(
@@ -119,4 +144,28 @@ export function createServer() {
 		fetch: (url, init) => handler(new Request(url as string, init)),
 	});
 	return { rows, log, handler, transport };
+}
+
+/** `inner`, with one reply that arrives only once released, though the server answered it at once. */
+export function holdOneReply(inner: Transport) {
+	const answered = Promise.withResolvers<void>();
+	const released = Promise.withResolvers<void>();
+	let holding = false;
+	const transport: Transport = async (request, signal) => {
+		const held = holding;
+		holding = false;
+		const reply = await inner(request, signal);
+		if (held) {
+			answered.resolve();
+			await released.promise;
+		}
+		return reply;
+	};
+	return {
+		transport,
+		/** Hold the reply to the next request. */
+		hold: () => void (holding = true),
+		answered: answered.promise,
+		release: released.resolve,
+	};
 }

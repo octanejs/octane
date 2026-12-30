@@ -101,12 +101,13 @@ machine-specific absolute timing ceiling.
 
 ## Regression guards
 
-The unified runner has 34 guards for this suite: 33 deterministic work and
-semantic guards for coalesced linear hidden-descendant work, retained rows and
-bounded display writes, cold ref and insertion-recovery walks, cached ordinary-ref
-ownership, and optional Activity bundle reachability, plus the normalized
-caught-error reveal scaling guard. Ordinary updates also forbid snapshots of
-unchanged keyed list structure. The guards run only after the semantic gates pass.
+The unified runner has 38 guards for this suite: 37 deterministic work and
+semantic guards for coalesced linear hidden-descendant work, one Activity
+boundary render per public render, retained rows and bounded display writes,
+cold ref and insertion-recovery walks, cached ordinary-ref ownership, and
+optional Activity bundle reachability, plus the normalized caught-error reveal
+scaling guard. Ordinary updates also forbid snapshots of unchanged keyed list
+structure. The guards run only after the semantic gates pass.
 
 The initial audit deliberately added **no absolute wall-clock timing ceiling**.
 The caught-error reveal lane now adds a same-run normalized scaling ceiling; it

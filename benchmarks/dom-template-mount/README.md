@@ -52,6 +52,14 @@ holes per row, and zero label `createTextNode` calls. It inserts 256 native
 fragments. A new parsed template pays its three one-time child moves to build
 the cached fragment; subsequent clones reuse that shape. The flat control
 keeps 258 `insertBefore` while its 256 text labels also reuse cloned text.
+
+Since the root render transaction redesign, a root mount builds its content in
+an off-document `DocumentFragment` and inserts that fragment into the container
+when it commits. The root's template is first inserted into that fragment, so
+each mount makes one more `insertBefore`, and the extra call inserts a
+fragment: 771 for the three-root mount (257 of them fragments) and 259 for the
+flat control. This is a fixed cost per root mount, not per row.
+
 Keyed reverse remains at 1,294 `insertBefore`; an unrelated update performs
 zero. The ratio guards protect these bounded work counts along with the
 semantic checks. Neither call count nor happy-dom establishes a browser latency,

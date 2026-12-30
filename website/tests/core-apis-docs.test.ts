@@ -91,9 +91,15 @@ describe('Core APIs documentation', () => {
 			'use-deferred-value',
 			'view-transitions',
 			'create-portal',
+			'worker-how-it-works',
+			'worker-context-and-streaming',
+			'worker-parallel-and-isolation',
+			'when-to-use-worker-modules',
 		]) {
 			expect(container.querySelector(`h3#${id}`)).toBeTruthy();
 		}
+		expect(container.querySelector('h2#worker-modules')?.textContent).toBe('Worker modules');
+		expect(toc.querySelector('a[href="#worker-modules"]')?.textContent).toContain('Worker modules');
 		expect(container.querySelectorAll('.doc-callout')).toHaveLength(4);
 		expect(container.querySelectorAll('details.deep-dive')).toHaveLength(2);
 		expect(container.querySelector('details.challenge')).toBeTruthy();
@@ -132,6 +138,9 @@ describe('Core APIs documentation', () => {
 			'const deferredQuery = useDeferredValue(query);',
 			'<ViewTransition enter="notice-in" exit="notice-out">',
 			'createPortal(',
+			'module worker {',
+			"import { summarize } from 'worker';",
+			'export const resize = pooled(',
 		]) {
 			expect(highlightedSource.some((source) => source.includes(sourceMarker))).toBe(true);
 		}
@@ -157,12 +166,18 @@ describe('Core APIs documentation', () => {
 				(row) => row.querySelector(':scope > code')?.textContent === 'attachBehaviorRoot',
 			),
 		).toBe(true);
-		for (const api of ['useLinkedState', 'useLazyRef', 'useLayoutSnapshot']) {
+		for (const api of [
+			'useLinkedState',
+			'useLazyRef',
+			'useLayoutSnapshot',
+			'useTrackedLayoutSnapshot',
+		]) {
 			expect(
 				apiRows.some((row) => row.querySelector(':scope > code')?.textContent === api),
 				api,
 			).toBe(true);
 		}
+		expect(groupedApiCodeCount('pooled')).toBe(2);
 		// The Strong summary and the replacement hooks link to the Strong guide.
 		for (const href of [
 			'/docs/strong-mode',

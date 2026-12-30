@@ -22,7 +22,7 @@ arrays to maintain by hand.
 Created by [Dominic Gannaway](https://github.com/trueadm), who also created
 Inferno and has worked on React, Lexical, Ripple, and Svelte.
 
-```jsx
+```tsrx
 import { useState } from 'octane';
 
 export function Counter() @{
@@ -84,8 +84,10 @@ choices, not gaps, and they are written down in
 - **Editable state that follows its source.** `useLinkedState` resets or adjusts
   local state as soon as an input changes, with no effect and no state update
   during render.
-- **Promises in render are safe.** No `cache()` wrapper: creations feeding
-  `use()` are memoized at their declarations, including local `.then` chains.
+- **Promises in render are safe.** The compiler memoizes creations feeding
+  `use()` at their declarations, including local `.then` chains. Use `cache(fn)`
+  to share a result across client components and transition preloads or
+  within one [server render](./docs/ssr.md#share-data-within-one-server-render).
   Independent requests start together, one suspension per stratum, and descendant
   fetch trees prefetch while an ancestor is still suspended.
 - **Streaming SSR and byte-stable hydration**, with out-of-order Suspense
@@ -125,9 +127,11 @@ cd my-app
 npm run dev
 ```
 
-`--template spa` is a client-only app and `--template fullstack` adds routing,
-streaming SSR, hydration, and a production build; leave the flag off and it
-asks.
+`--template spa` is a client-only app, `--template fullstack` adds routing,
+streaming SSR, hydration, and a production build, and `--template data` builds
+on `fullstack` with `octane/data` contracts, a data worker, and SSR seeds; leave
+the flag off and it asks. (Under npm, pass `--` before `--template`:
+`npm create octane my-app -- --template fullstack`.)
 
 In a project you already have, let the CLI wire it up instead, including the
 TypeScript settings `.tsrx` needs:
@@ -198,9 +202,10 @@ export function Counter({ start }: { start: number }) {
 ```
 
 Keep native Octane components in `.tsrx` and React components under React's JSX
-transform. Mixed builds use `requireDirective: true` with both compilers; do not
-alias React to Octane. The [React interoperability guide](./docs/react-compat.md)
-includes compiler setup and the `component`/`props` form.
+transform. Mixed builds pass `requireDirective: true` to the Octane plugin
+alongside React's compiler; do not alias React to Octane. The
+[React interoperability guide](./docs/react-compat.md) includes compiler setup
+and the `component`/`props` form.
 
 `ReactCompat` preserves React state, events, and refs. Map native context into
 React explicitly with `bridgeReactContext(OctaneContext, ReactContext)` and the
@@ -220,12 +225,13 @@ SSR buffering, hydration, and nesting limits.
 Octane is in beta. The runtime, compiler, and SSR/hydration paths all work, but
 APIs still move.
 
-The core suite contains **3,900+ distinct behavioral tests** across conformance,
-differential, hydration, runtime, compiler, and SSR coverage. The `octane-prod`
-project reruns the normal suite against the production compiler path, which is
-valuable mode coverage but is not counted again as unique tests. This is an
-Octane suite count, not a claim that every test was ported from React; the pinned
-snapshot and source-attributed React counts live in the
+The core `octane` suite contains **28,000+ distinct test cases** across
+conformance, differential, hydration, runtime, compiler, and SSR coverage. The
+`octane-prod` project reruns the non-compiler portion of that suite against the
+production compiler path, which is valuable mode coverage but is not counted
+again as unique tests. This is an Octane suite count, not a claim that every
+test was ported from React; the pinned snapshot and source-attributed React
+counts live in the
 [coverage ledger and report](./docs/react-parity-coverage.md).
 
 ## Documentation
@@ -235,6 +241,9 @@ Octane itself. Good places to start:
 
 - [Quick start](https://octanejs.dev/docs/quick-start): install, mount, and the
   `.tsrx` essentials.
+- [Core APIs](https://octanejs.dev/docs/core-apis): components, state, effects,
+  context, async UI, deferred hydration, behavior-only roots, worker modules,
+  and SSR.
 - [Signals](https://octanejs.dev/docs/signals): stable scoped state, derived values,
   async resources, and native component reads without extra compiler options;
   React components read the same handles through `octane/signals/react`.
@@ -244,19 +253,25 @@ Octane itself. Good places to start:
   hydration, keeps values current with realtime feeds, persists them encrypted
   for offline use, and shares one owner across tabs. Octane and React
   components use the same store through matching hooks.
+- [Styling](https://octanejs.dev/docs/styling): sibling-scoped `<style>` blocks,
+  class maps with `$class`, themes with `apply`, and `:global(...)`.
 - [Build tools](https://octanejs.dev/docs/build-tools): Vite, Rspack, or Rsbuild
   for SPA compilation and full-stack SSR.
+- [CLI](https://octanejs.dev/docs/cli): `octane create`, `init`, `doctor`,
+  `analyze`, `add`, `bindings`, `explain`, `info`, and `mcp`.
 - [TSRX vs TSX/JSX](https://octanejs.dev/docs/tsrx-vs-tsx): when to reach for
   each dialect and what TSRX unlocks.
 - [Strong mode](https://octanejs.dev/docs/strong-mode): the opt-in pure-render
   contract, how to adopt it, and every diagnostic it reports.
+- [Best practices](https://octanejs.dev/docs/best-practices): where state lives,
+  effects, Strong mode, Signals, and Data in `.tsrx`.
 - [Differences from React](https://octanejs.dev/docs/differences-from-react): the
   deliberate divergences, and why everything else matching React is the point.
 - [Publishing libraries](https://octanejs.dev/docs/publishing-libraries): package
   all importable authored code so applications compile libraries against their
   own Octane runtime.
-- [Bindings](https://octanejs.dev/docs/bindings): the `@octanejs/*` ports of the
-  React ecosystem.
+- [Integrations and bindings](https://octanejs.dev/docs/bindings): the
+  `@octanejs/*` ports of the React ecosystem and community bindings.
 - [Framework integrations](https://octanejs.dev/docs/framework-integrations):
   use Octane with Astro, Docusaurus, or TanStack Start.
 - [React interoperability](https://octanejs.dev/docs/react-compat): use
@@ -272,6 +287,9 @@ In this repository:
   effects, transactions, families, and hydration.
 - [Data](./docs/data.md): the `octane/data` reference: entry points, store
   guarantees, the wire protocol, and the cross-tab owner.
+- [`module worker` blocks](./docs/module-worker.md): calling worker code from
+  the page, aborts and progress, the cross-origin isolation headers, and
+  `module sharedWorker` blocks, which every tab shares.
 - [Router](./docs/router.md): `octane/router`, the data router: nested routes
   with parallel loaders, validated search, preloading, actions and forms, and
   SSR seeds that hydration adopts without refetching.
@@ -300,20 +318,26 @@ generated inventory; the shape of it is:
   and [TypeScript output](./docs/compiler-typescript-output.md).
 - The app layer: [`@octanejs/app-core`](./packages/app-core) holds the
   bundler-neutral config, routing, SSR, hydration codegen, and production
-  handler, and the [Vite](./packages/vite-plugin-octane),
-  [Rspack](./packages/rspack-plugin-octane), and
-  [Rsbuild](./packages/rsbuild-plugin-octane) integrations build on it.
-  [`adapter-vercel`](./packages/adapter-vercel) and
-  [`adapter-cloudflare`](./packages/adapter-cloudflare) deploy the output;
-  [`@octanejs/tanstack-start`](./packages/tanstack-start) is the TanStack Start
-  integration.
+  handler; [`@octanejs/vite-plugin`](./packages/vite-plugin-octane) and
+  [`@octanejs/rsbuild-plugin`](./packages/rsbuild-plugin-octane) build on it
+  (with [`@octanejs/rspack-plugin`](./packages/rspack-plugin-octane) providing
+  the low-level Rspack compiler plugin that Rsbuild builds on).
+  [`@octanejs/adapter-vercel`](./packages/adapter-vercel) and
+  [`@octanejs/adapter-cloudflare`](./packages/adapter-cloudflare) deploy the
+  output. Framework integrations cover [`@octanejs/astro`](./packages/astro),
+  [`@octanejs/docusaurus`](./packages/docusaurus), and
+  [`@octanejs/tanstack-start`](./packages/tanstack-start).
 - Tooling: [`@octanejs/cli`](./packages/cli) (`create`, `init`, `doctor`,
-  `analyze`, `add`, `explain`, `mcp add`),
-  [`create-octane`](./packages/create-octane), the `npm create octane` entry
-  point onto `octane create`, and
+  `analyze`, `info`, `add`, `bindings`, `explain`, `mcp`),
+  [`create-octane`](./packages/create-octane) (the `npm create octane` entry
+  point onto `octane create`), [`@octanejs/codemod`](./packages/codemod), and
   [`@octanejs/mcp-server`](./packages/octane-mcp-server), which exposes Octane
-  docs and compile tooling to AI agents over MCP.
-- The `@octanejs/*` bindings, each an Octane port of a React library: state
+  agent skills, Strong diagnostic explanations, binding lookups, and Playwright
+  app-driving tools over stdio MCP (docs search/reading and `.tsrx` compilation
+  are served by the hosted remote MCP server in [`website-mcp`](./website-mcp)
+  at `mcp.octanejs.dev`).
+- The `@octanejs/*` bindings — Octane ports and integrations for the React
+  ecosystem: state
   (zustand, jotai, valtio, mobx, redux, redux-toolkit), data and
   routing (tanstack-query, apollo-client, tanstack-router, remix-router), UI
   (radix, base-ui, aria, shadcn, motion, dnd-kit, sonner, floating-ui, lucide),
@@ -336,7 +360,7 @@ coverage, and when the evidence was last checked.
   </picture>
 </a>
 
-**BlackSmith** - fast and efficient platform for running GitHub Actions, helping teams build, test, and deploy code faster while reducing CI costs. We thank Blacksmith for supporting our community as a sponsor!
+**Blacksmith** - fast and efficient platform for running GitHub Actions, helping teams build, test, and deploy code faster while reducing CI costs. We thank Blacksmith for supporting our community as a sponsor!
 
 ## Contributing
 

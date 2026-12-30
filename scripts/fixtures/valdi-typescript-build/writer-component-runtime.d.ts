@@ -46,6 +46,8 @@ export declare const useContext: Adapter['useContext'];
 export declare const useSyncExternalStore: Adapter['useSyncExternalStore'];
 export declare const useEffect: Adapter['useEffect'];
 export declare const useEffectEvent: Adapter['useEffectEvent'];
+export declare const useReducer: NonNullable<Adapter['useReducer']>;
+export declare const __useReducerWithGetter: NonNullable<Adapter['__useReducerWithGetter']>;
 export declare const useLinkedState: Adapter['useLinkedState'];
 export declare const __useLinkedStateWithGetter: Adapter['__useLinkedStateWithGetter'];
 export declare const useId: Adapter['useId'];

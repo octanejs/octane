@@ -44,7 +44,7 @@ export function parseVersionParam(value: unknown): ParsedVersion {
 	if (SEMVER.test(version)) return { ok: true, version };
 	return {
 		ok: false,
-		error: `"${String(value)}" is not an Octane version. Use main or an exact published release such as 0.16.0.`,
+		error: `"${String(value)}" is not an Octane version. Use main or an exact published release such as 0.35.0.`,
 	};
 }
 

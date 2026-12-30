@@ -1,3 +1,4 @@
+import { undefinedNode } from './undefined-node.js';
 import { builders as b } from '@tsrx/core';
 
 function unwrapNonNullExpression(node) {
@@ -98,14 +99,18 @@ export function lowerHookMethodChain(chain, options, deleting = false) {
 			? links[firstOptional].object
 			: links[firstOptional].callee;
 	const steps = links.slice(firstOptional);
-	const skipped = deleting ? b.literal(true) : b.void0;
+	const skipped = deleting ? b.literal(true) : undefinedNode();
 	function scope(value, next) {
 		const local = b.id(options.allocateName('_oc$'));
 		return b.call(b.arrow([local], next(local)), value);
 	}
 	function guard(value, next) {
 		return b.conditional(
-			b.logical('||', b.binary('===', value, b.literal(null)), b.binary('===', value, b.void0)),
+			b.logical(
+				'||',
+				b.binary('===', value, b.literal(null)),
+				b.binary('===', value, undefinedNode()),
+			),
 			skipped,
 			next(value),
 		);
@@ -150,7 +155,7 @@ export function lowerHookMethodChain(chain, options, deleting = false) {
 				scope(member(receiver, reference.link), (fn) => call(fn, receiver)),
 			);
 		}
-		return scope(value, (fn) => call(fn, b.void0));
+		return scope(value, (fn) => call(fn, undefinedNode()));
 	}
 	const referenceBase = unwrapNonNullExpression(base);
 	const reference =

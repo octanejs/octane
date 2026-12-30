@@ -101,6 +101,6 @@ export function resolveEntry(
  * carry an origin — and it has to be the origin actually serving this page, or
  * a preview deployment would send readers to production's copy of the bundle.
  */
-export function bundleUrl(id: string, file: string): string {
-	return new URL(`${exampleRoot(id)}/${file}`, window.location.href).href;
+export function bundleUrl(origin: string, id: string, file: string): string {
+	return new URL(`${exampleRoot(id)}/${file}`, origin).href;
 }

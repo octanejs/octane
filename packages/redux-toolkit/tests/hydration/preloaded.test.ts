@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, hydrateRoot } from 'octane';
-import { settle } from '../_helpers';
+import { outliveSubscriptionSync, settle } from '../_helpers';
 import { PreloadedApp, createPreloadedStore, preloadedApi } from '../ssr/_fixtures/preloaded.tsrx';
 
 const SERVER_HTML =
@@ -28,6 +28,8 @@ afterEach(() => {
 	error.mockRestore();
 	container.remove();
 });
+
+afterAll(outliveSubscriptionSync);
 
 describe('@octanejs/redux-toolkit hydration', () => {
 	it('adopts preloaded query output and subscribes it to cache updates', async () => {

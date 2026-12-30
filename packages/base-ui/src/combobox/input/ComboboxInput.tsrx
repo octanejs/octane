@@ -464,9 +464,9 @@ export const ComboboxInput = function ComboboxInput(
 
 	return (
 		<React.Fragment>
-			{open && focusManagerModal && (
+			@if (open && focusManagerModal) {
 				<ComboboxInternalDismissButton ref={store.context.startDismissRef} />
-			)}
+			}
 			{renderedInput}
 		</React.Fragment>
 	);

@@ -7,10 +7,9 @@ window.addEventListener('error', (event) => {
 });
 Object.assign(window, { resizeErrors });
 
-function ResizeFeedback() @{
+function ResizeMeasurement() @{
 	const [width, setWidth] = useState(100);
 	const [measured, setMeasured] = useState(0);
-	const [, setEnabled, getEnabled] = useState(false);
 	const reference = useRef<HTMLDivElement | null>(null);
 	const floating = useRef<HTMLDivElement | null>(null);
 	useEffect(
@@ -18,11 +17,7 @@ function ResizeFeedback() @{
 			autoUpdate(
 				reference.current!,
 				floating.current!,
-				() => {
-					const next = reference.current!.getBoundingClientRect().width;
-					setMeasured(next);
-					if (getEnabled() && next < 200) setWidth(Math.min(200, next + 20));
-				},
+				() => setMeasured(reference.current!.getBoundingClientRect().width),
 				{
 					ancestorScroll: false,
 					ancestorResize: false,
@@ -32,18 +27,10 @@ function ResizeFeedback() @{
 		[],
 	);
 	<section>
-		<button
-			id="resize-start"
-			onClick={() => {
-				setEnabled(true);
-				setWidth(140);
-			}}
-		>
+		<button id="resize-start" onClick={() => setWidth(200)}>
 			resize
 		</button>
-		<div id="resize-parent" style={{ width: `${width}px` }}>
-			<div id="resize-reference" ref={reference} style={{ width: '100%', height: '20px' }} />
-		</div>
+		<div id="resize-reference" ref={reference} style={{ width: `${width}px`, height: '20px' }} />
 		<div ref={floating} style={{ width: '40px', height: '20px' }} />
 		<output id="resize-measured">{String(measured)}</output>
 	</section>
@@ -52,6 +39,7 @@ function ResizeFeedback() @{
 function ResizeMiddleware() @{
 	const [width, setWidth] = useState(100);
 	const floating = useFloating({
+		placement: 'right-end',
 		middleware: [
 			size({
 				apply({ rects, elements }) {
@@ -105,7 +93,7 @@ function App() @{
 		>
 			floating
 		</div>
-		<ResizeFeedback />
+		<ResizeMeasurement />
 		<ResizeMiddleware />
 	</div>
 }

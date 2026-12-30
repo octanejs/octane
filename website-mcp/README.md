@@ -33,9 +33,10 @@ itself always tracks the commit the deployment was built from.
 ## How the knowledge gets in
 
 Everything the server serves is snapshotted at **build time** via Vite `?raw`
-and `import.meta.glob` imports (`src/content/`): the website docs MDX
-(`website/src/content/docs/*.mdx` + the `docs-meta.ts` registry), the repo
-deep dives (`docs/ssr.md`, `docs/differences-from-react.md`), every binding's
+and `import.meta.glob` imports (`src/content/`): the website docs
+(`website/src/content/docs/*.{md,mdx}` + the `docs-meta.ts` registry), the repo
+deep dives (`docs/deferred-hydration.md`, `docs/data.md`, `docs/signals.md`,
+`docs/ssr.md`, `docs/differences-from-react.md`), every binding's
 `status.json`, the `@octanejs/mcp-server` skills and Strong diagnostic
 catalog, and `llms.txt`. The deployed
 function does zero filesystem reads; search runs on the same
@@ -80,7 +81,7 @@ Project settings in the Vercel dashboard (domain: `mcp.octanejs.dev`):
 | Root Directory   | `website-mcp` (enable "Include files outside the Root Directory" — workspace deps) |
 | Framework Preset | Other (vercel.json supplies the build command)                              |
 | Install Command  | default (`pnpm install` at the repo root)                                   |
-| Node.js Version  | 22.x or 24.x                                                                |
+| Node.js Version  | 24.x (workspace baseline is Node.js >=22.22.2)                              |
 
 No environment variables are required.
 

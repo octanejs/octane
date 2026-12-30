@@ -27,6 +27,7 @@ import { createLexicalAnalysis } from './compile-universal.js';
 import {
 	INITIAL_VALUE_HOOKS,
 	NATIVE_SIGNAL_HOOK_NAMES,
+	SERVER_UNCALLED_ARGUMENT,
 	SPREAD_PATH_SLOT_HOOKS,
 } from './hook-names.js';
 import {
@@ -1099,12 +1100,39 @@ function emitStrongMemo(node, owner, st) {
 	st.edits.push({ pos: node.init.end, text: `), [${dependencyText}], ${slot})` });
 }
 
+// A server render never calls this function argument of an Octane hook (see
+// SERVER_UNCALLED_ARGUMENT), so the server output replaces it with `void 0`.
+// The replacement keeps the function's line breaks: this pass has no source
+// map, so every later line must stay where it was written.
+function dropServerArgument(node, st) {
+	if (st.environment !== 'server' || !st.domRuntime) return;
+	const fn = node.arguments[SERVER_UNCALLED_ARGUMENT[node._octaneImportedHook]];
+	if (fn?.type !== 'ArrowFunctionExpression' && fn?.type !== 'FunctionExpression') return;
+	const breaks = st.source.slice(fn.start, fn.end).match(/\r\n|[\n\r\u2028\u2029]/g) ?? [];
+	const edit = { pos: fn.start, end: fn.end, text: `void 0${breaks.join('')}` };
+	st.edits.push(edit);
+	st.dropped.set(fn, edit);
+}
+
+/**
+ * Drops the edits that start inside a dropped function: its replacement owns
+ * that text. One at its end, such as the call's own slot, follows it.
+ */
+function outsideDropped(edits, dropped) {
+	if (dropped.size === 0) return edits;
+	const ranges = [...dropped.values()];
+	return edits.filter((edit) =>
+		ranges.every((range) => edit === range || edit.pos < range.pos || edit.pos >= range.end),
+	);
+}
+
 function walk(node, owner, st) {
 	if (!node || typeof node !== 'object') return;
 	if (Array.isArray(node)) {
 		for (const n of node) walk(n, owner, st);
 		return;
 	}
+	if (st.dropped.has(node)) return;
 
 	emitStrongMemo(node, owner, st);
 
@@ -1164,6 +1192,7 @@ function walk(node, owner, st) {
 		const imported =
 			node._octaneImportedHook ??
 			(st.nativeReads ? node._octaneHookRuntimeImportedHook : undefined);
+		dropServerArgument(node, st);
 		collectStateGetterEdit(node, imported, st);
 		const inferred = st.inferred.get(node);
 		if (st.manualSlots && inferred !== undefined) {
@@ -1520,6 +1549,8 @@ export function slotHooks(source, id, options) {
 		nextId: 0,
 		nextPuId: 0,
 		edits: [...signalLowering.edits],
+		// Function arguments a server render never calls, to their replacements.
+		dropped: new Map(),
 		decls: [],
 		parallelHelpers: new Map(),
 		provenContextBindings: collectProvenContextBindings(ast),
@@ -1682,13 +1713,18 @@ export function slotHooks(source, id, options) {
 				edit.pos >= fn.start &&
 				(edit.end ?? edit.pos) <= fn.end,
 		);
-		const copy = applySourceEdits(source, [...edits, ...rename], fn.start, fn.end);
+		const copy = applySourceEdits(
+			source,
+			outsideDropped([...edits, ...rename], st.dropped),
+			fn.start,
+			fn.end,
+		);
 		st.edits.push({
 			pos: declaration.end,
 			text: declaration.type === 'FunctionDeclaration' ? `;${copy}` : `, ${name} = ${copy}`,
 		});
 	}
-	let code = applySourceEdits(source, st.edits);
+	let code = applySourceEdits(source, outsideDropped(st.edits, st.dropped));
 	if (activation === null && !signalLowering.usesSignals && elementCapabilityCalls.length === 0)
 		code = code.endsWith('\n') ? code + block : code + '\n' + block;
 	return {

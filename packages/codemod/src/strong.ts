@@ -132,6 +132,8 @@ function fixesFor(
 	stateArguments: ReturnType<typeof propStateArguments>,
 ): { code: string; edits: { start: number; end: number; text: string }[] }[] {
 	const fixes: { code: string; edits: { start: number; end: number; text: string }[] }[] = [];
+	// The compiler's @if suggestion can erase 0 or NaN from a migrated React child.
+	if (diagnostic.code === 'OCTANE_STRONG_LOGICAL_JSX') return fixes;
 	for (const suggestion of diagnostic.suggestions ?? []) {
 		if ('edits' in suggestion && suggestion.edits?.length) {
 			fixes.push({ code: diagnostic.code, edits: [...suggestion.edits] });

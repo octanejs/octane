@@ -16,6 +16,7 @@ import {
 	VOID_ELEMENTS,
 	isUnitlessStyleProp,
 	isEnumeratedBooleanAttr,
+	isSvgBooleanAttr,
 	hyphenateStyleName,
 } from '../dom-tables.js';
 import {
@@ -154,7 +155,7 @@ function externalAttribute(tag, name) {
 	);
 }
 
-function bindingKind(tag, name) {
+function bindingKind(tag, name, raw) {
 	return name === 'class'
 		? 'class'
 		: name === 'style'
@@ -163,7 +164,9 @@ function bindingKind(tag, name) {
 				? 'url'
 				: name.startsWith('aria-') ||
 					  name.startsWith('data-') ||
-					  isEnumeratedBooleanAttr(name.toLowerCase())
+					  name === 'value' ||
+					  isEnumeratedBooleanAttr(name.toLowerCase()) ||
+					  isSvgBooleanAttr(raw)
 					? 'aria'
 					: BOOLEAN_ATTR_PROPS.has(name.toLowerCase())
 						? 'boolean'
@@ -1129,7 +1132,7 @@ function planView(fn, filename, source, imports, lexical, native = null, reactHo
 						bindings.push([index, 'styleObject', name]);
 					} else {
 						if (!group) signalIndices.push(bindings.length);
-						bindings.push([index, bindingKind(tag, name), name]);
+						bindings.push([index, bindingKind(tag, name, raw), name]);
 					}
 					providerBindings.add(bindings.length - 1);
 					const value = group
@@ -1328,7 +1331,9 @@ function planView(fn, filename, source, imports, lexical, native = null, reactHo
 							? 'url'
 							: name.startsWith('aria-') ||
 								  name.startsWith('data-') ||
-								  isEnumeratedBooleanAttr(lower)
+								  name === 'value' ||
+								  isEnumeratedBooleanAttr(lower) ||
+								  isSvgBooleanAttr(raw)
 								? 'aria'
 								: BOOLEAN_ATTR_PROPS.has(lower)
 									? 'boolean'

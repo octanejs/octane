@@ -307,7 +307,7 @@ function joinedRow<T>(of: Entity<T>, joins: ViewRule<T>['joins']): StandardSchem
 
 function compareValues(a: unknown, b: unknown): number {
 	if (a === b) return 0;
-	if (a == null) return -1;
+	if (a == null) return b == null ? 0 : -1;
 	if (b == null) return 1;
 	const left = a instanceof Date ? a.getTime() : a;
 	const right = b instanceof Date ? b.getTime() : b;
@@ -651,6 +651,8 @@ export interface Feed<Params, Event> {
 	readonly changes: (event: Event, params: Params) => FeedChange | readonly FeedChange[];
 	/** Tags and entity names of the reads this feed keeps current; missed events mark them stale. */
 	readonly covers: readonly string[];
+	/** Whether a first connection without a cursor to resume from also marks those reads stale. */
+	readonly refreshOnConnect?: boolean;
 	/** Builds that declare another version of this feed never share a data worker's owner. */
 	readonly version: string;
 }
@@ -670,6 +672,11 @@ interface FeedOptions<Event, Params> {
 	event: StandardSchema<unknown, Event>;
 	changes: (event: Event, params: Params) => FeedChange | readonly FeedChange[];
 	covers: readonly string[];
+	/**
+	 * Also refresh covered reads when a first connection opens without a cursor
+	 * to resume from. A reconnect without one always does.
+	 */
+	refreshOnConnect?: boolean;
 	/**
 	 * Change it when a build changes what this contract's schemas accept or
 	 * return in a way their JSON Schema shape cannot show, such as a transform.
@@ -697,6 +704,7 @@ export function feed<Event, Params>(
 		event: options.event,
 		changes: options.changes,
 		covers: options.covers,
+		refreshOnConnect: options.refreshOnConnect ?? false,
 		version: options.version ?? '',
 	});
 }
@@ -730,6 +738,15 @@ export type DataReply =
 			readonly issues?: ReadonlyArray<SchemaIssue> | undefined;
 	  };
 
+/** The explicit owner's verified sign-in, separate from the app's context keys. */
+export const accountGrant = Symbol('accountGrant');
+
+/** A verified sign-in, local to an explicit owner's fence. Never part of the request on the wire. */
+export interface AccountGrant {
+	readonly account: string;
+	readonly generation: number;
+}
+
 /**
  * Carries one request to wherever its handler runs. Resolving with a reply is
  * definitive. Rejecting means the outcome is unknown: a write may have landed.
@@ -743,6 +760,7 @@ export type Transport = (
 	request: DataRequest,
 	signal: AbortSignal,
 	preview?: (value: unknown) => void,
+	accountGrant?: AccountGrant,
 ) => Promise<DataReply>;
 
 /** A request to listen to a feed, from just after `cursor` when the store has one. */
@@ -755,8 +773,10 @@ export interface FeedRequest {
 /**
  * One message from a feed's source. `event` is an event, `id` lets the store
  * drop a duplicate, and `cursor` is the position to resume from after it.
- * `gap` says events were missed, such as a cursor too old to resume from. An
- * empty frame says the connection is open.
+ * `gap` says events were missed, such as a cursor too old to resume from.
+ * With no requested cursor, the first frame confirms the subscription is
+ * active: `{ cursor }` for a replayable source or `{}` for one without replay.
+ * It can also carry an initial event.
  */
 export interface FeedFrame {
 	readonly event?: unknown;
@@ -768,5 +788,14 @@ export interface FeedFrame {
 /**
  * Opens one connection to a feed. Frames arrive in order until the iterable
  * ends or throws; the store then connects again, from its cursor.
+ *
+ * When `request.cursor` is null, yield the opening frame promptly once the
+ * source can deliver all subsequent changes. Do not wait for an event. On
+ * reconnect the store uses this frame to refresh the reads the feed covers.
+ * Otherwise resume after the requested cursor or report `{ gap: true }` first.
  */
-export type Listener = (request: FeedRequest, signal: AbortSignal) => AsyncIterable<FeedFrame>;
+export type Listener = (
+	request: FeedRequest,
+	signal: AbortSignal,
+	accountGrant?: AccountGrant,
+) => AsyncIterable<FeedFrame>;

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createRoot, flushSync, type ComponentBody, type Root } from '../src/index.js';
 import {
 	createObjectContainer,
@@ -215,8 +215,10 @@ describe('universal Suspense retries on an already-settled wakeable', () => {
 		await drainMicrotasks();
 		expect(shown(container)).toEqual(['resolved:initial']);
 		await openFromTimer(gate);
+		// The retry renders the transition in a host task of its own, which is not
+		// ordered against openFromTimer's timers, so wait for the commit.
+		await vi.waitFor(() => expect(shown(container)).toEqual(['resolved:next']));
 		expect(gate.starved).toBe(false);
-		expect(shown(container)).toEqual(['resolved:next']);
 		root.unmount();
 	});
 

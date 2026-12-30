@@ -50,6 +50,15 @@ export function postHostTask(callback: () => void): void {
 }
 
 /**
+ * Whether `postHostTask` can post. An embedded engine may expose only a
+ * microtask hook and no timers. `setTimeout` is the poster's last resort, so a
+ * host that has it can always post.
+ */
+export function hostTasksRun(): boolean {
+	return HOST_CLOCK !== null || typeof setTimeout === 'function';
+}
+
+/**
  * A replacement for the host's timers, frames, tasks and clock. Only
  * `octane/testing`'s `installTestClock` installs one; apps never do. Every
  * runtime site that waits on host time goes through the helpers below, so one
@@ -81,9 +90,14 @@ export class HostClockTimer {
 
 /** @internal Read by `act()`; written only through `setHostClock`. */
 export let HOST_CLOCK: HostClock | null = null;
+// One-way latch: stays true even after setHostClock(null) so a timer scheduled
+// before uninstall still cancels cleanly, while bundles that never import
+// setHostClock fold HostClockTimer out of clearHostTimeout.
+let HOST_CLOCK_USED = false;
 
 /** @internal `octane/testing` installs and removes its clock here. */
 export function setHostClock(clock: HostClock | null): void {
+	if (clock !== null) HOST_CLOCK_USED = true;
 	HOST_CLOCK = clock;
 }
 
@@ -103,7 +117,7 @@ export function setHostTimeout(callback: () => void, delay: number): unknown {
 }
 
 export function clearHostTimeout(handle: unknown): void {
-	if (handle instanceof HostClockTimer) handle.callback = null;
+	if (HOST_CLOCK_USED && handle instanceof HostClockTimer) handle.callback = null;
 	else clearTimeout(handle as ReturnType<typeof setTimeout>);
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/mcp-server",
-  "version": "0.3.17",
+  "version": "0.6.3",
   "type": "module",
   "engines": {
     "node": ">=22.22.2"
@@ -37,7 +37,8 @@
     "test": "cd ../.. && vitest run --project octane-mcp-server"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.21.0",
+    "@modelcontextprotocol/sdk": "^1.23.0",
+    "@octanejs/cli": "workspace:*",
     "zod": "^4.4.3"
   },
   "peerDependencies": {

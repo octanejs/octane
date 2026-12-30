@@ -1,5 +1,923 @@
 # octane
 
+## 0.45.0
+
+### Minor Changes
+
+- 7e8111c: Report `replica_live` through a replica’s internal `onDataEvent` callback on remote
+  admission and each accepted heartbeat reply. Callers counting local fallback
+  requests should check for `owner_local_requested`.
+- 2a07c1f: Wait for the feed source to confirm a cursorless subscription before refreshing
+  covered reads on reconnect. When the requested cursor is null, handlers and
+  custom listeners must now send `{ cursor }` (with replay) or `{}` (without
+  replay) as soon as they can deliver subsequent changes. Custom WebSocket
+  decoders must forward that acknowledgment even on a quiet feed.
+- aa8f075: Replace a lost app-supplied connection with `replica.reconnect(next)`.
+  Pass a promise for a verified port bound to the same account. The replica
+  keeps confirmed values and resumes reads and feeds without replaying writes.
+  Use `onOwnerLost` to start replacement when Octane detects a failed heartbeat.
+- e8ee682: Send selected server reads with `dehydrateReads` and apply chunks to an open
+  store or worker-backed replica with `seedReceiver`.
+- e940942: Add `compiler.strongImports`, which checks imported functions that a Strong
+  component or hook calls during render. A call that reaches a clock, randomness,
+  or a browser global in application source is reported at the call, with the line
+  it reaches. Packages stay trusted. It is off by default and does not change compiled
+  output.
+- b145de1: `compiler.strongImports` now follows imports that an alias resolves to application
+  source, such as `@/format`. Vite, Rspack, and Rsbuild builds use the bundler's own
+  resolver, and `octane analyze` reads `paths` from `tsconfig.json`.
+- 892e42a: `compiler.strongImports` now checks imported functions passed as callbacks that run
+  during render, such as `items.map(format)`, `useMemo` factories, and state updaters.
+  It also checks what an imported custom hook returns: a setter, state getter, Effect
+  Event, or updating function keeps the rules it has when the hook is in the same module.
+- 892e42a: `compiler.strongImports` now follows functions passed to imported helpers and hooks, and
+  reports a problem in the function itself when they run it during render or in an effect.
+  It also reports state and props an imported helper mutates, and a listener, timer, or
+  observer that an effect acquires through an imported helper and never releases.
+
+## 0.44.1
+
+### Patch Changes
+
+- 966997e: Valdi writers using `template-children` now defer a lone child expression until its component renders it. Inline render props and JSX helpers remain callable.
+
+## 0.44.0
+
+### Minor Changes
+
+- ad55d8e: Add `useIntersectionPostScope` and `useFirstIntersectionPost` to `octane/dom`. An opaque DOM ref attempts one bounded, credential-free text POST per scope and key at the first qualifying viewport sample.
+
+### Patch Changes
+
+- 48f531c: Show store, state and signal updates made while a Suspense boundary shows its fallback when the update's component sits beneath a memoized component with unchanged props.
+- 48f531c: Show current data when a Suspense boundary reveals after an external store changed and then returned to its committed value while the boundary was suspended.
+- acde69c: Add an unsupported tooling entry at `octane/internal/data-observe` for counting data decisions without exposing application data. It may change or disappear without a major version bump.
+- 371792a: Strong mode reports a resource leak when successive synchronous `forEach` callbacks in an effect overwrite a live handle before releasing it.
+- f8a9caa: Fix `useSyncExternalStore` showing a stale value when the store changes while the component is only waiting to re-check derived signals it reads. This happened when a derived value recomputed to an equal result and the store then delivered a new value, for example when a store sends its current value as its subscription connects.
+
+## 0.43.2
+
+### Patch Changes
+
+- 3a39c8b: Keep a pending publication from restoring a row removed by a feed when the cached list was empty.
+- c1ea38f: Keep a replica’s last good read when another tab receives a value its entity selector rejects, without raising an unhandled rejection in the idle tab.
+- b622d17: Check each read's `version` when adopting server-rendered data. A mismatch
+  loads that read normally without discarding other compatible values.
+
+## 0.43.1
+
+### Patch Changes
+
+- 69fb721: Preserve authored names such as `_m1` and `_b` in compiled host bindings and event handlers. A name collision could expose a ref callback or prevent ref replacement.
+- ff6a7b3: Preserve completed binding updates in eligible memoized list rows when a sibling stages a separate style write during an interrupted DOM transition.
+- 500c782: Bound commit-timed layout snapshot feedback across components in the same root. A snapshot-only loop now reports the depth error inside `flushSync`, with a layout hint in development.
+- 1f31618: Support opaque tokens from package-owned bindings in native DOM JSX refs, including nested ref arrays. Forward the host's JSX ref type to preserve a token without exposing an element or callback. Ordinary imperative refs are unchanged.
+- 53b09e6: Keep a later feed update when two streams update the same read during a refresh and the earlier event finishes validation last.
+- d3e7f1c: Reuse completed style and binding updates from eligible memoized rows when an urgent edit restarts a DOM list transition.
+- fe6c2fb: Report unhandled layout snapshot depth errors to the browser after removing the failed tree. `flushSync` returns normally, and error boundaries and root callbacks retain precedence.
+- 3323634: Keep the latest shared records in lists and detail reads after the view that loaded them leaves the cache.
+- 2f9e3b7: Keep the later of two queued feed updates when a list refresh fails after a shared view expires.
+- ec4ce81: Reuse completed binding updates from eligible memoized list rows when an urgent edit in their parent restarts a DOM transition.
+- 6e16314: Strong mode reports an effect resource leak when a later loop iteration can replace a live handle before releasing the previous resource.
+- ed0f4cb: Reject access to private renderer inputs in Strong components. Use a single props parameter, including object rest, instead of extra or rest parameters, implicit `arguments`, or the component receiver.
+- 4a25d0b: Strong mode keeps checking effect cleanup when a switch case acquires a resource and continues an enclosing loop.
+
+## 0.43.0
+
+### Minor Changes
+
+- 6ef0ecb: Add `useClientSize` to `octane/dom` to read an element's physical client width and height on layout commits and content-box resizes.
+- 25a0d89: Check `store.retirementSignal.reason?.cause` for `'owner-lost'` when a
+  replica closes after a failed heartbeat. This lets an app distinguish a
+  lost connection from an explicit refusal or sign-out.
+- b3f05d0: Add `useDocumentVisibility()` to `octane/dom`. Read `'visible'` or `'hidden'`
+  for the current document. The value is `null` on the server, during initial
+  hydration or when document visibility is unavailable.
+- 40d25b0: Pass the verified account and generation to explicitly fenced data transports,
+  feed listeners and in-process handlers. Abort pending work through its existing
+  signal when the owner retires the grant.
+- d2982b3: Add `useHorizontalOverflow` to `octane/dom` to read whether content overflows a horizontal scroller beyond a fixed pixel tolerance.
+- 2dc1820: Add `useHorizontalScrollEdges` to `octane/dom` to read which horizontal scroll directions have more than one CSS pixel remaining.
+- f315423: Add `useIsIntersecting()` to `octane/dom`. Attach the returned ref to one
+  element and read the browser's intersection flag at threshold zero. The flag
+  starts as `null` and includes viewport edge contact even when the ratio is zero.
+- aa605aa: Add `useMediaQuery` to `octane/dom` to read a reactive media query in the current window. Pass `null` to disable the subscription.
+- 3f8fea3: Add `useReducedMotion()` to `octane/dom`. The hook follows the browser's
+  reduced-motion preference. It returns `null` on the server, during initial
+  hydration or when `matchMedia` is unavailable. Check for `false` before
+  enabling nonessential motion.
+- 05a193b: Read the verified sign-in with `call[accountGrant]` using the symbol from
+  `octane/data/server`. Stop pending work when the owner sees a newer sign-in,
+  and preserve cache cleanup if an abort handler closes the replica.
+- de1e767: Valdi writers can opt into single-child text sites and callable JSX templates with `template-children`. The compiler also passes component names, supports reducer hooks and specializes native StyleX spreads. Exported signal types work with ES2019 libraries.
+- 8ebd0e7: Add `useWindowScrolledPast(thresholdPx)` to `octane/dom` for reading whether the current window has scrolled beyond a vertical threshold. Pass `null` to disable the subscription.
+
+### Patch Changes
+
+- 85f6f9b: Check pending reads for invalidated entities before showing their results. A replica's first read of an invalidated tag now asks for a fresh result.
+- 34226f3: Handle a failed ping on a custom replica port as a lost owner connection.
+  Require fresh owner confirmation after a page freeze before using a local fallback.
+  Keep checking the connection if a subscriber throws during a synchronous reply.
+- a134f8b: Fix production crashes when a directive is passed as a component prop. `<List rows={@for (const x of xs; key x) { … }} />` threw `x is not defined`, and an `@if` that guards a value read it before checking the condition.
+- a50d23d: Read what a directive value needs where the value is written when rendering on the server, as the client does. A local assigned again after `const v = @if (…) { … }` no longer renders differently on the server and cause a hydration mismatch.
+- 62ef851: Fix a directive stored in a value reading a `var` too late on the server. When the
+  `var` was declared again later, declared further down, or set by a loop, the server
+  rendered its last value while the client rendered the one at the directive.
+- 58eff66: Fetching a view page past the end of the list in `octane/data` now keeps earlier rows in the cache.
+- db71629: Keep a failed refresh visible when an earlier feed event finishes validation.
+  Recheck a read if a server stream update pulled during refresh disagrees with
+  the live reply.
+- f8684fe: Let the key of a `@for` in returned JSX, or used as a value, read its component's locals and props. A local threw `ReferenceError` on the client, and `props` read another object, so rows kept their state when the key changed.
+- 71a948d: Keep an evicted read stale in `octane/data` when its tag is invalidated before
+  the store saves it. A later session can show the cached value while it reloads.
+- f40566a: Keep explicitly slotted hooks in their own keyed `@for` row. When a parent value changed, later rows could reuse the first row's state and lose their event handlers.
+- 979ac90: Keep completed rows in a paused DOM transition when a component in a later keyed `@for` row updates independently. The edit commits immediately, and the transition resumes with the latest row state.
+- 708510c: Release a discarded browser data owner's broadcast channel and backend without
+  interrupting account-change notifications for live owners.
+- 0b1e21f: A read handle's `refresh()` now skips requests that started before the call,
+  including requests from other tabs. If a later refresh replaces the request,
+  both calls wait for the replacement. Tabs still share journal receipts.
+- 5bcb1ba: Share overlapping reloads of plain reads when the owner can tell that a
+  request started after the feed event or confirmed write that triggered them.
+  Reads that select entities and locally published values still reload separately.
+- 7fae475: Honor tag invalidations that arrive while a saved data read is being validated.
+- 8deaffb: Strong mode reports when a returned effect cleanup can skip releasing an acquired platform resource.
+- 8ff32dd: Report calls to aliased clock and randomness methods during Strong render.
+- 2c54336: Strong mode checks that an effect releases a conditionally acquired resource on the paths that acquire it.
+- 281a4cd: Strong mode reports platform resources acquired before a branch when an effect can return without the matching cleanup.
+- fe2d72d: Apply Strong render checks inside synchronous `new Promise` executors and allow them to reassign render-local variables before the constructor returns.
+- cc11d98: Strong mode now recognizes aliases of platform schedulers such as `setTimeout` when checking for stale state updates and side effects in updaters and reducers. It checks deferred callbacks passed through literal array spreads and no longer treats extra timer arguments as callbacks.
+- 4e78f20: Strong mode checks effect cleanup on the switch paths that acquire a resource, including paths that fall through to another case.
+- 0203161: Keep the five-second time-slicing limit when urgent input restarts a queued transition state update. A new transition on the same component gets a fresh limit.
+- 5c588c9: Report an unsupported nested Valdi component when a statically known local factory returns the component used in a JSX tag or a named export, including through an optional call. Ordinary JSX helpers and factories returning registered module-level components are still supported. A `var` that redeclares a JSX helper inside a function body is now rejected like any other reassignment.
+
+## 0.42.0
+
+### Minor Changes
+
+- 757b984: Use `createOwnerPort(account, port)` from `octane/data` to bind an
+  app-supplied port to an account before passing it to `createReplica`.
+  Pass the port directly or through a promise. It supplies the account for
+  both the handshake and any fallback owner. With `fence: 'explicit'`, a
+  rejected account can no longer set the build for later replicas.
+- 66977ba: Expose `DataStore.retirementSignal` so callers can observe when a store retires or is disposed.
+- 6e4ca3f: Add `useIntersectionRatio(initialThresholds)` to `octane/dom`. Attach the returned
+  ref to one element and read its latest viewport intersection ratio in render.
+  The thresholds are fixed for the lifetime of the hook. The ratio is `null` until
+  the first observation.
+
+### Patch Changes
+
+- 9df5be0: With `fence: 'explicit'`, `owner.activate(account)` now ends the current grant
+  as soon as it is called. Before, a read, write or feed that a connected port
+  had already delivered could still run before activation finished. If the host
+  had switched its transport to the next account first, that request went out
+  with the next account's credentials. The work is now dropped, and the
+  replica that sent it is retired.
+
+  An activation started from inside the app's `persist` callback or its cache
+  key no longer leaves the previous account's cache open for the next account's
+  replicas.
+- 6c9097a: Keep directive arm reads of locals live when render-time calls can change them, so client rendering and hydration agree with server rendering.
+- f74c078: Fix source maps that could point past the end of a component file when another file was compiled first.
+- 7ccdaf2: Keep effect, Effect Event, imperative-handle and layout-measurement callbacks out of server bundles in custom hooks written in plain `.ts` and `.js` modules too, as 0.40.0 already does in components. The server never calls them, so a module they import, such as a Node-only CommonJS package that cannot load in a Cloudflare Worker, no longer ships with the server build. Using these hooks inside `cache()` still throws during server rendering.
+- 713c9c3: Fix Valdi TypeScript output for valid component prop spreads whose union types do not declare reserved fields.
+- 4dea5fe: Converge replicas when two tabs load the same read and the replies land in reverse order, whether the loads follow a feed invalidation, an explicit refresh or an aged value. A tab whose own load started first now takes the other tab's newer value once its load lands, instead of keeping the older value marked fresh.
+- e6d2b81: Keep bindings declared in nested setup blocks in scope when rendering a directive value on the client or server.
+- ce3c0e0: Universal Suspense now retries when a store read by suspended content changes.
+  Replacing a pending promise with ready content no longer waits for the old promise to settle.
+- 40fef25: Fix Valdi components declared alongside other bindings in one statement, such as `export const size = 2, Badge = () => <badge />;`. Each one is now registered as a component, so it renders through `<Badge />` from another module. Before, it compiled to a plain JSX helper, and a non-exported or `memo` one failed to compile.
+
+## 0.41.0
+
+### Minor Changes
+
+- d759cc8: Pass `fenceStorage: createMemoryFenceStorage()` to a fenced data owner to
+  manage accounts in a single host without IndexedDB or BroadcastChannel.
+  Hosts can also supply their own `FenceStorage`. Browser defaults stay the same.
+- 044319f: Move `createReplica`'s `transport` and `listen` options into `fallbackOwner: () => createDataOwner({ transport, listen })`. Pass `account` up front for fenced owners. Both worker and local owners check it before queued work runs. A denied handshake retires the replica without falling back.
+- a388990: Use `const [ref, size] = useElementSize('border-box')` from `octane/dom` to follow
+  an element's logical size in Strong mode without a layout effect. Attach the ref
+  to one element. The size is `null` until the first observation.
+- 816a1c3: Support `cache(fn)` and `cacheSignal()` in Universal renderers. Siblings and
+  Suspense retries can reuse results without a DOM. A transition preload can
+  also serve both DOM and Universal roots.
+
+## 0.40.0
+
+### Minor Changes
+
+- a5d07b2: Call `owner.disconnect(port)` when a replica loses its port permanently. The
+  owner releases that replica's reads and feed subscriptions and keeps requests
+  that other replicas still use. If you implement `DataOwner` yourself, add the
+  `disconnect` method.
+- 878e5dc: Tell apart the `octane/data` writes a server may have from those it never got.
+  A shared tab whose port cannot send a write, such as one whose input cannot be
+  cloned, now rolls its edit back and rejects with a `DataError` whose `code` is
+  `'unsent'`; it used to reject with `DataUncertainError` and keep the edit on
+  screen. A write still pending when its store is retired or disposed still
+  rejects with `DataRetiredError`, which now has an `operationId` when the server
+  may have the write, so the app can look up its receipt before sending it again.
+- 8e860a4: Use `useDebouncedValue(query, 250)` to render the first value immediately and then
+  wait for 250 ms of quiet before publishing the latest value. It works in Strong
+  mode without an effect, a callback, or manual timer cleanup.
+- 7694844: Add `propSlot`, which lets a component take one of its props as a child.
+  Declare `Object.assign(Root, { Input: propSlot(Root, 'input') })`, and
+  `<ActionItem action={action}><ActionItem.Input message={id} /></ActionItem>`
+  compiles to `<ActionItem action={action} input={{ message: id }}>`. TypeScript
+  infers the slot's attributes from the parent's, and checks them where they are
+  written.
+- 4257523: **Breaking:** Experimental shared stores now use `createStore(initial)` and
+  `store.set(value)` on both client and server. Replace `store.update(value)` with
+  `store.set(value)`. Reads with `use(store)` are unchanged.
+
+  The reducer overload is gone. If you dispatched actions, move the reducer to
+  the state owner and pass the resulting value to `set`. Don't pass an updater
+  function: the store saves functions as values.
+- 76227f7: Universal renderers with `signal-bindings` now support `createStore(initial)`,
+  `use(store)` and `store.set(value)`. A DOM root and a Universal root can read
+  the same store. Unmounting either root leaves the other subscribed.
+
+### Patch Changes
+
+- d73df87: A handler inside a directive arm now reads a component local's current value
+  when another function writes it, or when setup declares it after the arm. This
+  covers `@if`/`@else`, `@switch`, `@try`, `@for` rows and `@empty`, Activity,
+  `.map` rows, and callback-owned arms. Before, these handlers read the value the
+  local had when the arm rendered. The same applies to closures passed to an
+  auto-memoized child and to a Strong keyed `Fragment`.
+- 63185c3: Stop caching a value that the render computing it then changes. `const rows = build(props.items); rows.push('extra');` reused the first render's array, so every later render added another `'extra'`. It happened with and without `"use strong"`, in development and production. The same applied to sorting the value, writing or deleting a property, passing it to a helper whose result is unused, changing one of its parts in a loop, and changing it through an alias. A change made in an event handler or an effect still keeps the cached value.
+- b04e337: Keep `octane/data` cursor lists on one chain of pages. `loadMore()` joins a
+  page's retry instead of restarting it, and joins a refresh even from the
+  notification that starts it. When a replacement page fails and the page before
+  it then names another, the list follows the new cursor. A snapshot read before
+  the list has followed a new cursor no longer mixes the old pages with the new,
+  and a page whose entity selector throws during a refresh no longer leaves the
+  list refreshing forever.
+- 4267728: Resolve a saved form's submission, and reset the form, when its submit button is
+  removed or changed while the write is pending. Before, `submit()` could reject
+  although the server had applied the write.
+- cfc1798: Show a tab its own write in the first read it makes after that write succeeds.
+
+  With a shared data owner, equal reads in flight share one request. A tab that
+  saved a write and then loaded a read for the first time could join a request
+  another tab had started before the write, and show the old value as current.
+  Once a write is confirmed, or an uncertain one is settled as applied, the owner
+  now starts a new request for the next tab that asks. Tabs already waiting keep
+  the request they joined.
+- cfc1798: In `octane/data` with a shared owner, a reader that subscribes with
+  `fetch: false` after a write is no longer shown a value from before that write
+  as current. This happened when another tab's older request answered, or another
+  tab offered an older server render. A value the write does not affect still
+  reaches the reader.
+- f782515: `octane/data`: keep a confirmed edit in a view when another write's older reply arrives late.
+
+  A write's reply can bring views the server read before a second write changed one
+  of their records. If the first reply arrived last, the old record came back, a
+  record the second write added was dropped, and the view reported itself as
+  current. The store now compares when the reply's write was sent with when the
+  record was changed, and keeps the newer one. Where the late write's own
+  `invalidates` tags reach the view, the write may have changed that record too, so
+  the view asks the server once if the two disagree. Replies and values from other
+  tabs are ordered the same way.
+- 2d23087: In `octane/data`, a deleted record no longer returns to a view when a value read
+  before the deletion arrives after it. The value can be a refresh, the lists in
+  another write's reply, a value another tab loaded, or a server render's seed.
+  The view takes the rest of that value, then reloads once, in case the record was
+  added back.
+- 9e8d1eb: Keep a value a component builds up to date when its callback reads something setup writes afterwards. In a `"use strong"` module, `const value = { read: () => label }; label = props.label;` passed the first render's callback to a child for good, and so did `data.label = props.label`, a write through an alias or a helper, and a later `var`. A call such as `make(() => label)` had the same problem without `"use strong"`.
+- 5ee98cb: When a transition mounts a component that suspends on the initial value of
+  `useDeferredValue`, Octane can now show the final content as soon as it is
+  ready without waiting for the initial content to load.
+- 906f9c2: Keep effect, Effect Event, imperative-handle and layout-measurement callbacks out of server bundles again. The server never calls them, so a module they import, such as a Node-only CommonJS package that cannot load in a Cloudflare Worker, no longer ships with the server build. Using these hooks inside `cache()` still throws during server rendering.
+- df0d905: Share the result of `cache(fn)` across roots updated by the same urgent event, even when the event handler did not preload it.
+- 121c104: Keep Strong callback refs in an array attached when an unrelated render follows
+  a change to a captured ref's `current` value. Cleanup now reads the latest value
+  when the ref detaches instead of running early.
+
+## 0.39.1
+
+### Patch Changes
+
+- 59de7bd: Keep a value erased by `forget()` out of the shared cache when another tab took it from an offer.
+
+  With a shared data owner, a tab that opened from a server render offers its
+  seeded reads to the other tabs, and a tab holding an older value takes the
+  seed and saves it. When the seeded tab called `forget()` for that read, the
+  other tab could still save the seed it took from the earlier offer, so a new
+  tab or an offline store then restored the forgotten value without a request.
+  A tab that adopted a server render could do the same. Now no tab saves a value
+  loaded before an erase back to the cache. Each tab still shows what it holds.
+- 450e10d: A shared-worker replica now finishes signing out and shutting down when its port
+  fails. `retire()` and `dispose()` end the tab even if a final save, the sign-out,
+  the disconnect or closing the port throws, then rethrow the error, so a queued
+  edit is never sent afterwards. The tab that signs out rejects its pending writes
+  with `DataRetiredError` at once instead of waiting on a worker that may be gone.
+  It stops asking for the sign-out once the owner confirms it, even during the
+  request, and keeps asking after a request fails. A write whose send to the
+  worker throws rejects as uncertain and is never sent again.
+- 4364fc7: Erase an account's saved reads on sign-out even when the data worker never opened its cache.
+
+  The data worker erased the account's cache only if it had already opened it. A fresh worker that had served only reads it never saves, such as a `persist: false` seed, opened the cache only when the signing-out tab asked it to clear it. Erasing then had to load the cache first, which took longer than recording the sign-out, so that tab's `retire()` resolved while the saved reads were still in IndexedDB. A page that closed or navigated away at that point could stop the worker before the erase finished. The cache also stayed on disk when the sign-out came from a tab without `persist`, or when another account signed in.
+
+  The worker now erases the account's cache on sign-out, and when another account signs in, whether or not it opened the cache. The tab that signs out is told last, once the erase has finished, so its `retire()` resolves only after the saved reads are gone. A tab that signs in while its account's cache is still being erased is served at once, and its cache reads and saves wait for the erase. Other accounts do not wait. Disposing a tab without signing out still keeps the cache for the account's other tabs. An explicit fence is unchanged, since activation already clears the grant it replaces.
+- 6b74c33: Keep a resumed tab's `octane/data` reads hidden until the shared owner confirms the account after the tab resumes.
+
+  A tab that froze while its heartbeat ping was unanswered could take the owner's
+  late answer to that ping as confirmation when it resumed. If the account had
+  signed out while the tab was frozen, its reads briefly showed the signed-out
+  account's data before the tab retired. Now only an answer to something the tab
+  asked after it froze shows its reads again.
+- 654474d: Skip an unnecessary render when a component reads several synchronous derived signals and all their values stay equal. A change to any of the values or a queued state update still renders the component.
+- 13016a1: Keep the first read of two stores consistent when a later update overlaps a suspended transition, even if it repeats the pending value.
+- 252bd6d: A portal body that suspends under `@try` or `<Suspense>` now keeps its hook state for the retry.
+
+  The body's `useMemo` and `useState` initialisers used to run a second time when the boundary retried, because the portal was only registered after its first render finished. The same component rendered inline already ran them once. A portal is now registered before its body first renders, so a retry resumes the same block, for both `{createPortal(...)}` in an element and a `createPortal(...)` value in a slot.
+
+  A portal that suspends on its first mount still lands after what its target already holds when it resolves, and a portal that was already mounted keeps its place when an update suspends.
+- 9438c6a: Let independent transitions in one Suspense boundary reveal as each becomes ready, regardless of the order of the children. Updates in the same transition still reveal together.
+
+## 0.39.0
+
+### Minor Changes
+
+- df436ff: Pass a promise for an owner port or `null` to `createReplica` to show seeded
+  data and optimistic edits while the app verifies the session. Requests and
+  feeds wait for owner acceptance or verified local use.
+- 932bea7: Share `cache(fn)` results across components and Suspense retries in one server render. Concurrent requests and separate static renders get independent caches.
+
+### Patch Changes
+
+- a4acb39: Re-render a component a callee renders from a member of a prop after its module state changes.
+
+  A production auto-memo region over a component call compared the props it
+  passed by identity. A callee that rendered a member of one, such as
+  `{props.config.icon}` or `const Icon = config.icon; <Icon />`, therefore kept
+  its first output when the member held a component reading module state that
+  then changed. The compiler now records each value a body renders as a member
+  path from its props (`config.icon`). That covers destructured and aliased
+  members, members handed to another callee, and members a list or render value
+  reads. A cached call witnesses the value at that path, read without invoking a
+  getter. Compiler memo exports publish the same paths to importers through the
+  Vite and Rspack plugins. Text and other values that keep their identity still
+  hit the cache. A list item's members (`{row.icon}` in a row) are still
+  compared by item identity.
+- 9b0d3ec: Re-render a component handed to an imported callee as a value after its module state changes.
+
+  A production auto-memo region over a call to an imported component compared
+  the props it passed by identity, because the compiler could not see which props
+  the imported body renders. So `<Slot content={Impure} />`, where both are
+  imported and `Impure` reads module state, kept its first output after that
+  state changed, whether written directly, in a callee body, or inside a function
+  handed to another callee. Each compiler memo export now publishes the props it
+  renders next to its proof, and the Vite and Rspack plugins hand them to
+  importers, which witness a value passed to such a prop as they do for a
+  same-module callee. A callback passed to a prop the callee does not render,
+  such as an event handler, still compares by identity and keeps the cache.
+- 6adb54d: Keep a confirmed edit when another tab offers an older copy, and stop a tab's wait for its data worker from aging its reads.
+
+  A tab that saved an edit could lose it when another tab, rendered from the
+  server before the edit, connected to the data worker afterwards: its seed
+  replaced the edited list, so a checkbox the server had saved showed unchecked
+  again and the read was no longer marked stale. A tab now declines a copy from
+  another tab, a seed or a read, loaded before it last found that read outdated,
+  such as by confirming a write; it keeps showing the edit and reloads on the
+  next read. A copy loaded after that still replaces the value.
+
+  A read a tab started before its data worker connected was dated from when the
+  tab asked, not from when the worker sent the request. A read with a short
+  `expire` could stay pending even though the server answered at once, and a seed
+  rendered while the tab waited could replace the newer value it loaded. A value
+  a tab loads through its worker now ages from when the worker sent the request,
+  or from when the tab asked if that was later. Tabs order their copies by when
+  the worker sent the request, so a tab that joins a read already under way no
+  longer offers its value as newer than a page rendered since. The worker also
+  keeps its request times within a millisecond of the clock during a burst of
+  reads, so a tab can tell which reads started before its edit.
+- 0ff87ab: Stop a disposed replica's pending reads in the shared data owner.
+
+  Disposing a replica rejected its pending reads in the tab, but the owner kept
+  their requests running. A replica created afterwards on the same worker, such
+  as the same account signing back in, joined such a request and showed the
+  previous session's answer. The owner now lets go of every read a disposed
+  replica was waiting on, and aborts the request once no other replica waits on
+  it, so a later replica makes its own request. Reads another open tab still
+  waits on keep running and are shared as before.
+- 4351449: Reject hooks inside `cache()` during server rendering, as on the client. Read context or stores in the component and pass the result to the cached function.
+- 0bfba22: Allow discarded stores and their pending values to be garbage collected while a linked transition is still suspended. Live readers and subscribers still receive their updates.
+- 7fead42: Release removed Suspense boundaries without waiting for a shared promise to settle. Other readers still retry when it resolves or rejects.
+
+## 0.38.1
+
+### Patch Changes
+
+- 094a758: Keep state and store updates in the same transition consistent with visible server HTML while a Suspense boundary hydrates. A synchronous store update can show the matching boundary's fallback instead of leaving stale content visible.
+- b985432: Speed up compilation of long component chains when parents are declared before their children.
+- 0b7210a: Fix missed updates when multiple derived signals read the same unset `createSignalMap` key before subscribing. Each reader now follows changes to its fallback and to the saved value.
+
+## 0.38.0
+
+### Minor Changes
+
+- ed88723: Add `cache(fn)` to share client requests across transition preloads, renders
+  and Suspense retries. `cacheSignal()` returns `null`. The server wrapper
+  passes calls through without caching them.
+
+  A synchronous `startTransition` in a submit handler now leaves
+  `useFormStatus().pending` unchanged when it schedules no update.
+  This also applies to forms that never call `cache()`.
+- 716eee7: Add `module sharedWorker { … }` blocks to `.tsrx`. Their exports run in one
+  SharedWorker that every same-origin tab of the app shares, and the page calls
+  them as typed async functions, as it does a `module worker`'s, from
+  `'sharedWorker'` or `./file.tsrx?octane-shared-worker`. Each tab's calls,
+  aborts, progress, callbacks and streams stay its own. A closed tab's calls
+  abort in the worker. A call that a stopped worker never answered rejects and
+  is never sent again, and the next call starts a new worker.
+  `sharedWorkerScope(key)` from `octane/worker` gives the tabs that set one key
+  a worker of their own. A browser without `SharedWorker` runs the block as each
+  tab's own worker. On the server its calls reject. A shared block can't export
+  `pooled` functions. The Vite and Rspack plugins build every shared block into
+  `_octane/shared-worker-<hash>.js`, serve it at `_octane/shared-worker.js` on
+  the dev server, restart it on hot updates, and type cross-file imports in
+  `src/sharedWorkerImports.gen.d.ts`.
+
+  `octane/compiler/bundler` no longer exports `WORKER_HOST_SOURCE`, which only
+  the Vite plugin used.
+- 124a766: Serve `module sharedWorker` calls from the `octane/data` worker with the bundler option `sharedWorkerHost: 'dataWorker'`, which needs `dataWorker` or `dataClient`. A tab whose `sharedWorkerScope(key)` names its store's account then runs its calls and its store in one SharedWorker, on separate ports. The data worker serves only the blocks it was built with, so a tab of another build, such as a later deploy or a dev edit, runs its calls in its build's own `_octane/shared-worker-<hash>.js`, and no call runs twice or against another build's code.
+- 98ae3a9: Add `createSignalMap` to Signals for per-key writable signals and synchronous snapshots of defined entries. Membership follows writes, rollback, undo and redo. Empty entries are released after their last connected reader leaves, while existing handles continue to address the same key.
+- 6dbf684: Add `storeBinding(store)` to `octane/signals/renderer`. It gives a host that renders outside Octane, such as a React tree using `useSyncExternalStore`, a stable `subscribe` and a `getSnapshot` of the store's committed value. Writes still go through `store.update`.
+- 95b0ab3: Type the bodies of `module worker` and `module sharedWorker` blocks against their
+  worker's global scope in editors and `octane-tsc`, while the page's code in the
+  same file keeps the DOM. `self` is a `DedicatedWorkerGlobalScope` or a
+  `SharedWorkerGlobalScope`, so a shared block's `self.name` and `self.onconnect`
+  typecheck and its `self.postMessage` does not, and a page global the worker lacks,
+  such as `document` or `window`, is a type error. `octane/worker` exports the
+  `WorkerGlobalScope`, `DedicatedWorkerGlobalScope` and `SharedWorkerGlobalScope`
+  types.
+
+### Patch Changes
+
+- fd3fa62: Withhold a suspended hidden `<Activity>` subtree's insertion effects when that subtree holds the app's first effect hook. A sliced transition that suspended there used to run them before the content resolved.
+- 3caf92b: Re-render a component handed to a cached call as a value after its module state changes.
+
+  A production auto-memo region compared a prop by identity, so a component
+  passed as a value (`<Slot content={Icon} />`), rendered bare by a callee body
+  (`{Icon}`), or rendered by a list row kept its first output after the module
+  state it reads changed. Each prop a callee renders, directly or through a
+  same-module callee it forwards the prop to, is now witnessed through the proof
+  of the component it holds, as an imported tag already is. A component without a
+  proof misses the cache, an object still compares by identity as `React.memo`
+  compares it, and a list row that renders such a value is no longer skipped on
+  item identity alone.
+- 3bd668f: Skip re-rendering a component whose children have not changed. A pure wrapper such as `<SidePanel><Leaf title="side" /></SidePanel>` used to re-run on every parent render, because its children reached it as a fresh function. Production builds now cache that call the way they cache a call without children, so `SidePanel` and `Leaf` re-render only when a value the call or its children read changes.
+
+  The children must be provably pure: every component they name must already qualify for the same cache. Otherwise the call re-renders as before.
+- 159e971: Keep `useDeferredValue` content in step with overlapping requests. Selecting a new value while the previous value's deferred render was still suspended could commit the new deferred value around the held `@try` boundary, which then kept showing the oldest content even after every request resolved.
+- aebeeca: Avoid re-rendering a component when its only update is a synchronous derived signal that still has the same value. This also respects a custom `equals` comparison and keeps other queued updates intact.
+- 7180895: Render a transition's state update again when hydration recovery of a sibling rolls its render back, instead of leaving the old value on screen until unrelated input.
+- ffc7908: Remove a keyed `@for` row's DOM when the row is removed after its only child, a component, finished mounting in a later slice of a time-sliced render. The row used to keep a detached placeholder as its boundary, so removing it left the child's element in the list, and each later insert added another copy.
+- 6bef6fc: Fix main-thread timings in profile builds and for element children.
+
+  A production-mode profile build, such as `vite build --mode profile`, now
+  records the handler, effect and render times that `profiler.timings()` returns.
+  It never warns, and a hookless child keeps its own row. A long-task warning or
+  timing row for element children now names them as the children of the
+  component they render in, at the element that passes them, instead of a
+  compiler-generated `__children` function, and each such element stays its own
+  call site. A `console.warn` that throws no longer leaves Octane acting as if a
+  render were still running; its error is rethrown afterwards. The DevTools
+  Profiler tab now shows handler and effect timings when no component rendered.
+- e7aa04c: Tighten the "Move to module worker" action's inputs. A requested export name that
+  is not an identifier, is a reserved word, or is the name the move itself imports
+  (`useRef`, `use`, `WorkerCallContext`) is refused with a message. A CRLF file
+  keeps CRLF line endings, including in the lines the move adds. A position that
+  two handlers on one element share now moves the one that has work to move, and
+  the refusal that remains says how to pick one.
+- 207894a: Speed up spread-bearing host commits and updates by using native object spread in `snapshotSpread`, fusing unchanged-host detection and raw-HTML/style scans into single passes without per-key `propertyIsEnumerable` or `lookupGetter` overhead on compiled snapshots, adding fast paths for validated `data-*` strings and string-to-string spread classes, and skipping `always` child-hole checks when `dangerouslySetInnerHTML` has never been active.
+- 5755def: Improve production bundle tree-shaking and OXC constant-folding across the client runtime and compiler output so unused signal-owner, binding-handoff, context-epoch, layout-phase, test-clock, transition-batch, visibility-overlay, and hydration-suspense code drops cleanly from bundles that do not use those capabilities.
+- 61ae6e5: Fix hydration of a `(value) => @{ … }` render function that can `return`, such as `if (!value) return null`, when a component calls it directly. The server now returns the same value the client's call returns, so hydration adopts the server's nodes instead of silently rebuilding them, and the output renders where the component places it, inside any provider around that spot.
+- 7137c25: Fix a crash when a component calls a `(value) => @{ … }` render function that was declared in setup and can `return`, such as `if (!value) return null`. The call now returns its output, as the same function written inline as the prop already did. A `{() => @{ … }}` child that returns a non-null value now switches cleanly between that value and its template.
+- 417968d: Skip the prop diff for a spread-bearing host whose resolved props match its
+  committed props.
+
+  A host with a JSX spread re-resolves its props whenever it renders, for example
+  when a keyed row receives a fresh row object. When every resolved key and value
+  is identical to the last commit, the commit now returns the committed props
+  instead of walking them again. The comparison reads the spread's current
+  values, so an in-place mutation of the spread object is still applied.
+- 2ecc291: Server rendering nests about twice as deep before the call stack runs out. A fresh Node process with the default stack used to overflow at about 1,000 nested components that return their child, and at about 500 that render it from an `@if` arm, an `@for` row or `createElement`. Each nesting level now keeps fewer and smaller stack frames, so those trees reach past 2,000, 1,000, 850 and 1,000 levels respectively.
+
+  A render that still overflows now fails with a `RangeError` that names the nesting depth it reached and keeps the engine's error as its `cause`. Previously it failed with a bare "Maximum call stack size exceeded". React resumes such a subtree in a fresh task and Octane does not, as `docs/differences-from-react.md` now documents.
+- 4da7395: Keep the full binding-marker parser out of server bundles.
+
+  Streaming SSR checks whether a page renders a whole document by skipping the
+  markers before its `<html>`. That check needs only the arm a `@try` marker
+  records, but it parsed every binding marker in full, which kept the item-key
+  decoder in every server bundle. It now reads the `@try` arm alone, with the same
+  result for every marker. A fully bundled Cloudflare Worker that streams a page
+  shrinks by 396 gzip bytes, and the `server-render` reachability scenario by 455.
+- efdfd67: Skip the hold lookups when only one Suspense boundary holds a transition.
+
+  When a held boundary's retry is staged, Octane groups it with the other held
+  boundaries that share its transition before revealing. A boundary that is the
+  only one held is its own group, so Octane now returns it without reading any
+  hold. With several held boundaries, each member's hold is read once. In the
+  `transition-hooks` benchmark the 64 suspended hold-and-release cycles make 192
+  fewer `Map.get` calls (1,985 to 1,793).
+- 9f344bd: Fix hydration of a return-JSX function whose output is static markup, such as `function Bold() { return <b>hello</b>; }`, when a component calls it directly instead of rendering it as `<Bold />`. The server now returns that markup as the same value the client's call returns, so hydration adopts the server's nodes instead of silently rebuilding them.
+- 61b0546: Keep late store reads consistent with visible state while transitions suspend. Queued action results and their store writes now appear together, and synchronous replacements retry held readers before returning.
+- 148ec52: Show a newer `createStore` write once its own data is ready, even while the write it replaced is still suspended. A mounted `use(use(store))` reader used to stay on the old value until the superseded promise settled, and indefinitely if it never did. Writes made together in one transition still reveal together.
+- 67a77ee: Keep a Strong ref array or literal prop stable inside a nested `() => @{ … }` template, a `@{ … }` child block, or a render function. These templates rebuilt the array on every render, so a callback ref was cleaned up and attached again on each update even when its members were unchanged.
+- 1829f39: Keep `isPending` raised while a transition's `root.render` is held in one root after a later `root.render` or an unmount supersedes the transition's request to another root.
+- 270436b: Give a hook called inside a `.tsrx` template expression its own hook slot on the client, for example `<div ref={useCallback((el) => observe(el))} />`. A hook in an attribute, a text hole, a component prop or `key`, an `@if`, `@for`, `@switch` or `<Activity mode>` head, or a JSX ternary's test used to compile without a slot and threw "was called without a hook slot" on the first render. The server already slotted these sites.
+- 3e3d1c1: A `(value) => @{ … }` function passed as a component prop can now be called by that component. `<List row={(x) => @{ <li>{x}</li> }} />` used to throw `Cannot read properties of undefined (reading 'slots')` as soon as `List` called `props.row(x)`. The call now returns the function's JSX, like `(x) => <li>{x}</li>`, on the client, on the server and through hydration. A component that renders the prop instead of calling it keeps the compiled template, including Strong mode's cached literals such as `ref={[a, b]}`. A component that returns JSX and passes a nested `function body() @{ … }` as a prop no longer throws `body is not defined`.
+- 66e6d2d: Keep `useTransition`'s `isPending` raised until a `root.render` made inside the transition commits, including while its render is held suspended. A later `root.render` supersedes the held request: a transition request keeps the earlier transition pending until it commits, and an urgent one ends it.
+- d32a9ed: Fix two cases where an interrupted time-sliced transition misbehaved.
+
+  - A universal root inside a DOM boundary, such as `@octanejs/three`'s `Canvas`, no longer renders its scene over and over while a DOM sibling in the same transition is suspended. The scene's transition now waits with that DOM transition and renders once the sibling's promise settles.
+  - A catch-only `@try` that catches an error thrown during a time-sliced transition now also drops the work that render had deferred inside it. Before, that work ran later outside the `@try`. An error it threw, such as one from a later slice of a `Canvas` scene, went to the root's uncaught-error handler and unmounted the app instead of showing the `@catch`.
+- 74efb61: Make a universal `root.render` or `renderAsync` inside `startTransition` part of that transition. It used to render urgently: `useTransition`'s `isPending` fell before the request committed, and a `universalTry` boundary that already showed content switched to its fallback. Now `isPending` stays raised until the request commits, the boundary keeps its content, and `root.render` returns the suspended attempt while the new tree waits for data. Urgent work on the root while the request is held renders against the previous input.
+- cb0e025: Write the `octane/data` worker's source map for the code in its one file. Under `build.sourcemap: true` or `'hidden'`, a Vite build could write `_octane/data-worker.js.map` for the worker's code before it was bundled into one file, so its errors pointed at the wrong source, or write no map at all though the worker named one. The worker also follows an output's own `sourcemap` option when it overrides `build.sourcemap`.
+- 6b4cda6: The "Move to module worker" action now reads the event before the worker call when the handler's first `await` statement reads it, as in `await save(sum, event.currentTarget.value)`. That read used to stay after the call, where `currentTarget` is null, so a Strong module no longer compiled after the move. A statement that suspends before it reads the event, such as one with an `await` inside what it awaits, keeps the read where it was.
+- 249ce44: The "Move to module worker" action no longer changes what a handler reads or which `try` sees it fail. It refuses a move where code that waits for the worker's result reads a ref's `current`, a module `let` that something assigns, or the scroll position or viewport size, since those would be read after the call resolves instead of when the event happened. A bare `return` among the statements that run before the call is awaited now awaits the call first, so a `try` around the handler's code still catches a worker failure; any other way out (a `throw`, a `break`, a return with a value) keeps the code where it was and the move is refused with a message. The profiling docs now say that a moved `useMemo` or render region suspends on every change of its inputs.
+
+## 0.37.0
+
+### Minor Changes
+
+- 4392cee: Add experimental `createStore(initial, reducer?)` from `octane/signals/client`
+  and `use(store)` from `octane` for shared state backed by Signals. Components
+  subscribe to the stores they read and `store.update` schedules a transition
+  by default.
+- 9fcbff2: Add the "Move to module worker" action. Where the development long-task warning
+  says a worker helps a slow handler, effect or render in a Strong module, the
+  `octane_move_to_worker` MCP tool, or `moveToWorker` from `octane/compiler` in an
+  editor, moves that work into an export of the file's `module worker` block and
+  calls it in its place. A handler reads its event fields and calls
+  `preventDefault()` before the call and keeps only its latest call's result; an
+  effect aborts its call from its cleanup; a `useMemo` callback or render region
+  reads the result with `use()`. Where a worker would not help, it returns the
+  warning's verdict and changes nothing.
+
+### Patch Changes
+
+- 00ccdc2: Keep a rerendering memo owner's context reads instead of walking its skipped list rows.
+
+  A memo or armed component that rerendered used to clear the context reads its
+  subtree had recorded, so every pure-skipped list row was walked to restore
+  them. Returned JSX arms the component a Provider child renders, so changing one
+  row of a 1000-row `.map` under a Provider walked all 1000 rows. The owner now
+  keeps its reads while they are current, and rebuilds them from its live subtree
+  only when one is stale and not its own, so a Provider change still reaches every
+  consumer in the skipped rows.
+- 117a556: Restore native signal read collection speed once memo witnesses are attached (always during server rendering). The witness state the collector shares with its controller no longer uses an accessor, which had put it in V8 dictionary mode and made every scope and native read a slow property lookup.
+- 111e0d7: Optimize portal batch mounting and teardown (coalesced append-only portal frontiers, raised spare frontier pool, zero-closure deferred portal teardown, HTML descriptor class fast path, and fresh de-opt host child paths), lower unblocked context-only components to `componentSlotLite`, and trim context/branch/signal-owner hot paths.
+- 752d0b3: Show the latest context value in consumers after an urgent update preempts a time-sliced transition. A consumer the interrupted attempt had already rendered, including one whose discarded render skipped its context read, could keep its old output for good.
+- 739e7de: Fix a transition `root.render` whose render suspends inside an already-visible Suspense boundary in a later time slice. If a component rendered past the 5 ms slice budget and a later component then suspended, the root's new props were handled differently from a suspension in the first slice. Alone, the `root.render` committed its new props around the boundary while the boundary kept its old content. Together with a state update, it was rolled back and never rendered again, so the screen kept the old props after the data resolved and `isPending` turned off. The boundary now holds the `root.render` with the rest of the transition and renders it again once the data resolves, as it already did when the suspension happened in the first slice.
+- 56e3b21: Keep eligible inline and named callback refs attached to the same DOM node
+  across unrelated renders in both Strong and compatibility modes. Changing a
+  captured value still detaches the old callback before attaching its replacement.
+- 91bddbb: Optimize streaming SSR hot paths: per-pass `PASS_DEV` caching, direct sibling seed scripts in stream carriers, zero-closure `ssrTry`, early direct-`pipe()` shell flush, allocation-free single-entry frame counters, and cached `asyncIdentityKey` strings.
+- a72c279: Keep the long-task advice for a slow call in a Strong module accurate. A slow
+  `useImperativeHandle`, `useLayoutSnapshot`, `useTrackedLayoutSnapshot` or
+  `useSyncExternalStore` callback no longer gets the advice written for a
+  `useEffect` beside it. A long handler or render body no longer slows the
+  development compile: one with 400 statements took about 12 seconds and now
+  compiles in under a tenth of a second. After a hot update leaves a component
+  with no advice, its warning no longer shows the advice from before the edit.
+- a72c279: Speed up the search for the code in a long Strong handler that can move to a
+  module worker. The "Move to module worker" action took about 10 seconds on a
+  handler of 400 statements and now takes a few milliseconds, and it still picks
+  the same code. The development long-task notes no longer miss a region of
+  several statements in a handler of 60 or more statements.
+
+## 0.36.0
+
+### Minor Changes
+
+- ba68452: Time event handlers, effects, effect cleanups and component renders in
+  development, and warn about long tasks.
+
+  A development build now measures the main-thread self time of each delegated
+  event handler, effect body and cleanup, and component render: its own time, less
+  the timed calls nested in it. A call over 50 ms, the Long Tasks API threshold,
+  logs one console warning per call site, naming the handler's element, the effect
+  hook or the component, with its source location. The warning is silent when
+  `NODE_ENV` is `test`, and production builds contain none of this code.
+
+  Profile builds also keep the times per call site, with each effect located at
+  its own line: `profiler.timings()` returns calls, total and maximum self time,
+  calls over 16 ms and calls over 50 ms. The DevTools Profiler tab lists the
+  slowest call sites, and the agent driver's `perf()` (the MCP `octane_app_perf`
+  tool) reports them since its previous call.
+- 3df6d8f: Explain a slow call in a Strong module: the development long-task warning now
+  names the lines of the handler, effect or render that a `module worker` export
+  could run, with the export's parameters, and says whether moving them would
+  help. Work that grows faster than its input, text and bytes pay to move. One
+  pass or a sort over object rows does not, so the warning suggests a `Set` or
+  `Map` index for a lookup nested in a loop, or keeping the rows in the worker so
+  each call sends only its query. Production builds carry none of these notes.
+
+### Patch Changes
+
+- 9063ed8: A component declaration whose parameter default holds JSX, such as
+  `function Card({ icon = <Icon /> }) @{ … }` or
+  `function Card({ icon = <Icon /> }) { return … }`, now compiles. The compiler
+  copied a declaration's parameters into its output unchanged, so the default
+  stayed as raw JSX and the module failed to load with `Unexpected token '<'`, on
+  the client and the server alike. Arrow components and plain helpers were not
+  affected. The default is now built as any other JSX value is, when the argument
+  leaves it unset, in a destructured, nested or array pattern, in a later
+  parameter, and in a `(…) => @{ … }` component declared inside another. A
+  control-flow directive in such a default is reported with the same error as one
+  in an arrow component's default.
+- 26160c0: Ship the rule metadata `octane doctor` reads, so a project's doctor always matches the `octane` it has installed.
+
+  - New `octane/compiler/diagnostics` subpath. It exports `strongDiagnostics` and `compilerDiagnostics`: every Strong code and every other compiler or CLI diagnostic, each with its section, severity, category (Security, Bugs, Performance, Accessibility, or Maintainability), what it detects, its replacement, and its docs URL. Strong entries also say whether doctor reports them as advisory in modules that have not opted in. The subpath loads no compiler code.
+  - The non-Strong compiler diagnostics are now documented, one anchor per code, on a new Compiler diagnostics page at https://octanejs.dev/docs/compiler-diagnostics.
+  - `octane/compiler/typescript` gains `findDeprecatedUses({ root, files, base })`. Through the project's TypeScript 5.9 or 6 checker, it reports each use of an API that `octane` or an `@octanejs/*` package marks `@deprecated`, quoting the tag's text as the replacement. Uses include property accesses, JSX attributes, object literal keys, and destructured properties. `base` maps files to earlier contents, which are scanned too on the same program and returned as `base`. It returns `typescript-unsupported` on TypeScript 7 and `typescript-missing` when no TypeScript resolves.
+- 5cd936e: Optimize hot paths across spread-bearing host elements, keyed list reconciliation, synchronous `useSignal$` compilation, and streaming SSR:
+
+  - Fast-path non-form spread host resolution, `data-*` attribute coercion, URL sanitization, `style` identity updates, and plain-to-signal spread binding transitions.
+  - Avoid per-item property descriptor allocations in `mapSlot`, inline integer list key caching (`0..4095`), and latch `enableDescriptorCapabilities`.
+  - Omit warm-plan registration for synchronous `useSignal$` chains and reuse a shared `<template>` per document in `parseTemplate`.
+  - Recognize document roots wrapped in leading range-open comments and empty catch-guard `<template data-oct-b>` placeholders natively in `renderToReadableStream`, reuse a shared `TextEncoder`, discard leaf `done` boundary re-renders post-shell, and use stack-length replay snapshots.
+  - Remove the redundant `finalizeDocumentShell` wrap in `@octanejs/tanstack-router`'s `renderRouterToStream`, and drain bot-mode streams concurrently with `stream.allReady` so multi-wave Suspense bot responses are fully buffered without backpressure deadlocks.
+- a9da31a: Server rendering again reads a `module server` export's promise at once when the export returns a promise that has already settled, such as one it memoizes, or one already fulfilled React-style with `status` and `value`. Since the previous release, each call wrapped the promise in a new one that did not know it had settled, so every streamed request showed the `@pending` fallback and sent the value in a later chunk, and `renderToStaticMarkup` rendered the fallback, or failed with "A component suspended without a Suspense boundary" when there was none. A call to an export whose memoized promise has rejected no longer reports that rejection again as unhandled.
+- 949d53b: Avoid suggesting a worker move when a Strong module uses a page callback
+  synchronously, for example as a filter predicate or an `Array.from` mapper.
+  In a worker the callback returns a promise. Slow calls still warn, and the
+  warning can still suggest moving a separate part that reads only data.
+
+## 0.35.0
+
+### Minor Changes
+
+- d0d41e8: Strong DOM modules now reject string-valued JSX tags at runtime on the client and server. Replace string tags and Strong MDX component overrides with components, or declare a literal host at module scope with the new `tag` template. Compatibility mode still accepts strings.
+- 6af3221: A universal root inside a DOM boundary, such as `@octanejs/three`'s `Canvas`, now renders its transition work as a DOM transition. Before, a `startTransition` or `useDeferredValue` update inside the root re-rendered the boundary urgently, so the whole scene rendered in the same microtask as the urgent commit before it. The work now waits for the DOM's transition task, so the urgent commit (a `useTransition` pending flag, for example) can paint first. The scene's render also shares the DOM's ~5 ms time slices, yielding to the browser between components and committing with the DOM render once it finishes. Urgent DOM work that reaches it first restarts it, and an error thrown in a later slice reaches the same DOM `@catch` it did before. A `Canvas` prop change or first mount still renders in one pass.
+
+### Patch Changes
+
+- c4c53dc: Start the `octane/data` worker from the app's base path. An app served under a Vite `base` such as `/app/`, or an Rspack `output.publicPath`, used to construct its SharedWorker at `/_octane/data-worker.js` on the site root, where nothing is served, so every tab fell back to a local store. The generated `octane/data/manifest` now tells `sharedOwner` the URL the build serves the worker from, and the Vite dev server serves it under `base`. Apps served from the site root keep the same URL.
+- 9590c4a: Build the `octane/data` worker into one file. A Vite build emitted `_octane/data-worker.js` as a chunk that imported the modules it shares with the page from their own chunks, so the worker started with a chain of fetches. The Vite plugin now bundles the data worker's chunks into its one file, as it does the `module worker` host's, keeping relative asset URLs resolving where the build put them. The Rspack plugin built the data worker as an entry of the page's compilation, so `splitChunks: { chunks: 'all' }` or `runtimeChunk` split out chunks the worker never loaded, and it never started; it now builds the data worker in a child compilation, as it does the `module worker` host. A worker's child compilation now uses the page's `textTypes` project, so a production build with `textTypes` no longer fails when a worker imports a project `.tsrx` or `.tsx` module. The file keeps its name across deploys, so every tab still shares one SharedWorker.
+- 46a4337: Hydrate two more kinds of `module worker` and `module server` calls with the value the server rendered.
+
+  - A promise derived from a call with `then`, `catch` or `finally`, as in `use(load(id).then(pick))`, now seeds its value as devalue text, as the call's own promise already did. Before, it seeded JSON, so a `Map` reached the page as `{}`, a `Date` as a string, and a `BigInt` crashed server rendering. A derived value devalue cannot encode, such as a class instance, still seeds as JSON. A promise built from a call by `Promise.all` or an async function still seeds as JSON.
+  - Behavior change: a `module server` export that takes a `ServerCallContext` returns only plain data to the browser, so server rendering now fails with an error that names the function when `use()` reads a result the browser call could not receive, such as a `Map` or a `BigInt`, or a stream, which hydration cannot read back. Before, a `Map` rendered on the server and hydrated as `{}`, and a `BigInt` crashed server rendering with `Do not know how to serialize a BigInt`.
+- 5f10ee9: Name a build's `module worker` file by its content, so it can be cached as immutable. Vite and Rspack builds now emit it as `_octane/worker-<hash>.js` under the app's base path, and the page starts the worker from that name. The hash covers every block the file holds, so a change to a block's code, or to a module only the worker imports, renames the file and the page that names it. The Vite dev server, and an Rspack build with hot updates such as its dev server's, still serve it at `_octane/worker.js`. Serve the built file as immutable, but not all of `_octane/`: the `octane/data` worker keeps its name at `_octane/data-worker.js`.
+- 830c318: Preserve hydration data when wrapping a `module server` or `module worker` call in `Promise.resolve()`. Direct and chained calls now keep values such as `Map` and `BigInt` without a second request.
+- e328fe3: Stop a signal from keeping a subscriber after an unsubscribe that ran out of native stack. When a render exhausts the native stack, Octane releases that render's reads with very little stack left. If the stack ran out partway through removing a subscription, the signal kept the subscriber, and running the unsubscribe again found nothing left to remove. Unsubscribing now removes the subscription from both the signal and the subscriber before it makes any call that can run out of stack, so an interrupted unsubscribe can run again and finish, whether the renderer or your own code runs it.
+- 66b2874: Restore Octane Signals runtime performance by replacing hot-path mutable driver indirections with monomorphic prototype dispatch, direct `flush()` active-node tracking, a single-leaf propagation fast path, and bitmask-guarded cold-state checks while preserving Phase 5 tree-shaking boundaries.
+- 779223a: Start the `module worker` host when the app's base is on another origin, such as a CDN's (a Vite `base` URL, Rsbuild's `output.assetPrefix`, or Rspack's `output.publicPath`). A page can't start a worker from another origin's script, so every worker call failed with a `SecurityError`. Such a page now starts the worker from a `blob:` URL of its own that imports the host, which needs the other origin to send `Access-Control-Allow-Origin` and a Content Security Policy to allow `worker-src blob:`. The plugins add this only to builds whose base may be on another origin, so an app whose base is a path ships none of it, and a page on the host's own origin still starts the worker from its file.
+- fe81886: Let a `module worker` block call `module server` functions when the worker is served from another origin. Such a worker starts from a `blob:` URL, against which a server call's path didn't resolve, so every call from the block failed. Calls now go to the page's own server, as they do from the page.
+
+## 0.34.0
+
+### Minor Changes
+
+- e213ea1: Remove the `useRead(handle, { suspend: false })` overload in `octane/data/octane` and `octane/data/react`. Import `useReadSnapshot` from the same binding for non-suspending reads. Drop `suspend` and keep any `fetch` option, for example `useReadSnapshot(handle, { fetch: canFetch })`. Passing an options object to `useRead` now throws. `useRead(handle)` still returns the live value and suspends while pending.
+- 4162a6a: Remove `createResizeObserver` from `octane` and `octane/server`. Base UI and Floating UI now handle resizes during native delivery, before paint.
+
+  Replace `createResizeObserver(callback)` with `new ResizeObserver(callback)` and `createResizeObserver(callback, Ctor)` with `new Ctor(callback)`. Callbacks no longer coalesce entries across deliveries or wait for a separate task. Avoid changing the size of the observed target from its callback to prevent resize feedback loops.
+- 91bcccb: Time-slice universal transition renders. A transition or deferred render in a universal root's host task now yields to the host between components, keyed `@for` rows, and branches once its ~5 ms slice expires, and commits only after every component has rendered. Urgent work, a newer transition, or a direct `root.render()` restarts a paused render; `flushUniversalSync`, `act()`, and a 5 s starvation deadline finish it without yielding. A retry of suspended content, compact list rows, and compiler leaf rows still render whole.
+- c805bf8: Time-slice transition renders on universal roots with an asynchronous transport, such as `@octanejs/lynx`'s background root. A paused render takes no batch version until its last slice commits, so urgent work or a direct `renderAsync()` that preempts it keeps the host's acknowledgements in order, and `flushTransport()` finishes a paused render without yielding.
+
+### Patch Changes
+
+- ce94c74: Fix three reports of the MCP agent driver. `octane_app_hydration` now names the component that rendered a mismatch. Before, it named the dev HMR wrapper (`wrapper`) of an exported component, the parent of a hookless child, or a generated body such as `__then$3` for a mismatch inside `@if`, `@try` or `<Suspense>`, and an attribute or markup mismatch had no `source`. `octane_app_state` reports a `derived$` or `query$` whose inputs changed since it last ran as `stale`, where it showed the old value as `ready`. `octane_app_tree` puts its source locations in a second YAML document with quoted entries, so the whole output parses as YAML. The devtools hook's `sourceFor()` no longer throws when a component's `displayName` getter throws; that component is named `Unknown`.
+- a24fb47: Point the CommonJS build's relative dynamic `import()` calls at the `.cjs` modules it emits. `dist/cjs/runtime.server.cjs` imported `./server/streamed-signals.js`, which the CommonJS tree does not have, so a server render given `streamedSignals` through `require('octane/server')` failed with `ERR_MODULE_NOT_FOUND`, and esbuild and rspack could not bundle a `require()` of `octane/server` or `octane/data/octane/server`. The published-package check now resolves the CommonJS tree's imports too, so a missing module there fails the build.
+- d1bd885: Resolve `octane/data` and `octane/data/server` to the same ES modules for `import` and `require()`. This fixes cold `useRead` calls during React and Octane server rendering without prefetching.
+- 8605165: Start every suspending row's request in a keyed or unkeyed list whose transition render yields partway through it. When a time slice ran out inside the list, the rows it left for later slices ran outside the list's row collection, so the first of them to suspend suspended the whole render and the rest did not start until that row's data arrived. Under load, a list of rows that each call `use()` loaded one row at a time. The list now keeps collecting across its slices and suspends once, on every row, after the last slice. A transition fill that suspends this way is discarded, as one that suspends in a single pass is, so a hidden `<Activity>` no longer keeps the fill's other rows and puts the suspended row last when it retries.
+- 4a4c324: Fix a transition that suspends in a later time slice with no Suspense or `@try` boundary above it. If a component rendered past the 5 ms slice budget and a later sibling then called `use()` on a pending promise, the root kept its committed screen and retried once the data resolved. That retry rendered the committed state, so the transition's update, and any transition held with it, never committed, and `isPending` stayed `true`. An update to the holding component did not bring it back either. Such a transition now commits once its data resolves, as one that suspends in its first slice already did.
+- d5de206: Fix the universal renderer's in-process host mutation hooks (`driver.mutations`). After `commitStyleEntry` updated a bound style, the host record kept the old style, so a later render to an equal static value sent no update and the host kept the bound value. A style object rendered by two roots also shared that state, so the second root stopped receiving updates. The record's style now follows each style entry, and each root diffs against its own record. `resetAfterCommit()` now runs for direct mutations when a later step of the same flush fails, and the flush's own error is still the one reported. A write that a style-entry hook makes to a binding already read in that flush is no longer lost. `universal-core.ts` loses a byte-order mark and gets back the characters that #3471 garbled, including the em dash in the "scheduler did not stabilize" error.
+- 7c5825b: Add optional in-process host-binding mutation hooks (`driver.mutations`) and `capabilities.mutableBatches` to the universal renderer core, alongside incremental `StyleBindingSource` caching and epoch-based `flushHostBindingUpdates` deduplication. Local codec-free drivers without a commit transport can apply bound text, prop, and single-key style updates directly without allocating or freezing transient command batches, while falling back cleanly to `prepareBatch` for unhandled updates.
+- 3df594c: Finish a time-sliced universal transition render 5 s after it first started, even when urgent work or newer transitions keep restarting it. Each restart used to start a new 5 s clock, so a transition whose render took longer than the gap between urgent updates never committed: for example, a spinner that ticks every 80 ms while `useTransition` is pending, or a Three scene that sets state every frame. A restart that carries the transitions of the render it discarded now keeps that render's start, so once 5 s have passed it renders without yielding and commits. A later, unrelated transition starts its own clock.
+- 2a43be9: `octane({ crossOriginIsolation: true })` from `octane/compiler/vite` no longer stops `vite preview` from sending the app's `server.headers`. Preview adds the COOP and COEP headers to the headers it would send anyway: `preview.headers` when the app or a plugin sets them, otherwise `server.headers`.
+- 5e161ce: A Vite production build now runs each file's `module worker` block when two files share a name, such as `users/rows.tsrx` and `posts/rows.tsrx`. Rolldown gave both blocks' chunks one reference, because it derives a chunk's reference from its name and both were named `rows.worker`. One file's calls failed with `TypeError: … is not a function`, the other's could run the other file's block, and one block's chunk was left in the output unused. Each block's chunk now has a name of its own.
+
+  The worker file is now minified the way the build's output is. It was minified again with Rolldown's defaults, so names that the build had kept changed. That happened with `build.rolldownOptions.output.keepNames`, with `output.minify.mangle` set to `false` or `{ toplevel: false }`, with `{ reserved }` on Vite 8.1.5 (the Rolldown in Vite 8.0.16 mangles reserved names anyway), with terser's `keep_fnames`, and with esbuild's `minifyIdentifiers: false`. A worker error class that takes its class's name reached the page under a one-letter name. With any minifier, the file could also hold syntax newer than `build.target`, such as `??=` in a build for Chrome 80. In a build that keeps names, bundling the blocks together also no longer renames a function or class that another block defines too.
+- 49b59fc: Match `module worker` calls on the server to the browser, and keep the late answers of page callbacks. On the server, aborting a call's signal now rejects the call at once, as in the browser, instead of resolving with whatever the export returns, such as a partial result. A page callback's throw now reaches the export there as a copy, as in the browser: an error keeps its name, message and stack, and any other value arrives as its structured clone. Aborting a signal after its call has returned no longer rejects a page callback's answer that is still on its way. In the browser, an answer that arrives after its worker stopped or restarted no longer moves the buffers it marked.
+
+## 0.33.0
+
+### Minor Changes
+
+- d8c26f6: Extend the MCP agent driver (`@octanejs/mcp-server`) and runtime devtools hook (`octane/agent`, `__OCTANE_DEVTOOLS__`) with:
+
+  - `.tsrx` source locations (`file:line` and owning components) in `octane_app_tree` (via `sourceFor`).
+  - Active signal keys, kinds (`signal$`, `derived$`, `query$`), status, and values in `octane_app_state` (via `__OCTANE_DEVTOOLS__.getSignals()`).
+  - Per-component render count deltas and DOM mutation counts since the last call via `octane_app_perf` (reading from `__OCTANE_PROFILER__`).
+  - Structured hydration mismatch reports (`kind`, `component`, `expected`, `actual`, `source`, `message`) via `octane_app_hydration` (reading from `__OCTANE_DEVTOOLS__.getHydrationMismatches()`).
+- edf67f8: Run `module worker` blocks in Vite and Rspack apps. The page's calls go to one worker at `/_octane/worker.js`: Vite loads each file's block on its first call, and Rspack bundles every block into the worker. Other files import a block's exports from `x.tsrx?octane-worker`. On the dev server, editing a block, or a module that only the worker imports, restarts the worker with the new code without reloading the page.
+- 40e8d1f: `module worker` calls can take callbacks. A function the page passes as an argument stays on the page, and the worker gets a function that calls it back there and returns a promise of its result, so a worker can `await keep(row)`. The page's function may return its result or a promise of it, and a throw rejects in the worker. Arguments and results are structured clones. A callback works while its call runs, rejects once the call has returned or the page has aborted it, and runs in-process during server rendering. A function inside an object or array still cannot be copied.
+- 43682da: Editors and `octane-tsc` now type `module worker` blocks. The block lowers to checkable TypeScript, as `module server` blocks do. A function imported from `'worker'` is typed as the page calls it: async, with `WorkerCallOptions` in place of a final `WorkerCallContext`. The new `WorkerFunction` type from `octane/worker` names that signature. Imports of `x.tsrx?octane-worker` from other files are typed too: the Vite and Rspack plugins write `src/workerImports.gen.d.ts`, as they write `src/serverImports.gen.d.ts` for `?server` imports. Octane now depends on `@tsrx/core` ^0.13.3, which lowers several module block kinds in one file.
+- 4611a4d: `module worker` exports can now run in parallel. Wrap an export in `pooled` from `octane/worker`, as in `export const resize = pooled((image) => …)`, and calls started together run on separate workers: the least busy one, or a new one while all are busy, up to one per spare core and at most four. Exports that are not pooled still run on one worker, where a block's module state exists once per page.
+- 325c09e: A `module worker` call's `WorkerCallContext` gains `aborted`, which a loop that never awaits can poll, and `progress(value)`, which reports to the page's new `onProgress` option at most every 16 ms, always ending with the last report. In a cross-origin isolated page, `aborted` reads a flag the page shares with the call, so it turns true as soon as the page aborts. The Vite plugin's new `crossOriginIsolation` option serves the dev and preview servers with the COOP and COEP headers, and the dev server now sends `server.headers` with worker entries too.
+- 622c28f: Hydrate `use()` of a `module worker` call with the server's result. Server rendering seeds the result as a structured clone, so a `Map`, `Date`, `BigInt`, typed array or shared reference reaches the page intact, and hydration uses it without calling the worker. A result that cannot be seeded, such as one holding an `Error`, fails server rendering with an error that names the worker function.
+- a2f963c: `module worker` generators now stream their values to the page. Calling a `function*` or `async function*` export returns an async iterator at once, so the page can `for await` over it. The worker runs the generator to its next `yield` only when the page asks for a value. `break`, `return()` and `throw()` reach the worker's generator and run its `finally` blocks, and aborting the call's signal stops it the same way. Yielded values are structured clones, `transfer` works on each, and pooled generators run on the pool. Editors and `octane-tsc` type such a call as an async iterator.
+- d46ad90: Strong mode reports signal writes (`.set()`), component state/reducer updates, and DOM writes inside `derived$` computations at compile time (`OCTANE_STRONG_DERIVED_WRITE`), whether the `derived$` is declared at module scope, in a store factory, or inside a component. Async `derived$` loaders awaiting `fetch` or `module server` functions and writes in `action$` or event handlers remain valid.
+- 77c4f90: Strong mode rejects a static `id` on an element that every row of an `@for` renders (`OCTANE_STRONG_FOR_STATIC_ID`). Such a list puts duplicate IDs in the document, and a label or ARIA attribute that points at one finds only the first row. Call `useId()` in the row, or derive the ID from the row's key.
+
+  Strong mode also checks code in an `@for` row that depends on the item, such as `{item ? ref.current : null}`. It treated the item as always `undefined` and skipped that code.
+- f77b289: Strong mode rejects reassigning a component-local or hook-local `let` or `var` after render (`OCTANE_STRONG_LOCAL_REASSIGNMENT`) — in event handlers, effects, cleanups, ref callbacks, timers, microtasks, promise callbacks, or after an `await`. Reassignment during render, in synchronous render callbacks (known array methods, IIFEs), and on locals declared inside the callback itself remains valid.
+- 9ec0f43: Strong mode rejects `{cond && <JSX>}` in `.tsrx` template children (`OCTANE_STRONG_LOGICAL_JSX`) in favor of `@if` and attaches a deterministic `--fix` suggestion. Using `@if` routes conditional markup through compiled template branches and prevents falsy numbers like `0` or `NaN` from leaking as text. The React codemod also wraps unproven `&&` JSX guards in Strong migrations with `@{ const child = ...; <>{child}</> }` so numeric children, single evaluation, and TypeScript narrowing are preserved.
+- 3b6ecc2: Add Strong mode compiler diagnostics for renderer-mismatched hook imports (`OCTANE_STRONG_WRONG_RENDERER_HOOK`), prop mutation during render (`OCTANE_STRONG_RENDER_PROP_MUTATION`), module-level variable writes during render (`OCTANE_STRONG_RENDER_MODULE_STATE_WRITE`), conditional or post-early-return hooks in React mode (`OCTANE_STRONG_REACT_HOOK_ORDER`), missing captured values in explicit `useMemo` dependency arrays (`OCTANE_STRONG_EXPLICIT_DEPENDENCIES`), component definitions created during render (`OCTANE_STRONG_NESTED_COMPONENT`), and JSX created inside a JavaScript `try/catch` during render (`OCTANE_STRONG_TRY_JSX`), update the CLI and MCP Strong diagnostic catalogs and migration skill, and align `@octanejs/remix-router` and `@octanejs/tanstack-router` Strong modules with the new checks.
+- da01f02: Universal renderers now render transition and `useDeferredValue` work in a later
+  host task, as the DOM runtime does, instead of in the microtask flush. Urgent
+  work, such as `useTransition`'s pending state, commits first. A discrete event
+  commits only its urgent updates. `createUniversalRoot` accepts a `scheduleTask`
+  option for hosts that post tasks their own way. A host with no timers and no
+  `scheduleTask` still renders that work in its microtask scheduler.
+
+### Patch Changes
+
+- e8c4792: Reject a pending page callback when its worker call is aborted, including on the server. The worker can run its cleanup without waiting for the page, and late answers no longer transfer their buffers.
+- 548d34c: Reduce generated code for automatic calculations that track native signal reads.
+- b4794b9: In Strong mode, a ternary that selects an explicit `@{ … }` component prop now
+  passes a render block just like a directly supplied block. Its body runs in the
+  receiving scope. Plain JSX alternatives remain inspectable elements.
+- badb7a8: Reject `module server` and `module worker` blocks in Lynx files, and stylesheet imports inside `module worker`.
+
+  Renderer validation gains `forbiddenModuleBlocks`. Both Lynx presets forbid
+  both kinds, because Lynx has neither a web Worker nor a server RPC transport.
+  Other universal renderers keep module blocks unless their config forbids them.
+
+  A `module worker` block that imports a stylesheet (`.css`, `.scss`, `.less`,
+  and the other style languages, with any query) now fails with
+  `OCTANE_WORKER_MODULE_IMPORT`: the worker has no document to style.
+- 6d310f9: Hydrate `use()` of a `module server` call with the server's result as the browser would read it. Server rendering seeded the result as JSON, so a `Map` reached the page as `{}`, a `Date` as a string and hydration rendered the wrong data, while a `BigInt` crashed server rendering. It now seeds the result as devalue text, the format server function results already use, and hydration uses it without calling the server. A result devalue cannot encode, such as a class instance, fails server rendering with an error that names the server function, as a call from the browser would fail.
+- 17e226b: Start a page's `module worker` host from the app's base path. An app served under a Vite `base` such as `/app/`, or an Rspack `output.publicPath`, used to request `/_octane/worker.js` from the site root, where nothing is served, so every worker call failed. The page now asks for the URL the build serves the host from, and the Vite dev server serves it under `base`.
+- a90a705: A Vite production build now puts every `module worker` block the page calls, with the modules it imports, into the one worker file, as Rspack builds already did. The worker starts with one request instead of fetching each block's chunks, and then their imports, as calls first reach them. A block's code still runs on its first call, so a block that throws while loading fails only its own calls. The file keeps its name across deploys, so serve it to be revalidated rather than cached as immutable.
+- cc4e238: Allow browser builds to omit function-valued form actions and the implicit transition around TanStack Router match commits. Set the bundler defines `__OCTANE_FUNCTION_FORM_ACTIONS__` and `__OCTANE_TANSTACK_ROUTER_TRANSITIONS__` to `false` independently. Both features remain enabled by default.
+- 35a00c8: Apply every update of a time-sliced transition that an urgent update preempts.
+
+  When a transition or `useDeferredValue` render updated several components and
+  yielded, an urgent update rolled the whole render back but restarted only the
+  component that was rendering when it yielded. The other components kept their
+  old content, and `isPending` turned off with the transition half-applied. A
+  transition `root.render` lost its new props the same way. The restarted
+  transition now renders every component the rolled-back attempt rendered, in the
+  order it rendered them, and renders the root's latest request again.
+- 5eeb01a: Fix a production-only `body is not a function` crash when a component can return early before rendering a provider for a Context that is private to its module. This broke the cartesian and polar charts in `@octanejs/recharts` and the portaled menu in `@octanejs/select`.
+- 6821d2d: Keep insertion effects installed when React Activity hides a settled OctaneCompat island. The initial hide now skips rendering unchanged content. Hidden updates and Suspense retries still render.
+- 43682da: A `module server` function declared with an optional context, such as `context?: ServerCallContext`, can now be called from the page in editors and `octane-tsc`, with or without call options. Before, its parameters were typed `never`, so every call was an error.
+- aa96ae1: Show how to use the previous source and value in `useLinkedState` when Strong mode rejects a state update during render.
+- 0d2386b: `octane analyze --fix` no longer rewrites `{cond && <X />}` to `@if` where that changes behavior: when the JSX contains a component with children or calls a hook, or when the `&&` is directly inside a component. `OCTANE_STRONG_LOGICAL_JSX` still reports these, and the change is left to you. After `&&` a component receives its children as a value, a string or an element, and a hook belongs to the enclosing component. In an `@if` arm the component receives a render block, and the hook's state ends when the arm hides.
+- 8fb6721: Strong mode treats the replacement function passed to `replace` or `replaceAll` with a regular expression pattern as part of render, like a known array method's callback. Reassigning a component-local `let` inside it no longer reports `OCTANE_STRONG_LOCAL_REASSIGNMENT`, and a state update, `Math.random()` or `Date.now()` inside it during render is now reported.
+- 76bc3b5: Universal renderers now render a suspended transition's retry in a later host
+  task once its data settles, as they already render transition work, instead of
+  on the microtask. `flushUniversalSync` and `act` still render a waiting retry at
+  once. An urgent Suspense reveal keeps the microtask, including one a transition
+  retry carries.
+
+## 0.32.2
+
+### Patch Changes
+
+- 7d27257: Scan a hidden `<Activity>` range once per commit when many of its descendants update together.
+
+  Since transition `<Activity>` renders became time-sliced, every descendant
+  render queued its own re-hide on the root's commit, and each one walked the
+  whole hidden range. A flush that updated 256 rows under one hidden Activity
+  ran 256 range scans and 65,536 hidden-display checks. The commit now runs only
+  the last queued re-hide for each Activity, after every insert before it, so the
+  same flush scans the range once. An entry whose later re-hide was dropped or
+  moved by an unwound render still runs.
+- c6e052c: Coalesce hidden `<Activity>` descendant re-hides on `RootRenderTransaction` instead of queueing one commit op per descendant render.
+
+  This removes redundant per-row commit ops and ensures newly inserted DOM under a
+  hidden `<Activity>` is still re-hidden if a later commit op stops the commit
+  loop early.
+- d7a883b: Preserve committed hidden `<Activity>` `useInsertionEffect` state when a Suspense-free transition slice is preempted, and yield before unmounting truncated tails in `reconcileUnkeyed` once the slice budget is exhausted.
+- 4fc0748: When a suspended transition renders again, a component it mounts no longer receives a `useCallback` or function-valued `useMemo` from the dropped render. That function closed over the dropped render's refs and state, so, for example, a router `Link` mounted in that transition could ignore its first click. A function is reused only by the component instance that created it, and a memoized `lazy()` component is still reused so its load is not restarted.
+- fc8200f: Expand compiler scalar-result proofs for `derived$` (binary `+`, update/sequence expressions, and throw-free scalar blocks) and decouple `ScalarBinding` from pending transition hooks, lifecycle read-barrier checks, and scope-adoption machinery when unused.
+
+## 0.32.1
+
+### Patch Changes
+
+- edf9b0d: Reduce transition bundle size by unifying sliced list mounting and splitting Suspense-only transition helpers onto a lazy driver, and trim first-keystroke time-slicing latency in `Activity`, `Suspense`, event delegation, and unkeyed list reconciliation.
+
+## 0.32.0
+
+### Minor Changes
+
+- 22c366f: `octane/router`: add the `batchLoaders` router option. It wraps each set of
+  loader starts (a navigation's, a preload's, a revalidation's) and must call
+  `start` once, synchronously, so `(start) => batchServerCalls(policy, start)`
+  sends their same-tick `module server` reads as one request. A call made after
+  an `await`, such as after `parentData()`, is not in the batch, and `defer`
+  values start right after it. A server router now ignores `singleFlight` and
+  runs a posted action itself, so the browser and the server can share one set
+  of router options.
+- 07647a9: Add file routes to `octane/router`. With `routes: true`, the Vite plugin
+  (`octane/compiler/vite`) and the Rspack plugin generate `src/routeTree.gen.ts`
+  from the route files under `src/routes`, named as in TanStack Router's flat
+  routes. They write it before a build, and again when a route file is added or
+  removed. Each route's component, and its `pending`, `catch` and `notFound`
+  components, is imported on demand. A navigation, `preloadRoute` and a server
+  `load()` start those imports beside the loaders, and a navigation holds the
+  current screen until both are ready. A `name.route.ts` file beside a route
+  holds its other options as `export const Route = route('/full/path', { … })`,
+  and the tree attaches the route's files and children to that `Route`.
+
+  The generated tree registers its paths on `Register`, and the new `Href` type
+  checks `Link`, `navigate` and `preloadRoute` targets against them. Code routes
+  can register `paths` themselves. A route whose path is only `_name` segments
+  is now a pathless layout: it wraps its children and adds nothing to their URL.
+  Before, it matched `/_name`.
+- f86e827: Import a file's `module server` functions from another module with a `?server`
+  query, as in `import { getThread } from './thread.tsrx?server'`. The import
+  holds every export of the block and none of the component, so a route's loader
+  module can call them before the component's chunk loads. The browser gets the
+  same RPC stubs, under the same ids, as the file's own `import … from 'server'`.
+  On the server the import re-exports the plain module's functions, so the block
+  still evaluates once.
+
+  The neutral compiler reports these modules as a new `server-stubs` transform
+  kind, which Rspack's `getOctaneRspackBuildInfo` accepts. The Vite dev server now
+  loads a server function's module on its first call. Before this, a function
+  whose module only a lazily loaded browser chunk had reached answered 404 until a
+  server render evaluated that module.
+
+  TypeScript cannot resolve a query, so the Vite and Rspack plugins write
+  `src/serverImports.gen.d.ts`, which types each `?server` import under `src` with
+  the block's functions as the file's own `import … from 'server'` sees them.
+  Commit it. It declares one ambient module per imported file name, so two
+  imported files that share a name are left untyped, and the build warns. The
+  editor view of a file with a `module server` block now also exports the type
+  `_$_server_$_`, through which the declaration reads those functions.
+- b398689: Valdi writers can opt into signal bindings with the ABI 5 component runtime. The new `octane/signals/renderer` entry exposes read tracking and ownership helpers for native adapters.
+
+### Patch Changes
+
+- 2445b2b: Release duplicate inputs when tabs join the same pending read in a shared data owner.
+- b5e19ba: Read a changed `createElement` text child's DOM value once per update instead of
+  twice. Since commits started applying a render's DOM writes, a root render
+  compared the new text with the live `nodeValue` and its commit read
+  `nodeValue` again before writing. The commit now writes the text its render
+  found different, as compiled text bindings do. Rendered text, Text node
+  identity, and held, dropped, and externally edited renders end with the same
+  DOM as before. One edge differs: if the DOM changes to exactly the new text
+  between render and commit, the commit rewrites the same text, which a
+  `MutationObserver` sees. The `root-transactions` audit's changed descriptor
+  text reads drop from 256 to 128 for 128 updates.
+- ad75044: Clear a read's preview and let callers retry when its entity selector throws on the server reply.
+- 26e5fad: Show the first validation message for form fields named `constructor`,
+  `toString`, or another inherited method.
+- e704632: Hide cursor lists during a refresh or after a failed refresh when the store
+  ends or the tab freezes. A frozen tab can show the list again once its account
+  is confirmed.
+- 91629fb: Stop a hydrating root from retrying in a microtask loop while it waits on a
+  suspension. When a root with server signal seeds suspended outside any boundary,
+  for example on a `lazy()` import, rolling back the attempt released the seeded
+  reads and woke the root's own retry. The retry suspended and rolled back again,
+  once per microtask, until the wakeable settled. The page never yielded to a task,
+  so a pending import could not finish, and `act()` ran out of memory. The root now
+  ignores that release, since the next attempt adopts the same seeds and reads the
+  same values. It waits for the wakeable as before, and a change to a signal the
+  attempt read live still retries it.
+- 984ab78: Compile a keyed `.map()` whose row is an imported component, such as
+  `items.map((item) => <Row key={item.id} />)` with `import { Row } from './rows'`
+  or `import Row from './Row'`, to the native keyed list again. Since the
+  mapped-row key fix (#2459), these lists built an element descriptor for every
+  row on every render, so a parent update revisited and compared every memoized
+  row even when nothing changed. The row tag is still read before its key, and a
+  local binding that shadows an import keeps the descriptor path.
+- 970cb1f: Keep a newer write receipt available to other tabs when an older lookup for
+  the same write fails after eviction or account reactivation.
+- ee8f45d: Exit `reconcileKeyed` prefix walks in O(1) with a single reused continuation once a cooperative transition slice yields, enable safe intra-`@for` paused-work reuse for bailed memoized rows ahead of the yield point, and trim redundant transition journal-inspection helpers to reduce transition bundle size.
+- 6a7b473: Reduce first-input V8 lazy-compile latency for transitions and unkeyed child lists, extend O(1) cooperative slice yielding across keyed suffix, pure-insert, full-replace, middle-walk, middle-insert, and unkeyed list reconciliation, and add an Intra-`@for` Mixed List showcase to Slicelab.
+- dabd2c6: Reject a replica's `forget()` when the shared owner's storage refuses the
+  erase. Both the owner and the replica must be updated to report this failure.
+- 83c4db3: Do not replay a replica's persistence request if sending it failed. A rejected
+  `forget()` could otherwise erase newer saved data when the owner was lost.
+- 3aa600c: Reject `forget()` if closing a replica prevents it from sending the erase to
+  the shared owner or receiving the owner's reply. An erase already sent to the
+  owner may still take effect.
+- f7d38e8: Stop pending reads and write receipt lookups when the data owner retires an
+  account, even if the last tab went silent. A late reply from that account
+  cannot replace or erase the new account's cached answer.
+- 30abd69: Decouple optional `<Hydrate>` capabilities (interaction capture and replay, prefetch and split-chunk loading, stream-boundary waiting, permanent-static preservation, and dormant context snapshotting) behind optional drivers so non-interaction and non-prefetch `<Hydrate split={false}>` bundles omit unused hydration machinery.
+- daf54b9: Decouple Fragment descriptor refs (`FragmentInstance`), positional list reconciliation, descriptor-only return/spread helpers, and catch-only boundary `requestReset` behind optional capability guards so bundles drop unused Fragment, keyed-reorder, and component-slot machinery.
+- 26a845f: Eliminate top-level constant-folding barriers for optional capability flags and tighten client-only hydration, list-journal, portal-teardown, and `mapSlot` reachability guards to reduce production client bundle sizes.
+- a0d93d4: Hoist remaining optional capability flags above the minifier's constant-folding barrier, remove eager `focusEntry` coupling from non-keyed `childSlot` array reconciliation while gating keyed-list reorder branches inside `reconcileKeyed`, and break self-recursion in `promoteMemoAncestry` and `markerlessBranchRoots` so context-free and branch-free client bundles drop focus preservation, LIS reordering, subtree traversal, and branch retargeting cleanly.
+- b4319d8: Decouple `<Activity>` visibility scheduling from Suspense so Suspense-free `<Activity>` bundles drop `tryBlock`, `handleSuspense`, `attemptHiddenReveal`, `renderVisibleTry`, `rollbackTransitionJournal`, `hideActivityRefs`, `deactivateScope`, and `withholdHiddenActivityInsertions` cleanly while preserving full semantics across all Activity/Suspense initialization orders.
+- ffa6a27: Decouple unkeyed element descriptors from keyed-list reordering and focus preservation via `enableKeyedDescriptors`, tighten `enableOrderedInputProps` on dynamic tags to ordered-input props/spreads, and align JSX `descriptorTagKind` component classification with `element-capabilities.js` (`Suspense`, `Activity`, `ViewTransition`, `ErrorBoundary`, `Hydrate`, `memo`, `lazy`, `createContext`, `forwardRef`, and immutable `const` components).
+- 4657400: Defer signal `graphBridge` construction behind `pendingHostRegistered`, guard non-`valueOnly` stored-state helpers in `signals/graph.ts` on `STORED_STATE_USED`, remove `restorePending` from the always-live `keyed` object, and skip native-read witness capture/validation/replay on read-free lowered pure signal declarations (`__octanePure` with read-free arguments).
+- 26d3237: Decouple `Activity` from focus preservation, portal range scanning, and eager tracking hooks when refs, insertion effects, or portals are unused; gate `drainCommitRefs` and `refAttachQueue` reads in `runtime/engine.ts` on active ref drivers (`REF_ATTACH_DRIVER` / `drainRefDetaches`); and gate `isAggregatedFormControlProp` in `skipSpreadKey` on `FORM_CONTROL_ATTR`.
+- 2e9079e: Split keyed list reconciliation (`reconcileKeyed`) behind the `KEYED_RECONCILER` driver with a compact positional `reconcileUnkeyed` fallback for unkeyed `childSlot` arrays; gate `mountItem`'s single-root/detached-root path and `updateSurvivor`/`deferSurvivor`'s `pure`/`lite` (`renderLiteListItem`) branches on `FOR_BLOCK_USED || MAP_SLOTS_USED`; and gate `ownListKey`, `singleDeoptKey`, `appendScopedDeoptKey`, `prepareDeoptList`, and `descNeedsBlocks` recursion in `runtime/deopt.ts` on active list/host/portal capabilities.
+- a53d6d7: Reduce production bundle size for writable-only and root-only signal applications by moving `ScopedNode` stored-state accessors, cold retirement, and query retry off `ScopedNode.prototype`, making `readNode` a named function expression so unused state paths fold cleanly, lazily installing `TRANSITION_TASK_DRIVER` for async native producer publications, and gating structural signal instance key walks on child/list stamping.
+- 3684a90: Trim additional optional core and signal runtime machinery from minimal client bundles (Phase 5T): gate `bumpContextEpoch` on context usage, `isHostContextRequest` on `HOST_CONTEXT_REQUEST_USED`, `dom-binding-handoff` event registries on early binding handoff, `scopeSignalOwner` traversal checks on `FOR_SLOTS_USED`/`STRUCTURAL_SIGNAL_INSTANCE_KEY_USED`/`CHILDREN_SIGNAL_OWNERS_USED`, and optional signal features (`watched` observer promotion, scope effects teardown, owner lifecycle freeze tracking, `createScope` tracing, `NATIVE_DOM_VALUE`, `NATIVE_TRANSITION_CONSUMER`, `presentDuringFlush`, and unused `NativeReadDriver` capture helpers) behind zero-import capability flags.
+- bf2218d: Keep pending write replies within the account grant that started the write.
+- 49415c6: In `octane/data`, skip local reads cancelled before the transport starts. A replica still asks its owner for fresh data when it replaces a read.
+- d0c8de0: Attribute `CompilerMemoRegion`, `JOURNAL_BAG` (binding bags, effects, and delegated event bundles), and disjoint sibling `@try`/`@catch` (`errorSlotSlot`) and `@try`/`@pending` (`trySlotSlot`) journal records to their owning `Block` so parent-owned `useTransition` paused-work reuse works across real compiled `.tsrx` parents with `useEffect`, dynamic event handlers, and sibling error/Suspense boundaries.
+- 0b66ca0: Time-slice Suspense hidden-reveal replays (`attemptHiddenReveal`) cooperatively across host tasks when a transition driver is active, including both promise-resolution reveals and transition updates targeting suspended boundaries, with clean rollback and urgent-input preemption.
+- 0a7cdc4: Fix two cooperative time-slicing edge cases surfaced by browser and Node responsiveness benchmarks: allow `<Suspense>` / `@try` boundaries to time-slice when native signal read collection (`NATIVE_READ_DRIVER`) is enabled, and check `checkSliceYield()` between resumed tasks in `resumePausedTransitions` and `wrapSliceBoundary` so multi-slice updates of existing keyed lists yield cleanly across every subsequent 5 ms slice.
+- 644caba: Preserve committed `memo` bailout validity when preempting paused cooperative transition slices (preventing synchronous full-list re-renders during urgent input), and eliminate per-row and per-slice runtime closure allocations in `deferBlockIfYielded` and `resumePausedTransitions`.
+- a866184: Reuse paused time-sliced transition work across urgent updates inside bailed-out descendants (`memo`, `children` passthrough, and compiler auto-memoized shells) under a shared parent, and cut first-input latency by skipping focused-move bookkeeping on disconnected insertions in `placeDeoptChildren` and splitting the async promise path out of `runTransition`.
+- 0bea5ea: Reuse paused time-sliced transition and Suspense hidden-reveal work across disjoint urgent subtree commits, replace per-row frontier rollback and hide-walk closures with zero-closure opcodes and static walkers, and defer discrete-event hidden-reveal retries off the input microtask onto the transition host task.
+
 ## 0.31.0
 
 ### Minor Changes

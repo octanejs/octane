@@ -34,7 +34,7 @@ export function inferRspackEnvironment(target) {
 	return 'client';
 }
 
-const LOADER_OPTION_KEYS = new Set([
+const SHARED_OPTION_KEYS = [
 	'root',
 	'environment',
 	'hmr',
@@ -42,6 +42,7 @@ const LOADER_OPTION_KEYS = new Set([
 	'profile',
 	'strong',
 	'strongDependencies',
+	'strongImports',
 	'knownAttributeSpreads',
 	'exclude',
 	'renderers',
@@ -49,9 +50,16 @@ const LOADER_OPTION_KEYS = new Set([
 	'universalRuntime',
 	'layerSpecializations',
 	'textTypes',
+];
+// The plugin sets `crossOriginWorkerHost` from Rspack's `output.publicPath`,
+// and passes `sharedWorkerHost` on.
+const LOADER_OPTION_KEYS = new Set([
+	...SHARED_OPTION_KEYS,
+	'crossOriginWorkerHost',
+	'sharedWorkerHost',
 ]);
 const PLUGIN_OPTION_KEYS = new Set([
-	...LOADER_OPTION_KEYS,
+	...SHARED_OPTION_KEYS,
 	'parallel',
 	'runtime',
 	'transpile',
@@ -59,6 +67,7 @@ const PLUGIN_OPTION_KEYS = new Set([
 	'clientBuildMode',
 	'dataWorker',
 	'dataClient',
+	'sharedWorkerHost',
 	'data',
 	'routes',
 ]);
@@ -210,6 +219,19 @@ function normalizeOptions(value, plugin) {
 	if (plugin && options.dataClient !== undefined && options.dataWorker !== undefined) {
 		throw new TypeError('@octanejs/rspack-plugin: pass `dataClient` or `dataWorker`, not both.');
 	}
+	if (options.sharedWorkerHost !== undefined && options.sharedWorkerHost !== 'dataWorker') {
+		throw new TypeError("@octanejs/rspack-plugin: `sharedWorkerHost` must be 'dataWorker'.");
+	}
+	if (
+		plugin &&
+		options.sharedWorkerHost !== undefined &&
+		options.dataWorker === undefined &&
+		options.dataClient === undefined
+	) {
+		throw new TypeError(
+			"@octanejs/rspack-plugin: `sharedWorkerHost: 'dataWorker'` needs `dataWorker` or `dataClient`.",
+		);
+	}
 	if (
 		plugin &&
 		options.routes !== undefined &&
@@ -247,7 +269,9 @@ function normalizeOptions(value, plugin) {
 	assertBooleanOption(options, 'dev');
 	assertBooleanOption(options, 'profile');
 	assertBooleanOption(options, 'strong');
+	assertBooleanOption(options, 'strongImports');
 	assertBooleanOption(options, 'requireDirective');
+	assertBooleanOption(options, 'crossOriginWorkerHost');
 	if (
 		options.exclude !== undefined &&
 		(!Array.isArray(options.exclude) || options.exclude.some((entry) => typeof entry !== 'string'))
@@ -293,6 +317,7 @@ function normalizeOptions(value, plugin) {
 		...(options.dev === undefined ? null : { dev: options.dev }),
 		...(options.profile === undefined ? null : { profile: options.profile }),
 		...(options.strong === undefined ? null : { strong: options.strong }),
+		...(options.strongImports === undefined ? null : { strongImports: options.strongImports }),
 		...(options.strongDependencies === undefined
 			? null
 			: { strongDependencies: options.strongDependencies }),
@@ -309,6 +334,12 @@ function normalizeOptions(value, plugin) {
 		...(options.textTypes === undefined
 			? null
 			: { textTypes: Object.freeze({ tsconfig: options.textTypes.tsconfig }) }),
+		...(options.crossOriginWorkerHost === undefined
+			? null
+			: { crossOriginWorkerHost: options.crossOriginWorkerHost }),
+		...(options.sharedWorkerHost === undefined
+			? null
+			: { sharedWorkerHost: options.sharedWorkerHost }),
 		...(plugin && parallel !== undefined ? { parallel } : null),
 		...(plugin && options.clientBuildMode !== undefined
 			? { clientBuildMode: options.clientBuildMode }

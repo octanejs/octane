@@ -100,7 +100,7 @@ export function registerRemoteTools(server: McpServer): void {
 		{
 			title: 'Compile Octane source',
 			description:
-				'Compile/validate source with the real Octane compiler. Paste .tsrx (directive blocks, @{ } bodies) or standard .tsx/.jsx; a successful result includes runnable compiled JS plus nonfatal warnings with codes and authored ranges. Fatal parse/compile failures return an error with line/column and a code frame. Use mode \'server\' for SSR output. Set strong (or start the module with "use strong") to check Strong mode, which compiles .tsrx only (a .tsx/.jsx module reports OCTANE_STRONG_TSX_MODULE): a failed Strong compile also returns every finding in `diagnostics`, each with its code, location, docs url, and suggestions, some carrying source edits (offsets into the pasted source). Explain a code with octane_strong_explain.',
+				'Compile/validate source with the real Octane compiler. Paste .tsrx (directive blocks, @{ } bodies) or standard .tsx/.jsx; a successful result includes runnable compiled JS plus nonfatal warnings with codes and authored ranges. Fatal parse/compile failures return an error with line/column and a code frame. Use mode \'server\' for SSR output. Set strong (or start the module with "use strong") to check Strong mode, which compiles .tsrx (plus plain .ts/.js in project builds; a .tsx/.jsx module reports OCTANE_STRONG_TSX_MODULE): a failed Strong compile also returns every finding in `diagnostics`, each with its code, location, docs url, and suggestions, some carrying source edits (offsets into the pasted source). Explain a code with octane_strong_explain.',
 			inputSchema: {
 				source: z.string().min(1).max(200_000),
 				filename: z
@@ -146,7 +146,7 @@ export function registerRemoteTools(server: McpServer): void {
 		{
 			title: 'List official Octane bindings',
 			description:
-				'Return the official @octanejs/* bindings: the React-package → binding map and the categorized catalog. These are native Octane ports — the performance option next to running the React original via @octanejs/react-compat. Check here before porting by hand; use octane_bindings_status for per-package parity detail.',
+				'Return the official @octanejs/* bindings: the React-package → binding map and the categorized catalog. These are native Octane ports — the performance option next to running the React original via ReactCompat from octane/react. Check here before porting by hand; use octane_bindings_status for per-package parity detail.',
 			inputSchema: {},
 			annotations: READ_ONLY,
 		},
@@ -207,7 +207,7 @@ export function registerRemoteTools(server: McpServer): void {
 		{
 			title: 'Octane skill',
 			description:
-				'Return an Octane agent skill by name: bridging React packages, migrating React components to .tsrx, migrating modules to Strong mode, intentional React divergences, and SSR setup.',
+				'Return an Octane agent skill by name: building Octane software, bridging React packages, migrating React components to .tsrx, migrating modules to Strong mode, intentional React divergences, and SSR setup.',
 			inputSchema: {
 				name: z.enum(SKILL_NAMES),
 			},

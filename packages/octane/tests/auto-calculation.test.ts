@@ -154,6 +154,289 @@ describe('auto-calculation — shapes that must keep recomputing', () => {
 		r.unmount();
 	});
 
+	it.each([
+		['whose callback reads a local assigned after it', 'keep(() => label); label = props.label;'],
+		['that assigns a local', 'keep(() => props.label, (label = props.label));'],
+	])('recomputes a call %s', (_name, call) => {
+		for (const directive of ['', '"use strong";'])
+			for (const dev of [false, true]) {
+				const { App } = loadCompiledFixtureSource(
+					`${directive} import { useState } from 'octane';
+import { keep } from './keep';
+export function App(props) @{
+  const [noise, setNoise] = useState(0);
+  let label = '';
+  const value = ${call}
+  <button onClick={() => setNoise(noise + 1)}>{(noise + value.read() + label) as string}</button>
+}`,
+					{
+						id: '/src/CalculationWrites.tsrx',
+						mode: 'client',
+						compileOptions: { dev, hmr: false },
+						runtimeModules: { './keep': { keep: (read: () => string) => ({ read }) } },
+					},
+				);
+				const r = mount(App, { label: 'one' });
+				expect(r.find('button').textContent).toBe('0oneone');
+				r.click('button');
+				expect(r.find('button').textContent).toBe('1oneone');
+				r.update(App, { label: 'two' });
+				expect(r.find('button').textContent).toBe('1twotwo');
+				r.unmount();
+			}
+	});
+
+	// Each case runs in a component that builds `rows` from unchanged props and then
+	// renders `out`. A cached `rows` would carry one render's change into the next.
+	function renderBuilt(
+		directive: string,
+		dev: boolean,
+		returns: boolean,
+		setup: string,
+		out: string,
+	) {
+		const ids = new Map<unknown, number>();
+		const id = (value: unknown) => ids.get(value) ?? ids.set(value, ids.size).size - 1;
+		const { App } = loadCompiledFixtureSource(
+			`${directive} import { useEffect, useMemo, useState } from 'octane';
+import { build, buildParts, buildGroups, addTo, wrap, id, log, signal$ } from './build';
+export function App(props) ${returns ? '{' : '@{'}
+  const [n, setN] = useState(0);
+  const [last, setLast] = useState(null);
+  ${setup}
+  ${returns ? 'return ' : ''}<button onClick={() => setN(n + 1)}>{(n + ' ' + ${out}) as string}</button>
+}`,
+			{
+				id: '/src/ChangedCalculation.tsrx',
+				mode: 'client',
+				compileOptions: { dev, hmr: false },
+				runtimeModules: {
+					'./build': {
+						build: (items: string[]) => [...items],
+						buildParts: (items: string[]) => items.map((name) => ({ name, n: 0 })),
+						buildGroups: (items: string[]) => new Map([['all', [...items]]]),
+						addTo: (list: string[], item: string) => void list.push(item),
+						wrap: (value: unknown) => ({ value }),
+						id,
+						log: () => {},
+						// A value named with `$` is a signal handle, which keeps its value between renders.
+						signal$: (value: unknown) => ({ value, set: (next: unknown) => (value = next) }),
+					},
+				},
+			},
+		);
+		return mount(App, { items: ['b', 'a'], more: ['c'] });
+	}
+	const modes = ['', '"use strong";'].flatMap((directive) =>
+		[false, true].flatMap((dev) =>
+			[false, true].map((returns) => [directive, dev, returns] as const),
+		),
+	);
+
+	const ROWS = 'const rows = build(props.items);';
+	const PARTS = 'const rows = buildParts(props.items);';
+	const COUNTS = 'rows.map((row) => row.n).join()';
+	it.each([
+		['calls a method that changes it', `${ROWS} rows.push('x');`, 'rows.join()', 'b,a,x'],
+		['sorts it', `${ROWS} const top = rows[0]; rows.sort();`, 'top + rows.join()', 'ba,b'],
+		[
+			'uses what a changing method returns',
+			`${ROWS} const top = rows.shift();`,
+			'top + rows',
+			'ba',
+		],
+		['changes it in the output', ROWS, 'rows.reverse().join()', 'a,b'],
+		['writes an element', `${ROWS} rows[0] += '!';`, 'rows.join()', 'b!,a'],
+		['updates a property', `${ROWS} rows.length--;`, 'rows.join()', 'b'],
+		[
+			'deletes an element',
+			`${ROWS} const top = rows[0]; delete rows[0];`,
+			'top + rows.join()',
+			'b,a',
+		],
+		['swaps elements', `${ROWS} [rows[0], rows[1]] = [rows[1], rows[0]];`, 'rows.join()', 'a,b'],
+		['changes an alias', `${ROWS} const list = rows; list.push('x');`, 'rows.join()', 'b,a,x'],
+		[
+			'changes a later alias',
+			`${ROWS} let list; list = props.none ?? rows; list.push('x');`,
+			'rows.join()',
+			'b,a,x',
+		],
+		['passes it to a helper', `${ROWS} props.items && addTo(rows, 'x');`, 'rows.join()', 'b,a,x'],
+		[
+			'assigns to it',
+			`${ROWS} const all = Object.assign(rows, { [rows.length]: 'x' });`,
+			'all.length + rows.join()',
+			'3b,a,x',
+		],
+		[
+			'changes it in a local helper',
+			`${ROWS} const add = (list) => list.push('x'); const size = add(rows);`,
+			'size + rows.join()',
+			'3b,a,x',
+		],
+		[
+			'changes it in a callback',
+			`${ROWS} props.more.forEach((item) => addTo(rows, item));`,
+			'rows.join()',
+			'b,a,c',
+		],
+		[
+			'changes it in a useMemo callback',
+			`${ROWS} const size = useMemo(() => rows.push('x'), [rows, n]);`,
+			'size + rows.join()',
+			'3b,a,x',
+		],
+		['changes its parts in a loop', `${PARTS} for (const row of rows) row.n++;`, COUNTS, '1,1'],
+		[
+			'changes its parts in a callback',
+			`${PARTS} const names = rows.map((row) => { row.n++; return row.name; });`,
+			`names + ${COUNTS}`,
+			'b,a1,1',
+		],
+		[
+			'changes a part of a copy',
+			`${PARTS} const named = rows.filter((row) => row.name); named[0].n++;`,
+			COUNTS,
+			'1,0',
+		],
+		[
+			'changes a destructured part',
+			`${PARTS} const [{ ...copy }, part] = rows; copy.n++; part.n++;`,
+			COUNTS,
+			'0,1',
+		],
+		[
+			'changes a part it looks up',
+			`const rows = buildGroups(props.items); rows.get('all').push('x');`,
+			`rows.get('all').join()`,
+			'b,a,x',
+		],
+		[
+			'changes the parts of a copy',
+			`const rows = buildGroups(props.items); for (const group of rows.values()) group.push('x');`,
+			`rows.get('all').join()`,
+			'b,a,x',
+		],
+		[
+			'changes a value built from it',
+			`${ROWS} const view = wrap(rows); view.value.push('x');`,
+			'rows.join()',
+			'b,a,x',
+		],
+		[
+			'changes a constructed value',
+			`const rows = new Set(props.items); rows.add(rows.size);`,
+			'[...rows].join()',
+			'b,a,2',
+		],
+		['changes it before a comma', ROWS, `(addTo(rows, 'x'), rows.join())`, 'b,a,x'],
+		[
+			'changes it under void',
+			`${ROWS} const done = void addTo(rows, 'x');`,
+			'rows.join()',
+			'b,a,x',
+		],
+		['changes it through a comma', `${ROWS} (0, rows).push('x');`, 'rows.join()', 'b,a,x'],
+		[
+			'changes it through a rest parameter',
+			`${ROWS} const add = (...lists) => lists[0].push('x'); const size = add(rows);`,
+			'size + rows.join()',
+			'3b,a,x',
+		],
+		[
+			'changes it in a helper whose result it discards',
+			`${ROWS} function add(list) { return addTo(list, 'x'); } const none = add([]); add(rows);`,
+			'rows.join()',
+			'b,a,x',
+		],
+		[
+			'changes a part in a find callback',
+			PARTS,
+			`rows.find((row) => ++row.n).name + ${COUNTS}`,
+			'b1,0',
+		],
+		[
+			'changes a part of an assigned copy',
+			`${PARTS} const view = Object.assign([], rows); view[0].n++;`,
+			COUNTS,
+			'1,0',
+		],
+		[
+			'changes a part of a copy assigned by a computed name',
+			`${PARTS} const view = Object['assign']([], rows); view[0].n++;`,
+			COUNTS,
+			'1,0',
+		],
+		[
+			'changes it in a callback whose results it discards',
+			`${ROWS} props.more.map((item) => addTo(rows, item));`,
+			'rows.join()',
+			'b,a,c',
+		],
+	])('rebuilds a value each render when setup %s', (_name, setup, out, expected) => {
+		for (const [directive, dev, returns] of modes) {
+			const r = renderBuilt(directive, dev, returns, setup, out);
+			for (const n of [0, 1, 2]) {
+				expect(r.find('button').textContent).toBe(`${n} ${expected}`);
+				r.click('button');
+			}
+			r.unmount();
+		}
+	});
+
+	// Reading a value, or changing something built from it, leaves its cache alone.
+	it.each([
+		['reads it', `const size = rows.map((row) => row.name).concat(rows.length);`],
+		['passes it to a helper for a result', 'const view = wrap(rows);'],
+		[
+			'sorts a copy',
+			'const sorted = [...rows]; sorted.sort(); const top = rows.slice().reverse()[0];',
+		],
+		[
+			'collects from it in a loop',
+			'const names = []; for (const row of rows) names.push(row.name);',
+		],
+		['collects from it in a callback', 'const names = []; rows.forEach((row) => names.push(row));'],
+		[
+			'groups its parts',
+			`const groups = new Map(); for (const row of rows) { const group = groups.get(row.n) ?? []; group.push(row); groups.set(row.n, group); }`,
+		],
+		[
+			'reduces it',
+			'const names = rows.reduce((all, row) => { all.push(row); return all; }, []); names.pop();',
+		],
+		['merges it into a new object', 'const view = Object.assign({}, rows); view.n = 1;'],
+		['logs it', `console.debug(rows);`],
+		['tests it before logging', `rows.includes(rows[0]) || log('none');`],
+		// Strong rejects these updates during render.
+		['stores it in state', 'if (last !== rows) setLast(rows);', 'id(rows)', modes.slice(0, 4)],
+		[
+			'writes it to a signal',
+			'const rows$ = signal$(null); rows$.set(rows);',
+			'id(rows$)',
+			modes.slice(0, 4),
+		],
+		['reads it in an effect', 'useEffect(() => { log(rows); }, [rows]);'],
+		[
+			'changes it in a handler',
+			`const clear = () => { rows.length = 0; }; const view = wrap({ clear });`,
+		],
+		['changes it in a callback it registers', `log((next) => { rows[0] = next; });`],
+		['searches with a helper', `props.more.find((item) => log(rows, item));`],
+	])(
+		'keeps the identity of a value when setup %s',
+		(_name, setup, out = 'id(rows)', only = modes) => {
+			for (const [directive, dev, returns] of only) {
+				const r = renderBuilt(directive, dev, returns, `${PARTS} ${setup}`, out);
+				const first = r.find('button').textContent!.split(' ')[1];
+				r.click('button');
+				expect(r.find('button').textContent).toBe(`1 ${first}`);
+				r.unmount();
+			}
+		},
+	);
+
 	it('keeps a handler-only calculation correct as its inputs grow', () => {
 		const r = mount(HandlerOnlyCalculation);
 		r.click('#ho-read');

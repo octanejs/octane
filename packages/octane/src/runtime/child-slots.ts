@@ -44,6 +44,7 @@ import {
 	TRANSITION_ROOT_DRIVER,
 	SLICE_ACTIVE,
 	bagRecord,
+	installKeyedReconciler,
 } from './drivers.js';
 import {
 	CHILD_SLOTS_USED,
@@ -52,7 +53,6 @@ import {
 	ELEMENT_DESCRIPTORS,
 	DESCRIPTOR_HOSTS_USED,
 	KEYED_LISTS_USED,
-	enableKeyedLists,
 	MAP_SLOTS_USED,
 	enableMapSlots,
 	ROOT_SIGNAL_OPTIONS,
@@ -69,7 +69,12 @@ import {
 } from './signal-owners.js';
 import { journalRootProperty, isCreatedInRootRender } from './engine.js';
 import { type TrackedThenable, useThenable } from './use.js';
-import { CONTEXT_CHILD, type Context, promoteMemoAncestry } from './context.js';
+import {
+	CONTEXT_CHILD,
+	CONTEXT_DEPENDENCIES,
+	type Context,
+	promoteMemoAncestry,
+} from './context.js';
 import { KEPT_TEXT_CONTENT, clearKeptTextContent, CURSOR } from './hydration.js';
 import { isBlockOpen } from '../stream-protocol.js';
 import { PORTAL_CHILD } from './portals.js';
@@ -94,6 +99,7 @@ import {
 	HTML_NS,
 	isHostElementOfType,
 	deoptChildNamespace,
+	lookupGetter,
 } from './host-props.js';
 import {
 	activityDescriptorDispatch,
@@ -359,7 +365,8 @@ export function mapSlot(
 			Object.getPrototypeOf(receiver) !== Array.prototype ||
 			hasOwnProp.call(receiver, 'constructor') ||
 			Object.getOwnPropertyDescriptor(Array.prototype, 'constructor')?.value !== Array ||
-			Object.getOwnPropertyDescriptor(Array, Symbol.species)?.get !== NATIVE_ARRAY_SPECIES_GETTER
+			Object.getOwnPropertyDescriptor(Array, Symbol.species)?.get !== NATIVE_ARRAY_SPECIES_GETTER ||
+			lookupGetter === undefined
 		) {
 			return false;
 		}
@@ -368,18 +375,19 @@ export function mapSlot(
 		if (accessor === undefined || accessor.length !== length) {
 			let found = false;
 			for (let index = 0; index < length; index++) {
-				const descriptor = Object.getOwnPropertyDescriptor(receiver, index);
-				if (descriptor === undefined || descriptor.get !== undefined) {
+				if (!hasOwnProp.call(receiver, index) || lookupGetter.call(receiver, index) !== undefined) {
 					found = true;
 					break;
 				}
 			}
 			accessor = { length, accessor: found };
 			NATIVE_ARRAY_ACCESSORS.set(receiver, accessor);
-		}
-		if (accessor.accessor) return false;
-		for (let index = 0; index < length; index++) {
-			if (!(index in receiver)) return false;
+			if (found) return false;
+		} else {
+			if (accessor.accessor) return false;
+			for (let index = 0; index < length; index++) {
+				if (!(index in receiver)) return false;
+			}
 		}
 		return true;
 	}
@@ -399,7 +407,7 @@ export function mapSlot(
 		warnMissingListKey((scopeOrItems as Scope).block);
 	if (ownEnd === 1) ownEnd = true;
 	if (!KEYED_LISTS_USED) {
-		enableKeyedLists();
+		installKeyedReconciler();
 		installFocusPreservation();
 	}
 	if (!MAP_SLOTS_USED) enableMapSlots();
@@ -730,7 +738,7 @@ export function childSlot(
 	if (iterable !== null) value = iterable;
 	const preparedList =
 		compiledMapBody !== undefined
-			? { items: value as any[], keys: null }
+			? { items: value as any[], keys: null, keyed: true }
 			: prepareDeoptList(value, false, includeKeyedSingle, elementType);
 	// A LONE PURE-HOST descriptor (host/text-only subtree — no components, no
 	// portals, no render functions). Computed once per call: the slot init below
@@ -1282,9 +1290,11 @@ export function childSlot(
 			const wasImplicitlyArmed = state.block.$$implicitBail;
 			if (taggedChildren && !wasImplicitlyArmed) {
 				// The slot previously hosted an arbitrary render function. Arm before
-				// rendering the tagged body so its context reads stamp this block.
+				// rendering the tagged body so its context reads stamp this block, and
+				// collect the reads its retained subtree already made.
 				state.block.$$implicitBail = true;
 				if (CONTEXT_USED && !state.block.memoInChain) promoteMemoAncestry(state.block);
+				if (CONTEXT_DEPENDENCIES) CONTEXT_DEPENDENCIES.restampSubtree(state.block);
 			}
 			if (
 				wasImplicitlyArmed &&
@@ -1779,7 +1789,7 @@ export function bagHole(
 ): any[] | null {
 	if (
 		value === prev &&
-		always !== true &&
+		(always !== true || !DANGER_HTML_EVER_ACTIVE) &&
 		(next === null ? bag.$ <= BAG_SIZE : next[cell] === bag) &&
 		(value === null || (typeof value !== 'object' && typeof value !== 'function'))
 	)
@@ -1817,7 +1827,7 @@ export function bagChildHole(
 ): any[] | null {
 	if (
 		value === prev &&
-		always !== true &&
+		(always !== true || !DANGER_HTML_EVER_ACTIVE) &&
 		(next === null ? bag.$ <= BAG_SIZE : next[cell] === bag) &&
 		(value === null || (typeof value !== 'object' && typeof value !== 'function'))
 	)
@@ -1853,7 +1863,7 @@ function recordHole(
 		if (next[cell + 1] !== bag) text = next[cell + 1];
 	}
 	if (
-		always !== true &&
+		(always !== true || !DANGER_HTML_EVER_ACTIVE) &&
 		(value === null || (typeof value !== 'object' && typeof value !== 'function'))
 	) {
 		if (value === last) return next;

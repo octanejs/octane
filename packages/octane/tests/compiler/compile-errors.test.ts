@@ -1474,6 +1474,49 @@ export function A() @{ <input value={v$} data-octane-input="x" /> }`,
 			`module server { export function ok() {} } import { nope } from 'server';`,
 		],
 		['OCTANE_SERVER_MODULE_EXPORT', 'module server { export default function save() {} }'],
+		['OCTANE_SERVER_MODULE_DECLARATION', 'module other { export function nope() {} }'],
+		[
+			'OCTANE_SERVER_MODULE_CAPTURE',
+			`module worker { export function sum() { return 1; } } import { sum } from 'worker'; module server { export function save() { return sum(); } }`,
+		],
+		[
+			'OCTANE_WORKER_MODULE_CAPTURE',
+			`import { rows } from './rows.js'; module worker { export function count() { return rows.length; } }`,
+		],
+		['OCTANE_WORKER_MODULE_DECLARATION', 'module worker {} module worker {}'],
+		[
+			'OCTANE_WORKER_MODULE_DECLARATION',
+			'function nested() { module worker { export function nope() {} } }',
+		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`import { nope } from 'worker'; export function App() @{ <p /> }`,
+		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`module worker { export function ok() {} } import { nope } from 'worker';`,
+		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`module worker { import { useState } from 'octane'; export function hook() { return useState; } }`,
+		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`module worker { export function load() { return import('octane/server'); } }`,
+		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`module worker { import './theme.css'; export function f() {} }`,
+		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`module worker { import styles from './card.module.scss'; export function f() { return styles; } }`,
+		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`module worker { export function load() { return import('./print.less?inline'); } }`,
+		],
+		['OCTANE_WORKER_MODULE_EXPORT', 'module worker { export default function sum() {} }'],
 		[
 			'OCTANE_SERVER_CALL_CONTEXT',
 			`module server {
@@ -1482,6 +1525,49 @@ export function A() @{ <input value={v$} data-octane-input="x" /> }`,
 }`,
 			'codes.tsrx',
 			server,
+		],
+		[
+			'OCTANE_WORKER_CALL_CONTEXT',
+			`module worker {
+	import type { WorkerCallContext } from 'octane/worker';
+	export function invalid(context: WorkerCallContext, value: string) { return value; }
+}`,
+		],
+		[
+			'OCTANE_SHARED_WORKER_MODULE_CAPTURE',
+			`import { rows } from './rows.js'; module sharedWorker { export function count() { return rows.length; } }`,
+		],
+		['OCTANE_SHARED_WORKER_MODULE_DECLARATION', 'module sharedWorker {} module sharedWorker {}'],
+		[
+			'OCTANE_SHARED_WORKER_MODULE_IMPORT',
+			`module sharedWorker { export function ok() {} } import { nope } from 'sharedWorker';`,
+		],
+		[
+			'OCTANE_SHARED_WORKER_MODULE_IMPORT',
+			`module sharedWorker { import { useState } from 'octane'; export function hook() { return useState; } }`,
+		],
+		[
+			'OCTANE_SHARED_WORKER_MODULE_IMPORT',
+			`module sharedWorker { import './theme.css'; export function f() {} }`,
+		],
+		[
+			'OCTANE_SHARED_WORKER_MODULE_EXPORT',
+			'module sharedWorker { export default function f() {} }',
+		],
+		// One worker runs a shared block for every tab, so there are no copies to pool calls across.
+		[
+			'OCTANE_SHARED_WORKER_MODULE_POOLED',
+			`module sharedWorker {
+	import { pooled } from 'octane/worker';
+	export const resize = pooled((width: number) => width);
+}`,
+		],
+		[
+			'OCTANE_SHARED_WORKER_CALL_CONTEXT',
+			`module sharedWorker {
+	import type { WorkerCallContext } from 'octane/worker';
+	export function invalid(context: WorkerCallContext, value: string) { return value; }
+}`,
 		],
 		[
 			'OCTANE_SIGNAL_ATTEMPT_READ',

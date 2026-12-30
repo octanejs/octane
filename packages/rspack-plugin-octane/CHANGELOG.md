@@ -1,5 +1,454 @@
 # @octanejs/rspack-plugin
 
+## 0.7.0
+
+### Minor Changes
+
+- e940942: Add `compiler.strongImports`, which checks imported functions that a Strong
+  component or hook calls during render. A call that reaches a clock, randomness,
+  or a browser global in application source is reported at the call, with the line
+  it reaches. Packages stay trusted. It is off by default and does not change compiled
+  output.
+- b145de1: `compiler.strongImports` now follows imports that an alias resolves to application
+  source, such as `@/format`. Vite, Rspack, and Rsbuild builds use the bundler's own
+  resolver, and `octane analyze` reads `paths` from `tsconfig.json`.
+
+### Patch Changes
+
+- 892e42a: `compiler.strongImports` now checks imported functions passed as callbacks that run
+  during render, such as `items.map(format)`, `useMemo` factories, and state updaters.
+  It also checks what an imported custom hook returns: a setter, state getter, Effect
+  Event, or updating function keeps the rules it has when the hook is in the same module.
+- 892e42a: `compiler.strongImports` now follows functions passed to imported helpers and hooks, and
+  reports a problem in the function itself when they run it during render or in an effect.
+  It also reports state and props an imported helper mutates, and a listener, timer, or
+  observer that an effect acquires through an imported helper and never releases.
+- Updated dependencies [7e8111c]
+- Updated dependencies [2a07c1f]
+- Updated dependencies [aa8f075]
+- Updated dependencies [e8ee682]
+- Updated dependencies [e940942]
+- Updated dependencies [b145de1]
+- Updated dependencies [892e42a]
+- Updated dependencies [892e42a]
+  - octane@0.45.0
+
+## 0.6.6
+
+### Patch Changes
+
+- Updated dependencies [ad55d8e]
+- Updated dependencies [48f531c]
+- Updated dependencies [48f531c]
+- Updated dependencies [acde69c]
+- Updated dependencies [371792a]
+- Updated dependencies [f8a9caa]
+  - octane@0.44.0
+
+## 0.6.5
+
+### Patch Changes
+
+- Updated dependencies [6ef0ecb]
+- Updated dependencies [85f6f9b]
+- Updated dependencies [25a0d89]
+- Updated dependencies [34226f3]
+- Updated dependencies [a134f8b]
+- Updated dependencies [a50d23d]
+- Updated dependencies [62ef851]
+- Updated dependencies [b3f05d0]
+- Updated dependencies [58eff66]
+- Updated dependencies [40d25b0]
+- Updated dependencies [db71629]
+- Updated dependencies [f8684fe]
+- Updated dependencies [d2982b3]
+- Updated dependencies [2dc1820]
+- Updated dependencies [71a948d]
+- Updated dependencies [f315423]
+- Updated dependencies [f40566a]
+- Updated dependencies [aa605aa]
+- Updated dependencies [979ac90]
+- Updated dependencies [708510c]
+- Updated dependencies [0b1e21f]
+- Updated dependencies [3f8fea3]
+- Updated dependencies [05a193b]
+- Updated dependencies [5bcb1ba]
+- Updated dependencies [7fae475]
+- Updated dependencies [8deaffb]
+- Updated dependencies [8ff32dd]
+- Updated dependencies [2c54336]
+- Updated dependencies [281a4cd]
+- Updated dependencies [fe2d72d]
+- Updated dependencies [cc11d98]
+- Updated dependencies [4e78f20]
+- Updated dependencies [0203161]
+- Updated dependencies [5c588c9]
+- Updated dependencies [de1e767]
+- Updated dependencies [8ebd0e7]
+  - octane@0.43.0
+
+## 0.6.4
+
+### Patch Changes
+
+- Updated dependencies [9df5be0]
+- Updated dependencies [757b984]
+- Updated dependencies [66977ba]
+- Updated dependencies [6c9097a]
+- Updated dependencies [6e4ca3f]
+- Updated dependencies [f74c078]
+- Updated dependencies [7ccdaf2]
+- Updated dependencies [713c9c3]
+- Updated dependencies [4dea5fe]
+- Updated dependencies [e6d2b81]
+- Updated dependencies [ce3c0e0]
+- Updated dependencies [40fef25]
+  - octane@0.42.0
+
+## 0.6.3
+
+### Patch Changes
+
+- Updated dependencies [d759cc8]
+- Updated dependencies [044319f]
+- Updated dependencies [a388990]
+- Updated dependencies [816a1c3]
+  - octane@0.41.0
+
+## 0.6.2
+
+### Patch Changes
+
+- 7694844: Add `propSlot`, which lets a component take one of its props as a child.
+  Declare `Object.assign(Root, { Input: propSlot(Root, 'input') })`, and
+  `<ActionItem action={action}><ActionItem.Input message={id} /></ActionItem>`
+  compiles to `<ActionItem action={action} input={{ message: id }}>`. TypeScript
+  infers the slot's attributes from the parent's, and checks them where they are
+  written.
+- Updated dependencies [d73df87]
+- Updated dependencies [63185c3]
+- Updated dependencies [b04e337]
+- Updated dependencies [4267728]
+- Updated dependencies [a5d07b2]
+- Updated dependencies [cfc1798]
+- Updated dependencies [cfc1798]
+- Updated dependencies [f782515]
+- Updated dependencies [2d23087]
+- Updated dependencies [878e5dc]
+- Updated dependencies [8e860a4]
+- Updated dependencies [9e8d1eb]
+- Updated dependencies [7694844]
+- Updated dependencies [5ee98cb]
+- Updated dependencies [906f9c2]
+- Updated dependencies [df0d905]
+- Updated dependencies [4257523]
+- Updated dependencies [121c104]
+- Updated dependencies [76227f7]
+  - octane@0.40.0
+
+## 0.6.1
+
+### Patch Changes
+
+- a4acb39: Re-render a component a callee renders from a member of a prop after its module state changes.
+
+  A production auto-memo region over a component call compared the props it
+  passed by identity. A callee that rendered a member of one, such as
+  `{props.config.icon}` or `const Icon = config.icon; <Icon />`, therefore kept
+  its first output when the member held a component reading module state that
+  then changed. The compiler now records each value a body renders as a member
+  path from its props (`config.icon`). That covers destructured and aliased
+  members, members handed to another callee, and members a list or render value
+  reads. A cached call witnesses the value at that path, read without invoking a
+  getter. Compiler memo exports publish the same paths to importers through the
+  Vite and Rspack plugins. Text and other values that keep their identity still
+  hit the cache. A list item's members (`{row.icon}` in a row) are still
+  compared by item identity.
+- 9b0d3ec: Re-render a component handed to an imported callee as a value after its module state changes.
+
+  A production auto-memo region over a call to an imported component compared
+  the props it passed by identity, because the compiler could not see which props
+  the imported body renders. So `<Slot content={Impure} />`, where both are
+  imported and `Impure` reads module state, kept its first output after that
+  state changed, whether written directly, in a callee body, or inside a function
+  handed to another callee. Each compiler memo export now publishes the props it
+  renders next to its proof, and the Vite and Rspack plugins hand them to
+  importers, which witness a value passed to such a prop as they do for a
+  same-module callee. A callback passed to a prop the callee does not render,
+  such as an event handler, still compares by identity and keeps the cache.
+- Updated dependencies [a4acb39]
+- Updated dependencies [9b0d3ec]
+- Updated dependencies [6adb54d]
+- Updated dependencies [0ff87ab]
+- Updated dependencies [4351449]
+- Updated dependencies [df436ff]
+- Updated dependencies [0bfba22]
+- Updated dependencies [932bea7]
+- Updated dependencies [7fead42]
+  - octane@0.39.0
+
+## 0.6.0
+
+### Minor Changes
+
+- 716eee7: Add `module sharedWorker { … }` blocks to `.tsrx`. Their exports run in one
+  SharedWorker that every same-origin tab of the app shares, and the page calls
+  them as typed async functions, as it does a `module worker`'s, from
+  `'sharedWorker'` or `./file.tsrx?octane-shared-worker`. Each tab's calls,
+  aborts, progress, callbacks and streams stay its own. A closed tab's calls
+  abort in the worker. A call that a stopped worker never answered rejects and
+  is never sent again, and the next call starts a new worker.
+  `sharedWorkerScope(key)` from `octane/worker` gives the tabs that set one key
+  a worker of their own. A browser without `SharedWorker` runs the block as each
+  tab's own worker. On the server its calls reject. A shared block can't export
+  `pooled` functions. The Vite and Rspack plugins build every shared block into
+  `_octane/shared-worker-<hash>.js`, serve it at `_octane/shared-worker.js` on
+  the dev server, restart it on hot updates, and type cross-file imports in
+  `src/sharedWorkerImports.gen.d.ts`.
+
+  `octane/compiler/bundler` no longer exports `WORKER_HOST_SOURCE`, which only
+  the Vite plugin used.
+- 124a766: Serve `module sharedWorker` calls from the `octane/data` worker with the bundler option `sharedWorkerHost: 'dataWorker'`, which needs `dataWorker` or `dataClient`. A tab whose `sharedWorkerScope(key)` names its store's account then runs its calls and its store in one SharedWorker, on separate ports. The data worker serves only the blocks it was built with, so a tab of another build, such as a later deploy or a dev edit, runs its calls in its build's own `_octane/shared-worker-<hash>.js`, and no call runs twice or against another build's code.
+
+### Patch Changes
+
+- 2ebb4e1: Check the `octane/data` contracts of modules that only the data worker imports. Since the data worker is built in its own child compilation, an Rspack build skipped the per-module contract rules for a module reached only from a `dataWorker` module, and skipped the whole-program check when only the data worker imported `octane/data/manifest`. The Vite plugin reports both.
+- Updated dependencies [fd3fa62]
+- Updated dependencies [3caf92b]
+- Updated dependencies [3bd668f]
+- Updated dependencies [ed88723]
+- Updated dependencies [159e971]
+- Updated dependencies [aebeeca]
+- Updated dependencies [7180895]
+- Updated dependencies [ffc7908]
+- Updated dependencies [6bef6fc]
+- Updated dependencies [716eee7]
+- Updated dependencies [e7aa04c]
+- Updated dependencies [207894a]
+- Updated dependencies [5755def]
+- Updated dependencies [61ae6e5]
+- Updated dependencies [7137c25]
+- Updated dependencies [124a766]
+- Updated dependencies [98ae3a9]
+- Updated dependencies [417968d]
+- Updated dependencies [2ecc291]
+- Updated dependencies [4da7395]
+- Updated dependencies [efdfd67]
+- Updated dependencies [9f344bd]
+- Updated dependencies [6dbf684]
+- Updated dependencies [61b0546]
+- Updated dependencies [148ec52]
+- Updated dependencies [67a77ee]
+- Updated dependencies [1829f39]
+- Updated dependencies [270436b]
+- Updated dependencies [3e3d1c1]
+- Updated dependencies [66e6d2d]
+- Updated dependencies [d32a9ed]
+- Updated dependencies [74efb61]
+- Updated dependencies [cb0e025]
+- Updated dependencies [95b0ab3]
+- Updated dependencies [6b4cda6]
+- Updated dependencies [249ce44]
+  - octane@0.38.0
+
+## 0.5.4
+
+### Patch Changes
+
+- Updated dependencies [4392cee]
+- Updated dependencies [00ccdc2]
+- Updated dependencies [9fcbff2]
+- Updated dependencies [117a556]
+- Updated dependencies [111e0d7]
+- Updated dependencies [752d0b3]
+- Updated dependencies [739e7de]
+- Updated dependencies [56e3b21]
+- Updated dependencies [91bddbb]
+- Updated dependencies [a72c279]
+- Updated dependencies [a72c279]
+  - octane@0.37.0
+
+## 0.5.3
+
+### Patch Changes
+
+- Updated dependencies [9063ed8]
+- Updated dependencies [ba68452]
+- Updated dependencies [26160c0]
+- Updated dependencies [5cd936e]
+- Updated dependencies [a9da31a]
+- Updated dependencies [3df6d8f]
+- Updated dependencies [949d53b]
+  - octane@0.36.0
+
+## 0.5.2
+
+### Patch Changes
+
+- c4c53dc: Start the `octane/data` worker from the app's base path. An app served under a Vite `base` such as `/app/`, or an Rspack `output.publicPath`, used to construct its SharedWorker at `/_octane/data-worker.js` on the site root, where nothing is served, so every tab fell back to a local store. The generated `octane/data/manifest` now tells `sharedOwner` the URL the build serves the worker from, and the Vite dev server serves it under `base`. Apps served from the site root keep the same URL.
+- 9590c4a: Build the `octane/data` worker into one file. A Vite build emitted `_octane/data-worker.js` as a chunk that imported the modules it shares with the page from their own chunks, so the worker started with a chain of fetches. The Vite plugin now bundles the data worker's chunks into its one file, as it does the `module worker` host's, keeping relative asset URLs resolving where the build put them. The Rspack plugin built the data worker as an entry of the page's compilation, so `splitChunks: { chunks: 'all' }` or `runtimeChunk` split out chunks the worker never loaded, and it never started; it now builds the data worker in a child compilation, as it does the `module worker` host. A worker's child compilation now uses the page's `textTypes` project, so a production build with `textTypes` no longer fails when a worker imports a project `.tsrx` or `.tsx` module. The file keeps its name across deploys, so every tab still shares one SharedWorker.
+- 5f10ee9: Name a build's `module worker` file by its content, so it can be cached as immutable. Vite and Rspack builds now emit it as `_octane/worker-<hash>.js` under the app's base path, and the page starts the worker from that name. The hash covers every block the file holds, so a change to a block's code, or to a module only the worker imports, renames the file and the page that names it. The Vite dev server, and an Rspack build with hot updates such as its dev server's, still serve it at `_octane/worker.js`. Serve the built file as immutable, but not all of `_octane/`: the `octane/data` worker keeps its name at `_octane/data-worker.js`.
+- 5128e5e: Keep module workers running during Rspack hot updates that do not change the worker host.
+- 8751d26: Restart the `module worker` host after a worker edit on `rspack serve` too. The dev server applies Rspack's HMR plugin itself, outside `plugins`, so the plugin missed it, and the worker kept running its old code until a full reload.
+- 779223a: Start the `module worker` host when the app's base is on another origin, such as a CDN's (a Vite `base` URL, Rsbuild's `output.assetPrefix`, or Rspack's `output.publicPath`). A page can't start a worker from another origin's script, so every worker call failed with a `SecurityError`. Such a page now starts the worker from a `blob:` URL of its own that imports the host, which needs the other origin to send `Access-Control-Allow-Origin` and a Content Security Policy to allow `worker-src blob:`. The plugins add this only to builds whose base may be on another origin, so an app whose base is a path ships none of it, and a page on the host's own origin still starts the worker from its file.
+- Updated dependencies [c4c53dc]
+- Updated dependencies [9590c4a]
+- Updated dependencies [46a4337]
+- Updated dependencies [5f10ee9]
+- Updated dependencies [830c318]
+- Updated dependencies [d0d41e8]
+- Updated dependencies [e328fe3]
+- Updated dependencies [66b2874]
+- Updated dependencies [6af3221]
+- Updated dependencies [779223a]
+- Updated dependencies [fe81886]
+  - octane@0.35.0
+
+## 0.5.1
+
+### Patch Changes
+
+- Updated dependencies [ce94c74]
+- Updated dependencies [a24fb47]
+- Updated dependencies [d1bd885]
+- Updated dependencies [e213ea1]
+- Updated dependencies [4162a6a]
+- Updated dependencies [8605165]
+- Updated dependencies [4a4c324]
+- Updated dependencies [d5de206]
+- Updated dependencies [7c5825b]
+- Updated dependencies [91bcccb]
+- Updated dependencies [3df594c]
+- Updated dependencies [c805bf8]
+- Updated dependencies [2a43be9]
+- Updated dependencies [5e161ce]
+- Updated dependencies [49b59fc]
+  - octane@0.34.0
+
+## 0.5.0
+
+### Minor Changes
+
+- edf67f8: Run `module worker` blocks in Vite and Rspack apps. The page's calls go to one worker at `/_octane/worker.js`: Vite loads each file's block on its first call, and Rspack bundles every block into the worker. Other files import a block's exports from `x.tsrx?octane-worker`. On the dev server, editing a block, or a module that only the worker imports, restarts the worker with the new code without reloading the page.
+
+### Patch Changes
+
+- 17e226b: Start a page's `module worker` host from the app's base path. An app served under a Vite `base` such as `/app/`, or an Rspack `output.publicPath`, used to request `/_octane/worker.js` from the site root, where nothing is served, so every worker call failed. The page now asks for the URL the build serves the host from, and the Vite dev server serves it under `base`.
+- Updated dependencies [e8c4792]
+- Updated dependencies [548d34c]
+- Updated dependencies [b4794b9]
+- Updated dependencies [d8c26f6]
+- Updated dependencies [badb7a8]
+- Updated dependencies [6d310f9]
+- Updated dependencies [17e226b]
+- Updated dependencies [edf67f8]
+- Updated dependencies [40e8d1f]
+- Updated dependencies [43682da]
+- Updated dependencies [a90a705]
+- Updated dependencies [4611a4d]
+- Updated dependencies [325c09e]
+- Updated dependencies [622c28f]
+- Updated dependencies [a2f963c]
+- Updated dependencies [cc4e238]
+- Updated dependencies [35a00c8]
+- Updated dependencies [5eeb01a]
+- Updated dependencies [6821d2d]
+- Updated dependencies [43682da]
+- Updated dependencies [d46ad90]
+- Updated dependencies [77c4f90]
+- Updated dependencies [aa96ae1]
+- Updated dependencies [f77b289]
+- Updated dependencies [0d2386b]
+- Updated dependencies [9ec0f43]
+- Updated dependencies [3b6ecc2]
+- Updated dependencies [8fb6721]
+- Updated dependencies [da01f02]
+- Updated dependencies [76bc3b5]
+  - octane@0.33.0
+
+## 0.4.0
+
+### Minor Changes
+
+- 07647a9: Add file routes to `octane/router`. With `routes: true`, the Vite plugin
+  (`octane/compiler/vite`) and the Rspack plugin generate `src/routeTree.gen.ts`
+  from the route files under `src/routes`, named as in TanStack Router's flat
+  routes. They write it before a build, and again when a route file is added or
+  removed. Each route's component, and its `pending`, `catch` and `notFound`
+  components, is imported on demand. A navigation, `preloadRoute` and a server
+  `load()` start those imports beside the loaders, and a navigation holds the
+  current screen until both are ready. A `name.route.ts` file beside a route
+  holds its other options as `export const Route = route('/full/path', { … })`,
+  and the tree attaches the route's files and children to that `Route`.
+
+  The generated tree registers its paths on `Register`, and the new `Href` type
+  checks `Link`, `navigate` and `preloadRoute` targets against them. Code routes
+  can register `paths` themselves. A route whose path is only `_name` segments
+  is now a pathless layout: it wraps its children and adds nothing to their URL.
+  Before, it matched `/_name`.
+- f86e827: Import a file's `module server` functions from another module with a `?server`
+  query, as in `import { getThread } from './thread.tsrx?server'`. The import
+  holds every export of the block and none of the component, so a route's loader
+  module can call them before the component's chunk loads. The browser gets the
+  same RPC stubs, under the same ids, as the file's own `import … from 'server'`.
+  On the server the import re-exports the plain module's functions, so the block
+  still evaluates once.
+
+  The neutral compiler reports these modules as a new `server-stubs` transform
+  kind, which Rspack's `getOctaneRspackBuildInfo` accepts. The Vite dev server now
+  loads a server function's module on its first call. Before this, a function
+  whose module only a lazily loaded browser chunk had reached answered 404 until a
+  server render evaluated that module.
+
+  TypeScript cannot resolve a query, so the Vite and Rspack plugins write
+  `src/serverImports.gen.d.ts`, which types each `?server` import under `src` with
+  the block's functions as the file's own `import … from 'server'` sees them.
+  Commit it. It declares one ambient module per imported file name, so two
+  imported files that share a name are left untyped, and the build warns. The
+  editor view of a file with a `module server` block now also exports the type
+  `_$_server_$_`, through which the declaration reads those functions.
+
+### Patch Changes
+
+- Updated dependencies [2445b2b]
+- Updated dependencies [b5e19ba]
+- Updated dependencies [ad75044]
+- Updated dependencies [26e5fad]
+- Updated dependencies [e704632]
+- Updated dependencies [91629fb]
+- Updated dependencies [984ab78]
+- Updated dependencies [970cb1f]
+- Updated dependencies [ee8f45d]
+- Updated dependencies [6a7b473]
+- Updated dependencies [dabd2c6]
+- Updated dependencies [83c4db3]
+- Updated dependencies [3aa600c]
+- Updated dependencies [f7d38e8]
+- Updated dependencies [22c366f]
+- Updated dependencies [07647a9]
+- Updated dependencies [30abd69]
+- Updated dependencies [daf54b9]
+- Updated dependencies [26a845f]
+- Updated dependencies [a0d93d4]
+- Updated dependencies [b4319d8]
+- Updated dependencies [ffa6a27]
+- Updated dependencies [4657400]
+- Updated dependencies [26d3237]
+- Updated dependencies [2e9079e]
+- Updated dependencies [a53d6d7]
+- Updated dependencies [3684a90]
+- Updated dependencies [bf2218d]
+- Updated dependencies [f86e827]
+- Updated dependencies [49415c6]
+- Updated dependencies [d0c8de0]
+- Updated dependencies [0b66ca0]
+- Updated dependencies [0a7cdc4]
+- Updated dependencies [644caba]
+- Updated dependencies [a866184]
+- Updated dependencies [0bea5ea]
+- Updated dependencies [b398689]
+  - octane@0.32.0
+
 ## 0.3.6
 
 ### Patch Changes

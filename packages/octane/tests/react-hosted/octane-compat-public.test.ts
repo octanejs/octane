@@ -32,6 +32,8 @@ import {
 	RenderLogIsland,
 	PendingFaultIsland,
 	QueuedRefIsland,
+	RetainedStyleIsland,
+	StatefulSuspendingIsland,
 	SuspendingEffectIsland,
 	SuspendingIsland,
 	ThrowingIsland,
@@ -1297,6 +1299,64 @@ describe('octane/react — StrictMode, hide/reveal, and teardown discrimination 
 		expect(log.drain().sort()).toEqual(
 			['layout cleanup', 'passive cleanup', 'ref cleanup', 'unsubscribe'].sort(),
 		);
+	});
+
+	it('leaves insertion effects installed when React Activity only hides the island', async () => {
+		const log = createLog();
+		const child = h(OctaneCompat, null, h(RetainedStyleIsland as any, { log: log.push }));
+		const sibling = createLog();
+		const tree = (mode: 'visible' | 'hidden') =>
+			h(
+				React.Fragment,
+				null,
+				h(React.Activity, { mode, children: child }),
+				mode === 'hidden' && h(OctaneCompat, null, h(ActivityIsland as any, { log: sibling.push })),
+			);
+		const mounted = await mountReactHost(tree('visible'));
+		try {
+			expect(log.drain()).toEqual(['install']);
+			await mounted.render(tree('hidden'));
+			expect(mounted.host().style.display).toBe('none');
+			flushEffects();
+			expect(sibling.drain()).toContain('passive setup');
+			expect(log.drain()).toEqual([]);
+		} finally {
+			await mounted.unmount();
+		}
+		expect(log.drain()).toEqual(['remove']);
+	});
+
+	it('keeps state queued at hide and retries a suspended update while hidden', async () => {
+		const first = { status: 'fulfilled', value: 'first', then() {} };
+		const next = deferred<string>();
+		const tree = (mode: 'visible' | 'hidden', resource: unknown) =>
+			h(React.Activity, {
+				mode,
+				children: h(OctaneCompat, null, h(StatefulSuspendingIsland as any, { resource })),
+			});
+		const mounted = await mountReactHost(tree('visible', first));
+		try {
+			const host = mounted.host();
+			const button = host.querySelector('button')!;
+			await reactAct(async () => {
+				reactFlushSync(() => mounted.reactRoot.render(tree('hidden', first)));
+				button.click();
+			});
+			expect(button.textContent).toBe('count:1');
+			await mounted.render(tree('hidden', next.promise));
+			await reactAct(async () => {
+				next.resolve('second');
+				await next.promise;
+			});
+			expect(host.style.display).toBe('none');
+			expect(host.querySelector('.ss-value')?.textContent).toBe('value:second');
+			await mounted.render(tree('visible', next.promise));
+			expect(host.querySelector('button')).toBe(button);
+			expect(button.textContent).toBe('count:1');
+			expect(host.querySelector('.ss-value')?.textContent).toBe('value:second');
+		} finally {
+			await mounted.unmount();
+		}
 	});
 
 	it('commits React context updates to a hidden Activity island like a React child (#2738)', async () => {

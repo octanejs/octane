@@ -67,11 +67,22 @@ describe('@octanejs/floating-ui real-browser positioning', () => {
 	});
 
 	// @parity-case browser:floating-ui-resize-state
-	it('settles resize-driven state updates without undelivered observation errors', async () => {
+	it('commits measured width during native resize delivery', async () => {
 		await expect.poll(() => page.locator('#resize-measured').textContent()).toBe('100');
-		await page.locator('#resize-start').click();
-		await expect.poll(() => page.locator('#resize-measured').textContent()).toBe('200');
-		expect((await page.locator('#resize-reference').boundingBox())?.width).toBe(200);
+		// An observer registered after autoUpdate sees the DOM in the same delivery loop.
+		const measured = await page.evaluate(
+			() =>
+				new Promise<string | null>((resolve) => {
+					const observer = new ResizeObserver(([entry]) => {
+						if (entry.contentRect.width !== 200) return;
+						observer.disconnect();
+						resolve(document.getElementById('resize-measured')!.textContent);
+					});
+					observer.observe(document.getElementById('resize-reference')!);
+					document.getElementById('resize-start')!.click();
+				}),
+		);
+		expect(measured).toBe('200');
 		expect(
 			await page.evaluate(() => (window as unknown as { resizeErrors: string[] }).resizeErrors),
 		).toEqual([]);
@@ -89,10 +100,14 @@ describe('@octanejs/floating-ui real-browser positioning', () => {
 					requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
 				}),
 		);
+		// The middleware owns width. Grow the floating element on the other axis
+		// and verify that it moves up to stay anchored to the reference.
+		const before = (await floating.boundingBox())!;
 		await floating.evaluate((element) => {
-			(element as HTMLElement).style.width = '240px';
+			(element as HTMLElement).style.height = '40px';
 		});
-		await expect.poll(async () => (await floating.boundingBox())?.width).toBe(180);
+		await expect.poll(async () => (await floating.boundingBox())?.y).toBeCloseTo(before.y - 20, 0);
+		expect((await floating.boundingBox())?.width).toBe(180);
 		expect(
 			await page.evaluate(() => (window as unknown as { resizeErrors: string[] }).resizeErrors),
 		).toEqual([]);

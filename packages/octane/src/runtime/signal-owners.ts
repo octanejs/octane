@@ -6,6 +6,7 @@
 
 import {
 	TRANSITION_ROOT_DRIVER,
+	TRANSITION_SUSPENSE_DRIVER,
 	NATIVE_READ_DRIVER,
 	NATIVE_READ_PUBLICATIONS,
 	NATIVE_READ_WITNESSES,
@@ -22,6 +23,10 @@ import {
 	COMMIT_WORK,
 	SIGNAL_BINDINGS_ENABLED,
 	ROOT_SIGNAL_OPTIONS,
+	FOR_SLOTS_USED,
+	STRUCTURAL_SIGNAL_INSTANCE_KEY_USED,
+	markStructuralSignalInstanceKeyUsed,
+	CHILDREN_SIGNAL_OWNERS_USED,
 	SIGNAL_RETRY_OWNERS_RETAINED,
 	markSignalRetryOwnersRetained,
 } from '../capability-flags.js';
@@ -596,6 +601,7 @@ function resolveSignalInstanceKey(scope: Scope): string | undefined {
 	if (!signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
 	const resolved = scope.signalInstanceResolved;
 	if (resolved !== undefined) return resolved;
+	if (!STRUCTURAL_SIGNAL_INSTANCE_KEY_USED) return undefined;
 	const parent = scope.signalInstanceParent;
 	if (parent === null) return undefined;
 	const key = structuralSignalInstanceKey(
@@ -608,6 +614,12 @@ function resolveSignalInstanceKey(scope: Scope): string | undefined {
 	return key;
 }
 
+/** Stamp a pre-resolved root instance key without activating structural key walks. */
+export function stampRootSignalInstanceKey(scope: Scope): void {
+	if (!SIGNAL_BINDINGS_ENABLED && !signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
+	scope.signalInstanceResolved = rootSignalInstanceKey(scope.block.idState);
+}
+
 /** Last-writer-wins stamp matching the recipe/resolved union the key carries. */
 export function stampSignalInstanceKey(scope: Scope, key: SignalInstanceKey): void {
 	if (!SIGNAL_BINDINGS_ENABLED && !signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
@@ -615,6 +627,7 @@ export function stampSignalInstanceKey(scope: Scope, key: SignalInstanceKey): vo
 		scope.signalInstanceResolved = key;
 		return;
 	}
+	if (!STRUCTURAL_SIGNAL_INSTANCE_KEY_USED) markStructuralSignalInstanceKeyUsed();
 	// A renderer adds no key segment: it carries its parent's identity, and
 	// stays unstamped below an unstamped parent so keys walk on through it.
 	const parent = key.parentScope;
@@ -633,46 +646,61 @@ function structuralSignalInstanceKey(
 	hasKey: boolean,
 ): string {
 	let base = resolveSignalInstanceKey(parentScope);
-	const itemTokens: SignalIdentityToken[] = [];
-	const visited = new Set<Block>();
-	let scope: Scope | null = parentScope;
-	while (base === undefined && scope !== null) {
-		const block = scope.block;
-		if (!visited.has(block)) {
-			visited.add(block);
-			if (block.forSlot) itemTokens.push(signalIdentityToken(block.key, block.itemIndex));
+	let itemTokens: SignalIdentityToken[] | null = null;
+	if (base === undefined) {
+		const visited = FOR_SLOTS_USED ? new Set<Block>() : null;
+		let scope: Scope | null = parentScope;
+		while (base === undefined && scope !== null) {
+			const block = scope.block;
+			if (visited === null) {
+				base = resolveSignalInstanceKey(block);
+			} else if (!visited.has(block)) {
+				visited.add(block);
+				if (block.forSlot)
+					(itemTokens ??= []).push(signalIdentityToken(block.key, block.itemIndex));
+				base = resolveSignalInstanceKey(block);
+			}
+			scope = scope.parent;
+			if (base === undefined && scope !== null) base = resolveSignalInstanceKey(scope);
+		}
+		let block: Block | null = parentScope.block;
+		while (base === undefined && block !== null) {
+			if (visited !== null && !visited.has(block)) {
+				visited.add(block);
+				if (block.forSlot)
+					(itemTokens ??= []).push(signalIdentityToken(block.key, block.itemIndex));
+			}
 			base = resolveSignalInstanceKey(block);
+			block = block.parentBlock;
 		}
-		scope = scope.parent;
-		if (base === undefined && scope !== null) base = resolveSignalInstanceKey(scope);
+		base ??= rootSignalInstanceKey(parentScope.block.idState);
 	}
-	let block: Block | null = parentScope.block;
-	while (base === undefined && block !== null) {
-		if (!visited.has(block)) {
-			visited.add(block);
-			if (block.forSlot) itemTokens.push(signalIdentityToken(block.key, block.itemIndex));
-		}
-		base = resolveSignalInstanceKey(block);
-		block = block.parentBlock;
+	const site = invocationSite ?? 'legacy';
+	if (itemTokens === null && !hasKey) {
+		return base + '[' + JSON.stringify(site) + ',[],""]';
 	}
-	base ??= rootSignalInstanceKey(parentScope.block.idState);
-	itemTokens.reverse();
 	const ids = parentScope.block.idState;
-	let itemKeys = itemTokens as string[];
-	for (const token of itemTokens) {
-		if (typeof token === 'string') continue;
+	let itemKeys: string[];
+	if (itemTokens === null) {
 		itemKeys = [];
-		for (const entry of itemTokens) {
-			itemKeys.push(signalIdentityKey(entry, base, invocationSite, itemKeys, false, ids));
+	} else {
+		itemTokens.reverse();
+		itemKeys = itemTokens as string[];
+		for (const token of itemTokens) {
+			if (typeof token === 'string') continue;
+			itemKeys = [];
+			for (const entry of itemTokens) {
+				itemKeys.push(signalIdentityKey(entry, base, invocationSite, itemKeys, false, ids));
+			}
+			break;
 		}
-		break;
 	}
 	// Encode only the new segment: re-encoding the ancestor JSON doubles its
 	// escaping at every level and exhausts string limits on deeply nested trees.
 	return (
 		base +
 		JSON.stringify([
-			invocationSite ?? 'legacy',
+			site,
 			itemKeys,
 			hasKey
 				? signalIdentityKey(signalIdentityToken(key), base, invocationSite, itemKeys, true, ids)
@@ -688,6 +716,7 @@ export function stampSignalInstance(
 	invocationSite: string | undefined,
 ): void {
 	if (SIGNAL_BINDINGS_ENABLED || signalDocumentEnabled) {
+		if (!STRUCTURAL_SIGNAL_INSTANCE_KEY_USED) markStructuralSignalInstanceKeyUsed();
 		// Blocks the body creates (arms, rows, value slots) hang off its DOM
 		// stand-in, not the scope. Their key walks resolve this level through
 		// the stand-in, so it carries the same recipe.
@@ -709,6 +738,7 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 	if (documentOwner === undefined) return;
 	let owner = scope.signalOwner;
 	if (
+		FOR_SLOTS_USED &&
 		(owner === undefined || owner === false) &&
 		!scope.block.forSlot &&
 		scope.signalInstanceParent === null &&
@@ -765,7 +795,7 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 		}
 		if (owner === undefined || owner.documentOwner !== documentOwner) {
 			const instanceKey = resolveSignalInstanceKey(scope);
-			const signalSite = scope.block.forSlot?.signalSite;
+			const signalSite = FOR_SLOTS_USED ? scope.block.forSlot?.signalSite : undefined;
 			const identity: {
 				scopeKey: string;
 				documentOwner: SignalOwner;
@@ -778,7 +808,7 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 				instanceOwner: scope as object,
 				instanceKey:
 					instanceKey ??
-					(signalSite !== undefined
+					(FOR_SLOTS_USED && signalSite !== undefined
 						? structuralSignalInstanceKey(scope, signalSite, undefined, false)
 						: rootSignalInstanceKey(ids)),
 			};
@@ -811,14 +841,18 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 			// provider renders them inline in its own block and declares nothing
 			// itself, so it links the same way. Only a block has a body; the recorded
 			// owner can be any owner, and only a renderer of this document links.
-			const body = (scope as Block).body as any;
-			let children = (body?.$$kind === CONTEXT_TAG ? (scope as Block).props?.children : body)?.[
-				CHILDREN_SIGNAL_OWNER
-			];
-			// Children marked in a deferred frame recorded its scope (deferredOwnerToken).
-			if (children instanceof ScopeImpl || children instanceof BlockImpl)
-				children = scopeSignalOwner(children);
-			if (children?.documentOwner === documentOwner) identity.enclosingOwner = children;
+			let children: any;
+			if (CHILDREN_SIGNAL_OWNERS_USED) {
+				const body = (scope as Block).body as any;
+				children = (body?.$$kind === CONTEXT_TAG ? (scope as Block).props?.children : body)?.[
+					CHILDREN_SIGNAL_OWNER
+				];
+				// Children marked in a deferred frame recorded its scope (deferredOwnerToken).
+				if (children instanceof ScopeImpl || children instanceof BlockImpl)
+					children = scopeSignalOwner(children);
+			}
+			if (CHILDREN_SIGNAL_OWNERS_USED && children?.documentOwner === documentOwner)
+				identity.enclosingOwner = children;
 			else if (parent !== null)
 				identity.enclosingOwner = scopeSignalOwner(parent) as SignalRendererOwnerIdentity;
 			// A retry owner must not keep an abandoned renderer tree alive. This
@@ -1217,7 +1251,11 @@ export function nativePresentationBinding(
 /** @internal Enable invocation collection before an opted-in module renders. */
 export function enableNativeReadCollection(abi = 1): void {
 	if (abi !== 1) throw new Error(formatClientError(58));
-	ensureNativeReadDriver();
+	if (NATIVE_READ_DRIVER) return;
+	const driver = ensureNativeReadDriver();
+	// A component can create the first store in a state initializer, after
+	// the renderer would normally have opened this invocation's read frame.
+	if (CURRENT_BLOCK !== null) driver.beginRender(CURRENT_BLOCK);
 }
 
 /** @internal Compiler/runtime native-read capability version 1. */
@@ -1444,7 +1482,7 @@ export function retainNativeRetryReads(block: Block, reads: NativeReadWitness): 
 					return;
 				owner.wakeable = null;
 				owner.generation++;
-				if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.retry(owner)) owner.retry();
+				if (!TRANSITION_ROOT_DRIVER || !TRANSITION_SUSPENSE_DRIVER?.retry(owner)) owner.retry();
 			});
 		});
 		owner.nativeRetry = retry = next;
@@ -1545,7 +1583,7 @@ export function renderBlock(block: Block): void {
 	if (RENDER_PHASE_UPDATES_USED) renderPhaseUpdates = null;
 	try {
 		let retries = 0;
-		while (renderBlockInner(block)) {
+		while (renderBlockInner(block, retries !== 0)) {
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 				__profileCount(ProfileCounter.RENDER_PHASE_REPLAY);
 			if (block.rare?.updateError) {

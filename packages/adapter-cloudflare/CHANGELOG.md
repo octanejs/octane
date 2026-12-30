@@ -1,5 +1,94 @@
 # @octanejs/adapter-cloudflare
 
+## 0.0.92
+
+### Patch Changes
+
+- Updated dependencies [e940942]
+- Updated dependencies [892e42a]
+- Updated dependencies [892e42a]
+  - @octanejs/app-core@0.5.0
+
+## 0.0.91
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.12
+
+## 0.0.90
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.11
+
+## 0.0.89
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.10
+
+## 0.0.88
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.9
+
+## 0.0.87
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.8
+
+## 0.0.86
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.7
+
+## 0.0.85
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.6
+
+## 0.0.84
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.5
+
+## 0.0.83
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.4
+
+## 0.0.82
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.3
+
+## 0.0.81
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.2
+
+## 0.0.80
+
+### Patch Changes
+
+- @octanejs/app-core@0.4.1
+
+## 0.0.79
+
+### Patch Changes
+
+- Updated dependencies [7b46bbd]
+- Updated dependencies [22c366f]
+  - @octanejs/app-core@0.4.0
+
 ## 0.0.78
 
 ### Patch Changes

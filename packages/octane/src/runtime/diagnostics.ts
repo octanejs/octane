@@ -6,14 +6,15 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './elements.js';
-import { __profileCounters } from '../profiling.js';
+import { __profileCounters, __profileHookSource, __profileTiming } from '../profiling.js';
 import {
 	invalidHtmlNestingWithParent,
 	invalidHtmlNestingWithAncestor,
 	invalidHtmlTextNesting,
 } from '../html-tree-validation.js';
-import type { ComponentBody, Scope, Block, RootContainer } from './types.js';
+import type { ComponentBody, Scope, Block, RootContainer, HookSlot } from './types.js';
 import { CURRENT_SCOPE, CURRENT_BLOCK } from './render.js';
+import { sourceComponents } from './engine.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -88,6 +89,178 @@ if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLE
 		'ref.attach',
 		'ref.detach',
 	]);
+
+// DEV: main-thread timing (#3479). Development and profile builds time each
+// delegated event handler, effect body and cleanup, and component render. Times
+// are self times: a call's own time, less the timed calls nested in it, so a
+// render that flushSync runs inside a handler, or a child component's render,
+// counts once, against itself. In development, a call over the Long Tasks API
+// threshold warns once per call site; profile builds also hand every time to
+// `profiler.timings()`. Each call site sits behind the development or profile
+// guard, so production keeps none of it.
+
+/** Timed call kinds, in the profiler's `ProfileTiming['kind']` order. */
+const TIMED_HANDLER = 0;
+export const TIMED_EFFECT = 1;
+export const TIMED_CLEANUP = 2;
+const TIMED_RENDER = 3;
+
+// A task over 50 ms delays input: the Long Tasks API threshold.
+const LONG_TASK_MS = 50;
+const EFFECT_HOOK_NAMES = ['useInsertionEffect', 'useLayoutEffect', 'useEffect'];
+
+// Self time of the finished timed calls inside the open one. Each open call
+// keeps its caller's sum and its own start on the stack, so a call site holds
+// no local that a production bundler might keep.
+let timedNested = 0;
+const timedCallers: number[] = [];
+let longTaskSites: Set<string> | null = null;
+// A Strong module's movability notes, by component declaration site: for each
+// handler, effect and render region a `module worker` export could run, its
+// timed call kind, the line of its element or call, and the advice.
+let workerNotes: Map<string, ReadonlyArray<readonly [number, number, string]>> | null = null;
+
+/** DEV: record a Strong component's movability notes for the long-task warning. */
+export function registerWorkerNotes(
+	component: string,
+	notes: ReadonlyArray<readonly [number, number, string]>,
+): void {
+	(workerNotes ??= new Map()).set(component, notes);
+}
+
+/** DEV: start timing a call. Its end function must run in a `finally`. */
+export function beginTiming(): void {
+	timedCallers.push(timedNested, clock());
+	timedNested = 0;
+}
+
+// Plain development only compares against 50 ms, so it reads the cheaper
+// millisecond clock; profile builds keep the precise one their rows report.
+function clock(): number {
+	return typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
+		? performance.now()
+		: Date.now();
+}
+
+// The call's self time, or -1 when it is short and no profiler records it.
+function endTiming(): number {
+	const total = clock() - timedCallers.pop()!;
+	const time = total - timedNested;
+	timedNested = timedCallers.pop()! + total;
+	return time > LONG_TASK_MS ||
+		(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		? time
+		: -1;
+}
+
+/** DEV: end a delegated handler's timing. Its element is still `event.currentTarget`. */
+export function endHandlerTiming(event: Event): void {
+	const time = endTiming();
+	if (time < 0) return;
+	const el = event.currentTarget as
+		(Element & { __oct_src?: unknown; __oct_scope?: Scope | null }) | null;
+	reportTiming(TIMED_HANDLER, time, event.type, el?.__oct_scope, el?.__oct_src, el?.localName);
+}
+
+/** DEV: end an effect body's or cleanup's timing; a profile build locates `slot`. */
+export function endEffectTiming(
+	kind: number,
+	phase: number,
+	scope: Scope | null,
+	slot?: HookSlot,
+): void {
+	const time = endTiming();
+	if (time < 0) return;
+	const site =
+		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
+			? __profileHookSource(slot)
+			: undefined;
+	reportTiming(kind, time, EFFECT_HOOK_NAMES[phase] ?? 'effect', scope, site);
+}
+
+/** DEV: end a component render's timing. */
+export function endRenderTiming(scope: Scope): void {
+	const time = endTiming();
+	if (time >= 0) reportTiming(TIMED_RENDER, time, '', scope, undefined);
+}
+
+// `site` is the call's own `file:line:col`. Without one, its component's
+// declaration locates it, or for element children, the element that passes
+// them. A render's site is that location.
+function reportTiming(
+	kind: number,
+	time: number,
+	name: string,
+	scope: Scope | null | undefined,
+	site: unknown,
+	tag?: string,
+): void {
+	// The innermost body, then the component that renders it: element children
+	// compile to a body that renders inside the component receiving them.
+	const chain = sourceComponents(scope, 1);
+	const first = chain[0];
+	const children = first?.children === true;
+	const last = chain[chain.length - 1];
+	const owner = last?.children ? undefined : last;
+	const component = children ? `children of ${owner?.name ?? 'Unknown'}` : (owner?.name ?? null);
+	const render = kind === TIMED_RENDER;
+	if (render) site = first?.loc;
+	const exact = typeof site === 'string';
+	const source = exact ? (site as string) : typeof first?.loc === 'string' ? first.loc : '';
+	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		__profileTiming(kind, render ? (component ?? 'Unknown') : name, component, source, time);
+	// A test environment's timings say nothing about a page's, and a production
+	// profile build only records them.
+	if (
+		time <= LONG_TASK_MS ||
+		process.env.NODE_ENV === 'test' ||
+		process.env.NODE_ENV === 'production'
+	)
+		return;
+	const label = children
+		? `the children of <${owner?.name ?? 'Unknown'}>`
+		: `<${component ?? 'Unknown'}>`;
+	const what = render
+		? `render of ${label}`
+		: kind === TIMED_HANDLER
+			? `\`${name}\` handler${tag ? ` on <${tag}>` : ''}`
+			: `\`${name}\`${kind === TIMED_CLEANUP ? ' cleanup' : ''}`;
+	const inComponent = component === null || render ? '' : ` in ${label}`;
+	const subject = exact
+		? `The ${what} at ${source}${inComponent}`
+		: `A ${what}${inComponent}${source ? ` (${source})` : ''}`;
+	const sites = (longTaskSites ??= new Set());
+	if (sites.has(subject)) return;
+	sites.add(subject);
+	// A note replaces the generic advice when it is the only one of the call's
+	// kind at the call's line, or in its component when the line is unknown.
+	// Children take none: the notes found would be for the component they
+	// render in, not the one that wrote them.
+	const parts = source.split(':');
+	const line = exact && !render ? Number(parts[parts.length - 2]) : 0;
+	const notes = children
+		? undefined
+		: workerNotes
+				?.get(owner?.loc as string)
+				?.filter((note) => note[0] === kind && (line === 0 || note[1] === line));
+	const message =
+		`Octane: ${subject} took ${Math.round(time)} ms. The page cannot respond to input ` +
+		`during a task over ${LONG_TASK_MS} ms. ${
+			notes?.length === 1
+				? notes[0][2]
+				: 'Make the work cheaper, split it up, or move it into a `module worker` block.'
+		} This warns once per call site.`;
+	// This runs in the timed call's `finally`, before the runtime restores its
+	// render and effect state, so a console that throws must not escape here.
+	// Rethrow it later, as an uncaught error; console.error may throw as well.
+	try {
+		console.warn(message);
+	} catch (error) {
+		queueMicrotask(() => {
+			throw error;
+		});
+	}
+}
 
 /**
  * DEV ONLY: format the source location of a slot (`childSlot`/`componentSlot`/control-flow/

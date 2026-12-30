@@ -7,6 +7,8 @@
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './view-transition.js';
 import { resolveHookPath } from '../hook-slot-cache.js';
+import { type DebouncedScalar, validDebounce } from '../debounced-value.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import type {
 	LayoutSnapshotOptionsWithInitial,
 	LayoutSnapshotOptions,
@@ -14,7 +16,10 @@ import type {
 import { __profileResolveHook, __profileSchedule, __profileCacheHit } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import { formatUseId } from '../hydration-protocol.js';
-import type { NativeReadWitness } from '../signals/native-read-collector.js';
+import {
+	validateNativeReadWitness,
+	type NativeReadWitness,
+} from '../signals/native-read-collector.js';
 import { createSignalHookSites } from '../signals/declaration-path.js';
 import type {
 	EffectFn,
@@ -29,6 +34,7 @@ import type {
 } from './types.js';
 import {
 	TRANSITION_ROOT_DRIVER,
+	TRANSITION_SUSPENSE_DRIVER,
 	resolveSlot,
 	MANUAL_HOOK_DRIVER,
 	invokeManualHook,
@@ -38,6 +44,7 @@ import {
 	WARM_RECORD,
 	installMutationEffectDrivers,
 	installPassiveEffectDrivers,
+	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
 import {
 	WARM_EVER,
@@ -51,11 +58,8 @@ import { storeSyncQueue } from './refs.js';
 import {
 	TRANSITION_HOLDERS,
 	type EffectEventCommitAction,
-	UPDATE_DEPTH_CAUSES,
 	scheduleRender,
 	readStateHook,
-	LAYOUT_SNAPSHOT_CHANGES,
-	countLayoutSnapshotChange,
 	markLayoutSnapshotEffect,
 } from './engine.js';
 import { PASSIVE, LAYOUT, INSERTION, checkStoreChanged } from './effects.js';
@@ -76,7 +80,7 @@ import {
 	WIP_CAPTURE,
 	enqueueEffect,
 } from './render.js';
-import { HMR } from './component-slots.js';
+import { HMR, LAZY_BODY_CHECK } from './component-slots.js';
 import { NATIVE_REFLECT_APPLY } from './child-slots.js';
 import { JOURNAL_PROP } from './commit.js';
 import type { ReducerDispatch } from '../reducer-dispatch.js';
@@ -410,17 +414,18 @@ export function queueHookUpdate(
 	block: Block,
 	batch: TransitionActionBatch | null,
 	action: unknown,
-	type: 'state' | 'reducer',
+	type: 'state' | 'reducer' | 'action-state',
 	slot: HookSlot,
 ): void {
 	if (CURRENT_BLOCK === block) captureRenderPhaseUpdate(cell);
 	enqueueHookUpdate(cell, batch, action);
-	if (batch === null) {
+	if (!TRANSITION_ROOT_DRIVER || batch === null) {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileSchedule(block, type, slot);
 		scheduleRender(block);
-	} else TRANSITION_ROOT_DRIVER!.queue(cell, batch, block, type, slot);
-	if (TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0) markRootUpdated(block);
+	} else TRANSITION_ROOT_DRIVER.queue(cell, batch, block, type, slot);
+	if (ROOT_SUSPENSE && TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0)
+		markRootUpdated(block);
 }
 
 /**
@@ -429,7 +434,7 @@ export function queueHookUpdate(
  * with nothing held makes no call.
  */
 export function markRootUpdated(block: Block): void {
-	if (CURRENT_BLOCK === null) TRANSITION_ROOT_DRIVER!.wake(block);
+	if (ROOT_SUSPENSE && CURRENT_BLOCK === null) TRANSITION_SUSPENSE_DRIVER?.wake(block);
 }
 
 export function useState<T = undefined>(): StateTuple<T | undefined>;
@@ -550,6 +555,7 @@ export function cancelHiddenRevealAction(
 }
 
 export function publishHiddenRevealActions(boundary: ScheduledVisibilityOwner): void {
+	if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.reveal(boundary);
 	const queue = HIDDEN_REVEAL_ACTIONS?.get(boundary);
 	if (queue === undefined) return;
 	const entries = queue.entries;
@@ -637,7 +643,7 @@ export function useLinkedState<Source, Value>(
 				if (
 					!renderingDraft &&
 					state!.renderPending === true &&
-					transitionActionBatchForUpdate() === null
+					(!TRANSITION_ROOT_DRIVER || transitionActionBatchForUpdate() === null)
 				) {
 					updatingParkedDraft = state!.renderParked === true;
 					if (!updatingParkedDraft && (block as any).__thenableDone === true) {
@@ -666,7 +672,7 @@ export function useLinkedState<Source, Value>(
 					return;
 				}
 				// Select after evaluating the updater: user code can open an Action.
-				const batch = transitionActionBatchForUpdate(block);
+				const batch = TRANSITION_ROOT_DRIVER ? transitionActionBatchForUpdate(block) : null;
 				if (batch !== null || state!.queue !== null) {
 					queueHookUpdate(state!, block, batch, next, 'state', slot);
 					return;
@@ -679,7 +685,8 @@ export function useLinkedState<Source, Value>(
 					__profileSchedule(block, 'state', slot);
 				state!.value = computed;
 				scheduleRender(block);
-				if (TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0) markRootUpdated(block);
+				if (ROOT_SUSPENSE && TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0)
+					markRootUpdated(block);
 			},
 		};
 		ensureHooks(scope).set(slot, state);
@@ -873,7 +880,14 @@ function readReducerHook<S, A, I>(
 			// state applies to the actions it receives.
 			dispatch: (action) => {
 				if (block.disposed) return;
-				queueHookUpdate(s!, block, transitionActionBatchForUpdate(block), action, 'reducer', slot);
+				queueHookUpdate(
+					s!,
+					block,
+					TRANSITION_ROOT_DRIVER ? transitionActionBatchForUpdate(block) : null,
+					action,
+					'reducer',
+					slot,
+				);
 			},
 			getter: undefined,
 		};
@@ -983,16 +997,59 @@ export function useLayoutEffect(
 	enqueueEffect(s, fn, d, LAYOUT);
 }
 
+const UNSEEDED = /* @__PURE__ */ Symbol();
+type DebouncedBox<T> = { value: T | typeof UNSEEDED; effectSlot: symbol };
+
+/** Return the first value immediately, then the latest input after a quiet period. */
+export function useDebouncedValue<T extends DebouncedScalar>(
+	value: T,
+	delayMs: number,
+	slot?: symbol,
+): T {
+	if (!validDebounce(value, delayMs, slot, arguments.length))
+		throw new TypeError(formatClientError(380));
+	if (slot === undefined && slotStack.length === 0) missingSlot('useDebouncedValue');
+	const state = readStateHook<DebouncedBox<T>>(undefined, slot, false);
+	const box: DebouncedBox<T> =
+		state.queue === null
+			? (state.value ??= { value: UNSEEDED, effectSlot: Symbol() })
+			: foldHookQueue(state, null);
+	// Omitting a previously scheduled effect cancels it at commit, including
+	// when the input returns to the published value.
+	if (!Object.is(box.value, value)) stageDebounce(state, box, value, delayMs);
+	return box.value === UNSEEDED ? value : box.value;
+}
+
+// Keep commit closures off the stable-input path.
+function stageDebounce<T>(
+	state: StateSlot<DebouncedBox<T>>,
+	box: DebouncedBox<T>,
+	value: T,
+	delayMs: number,
+): void {
+	// Suspense reconnects layout work even when a memoized body skips reveal.
+	// A reconnected seed must stay a seed, not turn into a timer.
+	const seed = box.value === UNSEEDED;
+	const effectSlot = box.effectSlot;
+	if (!MUTATION_EFFECTS) installMutationEffectDrivers();
+	enqueueEffect(
+		effectSlot,
+		() => {
+			if (seed) {
+				box.value = value;
+				return;
+			}
+			const timer = setTimeout(() => state.setter({ value, effectSlot }), delayMs);
+			return () => clearTimeout(timer);
+		},
+		[value, delayMs],
+		LAYOUT,
+	);
+}
+
 interface LayoutSnapshotBox<T> {
 	value: T | undefined;
 	effectSlot: symbol;
-}
-
-function settleLayoutSnapshot(cell: object, block: Block): void {
-	const record = LAYOUT_SNAPSHOT_CHANGES?.get(cell);
-	if (record === undefined) return;
-	LAYOUT_SNAPSHOT_CHANGES!.delete(cell);
-	if (UPDATE_DEPTH_CAUSES?.get(block)?.cell === cell) UPDATE_DEPTH_CAUSES.delete(block);
 }
 
 /** Read a value from the committed layout and publish changes before paint. */
@@ -1062,7 +1119,6 @@ function layoutSnapshot<T>(
 	inputs: any[] | undefined,
 	slot: HookSlot | undefined,
 ): T | undefined {
-	const block = CURRENT_BLOCK!;
 	const state = readStateHook<LayoutSnapshotBox<T> | undefined>(undefined, slot, false);
 	// Boxing preserves function-valued initial values and measurements as data,
 	// and lets a custom comparator decide whether even an identical value changes.
@@ -1078,11 +1134,7 @@ function layoutSnapshot<T>(
 		markLayoutSnapshotEffect(() => {
 			const next = measure();
 			const current = state.value!;
-			if ((options?.equal ?? Object.is)(current.value, next)) {
-				if (process.env.NODE_ENV !== 'production') settleLayoutSnapshot(state, block);
-				return;
-			}
-			if (process.env.NODE_ENV !== 'production') countLayoutSnapshotChange(state, block);
+			if ((options?.equal ?? Object.is)(current.value, next)) return;
 			return () => state.setter({ value: next, effectSlot: current.effectSlot });
 		}),
 		inputs,
@@ -1127,12 +1179,26 @@ export function memoEntryHit<T>(slot: HookSlot, entry: MemoHookEntry<T>): MemoHo
 	return entry;
 }
 
+// Warming hands a render the creations another render started: a fetch, or a
+// lazy component whose load is in flight. Any other function closes over the
+// hooks of the scope that made it, so only that scope adopts it again. Another
+// scope, such as the one that replaces a discarded mount, would get a handler
+// reading a ref its own layout effect never set.
+function adoptableMemoValue(entry: { value: unknown; hooks?: unknown }): boolean {
+	const value = entry.value;
+	return (
+		typeof value !== 'function' ||
+		(value as any)[LAZY_BODY_CHECK] !== undefined ||
+		(entry.hooks !== undefined && entry.hooks === CURRENT_SCOPE!.hooks)
+	);
+}
+
 export function adoptMemoEntry<T>(
 	scope: Scope,
 	slot: HookSlot,
 	deps: any[],
 ): MemoHookEntry<T> | null {
-	const adopted = adoptWarmEntry(slot, deps);
+	const adopted = adoptWarmEntry(slot, deps, adoptableMemoValue);
 	if (adopted === WARM_MISS) return null;
 	const entry: MemoHookEntry<T> = {
 		deps,
@@ -1245,6 +1311,32 @@ export function useCallback<F extends (...args: any[]) => any>(
 /** Compiler-owned intrinsics cannot be shadowed by bindings in an authored body. */
 export const hookMemoEqual = Object.is;
 
+/** @internal Remaining dependency checks and replay belong to the compiled site. */
+export function nativeCalculationMatches(cache: any[], base: number, dependency: unknown): boolean {
+	const witness = cache[base];
+	return (
+		witness !== undefined &&
+		validateNativeReadWitness(witness) &&
+		hookMemoEqual(cache[base + 2], dependency)
+	);
+}
+
+/** @internal Only the first miss in a render must clone the committed cache. */
+export function publishCalculation(
+	cache: any[],
+	committed: any[] | undefined,
+	base: number,
+	witness: NativeReadWitness | null | true,
+	value: unknown,
+	dependency: unknown,
+): any[] {
+	if (cache === committed) cache = cache.slice();
+	cache[base] = witness;
+	cache[base + 1] = value;
+	cache[base + 2] = dependency;
+	return cache;
+}
+
 interface CompilerMemoProof {
 	read: (() => unknown[]) | null;
 	values: unknown[];
@@ -1269,10 +1361,12 @@ export function markCompilerMemo<T extends Function>(
 /**
  * One witness per cached region, outside its component/list work. An unproven
  * component answers a value no earlier call returned, so every region over it,
- * and every proof that reads its witness, misses.
+ * and every proof that reads its witness, misses. A `value` a region renders
+ * or hands on is its own witness unless it is a function: React.memo compares
+ * it by identity, and only a component needs a proof.
  */
-export function compilerMemoWitness(component: any): unknown[] | Function | number {
-	if (typeof component !== 'function') return --unprovenCompilerMemo;
+export function compilerMemoWitness(component: any, value?: true): unknown {
+	if (typeof component !== 'function') return value ? component : --unprovenCompilerMemo;
 	if (component.__memo === true && component.__compare === undefined) return component;
 	const proof = COMPILER_MEMO_PROOFS?.get(component);
 	if (proof === undefined || 'defaultProps' in component) return --unprovenCompilerMemo;
@@ -1320,15 +1414,18 @@ function createCompilerMemoRegion(
 	bodyId: number,
 	first: CompilerMemoRegion | null,
 ): CompilerMemoRegion {
-	if (first === null)
-		return (scope.compilerMemo = { bodyId, auto: undefined, hooks: undefined, overflow: null });
-	let overflow = first.overflow;
-	if (overflow === null) first.overflow = overflow = new Map();
-	let region = overflow.get(bodyId);
-	if (region === undefined) {
-		region = { bodyId, auto: undefined, hooks: undefined, overflow: null };
-		overflow.set(bodyId, region);
-	}
+	const overflow = first !== null ? (first.overflow ??= new Map()) : null;
+	const existing = overflow?.get(bodyId);
+	if (existing !== undefined) return existing;
+	const region: CompilerMemoRegion = {
+		bodyId,
+		block: scope.block,
+		auto: undefined,
+		hooks: undefined,
+		overflow: null,
+	};
+	if (overflow !== null) overflow.set(bodyId, region);
+	else scope.compilerMemo = region;
 	return region;
 }
 

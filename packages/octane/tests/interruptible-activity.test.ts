@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, createRoot, startTransition, type Root } from '../src/index.js';
 import {
 	FreshHiddenActivityApp,
@@ -44,6 +44,15 @@ async function waitFor(predicate: () => boolean, maxTasks = 80): Promise<void> {
 	throw new Error(`waitFor timed out after ${maxTasks} tasks`);
 }
 
+// Slice yield points come from performance.now(): a stall between the slice's
+// start and the first row (GC, JIT, a descheduled process) moves the yield
+// before any row renders. Tests that assert where a slice yields run on this
+// clock, which advances 0.01 ms per read, so yield points depend only on work.
+function useVirtualClock(): void {
+	let now = 0;
+	vi.spyOn(performance, 'now').mockImplementation(() => (now += 0.01));
+}
+
 const roots: Array<{ root: Root; container: HTMLElement }> = [];
 
 function mount<P extends Record<string, any>>(
@@ -65,6 +74,7 @@ afterEach(() => {
 		root.unmount();
 		container.remove();
 	}
+	vi.restoreAllMocks();
 });
 
 describe('interruptible <Activity> transitions', () => {
@@ -638,6 +648,7 @@ describe('interruptible <Activity> transitions', () => {
 	});
 
 	it('preserves nested hidden <Activity> insertion effects for replay when an outer hidden <Activity> suspends after truncation', async () => {
+		useVirtualClock();
 		let controls!: NestedYieldOuterSuspendControls;
 		let resolveTail!: (value: string) => void;
 		const promise = new Promise<string>((r) => (resolveTail = r));

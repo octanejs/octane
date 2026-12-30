@@ -134,8 +134,8 @@ builds must have zero profiler code.
 
 `summary()` aggregates attempts, completed renders, bails, total and average
 self time, maximum inclusive time, queue delay, and dominant causes by
-component. `why()` returns recent events for a component name or stable
-component ID. `exportTrace()` produces Chrome Trace Event data that can be
+component. `why()` returns recent events for a component function, component name,
+or stable component ID. `exportTrace()` produces Chrome Trace Event data that can be
 loaded into Perfetto for offline analysis.
 
 The default buffer retains the newest 10,000 events. Pass `bufferSize` to
@@ -146,6 +146,116 @@ timestamps.
 `stop()` pauses event and clock collection without removing the
 instrumentation. Call `start()` to begin recording again, or call `clear()`
 followed by `start()` to begin a fresh session.
+
+<h2 id="main-thread-time">Main-thread time and long tasks</h2>
+
+Every development build times each delegated event handler, effect body and
+cleanup, and component render. When one call holds the main thread for more
+than 50 ms, the [Long Tasks API](https://developer.mozilla.org/en-US/docs/Web/API/PerformanceLongTaskTiming)
+threshold, the console warns once for that call site:
+
+```text
+Octane: The `click` handler on <button> at src/Table.tsrx:42:8 in <Table> took 140 ms.
+The page cannot respond to input during a task over 50 ms. Make the work cheaper,
+split it up, or move it into a `module worker` block. This warns once per call site.
+```
+
+Times are self times: a call's own time, less the timed calls nested in it.
+A render that `flushSync` runs inside a handler, or a child component's render,
+counts once, against itself, so the warning names the code that did the work.
+Only synchronous work counts; an awaited continuation runs in a later task.
+
+A handler is located at its element, and a render at its component's
+declaration. An effect outside a profile build, and every effect cleanup, names
+its component and that component's declaration. Element children render inside
+the component that receives them, so the warning names them as the children of
+that component, located at the element that passes them. Code compiled without
+development metadata, such as a prebuilt package, has no location. The warning
+is silent when `NODE_ENV` is `test`, because a test environment's timings say
+nothing about a page's. Production builds contain none of this code. A
+production-mode profile build, such as `vite build --mode profile`, records
+these times in `profiler.timings()` without warning. It carries no development
+metadata, so its handler and render rows have no location, and the handlers of
+one event type share a row; effects and element children keep theirs.
+
+In a [Strong](/docs/strong-mode) module, the warning also says what to do. The
+compiler finds the largest stretch of the slow handler, effect or render that a
+`module worker` export could run. That stretch reads only values a structured
+clone copies: props, state, primitive event fields read up front, and module
+constants. It touches nothing that exists only on the page, such as the DOM,
+refs, setters or signals. It calls only functions that pass the same test, or
+a listed compute-heavy package. The warning names those lines and the export's
+parameters, and says whether moving them would help:
+
+```text
+Octane: The `input` handler on <textarea> at src/Editor.tsrx:31:2 in <Editor> took 90 ms.
+The page cannot respond to input during a task over 50 ms. The code at lines 34–35 in
+the `onInput` handler reads only `event.currentTarget.value`, and can move to a
+`module worker` export that takes `(value)`. A worker helps here: text costs little
+to copy, so the work outweighs the copy. The `octane_move_to_worker` tool in Octane's
+MCP server makes this move. This warns once per call site.
+```
+
+A worker pays for work that grows faster than its input, and for text and
+bytes, which cost little to send. Copying object rows to a worker costs the
+page more than one pass or a sort over them, so in that case the warning says a
+worker would not help. When a lookup nested in a loop makes the work quadratic,
+it suggests a `Set` or `Map` index. When a call reads a large collection and a
+small query, it suggests keeping the collection in the worker so each call
+sends only the query. The warning locates a handler by its element's line, and
+outside a profile build an effect by its component alone. So it explains a
+handler only when no other handler or spread shares that line, and an effect
+only when its component has one effect and no custom hooks. Production builds
+carry none of these notes.
+
+Where a worker helps, the move is mechanical, so the note offers it. The
+[MCP server's](/docs/cli#mcp)
+`octane_move_to_worker` tool takes the file, line and column the warning names.
+Editors call `moveToWorker(source, filename, offset)` from `octane/compiler`,
+which returns the same verdict with the edits. The move writes the stretch as
+an export of the file's `module worker` block, adding the block if the file has
+none, with the helpers and constants it reads, and calls the export in its
+place:
+
+- A handler becomes `async`. It calls `preventDefault()` and
+  `stopPropagation()` and reads the event's fields before the call, since
+  neither works once the handler awaits. Code that does not use the result
+  runs before the call too. When the same handler runs again before a call
+  resolves, only the latest call's result lands.
+- A `useEffect` passes an `AbortController`'s signal to the export, aborts it
+  from its cleanup, and ignores a result that arrives after that. A layout
+  effect has to finish before paint, so the move leaves it alone.
+- A `useMemo` callback, or a stretch of the render, becomes a `use()` call,
+  which suspends until the export resolves. It suspends on every change of its
+  inputs, not only on the first render, so outside a transition the nearest
+  `Suspense` boundary shows its fallback each time while the call runs. The
+  original ran synchronously and never showed one.
+
+Where a worker would not help, the tool answers with the note instead and
+changes nothing. It also refuses a move that would change what the code does,
+such as an event decision that depends on the result, or code that waits for
+the result and reads a ref's `current`, a module `let` something assigns, or
+the scroll position or viewport size, which can change while the worker runs.
+Read the value into a `const` above the stretch first, and the move goes ahead.
+
+Profile builds also measure with `performance.now()` instead of the
+whole-millisecond `Date.now()` that suffices for the 50 ms check, locate each
+effect at its own line, and keep the times per call site. `timings()` returns
+them, most total time first:
+
+```js
+console.table(globalThis.__OCTANE_PROFILER__.timings());
+```
+
+Each row has the `kind` (`handler`, `effect`, `cleanup` or `render`), the
+event type, effect hook or component `name`, the owning `component`, its
+`source`, and its `calls`, `totalTime` and `maxTime` in milliseconds.
+`slowCalls` counts calls over 16 ms, a frame at 60 Hz, and `longTasks` the calls
+over 50 ms. `since` is the `performance.now()` at which the row began; a row that
+`clear()` or `bufferSize` dropped starts again with a new `since`. `clear()` resets the rows, and `bufferSize` bounds how many call
+sites are kept. The DevTools Profiler tab and the agent driver's `perf()` read
+the same rows. When a slow call can move off the main thread, see
+[worker modules](/docs/core-apis#when-to-use-worker-modules).
 
 <h2 id="engine-counters">Engine counters</h2>
 

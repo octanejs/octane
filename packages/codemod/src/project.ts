@@ -3197,7 +3197,15 @@ function resolveBinding(
 			subpath &&
 			(!served || !canUseBindingSubpath(file, project.root, binding, subpath, entry.version))
 		) {
-			message = `Install a version of \`${binding}\` that exports \`.${subpath}\` before migrating this import.`;
+			// A module of the package (`react-aria-components/Button`) has no
+			// counterpart under the entry that serves the package's root.
+			const module = specifier.slice(name.length);
+			message =
+				module &&
+				!served &&
+				entry?.exports.some((key) => serves(key, `.${target.slice(binding.length)}`))
+					? `\`${target}\` has no \`${module}\` module. Import these names from \`${name}\` if it exports them there.`
+					: `Install a version of \`${binding}\` that exports \`.${subpath}\` before migrating this import.`;
 		}
 		if (message) {
 			notes.push({ rule: 'bindings', severity: 'error', line: 1, message });

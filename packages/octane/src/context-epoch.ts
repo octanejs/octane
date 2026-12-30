@@ -16,11 +16,13 @@
 // the conservative direction.
 // Hot runtime paths read `EPOCH_CELL.value` directly rather than call
 // contextEpochNow.
-export const EPOCH_CELL: { value: number } = ((globalThis as any)[
-	Symbol.for('octane.contextEpoch')
-] ??= {
-	value: 0,
-});
+function initEpochCell(): { value: number } {
+	return ((globalThis as any)[Symbol.for('octane.contextEpoch')] ??= {
+		value: 0,
+	});
+}
+
+export const EPOCH_CELL: { value: number } = /* @__PURE__ */ initEpochCell();
 
 export function contextEpochNow(): number {
 	return EPOCH_CELL.value;

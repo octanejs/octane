@@ -5,7 +5,7 @@
  * layout convention.
  */
 import { describe, it, expect, afterEach } from 'vitest';
-import { createElement } from 'octane';
+import { createElement, tag } from 'octane';
 import * as Octane from 'octane';
 import * as Provider from '@octanejs/mdx';
 import { compileMdxSync } from '@octanejs/mdx/compile';
@@ -46,6 +46,31 @@ describe('embedded octane components', () => {
 });
 
 describe('components mapping', () => {
+	it('rejects a string host from a provider in a Strong document', () => {
+		const { code } = compileMdxSync('# Heading', '/docs/heading.mdx', { strong: true });
+		const Doc = evalModuleCode(code, { octane: Octane, '@octanejs/mdx': Provider }).default;
+		expect(() =>
+			render(MDXProvider, {
+				props: { components: { h1: 'script' }, children: createElement(Doc) },
+			}),
+		).toThrow(/string JSX tags/);
+	});
+
+	it('preserves generated host identity and authored bindings across Strong renders', () => {
+		const { code } = compileMdxSync(
+			'export const _mdxHost0 = "heading";\n\n# {_mdxHost0} {props.title}',
+			'/docs/heading.mdx',
+			{ strong: true, providerImportSource: null },
+		);
+		const Doc = evalModuleCode(code, { octane: Octane }).default;
+		const { container, rerender } = render(Doc, { props: { title: 'one' } });
+		const heading = container.querySelector('h1');
+		expect(heading?.textContent).toBe('heading one');
+		rerender(Doc, { props: { title: 'two' } });
+		expect(container.querySelector('h1')).toBe(heading);
+		expect(heading?.textContent).toBe('heading two');
+	});
+
 	it.each([undefined, ['code']])(
 		'preserves scalar code children with overridable tags %j',
 		(overridableTags) => {
@@ -77,7 +102,7 @@ describe('components mapping', () => {
 			},
 		);
 		const Doc = evalModuleCode(code, { octane: Octane, '@octanejs/mdx': Provider }).default;
-		const { container } = render(Doc, { props: { components: { h1: 'h3' } } });
+		const { container } = render(Doc, { props: { components: { h1: tag`h3` } } });
 		expect(container.querySelector('h1')?.textContent).toBe('Heading');
 		expect(container.querySelector('h3')?.textContent).toBe('Explicit');
 	});
@@ -105,9 +130,9 @@ A *word*.
 				'./counter.tsrx': { default: Counter },
 			}).default;
 			const propsMapping = {
-				h1: 'h3',
-				em: 'b',
-				Widget: 'small',
+				h1: tag`h3`,
+				em: tag`b`,
+				Widget: tag`small`,
 				Counter: 'aside',
 				wrapper: Layout,
 			};
@@ -135,7 +160,7 @@ A *word*.
 			const { h1: _, ...remaining } = propsMapping;
 			rerender(MDXProvider, {
 				props: {
-					components: { h1: 'h4' },
+					components: { h1: tag`h4` },
 					children: createElement(Doc, { components: remaining }),
 				},
 			});

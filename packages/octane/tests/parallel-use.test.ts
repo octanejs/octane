@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { compile } from 'octane/compiler';
 import { prerender } from 'octane/static';
 import { renderToString } from 'octane/server';
+import * as SignalsClientRuntime from 'octane/signals/client';
 import { flushSync, hydrateRoot } from '../src/index';
 import { mount, act, flushEffects } from './_helpers';
 import { loadCompiledFixtureSource } from './_server-fixture';
@@ -2632,6 +2634,64 @@ describe('parallel use() — adjacent async component trees', () => {
 			root.findAll('.strong-calculated-panel').map((node: Element) => node.textContent),
 		).toEqual(['first-v1', 'second-v1']);
 		expect(resources.calls).toHaveLength(2);
+		root.unmount();
+	});
+
+	it('omits warm plans for synchronous useSignal$ chains while still warming async descendants through them', async () => {
+		const syncSource = `
+			import { useSignal$ } from 'octane/signals/client';
+			let setCounter: (() => void) | null = null;
+			function Leaf() @{ <span>leaf</span> }
+			function Counter() @{
+				const count$ = useSignal$(0);
+				setCounter = () => count$.set((v) => v + 1);
+				<div>{count$}<Leaf /></div>
+			}
+			export function App() @{ <Counter /> }
+		`;
+		const compiled = compile(syncSource, 'sync-signal-warm.tsrx', { hmr: false, dev: false }).code;
+		expect(compiled).not.toContain('registerWarmPlan');
+		expect(compiled).not.toContain('markWarm');
+
+		const asyncMod = loadCompiledFixtureSource(
+			`
+			import { use } from 'octane';
+			import { useSignal$ } from 'octane/signals/client';
+			function AsyncPanel(props) @{
+				const value = use(props.load(props.name, props.version));
+				<p class="sig-async-panel">{value as string}</p>
+			}
+			function SignalWrapper(props) @{
+				const count$ = useSignal$(0);
+				<div><span>{count$}</span><AsyncPanel name={props.name} load={props.load} version={props.version} /></div>
+			}
+			export function App(props) @{
+				@try {
+					<div>
+						<SignalWrapper name="a" load={props.load} version={props.version} />
+						<SignalWrapper name="b" load={props.load} version={props.version} />
+					</div>
+				} @pending {
+					<span class="sig-async-pending">loading</span>
+				}
+			}
+		`,
+			{
+				id: 'signal-wrapper-async-warm.tsrx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+				runtimeModules: { 'octane/signals/client': SignalsClientRuntime },
+			},
+		);
+		const resources = resourceFetcher();
+		const root = mount(asyncMod.App, { load: resources.load, version: 0 });
+		expect([...resources.calls].sort()).toEqual(['a:0', 'b:0']);
+		await act(() => resources.settle('a', 0));
+		await act(() => resources.settle('b', 0));
+		expect(root.findAll('.sig-async-panel').map((n: Element) => n.textContent)).toEqual([
+			'a-v0',
+			'b-v0',
+		]);
 		root.unmount();
 	});
 });

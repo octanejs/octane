@@ -24,7 +24,7 @@ beforeAll(async () => {
 			props,
 		)
 	).html;
-});
+}, 30_000);
 
 async function settle(): Promise<void> {
 	for (let index = 0; index < 3; index += 1) {

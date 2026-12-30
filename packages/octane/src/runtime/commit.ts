@@ -50,8 +50,10 @@ import {
 	TRANSITION_JOURNAL_DEPTH,
 	OPS_CHECKPOINT,
 	BAGS_STAGED,
+	RENDERER_REGION_OWNER_COUNT,
 } from './drivers.js';
-import { PORTAL_EVENTS_USED } from '../capability-flags.js';
+import { CATCH_ARM_ENABLED, PORTAL_EVENTS_USED } from '../capability-flags.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -272,7 +274,11 @@ export function slotFrontier(
 	before: Node | null,
 ): DocumentFragment {
 	const next = slotNext(slot);
-	if (next.frag === null) openFrontier(next, owner, parent, before);
+	if (next.frag === null) {
+		const pf = ROOT_RENDER_TRANSACTION!.portalFrontiers;
+		if (pf !== null) pf.delete(parent);
+		openFrontier(next, owner, parent, before);
+	}
 	return next.frag!;
 }
 
@@ -285,8 +291,39 @@ export function queueFrontier(
 	owner: Block | null,
 	parent: Node,
 	before: Node | null,
+	coalesce = false,
 ): DocumentFragment {
 	const tx = ROOT_RENDER_TRANSACTION!;
+	let canCoalesce =
+		coalesce &&
+		!TRANSITION_JOURNAL &&
+		!tx.hasDeletions &&
+		tx.retired === null &&
+		tx.hydrating !== true &&
+		RENDERER_REGION_OWNER_COUNT === 0;
+	if (canCoalesce && (CATCH_ARM_ENABLED || ROOT_SUSPENSE)) {
+		for (
+			let b: Block | null = owner === null ? null : owningBlock(owner);
+			b !== null;
+			b = b.parentBlock
+		) {
+			const rare = b.rare;
+			if (
+				rare !== null &&
+				(rare.tryHandler !== null || rare.suspenseHandler !== null || rare.trySlot !== null)
+			) {
+				canCoalesce = false;
+				break;
+			}
+		}
+	}
+	let map = tx.portalFrontiers;
+	if (canCoalesce) {
+		let existing: SlotNext | undefined;
+		if (map !== null && (existing = map.get(parent)) !== undefined) return existing.frag!;
+	} else if (map !== null) {
+		map.delete(parent);
+	}
 	const next: SlotNext = {
 		tx,
 		out: [],
@@ -300,7 +337,12 @@ export function queueFrontier(
 		bound: null,
 	};
 	tx.ops.push(applySlotNext, { next });
-	return openFrontier(next, owner, parent, before);
+	const frag = openFrontier(next, canCoalesce ? null : owner, parent, canCoalesce ? null : before);
+	if (canCoalesce) {
+		if (map === null) tx.portalFrontiers = map = new Map();
+		map.set(parent, next);
+	}
+	return frag;
 }
 
 /** A detached arm root's members: none, and nothing adds any (it has no fragment). */
@@ -382,6 +424,9 @@ export function queueSlotDeletion(
 	first: Node | null,
 	last: Node | null,
 ): void {
+	const tx = ROOT_RENDER_TRANSACTION!;
+	tx.hasDeletions = true;
+	tx.portalFrontiers = null;
 	retireRootBlock(owner.block);
 	slotNext(slot).out.push(owner, first, last);
 }
@@ -404,7 +449,7 @@ export function applySlotNext(slot: { next: SlotNext | null }): void {
 	applyOutgoing(out, parent);
 	const members = next.members;
 	// A deletion cleanup can unmount the slot's owner before its content lands.
-	if (members === null || next.owner!.disposed) return;
+	if (members === null || (next.owner !== null && next.owner.disposed)) return;
 	const frag = next.frag;
 	// A branch arm's detached root lands alone, with no members to rehome.
 	if (frag !== null || next.root !== null) parent.insertBefore(frag ?? next.root!, before);
@@ -437,7 +482,7 @@ export function applySlotNext(slot: { next: SlotNext | null }): void {
 	(frag as any).$$next = undefined;
 	// Nothing names a committed frontier any more (assertRehomed).
 	if (
-		SPARE_FRONTIERS.length < 64 &&
+		SPARE_FRONTIERS.length < 256 &&
 		getFirstChild(frag) === null &&
 		frag.ownerDocument === document
 	)
@@ -572,8 +617,14 @@ export function placeHydratedText([parent, node, before, replaces]: [
 
 /** Queue outgoing content no slot record owns: one `out` entry of its own. */
 export function queueRootDeletion(owner: unknown, first: Node | null, last: Node | null): void {
-	ROOT_RENDER_TRANSACTION!.ops.push(applyOutgoing, [owner, first, last]);
+	const tx = ROOT_RENDER_TRANSACTION!;
+	tx.hasDeletions = true;
+	tx.portalFrontiers = null;
+	tx.ops.push(applyOutgoing, [owner, first, last]);
 }
+
+/** Re-entrant scratch stack for applyOutgoing's range snapshots (zero per-call array allocs). */
+const OUTGOING_NODES: Node[] = [];
 
 /**
  * Delete outgoing content at commit, in React's commitDeletionEffects order.
@@ -610,18 +661,23 @@ export function applyOutgoing(out: any[], parent?: Node): void {
 			if (first!.parentNode === host) host.removeChild(first!);
 			continue;
 		}
-		const nodes: Node[] = [];
+		const base = OUTGOING_NODES.length;
 		if (host !== null) {
 			for (let node: Node | null = first; node !== null; node = getNextSibling(node)) {
-				nodes.push(node);
+				OUTGOING_NODES.push(node);
 				if (node === last) break;
 			}
 		}
-		for (let j = 0; j < nodes.length; j++) retireEventHostTree(nodes[j]);
-		if (kind !== null) releaseOutgoing(kind);
-		for (let j = 0; j < nodes.length; j++) {
-			const node = nodes[j];
-			if (node.parentNode === host) host!.removeChild(node);
+		const end = OUTGOING_NODES.length;
+		try {
+			for (let j = base; j < end; j++) retireEventHostTree(OUTGOING_NODES[j]!);
+			if (kind !== null) releaseOutgoing(kind);
+			for (let j = base; j < end; j++) {
+				const node = OUTGOING_NODES[j]!;
+				if (node.parentNode === host) host!.removeChild(node);
+			}
+		} finally {
+			OUTGOING_NODES.length = base;
 		}
 	}
 }
@@ -629,29 +685,45 @@ export function applyOutgoing(out: any[], parent?: Node): void {
 /** Run an outgoing owner's deletion cleanups: a Block's, a lite arm's, a slot's, or a callback. */
 function releaseOutgoing(owner: any): void {
 	if (typeof owner === 'function') owner();
-	else if (SLOTS_REGISTERED && owner.__kind !== undefined) unmountSlot(owner, false);
+	else if (SLOTS_REGISTERED && owner.__kind !== undefined) unmountSlot(owner, false, false);
 	else if (owner.block === owner) unmountBlock(owner, false);
 	else if (UNMOUNT_LITE_ARM) releaseLiteArm(owner);
+}
+
+/** The deletions of a pending structure that is dropped, as an `applyOutgoing` target. */
+export function slotDeletions(next: SlotNext): any[] {
+	// Without its parent, the log's moves and insertions do nothing.
+	return [() => applyOutgoing(next.out), null, null];
 }
 
 /**
  * Drop the commit work a render queued from `from` on, and the deletions it
  * retired past the first `retired`. Nothing it deleted has left the DOM, so a
- * dropped render restores no nodes.
+ * dropped render restores no nodes. The deletions of a body that is `replaced`
+ * stay: its slots have already let go of that content, so unmounting the body
+ * doesn't reach it.
  */
 export function dropRootOps(
 	transaction: RootRenderTransaction,
 	from: number,
 	retired: number,
+	replaced = false,
 ): void {
+	transaction.portalFrontiers = null;
 	const ops = transaction.ops;
+	let end = from;
 	for (let i = from; i < ops.length; i += 2) {
 		const target = ops[i + 1];
+		const slot = ops[i] === applySlotNext;
+		if (replaced && (slot || ops[i] === applyOutgoing)) {
+			ops[end++] = applyOutgoing;
+			ops[end++] = slot ? slotDeletions(target.next) : target;
+		}
 		// A bag keeps its committed values; a slot drops its pending structure.
-		if (ops[i] === applySlotNext) target.next = null;
+		if (slot) target.next = null;
 		else if (BAGS_STAGED && ops[i] === commitQueuedBag) target.$ &= BAG_SIZE;
 	}
-	ops.length = from;
+	ops.length = end;
 	const set = transaction.retired;
 	if (set !== null && set.size > retired) {
 		let i = 0;
@@ -745,6 +817,7 @@ export function listNext(state: ForSlot, parentBlock: Block, at: number): SlotNe
 	// is it parentless, so an ordinary list update makes no extra call.
 	const parent = state.end.parentNode ?? markerParent(state.end)!;
 	if ((HOST_BODY && state.adopt !== null) || !usesFrontier(parentBlock, parent)) return null;
+	if (tx.portalFrontiers !== null) tx.portalFrontiers.delete(parent);
 	const owner = !parentBlock.block
 		? (parentBlock as unknown as LiteBlockImpl).ownerBlock
 		: parentBlock;
@@ -885,17 +958,17 @@ export function journalBag(): void {
 		const window = TRANSITION_JOURNAL_BAG_WINDOW;
 		if (bag.__journalWindow === window) return;
 		const snapshot = cloneBindingBag(bag, arity);
-		TRANSITION_JOURNAL!.push(JOURNAL_BAG, bag, snapshot, null);
+		TRANSITION_JOURNAL!.push(JOURNAL_BAG, bag, snapshot, scope.block);
 		bag.__journalWindow = window;
 		return;
 	}
 	// The spill bagOf path and runtime slots retain the generic, exact snapshot.
 	if ((bag as any).__kind !== undefined) return;
-	journalObjectOnce(bag);
+	journalObjectOnce(bag, scope.block);
 }
 
 /** Record every own value of `obj`, once per window, so it can be put back. */
-export function journalObjectOnce(obj: object): void {
+export function journalObjectOnce(obj: object, ownerBlock?: Block | null): void {
 	if (!TRANSITION_JOURNAL) return;
 	const seen = TRANSITION_JOURNAL_BAGS!;
 	if ((seen.get(obj) ?? -1) >= TRANSITION_JOURNAL_CHECKPOINT) return;
@@ -903,7 +976,12 @@ export function journalObjectOnce(obj: object): void {
 	// These are runtime-owned records. Copy once on the ordinary write path;
 	// enumerating keys and removing speculative additions belongs to rollback.
 	// Event argument arrays also need their non-enumerable length restored.
-	TRANSITION_JOURNAL!.push(JOURNAL_BAG, obj, { ...obj }, Array.isArray(obj) ? obj.length : null);
+	TRANSITION_JOURNAL!.push(
+		JOURNAL_BAG,
+		obj,
+		{ ...obj },
+		Array.isArray(obj) ? obj.length : (ownerBlock ?? null),
+	);
 }
 
 /**
@@ -1009,7 +1087,7 @@ export function journalForSlot(state: ForSlot, link?: boolean): ForSlotRecord | 
 			seen.delete(state);
 		},
 		record,
-		null,
+		state,
 	);
 	return link ? record : null;
 }
@@ -1110,10 +1188,15 @@ export function journalForListClear(state: ForSlot): void {
 		empty: state.emptyBlock,
 		entries: oldItems,
 	};
-	journalUndo(() => {
-		restoreForSlot(state, snapshot, null);
-		seen.delete(state);
-	});
+	TRANSITION_JOURNAL!.push(
+		JOURNAL_UNDO,
+		() => {
+			restoreForSlot(state, snapshot, null);
+			seen.delete(state);
+		},
+		null,
+		state,
+	);
 	state.items = new Map();
 	state.inOrder = true;
 }
@@ -1281,7 +1364,7 @@ export function rollbackTransitionJournal(
 						}
 						target[key] = a[key];
 					}
-					if (b !== null) target.length = b;
+					if (typeof b === 'number') target.length = b;
 					// This bag is back to its pre-window values, so a later write in an
 					// enclosing window has to snapshot it again rather than trust the
 					// entry that just got replayed.
@@ -1311,31 +1394,37 @@ function activeElementForDocument(doc: Document): Element | null {
 			focused = focused?.shadowRoot?.activeElement ?? null;
 			if (focused === null) return null;
 		}
-		while (focused !== null) {
-			if (focused.localName === 'iframe') {
-				let nested: Document | null;
-				try {
-					const frameWindow = (focused as HTMLIFrameElement).contentWindow;
-					if (frameWindow === null || typeof frameWindow.location.href !== 'string') break;
-					nested = frameWindow.document;
-				} catch {
-					break;
-				}
-				if (nested === null) break;
-				const inner = nested.activeElement;
-				if (inner === null) break;
-				focused = inner;
-				continue;
-			}
-			const inner = focused.shadowRoot?.activeElement;
-			if (inner === null || inner === undefined) break;
-			focused = inner;
-		}
+		if (focused !== null && (focused.localName === 'iframe' || focused.shadowRoot !== null))
+			return descendActiveElement(focused);
 		return focused;
 	} catch {
 		// Reading activeElement on a torn-down document can throw.
 		return null;
 	}
+}
+
+function descendActiveElement(focused: Element): Element {
+	for (;;) {
+		if (focused.localName === 'iframe') {
+			let nested: Document | null;
+			try {
+				const frameWindow = (focused as HTMLIFrameElement).contentWindow;
+				if (frameWindow === null || typeof frameWindow.location.href !== 'string') break;
+				nested = frameWindow.document;
+			} catch {
+				break;
+			}
+			if (nested === null) break;
+			const inner = nested.activeElement;
+			if (inner === null) break;
+			focused = inner;
+			continue;
+		}
+		const inner = focused.shadowRoot?.activeElement;
+		if (inner === null || inner === undefined) break;
+		focused = inner;
+	}
+	return focused;
 }
 
 function hasTextSelection(element: HTMLElement): boolean {
@@ -1415,40 +1504,44 @@ export function captureFocusSelection(doc: Document): FocusSelectionSnapshot | n
 		};
 	}
 	if (focused.contentEditable === 'true' || focused.getAttribute('contenteditable') === 'true') {
-		const selection = focused.ownerDocument.getSelection();
-		if (
-			selection !== null &&
-			selection.anchorNode !== null &&
-			selection.focusNode !== null &&
-			focused.contains(selection.anchorNode) &&
-			focused.contains(selection.focusNode)
-		) {
-			const anchorNode = selection.anchorNode;
-			const focusNode = selection.focusNode;
-			if (
-				anchorNode === focusNode &&
-				anchorNode.nodeType === 3 &&
-				anchorNode === getFirstChild(focused)
-			) {
-				// A direct first text child has no preceding text to count.
-				return {
-					focused,
-					start: selection.anchorOffset,
-					end: selection.focusOffset,
-					contentEditable: true,
-				};
-			}
-			const snapshot = captureContentEditableSelection(
-				focused,
-				anchorNode,
-				selection.anchorOffset,
-				focusNode,
-				selection.focusOffset,
-			);
-			if (snapshot !== null) return snapshot;
-		}
+		const snapshot = captureContentEditableFocus(focused);
+		if (snapshot !== null) return snapshot;
 	}
 	return { focused, start: -1, end: -1, contentEditable: false };
+}
+
+function captureContentEditableFocus(focused: HTMLElement): FocusSelectionSnapshot | null {
+	const selection = focused.ownerDocument.getSelection();
+	if (
+		selection === null ||
+		selection.anchorNode === null ||
+		selection.focusNode === null ||
+		!focused.contains(selection.anchorNode) ||
+		!focused.contains(selection.focusNode)
+	)
+		return null;
+	const anchorNode = selection.anchorNode;
+	const focusNode = selection.focusNode;
+	if (
+		anchorNode === focusNode &&
+		anchorNode.nodeType === 3 &&
+		anchorNode === getFirstChild(focused)
+	) {
+		// A direct first text child has no preceding text to count.
+		return {
+			focused,
+			start: selection.anchorOffset,
+			end: selection.focusOffset,
+			contentEditable: true,
+		};
+	}
+	return captureContentEditableSelection(
+		focused,
+		anchorNode,
+		selection.anchorOffset,
+		focusNode,
+		selection.focusOffset,
+	);
 }
 
 /** Convert a content-editable text offset back into its current text-node position. */
@@ -1508,6 +1601,11 @@ function restoreFocusSelection(snapshot: FocusSelectionSnapshot | null): void {
 	const { focused } = snapshot;
 	const doc = focused.ownerDocument;
 	if (activeElementForDocument(doc) === focused || !focused.isConnected) return;
+	refocusMovedElement(snapshot, doc);
+}
+
+function refocusMovedElement(snapshot: FocusSelectionSnapshot, doc: Document): void {
+	const { focused } = snapshot;
 	if (snapshot.start !== -1) {
 		if (snapshot.contentEditable) {
 			restoreContentEditableRange(doc, focused, snapshot.start, snapshot.end, false);

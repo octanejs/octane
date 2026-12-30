@@ -64,6 +64,43 @@ export const childrenBlock = typeOnlyBoundary as unknown as <C = unknown>(
 	component?: C,
 ) => C extends DescriptorChildrenMarker ? never : ChildrenBlock;
 
+/**
+ * The attributes of a prop slot (see `propSlot`): the fields of its parent's
+ * `K` prop. A slot's own type cannot name its parent's type arguments, so the
+ * type-only output passes the parent's attributes as `octane-slot-of`, which
+ * infers them; `NoInfer` keeps the slot's attributes checked against that
+ * inference. The index signature accepts any copy, because the parent itself
+ * reports its mistakes; a union of props omits it, since the copy selects the
+ * member. TypeScript ignores an unknown hyphenated attribute, so
+ * the output adds one to every member child and an ordinary component is
+ * unaffected. A slot outside its parent gets none, and fails to check.
+ *
+ * `K` is unconstrained because a constraint on `P` stops TypeScript from
+ * keeping the component's type parameters.
+ */
+export type PropSlotProps<P, K, Union = P> = P extends unknown
+	? NoInfer<K extends keyof P ? P[K] : never> & {
+			'octane-slot-of': (Partial<P> | ([Union] extends [P] ? Record<string, unknown> : never)) & {
+				'~octane.slot'?: K;
+			};
+		}
+	: never;
+
+type SlotProp<T> = T extends (props: infer P) => unknown
+	? P extends { 'octane-slot-of': { '~octane.slot'?: infer K } }
+		? Extract<K, string>
+		: never
+	: never;
+
+/**
+ * The props that the prop slots among `tags` supply. The type-only output
+ * spreads it last on their parent, which then neither misses those props nor
+ * accepts them twice. Other tags supply nothing.
+ */
+export const propSlotProps = typeOnlyBoundary as unknown as <T extends unknown[]>(
+	...tags: T
+) => { [K in SlotProp<T[number]>]: never };
+
 type DynamicTag = string | ((props: any) => unknown);
 
 type DynamicTagProps<

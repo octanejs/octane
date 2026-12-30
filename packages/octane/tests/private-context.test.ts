@@ -284,9 +284,9 @@ export function App(props) @{ <Theme value={props.value}>{props.dynamic ? () => 
 		}
 	});
 
-	// Children of a descriptorChildren component, and the returned-JSX form of a
-	// directly called `@{ … }` function, reach the provider as element
-	// descriptors in every compile mode.
+	// Children of a descriptorChildren component, the returned-JSX form of a
+	// directly called `@{ … }` function, and most templates after an early return
+	// reach the provider as element descriptors in every compile mode.
 	const descriptorPrelude = `import {Activity,createContext,descriptorChildren,memo,Suspense,useContext,ViewTransition} from 'octane';
 const Message=createContext('default');
 const Frame=descriptorChildren(FrameBody);
@@ -320,6 +320,17 @@ export function App(props) @{ <div>{Helper(props)}</div> }`,
 		'an @{} function passed to a call': `function wrap(component) { return component; }
 const Wrapped = wrap((props) => @{ ${provider} });
 export function App(props) @{ <div><Wrapped v={props.v} /></div> }`,
+		'a component root after an early null return': `export function App(props) @{ if (!props.v) return null; ${provider} }`,
+		'a component root after an early bare return': `export function App(props) @{ if (!props.v) return; ${provider} }`,
+		'a fragment after an early return': `export function App(props) @{ if (!props.v) return null; <><i />${provider}</> }`,
+		'a host element after an early value return': `export function App(props) @{ if (!props.v) return props.empty; <p>${provider}</p> }`,
+		'a host element after an early null return': `export function App(props) @{ if (!props.v) return null; <p>${provider}</p> }`,
+		'a component after an early return': `export function App(props) @{ if (!props.v) return null; <Plain>${provider}</Plain> }`,
+		'an @if arm after an early return': `export function App(props) @{ if (!props.v) return null; @if (props.v) { ${provider} } }`,
+		'a setup block after an early return': `export function App(props) @{ if (!props.v) return null; <Plain>@{ const v = props.v; <Message value={v}><Value /></Message> }</Plain> }`,
+		'a memo component after an early return': `export const App = memo(function App(props) @{ if (!props.v) return null; <p>${provider}</p> });`,
+		'passed children after an early return': `function Provide(props) @{ if (!props.v) return null; <Message value={props.v}><i />{props.children}</Message> }
+export function App(props) @{ <Provide v={props.v}><Value /></Provide> }`,
 		'an @{} callback mapped by a non-array': `export function App(props) @{ <div>{({ map: (render) => [render(props.v)] }).map((v) => @{ <Message value={v}><Value /></Message> })}</div> }`,
 	};
 	for (const dev of [false, true]) {

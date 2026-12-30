@@ -59,33 +59,29 @@ afterEach(() => {
 });
 
 describe('@octanejs/floating-ui autoUpdate', () => {
-	it('positions immediately and publishes the latest resize outside the native callback', async () => {
+	it('positions immediately and publishes each resize during native delivery', () => {
 		const { reference, floating, update } = elements();
 		cleanups.push(autoUpdate(reference, floating, update, resizeOnly));
 		expect(floating.dataset.width).toBe('100px');
 		const observer = TestResizeObserver.instances[0];
 		reference.style.width = '180px';
 		observer.deliver(reference);
+		expect(floating.dataset.width).toBe('180px');
 		reference.style.width = '220px';
 		observer.deliver(reference);
-		expect(floating.dataset.width).toBe('100px');
-		await Promise.resolve();
-		expect(floating.dataset.width).toBe('100px');
-		await vi.waitFor(() => expect(floating.dataset.width).toBe('220px'));
+		expect(floating.dataset.width).toBe('220px');
 	});
 
-	it('cancels a pending resize publication when positioning is cleaned up', async () => {
+	it('stops observing after cleanup', () => {
 		const { reference, floating, update } = elements();
 		const cleanup = autoUpdate(reference, floating, update, resizeOnly);
-		cleanups.push(cleanup);
-		reference.style.width = '180px';
-		TestResizeObserver.instances[0].deliver(reference);
 		cleanup();
-		await new Promise((resolve) => setTimeout(resolve, 30));
+		reference.style.width = '180px';
+		TestResizeObserver.instances[0].deliver(reference, floating);
 		expect(floating.dataset.width).toBe('100px');
 	});
 
-	it('observes a virtual reference context element without requiring a floating element', async () => {
+	it('observes a virtual reference context element without requiring a floating element', () => {
 		const { reference, floating, update } = elements();
 		const virtual = {
 			contextElement: reference,
@@ -94,8 +90,7 @@ describe('@octanejs/floating-ui autoUpdate', () => {
 		cleanups.push(autoUpdate(virtual, null, update, resizeOnly));
 		reference.style.width = '180px';
 		TestResizeObserver.instances[0].deliver(reference);
-		expect(floating.dataset.width).toBe('100px');
-		await vi.waitFor(() => expect(floating.dataset.width).toBe('180px'));
+		expect(floating.dataset.width).toBe('180px');
 	});
 
 	it('retains ancestor resize updates when element observation is disabled', () => {
@@ -131,7 +126,7 @@ describe('@octanejs/floating-ui autoUpdate', () => {
 		cleanup();
 	});
 
-	it('respects disabled ancestor events while retaining element resize updates', async () => {
+	it('respects disabled ancestor events while retaining element resize updates', () => {
 		const { reference, floating, update } = elements();
 		cleanups.push(autoUpdate(reference, floating, update, resizeOnly));
 		reference.style.width = '180px';
@@ -139,7 +134,7 @@ describe('@octanejs/floating-ui autoUpdate', () => {
 		window.dispatchEvent(new Event('scroll'));
 		expect(floating.dataset.width).toBe('100px');
 		TestResizeObserver.instances[0].deliver(reference);
-		await vi.waitFor(() => expect(floating.dataset.width).toBe('180px'));
+		expect(floating.dataset.width).toBe('180px');
 	});
 
 	it('tracks animated references by frame while observing the floating element', () => {

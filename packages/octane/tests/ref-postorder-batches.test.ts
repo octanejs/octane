@@ -29,7 +29,8 @@ it('attaches child refs before parent refs while preserving sibling branch order
 		]);
 		const first = r.find('section span');
 		log.length = 0;
-		r.update(RefPostorderBatch, { ...props, label: 'updated' });
+		// Change the callback captured by the parent refs as well as the leaf labels.
+		r.update(RefPostorderBatch, { log: (entry: string) => log.push(entry), label: 'updated' });
 		await act(() => {});
 		expect(r.find('section span')).toBe(first);
 		expect(r.html()).toBe(

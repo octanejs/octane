@@ -33,6 +33,7 @@ import {
 	createVolarMappingsResult,
 	dedupeMappings,
 	error as collectCompileError,
+	extractIdentifiers,
 	TSRX_ERRORS,
 } from '@tsrx/core';
 import { assertNoBareHoles } from './bare-holes.js';
@@ -40,6 +41,8 @@ import { mapArmExits } from './arm-exits.js';
 import { collectDescriptorChildrenBindings, soleRenderPropChild } from './descriptor-lowering.js';
 import { buildFatSegments, decodeSourceMappings } from './fat-segments.js';
 import { analyzeNativeChangeDiagnostics } from './native-change-diagnostics.js';
+import { PAGE_ONLY_GLOBALS } from './page-globals.js';
+import { attributeMember } from './prop-slots.js';
 import { isComponentTag } from './render-classification.js';
 import { analyzeStrongMode, withStrongDocs } from './strong-mode.js';
 import { analyzeNativeReadDiagnostics, nativeReadOptions } from './native-read-diagnostics.js';
@@ -49,8 +52,8 @@ import { lowerNativeAttributeReads } from './native-attribute-reads.js';
 import { projectValdiRuntimeImports } from './valdi-runtime-imports.js';
 import {
 	collectServerFunctionNodes,
-	serverContextTypeImports,
-	serverFunctionContextIndex,
+	callContextIndex,
+	callContextTypeImports,
 } from './server-context.js';
 import {
 	DOM_RENDERER_MODULE,
@@ -72,10 +75,12 @@ import {
  *     `src/runtime.ts`'s ref binding), so no `mergeRefs` helper is needed.
  *   - `validation.requireUseServerForAwait: false` — no server-component
  *     concept in octane (no top-level await validation gates).
- *   - `serverModule` — octane's `module server { … }` dialect plus its
- *     boundary `import { fn } from 'server'` (docs/ssr.md). The shared
- *     type-only transform lowers it to plain checkable TS (hoisted block
- *     imports + a namespace-valued binding); verbatim it can never
+ *   - `serverModule` — octane's `module server { … }`, `module worker { … }`
+ *     and `module sharedWorker { … }` dialects plus their boundary
+ *     `import { fn } from 'server'`, `from 'worker'` and `from 'sharedWorker'`
+ *     (docs/ssr.md). The shared type-only transform lowers
+ *     each to plain checkable TS (hoisted block imports + a namespace-valued
+ *     binding); verbatim it can never
  *     typecheck (TS1147 in-block import, TS2307 boundary import). The
  *     runtime compiler (`compile.js`) owns the dialect's real semantics
  *     (isolation validation, SSR namespace, RPC stubs) and is unaffected.
@@ -119,10 +124,11 @@ const OCTANE_PLATFORM = {
 	validation: {
 		requireUseServerForAwait: false,
 	},
-	serverModule: {
-		blockName: 'server',
-		importSpecifier: 'server',
-	},
+	serverModule: [
+		{ blockName: 'server', importSpecifier: 'server' },
+		{ blockName: 'worker', importSpecifier: 'worker' },
+		{ blockName: 'sharedWorker', importSpecifier: 'sharedWorker' },
+	],
 	hooks: {
 		canHoistStaticNode: (node) => !containsComponentJsx(node),
 		transformElementAttributes(attributes, _context, element) {
@@ -255,6 +261,15 @@ function projectNativeDomReads(ast, contracts) {
  * `children: string`. A call keeps the template's narrowing, which a closure
  * would drop. Value-position JSX, a sole render-prop function child and
  * descriptor-children tags keep the authored children, as compile.js does.
+ *
+ * A child `<P.X m={v} />` of `<P a={x}>` may be a prop slot, whose attributes
+ * are one prop of `P`. Only the type of `P.X` tells, since it is usually
+ * imported, so print every such child so that a slot checks as that prop and an
+ * ordinary component checks as before (see PropSlotProps and propSlotProps):
+ *
+ *   <P a={x} {...propSlotProps(P.X)}><P.X m={v} octane-slot-of={{ a: x }} /></P>
+ *
+ * A second `<P.X>` gets no `octane-slot-of`, which a slot reports as missing.
  */
 function projectComponentChildren(ast, comments) {
 	// Universal renderers pass children as values. The content mapper supplies
@@ -278,9 +293,10 @@ function projectComponentChildren(ast, comments) {
 			: (node.type === 'JSXCodeBlock' && (key === 'body' || key === 'render')) ||
 				(node.type === 'BlockStatement' && key === 'body') ||
 				(node.type === 'SwitchCase' && key === 'consequent');
-	let helper = null;
-	const blockHelper = () => {
-		if (helper !== null) return helper;
+	const helpers = new Map();
+	const helperFor = (imported) => {
+		let helper = helpers.get(imported);
+		if (helper !== undefined) return helper;
 		const names = new Set();
 		const collect = (node) => {
 			if (!node || typeof node !== 'object') return;
@@ -288,9 +304,45 @@ function projectComponentChildren(ast, comments) {
 			for (const key in node) if (key !== 'metadata' && key !== 'loc') collect(node[key]);
 		};
 		collect(ast);
-		helper = '__octane_childrenBlock';
+		helper = `__octane_${imported}`;
 		while (names.has(helper)) helper += '_';
+		helpers.set(imported, helper);
 		return helper;
+	};
+	const projectMemberChildren = (node) => {
+		const { name: owner, attributes } = node.openingElement;
+		if (owner.type !== 'JSXIdentifier') return node;
+		const withAttribute = (element, attribute) => ({
+			...element,
+			openingElement: {
+				...element.openingElement,
+				attributes: [...element.openingElement.attributes, attribute],
+			},
+		});
+		const members = new Set();
+		const children = node.children.map((child) => {
+			const tag = child.openingElement?.name;
+			if (tag?.type !== 'JSXMemberExpression' || tag.object.name !== owner.name) return child;
+			if (members.has(tag.property.name)) return child;
+			members.add(tag.property.name);
+			// Without origins the copy maps nowhere, so its errors are not reported
+			// twice. JSX would lower twice and infers no type argument worth having.
+			const inferred = attributes.filter(
+				({ name, value, argument }) =>
+					!/^(?:key|ref|children)$|-/.test(name?.name) && !containsJsx(value ?? argument),
+			);
+			const slotOf = b.object(inferred.map((item) => cloneAstNode(attributeMember(item), false)));
+			return withAttribute(
+				child,
+				b.jsx_attribute(b.jsx_id('octane-slot-of'), b.jsx_expression_container(slotOf)),
+			);
+		});
+		if (members.size === 0) return node;
+		const tags = [...members].map((member) => b.member(b.id(owner.name), b.id(member)));
+		return withAttribute(
+			{ ...node, children },
+			b.jsx_spread_attribute(b.call(helperFor('propSlotProps'), ...tags)),
+		);
 	};
 	const walk = (node, template) => {
 		if (!node || typeof node !== 'object') return node;
@@ -316,7 +368,9 @@ function projectComponentChildren(ast, comments) {
 				result[key] = next;
 			}
 		}
-		if (!template || node.type !== 'JSXElement' || !isBlockChildren(result)) return result;
+		if (node.type !== 'JSXElement') return result;
+		result = projectMemberChildren(result);
+		if (!template || !isBlockChildren(result)) return result;
 		const fragment = b.jsx_fragment(result.children);
 		// Template children still lower their directives, as the parser marks them.
 		fragment.metadata.native_tsrx = true;
@@ -327,48 +381,87 @@ function projectComponentChildren(ast, comments) {
 				: [fragment];
 		return {
 			...result,
-			children: [b.jsx_expression_container(b.call(blockHelper(), ...args))],
+			children: [b.jsx_expression_container(b.call(helperFor('childrenBlock'), ...args))],
 		};
 	};
 	const projected = walk(ast, false);
-	return helper === null
+	return helpers.size === 0
 		? ast
 		: {
 				...projected,
-				body: [b.imports([['childrenBlock', helper]], 'octane/tsrx-boundary'), ...projected.body],
+				body: [b.imports([...helpers], 'octane/tsrx-boundary'), ...projected.body],
 			};
 }
 
+function containsJsx(node) {
+	if (!node || typeof node !== 'object') return false;
+	if (typeof node.type === 'string' && /^JSX(?!ExpressionContainer)/.test(node.type)) return true;
+	return Object.keys(node).some(
+		(key) => key !== 'metadata' && key !== 'loc' && containsJsx(node[key]),
+	);
+}
+
+// The type each block kind's boundary imports take, from the kind's own entry.
+const BOUNDARY_CALLERS = {
+	server: { typeName: 'ServerFunction', source: 'octane/server' },
+	worker: { typeName: 'WorkerFunction', source: 'octane/worker' },
+	sharedWorker: { typeName: 'WorkerFunction', source: 'octane/worker' },
+};
+
 /**
- * A trusted final context belongs to the implementation, not its RPC caller.
- * Project only those boundary value imports before the shared type-only print;
- * the namespace and ordinary function/type aliases retain their authored types.
- * Recognition is shared with runtime registration so editor and wire arity agree.
+ * Types `module server`, `module worker` and `module sharedWorker` boundary
+ * imports as the page calls them, before the shared type-only print; the namespace and other aliases
+ * retain their authored types. A server function keeps its signature unless it
+ * takes a trusted final context, which belongs to the implementation, not its
+ * RPC caller. Every worker function is async on the page, and a context there
+ * takes the caller's options. Recognition is shared with runtime registration
+ * so editor and wire arity agree.
  *
  * The same caller-side signatures are exported as the type `_$_server_$_`,
- * through which the generated declaration types another module's
- * `x.tsrx?server` import (`compiler/server-imports.js`).
+ * `_$_worker_$_` or `_$_sharedWorker_$_`, through which the generated
+ * declarations type another module's `x.tsrx?server`, `x.tsrx?octane-worker`
+ * or `x.tsrx?octane-shared-worker` import (`compiler/server-imports.js`).
  */
-function projectServerBoundary(ast, filename) {
+function projectModuleBoundaries(ast, filename) {
+	for (const kind of ['server', 'worker', 'sharedWorker'])
+		ast = projectModuleBoundary(ast, filename, kind);
+	return ast;
+}
+
+// The file's `module <kind> { … }` block, if it has one with a body.
+function moduleBlock(ast, kind) {
 	const declaration = ast.body.find(
 		(node) =>
 			node.type === 'TSModuleDeclaration' &&
 			node.kind === 'module' &&
 			!node.declare &&
-			(node.id?.name ?? node.id?.value) === 'server',
+			(node.id?.name ?? node.id?.value) === kind,
 	);
-	if (!Array.isArray(declaration?.body?.body)) return ast;
+	return Array.isArray(declaration?.body?.body) ? declaration : undefined;
+}
+
+/** @param {'server' | 'worker' | 'sharedWorker'} kind */
+function projectModuleBoundary(ast, filename, kind) {
+	const declaration = moduleBlock(ast, kind);
+	if (declaration === undefined) return ast;
 	const statements = declaration.body.body;
 	const functions = collectServerFunctionNodes(statements);
-	const imports = serverContextTypeImports(statements);
+	const imports = callContextTypeImports(statements, kind);
 	const contextExports = new Set();
+	const streamExports = new Set();
+	const callerExports = new Set();
 	const exportedNames = new Set();
 	const add = (exported, local) => {
 		exportedNames.add(exported);
 		const fn = functions.get(local);
 		if (fn === undefined) return;
+		if (kind !== 'server') callerExports.add(exported);
+		if (kind !== 'server' && fn.generator) streamExports.add(exported);
 		try {
-			if (serverFunctionContextIndex(fn, imports, filename) !== -1) contextExports.add(exported);
+			if (callContextIndex(fn, imports, filename) !== -1) {
+				contextExports.add(exported);
+				callerExports.add(exported);
+			}
 		} catch {
 			// Invalid/incomplete declarations stay checkable as authored. Runtime
 			// compilation owns the final-context placement diagnostic.
@@ -389,31 +482,28 @@ function projectServerBoundary(ast, filename) {
 	}
 	if (exportedNames.size === 0) return ast;
 	let helper = null;
-	if (contextExports.size > 0) {
+	if (callerExports.size > 0) {
 		const names = new Set();
-		const collectNames = (node) => {
-			if (!node || typeof node !== 'object') return;
-			if (Array.isArray(node)) {
-				for (const child of node) collectNames(child);
-				return;
-			}
-			if (node.type === 'Identifier') names.add(node.name);
-			for (const key in node) {
-				if (key !== 'metadata' && key !== 'loc' && key !== 'parent') collectNames(node[key]);
-			}
-		};
-		collectNames(ast);
-		helper = '__octane_ServerFunction';
+		collectIdentifiers(ast, names);
+		helper = `__octane_${BOUNDARY_CALLERS[kind].typeName}`;
 		while (names.has(helper)) helper += '_';
 	}
-	const callerType = (type) =>
-		b.ts_type_reference(b.id(helper), b.ts_type_parameter_instantiation([type]));
+	// A worker generator's call returns a stream, as the runtime decides from
+	// the same declaration.
+	const callerType = (name, type) => {
+		const params = [type];
+		if (kind !== 'server' && (contextExports.has(name) || streamExports.has(name))) {
+			params.push(b.ts_literal_type(b.literal(contextExports.has(name))));
+		}
+		if (streamExports.has(name)) params.push(b.ts_literal_type(b.literal(true)));
+		return b.ts_type_reference(b.id(helper), b.ts_type_parameter_instantiation(params));
+	};
 	const body = [];
 	for (const statement of ast.body) {
 		if (
 			helper === null ||
 			statement.type !== 'ImportDeclaration' ||
-			statement.source.value !== 'server' ||
+			statement.source.value !== kind ||
 			statement.importKind === 'type'
 		) {
 			body.push(statement);
@@ -421,27 +511,24 @@ function projectServerBoundary(ast, filename) {
 		}
 		const retained = [];
 		for (const specifier of statement.specifiers) {
+			const name = specifier.imported?.name ?? specifier.imported?.value;
 			if (
 				specifier.type !== 'ImportSpecifier' ||
 				specifier.importKind === 'type' ||
-				!contextExports.has(specifier.imported.name ?? specifier.imported.value)
+				!callerExports.has(name)
 			) {
 				retained.push(specifier);
 				continue;
 			}
 			const reference = () =>
-				b.member(
-					b.id('server'),
-					{ ...specifier.imported },
-					specifier.imported.type !== 'Identifier',
-				);
+				b.member(b.id(kind), { ...specifier.imported }, specifier.imported.type !== 'Identifier');
 			body.push(
 				inheritHookMemoOrigin(
 					b.const(
 						{ ...specifier.local },
 						b.ts_as(
 							b.ts_as(reference(), b.ts_keyword_type('unknown')),
-							callerType(b.ts_type_query(reference())),
+							callerType(name, b.ts_type_query(reference())),
 						),
 					),
 					specifier,
@@ -450,23 +537,191 @@ function projectServerBoundary(ast, filename) {
 		}
 		if (retained.length > 0) body.push({ ...statement, specifiers: retained });
 	}
-	// `?server` imports take only identifier names (the runtime rejects others).
+	// `?server`, `?octane-worker` and `?octane-shared-worker` imports take only
+	// identifier names (the runtime rejects others).
 	const members = [];
 	for (const name of exportedNames) {
 		if (typeof name !== 'string' || !/^[A-Za-z_$][\w$]*$/.test(name)) continue;
-		const type = b.ts_type_query(b.member(b.id('server'), b.id(name)));
+		const type = b.ts_type_query(b.member(b.id(kind), b.id(name)));
 		members.push(
 			b.ts_property_signature(
 				b.id(name),
-				b.ts_type_annotation(contextExports.has(name) ? callerType(type) : type),
+				b.ts_type_annotation(callerExports.has(name) ? callerType(name, type) : type),
 			),
 		);
 	}
-	body.push(b.export(b.ts_type_alias(b.id('_$_server_$_'), b.ts_type_literal(members))));
+	body.push(b.export(b.ts_type_alias(b.id(`_$_${kind}_$_`), b.ts_type_literal(members))));
 	if (helper !== null) {
-		body.unshift(b.imports([['ServerFunction', helper]], 'octane/server', [], 'type'));
+		const { typeName, source } = BOUNDARY_CALLERS[kind];
+		body.unshift(b.imports([[typeName, helper]], source, [], 'type'));
 	}
 	return { ...ast, body };
+}
+
+// The globals a worker block's scope types apart from the page's: those of
+// `WorkerGlobal` in `octane/worker` that the DOM lib lacks or types for the
+// page, and its constructors, which are types too (WORKER_TYPES).
+const WORKER_GLOBALS = new Set([
+	'self',
+	'name',
+	'location',
+	'navigator',
+	'fonts',
+	'close',
+	'onconnect',
+	'postMessage',
+	'onmessage',
+	'onmessageerror',
+	'onerror',
+	'onlanguagechange',
+	'onoffline',
+	'ononline',
+	'onrejectionhandled',
+	'onunhandledrejection',
+	'addEventListener',
+	'removeEventListener',
+	'importScripts',
+	'requestAnimationFrame',
+	'cancelAnimationFrame',
+	'WorkerGlobalScope',
+	'DedicatedWorkerGlobalScope',
+	'SharedWorkerGlobalScope',
+]);
+const WORKER_TYPES = {
+	worker: new Set(['WorkerGlobalScope', 'DedicatedWorkerGlobalScope']),
+	sharedWorker: new Set(['WorkerGlobalScope', 'SharedWorkerGlobalScope']),
+};
+
+/**
+ * Types a `module worker` or `module sharedWorker` block's body against its
+ * worker's global scope rather than the page's DOM lib. One program cannot
+ * load lib.webworker beside lib.dom, so the block's namespace shadows each
+ * global it reads whose type differs: `self` is the block's scope, and a page
+ * global such as `document` gets a type that every use rejects. A name the
+ * block binds at its top level is its own and stays as authored.
+ */
+function projectWorkerScopes(ast) {
+	let helper = null;
+	for (const kind of ['worker', 'sharedWorker']) {
+		const declaration = moduleBlock(ast, kind);
+		if (declaration === undefined) continue;
+		// The values the block declares or imports, and the names it declares or
+		// imports only as types, which leave the global's value in scope.
+		const bound = new Set();
+		const boundTypes = new Set();
+		for (const statement of declaration.body.body) {
+			const node = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+			if (node?.type === 'ImportDeclaration') {
+				for (const specifier of node.specifiers) {
+					const typeOnly = node.importKind === 'type' || specifier.importKind === 'type';
+					(typeOnly ? boundTypes : bound).add(specifier.local.name);
+				}
+			} else if (
+				node?.type === 'TSInterfaceDeclaration' ||
+				node?.type === 'TSTypeAliasDeclaration'
+			) {
+				boundTypes.add(node.id.name);
+			} else if (node?.id?.type === 'Identifier') {
+				bound.add(node.id.name);
+			} else {
+				collectScopeBindings(node, bound, false);
+			}
+		}
+		const read = new Set();
+		const typed = new Set();
+		collectIdentifiers(declaration.body.body, read, typed);
+		const shadows = [];
+		const global = (name) =>
+			b.ts_type_reference(
+				b.id(helper),
+				b.ts_type_parameter_instantiation([
+					b.ts_literal_type(b.literal(kind)),
+					b.ts_literal_type(b.literal(name)),
+				]),
+			);
+		for (const name of read) {
+			if (bound.has(name) || !(WORKER_GLOBALS.has(name) || PAGE_ONLY_GLOBALS.has(name))) continue;
+			if (helper === null) {
+				const names = new Set();
+				collectIdentifiers(ast, names);
+				helper = '__octane_WorkerGlobal';
+				while (names.has(helper)) helper += '_';
+			}
+			// `var`, as lib.webworker declares globals, so `onmessage = …` assigns.
+			shadows.push({
+				...b.declaration('var', [
+					b.declarator({ ...b.id(name), typeAnnotation: b.ts_type_annotation(global(name)) }),
+				]),
+				declare: true,
+			});
+			// A constructor named as a type is its instances' type.
+			if (typed.has(name) && !boundTypes.has(name) && WORKER_TYPES[kind].has(name)) {
+				shadows.push(
+					b.ts_type_alias(
+						b.id(name),
+						b.ts_type_reference(
+							b.id('InstanceType'),
+							b.ts_type_parameter_instantiation([global(name)]),
+						),
+					),
+				);
+			}
+		}
+		if (shadows.length === 0) continue;
+		const block = {
+			...declaration,
+			body: { ...declaration.body, body: [...shadows, ...declaration.body.body] },
+		};
+		ast = { ...ast, body: ast.body.map((node) => (node === declaration ? block : node)) };
+	}
+	if (helper === null) return ast;
+	return {
+		...ast,
+		body: [b.imports([['WorkerGlobal', helper]], 'octane/worker', [], 'type'), ...ast.body],
+	};
+}
+
+// Adds the names statement `node` binds in its scope to `names`: its own
+// variables, and each `var` in a block nested in it, which hoists out. A
+// function, class or namespace has a scope of its own.
+function collectScopeBindings(node, names, nested) {
+	if (!node || typeof node !== 'object') return;
+	if (Array.isArray(node)) {
+		for (const child of node) collectScopeBindings(child, names, nested);
+		return;
+	}
+	if (node.type === 'VariableDeclaration' && (!nested || node.kind === 'var')) {
+		for (const item of node.declarations) {
+			for (const id of extractIdentifiers(item.id)) names.add(id.name);
+		}
+	}
+	if (/Function|Class|TSModuleDeclaration/.test(node.type)) return;
+	for (const key in node) {
+		if (key !== 'metadata' && key !== 'loc' && key !== 'parent')
+			collectScopeBindings(node[key], names, true);
+	}
+}
+
+// Adds every identifier name under `node` to `names`, and to `types` each one a
+// type reference or heritage clause names.
+function collectIdentifiers(node, names, types) {
+	if (!node || typeof node !== 'object') return;
+	if (Array.isArray(node)) {
+		for (const child of node) collectIdentifiers(child, names, types);
+		return;
+	}
+	if (node.type === 'Identifier') names.add(node.name);
+	const type =
+		node.type === 'TSTypeReference'
+			? node.typeName
+			: node.type === 'TSExpressionWithTypeArguments'
+				? node.expression
+				: null;
+	if (types && type?.type === 'Identifier') types.add(type.name);
+	for (const key in node) {
+		if (key !== 'metadata' && key !== 'loc' && key !== 'parent')
+			collectIdentifiers(node[key], names, types);
+	}
 }
 
 // What the shared transform reports for a return in a directive arm: an `@for`,
@@ -695,7 +950,7 @@ function markNativeTemplateBodies(root) {
  * The optional `intrinsics` selects the virtual TSX's JSX type namespace
  * independently of the runtime renderer and any authored pragma.
  * `defaultIntrinsics` supplies the project JSX source for files without an authored pragma.
- * @param {{ loose?: boolean, renderers?: unknown, intrinsics?: string, defaultIntrinsics?: string, strong?: boolean, builtinHookImports?: readonly import('./index.js').BuiltinHookImport[], knownAttributeSpreads?: readonly import('./index.js').KnownAttributeSpread[] }} [options]
+ * @param {{ loose?: boolean, renderers?: unknown, intrinsics?: string, defaultIntrinsics?: string, strong?: boolean, builtinHookImports?: readonly import('./index.js').BuiltinHookImport[], knownAttributeSpreads?: readonly import('./index.js').KnownAttributeSpread[], importedCall?: import('./index.js').ImportedCallCheck }} [options]
  * @returns {import('./index.js').VolarCompileResult}
  */
 export function compileToVolarMappings(source, filename, options) {
@@ -818,14 +1073,16 @@ export function compileToVolarMappings(source, filename, options) {
 	// original parse, and replacement nodes keep authored locations so
 	// mappings/hover still work.
 	const transform = selectOctaneTransform(dynamicJsxTypes?.componentAlias);
-	const projected = projectServerBoundary(
-		renderer.target === 'dom'
-			? projectComponentChildren(
-					projectNativeDomReads(transformAst, options?.knownAttributeSpreads),
-					comments,
-				)
-			: transformAst,
-		filename,
+	const projected = projectWorkerScopes(
+		projectModuleBoundaries(
+			renderer.target === 'dom'
+				? projectComponentChildren(
+						projectNativeDomReads(transformAst, options?.knownAttributeSpreads),
+						comments,
+					)
+				: transformAst,
+			filename,
+		),
 	);
 	const typePragmaModule = jsxImportSourcePragmaModule(
 		(typePragma ?? rendererPragma ?? authoredPragma)?.value ?? '',
@@ -893,6 +1150,30 @@ export function compileToVolarMappings(source, filename, options) {
 
 // ── Type-only INSPECTION ────────────────────────────────────────────────────
 //
+/** @type {typeof import('./bundler.js') | undefined} */
+let bundler;
+
+/**
+ * `compileToVolarMappings` with the project's own `compiler.strongImports`
+ * checks. TSRX's editor plugin, content mapper, and `tsrx-tsc` call a compiler
+ * by this name first, with only the file. Build tools call the other one, and
+ * pass the options themselves.
+ *
+ * @param {string} source
+ * @param {string} filename
+ * @param {{ loose?: boolean, knownAttributeSpreads?: readonly import('./index.js').KnownAttributeSpread[] }} [options]
+ * @returns {import('./index.js').VolarCompileResult}
+ */
+export function compile_to_volar_mappings(source, filename, options) {
+	// Loaded when called: this module also runs in browsers, which have no Node
+	// and no project to read.
+	bundler ??= globalThis.process?.getBuiltinModule?.('node:module').createRequire(import.meta.url)(
+		'./bundler.js',
+	);
+	const project = bundler?.editorCompileOptions(source, filename);
+	return compileToVolarMappings(source, filename, { ...project, ...options });
+}
+
 // `compileToVolarMappings` above is the EDITOR's pipeline: its mappings carry
 // Volar capability data, are shaped for the language server's position
 // queries, and any change to them changes hover, go-to-definition, diagnostics
@@ -1087,11 +1368,13 @@ export function compileTypesInspection(source, filename, options) {
 		renderer.target === 'valdi' ? dynamicJsxTypes.ast : projectArmExits(dynamicJsxTypes.ast);
 	const transform = selectOctaneTransform(dynamicJsxTypes?.componentAlias);
 	const transformed = transform(
-		projectServerBoundary(
-			renderer.target === 'dom'
-				? projectComponentChildren(projectNativeDomReads(transformAst), comments)
-				: projectValdiRuntimeImports(transformAst, renderer, true),
-			filename,
+		projectWorkerScopes(
+			projectModuleBoundaries(
+				renderer.target === 'dom'
+					? projectComponentChildren(projectNativeDomReads(transformAst), comments)
+					: projectValdiRuntimeImports(transformAst, renderer, true),
+				filename,
+			),
 		),
 		source,
 		filename,

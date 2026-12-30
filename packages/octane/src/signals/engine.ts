@@ -7,8 +7,17 @@ import {
 } from './keyless-scope.js';
 import { installDerivedSignalActions, installSignalActions } from '#octane/signal-actions/graph';
 import { installServerReads } from '#octane/signals/server-reads';
-import { REACTIVE_SLOW } from './graph-flags.js';
+import { REACTIVE_DIRTY, REACTIVE_PENDING, REACTIVE_SLOW } from './graph-flags.js';
+import {
+	NATIVE_ADOPTION_ENABLED,
+	SCOPE_ADOPTION_USED as scopeAdoption,
+	SIGNAL_PUBLIC_SCOPE_USED,
+	SIGNAL_STORED_STATE_USED,
+	markScopeAdoptionUsed,
+	markSignalPublicScopeUsed,
+} from './signal-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
+import { __devtoolsSetSignalInspector, type DevtoolsSignalEntry } from '../devtools-hook.js';
 import { decodeSignalValue, snapshotSignalValue } from './encoding.js';
 import { ScopeDisposedError, SignalFrameError, SignalSerializationError } from './errors.js';
 import type { ScopeStreams } from './scope-streams.js';
@@ -23,6 +32,7 @@ import {
 	derivedState,
 	enableStoredStates,
 	endSignalBatch,
+	getNodeState,
 	historicalBindingRead,
 	initializeValue,
 	installDerivedGraph,
@@ -37,6 +47,7 @@ import {
 	setEquals,
 	setWatched,
 	setHistoricalReader,
+	setNodeLastState,
 	signalBatch,
 	startSignalBatch,
 	unchangedLiveRead,
@@ -87,6 +98,51 @@ import type {
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
+let profiledScopes: Set<WeakRef<ScopeImpl>> | undefined;
+let profiledScopeRefs: WeakMap<ScopeImpl, WeakRef<ScopeImpl>> | undefined;
+let profiledScopeRegistry: FinalizationRegistry<WeakRef<ScopeImpl>> | undefined;
+
+function inspectDevtoolsSignals(): DevtoolsSignalEntry[] {
+	if (profiledScopes === undefined) return [];
+	const out: DevtoolsSignalEntry[] = [];
+	for (const ref of profiledScopes) {
+		const scope = ref.deref();
+		if (scope === undefined || scope.retired) {
+			profiledScopes.delete(ref);
+			profiledScopeRegistry?.unregister(ref);
+			if (scope !== undefined) profiledScopeRefs?.delete(scope);
+			continue;
+		}
+		for (const node of scope.nodes.values()) {
+			const state = getNodeState(node);
+			const isQuery = scope.resources?.has(node) === true;
+			const kind: DevtoolsSignalEntry['kind'] = isQuery
+				? 'query$'
+				: node.kind === 'signal'
+					? 'signal$'
+					: 'derived$';
+			const settled = state?.snapshot.status ?? (node.valueOnly ? 'ready' : 'unevaluated');
+			// A ready computed value whose inputs changed since it ran, and that
+			// nothing has read since: its next read checks it again, and may compute
+			// a different value. A node starts dirty, so one that never ran stays
+			// 'unevaluated'; an error a read would throw stays 'error'.
+			const status =
+				node.kind !== 'signal' &&
+				settled === 'ready' &&
+				(node.flags & (REACTIVE_DIRTY | REACTIVE_PENDING)) !== 0
+					? 'stale'
+					: settled;
+			const value = node.hasLast
+				? node.last
+				: state?.snapshot.status === 'ready'
+					? state.snapshot.value
+					: undefined;
+			out.push({ scopeKey: scope.scopeKey, key: node.key, kind, status, value });
+		}
+	}
+	return out;
+}
+
 interface DecodedSeedEntry {
 	readonly entry: SignalSeedEntry;
 	readonly value: unknown;
@@ -123,7 +179,6 @@ interface FrameData {
 }
 
 let activeFrames: Map<ScopeImpl, AdoptionFrameImpl> | null = null;
-let scopeAdoption = false;
 let seededOwnerCreated = false;
 
 installKeyedGraph();
@@ -260,22 +315,28 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 	) {
 		super(key, seedable, traceLimit);
 		this.seedEntries = seedEntries;
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
+			if (profiledScopes === undefined) {
+				profiledScopes = new Set();
+				profiledScopeRefs = new WeakMap();
+				if (typeof FinalizationRegistry === 'function') {
+					profiledScopeRegistry = new FinalizationRegistry((ref) => {
+						profiledScopes?.delete(ref);
+					});
+				}
+				__devtoolsSetSignalInspector(inspectDevtoolsSignals);
+			}
+			const ref = new WeakRef(this);
+			profiledScopes.add(ref);
+			profiledScopeRefs!.set(this, ref);
+			profiledScopeRegistry?.register(this, ref, ref);
+		}
 	}
 
 	// installPublicScope adds null keys (PlainCell) and the `equals` option,
 	// which only createScope's scopes take.
 	signal$<T>(key: string | null, initial: T): WritableSignal<T> {
-		return this.keyedSignal(key as string, initial);
-	}
-
-	private keyedSignal<T>(key: string, initial: T): WritableSignal<T> {
-		const node = createScopeNode<T>(this, key, 'signal');
-		const seed = scopeAdoption
-			? (initialScopeSeed(this, key) ?? retainedScopeSeed(this, key))
-			: undefined;
-		initializeValue(node, seed ? (seed.value as T) : initial);
-		if (scopeAdoption) consumeScopeSeed(this, key);
-		return node as WritableSignal<T>;
+		return createKeyedSignal(this, key as string, initial);
 	}
 
 	// Hydration adopts internal owner scopes too. It reaches them through the
@@ -290,36 +351,50 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 	}
 
 	override trace(type: SignalTraceEvent['type'], node?: ScopedNode): void {
-		if (this.traceLimit !== 0) recordScopeTrace!(this, type, node);
+		if (SIGNAL_PUBLIC_SCOPE_USED && this.traceLimit !== 0) recordScopeTrace!(this, type, node);
 	}
 
 	dispose(): void {
 		if (this.disposed) return;
 		assertWritable();
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
+			const ref = profiledScopeRefs?.get(this);
+			if (ref !== undefined) {
+				profiledScopes?.delete(ref);
+				profiledScopeRefs?.delete(this);
+				profiledScopeRegistry?.unregister(ref);
+			}
+		}
 		signalBatch(() => {
 			this.stopEffectsAndRetire();
-			// Reads and writes from cancellation callbacks below take the general path, which throws.
-			if (this.resources || this.streams || this.derivedBindings || this.frames) {
-				for (const node of this.nodes.values()) node.flags |= REACTIVE_SLOW;
+			if (SIGNAL_STORED_STATE_USED || scopeAdoption || NATIVE_ADOPTION_ENABLED) {
+				// Reads and writes from cancellation callbacks below take the general path, which throws.
+				if (this.resources || this.streams || this.derivedBindings || this.frames) {
+					for (const node of this.nodes.values()) node.flags |= REACTIVE_SLOW;
+				}
 			}
 			// Optional capabilities keep their original order: producers stop before
 			// channels clear, and adoption leases release before the graph retires.
-			if (this.resources) {
-				for (const resource of this.resources.values()) resource.dispose();
-				this.resources.clear();
+			if (SIGNAL_STORED_STATE_USED) {
+				if (this.resources) {
+					for (const resource of this.resources.values()) resource.dispose();
+					this.resources.clear();
+				}
+				this.streams?.clear();
+				if (this.derivedBindings) {
+					for (const binding of this.derivedBindings.values()) binding.dispose();
+					this.derivedBindings.clear();
+				}
+				this.requests?.clear();
+				this.queryDefinitions?.clear();
 			}
-			this.streams?.clear();
-			if (this.derivedBindings) {
-				for (const binding of this.derivedBindings.values()) binding.dispose();
-				this.derivedBindings.clear();
+			if ((scopeAdoption || NATIVE_ADOPTION_ENABLED) && this.frames) {
+				for (const frame of this.frames) frame.release();
 			}
-			this.requests?.clear();
-			this.queryDefinitions?.clear();
-			if (this.frames) for (const frame of this.frames) frame.release();
 			retireGraph(this, this.nodes.values());
 			this.nodes.clear();
-			this.seedEntries?.clear();
-			this.trace('retire');
+			if (scopeAdoption) this.seedEntries?.clear();
+			if (SIGNAL_PUBLIC_SCOPE_USED) this.trace('retire');
 		});
 	}
 }
@@ -374,14 +449,16 @@ function createScopeNode<T>(
 	if (owner.seedable && !allowDuringRead) assertWritable();
 	requireKey(key, 'Signal key');
 	if (owner.nodes.has(key)) throw new TypeError(formatClientError(132, key));
-	const seeds = owner.seedEntries;
-	if (seeds)
-		for (const read of ['value', 'latest', 'snapshot'] as const) {
-			const seed = seeds.get(seedKey(key, read));
-			if (seed && seed.entry.kind !== kind) {
-				throw new SignalFrameError(formatClientError(133, key));
+	if (scopeAdoption) {
+		const seeds = owner.seedEntries;
+		if (seeds)
+			for (const read of ['value', 'latest', 'snapshot'] as const) {
+				const seed = seeds.get(seedKey(key, read));
+				if (seed && seed.entry.kind !== kind) {
+					throw new SignalFrameError(formatClientError(133, key));
+				}
 			}
-		}
+	}
 	const node = new ScopedNode<T>(owner, key, kind);
 	owner.nodes.set(key, node);
 	return node;
@@ -422,7 +499,7 @@ function initializeScopeRetention(owner: ScopeImpl, node: ScopedNode): void {
 	if (!scopeAdoption) return;
 	const seed = retainedScopeSeed(owner, node.key);
 	if (!seed) return;
-	node.lastState = seedState(seed);
+	setNodeLastState(node, seedState(seed));
 	node.last = seed.value;
 	node.hasLast = true;
 }
@@ -697,16 +774,17 @@ function inspectScope(scope: ScopeImpl): ScopeInspection {
 				}
 			}
 			for (let link = node.subs; link; link = link.nextSub) subscribers++;
+			const state = getNodeState(node);
 			return {
 				key: node.key,
 				kind: node.kind,
-				status: node.state?.snapshot.status ?? 'unevaluated',
+				status: state?.snapshot.status ?? 'unevaluated',
 				revision: node.revision,
 				subscribers,
 				retained: node.hasLast,
-				refreshing: node.state?.snapshot.refreshing ?? false,
-				connection: node.state?.snapshot.connection ?? 'none',
-				complete: node.state?.snapshot.complete ?? false,
+				refreshing: state?.snapshot.refreshing ?? false,
+				connection: state?.snapshot.connection ?? 'none',
+				complete: state?.snapshot.complete ?? false,
 				dependencies,
 			};
 		}),
@@ -748,30 +826,39 @@ export function prepareDeclaredCellOptions<T>(
  * application that uses none of them ships none of it. The methods go on the
  * shared prototype, which keeps every scope one shape.
  */
+function createKeyedSignal<T>(owner: ScopeImpl, key: string, initial: T): WritableSignal<T> {
+	const node = createScopeNode<T>(owner, key, 'signal');
+	if (scopeAdoption && owner.seedEntries !== undefined) {
+		const seed = initialScopeSeed(owner, key) ?? retainedScopeSeed(owner, key);
+		initializeValue(node, seed ? (seed.value as T) : initial);
+		consumeScopeSeed(owner, key);
+	} else {
+		initializeValue(node, initial);
+	}
+	return node as WritableSignal<T>;
+}
+
+let plainDerivedInstalled = false;
+
 export function installPublicScope(): void {
 	if (publicScope) return;
 	publicScope = true;
-	scopeAdoption = true;
+	markScopeAdoptionUsed();
 	enableStoredStates();
 	const prototype = ScopeImpl.prototype;
-	const plainSignal: (
-		this: ScopeImpl,
-		key: string | null,
-		initial: unknown,
-	) => WritableSignal<any> = prototype.signal$;
 	prototype.signal$ = function <T>(
 		this: ScopeImpl,
 		key: string | null,
 		initial: T,
 		options?: ScopeSignalOptions<T>,
 	): WritableSignal<T> {
-		const equals = equalsOption(options);
+		const equals = options !== undefined ? equalsOption(options) : undefined;
 		let signal$: WritableSignal<T>;
 		if (key === null) {
 			if (this.disposed) throw new ScopeDisposedError(this.key);
 			signal$ = new PlainCell(initial, this) as unknown as WritableSignal<T>;
 		} else {
-			signal$ = plainSignal.call(this, key, initial);
+			signal$ = createKeyedSignal(this, key, initial);
 		}
 		if (equals !== undefined) setEquals(signal$ as unknown as ScopedNode<T> | PlainCell<T>, equals);
 		if (options?.watched)
@@ -785,12 +872,15 @@ export function installPublicScope(): void {
 		options?: ScopeSignalOptions<T>,
 	): DerivedSignal<T> {
 		if (typeof compute !== 'function') throw new TypeError(formatClientError(122));
-		const equals = equalsOption(options);
+		const equals = options !== undefined ? equalsOption(options) : undefined;
 		if (key === null) {
 			return deriveKeyless(this, compute, options, equals);
 		}
-		installPlainDerived();
-		installDerivedSignalActions();
+		if (!plainDerivedInstalled) {
+			plainDerivedInstalled = true;
+			installPlainDerived();
+			installDerivedSignalActions();
+		}
 		const node = createScopeNode<T>(this, key, 'derived');
 		const read: () => T = equals ? computeEqual(node, compute, equals) : compute;
 		// A transition's shadow takes `compute` alone: its results compare with its own.
@@ -799,11 +889,13 @@ export function installPublicScope(): void {
 					derivedState(target, target === node ? read : computeEqual(target, compute, equals))
 			: computePlainDerived;
 		node.plain = read;
-		initializeScopeRetention(this, node);
-		// Live derived values always reflect live inputs, including edits made
-		// before this node was created. Only an adoption frame reads historical
-		// computed values from a seed.
-		consumeScopeSeed(this, key);
+		if (this.seedEntries !== undefined) {
+			initializeScopeRetention(this, node);
+			// Live derived values always reflect live inputs, including edits made
+			// before this node was created. Only an adoption frame reads historical
+			// computed values from a seed.
+			consumeScopeSeed(this, key);
+		}
 		if (options?.watched) setWatched(node, options.watched);
 		return node as DerivedSignal<T>;
 	};
@@ -864,6 +956,7 @@ export function installPublicScope(): void {
 
 export function createScope(options: ScopeOptions): Scope {
 	if (!options || typeof options !== 'object') throw new TypeError(formatClientError(147));
+	markSignalPublicScopeUsed();
 	installPublicScope();
 	registerNativeSignalHydration();
 	const key = options.scopeKey;
@@ -890,14 +983,14 @@ export function createOwnerScope(scopeKey: string): OwnerScope {
 
 /** @internal A runtime-created owner scope holding the initial response's seed. */
 export function createSeededOwnerScope(scopeKey: string, seed: ScopeSeed): OwnerScope {
-	scopeAdoption = true;
+	markScopeAdoptionUsed();
 	enableStoredStates();
 	registerNativeSignalHydration();
 	return new ScopeImpl(scopeKey, true, decodeSeed(scopeKey, seed), 0);
 }
 
-/** Only the native hook adapter may create a component-owned, non-serializable scope. */
-export function createLocalScope(scopeKey: string): OwnerScope {
+/** A private, non-serializable scope for local hooks and stores. */
+export function createLocalScope(scopeKey: string): OwnerScope & Pick<GraphOwner, 'observers'> {
 	return new ScopeImpl(scopeKey, false, undefined, 0);
 }
 
@@ -950,8 +1043,10 @@ export function createDerivedCellWith<T>(
 	const binding = new Binding(owner, node, compute, options);
 	binding.declared(sequence, captures, declaring);
 	(owner.derivedBindings ??= new Map()).set(node, binding);
-	initializeScopeRetention(owner, node);
-	consumeScopeSeed(owner, key);
+	if (scopeAdoption) {
+		initializeScopeRetention(owner, node);
+		consumeScopeSeed(owner, key);
+	}
 	return node as DerivedSignal<T>;
 }
 

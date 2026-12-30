@@ -62,3 +62,71 @@ export function App() @{ <main><First /><Second /></main> }
 	expect(proof).toBeNull();
 	expect(new Set(dependencies)).toEqual(new Set([first, second]));
 });
+
+it('carries prop slots through a renaming re-export and watches both files', async () => {
+	const item = write(
+		'src/item.tsrx',
+		`import { propSlot } from 'octane';
+function Root(props) @{ <div /> }
+export const ActionItem = Object.assign(Root, { Input: propSlot(Root, 'input') });
+`,
+	);
+	const barrel = write('src/barrel.ts', `export { ActionItem as Item } from './item.tsrx';\n`);
+	const source = `import { Item } from './barrel.ts';
+export function App() @{ <Item><Item.Input message="a" /></Item> }
+`;
+	const importer = write('src/App.tsrx', source);
+	const dependencies: string[] = [];
+	const proof = await loadDescriptorChildrenImports(
+		{
+			getResolve: () => async (issuer: string, request: string) => resolve(issuer, request),
+			addDependency: (filename: string) => dependencies.push(filename),
+		},
+		source,
+		importer,
+	);
+	expect(proof?.propSlotsForImport('./barrel.ts', 'Item')).toEqual(new Map([['Input', 'input']]));
+	expect(proof?.isDescriptorChildrenImport('./barrel.ts', 'Item')).toBe(false);
+	expect(proof?.propSlotsForImport('./barrel.ts', 'Other')).toBeUndefined();
+	expect(new Set(dependencies)).toEqual(new Set([item, barrel]));
+});
+
+it('keeps the contract of an imported component that gains or replaces members', async () => {
+	write(
+		'src/item.tsrx',
+		`import { descriptorChildren, propSlot } from 'octane';
+export const Item = descriptorChildren(Impl);
+Item.Input = propSlot(Item, 'input');
+`,
+	);
+	write(
+		'src/extended.ts',
+		`import { propSlot } from 'octane';
+import { Item } from './item.tsrx';
+import { Missing } from './missing.tsrx';
+export const Extended = Object.assign(Item, { Extra: propSlot(Item, 'extra'), Icon });
+export const Decorated = Object.assign(Item, { Icon });
+export const Replaced = Object.assign(Item, { Input: Icon });
+export const Unread = Object.assign(Missing, { Extra: propSlot(Missing, 'extra') });
+`,
+	);
+	const source = `import { Extended, Decorated, Replaced, Unread } from './extended.ts';
+export function App() @{ <main><Extended /><Decorated /><Replaced /><Unread /></main> }
+`;
+	const proof = await loadDescriptorChildrenImports(
+		{ getResolve: () => async (issuer: string, request: string) => resolve(issuer, request) },
+		source,
+		write('src/App.tsrx', source),
+	);
+	const contracts = ['Extended', 'Decorated', 'Replaced', 'Unread'].map((name) => [
+		name,
+		proof?.isDescriptorChildrenImport('./extended.ts', name),
+		Object.fromEntries(proof?.propSlotsForImport('./extended.ts', name) ?? []),
+	]);
+	expect(contracts).toEqual([
+		['Extended', true, { Input: 'input', Extra: 'extra' }],
+		['Decorated', true, { Input: 'input' }],
+		['Replaced', true, {}],
+		['Unread', false, { Extra: 'extra' }],
+	]);
+});

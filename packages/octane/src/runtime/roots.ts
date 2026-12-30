@@ -29,6 +29,7 @@ import {
 import { applyElementDefaultProps } from '../shared-value-helpers.js';
 import { __profileTrackComponent } from '../profiling.js';
 import {
+	__devtoolsRecordHydrationMismatch,
 	__devtoolsSetNameResolver,
 	__devtoolsSetChildWalker,
 	__devtoolsRegisterRoot,
@@ -87,6 +88,7 @@ import {
 	installHydrationDriver,
 	PRESENTATION_HYDRATION_DRIVER,
 	installPresentationHydrationDriver,
+	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
@@ -96,7 +98,7 @@ import {
 	ACTIVITY_SLOTS_USED,
 } from '../capability-flags.js';
 import { HYDRATE_SUSPENSE_DRIVER } from '../hydrate-suspense-driver.js';
-import { rootSignalInstanceKey, stampSignalInstanceKey, renderBlock } from './signal-owners.js';
+import { stampRootSignalInstanceKey, renderBlock } from './signal-owners.js';
 import {
 	ownNativeAdoption,
 	scheduled,
@@ -360,6 +362,25 @@ function inlineCaughtErrorOwner(block: Block): ScheduledVisibilityOwner | null {
 	return null;
 }
 
+/** Catch arms that a cleanup's error replaced, with their own still to report. */
+const REPLACED_CATCHES = new WeakSet<Block>();
+
+/**
+ * Another error is about to replace `state`'s catch arm. Once the arm's render
+ * has committed, that commit reports its error all the same.
+ */
+export function keepInlineCaughtError(state: TrySlot | ErrorSlot): void {
+	const block = state.block;
+	if (state.branch !== 0 || block === null) return;
+	// The cleanup's error can already be rendering when it reaches this arm.
+	const open = block.idState.renderOwner?.transaction;
+	if (!open || block.createdStamp !== open.createdStamp) REPLACED_CATCHES.add(block);
+}
+
+function reportsCatch(state: TrySlot | ErrorSlot, block: Block): boolean {
+	return state.block === block ? !block.disposed : REPLACED_CATCHES.has(block);
+}
+
 /** Inline boundary catches have no scheduled-error caller to report for them. */
 export function registeredEnqueueInlineCaughtError(state: TrySlot | ErrorSlot): void {
 	if (ROOT_ERROR_HANDLERS === null || state.branch !== 0) return;
@@ -375,7 +396,7 @@ export function registeredEnqueueInlineCaughtError(state: TrySlot | ErrorSlot): 
 	// during another action cannot publish it before this fallback's refs/layout.
 	const action = (owner?: ScheduledVisibilityOwner): InlineCaughtErrorReport | void => {
 		parked = null;
-		if (block.disposed || state.block !== block) return;
+		if (!reportsCatch(state, block)) return;
 		const hidden = owner ?? findScheduledVisibilityOwner(block, true);
 		if (hidden !== null) {
 			if (!cleanupRegistered) {
@@ -409,7 +430,7 @@ export function registeredPublishInlineCaughtErrorReports(
 ): void {
 	for (let i = 0; i < reports.length; i++) {
 		const report = reports[i];
-		if (report.block.disposed || report.state.block !== report.block) continue;
+		if (!reportsCatch(report.state, report.block)) continue;
 		const hidden = findScheduledVisibilityOwner(report.block, true);
 		if (hidden !== null) {
 			report.resume();
@@ -769,8 +790,17 @@ function installHydrationFallback(
 			);
 			discarded.forEach(retireEventHostTree);
 			removeNodes(discarded);
-			if (process.env.NODE_ENV !== 'production' && diagnostic !== undefined)
+			if (process.env.NODE_ENV !== 'production' && diagnostic !== undefined) {
+				if (
+					typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
+					__OCTANE_PROFILE_ENABLED__ &&
+					failure instanceof HydrationMismatch &&
+					failure.report !== undefined
+				) {
+					__devtoolsRecordHydrationMismatch(failure.report);
+				}
 				console.error(diagnostic);
+			}
 			if (report !== undefined && transaction.caught !== true)
 				queueMicrotask(() => invokeRootErrorHandler(report, failure));
 		};
@@ -1220,6 +1250,7 @@ function hydrateRootWithOutputHandler(
 				}
 			} else if (error instanceof NativeAdoptionMiss) {
 				nativeRecovery = error;
+				if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.suspend(owner.transaction!);
 				rollbackRootRender(owner.transaction!);
 				unmountBlock(rootBlock, false);
 			} else {
@@ -1353,7 +1384,7 @@ export function createIndependentHydrateActivator(
 			// This frame stands in for the server's Hydrate instance, whose children
 			// render directly under the island's `[prefix, 'root']` signal identity.
 			// Resolve it to that root key so it contributes no invocation segment.
-			stampSignalInstanceKey(scope, rootSignalInstanceKey(scope.block.idState));
+			stampRootSignalInstanceKey(scope);
 			hydrateBoundaryRange(scope, 0, scope.block.parentNode, content, null, scope.block.endMarker);
 		};
 		const adapter: ComponentBody = (_props, scope) => {

@@ -3,6 +3,7 @@ import {
 	flushSync,
 	memo,
 	use,
+	useCallback,
 	useContext,
 	useEffect,
 	useLayoutEffect,
@@ -661,28 +662,22 @@ export function SynchronousPassiveEffectLoopWithMeasure() @{
 	<SynchronousLoopMeasure step={step} />
 }
 
+// These loops deliberately attach a fresh ref on every commit.
 export function RefCallbackLoop() @{
 	const [count, dispatch] = useReducer((value: number) => value + 1, 0);
-	<div
-		ref={() => {
-			for (let i = 0; i < 50; i++) dispatch(1);
-		}}
-	>
-		{count as number}
-	</div>
+	const ref = useCallback(() => {
+		for (let i = 0; i < 50; i++) dispatch(1);
+	}, null);
+	<div ref={ref}>{count as number}</div>
 }
 
-// A callback ref that schedules its owner on every call and reports each call.
 export function CountedRefCallbackLoop(props: { onRef: () => void }) @{
 	const [count, dispatch] = useReducer((value: number) => value + 1, 0);
-	<div
-		ref={() => {
-			props.onRef();
-			dispatch(1);
-		}}
-	>
-		{count as number}
-	</div>
+	const ref = useCallback(() => {
+		props.onRef();
+		dispatch(1);
+	}, null);
+	<div ref={ref}>{count as number}</div>
 }
 
 // The same loop, first committed by flushSync in a passive effect.

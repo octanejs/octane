@@ -99,12 +99,12 @@ Answer these from the code. Cite file:line for every answer.
 - **Allocation:** What does the change allocate per render or per item? Can it
   be hoisted, reused, or replaced with an intrusive list?
 - **DOM:** Are reads batched before writes, and outside the render walk? Is each
-  built subtree inserted once? Do resize callbacks that write go through
-  `createResizeObserver`?
+  built subtree inserted once? Do resize callbacks update dependent layout during
+  native delivery without resizing the observed target?
 - **Scheduling:** Can any producer now render or commit per value or hop? Does a
   new microtask chain do framework work at each step? Does a new task poster
-  duplicate `schedulePostPaint`, `actCheckpoint`, `createResizeObserver`'s
-  poster, or `resumeOnSettle`, and does it survive hidden tabs and `act()`?
+  duplicate `postHostTask`, `schedulePostPaint`, `actCheckpoint`, or
+  `resumeOnSettle`, and does it survive hidden tabs and `act()`?
   Does the change alter the documented contract without a decision from #1864?
 - **React divergences:** Is anything you would flag a documented divergence in
   `docs/differences-from-react.md`? Those are not defects. When a trade-off is

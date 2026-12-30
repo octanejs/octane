@@ -168,18 +168,29 @@ function lockfilePins() {
 }
 
 // Overrides swap in the tarball and the @tsrx pair this checkout builds with.
-// Every package they newly resolve still passes UI SDK's minimumReleaseAge and
-// trustPolicy; a local tarball is not a registry package, so neither applies.
+// Every package they newly resolve still passes UI SDK's trustPolicy, and its
+// minimumReleaseAge unless Octane's own install already takes that version
+// young; a local tarball is not a registry package, so neither applies.
 function installUpstream(env, archive, versions) {
 	const workspaceFile = path.join(checkout, 'pnpm-workspace.yaml');
 	const original = readFileSync(workspaceFile, 'utf8');
 	assert.doesNotMatch(original, /^overrides:/m, 'UI SDK now sets overrides; merge into them.');
+	assert.doesNotMatch(
+		original,
+		/^minimumReleaseAgeExclude:/m,
+		'UI SDK now sets minimumReleaseAgeExclude; merge into it.',
+	);
 	// UI SDK's own exclusions name versions its lockfile pins, which ours cover.
 	const workspace = original.replace(/^trustPolicyExclude:\n(?: {2}- .*\n)*/m, '');
+	// Octane's exemptions, such as a just-released @tsrx/core and the runtime it pins.
+	const youngPins =
+		readFileSync(path.join(OCTANE_ROOT, 'pnpm-workspace.yaml'), 'utf8').match(
+			/^minimumReleaseAgeExclude:\n(?: {2}- .*\n)*/m,
+		)?.[0] ?? '';
 	const overrides = { octane: `file:${archive}`, ...versions.tsrx };
 	writeFileSync(
 		workspaceFile,
-		`${workspace}\n${renderPackedExampleWorkspace(overrides)}trustPolicyExclude:\n${lockfilePins().join('\n')}\n`,
+		`${workspace}\n${renderPackedExampleWorkspace(overrides)}${youngPins}trustPolicyExclude:\n${lockfilePins().join('\n')}\n`,
 	);
 	run('pnpm', ['install', '--no-frozen-lockfile'], { cwd: checkout, env });
 
@@ -359,7 +370,8 @@ if (failures.length) {
 		lines.push(
 			'UI SDK installs registry packages only once they are a day old (minimumReleaseAge)',
 			'and never with weaker provenance (trustPolicy), so a dependency this change',
-			'just adopted can fail here until it ages.',
+			'just adopted fails here until it ages or Octane exempts it in its own',
+			'pnpm-workspace.yaml (minimumReleaseAgeExclude).',
 		);
 	}
 	if (ready) {

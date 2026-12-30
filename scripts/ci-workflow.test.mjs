@@ -34,10 +34,6 @@ const {
 } = await import(pathToFileURL(path.join(REPO, 'vitest.ci-sharded.config.js')));
 const publishWorkflow = readFileSync(path.join(REPO, '.github/workflows/publish.yml'), 'utf8');
 const releaseWorkflow = readFileSync(path.join(REPO, '.github/workflows/release.yml'), 'utf8');
-const draftWorkflow = readFileSync(
-	path.join(REPO, '.github/workflows/draft-agent-prs.yml'),
-	'utf8',
-);
 const labelWorkflow = readFileSync(path.join(REPO, '.github/workflows/label-pr.yml'), 'utf8');
 const reviewReadinessWorkflow = readFileSync(
 	path.join(REPO, '.github/workflows/review-readiness-label.yml'),
@@ -941,12 +937,35 @@ describe('CI workflow aggregation', () => {
 	test('discovers ordinary browser suites only for Chromium', () => {
 		const heavyIntegration = jobSource('heavy_integration');
 
-		assert.match(heavyIntegration, /- lane: browser\n\s+playwright_browser: chromium/);
-		assert.equal((heavyIntegration.match(/- lane: browser$/gm) ?? []).length, 1);
+		const engines = [
+			...heavyIntegration.matchAll(/- lane: browser\n\s+playwright_browser: (\w+)/g),
+		];
+		assert.deepEqual(
+			engines.map((match) => match[1]),
+			['chromium', 'firefox', 'webkit'],
+		);
+		assert.equal((heavyIntegration.match(/- lane: browser$/gm) ?? []).length, 3);
+		// One engine failing must not cancel the others.
+		assert.match(heavyIntegration, /strategy:\n(?:\s+#.*\n)*\s+fail-fast: false\n/);
 		assert.equal((heavyIntegration.match(/playwright install --with-deps/g) ?? []).length, 1);
 		assert.match(heavyIntegration, /specs: discovered/);
-		assert.match(heavyIntegration, /SPECS="\$\(node scripts\/discover-heavy-browser-specs\.mjs\)"/);
+		assert.match(heavyIntegration, /PLAYWRIGHT_BROWSER: \$\{\{ matrix\.playwright_browser \}\}/);
+		assert.match(
+			heavyIntegration,
+			/SPECS="\$\(node scripts\/discover-heavy-browser-specs\.mjs "\$PLAYWRIGHT_BROWSER"\)"/,
+		);
 		assert.doesNotMatch(heavyIntegration, /packages\/draggable\/tests\/browser/);
+		// Other engines run only the suites whose project lists them.
+		for (const engine of ['firefox', 'webkit']) {
+			const specs = execFileSync('node', ['scripts/discover-heavy-browser-specs.mjs', engine], {
+				encoding: 'utf8',
+				cwd: REPO,
+			});
+			assert.deepEqual(specs.trim().split(/\s+/), [
+				'packages/octane/tests/browser/module-worker',
+				'packages/octane/tests/browser/worker-rpc',
+			]);
+		}
 
 		const discovered = execFileSync('node', ['scripts/discover-heavy-browser-specs.mjs'], {
 			encoding: 'utf8',
@@ -1130,93 +1149,6 @@ describe('Publish workflow validation', () => {
 	});
 });
 
-describe('Agent pull request draft policy', () => {
-	function runConversion({ pull, timeline = [] }) {
-		const converted = [];
-		const notices = [];
-		const failures = [];
-		const github = {
-			rest: {
-				pulls: { get: async () => ({ data: pull }) },
-				issues: { listEventsForTimeline: async () => undefined },
-			},
-			paginate: async () => timeline,
-			graphql: async (_query, variables) => {
-				converted.push(variables.id);
-				return {};
-			},
-		};
-		const execute = new AsyncFunction(
-			'github',
-			'context',
-			'core',
-			stepScript(draftWorkflow, 'Convert an agent-authored pull request back to draft'),
-		);
-
-		return execute(
-			github,
-			{
-				repo: { owner: 'octanejs', repo: 'octane' },
-				payload: { pull_request: { number: pull.number } },
-			},
-			{
-				notice: (message) => notices.push(message),
-				setFailed: (message) => failures.push(message),
-			},
-		).then(() => ({ converted, notices, failures }));
-	}
-
-	const agentPull = {
-		number: 423,
-		node_id: 'PR_node',
-		draft: false,
-		state: 'open',
-		labels: [{ name: 'feat' }, { name: 'agent-authored' }],
-	};
-
-	test('drafts an agent-authored pull request that was opened for review', async () => {
-		const { converted, failures } = await runConversion({ pull: agentPull });
-
-		assert.deepEqual(converted, ['PR_node']);
-		assert.deepEqual(failures, []);
-	});
-
-	test('leaves a pull request alone once it has been marked ready for review', async () => {
-		const { converted, notices } = await runConversion({
-			pull: agentPull,
-			timeline: [{ event: 'labeled' }, { event: 'ready_for_review' }],
-		});
-
-		assert.deepEqual(converted, []);
-		assert.match(notices.join('\n'), /already marked ready for review/);
-	});
-
-	test('ignores a pull request that is already a draft or carries no agent label', async () => {
-		const alreadyDraft = await runConversion({ pull: { ...agentPull, draft: true } });
-		const humanAuthored = await runConversion({
-			pull: { ...agentPull, labels: [{ name: 'feat' }] },
-		});
-
-		assert.deepEqual(alreadyDraft.converted, []);
-		assert.deepEqual(humanAuthored.converted, []);
-	});
-
-	test('runs with a writable token without checking out pull request code', () => {
-		assert.match(draftWorkflow, /on:\n {2}pull_request_target:\n {4}types: \[opened, labeled\]/);
-		assert.match(draftWorkflow, /^ {6}pull-requests: write$/m);
-		assert.match(draftWorkflow, /^ {6}issues: read$/m);
-		assert.match(draftWorkflow, /contains\(github\.event\.pull_request\.labels\.\*\.name/);
-		assert.doesNotMatch(draftWorkflow, /actions\/checkout/);
-		// GitHub's GraphQL permission mapping requires both grants even though
-		// converting a pull request to draft does not change repository content.
-		assert.match(draftWorkflow, /^ {6}contents: write$/m);
-		assert.match(
-			draftWorkflow,
-			/github-token: \$\{\{ secrets\.DRAFT_PR_TOKEN \|\| secrets\.GITHUB_TOKEN \}\}/,
-		);
-	});
-});
-
 describe('Agent pull request body policy', () => {
 	test('preserves bot-managed summaries when updating an existing pull request', () => {
 		assert.match(createPrSkill, /fetch its current body with `gh pr view`/);
@@ -1242,18 +1174,13 @@ describe('Pull request labels', () => {
 		body = `## Provenance\n\n${EMPTY}\n`,
 		labels = [],
 		state = 'open',
-		runDraftPolicy = false,
-		timeline = [],
 	}) {
 		const added = [];
 		const removed = [];
-		const converted = [];
 		const notices = [];
 		const failures = [];
 		const pull = {
 			number: 500,
-			node_id: 'PR_node',
-			draft: false,
 			state,
 			title,
 			body,
@@ -1274,13 +1201,7 @@ describe('Pull request labels', () => {
 						removed.push(name);
 						pull.labels = pull.labels.filter((label) => label.name !== name);
 					},
-					listEventsForTimeline: async () => undefined,
 				},
-			},
-			paginate: async () => timeline,
-			graphql: async (_query, variables) => {
-				converted.push(variables.id);
-				return {};
 			},
 		};
 		const executeLabeller = new AsyncFunction(
@@ -1298,18 +1219,12 @@ describe('Pull request labels', () => {
 			setFailed: (message) => failures.push(message),
 		};
 
-		return executeLabeller(github, context, core)
-			.then(() => {
-				if (!runDraftPolicy) return;
-				const executeDraftPolicy = new AsyncFunction(
-					'github',
-					'context',
-					'core',
-					stepScript(labelWorkflow, 'Convert an agent-authored pull request back to draft'),
-				);
-				return executeDraftPolicy(github, context, core);
-			})
-			.then(() => ({ added, removed, converted, notices, failures }));
+		return executeLabeller(github, context, core).then(() => ({
+			added,
+			removed,
+			notices,
+			failures,
+		}));
 	}
 
 	test('reads the type off a conventional-commit title', async () => {
@@ -1386,29 +1301,6 @@ describe('Pull request labels', () => {
 
 		assert.deepEqual(added, ['feat', 'agent-authored']);
 		assert.deepEqual(failures, []);
-	});
-
-	test('labels and drafts a ready agent pull request in one workflow run', async () => {
-		const { added, converted, failures } = await runLabeller({
-			title: 'feat(zag): add bindings',
-			body: `## Provenance\n\n${TICKED}\n`,
-			runDraftPolicy: true,
-		});
-
-		assert.deepEqual(added, ['feat', 'agent-authored']);
-		assert.deepEqual(converted, ['PR_node']);
-		assert.deepEqual(failures, []);
-	});
-
-	test('does not redraft an agent pull request after a deliberate ready transition', async () => {
-		const { converted, notices } = await runLabeller({
-			body: `## Provenance\n\n${TICKED}\n`,
-			runDraftPolicy: true,
-			timeline: [{ event: 'ready_for_review' }],
-		});
-
-		assert.deepEqual(converted, []);
-		assert.match(notices.join('\n'), /already marked ready for review/);
 	});
 
 	test('tolerates the checkbox spellings a real body contains', async () => {
@@ -1515,16 +1407,14 @@ describe('Pull request labels', () => {
 	});
 
 	test('removes a stale agent label when provenance is missing', async () => {
-		const { added, removed, converted, failures } = await runLabeller({
+		const { added, removed, failures } = await runLabeller({
 			title: 'docs: a thing',
 			body: 'No template here.',
 			labels: ['docs', 'agent-authored'],
-			runDraftPolicy: true,
 		});
 
 		assert.deepEqual(added, []);
 		assert.deepEqual(removed, ['agent-authored']);
-		assert.deepEqual(converted, []);
 		assert.deepEqual(failures, []);
 	});
 
@@ -1559,21 +1449,16 @@ describe('Pull request labels', () => {
 		);
 		assert.match(labelWorkflow, /^ {6}issues: read$/m);
 		assert.match(labelWorkflow, /^ {6}pull-requests: write$/m);
-		assert.match(labelWorkflow, /^ {6}contents: write$/m);
-		assert.match(
-			labelWorkflow,
-			/- name: Convert an agent-authored pull request back to draft[\s\S]*?if: always\(\)/,
-		);
-		assert.match(
-			labelWorkflow,
-			/github-token: \$\{\{ secrets\.DRAFT_PR_TOKEN \|\| secrets\.GITHUB_TOKEN \}\}/,
-		);
+		assert.doesNotMatch(labelWorkflow, /contents: write/);
 		assert.doesNotMatch(labelWorkflow, /actions\/checkout/);
-		assert.equal(
-			(labelWorkflow.match(/^ {10}retries: 3$/gm) ?? []).length,
-			2,
-			'both GitHub API steps retry transient failures',
-		);
+		assert.match(labelWorkflow, /^ {10}retries: 3$/m);
+	});
+
+	test('leaves an agent pull request in the draft state its author chose', () => {
+		for (const name of readdirSync(path.join(REPO, '.github/workflows'))) {
+			const source = readFileSync(path.join(REPO, '.github/workflows', name), 'utf8');
+			assert.doesNotMatch(source, /convertPullRequestToDraft/, name);
+		}
 	});
 });
 
@@ -1853,6 +1738,14 @@ describe('Pull request benchmark report', () => {
 		assert.ok(prBenchCommentWorkflow.includes('candidate.head.sha === sha'));
 		assert.ok(prBenchCommentWorkflow.includes('read("head-sha").trim() !== sha'));
 		assert.ok(prBenchCommentWorkflow.includes('comment.body?.startsWith(COMMENT_MARKER)'));
+	});
+
+	// A GitHub 503 on the comment listing used to fail the job and leave no report.
+	test('retries GitHub API errors, except when creating the comment', () => {
+		assert.equal(prBenchCommentWorkflow.match(/^ {10}retries: 3$/gm)?.length, 2);
+		const post = stepScript(prBenchCommentWorkflow, 'Post or update sticky comment');
+		assert.match(post, /createComment\(\{[^}]*request: \{ retries: 0 \},\n\s*\}\);/);
+		assert.doesNotMatch(post, /updateComment\([^)]*retries/);
 	});
 
 	// A newer cancelled rerun, or a run that produced no report, used to hide real data.

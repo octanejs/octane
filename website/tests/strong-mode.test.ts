@@ -6,7 +6,7 @@ import { createOctaneCompiler } from 'octane/compiler/bundler';
 // @ts-expect-error The CLI's internal project detector has no declarations.
 import { detectProject } from '../../packages/cli/src/kernel/project.js';
 // @ts-expect-error The CLI's internal Strong policy loader has no declarations.
-import { loadStrongPolicy } from '../../packages/cli/src/commands/analyze/strong-coverage.js';
+import { loadStrongPolicy } from '../../packages/cli/src/analysis/strong-coverage.js';
 
 it('enforces shared Strong config for website source without changing dependency policy', async () => {
 	const root = fileURLToPath(new URL('../', import.meta.url));

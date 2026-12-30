@@ -16,9 +16,11 @@ import {
 	blockSubtreeDisposed,
 	discardSubtreeRefAttachesFrom,
 	attachRef,
+	commitRef,
 	type FragmentInstance,
 } from './refs.js';
 import { DISCRETE_EVENTS } from '../event-names.js';
+import { CHILDREN_BLOCK_TAG } from '../runtime-tags.js';
 import { hydrationStarted, hydrating } from '../hydration-flag.js';
 import { renderSlice } from '../render-slice.js';
 import { type BindingHandoff, releaseBindingHandoff } from '../dom-binding-handoff.js';
@@ -62,7 +64,12 @@ import {
 import { formatClientError } from '../error-codes.client.generated.js';
 import { rebaseNativeRead } from '../signals/native-read-client.js';
 import type { NativeReadWitness } from '../signals/native-read-collector.js';
-import { type PendingSlotLike, pendingSignals } from '../signals/transition-state.js';
+import {
+	heldSlot,
+	type PendingHold,
+	type PendingSlotLike,
+	pendingSignals,
+} from '../signals/transition-state.js';
 import {
 	nativeProducerPublication,
 	nativeSignalHydration as NATIVE_SIGNAL_HYDRATION,
@@ -72,6 +79,12 @@ import {
 	nativeBatchHooks,
 	runNativeBatch,
 } from '../signals/read-protocol.js';
+import {
+	NATIVE_PRODUCER_PUBLICATION_USED,
+	SIGNAL_SCOPE_DERIVED_USED,
+	STORE_HYDRATION_USED as STORE_USED,
+	signalPendingEntry,
+} from '../signals/signal-flags.js';
 import type { NativeSignalManifest } from '../signals/native-read-seeds.js';
 import {
 	type NativeAdoptionState,
@@ -115,7 +128,10 @@ import {
 	installCapture,
 	drainRefAttaches,
 	TRANSITION_TASK_DRIVER,
+	TRANSITION_TASK_FACTORY,
+	setTransitionTaskDriver,
 	TRANSITION_ROOT_DRIVER,
+	TRANSITION_SUSPENSE_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	HOSTED_REF_DRIVER,
 	RENDERER_REGION_OWNER_COUNT,
@@ -153,6 +169,7 @@ import {
 	ROOT_RENDER_ROLLBACK,
 	markRootRenderRollback,
 	BAGS_STAGED,
+	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
@@ -171,6 +188,7 @@ import {
 	COMMIT_ERROR_REPORTED,
 	STORE_SYNC_ENABLED,
 	markStoreSyncEnabled,
+	CONTEXT_USED,
 } from '../capability-flags.js';
 import {
 	clearSignalRetryOwners,
@@ -305,12 +323,16 @@ import {
 	blockRare,
 	createBlock,
 	invalidateRender,
+	RENDER_CHECK_READS,
+	RENDER_INVALID,
+	RENDER_VALID,
 	type LiteBlockImpl,
 	unmountBlock,
 	resetScopeChildren,
 } from './block.js';
 import {
 	type findScheduledVisibilityOwner,
+	handleStepError,
 	findHiddenActivity,
 	findTryHandler,
 	handleRenderError,
@@ -350,6 +372,10 @@ import {
 	warnRootUnmountArgument,
 	warnRootLifecycleUnmount,
 	validateRootHtmlNesting,
+	beginTiming,
+	endEffectTiming,
+	TIMED_EFFECT,
+	TIMED_CLEANUP,
 } from './diagnostics.js';
 import { discardOffscreenCapture, HMR, type HmrMeta } from './component-slots.js';
 import {
@@ -385,6 +411,7 @@ import {
 	retireHostRange,
 	_portalEventRanges,
 	_eventRoots,
+	reportListenerError,
 	unregisterDelegationTarget,
 	_dispatchDepth,
 	DISCRETE_DISPATCH_COUNT,
@@ -414,7 +441,7 @@ type LayoutSnapshotUpdate = { effect: PendingEffect; publish: Cleanup };
 
 // The hook registers the driver so clients without snapshots can omit the read path.
 export let LAYOUT_SNAPSHOT_DRIVER: {
-	effects: WeakSet<EffectFn>;
+	effects: WeakMap<EffectFn, Block>;
 	pending: LayoutSnapshots | null;
 	stage: typeof enqueueLayoutSnapshot;
 	measure: typeof drainLayoutSnapshots;
@@ -488,9 +515,16 @@ export function retireRendererSignalOwner(owner: SignalOwner): void {
 	}
 }
 
-export function scheduleNativeRead(target: Block): void {
+export function scheduleNativeRead(target: Block, checkReads?: boolean): void {
 	// The adapter records the real owning Block separately from lightweight
 	// Scope proxies. Native reads and suspended retry leases share this path.
+	const check =
+		SIGNAL_SCOPE_DERIVED_USED &&
+		checkReads &&
+		!inFlush &&
+		// Only another derived check can share the bailout. A pending valid
+		// block may already have a state update that needs the body.
+		target.renderStatus === (target.pending ? RENDER_CHECK_READS : RENDER_VALID);
 	invalidateRender(target, target);
 	// Native reads belong to a versioned publication frame. Invalidating an
 	// already-held primary retries that frame coherently; it does not supersede
@@ -511,16 +545,20 @@ export function scheduleNativeRead(target: Block): void {
 		// flush. Like an update from a layout effect, it spends the flush's
 		// nested-update budget, so a render whose acceptance changes what it reads
 		// fails with the depth error instead of rendering again without end.
-		scheduleRender(
-			target,
-			inFlush,
-			false,
-			nativeProducerPublication &&
+		const producer = NATIVE_PRODUCER_PUBLICATION_USED
+			? nativeProducerPublication &&
 				!inFlush &&
 				!inCommitCallback() &&
 				_dispatchDepth === 0 &&
-				RENDERER_DISCRETE_EVENT_DEPTH === 0,
-		);
+				RENDERER_DISCRETE_EVENT_DEPTH === 0
+			: false;
+		// Native producers share the landed host-task queue without installing
+		// the transition root or offscreen-rendering capabilities.
+		if (producer && !TRANSITION_TASK_DRIVER && TRANSITION_TASK_FACTORY)
+			setTransitionTaskDriver(TRANSITION_TASK_FACTORY());
+		scheduleRender(target, inFlush, false, producer);
+		if (check && !producer && target.pendingMode === 'urgent' && !target.pendingDeferred)
+			target.renderStatus = RENDER_CHECK_READS;
 	} finally {
 		if (retainPriority) TRANSITION_DEPTH--;
 	}
@@ -670,9 +708,19 @@ export function runEffectCleanupCallback(
 	const previousPhase = CURRENT_EFFECT_PHASE;
 	CURRENT_EFFECT_PHASE = phase;
 	EFFECT_BODY_DEPTH++;
+	if (
+		process.env.NODE_ENV !== 'production' ||
+		(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+	)
+		beginTiming();
 	try {
 		runEffectLifecycleCallback(callback, scope);
 	} finally {
+		if (
+			process.env.NODE_ENV !== 'production' ||
+			(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		)
+			endEffectTiming(TIMED_CLEANUP, phase, scope);
 		EFFECT_BODY_DEPTH--;
 		CURRENT_EFFECT_PHASE = previousPhase;
 	}
@@ -815,9 +863,9 @@ export function __createDiscreteEventListener(listener: EventListener): EventLis
 }
 
 /** Slots whose batches finished, promoted by the next commit (promotePendingSignals). */
-export let PENDING_SIGNAL_PROMOTIONS: PendingSlotLike[] | null = null;
+export let PENDING_SIGNAL_PROMOTIONS: PendingHold[] | null = null;
 
-export function queuePendingSignalPromotion(slots: PendingSlotLike[]): void {
+export function queuePendingSignalPromotion(slots: PendingHold[]): void {
 	if (PENDING_SIGNAL_PROMOTIONS === null) PENDING_SIGNAL_PROMOTIONS = slots;
 	else PENDING_SIGNAL_PROMOTIONS.push(...slots);
 	// A flush promotes them with the commit it drains.
@@ -832,7 +880,18 @@ export function promotePendingSignals(): void {
 	const slots = PENDING_SIGNAL_PROMOTIONS;
 	if (slots === null) return;
 	PENDING_SIGNAL_PROMOTIONS = null;
-	pendingSignals!.promote(slots);
+	if (STORE_USED) {
+		// The commit owns the queue now. Compact it in order, balancing
+		// createSlot once for each private store collected before promotion.
+		let next = 0;
+		for (const hold of slots) {
+			const slot = heldSlot(hold);
+			if (slot) slots[next++] = slot;
+			else pendingSignals!.drop(undefined);
+		}
+		slots.length = next;
+	}
+	pendingSignals!.promote(slots as PendingSlotLike[]);
 }
 
 /**
@@ -861,12 +920,17 @@ export function flushTransitionActionBatch(batch: TransitionActionBatch): void {
 	// An entangled batch renders once the batch it joined has every member.
 	const root = rootTransitionBatch(batch);
 	if (root !== batch) root.waiting--;
-	if (transitionBatchReady(root)) scheduleTransitionBatch(root);
+	// Either a member or the root's own Action can be the last to flush.
+	// A linked store can still have a holder on a member, not the root.
+	if (ROOT_SUSPENSE && root.members !== null && root.flushed && root.waiting === 0) {
+		const store = STORE_USED && root.storeWrite !== undefined;
+		if (root.suspended || store) wakeBatchHolders(root, store && syncFlush);
+	}
+	if (transitionBatchReady(root)) scheduleTransitionBatch(root, true);
 }
 /**
- * True only while useDeferredValue's spawned swap dispatches its re-render
- * (the posted task's startTransition(scheduleRender) call — see
- * spawnDeferredSwap). scheduleRender copies it onto the scheduled block as
+ * True while a deferred swap schedules its block or retries the update
+ * that mounted it. scheduleRender copies it onto the scheduled block as
  * `pendingDeferred`: the "deferred lane" bit that lets a useDeferredValue
  * mounting inside that pass skip its own preview state (React's
  * anti-waterfall — only the first level defers).
@@ -898,19 +962,30 @@ export function suspendingTransitionHold(holder: object): TransitionHold {
 	const holders = (TRANSITION_HOLDERS ??= new Map());
 	let hold = holders.get(holder);
 	if (hold === undefined)
-		holders.set(holder, (hold = { batches: new Set(), suspends: true, request: -1 }));
+		holders.set(
+			holder,
+			(hold = {
+				batches: new Map(),
+				suspends: true,
+				request: -1,
+				requestBatch: null,
+				rootStamp: -1,
+			}),
+		);
 	else if (!hold.suspends) {
 		// The holder suspended its retried work again.
 		hold.suspends = true;
-		for (const held of hold.batches) held.suspended++;
+		for (const held of hold.batches.keys()) held.suspended++;
 	}
 	return hold;
 }
 
 export function holdTransitionBatch(holder: object, batch: TransitionActionBatch): void {
 	const hold = suspendingTransitionHold(holder);
-	if (hold.batches.has(batch)) return;
-	hold.batches.add(batch);
+	// A retry can suspend on a new promise without adding another hold.
+	const previous = hold.batches.size;
+	hold.batches.set(batch, (holder as TrySlot).pendingThenable ?? null);
+	if (hold.batches.size === previous) return;
 	batch.pendingHolds = (batch.pendingHolds ?? 0) + 1;
 	if (hold.suspends) batch.suspended++;
 	raiseHeldTransitionBatch(batch);
@@ -957,7 +1032,7 @@ export function retryTransitionBatch(
 	try {
 		if (render && transitionBatchReady(batch)) {
 			if (TRANSITION_CELL_HARVEST !== null) reapplyTransitionMemoCells();
-			scheduleTransitionBatch(batch);
+			scheduleTransitionBatch(batch, false);
 		}
 		if (fall) queueTransitionFall(batch, undefined);
 	} finally {
@@ -974,7 +1049,7 @@ export function unsuspendTransitionHolder(holder: object): void {
 	const hold = TRANSITION_HOLDERS?.get(holder);
 	if (hold === undefined || !hold.suspends) return;
 	hold.suspends = false;
-	for (const batch of hold.batches)
+	for (const batch of hold.batches.keys())
 		if (--batch.suspended === 0) {
 			(RETRIED_TRANSITION_BATCHES ??= []).push(batch, true, false);
 			scheduleTransitionTask();
@@ -1028,6 +1103,7 @@ export function harvestTransitionWarmValues(origin: Block): void {
 							value: entry.value,
 							taken: false,
 							owner,
+							hooks: undefined,
 						};
 						if (entry.nativeWitness !== undefined) harvested.nativeWitness = entry.nativeWitness;
 						(TRANSITION_HARVEST ??= []).push(harvested);
@@ -1089,6 +1165,7 @@ export function restoreTransitionMemos(transaction: RootRenderTransaction, harve
 				value: published.value,
 				taken: false,
 				owner: transaction.owner,
+				hooks: target,
 			};
 			if (published.nativeWitness !== undefined) harvested.nativeWitness = published.nativeWitness;
 			(TRANSITION_HARVEST ??= []).push(harvested);
@@ -1105,9 +1182,13 @@ export function restoreTransitionMemos(transaction: RootRenderTransaction, harve
  * retries its latest request, which the held state may sit below. Returns
  * whether `holder` held anything.
  */
-export function retryTransitionHolder(holder: TrySlot | RootRenderOwner): boolean {
+export function retryTransitionHolder(
+	holder: TrySlot | RootRenderOwner,
+	ping?: TrySlot['pendingThenable'],
+): boolean {
 	if (TRANSITION_HOLDERS?.has(holder) !== true) return false;
-	if ((holder as TrySlot).__kind === 'trySlotSlot') return releaseTransitionHookHolder(holder);
+	if ((holder as TrySlot).__kind === 'trySlotSlot')
+		return releaseTransitionHookHolder(holder, true, ping);
 	tickTransitionCount(-1);
 	releaseTransitionHookHolder(holder);
 	TRANSITION_DEPTH++;
@@ -1134,6 +1215,28 @@ export function wakeHeldTransitions(block: Block): void {
 		)
 			(WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
 	}
+	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
+}
+
+/**
+ * A batch that joined a held one is a new update to the held work (React's
+ * markRootUpdated). Its holders render it again in the transition task, so the
+ * newest value can reveal without waiting for the data the held render
+ * suspended on.
+ */
+function wakeBatchHolders(root: TransitionActionBatch, sync: boolean): void {
+	if (!TRANSITION_HOLDERS) return;
+	let retries: (TrySlot | RootRenderOwner)[] | undefined;
+	for (const [holder, hold] of TRANSITION_HOLDERS) {
+		for (const held of hold.batches.keys())
+			if (rootTransitionBatch(held) === root) {
+				if (sync && hold.suspends) (retries ??= []).push(holder as TrySlot | RootRenderOwner);
+				else (WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
+				break;
+			}
+	}
+	// A retry can suspend again and reinsert its holder into the live map.
+	if (retries) for (const holder of retries) retryTransitionHolder(holder);
 	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
 }
 
@@ -1363,6 +1466,7 @@ export function rollbackRootRender(
 	transaction.aborted = true;
 	// Its hook-cell folds never publish: their updates stay queued.
 	transaction.cells = null;
+	transaction.rehides = null;
 	if (
 		(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
 		ROOT_SUSPENSE &&
@@ -1534,6 +1638,21 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 							SCHEDULED_VISIBILITY_DRIVER!.reveal!(state, 'urgent');
 					}
 				}
+				// The rollback kept the transitions' hook updates queued but discarded
+				// the render that applied them. A root request renders them again with
+				// it; otherwise queue this root's blocks of each folded batch now: a
+				// later render that consumes an update leaves its block nothing to do.
+				if (transaction.batches !== null && !transaction.rootRequest) {
+					TRANSITION_DEPTH++;
+					try {
+						for (const batch of transaction.batches) {
+							const root = rootTransitionBatch(batch);
+							if (transitionBatchReady(root)) scheduleTransitionBatch(root, false, owner);
+						}
+					} finally {
+						TRANSITION_DEPTH--;
+					}
+				}
 			}
 		}
 	}
@@ -1619,6 +1738,8 @@ export function commitRootRenders(): void {
 				) {
 					owner.wakeable = null;
 					owner.generation++;
+					// A later request no longer supersedes this one's transition.
+					owner.requestBatch = null;
 				}
 				if (
 					owner.wakeable === null &&
@@ -1626,8 +1747,9 @@ export function commitRootRenders(): void {
 						!TRANSITION_ROOT_DRIVER.paused ||
 						!TRANSITION_ROOT_DRIVER.isPaused(owner))
 				) {
+					if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(owner, transaction);
 					owner.retryKey = null;
-					owner.nativeRetry?.clear();
+					if (ROOT_SUSPENSE) owner.nativeRetry?.clear();
 					// Claimed owners belong to accepted scopes. Unvisited branches from
 					// an earlier pending attempt have no continuing consumer.
 					if (
@@ -1701,6 +1823,10 @@ export function commitRootRenders(): void {
 						COMMIT_OP = 0;
 						// Everything this commit retired has left the document (retireEventHostTree).
 						if (previousOwner === null) retiringHostsSince = 0;
+						if (ACTIVITY_SLOTS_USED && transaction.rehides !== null && !owner.disposed) {
+							for (const activity of transaction.rehides)
+								SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity, true);
+						}
 					}
 				}
 				if (REF_ATTACH_DRIVER && NATIVE_READ_PUBLICATIONS)
@@ -2045,24 +2171,26 @@ function settleNestedUpdateChain(): void {
 	NESTED_UPDATE_CHAIN_ID++;
 }
 
-export class MaximumUpdateDepthError extends Error {}
+export class MaximumUpdateDepthError extends Error {
+	declare report?: typeof reportListenerError;
+}
 
-// Development attribution for a block whose nested-update budget was spent by a
-// layout snapshot that changed on every pass, or by signals its accepted renders
-// changed (cell null). Tagged with its update chain so a later, unrelated loop
-// on the same block keeps the generic message.
-export let UPDATE_DEPTH_CAUSES: WeakMap<
+// Keep attribution and default reporting specific to the failing update chain.
+let UPDATE_DEPTH_CAUSES: WeakMap<
 	Block,
-	{ cell: object | null; chain: number; message: string }
+	{ chain: number; message: string; report?: typeof reportListenerError }
 > | null = null;
 
 export function maximumUpdateDepthError(block?: Block): Error {
 	const error = new MaximumUpdateDepthError(formatClientError(1));
-	if (process.env.NODE_ENV !== 'production' && block !== undefined) {
+	if ((process.env.NODE_ENV !== 'production' || LAYOUT_SNAPSHOT_DRIVER) && block !== undefined) {
 		const cause = UPDATE_DEPTH_CAUSES?.get(block);
 		if (cause !== undefined) {
 			UPDATE_DEPTH_CAUSES!.delete(block);
-			if (cause.chain === block.rare?.updateChain) error.message += ` ${cause.message}`;
+			if (cause.chain === block.rare?.updateChain) {
+				if (process.env.NODE_ENV !== 'production') error.message += ` ${cause.message}`;
+				if (cause.report) error.report = cause.report;
+			}
 		}
 	}
 	return error;
@@ -2076,32 +2204,36 @@ function countNestedUpdate(block: Block, flushed: boolean | undefined): void {
 		rare.updateCount = 0;
 	}
 	if (++rare.updateCount > NESTED_UPDATE_LIMIT) {
-		// Exhausted while passive effects wait to join the next render: hold
-		// them so that render carries only this budget's updates. A passive
-		// cascade re-measuring once per step settles, and its commit starts a
-		// fresh chain. A real loop schedules again and throws below. Only an
-		// outermost commit can settle the chain and release the hold, so work
-		// driven from a passive effect (flushSync there) keeps the plain error.
-		if (
-			rare.updateCount === NESTED_UPDATE_LIMIT + 1 &&
-			EFFECT_COMMIT_DEPTH <= 1 &&
-			CURRENT_EFFECT_PHASE !== PASSIVE &&
-			PASSIVE_EFFECTS &&
-			(effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)
-		) {
-			HELD_PASSIVE_CHAIN = NESTED_UPDATE_CHAIN_ID;
-		} else {
-			HELD_PASSIVE_CHAIN = -1;
-			rare.updateError = true;
-			if (process.env.NODE_ENV !== 'production' && flushed) attributeSignalUpdateDepth(block);
-		}
+		exhaustNestedUpdates(block, rare.updateCount);
+		if (process.env.NODE_ENV !== 'production' && flushed && rare.updateError)
+			attributeSignalUpdateDepth(block);
+	}
+}
+
+function exhaustNestedUpdates(block: Block, count: number): void {
+	// Exhausted while passive effects wait to join the next render: hold
+	// them so that render carries only this budget's updates. A passive
+	// cascade re-measuring once per step settles, and its commit starts a
+	// fresh chain. A real loop schedules again and throws below. Only an
+	// outermost commit can settle the chain and release the hold, so work
+	// driven from a passive effect (flushSync there) keeps the plain error.
+	if (
+		count === NESTED_UPDATE_LIMIT + 1 &&
+		EFFECT_COMMIT_DEPTH <= 1 &&
+		CURRENT_EFFECT_PHASE !== PASSIVE &&
+		PASSIVE_EFFECTS &&
+		(effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)
+	) {
+		HELD_PASSIVE_CHAIN = NESTED_UPDATE_CHAIN_ID;
+	} else {
+		HELD_PASSIVE_CHAIN = -1;
+		blockRare(block).updateError = true;
 	}
 }
 
 function attributeSignalUpdateDepth(block: Block): void {
 	const source = componentSourceLoc(block.body);
 	(UPDATE_DEPTH_CAUSES ??= new WeakMap()).set(block, {
-		cell: null,
 		chain: block.rare?.updateChain ?? -1,
 		message:
 			`Signals read by ${componentName(block)}${source ? ` (${source})` : ''} changed every time ` +
@@ -2128,33 +2260,55 @@ export function componentName(block: Block): string {
 }
 
 /**
- * DEV-only: the body that each hookless child's scope, and its LiteBlockImpl
- * stand-in, renders (componentSlotLite).
+ * DEV and profile builds: the body that each hookless child's scope, and its
+ * LiteBlockImpl stand-in, renders (componentSlotLite).
  */
 export const LITE_BODIES: WeakMap<Scope, ComponentBody> | null =
-	process.env.NODE_ENV === 'production' ? null : /* @__PURE__ */ new WeakMap();
+	process.env.NODE_ENV === 'production' &&
+	!(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		? null
+		: /* @__PURE__ */ new WeakMap();
 
 /**
- * DEV-only, for devtools sourceFor(): the components enclosing `scope`, innermost
- * first, each with its dev-compiled `__oct_src` declaration site. Control-flow
- * arms and portals are skipped: only root and component blocks and hookless
- * child scopes render a component body.
+ * DEV and profile builds, for devtools sourceFor(), long-task warnings and
+ * profiler timings: the components enclosing `scope`, innermost first, at most
+ * `max` of them, each with its dev-compiled `__oct_src` declaration site.
+ * Control-flow arms and portals are skipped: only root and component blocks
+ * and hookless child scopes render a component body. A component's element
+ * children compile to a body that renders inside the component receiving
+ * them; the chain marks it `children`, located at the element that passes
+ * them, and does not count it toward `max`.
  */
-export function sourceComponents(scope: unknown): Array<{ name: string; loc: unknown }> {
-	const chain: Array<{ name: string; loc: unknown }> = [];
-	for (let s = scope as Scope | null; s != null;) {
+export function sourceComponents(
+	scope: unknown,
+	max = Infinity,
+): Array<{ name: string; loc: unknown; children?: true }> {
+	const chain: Array<{ name: string; loc: unknown; children?: true }> = [];
+	for (let s = scope as Scope | null, found = 0; s != null && found < max;) {
 		const block = s as Partial<Block>;
 		const body =
 			LITE_BODIES?.get(s) ??
 			(block.kind === 'root' || block.kind === 'dynamic' ? block.body : undefined);
 		if (body !== undefined) {
 			let loc: unknown;
+			let name = 'Unknown';
+			let children = false;
 			try {
 				loc = (body as any).__oct_src ?? (body as any)[HMR]?.fn.__oct_src;
+				children = (body as any)[CHILDREN_BLOCK_TAG] === true;
 			} catch {
 				// A user proxy/getter must not break a devtools lookup.
 			}
-			chain.push({ name: componentName({ body } as Block), loc });
+			try {
+				name = componentName({ body } as Block);
+			} catch {
+				// Nor a throwing displayName getter, which a hydration report reads too.
+			}
+			if (children) chain.push({ name, loc, children });
+			else {
+				chain.push({ name, loc });
+				found++;
+			}
 		}
 		s = s.parent ?? block.parentBlock ?? null;
 	}
@@ -2260,9 +2414,14 @@ export function scheduleRender(
 		(renderPhaseSelf && block.currentRenderMode === 'transition')
 			? 'transition'
 			: 'urgent';
+	if (CLIENT_CACHE_DRIVER && CURRENT_BLOCK === null && block.idState.renderOwner)
+		CLIENT_CACHE_DRIVER.schedule(block.idState.renderOwner);
 	const deferred = DEFERRED_SPAWN || (renderPhaseSelf && block.currentRenderDeferred);
 	if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.schedulePending(block);
 	if (block.pending) {
+		// A coalesced hook or store update still needs the body.
+		if (SIGNAL_SCOPE_DERIVED_USED && block.renderStatus === RENDER_CHECK_READS)
+			block.renderStatus = RENDER_INVALID;
 		if (TRANSITION_ROOT_DRIVER && !background && TRANSITION_QUEUE.length !== 0)
 			TRANSITION_TASK_DRIVER!.upgrade(block, mode, cue);
 		if (mode === 'urgent') {
@@ -2398,6 +2557,7 @@ export function scheduleTransitionTask(): void {
 		TRANSITION_TASK_ACTIVE = true;
 		try {
 			if (
+				ROOT_SUSPENSE &&
 				TRANSITION_ROOT_DRIVER &&
 				(WOKEN_TRANSITION_HOLDERS || RETRIED_TRANSITION_BATCHES || RETRIED_ROOT_REQUESTS)
 			)
@@ -2429,6 +2589,7 @@ export function adoptTransitionQueue(drain?: boolean): void {
 	}
 	// Woken holds retry in a task of their own, after this drain's commit.
 	if (
+		ROOT_SUSPENSE &&
 		TRANSITION_ROOT_DRIVER &&
 		(WOKEN_TRANSITION_HOLDERS || RETRIED_TRANSITION_BATCHES || RETRIED_ROOT_REQUESTS)
 	)
@@ -2673,11 +2834,12 @@ function captureDrainError(
 	uncaught: unknown;
 } {
 	try {
-		handleRenderError(block, err);
+		handleStepError(block, err);
 		return { pendingError, uncaughtRoot: null, uncaught: undefined };
 	} catch (unhandled) {
 		const transaction = block.idState.renderOwner?.transaction;
 		if (transaction != null) {
+			if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(transaction.owner);
 			rollbackRootRender(transaction);
 			transaction.holders = null;
 		}
@@ -2767,6 +2929,8 @@ function drainQueue(): { err: any } | null {
 			return pendingError;
 		}
 	}
+	if (TRANSITION_ROOT_DRIVER && STORE_USED && ARMED_TRANSITION_FALLS.length !== 0)
+		TRANSITION_ROOT_DRIVER.deferOverlappingStores();
 	if (QUEUE.length > 1) sortRenderWave(QUEUE, drainId);
 	// Iterate by index. A render may enqueue MORE work (e.g. a setState during
 	// render) — it appends to QUEUE, and `i < QUEUE.length` is re-evaluated every
@@ -2816,8 +2980,17 @@ function drainQueue(): { err: any } | null {
 		const render =
 			(TRANSITION_ROOT_DRIVER ? TRANSITION_ROOT_DRIVER.splitCue(block, i) : undefined) ??
 			renderBlock;
+		// A visible @try renders its whole body for a transition in it. For a universal
+		// root's own transition that would give the root, and other roots in the @try,
+		// new props: an urgent render, which starts their transitions over without end.
 		const visibilityOwner = SCHEDULED_VISIBILITY_DRIVER
-			? SCHEDULED_VISIBILITY_DRIVER.find(block, true, block.pendingMode ?? 'urgent')
+			? SCHEDULED_VISIBILITY_DRIVER.find(
+					block,
+					true,
+					wasTransition && block.rare?.keepsTransitions
+						? undefined
+						: (block.pendingMode ?? 'urgent'),
+				)
 			: null;
 		let hiddenActivity: ActivitySlot | null = null;
 		let hiddenTry: TrySlot | null = null;
@@ -2830,6 +3003,12 @@ function drainQueue(): { err: any } | null {
 				hiddenActivity = visibilityOwner;
 		}
 		const owner = block.idState.renderOwner;
+		if (
+			SIGNAL_SCOPE_DERIVED_USED &&
+			block.renderStatus === RENDER_CHECK_READS &&
+			(visibilityOwner !== null || owner?.request)
+		)
+			block.renderStatus = RENDER_INVALID;
 		const freshRootTx = owner !== undefined && owner.transaction === null;
 		const disjointBypass =
 			TRANSITION_ROOT_DRIVER &&
@@ -2848,14 +3027,19 @@ function drainQueue(): { err: any } | null {
 		// The root an error no boundary handled tears down, once its frame closes.
 		let uncaughtRoot: Block | null = null;
 		let uncaught: unknown;
+		let browserError: MaximumUpdateDepthError | undefined;
 		let sliceArmed = false;
 		let sliceStartedAt = 0;
 		let didSliceYield = false;
 		const originDeferred = TRANSITION_ROOT_DRIVER ? block.pendingDeferred : false;
+		// Whose boundaries get an error of this render. Rendering a whole @try or
+		// Activity can fail outside this block, where its own boundaries don't apply.
+		let failedFrom = block;
 		try {
 			// Entering the frame can land a held ViewTransition commit (beginRootRender),
 			// and that commit or its layout cascade can delete this block.
 			if (block.disposed) continue;
+			if (CLIENT_CACHE_DRIVER && rootFrame) CLIENT_CACHE_DRIVER.claim(rootFrame.transaction);
 			// A first render scheduled by startTransition, or a retry of a mount
 			// that suspended, runs after makeRoot's construction window. Its hooks
 			// and partial DOM still belong to this uncommitted attempt, and must
@@ -2889,6 +3073,7 @@ function drainQueue(): { err: any } | null {
 				hiddenActivity !== null &&
 				hiddenActivity.pendingThenable !== null
 			) {
+				failedFrom = hiddenActivity.block!;
 				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true);
 				continue;
 			}
@@ -2904,7 +3089,7 @@ function drainQueue(): { err: any } | null {
 				block.pendingMode === 'transition'
 			) {
 				sliceArmed = true;
-				sliceStartedAt = TRANSITION_ROOT_DRIVER.beginSlice(0);
+				sliceStartedAt = TRANSITION_ROOT_DRIVER.beginSlice(block);
 			}
 			// An update to a block inside a SUSPENSE-HIDDEN subtree (its boundary's
 			// committed host content is hidden while the fallback shows) must retry
@@ -2915,24 +3100,30 @@ function drainQueue(): { err: any } | null {
 			if (ROOT_SUSPENSE && hiddenTry !== null) {
 				let revealMode: 'urgent' | 'transition' | undefined = block.pendingMode ?? 'urgent';
 				let revealReason: 'update' | 'parent' | 'retry' = 'update';
-				if (TRANSITION_ROOT_DRIVER) {
+				if (TRANSITION_SUSPENSE_DRIVER) {
 					const deferred =
 						block.pendingMode === 'transition'
-							? TRANSITION_ROOT_DRIVER.takeDeferredReveal(hiddenTry)
-							: (TRANSITION_ROOT_DRIVER.clearDeferredReveal(hiddenTry), undefined);
+							? TRANSITION_SUSPENSE_DRIVER.takeDeferredReveal(hiddenTry)
+							: (TRANSITION_SUSPENSE_DRIVER.clearDeferredReveal(hiddenTry), undefined);
 					if (deferred !== undefined) {
 						revealMode = deferred.mode;
 						revealReason = deferred.reason;
 					}
 				}
-				SCHEDULED_VISIBILITY_DRIVER!.reveal!(hiddenTry, revealMode, revealReason);
+				// The retry renders from the outermost hidden @try.
+				for (let outer: TrySlot | null = hiddenTry; outer !== null;) {
+					failedFrom = outer.parentBlock;
+					outer = SCHEDULED_VISIBILITY_DRIVER!.find(failedFrom, false);
+				}
+				SCHEDULED_VISIBILITY_DRIVER!.reveal!(hiddenTry, revealMode, revealReason, false, block);
 				continue;
 			}
 			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
 				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, false, block, true);
-			else if (ROOT_SUSPENSE && visibleTry !== null)
+			else if (ROOT_SUSPENSE && visibleTry !== null) {
+				failedFrom = visibleTry.parentBlock;
 				SCHEDULED_VISIBILITY_DRIVER!.visible!(visibleTry, block);
-			else if (owner !== undefined && owner.current === block && owner.request !== null) {
+			} else if (owner !== undefined && owner.current === block && owner.request !== null) {
 				const request = owner.request;
 				owner.request = null;
 				const mode = block.pendingMode ?? 'urgent';
@@ -2950,10 +3141,14 @@ function drainQueue(): { err: any } | null {
 			// tear down the failed root (React unmounts the root tree on uncaught
 			// render errors).
 			try {
-				handleRenderError(block, err);
+				if (TRANSITION_ROOT_DRIVER && sliceArmed) handleStepError(failedFrom, err);
+				// The block around a whole @try didn't render now: its own mode is an old one.
+				else if (failedFrom === block) handleRenderError(block, err);
+				else handleRenderError(failedFrom, err, wasTransition ? 'transition' : 'urgent');
 			} catch (unhandled) {
 				const transaction = block.idState.renderOwner?.transaction;
 				if (transaction != null) {
+					if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(transaction.owner);
 					rollbackRootRender(transaction);
 					transaction.holders = null;
 				}
@@ -2964,7 +3159,15 @@ function drainQueue(): { err: any } | null {
 						? unhandled.failure
 						: unhandled;
 				if (!reportUncaughtError(block, reported)) {
-					if (pendingError === null) pendingError = { err: reported, all: [reported] };
+					if (
+						LAYOUT_SNAPSHOT_DRIVER &&
+						syncFlush &&
+						actScopeDepth === 0 &&
+						reported instanceof MaximumUpdateDepthError &&
+						reported.report
+					)
+						browserError = reported;
+					else if (pendingError === null) pendingError = { err: reported, all: [reported] };
 					else {
 						pendingError.all.push(reported);
 						pendingError.err =
@@ -3022,7 +3225,7 @@ function drainQueue(): { err: any } | null {
 				uncaughtRoot === null
 			) {
 				if (transaction !== null) {
-					if (!transaction.aborted) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
+					if (!transaction.aborted) (transaction.rehides ??= new Set()).add(hiddenActivity);
 				} else (activitiesToRehide ??= new Set()).add(hiddenActivity);
 			}
 			TRANSITION_ORIGIN = null;
@@ -3039,6 +3242,8 @@ function drainQueue(): { err: any } | null {
 					DOM_ROOT_DISPOSERS.get(uncaughtRoot)?.();
 				} else unmountBlock(uncaughtRoot);
 			}
+			// Browser error listeners must see the failed root already removed.
+			if (LAYOUT_SNAPSHOT_DRIVER && browserError) browserError.report!(browserError);
 		}
 		if (TRANSITION_ROOT_DRIVER && didSliceYield) {
 			const hadOtherCommits = ROOT_RENDER_TRANSACTIONS.length !== 0;
@@ -3158,7 +3363,7 @@ function drainQueueWithFocus(snapshots: FocusSelectionBatch): { err: any } | nul
 		return drainQueue();
 	} finally {
 		try {
-			restoreFocusedMovements();
+			if (renderingFocusMoves !== null) restoreFocusedMovements();
 		} finally {
 			renderingFocusMoves = previousMoves;
 			renderingFocus = previous;
@@ -3204,11 +3409,11 @@ export function captureFocusedMovement(
 
 export function markLayoutSnapshotEffect(fn: EffectFn): EffectFn {
 	(LAYOUT_SNAPSHOT_DRIVER ??= {
-		effects: new WeakSet(),
+		effects: new WeakMap(),
 		pending: null,
 		stage: enqueueLayoutSnapshot,
 		measure: drainLayoutSnapshots,
-	}).effects.add(fn);
+	}).effects.set(fn, CURRENT_BLOCK!);
 	return fn;
 }
 
@@ -3255,7 +3460,7 @@ function layoutSnapshotIsCurrent(
 function drainLayoutSnapshots(
 	snapshots: LayoutSnapshots,
 	frame: LayoutFrameQueue | null = null,
-): void {
+): boolean {
 	const nativeFrame = NATIVE_READ_DRIVER ? NATIVE_READ_DRIVER.pauseLifecycle() : -1;
 	const transitionDepth = TRANSITION_DEPTH;
 	const actionBatch = ACTIVE_TRANSITION_ACTION_BATCH;
@@ -3283,8 +3488,9 @@ function drainLayoutSnapshots(
 		// Publish only after the whole read batch.
 		if (updates.length > 0) {
 			if (frame) frame.write(() => flushSync(() => publishLayoutSnapshots(updates)));
-			else publishLayoutSnapshots(updates);
+			else return publishLayoutSnapshots(updates);
 		}
+		return false;
 	} catch (error) {
 		if (!frame) LAYOUT_SNAPSHOT_DRIVER!.pending = null;
 		throw error;
@@ -3299,9 +3505,52 @@ function drainLayoutSnapshots(
 	}
 }
 
+// A feedback loop can alternate between owners, with each snapshot comparing
+// equal on intervening passes. Charge each root once per corrective batch.
+let snapshotPass = 0;
+const snapshotDepth = /* @__PURE__ */ new WeakMap<
+	object,
+	{ chain: number; pass: number; count: number }
+>();
+
+function countSnapshotPass(block: Block, pass: number): boolean {
+	const root = block.idState.renderOwner ?? block.idState;
+	let depth = snapshotDepth.get(root);
+	if (!depth) {
+		depth = { chain: -1, pass: 0, count: 0 };
+		snapshotDepth.set(root, depth);
+	}
+	if (depth.chain !== NESTED_UPDATE_CHAIN_ID) {
+		depth.chain = NESTED_UPDATE_CHAIN_ID;
+		depth.count = 0;
+	}
+	if (depth.pass !== pass) {
+		depth.pass = pass;
+		depth.count++;
+	}
+	if (depth.count <= NESTED_UPDATE_LIMIT) return false;
+	exhaustNestedUpdates(block, depth.count);
+	if (!block.rare?.updateError) return false;
+	// A boundary's fallback can start its own measurements in this chain.
+	depth.count = 0;
+	let message = '';
+	if (process.env.NODE_ENV !== 'production') {
+		const source = componentSourceLoc(block.body);
+		message = `useLayoutSnapshot in ${componentName(block)}${source ? ` (${source})` : ''} did not converge. Check whether rendering one measurement changes another.`;
+	}
+	(UPDATE_DEPTH_CAUSES ??= new WeakMap()).set(block, {
+		chain: NESTED_UPDATE_CHAIN_ID,
+		message,
+		report: reportListenerError,
+	});
+	return true;
+}
+
 // These updates belong to the synchronous layout cascade even though the
 // measurements have returned.
-function publishLayoutSnapshots(updates: LayoutSnapshotUpdate[]): void {
+function publishLayoutSnapshots(updates: LayoutSnapshotUpdate[]): boolean {
+	const pass = ++snapshotPass;
+	let exceeded = false;
 	const previousPhase = CURRENT_EFFECT_PHASE;
 	CURRENT_EFFECT_PHASE = LAYOUT;
 	EFFECT_BODY_DEPTH++;
@@ -3310,6 +3559,9 @@ function publishLayoutSnapshots(updates: LayoutSnapshotUpdate[]): void {
 			if (!layoutSnapshotIsCurrent(effect)) continue;
 			try {
 				publish();
+				// A control-flow scope can have a different block from the state setter.
+				const owner = LAYOUT_SNAPSHOT_DRIVER!.effects.get(effect.fn!)!;
+				if (countSnapshotPass(owner, pass)) exceeded = true;
 			} catch (error) {
 				if (error instanceof MaximumUpdateDepthError) throw error;
 				reportEffectError(effect.scope.block, error);
@@ -3319,20 +3571,32 @@ function publishLayoutSnapshots(updates: LayoutSnapshotUpdate[]): void {
 		EFFECT_BODY_DEPTH--;
 		CURRENT_EFFECT_PHASE = previousPhase;
 	}
+	return exceeded;
 }
 
 function drainLayoutUpdates(pendingError: { err: any } | null): { err: any } | null {
 	for (let guard = 0; ; guard++) {
+		let exceeded = false;
 		if (QUEUE.length === 0 && ROOT_RENDER_TRANSACTIONS.length === 0) {
 			if (!LAYOUT_SNAPSHOT_DRIVER || LAYOUT_SNAPSHOT_DRIVER.pending === null) break;
-			LAYOUT_SNAPSHOT_DRIVER.measure(LAYOUT_SNAPSHOT_DRIVER.pending);
+			exceeded = LAYOUT_SNAPSHOT_DRIVER.measure(LAYOUT_SNAPSHOT_DRIVER.pending);
 			if (QUEUE.length === 0 && ROOT_RENDER_TRANSACTIONS.length === 0) {
 				LAYOUT_SNAPSHOT_DRIVER.pending = null;
-				if (EFFECT_COMMIT_DEPTH === 0) settleNestedUpdateChain();
-				break;
+				// A fallback for a failed measurement still has to commit.
+				if (syncFlush) commitEffects();
+				if (
+					QUEUE.length === 0 &&
+					ROOT_RENDER_TRANSACTIONS.length === 0 &&
+					LAYOUT_SNAPSHOT_DRIVER.pending === null
+				) {
+					if (EFFECT_COMMIT_DEPTH === 0) settleNestedUpdateChain();
+					break;
+				}
 			}
 		}
-		if (guard === LAYOUT_CASCADE_LIMIT) break;
+		// Deliver a queued snapshot depth error through the normal render boundary
+		// before flushSync returns. Allow only that one extra drain.
+		if (guard > LAYOUT_CASCADE_LIMIT || (guard === LAYOUT_CASCADE_LIMIT && !exceeded)) break;
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileCount(ProfileCounter.CASCADE_LAYOUT);
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
@@ -3500,7 +3764,7 @@ function commitHeldRootRenders(held: RootRenderTransaction[], layout: DeferredLa
 		commitRootRenders();
 	} finally {
 		try {
-			restoreFocusedMovements();
+			if (renderingFocusMoves !== null) restoreFocusedMovements();
 		} finally {
 			renderingFocusMoves = previousMoves;
 			renderingFocus = previous;
@@ -3817,10 +4081,12 @@ function vtFlush(
 		const observers = [...documents].map(([owner, recs]) => vtObserveChanges(owner, recs));
 		VT_DRAIN = true;
 		try {
+			if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.layout(held, true);
 			completeDeferredLayouts(layoutCapture, interrupted);
 		} catch (error) {
 			drainError ??= { error };
 		} finally {
+			if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.layout(held, false);
 			VT_DRAIN = false;
 			for (const observe of observers) observe();
 		}
@@ -4155,7 +4421,13 @@ export function flushSync<T>(fn?: (() => T) | null): T | void {
 	let result: T | void;
 	try {
 		try {
+			// Only writes inside the callback can take over a dehydrated arm.
+			const firstBatch = STORE_USED && hydrationStarted ? FLUSHED_TRANSITION_BATCHES.length : 0;
 			result = nativeBatchHooks ? runNativeBatch(callback) : callback();
+			if (STORE_USED && hydrationStarted && HYDRATION_SUSPENSE) {
+				for (let i = firstBatch; i < FLUSHED_TRANSITION_BATCHES.length; i++)
+					HYDRATION_SUSPENSE.flushStores(FLUSHED_TRANSITION_BATCHES[i]);
+			}
 			// Work the callback queued is sync, as in React; work already waiting is
 			// not, unless a discrete dispatch left it (maybeFlushDiscrete drains here).
 			if (
@@ -4309,7 +4581,7 @@ export function drainQueuedRefDetaches(): void {
 		try {
 			REF_CALLBACK_DEPTH++;
 			try {
-				attachRef(q[i], null, q[i + 1]);
+				commitRef(q[i], null, q[i + 1]);
 			} finally {
 				REF_CALLBACK_DEPTH--;
 			}
@@ -4374,7 +4646,7 @@ export function drainQueuedRefAttaches(): void {
 			if (NATIVE_READ_PUBLICATIONS) NATIVE_READ_PUBLICATIONS.forgetUnpublishedRef(r.el);
 			REF_CALLBACK_DEPTH++;
 			try {
-				attachRef(r.ref, r.el, undefined, r.block);
+				commitRef(r.ref, r.el, undefined, r.block);
 			} finally {
 				REF_CALLBACK_DEPTH--;
 			}
@@ -5064,6 +5336,15 @@ function finishEffectCommit(): void {
 	const errors = COMMIT_PHASE_ERRORS;
 	COMMIT_PHASE_ERRORS = null;
 	for (const { block, error, handler } of errors) reportEffectError(block, error, handler);
+	// flushSync arms no microtask to commit the fallbacks. Queued renders and pending
+	// snapshots already lead to a commit that covers them, so do not add one before it.
+	if (
+		syncFlush &&
+		QUEUE.length === 0 &&
+		ROOT_RENDER_TRANSACTIONS.length === 0 &&
+		(LAYOUT_SNAPSHOT_DRIVER ? LAYOUT_SNAPSHOT_DRIVER.pending === null : true)
+	)
+		commitEffects();
 }
 
 export function reportEffectError(
@@ -5112,6 +5393,11 @@ export function runEffectBody(e: PendingEffect, snapshotUpdates?: LayoutSnapshot
 		const previousPhase = CURRENT_EFFECT_PHASE;
 		CURRENT_EFFECT_PHASE = e.phase;
 		EFFECT_BODY_DEPTH++;
+		if (
+			process.env.NODE_ENV !== 'production' ||
+			(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		)
+			beginTiming();
 		try {
 			// Spread deps as positional args (see PendingEffect.args). A no-deps
 			// effect has args === undefined, which apply accepts as zero arguments.
@@ -5122,6 +5408,11 @@ export function runEffectBody(e: PendingEffect, snapshotUpdates?: LayoutSnapshot
 					? runWithBlockSignalOwner(e.scope, () => e.fn!.apply(null, e.args as []))
 					: e.fn.apply(null, e.args as []);
 		} finally {
+			if (
+				process.env.NODE_ENV !== 'production' ||
+				(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+			)
+				endEffectTiming(TIMED_EFFECT, e.phase, e.scope, e.slot);
 			EFFECT_BODY_DEPTH--;
 			CURRENT_EFFECT_PHASE = previousPhase;
 		}
@@ -5290,6 +5581,23 @@ export function __useCommittedState<T>(
 }
 
 /** Both tuple forms consume the same resolved cell without a second hook lookup. */
+function recordRefStateUpdate<T>(
+	cell: StateSlot<T>,
+	block: Block,
+	computed: T,
+	slot: HookSlot,
+): void {
+	const updates = (refStateUpdates ??= new Map());
+	const state = cell as StateSlot<unknown>;
+	if (!updates.has(state)) {
+		const update: RefStateUpdate = { block, previous: cell.value };
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+			update.profileSlot = slot;
+		updates.set(state, update);
+	}
+	cell.value = computed;
+}
+
 export function readStateHook<T>(
 	initial: T | (() => T) | undefined,
 	slot: HookSlot | undefined,
@@ -5339,7 +5647,7 @@ export function readStateHook<T>(
 						queueHookUpdate(
 							cell,
 							block,
-							transitionActionBatchForUpdate(block),
+							TRANSITION_ROOT_DRIVER ? transitionActionBatchForUpdate(block) : null,
 							next,
 							'state',
 							slot,
@@ -5348,22 +5656,15 @@ export function readStateHook<T>(
 					}
 					// Select after evaluating the updater: user code can open an Action.
 					// A handler or flushSync outside any Action selects none (inline).
-					const batch =
-						ACTIVE_TRANSITION_ACTION_BATCH === null && (_dispatchDepth > 0 || syncFlush)
+					const batch = TRANSITION_ROOT_DRIVER
+						? ACTIVE_TRANSITION_ACTION_BATCH === null && (_dispatchDepth > 0 || syncFlush)
 							? null
-							: transitionActionBatchForUpdate(block);
+							: transitionActionBatchForUpdate(block)
+						: null;
 					if (Object.is(computed, cell.value)) return;
 					if (batch === null) {
 						if (collectingRefStateUpdates && REF_CALLBACK_DEPTH > 0) {
-							const updates = (refStateUpdates ??= new Map());
-							const state = cell as StateSlot<unknown>;
-							if (!updates.has(state)) {
-								const update: RefStateUpdate = { block, previous: cell.value };
-								if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-									update.profileSlot = slot;
-								updates.set(state, update);
-							}
-							cell.value = computed;
+							recordRefStateUpdate(cell, block, computed, slot);
 							return;
 						}
 						if (CURRENT_BLOCK === block) captureRenderPhaseUpdate(cell);
@@ -5375,43 +5676,27 @@ export function readStateHook<T>(
 						)
 							__profileSchedule(block, 'state', slot);
 						scheduleRender(block);
-						if (TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0)
+						if (ROOT_SUSPENSE && TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0)
 							markRootUpdated(block);
 						return;
 					}
 					queueHookUpdate(cell, block, batch, next, 'state', slot);
 					return;
 				}
-				queueHookUpdate(cell, block, transitionActionBatchForUpdate(block), next, 'state', slot);
+				queueHookUpdate(
+					cell,
+					block,
+					TRANSITION_ROOT_DRIVER ? transitionActionBatchForUpdate(block) : null,
+					next,
+					'state',
+					slot,
+				);
 			},
 			getter: undefined,
 		};
 		ensureHooks(scope).set(slot, s);
 	}
 	return s;
-}
-
-// Development only: consecutive unequal measurements per snapshot cell within
-// one nested-update chain. A snapshot that settles between passes resets its count.
-export let LAYOUT_SNAPSHOT_CHANGES: WeakMap<object, { chain: number; count: number }> | null = null;
-
-export function countLayoutSnapshotChange(cell: object, block: Block): void {
-	const changes = (LAYOUT_SNAPSHOT_CHANGES ??= new WeakMap());
-	let record = changes.get(cell);
-	if (record === undefined || record.chain !== NESTED_UPDATE_CHAIN_ID) {
-		record = { chain: NESTED_UPDATE_CHAIN_ID, count: 0 };
-		changes.set(cell, record);
-	}
-	// Name the hook only once it has changed on every pass that could have spent
-	// the nested-update budget. The generic depth error reports it.
-	if (++record.count === NESTED_UPDATE_LIMIT) {
-		const source = componentSourceLoc(block.body);
-		(UPDATE_DEPTH_CAUSES ??= new WeakMap()).set(block, {
-			cell,
-			chain: NESTED_UPDATE_CHAIN_ID,
-			message: `useLayoutSnapshot in ${componentName(block)}${source ? ` (${source})` : ''} did not converge.`,
-		});
-	}
 }
 
 /**
@@ -5528,6 +5813,7 @@ function useSyncExternalStoreImpl<T>(
 			value,
 			getSnapshot,
 			pending: value,
+			rendered: value,
 			subscribe,
 			effectDeps: null,
 			forceUpdate:
@@ -5546,11 +5832,14 @@ function useSyncExternalStoreImpl<T>(
 				// renderBlock also clears pending before the body, so a notification
 				// after its snapshot read can still request a replay. Profiling and
 				// unwrapped-act diagnostics retain the ordinary scheduling path.
+				// A pending derived-read check is not such a render: it skips the
+				// body, and this store, when the derived values stay equal.
 				if (
 					CURRENT_BLOCK === null &&
 					block.pending &&
 					block.pendingMode === 'urgent' &&
 					!block.pendingDeferred &&
+					!(SIGNAL_SCOPE_DERIVED_USED && block.renderStatus === RENDER_CHECK_READS) &&
 					!(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) &&
 					(process.env.NODE_ENV === 'production' ||
 						!isActEnvironment() ||
@@ -5590,6 +5879,7 @@ function useSyncExternalStoreImpl<T>(
 			journalRootProperty(inst, 'getSnapshot', inst.getSnapshot);
 			inst.getSnapshot = getSnapshot;
 		}
+		inst.rendered = value;
 		if (!Object.is(value, inst.value) || subscribe !== inst.subscribe) {
 			enqueueStoreSync(inst, value, subscribe);
 		}
@@ -5843,7 +6133,28 @@ export function endDetachedBoundaryRender(frame: RootRenderFrame | null): void {
 	}
 }
 
-export function runTransition(fn: () => void | Promise<unknown>, hook?: TransitionHookSlot): void {
+function failSyncTransition(
+	err: unknown,
+	actionBatch: TransitionActionBatch,
+	submitRec: SubmitDispatchRec | null,
+	hook?: TransitionHookSlot,
+): void {
+	tickTransitionCount(-1);
+	if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
+	// Don't strand resets queued before the throw — they'd fire on an unrelated
+	// later transition's settle otherwise. (flushFormResets self-guards if an
+	// outer transition window is still open.)
+	if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
+	actionBatch.workComplete = true;
+	finishTransitionHookBatch(actionBatch);
+	reportTransitionError(err, hook);
+}
+
+export function runTransition(
+	fn: () => void | Promise<unknown>,
+	hook?: TransitionHookSlot,
+	store?: boolean,
+): void {
 	// Install the optional off-screen swap graph before any listener or user
 	// update can observe transition priority.
 	ensureTransitionDrivers();
@@ -5854,6 +6165,9 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 	const pendingActionBatch = IN_FLIGHT_TRANSITION_ACTION_BATCH;
 	const actionBatch = parentActionBatch ?? pendingActionBatch ?? createTransitionActionBatch();
 	const ownsActionBatch = parentActionBatch === null && pendingActionBatch === null;
+	// An earlier hook or signal write may have already linked this action.
+	if (STORE_USED && store && actionBatch.storeWrite === undefined)
+		rootTransitionBatch(actionBatch).storeWrite = ownsActionBatch ? 'implicit' : 'explicit';
 	ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
 	if (TRANSITION_HOOK_DRIVER && hook !== undefined) {
 		TRANSITION_HOOK_DRIVER.add(actionBatch, hook);
@@ -5863,7 +6177,8 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 	// entangles with that form's status (manual-action useFormStatus activation —
 	// see publishRegisteredManualFormPending). Registered here; every settle path below
 	// notifies the record exactly once.
-	const submitRec = SUBMIT_DISPATCH_DRIVER ? ACTIVE_SUBMIT_DISPATCH : null;
+	let submitRec = SUBMIT_DISPATCH_DRIVER ? ACTIVE_SUBMIT_DISPATCH : null;
+	const initialWork = submitRec?.updates;
 	if (submitRec !== null) {
 		submitRec.transitions++;
 	}
@@ -5875,6 +6190,10 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 			if (result != null && typeof (result as { then?: unknown }).then === 'function') {
 				actionBatch.pendingActions++;
 				IN_FLIGHT_TRANSITION_ACTION_BATCH = actionBatch;
+			} else if (submitRec && hook === undefined && initialWork === submitRec.updates) {
+				// A synchronous preload alone schedules no form work.
+				submitRec.transitions--;
+				submitRec = null;
 			}
 			if (ownsActionBatch) {
 				actionBatch.closed = true;
@@ -5891,48 +6210,11 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 			TRANSITION_DEPTH--;
 		}
 	} catch (err) {
-		tickTransitionCount(-1);
-		if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
-		// Don't strand resets queued before the throw — they'd fire on an unrelated
-		// later transition's settle otherwise. (flushFormResets self-guards if an
-		// outer transition window is still open.)
-		if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
-		actionBatch.workComplete = true;
-		finishTransitionHookBatch(actionBatch);
-		reportTransitionError(err, hook);
+		failSyncTransition(err, actionBatch, submitRec, hook);
 		return;
 	}
 	if (result != null && typeof (result as { then?: unknown }).then === 'function') {
-		// React 19 Actions parity: an async callback returns a promise. Keep the
-		// transition pending until that promise settles — the awaited
-		// continuation (and any setters after `await`) resumes on a later
-		// microtask, AFTER a fixed queueMicrotask decrement would have already
-		// dropped isPending. Decrement exactly once on settle (fulfil OR reject).
-		// ASYNC_TRANSITION_COUNT stays elevated across the same window so setters
-		// fired after the `await` schedule at transition priority (TRANSITION_DEPTH
-		// is already 0 by then — the synchronous slice has returned).
-		ASYNC_TRANSITION_COUNT++;
-		let settled = false;
-		const settle = () => {
-			if (settled) return;
-			settled = true;
-			actionBatch.pendingActions--;
-			flushTransitionActionBatchIfReady(actionBatch);
-			// Notify pending listeners while the async priority window is still
-			// active, so their render cannot upgrade the just-promoted Action batch
-			// to urgent before a suspending transition render gets to hold its DOM.
-			tickTransitionCount(-1);
-			ASYNC_TRANSITION_COUNT--;
-			if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
-			// The action window (may have) closed — apply queued requestFormReset()s.
-			if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
-			// isPending falls with the render of the Action's promoted updates.
-			queueTransitionFall(actionBatch, undefined);
-		};
-		(result as Promise<unknown>).then(settle, (error) => {
-			settle();
-			reportTransitionError(error, hook);
-		});
+		attachAsyncTransition(result as Promise<unknown>, actionBatch, submitRec, hook);
 	} else {
 		// Synchronous callback: decrement once the drain that renders the queued
 		// work this transition produced has decided its holds — a render that held
@@ -5942,10 +6224,45 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 	}
 }
 
-export function useTransition(
-	slot?: HookSlot,
-): [boolean, (fn: () => void | Promise<unknown>) => void];
-export function useTransition(
+function attachAsyncTransition(
+	promise: Promise<unknown>,
+	actionBatch: TransitionActionBatch,
+	submitRec: SubmitDispatchRec | null,
+	hook?: TransitionHookSlot,
+): void {
+	// React 19 Actions parity: an async callback returns a promise. Keep the
+	// transition pending until that promise settles — the awaited
+	// continuation (and any setters after `await`) resumes on a later
+	// microtask, AFTER a fixed queueMicrotask decrement would have already
+	// dropped isPending. Decrement exactly once on settle (fulfil OR reject).
+	// ASYNC_TRANSITION_COUNT stays elevated across the same window so setters
+	// fired after the `await` schedule at transition priority (TRANSITION_DEPTH
+	// is already 0 by then — the synchronous slice has returned).
+	ASYNC_TRANSITION_COUNT++;
+	let settled = false;
+	const settle = () => {
+		if (settled) return;
+		settled = true;
+		actionBatch.pendingActions--;
+		flushTransitionActionBatchIfReady(actionBatch);
+		// Notify pending listeners while the async priority window is still
+		// active, so their render cannot upgrade the just-promoted Action batch
+		// to urgent before a suspending transition render gets to hold its DOM.
+		tickTransitionCount(-1);
+		ASYNC_TRANSITION_COUNT--;
+		if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
+		// The action window (may have) closed — apply queued requestFormReset()s.
+		if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
+		// isPending falls with the render of the Action's promoted updates.
+		queueTransitionFall(actionBatch, undefined);
+	};
+	promise.then(settle, (error) => {
+		settle();
+		reportTransitionError(error, hook);
+	});
+}
+
+function useTransitionImpl(
 	slot?: HookSlot,
 ): [boolean, (fn: () => void | Promise<unknown>) => void] {
 	slot = resolveSlot(slot);
@@ -5955,6 +6272,7 @@ export function useTransition(
 	let s = scope.hooks?.get(slot) as TransitionHookSlot | undefined;
 	if (s === undefined) {
 		installTransitionHookDriver();
+		ensureTransitionDrivers();
 		const hook: TransitionHookSlot = {
 			isPending: false,
 			block,
@@ -5994,6 +6312,11 @@ export function useTransition(
 	}
 	return [s.isPending, s.start];
 }
+
+export const useTransition: (
+	slot?: HookSlot,
+) => [boolean, (fn: () => void | Promise<unknown>) => void] =
+	/* @__PURE__ */ signalPendingEntry(useTransitionImpl);
 
 /**
  * Slots whose deferred swap waits for the posted host task, or null when none
@@ -6044,7 +6367,20 @@ export function runDeferredSwaps(): void {
 		}
 		// One deferred attempt per held root. A second would roll back the first,
 		// and its suspension would stop watching the attempt that spawned both.
-		if (roots !== null) for (const root of roots) root.retry(true);
+		if (roots !== null)
+			for (const root of roots) {
+				if (root.current === null || root.current.disposed) root.retry(true);
+				else {
+					// Retry the held update, not just the root's committed props. A shared
+					// write must retry all its readers in the same deferred pass.
+					DEFERRED_SPAWN = true;
+					try {
+						retryTransitionHolder(root);
+					} finally {
+						DEFERRED_SPAWN = false;
+					}
+				}
+			}
 		if (QUEUE.length > 0) flush();
 	} finally {
 		TRANSITION_TASK_ACTIVE = false;
@@ -6057,16 +6393,12 @@ function swapDeferredValue<T>(s: DeferredSlot<T>): RootRenderOwner | null {
 	if (!s.scheduled) return null;
 	s.scheduled = false;
 	if (s.block.disposed) {
-		// The slot unmounted, or its spawning render was rolled back. A root still
-		// waiting for its first commit renders the final value as another attempt,
-		// as React renders the deferred lane the suspended render spawned. Either
-		// attempt commits once it is ready (suspendRootRender).
+		// A rolled-back mount can race its preview (suspendRootRender). A real
+		// unmount or an older attempt must not wake a different held update.
 		const owner = s.block.idState.renderOwner;
-		return owner !== undefined &&
-			owner.wakeable !== null &&
-			(owner.current === null || owner.current.disposed)
-			? owner
-			: null;
+		if (!owner || owner.wakeable === null) return null;
+		if (owner.current === null || owner.current.disposed) return owner;
+		return TRANSITION_HOLDERS?.get(owner)?.rootStamp === s.block.createdStamp ? owner : null;
 	}
 	if (Object.is(s.value, s.next)) return null;
 	// Set the flag INSIDE the callback so it wraps only the scheduleRender
@@ -6117,7 +6449,7 @@ export function hideActivityRefs(activity: ActivitySlot): void {
 			try {
 				REF_CALLBACK_DEPTH++;
 				try {
-					attachRef(connected, null, entry.el);
+					commitRef(connected, null, entry.el);
 				} finally {
 					REF_CALLBACK_DEPTH--;
 				}
@@ -6174,6 +6506,7 @@ export function makeRoot(
 		signalOwner,
 		retry: noop,
 		request: null,
+		requestBatch: null,
 		generation: 0,
 		wakeable: null,
 		retryKey: null,
@@ -6201,7 +6534,7 @@ export function makeRoot(
 		// commit). Upgrade: bump at the publish site (react/index.ts) so the
 		// epoch tracks only real bumps; kept here because src/react is out of
 		// scope and the catch-all also covers unknown external bumpers.
-		bumpContextEpoch();
+		if (CONTEXT_USED) bumpContextEpoch();
 		// Same component as the live root (incl. a just-hydrated root): update
 		// props in place and schedule. This is a NORMAL client render — `hydrating`
 		// is already false, so renderBlock reuses the adopted DOM, not rebuilds it.
@@ -6362,6 +6695,7 @@ export function makeRoot(
 			mountedRoot.pendingMode = mode ?? null;
 			mountedRoot.pendingDeferred = deferred;
 			try {
+				if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.claim(renderOwner.transaction!);
 				renderBlock(mountedRoot);
 				// Mount-time self-updates are part of this first commit. Replay before
 				// queued effects can publish the discarded initial state.
@@ -6400,6 +6734,7 @@ export function makeRoot(
 					return;
 				}
 				if (hydrationStarted) renderOwner.hydrationFallback?.(true);
+				if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(renderOwner);
 				if (!reportUncaughtError(mountedRoot, error)) throw error;
 				return;
 			}
@@ -6494,6 +6829,8 @@ export function makeRoot(
 					props = bodyOrElement;
 				}
 			}
+			// This request supersedes the previous one, and its transition.
+			if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.supersedeRequest(renderOwner, true);
 			// A same-component props refresh can update the retained screen while
 			// its state transition still waits. Keep that wakeup, but retry it using
 			// the new props below. Identity changes discard the old held state.
@@ -6521,13 +6858,16 @@ export function makeRoot(
 				if (VIEW_TRANSITION_DRIVER) VIEW_TRANSITION_DRIVER.refreshPendingOwner(renderOwner);
 				if (COMMITTING_OWNER === renderOwner) COMMITTING_GENERATION = renderOwner.generation;
 			}
-			renderOwner.nativeRetry?.clear();
+			if (ROOT_SUSPENSE) renderOwner.nativeRetry?.clear();
 			if (
 				(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
 				ROOT_SUSPENSE &&
 				renderOwner.retrySignalOwners !== undefined
 			)
 				clearSignalRetryOwners(renderOwner);
+			if (SUBMIT_DISPATCH_DRIVER && ACTIVE_SUBMIT_DISPATCH && ACTIVE_TRANSITION_ACTION_BATCH)
+				ACTIVE_SUBMIT_DISPATCH.updates++;
+			if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.schedule(renderOwner);
 			renderOwner.retryKey = null;
 			renderOwner.request = null;
 			if (renderOwner.transaction?.aborted === true) renderOwner.transaction = null;
@@ -6584,15 +6924,19 @@ export function makeRoot(
 			renderOwner.disposed = true;
 			if (PRESENTATION_HYDRATION_DRIVER)
 				PRESENTATION_HYDRATION_DRIVER.releaseRootLeases(renderOwner, rootBlock);
-			renderOwner.nativeRetry?.clear();
+			if (ROOT_SUSPENSE) renderOwner.nativeRetry?.clear();
 			if (
 				(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
 				ROOT_SUSPENSE &&
 				renderOwner.retrySignalOwners !== undefined
 			)
 				clearSignalRetryOwners(renderOwner);
+			if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(renderOwner);
 			renderOwner.retry = noop;
-			if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.discard(renderOwner);
+			if (TRANSITION_ROOT_DRIVER) {
+				TRANSITION_ROOT_DRIVER.supersedeRequest(renderOwner, false);
+				TRANSITION_ROOT_DRIVER.discard(renderOwner);
+			}
 			renderOwner.generation++;
 			renderOwner.wakeable = null;
 			renderOwner.request = null;

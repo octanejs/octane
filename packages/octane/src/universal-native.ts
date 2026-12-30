@@ -7,6 +7,7 @@
  * do not provide DOM globals.
  */
 export * from './universal-core.js';
+export { cache, cacheSignal } from './universal-cache.js';
 export * from './universal-styles.js';
 export { normalizeClass } from './class-names.js';
 export {

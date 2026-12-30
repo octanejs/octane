@@ -11,7 +11,7 @@
 // default client minifier (`'oxc'`); Vite's `'esbuild'` mode would turn off
 // Rolldown's own minifier and the dead-code elimination that comes with it.
 // esbuild scenarios represent esbuild users and keep esbuild's `minify: true`.
-// The split-shell scenario builds a multi-chunk ESM application whose
+// Each split scenario builds a multi-chunk ESM application whose
 // `codeSplitting` groups put Octane's runtime and signal engine in chunks of
 // their own, and reports each group's chunk beside the whole application.
 process.env.NODE_ENV = 'production';
@@ -171,6 +171,15 @@ const bindingScenarios = [
 		forbidden: /\/packages\/usehooks-ts\/src\/timing\.ts$/,
 	},
 ];
+// Keep the fixture in the router workspace so both public entries resolve there.
+const guestDirectory = path.join(repository, 'packages/tanstack-router/tests/_fixtures/guest-home');
+const guestHome = {
+	id: 'guest-home',
+	name: 'guest-home',
+	bundler: 'vite-split',
+	entry: path.join(guestDirectory, 'client.ts'),
+	server: path.join(guestDirectory, 'server.ts'),
+};
 const splitShell = path.join(directory, 'fixtures/split-shell');
 const scenarios = [
 	...existingScenarios.map(([id, extension]) => ({
@@ -185,6 +194,16 @@ const scenarios = [
 		bundler: 'vite-split',
 		entry: path.join(splitShell, 'client.ts'),
 		server: path.join(splitShell, 'server.ts'),
+	},
+	guestHome,
+	{
+		...guestHome,
+		name: 'guest-home-compiled',
+		resolve: {
+			alias: [
+				{ find: /^@octanejs\/tanstack-router$/, replacement: '@octanejs/tanstack-router/compiled' },
+			],
+		},
 	},
 	...['vite', 'esbuild'].map((bundler) => ({
 		id: 'behavior-root',
@@ -466,6 +485,7 @@ const phase5fNonFormSpreadDeclarations = [
 	'ensureTransitionDrivers',
 	'beginTransitionSlice',
 	'setFormControlAttr',
+	'restoreControlledElement',
 	'setAutoFocus',
 	'queueSignalHostControlAdoption',
 	'snapshotHydrationControl',
@@ -600,7 +620,74 @@ const phase5qActivityTrackingDeclarations = [
 	'registerActivityInsertionEffect',
 	'nodeAfterPortalRange',
 ];
+const phase5rUnkeyedChildListDeclarations = ['reconcileKeyed', 'placeRoots', 'renderLiteListItem'];
+const phase5sRootOnlySignalDeclarations = [
+	'structuralSignalInstanceKey',
+	'signalIdentityKey',
+	'signalIdentityToken',
+];
+const phase5sWritableOnlySignalDeclarations = [
+	'getNodeState',
+	'setNodeState',
+	'getNodeLastState',
+	'setNodeLastState',
+	'buildNodeState',
+	'storeNodeStates',
+	'setStoredState',
+	'setStoredLastState',
+	'dropStoredStates',
+	'retireNodeCold',
+	'retryNode',
+	'isValidLink',
+	'readNode',
+	'observeRead',
+	'strictValue',
+	'readyState',
+	'retiredSnapshot',
+	'SignalIdleError',
+	'queueTransitionBlock',
+	'inCommitCallback',
+	'adoptTransitionQueue',
+	'upgradeTransitionBlock',
+	'scheduleTransitionTask',
+	'postHostTask',
+];
+const phase5tCoreDeclarations = [
+	'bumpContextEpoch',
+	'beginBindingEvent',
+	'markBindingEvent',
+	'HOST_CONTEXT_REQUEST_TAG',
+	'createHostContextRequest',
+];
+const phase5tSignalDeclarations = [
+	'setObserverObserved',
+	'presentQueued',
+	'stopScopeEffects',
+	'hasNativeReadCapture',
+	'NATIVE_TRANSITION_CONSUMER',
+	'presentNativeBatch',
+	'seedKey',
+];
+const phase5uScalarDerivedDeclarations = [
+	'DerivedBinding',
+	'presentDerivedView',
+	'installPendingDerived',
+	'CandidateUnsupportedError',
+	'applyDerivedBridge',
+	'declarationViewFork',
+	'initializeScopeRetention',
+	'consumeScopeSeed',
+	'initialScopeSeed',
+	'retainedScopeSeed',
+];
 const featureControls = {
+	// Streaming SSR's document-root check reads only a @try marker's arm, so
+	// server rendering keeps that narrow reader and drops the full marker parser
+	// with its item-key decoder.
+	'server-render': {
+		dropped: ['parseBindingMarker', 'decodeBindingKey'],
+		kept: ['bindingTryArm'],
+	},
 	'descriptor-children': {
 		dropped: [
 			'renderPortalChild',
@@ -617,6 +704,7 @@ const featureControls = {
 			...phase5lClientChildListDeclarations,
 			...phase5mContextFreeDeclarations,
 			'refreshMatchingRowBindings',
+			'renderLiteListItem',
 		],
 		kept: ['childSlot', 'tryImplicitBail', 'isElementDescriptor', ...hostDescriptorRenderer],
 	},
@@ -629,8 +717,9 @@ const featureControls = {
 			...phase5lClientChildListDeclarations,
 			...phase5mContextFreeDeclarations,
 			...phase5mNoDynamicHostPropsDeclarations,
+			...phase5rUnkeyedChildListDeclarations,
 		],
-		kept: ['childSlot', 'renderPreparedChildList'],
+		kept: ['childSlot', 'renderPreparedChildList', 'reconcileUnkeyed'],
 	},
 	// Components imported through a plain `.ts` re-export index keep their void
 	// proof, so no generic component slot can resolve a host string tag.
@@ -649,6 +738,7 @@ const featureControls = {
 			...phase5lClientChildListDeclarations,
 			...phase5mContextFreeDeclarations,
 			...phase5mNoDynamicHostPropsDeclarations,
+			...phase5rUnkeyedChildListDeclarations,
 		],
 		kept: ['componentSlotFunction'],
 	},
@@ -701,6 +791,7 @@ const featureControls = {
 			'bindImplicitSignalChild',
 			'isAggregatedFormControlProp',
 			'isInputControlProp',
+			...phase5rUnkeyedChildListDeclarations,
 		],
 		kept: ['setHostProps', 'commitPlainHostSources'],
 	},
@@ -712,6 +803,8 @@ const featureControls = {
 			...phase5mContextFreeDeclarations,
 			...phase5mNoDynamicHostPropsDeclarations,
 			...phase5mBranchFreeDeclarations,
+			...phase5rUnkeyedChildListDeclarations,
+			...phase5tCoreDeclarations,
 		],
 		kept: ['childSlot', 'renderReturnedValue'],
 	},
@@ -744,13 +837,14 @@ const featureControls = {
 			...writableOnlySignalDeclarations,
 			...phase5eSignalOnlyDeclarations,
 			...phase5pWritableOnlySignalDeclarations,
+			...phase5sRootOnlySignalDeclarations,
+			...phase5sWritableOnlySignalDeclarations,
+			...phase5tCoreDeclarations,
+			...phase5tSignalDeclarations,
+			'retainNativeRetryReads',
 			'drainCommitRefs',
 		],
 		kept: ['enableSignalBindings'],
-	},
-	'signal-instance-derived': {
-		dropped: [...phase5pSignalTransitionFreeDeclarations],
-		kept: ['enableSignalBindings', 'installDerivedGraph'],
 	},
 	'root-static-specialized': {
 		dropped: [
@@ -796,6 +890,7 @@ const featureControls = {
 			...commitWorkSlowPathDeclarations,
 			...phase5dCaptureDeclarations,
 			...phase5dVoidRootDeclarations,
+			...phase5tCoreDeclarations,
 			'trackSignalRetryListKeys',
 			'createHydrationSlots',
 			'cursorIn',
@@ -815,6 +910,7 @@ const featureControls = {
 			...captureAndPortalEventDeclarations,
 			...phase5bUnusedDeclarations,
 			...phase5dVoidRootDeclarations,
+			...phase5tCoreDeclarations,
 			'frontierRootMount',
 			'ACTIVE_WARM_PLANS',
 			'isSuspenseException',
@@ -938,11 +1034,18 @@ const featureControls = {
 	'signal-instance-derived': {
 		dropped: [
 			...nonTransitionSignalDeclarations,
+			...phase5pSignalTransitionFreeDeclarations,
+			...phase5sRootOnlySignalDeclarations,
+			...phase5tCoreDeclarations,
+			...phase5tSignalDeclarations,
+			...phase5uScalarDerivedDeclarations,
 			'createNativeReadPublications',
 			'setNodeRetryRequest',
 		],
 		kept: [
-			'presentDerivedView',
+			'enableSignalBindings',
+			'installDerivedGraph',
+			'presentScalarView',
 			'promoteDeclarationView',
 			'suspendRootRender',
 			'installDescriptorSameCapture',
@@ -992,8 +1095,18 @@ const splitControls = {
 };
 // Feature controls declared outside runtime.ts, by their owning module.
 const declarationSources = {
+	parseBindingMarker: 'dom-binding-protocol.ts',
+	decodeBindingKey: 'dom-binding-protocol.ts',
+	bindingTryArm: 'dom-binding-protocol.ts',
+	DerivedBinding: 'signals/computations.ts',
 	presentDerivedView: 'signals/computations.ts',
+	presentScalarView: 'signals/scalar-computations.ts',
 	promoteDeclarationView: 'signals/graph.ts',
+	applyDerivedBridge: 'signals/graph.ts',
+	declarationViewFork: 'signals/graph.ts',
+	installPendingDerived: 'signals/pending.ts',
+	CandidateUnsupportedError: 'signals/transition-state.ts',
+	initializeScopeRetention: 'signals/engine.ts',
 	AdoptionFrameImpl: 'signals/engine.ts',
 	decodeSeed: 'signals/engine.ts',
 	PlainCell: 'signals/graph.ts',
@@ -1131,6 +1244,7 @@ const declarationSources = {
 	ensureTransitionDrivers: 'runtime/drivers.ts',
 	beginTransitionSlice: 'runtime/transitions.ts',
 	setFormControlAttr: 'runtime/host-props.ts',
+	restoreControlledElement: 'runtime/forms.ts',
 	commitPlainHostSources: 'runtime/render.ts',
 	setAutoFocus: 'runtime/forms.ts',
 	FragmentInstance: 'runtime/refs.ts',
@@ -1211,6 +1325,48 @@ const declarationSources = {
 	drainQueueWithFocus: 'runtime/engine.ts',
 	isAggregatedFormControlProp: 'runtime/host-props.ts',
 	isInputControlProp: 'runtime/host-props.ts',
+	reconcileUnkeyed: 'runtime/lists.ts',
+	renderLiteListItem: 'runtime/render.ts',
+	structuralSignalInstanceKey: 'runtime/signal-owners.ts',
+	signalIdentityKey: 'runtime/signal-owners.ts',
+	signalIdentityToken: 'runtime/signal-owners.ts',
+	getNodeState: 'signals/graph.ts',
+	setNodeState: 'signals/graph.ts',
+	getNodeLastState: 'signals/graph.ts',
+	setNodeLastState: 'signals/graph.ts',
+	buildNodeState: 'signals/graph.ts',
+	storeNodeStates: 'signals/graph.ts',
+	setStoredState: 'signals/graph.ts',
+	setStoredLastState: 'signals/graph.ts',
+	dropStoredStates: 'signals/graph.ts',
+	retireNodeCold: 'signals/graph.ts',
+	retryNode: 'signals/graph.ts',
+	isValidLink: 'signals/graph.ts',
+	readNode: 'signals/graph.ts',
+	observeRead: 'signals/graph.ts',
+	strictValue: 'signals/graph.ts',
+	readyState: 'signals/graph.ts',
+	retiredSnapshot: 'signals/graph.ts',
+	SignalIdleError: 'signals/errors.ts',
+	queueTransitionBlock: 'runtime/transitions.ts',
+	inCommitCallback: 'runtime/transitions.ts',
+	adoptTransitionQueue: 'runtime/engine.ts',
+	upgradeTransitionBlock: 'runtime/engine.ts',
+	scheduleTransitionTask: 'runtime/engine.ts',
+	postHostTask: 'host-task.ts',
+	bumpContextEpoch: 'context-epoch.ts',
+	beginBindingEvent: 'dom-binding-handoff.ts',
+	markBindingEvent: 'dom-binding-handoff.ts',
+	HOST_CONTEXT_REQUEST_TAG: 'runtime/context.ts',
+	createHostContextRequest: 'runtime/context.ts',
+	setObserverObserved: 'signals/graph.ts',
+	presentQueued: 'signals/graph.ts',
+	stopScopeEffects: 'signals/graph.ts',
+	hasNativeReadCapture: 'signals/native-read-client.ts',
+	NATIVE_TRANSITION_CONSUMER: 'signals/read-protocol.ts',
+	presentNativeBatch: 'signals/read-protocol.ts',
+	seedKey: 'signals/engine.ts',
+	retainNativeRetryReads: 'runtime/signal-owners.ts',
 	markWarm: 'runtime/use.ts',
 	registerWarmPlan: 'runtime/use.ts',
 	warmChild: 'runtime/use.ts',
@@ -1270,7 +1426,7 @@ export function run(container) {
 // companion's `render()` runs from a production server build of the same
 // application modules, and its HTML is handed to the measured client bundle.
 // The server build itself is never measured.
-async function renderServerMarkup({ id, server }) {
+async function renderServerMarkup({ id, server, resolve }) {
 	const entry = server ?? path.join(fixtures, `${id}.server.ts`);
 	if (!fs.existsSync(entry)) return undefined;
 	const result = await buildVite({
@@ -1281,6 +1437,7 @@ async function renderServerMarkup({ id, server }) {
 		plugins: [octane({ hmr: false })],
 		define: productionDefines,
 		ssr: { noExternal: true },
+		resolve,
 		build: {
 			write: false,
 			ssr: entry,
@@ -1298,7 +1455,7 @@ async function renderServerMarkup({ id, server }) {
 		const file = path.join(outDir, 'server.mjs');
 		fs.writeFileSync(file, chunks[0].code);
 		const { render } = await import(pathToFileURL(file).href);
-		const html = render();
+		const html = await render();
 		assert.equal(typeof html, 'string', `${id}: server render must return markup`);
 		return html;
 	} finally {
@@ -1347,7 +1504,7 @@ async function linkChunks(chunks, entryChunk) {
 	});
 	const built = Array.isArray(result) ? result : [result];
 	const linked = built[0].output.filter((file) => file.type === 'chunk');
-	assert.equal(linked.length, 1, 'split-shell: the linked chunks must form one script');
+	assert.equal(linked.length, 1, 'the linked chunks must form one script');
 	return linked[0].code;
 }
 
@@ -1359,6 +1516,7 @@ async function buildSplitScenario(scenario, entry) {
 		logLevel: 'error',
 		plugins: [octane({ hmr: false })],
 		define: productionDefines,
+		resolve: scenario.resolve,
 		build: {
 			write: false,
 			minify: 'oxc',

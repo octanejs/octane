@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createScope } from 'octane/signals';
 import type { Block, Scope } from '../src/runtime';
-import { createNativeReadDriver, rebaseNativeRead } from '../src/signals/native-read-client';
+import {
+	createNativeReadDriver,
+	discardNativeReadCapture,
+	rebaseNativeRead,
+} from '../src/signals/native-read-client';
 import {
 	reportNativeRead,
 	setNativeReadObserver,
@@ -68,7 +72,7 @@ describe('native read inspection records', () => {
 			expect(next.committed?.reads[0].source?.key).toBe('left');
 			expect(next.pending[0].reads[0].source?.key).toBe('right');
 			expect(evaluations).toBe(0);
-			driver.discardCapture(capture);
+			discardNativeReadCapture(driver, capture);
 			expect(driver.inspectScope!(scope)?.pending).toEqual([]);
 			left$.set(3);
 			expect(scheduled()).toBeGreaterThan(0);
@@ -107,7 +111,7 @@ describe('native read attempts', () => {
 
 			// A discarded attempt read both sources again, one at a newer version.
 			left$.set(2);
-			driver.discardCapture(attempt(both));
+			discardNativeReadCapture(driver, attempt(both));
 			expect(subscribers()).toEqual([1, 1]);
 			expect(
 				driver.inspectScope!(scope)!.committed!.reads.map(
@@ -133,7 +137,7 @@ describe('native read attempts', () => {
 			right$.set(4);
 			expect(scheduled()).toBeGreaterThan(before);
 			expect(driver.validateCapture(held)).toBe(false);
-			driver.discardCapture(held);
+			discardNativeReadCapture(driver, held);
 			expect(subscribers()).toEqual([1, 0]);
 
 			// The pending attempt is accepted after the one that passed it.
@@ -168,7 +172,7 @@ describe('native read attempts', () => {
 				const mixed = {};
 				render(mixed, twice);
 				expect(driver.validateCapture(mixed)).toBe(false);
-				driver.discardCapture(mixed);
+				discardNativeReadCapture(driver, mixed);
 				if (committed) break;
 				const clean = {};
 				render(clean, read);
@@ -247,7 +251,7 @@ describe('native read attempts', () => {
 			const held = attempt(() => left$.get());
 			driver.acceptCapture(attempt(() => right$.get()));
 			expect([...log].sort()).toEqual(['watch left', 'unwatch left', 'watch right'].sort());
-			driver.discardCapture(held);
+			discardNativeReadCapture(driver, held);
 			expect([...log].sort()).toEqual(['watch left', 'unwatch left', 'watch right'].sort());
 		} finally {
 			for (const cleanup of cleanups) cleanup();
@@ -290,7 +294,7 @@ describe('native read attempts', () => {
 			const held = attempt(historical);
 			expect(rebaseNativeRead(historical.notify!, release)).toBe(false);
 			expect(subscribers()).toEqual([1, 0]);
-			driver.discardCapture(held);
+			discardNativeReadCapture(driver, held);
 			expect(subscribers()).toEqual([1, 0]);
 
 			expect(rebaseNativeRead(historical.notify!, release)).toBe(true);

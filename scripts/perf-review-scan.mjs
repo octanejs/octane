@@ -168,7 +168,7 @@ export const RULES = [
 		pattern:
 			/\bnew\s+MessageChannel\s*\(|\bsetImmediate\s*\(|\bscheduler\.postTask\s*\(|\brequestIdleCallback\s*\(|\bsetTimeout\s*\(/,
 		message:
-			'New ad-hoc task poster: the runtime already has schedulePostPaint, actCheckpoint, resumeOnSettle, and createResizeObserver posters.',
+			'New ad-hoc task poster: the runtime already has postHostTask, schedulePostPaint, actCheckpoint, and resumeOnSettle.',
 		evidence: EVIDENCE.poster,
 	},
 ];

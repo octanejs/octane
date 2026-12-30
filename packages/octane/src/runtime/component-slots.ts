@@ -7,6 +7,10 @@
 export {} from './diagnostics.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
 import { bumpContextEpoch, EPOCH_CELL } from '../context-epoch.js';
+import {
+	discardNativeReadCapture,
+	spliceNativeReadCapture,
+} from '../signals/native-read-client.js';
 import { HYDRATION_RANGE_BOUNDARY } from '../constants.js';
 import { hasOwnProp } from '../has-own.js';
 import { resolveLazyDefaultProps as lazyResolvedProps } from '../shared-value-helpers.js';
@@ -31,9 +35,11 @@ import {
 } from '../signals/owner-context.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import { profileTrackComponent } from './profile-probes.js';
-import type { DescriptorChildrenMarker } from '../tsrx-boundary.js';
+import type { DescriptorChildrenMarker, PropSlotProps } from '../tsrx-boundary.js';
 import type {
 	ComponentBody,
+	RootRenderTransaction,
+	TransitionActionBatch,
 	HookSlot,
 	Scope,
 	SignalRetryLocation,
@@ -51,6 +57,7 @@ import {
 	DEOPT_REF_DETACH,
 	MEMO_BAIL,
 	installMemoBail,
+	bagRecord,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	ensureHydrationSlots,
@@ -74,6 +81,9 @@ import {
 	enableBranchSlots,
 	CONTEXT_USED,
 	markContextUsed,
+	markChildrenSignalOwnersUsed,
+	markScopeCtxValuesUsed,
+	SCOPE_CTX_VALUES_USED,
 } from '../capability-flags.js';
 import {
 	type SignalInstanceKey,
@@ -144,11 +154,27 @@ import {
 	invalidElementTypeError,
 } from './elements.js';
 import { childSlot } from './child-slots.js';
-import { sharesBlockBoundary, freshSlotEnd, settleFreshSlot, removeAfter } from './branches.js';
+import {
+	sharesBlockBoundary,
+	replaceSharedBlockBoundary,
+	freshSlotEnd,
+	settleFreshSlot,
+	removeAfter,
+} from './branches.js';
 import { hostElementBody, hostStringTagBody, journalRootChildShape } from './deopt.js';
 import { forEachSubtreeChild } from './activity.js';
+import { queuedStyleScope } from './host-props.js';
 import { type ForSlot, removeRange } from './lists.js';
 import {
+	BAG_QUEUED,
+	BAG_SIZE,
+	BINDING_BAG_ARITY,
+	journalObjectOnce,
+	commitQueuedBag,
+	JOURNAL_BAG,
+	JOURNAL_INPUTS,
+	JOURNAL_RENDER,
+	JOURNAL_PROP,
 	slotNext,
 	slotFrontier,
 	usesFrontier,
@@ -173,6 +199,7 @@ declare const __OCTANE_PROFILE_ENABLED__: boolean;
  */
 export function provideContext<T>(scope: Scope, context: Context<T>, value: T): void {
 	if (!CONTEXT_USED) markContextUsed();
+	if (scope !== scope.block && !SCOPE_CTX_VALUES_USED) markScopeCtxValuesUsed();
 	if (scope.$$ctxValues === null) scope.$$ctxValues = new Map();
 	const values = scope.$$ctxValues;
 	const had = values.has(context);
@@ -255,8 +282,10 @@ export function markChildrenBlock<T>(
 		// client output supplies a source-body token for auto-memo or Hydrate captures.
 		if (body !== undefined) (fn as any)[CHILDREN_BODY] = body;
 		if (captures !== undefined) (fn as any)[CHILDREN_CAPTURES] = captures;
-		if (activeSynchronousSignalOwner !== null || activeSignalOwnerEnvironment)
+		if (activeSynchronousSignalOwner !== null || activeSignalOwnerEnvironment) {
+			markChildrenSignalOwnersUsed();
 			(fn as any)[CHILDREN_SIGNAL_OWNER] = deferredOwnerToken() ?? currentExplicitSignalOwner();
+		}
 	}
 	return fn;
 }
@@ -267,6 +296,21 @@ export function markChildrenBlock<T>(
  */
 export function descriptorChildren<T>(component: T): T & DescriptorChildrenMarker {
 	return component as T & DescriptorChildrenMarker;
+}
+
+/**
+ * Declares a member component whose attributes are one prop of its parent:
+ * `Object.assign(Root, { Input: propSlot(Root, 'input') })`. The compiler turns
+ * `<Item><Item.Input to="a" /></Item>` into `<Item input={{ to: 'a' }}></Item>`,
+ * so only a slot it could not place ever renders.
+ */
+export function propSlot<P, K extends string>(
+	_component: (props: P) => unknown,
+	prop: K,
+): (props: PropSlotProps<P, K>) => never {
+	return () => {
+		throw new Error(formatClientError(381, prop));
+	};
 }
 
 /**
@@ -423,7 +467,7 @@ export function memoPublishAlways<T>(slot: HookSlot, value: T): T {
 // lazy — React's code-splitting component wrapper.
 // ---------------------------------------------------------------------------
 
-const LAZY_BODY_CHECK = Symbol.for('octane.lazyBodyCheck');
+export const LAZY_BODY_CHECK = Symbol.for('octane.lazyBodyCheck');
 type LazyBodyCheck = (scope: Scope) => boolean;
 
 function markLazyBodyCheck(body: ComponentBody<any>, check: LazyBodyCheck): void {
@@ -1405,6 +1449,9 @@ function deferSingleRootSlot(
 				const last = tmp.previousSibling;
 				tmp.remove();
 				if (last !== null && last !== beforeMount) {
+					// A self-marked parent, such as a keyed row whose only child is
+					// this component, took `tmp` as its boundary at mount.
+					replaceSharedBlockBoundary(b.parentBlock, tmp, tmp, last, last);
 					b.startMarker = last;
 					b.endMarker = last;
 				} else if (b.endMarker === tmp) {
@@ -1620,7 +1667,7 @@ export function spliceOffscreenCapture(
 	// Keep that candidate on its original capture for the publication guard;
 	// there is no enclosing speculative capture to transfer it into here.
 	if (NATIVE_READ_DRIVER && (WIP_CAPTURE !== null || !deferredNativeAcceptance))
-		NATIVE_READ_DRIVER.spliceCapture(capture, WIP_CAPTURE);
+		spliceNativeReadCapture(NATIVE_READ_DRIVER, capture, WIP_CAPTURE);
 	if (NON_ROOT_CAPTURE) {
 		const rendered = capture.renderedBlocks;
 		capture.renderedBlocks = null;
@@ -1783,7 +1830,7 @@ export function discardOffscreenCapture(capture: OffscreenCapture | null): void 
 	capture.hostEvents = undefined;
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCaptureDiscarded(capture);
-	if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.discardCapture(capture);
+	if (NATIVE_READ_DRIVER) discardNativeReadCapture(NATIVE_READ_DRIVER, capture);
 	if (NON_ROOT_CAPTURE) {
 		const rendered = capture.renderedBlocks;
 		const owner = capture.renderRoot;
@@ -1986,10 +2033,33 @@ export function ctxDirectChanged(block: Block): boolean {
 export function ctxBailDepsClean(block: Block): boolean {
 	if (block.$$ctxDepsEpoch !== EPOCH_CELL.value) {
 		if (ctxDirectChanged(block)) return false;
-		if (ctxDepsChanged(block)) refreshContext(block, false);
-		else block.$$ctxDepsEpoch = EPOCH_CELL.value;
+		if (ctxDepsChanged(block)) {
+			refreshContext(block, false);
+			settleCtxReads(block);
+		} else block.$$ctxDepsEpoch = EPOCH_CELL.value;
 	}
 	return true;
+}
+
+// Runs after a refresh descent below a memo or armed block. Every consumer that
+// can re-read has done so and restamped its version, so an entry still stale
+// belongs to a consumer that has unmounted or whose render was deferred. A
+// rerender keeps the block's reads (renewCtxReads), so an unmounted consumer's
+// entry would otherwise send every later epoch move through this whole subtree.
+// Rebuild the reads from the live subtree once instead; a deferred consumer's
+// stale read comes back and keeps the block unverified.
+function settleCtxReads(block: Block): void {
+	if (!ctxDepsChanged(block)) {
+		block.$$ctxDepsEpoch = EPOCH_CELL.value;
+		return;
+	}
+	const reads = block.$$ctxReads!;
+	reads.clear();
+	for (let entry = block.$$ctxDirect; entry !== null; entry = entry.next) {
+		reads.set(entry.context, typeof entry.read === 'number' ? entry.read : entry.read.version);
+	}
+	restampContextSubtree(block);
+	if (!ctxDepsChanged(block)) block.$$ctxDepsEpoch = EPOCH_CELL.value;
 }
 
 /**
@@ -2020,8 +2090,10 @@ function refreshContext(root: Block, self: boolean): void {
 			// A clean scan re-stamps it — direct was already verified above — so a
 			// re-reach inside the same epoch prunes without rescanning.
 			if (!verified) {
-				if (ctxDepsChanged(block)) forEachSubtreeChild(block, visitScope, false);
-				else block.$$ctxDepsEpoch = EPOCH_CELL.value;
+				if (ctxDepsChanged(block)) {
+					forEachSubtreeChild(block, visitScope, false);
+					settleCtxReads(block);
+				} else block.$$ctxDepsEpoch = EPOCH_CELL.value;
 			}
 		} else {
 			// A non-memo intermediate (control-flow branch, plain wrapper) isn't stamped
@@ -2046,6 +2118,182 @@ function refreshContext(root: Block, self: boolean): void {
 	else forEachSubtreeChild(root, visitScope, false);
 }
 
+// A restarted parent has to render over the latest urgent state. Only the
+// local bindings and style writes of completed props-only memo rows can
+// travel to the new transaction. The old transaction always rolls back.
+interface InterruptedRow {
+	body: ComponentBody;
+	before: any;
+	props: any;
+	bag: any;
+	cells: any[] | null;
+	styles: { ops: any[]; cache: any[] } | null;
+}
+
+interface RowStyleRange {
+	first: number;
+	last: number;
+	count: number;
+	snapshot?: any;
+}
+
+let interruptedRows: WeakMap<TransitionActionBatch, WeakMap<Block, InterruptedRow>> | null = null;
+
+export function clearInterruptedRows(batch?: TransitionActionBatch): void {
+	if (batch === undefined) interruptedRows = null;
+	else interruptedRows?.delete(batch);
+}
+
+function plainMemoRow(block: Block): boolean {
+	return (
+		block.parentBlock?.forSlot != null &&
+		block.mounted &&
+		!block.pending &&
+		block.renderStatus === RENDER_VALID &&
+		block.hooks === null &&
+		block.effectSlots === null &&
+		block.rare === null &&
+		block.compilerMemo === null &&
+		block.$$ctxReads === null &&
+		block.signalOwner == null &&
+		block.cleanups === null &&
+		block.refFields === null &&
+		block.children === null &&
+		block._slots === null &&
+		block.slots.length === 1
+	);
+}
+
+export function saveInterruptedRows(tx: RootRenderTransaction): void {
+	const log = tx.log;
+	if (log === null || tx.batches?.length !== 1 || tx.created !== null || tx.hasDeletions) return;
+	// Locate the style operations and the snapshot that protects their
+	// compiler cache. Other operations or snapshots still veto the attempt.
+	let styled: Map<Block, RowStyleRange> | undefined;
+	for (let i = 0; i < tx.ops.length; i += 2) {
+		const op = tx.ops[i];
+		if (op === commitQueuedBag) continue;
+		const scope = queuedStyleScope(op, tx.ops[i + 1]);
+		if (!scope || scope !== scope.block || !scope.block.parentBlock?.forSlot) return;
+		const range = styled?.get(scope.block);
+		if (range) {
+			range.last = i;
+			range.count++;
+		} else (styled ??= new Map()).set(scope.block, { first: i, last: i, count: 1 });
+	}
+	for (let i = 0; i < log.length; i += 4) {
+		const tag = log[i];
+		if (tag === JOURNAL_RENDER || tag === JOURNAL_INPUTS) continue;
+		if (tag === JOURNAL_BAG) {
+			const owner = log[i + 3];
+			const range = styled?.get(owner);
+			if (!range || log[i + 1] !== owner.slots[0] || range.snapshot) return;
+			range.snapshot = log[i + 2];
+			continue;
+		}
+		if (tag !== JOURNAL_PROP) return;
+		// Row props and parent list / compiler memo metadata.
+		const key = log[i + 2];
+		if (key !== 'props' && key !== 'env' && key !== 'cachedDeps' && key !== 'auto') return;
+	}
+	const batch = tx.batches[0];
+	let rows = interruptedRows?.get(batch);
+	for (let i = 0; i < log.length; i += 4) {
+		if (log[i] !== JOURNAL_PROP || log[i + 2] !== 'props') continue;
+		const block = log[i + 1] as Block;
+		if (
+			!plainMemoRow(block) ||
+			(block.body as any).__memo !== true ||
+			(block.body as any).__compare
+		)
+			continue;
+		const before = log[i + 3];
+		const saved = rows?.get(block);
+		if (saved && saved.before === before && saved.props === block.props) continue;
+		const bag = block.slots[0];
+		if (!bag) continue;
+		const range = styled?.get(block);
+		const size = bag.$ & BAG_SIZE;
+		const cells = bag.$ & BAG_QUEUED ? bag.next : null;
+		if (!cells && !range) continue;
+		if (cells && (cells[size] !== block || tx.ops[cells[size + 1] + 1] !== bag)) continue;
+		let styles: InterruptedRow['styles'] = null;
+		if (range) {
+			const arity = bag[BINDING_BAG_ARITY];
+			if (!range.snapshot || arity === undefined || arity < 0) continue;
+			// Keep the bag op in its original position among the style writes.
+			// The contiguous range must contain only this row's operations.
+			const pos = cells ? cells[size + 1] : range.first;
+			const first = Math.min(pos, range.first);
+			const end = Math.max(pos, range.last) + 2;
+			if (end - first !== (range.count + (cells ? 1 : 0)) * 2) continue;
+			const cache: any[] = [];
+			for (let k = 0; k < arity; k++) {
+				// Packed fields a..p. Staging flags, pooled cells and journal
+				// windows always belong to the current transaction.
+				const key = String.fromCharCode(97 + k);
+				const previous = range.snapshot[key];
+				if (!Object.is(previous, bag[key])) cache.push(key, previous, bag[key]);
+			}
+			styles = { ops: tx.ops.slice(first, end), cache };
+		}
+		if (!rows) (interruptedRows ??= new WeakMap()).set(batch, (rows = new WeakMap()));
+		// Rollback makes the array available to an intervening urgent render.
+		rows.set(block, {
+			body: block.body,
+			before,
+			props: block.props,
+			bag,
+			cells: cells && cells.slice(0, size),
+			styles,
+		});
+	}
+}
+
+function replayInterruptedRow(block: Block, props: any): boolean {
+	const tx = ROOT_RENDER_TRANSACTION;
+	if (hydrating || !TRANSITION_JOURNAL || tx?.batches?.length !== 1) return false;
+	const row = interruptedRows!.get(tx.batches[0])?.get(block);
+	if (
+		!row ||
+		block.body !== row.body ||
+		block.props !== row.before ||
+		block.slots[0] !== row.bag ||
+		row.bag.$ > BAG_SIZE ||
+		!plainMemoRow(block) ||
+		!shallowEqualProps(row.props, props)
+	)
+		return false;
+	const { bag, styles } = row;
+	if (styles) {
+		const { cache } = styles;
+		for (let i = 0; i < cache.length; i += 3) {
+			if (!Object.is(bag[cache[i]], cache[i + 1])) return false;
+		}
+	}
+	journalRootProperty(block, 'props', block.props);
+	block.props = row.props;
+	TRANSITION_JOURNAL.push(JOURNAL_RENDER, block, null, null);
+	if (styles) {
+		const { cache, ops } = styles;
+		journalObjectOnce(bag, block);
+		for (let i = 0; i < cache.length; i += 3) bag[cache[i]] = cache[i + 2];
+		for (let i = 0; i < ops.length; i += 2) {
+			if (ops[i] === commitQueuedBag) replayCells(block, row);
+			else tx.ops.push(ops[i], ops[i + 1]);
+		}
+	} else replayCells(block, row);
+	return true;
+}
+
+function replayCells(block: Block, row: InterruptedRow): void {
+	const cells = row.cells!;
+	let next: any[] | null = null;
+	for (let i = 0; i < cells.length; i++) {
+		if (cells[i] !== row.bag) next = bagRecord(block, next, i, cells[i], row.bag);
+	}
+}
+
 // React.memo's bail, shared by BOTH same-component update paths (componentSlot for
 // compiled component positions, childSlot for value-position children — provider
 // children, `.ts` binding trees). Skip the body when new props compare equal to the
@@ -2068,12 +2316,17 @@ export function tryMemoBail(block: Block, comp: any, props: any): boolean {
 			? (compare as (prev: any, next: any, scope: Scope) => boolean)(block.props, props, block)
 			: compare(block.props, props)
 		: shallowEqualProps(block.props, props);
-	if (!equal) return false;
+	if (!equal) {
+		if (TRANSITION_ROOT_DRIVER && interruptedRows && !compare)
+			return replayInterruptedRow(block, props);
+		return false;
+	}
 	if (CONTEXT_DEPENDENCIES) {
 		if (!CONTEXT_DEPENDENCIES.clean(block)) return false;
 		CONTEXT_DEPENDENCIES.restamp(block);
 	}
-	if (EFFECT_HOOKS) reconnectBailedEffects(block);
+	if (EFFECT_HOOKS && EFFECT_RECONNECT_CONTEXT) reconnectBailedEffects(block);
+	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.recordBailout(block);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileBail(block, comp, 'memo-bailout');
 	return true;
@@ -2098,7 +2351,8 @@ export function tryImplicitBail(block: Block): boolean {
 		if (!CONTEXT_DEPENDENCIES.clean(block)) return false;
 		CONTEXT_DEPENDENCIES.restamp(block);
 	}
-	if (EFFECT_HOOKS) reconnectBailedEffects(block);
+	if (EFFECT_HOOKS && EFFECT_RECONNECT_CONTEXT) reconnectBailedEffects(block);
+	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.recordBailout(block);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileBail(block, block.body, 'implicit-bailout');
 	return true;
@@ -2174,6 +2428,44 @@ export function restampCachedContextScope(root: Scope): void {
 	walk(root);
 }
 
+/**
+ * Start a memo or armed Block's rerender with dependencies that cover its
+ * subtree. Reads stay valid across the rerender: each stamps every memo and
+ * armed ancestor, so the map already holds the reads of the descendants this
+ * render skips (pure list rows, cached regions), and the reads this render
+ * makes overwrite their own entries. Keeping the map avoids walking those
+ * skipped descendants on every rerender.
+ *
+ * `direct` is the previous render's own reads. A stale entry for one of them is
+ * the usual reason this Block rerenders, and its own read renews it. Any other
+ * stale entry belongs to a descendant that has not refreshed yet, or to one
+ * that has since unmounted. Rebuild the map from the live subtree then, so the
+ * epoch this render stamps never covers an entry it knows is stale. The
+ * rebuild is a deliberately redundant shortcut: settleCtxReads repairs the
+ * same state on the next refresh descent, so no test can tell them apart.
+ */
+export function renewCtxReads(block: Block, direct: DirectContextReads | null): void {
+	const reads = block.$$ctxReads!;
+	for (const [ctx, version] of reads) {
+		if (ctx.$$version === version) continue;
+		let own = direct;
+		while (own !== null && own.context !== ctx) own = own.next;
+		if (own !== null) continue;
+		reads.clear();
+		restampContextSubtree(block);
+		return;
+	}
+}
+
+/**
+ * Merge a Block's existing descendants' reads onto it and its memo ancestors.
+ * Needed when a Block becomes a stamping target after its subtree has read
+ * context, because those reads stamped only the targets that existed then.
+ */
+export function restampContextSubtree(block: Block): void {
+	forEachSubtreeChild(block, restampCachedContextScope);
+}
+
 export function restampCachedSlotContext(slot: any): void {
 	if (FOR_SLOTS_USED && slot.__kind === 'forBlockSlot') {
 		for (let item: Block | null = slot.head; item !== null; item = item.nextSibling) {
@@ -2234,7 +2526,13 @@ export function compilerCacheContext(
 	// CURRENT_BLOCK is the real render owner even inside a compiler-lite scope.
 	// A retry is local: it must not stale every cache epoch in unrelated roots.
 	const retrying = CURRENT_BLOCK !== null && CURRENT_BLOCK.renderStatus !== RENDER_VALID;
-	if (previous === current && !reconnect && !restamp && !retrying) return current;
+	if (previous === current && !reconnect && !restamp && !retrying) {
+		if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) {
+			const bailedSlot = scope.slots[slotKey];
+			if (bailedSlot?.block) TRANSITION_ROOT_DRIVER.recordBailout(bailedSlot.block);
+		}
+		return current;
+	}
 	const slot = scope.slots[slotKey];
 	if (slot === undefined || slot === null) return current;
 	if (reconnect || retrying) {
@@ -2289,6 +2587,8 @@ export function compilerCacheContext(
 		}
 	}
 	if (CONTEXT_DEPENDENCIES && restamp) CONTEXT_DEPENDENCIES.restampSlot(slot);
+	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && previous === current && slot.block)
+		TRANSITION_ROOT_DRIVER.recordBailout(slot.block);
 	return current;
 }
 

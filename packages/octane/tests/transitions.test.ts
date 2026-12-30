@@ -8,6 +8,7 @@ import {
 	AsyncActionKeepsCommittedState,
 	StandaloneStartTransition,
 	DeferredValueWithSuspense,
+	DeferredOverlappingRequests,
 	UrgentPreemptsTransition,
 	EntangledTransitions,
 	IsPendingThroughReplay,
@@ -474,6 +475,45 @@ describe('useDeferredValue — transition-priority deferral', () => {
 		expect(r.findAll('#fallback')).toHaveLength(0);
 		r.unmount();
 	});
+
+	it.each([
+		['C', 'B'],
+		['B', 'C'],
+	])(
+		'shows the newest selection once its data resolves, whichever overlapping request resolves first (%s then %s)',
+		async (first) => {
+			const b = deferred<string>();
+			const c = deferred<string>();
+			const a = Promise.resolve('A');
+			await a;
+			const r = mount(DeferredOverlappingRequests, {
+				requests: { A: a, B: b.promise, C: c.promise },
+			});
+			await act(() => {});
+			const screen = () =>
+				`${r.find('#keys').textContent} ${r.find('#value').textContent} ${r.findAll('#fallback').length}`;
+			expect(screen()).toBe('A|A A=A 0');
+
+			// Each selection's deferred render suspends, so the committed content stays.
+			await act(() => r.click('#select-b'));
+			expect(screen()).toBe('B|A A=A 0');
+			await act(() => r.click('#select-c'));
+			expect(screen()).toBe('C|A A=A 0');
+
+			if (first === 'C') {
+				await act(() => c.resolve('C'));
+				expect(screen()).toBe('C|C C=C 0');
+				await act(() => b.resolve('B'));
+			} else {
+				// B is no longer selected: its data alone reveals nothing.
+				await act(() => b.resolve('B'));
+				expect(screen()).toBe('C|A A=A 0');
+				await act(() => c.resolve('C'));
+			}
+			expect(screen()).toBe('C|C C=C 0');
+			r.unmount();
+		},
+	);
 });
 
 describe('useTransition — urgent preempts', () => {

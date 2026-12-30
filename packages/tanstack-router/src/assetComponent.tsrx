@@ -69,7 +69,14 @@ function claim(element: Element) {
 	};
 }
 
-function mountAsset(props: ManagedAssetProps) {
+function mountAsset(props: {
+	assetKey: string;
+	managedKey?: string;
+	tag: AssetProps['tag'];
+	attrs?: AssetProps['attrs'];
+	children?: AssetProps['children'];
+	target: AssetProps['target'];
+}) {
 	const parent = props.target === 'head' ? document.head : document.body;
 	const managedKey = props.managedKey ?? props.assetKey;
 	const existing = findManagedElement(parent, managedKey);
@@ -99,7 +106,14 @@ export function createAsset(useRouter: typeof UseRouter) {
 			// unchanged assets such as the stylesheet.
 			const attrsKey = JSON.stringify(props.attrs ?? null);
 			const asset = useMemo(
-				() => props,
+				() => ({
+					assetKey: props.assetKey,
+					managedKey,
+					tag: props.tag,
+					attrs: JSON.parse(attrsKey) ?? undefined,
+					children: props.children,
+					target: props.target,
+				}),
 				[props.assetKey, managedKey, props.tag, attrsKey, props.children, props.target],
 			);
 			useLayoutEffect(() => mountAsset(asset));

@@ -108,6 +108,7 @@ export {
 	invokeManualHook,
 	withSlot,
 	useEffectEvent,
+	TRANSITION_ROOT_DRIVER,
 } from './runtime/drivers.js';
 export {
 	nativeStyleBinding,
@@ -174,6 +175,8 @@ export {
 	useMemo,
 	useCallback,
 	hookMemoEqual,
+	nativeCalculationMatches,
+	publishCalculation,
 	markCompilerMemo,
 	compilerMemoWitness,
 	compilerMemoRegion,
@@ -188,6 +191,7 @@ export {
 	useRef,
 	useLazyRef,
 	useInitialValue,
+	useDebouncedValue,
 	useDebugValue,
 	useImperativeHandle,
 	useId,
@@ -221,7 +225,7 @@ export {
 	memoTake3,
 	memoTake4,
 } from './runtime/use.js';
-export { startTransition, useDeferredValue } from './runtime/transitions.js';
+export { startTransition, startStoreTransition, useDeferredValue } from './runtime/transitions.js';
 export {
 	createContext,
 	__createCompiledContext,
@@ -373,6 +377,7 @@ export {
 	createScopedElement,
 	nativeCreateScopedElement,
 	createElement,
+	tag,
 	__createElement,
 	createHostElement,
 	createElementAt,
@@ -385,12 +390,13 @@ export {
 	Children,
 } from './runtime/elements.js';
 export type { OctaneNode } from './runtime/elements.js';
-export { devHtmlNesting } from './runtime/diagnostics.js';
+export { devHtmlNesting, registerWorkerNotes } from './runtime/diagnostics.js';
 export {
 	provideContext,
 	markSingleRoot,
 	markChildrenBlock,
 	descriptorChildren,
+	propSlot,
 	isChildrenBlock,
 	memoPublish,
 	memoPublishAlways,

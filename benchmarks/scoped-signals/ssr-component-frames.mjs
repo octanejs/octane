@@ -57,21 +57,21 @@ export function renderStatic(items,produce){return renderToStaticMarkup(List,{it
 	}
 	const runtime = runtimeSource ?? (await readFile(path.join(source, 'runtime.server.ts'), 'utf8'));
 	const once = (text, needle, replacement) => {
-		assert.equal(text.split(needle).length, 2, needle);
+		assert.equal(text.split(needle).length, 2, String(needle));
 		return text.replace(needle, replacement);
 	};
 	let observedRuntime = once(
 		runtime,
-		'function captureServerComponentContext() {',
-		'function captureServerComponentContext() {\n globalThis.__serverFrameWork.envelopes++;',
+		/function captureServerComponentContext\([^)]*\)\s*\{/,
+		'$&\n globalThis.__serverFrameWork.envelopes++;',
 	);
 	observedRuntime = once(
 		observedRuntime,
-		'const previous = captureServerComponentContext();',
+		'const call = captureServerComponentContext(',
 		`globalThis.__serverFrameWork.frames++;
  globalThis.__serverFrameWork.widths.push(Object.keys(frame).length);
  globalThis.__serverFrameWork.recipes += ${JSON.stringify(recipeFields)}.every(key=>Object.hasOwn(frame,key)) ? 1 : 0;
- const previous = captureServerComponentContext();`,
+ const call = captureServerComponentContext(`,
 	);
 	observedRuntime = observedRuntime.replace(
 		/\bframe\.(?:signalParentKey|signalInvocationSite|signalListKeys|signalKey)\s*=/g,

@@ -9,9 +9,11 @@ import {
 	createDataOwner,
 	createDataStore,
 	createReplica,
+	entity,
 	memoryStorage,
 	pages,
 	read,
+	receive,
 	view,
 	write,
 	type DataReply,
@@ -38,6 +40,10 @@ interface Query {
 	after?: string;
 }
 
+const Book = entity(
+	'book',
+	schema<Book>((value) => typeof value?.id === 'string'),
+);
 const isShelf = (value: any) =>
 	Array.isArray(value?.books) && value.books.every((book: any) => typeof book?.title === 'string');
 const query = schema<Query>((value) => typeof value?.q === 'string');
@@ -306,6 +312,32 @@ describe('octane/data previews', () => {
 		expect(titles(found)).toEqual(['Fern Atlas', 'Tree Ferns']);
 	});
 
+	it.each(['prefetch', 'refresh'])(
+		'stops the replaced load and settles a %s when a subscriber throws as the preview clears',
+		async (method) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(search, input);
+			const notify = vi.fn();
+			const stop = found.subscribe(notify);
+			const waiting = method === 'prefetch' ? store.prefetch(search, input) : found.refresh();
+			const seen = waiting.then(() => titles(found));
+			const replaced = await server.call(0);
+			replaced.preview(shelf(['Preview']));
+			notify.mockImplementationOnce(() => {
+				throw new Error('subscriber');
+			});
+
+			expect(() => store.invalidate(['catalog'])).toThrow('subscriber');
+			expect(replaced.signal.aborted).toBe(true);
+			(await server.call(1)).finish(shelf(['Fern Atlas']));
+			expect(await seen).toEqual(['Fern Atlas']);
+			stop();
+			await store.dispose();
+		},
+	);
+
 	it('gives a view no way to preview, since its rows need the bounds of its reply', async () => {
 		const server = catalog();
 		const store = createDataStore({ transport: server.transport });
@@ -378,6 +410,231 @@ describe('octane/data reads that cancel', () => {
 		expect(last.signal.aborted).toBe(true);
 	});
 
+	it.each([
+		['one its transport stops', false],
+		['one that never answers', true],
+	])('keeps a prefetch waiting for the load that replaces %s', async (_, deaf) => {
+		const server = catalog(deaf);
+		const store = createDataStore({ transport: server.transport });
+		const input = { q: 'fern' };
+		const books = { ...search, entities: (found: Shelf) => Book.from(found.books) };
+		const found = store.read(books, input);
+		const stop = found.subscribe(() => {});
+		const settled = vi.fn();
+		const waiting = store.prefetch(books, input).then(settled);
+		await server.call(0);
+
+		// The prefetch wants each replacement too, so it outlives the last subscriber.
+		store.invalidate(['catalog']);
+		await server.call(1);
+		await quiet();
+		expect(settled).not.toHaveBeenCalled();
+		store.invalidate(['catalog']);
+		stop();
+		const last = await server.call(2);
+		await quiet();
+		expect(settled).not.toHaveBeenCalled();
+		expect(last.signal.aborted).toBe(false);
+		last.finish(shelf(['Fern Atlas']));
+		await waiting;
+		expect(titles(found)).toEqual(['Fern Atlas']);
+		await store.dispose();
+	});
+
+	it.each(['publish', 'receive'])(
+		'finishes a prefetch once %s supplies the value its load was for',
+		async (source) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(search, input);
+			const waiting = store.prefetch(search, input).then(() => titles(found));
+			const replaced = await server.call(0);
+			const value = shelf(['Published']);
+			if (source === 'publish') await store.publish(search, input, value);
+			else receive(store, [{ read: search, input, value }]);
+
+			expect(await waiting).toEqual(['Published']);
+			replaced.finish(shelf(['Fern Atlas']));
+			await quiet();
+			expect(titles(found)).toEqual(['Published']);
+			expect(server.calls).toHaveLength(1);
+			await store.dispose();
+		},
+	);
+
+	it.each([true, false])(
+		'loads again for a prefetch when the publication that replaced its load is refused (observed: %s)',
+		async (observed) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(search, input);
+			const stop = found.subscribe(() => {}, { fetch: observed });
+			const waiting = store.prefetch(search, input).then(() => titles(found));
+			await server.call(0);
+			await expect(store.publish(search, input, null as never)).rejects.toThrow();
+			(await server.call(1)).finish(shelf(['Fern Atlas']));
+			expect(await waiting).toEqual(['Fern Atlas']);
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each([
+		['read that cancels', search, false],
+		['read that cancels, with a paused reader', search, true],
+		['read that does not cancel', { ...search, cancel: false }, false],
+	])(
+		'loads again for a prefetch no one observes when a %s is invalidated',
+		async (_, contract, paused) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(contract, input);
+			if (paused) found.subscribe(() => {}, { fetch: false });
+			const waiting = store.prefetch(contract, input);
+			expect(store.prefetch(contract, input)).toBe(waiting);
+			const settled = vi.fn();
+			void waiting.then(settled);
+			const replaced = await server.call(0);
+			store.invalidate(['catalog']);
+			const reload = await server.call(1);
+			const later = store.prefetch(contract, input);
+			expect(store.prefetch(contract, input)).toBe(later);
+			replaced.finish(shelf(['Old']));
+			await quiet();
+			expect(settled).not.toHaveBeenCalled();
+			reload.finish(shelf(['Fern Atlas']));
+			await Promise.all([waiting, later]);
+			expect(titles(found)).toEqual(['Fern Atlas']);
+
+			// Nothing waits on it now.
+			store.invalidate(['catalog']);
+			await quiet();
+			expect(server.calls).toHaveLength(2);
+			await store.dispose();
+		},
+	);
+
+	it.each([
+		['once', true],
+		['once', false],
+		['every time', true],
+		['every time', false],
+	])(
+		'loads for a prefetch whose own notification invalidates the read %s (cancel: %s)',
+		async (times, cancel) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const contract = { ...search, cancel };
+			await store.publish(contract, input, shelf(['Old']));
+			const found = store.read(contract, input);
+			const notified = vi.fn(() => {
+				if (times === 'every time' || notified.mock.calls.length === 1)
+					store.invalidate(['catalog']);
+			});
+			const stop = found.subscribe(notified, { fetch: false });
+			const waiting = store.prefetch(contract, input);
+			expect(notified).toHaveBeenCalled();
+			(await server.call(0)).finish(shelf(['Fern Atlas']));
+			await waiting;
+			expect(titles(found)).toEqual(['Fern Atlas']);
+			await quiet();
+			expect(server.calls).toHaveLength(1);
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each(['forget', 'dispose', 'retire', 'refuse'] as const)(
+		'ends a prefetch without another load when its read is stopped by %s',
+		async (how) => {
+			const input = { q: 'fern' };
+			for (const during of ['notification', 'request']) {
+				const server = catalog(true);
+				const store = createDataStore({ transport: server.transport });
+				await store.publish(search, input, shelf(['Old']));
+				const found = store.read(search, input);
+				const end = async () => {
+					if (how === 'dispose' || how === 'retire') return void store[how]();
+					if (how === 'refuse') return (await server.call(0)).fail();
+					void store.forget(search, input);
+					store.invalidate(['catalog']);
+				};
+				const stop = found.subscribe(
+					() => {
+						stop();
+						if (during === 'notification') void end();
+					},
+					{ fetch: false },
+				);
+				const waiting = store.prefetch(search, input);
+				if (during === 'request') {
+					await server.call(0);
+					await end();
+				}
+				await waiting;
+				await quiet();
+				expect(server.calls).toHaveLength(during === 'request' || how === 'refuse' ? 1 : 0);
+				await store.dispose();
+			}
+		},
+	);
+
+	it('keeps the replacement a prefetch waits for when its first notification removes the last subscriber', async () => {
+		const server = catalog();
+		const store = createDataStore({ transport: server.transport });
+		const input = { q: 'fern' };
+		const found = store.read(search, input);
+		const notify = vi.fn();
+		const stop = found.subscribe(notify);
+		const waiting = store.prefetch(search, input).then(() => titles(found));
+		(await server.call(0)).preview(shelf(['Preview']));
+		notify.mockClear();
+		notify.mockImplementationOnce(stop);
+		store.invalidate(['catalog']);
+		expect(notify).toHaveBeenCalledTimes(1);
+		(await server.call(1)).finish(shelf(['Fern Atlas']));
+		expect(await waiting).toEqual(['Fern Atlas']);
+		await store.dispose();
+	});
+
+	it.each(['leaves', 'throws'])(
+		'keeps the load a prefetch starts only while it waits when the last subscriber %s',
+		async (action) => {
+			const server = catalog();
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			await store.publish(search, input, shelf(['Old']));
+			store.invalidate(['catalog']);
+			const found = store.read(search, input);
+			const notify = vi.fn();
+			const stop = found.subscribe(notify);
+			(await server.call(0)).fail();
+			await vi.waitFor(() => expect(found.getSnapshot().refreshing).toBe(false));
+			notify.mockClear();
+			if (action === 'leaves') {
+				notify.mockImplementationOnce(stop);
+				const waiting = store.prefetch(search, input);
+				expect(notify).toHaveBeenCalledTimes(1);
+				(await server.call(1)).finish(shelf(['Fern Atlas']));
+				await waiting;
+				expect(titles(found)).toEqual(['Fern Atlas']);
+			} else {
+				notify.mockImplementationOnce(() => {
+					throw new Error('subscriber');
+				});
+				expect(() => store.prefetch(search, input)).toThrow('subscriber');
+				const { signal } = await server.call(1);
+				stop();
+				expect(signal.aborted).toBe(true);
+			}
+			await store.dispose();
+		},
+	);
+
 	it('keeps the confirmed value when its reload is stopped', async () => {
 		const server = catalog();
 		const store = createDataStore({ transport: server.transport });
@@ -439,19 +696,13 @@ describe('octane/data progressive reads through a shared owner', () => {
 		for (const close of closers.splice(0)) close();
 	});
 
-	/** An owner over `transport`, and `count` tabs sharing it; with `local`, the last is of another build. */
-	function tabs(transport: Transport, count: number, local?: Transport): DataStore[] {
+	/** An owner over `transport`, and `count` tabs sharing it. */
+	function tabs(transport: Transport, count: number): DataStore[] {
 		const owner = createDataOwner({ transport });
-		return Array.from({ length: count }, (_, index) => {
+		return Array.from({ length: count }, () => {
 			const channel = new MessageChannel();
 			owner.connect(channel.port1);
-			const other = local !== undefined && index === count - 1;
-			const store = createReplica(channel.port2, {
-				transport: other
-					? local
-					: () => Promise.reject(new Error('this tab did not share its owner')),
-				contracts: other ? [search] : [search, lookup],
-			});
+			const store = createReplica(channel.port2, { contracts: [search, lookup] });
 			closers.push(() => {
 				void store.retire();
 				channel.port1.close();
@@ -511,6 +762,26 @@ describe('octane/data progressive reads through a shared owner', () => {
 		expect(server.calls).toHaveLength(1);
 	});
 
+	it('shows a paused reader the initial value another tab finished loading', async () => {
+		const server = catalog();
+		const [first, second] = tabs(server.transport, 2);
+		const one = first!.read(search, { q: 'fern' });
+		const two = second!.read(search, { q: 'fern' });
+		one.subscribe(() => {}, { fetch: false });
+		const stop = one.subscribe(() => {});
+		two.subscribe(() => {});
+		const request = await server.call(0);
+		request.preview(shelf(['Fern Atlas']));
+		await vi.waitFor(() => expect(titles(two)).toEqual(['Fern Atlas']));
+		stop();
+		const marker = first!.prefetch(lookup, { q: 'marker' });
+		(await server.call(1)).finish(shelf([]));
+		await marker;
+		request.finish(shelf(['Tree Ferns']));
+		await Promise.all([loaded(one), loaded(two)]);
+		expect(titles(one)).toEqual(['Tree Ferns']);
+	});
+
 	it('keeps the owner’s request while one tab waits on it, and stops it when the last lets go', async () => {
 		const server = catalog();
 		const [first, second] = tabs(server.transport, 2);
@@ -563,12 +834,14 @@ describe('octane/data progressive reads through a shared owner', () => {
 		expect(server.calls).toHaveLength(0);
 	});
 
-	it('shows previews and stops loads through its own transport once the owner refuses the tab', async () => {
-		const server = catalog();
+	it('shows previews and stops loads through a fallback owner', async () => {
 		const local = catalog();
-		// The first tab's build sets the owner's contracts; the second is of another build.
-		const [, other] = tabs(server.transport, 2, local.transport);
-		const found = other!.read(search, { q: 'fern' });
+		const store = createReplica(Promise.resolve(null), {
+			contracts: [search],
+			fallbackOwner: () => createDataOwner({ transport: local.transport }),
+		});
+		closers.push(() => void store.dispose());
+		const found = store.read(search, { q: 'fern' });
 		const stop = found.subscribe(() => {});
 		const request = await local.call(0);
 		request.preview(shelf(['Fern Atlas']));
@@ -883,6 +1156,60 @@ describe('octane/data cursor pages', () => {
 		expect(active.size).toBe(0);
 	});
 
+	it('retries a failed refresh of a confirmed page before growing the list', async () => {
+		const { server, store, list } = await firstPage();
+		const more = list.loadMore();
+		(await server.call(1)).finish(shelf(['Tree Ferns'], 'C'));
+		await more;
+
+		const refreshed = store.read(search, { q: 'fern' }).refresh();
+		(await server.call(2)).fail();
+		await refreshed;
+		expect(list.getSnapshot().status).toBe('ready');
+		expect(titles(list)).toEqual(['Fern Atlas', 'Fern Gardens', 'Tree Ferns']);
+		expect(list.getSnapshot().error).toBeInstanceOf(Error);
+
+		const retried = list.loadMore();
+		const again = await server.call(3);
+		expect(again.input).toEqual({ q: 'fern' });
+		const joined = list.loadMore();
+		await quiet();
+		expect(server.calls).toHaveLength(4);
+		again.finish(shelf(['Bracken'], 'B'));
+		await Promise.all([retried, joined]);
+		expect(titles(list)).toEqual(['Bracken', 'Tree Ferns']);
+		expect(list.getSnapshot().error).toBeUndefined();
+
+		const next = list.loadMore();
+		const third = await server.call(4);
+		expect(third.input).toEqual({ q: 'fern', after: 'C' });
+		third.finish(shelf(['Water Ferns']));
+		await next;
+		expect(titles(list)).toEqual(['Bracken', 'Tree Ferns', 'Water Ferns']);
+	});
+
+	it('keeps a failed refresh retry available at the end of a confirmed list', async () => {
+		const { server, store, list } = await firstPage();
+		const more = list.loadMore();
+		(await server.call(1)).finish(shelf(['Tree Ferns']));
+		await more;
+
+		const refreshed = store.read(search, { q: 'fern', after: 'B' }).refresh();
+		(await server.call(2)).fail();
+		await refreshed;
+		expect(titles(list)).toEqual(['Fern Atlas', 'Fern Gardens', 'Tree Ferns']);
+		expect(list.getSnapshot()).toMatchObject({ status: 'ready', more: true });
+		expect(list.getSnapshot().error).toBeInstanceOf(Error);
+
+		const retried = list.loadMore();
+		const again = await server.call(3);
+		expect(again.input).toEqual({ q: 'fern', after: 'B' });
+		again.finish(shelf(['Water Ferns']));
+		await retried;
+		expect(titles(list)).toEqual(['Fern Atlas', 'Fern Gardens', 'Water Ferns']);
+		expect(list.getSnapshot()).toMatchObject({ error: undefined, more: false });
+	});
+
 	it('keeps the list when its first page fails to refresh, and reads that page again', async () => {
 		const { server, list } = await firstPage();
 		const more = list.loadMore();
@@ -1023,5 +1350,306 @@ describe('octane/data cursor pages', () => {
 		second.finish(shelf(['Tree Ferns']));
 		await more;
 		expect(titles(list)).toEqual(['Fern Atlas', 'Fern Gardens', 'Tree Ferns']);
+	});
+
+	it('joins the retry of a failed page, whichever call or reload started it', async () => {
+		const { server, store, list } = await firstPage();
+		const more = list.loadMore();
+		(await server.call(1)).fail();
+		await more;
+		expect(list.getSnapshot().error).toBeInstanceOf(Error);
+
+		const settled: string[] = [];
+		const first = list.loadMore().then(() => settled.push('first'));
+		const retry = await server.call(2);
+		expect(retry.input).toEqual({ q: 'fern', after: 'B' });
+		const second = list.loadMore().then(() => settled.push('second'));
+		await quiet();
+		expect(retry.signal.aborted).toBe(false);
+		expect(server.calls).toHaveLength(3);
+		expect(settled).toEqual([]);
+
+		retry.fail();
+		await Promise.all([first, second]);
+		// A failed page that reloads for another reason is retried already.
+		store.invalidate(['catalog']);
+		const reload = await server.call(4);
+		expect(reload.input).toEqual({ q: 'fern', after: 'B' });
+		const third = list.loadMore();
+		await quiet();
+		expect(reload.signal.aborted).toBe(false);
+		expect(server.calls).toHaveLength(5);
+		server.calls[3]!.finish(shelf(['Fern Atlas', 'Fern Gardens'], 'B'));
+		reload.finish(shelf(['Tree Ferns']));
+		await third;
+		expect(titles(list)).toEqual(['Fern Atlas', 'Fern Gardens', 'Tree Ferns']);
+	});
+
+	it('joins a refresh, and the retry of one that failed, from the notification that starts it', async () => {
+		const { server, list } = await firstPage();
+		const more = list.loadMore();
+		(await server.call(1)).finish(shelf(['Tree Ferns']));
+		await more;
+		const old = ['Fern Atlas', 'Fern Gardens', 'Tree Ferns'];
+
+		const settled: string[] = [];
+		const joined: Array<Promise<unknown>> = [];
+		list.subscribe(() => {
+			if (list.getSnapshot().refreshing)
+				joined.push(list.loadMore().then(() => settled.push('joined')));
+		});
+		const refreshed = list.refresh().then(() => settled.push('refreshed'));
+		expect(joined.length).toBeGreaterThan(0);
+		(await server.call(2)).finish(shelf(['Bracken'], 'B'));
+		const second = await server.call(3);
+		await quiet();
+		expect(settled).toEqual([]);
+		expect(titles(list)).toEqual(old);
+
+		second.fail();
+		await Promise.all([refreshed, ...joined]);
+		expect(titles(list)).toEqual(old);
+		expect(list.getSnapshot()).toMatchObject({ refreshing: false, more: true });
+		expect(list.getSnapshot().error).toBeInstanceOf(Error);
+		expect(server.calls).toHaveLength(4);
+
+		const before = joined.length;
+		const retried = list.loadMore();
+		expect(joined.length).toBeGreaterThan(before);
+		(await server.call(4)).finish(shelf(['Water Ferns']));
+		await Promise.all([retried, ...joined]);
+		expect(titles(list)).toEqual(['Bracken', 'Water Ferns']);
+		expect(server.calls).toHaveLength(5);
+	});
+
+	/** An observed list of two pages, each published, whose server fails every request. */
+	async function publishedPages() {
+		const server = catalog();
+		const store = createDataStore({ transport: server.transport });
+		const publish = (after: string | undefined, title: string, next: string | null = null) =>
+			store.publish(
+				settledSearch,
+				after ? { q: 'fern', after } : { q: 'fern' },
+				shelf([title], next),
+			);
+		await publish(undefined, 'Atlas to B', 'B');
+		await publish('B', 'Bracken');
+		const list = pages(store, settledSearch, { q: 'fern' }, byCursor);
+		const seen: Array<string[] | undefined> = [];
+		const stop = list.subscribe(() => seen.push(titles(list)));
+		await list.loadMore();
+		expect(titles(list)).toEqual(['Atlas to B', 'Bracken']);
+		expect(server.calls).toHaveLength(0);
+		return { server, store, publish, list, seen, stop };
+	}
+
+	it('follows the cursor a page names now, not one whose page failed', async () => {
+		const { server, publish, list, seen } = await publishedPages();
+		const old = ['Atlas to B', 'Bracken'];
+		await publish(undefined, 'Atlas to C', 'C');
+		(await server.call(0)).fail();
+		await vi.waitFor(() => expect(list.getSnapshot().error).toBeInstanceOf(Error));
+		expect(titles(list)).toEqual(old);
+
+		await publish('D', 'Deer Fern');
+		await publish(undefined, 'Atlas to D', 'D');
+		await vi.waitFor(() => expect(titles(list)).toEqual(['Atlas to D', 'Deer Fern']));
+		expect(list.getSnapshot()).toMatchObject({ error: undefined, refreshing: false, more: false });
+		await list.loadMore();
+		expect(server.calls).toHaveLength(1);
+
+		// The cursor can change while the page it named is still loading, too.
+		seen.length = 0;
+		const errors: unknown[] = [];
+		list.subscribe(() => errors.push(list.getSnapshot().error));
+		await publish(undefined, 'Atlas to E', 'E');
+		const obsolete = await server.call(1);
+		await publish(undefined, 'Atlas to B', 'B');
+		obsolete.fail();
+		await vi.waitFor(() => expect(titles(list)).toEqual(old));
+		expect(new Set(errors)).toEqual(new Set([undefined]));
+		expect(new Set(seen.map((rows) => rows!.join()))).toEqual(
+			new Set(['Atlas to D,Deer Fern', old.join()]),
+		);
+		expect(server.calls).toHaveLength(2);
+	});
+
+	it('retries from a page out of sight that has named another next page since', async () => {
+		const { server, publish, list } = await publishedPages();
+		await publish('B', 'Bracken', 'X');
+		await publish('X', 'Xerophyte');
+		await list.loadMore();
+		const old = ['Atlas to B', 'Bracken', 'Xerophyte'];
+		expect(titles(list)).toEqual(old);
+
+		await publish('C', 'Club Moss', 'E');
+		await publish(undefined, 'Atlas to C', 'C');
+		const failing = await server.call(0);
+		expect(failing.input).toEqual({ q: 'fern', after: 'E' });
+		failing.fail();
+		await vi.waitFor(() => expect(list.getSnapshot().error).toBeInstanceOf(Error));
+		expect(titles(list)).toEqual(old);
+
+		await publish('D', 'Deer Fern');
+		await publish('C', 'Club Moss', 'D');
+		const refreshing: boolean[] = [];
+		list.subscribe(() => refreshing.push(list.getSnapshot().refreshing));
+		const retried = list.loadMore();
+		expect(refreshing).toEqual([true]);
+		await retried;
+		expect(refreshing.at(-1)).toBe(false);
+		expect(titles(list)).toEqual(['Atlas to C', 'Club Moss', 'Deer Fern']);
+		expect(server.calls).toHaveLength(1);
+	});
+
+	it.each(['shown', 'failed to load'])(
+		'tells its first reader of later changes when the chain ended before a page that was %s',
+		async (which) => {
+			const { server, publish, list, stop } = await publishedPages();
+			if (which !== 'shown') {
+				await publish(undefined, 'Atlas to C', 'C');
+				(await server.call(0)).fail();
+				await vi.waitFor(() => expect(list.getSnapshot().error).toBeInstanceOf(Error));
+			}
+			stop();
+			await publish(undefined, 'Atlas alone');
+			const seen: Array<string[] | undefined> = [];
+			list.subscribe(() => seen.push(titles(list)));
+			await vi.waitFor(() => expect(titles(list)).toEqual(['Atlas alone']));
+			await publish(undefined, 'Atlas again');
+			expect(seen.at(-1)).toEqual(['Atlas again']);
+		},
+	);
+
+	it('goes on refreshing every page when a failed refresh follows another cursor', async () => {
+		const { server, publish, list } = await publishedPages();
+		const refreshed = list.refresh();
+		(await server.call(0)).finish(shelf(['Atlas to C'], 'C'));
+		(await server.call(1)).fail();
+		await refreshed;
+		expect(titles(list)).toEqual(['Atlas to B', 'Bracken']);
+
+		// The store holds the page it now names, but the list was asked to read every page again.
+		await publish('D', 'Deer Fern');
+		await publish(undefined, 'Atlas to D', 'D');
+		expect(list.getSnapshot()).toMatchObject({ refreshing: true, error: undefined });
+		const last = await server.call(2);
+		expect(last.input).toEqual({ q: 'fern', after: 'D' });
+		last.finish(shelf(['Dicksonia']));
+		await vi.waitFor(() => expect(titles(list)).toEqual(['Atlas to D', 'Dicksonia']));
+		expect(server.calls).toHaveLength(3);
+	});
+
+	it('never joins pages of two chains, whoever reads the list first', async () => {
+		const { server, store, publish, list, stop } = await publishedPages();
+		const old = ['Atlas to B', 'Bracken'];
+		stop();
+		await publish('C', 'Club Moss');
+		await publish(undefined, 'Atlas to C', 'C');
+		const held = list.getSnapshot();
+		expect(titles(list)).toEqual(old);
+		expect(list.getSnapshot()).toBe(held);
+		const observe = list.subscribe(() => {});
+		expect(titles(list)).toEqual(old);
+		await vi.waitFor(() => expect(titles(list)).toEqual(['Atlas to C', 'Club Moss']));
+		observe();
+
+		// A reader of the page alone hears of its new cursor before the list does.
+		const during: Array<string[] | undefined> = [];
+		const alone = store
+			.read(settledSearch, { q: 'fern' })
+			.subscribe(() => during.push(titles(list)));
+		const again = list.subscribe(() => {});
+		await publish(undefined, 'Atlas to B', 'B');
+		await vi.waitFor(() => expect(titles(list)).toEqual(old));
+		expect(during.length).toBeGreaterThan(0);
+		expect(new Set(during.map((rows) => rows!.join()))).toEqual(new Set(['Atlas to C,Club Moss']));
+		alone();
+		again();
+
+		// The page added to a list nothing observes follows the chain it now has.
+		await publish('C', 'Club Moss', 'D');
+		await publish(undefined, 'Atlas to C', 'C');
+		await list.loadMore();
+		expect(titles(list)).toEqual(['Atlas to C', 'Club Moss']);
+		expect(server.calls).toHaveLength(0);
+	});
+
+	it('hides the list when checking a changed cursor retires the store', async () => {
+		const store = createDataStore({ transport: catalog().transport });
+		const list = pages(
+			store,
+			settledSearch,
+			{ q: 'fern' },
+			{
+				...byCursor,
+				next(page, from) {
+					if (page.next === 'C') void store.retire();
+					return byCursor.next(page, from);
+				},
+			},
+		);
+		await store.publish(settledSearch, { q: 'fern' }, shelf(['Fern Atlas'], 'B'));
+		await store.publish(settledSearch, { q: 'fern', after: 'B' }, shelf(['Tree Ferns']));
+		await list.loadMore();
+		expect(titles(list)).toEqual(['Fern Atlas', 'Tree Ferns']);
+		await store.publish(settledSearch, { q: 'fern' }, shelf(['Bracken'], 'C'));
+		expect(list.getSnapshot()).toMatchObject({ status: 'pending', value: undefined });
+	});
+
+	it('can be refreshed and grown after a page’s entity selector throws in a refresh', async () => {
+		const error = new Error('Missing books');
+		const { server, list } = await firstPage({
+			...search,
+			entities(page) {
+				if (page.books.length === 0) throw error;
+				return [];
+			},
+		});
+		const more = list.loadMore();
+		(await server.call(1)).finish(shelf(['Tree Ferns']));
+		await more;
+		const old = ['Fern Atlas', 'Fern Gardens', 'Tree Ferns'];
+
+		const refreshed = list.refresh();
+		(await server.call(2)).finish(shelf([]));
+		await expect(refreshed).rejects.toBe(error);
+		expect(titles(list)).toEqual(old);
+		expect(list.getSnapshot()).toMatchObject({ error, refreshing: false, more: true });
+
+		const retried = list.loadMore();
+		(await server.call(3)).finish(shelf(['Bracken'], 'B'));
+		(await server.call(4)).finish(shelf(['Water Ferns']));
+		await retried;
+		expect(titles(list)).toEqual(['Bracken', 'Water Ferns']);
+		expect(list.getSnapshot()).toMatchObject({ error: undefined, refreshing: false });
+	});
+
+	it('shows the pages up to a changed cursor when it has no whole list to keep', async () => {
+		const server = catalog();
+		const store = createDataStore({ transport: server.transport });
+		const publish = (after: string | undefined, title: string, next: string | null = null) =>
+			store.publish(
+				settledSearch,
+				after ? { q: 'fern', after } : { q: 'fern' },
+				shelf([title], next),
+			);
+		await publish(undefined, 'Atlas to B', 'B');
+		await publish('B', 'Bracken');
+		const list = pages(store, settledSearch, { q: 'fern' }, byCursor);
+		// Grown before anything read it.
+		await list.loadMore();
+		await publish(undefined, 'Atlas to C', 'C');
+		const shown = list.getSnapshot();
+		expect(titles(list)).toEqual(['Atlas to C']);
+		expect(shown).toMatchObject({ status: 'ready', more: true, loadingMore: false });
+		expect(list.getSnapshot()).toBe(shown);
+
+		// What it showed is gone with a page the store let go of.
+		await publish(undefined, 'Atlas to B', 'B');
+		expect(titles(list)).toEqual(['Atlas to B', 'Bracken']);
+		await store.forget(settledSearch, { q: 'fern', after: 'B' });
+		await publish(undefined, 'Atlas to C', 'C');
+		expect(titles(list)).toEqual(['Atlas to C']);
 	});
 });

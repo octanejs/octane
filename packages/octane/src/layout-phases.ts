@@ -28,7 +28,9 @@ const PASS_LIMIT = 50;
  * What the queue is running. The engine reads it: `getPhase` reports it ahead
  * of a commit's own phase, and `flushSync` does not commit during READ.
  */
-export let queuePhase: RenderingPhase = RenderingPhase.IDLE;
+// 0 is RenderingPhase.IDLE: a literal keeps the RenderingPhase object out of
+// bundles that only read queuePhase.
+export let queuePhase: RenderingPhase = 0;
 let reads: Entry[] = [];
 let writes: Entry[] = [];
 let frameRequested = false;

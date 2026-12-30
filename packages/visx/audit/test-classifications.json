@@ -28,6 +28,16 @@
       "divergenceId": "visx-react-spring-raf-interpolation"
     },
     {
+      "path": "packages/visx/tests/conformance/strong-imports.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Checks that Strong components can call Visx hooks when the compiler checks imports."
+    },
+    {
+      "path": "packages/visx/tests/conformance/transition.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Checks how the Octane-owned useTransition keeps, drops, and restores entries around its leave frame."
+    },
+    {
       "path": "packages/visx/tests/conformance/type-exports.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Checks the exhaustive public type surface including Octane renderables."

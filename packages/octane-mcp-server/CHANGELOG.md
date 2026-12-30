@@ -1,5 +1,106 @@
 # @octanejs/mcp-server
 
+## 0.6.3
+
+### Patch Changes
+
+- Updated dependencies [e940942]
+- Updated dependencies [b145de1]
+  - @octanejs/cli@0.5.0
+
+## 0.6.2
+
+### Patch Changes
+
+- aa0869e: Outside the Octane monorepo, the server's initialization instructions now also tell agents to typecheck with `tsrx-tsc` and call `octane_doctor` with scope `changed` before reporting a change done. Hosts that defer tool loading show an agent only tool names, so an agent that never calls `octane_engineering_plan` did not see these checks. `octane_doctor` now rejects arguments it does not define, such as `cwd` or `root` for `projectRoot`, instead of dropping them and checking the server's working directory. The `@modelcontextprotocol/sdk` floor rises from `^1.21.0` to `^1.23.0`: SDK 1.21 and 1.22 cannot read the server's zod 4 schemas, so every tool call failed on them.
+
+## 0.6.1
+
+### Patch Changes
+
+- af32117: `octane_engineering_plan` and the `build-octane-software` skill now tell application and library work to typecheck with `tsrx-tsc`, through the project's `typecheck` script when it runs `tsrx-tsc`. Plain `tsc` cannot read `.tsrx`: it reports `.tsrx` imports as missing modules and checks none of their types. Inside the Octane monorepo, every plan's validation commands now include a typecheck: `pnpm typecheck:files` with the changed paths when the full `pnpm typecheck` is not already listed. `octane_validate_plan` leaves out paths that no longer exist, which the script would reject.
+- 8e860a4: Explain how to replace a timer that copies a scalar into state with
+  `useDebouncedValue` in the Strong migration guide and recipe catalog.
+
+## 0.6.0
+
+### Minor Changes
+
+- d25e2cc: Add an `octane_doctor` tool that runs `octane doctor --json` on the project and returns its report, so an agent can check its change without installing `@octanejs/cli`. `scope` is `changed` by default and takes a `base`. `octane_engineering_plan` now asks application and library work to run it before handoff. The `octane-doctor` skill calls the tool first, and its command-line fallback is `npx @octanejs/cli doctor`, because the `octane` package installs no `octane` command.
+
+## 0.5.1
+
+### Patch Changes
+
+- 64fae12: The `octane-doctor` skill tells an agent that when `scope.baseKind` is `HEAD` its commits are not checked, and to run again with `--base` and the commit the task started from.
+
+## 0.5.0
+
+### Minor Changes
+
+- 9fcbff2: Add the "Move to module worker" action. Where the development long-task warning
+  says a worker helps a slow handler, effect or render in a Strong module, the
+  `octane_move_to_worker` MCP tool, or `moveToWorker` from `octane/compiler` in an
+  editor, moves that work into an export of the file's `module worker` block and
+  calls it in its place. A handler reads its event fields and calls
+  `preventDefault()` before the call and keeps only its latest call's result; an
+  effect aborts its call from its cleanup; a `useMemo` callback or render region
+  reads the result with `use()`. Where a worker would not help, it returns the
+  warning's verdict and changes nothing.
+
+### Patch Changes
+
+- 117a556: Accept `runtime-object-shapes` as a benchmark suite, the runner's untimed V8 fast-properties gate for the native-read witness record.
+
+## 0.4.2
+
+### Patch Changes
+
+- ba68452: Time event handlers, effects, effect cleanups and component renders in
+  development, and warn about long tasks.
+
+  A development build now measures the main-thread self time of each delegated
+  event handler, effect body and cleanup, and component render: its own time, less
+  the timed calls nested in it. A call over 50 ms, the Long Tasks API threshold,
+  logs one console warning per call site, naming the handler's element, the effect
+  hook or the component, with its source location. The warning is silent when
+  `NODE_ENV` is `test`, and production builds contain none of this code.
+
+  Profile builds also keep the times per call site, with each effect located at
+  its own line: `profiler.timings()` returns calls, total and maximum self time,
+  calls over 16 ms and calls over 50 ms. The DevTools Profiler tab lists the
+  slowest call sites, and the agent driver's `perf()` (the MCP `octane_app_perf`
+  tool) reports them since its previous call.
+- 26160c0: Add the `octane-doctor` skill. It tells an agent to run `octane doctor --scope changed` before finishing a change, fix what the change introduced from each finding's fix text and docs link, and keep the score from dropping without editing unrelated code, adding `"use strong"`, or adding suppressions. `build-octane-software` now ends by pointing at it.
+
+## 0.4.1
+
+### Patch Changes
+
+- ce94c74: Fix three reports of the MCP agent driver. `octane_app_hydration` now names the component that rendered a mismatch. Before, it named the dev HMR wrapper (`wrapper`) of an exported component, the parent of a hookless child, or a generated body such as `__then$3` for a mismatch inside `@if`, `@try` or `<Suspense>`, and an attribute or markup mismatch had no `source`. `octane_app_state` reports a `derived$` or `query$` whose inputs changed since it last ran as `stale`, where it showed the old value as `ready`. `octane_app_tree` puts its source locations in a second YAML document with quoted entries, so the whole output parses as YAML. The devtools hook's `sourceFor()` no longer throws when a component's `displayName` getter throws; that component is named `Unknown`.
+
+## 0.4.0
+
+### Minor Changes
+
+- d8c26f6: Extend the MCP agent driver (`@octanejs/mcp-server`) and runtime devtools hook (`octane/agent`, `__OCTANE_DEVTOOLS__`) with:
+
+  - `.tsrx` source locations (`file:line` and owning components) in `octane_app_tree` (via `sourceFor`).
+  - Active signal keys, kinds (`signal$`, `derived$`, `query$`), status, and values in `octane_app_state` (via `__OCTANE_DEVTOOLS__.getSignals()`).
+  - Per-component render count deltas and DOM mutation counts since the last call via `octane_app_perf` (reading from `__OCTANE_PROFILER__`).
+  - Structured hydration mismatch reports (`kind`, `component`, `expected`, `actual`, `source`, `message`) via `octane_app_hydration` (reading from `__OCTANE_DEVTOOLS__.getHydrationMismatches()`).
+
+### Patch Changes
+
+- d46ad90: Strong mode reports signal writes (`.set()`), component state/reducer updates, and DOM writes inside `derived$` computations at compile time (`OCTANE_STRONG_DERIVED_WRITE`), whether the `derived$` is declared at module scope, in a store factory, or inside a component. Async `derived$` loaders awaiting `fetch` or `module server` functions and writes in `action$` or event handlers remain valid.
+- 77c4f90: Strong mode rejects a static `id` on an element that every row of an `@for` renders (`OCTANE_STRONG_FOR_STATIC_ID`). Such a list puts duplicate IDs in the document, and a label or ARIA attribute that points at one finds only the first row. Call `useId()` in the row, or derive the ID from the row's key.
+
+  Strong mode also checks code in an `@for` row that depends on the item, such as `{item ? ref.current : null}`. It treated the item as always `undefined` and skipped that code.
+- f77b289: Strong mode rejects reassigning a component-local or hook-local `let` or `var` after render (`OCTANE_STRONG_LOCAL_REASSIGNMENT`) — in event handlers, effects, cleanups, ref callbacks, timers, microtasks, promise callbacks, or after an `await`. Reassignment during render, in synchronous render callbacks (known array methods, IIFEs), and on locals declared inside the callback itself remains valid.
+- 0d2386b: `octane analyze --fix` no longer rewrites `{cond && <X />}` to `@if` where that changes behavior: when the JSX contains a component with children or calls a hook, or when the `&&` is directly inside a component. `OCTANE_STRONG_LOGICAL_JSX` still reports these, and the change is left to you. After `&&` a component receives its children as a value, a string or an element, and a hook belongs to the enclosing component. In an `@if` arm the component receives a render block, and the hook's state ends when the arm hides.
+- 9ec0f43: Strong mode rejects `{cond && <JSX>}` in `.tsrx` template children (`OCTANE_STRONG_LOGICAL_JSX`) in favor of `@if` and attaches a deterministic `--fix` suggestion. Using `@if` routes conditional markup through compiled template branches and prevents falsy numbers like `0` or `NaN` from leaking as text. The React codemod also wraps unproven `&&` JSX guards in Strong migrations with `@{ const child = ...; <>{child}</> }` so numeric children, single evaluation, and TypeScript narrowing are preserved.
+- 3b6ecc2: Add Strong mode compiler diagnostics for renderer-mismatched hook imports (`OCTANE_STRONG_WRONG_RENDERER_HOOK`), prop mutation during render (`OCTANE_STRONG_RENDER_PROP_MUTATION`), module-level variable writes during render (`OCTANE_STRONG_RENDER_MODULE_STATE_WRITE`), conditional or post-early-return hooks in React mode (`OCTANE_STRONG_REACT_HOOK_ORDER`), missing captured values in explicit `useMemo` dependency arrays (`OCTANE_STRONG_EXPLICIT_DEPENDENCIES`), component definitions created during render (`OCTANE_STRONG_NESTED_COMPONENT`), and JSX created inside a JavaScript `try/catch` during render (`OCTANE_STRONG_TRY_JSX`), update the CLI and MCP Strong diagnostic catalogs and migration skill, and align `@octanejs/remix-router` and `@octanejs/tanstack-router` Strong modules with the new checks.
+
 ## 0.3.17
 
 ### Patch Changes

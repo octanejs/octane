@@ -36,6 +36,7 @@ Answer the prompt up front with `--template`:
 ```bash
 npm create octane my-app -- --template spa        # client-only app
 npm create octane my-app -- --template fullstack  # routing, SSR, and a server route
+npm create octane my-app -- --template data       # fullstack, plus octane/data
 ```
 
 npm needs that `--` to forward the flag; pnpm and yarn forward it already, so drop it
@@ -47,9 +48,10 @@ npm run dev
 ```
 
 `spa` is a client-only app. `fullstack` adds `octane.config.ts`, a second page, streaming
-SSR, hydration, a server route, and a production build. Both open on a page that links
-back into these docs, and both are a working starting point rather than a directory of
-things to delete.
+SSR, hydration, a server route, and a production build. `data` builds on `fullstack` with
+[`octane/data`](/docs/data): a reading list backed by a data worker, contracts, SSR seeds,
+and a native form. Every template opens on a page that links back into these docs, and each
+is a working starting point rather than a directory of things to delete.
 
 The scaffolder is `octane create`, and [the CLI guide](/docs/cli#create) documents its
 flags — including `--no-install`, which prints the dependency list instead of installing
@@ -80,7 +82,9 @@ export default defineConfig({
 ```
 
 The Vite plugin includes the compiler. Use this same integration for client-only SPAs and
-for apps that add routing, server rendering, hydration, and production server builds.
+for apps that add routing, server rendering, hydration, and production server builds (for a
+minimal client-only SPA without the app layer, `octane/compiler/vite` is the compiler-only
+Vite adapter that `octane create --template spa` wires).
 
 For Rspack, install `@octanejs/rspack-plugin` and add
 `new OctaneRspackPlugin()` to `plugins`. For full apps on Rsbuild, install

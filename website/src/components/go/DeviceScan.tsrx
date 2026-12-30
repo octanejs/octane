@@ -13,7 +13,7 @@
 
 import { trustHTML, useEffect, useState, type TrustedHTML } from 'octane';
 
-const LYNX_EXPLORER_GUIDE = 'https://lynx.dev/guide/start/quick-start';
+const LYNX_EXPLORER_GUIDE = 'https://lynxjs.org/guide/start/quick-start.html';
 
 interface DeviceScanProps {
 	/** Absolute URL of the `.lynx.bundle` Lynx Explorer should open. */
@@ -30,8 +30,11 @@ export function DeviceScan(props: DeviceScanProps) @{
 	const target = props.url + '?fullscreen=true';
 
 	useEffect(() => {
+		// Vite needs this guard to exclude qrcode's Node dependencies.
+		// Their require shim breaks startup on Cloudflare Workers.
+		if (import.meta.env.SSR) return;
+
 		let live = true;
-		// The encoder is a page-weight cost only readers who open this tab pay.
 		import('qrcode')
 			.then((qrcode) =>
 				qrcode.default.toString(target, {

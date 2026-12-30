@@ -29,6 +29,7 @@ const names = new Set([
 	'resolveHookSlot',
 	'invokeManualHook',
 	'manualHook',
+	'checkCachedHook',
 ]);
 
 function extract(mode, ref) {
@@ -47,6 +48,9 @@ function extract(mode, ref) {
 						'UNIVERSAL_SLOT_STACK',
 						'MANUAL_HOOK_DRIVER',
 						'resolveSlot',
+						// The client withSlot checks the cached-call guard first; it stays
+						// undefined outside cached calls, as in production rendering.
+						'rejectCachedHook',
 					].includes(declaration.name.getText(ast)),
 				)),
 	);
@@ -75,11 +79,15 @@ function extract(mode, ref) {
 }
 
 function instantiate(code, mode) {
+	// The server withSlot calls checkCachedHook, which reads the cache context
+	// that every server render pass sets: shared, and outside any cached call.
 	return Function(`'use strict'; const module = { exports: {} };
 	 const NATIVE_REFLECT_APPLY = Reflect.apply;
 	 const owner = { implicitSlot: 0 };
 	 function currentAttempt() { return {}; }
 	 function activateLazyLeafOwner() { return owner; }
+	 const renderCacheContext = { current: undefined, storage: undefined, inCachedCall: false };
+	 function formatServerError(code) { return 'server error ' + code; }
 	 ${code}
 	 return { ...module.exports, get resolve() { return ${mode === 'client' ? 'resolveSlot' : 'resolveHookSlot'}; },
 	 inspect: ${

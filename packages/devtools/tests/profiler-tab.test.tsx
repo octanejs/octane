@@ -46,11 +46,95 @@ describe('ProfilerTab', () => {
 					causes: ['state'],
 				},
 			],
+			timings: [],
 		});
 
 		expect(await screen.findByText('SlowList')).toBeInTheDocument();
 		expect(screen.getByText(/12\.5/)).toBeInTheDocument(); // totalSelfTime
 		expect(screen.getByText(/update/)).toBeInTheDocument(); // commit phase
+		expect(screen.queryByText(/slowest handlers/i)).toBeNull();
+	});
+
+	it('ranks handler, effect and render call sites by self time', async () => {
+		const client = new OctaneDevtoolsEventClient();
+		render(<ProfilerTab client={client} />);
+		client.emit('profile', {
+			summaries: [
+				{
+					componentId: 'c1',
+					component: 'Table',
+					file: 'Table.tsrx',
+					attempts: 1,
+					completed: 1,
+					suspended: 0,
+					errored: 0,
+					bails: 0,
+					totalSelfTime: 3,
+					maxInclusiveTime: 3,
+					averageSelfTime: 3,
+					averageQueueDelay: 0,
+					dominantCause: 'mount',
+				},
+			],
+			recentEvents: [],
+			timings: [
+				{
+					kind: 'handler',
+					name: 'click',
+					component: 'Table',
+					source: 'Table.tsrx:42:8',
+					calls: 3,
+					totalTime: 141.5,
+					maxTime: 72.25,
+					slowCalls: 3,
+					longTasks: 2,
+				},
+				{
+					kind: 'render',
+					name: 'Table',
+					component: 'Table',
+					source: 'Table.tsrx:5:0',
+					calls: 1,
+					totalTime: 3,
+					maxTime: 3,
+					slowCalls: 0,
+					longTasks: 0,
+				},
+			],
+		});
+
+		expect(await screen.findByText(/slowest handlers, effects and renders/i)).toBeInTheDocument();
+		const site = screen.getByText('click in Table');
+		expect(site).toHaveAttribute('title', 'Table.tsrx:42:8');
+		const cells = [...site.closest('tr')!.querySelectorAll('td')].map((td) => td.textContent);
+		expect(cells).toEqual(['handler', 'click in Table', '3', '141.5', '72.3', '3', '2']);
+	});
+
+	it('lists call-site timings when no component render was recorded', async () => {
+		const client = new OctaneDevtoolsEventClient();
+		render(<ProfilerTab client={client} />);
+		// As after clear() and a slow handler that sets no state.
+		client.emit('profile', {
+			summaries: [],
+			recentEvents: [],
+			timings: [
+				{
+					kind: 'handler',
+					name: 'click',
+					component: 'Table',
+					source: 'Table.tsrx:42:8',
+					calls: 1,
+					totalTime: 140,
+					maxTime: 140,
+					slowCalls: 1,
+					longTasks: 1,
+				},
+			],
+		});
+
+		expect(await screen.findByText('click in Table')).toBeInTheDocument();
+		expect(screen.queryByText(/no profiling data/i)).toBeNull();
+		expect(screen.queryByText(/slowest components/i)).toBeNull();
 	});
 
 	it('shows an empty state before any profile event', () => {

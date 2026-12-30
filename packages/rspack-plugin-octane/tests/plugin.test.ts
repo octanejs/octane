@@ -17,6 +17,9 @@ vi.mock('octane/compiler/bundler', () => ({
 	formatDataDiagnostic: () => '',
 	// No `?server` imports; tests/rspack.test.ts writes their declaration for real.
 	createServerImportTypes: () => ({ invalidate: () => false, write: () => [] }),
+	// The worker hosts' paths, which src/worker-host.js reads as it loads.
+	SHARED_WORKER_HOST_PATH: '/_octane/shared-worker.js',
+	WORKER_HOST_PATH: '/_octane/worker.js',
 }));
 
 import { OctaneRspackPlugin, octaneRspack } from '../src/index.js';
@@ -45,6 +48,7 @@ function createCompiler(target: unknown = 'node') {
 		},
 		hooks: {
 			afterResolvers: hook(),
+			finishMake: { tapPromise: vi.fn() },
 			invalid: hook(),
 			watchRun: hook(),
 			thisCompilation: hook(),
@@ -114,7 +118,18 @@ describe('OctaneRspackPlugin', () => {
 			test: expect.any(RegExp),
 			dependency: { not: 'url' },
 			type: 'javascript/auto',
-			use: [{ loader: 'builtin:swc-loader', options: { detectSyntax: 'auto' } }],
+			use: [
+				{
+					loader: 'builtin:swc-loader',
+					options: {
+						detectSyntax: 'auto',
+						jsc: {
+							parser: { decorators: true },
+							transform: { decoratorVersion: '2023-11' },
+						},
+					},
+				},
+			],
 		});
 
 		const compilation = { fileDependencies: new Set(), missingDependencies: new Set() };
@@ -285,13 +300,22 @@ describe('OctaneRspackPlugin', () => {
 				style: 'object' as const,
 			},
 		];
-		applyPlugin(new OctaneRspackPlugin({ strong, knownAttributeSpreads }), compiler);
+		applyPlugin(
+			new OctaneRspackPlugin({ strong, strongImports: strong, knownAttributeSpreads }),
+			compiler,
+		);
 
 		expect(mocks.createOctaneCompiler).toHaveBeenCalledWith(
-			expect.objectContaining({ root: '/project', strong, knownAttributeSpreads }),
+			expect.objectContaining({
+				root: '/project',
+				strong,
+				strongImports: strong,
+				knownAttributeSpreads,
+			}),
 		);
 		expect(compiler.options.module.rules[0].use[0].options).toMatchObject({
 			strong,
+			strongImports: strong,
 			knownAttributeSpreads,
 		});
 	});
@@ -510,6 +534,11 @@ describe('OctaneRspackPlugin', () => {
 		applyPlugin(new OctaneRspackPlugin({ strong: true }), strong);
 		applyPlugin(new OctaneRspackPlugin({ strong: false }), explicitCompatibility);
 		expect((strong.options as any).cache.version).not.toBe((dom.options as any).cache.version);
+		const strongImports = createCachedCompiler();
+		applyPlugin(new OctaneRspackPlugin({ strong: true, strongImports: true }), strongImports);
+		expect((strongImports.options as any).cache.version).not.toBe(
+			(strong.options as any).cache.version,
+		);
 		expect((explicitCompatibility.options as any).cache.version).toBe(
 			(dom.options as any).cache.version,
 		);

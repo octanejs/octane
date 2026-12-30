@@ -3,12 +3,16 @@ import { readFileSync } from 'node:fs';
 import * as Client from '../src/index.js';
 import * as ClientInternal from '../src/internal/client.js';
 import * as Server from 'octane/server';
+import { DynamicHost } from './_fixtures/dynamic-host-tag.tsrx';
 import * as fixture from './_fixtures/strong-render-values.tsrx';
 import { act, flushEffects } from './_helpers.js';
 import { loadCompiledFixtureSource, loadServerFixture } from './_server-fixture.js';
 
 const fixturePath = 'packages/octane/tests/_fixtures/strong-render-values.tsrx';
-const server = loadServerFixture(fixturePath);
+const hosts = loadServerFixture('packages/octane/tests/_fixtures/dynamic-host-tag.tsrx');
+const server = loadServerFixture(fixturePath, {
+	runtimeModules: { './dynamic-host-tag.tsrx': hosts },
+});
 let root: Client.Root | undefined;
 let container: HTMLElement;
 afterEach(() => {
@@ -157,6 +161,27 @@ for (const mode of ['render', 'hydrate'] as const) {
 				expect(container.querySelectorAll('span')[index]).toBe(span);
 				expect(span.textContent).toBe('two');
 			}
+		});
+
+		it('keeps conditionally selected render bodies deferred under their receiver', () => {
+			const props = { label: 'one', detail: null, visible: true, mode: 'label' as const };
+			const app = start('ConditionalRenderValue', props);
+			const section = container.querySelector('section')!;
+			expect(section.dataset.kind).toBe('body');
+			expect(section.textContent).toBe('receiver:one');
+			app.update({ ...props, label: 'two' });
+			expect(section.textContent).toBe('receiver:two');
+
+			app.update({ ...props, mode: 'detail', visible: false });
+			expect(section.dataset.kind).toBe('body');
+			expect(section.textContent).toBe('');
+			app.update({ ...props, mode: 'detail', detail: { title: 'shown' } });
+			expect(section.textContent).toBe('shown');
+			app.update({ ...props, mode: 'element' });
+			expect(section.dataset.kind).toBe('value');
+			expect(section.querySelector('span')!.textContent).toBe('one');
+			app.update({ ...props, mode: 'empty' });
+			expect(section.textContent).toBe('');
 		});
 
 		it('evaluates only inserted content under the receiver context and retains captured updates', () => {
@@ -371,7 +396,7 @@ for (const mode of ['render', 'hydrate'] as const) {
 				const forward =
 					kind === 'dynamic host'
 						? (content: Client.OctaneNode) =>
-								Client.createElement(fixture.DynamicHost, { tag: 'div', content })
+								Client.createElement(DynamicHost, { tag: 'div', content })
 						: undefined;
 				const props = { label: 'one', detail: null, useSecond: false, subscribe, read, forward };
 				const app = start('SelectedRenderValue', props, {
@@ -379,7 +404,7 @@ for (const mode of ['render', 'hydrate'] as const) {
 					forward:
 						kind === 'dynamic host'
 							? (content: Parameters<typeof Server.createElement>[2]) =>
-									Server.createElement(server.DynamicHost, { tag: 'div', content })
+									Server.createElement(hosts['DynamicHost'], { tag: 'div', content })
 							: undefined,
 				});
 				const article = container.querySelector('article');
@@ -439,14 +464,14 @@ for (const mode of ['render', 'hydrate'] as const) {
 				kind === 'host'
 					? Client.createElement(Host, { content })
 					: kind === 'dynamic host'
-						? Client.createElement(fixture.DynamicHost, { tag: 'div', content })
+						? Client.createElement(DynamicHost, { tag: 'div', content })
 						: Client.createElement('div', null, content);
 			const props = { label: 'one', detail: null, useSecond: false, forward };
 			const app = start('SelectedRenderValue', props, {
 				...props,
 				forward: (content: Parameters<typeof Server.createElement>[2]) =>
 					kind === 'dynamic host'
-						? Server.createElement(server.DynamicHost, { tag: 'div', content })
+						? Server.createElement(hosts['DynamicHost'], { tag: 'div', content })
 						: Server.createElement('div', null, content),
 			});
 			expect(container.querySelector('article')!.textContent).toBe('one');
@@ -560,13 +585,12 @@ for (const mode of ['render', 'hydrate'] as const) {
 					'NestedReplacement',
 					{
 						read,
-						forward: (content) =>
-							Client.createElement(fixture.DynamicHost, { tag: 'div', content }),
+						forward: (content) => Client.createElement(DynamicHost, { tag: 'div', content }),
 					},
 					{
 						read,
 						forward: (content: Parameters<typeof Server.createElement>[2]) =>
-							Server.createElement(server.DynamicHost, { tag: 'div', content }),
+							Server.createElement(hosts['DynamicHost'], { tag: 'div', content }),
 					},
 				);
 				const host = container.querySelector('section > div')!;
@@ -615,6 +639,7 @@ it.each(['client', 'server'] as const)(
 		const source = readFileSync(fixturePath, 'utf8').replace("'use strong';", '');
 		const ordinary = loadCompiledFixtureSource(source, {
 			id: 'ordinary-render-values.tsrx',
+			runtimeModules: { './dynamic-host-tag.tsrx': mode === 'server' ? hosts : { DynamicHost } },
 			mode,
 			compileOptions: { hmr: false },
 		});

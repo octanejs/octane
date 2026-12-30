@@ -132,8 +132,44 @@ row.get('a').set((previous) => ({ ...previous, done: true })); // created on fir
 row.delete('a'); // evict and retire it; a later row.get('a') creates a new one
 ```
 
-`create` must return a new keyless `signal$(null, …)` or `derived$(null, …)` handle of the family's scope. Keys match as a `Map` matches them, or by the value `keyOf` returns. A member is evicted by `delete`, by `clear`, by the scope's disposal, or, with `idle`, that many milliseconds after it was last observed, as a `watched` hook counts observers (an effect, a subscription or a renderer binding, directly or through derived values); an observer that returns in time keeps it, and a derived value nothing observes does not. Eviction retires the member as a scope's disposal retires its signals: reading it throws `ScopeDisposedError`, renderer bindings and `useSignalValue` invalidate once and then find it retired, public subscriptions end silently, effects that read it stop, and a derived member lets go of its dependencies, so an evicted member can be collected. Evicting is a write, so a computation or render cannot do it. An application that never calls `createFamily` ships none of its code. Members are keyless, so a family's state is not serialized or seeded across the server boundary.
+`create` must return a new keyless `signal$(null, …)` or `derived$(null, …)` handle of the family's scope. Keys match as a `Map` matches them, or by the value `keyOf` returns. A member is evicted by `delete`, by `clear`, by the scope's disposal, or, with `idle`, that many milliseconds after it was last observed, as a `watched` hook counts observers (an effect, a subscription or a renderer binding, directly or through derived values); an observer that returns in time keeps it, and a derived value nothing observes does not. Eviction retires the member as a scope's disposal retires its signals: reading it throws `ScopeDisposedError`, renderer bindings and `useSignalValue` invalidate once and then find it retired, public subscriptions end silently, effects that read it stop, and a derived member lets go of its dependencies, so an evicted member can be collected. Evicting is a write, so a computation or render cannot do it. An application that uses neither `createFamily` nor `createSignalMap` ships no family code. Members are keyless, so a family's state is not serialized or seeded across the server boundary.
 
+### Sparse signal maps
+
+Use `createSignalMap` when each reader needs one key and saving needs all
+currently defined entries. Each key addresses a writable signal. Setting
+`undefined` clears the choice without disconnecting readers.
+
+```ts
+import { createScope, createSignalMap } from 'octane/signals';
+
+const scope = createScope({ scopeKey: 'rows' });
+const choices = createSignalMap<string, boolean>(scope);
+const row = choices.get('Worked');
+const edit = scope.transaction(() => row.set(false));
+const saved = choices.snapshot(); // Map { 'Worked' => false }
+edit.undo(); // choices.snapshot() is empty; saved is unchanged
+edit.redo();
+```
+
+Read `choices.get(id).get()` in a component. Use `snapshot()` for an imperative
+save: it returns a fresh, shallow, **untracked** map, not a subscription to
+future additions. It visits only defined entries, even inside a batch or a
+transaction started by another scope. Undo and redo restore values, not
+iteration order. Keep display order separately.
+
+Members are keyless: writes are immediate, not staged by transitions or
+included in hydration seeds. The map retains a cell while it has a value
+(including `false`) or a connected reader. When both are gone, it drops the
+entry synchronously, or as the enclosing batch drains so that nested
+transactions still record one change per key. No timer or garbage collection
+is involved in removing the entry.
+
+A handle still addresses its key after release. A subsequent `get` of an
+empty, unconnected key can return a different handle, so compare keys, not
+handle identity. Handles, cached computations and undo receipts can keep
+objects alive independently of the map. Release those references when you
+no longer need them.
 
 ### Opt in to family hydration
 
@@ -540,6 +576,7 @@ Styled native returned fragments use an inspectable `Fragment` descriptor, inclu
 - `useRetainedSignalValue(handle$, getServerSnapshot?, retainOnHide?)` keeps a mounted reader subscribed while React Activity hides it. Watched sources stay active, and the component reads the latest value when revealed. Removing a hidden reader or replacing its handle releases its subscription after commit. Pass `false` as the third argument to disconnect on hide. If a disconnected reader returns, it subscribes during layout so two switching Activities can hand off a shared watched source. Initially hidden trees begin observing when React first connects their passive effects.
 - `useOptionalRetainedSignalValue(handleOrFallback)` reads a retained handle when present and returns a primitive fallback exactly when inactive, without subscribing. A live handle may itself contain `null`; that value is preserved. It uses the same provider defaults as `useRetainedSignalValue`.
 - `useSignalSubscription(source, retainOnHide?)` provides the same Activity lifecycle when you supply custom snapshots. Pass its result as the subscribe function for one `useSyncExternalStore` call in the same component, for example `useSyncExternalStore(subscribe, () => items$.get().length, getServerCount)`. The source can be a signal handle, a stable `(notify) => cleanup` function that attaches the signal listener, or `null` while the snapshot returns a plain fallback. Changing the source releases its previous subscription. Its retention argument also inherits from `RetainedSignalProvider` when omitted.
+- A store from `createStore` is not a handle. `storeBinding(store)` from `octane/signals/renderer` returns a stable `subscribe` to pass here and a `getSnapshot` of the store's committed value: `useSyncExternalStore(useSignalSubscription(binding.subscribe), binding.getSnapshot, getServerCity)`.
 - By default the server snapshot is the live handle read. Render each request with its own scope, serialize it, and hydrate with `createScope({ scopeKey, seed })`; this is sufficient if live state has not advanced before hydration. If it can advance, pass `useSignalValue(handle$, getServerSnapshot)` a stable historical snapshot. React uses that callback on the server and during hydration, then catches up to the live handle through the regular subscription.
 - A read that throws throws from the component: a pending async handle suspends, and a failed one reaches the error boundary.
 - `SignalScopeProvider` passes a scope to `useSignalScope()`. It borrows the scope and never disposes it. The application creates one per root or request and disposes it after unmounting the tree that reads it. React does not own scopes here: a scope created during render is lost when StrictMode or Suspense discards that render, and one created in an effect is missing from the first render and from SSR.
@@ -678,6 +715,8 @@ The supported native rendering targets are the DOM client and server, and univer
 
 A universal renderer config that lists `signal-bindings` in `capabilities` accepts modules with a runtime signals import. Other universal renderers still reject them with `OCTANE_NATIVE_READ_TARGET`.
 
+- Import `createStore` from `octane/signals/client` and `use` from `octane` as in a DOM component. The compiler selects `octane/signals/universal` and the renderer’s own `use`. Pass the same store to both renderers to share its value. A store write started in the synchronous part of a Universal action stays pending until the action settles. Later writes replace the pending value. A replacement in a DOM transition follows that transition’s timing. Each renderer schedules its own readers; the roots need not paint together.
+- If a Universal component reads a store and suspends before it mounts, changing the store retries the suspended content. For example, a reader using `use(use(store))` can show the replacement value while the original promise is still pending.
 - A signal handle passed as a host prop (`<label value={count$} />`) or rendered as a child (`{count$}`) binds that host directly. The host mounts with the signal's current value; a write publishes one `update` command for each bound host in a binding-only batch, without rendering the component again. Writes in the same task are coalesced into one batch on the root's microtask, and a write while a render is pending waits for that commit.
 - A read during render (`count$.get()`) subscribes the component when its render commits. A change renders the component again through the root's ordinary scheduling, as a state update does; a later render that no longer reads a signal drops its subscription.
 - Bound hosts follow the experimental host-binding rules: an ordinary prop (not `ref`, `key`, `children` or an event), a local direct root (no transport or DOM bridge), and an update-only host without lifecycle callbacks. A signal whose value is an element is not bound; read it during render instead. A handle passed as an event handler fails with an error that names the function to write instead (`onPress={(event) => handler$.get()(event)}`).

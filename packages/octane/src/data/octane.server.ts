@@ -5,5 +5,5 @@ import { createOctaneDataBinding } from './octane-binding.js';
 // The server runtime mirrors the client's public signatures over its own scope types.
 const runtime = { createContext, createElement, use, useSyncExternalStore };
 
-export const { DataProvider, useDataStore, useFeed, useForm, usePages, useRead } =
+export const { DataProvider, useDataStore, useFeed, useForm, usePages, useRead, useReadSnapshot } =
 	createOctaneDataBinding(runtime as unknown as Parameters<typeof createOctaneDataBinding>[0]);

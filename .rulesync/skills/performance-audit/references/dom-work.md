@@ -61,10 +61,8 @@ line numbers: the runtime moves daily.
 Native `ResizeObserver` callbacks run inside the browser's resize delivery loop.
 A state update or DOM write there that resizes an observed target can trigger
 `ResizeObserver loop completed with undelivered notifications`.
-`createResizeObserver` in `resize-observer.ts` coalesces entries per target and
-delivers them in a posted task (`docs/differences-from-react.md`, §Scheduler).
-Use it, not a raw observer, in any runtime or binding code that writes from a
-resize callback.
+Update dependent layout during native delivery so it is ready for paint.
+Keep those updates from changing the size of the observed target.
 
 ## requestAnimationFrame and after-paint work
 

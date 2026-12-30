@@ -161,7 +161,7 @@ describe('Strong managed DOM writes through refs', () => {
 		[
 			'conditional elements',
 			'r.current.textContent = label;',
-			'<div>{on && <p ref={r}>{label}</p>}</div>',
+			'<div>@if (on) { <p ref={r}>{label}</p> }</div>',
 		],
 	])('rejects %s', (_label, write, element) => {
 		const source = effect(write, element, '{ label, on, html, color, extra, other }');

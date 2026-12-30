@@ -63,16 +63,24 @@ terminal. Reference: https://octanejs.dev/docs/strong-mode
 | `useLayoutEffect(() => setLeft(tabFor(selected).offsetLeft), [selected])` | `const left = useTrackedLayoutSnapshot(() => tabFor(selected)?.offsetLeft ?? 0, { initial: 0 })` (`tracked-layout-measurement`) | `OCTANE_STRONG_EFFECT_STATE_UPDATE` |
 | `ref={(el) => { if (el) setWidth(el.offsetWidth); }}` | `ref={el}` and `const width = useLayoutSnapshot(() => el.current?.offsetWidth ?? 0, { initial: 0 })` (`ref-measurement`) | `OCTANE_STRONG_REF_STATE_UPDATE` |
 | `latest.current = onTick` read from an effect | `const tick = useEffectEvent(onTick)` (`latest-ref`) | `OCTANE_STRONG_RENDER_REF_WRITE` |
+| `useEffect` copying a value into state after a timeout | `useDebouncedValue(query, 250)` (`debounced-value`) | `OCTANE_STRONG_EFFECT_STATE_UPDATE` |
 | `useEffect(() => setName(user.name))` | `useLinkedState(user.id, () => user.name)` (`prop-state`) | `OCTANE_STRONG_EFFECT_STATE_UPDATE` |
 | `window.innerWidth` and other browser reads in render | `useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)` (`browser-state`) | `OCTANE_STRONG_RENDER_AMBIENT_READ` |
 | `'field-' + Math.random()` | `useId()` (`random-id`) | `OCTANE_STRONG_RENDER_IMPURE_CALL` |
+| `<input id="qty" />` in an `@for` row | `const id = useId();` in the row and `<input id={id} />` (`row-id`) | `OCTANE_STRONG_FOR_STATIC_ID` |
 | `load(id).then(setData)` in an effect | an `ignore` flag or `AbortController` released in cleanup, or `use()` (`effect-fetch`) | `OCTANE_STRONG_EFFECT_DATA_FETCH` |
 | `useReducer((x) => x + 1, 0)` force update | `useSyncExternalStore(store.subscribe, store.get, store.get)` (`force-update`) | `OCTANE_STRONG_WRITE_ONLY_STATE` |
 | `dangerouslySetInnerHTML={{ __html: html }}` | `dangerouslySetInnerHTML={trustHTML(sanitize(html))}` (`trusted-html`) | `OCTANE_STRONG_UNTRUSTED_HTML` |
+| `import { useState } from 'react'` in an Octane template | `import { useState } from 'octane'` (`wrong-renderer-hook`) | `OCTANE_STRONG_WRONG_RENDERER_HOOK` |
+| `try { return <Panel />; } catch (e) { ... }` | `@try { <Panel /> } @catch (error) { ... }` or `<ErrorBoundary>` (`try-error-boundary`) | `OCTANE_STRONG_TRY_JSX` |
+| `derived$(() => { other$.set(x); return x; })` | return the derived value and write in `action$` or an event handler (`derived-write`) | `OCTANE_STRONG_DERIVED_WRITE` |
+| `{count && <Badge count={count} />}` in template children | `@if (count) { <Badge count={count} /> }` (`logical-jsx`) | `OCTANE_STRONG_LOGICAL_JSX` |
+| `let open = false; <button onClick={() => (open = !open)} />` | `const [open, setOpen] = useState(false)` or `useRef` (`local-reassignment`) | `OCTANE_STRONG_LOCAL_REASSIGNMENT` |
 
 The id in parentheses is the `recipe` argument for `octane_strong_explain`.
-Strong mode preserves explicit `useMemo` and `useCallback` dependencies,
-infers omitted dependencies, and accepts `null` for every render.
+Strong mode preserves valid explicit `useMemo` and `useCallback` dependencies,
+infers omitted dependencies, rejects explicit `useMemo` arrays that omit a
+captured value, and accepts `null` for every render.
 Omit effect dependency arrays: they are inferred, and a conflicting explicit
 array is an error (`OCTANE_STRONG_EXPLICIT_DEPENDENCIES` is only a hint when
 the array is equivalent).

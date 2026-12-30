@@ -785,8 +785,8 @@
     "op": "app_gzip",
     "target": "octane-jsx",
     "reference": "octane-tsrx",
-    "maxRatio": 1.25,
-    "note": "Rows TSX/TSRX application gzip under Node 24 on 2026-10-05 with Vite 8's default Oxc minifier: 2857 / 2335 = 1.224x. Re-cut at about 1.5% headroom when the bundle-size harness moved from `minify: 'esbuild'` (2935 / 2435 = 1.205x) to Vite's default minifier. An independent exact TSRX application-byte budget prevents runtime savings from hiding generated-code growth."
+    "maxRatio": 1.41,
+    "note": "Rows TSX/TSRX application gzip under Node 24 on 2026-12-14 at 9fcbff2e3 with Vite 8's default Oxc minifier: 3525 / 2553 = 1.381x, up from 2857 / 2335 = 1.224x on 2026-10-05. Re-cut at about 1.5% headroom. 110854e23 (#2103, render computes and commit writes) emits each binding as a mount write, an inline bagRecord and a commit-function branch; that per-binding cost is an accepted design, as #1270 kept #1069's. Compaction was sized and rejected: deduplicating mount writes enlarges every app and table-driven commit functions save 31-98 B. Competitors did not shrink (Solid 2.0 and Ripple 0.5.9 grew their apps). The TSX row template also re-records 20 inline handler props each render, which the TSRX compiler proves stable."
   },
   {
     "suite": "bundle-size",
@@ -809,8 +809,8 @@
     "op": "gzip",
     "target": "compiled",
     "reference": "source",
-    "maxRatio": 1.3,
-    "note": "Rebaselined under Node 24 on 2026-10-03 at 421287457c: 35039 / 27077 = 1.294x. The 1.06x record (26132 / 24713 at 136b0e3d66, #638) went unchecked because the suite wrote no numbers from 2026-09-16 until its Rspack chunk assertion was fixed. Compiler growth: the 14 corpus files of 136b0e3d66 that the current compiler still accepts compile to 22338 -> 25107 gzip (1.124x). 5ead1ff2c0 (#1069) alone adds 2065 B there, because every opaque text and attribute binding became signal-capable, a design #1270 kept. The rest is gradual: +1026 B from 2026-08-07 to 2026-09-14, less later trims. Corpus drift: tests extended the context, boundary, control, controlled-forms-diff and components fixtures, raising source gzip 24713 -> 27077. Changed fixtures account for the remaining +6138 compiled bytes (context.tsrx alone 2161 -> 5296). The current compiler rejects the old context and components sources, so their compiler and corpus growth cannot be separated. The 1.30x ceiling leaves 161 B."
+    "maxRatio": 1.5,
+    "note": "Re-cut under Node 24 on 2026-12-14 at 9fcbff2e3: 41938 / 28506 = 1.471x, up from 35039 / 27077 = 1.294x on 2026-10-03. The same corpus measures 1.250x at 110854e23^ and 1.526x at 110854e23 (#2103): its render/commit split emits each binding as a mount write, an inline bagRecord and a commit-function branch, an accepted design as #1270 kept #1069's signal-capable bindings; later trims took it to the current value. Compaction was sized and rejected: deduplicating mount writes grows output and table-driven commit functions save 31-98 B per app. Re-cut at about 1.5% headroom."
   },
   {
     "suite": "codegen-size",
@@ -1108,72 +1108,72 @@
     "op": "minified",
     "target": "rspack-void-tree-proven",
     "reference": "rspack-void-tree-control",
-    "maxRatio": 0.72,
-    "note": "createRoot over four imported void components, a keyed @for and a second root.render, built by the real Rspack adapter with the runtime bundled: 134,160 / 209,250 = 0.641x under Node 24 and Rspack 2.1.4 on 2026-10-07. Only the entry differs between variants; the DOM after mount, update and unmount is identical."
+    "maxRatio": 0.74,
+    "note": "createRoot over four imported void components, a keyed @for and a second root.render, built by the real Rspack adapter with the runtime bundled: 89115 / 122623 = 0.727x under Node 24 on 2026-12-14 at 9fcbff2e3, up from the 2026-10-07 record. The control shrank from 61532 gzip in the 2026-10-12 CI run to 40939 because the generic renderer the root proof drops now tree-shakes through creator-installed drivers; the proven bundle also shrank, 36678 -> 30608. Re-cut at about 1.5% headroom. Losing the proof still fails the harness outright."
   },
   {
     "suite": "codegen-size",
     "op": "gzip",
     "target": "rspack-void-tree-proven",
     "reference": "rspack-void-tree-control",
-    "maxRatio": 0.73,
-    "note": "Same-run gzip of the created void root: 42,610 / 65,380 = 0.652x on 2026-10-07. The component calls inside the tree are proven in both variants, so this is the root proof's saving alone."
+    "maxRatio": 0.76,
+    "note": "createRoot over four imported void components, a keyed @for and a second root.render, built by the real Rspack adapter with the runtime bundled: 30608 / 40939 = 0.748x under Node 24 on 2026-12-14 at 9fcbff2e3, up from the 2026-10-07 record. The control shrank from 61532 gzip in the 2026-10-12 CI run to 40939 because the generic renderer the root proof drops now tree-shakes through creator-installed drivers; the proven bundle also shrank, 36678 -> 30608. Re-cut at about 1.5% headroom. Losing the proof still fails the harness outright."
   },
   {
     "suite": "codegen-size",
     "op": "brotli",
     "target": "rspack-void-tree-proven",
     "reference": "rspack-void-tree-control",
-    "maxRatio": 0.74,
-    "note": "Same-run Brotli of the created void root: 36,330 / 54,993 = 0.661x on 2026-10-07."
+    "maxRatio": 0.77,
+    "note": "createRoot over four imported void components, a keyed @for and a second root.render, built by the real Rspack adapter with the runtime bundled: 26633 / 35309 = 0.754x under Node 24 on 2026-12-14 at 9fcbff2e3, up from the 2026-10-07 record. The control shrank from 61532 gzip in the 2026-10-12 CI run to 40939 because the generic renderer the root proof drops now tree-shakes through creator-installed drivers; the proven bundle also shrank, 36678 -> 30608. Re-cut at about 1.5% headroom. Losing the proof still fails the harness outright."
   },
   {
     "suite": "bundle-size",
     "op": "app_gzip",
     "target": "octane-tsrx",
     "reference": "ripple",
-    "maxRatio": 0.98,
-    "note": "Rows application gzip versus Ripple under Node 24 on 2026-10-05 with Vite 8's default Oxc minifier: 2335 / 2438 = 0.958x. Re-cut at about 1.5% headroom when the bundle-size harness moved from `minify: 'esbuild'` (2435 / 2480 = 0.982x) to Vite's default minifier. The independent exact application-byte budget still rejects Octane code growth."
+    "maxRatio": 1.07,
+    "note": "Rows application gzip versus Ripple under Node 24 on 2026-12-14 at 9fcbff2e3 with Vite 8's default Oxc minifier: 2553 / 2444 = 1.045x, up from 2335 / 2438 = 0.958x on 2026-10-05. Re-cut at about 1.5% headroom. 110854e23 (#2103, render computes and commit writes) emits each binding as a mount write, an inline bagRecord and a commit-function branch; that per-binding cost is an accepted design, as #1270 kept #1069's. Compaction was sized and rejected: deduplicating mount writes enlarges every app and table-driven commit functions save 31-98 B. Competitors did not shrink (Solid 2.0 and Ripple 0.5.9 grew their apps)."
   },
   {
     "suite": "bundle-size",
     "op": "app_gzip",
     "target": "octane-tsrx",
     "reference": "solid",
-    "maxRatio": 1.23,
-    "note": "Rows application gzip versus Solid under Node 24 on 2026-10-05 with Vite 8's default Oxc minifier: 2335 / 1941 = 1.203x. Re-cut at about 1.5% headroom when the bundle-size harness moved from `minify: 'esbuild'` (2435 / 1991 = 1.223x) to Vite's default minifier. The independent exact application-byte budget still rejects Octane code growth."
+    "maxRatio": 1.27,
+    "note": "Rows application gzip versus Solid under Node 24 on 2026-12-14 at 9fcbff2e3 with Vite 8's default Oxc minifier: 2553 / 2049 = 1.246x, up from 2335 / 1941 = 1.203x on 2026-10-05. Re-cut at about 1.5% headroom. 110854e23 (#2103, render computes and commit writes) emits each binding as a mount write, an inline bagRecord and a commit-function branch; that per-binding cost is an accepted design, as #1270 kept #1069's. Compaction was sized and rejected: deduplicating mount writes enlarges every app and table-driven commit functions save 31-98 B. Competitors did not shrink (Solid 2.0 and Ripple 0.5.9 grew their apps)."
   },
   {
     "suite": "bundle-size",
     "op": "todo_app_gzip",
     "target": "octane-tsrx",
     "reference": "solid",
-    "maxRatio": 1.82,
-    "note": "TodoMVC application gzip versus Solid under Node 24 on 2026-10-05 with Vite 8's default Oxc minifier: 2219 / 1239 = 1.791x. Re-cut at about 1.5% headroom when the bundle-size harness moved from `minify: 'esbuild'` (2332 / 1289 = 1.809x) to Vite's default minifier. The independent exact application-byte budget still rejects Octane code growth."
+    "maxRatio": 1.99,
+    "note": "TodoMVC application gzip versus Solid under Node 24 on 2026-12-14 at 9fcbff2e3 with Vite 8's default Oxc minifier: 2656 / 1357 = 1.957x, up from 2219 / 1239 = 1.791x on 2026-10-05. Re-cut at about 1.5% headroom. 110854e23 (#2103, render computes and commit writes) emits each binding as a mount write, an inline bagRecord and a commit-function branch; that per-binding cost is an accepted design, as #1270 kept #1069's. Compaction was sized and rejected: deduplicating mount writes enlarges every app and table-driven commit functions save 31-98 B. Competitors did not shrink (Solid 2.0 and Ripple 0.5.9 grew their apps)."
   },
   {
     "suite": "bundle-size",
     "op": "todo_app_gzip",
     "target": "octane-tsrx",
     "reference": "ripple",
-    "maxRatio": 1.11,
-    "note": "TodoMVC application gzip versus Ripple under Node 24 on 2026-10-05 with Vite 8's default Oxc minifier: 2219 / 2046 = 1.085x. Re-cut at about 1.5% headroom when the bundle-size harness moved from `minify: 'esbuild'` (2332 / 2105 = 1.108x) to Vite's default minifier. The independent exact application-byte budget still rejects Octane code growth."
+    "maxRatio": 1.3,
+    "note": "TodoMVC application gzip versus Ripple under Node 24 on 2026-12-14 at 9fcbff2e3 with Vite 8's default Oxc minifier: 2656 / 2086 = 1.273x, up from 2219 / 2046 = 1.085x on 2026-10-05. Re-cut at about 1.5% headroom. 110854e23 (#2103, render computes and commit writes) emits each binding as a mount write, an inline bagRecord and a commit-function branch; that per-binding cost is an accepted design, as #1270 kept #1069's. Compaction was sized and rejected: deduplicating mount writes enlarges every app and table-driven commit functions save 31-98 B. Competitors did not shrink (Solid 2.0 and Ripple 0.5.9 grew their apps)."
   },
   {
     "suite": "bundle-size",
     "op": "chat_app_gzip",
     "target": "octane-tsrx",
     "reference": "solid",
-    "maxRatio": 1.34,
-    "note": "Chat-stream application gzip versus Solid under Node 24 on 2026-10-05 with Vite 8's default Oxc minifier: 2714 / 2067 = 1.313x. Re-cut at about 1.5% headroom when the bundle-size harness moved from `minify: 'esbuild'` (2770 / 2102 = 1.318x) to Vite's default minifier. The independent exact application-byte budget still rejects Octane code growth."
+    "maxRatio": 1.53,
+    "note": "Chat-stream application gzip versus Solid under Node 24 on 2026-12-14 at 9fcbff2e3 with Vite 8's default Oxc minifier: 3133 / 2090 = 1.499x, up from 2714 / 2067 = 1.313x on 2026-10-05. Re-cut at about 1.5% headroom. 110854e23 (#2103, render computes and commit writes) emits each binding as a mount write, an inline bagRecord and a commit-function branch; that per-binding cost is an accepted design, as #1270 kept #1069's. Compaction was sized and rejected: deduplicating mount writes enlarges every app and table-driven commit functions save 31-98 B. Competitors did not shrink (Solid 2.0 and Ripple 0.5.9 grew their apps)."
   },
   {
     "suite": "bundle-size",
     "op": "chat_app_gzip",
     "target": "octane-tsrx",
     "reference": "ripple",
-    "maxRatio": 1.11,
-    "note": "Chat-stream application gzip versus Ripple under Node 24 on 2026-10-05 with Vite 8's default Oxc minifier: 2714 / 2493 = 1.089x. Re-cut at about 1.5% headroom when the bundle-size harness moved from `minify: 'esbuild'` (2770 / 2542 = 1.090x) to Vite's default minifier. The independent exact application-byte budget still rejects Octane code growth."
+    "maxRatio": 1.26,
+    "note": "Chat-stream application gzip versus Ripple under Node 24 on 2026-12-14 at 9fcbff2e3 with Vite 8's default Oxc minifier: 3133 / 2527 = 1.240x, up from 2714 / 2493 = 1.089x on 2026-10-05. Re-cut at about 1.5% headroom. 110854e23 (#2103, render computes and commit writes) emits each binding as a mount write, an inline bagRecord and a commit-function branch; that per-binding cost is an accepted design, as #1270 kept #1069's. Compaction was sized and rejected: deduplicating mount writes enlarges every app and table-driven commit functions save 31-98 B. Competitors did not shrink (Solid 2.0 and Ripple 0.5.9 grew their apps)."
   },
   {
     "suite": "bundle-size",
@@ -1188,8 +1188,8 @@
     "op": "app_gzip",
     "target": "octane-tsrx",
     "reference": "svelte",
-    "maxRatio": 1.06,
-    "note": "Rows application gzip versus Svelte 5 under Node 24 on 2026-10-05 with Vite 8's default Oxc minifier: 2335 / 2257 = 1.035x. Re-cut at about 1.5% headroom when the bundle-size harness moved from `minify: 'esbuild'` (2435 / 2300 = 1.059x) to Vite's default minifier. The independent exact application-byte budget still rejects Octane code growth."
+    "maxRatio": 1.16,
+    "note": "Rows application gzip versus Svelte 5 under Node 24 on 2026-12-14 at 9fcbff2e3 with Vite 8's default Oxc minifier: 2553 / 2248 = 1.136x, up from 2335 / 2257 = 1.035x on 2026-10-05. Re-cut at about 1.5% headroom. 110854e23 (#2103, render computes and commit writes) emits each binding as a mount write, an inline bagRecord and a commit-function branch; that per-binding cost is an accepted design, as #1270 kept #1069's. Compaction was sized and rejected: deduplicating mount writes enlarges every app and table-driven commit functions save 31-98 B. Competitors did not shrink (Solid 2.0 and Ripple 0.5.9 grew their apps)."
   },
   {
     "suite": "bundle-size",
@@ -1204,8 +1204,8 @@
     "op": "todo_app_gzip",
     "target": "octane-tsrx",
     "reference": "svelte",
-    "maxRatio": 1.57,
-    "note": "TodoMVC application gzip versus Svelte 5 under Node 24 on 2026-10-05 with Vite 8's default Oxc minifier: 2219 / 1440 = 1.541x. Re-cut at about 1.5% headroom when the bundle-size harness moved from `minify: 'esbuild'` (2332 / 1511 = 1.543x) to Vite's default minifier. The independent exact application-byte budget still rejects Octane code growth."
+    "maxRatio": 1.87,
+    "note": "TodoMVC application gzip versus Svelte 5 under Node 24 on 2026-12-14 at 9fcbff2e3 with Vite 8's default Oxc minifier: 2656 / 1442 = 1.842x, up from 2219 / 1440 = 1.541x on 2026-10-05. Re-cut at about 1.5% headroom. 110854e23 (#2103, render computes and commit writes) emits each binding as a mount write, an inline bagRecord and a commit-function branch; that per-binding cost is an accepted design, as #1270 kept #1069's. Compaction was sized and rejected: deduplicating mount writes enlarges every app and table-driven commit functions save 31-98 B. Competitors did not shrink (Solid 2.0 and Ripple 0.5.9 grew their apps)."
   },
   {
     "suite": "bundle-size",
@@ -1220,8 +1220,8 @@
     "op": "chat_app_gzip",
     "target": "octane-tsrx",
     "reference": "svelte",
-    "maxRatio": 1.24,
-    "note": "Chat-stream application gzip versus Svelte 5 under Node 24 on 2026-10-05 with Vite 8's default Oxc minifier: 2714 / 2230 = 1.217x. Re-cut at about 1.5% headroom when the bundle-size harness moved from `minify: 'esbuild'` (2770 / 2279 = 1.215x) to Vite's default minifier. The independent exact application-byte budget still rejects Octane code growth."
+    "maxRatio": 1.42,
+    "note": "Chat-stream application gzip versus Svelte 5 under Node 24 on 2026-12-14 at 9fcbff2e3 with Vite 8's default Oxc minifier: 3133 / 2244 = 1.396x, up from 2714 / 2230 = 1.217x on 2026-10-05. Re-cut at about 1.5% headroom. 110854e23 (#2103, render computes and commit writes) emits each binding as a mount write, an inline bagRecord and a commit-function branch; that per-binding cost is an accepted design, as #1270 kept #1069's. Compaction was sized and rejected: deduplicating mount writes enlarges every app and table-driven commit functions save 31-98 B. Competitors did not shrink (Solid 2.0 and Ripple 0.5.9 grew their apps)."
   },
   {
     "suite": "bundle-size",
@@ -1236,8 +1236,8 @@
     "op": "weather_app_gzip",
     "target": "octane-tsrx",
     "reference": "react",
-    "maxRatio": 1.06,
-    "note": "Weather app application gzip versus React 19 under Node 24 on 2026-10-05 with Vite 8's default Oxc minifier: 7869 / 7547 = 1.043x. Re-cut at about 1.5% headroom when the bundle-size harness moved from `minify: 'esbuild'` (8109 / 7625 = 1.063x) to Vite's default minifier. The independent exact application-byte budget still rejects Octane code growth."
+    "maxRatio": 1.14,
+    "note": "Weather app application gzip versus React 19 under Node 24 on 2026-12-14 at 9fcbff2e3 with Vite 8's default Oxc minifier: 8443 / 7547 = 1.119x, up from 7869 / 7547 = 1.043x on 2026-10-05. Re-cut at about 1.5% headroom. 110854e23 (#2103, render computes and commit writes) emits each binding as a mount write, an inline bagRecord and a commit-function branch; that per-binding cost is an accepted design, as #1270 kept #1069's. Compaction was sized and rejected: deduplicating mount writes enlarges every app and table-driven commit functions save 31-98 B. Competitors did not shrink (Solid 2.0 and Ripple 0.5.9 grew their apps)."
   },
   {
     "suite": "bundle-size",
@@ -1488,16 +1488,16 @@
     "op": "js_gzip",
     "target": "octane-min",
     "reference": "r3f-min",
-    "maxRatio": 1.034,
-    "note": "Minimal direct-root production gzip, ratcheted from 1.0; each built bundle renders and verifies the same real Mesh in Chromium. Shared universal-runtime growth after #677 (mostly #693 Lynx parity and #1044 host bindings) took this to 199019 / 187994 = 1.059x. Host bindings and template programs now ship only to renderers that use them: 193811 / 187994 = 1.031x on 2026-10-03. Lower the ceiling as the universal core shrinks; the target remains 1.0."
+    "maxRatio": 1.078,
+    "note": "Minimal direct-root production gzip under Node 24 on 2026-12-14 at 9fcbff2e3: 199598 / 187994 = 1.0617x; each built bundle verifies the same real Mesh in Chromium. Octane's universal-core keeps growing while R3F is unchanged: about +2.1k gz in late October (#2207, #2154, #2219), +1.55k in late November (universal signal bindings and template programs, #3172-#3211) and +1.4k since 2026-12-07 (universal transition time-slicing, #3460-#3481). Re-cut at about 1.5% headroom so the ratio keeps tracking that gap rather than hiding it; the target remains 1.0, reached by moving optional universal features behind creator-installed drivers."
   },
   {
     "suite": "three-bundle-size",
     "op": "js_gzip",
     "target": "octane-full",
     "reference": "r3f-full",
-    "maxRatio": 1.024,
-    "note": "Full-catalogue production gzip, ratcheted from 1.0; each built bundle verifies the complete Three namespace and the same real Mesh in Chromium. Shared universal-runtime growth after #677 took this to 260746 / 250292 = 1.042x. Host bindings and template programs now ship only to renderers that use them: 255569 / 250292 = 1.021x on 2026-10-03. Lower the ceiling as the universal core shrinks; the target remains 1.0."
+    "maxRatio": 1.06,
+    "note": "Full-catalogue production gzip under Node 24 on 2026-12-14 at 9fcbff2e3: 261353 / 250292 = 1.0442x; each built bundle verifies the same real Mesh in Chromium. Octane's universal-core keeps growing while R3F is unchanged: about +2.1k gz in late October (#2207, #2154, #2219), +1.55k in late November (universal signal bindings and template programs, #3172-#3211) and +1.4k since 2026-12-07 (universal transition time-slicing, #3460-#3481). Re-cut at about 1.5% headroom so the ratio keeps tracking that gap rather than hiding it; the target remains 1.0, reached by moving optional universal features behind creator-installed drivers."
   },
   {
     "suite": "react-hosted-islands",
@@ -1880,8 +1880,8 @@
     "op": "worker_script_gzip_bytes",
     "target": "octane-tsrx",
     "reference": "react",
-    "maxRatio": 0.62,
-    "note": "Fully-bundled Worker script (gzip): octane measured 39593 / 65268 = 0.607x react+react-dom on 2026-10-03 (31KB vs 87KB, 0.36x, on 2026-07-20). Script size drives Workers isolate cold start; 0.62 protects the advantage while the server-render reachability budget (measured + 32) ratchets the server runtime itself. Deterministic size op."
+    "maxRatio": 0.648,
+    "note": "Fully-bundled Worker script (gzip): octane measured 41695 / 65326 = 0.638x react+react-dom on 2026-12-22, up from 40979 / 65326 = 0.627x on 2026-12-15 (39593 / 65268 = 0.607x on 2026-10-03; 31KB vs 87KB, 0.36x, on 2026-07-20). Since 2026-12-15 the growth came from server-rendering deeper trees with a depth report on overflow (+459 B, #3619), the per-request cache(fn) scope (+194 B, #3638) and rejecting hooks inside cached server functions (+63 B, #3654); earlier, from streaming SSR document-root detection behind @try and @catch arms, concurrent stores, and the streaming shell and wave rewrite. The document-root check reads only the @try arm, so the full binding-marker parser stays out of the server bundle. 0.648 is the measured ratio plus 1.5%. Script size drives Workers isolate cold start; the ceiling protects that advantage. Deterministic size op."
   },
   {
     "suite": "ssr-workerd",
@@ -2712,7 +2712,7 @@
     "target": "octane-tsrx-work",
     "reference": "activity-work-model",
     "maxRatio": 1,
-    "note": "The 256 hidden descendant setters share one re-hide pass, not one pass per rendered row. Measured 256 calls before and 1 after; every row's state, visibility, DOM identity and reveal result are verified."
+    "note": "The 256 hidden descendant setters coalesce onto the root transaction and share one re-hide pass, not one pass per rendered row. Measured 256 calls before and 1 after; every row's state, visibility, DOM identity and reveal result are verified."
   },
   {
     "suite": "activity",
@@ -2877,6 +2877,41 @@
   },
   {
     "suite": "activity",
+    "op": "hide_reveal_activityBlock",
+    "target": "octane-tsrx-work",
+    "reference": "activity-work-model",
+    "maxRatio": 1,
+    "minRatio": 1,
+    "note": "Each of the 16 public hide/reveal renders passes through the Activity exactly once. The lower bound also fails if coverage stops attributing calls to the boundary (the exported activityBlock is an alias of activityBlockImpl, so a name mismatch reads as zero)."
+  },
+  {
+    "suite": "activity",
+    "op": "hidden_burst_activityBlock",
+    "target": "octane-tsrx-work",
+    "reference": "activity-work-model",
+    "maxRatio": 1,
+    "minRatio": 1,
+    "note": "Each of the 12 urgent shell commits renders the hidden Activity exactly once; deferred hidden row work must not re-enter the boundary."
+  },
+  {
+    "suite": "activity",
+    "op": "nested_hide_reveal_activityBlock",
+    "target": "octane-tsrx-work",
+    "reference": "activity-work-model",
+    "maxRatio": 1,
+    "minRatio": 1,
+    "note": "32 public renders each pass once through the outer Activity and the 16 group Activities: 544 calls. A per-row or repeated boundary render breaches the upper bound."
+  },
+  {
+    "suite": "activity",
+    "op": "hidden_descendant_updates_activityBlock",
+    "target": "octane-tsrx-work",
+    "reference": "activity-work-model",
+    "maxRatio": 0,
+    "note": "Retained row setters re-render only their rows; the hidden Activity boundary itself must not render."
+  },
+  {
+    "suite": "activity",
     "op": "deep_ref_replacements_registerActivityRef",
     "target": "octane-tsrx-refs-cold-work",
     "reference": "activity-ref-model",
@@ -3001,7 +3036,7 @@
     "target": "anchorless-dependent-first-9600",
     "reference": "anchorless-dependency-first-9600",
     "maxRatio": 1.25,
-    "note": "A 9,600-component anchorless-safety chain declared root-first must stay within 25% of the same graph declared leaf-first. Exact pinned main measured 2.130x while the linear candidate's paired result measured 0.976x; both orders retain the same semantic controls and output witnesses."
+    "note": "A 9,600-component anchorless-safety chain declared root-first must stay within 25% of the same graph declared leaf-first. Since #2025 anchorless safety is a local proof with no transitive fixpoint, so this ratio guards against compile time depending on declaration order, for example a returning whole-map scan. Both orders retain the same semantic controls and output witnesses."
   },
   {
     "suite": "tsrx-stable-hookful-propagation",
@@ -3227,8 +3262,8 @@
     "op": "tree/[500]/[kivi_worst_case]",
     "target": "octane-tsrx",
     "reference": "solid",
-    "maxRatio": 0.8,
-    "note": "Historical UIbench adversarial case removes both ends and reverses 498 surviving keyed nodes. Octane measured 0.35x Solid on both Solid introduction runs (2026-08-26); a move toward 0.8x signals a keyed-reconcile cliff."
+    "maxRatio": 1.39,
+    "note": "Historical UIbench adversarial case removes both ends and reverses 498 surviving keyed nodes. Octane measured 0.35x Solid on both Solid introduction runs (2026-08-26). The Solid 2 fixtures are faster on this case while Octane is unchanged against React (0.33x to 0.35x), so three quick runs on 2026-12-15 measured 0.77x, 0.90x and 0.92x Solid. The ceiling is the worst of those times 1.5; the React and Preact guards on this case still catch a keyed-reconcile cliff."
   },
   {
     "suite": "uibench",
@@ -3433,8 +3468,8 @@
     "op": "classify",
     "target": "classification-shared-ast",
     "reference": "classification-reparsed",
-    "maxRatio": 0.65,
-    "note": "One shared read-only preflight AST must classify descriptor imports and exports no slower than 0.65x two equivalent string-based parses; both targets publish the same classification checksum before timing is accepted."
+    "maxRatio": 0.89,
+    "note": "One shared read-only preflight AST must classify descriptor imports and exports clearly faster than two equivalent string-based parses; both targets publish the same classification checksum before timing is accepted. Each sample is the median of nine back-to-back classifications. On 2026-12-22, on Node 24.22.1 (the bench workflow's Node), nine runs measured 0.53-0.59x, including three with --single-threaded-gc; on Node 26.15.1, five runs measured 0.51-0.56x. 0.89 is the worst Node 24 ratio times 1.5. The previous 0.65 came from Node 26 with single-call samples, where one GC pause could flip the median of three: Node 24 then measured 0.31-1.03x, and the 2026-12-21 Blacksmith run 1.03x."
   },
   {
     "suite": "tsrx-vite-preflight-parsing",
@@ -3450,7 +3485,7 @@
     "target": "wrappers-512",
     "reference": "wrappers-64",
     "maxRatio": 1.5,
-    "note": "Production SSR hydration of 8x more coextensive component wrappers must retain near-linear normalized range-adoption cost. The introduction runs measured 0.99x-1.05x on 2026-08-29; the harness separately gates server-node adoption, delegated interaction, logical marker multiplicity, physical compaction, and clean unmount."
+    "note": "Production SSR hydration of 8x more coextensive component wrappers must retain near-linear normalized range-adoption cost. The introduction runs measured 0.99x-1.05x on 2026-08-29; the harness separately gates that the server renders the whole chain in one range, that hydration retains every server comment node unchanged, server-leaf adoption, delegated interaction, and clean unmount."
   },
   {
     "suite": "hydration-render-phase-queue",
@@ -3530,7 +3565,7 @@
     "target": "fragment-256",
     "reference": "work-model",
     "maxRatio": 1,
-    "note": "256 keyed three-root fragments mount with no more than 770 top-level insertBefore calls. Every root, text value, keyed survivor, focus, removal, and foreign-content control is checked; custom elements retain their sequential connection semantics in the real-browser gate."
+    "note": "256 keyed three-root fragments mount with no more than 771 top-level insertBefore calls (257 of them fragments: one per row plus the root mount's single insert of its off-document DocumentFragment; raised from 770 when root renders began building off-document; exact ceiling, no headroom). Every root, text value, keyed survivor, focus, removal, and foreign-content control is checked; custom elements retain their sequential connection semantics in the real-browser gate."
   },
   {
     "suite": "dom-template-mount",
@@ -3554,7 +3589,7 @@
     "target": "flat-256",
     "reference": "flat-work-model",
     "maxRatio": 1,
-    "note": "The flat single-root control stays at or below 258 insertBefore calls for 256 keyed labels; fragment work is not moved to ordinary flat templates."
+    "note": "The flat single-root control stays at or below 259 insertBefore calls for 256 keyed labels, including the root mount's off-document DocumentFragment insert (raised from 258 with it; exact ceiling); fragment work is not moved to ordinary flat templates."
   },
   {
     "suite": "dom-template-mount",
@@ -5358,6 +5393,30 @@
     "reference": "normalization-work",
     "maxRatio": 0,
     "note": "Ownerless and compact compiler-leaf controls retain ordinary host prop shapes and public output."
+  },
+  {
+    "suite": "runtime-object-shapes",
+    "op": "dictionary_records",
+    "target": "witness-hook",
+    "reference": "witness-work",
+    "maxRatio": 0,
+    "note": "The record an attached native-read witness controller shares with its collector, the controller, and the collector keep V8 fast properties; nested, detached and replayed witness outcomes match. An accessor on the shared record put it in dictionary mode after #3319."
+  },
+  {
+    "suite": "runtime-object-shapes",
+    "op": "dictionary_records",
+    "target": "witness-controller",
+    "reference": "witness-work",
+    "maxRatio": 0,
+    "note": "The record an attached native-read witness controller shares with its collector, the controller, and the collector keep V8 fast properties; nested, detached and replayed witness outcomes match. An accessor on the shared record put it in dictionary mode after #3319."
+  },
+  {
+    "suite": "runtime-object-shapes",
+    "op": "dictionary_records",
+    "target": "collector",
+    "reference": "witness-work",
+    "maxRatio": 0,
+    "note": "The record an attached native-read witness controller shares with its collector, the controller, and the collector keep V8 fast properties; nested, detached and replayed witness outcomes match. An accessor on the shared record put it in dictionary mode after #3319."
   },
   {
     "suite": "universal-preparation",

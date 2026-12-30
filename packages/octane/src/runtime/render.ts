@@ -69,7 +69,14 @@ import {
 } from '../profiling.js';
 import { ELEMENT_TAG } from '../runtime-tags.js';
 import { STREAM_RETRY_PROP } from '../stream-protocol.js';
-import { setNativeAdoptionResolver, NativeAdoptionMiss } from '../signals/read-protocol.js';
+import {
+	beginNativeWriteGuard,
+	endNativeWriteGuard,
+	setNativeAdoptionResolver,
+	NativeAdoptionMiss,
+} from '../signals/read-protocol.js';
+import { storeActions } from '../store.js';
+import { SIGNAL_SCOPE_DERIVED_USED, STORE_HYDRATION_USED } from '../signals/signal-flags.js';
 import { type beginNativeEventBatch, endNativeEventBatch } from '../signals/native-read-events.js';
 import {
 	currentSignalOwner,
@@ -113,6 +120,7 @@ import {
 	ABORTED_UNMOUNT_ROOT,
 	setAbortedUnmountRoot,
 	TRANSITION_ROOT_DRIVER,
+	TRANSITION_SUSPENSE_DRIVER,
 	TRANSITION_HOOK_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	schedulePassiveFlush,
@@ -134,7 +142,9 @@ import {
 	closeJournalWindow,
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
+	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
+import { heldSlot } from '../signals/transition-state.js';
 import {
 	NON_ROOT_CAPTURE,
 	SIGNAL_BINDINGS_ENABLED,
@@ -242,6 +252,7 @@ import {
 } from './hydration.js';
 import {
 	RENDER_VALID,
+	RENDER_CHECK_READS,
 	RENDER_INVALID,
 	RENDER_RETRYING,
 	takeClientRootId,
@@ -296,6 +307,7 @@ import {
 	DETACHED_ROOT,
 	newDetachedRoot,
 	listRoots,
+	atCommit,
 	journalObjectOnce,
 	journalForSlot,
 	rollbackTransitionJournal,
@@ -303,6 +315,7 @@ import {
 import { getNextSibling, DeferredHydrationSuspension } from './templates.js';
 import type { SubmitDispatchRec } from './actions.js';
 import { type EventSlot, invokeEventSlot, reportListenerError } from './events.js';
+import { beginTiming, endHandlerTiming, endRenderTiming } from './diagnostics.js';
 import { ROOT_ROLLBACK, ROOT_SUSPENSE } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
@@ -347,6 +360,12 @@ export function discardSignalRetryItem(block: Block, error: unknown): void {
 
 export let CURRENT_SCOPE: Scope | null = null;
 export let CURRENT_BLOCK: Block | null = null;
+
+export function setCurrentBlock(block: Block | null): Block | null {
+	const prev = CURRENT_BLOCK;
+	CURRENT_BLOCK = block;
+	return prev;
+}
 // Conditional effects need to distinguish "deps unchanged" from "the call site
 // was not reached". Effect-less components keep this at zero and pay no counter
 // increment; a render of an existing effect-owning scope allocates its token up
@@ -429,6 +448,10 @@ export function beginRootRender(owner: RootRenderOwner | undefined): RootRenderF
 			holders: null,
 			memos: null,
 			texts: null,
+			rehides: null,
+			origins: null,
+			portalFrontiers: null,
+			hasDeletions: false,
 			aborted: false,
 			rootRequest: false,
 		};
@@ -465,6 +488,7 @@ export function beginHydratingRootRender(owner: RootRenderOwner): RootRenderFram
 	const frame = beginRootRender(owner);
 	owner.transaction!.rootRequest = true;
 	owner.transaction!.hydrating = true;
+	if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.claim(owner.transaction!);
 	ROOT_DISCARD_STAMP = -1;
 	return frame;
 }
@@ -520,12 +544,16 @@ export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>):
 	if (owner === undefined || owner.disposed) return false;
 	const transaction = owner.transaction;
 	if (transaction === null) return false;
+	if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.suspend(transaction);
 	// A deferred pass does not supersede the attempt that spawned it: whichever
 	// of their wakeables settles first retries the root. Read it before the
 	// rollback, whose disposal of the root's Block clears it.
 	const spawning = block.currentRenderDeferred ? owner.wakeable : null;
 	// A transition render holds its batches at the root; the origin's end drops it.
-	if (block.currentRenderMode === 'transition' && transaction.batches !== null)
+	if (
+		block.currentRenderMode === 'transition' &&
+		(transaction.batches !== null || (transaction.rootRequest && owner.requestBatch !== null))
+	)
 		(transaction.holders ??= []).push(owner);
 	if (WARM_EVER && transaction.created !== null) {
 		// Only fresh subtrees are destroyed by this rollback. Their warm
@@ -559,7 +587,7 @@ export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>):
 		queueMicrotask(() => {
 			if (owner.disposed || owner.generation !== generation || owner.wakeable !== wakeable) return;
 			owner.wakeable = null;
-			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.retry(owner)) owner.retry();
+			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_SUSPENSE_DRIVER?.retry(owner)) owner.retry();
 		});
 	};
 	resumeOnSettle(wakeable, ping);
@@ -680,10 +708,31 @@ export function renderTransitionFall(block: Block): void {
 	}
 }
 
-export function renderBlockInner(block: Block): true | undefined {
+export function renderBlockInner(block: Block, replay: boolean): true | undefined {
 	// Keep retries visible to compiler-owned cache hits throughout the body. A
 	// fresh invalidation during this attempt replaces RETRYING, so successful
 	// hidden renders cannot erase work still waiting for their reveal.
+	if (
+		SIGNAL_SCOPE_DERIVED_USED &&
+		NATIVE_READ_DRIVER &&
+		block.renderStatus === RENDER_CHECK_READS
+	) {
+		// Check inside the reader's signal owner. A parent cascade hasn't
+		// dequeued this block and may also be passing new props.
+		block.renderStatus = RENDER_INVALID;
+		if (
+			!block.pending &&
+			CURRENT_BLOCK === null &&
+			!hydrating &&
+			!RESUME_REPLAY &&
+			NATIVE_READ_DRIVER.unchangedDerivedReads(block) &&
+			!block.pending
+		) {
+			block.pendingMode = null;
+			block.renderStatus = RENDER_VALID;
+			return;
+		}
+	}
 	if (block.renderStatus === RENDER_INVALID) {
 		if (TRANSITION_JOURNAL && ROOT_RENDER_TRANSACTION !== null)
 			journalRootProperty(block, 'renderStatus', RENDER_INVALID);
@@ -736,10 +785,13 @@ export function renderBlockInner(block: Block): true | undefined {
 	// An urgent ancestor renders this child's urgent updates only, even when the
 	// child already queued a transition. Preserve that queue entry so its later
 	// owned pass gets the transition's boundary journal and reveal policy.
+	// A replay of a transition pass is that owned pass: its own body queued the
+	// update (scheduleRender).
 	const keepsTransition =
 		TRANSITION_ROOT_DRIVER &&
 		block.pending &&
 		block.pendingMode === 'transition' &&
+		!(replay && block.currentRenderMode === 'transition') &&
 		continuesParentTree &&
 		prevBlock!.currentRenderMode === 'urgent'
 			? TRANSITION_ROOT_DRIVER
@@ -819,12 +871,14 @@ export function renderBlockInner(block: Block): true | undefined {
 		}
 	}
 	if (ROOT_SUSPENSE) (block as any).__thenableDone = false;
-	// Clear last render's recorded context dependencies; this render repopulates
-	// them (its own reads + descendant reads propagated up). Only memo/armed
-	// blocks hold dependency collections; the common case has nothing to clear.
+	// Replace last render's direct reads and renew its transitive ones; this
+	// render records its own reads and descendant reads propagated up. Only
+	// memo/armed blocks hold dependency collections; the common case has nothing
+	// to renew.
 	if (CONTEXT_DEPENDENCIES) {
-		if (block.$$ctxReads !== null) block.$$ctxReads.clear();
-		if (block.$$ctxDirect !== null) {
+		const depsVerified = block.$$ctxDepsEpoch === EPOCH_CELL.value;
+		const direct = block.$$ctxDirect;
+		if (direct !== null) {
 			// Native refreshes retain Hydrate props. Save context invalidation before
 			// replacing its reads so memo-wrapped boundaries cannot preserve stale HTML.
 			const state = block.slots[0] as HydrateSlot | undefined;
@@ -834,17 +888,24 @@ export function renderBlockInner(block: Block): true | undefined {
 				!state.independent &&
 				!state.hydrated
 			) {
-				state.contextChanged =
-					block.$$ctxDepsEpoch !== EPOCH_CELL.value && CONTEXT_DEPENDENCIES.directChanged(block);
+				state.contextChanged = !depsVerified && CONTEXT_DEPENDENCIES.directChanged(block);
 			}
+			// A preempted time slice keeps this Block bail-valid while restoring
+			// its committed output, so it must restore the reads that output used.
+			if (TRANSITION_JOURNAL && ROOT_RENDER_TRANSACTION !== null)
+				journalRootProperty(block, '$$ctxDirect', direct);
 			block.$$ctxDirect = null;
 		}
-		// Stamp the dependencies' consistency epoch: entries written during this render
-		// record live versions, so while the global epoch still equals this sample
-		// no recorded dep can be stale. Sampling at the TOP is deliberate — a
-		// provider commit mid-render advances the epoch past this stamp, so the
-		// bail scans still run and see any mixed-version entries.
+		// Stamp the dependencies' consistency epoch: kept entries are current or
+		// renewed by this render's own reads, and entries written during this
+		// render record live versions, so while the global epoch still equals this
+		// sample no recorded dep can be stale.
+		// Sampling at the TOP is deliberate — a provider commit mid-render advances
+		// the epoch past this stamp, so the bail scans still run and see any
+		// mixed-version entries. Renewing after the stamp keeps the poison a stale
+		// merged read sets.
 		block.$$ctxDepsEpoch = EPOCH_CELL.value;
+		if (block.$$ctxReads !== null && !depsVerified) CONTEXT_DEPENDENCIES.renew(block, direct);
 	}
 	// Capture the render priority. Explicit pendingMode (set by scheduleRender)
 	// wins. Otherwise INHERIT from the outer block — re-entrant renders (try,
@@ -871,16 +932,28 @@ export function renderBlockInner(block: Block): true | undefined {
 		(block.kind === 'root' || block.kind === 'dynamic' || block.kind === 'portal')
 			? __profileBeginRender(block, block.body, block.mounted)
 			: null;
+	// Root and component Blocks render a component body; control-flow arms are
+	// part of the component that renders them. A Block's kind never changes.
+	if (
+		(process.env.NODE_ENV !== 'production' ||
+			(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)) &&
+		(block.kind === 'root' || block.kind === 'dynamic')
+	)
+		beginTiming();
 	let profileDidThrow = false;
 	let profileThrown: unknown;
 	let renderCompleted = false;
 	let renderRetry = false;
+	let storeGuard: boolean | undefined;
 	try {
 		// Setup can throw too, if only by exhausting the native stack. The finally
 		// must still restore this render's state before a caller catches the error.
 		if (keepsTransition !== null) CUE_RENDERS.push(block);
 		if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.beginRender(block);
-		NATIVE_BLOCK_RETRIES?.get(block)?.clear();
+		// A store from another renderer can be written before the first
+		// use(store) enables the DOM read driver in this very render.
+		else if (storeActions) storeGuard = beginNativeWriteGuard();
+		if (NATIVE_BLOCK_RETRIES) NATIVE_BLOCK_RETRIES.get(block)?.clear();
 		const out = (block.body as (p: any, s: Scope, e: any) => unknown)(
 			block.props,
 			block,
@@ -954,6 +1027,12 @@ export function renderBlockInner(block: Block): true | undefined {
 			profileFrame !== null
 		)
 			__profileEndRender(profileFrame, profileDidThrow, profileThrown);
+		if (
+			(process.env.NODE_ENV !== 'production' ||
+				(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)) &&
+			(block.kind === 'root' || block.kind === 'dynamic')
+		)
+			endRenderTiming(block);
 		if (!renderCompleted) {
 			if (renderRetry) block.renderStatus = RENDER_INVALID;
 			// A descendant may already have invalidated this live render stack.
@@ -1009,9 +1088,10 @@ export function renderBlockInner(block: Block): true | undefined {
 				NATIVE_READ_DRIVER.endRender(
 					block,
 					renderCompleted,
-					ROOT_SUSPENSE && isSuspenseException(profileThrown),
+					ROOT_SUSPENSE ? isSuspenseException(profileThrown) : false,
 				);
 		} finally {
+			if (storeGuard !== undefined) endNativeWriteGuard(storeGuard);
 			if (keepsTransition !== null) {
 				CUE_RENDERS.pop();
 				keepsTransition.keep(block, keptDeferred, keptEpoch);
@@ -1111,7 +1191,10 @@ export function componentSlotLite<P>(
 		if (!BRANCH_SLOTS_USED) enableBranchSlots();
 		scope.block = new LiteBlockImpl(host, endMarker, parentScope.block) as unknown as Block;
 		if (host.nodeType === 11) noteFrontierMember(host, scope);
-		if (process.env.NODE_ENV !== 'production') {
+		if (
+			process.env.NODE_ENV !== 'production' ||
+			(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		) {
 			LITE_BODIES!.set(scope, comp as ComponentBody);
 			// A full child Block reaches this component through parentBlock, the stand-in.
 			LITE_BODIES!.set(scope.block, comp as ComponentBody);
@@ -1163,6 +1246,11 @@ export function componentSlotLite<P>(
 	// as a later sibling's props, evaluates in the parent's owner.
 	let previousSignalOwner: SignalOwner | null | undefined;
 	const previousOwnerScope = deferredOwnerScope;
+	if (
+		process.env.NODE_ENV !== 'production' ||
+		(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+	)
+		beginTiming();
 	try {
 		if (
 			(signalDocumentEnabled ||
@@ -1204,6 +1292,11 @@ export function componentSlotLite<P>(
 		if (nativeToken >= 0) NATIVE_READ_DRIVER!.endScope(nativeToken);
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileEndRender(profileFrame, profileDidThrow, profileThrown);
+		if (
+			process.env.NODE_ENV !== 'production' ||
+			(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		)
+			endRenderTiming(scope);
 		if (ROOT_SUSPENSE && ACTIVE_WARM_PLANS.length !== warmPlanCheckpoint)
 			ACTIVE_WARM_PLANS.length = warmPlanCheckpoint;
 		CURRENT_EFFECT_REACHED = effectReached;
@@ -1259,7 +1352,7 @@ function finishEffectRender(scope: Scope): void {
 		if (effect.renderVersion === CURRENT_EFFECT_RENDER_VERSION) continue;
 		if (effect.phase === INSERTION) invalidateInsertionReplay(effect);
 		if (!effect.active) continue;
-		if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(effect);
+		if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(effect, scope.block);
 		// Reaching this call site again must recreate even when its authored deps
 		// are unchanged.
 		effect.deps = undefined;
@@ -1291,10 +1384,7 @@ export function enqueueEffect(
 ): void {
 	const scope = CURRENT_SCOPE!;
 	const prev = scope.hooks?.get(slot) as EffectSlot | undefined;
-	if (phase === INSERTION) {
-		if (prev === undefined) activityInsertionEffectCreated?.(scope.block);
-		else invalidateInsertionReplay(prev);
-	}
+	if (phase === INSERTION && prev !== undefined) invalidateInsertionReplay(prev);
 	const renderVersion = ensureEffectRenderVersion();
 	const firstReach = prev !== undefined && prev.renderVersion !== renderVersion;
 	if (firstReach) {
@@ -1317,7 +1407,7 @@ export function enqueueEffect(
 		// revisit this render, even if the hidden DOM completed successfully.
 		invalidateRender(scope.block);
 		if (prev && !prev.active) {
-			if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(prev);
+			if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(prev, scope.block);
 			// A hidden re-reach supersedes teardown from an earlier completed
 			// hidden render. Advance the presence revision so its fn:null entry
 			// cannot clear the retained body needed by a bailed reveal.
@@ -1329,7 +1419,7 @@ export function enqueueEffect(
 	if (prev) {
 		const changed = depsChanged(prev.deps, deps, true);
 		if (prev.active && !changed) return;
-		if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(prev);
+		if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(prev, scope.block);
 		let reactivated = false;
 		if (!prev.active) {
 			prev.active = true;
@@ -1375,6 +1465,7 @@ export function enqueueEffect(
 		if (scope.effectSlots === null) {
 			scope.effectSlots = [slotObj];
 		} else scope.effectSlots.push(slotObj);
+		if (phase === INSERTION) activityInsertionEffectCreated?.(scope.block, slotObj);
 		effect = slotObj;
 	} else {
 		prev.deps = deps;
@@ -1719,6 +1810,11 @@ export function fireEventSlot(
 	// render writes. A pure computation's own write guard stays in force, and
 	// Effect Event permission and signal ownership are unchanged.
 	const nativeFrame = NATIVE_READ_DRIVER ? NATIVE_READ_DRIVER.pauseLifecycle() : -1;
+	if (
+		process.env.NODE_ENV !== 'production' ||
+		(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+	)
+		beginTiming();
 	try {
 		// A handler's owner is recorded only once one of these flags is set (see
 		// setEventHandler), and each stays set.
@@ -1733,6 +1829,11 @@ export function fireEventSlot(
 	} catch (err) {
 		reportListenerError(err);
 	} finally {
+		if (
+			process.env.NODE_ENV !== 'production' ||
+			(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		)
+			endHandlerTiming(event);
 		if (nativeFrame >= 0) NATIVE_READ_DRIVER!.resumeLifecycle(nativeFrame);
 		CURRENT_SCOPE = previousScope;
 		CURRENT_BLOCK = previousBlock;
@@ -1898,6 +1999,52 @@ export function updateDeoptComponent(block: Block, item: any, index: number): bo
 	}
 }
 
+function deferVisibleTry(state: TrySlot, block: Block, source?: Block): void {
+	const mode = block.pendingMode ?? CURRENT_BLOCK?.currentRenderMode ?? 'transition';
+	const deferred = block.pendingDeferred || (CURRENT_BLOCK?.currentRenderDeferred ?? false);
+	TRANSITION_ROOT_DRIVER!.defer(() => {
+		if (state.parentBlock.disposed || state.branch !== 1 || state.tryBlock !== block) return;
+		block.pendingMode = mode;
+		block.pendingDeferred = deferred;
+		renderVisibleTry(state, source);
+	});
+}
+
+function handleVisibleTryThrow(
+	state: TrySlot,
+	block: Block,
+	renderError: unknown,
+	unwindMark: number,
+	capture: OffscreenCapture | null,
+	window: ReturnType<typeof openCaptureWindow> | null,
+	refDetachCheckpoint: number,
+	effectDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
+	journalCheckpoint: number,
+	transaction: RootRenderTransaction | null,
+	opsFrom: number,
+	retiredFrom: number,
+): void {
+	if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) truncateSliceUnwind(unwindMark, renderError);
+	if (capture !== null || window !== null) {
+		refDetachQueue.splice(refDetachCheckpoint);
+		if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
+		if (window !== null) dropCaptureWindow(window);
+		else discardOffscreenCapture(capture);
+	}
+	if (isHostContextRequest(renderError) || isAdoptionControl(renderError)) throw renderError;
+	if (isSuspenseException(renderError)) {
+		if (state.propagateSuspense) throw renderError;
+		handleSuspense(state, renderError.thenable, block, journalCheckpoint);
+	} else {
+		// The catch arm replaces the body, so none of the work its render queued
+		// reaches the page: its bag writes, structure and resources (#2043).
+		// Hints it requested went in when it requested them, as React's do.
+		if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
+			dropRootOps(transaction, opsFrom, retiredFrom, true);
+		switchToCatch(state, renderError, true);
+	}
+}
+
 /** A visible primary accepts its DOM and captured work as one boundary. */
 export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	const block = state.tryBlock!;
@@ -1916,14 +2063,7 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 		SLICE_YIELDED &&
 		(WIP_CAPTURE === null || WIP_CAPTURE.sliceable === true)
 	) {
-		const mode = block.pendingMode ?? CURRENT_BLOCK?.currentRenderMode ?? 'transition';
-		const deferred = block.pendingDeferred || (CURRENT_BLOCK?.currentRenderDeferred ?? false);
-		TRANSITION_ROOT_DRIVER.defer(() => {
-			if (state.parentBlock.disposed || state.branch !== 1 || state.tryBlock !== block) return;
-			block.pendingMode = mode;
-			block.pendingDeferred = deferred;
-			renderVisibleTry(state, source);
-		});
+		deferVisibleTry(state, block, source);
 		return;
 	}
 	const unwindMark =
@@ -1983,6 +2123,7 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	// is still hydrating.
 	const hydration = hydrating ? CURSOR : null;
 	const transaction = ROOT_RENDER_TRANSACTION;
+	if (transaction !== null) transaction.portalFrontiers = null;
 	const opsFrom = transaction === null ? 0 : transaction.ops.length;
 	const retiredFrom = transaction?.retired?.size ?? 0;
 	if (capture !== null) WIP_CAPTURE = capture;
@@ -1998,25 +2139,20 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	}
 	try {
 		if (didThrow) {
-			if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) truncateSliceUnwind(unwindMark, renderError);
-			if (capture !== null || window !== null) {
-				refDetachQueue.splice(refDetachCheckpoint);
-				if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
-				if (window !== null) dropCaptureWindow(window);
-				else discardOffscreenCapture(capture);
-			}
-			if (isHostContextRequest(renderError) || isAdoptionControl(renderError)) throw renderError;
-			if (isSuspenseException(renderError)) {
-				if (state.propagateSuspense) throw renderError;
-				handleSuspense(state, renderError.thenable, block, journalCheckpoint);
-			} else {
-				// The catch arm replaces the body, so none of the work its render queued
-				// reaches the page: its bag writes, structure and resources (#2043).
-				// Hints it requested went in when it requested them, as React's do.
-				if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
-					dropRootOps(transaction, opsFrom, retiredFrom);
-				switchToCatch(state, renderError, true);
-			}
+			handleVisibleTryThrow(
+				state,
+				block,
+				renderError,
+				unwindMark,
+				capture,
+				window,
+				refDetachCheckpoint,
+				effectDeps,
+				journalCheckpoint,
+				transaction,
+				opsFrom,
+				retiredFrom,
+			);
 		} else if (
 			TRANSITION_ROOT_DRIVER &&
 			unwindMark >= 0 &&
@@ -2042,7 +2178,13 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 			if (capture !== null) spliceOffscreenCapture(capture);
 			// Ready content supersedes the old wakeable. A render that skipped the
 			// batches this boundary holds is still the prior screen and keeps the hold.
-			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.holdsUnrendered(state)) {
+			if (
+				(state.transitionHeld ||
+					state.transitionTimeoutId !== null ||
+					state.pendingThenable !== null ||
+					HELD_TRANSITIONS.has(state)) &&
+				(!TRANSITION_SUSPENSE_DRIVER || !TRANSITION_SUSPENSE_DRIVER.holdsUnrendered(state))
+			) {
 				releaseHeldTransition(state);
 				state.pendingThenable = null;
 			}
@@ -2138,7 +2280,7 @@ function wrapVisibleTrySlice(
 			finished = true;
 			WIP_CAPTURE = prevCapture;
 			if (capture !== null) spliceOffscreenCapture(capture);
-			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.holdsUnrendered(state)) {
+			if (!TRANSITION_SUSPENSE_DRIVER || !TRANSITION_SUSPENSE_DRIVER.holdsUnrendered(state)) {
 				releaseHeldTransition(state);
 				state.pendingThenable = null;
 			}
@@ -2164,7 +2306,7 @@ function wrapVisibleTrySlice(
 				restoreSiblings();
 			} else {
 				if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
-					dropRootOps(transaction, opsFrom, retiredFrom);
+					dropRootOps(transaction, opsFrom, retiredFrom, true);
 				restoreSiblings();
 				switchToCatch(state, error, true);
 			}
@@ -2195,6 +2337,27 @@ function acceptInitialHydrationQuery(
 		return;
 	journalRootProperty(query, 'refined', undefined);
 	query.refined = true;
+}
+
+export function flushHydratingStores(batch: TransitionActionBatch): void {
+	if (!STORE_HYDRATION_USED || !batch.storeWrite || !batch.signals) return;
+	// A synchronous write cannot keep its stale server snapshot.
+	// Only take over arms known to read the updated store.
+	for (const block of batch.blocks) {
+		const state = block.idState.renderOwner?.storeHydration;
+		if (!state?.pending.size) continue;
+		for (const signal of batch.signals) {
+			const node = heldSlot(signal)?.node;
+			if (!node) continue;
+			const id = state.ids.get(node);
+			const hold = id === undefined ? undefined : state.pending.get(id);
+			if (!hold) continue;
+			for (const arm of hold.arms) {
+				const initial = initialSuspenseHydrations?.get(arm);
+				if (initial) TRY_OPS!.inBoundary(arm, retryInitialSuspenseHydration, initial, true);
+			}
+		}
+	}
 }
 
 export function renderInitialSuspenseHydration(
@@ -2238,10 +2401,30 @@ export function renderInitialSuspenseHydration(
 	if (initial.waits !== undefined) {
 		queryCapture ??= initial.queryCapture;
 		if (queryCapture !== undefined) initial.queryCapture = queryCapture;
-		const taken = waitForStreamedArm(state, initial);
-		if (taken === null) return;
-		initial = taken;
+		try {
+			const taken = waitForStreamedArm(state, initial);
+			if (taken !== null) hydrateResolvedArm(state, taken, queryCapture);
+		} finally {
+			// Observe live readers from the shell onward. A newly revealed arm
+			// takes its own holds before the previous stream wait is released.
+			if (STORE_HYDRATION_USED) {
+				atCommit(() => {
+					if (initialSuspenseHydrations?.get(state) === initial)
+						initial.releaseStores ??= initial.reader!.watchStoreStream();
+					else initial.releaseStores?.();
+				}, undefined);
+			}
+		}
+		return;
 	}
+	hydrateResolvedArm(state, initial, queryCapture);
+}
+
+function hydrateResolvedArm(
+	state: TrySlot,
+	initial: InitialSuspenseHydration,
+	queryCapture: InitialHydrationQueryCapture | undefined,
+): void {
 	state.idState.next = initial.idStart;
 	const firstAttempt = state.branch === -1;
 	const block = TRY_OPS!.createBody(state, initial.start, initial.end);
@@ -2350,6 +2533,7 @@ export function renderInitialSuspenseHydration(
 	}
 	if (!failed) {
 		if (state.retrySignalOwners !== undefined) clearSignalRetryOwners(state);
+		if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.reveal(state);
 		retireInitialSuspenseHydration(
 			state,
 			capture.hostEvents !== undefined && transaction?.rootRequest === true ? initial : undefined,
@@ -2364,6 +2548,15 @@ export function renderInitialSuspenseHydration(
 		return;
 	}
 	if (suspended !== null) {
+		// Register only after the surrounding attempt accepts this server arm.
+		// An enclosing suspension can still discard the entire attempt.
+		if (STORE_HYDRATION_USED && !initial.releaseStores) {
+			atCommit(() => {
+				if (initialSuspenseHydrations?.get(state) === initial)
+					initial.releaseStores ??= hydration.holdStores(state, initial.start, initial.end);
+			}, undefined);
+		}
+		if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.hold(state);
 		state.pendingThenable = suspended;
 		resumeOnSettle(suspended, () => {
 			if (
@@ -2697,7 +2890,7 @@ export function reconnectBailedEffects(block: Block): void {
 			// Its insertion effect has not committed, so replay the retained body at
 			// this bail position; a real rerender would have queued a fresher body.
 			const last = replay[replay.length - 1];
-			if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(effect);
+			if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(effect, scope.block);
 			effect.active = last.fn !== null;
 			effect.deps = last.fn === null ? undefined : last.args;
 			const revision = ++effect.revision;
@@ -2731,6 +2924,7 @@ export function attemptHiddenReveal(
 	scheduledMode?: 'urgent' | 'transition',
 	reason: 'update' | 'parent' | 'retry' = 'update',
 	refreshPending = false,
+	source?: Block,
 ): boolean {
 	let effectiveState = state;
 	for (
@@ -2743,6 +2937,11 @@ export function attemptHiddenReveal(
 	) {
 		effectiveState = outer;
 	}
+	// The drain consumed the pending flag of the update that scheduled this retry,
+	// which renders from the outermost hidden primary. Invalidate the path to it,
+	// as renderVisibleTry does, or an equal-props memo bails above the updated
+	// Block. The invalid status outlives a retry that suspends or is deferred.
+	if (source !== undefined) invalidateRender(source, effectiveState.tryBlock);
 	if (
 		TRANSITION_ROOT_DRIVER &&
 		ROOT_RENDER_TRANSACTION === null &&
@@ -2753,7 +2952,10 @@ export function attemptHiddenReveal(
 		!deferringStagedRevealEffects &&
 		state.hiddenDom !== null
 	) {
-		if (TRANSITION_ROOT_DRIVER.deferDiscreteReveal(effectiveState, scheduledMode, reason))
+		if (
+			TRANSITION_SUSPENSE_DRIVER &&
+			TRANSITION_SUSPENSE_DRIVER.deferDiscreteReveal(effectiveState, scheduledMode, reason)
+		)
 			return true;
 	}
 	const hiddenActivity = findHiddenActivity(effectiveState.tryBlock);
@@ -2772,7 +2974,7 @@ export function attemptHiddenReveal(
 		!inFlush &&
 		!deferringStagedRevealEffects;
 	const sliceStartedAt =
-		TRANSITION_ROOT_DRIVER && sliceArmed ? TRANSITION_ROOT_DRIVER.beginSlice(0) : 0;
+		TRANSITION_ROOT_DRIVER && sliceArmed ? TRANSITION_ROOT_DRIVER.beginSlice(null) : 0;
 	const previousReplay = RESUME_REPLAY;
 	if (reason === 'retry') RESUME_REPLAY = true;
 	let yielded = false;
@@ -2832,7 +3034,7 @@ function attemptHiddenRevealInner(
 	if (hiddenAncestor !== null) {
 		return attemptHiddenRevealInner(hiddenAncestor, scheduledMode, reason, hiddenActivity, false);
 	}
-	if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.clearDeferredReveal(state);
+	if (TRANSITION_SUSPENSE_DRIVER) TRANSITION_SUSPENSE_DRIVER.clearDeferredReveal(state);
 	if (
 		TRANSITION_ROOT_DRIVER &&
 		SLICE_YIELDED &&
@@ -2967,7 +3169,8 @@ function attemptHiddenRevealInner(
 		sliceUnwindLength() > unwindMark
 	) {
 		if (CURRENT_BLOCK === null)
-			TRANSITION_ROOT_DRIVER.setPausedReveal({ state, mode: scheduledMode, reason });
+			if (TRANSITION_SUSPENSE_DRIVER)
+				TRANSITION_SUSPENSE_DRIVER.setPausedReveal({ state, mode: scheduledMode, reason });
 		wrapHiddenRevealSlice(
 			state,
 			tryBlock,
@@ -3231,6 +3434,20 @@ export function renderLiteArm(scope: Scope, body: ComponentBody, env: any[] | un
 }
 
 /** Hidden content is its own suspense boundary; visible content still propagates. */
+function snapshotActivityInsertionDeps(
+	effects: Set<EffectSlot>,
+): ReturnType<typeof snapshotSubtreeEffectDeps> {
+	const snapshot: NonNullable<ReturnType<typeof snapshotSubtreeEffectDeps>> = new Map();
+	for (const effect of effects) {
+		snapshot.set(effect, {
+			deps: effect.deps,
+			revision: effect.revision,
+			active: effect.active,
+		});
+	}
+	return snapshot;
+}
+
 export function renderHiddenActivity(
 	state: ActivitySlot,
 	replay = false,
@@ -3260,7 +3477,12 @@ export function renderHiddenActivity(
 	const insertionQueue = (WIP_CAPTURE === null ? effectQueues : WIP_CAPTURE.effects)[INSERTION];
 	const insertionCheckpoint = insertionQueue.length;
 	const insertionDeps =
-		EFFECT_HOOKS && state.hasInsertionEffects ? snapshotSubtreeEffectDeps(block, INSERTION) : null;
+		EFFECT_HOOKS &&
+		(ROOT_SUSPENSE || unwindMark >= 0) &&
+		state.insertionEffects !== null &&
+		state.insertionEffects.size > 0
+			? snapshotActivityInsertionDeps(state.insertionEffects)
+			: null;
 	try {
 		if (!EFFECT_HOOKS || state.pendingInsertions === null) renderBlock(block);
 		else renderWithEffectReconnect(block, WIP_CAPTURE, state.pendingInsertions);
@@ -3304,7 +3526,6 @@ export function renderHiddenActivity(
 
 function withholdHiddenActivityInsertions(
 	state: ActivitySlot,
-	block: Block,
 	entries: PendingEffect[],
 	from: number,
 	insertionQueue: PendingEffect[],
@@ -3349,9 +3570,21 @@ function withholdHiddenActivityInsertions(
 	}
 	if (
 		EFFECT_HOOKS &&
+		state.insertionEffects !== null &&
 		(insertionDeps !== null || state.pendingInsertions !== null || !storePending)
 	) {
-		restoreSubtreeEffectDeps(block, insertionDeps ?? new Map(), INSERTION);
+		for (const effect of state.insertionEffects) {
+			const previous = insertionDeps?.get(effect);
+			if (previous === undefined) {
+				effect.deps = undefined;
+				effect.revision = 0;
+				effect.active = false;
+			} else {
+				effect.deps = previous.deps;
+				effect.revision = previous.revision;
+				effect.active = previous.active;
+			}
+		}
 	}
 	if (rolledBack !== null) forgetEffectReconnectQueued(rolledBack, INSERTION, insertionQueue);
 }
@@ -3376,7 +3609,7 @@ function handleHiddenActivityThrow(
 	) {
 		if (current.rare?.suspenseHandler) throw error;
 	}
-	withholdHiddenActivityInsertions(state, block, entries, from, insertionQueue, insertionDeps);
+	withholdHiddenActivityInsertions(state, entries, from, insertionQueue, insertionDeps);
 	suspendHiddenActivity(state, error.thenable);
 }
 
@@ -3455,11 +3688,10 @@ function wrapHiddenActivitySlice(
 				);
 			} catch (propagated) {
 				if (!ROOT_RENDER_TRANSACTION?.aborted) {
-					const suspense = ROOT_SUSPENSE && isSuspenseException(propagated);
+					const suspense = ROOT_SUSPENSE ? isSuspenseException(propagated) : false;
 					if (EFFECT_HOOKS) {
 						withholdHiddenActivityInsertions(
 							state,
-							block,
 							capturedInsertions,
 							0,
 							insertionQueue,
@@ -3480,7 +3712,6 @@ function wrapHiddenActivitySlice(
 				if (EFFECT_HOOKS) {
 					withholdHiddenActivityInsertions(
 						state,
-						block,
 						capturedInsertions,
 						0,
 						insertionQueue,
@@ -3588,7 +3819,11 @@ export function mountFastHostItems<T>(
 		CURRENT_BLOCK = previousBlock;
 		if (current !== null) {
 			if (NATIVE_READ_DRIVER)
-				NATIVE_READ_DRIVER.endRender(current, false, ROOT_SUSPENSE && isSuspenseException(error));
+				NATIVE_READ_DRIVER.endRender(
+					current,
+					false,
+					ROOT_SUSPENSE ? isSuspenseException(error) : false,
+				);
 			// A value-position child can throw or suspend after commitBag inserted
 			// its host. The still-unregistered row owns that host and any nested
 			// child scopes, so dispose it before unwinding the completed prefix.

@@ -51,6 +51,38 @@ function writeOctaneJsxRuntimeStub(root: string, intrinsics: string): void {
 }
 
 /**
+ * Typecheck the virtual TSX of `authored`, a file with module blocks, in `root`
+ * under the DOM lib, and return its TypeScript diagnostics.
+ */
+function workerBlockDiagnostics(root: string, authored: string) {
+	const result = compileToVolarMappings(authored, '/src/Blocks.tsrx');
+	expect(result.errors).toEqual([]);
+	const file = join(root, 'Blocks.tsx');
+	writeFileSync(file, result.code);
+	const program = ts.createProgram({
+		rootNames: [file],
+		options: {
+			allowImportingTsExtensions: true,
+			lib: ['lib.esnext.d.ts', 'lib.dom.d.ts'],
+			module: ts.ModuleKind.ESNext,
+			moduleResolution: ts.ModuleResolutionKind.Bundler,
+			noEmit: true,
+			noUnusedLocals: true,
+			skipLibCheck: true,
+			strict: true,
+			target: ts.ScriptTarget.ESNext,
+			paths: {
+				'octane/worker': [fileURLToPath(new URL('../../src/worker.ts', import.meta.url))],
+			},
+		},
+	});
+	return ts.getPreEmitDiagnostics(program).map((diagnostic) => ({
+		code: diagnostic.code,
+		message: ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'),
+	}));
+}
+
+/**
  * Type-check virtual TSX files, keyed by name, against this package's own
  * `octane` types, and return each file's TypeScript diagnostic codes.
  */
@@ -532,7 +564,11 @@ process.stdout.write(JSON.stringify({
 				),
 			);
 			const expected = compileToVolarMappings(source, filename, { loose: true });
-			expect(actual.exports).toEqual(['compileToVolarMappings', 'compileTypesInspection']);
+			expect(actual.exports).toEqual([
+				'compileToVolarMappings',
+				'compileTypesInspection',
+				'compile_to_volar_mappings',
+			]);
 			expect(actual.code).toBe(expected.code);
 			expect(actual.mappings).toEqual(expected.mappings);
 			expect(actual.errors).toEqual([]);
@@ -1345,6 +1381,170 @@ export function NamespaceView() @{
 				`ReexportedView: ${blockToElement}`,
 				`PlainView: ${blockToElement}`,
 				`NamespaceView: ${blockToElement}`,
+			]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 15_000);
+
+	it("checks a prop slot as its parent's prop, on the authored attributes (#3656)", () => {
+		const item = `import { propSlot, type OctaneNode } from 'octane';
+
+export interface Action<Input> { run: (input: Input) => void }
+
+function Root<Input>(props: {
+	action: Action<Input>;
+	input: Input;
+	size?: 'sm' | 'lg';
+	children?: OctaneNode;
+}) @{ <div>{props.children}</div> }
+
+function Icon(props: { name: string }) @{ <i>{props.name}</i> }
+
+type Shape = { kind: 'a'; value: { a: number } } | { kind: 'b'; value: { b: string } };
+function Union(props: Shape & { children?: OctaneNode }) @{ <p>{props.kind}</p> }
+
+export const ActionItem = Object.assign(Root, { Input: propSlot(Root, 'input'), Icon });
+export const Choice = Object.assign(Union, { Value: propSlot(Union, 'value') });
+export const Field = Object.assign(Root, { Input: Icon });
+`;
+		const head = `import { ActionItem, Choice, Field, type Action } from './item';
+declare const react: Action<{ message: string; emoji: string }>;
+declare const bookmark: Action<{ message: string }>;
+`;
+		const valid = `
+export function Valid(props: { id?: string; rest: { message: string } }) @{
+	<>
+		<ActionItem action={react}>
+			<ActionItem.Icon name="star" />
+			<ActionItem.Input message="a" emoji="b" />
+		</ActionItem>
+		@if (props.id !== undefined) {
+			<ActionItem action={bookmark}><ActionItem.Input message={props.id} /></ActionItem>
+		}
+		<ActionItem action={bookmark}><ActionItem.Input {...props.rest} /></ActionItem>
+		<ActionItem action={{ run: (input: { to: string }) => {} }}>
+			<ActionItem.Input to="a" />
+		</ActionItem>
+		<ActionItem action={bookmark} input={{ message: 'a' }}><ActionItem.Icon name="b" /></ActionItem>
+		<Choice kind="a"><Choice.Value a={1} /></Choice>
+		<Choice kind="b"><Choice.Value b="x" /></Choice>
+		<Field action={bookmark} input={{ message: 'a' }}>
+			<Field.Input name="a" />
+			<Field.Input name="b" />
+		</Field>
+	</>
+}
+export const value = <ActionItem action={bookmark}><ActionItem.Input message="a" /></ActionItem>;
+`;
+		// Each case, and the authored text TypeScript must report.
+		const input = '<ActionItem.Input message="a" />';
+		const invalid: [string, string[]][] = [
+			[
+				'<ActionItem action={react}><ActionItem.Input message="a" /></ActionItem>',
+				['ActionItem.Input'],
+			],
+			[
+				`<ActionItem action={bookmark}><ActionItem.Input message="a" emoji="b" /></ActionItem>`,
+				['emoji'],
+			],
+			['<ActionItem action={bookmark}><ActionItem.Input message={1} /></ActionItem>', ['message']],
+			['<ActionItem action={bookmark}><ActionItem.Icon name="a" /></ActionItem>', ['ActionItem']],
+			[
+				`<ActionItem action={bookmark}>${input}<ActionItem.Input message="b" /></ActionItem>`,
+				['message'],
+			],
+			[`<ActionItem action={bookmark} input={{ message: 'a' }}>${input}</ActionItem>`, ['input']],
+			[
+				`<ActionItem action={bookmark}>@if (true) { ${input} }</ActionItem>`,
+				['ActionItem', 'message'],
+			],
+			[input, ['message']],
+			// The parent reports its own mistakes, once.
+			[`<ActionItem action={bookmark} size="xl">${input}</ActionItem>`, ['size']],
+			// TypeScript reports a field of another union member on the tag.
+			['<Choice kind="a"><Choice.Value b="x" /></Choice>', ['Choice.Value']],
+			['<Field action={bookmark}><Field.Input name={1} /></Field>', ['Field', 'name']],
+		];
+		const source =
+			head +
+			valid +
+			invalid.map(([body], index) => `export function Case${index}() @{ ${body} }\n`).join('');
+
+		const root = mkdtempSync(join(tmpdir(), 'octane-volar-prop-slots-'));
+		try {
+			mkdirSync(join(root, 'node_modules'));
+			symlinkSync(
+				fileURLToPath(new URL('../..', import.meta.url)),
+				join(root, 'node_modules/octane'),
+				'dir',
+			);
+			const itemView = compileToVolarMappings(item, 'item.tsrx');
+			expect(itemView.errors).toEqual([]);
+			writeFileSync(join(root, 'item.tsx'), itemView.code);
+			const view = compileToVolarMappings(source, 'view.tsrx');
+			expect(view.errors).toEqual([]);
+			const file = join(root, 'view.tsx');
+			writeFileSync(file, view.code);
+
+			const options: ts.CompilerOptions = {
+				jsx: ts.JsxEmit.Preserve,
+				module: ts.ModuleKind.ESNext,
+				moduleResolution: ts.ModuleResolutionKind.Bundler,
+				noEmit: true,
+				strict: true,
+				target: ts.ScriptTarget.ESNext,
+				types: [],
+			};
+			const service = ts.createLanguageService({
+				...ts.sys,
+				getCompilationSettings: () => options,
+				getCurrentDirectory: () => root,
+				getDefaultLibFileName: ts.getDefaultLibFilePath,
+				getScriptFileNames: () => [file],
+				getScriptVersion: () => '0',
+				useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+				getScriptSnapshot: (name) => {
+					const text = ts.sys.readFile(name);
+					return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
+				},
+			});
+			expect(service.getSemanticDiagnostics(join(root, 'item.tsx'))).toEqual([]);
+
+			// The authored offset that a generated one maps to, as Volar reads it.
+			const authored = (generated: number) => {
+				for (const { sourceOffsets, generatedOffsets } of view.mappings) {
+					const index = generatedOffsets.indexOf(generated);
+					if (index !== -1) return sourceOffsets[index];
+				}
+				return -1;
+			};
+			const reported: string[][] = invalid.map(() => []);
+			for (const diagnostic of service.getSemanticDiagnostics(file)) {
+				const start = authored(diagnostic.start!);
+				const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n');
+				expect(start, message).toBeGreaterThan(source.indexOf('export function Case0'));
+				const index = Number(/Case(\d+)\(\) @\{[^\n]*$/.exec(source.slice(0, start))![1]);
+				reported[index].push(/^[\w.]+/.exec(source.slice(start))![0]);
+			}
+			expect(reported).toEqual(invalid.map(([, at]) => at));
+
+			// Completion between the attributes offers the fields of the inferred prop.
+			const completions = (tag: string) => {
+				const at = source.indexOf(tag) + tag.indexOf('message');
+				const mapping = view.mappings.find(({ sourceOffsets }) => sourceOffsets.includes(at))!;
+				const generated = mapping.generatedOffsets[mapping.sourceOffsets.indexOf(at)];
+				return service
+					.getCompletionsAtPosition(file, generated, {})!
+					.entries.map(({ name }) => name)
+					.filter((name) => name !== 'key');
+			};
+			expect(completions('<ActionItem.Input message="a" emoji="b" />\n').sort()).toEqual([
+				'message',
+			]);
+			expect(completions('<ActionItem.Input message="a" /></ActionItem> }\n').sort()).toEqual([
+				'emoji',
+				'message',
 			]);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
@@ -2639,11 +2839,14 @@ export function App() @{
 	export const persist = alias;
 	export function ordinary(value: string, options: { count: number }) { return value + options.count; }
 	export function local(context: ${contextType}) { return save('inside', context); }
+	export async function optional(value: string, context?: ${contextType}) { return value + (context ? '' : '!'); }
 }
-import { persist as save, ordinary, local } from 'server';
+import { persist as save, ordinary, local, optional } from 'server';
 export const pending: Promise<string> = save('draft');
 export const cancellable: Promise<string> = save('draft', { signal: new AbortController().signal });
 export const localResult: Promise<string> = local();
+export const optionalResult: Promise<string> = optional('draft');
+export const optionalCancellable: Promise<string> = optional('draft', { signal: new AbortController().signal });
 export const ordinaryResult: string = ordinary('draft', { count: 1 });
 `;
 			const root = mkdtempSync(join(tmpdir(), 'octane-volar-server-context-'));
@@ -2691,7 +2894,168 @@ export const ordinaryResult: string = ordinary('draft', { count: 1 });
 				rmSync(root, { recursive: true, force: true });
 			}
 		},
+		15_000,
 	);
+
+	it('types `module worker` and `module sharedWorker` imports as the page calls them, beside a `module server` block', () => {
+		const source = `module worker {
+	import type { WorkerCallContext } from 'octane/worker';
+	import { pooled } from 'octane/worker';
+	import { scale } from './math.ts';
+	export function total(values: number[]) {
+		return values.reduce((sum, value) => sum + scale(value), 0);
+	}
+	export async function measure(buffer: ArrayBuffer, context: WorkerCallContext) {
+		return context.signal.aborted ? 0 : buffer.byteLength;
+	}
+	export function maybe(label: string, context?: WorkerCallContext) {
+		return label + String(context?.signal.aborted);
+	}
+	export const resize = pooled((width: number, context: WorkerCallContext) =>
+		context.aborted ? 0 : width * 2,
+	);
+}
+module sharedWorker {
+	let count = 0;
+	export function next(step: number) {
+		return (count += step);
+	}
+}
+module server {
+	export async function save(value: number) {
+		return value > 0;
+	}
+}
+import { total, measure, maybe, resize } from 'worker';
+import { next } from 'sharedWorker';
+import { save } from 'server';
+export const saved: Promise<boolean> = save(1);
+export const counted: Promise<number> = next(1);
+export const sum: Promise<number> = total([1, 2]);
+export const size: Promise<number> = measure(new ArrayBuffer(8));
+export const aborted: Promise<number> = measure(new ArrayBuffer(8), { signal: new AbortController().signal });
+export const label: Promise<string> = maybe('a', {});
+export const resized: Promise<number> = resize(2);
+export const reported: Promise<number> = resize(2, { onProgress: () => {} });
+`;
+		const root = mkdtempSync(join(tmpdir(), 'octane-volar-worker-module-'));
+		try {
+			writeFileSync(join(root, 'math.ts'), 'export const scale = (value: number) => value * 2;\n');
+			const check = (authored: string) => workerBlockDiagnostics(root, authored);
+			expect(check(source)).toEqual([]);
+			// A worker function's result reaches the page only as a promise.
+			expect(check(source + 'export const now: number = total([1]);\n')).toEqual([
+				expect.objectContaining({ code: 2322 }),
+			]);
+			expect(check(source + 'export const shared: number = next(1);\n')).toEqual([
+				expect.objectContaining({ code: 2322 }),
+			]);
+			// The page passes options, never a context of its own.
+			expect(check(source + 'measure(new ArrayBuffer(8), { aborted: true });\n')).toEqual([
+				expect.objectContaining({ code: 2353 }),
+			]);
+			// A function without a context takes exactly its own parameters.
+			expect(check(source + 'total([1], {});\n')).toEqual([
+				expect.objectContaining({ code: 2554 }),
+			]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("types `module sharedWorker` and `module worker` bodies against their worker's scope, and the page against the DOM", () => {
+		const source = `module sharedWorker {
+	import { document } from './dom.ts';
+	const name = 1;
+	export function connect() {
+		const scope: SharedWorkerGlobalScope = self;
+		if (self instanceof SharedWorkerGlobalScope) scope.onconnect = (event) => event.ports[0];
+		// shared
+		return [document.title, self.name, name.toFixed(), self.Math.PI, location.pathname];
+	}
+}
+module worker {
+	// dedicated top
+	export function report() {
+		self.postMessage('ready');
+		onmessage = (event) => event.data;
+		// dedicated
+		return [name, navigator.hardwareConcurrency];
+	}
+}
+export const page: [string, Window, string] = [document.title, self, location.href];
+postMessage('ready', '*');
+`;
+		const root = mkdtempSync(join(tmpdir(), 'octane-volar-worker-scope-'));
+		try {
+			writeFileSync(join(root, 'dom.ts'), "export const document = { title: 'worker' };\n");
+			const check = (code: { shared?: string; dedicated?: string; dedicatedTop?: string }) =>
+				workerBlockDiagnostics(
+					root,
+					source
+						.replace('// shared', code.shared ?? '')
+						.replace('// dedicated top', code.dedicatedTop ?? '')
+						.replace('// dedicated', code.dedicated ?? ''),
+				);
+			// The block's own `document` import and `name` keep their types.
+			expect(check({})).toEqual([]);
+			// A shared worker has no `postMessage`, on its scope or as a global.
+			expect(check({ shared: "self.postMessage('ready');" })).toEqual([
+				expect.objectContaining({ code: 2339 }),
+			]);
+			expect(check({ shared: "postMessage('ready');" })).toEqual([
+				expect.objectContaining({
+					code: 2349,
+					message: expect.stringContaining('NotAWorkerGlobal<"postMessage">'),
+				}),
+			]);
+			// Neither kind of worker has the page's other globals.
+			expect(check({ shared: 'window.focus();', dedicated: 'document.title;' })).toEqual([
+				expect.objectContaining({ code: 2339, message: expect.stringContaining('"window"') }),
+				expect.objectContaining({ code: 2339, message: expect.stringContaining('"document"') }),
+			]);
+			// Only a shared worker hears connections.
+			expect(check({ dedicated: 'self.onconnect = null;' })).toEqual([
+				expect.objectContaining({ code: 2339 }),
+			]);
+			// A destructured key or default, or a type, of a global's name binds no
+			// value of that name, so the global stays the worker's.
+			const missingDocument = [
+				expect.objectContaining({ code: 2339, message: expect.stringContaining('"document"') }),
+			];
+			expect(
+				check({
+					dedicatedTop: 'const { document: page = location.href } = {} as { document?: string };',
+					dedicated: 'page; document.title;',
+				}),
+			).toEqual(missingDocument);
+			expect(
+				check({
+					dedicatedTop: 'type document = string;',
+					dedicated: "const kind: document = 'x'; kind; document.title;",
+				}),
+			).toEqual(missingDocument);
+			// A heritage clause names the scope as a type, and a `var` in a nested
+			// block is the block's own.
+			expect(
+				check({
+					dedicatedTop:
+						'interface Mine extends DedicatedWorkerGlobalScope {} if (Math.random()) { var name = 1; }',
+					dedicated: 'const mine: Mine = self; mine; name.toFixed();',
+				}),
+			).toEqual([]);
+			// A block's own type of a scope's name is the one its code means.
+			expect(
+				check({
+					dedicatedTop: 'type DedicatedWorkerGlobalScope = { mine: true };',
+					dedicated:
+						'const mine: DedicatedWorkerGlobalScope = { mine: true }; mine; self instanceof DedicatedWorkerGlobalScope;',
+				}),
+			).toEqual([]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 15_000);
 
 	it('keeps plain overload signatures non-ambient in the virtual TSX', () => {
 		// esrap <2.3.2 printed `declare` on EVERY bodyless function, so a plain

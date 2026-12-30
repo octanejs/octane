@@ -446,6 +446,39 @@ describe.each([false, true])('compiled Valdi writer behavior in dev=%s', (dev) =
 		expect(record).toHaveBeenCalledWith('layout');
 	});
 
+	it('specializes only an unambiguous native StyleX binding', () => {
+		const { adapter, render } = createWriterRecorder(1);
+		const define = vi.spyOn(adapter, 'defineValdiComponent');
+		const props = vi.fn((style: string) => ({ style, marker: true }));
+		const module = loadCompiledFixtureSource(
+			`import { props as styles } from 'stylex/src/StyleX';
+			export function Plain() @{ <view {...styles('plain')} /> }
+			export function Nested({ read }) @{ <view {...styles(read())} /> }
+			export function Shadow({ styles }) @{ <view {...styles('shadow')} /> }
+			export function Explicit() @{ <view {...styles('first')} style="last" /> }`,
+			{
+				id: '/src/Styles.tsrx',
+				mode: 'client',
+				compileOptions: { renderer, hmr: false, dev },
+				runtimeModules: { [renderer.module]: adapter, 'stylex/src/StyleX': { props } },
+			},
+		);
+		expect(define.mock.calls.map(([, options]) => options.hasHooks)).toEqual([
+			false,
+			true,
+			true,
+			false,
+		]);
+		expect(render(module.Plain, {})[0].props).toEqual({ style: 'plain' });
+		expect(render(module.Nested, { read: () => 'nested' })[0].props).toEqual({ style: 'nested' });
+		expect(render(module.Shadow, { styles: props })[0].props).toEqual({
+			style: 'shadow',
+			marker: true,
+		});
+		expect(render(module.Explicit, {})[0].props).toEqual({ style: 'last', marker: true });
+		expect(props).toHaveBeenCalledTimes(4);
+	});
+
 	it('evaluates spreads and explicit keys once in authored order', () => {
 		const fixture = writerFixture(
 			`export function Scene(props) @{

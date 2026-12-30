@@ -35,6 +35,8 @@ describe('module server compilation', () => {
 		expect(code).toContain(`_$__serverRpc("${hash('add')}", args)`);
 		// Once per module, so only pages that can call the server preload a reader.
 		expect(code.match(/_\$__serverRpcPreload\(\)/g)).toHaveLength(1);
+		// Their devalue results seed hydration, so the module installs the decoder.
+		expect(code.match(/_\$__serverRpcSeeds\(\)/g)).toHaveLength(1);
 		expect(compile('export const x = 1;', filename, { mode: 'client' }).code).not.toContain(
 			'__serverRpcPreload',
 		);
@@ -51,7 +53,7 @@ describe('module server compilation', () => {
 				(node) => node.type === 'ImportDeclaration' && node.source.value === 'node:path',
 			),
 		).toBe(true);
-		expect(code).toContain('server["greet"] = greet');
+		expect(code).toContain('server["greet"] = _$__serverFunction(greet, "greet")');
 		expect(code).toContain(`set("${hash('greet')}", ["${filename}", "greet"])`);
 		expect(code).toContain('const callGreet = _$_server_$_["greet"]');
 	});
@@ -68,7 +70,7 @@ import { invoke } from 'server';
 		const client = compile(aliased, filename, { mode: 'client' }).code;
 		const server = compile(aliased, filename, { mode: 'server' }).code;
 		expect(client).toContain(`_$__serverRpc("${hash('invoke')}", args)`);
-		expect(server).toContain('server["invoke"] = alias');
+		expect(server).toContain('server["invoke"] = _$__serverFunction(alias, "invoke")');
 
 		expect(() =>
 			compile(`module server { export const value = 42; }`, filename, { mode: 'server' }),
@@ -95,6 +97,8 @@ export function App() @{ <button onClick={() => save('draft')}>Save</button> }
 		const server = compile(contextual, filename, { mode: 'server' }).code;
 		expect(client).toContain(`_$__serverRpcStream("${hash('save')}", args.slice(0, 1), args[1])`);
 		expect(client).not.toContain('context.viewer');
+		// Streamed results are JSON values: no devalue seeds to decode.
+		expect(client).not.toContain('__serverRpcSeeds');
 		expect(server).toContain('__registerServerFunction');
 		expect(server).toContain(`id: "${hash('save')}"`);
 		expect(server).toContain(`module: "${filename}"`);

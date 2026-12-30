@@ -36,11 +36,13 @@ import {
 	TRANSITION_ROOT_DRIVER,
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
+	KEYED_RECONCILER,
 } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
 	DESCRIPTOR_HOSTS_USED,
 	enableDescriptorHosts,
+	KEYED_LISTS_USED,
 	MAP_SLOTS_USED,
 	FOR_SLOTS_USED,
 	enableForSlots,
@@ -92,6 +94,7 @@ import {
 	dangerHtmlChildrenError,
 	validateDangerouslySetInnerHTMLValue,
 	HTML_NS,
+	SVG_NS,
 	isHtmlCustomElement,
 	isHostElementOfType,
 	inferTagNs,
@@ -101,9 +104,11 @@ import {
 	setStyle,
 	removeHostProp,
 	isOrderedInputProp,
+	FORM_CONTROL_ATTR,
 	setInputProps,
 	formActionAttributeName,
 	DESCRIPTOR_HOST,
+	DESCRIPTOR_HTML_HOST,
 	setHostProps,
 	DESCRIPTOR_FORM_ACTION,
 	enableDescriptorFormActions,
@@ -128,14 +133,16 @@ import {
 	componentSlotFunction,
 	clearChildContent,
 } from './component-slots.js';
+import { PORTAL_CHILD } from './portals.js';
 import { childSlot, childTextHole } from './child-slots.js';
 import {
 	type ForSlot,
 	depsEqual,
+	INT_PREFIX_KEYS,
 	readListKey,
 	mountItemsLinear,
 	setSliceUpgradeDone,
-	reconcileKeyed,
+	reconcileUnkeyed,
 	batchClearItems,
 	moveBlockBefore,
 	moveFocusedNodeBefore,
@@ -219,9 +226,11 @@ export function warnMissingListKey(owner: Block | null): void {
 // again, so the key is read once. `warnMissing` is set for runtime-built arrays,
 // which React expects to be keyed; positional children never warn.
 function ownListKey(item: any, warnMissing: boolean): any {
+	if (process.env.NODE_ENV === 'production' && !KEYED_LISTS_USED) return null;
 	if (item == null) return null;
 	const kind = item.$$kind;
-	if (!(ELEMENT_DESCRIPTORS && kind === ELEMENT_TAG) && kind !== PORTAL_TAG) return null;
+	if (!(ELEMENT_DESCRIPTORS && kind === ELEMENT_TAG) && !(PORTAL_CHILD && kind === PORTAL_TAG))
+		return null;
 	const key = item.key;
 	// React parity: unkeyed array children fall back to the index, with a deduplicated
 	// dev warning. Only ELEMENTS need keys: empty slots, primitives, and nested
@@ -447,6 +456,8 @@ function applyHostProps(state: HostComponentSlot, props: any, scope: Scope): voi
 	const input =
 		el.localName === 'input' && el.namespaceURI === HTML_NS ? (el as HTMLInputElement) : null;
 	let needsCheckedInitialization = prev === undefined && input !== null;
+	let selectValue: unknown;
+	let selectDefault: unknown;
 	let inputWrites: unknown[] | null = null;
 	if (ROOT_RENDER_TRANSACTION !== null && prev !== props) journalObjectOnce(state);
 	// REMOVE props/events present last render but gone now, via the shared removeHostProp
@@ -540,12 +551,27 @@ function applyHostProps(state: HostComponentSlot, props: any, scope: Scope): voi
 					el.getAttribute(name === 'htmlFor' ? 'for' : name) === v
 				)
 					continue;
+				if ((name === 'value' || name === 'defaultValue') && v != null) {
+					const tag = el.localName;
+					if (tag === 'select') {
+						if (name === 'value') selectValue = v;
+						else selectDefault = v;
+						continue;
+					}
+					if (FORM_CONTROL_ATTR && tag === 'textarea' && name === 'defaultValue') {
+						FORM_CONTROL_ATTR(el, name, v, prev === undefined);
+						continue;
+					}
+				}
 				setAttribute(el, name, v);
 			}
 		}
 	}
+	// Both select writers need the final multiple mode.
+	if (selectValue != null) setAttribute(el, 'value', selectValue);
+	if (selectDefault != null) setAttribute(el, 'defaultValue', selectDefault);
 	if (inputWrites !== null)
-		setInputProps(input!, inputWrites, undefined, setAttribute, compareLive);
+		setInputProps(input!, inputWrites, undefined, setAttribute, compareLive, prev === undefined);
 	if (needsCheckedInitialization) markInputCheckedness(input!);
 	if (process.env.NODE_ENV !== 'production') queueDevFormDiagnostic(el, scope);
 }
@@ -655,6 +681,7 @@ type DeoptWrapperKind = 'array' | 'fragment';
 interface PreparedDeoptList {
 	items: any[];
 	keys: any[];
+	keyed: boolean;
 }
 
 function isFragmentDescriptor(value: any): value is ElementDescriptor {
@@ -776,7 +803,7 @@ function appendScopedDeoptKey(
 	// explicit keys carry a 'k' prefix, and nested paths are JSON strings. These
 	// namespaces keep index 0 distinct from key="0" and user keys distinct from
 	// nested wrapper paths without allocating a string for every unkeyed child.
-	const explicit = key !== null;
+	const explicit = KEYED_LISTS_USED ? key !== null : false;
 	// The unwrapped top level — a plain children array or a single-layer Fragment,
 	// which is what every `{items.map(...)}` list and every binding's rendered
 	// output produces — is the hot path: it re-keys EVERY child on EVERY parent
@@ -784,7 +811,13 @@ function appendScopedDeoptKey(
 	// serializer there. JSON paths begin with '[', so they remain distinct from
 	// explicit 'k' keys; numeric indices are distinct from both string forms.
 	if (path.length === 0) {
-		outKeys.push(explicit ? 'k' + String(key) : index);
+		outKeys.push(
+			explicit
+				? typeof key === 'number' && (key | 0) === key && key >= 0 && key < 4096
+					? (INT_PREFIX_KEYS[key] ??= 'k' + key)
+					: 'k' + String(key)
+				: index,
+		);
 		return keyPrefix;
 	}
 	// Only inert keys can share a wrapper prefix. Keep custom coercion on the
@@ -823,27 +856,25 @@ function flattenReactChildContainer(
 	children: any[],
 	kind: DeoptWrapperKind,
 	path: readonly (string | number)[],
-): void {
+): boolean {
 	const warnMissing = kind !== 'fragment';
 	const count = children.length;
 	let keyPrefix: string | null | undefined = count > 1 ? undefined : null;
+	let keyed = false;
 	for (let i = 0; i < count; i++) {
 		const item = children[i];
 		if (ELEMENT_DESCRIPTORS && FRAGMENT_USED && isFragmentDescriptor(item)) {
 			if (item.ref != null || hasOwnProp.call(item.props, 'ref')) {
 				outItems.push(DESCRIPTOR_FRAGMENT_REF!(item));
-				keyPrefix = appendScopedDeoptKey(
-					outKeys,
-					path,
-					ownListKey(item, warnMissing),
-					i,
-					keyPrefix,
-				);
+				const k = ownListKey(item, warnMissing);
+				if (KEYED_LISTS_USED && k !== null) keyed = true;
+				keyPrefix = appendScopedDeoptKey(outKeys, path, k, i, keyPrefix);
 				continue;
 			}
 			const nested = fragmentDescriptorChildren(item);
 			const key = item.key;
 			if (key != null) {
+				if (KEYED_LISTS_USED) keyed = true;
 				flattenReactChildContainer(outItems, outKeys, nested, 'fragment', [
 					...path,
 					'keyed-fragment',
@@ -856,7 +887,8 @@ function flattenReactChildContainer(
 						: count === 1
 							? path
 							: [...path, 'position', i, 'fragment'];
-				flattenReactChildContainer(outItems, outKeys, nested, 'fragment', nestedPath);
+				if (flattenReactChildContainer(outItems, outKeys, nested, 'fragment', nestedPath))
+					keyed = true;
 			}
 			continue;
 		}
@@ -868,16 +900,21 @@ function flattenReactChildContainer(
 					: count === 1
 						? path
 						: [...path, 'position', i, nestedKind];
-			flattenReactChildContainer(outItems, outKeys, item, nestedKind, nestedPath);
+			if (flattenReactChildContainer(outItems, outKeys, item, nestedKind, nestedPath)) keyed = true;
 			continue;
 		}
 		outItems.push(item);
-		keyPrefix = appendScopedDeoptKey(outKeys, path, ownListKey(item, warnMissing), i, keyPrefix);
+		const k = ownListKey(item, warnMissing);
+		if (KEYED_LISTS_USED && k !== null) keyed = true;
+		keyPrefix = appendScopedDeoptKey(outKeys, path, k, i, keyPrefix);
 	}
+	return keyed;
 }
 
 function singleDeoptKey(item: any, key: any): string | number {
-	return ((ELEMENT_DESCRIPTORS && isElementDescriptor(item)) || item?.$$kind === PORTAL_TAG) &&
+	return KEYED_LISTS_USED &&
+		((ELEMENT_DESCRIPTORS && isElementDescriptor(item)) ||
+			(PORTAL_CHILD && item?.$$kind === PORTAL_TAG)) &&
 		item.key != null
 		? 'k' + String(key)
 		: 0;
@@ -898,27 +935,41 @@ export function prepareDeoptList(
 			return {
 				items: [DESCRIPTOR_FRAGMENT_REF!(value)],
 				keys: [singleDeoptKey(value, value.key ?? 0)],
+				keyed: KEYED_LISTS_USED ? value.key != null : false,
 			};
 		}
 		const items: any[] = [];
 		const keys: any[] = [];
 		const key = value.key;
 		const path = key == null ? [] : ['keyed-fragment', key];
-		flattenReactChildContainer(items, keys, fragmentDescriptorChildren(value), 'fragment', path);
-		return { items, keys };
+		const keyed =
+			flattenReactChildContainer(
+				items,
+				keys,
+				fragmentDescriptorChildren(value),
+				'fragment',
+				path,
+			) ||
+			(KEYED_LISTS_USED && key != null);
+		return { items, keys, keyed };
 	}
 	if (Array.isArray(value)) {
 		const items: any[] = [];
 		const keys: any[] = [];
-		flattenReactChildContainer(items, keys, value, deoptWrapperKind(value), []);
-		return { items, keys };
+		const keyed = flattenReactChildContainer(items, keys, value, deoptWrapperKind(value), []);
+		return { items, keys, keyed };
 	}
-	if (ELEMENT_DESCRIPTORS && includeKeyedSingle && isElementDescriptor(value)) {
+	if (KEYED_LISTS_USED && ELEMENT_DESCRIPTORS && includeKeyedSingle && isElementDescriptor(value)) {
 		const key = value.key;
-		if (key != null) return { items: [value], keys: ['k' + String(key)] };
+		if (key != null) return { items: [value], keys: ['k' + String(key)], keyed: true };
 	}
 	if (forceSingle) {
-		return { items: [value], keys: [singleDeoptKey(value, ownListKey(value, false) ?? 0)] };
+		const k = ownListKey(value, false);
+		return {
+			items: [value],
+			keys: [singleDeoptKey(value, k ?? 0)],
+			keyed: KEYED_LISTS_USED ? k !== null : false,
+		};
 	}
 	return null;
 }
@@ -1050,12 +1101,21 @@ function reconcileDeoptHostImpl(
 			pending = pendingDeoptOrder(el);
 			desc = changedDeoptRecord(el, value, pending);
 		} else {
-			setHostProps(el, value.props, getDeoptDesc(el)?.props ?? null, ownerBlock, DESCRIPTOR_HOST);
+			const hydratingAdoption = hydrating ? CURSOR !== null : false;
+			setHostProps(
+				el,
+				value.props,
+				getDeoptDesc(el)?.props ?? null,
+				ownerBlock,
+				elNs === undefined && !hydratingAdoption
+					? DESCRIPTOR_HOST | DESCRIPTOR_HTML_HOST
+					: DESCRIPTOR_HOST,
+			);
 			// Hydration orders an adopted host's children at commit, after what
 			// its reconcile removes, and stamps its record there: an attempt that
 			// never commits leaves the server node without one, so the next
 			// attempt applies its props, ref included, as the first did.
-			if (hydrating && CURSOR !== null && ROOT_RENDER_TRANSACTION !== null) {
+			if (hydratingAdoption && ROOT_RENDER_TRANSACTION !== null) {
 				defer = true;
 				desc = deoptRecord(el, value);
 				owner = null;
@@ -1071,7 +1131,13 @@ function reconcileDeoptHostImpl(
 			elNs !== undefined
 				? document.createElementNS(elNs, value.type)
 				: document.createElement(value.type);
-		setHostProps(el, value.props, undefined, ownerBlock, DESCRIPTOR_HOST);
+		setHostProps(
+			el,
+			value.props,
+			undefined,
+			ownerBlock,
+			elNs === undefined ? DESCRIPTOR_HOST | DESCRIPTOR_HTML_HOST : DESCRIPTOR_HOST,
+		);
 	}
 	if (desc === null) setDeoptDesc(el, value);
 	const nodes = hasHostPropContent(value)
@@ -1084,6 +1150,7 @@ function reconcileDeoptHostImpl(
 				ownerBlock,
 				defer,
 				pending,
+				elNs === SVG_NS && value.type === 'foreignObject' ? undefined : elNs,
 			);
 	if (desc !== null || nodes !== null)
 		queueDeoptOrder(applyDeoptOrder, el, owner, desc, nodes, null);
@@ -1108,6 +1175,7 @@ function reconcileDeoptChildren(
 	ownerBlock: Block,
 	defer: boolean,
 	pendingOrder: DeoptOrder | null,
+	childNs: string | undefined,
 ): Node[] | null {
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCount(ProfileCounter.BLOCK_DEOPT);
@@ -1118,6 +1186,13 @@ function reconcileDeoptChildren(
 	// different array position, a nested wrapper, or independently inserted DOM.
 	const type = typeof children;
 	if ((type === 'string' && children !== '') || type === 'number' || type === 'bigint') {
+		if (pending === null && firstChild === null && !hydrating) {
+			const text = document.createTextNode(String(children));
+			(text as any).$$deoptKey = 0;
+			if (defer) return [text];
+			el.appendChild(text);
+			return null;
+		}
 		if (
 			firstChild !== null &&
 			firstChild.nodeType === 3 &&
@@ -1144,19 +1219,48 @@ function reconcileDeoptChildren(
 		firstChild === null
 	)
 		return null;
-	// The element that owns these children is authoritative. This matters when a
-	// component or dynamic tag made the lexical namespace unknowable, and when an
-	// SVG foreignObject resets its descendants to HTML.
-	const childNs = deoptChildNamespace(el);
+	// Fresh non-hydrating host with a lone host child or a flat children array:
+	// build and append directly without allocating flatten/built scratch arrays.
+	if (pending === null && firstChild === null && !hydrating) {
+		if (type === 'object' && isHostDescriptor(children)) {
+			const node = reconcileDeoptHostImpl(null, children, ownerBlock, childNs);
+			const k = children.key != null ? children.key : 0;
+			(node as any).$$deoptKey = typeof k === 'string' && k[0] === ':' ? ':' + k : k;
+			if (defer) return [node];
+			el.appendChild(node);
+			return null;
+		}
+		if (!defer && Array.isArray(children)) {
+			let flat = true;
+			for (let i = 0; i < children.length; i++) {
+				if (Array.isArray(children[i])) {
+					flat = false;
+					break;
+				}
+			}
+			if (flat) {
+				const warnMissing =
+					process.env.NODE_ENV !== 'production' ? !POSITIONAL_CHILDREN.has(children) : false;
+				for (let i = 0; i < children.length; i++) {
+					const item = children[i];
+					if (item == null || item === false || item === true || item === '') continue;
+					const k = ownListKey(item, warnMissing) ?? i;
+					const node =
+						typeof item === 'object' && isHostDescriptor(item)
+							? reconcileDeoptHostImpl(null, item, ownerBlock, childNs)
+							: reconcileDeoptNode(null, item, ownerBlock);
+					if (node !== null) {
+						(node as any).$$deoptKey = typeof k === 'string' && k[0] === ':' ? ':' + k : k;
+						el.appendChild(node);
+					}
+				}
+				return null;
+			}
+		}
+	}
 	const next: any[] = [];
 	const nextKeys: any[] = [];
 	flattenDeoptChildrenKeyed(next, nextKeys, children, '');
-	const journal =
-		ROOT_RENDER_TRANSACTION !== null &&
-		el.parentNode !== null &&
-		(ownerBlock.mounted ||
-			ROOT_RENDER_TRANSACTION.hydrating ||
-			ROOT_RENDER_TRANSACTION.retainedCreated?.has(ownerBlock));
 	// Fresh element (first build / fresh client mount) — nothing to reconcile against,
 	// so just build + append each child. Skips the keyed-match Map / Set / reorder
 	// bookkeeping below, which is the hot path for large initial mounts.
@@ -1164,7 +1268,7 @@ function reconcileDeoptChildren(
 		// Hydrating, an adopted host with no server children cannot hold these.
 		if (next.length !== 0 && hydrating)
 			ensureHydrationOptionalDom().deoptMismatch(HYDRATION_PASS!, el, next[0]);
-		const built: Node[] = [];
+		let built: Node[] | null = null;
 		for (let i = 0; i < next.length; i++) {
 			const child = next[i];
 			const node =
@@ -1173,12 +1277,18 @@ function reconcileDeoptChildren(
 					: reconcileDeoptNode(null, child, ownerBlock);
 			if (node !== null) {
 				(node as any).$$deoptKey = nextKeys[i];
-				if (defer) built.push(node);
+				if (defer) (built ??= []).push(node);
 				else el.appendChild(node);
 			}
 		}
-		return built.length !== 0 ? built : null;
+		return built;
 	}
+	const journal =
+		ROOT_RENDER_TRANSACTION !== null &&
+		el.parentNode !== null &&
+		(ownerBlock.mounted ||
+			ROOT_RENDER_TRANSACTION.hydrating ||
+			ROOT_RENDER_TRANSACTION.retainedCreated?.has(ownerBlock));
 	// Nothing to render, and we have never put children here: every node present came from
 	// somewhere else, so leave it alone rather than reconciling against an empty list and
 	// sweeping it away. (Going from rendered children to none still clears — the flag is set.)
@@ -1462,7 +1572,8 @@ function placeDeoptChildren(el: Element, result: Node[], skip: boolean, adopt: b
 		const want = result[i];
 		const at = skip ? nextDeoptOwnedChild(cursor, adopt) : cursor;
 		if (at !== want) {
-			if (renderingFocus === null) moveNativeNodeBefore(el, want, at, null, false);
+			if (want.parentNode === null) el.insertBefore(want, at);
+			else if (renderingFocus === null) moveNativeNodeBefore(el, want, at, null, false);
 			else {
 				captureFocusedMovement(el, renderingFocus);
 				moveFocusedNodeBefore(el, want, at, renderingFocus);
@@ -1650,7 +1761,9 @@ export function deoptItemBody(item: any, scope: Scope): void {
 		// pair is the server's one range for the item, which mountItem adopted
 		// and the slot's first render claims (lentSlot). Above a passthrough
 		// owner the item's pair is the client's (mountPassthroughListItem).
-		const lent = hydrating && hydration !== null && stale === null && !hydration.passthroughRanges;
+		const lent = hydrating
+			? hydration !== null && stale === null && !hydration.passthroughRanges
+			: false;
 		if (
 			(hydration === null || lent) &&
 			scope.slots[0] === undefined &&
@@ -1896,7 +2009,7 @@ export const descNeedsBlocks = function descNeedsBlocks(value: any): boolean {
 	if (value == null || typeof value !== 'object') return false;
 	// Thenables need a child slot so suspension and retries retain their host.
 	if (typeof value.then === 'function') return true;
-	if (Array.isArray(value)) {
+	if (HOST_BODY && Array.isArray(value)) {
 		for (let i = 0; i < value.length; i++) {
 			if (descNeedsBlocks(value[i])) return true;
 		}
@@ -1921,12 +2034,14 @@ export const descNeedsBlocks = function descNeedsBlocks(value: any): boolean {
 			return true;
 		// A component descriptor (function `type`) always needs a Block; a host
 		// descriptor needs one only if its own children do (recurse).
-		return typeof value.type === 'function' || descNeedsBlocks(value.children);
+		return (
+			typeof value.type === 'function' || (HOST_BODY ? descNeedsBlocks(value.children) : false)
+		);
 	}
 	// A portal descriptor renders into a foreign target via its own Block, so an
 	// array containing one (e.g. `useDecorators()` returning an array of portals)
 	// must route through childSlot, not the raw host reconciler.
-	if (value.$$kind === PORTAL_TAG) return true;
+	if (PORTAL_CHILD && value.$$kind === PORTAL_TAG) return true;
 	return false;
 };
 
@@ -2483,7 +2598,7 @@ export function renderPreparedChildList(
 	state: ChildSlot,
 	parentBlock: Block,
 	domParent: Node,
-	preparedList: { items: any[]; keys: any[] | null },
+	preparedList: { items: any[]; keys: any[] | null; keyed: boolean },
 	hydration: HydrationCapability | null,
 	upgradeArmed: boolean,
 	upgradeChildren: any,
@@ -2498,7 +2613,11 @@ export function renderPreparedChildList(
 		: false;
 	let passthroughStart: Comment | null = null;
 	let passthroughEnd: Comment | null = null;
-	if (preparedList.items.length === 0 && hydration === null && state.ownerHost !== null) {
+	if (
+		preparedList.items.length === 0 &&
+		(!hydrating || hydration === null) &&
+		state.ownerHost !== null
+	) {
 		// An owns-parent slot needs no list anchors while empty. This also lets
 		// an upgraded host retain its element after its last component disappears,
 		// without leaving an otherwise empty element framed by list comments.
@@ -2514,7 +2633,8 @@ export function renderPreparedChildList(
 		// hydrateNode chain) the de-opt list is about to adopt. The pure-host →
 		// blocks upgrade adopts the SAME way (the element's raw children ARE the
 		// incoming items), so it must not sweep either.
-		if (hydration === null && !(DESCRIPTOR_HOSTS_USED && upgradeArmed)) clearChildContent(state);
+		if ((!hydrating || hydration === null) && !(DESCRIPTOR_HOSTS_USED && upgradeArmed))
+			clearChildContent(state);
 		// A text-mode sole-child write wiped the host wholesale and took the
 		// minted markers with it. Anchoring the new list on those detached
 		// comments would insert into a null parent — drop them and re-mint.
@@ -2773,8 +2893,14 @@ export function renderPreparedChildList(
 		// Only first-fill adoption consumes unowned server items, as in forBlock.
 		if (hydrating && hydration !== null && !passthroughList)
 			ensureHydrationSlots().settle(hydration, state.forSlot.end, parentBlock);
-	} else {
-		reconcileKeyed(
+	} else if (
+		KEYED_RECONCILER &&
+		(preparedList.keyed ||
+			compiledMapBody !== undefined ||
+			mappedFallbackBody !== undefined ||
+			hydrating)
+	) {
+		KEYED_RECONCILER(
 			parentBlock,
 			state.forSlot,
 			items,
@@ -2788,6 +2914,8 @@ export function renderPreparedChildList(
 			normalizeKey,
 		);
 		if (pure && CONTEXT_DEPENDENCIES) CONTEXT_DEPENDENCIES.skippedRows(state.forSlot, parentBlock);
+	} else {
+		reconcileUnkeyed(parentBlock, state.forSlot, items, keySource as readonly any[], body);
 	}
 	if (HOST_ADOPT_QUEUE && state.forSlot.adopt !== null)
 		sweepAdoptedLeftovers(state, forSlot, adoptByKey);

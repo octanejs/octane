@@ -111,8 +111,7 @@ Cite symbols, not line numbers: the runtime moves daily.
 - Optimizing tiers handle try/catch, but a large function is less likely to be
   inlined. Keep the hot body in a small function and put the try around the call,
   as `flush` does around `flushWork`. Per-item `try` is right only when each item
-  must be isolated, as `drainCallbacks` in `resize-observer.ts` isolates observer
-  callbacks.
+  must be isolated.
 - A loop that runs once per commit can stay in Maglev for the whole run, and
   Maglev does not inline large callees. A small per-item leaf called thousands of
   times reaches TurboFan on its own. `benchmarks/client-hot-paths/functions.md`

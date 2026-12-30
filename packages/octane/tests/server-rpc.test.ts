@@ -556,35 +556,35 @@ describe('streamed server-function results', () => {
 // A page's first call loads the response reader on demand. The request and the
 // argument snapshot must not wait for it.
 describe('first server call on a page', () => {
+	type Reader = typeof import('../src/server-rpc-response.js');
+	const reader = (): Promise<Reader> => import('../src/server-rpc-response.js');
+
 	// While the document is loading, the reader waits for its load event, which
-	// these tests dispatch only when they mean to.
-	async function freshClient() {
+	// these tests dispatch only when they mean to. A test that controls the reader
+	// hands this client its own loader instead of mocking the module: a module
+	// mock is shared by every test, so one test's unfinished load could answer
+	// the next test's import.
+	async function freshClient(load?: () => Promise<Reader>) {
 		vi.resetModules();
 		const readyState = vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading');
 		try {
-			const { __serverRpcPreload } = await import('../src/internal/server-rpc.js');
-			__serverRpcPreload();
-			return await import('../src/server-rpc-client.js');
+			const client = await import('../src/server-rpc-client.js');
+			if (load) client.registerResponseReader(load);
+			else (await import('../src/internal/server-rpc.js')).__serverRpcPreload();
+			return client;
 		} finally {
 			readyState.mockRestore();
 		}
 	}
 
 	it('loads the reader once the page has loaded and gone idle, before any call', async () => {
-		const loaded = vi.fn();
-		vi.doMock('../src/server-rpc-response.js', async (load) => {
-			loaded();
-			return load();
-		});
-		try {
-			await freshClient();
-			await new Promise((resolve) => setTimeout(resolve, 10));
-			expect(loaded).not.toHaveBeenCalled();
-			window.dispatchEvent(new Event('load'));
-			await vi.waitFor(() => expect(loaded).toHaveBeenCalledOnce());
-		} finally {
-			vi.doUnmock('../src/server-rpc-response.js');
-		}
+		const load = vi.fn(reader);
+		await freshClient(load);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(load).not.toHaveBeenCalled();
+		window.dispatchEvent(new Event('load'));
+		await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+		await load.mock.results[0]!.value;
 	});
 
 	it.each([false, true])(
@@ -629,12 +629,12 @@ describe('first server call on a page', () => {
 		'settles a request %s before the reader loads at once, as uncertain',
 		async (_, request) => {
 			// Like a chunk fetched over the network, the reader arrives later.
-			const reader = Promise.withResolvers<void>();
-			vi.doMock('../src/server-rpc-response.js', async (load) => {
-				await reader.promise;
-				return load();
+			const arrival = Promise.withResolvers<void>();
+			const load = vi.fn(async () => {
+				await arrival.promise;
+				return reader();
 			});
-			const { __serverRpc } = await freshClient();
+			const { __serverRpc } = await freshClient(load);
 			// A plain function: a spy would observe the rejected request itself.
 			vi.stubGlobal('fetch', request);
 			const unhandled = vi.fn();
@@ -644,23 +644,21 @@ describe('first server call on a page', () => {
 				const call = __serverRpc('deadbeef', [], { signal: cancellation.signal }, true);
 				cancellation.abort();
 				await expect(call).rejects.toMatchObject({ code: 'OCTANE_RPC_UNCERTAIN' });
-				reader.resolve();
+				arrival.resolve();
+				await load.mock.results[0]!.value;
 				await new Promise((resolve) => setTimeout(resolve, 10));
 				expect(unhandled).not.toHaveBeenCalled();
 			} finally {
-				reader.resolve();
+				arrival.resolve();
 				process.off('unhandledRejection', unhandled);
-				vi.doUnmock('../src/server-rpc-response.js');
 				vi.unstubAllGlobals();
 			}
 		},
 	);
 
 	it('reports a reader that fails to load as uncertain and retries it on the next call', async () => {
-		vi.doMock('../src/server-rpc-response.js', () => {
-			throw new Error('chunk failed to load');
-		});
-		const { __serverRpc } = await freshClient();
+		const load = vi.fn(reader).mockRejectedValueOnce(new Error('chunk failed to load'));
+		const { __serverRpc } = await freshClient(load);
 		const fetch = vi
 			.spyOn(globalThis, 'fetch')
 			.mockImplementation(async () => new Response(devalue.stringify({ value: 'answer' })));
@@ -668,11 +666,9 @@ describe('first server call on a page', () => {
 			await expect(__serverRpc('deadbeef', [])).rejects.toMatchObject({
 				code: 'OCTANE_RPC_UNCERTAIN',
 			});
-			vi.doUnmock('../src/server-rpc-response.js');
 			await expect(__serverRpc('deadbeef', [])).resolves.toBe('answer');
 			expect(fetch).toHaveBeenCalledTimes(2);
 		} finally {
-			vi.doUnmock('../src/server-rpc-response.js');
 			fetch.mockRestore();
 		}
 	});

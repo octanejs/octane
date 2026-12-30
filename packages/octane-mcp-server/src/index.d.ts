@@ -7,7 +7,11 @@ export declare function instructionsFor(repoMode: boolean): string;
 export declare function text(content: string): { content: { type: 'text'; text: string }[] };
 export declare function isOctaneRepo(root: string): boolean;
 export declare function areaForPath(path: string): string;
-export declare function validationFor(paths: string[], taskKind: string): string[];
+export declare function validationFor(
+	paths: string[],
+	taskKind: string,
+	exists?: (path: string) => boolean,
+): string[];
 interface EngineeringInput {
 	scope: 'application' | 'library' | 'framework-core';
 	changeKind?: 'bug' | 'feature' | 'performance' | 'refactor' | 'api' | 'docs' | 'test' | 'unknown';
@@ -49,6 +53,10 @@ export declare function scaffoldReactPort(
 	repoRoot: string,
 	input: { reactTestFile: string; outFile?: string; timeoutMs?: number },
 ): Promise<CommandResult & { command: string[] }>;
+export declare function runDoctor(
+	projectRoot: string,
+	input: { scope: 'changed' | 'full'; base?: string; projectRoot?: string; timeoutMs?: number },
+): Promise<CommandResult>;
 export declare function runBenchmark(
 	repoRoot: string,
 	input: { benchmark?: string; quick?: boolean; timeoutMs?: number },

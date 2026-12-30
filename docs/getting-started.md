@@ -193,7 +193,10 @@ const root = createRoot(document.getElementById('root')!);
 root.render(App, { title: 'Hello world!' });
 ```
 
-`root.render(<App />)` works too. The first `render()` mounts synchronously.
+Keep the call above in a plain `.ts` entry. If your entry uses JSX, name it
+`main.tsx` (or `main.tsrx`), update the HTML module script or bundler entry to
+match, and use `root.render(<App title="Hello world!" />)`. The first `render()`
+mounts synchronously.
 
 ## Server render and hydrate
 

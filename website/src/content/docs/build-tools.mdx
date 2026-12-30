@@ -104,6 +104,12 @@ CSS pipeline — PostCSS, `css.modules`, `build.cssMinify`, and `?inline` — ne
 them, and there is no virtual CSS module to import or to list in `manifest.json`.
 Keep global stylesheets in ordinary `.css` files. See [Styling](/docs/styling#ordering).
 
+`module worker` blocks bundle into `_octane/worker-<hash>.js` under the app's `base` path, and
+the plugin generates `src/workerImports.gen.d.ts` for `?octane-worker` imports. Pass
+`octane({ crossOriginIsolation: true })` to send COOP/COEP headers on the dev and preview
+servers when worker loops poll `context.aborted`. See
+[Worker modules](/docs/core-apis#worker-modules).
+
 <h2 id="rspack">Rspack</h2>
 
 The Rspack package is deliberately low-level. It compiles `.tsrx`, eligible
@@ -141,6 +147,10 @@ Scoped CSS rides inside the compiled JavaScript: each style scope becomes an
 `css-loader`, `CssExtractRspackPlugin`, and `experiments.css` do not apply to it
 and no extra rule is needed. Global stylesheets still go through your normal CSS
 rule. See [Styling](/docs/styling#ordering).
+
+`module worker` blocks and `octane/data` worker builds (`dataClient` / `dataWorker`
+and contract checks) are supported through `@octanejs/rspack-plugin` as well; see
+[Worker modules](/docs/core-apis#worker-modules) and [Data](/docs/data#cross-tab).
 
 <h2 id="rsbuild">Rsbuild</h2>
 
@@ -241,7 +251,28 @@ pluginOctane({ strong: true }); // Rsbuild
 An explicit plugin option wins over `octane.config.ts`. `octane analyze` reads
 `octane.config.ts` but not inline plugin options, so keep the setting in the config
 file when CI runs `octane analyze`. Application-wide mode does not change installed
-dependencies; a dependency can opt in with its own `"use strong"` directive.
+dependencies; a dependency can opt in with `"use strong"` or by declaring
+`"octane": { "strong": true }` (or a list of paths such as `["src"]`) in its
+`package.json`.
+
+To fail the build when a Strong application imports a non-Strong Octane package or an
+`octane/react` boundary, enable `strongDependencies` alongside `strong: true`:
+
+```ts
+// octane.config.ts
+export default {
+	compiler: {
+		strong: true,
+		strongDependencies: {
+			require: true,
+			allow: ['octane/react'],
+		},
+	},
+};
+```
+
+See [Strong dependencies](/docs/strong-mode#strong-dependencies) for how `require`,
+`allow`, and `octane analyze --strong-dependencies` work together.
 
 Strong compilation adds caches for eligible hook inputs in development and production,
 and production client builds memoize render work on the assumption that it is pure. Opting in therefore changes generated code, and a render expression can run
@@ -325,8 +356,8 @@ the commit boundary and SSR setup. In the
 ```tsx
 // src/islands/Badge.tsx — the pragma opts a .tsx into Octane
 /** @jsxImportSource octane */
-export function Badge(props: { label: string }) @{
-	<span class="badge">{props.label}</span>
+export function Badge(props: { label: string }) {
+	return <span class="badge">{props.label}</span>;
 }
 ```
 
@@ -364,13 +395,15 @@ unconditionally.
 
 <h2 id="full-app-configuration">Full app configuration</h2>
 
-The config surface is shared by the Vite and Rsbuild integrations. Keep route
+The config surface is shared by the Vite and Rsbuild integrations (import
+`defineConfig`, `RenderRoute`, `RouterRoute`, and `ServerRoute` from
+`@octanejs/vite-plugin` or `@octanejs/rsbuild-plugin`). Keep route
 module IDs project-root-relative and declarative so either bundler can turn
 them into stable client/server imports:
 
 ```ts
 // octane.config.ts
-import { defineConfig, RenderRoute, ServerRoute } from '@octanejs/rsbuild-plugin';
+import { defineConfig, RenderRoute, ServerRoute } from '@octanejs/vite-plugin';
 
 export default defineConfig({
 	router: {
@@ -408,19 +441,25 @@ request-handler shape selected by the deployment adapter.
 
 <h2 id="production-and-preview">Production and preview</h2>
 
-Use the normal Rsbuild commands:
+Use your bundler's normal dev, build, and preview commands:
 
 ```bash
+# Vite
+pnpm vite dev
+pnpm vite build
+pnpm octane-preview
+
+# Rsbuild
 pnpm rsbuild dev
 pnpm rsbuild build
 pnpm octane-rsbuild-preview
 ```
 
 The app build writes static browser assets to `dist/client` and the self-contained
-SSR entry and template metadata to `dist/server`. `octane-rsbuild-preview`
-starts that server entry. Change `build.outDir` in `octane.config.ts` to move
-both outputs together; configured deployment adapters run after both
-environments finish.
+SSR entry and template metadata to `dist/server`. `octane-preview` (Vite) and
+`octane-rsbuild-preview` (Rsbuild) start that server entry. Change `build.outDir`
+in `octane.config.ts` to move both outputs together; configured deployment adapters
+run after both environments finish.
 
 For Cloudflare Workers, install `@octanejs/adapter-cloudflare` and set
 `adapter: cloudflare()` in `octane.config.ts`. The build emits the module Worker

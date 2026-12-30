@@ -23,10 +23,14 @@ const CYCLES = 128;
 const WORK_KEY = '__octaneHookArgumentWork';
 const stamp = (score) => ({ score, median: score, min: score, samples: 1 });
 
-function implementationRestParameter(source, name) {
-	const needle = `export function ${name}`;
+function implementationRestParameter(source, name, needle = `export function ${name}`) {
 	let offset = 0;
 	while ((offset = source.indexOf(needle, offset)) !== -1) {
+		// `useSyncExternalStore` must not match `useSyncExternalStoreImpl`.
+		if (/[\w$]/.test(source[offset + needle.length])) {
+			offset += needle.length;
+			continue;
+		}
 		const open = source.indexOf('(', offset + needle.length);
 		let depth = 1;
 		let close = open + 1;
@@ -40,6 +44,29 @@ function implementationRestParameter(source, name) {
 		assert.ok(trailing, `${name}: unexpected source signature`);
 		if (trailing[1] === '{') return source.slice(open + 1, close - 1).includes('...');
 		offset = close;
+	}
+	// A hook exported through a pure identity entry (`export const useX =
+	// /* @__PURE__ */ entry(useXImpl)`, which only flips a capability flag at
+	// module load) is called with the signature of the function it hands back.
+	const alias = needle.startsWith('export ')
+		? source.match(
+				new RegExp(
+					`export const ${name}\\b[^=;]*=\\s*(?:/\\*\\s*@__PURE__\\s*\\*/\\s*)?([\\w$]+)\\(([\\w$]+)\\);`,
+				),
+			)
+		: null;
+	if (alias) {
+		const [, entry, implementation] = alias;
+		const body = source.match(
+			new RegExp(`function ${entry}\\b[^(]*\\(\\s*([\\w$]+)[^)]*\\)[^{]*\\{([^}]*)\\}`),
+		);
+		assert.ok(body, `${name}: missing ${entry} entry`);
+		assert.match(
+			body[2],
+			new RegExp(`return ${body[1]};\\s*$`),
+			`${name}: ${entry} must return the implementation unchanged`,
+		);
+		return implementationRestParameter(source, implementation, `function ${implementation}`);
 	}
 	throw new Error(`Missing ${name} implementation`);
 }

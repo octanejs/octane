@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+	type ObjectHostContainer,
+	type UniversalAsyncCommitTransport,
 	createObjectContainer,
 	createObjectDriver,
 	createUniversalRoot,
@@ -11,7 +13,10 @@ import {
 	universalPlan,
 	universalProps,
 	universalValue,
+	use,
 	useLayoutEffect,
+	useLinkedState,
+	useReducer,
 	useRef,
 	useState,
 } from '../src/universal-native.js';
@@ -122,6 +127,10 @@ describe('universal queued state values', () => {
 		});
 		expect(state.container.children[0].props.value).toBe(6);
 		state.flush();
+		// The transition renders in a host task, never on the microtask flush; a
+		// synchronous drain renders it at once.
+		expect(state.container.children[0].props.value).toBe(6);
+		flushUniversalSync(() => {});
 		expect(state.container.children[0].props.value).toBe(101);
 		state.root.unmount();
 	});
@@ -363,6 +372,33 @@ describe('universal queued state values', () => {
 		root.unmount();
 	});
 
+	it('stops a layout effect that updates state on every commit with the drain-limit error', () => {
+		const container = createObjectContainer();
+		const root = createUniversalRoot(container, createObjectDriver());
+		let start!: () => void;
+		const Loop = defineUniversalComponent('object', () => {
+			const [count, setCount] = useState(0, 'count');
+			const [looping, setLooping] = useState(false, 'looping');
+			start = () => setLooping(true);
+			useLayoutEffect(
+				() => {
+					if (looping) setCount(count + 1);
+				},
+				undefined,
+				'loop-effect',
+			);
+			return universalValue(valuePlan, [count]);
+		});
+		root.render(Loop, {});
+		try {
+			expect(() => flushUniversalSync(() => start())).toThrow(
+				'flushUniversalSync(): scheduler did not stabilize after 100 iterations — likely an infinite render loop',
+			);
+		} finally {
+			root.unmount();
+		}
+	});
+
 	it('retries a keyed render without publishing abandoned children or effects', () => {
 		const container = createObjectContainer();
 		const root = createUniversalRoot(container, createObjectDriver());
@@ -464,5 +500,229 @@ describe('universal queued state values', () => {
 			'cleanup:stable:next:1',
 		]);
 		expect(container.children).toEqual([]);
+	});
+});
+
+type Edit = (update: (previous: string) => string) => void;
+type HookResult = readonly [value: string, edit: Edit, ...rest: unknown[]];
+
+// Each hook starts over from `item` when the item changes.
+const RESETTING_HOOKS = {
+	useLinkedState: (item: string): HookResult =>
+		useLinkedState(item, (next: string) => next, undefined, 'value'),
+	useState(item: string): HookResult {
+		const [value, setValue] = useState(item, 'value');
+		const [previousItem, setPreviousItem] = useState(item, 'previous');
+		if (previousItem !== item) {
+			setPreviousItem(item);
+			setValue(item);
+		}
+		return [value, setValue];
+	},
+	useReducer(item: string): HookResult {
+		const [value, dispatch] = useReducer(
+			(previous: string, update: string | ((previous: string) => string)) =>
+				typeof update === 'function' ? update(previous) : update,
+			item,
+			undefined,
+			'value',
+		);
+		const [previousItem, setPreviousItem] = useState(item, 'previous');
+		if (previousItem !== item) {
+			setPreviousItem(item);
+			dispatch(item);
+		}
+		return [value, dispatch];
+	},
+};
+
+type ResettingHook = keyof typeof RESETTING_HOOKS;
+const RESETTING_HOOK_NAMES = Object.keys(RESETTING_HOOKS) as ResettingHook[];
+
+// The host accepts or refuses a commit only when the test says so, as a host on
+// another thread does.
+function heldCommitRoot(hook: ResettingHook) {
+	let controls!: {
+		edit: Edit;
+		setItem(item: string): void;
+		setCount(count: number): void;
+		setData(data: Promise<void>): void;
+	};
+	const Scene = defineUniversalComponent('object', () => {
+		const [item, setItem] = useState('a', 'item');
+		const [count, setCount] = useState(0, 'count');
+		const [data, setData] = useState<Promise<void> | null>(null, 'data');
+		const [value, edit] = RESETTING_HOOKS[hook](item);
+		controls = { edit, setItem, setCount, setData };
+		if (data !== null) use(data);
+		return universalValue(valuePlan, [`${item}: ${value} (${count})`]);
+	});
+	const container = createObjectContainer();
+	const objectDriver = createObjectDriver();
+	const driver = {
+		...objectDriver,
+		capabilities: { ...objectDriver.capabilities, localHostCallbacks: false },
+	};
+	let answer: Promise<void> | null = null;
+	const transport: UniversalAsyncCommitTransport<ObjectHostContainer> = {
+		mode: 'async',
+		prepareBatch(host, batch, identity) {
+			const prepared = driver.prepareBatch(host, batch, {
+				invokeLocalCallback() {
+					throw new Error('This host has no local callbacks.');
+				},
+			});
+			return {
+				async apply(acknowledge) {
+					await answer;
+					prepared.apply();
+					acknowledge({ ...identity, type: 'ack' });
+				},
+				abort: prepared.abort,
+			};
+		},
+	};
+	const work: Array<() => void> = [];
+	const root = createUniversalRoot(container, driver, {
+		transport,
+		scheduleMicrotask: (callback) => work.push(callback),
+		scheduleTask: (callback) => work.push(callback),
+	});
+	const settle = async () => {
+		do {
+			while (work.length !== 0) work.shift()!();
+			await new Promise((resolve) => setImmediate(resolve));
+		} while (work.length !== 0);
+	};
+	return {
+		root,
+		settle,
+		shown: () => container.children[0].props.value,
+		controls: () => controls,
+		async mount() {
+			const mounted = root.renderAsync(Scene, {});
+			await settle();
+			await mounted;
+		},
+		hold() {
+			const held = Promise.withResolvers<void>();
+			answer = held.promise;
+			const finish = (end: () => void) => async () => {
+				answer = null;
+				end();
+				await settle();
+			};
+			return {
+				accept: finish(held.resolve),
+				refuse: finish(() => held.reject(new Error('refused'))),
+			};
+		},
+		async urgent(update: () => void) {
+			root.eventScope('discrete', update);
+			await settle();
+		},
+	};
+}
+
+describe('universal updates made between a render and its commit', () => {
+	const cases = RESETTING_HOOK_NAMES.flatMap((hook) =>
+		(
+			['a transition', 'a transition after an edit', 'an urgent update after an edit'] as const
+		).flatMap((first) =>
+			(['finishes', 'fails'] as const).map((outcome) => ({ hook, first, outcome })),
+		),
+	);
+
+	it.each(cases)(
+		'keeps what $hook reset in $first when a newer transition $outcome',
+		async ({ hook, first, outcome }) => {
+			const { root, settle, shown, controls, mount, hold, urgent } = heldCommitRoot(hook);
+			await mount();
+			const commit = hold();
+			const change = () => {
+				if (first !== 'a transition') controls().edit((value) => value + '?');
+				controls().setItem('b');
+			};
+			if (first === 'an urgent update after an edit') await urgent(change);
+			else startTransition(change);
+			await settle();
+			expect(shown()).toBe('a: a (0)');
+			const data = Promise.withResolvers<void>();
+			startTransition(() => {
+				controls().edit((value) => value + '!');
+				controls().setData(data.promise);
+			});
+			await commit.accept();
+			expect(shown()).toBe('b: b (0)');
+
+			await urgent(() => controls().setCount(1));
+			expect(shown()).toBe('b: b (1)');
+			if (outcome === 'finishes') data.resolve();
+			else data.reject(new Error('offline'));
+			await settle();
+			await urgent(() => controls().setCount(2));
+			// useLinkedState drops an edit that was made for the previous item.
+			const value = outcome === 'fails' || hook === 'useLinkedState' ? 'b' : 'b!';
+			expect(shown()).toBe(`b: ${value} (2)`);
+			await root.unmountAsync();
+		},
+	);
+
+	it.each(['useState', 'useReducer'] as const)(
+		'applies an urgent %s edit to the reset value',
+		async (hook) => {
+			const { root, settle, shown, controls, mount, hold, urgent } = heldCommitRoot(hook);
+			await mount();
+			const commit = hold();
+			startTransition(() => controls().setItem('b'));
+			await settle();
+			startTransition(() => controls().edit((value) => value + '!'));
+			await urgent(() => controls().edit((value) => value + '+'));
+			await commit.accept();
+			expect(shown()).toBe('b: b!+ (0)');
+			await root.unmountAsync();
+		},
+	);
+
+	it.each(RESETTING_HOOK_NAMES)(
+		'keeps the old %s value when the host refuses the commit',
+		async (hook) => {
+			const { root, settle, shown, controls, mount, hold, urgent } = heldCommitRoot(hook);
+			await mount();
+			const commit = hold();
+			startTransition(() => controls().setItem('b'));
+			await settle();
+			startTransition(() => {
+				controls().edit((value) => value + '!');
+				controls().setData(new Promise(() => {}));
+			});
+			await commit.refuse();
+			await urgent(() => controls().setCount(1));
+			expect(shown()).toBe('a: a (1)');
+			await root.unmountAsync();
+		},
+	);
+
+	it.each(['commit', 'abort'] as const)('keeps the right state on %s()', (end) => {
+		let edit!: Edit;
+		const Scene = defineUniversalComponent('object', ({ item }: { item: string }) => {
+			const [value, update] = RESETTING_HOOKS.useState(item);
+			edit = update;
+			return universalValue(valuePlan, [`${item}: ${value}`]);
+		});
+		const container = createObjectContainer();
+		const root = createUniversalRoot(container, createObjectDriver(), {
+			scheduleMicrotask() {},
+			scheduleTask() {},
+		});
+		root.render(Scene, { item: 'a' });
+		const prepared = root.prepare(Scene, { item: 'b' });
+		startTransition(() => edit((value) => value + '!'));
+		if (prepared.status !== 'prepared') throw new Error('Expected a finished render.');
+		prepared[end]();
+		const item = end === 'commit' ? 'b' : 'a';
+		root.render(Scene, { item });
+		expect(container.children[0].props.value).toBe(`${item}: ${item}`);
+		root.unmount();
 	});
 });

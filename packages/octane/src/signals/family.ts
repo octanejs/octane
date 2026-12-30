@@ -5,17 +5,21 @@ import {
 	PlainCell,
 	PlainComputed,
 	addEffect,
+	afterSignalBatch,
 	assertAlive,
 	assertWritable,
 	effectRing,
+	endSignalBatch,
 	leanSource,
 	retireKeyless,
 	setWatched,
 	signalBatch,
+	startSignalBatch,
 	stopEffect,
 	untrack,
 	watchedHook,
 } from './graph.js';
+import { markSignalMapUsed } from './signal-flags.js';
 import { NATIVE_DOM_VALUE } from './read-protocol.js';
 import {
 	SIGNAL_BINDING_READ,
@@ -24,11 +28,11 @@ import {
 	type FamilyOptions,
 	type SignalFamily,
 	type SignalHandle,
+	type WritableSignal,
 } from './types.js';
 
-// Everything a family needs lives here, so applications that never call
-// createFamily ship none of it: the graph exports it uses are otherwise unused,
-// and the scope learns of a family only through an entry in its effect ring.
+// Applications that use neither createFamily nor createSignalMap ship none
+// of this module. The scope holds a family only through its effect ring.
 
 type Member = PlainCell | PlainComputed;
 
@@ -118,19 +122,70 @@ function retireComputed(member: PlainComputed): void {
 		Object.assign(source, { subscribe: () => member.getter(), retired: () => true });
 }
 
-class Family<K, H extends SignalHandle<unknown>> implements SignalFamily<K, H> {
-	readonly members = new Map<unknown, Member>();
+abstract class FamilyLifetime {
 	/** Evicted cells move here, a retired owner of the same shape as the scope. */
 	private retired: ScopeLifetime | undefined = undefined;
 	/** The scope's hold on this family while it has members; see `guard`. */
 	private guardEffect: EffectNode | undefined = undefined;
 
+	constructor(readonly scope: ScopeLifetime) {}
+
+	abstract clear(): void;
+
+	/**
+	 * While it has members, the family sits in its scope's effect ring as an
+	 * effect that never runs, so the scope holds it only then. Disposal stops
+	 * the ring's effects in order; this one goes back to the end until every
+	 * running effect has stopped, so their cleanups still read live members,
+	 * and then retires the family's members before the scope retires.
+	 */
+	protected guard(): void {
+		const ring = (this.scope.effects ??= effectRing());
+		const effect = (this.guardEffect = new EffectNode(undefined));
+		effect.cleanup = () => {
+			for (let next = ring.next!; next !== ring; next = next.next!)
+				if (next.run !== undefined) return this.guard();
+			this.clear();
+		};
+		addEffect(ring, effect);
+	}
+
+	protected unguard(): void {
+		const effect = this.guardEffect;
+		if (effect === undefined) return;
+		this.guardEffect = undefined;
+		effect.cleanup = undefined;
+		stopEffect(effect);
+	}
+
+	protected retire(member: Member): void {
+		const timer = entries.get(member)?.timer;
+		if (timer !== undefined) clearTimeout(timer);
+		entries.delete(member);
+		let retired = this.retired;
+		if (retired === undefined) {
+			retired = this.retired = new ScopeLifetime(this.scope.scopeKey);
+			retired.disposed = true;
+		}
+		retireKeyless(member, retired, this.scope.scopeKey);
+		if (member instanceof PlainComputed) retireComputed(member);
+	}
+}
+
+class Family<K, H extends SignalHandle<unknown>>
+	extends FamilyLifetime
+	implements SignalFamily<K, H>
+{
+	readonly members = new Map<unknown, Member>();
+
 	constructor(
-		readonly scope: ScopeLifetime,
+		scope: ScopeLifetime,
 		private readonly create: (key: K) => H,
 		private readonly keyOf: ((key: K) => unknown) | undefined,
 		readonly idle: number,
-	) {}
+	) {
+		super(scope);
+	}
 
 	get size(): number {
 		return this.members.size;
@@ -200,45 +255,6 @@ class Family<K, H extends SignalHandle<unknown>> implements SignalFamily<K, H> {
 			for (const member of members) this.retire(member);
 		});
 	}
-
-	/**
-	 * While it has members, the family sits in its scope's effect ring as an
-	 * effect that never runs, so the scope holds it only then. Disposal stops
-	 * the ring's effects in order; this one goes back to the end until every
-	 * running effect has stopped, so their cleanups still read live members,
-	 * and then retires the family's members before the scope retires.
-	 */
-	private guard(): void {
-		const ring = (this.scope.effects ??= effectRing());
-		const effect = (this.guardEffect = new EffectNode(undefined));
-		effect.cleanup = () => {
-			for (let next = ring.next!; next !== ring; next = next.next!)
-				if (next.run !== undefined) return this.guard();
-			this.clear();
-		};
-		addEffect(ring, effect);
-	}
-
-	private unguard(): void {
-		const effect = this.guardEffect;
-		if (effect === undefined) return;
-		this.guardEffect = undefined;
-		effect.cleanup = undefined;
-		stopEffect(effect);
-	}
-
-	private retire(member: Member): void {
-		const timer = entries.get(member)?.timer;
-		if (timer !== undefined) clearTimeout(timer);
-		entries.delete(member);
-		let retired = this.retired;
-		if (retired === undefined) {
-			retired = this.retired = new ScopeLifetime(this.scope.scopeKey);
-			retired.disposed = true;
-		}
-		retireKeyless(member, retired, this.scope.scopeKey);
-		if (member instanceof PlainComputed) retireComputed(member);
-	}
 }
 
 /**
@@ -265,4 +281,120 @@ export function createFamily<K, H extends SignalHandle<unknown>>(
 		throw new TypeError(formatClientError(370));
 	assertAlive(scope);
 	return new Family(scope, create, keyOf, idle);
+}
+
+// A handle denotes an address, not ownership. Empty unlinked addresses are
+// not cached. Even an old transaction receipt can still write the current cell.
+class MapCell<K, V> extends PlainCell<V | undefined> {
+	constructor(
+		private readonly map: MapFamily<K, V>,
+		readonly id: K,
+	) {
+		super(undefined, map.scope);
+		entries.set(this, null);
+	}
+
+	override _current(): MapCell<K, V> {
+		return this.map.members.get(this.id) ?? this;
+	}
+
+	override _retain(): void {
+		this.map.retain(this);
+	}
+
+	override _release(): void {
+		if (this.last === undefined && !this.subs) afterSignalBatch(() => this.map.release(this));
+	}
+
+	override get(): V | undefined {
+		return super.get.call(this._current());
+	}
+
+	override latest(): V | undefined {
+		const cell = this._current();
+		return cell === this ? super.latest() : cell.latest();
+	}
+
+	override snapshot() {
+		return super.snapshot.call(this._current());
+	}
+
+	override subscribe(notify: () => void): () => void {
+		return super.subscribe.call(this._current(), notify);
+	}
+
+	override set(value: V | undefined | ((previous: V | undefined) => V | undefined)): void {
+		const cell = this._current();
+		assertAlive(cell.owner);
+		// A diagnostic or updater can read the key through a derived signal.
+		// Reserve it before either runs, even across a temporary unlink.
+		startSignalBatch();
+		try {
+			if (cell.last === undefined && !cell.subs) cell._retain();
+			super.set.call(cell, (previous) => {
+				const next =
+					typeof value === 'function'
+						? (value as (previous: V | undefined) => V | undefined)(previous)
+						: value;
+				// Publish membership before change diagnostics and subscribers.
+				// Rollback, undo and redo take this same path.
+				// A watched setup during the updater can itself write or retire the key.
+				assertAlive(cell.owner);
+				if (next === undefined) this.map.present.delete(cell);
+				else if (cell.last === undefined) this.map.present.add(cell);
+				return next;
+			});
+		} finally {
+			cell._release();
+			endSignalBatch();
+		}
+	}
+}
+
+class MapFamily<K, V> extends FamilyLifetime {
+	readonly present = new Set<MapCell<K, V>>();
+	readonly members = new Map<K, MapCell<K, V>>();
+
+	retain(cell: MapCell<K, V>): void {
+		if (!this.members.size) this.guard();
+		this.members.set(cell.id, cell);
+	}
+
+	release(cell: MapCell<K, V>): void {
+		if (cell.subs || this.present.has(cell) || this.members.get(cell.id) !== cell) return;
+		this.members.delete(cell.id);
+		if (!this.members.size) this.unguard();
+	}
+
+	clear(): void {
+		this.unguard();
+		for (const cell of this.members.values()) this.retire(cell);
+		this.members.clear();
+		this.present.clear();
+	}
+}
+
+/** Keyless writable addresses. An untracked snapshot omits only undefined. */
+export function createSignalMap<K, V>(
+	scope: KeylessScope,
+): {
+	get(key: K): WritableSignal<V | undefined>;
+	snapshot(): Map<K, V>;
+} {
+	if (!(scope instanceof ScopeLifetime)) throw new TypeError(formatClientError(148));
+	assertAlive(scope);
+	markSignalMapUsed();
+	const cells = new MapFamily<K, V>(scope);
+	return {
+		get(key) {
+			assertAlive(scope);
+			return cells.members.get(key) ?? new MapCell(cells, key);
+		},
+		snapshot() {
+			assertAlive(scope);
+			const result = new Map<K, V>();
+			for (const cell of cells.present) result.set(cell.id, cell.latest()!);
+			return result;
+		},
+	};
 }

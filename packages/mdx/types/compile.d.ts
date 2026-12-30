@@ -43,7 +43,7 @@ export interface CompileMdxOptions {
 	dev?: boolean;
 	/** octane compiler profiling metadata (client only). */
 	profile?: boolean;
-	/** Apply Octane Strong diagnostics to the generated document and authored JavaScript. */
+	/** Apply Strong mode to the document, including runtime checks on dynamic tags. */
 	strong?: boolean;
 	/**
 	 * Generated host tags that may be replaced through component mappings.

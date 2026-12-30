@@ -1,5 +1,9 @@
 import { formatClientError } from './error-codes.client.generated.js';
 import { BINDING_HANDOFF } from './signals/control-handoff.js';
+import {
+	BINDING_HANDOFF_EVENTS_USED,
+	markBindingHandoffEventsUsed,
+} from './signals/signal-flags.js';
 import { setHostTimeout } from './host-task.js';
 
 export { BINDING_HANDOFF };
@@ -52,19 +56,20 @@ export interface BindingHandoffCapability {
 	[BINDING_HANDOFF](): BindingHandoff;
 }
 
-const events = /* @__PURE__ */ new WeakMap<Node, Map<string, number>>();
-const delivered = /* @__PURE__ */ new WeakMap<Event, Map<Node, number>>();
+let events: WeakMap<Node, Map<string, number>> | undefined;
+let delivered: WeakMap<Event, Map<Node, number>> | undefined;
 
 /** @internal Reuse the adapter's native listener lifetime; no renderer dependency. */
 export function registerBindingEvent(node: Node, type: string): () => void {
-	let counts = events.get(node);
-	if (counts === undefined) events.set(node, (counts = new Map()));
+	const map = (events ??= new WeakMap());
+	let counts = map.get(node);
+	if (counts === undefined) map.set(node, (counts = new Map()));
 	counts.set(type, (counts.get(type) ?? 0) + 1);
 	return () => {
 		const count = counts!.get(type)! - 1;
 		if (count === 0) counts!.delete(type);
 		else counts!.set(type, count);
-		if (counts!.size === 0) events.delete(node);
+		if (counts!.size === 0) map.delete(node);
 	};
 }
 
@@ -81,6 +86,7 @@ export function releaseBindingHandoff(lease: BindingHandoff): void {
 
 /** @internal Native adapters work before the host imports its renderer. */
 export function hasBindingHandoffEvent(event: Event): boolean {
+	if (events === undefined) return false;
 	for (const node of event.composedPath()) {
 		if (events.get(node as Node)?.has(event.type)) return true;
 	}
@@ -89,11 +95,13 @@ export function hasBindingHandoffEvent(event: Event): boolean {
 
 /** @internal A synchronous takeover must not redeliver the original native command. */
 export function markBindingEvent(event: Event, node: Node, capture: boolean): void {
-	let nodes = delivered.get(event);
+	markBindingHandoffEventsUsed();
+	const map = (delivered ??= new WeakMap());
+	let nodes = map.get(event);
 	if (nodes === undefined) {
-		delivered.set(event, (nodes = new Map()));
+		map.set(event, (nodes = new Map()));
 		const cleanup = () => {
-			if (delivered.get(event) === nodes) delivered.delete(event);
+			if (map.get(event) === nodes) map.delete(event);
 		};
 		// Trusted native dispatch can checkpoint microtasks between listeners.
 		if (event.isTrusted) setHostTimeout(cleanup, 0);
@@ -104,6 +112,7 @@ export function markBindingEvent(event: Event, node: Node, capture: boolean): vo
 
 /** @internal Consume only this node/phase, preserving unrelated ancestor handlers. */
 export function consumeBindingEvent(event: Event, node: Node, capture: boolean): boolean {
+	if (!BINDING_HANDOFF_EVENTS_USED || delivered === undefined) return false;
 	const nodes = delivered.get(event);
 	const flags = nodes?.get(node) ?? 0;
 	const bit = capture ? 2 : 1;
@@ -115,5 +124,5 @@ export function consumeBindingEvent(event: Event, node: Node, capture: boolean):
 
 /** @internal The renderer's outermost native capture observer starts each dispatch. */
 export function beginBindingEvent(event: Event): void {
-	delivered.delete(event);
+	if (BINDING_HANDOFF_EVENTS_USED && delivered !== undefined) delivered.delete(event);
 }

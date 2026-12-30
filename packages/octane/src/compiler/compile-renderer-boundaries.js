@@ -27,6 +27,7 @@ const AUTO_RUNTIME_HOOKS = new Set([
 	'useId',
 	'useEffectEvent',
 	'useImperativeHandle',
+	'useDebouncedValue',
 	'useDeferredValue',
 	'useTransition',
 	'useSyncExternalStore',

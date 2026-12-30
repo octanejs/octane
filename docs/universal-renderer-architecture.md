@@ -659,6 +659,7 @@ interface UniversalHostDriver<Container, PublicInstance> {
 		readonly text?: 'reject' | 'ignore' | 'host';
 		readonly localHostCallbacks?: boolean;
 		readonly visibility?: boolean;
+		readonly mutableBatches?: boolean;
 	};
 	readonly events?: {
 		classify(name: string): {
@@ -669,6 +670,7 @@ interface UniversalHostDriver<Container, PublicInstance> {
 	readonly updates?: {
 		classify(type: string, previous: object, next: object): 'update' | 'recreate';
 	};
+	readonly mutations?: UniversalHostMutationCapability;
 	readonly portals?: UniversalPortalCapability<Container>;
 	prepareBatch(
 		container: Container,
@@ -827,7 +829,11 @@ order even when removed hooks and dependency-changed hooks share a phase.
 Universal roots use the host's standard `queueMicrotask` by default. A runtime
 without that global must pass `scheduleMicrotask` in `UniversalRootOptions` so
 updates, retries, passive work, and asynchronous error propagation keep the
-host scheduler's ordering and error channel.
+host scheduler's ordering and error channel. Transition and deferred renders
+wait for a host task of their own instead, posted as the DOM runtime posts
+its transition task (`scheduler.postTask`, then `MessageChannel`, then
+`setTimeout`). A runtime can pass `scheduleTask`; one with no timers and no
+`scheduleTask` renders that work on its microtask scheduler.
 
 Within the host batch, the core orders creates/updates/recreates, callback and
 event descriptors, detach/removes, placements (`insert`/`move`), descendant-
@@ -989,11 +995,19 @@ property value. A scoped `signal$` from `octane/signals` is one such source.
 The root shares one subscription per source, reads a notified source once for
 its bound hosts, and publishes changed selected properties in an accepted host batch. This
 updates the host without rerunning the component or its effects; a later
-component render reads the latest source value. Bindings are released when
+component render reads the latest source value. A write is published in a
+microtask, or after the commit of urgent work already scheduled; a transition
+that waits for its host task or is paused between slices (§6) does not hold it
+back. Bindings are released when
 their host is replaced, hidden, or unmounted. They are opt-in for local direct
 roots and host properties the driver can update in place. Transported roots,
 DOM-owned bridges, event props, and specialized compact `universalFor` leaf
-descriptors do not support this path.
+descriptors do not support this path. In-process codec-free drivers without an
+update classifier or transport can also supply `driver.mutations`
+(`commitTextUpdate`, `commitPropUpdate`, `resetAfterCommit`, and optional
+two-phase `prepareStyleEntry` / `commitStyleEntry`) to apply host-binding
+updates without building a command batch, and `capabilities.mutableBatches` to
+skip `Object.freeze` on transient batches and props.
 
 Both of these optional host paths stay out of renderers that never use them.
 The first `universalHostBinding()` call installs the subscription, flush, and
@@ -1005,9 +1019,11 @@ it those trees mount and update through ordinary host commands. The Lynx
 background driver passes it; Three does not, and so ships none of the program
 preparation, collapsed-template, or compact template update code.
 
-Transition/deferred/action/form compatibility APIs currently execute without a
-separate lane scheduler, and `memo` does not yet provide a render bailout;
-those timing/optimization gaps do not weaken transactional ownership.
+Transition, deferred, action, and form updates queue in lane-tagged transition
+batches. Urgent work renders first on the microtask flush, and transition work
+rebases over it in a later host task, time-sliced (§6). `memo` does not yet
+provide a render bailout; that optimization gap does not weaken transactional
+ownership.
 
 Renderer identity is explicit at every durable boundary:
 
@@ -1053,11 +1069,47 @@ A universal root hosted in a DOM boundary also resumes through the DOM
 runtime's listeners, so both runtimes must pace for that path. See
 [retry pacing](../packages/octane/audit/SUSPENSE_DIVERGENCE.md#13-retry-pacing-after-an-already-settled-wakeable).
 
-The universal runtime does not yet implement transition lanes. Its
-`startTransition` behavior is synchronous, so it makes no timing parity claim.
-The scheduler expansion must carry the root owner and renderer
-identity on queued transition work exactly as urgent updates do; introducing a
-mutable renderer switch is not an option.
+Transition work renders in a later host task, as the DOM runtime's does. So
+does a suspended transition's retry once its data settles, unless the retry
+also reveals a fallback an urgent render committed: that reveal keeps the
+microtask.
+
+A transition render in that task yields to the host between owners (components,
+keyed `@for` rows, and scoped branches) once its ~5 ms budget is spent, and
+resumes in the root's next task. Yielding claims each remaining owner, which
+fixes its identity and position, and queues the continuation that renders it;
+continuations run in the order an unsliced render would reach them. A paused
+render is a staged attempt: nothing it renders reaches the host until its last
+owner has rendered. Host binding updates are not part of it and still reach the
+host during the pause. The commit may then write a bound value read before such
+an update, and the same task sends the current value again.
+Urgent work, a newer transition, or a direct `render()` reaching the
+root while it is paused discards it, requeues its transitions, and starts over.
+A drain (`flushUniversalSync`, `act`, or a transported root's
+`flushTransport()`) finishes it without yielding, as does the first task after
+it has been paused for 5 s. On an asynchronous transport (Lynx), the batch
+version is taken when the last slice commits, so a preempted render consumes
+none and the host acknowledges versions in order. When the last slice of a paused
+render ends, the root checks the stores and signals it read, also in content whose
+error a boundary caught. If one has changed, the root starts over without yielding,
+so the commit does not mix values from before and after the change. Signals and
+`use(store)` in hidden content are not checked, because it renders again before it
+shows. A render that discards its output, through a throw or a render-phase update,
+first runs what it deferred, so slicing changes neither what renders nor which
+error a boundary catches.
+A retry of suspended content, a compact list's rows, and compiler leaf rows
+still render whole ([#3459](https://github.com/octanejs/octane/issues/3459)).
+A root inside a DOM boundary, such as Three's `Canvas`, renders transition work
+as a DOM transition of its owner, in the DOM's transition task: the boundary
+re-renders inside `startTransition`, and the root's render yields when the DOM
+slice rendering it spends its budget. The DOM resumes it in that slice's
+deferred work, before the DOM render commits, so a throw in a later slice
+reaches the same DOM boundary. A DOM render that preempts or discards the
+boundary's render discards the paused root render with it, which restarts with
+the boundary's next render. A direct render, such as a `Canvas` prop change or
+its first mount, still renders whole. Queued transition work
+carries the root owner and renderer identity exactly as urgent updates do;
+introducing a mutable renderer switch is not an option.
 
 ## 7. Explicit mixed-renderer boundaries
 
@@ -1548,8 +1600,8 @@ The remaining foundation limitations are capability/scheduler boundaries:
 - mixed-boundary suspension retains committed external content but does not yet
   drive the parent renderer's fallback or transition-hold timing, and a DOM
   Activity does not yet propagate offscreen state into an external root;
-- transition/deferred/action/form compatibility behavior has no universal lane
-  scheduler, and `memo` has no universal bailout optimization;
+- a retry of suspended content renders whole rather than time-sliced, and
+  `memo` has no universal bailout optimization;
 - `DOMRegion` proves physical reverse-DOM mounting and target moves, but it has
   no positioning, occlusion, styling, or layout contract; a future Drei `Html`
   port owns those policies;

@@ -23,12 +23,13 @@ import type { FeedHandle, FeedSnapshot } from './feeds.js';
 import { formViews, type FormView } from './form.js';
 import type { PagesHandle, PagesSnapshot } from './pages.js';
 import {
+	READ_OPTIONS_ERROR,
 	loading,
 	pausedSubscription,
 	type DataStore,
 	type ReadHandle,
 	type ReadSnapshot,
-	type ReadSnapshotOptions,
+	type ReadSubscriptionOptions,
 } from './store.js';
 
 type Runtime = Pick<
@@ -40,18 +41,15 @@ export interface OctaneDataBinding {
 	DataProvider(props: { store: DataStore; children?: OctaneNode }): OctaneNode;
 	useDataStore(): DataStore;
 	/**
-	 * Read a value from a handle, `store.read(read, input)`, while the component
-	 * is mounted. It suspends under the nearest `@pending` or `<Suspense>` until
-	 * the first value arrives, and throws a failed first load to the nearest
-	 * `@catch` or error boundary; later reloads keep the last value on screen.
-	 * With `{ suspend: false }` it returns the live snapshot instead. Add
-	 * `fetch: false` to restore and follow cached values while pausing this
-	 * reader's automatic fetches.
+	 * Read the live value. Pending reads suspend under `@pending` or `<Suspense>`.
+	 * A failed load without a usable value throws to `@catch` or an error boundary.
 	 */
-	useRead: {
-		<T>(handle: ReadHandle<T>): T;
-		<T>(handle: ReadHandle<T>, options: ReadSnapshotOptions): ReadSnapshot<T>;
-	};
+	useRead<T>(handle: ReadHandle<T>): T;
+	/**
+	 * Observe the live snapshot, including pending and error states. With
+	 * `fetch: false`, restore and follow cached data without requesting a load.
+	 */
+	useReadSnapshot<T>(handle: ReadHandle<T>, options?: ReadSubscriptionOptions): ReadSnapshot<T>;
 	/**
 	 * Show a list a page at a time, from a handle: `pages(store, view, params)`,
 	 * or `pages(store, read, input, cursor)` for a read that returns a cursor.
@@ -92,19 +90,27 @@ export function createOctaneDataBinding(runtime: Runtime): OctaneDataBinding {
 	}
 
 	// Equal arguments resolve to one handle, so a handle's methods are stable across renders.
-	function useRead(handle: ReadHandle<any>, options?: ReadSnapshotOptions | symbol, slot?: symbol) {
-		const [given, hookSlot] = split(options, slot);
-		const subscribe = given?.fetch === false ? pausedSubscription(handle, given) : handle.subscribe;
+	function useRead<T>(handle: ReadHandle<T>, slot?: symbol): T {
+		if (typeof slot === 'object') throw new TypeError(READ_OPTIONS_ERROR);
 		const snapshot = useSyncExternalStore(
-			subscribe,
+			handle.subscribe,
 			handle.getSnapshot,
 			handle.getSnapshot,
-			hookSlot,
+			slot,
 		);
-		if (given?.suspend === false) return snapshot;
 		if (snapshot.status === 'error') throw snapshot.error;
 		if (snapshot.status === 'pending') use(loading(useDataStore(), handle));
-		return snapshot.value;
+		return snapshot.value as T;
+	}
+
+	function useReadSnapshot<T>(
+		handle: ReadHandle<T>,
+		options?: ReadSubscriptionOptions | symbol,
+		slot?: symbol,
+	) {
+		const [given, hookSlot] = split(options, slot);
+		const subscribe = given?.fetch === false ? pausedSubscription(handle) : handle.subscribe;
+		return useSyncExternalStore(subscribe, handle.getSnapshot, handle.getSnapshot, hookSlot);
 	}
 
 	function usePages(handle: PagesHandle<any>, slot?: symbol) {
@@ -133,6 +139,7 @@ export function createOctaneDataBinding(runtime: Runtime): OctaneDataBinding {
 		DataProvider: (props) => createElement(StoreContext, { value: props.store }, props.children),
 		useDataStore,
 		useRead,
+		useReadSnapshot,
 		usePages,
 		useFeed,
 		useForm,

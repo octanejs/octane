@@ -62,6 +62,23 @@ tree renders **pull-based**: `RouterProvider` renders the first match, and each 
 component's `<Outlet/>` looks up the next match via `matchContext` — so navigation
 re-renders only the matches that changed.
 
+## Builds without implicit navigation transitions
+
+The binding wraps match commits in Octane's `startTransition` by default.
+Store updates through `useSyncExternalStore` are urgent either way. If your
+app doesn't rely on transition priority for updates in synchronous subscribers
+such as `onLoad` and `onBeforeRouteMount`, you can omit the wrapper. With Vite,
+set the following build option.
+
+```js
+define: { __OCTANE_TANSTACK_ROUTER_TRANSITIONS__: false }
+```
+
+The router still waits for the rendered matches to commit. Browser view
+transitions and explicit Octane transitions remain available. To drop the
+scheduler, other callers must also be absent. For apps without function-valued
+form actions, see [Octane's option for native forms](https://github.com/octanejs/octane/blob/main/packages/octane/README.md#builds-without-function-valued-form-actions).
+
 ## Headless routing
 
 Use `@octanejs/tanstack-router/core` when an application owns its render tree and

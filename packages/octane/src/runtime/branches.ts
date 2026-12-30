@@ -139,6 +139,68 @@ export function ownSlotAnchor(scope: Scope, slotKey: number, block: Block): Node
 	return own;
 }
 
+// Named function expression keeps recursive references inside its own binding so
+// reference-counting minifiers still drop it when BRANCH_SLOTS_USED folds false,
+// while avoiding per-call closure allocations in finalizeMarkerlessBranch.
+const walkMarkerlessBranchRoots = function walkMarkerlessBranchRoots(
+	current: Scope,
+	domParent: Node,
+	after: Node | null,
+	end: Node | null | undefined,
+): number {
+	const slots = current._slots;
+	const children = current.children;
+	if (slots === null && children === null) return 0;
+	let roots = 0;
+	if (slots !== null) {
+		// Nested template directives have distinct anchors. Appended component
+		// children can share null anchors, so also check their owning host.
+		for (let i = 0; i < slots.length; i++) {
+			const slot = slots[i];
+			if (
+				slot.anchor === after &&
+				(slot.__kind === 'ifBlockSlot' ||
+					slot.__kind === 'switchBlockSlot' ||
+					(slot.__kind === 'componentSlotSlot' && slot.block?.parentNode === domParent))
+			) {
+				roots++;
+				if (end !== undefined) {
+					journalRootProperty(slot, 'anchor', slot.anchor);
+					slot.anchor = end;
+					// A single-root call that has not rendered its root yet inserts
+					// before its Block's end, which is the same anchor.
+					const block = slot.block;
+					if (block != null && block.endMarker === after) {
+						journalRootProperty(block, 'endMarker', block.endMarker);
+						block.endMarker = end;
+					}
+				} else if (roots > 1) {
+					return roots;
+				}
+			}
+		}
+	}
+	// Lite components retain their insertion context and may themselves contain
+	// empty root slots. Nested host children have a different parent, even when
+	// both insertion anchors are null, and must keep that host's context.
+	if (children !== null) {
+		for (let i = 0; i < children.length; i++) {
+			const child = children[i].scope;
+			const block = child.block;
+			if (block !== current.block && block.parentNode === domParent && block.endMarker === after) {
+				roots += walkMarkerlessBranchRoots(child, domParent, after, end) || 1;
+				if (end !== undefined) {
+					journalRootProperty(block, 'endMarker', block.endMarker);
+					block.endMarker = end;
+				} else if (roots > 1) {
+					return roots;
+				}
+			}
+		}
+	}
+	return roots;
+};
+
 /** Count direct root slots, and retarget their provisional anchors to `end` when given. */
 export function markerlessBranchRoots(
 	scope: Scope,
@@ -146,61 +208,7 @@ export function markerlessBranchRoots(
 	after: Node | null,
 	end?: Node | null,
 ): number {
-	// Nested helper keeps the exported declaration non-self-recursive so
-	// reference-counting minifiers drop it when BRANCH_SLOTS_USED folds false.
-	const walk = (current: Scope): number => {
-		let roots = 0;
-		const slots = current._slots;
-		if (slots !== null) {
-			// Nested template directives have distinct anchors. Appended component
-			// children can share null anchors, so also check their owning host.
-			for (let i = 0; i < slots.length; i++) {
-				const slot = slots[i];
-				if (
-					slot.anchor === after &&
-					(slot.__kind === 'ifBlockSlot' ||
-						slot.__kind === 'switchBlockSlot' ||
-						(slot.__kind === 'componentSlotSlot' && slot.block?.parentNode === domParent))
-				) {
-					roots++;
-					if (end !== undefined) {
-						journalRootProperty(slot, 'anchor', slot.anchor);
-						slot.anchor = end;
-						// A single-root call that has not rendered its root yet inserts
-						// before its Block's end, which is the same anchor.
-						const block = slot.block;
-						if (block != null && block.endMarker === after) {
-							journalRootProperty(block, 'endMarker', block.endMarker);
-							block.endMarker = end;
-						}
-					}
-				}
-			}
-		}
-		// Lite components retain their insertion context and may themselves contain
-		// empty root slots. Nested host children have a different parent, even when
-		// both insertion anchors are null, and must keep that host's context.
-		const children = current.children;
-		if (children !== null) {
-			for (let i = 0; i < children.length; i++) {
-				const child = children[i].scope;
-				const block = child.block;
-				if (
-					block !== current.block &&
-					block.parentNode === domParent &&
-					block.endMarker === after
-				) {
-					roots += walk(child) || 1;
-					if (end !== undefined) {
-						journalRootProperty(block, 'endMarker', block.endMarker);
-						block.endMarker = end;
-					}
-				}
-			}
-		}
-		return roots;
-	};
-	return walk(scope);
+	return walkMarkerlessBranchRoots(scope, domParent, after, end);
 }
 
 /**

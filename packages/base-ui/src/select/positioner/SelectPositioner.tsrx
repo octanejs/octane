@@ -229,7 +229,9 @@ export const SelectPositioner = function SelectPositioner(
 			onMapChange={onMapChange}
 		>
 			<SelectPositionerContext value={contextValue}>
-				{mounted && modal && <InternalBackdrop inert={inertValue(!open)} cutout={triggerElement} />}
+				@if (mounted && modal) {
+					<InternalBackdrop inert={inertValue(!open)} cutout={triggerElement} />
+				}
 				{element}
 			</SelectPositionerContext>
 		</CompositeList>

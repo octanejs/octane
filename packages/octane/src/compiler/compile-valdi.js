@@ -7,6 +7,7 @@
  * erasure, and the single source-map print. It never enters the DOM planner or
  * constructs a universal renderer tree.
  */
+import { undefinedNode } from './undefined-node.js';
 import { builders as b, DIAGNOSTIC_CODES } from '@tsrx/core';
 import { parseModule } from '#octane/compiler-parser';
 import {
@@ -16,7 +17,8 @@ import {
 	lowerArmExitsAst,
 	validateRendererAst,
 } from './compile-universal.js';
-import { HOOK_NAMES } from './hook-names.js';
+import { HOOK_NAMES, NATIVE_SIGNAL_HOOK_NAMES } from './hook-names.js';
+import { rendererSupportsSignals, isValdiSignalModule } from './native-read-diagnostics.js';
 import {
 	VALDI_HOOKS,
 	VALDI_COMPONENT_RUNTIME,
@@ -43,9 +45,11 @@ export const VALDI_COMPILER_ABI_VERSION = 1;
 const VALDI_WRITER_TYPES = new Set(['boolean', 'number', 'string', 'function', 'style']);
 export const VALDI_COMPILER_RUNTIME_IMPORTS = new Set([
 	...VALDI_COMPONENT_RUNTIME,
+	'signalHookSite',
 	'__methodDep',
 	'__useStateWithGetter',
 	'__useLinkedStateWithGetter',
+	'__useReducerWithGetter',
 	'hookSlots',
 	'withSlot',
 ]);
@@ -155,13 +159,14 @@ function call(state, imported, args, origin) {
 }
 
 function writerCall(state, method, args, origin) {
-	if (state.jsxFacade === null) {
-		// Valdi's stock TSX output acquires the stable facade once per module.
-		// Keep method lookup/receiver semantics and every other helper import live.
-		helper(state, 'jsx');
-		state.jsxFacade = allocName(state, '__octaneValdiJsxFacade');
+	const writer = state.useSignalWriter ? 'signalJsx' : 'jsx';
+	let facade = state.jsxFacades.get(writer);
+	if (facade === undefined) {
+		const name = state.useSignalWriter ? '__octaneValdiSignalJsxFacade' : '__octaneValdiJsxFacade';
+		facade = allocName(state, name);
+		state.jsxFacades.set(writer, facade);
 	}
-	return withOrigin(b.call(b.member(b.id(state.jsxFacade), method), ...args), origin);
+	return withOrigin(b.call(b.member(b.id(facade), method), ...args), origin);
 }
 
 function writerStatement(state, method, args, origin) {
@@ -216,7 +221,9 @@ function importedHookName(node, state) {
 
 function slotHookName(node, state) {
 	const imported = importedHookName(node, state);
-	if (imported !== null) return HOOK_NAMES.has(imported) ? imported : null;
+	if (imported !== null) {
+		return HOOK_NAMES.has(imported) || NATIVE_SIGNAL_HOOK_NAMES.has(imported) ? imported : null;
+	}
 	const callee = unwrap(node?.callee);
 	if (
 		callee?.type === 'Identifier' &&
@@ -249,6 +256,34 @@ function ownerHookName(node, state) {
 		: null;
 }
 
+export function routeValdiSignalImports(ast, module) {
+	if (module === undefined) return ast;
+	return {
+		...ast,
+		body: ast.body.map((node) => {
+			const request = node.source?.value;
+			if (!isValdiSignalModule(request)) return node;
+			const target =
+				request === 'octane/signals/core'
+					? module + '/core'
+					: request === 'octane/signals'
+						? module
+						: module + '/universal';
+			return { ...node, source: withOrigin(b.literal(target), node.source) };
+		}),
+	};
+}
+
+function writerAbi(state) {
+	if (state.helpers.has('markValdiTemplate')) return 7;
+	if (state.usesOnlyText) return 6;
+	if (state.readsSignals) return 5;
+	if (state.componentRuntime) return 4;
+	if (state.textSites) return 3;
+	if (state.renderer.text === 'host' || state.renderer.capabilities?.includes('host-ref')) return 2;
+	return VALDI_COMPILER_ABI_VERSION;
+}
+
 function validateRuntimeImports(ast, state) {
 	const supported = state.componentRuntime ? VALDI_COMPONENT_RUNTIME : VALDI_HOOKS;
 	const forbidden = state.renderer.validation?.forbiddenRuntimeImports;
@@ -263,11 +298,34 @@ function validateRuntimeImports(ast, state) {
 		)
 			continue;
 		const request = node.source?.value;
-		if (request === 'server') {
-			throw valdiError(state, node, '`module server` RPC imports are not supported yet.');
+		if (node.type === 'ImportDeclaration' && request === 'stylex/src/StyleX') {
+			for (const specifier of node.specifiers) {
+				if (specifier.importKind === 'type') {
+					continue;
+				}
+				const name = specifier.imported?.name ?? specifier.imported?.value ?? 'default';
+				(state.styleXImports ??= new Map()).set(specifier.local.name, name);
+			}
+			continue;
+		}
+		if (request === 'server' || request === 'worker' || request === 'sharedWorker') {
+			throw valdiError(state, node, `\`module ${request}\` imports are not supported yet.`);
 		}
 		if (typeof request !== 'string' || (request !== 'octane' && !request.startsWith('octane/')))
 			continue;
+		if (state.signalsModule !== undefined && isValdiSignalModule(request)) {
+			for (const specifier of node.specifiers ?? []) {
+				if (specifier.importKind === 'type') continue;
+				if (node.type === 'ImportDeclaration' && specifier.type !== 'ImportSpecifier') {
+					throw valdiError(state, specifier, 'Valdi signals require named imports.');
+				}
+				const name = specifier.imported?.name ?? specifier.imported?.value;
+				if (NATIVE_SIGNAL_HOOK_NAMES.has(name)) {
+					state.runtimeImports.set(specifier.local.name, name);
+				}
+			}
+			continue;
+		}
 		if (node.type !== 'ImportDeclaration' || request !== 'octane') {
 			throw valdiError(state, node, `runtime request ${JSON.stringify(request)} is unsupported.`);
 		}
@@ -289,11 +347,12 @@ function validateRuntimeImports(ast, state) {
 	}
 	walk(ast, (node) => {
 		if (node.type === 'TSModuleDeclaration' && node.declare !== true && node.kind === 'module') {
-			throw valdiError(state, node, '`module server` is not supported yet.');
+			const name = node.id?.name ?? node.id?.value;
+			throw valdiError(state, node, `\`module ${name}\` is not supported yet.`);
 		}
 		if (node.type !== 'CallExpression') return;
 		const name = importedHookName(node, state);
-		if (name !== null && !supports(name)) {
+		if (name !== null && !supports(name) && !NATIVE_SIGNAL_HOOK_NAMES.has(name)) {
 			throw valdiError(state, node, `hook ${JSON.stringify(name)} is not supported yet.`);
 		}
 	});
@@ -329,9 +388,7 @@ function componentShape(node, state) {
 		return { node, fn: declaration, name: declaration.id?.name, exportKind };
 	}
 	const item =
-		declaration?.type === 'VariableDeclaration' && declaration.declarations.length === 1
-			? declaration.declarations[0]
-			: undefined;
+		declaration?.type === 'VariableDeclaration' ? declaration.declarations[0] : undefined;
 	if (exportKind !== 'default' && item?.id.type !== 'Identifier') return null;
 	const initializer = item ? item.init : declaration;
 	const value = unwrap(initializer);
@@ -346,6 +403,25 @@ function componentShape(node, state) {
 	if (fn?.type !== 'FunctionExpression' && fn?.type !== 'ArrowFunctionExpression') return null;
 	// A default memo's inner name belongs to the function, never the module.
 	return { node, fn, name: item?.id.name, exportKind, binding: item?.id, initializer, memo };
+}
+
+// Any module-scope declarator can be a component, which is emitted as its own
+// `const`. One statement per declarator lets every pass apply the same rules;
+// the bindings and their order are unchanged.
+function splitDeclarators(ast) {
+	const body = ast.body.flatMap((node) => {
+		const declaration = node.type === 'ExportNamedDeclaration' ? node.declaration : node;
+		if (declaration?.type !== 'VariableDeclaration' || declaration.declarations.length < 2) {
+			return [node];
+		}
+		return declaration.declarations.map((declarator, index) => {
+			// The statement's leading comments document only its first declarator.
+			const comments = index === 0 ? null : { leadingComments: undefined };
+			const split = { ...declaration, ...comments, declarations: [declarator] };
+			return declaration === node ? split : { ...node, ...comments, declaration: split };
+		});
+	});
+	return body.length === ast.body.length ? ast : { ...ast, body };
 }
 
 function collectComponents(ast, state) {
@@ -419,6 +495,23 @@ function forEachAssignmentBinding(pattern, visit) {
 	}
 }
 
+// Visits every identifier a node writes. Inside a function body, a var
+// initializer or a var for-in/of head also replaces a function declaration of
+// the same name without any assignment expression.
+function forEachWrittenBinding(node, visit) {
+	if (node.type === 'AssignmentExpression') forEachAssignmentBinding(node.left, visit);
+	else if (node.type === 'UpdateExpression') forEachAssignmentBinding(node.argument, visit);
+	else if (node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
+		const { left } = node;
+		if (left.type !== 'VariableDeclaration') forEachAssignmentBinding(left, visit);
+		else if (left.kind === 'var') forEachAssignmentBinding(left.declarations[0].id, visit);
+	} else if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+		for (const declaration of node.declarations) {
+			if (declaration.init != null) forEachAssignmentBinding(declaration.id, visit);
+		}
+	}
+}
+
 function hasParameter(fn, name) {
 	let found = false;
 	for (const parameter of fn.params) {
@@ -460,21 +553,17 @@ function validateComponentBindings(ast, state) {
 			throw valdiError(state, identifier, 'component bindings must not be reassigned.');
 		}
 	};
-	walk(ast, (node) => {
-		if (node.type === 'AssignmentExpression') forEachAssignmentBinding(node.left, assertStable);
-		else if (node.type === 'UpdateExpression')
-			forEachAssignmentBinding(node.argument, assertStable);
-		else if (node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
-			forEachAssignmentBinding(node.left, assertStable);
-		}
-	});
+	walk(ast, (node) => forEachWrittenBinding(node, assertStable));
 }
 
-function hasRenderTimeCalls(fn) {
+function hasRenderTimeCalls(fn, state) {
 	let found = false;
 	walk(fn, (node) => {
-		if (node !== fn && FUNCTION_TYPES.has(node.type)) return false;
-		if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+		if (found || (node !== fn && FUNCTION_TYPES.has(node.type))) return false;
+		if (
+			node.type === 'NewExpression' ||
+			(node.type === 'CallExpression' && !isStyleXProps(node, state))
+		) {
 			found = true;
 			return false;
 		}
@@ -537,20 +626,57 @@ function deferredChildren(statements, state, origin) {
 	});
 	return call(
 		state,
-		'createValdiChildren',
+		state.useSignalWriter ? 'createValdiSignalChildren' : 'createValdiChildren',
 		[withOrigin(b.arrow([], b.block(statements)), origin)],
 		origin,
 	);
 }
 
+// Only JSX in a result position makes a child template. An event callback
+// can also contain JSX, e.g. () => notify(<Message />).
+function isTemplateResult(expression, state) {
+	const value = unwrap(expression);
+	if (value?.type === 'Identifier') {
+		const binding = valueBinding(value, value.name, state);
+		if (!binding || binding.written) return false;
+		if (binding.templateResult === undefined) {
+			// A cycle alone cannot prove JSX. Memoize shared chains of const aliases.
+			binding.templateResult = false;
+			binding.templateResult = isTemplateResult(binding.initializer, state);
+		}
+		return binding.templateResult;
+	}
+	if (value?.type === 'ConditionalExpression')
+		return isTemplateResult(value.consequent, state) || isTemplateResult(value.alternate, state);
+	if (value?.type === 'LogicalExpression')
+		return (
+			(value.operator !== '&&' && isTemplateResult(value.left, state)) ||
+			isTemplateResult(value.right, state)
+		);
+	if (value?.type === 'ArrayExpression')
+		return value.elements.some((element) => isTemplateResult(element, state));
+	return isTemplate(value);
+}
+
+function isChildTemplate(fn, state) {
+	if (fn.params.length || fn.async || fn.generator) return false;
+	if (fn.body.type !== 'BlockStatement') return isTemplateResult(fn.body, state);
+	let found = false;
+	walk(fn.body, (node) => {
+		if (found || FUNCTION_TYPES.has(node.type)) return false;
+		if (node.type === 'ReturnStatement') found = isTemplateResult(node.argument, state);
+	});
+	return found;
+}
+
 // Child values retain their authored closures; the adapter owns where they render.
 // Local component functions cannot be descriptors until registered at module scope.
-function lowerChildValues(node, state) {
+function lowerChildValues(node, state, inline) {
 	if (node === null || typeof node !== 'object') return node;
 	if (Array.isArray(node)) {
 		let result = node;
 		for (let index = 0; index < node.length; index++) {
-			const child = lowerChildValues(node[index], state);
+			const child = lowerChildValues(node[index], state, inline);
 			if (child !== node[index]) {
 				if (result === node) result = node.slice();
 				result[index] = child;
@@ -559,17 +685,39 @@ function lowerChildValues(node, state) {
 		return result;
 	}
 	if (isTemplate(node)) return deferredChildren(emitRenderable(node, state, []), state, node);
-	if (FUNCTION_TYPES.has(node.type) && hasOwnTemplate(node.body)) {
-		return lowerRenderCallback(node, state);
+	const isFunction = FUNCTION_TYPES.has(node.type);
+	const template =
+		isFunction && state.templateChildren && node !== inline && isChildTemplate(node, state);
+	if (isFunction && (template || hasOwnTemplate(node.body))) {
+		const fn = lowerRenderCallback(node, state);
+		if (!template) return fn;
+		if (node.type === 'FunctionDeclaration') {
+			(state.templateDeclarations ??= new Set()).add(fn);
+			return fn;
+		}
+		return call(state, 'markValdiTemplate', [fn], node);
 	}
+	// Dependency inference needs to see an inline hook argument. useCallback
+	// returns the template itself, so mark its result instead of its argument.
+	const hook =
+		state.templateChildren && node.type === 'CallExpression' && importedHookName(node, state);
+	const input = hook
+		? unwrap(node.arguments[0])
+		: node.type === 'MethodDefinition' ||
+			  (node.type === 'Property' && (node.method || node.kind !== 'init'))
+			? node.value
+			: inline;
 	let result = node;
 	for (const [key, child] of Object.entries(node)) {
 		if (AST_SKIP_KEYS.has(key)) continue;
-		const value = lowerChildValues(child, state);
+		const value = lowerChildValues(child, state, input);
 		if (value !== child) {
 			if (result === node) result = { ...node };
 			result[key] = value;
 		}
+	}
+	if (hook === 'useCallback' && FUNCTION_TYPES.has(input?.type) && isChildTemplate(input, state)) {
+		return call(state, 'markValdiTemplate', [result], node);
 	}
 	return result;
 }
@@ -736,12 +884,15 @@ function suppliedAttributeKind(expression, state) {
 function collectValueBindings(ast, state) {
 	const { lexical } = state;
 	const bindings = new WeakMap();
+	const writes = [];
+	const recordWrite = (id) => writes.push(id);
 	const record = (scope, name, initializer) => {
 		let locals = bindings.get(scope);
 		if (locals === undefined) bindings.set(scope, (locals = new Map()));
 		locals.set(name, { initializer, kind: undefined, resolving: false });
 	};
 	walk(ast, (node) => {
+		if (state.componentRuntime) forEachWrittenBinding(node, recordWrite);
 		if (state.componentRuntime && node.id) {
 			if (node.type === 'FunctionDeclaration') {
 				record(lexical.nodeScopes.get(node) ?? lexical.rootScope, node.id.name, node);
@@ -768,6 +919,14 @@ function collectValueBindings(ast, state) {
 			record(scope, name, declaration.init);
 		}
 	});
+	for (const id of writes) {
+		const scope = lexical.resolveBinding(
+			lexical.nodeScopes.get(id) ?? lexical.rootScope,
+			id.name,
+		)?.scope;
+		const binding = bindings.get(scope)?.get(id.name);
+		if (binding) binding.written = true;
+	}
 	return bindings;
 }
 
@@ -794,6 +953,53 @@ function templateFunction(expression, state, name) {
 	return binding.template;
 }
 
+// Follow only statically known local bindings, never runtime props or imported
+// factories. A known local function is always defined, so an optional call of
+// it is an ordinary call.
+function stableLocalValue(expression, state) {
+	const seen = new Set();
+	let node = expression;
+	for (;;) {
+		node = unwrap(node);
+		if (node?.type === 'ChainExpression') node = unwrap(node.expression);
+		if (node?.type !== 'Identifier' && node?.type !== 'JSXIdentifier') return node;
+		const binding = valueBinding(node, node.name, state);
+		if (!binding || binding.written || seen.has(binding)) return null;
+		seen.add(binding);
+		node = binding.initializer;
+	}
+}
+
+function recordDescriptorUse(expression, state) {
+	const fn = templateFunction(expression, state);
+	if (fn) {
+		state.descriptors.add(fn);
+		return;
+	}
+	// A JSX tag or export can come from a local factory. If its own return refers to a
+	// template function, classify that function as a descriptor as well. A
+	// nested descriptor cannot be registered by the module-level Valdi writer,
+	// and lowerRenderCallback diagnoses that instead of emitting a plain helper.
+	const value = stableLocalValue(expression, state);
+	if (value?.type !== 'CallExpression') return;
+	const factory = stableLocalValue(value.callee, state);
+	if (!FUNCTION_TYPES.has(factory?.type) || factory.async || factory.generator) return;
+	const recordReturn = (expression) => {
+		const returned = stableLocalValue(expression, state);
+		if (FUNCTION_TYPES.has(returned?.type) && hasOwnTemplate(returned.body)) {
+			state.descriptors.add(returned);
+		}
+	};
+	if (factory.body.type !== 'BlockStatement') {
+		recordReturn(factory.body);
+		return;
+	}
+	walk(factory.body, (node) => {
+		if (FUNCTION_TYPES.has(node.type)) return false;
+		if (node.type === 'ReturnStatement') recordReturn(node.argument);
+	});
+}
+
 function recordFunctionUse(node, state, called) {
 	const name = directlyCalledName(node);
 	if (name !== null) {
@@ -810,18 +1016,17 @@ function recordFunctionUse(node, state, called) {
 		descriptor = node.declaration;
 	} else if (node.type === 'ExportNamedDeclaration' && !node.source && node.exportKind !== 'type') {
 		for (const entry of node.declaration?.declarations ?? node.specifiers ?? []) {
+			// A destructuring declarator exports parts of its initializer, not the value.
+			if (entry.id && entry.id.type !== 'Identifier') continue;
 			const local = unwrap(entry.local ?? entry.init);
-			if (entry.exportKind === 'type' || local?.type !== 'Identifier') continue;
-			const fn = templateFunction(local, state);
-			if (fn) state.descriptors.add(fn);
+			// collectComponents classifies an exported function initializer itself.
+			if (entry.exportKind === 'type' || FUNCTION_TYPES.has(local?.type)) continue;
+			recordDescriptorUse(local, state);
 		}
 	} else if (node.type === 'CallExpression' && importedHookName(node, state) === 'memo') {
 		descriptor = node.arguments[0];
 	}
-	if (descriptor) {
-		const fn = templateFunction(descriptor, state);
-		if (fn) state.descriptors.add(fn);
-	}
+	if (descriptor) recordDescriptorUse(descriptor, state);
 	if (Array.isArray(children)) {
 		for (const child of children) {
 			if (child?.type !== 'JSXExpressionContainer') continue;
@@ -877,9 +1082,7 @@ function encodedKeyExpression(state, prototype, keys, origin) {
 
 function keyExpression(state, prototype, keys, explicit, origin) {
 	const base =
-		keys.length === 0
-			? b.unary('void', b.literal(0))
-			: encodedKeyExpression(state, prototype, keys, origin);
+		keys.length === 0 ? undefinedNode() : encodedKeyExpression(state, prototype, keys, origin);
 	if (explicit === null) return withOrigin(base, origin);
 	return withOrigin(
 		b.conditional(
@@ -906,10 +1109,11 @@ function mergedAttributes(entries, state, origin) {
 		),
 	);
 	if (state.output === 'ts') {
-		// Reserved fields are optional even when the inferred spread type has
-		// none of them. Keep the runtime checks typed without adding properties.
+		// The merged object may have none of the reserved fields, so a spread
+		// union need not overlap this optional view. Inspect it through unknown
+		// without adding or asserting any required properties.
 		expression = b.ts_as(
-			expression,
+			b.ts_as(expression, b.ts_keyword_type('unknown', origin), origin),
 			b.ts_type_literal(
 				['key', 'ref', 'children'].map((name) => ({
 					...b.ts_property_signature(
@@ -933,9 +1137,7 @@ function mergedAttributes(entries, state, origin) {
 	const reserved = [];
 	if (!allowRef) reserved.push(refName);
 	if (!component) reserved.push(childrenName);
-	const defined = reserved.map((name) =>
-		b.binary('!==', b.id(name), b.unary('void', b.literal(0))),
-	);
+	const defined = reserved.map((name) => b.binary('!==', b.id(name), undefinedNode()));
 	const prelude = [
 		b.const(pattern, expression),
 		b.if(
@@ -957,12 +1159,64 @@ function mergedAttributes(entries, state, origin) {
 	};
 }
 
-function prepareAttributes(entries, state, origin) {
-	if (entries.some((entry) => entry.name === null)) {
-		return { ...mergedAttributes(entries, state, origin), statics: [], dynamic: [], spread: true };
+// Native StyleX props supply only style. Check the binding before
+// treating the spread as a regular host attribute.
+function isStyleXProps(value, state) {
+	if (!state.styleXImports || value.type !== 'CallExpression' || value.optional) {
+		return false;
 	}
+	const callee = value.callee;
+	const member = callee.type === 'MemberExpression';
+	if (member && (callee.computed || callee.optional || callee.property.name !== 'props')) {
+		return false;
+	}
+	const id = member ? callee.object : callee;
+	if (
+		id.type !== 'Identifier' ||
+		state.styleXImports.get(id.name) !== (member ? 'default' : 'props')
+	) {
+		return false;
+	}
+	const { nodeScopes, resolveBinding, rootScope } = state.lexical;
+	return resolveBinding(nodeScopes.get(id), id.name)?.scope === rootScope;
+}
+
+function prepareAttributes(entries, state, origin) {
 	const counts = new Map();
-	for (const entry of entries) counts.set(entry.name, (counts.get(entry.name) ?? 0) + 1);
+	let spread;
+	for (const entry of entries) {
+		counts.set(entry.name, (counts.get(entry.name) ?? 0) + 1);
+		if (entry.name === null) {
+			spread = entry;
+		}
+	}
+	if (spread) {
+		if (
+			counts.size !== entries.length ||
+			counts.has('style') ||
+			intrinsicTag(origin) === null ||
+			!isStyleXProps(spread.value, state)
+		) {
+			return {
+				...mergedAttributes(entries, state, origin),
+				statics: [],
+				dynamic: [],
+				spread: true,
+			};
+		}
+		spread.name = 'style';
+		spread.value = withOrigin(b.member(spread.value, 'style'), spread.origin);
+		counts.delete(null);
+		counts.set('style', 1);
+	}
+	// The signal writer binds only the final value of a host attribute.
+	let finalWrites = null;
+	if (state.readsSignals && counts.size !== entries.length && intrinsicTag(origin) !== null) {
+		finalWrites = new Map();
+		for (const entry of entries) {
+			finalWrites.set(entry.name, entry);
+		}
+	}
 	const hasKey = counts.has('key');
 	const prelude = [];
 	const statics = [];
@@ -984,8 +1238,13 @@ function prepareAttributes(entries, state, origin) {
 			prelude.push(withOrigin(b.const(name, value), entry.origin));
 			value = withOrigin(b.id(name), entry.origin);
 		}
-		if (entry.name === 'key') key = value;
-		else dynamic.push({ ...entry, value, originalValue: entry.value });
+		if (entry.name === 'key') {
+			key = value;
+		} else if (finalWrites === null || finalWrites.get(entry.name) === entry) {
+			dynamic.push({ ...entry, value, originalValue: entry.value });
+		} else if (!hasKey) {
+			dynamic.push({ ...entry, value, overwritten: true });
+		}
 	}
 	return { prelude, statics, dynamic, key, spread: false };
 }
@@ -1092,10 +1351,24 @@ function emitIntrinsicContents(node, state, attrs) {
 	const statements = [];
 	if (attrs.spread) {
 		statements.push(
-			withOrigin(b.stmt(call(state, 'setValdiAttributes', [attrs.props], node)), node),
+			withOrigin(
+				b.stmt(
+					call(
+						state,
+						state.useSignalWriter ? 'setValdiSignalAttributes' : 'setValdiAttributes',
+						[attrs.props],
+						node,
+					),
+				),
+				node,
+			),
 		);
 	} else {
 		for (const entry of attrs.dynamic) {
+			if (entry.overwritten) {
+				statements.push(withOrigin(b.stmt(entry.value), entry.origin));
+				continue;
+			}
 			statements.push(
 				writerStatement(
 					state,
@@ -1108,7 +1381,15 @@ function emitIntrinsicContents(node, state, attrs) {
 	}
 	// Valdi matches children within this virtual parent. Its own key already
 	// consumed the pending loop path; only loops below it need new key parts.
-	statements.push(...emitNodes(node.children ?? [], state, [], false));
+	const children = node.children ?? [];
+	let count = children.length;
+	if (state.templateChildren && count > 1) {
+		count = 0;
+		for (const child of children) {
+			if (!isEmptyChild(child, state) && ++count === 2) break;
+		}
+	}
+	statements.push(...emitNodes(children, state, [], false, state.templateChildren && count === 1));
 	return statements;
 }
 
@@ -1124,7 +1405,7 @@ function isEmptyChild(node, state) {
 	);
 }
 
-// A lone expression is a children prop. Other nonempty bodies render as a sequence.
+// Template children run at the receiving site. Render props must stay callable.
 function componentChildren(node, state) {
 	let expression = null;
 	for (const child of node.children ?? []) {
@@ -1132,7 +1413,11 @@ function componentChildren(node, state) {
 		if (expression || child.type !== 'JSXExpressionContainer') return node.children;
 		expression = child;
 	}
-	return expression;
+	if (!expression || !state.templateChildren) return expression;
+	const value = unwrap(expression.expression);
+	return FUNCTION_TYPES.has(value?.type) || templateFunction(value, state)
+		? expression
+		: node.children;
 }
 
 function emitElement(node, state, keys) {
@@ -1230,6 +1515,14 @@ function emitElement(node, state, keys) {
 	return statements;
 }
 
+function emitSignalRow(nodes, state, keys, origin, readsContext) {
+	const prototype = hoistPrototype(state, 'makeComponentPrototype', [], origin);
+	const key = keyExpression(state, prototype, keys, null, origin);
+	const render = withOrigin(b.arrow([], b.block(emitNodes(nodes, state, keys, false))), origin);
+	const helper = readsContext ? 'renderValdiContextSignalRegion' : 'renderValdiSignalRegion';
+	return [withOrigin(b.stmt(call(state, helper, [prototype, key, render], origin)), origin)];
+}
+
 function emitFor(node, state, keys) {
 	if (node.await || node.statementType === 'ForInStatement') {
 		throw valdiError(
@@ -1243,15 +1536,20 @@ function emitFor(node, state, keys) {
 	if (node.left?.type !== 'VariableDeclaration' || node.left.declarations?.length !== 1) {
 		throw valdiError(state, node, '@for requires one item binding.', 'OCTANE_FOR_ITEM_BINDING');
 	}
+	let declaresSignal = false;
+	let readsContext = false;
 	walk(node.body, (child) => {
 		if (FUNCTION_TYPES.has(child.type)) return false;
-		if (child.type === 'CallExpression' && slotHookName(child, state) !== null) {
+		declaresSignal ||= child._octaneValdiSignalDeclaration === true;
+		if (child.type !== 'CallExpression') return;
+		if (slotHookName(child, state) !== null) {
 			throw valdiError(
 				state,
 				child,
 				'hooks directly inside @for are not supported yet; use a child component.',
 			);
 		}
+		readsContext ||= ownerHookName(child, state) === 'useContext';
 	});
 	const keyName = allocName(state, '__octaneValdiItemKey');
 	const indexName = node.index || node.empty ? allocName(state, '__octaneValdiIndex') : null;
@@ -1262,14 +1560,13 @@ function emitFor(node, state, keys) {
 		prefix.push(b.stmt(b.update('++', b.id(indexName), false)));
 	}
 	prefix.push(b.const(keyName, assertNoTemplate(node.key, state, '@for keys containing JSX')));
+	const row = node.body?.body ?? [];
+	const rowKeys = [...keys, withOrigin(b.id(keyName), node.key)];
 	const body = b.block([
 		...prefix.map((statement) => withOrigin(statement, node)),
-		...emitNodes(
-			node.body?.body ?? [],
-			state,
-			[...keys, withOrigin(b.id(keyName), node.key)],
-			false,
-		),
+		...(state.useSignalWriter && declaresSignal
+			? emitSignalRow(row, state, rowKeys, node, readsContext)
+			: emitNodes(row, state, rowKeys, false)),
 	]);
 	const output = [];
 	if (indexName !== null) output.push(withOrigin(b.let(indexName, b.literal(0)), node));
@@ -1322,6 +1619,42 @@ function emitSwitch(node, state, keys) {
 	return [withOrigin(b.switch(test, cases), node)];
 }
 
+function emitSignalTry(node, state, keys) {
+	const arm = (block, params = []) => {
+		walk(block, (child) => {
+			if (FUNCTION_TYPES.has(child.type)) return false;
+			if (child.type === 'CallExpression' && ownerHookName(child, state) !== null) {
+				throw valdiError(state, child, 'hooks in @try arms require a child component.');
+			}
+		});
+		return withOrigin(b.arrow(params, b.block(emitNodes(block.body, state, keys, false))), block);
+	};
+	const prototype = hoistPrototype(state, 'makeComponentPrototype', [], node);
+	const key = keyExpression(state, prototype, keys, null, node);
+	const handler = node.handler;
+	return [
+		withOrigin(
+			b.stmt(
+				call(
+					state,
+					'renderValdiSignalBoundary',
+					[
+						prototype,
+						key,
+						arm(node.block),
+						node.pending ? arm(node.pending) : undefinedNode(),
+						handler
+							? arm(handler.body, [handler.param, handler.resetParam].filter(Boolean))
+							: undefinedNode(),
+					],
+					node,
+				),
+			),
+			node,
+		),
+	];
+}
+
 function isNullishOutput(node, state) {
 	const value = unwrap(node);
 	return (
@@ -1337,8 +1670,10 @@ function isNullishOutput(node, state) {
 	);
 }
 
-function emitRenderable(node, state, keys) {
+function emitRenderable(node, state, keys, onlyChild) {
 	const value = unwrap(node);
+	if (state.readsSignals && value?.type === 'JSXTryExpression')
+		return emitSignalTry(value, state, keys);
 	if (isNullishOutput(value, state)) {
 		return value?.type === 'UnaryExpression'
 			? [withOrigin(b.stmt(assertNoTemplate(value, state, 'JSX inside a void expression')), node)]
@@ -1360,7 +1695,7 @@ function emitRenderable(node, state, keys) {
 		});
 		// A scalar expression is one authored site, even when its value chooses
 		// different branches. Preserve its normal short-circuit evaluation.
-		if (!template) return emitHostText(value, state, keys, node);
+		if (!template) return emitHostText(value, state, keys, node, onlyChild);
 		if (value.type === 'ArrayExpression') {
 			return value.elements.flatMap((element) =>
 				element?.type === 'SpreadElement'
@@ -1430,15 +1765,16 @@ function emitRenderable(node, state, keys) {
 	if (state.componentRuntime && value?.type === 'JSXSwitchExpression')
 		return emitSwitch(value, state, keys);
 	if (state.componentRuntime && !isTemplate(value)) {
-		let child = lowerChildValues(node, state);
 		const body = templateFunction(value, state);
+		// A directly rendered helper is called here and never escapes to the writer.
+		let child = lowerChildValues(node, state, body);
 		if (body && !state.descriptors.has(body)) {
 			if (body.params.length !== 0) {
 				throw valdiError(state, node, 'call a JSX helper with its arguments before rendering it.');
 			}
 			child = withOrigin(b.call(child), node);
 		}
-		return emitHostText(child, state, keys, node);
+		return emitHostText(child, state, keys, node, onlyChild);
 	}
 	if (state.renderer.text === 'host') {
 		return emitHostText(assertNoTemplate(node, state, 'JSX within host text'), state, keys, node);
@@ -1467,9 +1803,13 @@ function emitRenderable(node, state, keys) {
 	);
 }
 
-function emitHostText(value, state, keys, origin) {
+function emitHostText(value, state, keys, origin, onlyChild) {
 	if (!state.textSites) return [writerStatement(state, 'appendText', [value], origin)];
 	const prototype = hoistPrototype(state, 'makeNodePrototype', [b.literal('#text')], origin);
+	if (onlyChild) {
+		state.usesOnlyText = true;
+		return [writerStatement(state, 'renderOnlyText', [prototype, value], origin)];
+	}
 	const key = keyExpression(state, prototype, keys, null, origin);
 	return [writerStatement(state, 'renderText', [prototype, value, key], origin)];
 }
@@ -1523,14 +1863,14 @@ function rewriteComponentStatement(node, state, keys, allowReturn) {
 		: assertNoTemplate(node, state, 'JSX in JavaScript setup');
 }
 
-function emitNodes(nodes, state, keys, allowReturn) {
+function emitNodes(nodes, state, keys, allowReturn, onlyChild) {
 	const output = [];
 	for (const node of nodes) {
 		if (isEmptyChild(node, state)) continue;
 		if (node.type === 'JSXText') {
 			if (state.renderer.text === 'ignore') continue;
 			if (state.renderer.text === 'host') {
-				output.push(...emitHostText(b.literal(node.value), state, keys, node));
+				output.push(...emitHostText(b.literal(node.value), state, keys, node, onlyChild));
 				continue;
 			}
 			throw valdiError(
@@ -1545,7 +1885,7 @@ function emitNodes(nodes, state, keys, allowReturn) {
 				node.type === 'ExpressionStatement' &&
 				node.expression.type === 'JSXCodeBlock')
 		) {
-			output.push(...emitRenderable(node.expression, state, keys));
+			output.push(...emitRenderable(node.expression, state, keys, onlyChild));
 		} else if (isTemplate(node)) {
 			output.push(...emitRenderable(node, state, keys));
 		} else {
@@ -1572,6 +1912,65 @@ function usesSelfName(fn, lexical) {
 	return used;
 }
 
+const PLAIN_COMPONENT_SYNTAX = new Set([
+	'JSXCodeBlock',
+	'JSXOpeningElement',
+	'JSXClosingElement',
+	'JSXFragment',
+	'JSXOpeningFragment',
+	'JSXClosingFragment',
+	'JSXIdentifier',
+	'JSXText',
+	'JSXAttribute',
+	'JSXExpressionContainer',
+	'JSXEmptyExpression',
+	'JSXIfExpression',
+	'BlockStatement',
+	'ExpressionStatement',
+	'ReturnStatement',
+	'EmptyStatement',
+	'VariableDeclaration',
+	'VariableDeclarator',
+	'Literal',
+	'ConditionalExpression',
+	'LogicalExpression',
+	'BinaryExpression',
+	'UnaryExpression',
+	'TemplateLiteral',
+	'TemplateElement',
+	'ObjectExpression',
+	'ArrayExpression',
+]);
+
+// Keep collecting reads whenever authored code or a value passed to the writer
+// might use signals. Calls, property reads (including getters), spreads and
+// opaque handlers deliberately fall back to the signal-aware writer.
+function isPlainComponent(fn, state) {
+	let plain = true;
+	walk(fn, (node, parent, key) => {
+		if (!plain) {
+			return false;
+		}
+		if (node.type === 'JSXElement') {
+			plain = intrinsicTag(node) !== null;
+		} else if (node.type === 'Identifier') {
+			if (isIdentifierReference(node, parent, key, state.lexical)) {
+				const kind = attributeBindingKind(node, state);
+				plain = kind === 'string' || kind === 'number' || kind === 'boolean';
+			}
+		} else if (node.type === 'Property') {
+			plain = node.kind === 'init' && !node.computed && !node.method;
+		} else if (node.type !== undefined) {
+			plain =
+				PLAIN_COMPONENT_SYNTAX.has(node.type) ||
+				FUNCTION_TYPES.has(node.type) ||
+				TRANSPARENT_EXPRESSIONS.has(node.type);
+		}
+		return plain;
+	});
+	return plain;
+}
+
 function emitComponent(shape, state) {
 	const { fn, name, exportKind } = shape;
 	if (fn.async || fn.generator) {
@@ -1584,8 +1983,11 @@ function emitComponent(shape, state) {
 	}
 	for (const parameter of fn.params ?? [])
 		assertNoTemplate(parameter, state, 'component parameters');
+	const readsSignals = state.readsSignals && !isPlainComponent(fn, state);
 	state.currentComponent = shape;
+	state.useSignalWriter = readsSignals;
 	const statements = writerBody(fn, state);
+	state.useSignalWriter = state.readsSignals;
 	state.currentComponent = null;
 	// A named expression called `name` would shadow the outer branded component
 	// inside its own body, breaking recursive <Name /> calls. The raw writer body
@@ -1595,7 +1997,13 @@ function emitComponent(shape, state) {
 		b.function(b.id(renderName), fn.params ?? [], b.block(statements), false, fn.typeParameters),
 		fn,
 	);
-	const options = b.object([b.prop('init', b.id('hasHooks'), b.literal(hasRenderTimeCalls(fn)))]);
+	const options = b.object([
+		...(state.templateChildren
+			? [b.prop('init', b.id('name'), b.literal(fn.id?.name ?? shape.binding?.name ?? 'default'))]
+			: []),
+		b.prop('init', b.id('hasHooks'), b.literal(hasRenderTimeCalls(fn, state))),
+		...(readsSignals ? [b.prop('init', b.id('readsSignals'), b.literal(true))] : []),
+	]);
 	let initializer = call(state, 'defineValdiComponent', [render, options], fn);
 	if (shape.memo && usesSelfName(fn, state.lexical)) {
 		// The inner binding interrupts contextual typing from memo<Props>.
@@ -1651,26 +2059,43 @@ export function compileValdi(
 	) {
 		throw new TypeError('Octane Valdi compiler requires a resolved Valdi renderer.');
 	}
-	const ast = parsedAst ?? parseModule(source, filename);
+	const ast = splitDeclarators(parsedAst ?? parseModule(source, filename));
 	const state = {
 		filename,
 		output: options.output,
 		renderer,
 		names: new Set(),
 		helpers: new Map(),
-		jsxFacade: null,
+		jsxFacades: new Map(),
 		prototypes: [],
 		components: new Map(),
 		descriptors: new WeakSet(),
 		componentNodes: new Map(),
 		currentComponent: null,
 		runtimeImports: new Map(),
+		styleXImports: null,
+		templateDeclarations: null,
+		usesOnlyText: false,
 		lexical: createLexicalAnalysis(ast),
 		bindings: null,
 		writerFacts: normalizeWriterFacts(options.valdiWriterFacts, source.length, filename),
 		textSites: renderer.capabilities?.includes('host-text-site') === true,
 		componentRuntime: renderer.capabilities?.includes('component-runtime') === true,
+		templateChildren: renderer.capabilities?.includes('template-children') === true,
+		signalsModule: rendererSupportsSignals(renderer) ? renderer.signalsModule : undefined,
+		readsSignals:
+			(options.nativeReads || options.__signalModuleImport) && rendererSupportsSignals(renderer),
 	};
+	state.useSignalWriter = state.readsSignals;
+	if (state.signalsModule !== undefined && !state.signalsModule.trim()) {
+		throw valdiError(state, ast, 'signalsModule must name a signals entry.');
+	}
+	if (state.templateChildren && !state.componentRuntime) {
+		throw valdiError(state, ast, 'template-children requires the component-runtime capability.');
+	}
+	if (state.signalsModule !== undefined && !state.componentRuntime) {
+		throw valdiError(state, ast, 'signal-bindings requires the component-runtime capability.');
+	}
 	if (state.textSites && renderer.text !== 'host') {
 		throw valdiError(state, ast, 'the host-text-site capability requires text: "host".');
 	}
@@ -1720,37 +2145,45 @@ export function compileValdi(
 		else if (state.componentRuntime) body.push(lowerChildValues(node, state));
 		else body.push(assertNoTemplate(node, state, 'JSX outside a component'));
 	}
+	// Hoisted helpers can be passed as values before their declaration. Mark them
+	// at the start of their own scope, keeping the original binding and identity.
+	if (state.templateDeclarations) {
+		walk({ body: statements, hoisted }, (scope) => {
+			if (!Array.isArray(scope.body)) return;
+			let markers;
+			for (const node of scope.body) {
+				const fn = node.declaration ?? node;
+				if (!state.templateDeclarations.has(fn)) continue;
+				const mark = call(state, 'markValdiTemplate', [b.id(fn.id.name)], fn);
+				(markers ??= []).push(withOrigin(b.stmt(mark), fn));
+			}
+			if (markers) scope.body.unshift(...markers);
+		});
+	}
 	const origin = ast.body?.[0] ?? ast;
 	const guard = withOrigin(
-		b.stmt(
-			call(
-				state,
-				'assertValdiCompilerAbi',
-				[
-					b.literal(
-						state.componentRuntime
-							? 4
-							: state.textSites
-								? 3
-								: renderer.text === 'host' || renderer.capabilities?.includes('host-ref')
-									? 2
-									: VALDI_COMPILER_ABI_VERSION,
-					),
-				],
-				origin,
-			),
-		),
+		b.stmt(call(state, 'assertValdiCompilerAbi', [b.literal(writerAbi(state))], origin)),
 		origin,
 	);
-	const writerPrelude =
-		state.jsxFacade === null
-			? []
-			: [withOrigin(b.const(state.jsxFacade, helper(state, 'jsx')), origin)];
+	const writerPrelude = [...state.jsxFacades].map(([writer, facade]) =>
+		withOrigin(b.const(facade, helper(state, writer)), origin),
+	);
+	const signalsPrelude =
+		state.signalsModule !== undefined && (state.readsSignals || ast._octaneSignalDeclarations)
+			? [withOrigin(b.stmt(call(state, 'enableValdiSignals', [], origin)), origin)]
+			: [];
 	const imports = [withOrigin(b.imports([...state.helpers], renderer.module), origin)];
 	return compileClient(
 		{
 			...ast,
-			body: [...imports, ...writerPrelude, ...state.prototypes, ...hoisted, ...statements],
+			body: [
+				...imports,
+				...signalsPrelude,
+				...writerPrelude,
+				...state.prototypes,
+				...hoisted,
+				...statements,
+			],
 		},
 		guard,
 	);

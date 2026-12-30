@@ -67,7 +67,7 @@ const OCTANE_025_CONSUMERS = new Set([
 	'@octanejs/testing-library',
 ]);
 
-// Deferred resize observers are first available in Octane 0.3.7.
+// Base UI and Floating UI historically required at least Octane 0.3.7.
 const OCTANE_037_CONSUMERS = new Set(['@octanejs/base-ui', '@octanejs/floating-ui']);
 
 // These packages consume compiler/runtime/server APIs from the coordinated core

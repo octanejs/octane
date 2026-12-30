@@ -20,6 +20,8 @@ import {
 	ScopedDirectAliasedState,
 } from './_fixtures/early-return.tsrx';
 import { App as HelperApp } from './_fixtures/return-from-helper.tsrx';
+import * as ArmClosures from './_fixtures/arm-closures.tsrx';
+import * as StrongArmClosures from './_fixtures/arm-closures-strong.tsrx';
 
 describe('early returns', () => {
 	it('renders nothing when the early-return guard is true', () => {
@@ -86,6 +88,66 @@ describe('early returns', () => {
 			host.remove();
 		}
 	});
+
+	// Each fixture renders button a, which bumps a local, b, whose handler reports
+	// it, and n, which renders again and so starts a new local at 0. As in plain
+	// JavaScript, both handlers close over one binding per render.
+	type ClosureFixture = typeof ArmClosures.IfArm;
+	const closureFixtures = Object.entries({
+		'arm-closures.tsrx': ArmClosures,
+		'arm-closures-strong.tsrx': StrongArmClosures,
+	}).flatMap(([file, fixtures]) =>
+		Object.entries(fixtures as Record<string, ClosureFixture>).map(
+			([name, Component]): [string, string, ClosureFixture] => [file, name, Component],
+		),
+	);
+	const clicks = ['a', 'b', 'n', 'b', 'a', 'b'];
+	const closureProps = (reports: number[]) => ({
+		on: true,
+		items: [1],
+		report: (count: number) => reports.push(count),
+	});
+
+	it.each(closureFixtures)(
+		'%s %s: a directive arm reads the local another closure writes',
+		(_file, _name, Component) => {
+			const reports: number[] = [];
+			const r = mount(Component, closureProps(reports));
+			try {
+				for (const id of clicks) r.click(`[name=${id}]`);
+				expect(reports).toEqual([1, 0, 1]);
+			} finally {
+				r.unmount();
+			}
+		},
+	);
+
+	it.each(closureFixtures)(
+		'%s %s: the arm adopts the server DOM and keeps that local',
+		(file, name, Component) => {
+			const server = loadServerFixture(resolve(__dirname, '_fixtures', file));
+			const reports: number[] = [];
+			const recoverable: unknown[] = [];
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(server[name], closureProps(reports)).html;
+			document.body.append(host);
+			let root: ReturnType<typeof hydrateRoot> | undefined;
+			try {
+				const button = host.querySelector('[name=b]');
+				root = hydrateRoot(host, Component, closureProps(reports), {
+					onRecoverableError: (error: unknown) => recoverable.push(error),
+				});
+				expect(host.querySelector('[name=b]')).toBe(button);
+				for (const id of clicks)
+					flushSync(() => host.querySelector<HTMLElement>(`[name=${id}]`)!.click());
+				expect(reports).toEqual([1, 0, 1]);
+				expect(recoverable).toEqual([]);
+			} finally {
+				root?.unmount();
+				host.remove();
+			}
+		},
+	);
 
 	it('keeps aliased state independent across hydration and an early return', () => {
 		const server = loadServerFixture(resolve(__dirname, '_fixtures/early-return.tsrx'));

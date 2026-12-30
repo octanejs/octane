@@ -68,6 +68,35 @@ async function productionServerModule<T extends Record<string, unknown>>(
 }
 
 describe('production-bundled server rendering', () => {
+	it('shares a loader between compiled siblings only within the same prerender', async () => {
+		const { render } = await productionServerModule<{
+			render: () => Promise<{ html: string }>;
+		}>(
+			`
+import { prerender } from 'octane/static';
+import { Page } from 'fixture:server-component';
+export const render = () => prerender(Page);
+`,
+			`
+import { cache, use } from 'octane';
+let calls = 0;
+const load = cache(async () => ++calls);
+
+function Child() @{
+	const value = use(load());
+	<b>{value}</b>
+}
+
+export function Page() @{
+	<main><Child /><Child /></main>
+}
+`,
+		);
+		const [first, second] = await Promise.all([render(), render()]);
+		expect(first.html.match(/<b>\d+<\/b>/g)).toEqual(['<b>1</b>', '<b>1</b>']);
+		expect(second.html.match(/<b>\d+<\/b>/g)).toEqual(['<b>2</b>', '<b>2</b>']);
+	});
+
 	it.each([
 		{ name: 'class', attrs: { class: 'spread' }, classes: ['spread'] },
 		{ name: 'className', attrs: { className: 'spread' }, classes: ['spread'] },

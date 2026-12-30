@@ -341,6 +341,54 @@ const MEMO_HTML = '<p data-tick="2"><span><b>b</b></span><i>b0</i></p>';
 const CARD_PROOF =
 	/_\$markCompilerMemo\([\s\S]*return \[\s*Leaf,\s*_\$compilerMemoWitness\(Leaf\)\s*\]/;
 
+// Leaf's mutable module state never reaches a proof, so a cached call must see
+// Impure handed to the prop Slot renders as a value, while Label's call, whose
+// callback only reaches an event, keeps its cache and so its in-place edit.
+// Outer reaches Slot through a same-module callee, so it publishes its proof,
+// and the props it renders, only a round after Slot's hint, and App's hint on
+// Outer must carry those props.
+function memoValueFixture() {
+	const root = createFixture({
+		'Leaf.tsrx': `let suffix = 'a';
+export function setSuffix(next) { suffix = next; }
+export function Impure() @{ <i>{('t' + suffix) as string}</i> }`,
+		'Slot.tsrx': `export function Slot(props) @{ <span>{props.content}</span> }
+export function Label(props) @{ <em onClick={props.onPick}>{props.item.text as string}</em> }
+export function Badge(props) @{ <u>{props.config.icon}</u> }`,
+		'Outer.tsrx': `import { Slot } from './Slot.tsrx';
+function Mid({ comp }) @{ <aside><Slot content={comp} /></aside> }
+export function Outer({ comp }) @{ <section><Mid comp={comp} /></section> }`,
+		'App.tsrx': `import { Impure, setSuffix } from './Leaf.tsrx';
+import { Outer } from './Outer.tsrx';
+import { Badge, Label, Slot } from './Slot.tsrx';
+export function App({ name, item, config }) @{
+	<div>
+		<Slot content={Impure} />
+		<Label item={item} onPick={setSuffix} />
+		<Badge config={config} />
+		<Outer comp={Impure} />
+		<b>{name as string}</b>
+	</div>
+}`,
+		'entry.ts': `/** @jsxImportSource octane */
+import { createRoot, flushSync } from 'octane';
+import { App } from './App.tsrx';
+import { Impure, setSuffix } from './Leaf.tsrx';
+export function render(container: HTMLElement) {
+	const root = createRoot(container);
+	const item = { text: 'a' };
+	const config = { icon: Impure };
+	flushSync(() => root.render(App, { name: 'Ada', item, config }));
+	setSuffix('b');
+	item.text = 'b';
+	flushSync(() => root.render(App, { name: 'Grace', item, config }));
+	return () => root.unmount();
+}`,
+	});
+	roots.push(root);
+	return root;
+}
+
 describe.each(parallelModes)('imported compiler memo hints on %s', (_name, parallel) => {
 	it('admits regions only at imports whose modules published a memo proof', async () => {
 		const root = memoFixture();
@@ -351,6 +399,14 @@ describe.each(parallelModes)('imported compiler memo hints on %s', (_name, paral
 		expect(app).toContain('var __memoComponent = _$compilerMemoWitness(Card);');
 		expect(app).not.toContain('compilerMemoWitness(Stateful)');
 		expect(render(directory)).toBe(MEMO_HTML);
+	}, 60_000);
+
+	it('witnesses an imported component handed to a prop, or a member of one, an imported callee renders', async () => {
+		const { directory } = await build(memoValueFixture(), { parallel });
+		expect(render(directory)).toBe(
+			'<div><span><i>tb</i></span><em>a</em><u><i>tb</i></u>' +
+				'<section><aside><span><i>tb</i></span></aside></section><b>Grace</b></div>',
+		);
 	}, 60_000);
 });
 

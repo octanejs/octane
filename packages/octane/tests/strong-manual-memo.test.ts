@@ -20,11 +20,12 @@ const view = {
 const runtimeModules = { './view': view };
 const imports = `"use strong"; import { useMemo } from 'octane';`;
 const calculations = `
-  const manual = useMemo(() => props.value, [props.revision]);
-  const inferred = useMemo(() => props.value);
-  const always = useMemo(() => props.value, null);
+  const manual = useMemo(() => ({ text: props.value }), [props.value, props.revision]);
+  const inferred = useMemo(() => ({ text: props.value }));
+  const always = useMemo(() => ({ text: props.value }), null);
   const ordered = useMemo((second, first) => first + ':' + second, [props.second, props.first]);
-  const result = manual + '|' + inferred + '|' + always + '|' + ordered;
+  const result = manual.text + '|' + inferred.text + '|' + always.text + '|' + ordered;
+  props.observe?.({ manual, inferred, always });
 `;
 const compiledSource = `${imports}
 export function App(props) @{ ${calculations} <p>{result as string}</p> }`;
@@ -73,14 +74,29 @@ describe('Strong useMemo dependency control', () => {
 		'honors authored, inferred, and every-render dependencies in a %s',
 		(_label, load) => {
 			const { App } = load();
-			const initial = { value: 'one', revision: 0, first: 'a', second: 'b' };
+			const seen: Array<{ manual: unknown; inferred: unknown; always: unknown }> = [];
+			const observe = (entry: { manual: unknown; inferred: unknown; always: unknown }) =>
+				seen.push(entry);
+			const initial = { value: 'one', revision: 0, first: 'a', second: 'b', observe };
 			const root = mount(App, initial);
 			try {
 				expect(root.find('p').textContent).toBe('one|one|one|a:b');
-				root.update(App, { ...initial, value: 'two', second: 'c' });
-				expect(root.find('p').textContent).toBe('one|two|two|a:c');
-				root.update(App, { ...initial, value: 'three', revision: 1 });
-				expect(root.find('p').textContent).toBe('three|three|three|a:b');
+				// Updating an unrelated prop keeps manual & inferred memo identities, while null recomputes.
+				root.update(App, { ...initial, second: 'c' });
+				expect(root.find('p').textContent).toBe('one|one|one|a:c');
+				expect(seen[1].manual).toBe(seen[0].manual);
+				expect(seen[1].inferred).toBe(seen[0].inferred);
+				expect(seen[1].always).not.toBe(seen[0].always);
+				// Updating the extra explicit key recomputes manual while inferred keeps its identity.
+				root.update(App, { ...initial, revision: 1 });
+				expect(root.find('p').textContent).toBe('one|one|one|a:b');
+				expect(seen[2].manual).not.toBe(seen[1].manual);
+				expect(seen[2].inferred).toBe(seen[1].inferred);
+				// Updating the captured value recomputes both manual and inferred.
+				root.update(App, { ...initial, value: 'two', revision: 1 });
+				expect(root.find('p').textContent).toBe('two|two|two|a:b');
+				expect(seen[3].manual).not.toBe(seen[2].manual);
+				expect(seen[3].inferred).not.toBe(seen[2].inferred);
 			} finally {
 				root.unmount();
 			}

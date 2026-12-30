@@ -13,12 +13,21 @@ import {
 	createDataProgram,
 	createServerImportTypes,
 	createOctaneCompiler,
+	cleanModuleId,
 	formatDataDiagnostic,
+	moduleBlockRequest,
 	writeRouteTree,
 } from 'octane/compiler/bundler';
 import { installCssModuleConstants } from './css-module-constants.js';
 import { createStreamedSignalHmrRuntimeModule } from './streamed-signals-hmr.js';
 import { installVoidComponentProofs } from './void-component-proofs.js';
+import {
+	WORKER_HOSTS,
+	createWorkerHmrRuntimeModule,
+	workerBlockKey,
+	workerHostEntry,
+	workerHostRuntimeModule,
+} from './worker-host.js';
 import {
 	getOctaneRspackBuildInfo,
 	inferRspackEnvironment,
@@ -224,6 +233,7 @@ function createDiscoveryCompiler(options, root, profile, specialization) {
 		root,
 		profile,
 		...(options.strong === undefined ? null : { strong: options.strong }),
+		...(options.strongImports === undefined ? null : { strongImports: options.strongImports }),
 		...(options.strongDependencies === undefined
 			? null
 			: { strongDependencies: options.strongDependencies }),
@@ -609,15 +619,8 @@ export class OctaneRspackPlugin {
 			);
 		}
 		const dataWorker = this.options.dataWorker ?? (dataClient && dataClientWorkerPath);
-		if (dataWorker && environment === 'client') {
-			// The data worker keeps one path across deploys, so every tab shares one SharedWorker.
-			new compiler.webpack.EntryPlugin(compilerRoot, dataWorker, {
-				name: 'octane-data-worker',
-				filename: DATA_WORKER_PATH.slice(1),
-				// A worker has no document to load chunks into, so its dynamic imports stay in the file.
-				asyncChunks: false,
-			}).apply(compiler);
-		}
+		/** Whether the data worker also serves the app's `module sharedWorker` blocks. */
+		const sharesDataWorker = this.options.sharedWorkerHost === 'dataWorker';
 		saltPersistentCacheVersion(compiler, {
 			root,
 			environment,
@@ -626,6 +629,7 @@ export class OctaneRspackPlugin {
 			profile,
 			strong: this.options.strong === true,
 			strongDependencies: this.options.strongDependencies,
+			strongImports: this.options.strongImports === true,
 			knownAttributeSpreads: this.options.knownAttributeSpreads,
 			exclude: this.options.exclude ?? [],
 			renderers: this.options.renderers?.signature,
@@ -671,11 +675,23 @@ export class OctaneRspackPlugin {
 
 		compiler.options.module ??= {};
 		compiler.options.module.rules ??= [];
+		// The worker hosts are served from the public path. Only a
+		// root-relative one keeps it on the page's origin: `auto`, Rspack's default
+		// when unset, follows the page's scripts, a relative one the document's
+		// base, and code may set `__webpack_public_path__` itself.
+		const publicPath = compiler.options.output?.publicPath;
 		const loaderOptions = {
 			root,
 			environment,
 			profile,
+			crossOriginWorkerHost: !(typeof publicPath === 'string' && /^\/(?!\/)/.test(publicPath)),
+			...(this.options.sharedWorkerHost === undefined
+				? null
+				: { sharedWorkerHost: this.options.sharedWorkerHost }),
 			...(this.options.strong === undefined ? null : { strong: this.options.strong }),
+			...(this.options.strongImports === undefined
+				? null
+				: { strongImports: this.options.strongImports }),
 			...(this.options.strongDependencies === undefined
 				? null
 				: { strongDependencies: this.options.strongDependencies }),
@@ -724,7 +740,193 @@ export class OctaneRspackPlugin {
 				test: TYPESCRIPT_RULE,
 				dependency: { not: 'url' },
 				type: 'javascript/auto',
-				use: [{ loader: 'builtin:swc-loader', options: { detectSyntax: 'auto' } }],
+				use: [
+					{
+						loader: 'builtin:swc-loader',
+						options: {
+							detectSyntax: 'auto',
+							// Octane keeps decorators as authored. Without a version, SWC gives
+							// them TypeScript's legacy semantics.
+							jsc: {
+								parser: { decorators: true },
+								transform: { decoratorVersion: '2023-11' },
+							},
+						},
+					},
+				],
+			});
+		}
+		// Each page compilation's data worker, whose modules the octane/data check also reads.
+		const dataWorkers = new WeakMap();
+		if (environment === 'client') {
+			// Each worker, the data worker and the `module worker` and `module
+			// sharedWorker` hosts, is the one file a child compilation builds. Unlike
+			// an entry of this one, it gets none of the page's global entries (a dev
+			// server's client) or chunk splitting, which the worker could not load,
+			// and no page's HTML loads it. Each page compilation's hosts, by the block
+			// request naming their blocks' URLs.
+			const workers = new WeakMap();
+			/** Page compilations whose runtime takes hot updates. */
+			const hotCompilations = new WeakSet();
+			/** The hosts, by request, that any page compilation has built. */
+			const builtWorkers = new Set();
+			/** Builds `requests`, which run in order, into one worker file. */
+			const compileWorker = (compilation, name, filename, ...requests) =>
+				new Promise((resolve, reject) =>
+					compilation
+						.createChildCompiler(
+							name,
+							{ filename },
+							// A worker has no document to load chunks into, so its dynamic imports stay in the file.
+							requests.map(
+								(request) =>
+									new compiler.webpack.EntryPlugin(compilerRoot, request, {
+										name,
+										asyncChunks: false,
+									}),
+							),
+						)
+						.compile((error, result) => (error ? reject(error) : resolve(result))),
+				);
+			const contentHash = (asset) =>
+				createHash('sha256').update(asset.source.buffer()).digest('hex');
+			/** The content hash of `compilation`'s host for `request`, unless it built none. */
+			const hostHash = (compilation, request) => {
+				const host = workers
+					.get(compilation)
+					?.get(request)
+					?.getAsset(WORKER_HOSTS[request].path.slice(1));
+				return host && contentHash(host);
+			};
+			/**
+			 * Where `compilation`'s host for `request` is served. A build names it by
+			 * its content, so it can be cached as immutable. A hot build, such as a
+			 * dev server's, keeps the host's path, which a worker restarted by a hot
+			 * update loads the new code from. A build shows it is hot only after the
+			 * host is built, so the host is built at its path and renamed here.
+			 */
+			const hostFile = (compilation, request) => {
+				const file = WORKER_HOSTS[request].path.slice(1);
+				const hash = hostHash(compilation, request);
+				if (hash === undefined || hotCompilations.has(compilation)) return file;
+				return file.replace(/\.js$/, `-${hash.slice(0, 8)}.js`);
+			};
+			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
+				if (compilation.compiler.isChild()) return;
+				// A host holds every block of its kind the page calls, and the page's
+				// graph, built by now, names them.
+				const files = new Map(Object.keys(WORKER_HOSTS).map((request) => [request, new Set()]));
+				for (const module of iterable(compilation.modules)) {
+					const resource = module.resource;
+					// The loader keys a block by its real path, which `resource` is
+					// not under `resolve.symlinks: false`.
+					if (typeof resource === 'string')
+						files.get(moduleBlockRequest(resource))?.add(realRoot(cleanModuleId(resource)));
+				}
+				const hosts = [];
+				let dataRequests = [dataWorker];
+				for (const [request, blocks] of files) {
+					if (blocks.size === 0) continue;
+					const keys = Object.fromEntries(
+						[...blocks].sort().map((file) => [workerBlockKey(root, file), file]),
+					);
+					const { name, path } = WORKER_HOSTS[request];
+					const host = compileWorker(
+						compilation,
+						name,
+						path.slice(1),
+						workerHostEntry(request, keys),
+					);
+					hosts.push(host.then((built) => [request, built]));
+					// The data worker serves the shared blocks too, ahead of its own
+					// module, for the tabs of the build the host's content names, so it
+					// waits for the host.
+					if (sharesDataWorker && request === 'shared-worker-url')
+						dataRequests = host.then((built) => {
+							const asset = built.getAsset(path.slice(1));
+							if (asset === undefined) return [dataWorker];
+							const build = contentHash(asset);
+							return [workerHostEntry(request, keys, build), dataWorker];
+						});
+				}
+				// The data worker keeps one path across deploys, so every tab shares one SharedWorker.
+				const data =
+					dataWorker &&
+					Promise.resolve(dataRequests).then((requests) =>
+						compileWorker(
+							compilation,
+							'octane-data-worker',
+							DATA_WORKER_PATH.slice(1),
+							...requests,
+						),
+					);
+				const [built, dataBuilt] = await Promise.all([Promise.all(hosts), data]);
+				if (built.length > 0) workers.set(compilation, new Map(built));
+				for (const [request] of built) builtWorkers.add(request);
+				if (dataBuilt) dataWorkers.set(compilation, dataBuilt);
+				for (const worker of [...built.map(([, host]) => host), dataBuilt]) {
+					if (!worker) continue;
+					compilation.errors.push(...worker.errors);
+					compilation.warnings.push(...worker.warnings);
+					addDependencies(compilation.fileDependencies, worker.fileDependencies);
+					addDependencies(compilation.contextDependencies, worker.contextDependencies);
+					addDependencies(compilation.missingDependencies, worker.missingDependencies);
+				}
+			});
+			// Assets emitted before the page compilation seals are lost, so the
+			// workers' wait until now.
+			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
+				compilation.hooks.additionalTreeRuntimeRequirements.tap(PLUGIN_NAME, (chunk) => {
+					if (!chunk.hasRuntime()) return;
+					for (const request of workers.get(compilation)?.keys() ?? []) {
+						const file = () => hostFile(compilation, request);
+						const build =
+							sharesDataWorker && request === 'shared-worker-url'
+								? () => hostHash(compilation, request)
+								: undefined;
+						compilation.addRuntimeModule(
+							chunk,
+							workerHostRuntimeModule(compiler.webpack, file, WORKER_HOSTS[request], build),
+						);
+					}
+				});
+				// Each runtime with HMR, however it was applied: `rspack serve` applies
+				// the plugin itself, outside `plugins`.
+				compilation.hooks.runtimeRequirementInTree
+					.for(compiler.webpack.RuntimeGlobals.hmrDownloadManifest)
+					.tap(PLUGIN_NAME, (chunk) => {
+						hotCompilations.add(compilation);
+						for (const request of builtWorkers) {
+							compilation.addRuntimeModule(
+								chunk,
+								createWorkerHmrRuntimeModule(
+									compiler.webpack,
+									hostHash(compilation, request) ?? null,
+									WORKER_HOSTS[request],
+								),
+							);
+						}
+					});
+
+				compilation.hooks.processAssets.tap(
+					{
+						name: PLUGIN_NAME,
+						stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL,
+					},
+					() => {
+						for (const [request, host] of workers.get(compilation) ?? []) {
+							const path = WORKER_HOSTS[request].path.slice(1);
+							for (const { name, source, info } of host.getAssets())
+								compilation.emitAsset(
+									name === path ? hostFile(compilation, request) : name,
+									source,
+									info,
+								);
+						}
+						for (const { name, source, info } of dataWorkers.get(compilation)?.getAssets() ?? [])
+							compilation.emitAsset(name, source, info);
+					},
+				);
 			});
 		}
 		// The octane/data contract check. `data: false` turns it off; otherwise
@@ -738,7 +940,19 @@ export class OctaneRspackPlugin {
 				{
 					resource: dataManifestPath,
 					enforce: 'post',
-					use: [{ loader: dataManifestPath, options: { root } }],
+					use: [
+						{
+							loader: dataManifestPath,
+							options: {
+								root,
+								// Off the site root, the manifest tells the page where the data worker is served.
+								setDataWorker:
+									Boolean(dataWorker) &&
+									environment === 'client' &&
+									compiler.options.output.publicPath !== '/',
+							},
+						},
+					],
 				},
 			);
 		}
@@ -810,6 +1024,17 @@ export class OctaneRspackPlugin {
 			addDependencies(compilation.missingDependencies, current.missingDependencies);
 			if (dataProgram !== null) {
 				compilation.hooks.finishModules.tap(PLUGIN_NAME, (modules) => {
+					// The data worker's own modules, from its child compilation, built by now.
+					const worker = dataWorkers.get(compilation);
+					if (worker !== undefined) {
+						const resources = new Set(Array.from(modules, (module) => module.resource));
+						modules = [
+							...modules,
+							...Array.from(iterable(worker.modules)).filter(
+								(module) => !resources.has(module.resource),
+							),
+						];
+					}
 					// Opted in by `data: true` or by importing the manifest, which is in
 					// the graph by now.
 					if (

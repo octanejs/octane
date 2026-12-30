@@ -87,7 +87,9 @@ function validateServerCallOptions(options: ServerCallOptions): void {
 	options.signal?.throwIfAborted();
 }
 
-// An authored <base> must not redirect calls away from this page's server.
+// An authored <base> must not redirect calls away from this page's server. A
+// worker that a cross-origin host's bootstrap started has a `blob:` location,
+// which no path resolves against, but its origin is the page's.
 export function post(
 	hash: string,
 	body: string,
@@ -95,7 +97,9 @@ export function post(
 	signal: AbortSignal | undefined,
 ): Promise<Response> {
 	try {
-		return fetch(new URL('/_$_ripple_rpc_$_/' + hash, globalThis.location.href).href, {
+		const at = globalThis.location;
+		const base = at.protocol === 'blob:' ? at.origin : at.href;
+		return fetch(new URL('/_$_ripple_rpc_$_/' + hash, base).href, {
 			method: 'POST',
 			headers:
 				accept === undefined

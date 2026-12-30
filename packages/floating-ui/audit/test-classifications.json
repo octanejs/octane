@@ -14,7 +14,7 @@
     {
       "path": "packages/floating-ui/tests/auto-update.test.ts",
       "disposition": "octane-only-framework-contract",
-      "reason": "Authored autoUpdate adapter coverage for synchronous initial positioning, deferred element resizes, options, virtual references, animation-frame tracking, and cleanup."
+      "reason": "autoUpdate coverage for synchronous initial positioning, native element resizes, options, virtual references, animation-frame tracking, and cleanup."
     },
     {
       "path": "packages/floating-ui/tests/browser/positioning.browser.test.ts",

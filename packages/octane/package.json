@@ -1,6 +1,6 @@
 {
   "name": "octane",
-  "version": "0.31.0",
+  "version": "0.45.0",
   "license": "MIT",
   "type": "module",
   "sideEffects": [
@@ -51,6 +51,10 @@
       "octane-islands": "./src/signals/action-capability-renderer.ts",
       "default": "./src/signals/action-capability-elsewhere.ts"
     },
+    "#octane/signals/node-storage": {
+      "octane-valdi": "./src/signals/node-storage-valdi.ts",
+      "default": "./src/signals/node-storage.ts"
+    },
     "#octane/signals/server-reads": {
       "browser": "./src/signals/server-reads-elsewhere.ts",
       "default": "./src/signals/server-reads.ts"
@@ -67,6 +71,10 @@
       "octane-islands": "./dist/signals/action-capability-renderer.js",
       "default": "./dist/signals/action-capability-elsewhere.js"
     },
+    "#octane/dist/signals/node-storage": {
+      "octane-valdi": "./dist/signals/node-storage-valdi.js",
+      "default": "./dist/signals/node-storage.js"
+    },
     "#octane/dist/signals/server-reads": {
       "browser": "./dist/signals/server-reads-elsewhere.js",
       "default": "./dist/signals/server-reads.js"
@@ -74,6 +82,10 @@
     "#octane/dist/signal-actions/bindings": {
       "octane-islands": "./dist/signals/action-capability-elsewhere.js",
       "default": "./dist/signals/candidate-producers.js"
+    },
+    "#octane/dist/data-binding": {
+      "node": "./dist/node/data/octane-binding.js",
+      "default": "./dist/data/octane-binding.js"
     }
   },
   "exports": {
@@ -88,6 +100,7 @@
     "./hydration/streamed-signals": "./src/hydration/streamed-signals.ts",
     "./hydration/independent-strategies": "./src/hydration/independent-strategies.ts",
     "./behavior": "./src/behavior-root.ts",
+    "./dom": "./src/dom.ts",
     "./dom-bindings": "./src/dom-bindings.ts",
     "./dom-binding-program": "./src/dom-binding-program.ts",
     "./dom-binding-island": "./src/dom-binding-island.ts",
@@ -98,6 +111,7 @@
     "./dom-binding-projections": "./src/dom-binding-projections.ts",
     "./react/server": "./src/react/server.ts",
     "./server": "./src/server/index.ts",
+    "./worker": "./src/worker.ts",
     "./data": "./src/data/index.ts",
     "./data/server": "./src/data/server.ts",
     "./data/react": "./src/data/react.ts",
@@ -110,6 +124,7 @@
     "./router/boundary": "./src/router/boundary.ts",
     "./signals": "./src/signals/index.ts",
     "./signals/core": "./src/signals/core.ts",
+    "./signals/renderer": "./src/signals/renderer.ts",
     "./signals/client": "./src/signals/client.ts",
     "./signals/server": "./src/signals/server.ts",
     "./signals/universal": "./src/signals/universal.ts",
@@ -123,6 +138,8 @@
     "./internal/hydration-query": "./src/signals/hydration-query-input.ts",
     "./internal/server-rpc": "./src/internal/server-rpc.ts",
     "./internal/data-client": "./src/internal/data-client.ts",
+    "./internal/data-observe": "./src/internal/data-observe.ts",
+    "./internal/worker-rpc": "./src/internal/worker-rpc.ts",
     "./static": "./src/static/index.ts",
     "./testing": "./src/testing.ts",
     "./agent": "./src/agent.ts",
@@ -142,6 +159,10 @@
     "./compiler/renderers": {
       "types": "./src/compiler/renderers.d.ts",
       "default": "./src/compiler/renderers.js"
+    },
+    "./compiler/diagnostics": {
+      "types": "./src/compiler/diagnostics.d.ts",
+      "default": "./src/compiler/diagnostics.js"
     },
     "./compiler/typescript": {
       "types": "./src/compiler/typescript.d.ts",
@@ -177,6 +198,10 @@
         "octane-islands": "./dist/signals/action-capability-renderer.js",
         "default": "./dist/signals/action-capability-elsewhere.js"
       },
+      "#octane/dist/signals/node-storage": {
+        "octane-valdi": "./dist/signals/node-storage-valdi.js",
+        "default": "./dist/signals/node-storage.js"
+      },
       "#octane/dist/signals/server-reads": {
         "browser": "./dist/signals/server-reads-elsewhere.js",
         "default": "./dist/signals/server-reads.js"
@@ -184,6 +209,10 @@
       "#octane/dist/signal-actions/bindings": {
         "octane-islands": "./dist/signals/action-capability-elsewhere.js",
         "default": "./dist/signals/candidate-producers.js"
+      },
+      "#octane/dist/data-binding": {
+        "node": "./dist/node/data/octane-binding.js",
+        "default": "./dist/data/octane-binding.js"
       }
     },
     "exports": {
@@ -243,6 +272,11 @@
         "types": "./dist/behavior-root.d.ts",
         "node": "./dist/node/behavior-root.js",
         "default": "./dist/behavior-root.js"
+      },
+      "./dom": {
+        "types": "./dist/dom.d.ts",
+        "node": "./dist/node/dom.js",
+        "default": "./dist/dom.js"
       },
       "./dom-bindings": {
         "types": "./dist/dom-bindings.d.ts",
@@ -309,6 +343,21 @@
         "node": "./dist/node/internal/data-client.js",
         "default": "./dist/internal/data-client.js"
       },
+      "./internal/data-observe": {
+        "types": "./dist/internal/data-observe.d.ts",
+        "node": "./dist/node/internal/data-observe.js",
+        "default": "./dist/internal/data-observe.js"
+      },
+      "./internal/worker-rpc": {
+        "types": "./dist/internal/worker-rpc.d.ts",
+        "node": "./dist/node/internal/worker-rpc.js",
+        "default": "./dist/internal/worker-rpc.js"
+      },
+      "./worker": {
+        "types": "./dist/worker.d.ts",
+        "node": "./dist/node/worker.js",
+        "default": "./dist/worker.js"
+      },
       "./react/server": {
         "types": "./dist/react/server.d.ts",
         "node": "./dist/node/react/server.js",
@@ -327,34 +376,34 @@
       },
       "./data": {
         "types": "./dist/data/index.d.ts",
-        "node": {
-          "import": "./dist/node/data/index.js",
-          "require": "./dist/cjs/data/index.cjs",
-          "default": "./dist/node/data/index.js"
-        },
-        "import": "./dist/data/index.js",
-        "require": "./dist/cjs/data/index.cjs",
+        "node": "./dist/node/data/index.js",
         "default": "./dist/data/index.js"
       },
       "./data/server": {
         "types": "./dist/data/server.d.ts",
-        "node": {
-          "import": "./dist/node/data/server.js",
-          "require": "./dist/cjs/data/server.cjs",
-          "default": "./dist/node/data/server.js"
-        },
-        "import": "./dist/data/server.js",
-        "require": "./dist/cjs/data/server.cjs",
+        "node": "./dist/node/data/server.js",
         "default": "./dist/data/server.js"
       },
       "./data/octane": {
         "types": "./dist/data/octane.d.ts",
-        "node": "./dist/node/data/octane.js",
+        "node": {
+          "import": "./dist/node/data/octane.js",
+          "require": "./dist/cjs/data/octane.cjs",
+          "default": "./dist/node/data/octane.js"
+        },
+        "import": "./dist/data/octane.js",
+        "require": "./dist/cjs/data/octane.cjs",
         "default": "./dist/data/octane.js"
       },
       "./data/octane/server": {
         "types": "./dist/data/octane.server.d.ts",
-        "node": "./dist/node/data/octane.server.js",
+        "node": {
+          "import": "./dist/node/data/octane.server.js",
+          "require": "./dist/cjs/data/octane.server.cjs",
+          "default": "./dist/node/data/octane.server.js"
+        },
+        "import": "./dist/data/octane.server.js",
+        "require": "./dist/cjs/data/octane.server.cjs",
         "default": "./dist/data/octane.server.js"
       },
       "./data/react": {
@@ -408,6 +457,17 @@
         "import": "./dist/signals/core.js",
         "require": "./dist/cjs/signals/core.cjs",
         "default": "./dist/signals/core.js"
+      },
+      "./signals/renderer": {
+        "types": "./dist/signals/renderer.d.ts",
+        "node": {
+          "import": "./dist/node/signals/renderer.js",
+          "require": "./dist/cjs/signals/renderer.cjs",
+          "default": "./dist/node/signals/renderer.js"
+        },
+        "import": "./dist/signals/renderer.js",
+        "require": "./dist/cjs/signals/renderer.cjs",
+        "default": "./dist/signals/renderer.js"
       },
       "./signals/client": {
         "types": "./dist/signals/client.d.ts",
@@ -538,6 +598,10 @@
       "./compiler/renderers": {
         "types": "./dist/compiler/renderers.d.ts",
         "default": "./dist/compiler/renderers.js"
+      },
+      "./compiler/diagnostics": {
+        "types": "./dist/compiler/diagnostics.d.ts",
+        "default": "./dist/compiler/diagnostics.js"
       },
       "./compiler/typescript": {
         "types": "./dist/compiler/typescript.d.ts",

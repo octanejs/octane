@@ -58,11 +58,10 @@ export function Proven() @{
 		</style>
 		<section class="proven">
 			<div class="proven-stat">
-				<span class="proven-number">11,500+</span>
+				<span class="proven-number">28,000+</span>
 				<span class="proven-label">
-					{'test executions across the compiler, runtime, SSR and bindings. This count ' +
-						'includes reruns in different compiler modes. The core suite has 3,900+ ' +
-						'distinct cases. '}
+					{'distinct test cases in the core suite across the compiler, runtime, hydration, ' +
+						'and SSR, plus production-mode reruns and binding suites across the monorepo. '}
 					<a
 						href="https://github.com/octanejs/octane/blob/main/docs/react-parity-coverage.md"
 						target="_blank"
@@ -86,6 +85,7 @@ export function Proven() @{
 					<Link to="/docs/$slug" params={{ slug: 'bindings' }}>
 						and more
 					</Link>
+					{'.'}
 				</span>
 			</div>
 		</section>

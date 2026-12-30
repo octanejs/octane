@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { createScope } from 'octane/signals';
 import {
 	createObjectContainer,
 	createObjectDriver,
 	createUniversalRoot,
+	defineUniversalComponent,
+	enableUniversalNativeReads,
+	flushUniversalSync,
 	type ObjectHostInstance,
 	type UniversalHostBatch,
+	universalPlan,
 	universalScopedClass,
+	universalValue,
+	useState,
 } from '../src/universal.js';
 import {
 	Counter,
@@ -182,5 +189,288 @@ describe('universal scoped classes over signals', () => {
 		expect(container.children[0].props.class).toBe('loud scope-a');
 		expect(batches.length).toBe(batchesAfterMount + 1);
 		expect(renders.counter).toBe(1);
+	});
+});
+
+describe('universal signal style-entry host mutations', () => {
+	it('commits single-key style updates via prepareStyleEntry/commitStyleEntry and resyncs on revert or fallback', () => {
+		enableUniversalNativeReads();
+		const scope = createScope({ scopeKey: 'signal-style-entry-mutations' });
+		const opacity$ = scope.signal$('opacity', 1);
+		const other$ = scope.signal$('other', 0);
+		const container = createObjectContainer();
+		const baseDriver = createObjectDriver();
+		let prepareBatchCalls = 0;
+		let resetCalls = 0;
+		let allowImmediate = true;
+		let commitEntryReturns = true;
+		const styleEntries: Array<{ id: number; key: string; value: unknown; cached: boolean }> = [];
+		const propMutations: Array<{ name: string; value: unknown }> = [];
+
+		const setNodeProps = (id: number, nextProps: Record<string, unknown>) => {
+			const node = baseDriver.getPublicInstance(container, id) as {
+				props: Record<string, unknown>;
+			} | null;
+			if (node) node.props = nextProps;
+		};
+
+		const stylePlan = universalPlan('object', {
+			kind: 'host',
+			type: 'view',
+			bindings: [['style', 0]],
+		});
+		const siblingPlan = universalPlan('object', {
+			kind: 'host',
+			type: 'view',
+			bindings: [['other', 0]],
+		});
+
+		const driver = {
+			...baseDriver,
+			prepareBatch(
+				target: typeof container,
+				batch: (typeof container.commits)[number],
+				context: Parameters<typeof baseDriver.prepareBatch>[2],
+			) {
+				prepareBatchCalls++;
+				return baseDriver.prepareBatch(target, batch, context);
+			},
+			mutations: {
+				commitTextUpdate: () => 0 as const,
+				commitPropUpdate(
+					id: number,
+					_type: string,
+					name: string,
+					value: unknown,
+					nextProps: Readonly<Record<string, unknown>>,
+				) {
+					propMutations.push({ name, value });
+					setNodeProps(id, { ...nextProps });
+					return 1 as const;
+				},
+				resetAfterCommit() {
+					resetCalls++;
+				},
+				prepareStyleEntry(id: number, source: { hostState: unknown }, key: string, value: unknown) {
+					if (!allowImmediate) return null;
+					const cached = source.hostState !== undefined;
+					if (!cached) source.hostState = { id };
+					styleEntries.push({ id, key, value, cached });
+					return source.hostState;
+				},
+				commitStyleEntry(token: unknown, key: string, value: unknown) {
+					if (!commitEntryReturns) return false;
+					const { id } = token as { id: number };
+					const node = baseDriver.getPublicInstance(container, id);
+					if (node) {
+						setNodeProps(id, {
+							...node.props,
+							style: { ...(node.props.style as Record<string, unknown>), [key]: value },
+						});
+					}
+					return true;
+				},
+			},
+		};
+
+		const root = createUniversalRoot(container, driver);
+		const Scene = defineUniversalComponent('object', () => [
+			universalValue(stylePlan, [{ width: 10, opacity: opacity$ }]),
+			universalValue(siblingPlan, [other$]),
+		]);
+
+		try {
+			root.render(Scene, undefined);
+			expect(prepareBatchCalls).toBe(1);
+			expect(container.children[0].props.style).toEqual({ width: 10, opacity: 1 });
+
+			// Pure single-key style flush: no prepareBatch, no resetAfterCommit.
+			flushUniversalSync(() => opacity$.set(0.25));
+			expect(prepareBatchCalls).toBe(1);
+			expect(resetCalls).toBe(0);
+			expect(styleEntries).toEqual([
+				{ id: container.children[0].id, key: 'opacity', value: 0.25, cached: false },
+			]);
+			expect(container.children[0].props.style).toEqual({ width: 10, opacity: 0.25 });
+
+			// Second immediate update reuses source.hostState.
+			flushUniversalSync(() => opacity$.set(0.5));
+			expect(styleEntries[1].cached).toBe(true);
+			expect(resetCalls).toBe(0);
+
+			// Reverting opacity back to its initial value (1) in a mixed flush must
+			// still be detected (the record's style follows immediate commits) and
+			// committed via commitPropUpdate.
+			flushUniversalSync(() => {
+				opacity$.set(1);
+				other$.set(1);
+			});
+			expect(prepareBatchCalls).toBe(1);
+			expect(resetCalls).toBe(1);
+			expect(propMutations).toContainEqual({ name: 'style', value: { width: 10, opacity: 1 } });
+			expect(container.children[0].props.style).toEqual({ width: 10, opacity: 1 });
+			expect(container.children[1].props.other).toBe(1);
+
+			// commitStyleEntry returning false falls back cleanly in a single pass without recursion.
+			commitEntryReturns = false;
+			flushUniversalSync(() => opacity$.set(0.75));
+			expect(resetCalls).toBe(2);
+			expect(container.children[0].props.style).toEqual({ width: 10, opacity: 0.75 });
+
+			// prepareStyleEntry returning null falls back cleanly.
+			commitEntryReturns = true;
+			allowImmediate = false;
+			flushUniversalSync(() => opacity$.set(0.9));
+			expect(resetCalls).toBe(3);
+			expect(container.children[0].props.style).toEqual({ width: 10, opacity: 0.9 });
+		} finally {
+			root.unmount();
+			scope.dispose();
+		}
+	});
+
+	const viewStylePlan = universalPlan('object', {
+		kind: 'host',
+		type: 'view',
+		bindings: [['style', 0]],
+	});
+
+	/** Commits each style entry to the host id it was prepared for. */
+	function styleEntryDriver(
+		container: ReturnType<typeof createObjectContainer>,
+		afterCommit: (id: number) => void = () => {},
+	) {
+		const baseDriver = createObjectDriver();
+		const log = { entries: 0 };
+		const setNodeProps = (id: number, nextProps: Record<string, unknown>) => {
+			const node = baseDriver.getPublicInstance(container, id) as {
+				props: Record<string, unknown>;
+			} | null;
+			if (node) node.props = nextProps;
+		};
+		const driver = {
+			...baseDriver,
+			mutations: {
+				commitTextUpdate: () => 0 as const,
+				commitPropUpdate(
+					id: number,
+					_type: string,
+					_name: string,
+					_value: unknown,
+					nextProps: Readonly<Record<string, unknown>>,
+				) {
+					setNodeProps(id, { ...nextProps });
+					return 1 as const;
+				},
+				resetAfterCommit() {},
+				prepareStyleEntry: (id: number) => ({ id }),
+				commitStyleEntry(token: unknown, key: string, value: unknown) {
+					const { id } = token as { id: number };
+					const node = baseDriver.getPublicInstance(container, id);
+					if (!node) return false;
+					setNodeProps(id, {
+						...node.props,
+						style: { ...(node.props.style as Record<string, unknown>), [key]: value },
+					});
+					log.entries++;
+					afterCommit(id);
+					return true;
+				},
+			},
+		};
+		return { driver, log };
+	}
+
+	it('updates a bound style that settles to a static value after immediate style entries', () => {
+		enableUniversalNativeReads();
+		const scope = createScope({ scopeKey: 'signal-style-entry-settle' });
+		const opacity$ = scope.signal$('opacity', 1);
+		const container = createObjectContainer();
+		const { driver, log } = styleEntryDriver(container);
+		let setAnimating!: (value: boolean) => void;
+		const root = createUniversalRoot(container, driver);
+		const Scene = defineUniversalComponent('object', () => {
+			const [animating, update] = useState(true, 'animating');
+			setAnimating = update;
+			return universalValue(viewStylePlan, [{ width: 10, opacity: animating ? opacity$ : 1 }]);
+		});
+
+		try {
+			root.render(Scene, undefined);
+			flushUniversalSync(() => opacity$.set(0.25));
+			flushUniversalSync(() => opacity$.set(0.6));
+			expect(log.entries).toBe(2);
+			expect(container.children[0].props.style).toEqual({ width: 10, opacity: 0.6 });
+
+			// The static style equals the value from before the style entries.
+			flushUniversalSync(() => setAnimating(false));
+			expect(container.children[0].props.style).toEqual({ width: 10, opacity: 1 });
+		} finally {
+			root.unmount();
+			scope.dispose();
+		}
+	});
+
+	it('updates every root bound to one style object when one root commits style entries', () => {
+		enableUniversalNativeReads();
+		const scope = createScope({ scopeKey: 'signal-style-entry-roots' });
+		const opacity$ = scope.signal$('opacity', 1);
+		const shared = { width: 10, opacity: opacity$ };
+		const Scene = defineUniversalComponent('object', () => universalValue(viewStylePlan, [shared]));
+		const immediateContainer = createObjectContainer();
+		const { driver, log } = styleEntryDriver(immediateContainer);
+		const immediateRoot = createUniversalRoot(immediateContainer, driver);
+		const batchedContainer = createObjectContainer();
+		const batchedRoot = createUniversalRoot(batchedContainer, createObjectDriver());
+
+		try {
+			immediateRoot.render(Scene, undefined);
+			batchedRoot.render(Scene, undefined);
+			for (const opacity of [0.25, 0.5]) {
+				flushUniversalSync(() => opacity$.set(opacity));
+				expect(immediateContainer.children[0].props.style).toEqual({ width: 10, opacity });
+				expect(batchedContainer.children[0].props.style).toEqual({ width: 10, opacity });
+			}
+			expect(log.entries).toBe(2);
+		} finally {
+			immediateRoot.unmount();
+			batchedRoot.unmount();
+			scope.dispose();
+		}
+	});
+
+	it('keeps a write a style entry makes to a source already read in the same flush', () => {
+		enableUniversalNativeReads();
+		const scope = createScope({ scopeKey: 'signal-style-entry-reentrant' });
+		const first$ = scope.signal$('first', 1);
+		const second$ = scope.signal$('second', 1);
+		const container = createObjectContainer();
+		let wrote = false;
+		const { driver } = styleEntryDriver(container, (id) => {
+			// A synchronous host callback writes to the second row's source.
+			if (!wrote && id === container.children[0].id) {
+				wrote = true;
+				second$.set(3);
+			}
+		});
+		const root = createUniversalRoot(container, driver);
+		const Scene = defineUniversalComponent('object', () => [
+			universalValue(viewStylePlan, [{ opacity: first$ }]),
+			universalValue(viewStylePlan, [{ opacity: second$ }]),
+		]);
+
+		try {
+			root.render(Scene, undefined);
+			flushUniversalSync(() => {
+				first$.set(2);
+				second$.set(2);
+			});
+			expect(wrote).toBe(true);
+			expect(container.children[0].props.style).toEqual({ opacity: 2 });
+			expect(container.children[1].props.style).toEqual({ opacity: 3 });
+		} finally {
+			root.unmount();
+			scope.dispose();
+		}
 	});
 });

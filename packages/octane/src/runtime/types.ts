@@ -16,7 +16,7 @@ import type {
 import type { HydrationIntentBoundary, HydrationReplayIntent } from '../hydration/event-capture.js';
 import type { ELEMENT_TAG } from '../runtime-tags.js';
 import type { NativeReadRetry } from '../signals/native-read-retry.js';
-import type { PendingSlotLike } from '../signals/transition-state.js';
+import type { PendingHold } from '../signals/transition-state.js';
 import type { SignalRendererOwnerIdentity, SignalOwner, ScopeSeed } from '../signals/types.js';
 import type { SignalRetryNode, OpaqueSignalKeys } from './signal-owners.js';
 import type { FragmentInstance } from './refs.js';
@@ -221,9 +221,10 @@ export interface Scope {
 // A compiled body normally owns the only region in its Scope. Context Providers
 // and loaded/lazy bodies can run a second body in that same Scope, so their
 // per-body caches live in a lazily allocated overflow Map instead of aliasing.
-// The fixed record keeps all four fields in-object with one stable V8 map.
+// The fixed record keeps all five fields in-object with one stable V8 map.
 export type CompilerMemoRegion = {
 	bodyId: number;
+	block: Block;
 	auto: any[] | undefined;
 	hooks: any[] | undefined;
 	overflow: Map<number, CompilerMemoRegion> | null;
@@ -296,7 +297,7 @@ export interface Block extends Scope {
 	pending: boolean;
 	disposed: boolean;
 	/**
-	 * RENDER_VALID / RENDER_INVALID / RENDER_RETRYING, separate from mount lifetime.
+	 * RENDER_VALID / RENDER_INVALID / RENDER_RETRYING / RENDER_CHECK_READS, separate from mount lifetime.
 	 * Kept numeric because nested renders can invalidate an active retry in place.
 	 */
 	renderStatus: number;
@@ -495,6 +496,10 @@ export interface QueuedCell {
 }
 
 export interface TransitionActionBatch {
+	/** Only standalone store writes share the drain's unread companions. */
+	storeWrite: 'implicit' | 'explicit' | undefined;
+	// Suspended peers and their still-unclaimed writes (deferUnreadStores).
+	storePeers?: Map<TransitionActionBatch, Set<TransitionActionBatch>>;
 	/** Blocks whose hook cells queued this batch's updates; they render when it is ready. */
 	blocks: Block[];
 	pendingActions: number;
@@ -505,6 +510,8 @@ export interface TransitionActionBatch {
 	origin: Block | null;
 	/** Whether a dropped render held this batch before (dropTransitionRender). */
 	held: boolean;
+	/** Whether a dropped root request rendered its hooks' cues again (takeRequestCues). */
+	cueRendered: boolean;
 	/** The batch this one entangled into by sharing a hook cell, and its own members. */
 	merged: TransitionActionBatch | null;
 	members: TransitionActionBatch[] | null;
@@ -537,10 +544,18 @@ export interface TransitionActionBatch {
 	 * Signal nodes pending in this batch (signals/pending.ts), promoted once it
 	 * and every batch entangled into it finish; null once they have been.
 	 */
-	signals?: PendingSlotLike[] | null | undefined;
+	signals?: PendingHold[] | null | undefined;
 }
 
 export interface RootRenderOwner {
+	/** Only a root adopting stores can have readers waiting for their server HTML. */
+	storeHydration?: {
+		ids: WeakMap<object, number>;
+		bound: Set<number>;
+		pending: Map<number, { arms: Set<TrySlot>; readers: Set<Block> }>;
+		batches: Set<TransitionActionBatch> | undefined;
+		stream?: { count: number; readers: Map<number | undefined, Set<Block>> } | undefined;
+	};
 	current: Block | null;
 	/** Shared document/account data owner; distinct from this root's presentation owner. */
 	signalOwner?: SignalOwner | undefined;
@@ -561,6 +576,8 @@ export interface RootRenderOwner {
 	/** Render the latest request again; `deferred` renders it as a spawned deferred pass. */
 	retry: (deferred?: boolean) => void;
 	request: ((mode: 'urgent' | 'transition') => void) | null;
+	/** The transition the latest root.render request belongs to, or null (supersedeRootRequest). */
+	requestBatch: TransitionActionBatch | null;
 	generation: number;
 	wakeable: PromiseLike<unknown> | null;
 	/** Lazily allocated only by adapters carrying metadata across fresh retry scopes. */
@@ -609,12 +626,28 @@ export interface RootRenderTransaction {
 	cells: any[] | null;
 	/** Transition batches folded into this transaction (noteTransitionBatch). */
 	batches: TransitionActionBatch[] | null;
-	/** Boundaries or the root that held a transition render; it drops at the origin's end. */
+	/**
+	 * Holders that drop a render at the origin's end. An empty list
+	 * requests a local retry for a store's first read during hydration.
+	 */
 	holders: Array<TrySlot | RootRenderOwner> | null;
 	/** Memo entries and cells transition renders replaced, three slots each (setMemoEntry). */
 	memos: any[] | null;
 	/** Text nodes with a write in `ops`; the DOM does not show that write yet (renderText). */
 	texts: Set<Text> | null;
+	/** Hidden Activities whose range needs a re-hide pass when this transaction commits. */
+	rehides: Set<ActivitySlot> | null;
+	/**
+	 * The origins rendered into this transaction before a slice parked it, in
+	 * render order, each mapped to flags: 2 urgent, 1 deferred (noteParkedOrigins).
+	 * Rolling a parked transaction back re-queues each one, since the rollback
+	 * keeps their hook updates queued but discards the renders that applied them.
+	 */
+	origins: Map<Block, number> | null;
+	/** Coalesced append-only portal frontiers keyed by target (queuePortalFrontier). */
+	portalFrontiers: Map<Node, SlotNext> | null;
+	/** Whether any deletion has been queued in this transaction. */
+	hasDeletions: boolean;
 	aborted: boolean;
 	rootRequest: boolean;
 	/** Parked reveals whose staged host events this root must accept. */
@@ -745,6 +778,10 @@ export interface StoreInst<T> {
 	/** The snapshot read during the render that queued this entry; committed to
 	 *  `value` at drain (React binds it as updateStoreInstance's nextSnapshot arg). */
 	pending: T;
+	/** The snapshot the owner's latest render attempt read, committed or not. A
+	 *  Suspense replay reuses that attempt's use() reads, so a store that moves
+	 *  off it, even back to `value`, must schedule a render with new inputs. */
+	rendered: T;
 	/** The subscribe last seen at enqueue — a store swap re-arms the tear check. */
 	subscribe: (onStoreChange: () => void) => () => void;
 	/** Immutable passive-effect deps, replaced only when subscribe changes. */
@@ -1122,7 +1159,7 @@ export interface ActivitySlot {
 	/** Monotone gate: ref-free Activities never walk host-ref manifests. */
 	hasRefs: boolean;
 	/** Insertion-effect rollback is paid only by Activities that contain them. */
-	hasInsertionEffects: boolean;
+	insertionEffects: Set<EffectSlot> | null;
 	pendingInsertions: InsertionEffectReplays | null;
 	/** Allocated on first hide; scratch sets are reused across visibility updates. */
 	hiddenDom: ActivityHiddenDom | null;

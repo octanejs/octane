@@ -26,11 +26,31 @@
 		{
 			"files": [
 				"packages/base-ui/src/utils/styles.tsrx",
-				"packages/base-ui/src/field/error/FieldError.tsrx",
-				"packages/base-ui/src/select/root/SelectRoot.tsrx",
+				"packages/base-ui/src/checkbox/root/CheckboxRoot.tsrx",
+				"packages/base-ui/src/combobox/input/ComboboxInput.tsrx",
+				"packages/base-ui/src/combobox/popup/ComboboxPopup.tsrx",
+				"packages/base-ui/src/combobox/positioner/ComboboxPositioner.tsrx",
 				"packages/base-ui/src/combobox/root/AriaCombobox.tsrx",
+				"packages/base-ui/src/dialog/portal/DialogPortal.tsrx",
+				"packages/base-ui/src/dialog/root/useRenderDialogRoot.tsrx",
+				"packages/base-ui/src/field/error/FieldError.tsrx",
+				"packages/base-ui/src/floating-ui-react/components/FloatingFocusManager.tsrx",
+				"packages/base-ui/src/floating-ui-react/components/FloatingPortal.tsrx",
+				"packages/base-ui/src/menu/positioner/MenuPositioner.tsrx",
+				"packages/base-ui/src/menu/root/MenuRoot.tsrx",
+				"packages/base-ui/src/navigation-menu/trigger/NavigationMenuTrigger.tsrx",
+				"packages/base-ui/src/otp-field/root/OTPFieldRoot.tsrx",
+				"packages/base-ui/src/popover/positioner/PopoverPositioner.tsrx",
+				"packages/base-ui/src/popover/root/PopoverRoot.tsrx",
+				"packages/base-ui/src/preview-card/root/PreviewCardRoot.tsrx",
+				"packages/base-ui/src/select/positioner/SelectPositioner.tsrx",
+				"packages/base-ui/src/select/root/SelectRoot.tsrx",
+				"packages/base-ui/src/slider/thumb/SliderThumb.tsrx",
+				"packages/base-ui/src/switch/root/SwitchRoot.tsrx",
+				"packages/base-ui/src/tabs/indicator/TabsIndicator.tsrx",
 				"packages/base-ui/src/toast/viewport/ToastViewport.tsrx",
-				"packages/base-ui/src/toast/utils/test-utils.tsrx"
+				"packages/base-ui/src/toast/utils/test-utils.tsrx",
+				"packages/base-ui/src/tooltip/root/TooltipRoot.tsrx"
 			],
 			"options": {
 				"parser": "tsrx"

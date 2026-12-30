@@ -60,7 +60,7 @@ async function withDom<T>(run: (window: JSDOM['window']) => Promise<T>): Promise
 // compiler-proven void root mirrors the specialized starter entries; the
 // generic createRoot output handler retains the descriptor renderer, whose
 // spread and host-prop paths own function form actions by design.
-async function bundleApp(source: string, extraEntry = '') {
+async function bundleApp(source: string, extraEntry = '', define: Record<string, string> = {}) {
 	const { code } = compile(source, resolve(TESTS, 'form-action-bundle.tsrx'), {
 		mode: 'client',
 		dev: false,
@@ -74,7 +74,7 @@ async function bundleApp(source: string, extraEntry = '') {
 			sourcefile: 'form-action-bundle-entry.js',
 		},
 		bundle: true,
-		define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+		define: { 'process.env.NODE_ENV': JSON.stringify('production'), ...define },
 		format: 'esm',
 		logLevel: 'silent',
 		minifyWhitespace: true,
@@ -107,7 +107,7 @@ describe('production form-action reachability', () => {
 			`export function App(props: { onClick: () => void }) @{ <button onClick={props.onClick}>go</button> }`,
 		);
 		expect(text).not.toMatch(/function handleFormSubmit\(/);
-		expect(text).not.toMatch(/function startTransition\(/);
+		expect(text).not.toMatch(/function runTransition\(/);
 		expect(text).not.toMatch(/function (?:maybeEnqueueRestore|maybeFlushDiscrete)\(/);
 
 		await withDom(async (window) => {
@@ -120,6 +120,43 @@ describe('production form-action reachability', () => {
 				root.render(App, { onClick: () => clicks++ });
 				container.querySelector('button')!.click();
 				expect(clicks).toBe(1);
+			} finally {
+				root.unmount();
+			}
+		});
+	});
+
+	it('can exclude function actions from opaque spreads while preserving native submits', async () => {
+		const text = await bundleApp(
+			`export function App(props: { fields: Record<string, unknown>; onSubmit: () => void }) @{
+				<form {...props.fields} onSubmit={props.onSubmit}><button>go</button></form>
+			}`,
+			"export { flushSync } from 'octane';",
+			{ __OCTANE_FUNCTION_FORM_ACTIONS__: 'false' },
+		);
+		expect(/function (?:handleFormSubmit|runTransition|beginTransitionSlice)\(/.test(text)).toBe(
+			false,
+		);
+
+		await withDom(async (window) => {
+			const { App, createRoot, flushSync } = await load(text);
+			const container = window.document.createElement('div');
+			window.document.body.append(container);
+			const errors: unknown[] = [];
+			const root = createRoot(container, { onUncaughtError: (error) => errors.push(error) });
+			let submits = 0;
+			const render = (action: unknown) =>
+				flushSync(() => root.render(App, { fields: { action }, onSubmit: () => submits++ }));
+			try {
+				render('/post');
+				const form = container.querySelector('form')!;
+				expect(form.getAttribute('action')).toBe('/post');
+				expect(submit(window, form)).toBe(false);
+				expect(submits).toBe(1);
+				render(null);
+				expect(form.hasAttribute('action')).toBe(false);
+				render(() => {});
+				expect(errors.map(String)).toEqual([expect.stringContaining('#376')]);
 			} finally {
 				root.unmount();
 			}
@@ -162,7 +199,7 @@ describe('production form-action reachability', () => {
 			"export { flushSync } from 'octane';",
 		);
 		expect(text).not.toMatch(/function handleFormSubmit\(/);
-		expect(text).not.toMatch(/function startTransition\(/);
+		expect(text).not.toMatch(/function runTransition\(/);
 
 		await withDom(async (window) => {
 			const { App, createRoot, flushSync } = await load(text);
@@ -331,7 +368,7 @@ describe('production descriptor capability reachability', () => {
 		);
 		expect(text).toMatch(/function childSlot\(/);
 		expect(text).not.toMatch(/function handleFormSubmit\(/);
-		expect(text).not.toMatch(/function startTransition\(/);
+		expect(text).not.toMatch(/function runTransition\(/);
 		expect(text).not.toMatch(FRAGMENT_INSTANCE);
 
 		await withDom(async (window) => {

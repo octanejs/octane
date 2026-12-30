@@ -1,7 +1,7 @@
 'use client';
 import type * as React from 'octane';
 import { EMPTY_OBJECT, EMPTY_ARRAY } from '@octanejs/base-ui-utils/empty';
-import { useRenderElement } from '../../useRenderElement.tsrx';
+import { useRenderElement, type DefaultTagName } from '../../useRenderElement.tsrx';
 import { useCompositeItem } from './useCompositeItem';
 import type { BaseUIComponentProps } from '../../types';
 import type { StateAttributesMapping } from '../../getStateAttributesProps';
@@ -45,7 +45,7 @@ export interface CompositeItemProps<Metadata, State extends Record<string, any>>
 	props?: Array<Record<string, any> | (() => Record<string, any>)> | undefined;
 	state?: State | undefined;
 	stateAttributesMapping?: StateAttributesMapping<State> | undefined;
-	tag?: keyof React.JSX.IntrinsicElements | undefined;
+	tag?: DefaultTagName | undefined;
 }
 
 export namespace CompositeItem {

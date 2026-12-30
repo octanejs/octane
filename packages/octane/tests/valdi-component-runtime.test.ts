@@ -202,6 +202,25 @@ describe.each([false, true])('Valdi component runtime in dev=%s', (dev) => {
 		expect(render(module['registry'].Empty, {})).toEqual([]);
 	});
 
+	it('registers every component declarator of a multi-declarator statement', () => {
+		const { module, render } = fixture(
+			`import { memo } from 'octane';
+			 export const count = 2, Label = (props) => <label value={props.value} />, Badge = memo(() => <badge />);
+			 const prefix = 'n', Local = (props) => <icon value={prefix + props.n} />;
+			 export function Scene() @{ <frame><Local n={count} /><Badge /></frame> }`,
+			dev,
+		);
+		expect(module['count']).toBe(2);
+		expect(render(module['Label'], { value: 'export' })).toMatchObject([
+			{ tag: 'label', props: { value: 'export' } },
+		]);
+		expect(render(module['Badge'], {})[0].tag).toBe('badge');
+		expect(render(module['Scene'], {})[0].children).toMatchObject([
+			{ tag: 'icon', props: { value: 'n2' } },
+			{ tag: 'badge' },
+		]);
+	});
+
 	it('resolves a computed identifier in its lexical scope', () => {
 		const { module, render } = fixture(
 			`function row() { return 'kept'; }
@@ -297,6 +316,42 @@ describe.each([false, true])('Valdi component runtime in dev=%s', (dev) => {
 		const view = render(module['Scene'], { label: 'visible', read })[0];
 		expect(log).toEqual(['', 'visible', true, 'read', 'read']);
 		expect(view.children.map((child) => child.props['value'])).toEqual(['visible', 'visible']);
+	});
+
+	it('renders registered descriptors returned by factories without treating nested helpers as tags', () => {
+		const { module, render } = fixture(
+			`function Badge() @{ <badge/> }
+			 function makeBadge() {
+				function helper() { return () => <label/>; }
+				return Badge;
+			 }
+			 function makeRow() { function row() @{ <label/> } return row; }
+			 function replaceable() { return () => <unused/>; }
+			 replaceable = makeBadge;
+			 const First = makeBadge();
+			 export const Exported = makeBadge?.();
+			 const Second = replaceable();
+			 const row = makeRow();
+			 function redeclaredBadges() {
+				function redeclared() { return () => <unused/>; }
+				var redeclared = makeBadge;
+				function looped() { return () => <unused/>; }
+				for (var looped of [makeBadge]);
+				const Third = redeclared();
+				const Fourth = looped();
+				return <><Third/><Fourth/></>;
+			 }
+			 export function Scene() @{ <view><First/><Second/>{redeclaredBadges()}{row()}</view> }`,
+			dev,
+		);
+		expect(render(module['Scene'], {})[0].children.map((child) => child.tag)).toEqual([
+			'badge',
+			'badge',
+			'badge',
+			'badge',
+			'label',
+		]);
+		expect(render(module['Exported'], {})[0].tag).toBe('badge');
 	});
 
 	it('renders a local template body in a fragment and passes it as a callable prop', () => {

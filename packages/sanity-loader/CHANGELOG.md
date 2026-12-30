@@ -1,5 +1,330 @@
 # @octanejs/sanity-loader
 
+## 0.1.46
+
+### Patch Changes
+
+- Updated dependencies [7e8111c]
+- Updated dependencies [2a07c1f]
+- Updated dependencies [aa8f075]
+- Updated dependencies [e8ee682]
+- Updated dependencies [e940942]
+- Updated dependencies [b145de1]
+- Updated dependencies [892e42a]
+- Updated dependencies [892e42a]
+  - octane@0.45.0
+
+## 0.1.45
+
+### Patch Changes
+
+- Updated dependencies [ad55d8e]
+- Updated dependencies [48f531c]
+- Updated dependencies [48f531c]
+- Updated dependencies [acde69c]
+- Updated dependencies [371792a]
+- Updated dependencies [f8a9caa]
+  - octane@0.44.0
+
+## 0.1.44
+
+### Patch Changes
+
+- Updated dependencies [6ef0ecb]
+- Updated dependencies [85f6f9b]
+- Updated dependencies [25a0d89]
+- Updated dependencies [34226f3]
+- Updated dependencies [a134f8b]
+- Updated dependencies [a50d23d]
+- Updated dependencies [62ef851]
+- Updated dependencies [b3f05d0]
+- Updated dependencies [58eff66]
+- Updated dependencies [40d25b0]
+- Updated dependencies [db71629]
+- Updated dependencies [f8684fe]
+- Updated dependencies [d2982b3]
+- Updated dependencies [2dc1820]
+- Updated dependencies [71a948d]
+- Updated dependencies [f315423]
+- Updated dependencies [f40566a]
+- Updated dependencies [aa605aa]
+- Updated dependencies [979ac90]
+- Updated dependencies [708510c]
+- Updated dependencies [0b1e21f]
+- Updated dependencies [3f8fea3]
+- Updated dependencies [05a193b]
+- Updated dependencies [5bcb1ba]
+- Updated dependencies [7fae475]
+- Updated dependencies [8deaffb]
+- Updated dependencies [8ff32dd]
+- Updated dependencies [2c54336]
+- Updated dependencies [281a4cd]
+- Updated dependencies [fe2d72d]
+- Updated dependencies [cc11d98]
+- Updated dependencies [4e78f20]
+- Updated dependencies [0203161]
+- Updated dependencies [5c588c9]
+- Updated dependencies [de1e767]
+- Updated dependencies [8ebd0e7]
+  - octane@0.43.0
+
+## 0.1.43
+
+### Patch Changes
+
+- Updated dependencies [9df5be0]
+- Updated dependencies [757b984]
+- Updated dependencies [66977ba]
+- Updated dependencies [6c9097a]
+- Updated dependencies [6e4ca3f]
+- Updated dependencies [f74c078]
+- Updated dependencies [7ccdaf2]
+- Updated dependencies [713c9c3]
+- Updated dependencies [4dea5fe]
+- Updated dependencies [e6d2b81]
+- Updated dependencies [ce3c0e0]
+- Updated dependencies [40fef25]
+  - octane@0.42.0
+
+## 0.1.42
+
+### Patch Changes
+
+- Updated dependencies [d759cc8]
+- Updated dependencies [044319f]
+- Updated dependencies [a388990]
+- Updated dependencies [816a1c3]
+  - octane@0.41.0
+
+## 0.1.41
+
+### Patch Changes
+
+- Updated dependencies [d73df87]
+- Updated dependencies [63185c3]
+- Updated dependencies [b04e337]
+- Updated dependencies [4267728]
+- Updated dependencies [a5d07b2]
+- Updated dependencies [cfc1798]
+- Updated dependencies [cfc1798]
+- Updated dependencies [f782515]
+- Updated dependencies [2d23087]
+- Updated dependencies [878e5dc]
+- Updated dependencies [8e860a4]
+- Updated dependencies [9e8d1eb]
+- Updated dependencies [7694844]
+- Updated dependencies [5ee98cb]
+- Updated dependencies [906f9c2]
+- Updated dependencies [df0d905]
+- Updated dependencies [4257523]
+- Updated dependencies [121c104]
+- Updated dependencies [76227f7]
+  - octane@0.40.0
+
+## 0.1.40
+
+### Patch Changes
+
+- Updated dependencies [a4acb39]
+- Updated dependencies [9b0d3ec]
+- Updated dependencies [6adb54d]
+- Updated dependencies [0ff87ab]
+- Updated dependencies [4351449]
+- Updated dependencies [df436ff]
+- Updated dependencies [0bfba22]
+- Updated dependencies [932bea7]
+- Updated dependencies [7fead42]
+  - octane@0.39.0
+
+## 0.1.39
+
+### Patch Changes
+
+- Updated dependencies [fd3fa62]
+- Updated dependencies [3caf92b]
+- Updated dependencies [3bd668f]
+- Updated dependencies [ed88723]
+- Updated dependencies [159e971]
+- Updated dependencies [aebeeca]
+- Updated dependencies [7180895]
+- Updated dependencies [ffc7908]
+- Updated dependencies [6bef6fc]
+- Updated dependencies [716eee7]
+- Updated dependencies [e7aa04c]
+- Updated dependencies [207894a]
+- Updated dependencies [5755def]
+- Updated dependencies [61ae6e5]
+- Updated dependencies [7137c25]
+- Updated dependencies [124a766]
+- Updated dependencies [98ae3a9]
+- Updated dependencies [417968d]
+- Updated dependencies [2ecc291]
+- Updated dependencies [4da7395]
+- Updated dependencies [efdfd67]
+- Updated dependencies [9f344bd]
+- Updated dependencies [6dbf684]
+- Updated dependencies [61b0546]
+- Updated dependencies [148ec52]
+- Updated dependencies [67a77ee]
+- Updated dependencies [1829f39]
+- Updated dependencies [270436b]
+- Updated dependencies [3e3d1c1]
+- Updated dependencies [66e6d2d]
+- Updated dependencies [d32a9ed]
+- Updated dependencies [74efb61]
+- Updated dependencies [cb0e025]
+- Updated dependencies [95b0ab3]
+- Updated dependencies [6b4cda6]
+- Updated dependencies [249ce44]
+  - octane@0.38.0
+
+## 0.1.38
+
+### Patch Changes
+
+- Updated dependencies [4392cee]
+- Updated dependencies [00ccdc2]
+- Updated dependencies [9fcbff2]
+- Updated dependencies [117a556]
+- Updated dependencies [111e0d7]
+- Updated dependencies [752d0b3]
+- Updated dependencies [739e7de]
+- Updated dependencies [56e3b21]
+- Updated dependencies [91bddbb]
+- Updated dependencies [a72c279]
+- Updated dependencies [a72c279]
+  - octane@0.37.0
+
+## 0.1.37
+
+### Patch Changes
+
+- Updated dependencies [9063ed8]
+- Updated dependencies [ba68452]
+- Updated dependencies [26160c0]
+- Updated dependencies [5cd936e]
+- Updated dependencies [a9da31a]
+- Updated dependencies [3df6d8f]
+- Updated dependencies [949d53b]
+  - octane@0.36.0
+
+## 0.1.36
+
+### Patch Changes
+
+- Updated dependencies [c4c53dc]
+- Updated dependencies [9590c4a]
+- Updated dependencies [46a4337]
+- Updated dependencies [5f10ee9]
+- Updated dependencies [830c318]
+- Updated dependencies [d0d41e8]
+- Updated dependencies [e328fe3]
+- Updated dependencies [66b2874]
+- Updated dependencies [6af3221]
+- Updated dependencies [779223a]
+- Updated dependencies [fe81886]
+  - octane@0.35.0
+
+## 0.1.35
+
+### Patch Changes
+
+- Updated dependencies [ce94c74]
+- Updated dependencies [a24fb47]
+- Updated dependencies [d1bd885]
+- Updated dependencies [e213ea1]
+- Updated dependencies [4162a6a]
+- Updated dependencies [8605165]
+- Updated dependencies [4a4c324]
+- Updated dependencies [d5de206]
+- Updated dependencies [7c5825b]
+- Updated dependencies [91bcccb]
+- Updated dependencies [3df594c]
+- Updated dependencies [c805bf8]
+- Updated dependencies [2a43be9]
+- Updated dependencies [5e161ce]
+- Updated dependencies [49b59fc]
+  - octane@0.34.0
+
+## 0.1.34
+
+### Patch Changes
+
+- Updated dependencies [e8c4792]
+- Updated dependencies [548d34c]
+- Updated dependencies [b4794b9]
+- Updated dependencies [d8c26f6]
+- Updated dependencies [badb7a8]
+- Updated dependencies [6d310f9]
+- Updated dependencies [17e226b]
+- Updated dependencies [edf67f8]
+- Updated dependencies [40e8d1f]
+- Updated dependencies [43682da]
+- Updated dependencies [a90a705]
+- Updated dependencies [4611a4d]
+- Updated dependencies [325c09e]
+- Updated dependencies [622c28f]
+- Updated dependencies [a2f963c]
+- Updated dependencies [cc4e238]
+- Updated dependencies [35a00c8]
+- Updated dependencies [5eeb01a]
+- Updated dependencies [6821d2d]
+- Updated dependencies [43682da]
+- Updated dependencies [d46ad90]
+- Updated dependencies [77c4f90]
+- Updated dependencies [aa96ae1]
+- Updated dependencies [f77b289]
+- Updated dependencies [0d2386b]
+- Updated dependencies [9ec0f43]
+- Updated dependencies [3b6ecc2]
+- Updated dependencies [8fb6721]
+- Updated dependencies [da01f02]
+- Updated dependencies [76bc3b5]
+  - octane@0.33.0
+
+## 0.1.33
+
+### Patch Changes
+
+- Updated dependencies [2445b2b]
+- Updated dependencies [b5e19ba]
+- Updated dependencies [ad75044]
+- Updated dependencies [26e5fad]
+- Updated dependencies [e704632]
+- Updated dependencies [91629fb]
+- Updated dependencies [984ab78]
+- Updated dependencies [970cb1f]
+- Updated dependencies [ee8f45d]
+- Updated dependencies [6a7b473]
+- Updated dependencies [dabd2c6]
+- Updated dependencies [83c4db3]
+- Updated dependencies [3aa600c]
+- Updated dependencies [f7d38e8]
+- Updated dependencies [22c366f]
+- Updated dependencies [07647a9]
+- Updated dependencies [30abd69]
+- Updated dependencies [daf54b9]
+- Updated dependencies [26a845f]
+- Updated dependencies [a0d93d4]
+- Updated dependencies [b4319d8]
+- Updated dependencies [ffa6a27]
+- Updated dependencies [4657400]
+- Updated dependencies [26d3237]
+- Updated dependencies [2e9079e]
+- Updated dependencies [a53d6d7]
+- Updated dependencies [3684a90]
+- Updated dependencies [bf2218d]
+- Updated dependencies [f86e827]
+- Updated dependencies [49415c6]
+- Updated dependencies [d0c8de0]
+- Updated dependencies [0b66ca0]
+- Updated dependencies [0a7cdc4]
+- Updated dependencies [644caba]
+- Updated dependencies [a866184]
+- Updated dependencies [0bea5ea]
+- Updated dependencies [b398689]
+  - octane@0.32.0
+
 ## 0.1.32
 
 ### Patch Changes

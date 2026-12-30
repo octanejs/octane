@@ -7,6 +7,7 @@ import {
 	compileNodeEnvReads,
 	DEVELOPMENT_FLAG,
 	DEVELOPMENT_FLAG_DECLARATION,
+	TEST_FLAG_DECLARATION,
 } from '../../packages/octane/scripts/compile-node-env.mjs';
 import { specializeErrorCalls } from '../../packages/octane/scripts/specialize-error-calls.mjs';
 import * as noArgumentErrorMessage from '../../packages/octane/src/error-message-no-arguments.ts';
@@ -72,6 +73,30 @@ export function dev() {
 	}
 });
 
+test("a 'test' comparison reads its own flag once while the module evaluates", async () => {
+	const source = `export const forms = () => [
+	process.env.NODE_ENV === 'test',
+	'test' != process.env.NODE_ENV,
+	process.env.NODE_ENV !== 'production',
+];`;
+	const compiled = compileNodeEnvReads(source, 'module.ts');
+	assert.ok(compiled.startsWith(`${DEVELOPMENT_FLAG_DECLARATION}\n${TEST_FLAG_DECLARATION}\n`));
+	assert.equal(compiled.split('process.env.NODE_ENV').length - 1, 2);
+	for (const [mode, underTest, development] of [
+		[undefined, false, true],
+		['test', true, true],
+		['development', false, true],
+		['production', false, false],
+	]) {
+		const { exports, context } = await evaluate(
+			compiled,
+			mode === undefined ? {} : { NODE_ENV: mode },
+		);
+		delete context.process;
+		assert.deepEqual([...exports.forms()], [underTest, !underTest, development], String(mode));
+	}
+});
+
 test('specialized errors keep their messages without process after evaluation', async () => {
 	const source = `import { formatClientError } from './error-codes.client.generated.js';
 export function fail() { throw new TypeError(formatClientError(313)); }`;
@@ -122,6 +147,34 @@ test('the compiled flag still takes a bundler substitution', async () => {
 	}
 });
 
+test('Node bundles can strip inspection even when esbuild cannot inline the module flag', async () => {
+	const compiled = compileNodeEnvReads(
+		`import { value } from './value.js';
+		export function inspect() {
+			if (process.env.NODE_ENV !== 'production') return 'DEVELOPMENT ONLY';
+			return value;
+		}`,
+		'data/owner.ts',
+	);
+	for (const development of [true, false]) {
+		const { code } = await transform(compiled, {
+			loader: 'ts',
+			format: 'esm',
+			minify: true,
+			define: { __DEV__: String(development) },
+		});
+		assert.equal(code.includes('DEVELOPMENT ONLY'), development);
+	}
+	const runnable = compiled.replace("import { value } from './value.js';", "const value = 'p';");
+	for (const mode of ['development', 'production']) {
+		const { exports, context } = await evaluate(runnable, { NODE_ENV: mode });
+		delete context.process;
+		assert.equal(exports.inspect(), mode === 'production' ? 'p' : 'DEVELOPMENT ONLY');
+		context.__DEV__ = true;
+		assert.equal(exports.inspect(), mode === 'production' ? 'p' : 'DEVELOPMENT ONLY');
+	}
+});
+
 test('modules without environment reads are returned unchanged', () => {
 	for (const source of [
 		'export const a = 1;',
@@ -150,6 +203,7 @@ test('reads it cannot compile fail the build instead of shipping a live lookup',
 			/cannot declare its own process/,
 		],
 		["const __octaneDev = 1; process.env.NODE_ENV === 'production';", /__octaneDev is reserved/],
+		["const __octaneTest = 1; process.env.NODE_ENV === 'test';", /__octaneTest is reserved/],
 	]) {
 		assert.throws(() => compileNodeEnvReads(source, 'module.ts'), reason, source);
 	}

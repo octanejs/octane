@@ -318,18 +318,23 @@ export function ProfileEditor({ user }) @{
 }
 ```
 
-A Strong module cannot update state or read or write `ref.current` while rendering, or
-update state synchronously while setting up an effect. The compiler caches eligible
-calculations and callbacks itself. Effects
-and imperative handles infer dependencies: an explicit array that differs from the
-inferred inputs is an error, and an equivalent one is a hint. `useMemo` and
-`useCallback` allow manual dependency control, using explicit lists as written,
-inferring omitted or `undefined` lists, and recomputing the memo or refreshing
-the callback on each render for `null`. Event handlers still update
+A Strong module cannot update state, write signals, or read or write `ref.current`
+while rendering, update state synchronously while setting up an effect or callback ref,
+write inside `derived$`, or reassign a component-local `let`/`var` after render. In
+`.tsrx`, it also checks template safety (`@for` with stable keys and no static row `id`,
+`@if` instead of `{cond && <X />}`, `@try`/`@catch` instead of JS `try`/`catch` around
+JSX, and matching renderer hook imports). The compiler caches eligible calculations and
+callbacks itself. Effects, imperative handles, and `useTrackedLayoutSnapshot` infer
+dependencies: an explicit array that differs from the inferred inputs is an error, and
+an equivalent one is a hint. `useMemo` and `useCallback` allow manual dependency
+control, using explicit lists as written (an explicit `useMemo` list cannot omit a
+captured reactive value), inferring omitted or `undefined` lists, and recomputing the
+memo or refreshing the callback on each render for `null`. Event handlers still update
 state, and effects still synchronize external systems.
 
 [Strong mode](/docs/strong-mode) covers enabling it, adopting it in an existing app,
-replacements for the React idioms it rejects, and every diagnostic.
+requiring Strong dependencies with `compiler.strongDependencies`, replacements for the
+React idioms it rejects, and every diagnostic.
 
 <details className="deep-dive">
 	<summary>Octane deep dive: state getters and conditional hooks</summary>
@@ -488,8 +493,7 @@ hydration. Keep it free of side effects; use an effect for subscriptions and
 other work requiring cleanup. In Strong mode, the factory follows the rules of a
 lazy `useState` initializer: it may read a clock, randomness, or browser state,
 but it may not schedule work. The ref's `current` is read or changed from an
-event or effect, not during render. The experimental Valdi writer's existing
-adapter ABI does not support this hook.
+event or effect, not during render.
 
 ### Synchronize an external system with `useEffect`
 
@@ -660,9 +664,11 @@ and first hydration render use the mount-only `initial`, which defaults to
 `initial`, `previous` may be `undefined`.
 
 Keep the measurement synchronous and free of writes and resource setup. An
-oscillating measurement reaches the update depth limit. For changes such as
-resizing between component commits, have an observer callback update state to
-request another commit and measurement. Use this hook in the DOM renderer.
+oscillating measurement reaches the update depth limit. Use this hook in the DOM
+renderer (or a universal renderer that implements layout snapshots).
+
+To follow an element's size between commits, use
+[`useElementSize`](#use-element-size) instead.
 
 To measure only when particular values change, use
 `useTrackedLayoutSnapshot(measure, options, inputs?)`. It measures in the same
@@ -705,6 +711,334 @@ commit, so the new-state capture includes the settled value. Until the frame,
 the snapshot keeps its previous value, so `flushSync` no longer waits for it.
 `setLayoutSnapshotTiming('commit')` switches back; snapshots still waiting then
 measure with the next commit.
+
+<h3 id="use-element-size">
+	Follow an element's size with <code>useElementSize</code>
+</h3>
+
+Use `useElementSize` from `octane/dom` when content, fonts, or CSS can resize an
+element without a component render. Attach the returned ref to one element.
+
+```tsrx
+'use strong';
+
+import { useElementSize } from 'octane/dom';
+
+export function Preview() @{
+	const [ref, size] = useElementSize('border-box');
+	<section>
+		<div ref={ref}>Preview content</div>
+		<output>{size ? `Block size: ${size.blockSize}px` : 'Not measured'}</output>
+	</section>
+}
+```
+
+Choose `'content-box'` or `'border-box'`. The result contains the first
+fragment's logical `inlineSize` and `blockSize` in CSS pixels, not necessarily
+width and height. Equal measurements keep the same result. Avoid using it to
+resize the observed element itself.
+
+The size starts as `null` on the server and client. It stays `null` until
+`ResizeObserver` reports the requested box, including when observation is
+unavailable. Zero is a measurement. Detaching the ref disconnects the observer;
+a new target or box waits for its own measurement. For a synchronous measurement
+at commit, use [`useLayoutSnapshot`](#use-layout-snapshot).
+
+If you combine refs, keep the array stable. Strong mode caches
+`ref={[ref, otherRef]}` when both refs are stable. In compatibility mode,
+use `useMemo(() => [ref, otherRef])` so each render doesn't restart observation.
+
+<h3 id="use-client-size">
+	Read an element's client dimensions with <code>useClientSize</code>
+</h3>
+
+Use `useClientSize` from `octane/dom` when a calculation needs the browser's
+`clientWidth` and `clientHeight`. For an ordinary scroll container these are
+integer CSS pixels along the physical axes. They include padding and exclude
+borders and the space taken up by scrollbars. CSS transforms do not scale them.
+
+```tsrx
+'use strong';
+
+import { useClientSize } from 'octane/dom';
+
+export function ImagePreview({ src, alt }: { src: string; alt: string }) @{
+	const [viewport, size] = useClientSize();
+	<figure>
+		<div ref={viewport} style={{ height: '20rem', overflow: 'auto' }}>
+			<img src={src} alt={alt} />
+		</div>
+		<figcaption>{size ? `Viewport ${size.width} × ${size.height} px` : ''}</figcaption>
+	</figure>
+}
+```
+
+The read-only size is `null` on the server, before measurement and after
+detach. Zero is a valid width or height. Equal readings keep the same object.
+Attach the ref to one element and avoid sizing that element from the reading.
+
+`useLayoutSnapshot` reads both dimensions on component commits, before paint
+with the default timing. Between commits, `ResizeObserver` watches the content
+box. A padding change that leaves that box unchanged can go unnoticed until
+the next commit. Without `ResizeObserver`, only commits trigger measurements.
+Even an unchanged reading can force layout after a DOM write. If logical box
+sizes suffice, [`useElementSize`](#use-element-size) avoids these commit-time reads.
+
+<h3 id="use-horizontal-overflow">
+	Check horizontal scroll extent with <code>useHorizontalOverflow</code>
+</h3>
+
+Attach the first ref to a scroller and the second to a table or wrapper whose
+box grows with the content. For example, make a wide table a named region
+that keyboard users can focus and scroll.
+
+```tsrx
+'use strong';
+
+import type { OctaneNode } from 'octane';
+import { useHorizontalOverflow } from 'octane/dom';
+
+export function Results({ children }: { children: OctaneNode }) @{
+	const [scroller, content, overflowing] = useHorizontalOverflow(1);
+	<div
+		ref={scroller}
+		style={{ overflowX: 'auto' }}
+		role={overflowing ? 'region' : undefined}
+		aria-label={overflowing ? 'Results' : undefined}
+		tabIndex={overflowing ? 0 : undefined}
+	>
+		<table ref={content}>{children}</table>
+	</div>
+}
+```
+
+The reading is `null` on the server and until both refs are attached and
+measured. It is `true` when the scroller's `scrollWidth - clientWidth` exceeds
+the initial tolerance in CSS pixels. The tolerance defaults to zero, must be
+finite and nonnegative, and stays fixed until remount.
+
+`useLayoutSnapshot` takes the first reading before paint with default timing.
+One `ResizeObserver` then follows the scroller's content box and the content
+element's border box. Changes in scroll extent that resize neither box can go
+unnoticed. Without `ResizeObserver`, measurements run only on layout commits.
+
+<h3 id="use-horizontal-scroll-edges">
+	Show more content with <code>useHorizontalScrollEdges</code>
+</h3>
+
+Use the two flags to render scroll hints or disable previous and next buttons.
+The first ref goes on the scroller. Attach the optional second ref to an
+element whose width follows the content, such as a table or a row of cards.
+
+```tsrx
+'use strong';
+
+import type { OctaneNode } from 'octane';
+import { useHorizontalScrollEdges } from 'octane/dom';
+
+export function Cards({ children }: { children: OctaneNode }) @{
+	const [scroller, content, edges] = useHorizontalScrollEdges();
+	<section>
+		<div ref={scroller} style={{ overflowX: 'auto' }} role="region" aria-label="Cards" tabIndex={0}>
+			<div ref={content} style={{ display: 'flex', width: 'max-content' }}>
+				{children}
+			</div>
+		</div>
+		@if (edges?.canScrollEnd) {
+			<p>Scroll for more cards</p>
+		}
+	</section>
+}
+```
+
+The reading is `null` on the server, before measurement and after scroller
+detach. For horizontal writing, `canScrollStart` looks left in LTR and right
+in RTL. `canScrollEnd` looks the other way. Each is true when more than one
+CSS pixel remains in that direction. Both can be false even with a small
+scroll range. Use [`useHorizontalOverflow`](#use-horizontal-overflow) to
+decide whether the content fits.
+
+`useLayoutSnapshot` measures on component commits, before paint with the
+default timing. A passive listener follows scrolling. When available, one
+`ResizeObserver` also watches the scroller's content box and the optional
+content element's border box. For a row of uniformly sized items, the second
+ref can watch one item. Changes to scroll extent or direction without a
+commit, scroll or observed resize can go unnoticed.
+
+<h3 id="use-window-scrolled-past">
+	Show a header border with <code>useWindowScrolledPast</code>
+</h3>
+
+Read whether the current window's vertical scroll position is strictly greater
+than a threshold in CSS pixels. At the threshold the result is `false`.
+
+```tsrx
+'use strong';
+
+import { useWindowScrolledPast } from 'octane/dom';
+
+export function Header({ sticky }: { sticky: boolean }) @{
+	const pastTop = useWindowScrolledPast(sticky ? 0 : null);
+	<header className={pastTop === true ? 'bordered' : ''}>Home</header>
+}
+```
+
+Pass a finite, nonnegative number, including a fraction, or `null` to stop
+listening. Invalid thresholds throw a `RangeError`. The result is `null` when
+disabled, on the server and during the first hydration render. A client mount,
+hydration reconciliation or a threshold change reads the current position
+without waiting for another scroll.
+
+Each enabled call listens for window scrolls and checks the boolean without
+throttling. Scrolling on the same side of the threshold leaves the snapshot
+unchanged. Programmatic scroll and restored positions count too. Use this for
+current appearance, never to infer user intent or count crossings.
+
+<h3 id="use-intersection-ratio">
+	Follow viewport intersection with <code>useIntersectionRatio</code>
+</h3>
+
+Use `useIntersectionRatio` from `octane/dom` to render from the latest fraction
+of one element intersecting the viewport. Attach the ref only while you need
+the measurement.
+
+```tsrx
+'use strong';
+
+import { useIntersectionRatio } from 'octane/dom';
+
+export function Accessory({ enabled }: { enabled: boolean }) @{
+	const [ref, ratio] = useIntersectionRatio([0, 0.25, 0.5, 0.75, 1]);
+	const opacity = enabled ? (ratio ?? 1) : undefined;
+	<div ref={enabled ? ref : null} style={{ opacity }}>
+		Accessory
+	</div>
+}
+```
+
+Pass an array of finite numbers from 0 to 1. The hook copies it once per
+mount. Later changes are ignored, even when you reattach the ref. The browser
+reports an initial sample and then changes in intersection or threshold
+crossings. The ratio can fall between thresholds and can stay unchanged while
+the element moves. It doesn't tell you whether someone saw the element.
+
+The ratio is `null` on the server, until the first observation, after detaching,
+or if `IntersectionObserver` is unavailable. Zero is a valid sample. If the
+element already has a ref, use `ref={[existingRef, enabled ? ref : null]}` in
+Strong mode. Keep the ref array stable in compatibility mode as described
+[above](#use-element-size).
+
+<h3 id="use-first-intersection-post">
+	Write once on viewport intersection with <code>useFirstIntersectionPost</code>
+</h3>
+
+Create an opaque scope in the component that owns a visit. Pass the scope to
+items that share a destination and a minimum visible fraction. An item supplies
+a key and a string. Its opaque ref works on a native DOM element, including in
+a mixed ref array. Neither hook accepts a callback or exposes the element, an
+entry, a send method, or the response.
+
+```tsrx
+'use strong';
+
+import {
+	useFirstIntersectionPost,
+	useIntersectionPostScope,
+	type IntersectionPostScope,
+} from 'octane/dom';
+
+export function Panel() @{
+	const scope = useIntersectionPostScope('/output', 0.5);
+	<Item scope={scope} id="a" text="ready" />
+}
+
+function Item(props: { scope: IntersectionPostScope; id: string; text: string }) @{
+	const ref = useFirstIntersectionPost(props.scope, props.id, props.text);
+	<article ref={ref}>{props.text}</article>
+}
+```
+
+The scope fixes both inputs at mount. The path is at most 256 characters,
+starts with `/`, and contains nonempty segments of ASCII letters, digits,
+underscores or hyphens. The ratio must be greater than zero and at most one.
+The key is a nonempty string of at most 4,096 UTF-16 code units. The scope
+keeps consumed keys for its lifetime. Mount a fresh scope to start over.
+
+The first intersecting sample with positive area at or above the threshold
+consumes the key, even for an initially visible item. It immediately attempts
+one HTTP(S) POST with the latest committed text. Updating only the text keeps
+the observer attached. A size change alone need not produce another sample.
+Each pending host attachment has its own observer. Detach the ref to stop
+observation and invalidate queued samples. A forwarded ref still attached
+to another host can outlive its issuer. The server and browsers without `IntersectionObserver` do not observe or send.
+
+The request uses `fetch` with `keepalive`, text as the body, omitted credentials,
+no referrer and no redirects. Oversized bodies (over 4,096 UTF-8 bytes) and
+failed requests are dropped without retry. No result is returned. Use a
+dedicated same-origin endpoint that accepts unauthenticated writes. A caller
+can create new scopes and keys. Intersection proves neither attention nor
+user intent. Enforce authorization, validation and rate limits at the server.
+
+<h3 id="use-is-intersecting">
+	Check for viewport contact with <code>useIsIntersecting</code>
+</h3>
+
+`useIsIntersecting()` from `octane/dom` returns a ref for one element and
+the latest native `isIntersecting` flag at threshold zero. An element touching
+the viewport edge can report `true` even when its intersection ratio is zero.
+Use [`useIntersectionRatio`](#use-intersection-ratio) for a minimum fraction
+greater than zero.
+
+```tsrx
+'use strong';
+
+import { useDocumentVisibility, useIsIntersecting, useReducedMotion } from 'octane/dom';
+
+export function Illustration() @{
+	const [ref, intersects] = useIsIntersecting();
+	const visibility = useDocumentVisibility();
+	const reduced = useReducedMotion();
+	const animate = intersects === true && visibility === 'visible' && reduced === false;
+	<img ref={ref} width={320} height={200} src={animate ? '/orbit.gif' : '/orbit.png'} alt="" />
+}
+```
+
+The flag is `null` on the server, before the first observation, after
+detaching the ref or when `IntersectionObserver` is unavailable. An initial
+`false` is a valid reading. Reattaching waits for a fresh sample.
+
+If the browser delivers multiple records together, the hook keeps the last.
+Viewport contact alone doesn't tell you whether anyone saw the element.
+
+<h3 id="use-document-visibility">
+	Read the current document's visibility with <code>useDocumentVisibility</code>
+</h3>
+
+Use `useDocumentVisibility` from `octane/dom` to render from the current
+window's document. The hook takes no arguments. Portals into another document
+still read the originating window's visibility.
+
+```tsrx
+'use strong';
+
+import { useDocumentVisibility } from 'octane/dom';
+
+export function Indicator() @{
+	const visibility = useDocumentVisibility();
+	<span style={{ animationPlayState: visibility === 'visible' ? 'running' : 'paused' }}>
+		Working…
+	</span>
+}
+```
+
+The result is `'visible'` or `'hidden'` on a client-only mount. It is `null`
+on the server, during the first hydration render or when visibility is
+unavailable. Hydration updates to the browser's reading without waiting for
+a change event. The example pauses while visibility is unknown.
+
+This is a snapshot. Intermediate transitions can be skipped. A visible
+document doesn't tell you whether an element intersects the viewport or
+whether anyone saw it.
 
 <h3 id="layout-phases">
 	Batch layout reads and writes with <code>readLayout</code> and <code>writeLayout</code>
@@ -762,67 +1096,6 @@ server the queue never runs and the phase is always `IDLE`.
 When rendered output depends on the measurement, use
 [`useLayoutSnapshot`](#use-layout-snapshot) instead.
 
-<h3 id="createResizeObserver">
-	Measure resizes with <code>createResizeObserver</code>
-</h3>
-
-Use `createResizeObserver` from `octane` for resize callbacks that update state or
-write DOM that can affect the observed layout. It delivers native measurements in
-a separate task, after the browser's resize delivery loop has finished. This avoids
-`ResizeObserver loop completed with undelivered notifications` caused by publishing
-those measurements inside the loop, while ordinary state updates keep their
-microtask batching.
-
-Install the observer in an effect and disconnect it during cleanup:
-
-```tsrx
-import { createResizeObserver, useEffect, useRef, useState } from 'octane';
-
-export function MeasuredPanel() @{
-	const panelRef = useRef<HTMLDivElement | null>(null);
-	const [width, setWidth] = useState(0);
-
-	useEffect(() => {
-		const panel = panelRef.current;
-		if (!panel) return;
-		const observer = createResizeObserver((entries) => {
-			setWidth(entries[0].contentRect.width);
-		});
-		observer.observe(panel);
-		return () => observer.disconnect();
-	});
-
-	<div ref={panelRef} style={{ width: '100%' }}>
-		Width:
-		{String(width) as string}px
-	</div>
-}
-```
-
-The return value is a native `ResizeObserver`. Its callback receives native entries
-and the observer, with the latest entry retained per target when notifications are
-coalesced. Call the returned instance's `unobserve` or `disconnect` to discard
-pending entries during cleanup; changing a target's box option also discards its
-queued entry. The observer can be reused after disconnect. Pass an owning window's
-constructor as the second argument when needed, for example
-`createResizeObserver(callback, iframe.contentWindow.ResizeObserver)`.
-
-If rendered output needs its first measurement before paint, render it from
-[`useLayoutSnapshot`](#use-layout-snapshot) and have the observer callback update
-state only to request a commit, which measures again. Effects do not run during SSR,
-and importing the helper does not initialize browser resources. The helper uses
-the native observer available in that window; it does not polyfill missing
-`ResizeObserver` support.
-
-Deferral does not make a cyclic resize calculation converge. Observers inside
-unmodified dependencies still need an adapter; the global constructor is unchanged.
-
-This recommendation is specific to resize delivery. `IntersectionObserver` already
-delivers callbacks in a separate task. `MutationObserver` delivers in a microtask;
-keep its native ordering and guard callbacks against reacting to their own writes
-by narrowing observations and skipping unchanged updates. Consider task deferral
-only for a reproduced feedback problem, since it does not make a cycle converge.
-
 <h2 id="async-ui">Loading data and code</h2>
 
 The `use` API reads a Promise during rendering. While it is pending, the closest
@@ -856,8 +1129,11 @@ export function ProfilePage(props: { data: Promise<ProfileData> }) @{
 ```
 
 The parent owns the loading and error experience; `Profile` can describe the successful
-case directly. Keep the Promise stable by creating it in your data layer or router rather
-than creating a new one on every render.
+case directly. In Octane, promises created directly during render and passed to `use` are
+memoized by the compiler at their declaration keyed on their inputs (see
+[Differences from React](/docs/differences-from-react#async-work)); create the promise in
+your data layer, router, or an event handler when you want to share or trigger the fetch
+outside this component.
 
 `.tsrx` also offers the same idea as template control flow:
 
@@ -1093,14 +1369,15 @@ whether the boundary adopts preserved server DOM or mounts client-only:
 </Hydrate>
 ```
 
-| Prop         | Type                                                  | Purpose                                                 |
-| ------------ | ----------------------------------------------------- | ------------------------------------------------------- |
-| `when`       | `HydrationStrategy \| (() => HydrationStrategy)`      | Required activation trigger.                            |
-| `split`      | `boolean`                                             | Generate a deferred child chunk; defaults to `true`.    |
-| `prefetch`   | strategy or `({ preload, waitFor, signal, element })` | Prepare the split chunk or application resources early. |
-| `fallback`   | renderable                                            | Loading UI for a later client-only mount or suspension. |
-| `onHydrated` | `() => void`                                          | Called once after the child successfully commits.       |
-| `children`   | renderable                                            | The subtree rendered on the server and deferred.        |
+| Prop          | Type                                                  | Purpose                                                                                                          |
+| ------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `when`        | `HydrationStrategy \| (() => HydrationStrategy)`      | Required activation trigger.                                                                                     |
+| `split`       | `boolean`                                             | Generate a deferred child chunk; defaults to `true`.                                                             |
+| `prefetch`    | strategy or `({ preload, waitFor, signal, element })` | Prepare the split chunk or application resources early.                                                          |
+| `fallback`    | renderable                                            | Loading UI for a later client-only mount or suspension.                                                          |
+| `onHydrated`  | `() => void`                                          | Called once after the child successfully commits.                                                                |
+| `independent` | `boolean`                                             | Hydrate as a standalone island root (dispatches `octane:hydrated` instead of `onHydrated`); defaults to `false`. |
+| `children`    | renderable                                            | The subtree rendered on the server and deferred.                                                                 |
 
 For compiler constraints, nesting behavior, event details, and the full procedural
 context, read the
@@ -1377,6 +1654,27 @@ wrapping it in `memo`. See the
 [React `useDeferredValue` reference](https://react.dev/reference/react/useDeferredValue)
 for initial values, Suspense, and performance details.
 
+<h3 id="use-debounced-value">
+	Wait for input to settle with <code>useDebouncedValue</code>
+</h3>
+
+Keep the field bound to the live query and pass the delayed value to the results:
+
+```tsx
+const searchQuery = useDebouncedValue(query, 250);
+```
+
+The first value is immediate, including during server rendering and hydration. A change
+to the value (compared with `Object.is`) or delay restarts the wait at commit. Unrelated
+renders don't restart it. Returning to the published value cancels the wait. Skipping
+the call or hiding its Activity cancels the timer but keeps the result; showing it again
+starts a fresh wait if needed. Unmounting cancels the timer.
+
+Pass a string, number, boolean, bigint, `null`, or `undefined` and a finite delay in
+milliseconds from 0 to 2147483647. Even zero waits for a timer. There is no callback,
+leading edge, or flush handle. Use `useDeferredValue` instead when rendering priority,
+not elapsed time, should determine when the view catches up.
+
 <h3 id="view-transitions">
 	Animate visual changes with <code>ViewTransition</code>
 </h3>
@@ -1414,6 +1712,64 @@ Read the [React `ViewTransition` reference](https://react.dev/reference/react/Vi
 for the component model, or the
 [full Octane View Transitions guide](https://github.com/octanejs/octane/blob/main/docs/view-transitions.md)
 for class maps, shared elements, and Octane's complete API.
+
+<h3 id="use-media-query">
+	Read a media query with <code>useMediaQuery</code>
+</h3>
+
+Use `useMediaQuery` from `octane/dom` when a media query changes which
+content to render. For styling alone, use CSS.
+
+```tsrx
+'use strong';
+
+import { useMediaQuery } from 'octane/dom';
+
+export function Gallery({ photos }: { photos: string[] }) @{
+	const wide = useMediaQuery(photos.length ? '(min-width: 48rem)' : null);
+	<ul>
+		@for (const title of photos.slice(0, wide ? 12 : 6)) {
+			<li>{title}</li>
+		}
+	</ul>
+}
+```
+
+The result is a boolean for the current window. It is `null` on the server,
+during the first hydration render or when `matchMedia` is unavailable. A
+client-only mount reads the match immediately. Use `matches ?? serverValue`
+to keep a server-provided fallback, or wait for a known match before selecting
+a media source.
+
+Pass a CSS media query string without the `@media` prefix. Changing the string
+switches the subscription even if the two queries currently agree. Pass
+`null` to stop listening and return `null`. For the reduced-motion
+preference, use [`useReducedMotion`](#use-reduced-motion).
+
+<h3 id="use-reduced-motion">
+	Respect the motion preference with <code>useReducedMotion</code>
+</h3>
+
+Use `useReducedMotion` from `octane/dom` when a preference change should
+affect what you render. For CSS-only changes use the media query directly.
+
+```tsrx
+'use strong';
+
+import { useReducedMotion } from 'octane/dom';
+
+export function Preview() @{
+	const reduced = useReducedMotion();
+	<img src={reduced === false ? '/preview.gif' : '/preview.png'} alt="Preview" />
+}
+```
+
+The hook takes no arguments. It returns `true` when the current window's
+`(prefers-reduced-motion: reduce)` query matches and `false` when it doesn't.
+It returns `null` on the server, during the first hydration render or when
+`matchMedia` is unavailable. Comparing to `false` keeps the still image until
+the browser supplies a reading. A client-only mount reads the preference
+immediately.
 
 ### Forms and actions
 
@@ -1677,6 +2033,228 @@ page the reads belong to; they stay on the client and are never trusted as crede
 The optional `maxFrameBytes`, `maxTotalBytes`, and `timeoutMs` limits apply to the whole
 request.
 
+<h2 id="worker-modules">Worker modules</h2>
+
+A `module worker { … }` block in a `.tsrx` file runs in a Web Worker, off the page's
+main thread. The same file imports its exports from `'worker'`, and other files import
+them from `./file.tsrx?octane-worker`:
+
+```tsrx
+module worker {
+	import type { WorkerCallContext } from 'octane/worker';
+
+	export function summarize(rows: number[], context: WorkerCallContext) {
+		let total = 0;
+		for (let i = 0; i < rows.length && !context.aborted; i++) {
+			total += rows[i];
+			if (i % 10_000 === 0) context.progress(i / rows.length);
+		}
+		return total;
+	}
+}
+
+import { use } from 'octane';
+import { summarize } from 'worker';
+
+export function Total(props: { rows: number[] }) @{
+	const total = use(summarize(props.rows));
+	<p>{String(total)}</p>
+}
+```
+
+<h3 id="worker-how-it-works">How worker modules work</h3>
+
+- **Async calls and types.** Every export is called as `(...args) => Promise<Awaited<Result>>`,
+  even when the worker function itself is synchronous. Generator exports return an async
+  iterator at once, without `await`. Editors and `tsrx-tsc` type `'worker'` imports
+  automatically; `WorkerFunction` from `octane/worker` names that signature. For
+  cross-file `./file.tsrx?octane-worker` imports, the Vite and Rspack plugins generate
+  `src/workerImports.gen.d.ts` (commit it, and give two files imported this way distinct
+  filenames).
+- **One host worker and lazy loading.** One host worker, served under the app's base
+  path (Vite's `base` or Rspack's `output.publicPath`), starts on the page's first worker
+  call and serves every block on the page. Calls run one at a time unless an export is
+  wrapped in `pooled`. In a production build, every `module worker` block the page calls
+  and its imports are bundled into one file, `_octane/worker-<hash>.js`, so the worker
+  starts in one request, while each block still initializes lazily on its first call (a
+  load error fails only that block's calls). The hash changes whenever the file's
+  contents do, so cache it as `immutable` like the build's other hashed files; the
+  `octane/data` worker, `_octane/data-worker.js`, keeps its name, so don't cache all of
+  `_octane/` that way. A page that is already open starts the worker on its first call,
+  so keep the previous deploy's worker file for a while, as you would its other hashed
+  files. The dev server serves the worker at `_octane/worker.js`, as an Rspack build with
+  hot updates does, and Vite's imports each block on first call.
+- **A base on another origin.** When the base is on a CDN's origin, a page starts the
+  worker from a `blob:` URL of its own that imports the worker's file. The CDN must
+  send `Access-Control-Allow-Origin`, and a page with a Content Security Policy must
+  allow `worker-src blob:`. Inside the worker, `self.location` is that `blob:` URL, so
+  build URLs with `new URL('./file', import.meta.url)`. The `octane/data` SharedWorker
+  can't start this way, so serve it from the page's origin.
+- **Isolation and imports.** A `.tsrx` file may declare at most one top-level
+  `module worker` block, and it can sit alongside a `module server` block. The block
+  cannot capture bindings from the surrounding file — import everything it needs inside
+  the block. Named exports only (no `export default`). Inside the block you may import
+  `octane/worker`, ordinary JavaScript or TypeScript modules, and `module server`
+  functions via `./file.tsrx?server`, but no other Octane entry (`octane`,
+  `octane/server`, `octane/data`, and the rest; `import type` is fine) and no CSS or
+  stylesheets. Module blocks are not supported on Lynx.
+- **Structured clone and `transfer()`.** Arguments and results cross threads via
+  structured clone. Wrap an argument the page passes, or a result the worker returns, in
+  `transfer(value, buffers)` from `octane/worker` to move `ArrayBuffer`s and other
+  transferables without copying them (the sender's copies are detached once sent; mark
+  the top-level argument or result, not a nested field).
+- **Server rendering and hydration.** On the server, worker exports run in the same
+  process with structured-clone copies and the same abort and callback rules. Reading a
+  non-streaming export through `use()` seeds its result into the server HTML, so
+  hydration adopts it without starting the worker.
+- **One worker for every tab.** A `module sharedWorker { … }` block runs in one
+  SharedWorker that every same-origin tab of the app shares, imported from
+  `'sharedWorker'` or `./file.tsrx?octane-shared-worker` and called the same way. Each
+  tab's aborts, callbacks and streams stay its own, a closed tab's calls abort in the
+  worker, and a call a stopped worker never answered rejects rather than running again.
+  `sharedWorkerScope(key)` from `octane/worker` gives the tabs that set one key their
+  own worker. It never runs on the server, and a browser without `SharedWorker` runs it
+  as each tab's own worker. With `sharedWorkerHost: 'dataWorker'` in the bundler plugin's
+  options, the `octane/data` worker serves the blocks too, for the tabs of the build it
+  was built with, when `sharedWorkerScope` names the account the tab opens its store with.
+
+<h3 id="worker-context-and-streaming">Call context, streaming, and callbacks</h3>
+
+An export may take `WorkerCallContext` as its final parameter, and the page passes
+`WorkerCallOptions` in its place:
+
+```ts
+const total = await summarize(rows, {
+	signal: controller.signal,
+	onProgress: (value) => setDone(value),
+});
+```
+
+| Context member    | What it does                                                                                                                                                                                                                       |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `signal`          | Aborts when the page aborts its `signal`. The page's promise rejects immediately; the worker sees it when the call awaits.                                                                                                         |
+| `aborted`         | For tight synchronous loops that never await. In a cross-origin isolated page it reads a shared flag so it turns `true` immediately; otherwise it falls back to `signal.aborted` (updated only between awaits).                    |
+| `progress(value)` | Sends a numeric progress report to the page's `onProgress`, throttled to at most once every 16 ms (always the latest value) plus the final report before returning. Costs nothing without `onProgress`, and is a no-op during SSR. |
+
+**Streaming with generators.** Export a `function*` or `async function*` to stream
+yielded values back to the page without `await`ing the initial call:
+
+```tsrx
+module worker {
+	export async function* matches(rows: string[], query: string) {
+		for (let i = 0; i < rows.length; i += 1000) {
+			yield rows.slice(i, i + 1000).filter((row) => row.includes(query));
+		}
+	}
+}
+```
+
+```ts
+for await (const batch of matches(rows, query)) show(batch);
+```
+
+Streams are pull-based: nothing runs until the first `next()`, each `next()` advances to
+the next `yield`, and `break`, `return()`, or `throw()` reach the worker so its
+`finally` blocks run before exit. Yield batches rather than individual rows because each
+yield is a round trip. Yielded values, return values, and `next(value)` inputs are
+structured clones and support `transfer()`. Between steps the worker serves other calls;
+a pooled stream counts as busy until it ends. Only generator functions stream, and `use()`
+cannot read a stream so nothing is seeded during SSR.
+
+**Calling back the page.** A direct function argument stays on the page, and the worker
+receives a function that calls it back there and returns a `Promise` of its result:
+
+```tsrx
+module worker {
+	export async function importRows(text: string, keep: (row: Row) => Promise<boolean>) {
+		const kept = [];
+		for (const row of parseCsv(text)) if (await keep(row)) kept.push(row);
+		return kept;
+	}
+}
+```
+
+```ts
+const rows = await importRows(text, (row) => row.total > 0);
+```
+
+The page's callback may return a value or a promise, and declare its worker parameter as
+returning a `Promise`. Arguments and return values use structured clone and support
+`transfer()`. A callback works only while its call (or generator stream) is open: calling
+it after the call returns rejects, and aborting the call rejects pending or later
+callbacks with the abort reason so the page function stops running. Only a direct
+function argument calls back — a function nested inside an object or array fails
+structured clone.
+
+<h3 id="worker-parallel-and-isolation">Parallel pools and cross-origin isolation</h3>
+
+Wrap a stateless export in `pooled` from `octane/worker` so concurrent calls run on
+separate workers in parallel:
+
+```tsrx
+module worker {
+	import { pooled } from 'octane/worker';
+
+	export const resize = pooled((image: ImageData, width: number) => scale(image, width));
+}
+```
+
+A pooled call runs on the least busy worker, starting additional workers while every
+worker is busy, up to one per spare core (`navigator.hardwareConcurrency - 1`) with the
+limit kept between one and four. A browser that does not report `hardwareConcurrency` gets
+one worker. A worker still finishing an aborted loop counts as busy. Non-pooled exports
+always share the first worker, where module state exists once per page. Each pooled worker
+loads its own copy of the block, so a pooled function must not rely on module state left by
+another call. On the server, `pooled` is a no-op.
+
+**Cross-origin isolation** is optional and never required by Octane. Without it, aborting
+a tight non-awaiting loop rejects the page's promise immediately, while the worker keeps
+its core busy until the loop returns. Serving the document with both headers below — and
+the worker's file with at least the second — turns `crossOriginIsolated` on so
+`context.aborted` reads a `SharedArrayBuffer` flag and stops the loop on its next check:
+
+```http
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+Weigh the platform tradeoffs before enabling isolation: cross-origin scripts, images,
+fonts, and iframes require `Cross-Origin-Resource-Policy` or CORS, and cross-origin
+popups (such as OAuth sign-in windows) lose `window.opener`. In Vite dev and preview,
+`octane({ crossOriginIsolation: true })` adds both headers automatically (or set
+`server.headers` yourself). In Rsbuild and Rspack, set `server.headers` or
+`devServer.headers`. In production, send them from your server or host for the page and
+for the worker's file, `_octane/worker-<hash>.js` under its base path.
+
+<h3 id="when-to-use-worker-modules">
+	When to use <code>module worker</code>
+</h3>
+
+The fixed round-trip cost of a worker call is small (tens of microseconds), so payload
+size — not call count — determines whether moving work off the main thread pays off:
+
+- **Good fit.** CPU-bound work that takes more than a few milliseconds and returns a
+  small result, transfers binary buffers with `transfer()`, or yields incremental batches
+  from a generator. Examples include parsing large CSV, Markdown, or JSON inputs,
+  searching, filtering, or aggregating large datasets, diffing, syntax highlighting,
+  compression, and image or audio processing. Keeping that work off the main thread
+  leaves input and animations responsive.
+- **Shape the result.** Receiving a large structured-clone object graph still blocks the
+  page thread while the browser deserializes it. Filter, aggregate, or paginate inside
+  the worker and return only what the component will render, or transfer typed arrays
+  with `transfer()`.
+- **When to reach for something else:**
+  - **Under a few milliseconds** — keep it inline on the main thread (or use
+    `useTransition` / `useDeferredValue` when the slow part is rendering UI).
+  - **Secrets, databases, or backend APIs** — use [`module server`](#server-functions);
+    worker modules run in the browser.
+  - **Shared server-data cache, validation, and cross-tab feeds** — use
+    [`octane/data`](/docs/data), which runs its own data worker.
+  - **Direct DOM measurement or mutation** — workers have no DOM access.
+
+See the [full `module worker` reference](https://github.com/octanejs/octane/blob/main/docs/module-worker.md)
+for all details.
+
 <h2 id="api-index">API index by job</h2>
 
 You do not need to memorize this list. Start with components, `useState`, and event
@@ -1746,6 +2324,58 @@ handlers; return here when you have a specific problem to solve.
 				<span>Render from a committed layout measurement before paint.</span>
 			</li>
 			<li>
+				<code>useMediaQuery</code>
+				<span>Read a CSS media query in the current window (octane/dom).</span>
+			</li>
+			<li>
+				<code>useReducedMotion</code>
+				<span>Read the reduced-motion preference (octane/dom).</span>
+			</li>
+			<li>
+				<code>useElementSize</code>
+				<span>Observe an element's logical size between commits (octane/dom).</span>
+			</li>
+			<li>
+				<code>useClientSize</code>
+				<span>Read an element's client width and height (octane/dom).</span>
+			</li>
+			<li>
+				<code>useHorizontalOverflow</code>
+				<span>Check horizontal scroll extent against a fixed tolerance (octane/dom).</span>
+			</li>
+			<li>
+				<code>useHorizontalScrollEdges</code>
+				<span>Read which horizontal scroll directions are available (octane/dom).</span>
+			</li>
+			<li>
+				<code>useWindowScrolledPast</code>
+				<span>Check if the window has scrolled past a vertical threshold (octane/dom).</span>
+			</li>
+			<li>
+				<code>useIntersectionRatio</code>
+				<span>Sample one element's viewport intersection at fixed thresholds (octane/dom).</span>
+			</li>
+			<li>
+				<code>useIntersectionPostScope / useFirstIntersectionPost</code>
+				<span>
+					Attempt a bounded text POST on first viewport intersection per scope and key (octane/dom).
+				</span>
+			</li>
+			<li>
+				<code>useIsIntersecting</code>
+				<span>
+					Check if an element intersects the viewport, including edge contact (octane/dom).
+				</span>
+			</li>
+			<li>
+				<code>useDocumentVisibility</code>
+				<span>Read the current document's visibility (octane/dom).</span>
+			</li>
+			<li>
+				<code>useTrackedLayoutSnapshot</code>
+				<span>Measure committed layout only after commits where tracked inputs change.</span>
+			</li>
+			<li>
 				<code>readLayout</code>
 				{' / '}
 				<code>writeLayout</code>
@@ -1764,10 +2394,6 @@ handlers; return here when you have a specific problem to solve.
 			<li>
 				<code>setLayoutSnapshotTiming</code>
 				<span>Choose whether layout snapshots measure at commit or in the next frame.</span>
-			</li>
-			<li>
-				<code>createResizeObserver</code>
-				<span>Publish resize measurements outside the browser's delivery loop.</span>
 			</li>
 			<li>
 				<code>useInsertionEffect</code>
@@ -1861,6 +2487,15 @@ handlers; return here when you have a specific problem to solve.
 					Identify a server call whose outcome is unknown, so a write is not retried blindly.
 				</span>
 			</li>
+			<li>
+				<code>transfer</code>
+				{' / '}
+				<code>pooled</code>
+				<span>
+					Move transferable buffers without copying and run <code>module worker</code> exports in
+					parallel (from <code>octane/worker</code>).
+				</span>
+			</li>
 		</ul>
 	</section>
 	<section className="api-index-card">
@@ -1952,6 +2587,13 @@ handlers; return here when you have a specific problem to solve.
 				<span>Keep a component's JSX children inspectable as element descriptors.</span>
 			</li>
 			<li>
+				<code>propSlot</code>
+				<span>
+					Let callers write one typed prop as a child, such as{' '}
+					<code>{'<Item.Input to="a" />'}</code>.
+				</span>
+			</li>
+			<li>
 				<code>createCompiledContext</code>
 				{' / '}
 				<code>CompiledContext</code>
@@ -1999,7 +2641,18 @@ handlers; return here when you have a specific problem to solve.
 				<code>setSsrSuspenseTimeout</code>
 				{' / '}
 				<code>getSsrSuspenseTimeout</code>
-				<span>Configure the server's global deadline for unresolved async data.</span>
+				<span>
+					Configure the server's global deadline for unresolved async data (from{' '}
+					<code>octane/server</code>).
+				</span>
+			</li>
+			<li>
+				<code>FragmentInstance</code>
+				{' / '}
+				<code>tag</code>
+				<span>
+					Inspect fragment DOM bounds via refs, or create a branded value tag for Strong mode.
+				</span>
 			</li>
 			<li>
 				<code>version</code>

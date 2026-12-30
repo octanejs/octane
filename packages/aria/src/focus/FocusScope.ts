@@ -598,6 +598,8 @@ function focusElement(element: FocusableElement | null, scroll = false) {
 }
 
 function getFirstInScope(scope: Element[], tabbable = true) {
+	if (scope.length === 0) return null;
+
 	let sentinel = scope[0].previousElementSibling!;
 	let scopeRoot = getScopeRoot(scope);
 	let walker = getFocusableTreeWalker(scopeRoot, { tabbable }, scope);
@@ -612,7 +614,7 @@ function getFirstInScope(scope: Element[], tabbable = true) {
 		nextNode = walker.nextNode();
 	}
 
-	return nextNode as FocusableElement;
+	return nextNode as FocusableElement | null;
 }
 
 function focusFirstInScope(scope: Element[], tabbable: boolean = true) {
@@ -880,8 +882,8 @@ function useRestoreFocus(
 								treeNode = treeNode.parent;
 							}
 
-							// If no nodeToRestore was found, focus the first element in the nearest
-							// ancestor scope that is still in the tree.
+							// If no nodeToRestore was found, find the nearest surviving
+							// ancestor scope with a focusable element.
 							treeNode = clonedTree.getTreeNode(scopeRef);
 							while (treeNode) {
 								if (
@@ -890,8 +892,10 @@ function useRestoreFocus(
 									focusScopeTree.getTreeNode(treeNode.scopeRef)
 								) {
 									let node = getFirstInScope(treeNode.scopeRef.current, true);
-									restoreFocusToElement(node);
-									return;
+									if (node) {
+										restoreFocusToElement(node);
+										return;
+									}
 								}
 								treeNode = treeNode.parent;
 							}

@@ -13,17 +13,6 @@ import {
 	isJsxBindingReference,
 } from './compile-universal.js';
 
-/** The website page whose per-code anchors document every Strong diagnostic. */
-export const STRONG_DOCS_URL = 'https://octanejs.dev/docs/strong-mode';
-
-/**
- * @param {string} code e.g. `OCTANE_STRONG_RENDER_REF_READ`
- * @returns {string}
- */
-export function strongDocsUrl(code) {
-	return `${STRONG_DOCS_URL}#${code.toLowerCase().replaceAll('_', '-')}`;
-}
-
 const AST_SKIP_KEYS = new Set([
 	'type',
 	'start',
@@ -171,11 +160,11 @@ export function collectLazyRefIdioms(ast) {
 	return idioms;
 }
 
-function octaneImport(ast) {
+function namedImport(ast, request) {
 	for (const statement of ast?.body ?? []) {
 		if (
 			statement.type === 'ImportDeclaration' &&
-			statement.source?.value === 'octane' &&
+			statement.source?.value === request &&
 			statement.importKind !== 'type'
 		) {
 			const named = statement.specifiers?.filter(
@@ -187,9 +176,13 @@ function octaneImport(ast) {
 	return null;
 }
 
-/** An edit that adds `name` to the module's `import { … } from 'octane'`. */
-function importEdit(ast, name) {
-	const found = octaneImport(ast);
+/**
+ * An edit that adds `name` to the module's `import { … } from 'octane'`, or
+ * from `request`: null when it imports `name` already, undefined when it has
+ * no such import to extend.
+ */
+export function importEdit(ast, name, request = 'octane') {
+	const found = namedImport(ast, request);
 	if (found === null) return undefined;
 	if (
 		found.named.some(
@@ -636,4 +629,92 @@ export function readsLayout(callback) {
 		return false;
 	};
 	return visit(body);
+}
+
+const DIRECT_TEMPLATE_OUTPUT_TYPES = new Set([
+	'JSXElement',
+	'JSXFragment',
+	'JSXCodeBlock',
+	'JSXIfExpression',
+	'JSXForExpression',
+	'JSXSwitchExpression',
+	'JSXTryExpression',
+]);
+
+function needsAndParens(node) {
+	const value = unwrap(node);
+	return (
+		(value?.type === 'LogicalExpression' && value.operator !== '&&') ||
+		value?.type === 'ConditionalExpression' ||
+		value?.type === 'AssignmentExpression' ||
+		value?.type === 'SequenceExpression'
+	);
+}
+
+/**
+ * Suggestion and deterministic source edit rewriting `{a && <X />}` (including
+ * parenthesized JSX and `&&` chains) to `@if (a) { <X /> }`.
+ *
+ * @param {any} container the enclosing `JSXExpressionContainer`
+ * @param {any} expression the unwrapped `LogicalExpression` (`&&`)
+ * @param {string} source
+ * @param {{ edits?: boolean }} [options] `edits: false` when the rewrite could change behavior
+ */
+export function logicalJsxSuggestion(container, expression, source, { edits = true } = {}) {
+	const conditions = [];
+	const gaps = [];
+	let current = expression;
+	while (current?.type === 'LogicalExpression' && current.operator === '&&') {
+		conditions.push(current.left);
+		const nextRight = unwrap(current.right);
+		if (nextRight?.type === 'LogicalExpression' && nextRight.operator === '&&') {
+			gaps.push([current.left.end, nextRight.start]);
+			gaps.push([nextRight.end, current.right.end]);
+			current = nextRight;
+		} else {
+			gaps.push([current.left.end, nextRight?.start ?? current.right.start]);
+			gaps.push([nextRight?.end ?? current.right.end, container.end]);
+			current = nextRight;
+			break;
+		}
+	}
+	const conditionText =
+		conditions.length === 1
+			? source.slice(conditions[0].start, conditions[0].end).trim()
+			: conditions
+					.map((cond) => {
+						const text = source.slice(cond.start, cond.end).trim();
+						return needsAndParens(cond) ? `(${text})` : text;
+					})
+					.join(' && ');
+	const suggestion = {
+		message: `Replace with \`@if (${conditionText}) { … }\`. Falsy numbers such as \`0\` will render nothing instead of \`"0"\`.`,
+	};
+	if (
+		!edits ||
+		!current ||
+		!DIRECT_TEMPLATE_OUTPUT_TYPES.has(current.type) ||
+		typeof container?.start !== 'number' ||
+		typeof container?.end !== 'number' ||
+		typeof current.start !== 'number' ||
+		typeof current.end !== 'number'
+	) {
+		return suggestion;
+	}
+	gaps.unshift([container.start, conditions[0].start]);
+	for (const [start, end] of gaps) {
+		if (typeof start !== 'number' || typeof end !== 'number' || end < start) return suggestion;
+		if (/\/[/*]/.test(source.slice(start, end))) return suggestion;
+	}
+	const bodyText = source.slice(current.start, current.end);
+	return {
+		...suggestion,
+		edits: [
+			{
+				start: container.start,
+				end: container.end,
+				text: `@if (${conditionText}) { ${bodyText} }`,
+			},
+		],
+	};
 }

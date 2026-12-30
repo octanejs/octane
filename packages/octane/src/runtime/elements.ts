@@ -9,6 +9,7 @@ import {
 	enableOrderedInputProps,
 } from './host-props.js';
 import { hasOwnProp } from '../has-own.js';
+import { createLiteralTag } from '../dynamic-tags.js';
 import {
 	applyElementDefaultProps,
 	childElementKey,
@@ -35,11 +36,10 @@ import {
 import { componentSlot } from './component-slots.js';
 import { type FragmentProps, renderActivityDescriptor } from './activity.js';
 import { EMPTY_ARGS } from './events.js';
-import { HOST_BODY, enableHostDescriptors } from './drivers.js';
+import { HOST_BODY, enableHostDescriptors, installKeyedReconciler } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
 	enableElementDescriptors,
-	enableKeyedLists,
 	FRAGMENT_USED,
 	markFragmentUsed,
 } from '../capability-flags.js';
@@ -468,6 +468,15 @@ function scopedElementDescriptor<P>(
 	return finalizeElementDescriptor(descriptor);
 }
 
+/** Declare a host component at module scope, e.g. const Heading = tag`h2`. */
+export function tag(parts: TemplateStringsArray) {
+	const component = createLiteralTag(parts, createHostElement);
+	// The component accepts arbitrary host props, but its type is never a
+	// Fragment and the outer JSX site owns the key.
+	enableHostDescriptorProps();
+	return component;
+}
+
 // React-shape `createElement(type, props, ...children)`. Two-arg calls
 // (`createElement(Comp, props)`) stay the component-value form the compiler emits
 // for `{<Comp/>}`. With a string `type` and/or explicit children it produces a
@@ -494,13 +503,21 @@ export function createElement<P>(
 	return createElementFromConfig(undefined, type, props, children);
 }
 
+function enableHostDescriptorProps(): void {
+	enableDescriptorFormActions();
+	enableFormControlAttrs();
+	enableOrderedInputProps();
+}
+
+let DESCRIPTOR_CAPS_ENABLED = false;
+
 // Public factories accept arbitrary props, so they install every descriptor
 // capability a prop can select. Compiled JSX and compiler-classified
 // createElement/cloneElement calls install only what their types and props name.
 function enableDescriptorCapabilities(): void {
-	enableDescriptorFormActions();
-	enableFormControlAttrs();
-	enableOrderedInputProps();
+	if (DESCRIPTOR_CAPS_ENABLED) return;
+	DESCRIPTOR_CAPS_ENABLED = true;
+	enableHostDescriptorProps();
 	enableDescriptorFragmentRefs();
 	enableHostDescriptors();
 	enableKeyedDescriptors();
@@ -514,7 +531,7 @@ function enableDescriptorCapabilities(): void {
  * list reordering (LIS/moves) and focus preservation.
  */
 export function enableKeyedDescriptors(): void {
-	enableKeyedLists();
+	installKeyedReconciler();
 	installFocusPreservation();
 }
 

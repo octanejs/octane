@@ -1,5 +1,6 @@
 import { formatClientError } from '../error-codes.client.generated.js';
 import { SignalFrameError } from './errors.js';
+import { SIGNAL_EFFECTS_USED } from './signal-flags.js';
 import {
 	EffectNode,
 	PlainCell,
@@ -112,8 +113,10 @@ export class ScopeLifetime implements GraphOwner {
 
 	protected stopEffectsAndRetire(): void {
 		// Effects stop first, so their cleanups still read this scope's values.
-		const ring = this.effects;
-		if (ring !== undefined) stopScopeEffects(ring);
+		if (SIGNAL_EFFECTS_USED) {
+			const ring = this.effects;
+			if (ring !== undefined) stopScopeEffects(ring);
+		}
 		this.disposed = true;
 		this.lifetime++;
 	}

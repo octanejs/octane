@@ -37,7 +37,7 @@ bundler plugin and `tsconfig` over to Octane and install the dependencies.
 | `template-text` | `{title}` with `title: string`, `{count}` with `count: number` | `{title as string}`, `{String(count)}`: text bindings, not renderable holes |
 | `hook-dependencies` | `useEffect(fn)` (runs every render) | `useEffect(fn, null)`: an omitted list is inferred in Octane |
 | `forward-ref` | `forwardRef((props, ref) => …)` | `({ ref, ...props }) => …` |
-| `descriptor-children` | a component that clones or inspects `children` (`render={children}`, `cloneElement`, `Children.only`) | `descriptorChildren(…)`, so callers pass elements as React does |
+| `descriptor-children` | a component that clones or inspects `children` (`render={children}`, `cloneElement`, `Children.only`), or reads its value (`typeof children`, `children \|\| fallback`, `if (!children)`, `children.length`) | `descriptorChildren(…)`, so callers pass elements as React does |
 | `context-provider` | `<Ctx.Provider value>` | `<Ctx value>` |
 | `context-consumer` | `<Ctx.Consumer>{(v) => …}</Ctx.Consumer>` | `@{ const v = useContext(Ctx); … }` |
 | `native-text-change` | `onChange` on a text `<input>` / `<textarea>`, or on Base UI's `Input` / `Field.Control`, which render one | `onInput` (native `change` fires on blur) |
@@ -46,7 +46,7 @@ bundler plugin and `tsconfig` over to Octane and install the dependencies.
 | `event-object` | `e.nativeEvent`, `e.persist()`, `e.target` on a control, also through a component typed for one | `e`, removed, `e.currentTarget` |
 | `class-attribute` | `className` on an HTML element | `class` |
 | `legacy-root` | `ReactDOM.render(el, c)` | `createRoot(c).render(el)` |
-| `root-render` | `root.render(<App a={1} />)`, `hydrateRoot(c, createElement(App))` | `root.render(App, { a: 1 })`, `hydrateRoot(c, App)`: no generic element renderer. Factory calls with a config keep the element so the factory extracts its key and copies its props. |
+| `root-render` | `root.render(<App a={1} />)`, `hydrateRoot(c, createElement(App))` | `root.render(App, { a: 1 })`, `hydrateRoot(c, App, {})`: no generic element renderer. Factory calls with a config keep the element so the factory extracts its key and copies its props. |
 | `server-render` | `renderToString(<App />)` | `renderToString(App).html`: Octane returns `{ html, css }` |
 | `strict-mode` | `<StrictMode>…</StrictMode>` | its children (Octane's is a pass-through) |
 | `react-compat` | `<Toaster position="top-right" />` from a React package with no Octane port | `<ReactCompat><Toaster position="top-right" /></ReactCompat>`, rendered by React |

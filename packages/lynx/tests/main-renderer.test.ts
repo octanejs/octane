@@ -27,6 +27,7 @@ import {
 import { createLynxElementPAPI } from '../src/core/papi.js';
 import { createLynxMainThreadWorkletRegistry } from '../src/core/worklets.js';
 import {
+	cache,
 	createContext,
 	createPortal,
 	defineUniversalComponent,
@@ -353,6 +354,20 @@ const Scene = defineUniversalComponent(
 );
 
 describe('Lynx main-thread first-screen renderer', () => {
+	it('shares cache results only within a first-screen pass', () => {
+		let version = 0;
+		const read = cache(() => ++version);
+		const App = defineUniversalComponent('lynx', () =>
+			universalValue(rowPlan, [{ id: read() + '/' + read() }]),
+		);
+		for (const id of ['1/1', '2/2']) {
+			const { batch } = renderLynxFirstScreen(App, {});
+			expect(batch.commands).toContainEqual(
+				expect.objectContaining({ op: 'create', props: { id } }),
+			);
+		}
+	});
+
 	it('keeps the first-screen wrapper stable while accepting a replacement implementation', () => {
 		const First = defineUniversalComponent('lynx', () =>
 			universalValue(rowPlan, [universalProps([['set', 'version', 'first']])]),

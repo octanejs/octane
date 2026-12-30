@@ -42,6 +42,15 @@ export interface OctaneVitePluginOptions {
 	 * @default false
 	 */
 	strong?: boolean;
+	/**
+	 * Check imported functions that Strong modules call or pass as callbacks during
+	 * render, reporting the clocks, randomness, and browser globals they reach, and
+	 * check what imported custom hooks return, the functions, state, and props passed
+	 * to imports, and the resources effects acquire through them. Follows application
+	 * source; packages stay trusted.
+	 * @default false
+	 */
+	strongImports?: boolean;
 	/** What Strong application modules may import from other packages; see `createOctaneCompiler`. */
 	strongDependencies?: import('./bundler.js').OctaneStrongDependenciesOptions;
 	/** Trusted adapter output shapes; imported calls keep one evaluation per native host. */
@@ -81,9 +90,9 @@ export interface OctaneVitePluginOptions {
 	requireDirective?: boolean;
 	/**
 	 * The app's data worker module, which calls `serveDataOwner` from
-	 * `octane/data`. Client builds emit it at `/_octane/data-worker.js`, and the
-	 * dev server serves it there, so every deploy's tabs share one owner through
-	 * `sharedOwner`. Resolved from the Vite project root.
+	 * `octane/data`. Client builds emit it at `_octane/data-worker.js` under
+	 * `base`, and the dev server serves it there, so every deploy's tabs share
+	 * one owner through `sharedOwner`. Resolved from the Vite project root.
 	 */
 	dataWorker?: string;
 	/**
@@ -97,11 +106,28 @@ export interface OctaneVitePluginOptions {
 	 */
 	dataClient?: string;
 	/**
+	 * Where the app's `module sharedWorker` blocks run. By default, in a worker
+	 * of their own, `_octane/shared-worker-<hash>.js`. `'dataWorker'` also
+	 * builds them into the data worker, which then serves a tab's calls and its
+	 * data store on separate ports of one worker per `sharedWorkerScope`: pass
+	 * the scope the same name the tab opens its store with. A tab whose build's
+	 * blocks the data worker doesn't run, such as one of a newer deploy, still
+	 * runs them in their own worker. Needs `dataWorker` or `dataClient`.
+	 */
+	sharedWorkerHost?: 'dataWorker';
+	/**
 	 * The `octane/data` contract check and the generated `octane/data/manifest`.
 	 * On once the app imports `octane/data/manifest`; `true` turns the check on
 	 * without it, and `false` turns both off.
 	 */
 	data?: boolean;
+	/**
+	 * Serve the dev and preview servers' responses with the COOP and COEP headers
+	 * that make the page cross-origin isolated, so a `module worker` call's
+	 * `aborted` sees the page's abort at once. Production servers must send the
+	 * same headers, the `module worker` file's included.
+	 */
+	crossOriginIsolation?: boolean;
 	/**
 	 * octane/router file routes: generates `src/routeTree.gen.ts` from the route
 	 * files under `src/routes` before a build, and again in dev when one is added

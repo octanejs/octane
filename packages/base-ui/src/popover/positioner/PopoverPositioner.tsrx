@@ -153,9 +153,9 @@ export const PopoverPositioner = function PopoverPositioner(
 
 	return (
 		<PopoverPositionerContext value={positioning}>
-			{mounted && trueModalNonHover && (
+			@if (mounted && trueModalNonHover) {
 				<InternalBackdrop inert={inertValue(!open)} cutout={triggerElement} />
-			)}
+			}
 			<FloatingNode id={nodeId}>{element}</FloatingNode>
 		</PopoverPositionerContext>
 	);

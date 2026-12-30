@@ -15,10 +15,12 @@
 // throws if a Node-only code path actually runs.
 import * as nodeCrypto from 'node:crypto';
 import * as nodeFs from 'node:fs';
+import * as nodeModule from 'node:module';
 import * as nodePath from 'node:path';
 import * as nodeUrl from 'node:url';
 import { parseModule } from '@tsrx/core';
 import { DATA_WORKER_PATH } from '../data/worker-path.js';
+import { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../worker-path.js';
 import { DATA_CLIENT_MODULE, dataClientModule, dataClientWorker } from './data-client.js';
 import {
 	CLIENT_REFERENCE_MANIFEST_FILENAME,
@@ -30,13 +32,14 @@ import {
 	createOctaneCompiler,
 	createServerImportTypes,
 	discoverOctaneSourceDependencies,
-	findDescriptorChildrenExports,
+	findComponentContracts,
 	findDescriptorChildrenImports,
 	findNamedReexports,
 	findVoidComponentImports,
 	formatDataDiagnostic,
-	isServerExportsRequest,
+	moduleBlockRequest,
 	packageReachesCommonJs,
+	reexportedContract,
 	resolveRendererForFile,
 	ROUTE_FILES_DEFAULTS,
 	writeRouteTree,
@@ -46,6 +49,7 @@ import {
 	readCssModuleExports,
 	validateCssModuleConstants,
 } from './css-module-imports.js';
+import { walkWithEnclosingFunctions } from './descriptor-lowering.js';
 import { PROFILE_DEFINE, foldProfileGuards } from './profile-guards.js';
 
 export { discoverOctaneSourceDependencies };
@@ -57,6 +61,60 @@ const INDEPENDENT_WIDGETS_META = 'octane:independent-widgets';
 const DATA_MANIFEST_ID = '\0octane:data-manifest';
 const DATA_CLIENT_ID = '\0octane:data-client';
 const DATA_CLIENT_WORKER_ID = '\0octane:data-client-worker';
+/**
+ * With `sharedWorkerHost: 'dataWorker'`, the data worker's entry: it serves the
+ * app's `module sharedWorker` blocks, from `DATA_WORKER_SHARED`, before it runs
+ * the app's data worker module, so the tabs' ports are claimed before the data
+ * owner hears them.
+ */
+const DATA_WORKER_ID = '\0octane:data-worker';
+const DATA_WORKER_SHARED = 'octane:data-worker-shared';
+/**
+ * On the dev server, the name of the shared blocks' code, which changes with
+ * each edit that reaches it: the data worker serves the tabs of the name it
+ * started with.
+ */
+const SHARED_WORKER_BUILD = 'octane:shared-worker-build';
+/**
+ * The host of each worker block kind, by the block request naming its code:
+ * its module, and in a build its map from each block's key to its chunk, which
+ * the host's chunk writes as it renders. A build names a host by its content,
+ * so it can be cached as immutable; the dev server serves it at `path`. Its
+ * page calls `setHost` with where it is served, and `restart` when the dev
+ * server sends `event`, as a block's code changed.
+ */
+const WORKER_HOSTS = {
+	'worker-chunk': {
+		kind: 'worker',
+		id: '\0octane:worker-host',
+		blocks: 'octane:worker-blocks',
+		fileNames: '_octane/worker-[hash].js',
+		path: WORKER_HOST_PATH,
+		serve: 'serveWorkerCalls',
+		setHost: '__setWorkerHost',
+		restart: '__restartWorker',
+		event: 'octane:worker-change',
+	},
+	'shared-worker-chunk': {
+		kind: 'sharedWorker',
+		id: '\0octane:shared-worker-host',
+		blocks: 'octane:shared-worker-blocks',
+		fileNames: '_octane/shared-worker-[hash].js',
+		path: SHARED_WORKER_HOST_PATH,
+		serve: 'serveSharedWorkerCalls',
+		setHost: '__setSharedWorkerHost',
+		restart: '__restartSharedWorker',
+		event: 'octane:shared-worker-change',
+	},
+};
+const workerHostById = (id) =>
+	Object.values(WORKER_HOSTS).find((host) => host.id === id || host.blocks === id);
+/** A host's code: a build's imports each block from its map, the dev server's by URL. */
+const workerHostSource = (host, build) =>
+	`import { ${host.serve} } from 'octane/internal/worker-rpc';\n` +
+	(build
+		? `import blocks from '${host.blocks}';\n${host.serve}(self, (key) => blocks[key]());\n`
+		: `${host.serve}(self);\n`);
 const DESCRIPTOR_PREFLIGHT_AUTHORITY = Symbol('octane.descriptor-preflight');
 const NODE_MODULES_PATH = /(?:^|[\\/])node_modules(?:[\\/]|$)/;
 
@@ -478,10 +536,14 @@ async function loadImportMetadata(
 			const moduleInfo = context.getModuleInfo?.(resolved.id) ?? loadedModuleInfo;
 			// Hints ride on the same load. An importer reads one only as an
 			// optimization the runtime still checks, so it needs no final-code proof.
-			const hinted = hints === null ? null : moduleInfo?.meta?.[hints.metadataKey]?.exports;
-			if (Array.isArray(hinted)) {
+			// Each carries the props the export renders, which the target's own
+			// transform settled before this load returned.
+			const hinted = hints === null ? null : moduleInfo?.meta?.[hints.metadataKey];
+			if (Array.isArray(hinted?.exports)) {
+				const renderedProps = new Map(hinted.renderedProps);
 				for (const { imported } of candidates) {
-					if (hinted.includes(imported)) hints.exports.add(voidImportKey(request, imported));
+					if (hinted.exports.includes(imported))
+						hints.exports.set(voidImportKey(request, imported), renderedProps.get(imported));
 				}
 			}
 			const metadata = moduleInfo?.meta?.[metadataKey];
@@ -627,12 +689,7 @@ async function readDescriptorSourceAnalysis(id, descriptorSourceCache) {
 	if (analysis === undefined) {
 		analysis = nodeFs.promises
 			.readFile(sourceId, 'utf8')
-			.then((source) => ({
-				exports: new Set(findDescriptorChildrenExports(source, id)),
-				reexports: findDescriptorChildrenImports(source, id).filter(
-					(candidate) => candidate.exported !== undefined,
-				),
-			}))
+			.then((source) => findComponentContracts(source, id))
 			.catch(() => null);
 		descriptorSourceCache.set(sourceId, analysis);
 	}
@@ -682,7 +739,8 @@ async function loadDescriptorGraphMetadata(
 	return metadataExports;
 }
 
-async function isDescriptorChildrenExport(
+// The contract of one export (see findComponentContracts), or null.
+async function loadComponentContract(
 	context,
 	resolvedId,
 	imported,
@@ -695,7 +753,7 @@ async function isDescriptorChildrenExport(
 	ancestors = new Set(),
 ) {
 	const cacheKey = `${cleanModuleId(resolvedId)}\0${imported}`;
-	if (ancestors.has(cacheKey)) return false;
+	if (ancestors.has(cacheKey)) return null;
 	let classification = descriptorExportCache.get(cacheKey);
 	if (classification === undefined) {
 		classification = (async () => {
@@ -709,9 +767,10 @@ async function isDescriptorChildrenExport(
 					descriptorGraphCache,
 					allowGraphLoad,
 				);
-				return exports.includes(imported);
+				return exports.includes(imported) ? { descriptorChildren: true } : null;
 			}
-			if (analysis.exports.has(imported)) return true;
+			const declared = analysis.contracts.get(imported);
+			if (declared !== undefined) return declared;
 
 			const nextAncestors = new Set(ancestors);
 			nextAncestors.add(cacheKey);
@@ -726,34 +785,31 @@ async function isDescriptorChildrenExport(
 						{ cause: error },
 					);
 				}
-				if (
+				const unread =
 					resolved == null ||
 					resolved.external === true ||
 					resolved.external === 'absolute' ||
-					cleanModuleId(resolved.id) === cleanModuleId(resolvedId)
-				) {
-					continue;
-				}
-				if (
-					await isDescriptorChildrenExport(
-						context,
-						resolved.id,
-						candidate.imported,
-						candidate.request,
-						resolvedId,
-						descriptorSourceCache,
-						descriptorExportCache,
-						descriptorGraphCache,
-						allowGraphLoad,
-						nextAncestors,
-					)
-				) {
-					return true;
-				}
+					cleanModuleId(resolved.id) === cleanModuleId(resolvedId);
+				const target = unread
+					? null
+					: await loadComponentContract(
+							context,
+							resolved.id,
+							candidate.imported,
+							candidate.request,
+							resolvedId,
+							descriptorSourceCache,
+							descriptorExportCache,
+							descriptorGraphCache,
+							allowGraphLoad,
+							nextAncestors,
+						);
+				const contract = reexportedContract(target, candidate);
+				if (contract !== null) return contract;
 			}
-			return false;
+			return null;
 		})();
-		// A nested traversal can be false only because one of its ancestors is
+		// A nested traversal can be null only because one of its ancestors is
 		// already active. Cache only root classifications so that a cycle cannot
 		// poison a later independent lookup of the same export.
 		if (ancestors.size === 0) descriptorExportCache.set(cacheKey, classification);
@@ -770,8 +826,8 @@ async function loadDescriptorChildrenImports(
 	descriptorGraphCache,
 	allowGraphLoad,
 ) {
-	if (typeof context.resolve !== 'function') return new Set();
-	const proven = new Set();
+	const proven = new Map();
+	if (typeof context.resolve !== 'function') return proven;
 	const byRequest = new Map();
 	for (const candidate of imports) {
 		const candidates = byRequest.get(candidate.request) ?? [];
@@ -799,23 +855,21 @@ async function loadDescriptorChildrenImports(
 			}
 			await Promise.all(
 				candidates.map(async ({ imported, exported }) => {
-					if (
-						!(await isDescriptorChildrenExport(
-							context,
-							resolved.id,
-							imported,
-							request,
-							importer,
-							descriptorSourceCache,
-							descriptorExportCache,
-							descriptorGraphCache,
-							allowGraphLoad,
-						))
-					) {
-						return;
-					}
-					proven.add(voidImportKey(request, imported));
-					if (exported !== undefined) proven.add(`export\0${exported}`);
+					const contract = await loadComponentContract(
+						context,
+						resolved.id,
+						imported,
+						request,
+						importer,
+						descriptorSourceCache,
+						descriptorExportCache,
+						descriptorGraphCache,
+						allowGraphLoad,
+					);
+					if (contract === null) return;
+					proven.set(voidImportKey(request, imported), contract);
+					if (exported !== undefined && contract.descriptorChildren)
+						proven.set(`export\0${exported}`, contract);
 				}),
 			);
 		}),
@@ -908,12 +962,217 @@ function assertProfilingDefineAvailable(definitions, enabled) {
 	}
 }
 
+/** Add `file` and every chunk it imports, statically or dynamically, to `files`. */
+function addChunks(bundle, file, files) {
+	const chunk = bundle[file];
+	if (chunk?.type !== 'chunk' || files.has(file)) return;
+	files.add(file);
+	for (const imported of chunk.imports) addChunks(bundle, imported, files);
+	for (const imported of chunk.dynamicImports) addChunks(bundle, imported, files);
+}
+
+let rolldownImport;
+
+/** The Rolldown that Vite itself bundles with. */
+function viteRolldown() {
+	rolldownImport ??= import(
+		nodeUrl.pathToFileURL(
+			nodeModule
+				.createRequire(nodeModule.createRequire(import.meta.url).resolve('vite/package.json'))
+				.resolve('rolldown'),
+		).href
+	);
+	return rolldownImport;
+}
+
+/**
+ * A worker host's chunk as it renders: its map of blocks, an import of `id`
+ * that nothing resolves until every block is built, becomes an `import()` of
+ * each block's chunk. The chunk then runs as it is, and its name's hash covers
+ * every block's chunk, and so the code `bundleWorker` later puts in it. The data
+ * worker's import also names `build`, which names those blocks.
+ */
+async function renderWorkerHost(context, code, chunk, id, blocks, build = '') {
+	const { RolldownMagicString } = await viteRolldown();
+	const source = new RolldownMagicString(code);
+	const dir = nodePath.posix.dirname(chunk.fileName);
+	// In key order, since blocks are found in the order their modules load.
+	const entries = [...blocks]
+		.sort(([a], [b]) => (a < b ? -1 : 1))
+		.map(([key, ref]) => {
+			const file = nodePath.posix.relative(dir, context.getFileName(ref));
+			return `${JSON.stringify(key)}: () => import(${JSON.stringify(file.startsWith('.') ? file : `./${file}`)})`;
+		});
+	for (const node of context.parse(code).body) {
+		if (node.type !== 'ImportDeclaration' || node.source.value !== id) continue;
+		const values = node.specifiers.map(
+			(specifier) =>
+				`${specifier.local.name} = ${specifier.type === 'ImportDefaultSpecifier' ? `{ ${entries.join(', ')} }` : JSON.stringify(build)}`,
+		);
+		source.overwrite(node.start, node.end, `const ${values.join(', ')};`);
+	}
+	const map = source.generateMap({ hires: 'boundary', source: chunk.fileName }).toString();
+	return { code: source.toString(), map };
+}
+
+/**
+ * Bundle a build's worker, the `module worker` host or the data worker, into
+ * its one `file`, as the Rspack plugin's child compiler does, so the worker
+ * fetches one file rather than a chain of chunks. Rolldown keeps each dynamic
+ * import, such as a host's block, lazy in that file: its code runs, or throws,
+ * on the block's first call. The page's graph names every block only once it
+ * is built, too late to emit them into the host's chunk, so this bundles the
+ * output, which every plugin has processed, then drops the chunks only the
+ * worker loaded.
+ */
+async function bundleWorker(context, outputOptions, bundle, file, blocks, workerFiles) {
+	const { build, esbuild } = context.environment.config;
+	// Minify as this output was minified, so the file keeps the names its chunks
+	// kept: a worker error reaches the page by its class's name, and `keepNames`
+	// names back a function or class that bundling renames because another chunk
+	// uses its name. An output nothing minified is left whole, with every name.
+	let minify = false;
+	let keepNames = true;
+	if (typeof outputOptions.minify === 'object' && outputOptions.minify !== null) {
+		const { compress, mangle } = outputOptions.minify;
+		const kept = mangle?.keepNames;
+		// Its chunks kept names unless Rolldown mangled every one, top-level
+		// names too, with none reserved or kept.
+		keepNames =
+			!mangle ||
+			mangle.toplevel === false ||
+			mangle.reserved?.length > 0 ||
+			kept === true ||
+			Boolean(kept?.function || kept?.class);
+		minify = {
+			// The target is the build's, from `transform` below. Rolldown writes
+			// this one in a form it doesn't read back, such as `esnext` as `es9999`.
+			compress: compress ? { ...compress, target: undefined } : false,
+			mangle: mangle ?? false,
+		};
+	} else if (build.minify === 'terser') {
+		// Terser minified each chunk on its own, with these options.
+		const { keep_fnames, keep_classnames, mangle } = build.terserOptions ?? {};
+		minify = true;
+		keepNames = Boolean(
+			keep_fnames ||
+			keep_classnames ||
+			mangle === false ||
+			mangle?.keep_fnames ||
+			mangle?.keep_classnames ||
+			mangle?.toplevel === false ||
+			mangle?.reserved?.length > 0,
+		);
+	} else if (build.minify === 'esbuild') {
+		// So did esbuild, which keeps names by naming each one back itself, so
+		// only names it left unminified need it here.
+		minify = true;
+		keepNames = esbuild?.minifyIdentifiers === false;
+	}
+	const { rolldown, RolldownMagicString } = await viteRolldown();
+	const blockFiles = new Set([...blocks.values()].map((chunk) => context.getFileName(chunk)));
+	const bundled = await rolldown({
+		input: file,
+		// The build's target, which the minifier writes for, as the build's own
+		// does: given as its own option, the minifier still writes `??=` for Chrome 80.
+		transform: { target: build.rolldownOptions.transform?.target ?? (build.target || undefined) },
+		plugins: [
+			{
+				name: 'octane:worker-host',
+				resolveId(source, importer) {
+					// Output files import each other by relative path.
+					const file =
+						importer === undefined
+							? source
+							: nodePath.posix.join(nodePath.posix.dirname(importer), source);
+					return bundle[file]?.type === 'chunk' ? file : { id: source, external: true };
+				},
+				load(id) {
+					return { code: bundle[id].code, map: bundle[id].map };
+				},
+				// A chunk's code resolves relative URLs, such as its assets' under a
+				// relative `base`, against `import.meta.url`: keep that the chunk's own.
+				transform(code, id) {
+					if (id === file || !code.includes('import.meta')) return null;
+					const url = `new URL(${JSON.stringify(nodePath.posix.relative(nodePath.posix.dirname(file), id))}, import.meta.url).href`;
+					const source = new RolldownMagicString(code);
+					walkWithEnclosingFunctions(this.parse(code), (node) => {
+						if (
+							node.type === 'MemberExpression' &&
+							!node.computed &&
+							node.object.type === 'MetaProperty' &&
+							node.object.meta.name === 'import' &&
+							node.property.name === 'url'
+						)
+							source.overwrite(node.start, node.end, url);
+					});
+					// A minified chunk is one line, so its map needs more than one segment per line.
+					const map = source.generateMap({ hires: 'boundary', source: id }).toString();
+					return { code: source.toString(), map };
+				},
+			},
+		],
+	});
+	try {
+		const { output } = await bundled.generate({
+			format: 'es',
+			codeSplitting: false,
+			minify,
+			// As this output, which an output option can set apart from `build.sourcemap`.
+			sourcemap: outputOptions.sourcemap,
+			keepNames,
+		});
+		const { code, map } = output[0];
+		Object.assign(bundle[file], { code, map, imports: [], dynamicImports: [] });
+		// The map file Rolldown wrote describes the chunk before this pass, and
+		// Vite rewrites it only when it fills a preload in the file.
+		if (map && outputOptions.sourcemap !== 'inline') {
+			const source = map.toString();
+			const asset = bundle[`${file}.map`];
+			if (asset?.type === 'asset') asset.source = source;
+			else context.emitFile({ type: 'asset', fileName: `${file}.map`, source });
+		}
+	} finally {
+		await bundled.close();
+	}
+	// What the page, or another entry, such as the other worker, still loads.
+	const kept = new Set();
+	for (const chunk of Object.values(bundle)) {
+		if (
+			chunk.type === 'chunk' &&
+			chunk.isEntry &&
+			chunk.fileName !== file &&
+			!blockFiles.has(chunk.fileName)
+		)
+			addChunks(bundle, chunk.fileName, kept);
+	}
+	for (const workerFile of workerFiles) {
+		if (workerFile === file || kept.has(workerFile)) continue;
+		delete bundle[workerFile];
+		delete bundle[`${workerFile}.map`];
+	}
+}
+
+/** The headers that make a page cross-origin isolated (`crossOriginIsolation`). */
+const CROSS_ORIGIN_ISOLATION = {
+	'Cross-Origin-Opener-Policy': 'same-origin',
+	'Cross-Origin-Embedder-Policy': 'require-corp',
+};
+
 export function octane(options = {}) {
 	if (options.strong !== undefined && typeof options.strong !== 'boolean') {
 		throw new TypeError('octane/compiler/vite: `strong` must be a boolean when provided.');
 	}
 	if (options.data !== undefined && typeof options.data !== 'boolean') {
 		throw new TypeError('octane/compiler/vite: `data` must be a boolean when provided.');
+	}
+	if (
+		options.crossOriginIsolation !== undefined &&
+		typeof options.crossOriginIsolation !== 'boolean'
+	) {
+		throw new TypeError(
+			'octane/compiler/vite: `crossOriginIsolation` must be a boolean when provided.',
+		);
 	}
 	if (
 		options.routes !== undefined &&
@@ -952,8 +1211,117 @@ export function octane(options = {}) {
 	}
 	let hmrEnabled = options.hmr;
 	let resolvedConfig;
-	/** The chunks the data worker loads, whose dynamic imports must not preload through `document`. */
-	const dataWorkerChunks = new Set();
+	/** Each environment's chunks a worker loads, whose dynamic imports must not preload through `document`. */
+	const workerChunks = new Map();
+	const exemptedPreloads = new WeakSet();
+	// Vite's preload helper inserts <link> elements, and a worker has no document.
+	// Only a build that emits a worker gets the hook, because its presence moves
+	// CSS to the end of every preload list.
+	const exemptWorkerChunks = (context) => {
+		const { environment } = context;
+		const preload = (environment?.config ?? resolvedConfig).build.modulePreload;
+		if (!preload || exemptedPreloads.has(preload)) return;
+		exemptedPreloads.add(preload);
+		const resolve = preload.resolveDependencies;
+		preload.resolveDependencies = (file, deps, hook) =>
+			workerChunks.get(environment)?.has(hook.hostId) ? [] : (resolve?.(file, deps, hook) ?? deps);
+	};
+	/**
+	 * Each environment's worker builds, by host: the host chunk each emitted,
+	 * and its blocks' chunks, by the key a page call names a block with, and the
+	 * key each chunk's name was given for.
+	 */
+	const workerBuilds = new Map();
+	/**
+	 * `x.tsrx?octane-worker-url`: what a call passes to name the file's `module
+	 * worker` block, or its `module sharedWorker` block for
+	 * `?octane-shared-worker-url`, whose code `request` names. A build's host
+	 * holds every block, by key; the dev server's imports each by URL. It also
+	 * tells the page where the host is served, which `base` moves. The host sits
+	 * beside the page's chunks, so it can be on another origin only where they
+	 * are: under a URL `base`, or wherever `renderBuiltUrl` puts them. The dev
+	 * server serves `base`'s path alone.
+	 */
+	const workerUrlModule = (context, file, request) => {
+		const host = WORKER_HOSTS[request];
+		// The data worker serves the shared blocks too, under `build`, which a
+		// build takes from the host's name.
+		const dataWorker =
+			sharesDataWorker && host.kind === 'sharedWorker'
+				? resolvedConfig.command === 'build'
+					? dataWorkers.has(context.environment) &&
+						`import.meta.ROLLUP_FILE_URL_${dataWorkers.get(context.environment)}`
+					: JSON.stringify(resolvedConfig.base + DATA_WORKER_PATH.slice(1))
+				: false;
+		const setHost = (url, crossOrigin = false) => {
+			// A page can't share a worker from another origin, so the shared host never starts that way.
+			const setter =
+				crossOrigin && host.kind === 'worker' ? '__setCrossOriginWorkerHost' : host.setHost;
+			if (!dataWorker)
+				return `import { ${setter} } from 'octane/internal/worker-rpc';\n${setter}(${url});\n`;
+			const build = resolvedConfig.command === 'build' ? '' : ', build';
+			return (
+				`import { ${setter} } from 'octane/internal/worker-rpc';\n` +
+				(build && `import build from '${SHARED_WORKER_BUILD}';\n`) +
+				`${setter}(${url}, ${dataWorker}${build});\n`
+			);
+		};
+		if (resolvedConfig.command === 'build') {
+			exemptWorkerChunks(context);
+			let builds = workerBuilds.get(context.environment);
+			if (builds === undefined) workerBuilds.set(context.environment, (builds = new Map()));
+			let worker = builds.get(host);
+			if (worker === undefined) {
+				// Named by the host's `fileNames`.
+				const chunk = context.emitFile({ type: 'chunk', id: host.id, name: host.kind });
+				worker = { host: chunk, blocks: new Map(), names: new Map() };
+				builds.set(host, worker);
+			}
+			const key = nodePath.relative(resolvedConfig.root, file).replaceAll('\\', '/');
+			// Built as a chunk first, so every plugin processes it, then bundled into
+			// the host. Rolldown gives chunks emitted under one name one reference,
+			// so the name has the key's hash: `users/rows.tsrx` and
+			// `posts/rows.tsrx` would both be `rows.worker`. A key whose hash starts
+			// as another's does, which takes a search to find, gets all of its hash.
+			const hash = nodeCrypto.createHash('sha256').update(key).digest('hex');
+			let name = `${nodePath.basename(file).replace(/\.[^.]+$/, '')}.${host.kind}-${hash.slice(0, 8)}`;
+			if ((worker.names.get(name) ?? key) !== key) name += hash.slice(8);
+			worker.names.set(name, key);
+			const chunk = context.emitFile({
+				type: 'chunk',
+				id: `${file}?octane-${request}`,
+				name,
+				preserveSignature: 'strict',
+			});
+			worker.blocks.set(key, chunk);
+			const crossOrigin =
+				/^(?:[a-z][a-z\d+.-]*:)?\/\//i.test(resolvedConfig.base) ||
+				Boolean(resolvedConfig.experimental?.renderBuiltUrl);
+			return (
+				setHost(`import.meta.ROLLUP_FILE_URL_${worker.host}`, crossOrigin) +
+				`export default ${JSON.stringify(key)};\n`
+			);
+		}
+		workerBlocksServed = true;
+		// `&import` makes Vite's dev server transform a `.tsrx` request as JavaScript.
+		const root = `${resolvedConfig.root}/`;
+		const path = file.startsWith(root)
+			? file.slice(root.length)
+			: `@fs/${file.replaceAll('\\', '/').replace(/^\/+/, '')}`;
+		const url = `${resolvedConfig.base}${path}?octane-${request}&import`;
+		return (
+			setHost(JSON.stringify(resolvedConfig.base + host.path.slice(1))) +
+			`import { ${host.restart} } from 'octane/internal/worker-rpc';\n` +
+			`export default ${JSON.stringify(url)};\n` +
+			`import.meta.hot?.on('${host.event}', ${host.restart});\n`
+		);
+	};
+	/** Whether the dev server has served a worker block's URL. */
+	let workerBlocksServed = false;
+	/** @type {Map<unknown, Map<string, string | null>>} what the Strong import checks resolved, by environment */
+	const strongImportAnswers = new Map();
+	/** @type {Map<string, Set<string>>} the served modules whose transform read each file */
+	const transformsReading = new Map();
 	let tsconfigPaths = false;
 	// Whether each installed source package, by root, depends on CommonJS.
 	const commonJsSourceRoots = new Map();
@@ -1092,6 +1460,12 @@ export function octane(options = {}) {
 		if (graph === undefined) proofWaitGraphs.set(key, (graph = createProofWaitGraph()));
 		return graph;
 	};
+	const strongImportAnswersFor = (context, environment) => {
+		const key = context.environment ?? environment;
+		let answers = strongImportAnswers.get(key);
+		if (answers === undefined) strongImportAnswers.set(key, (answers = new Map()));
+		return answers;
+	};
 	// Rollup's one-shot build graph can safely load an unresolved virtual module
 	// to collect its transform metadata. Vite's dev plugin container cannot: a
 	// transform awaiting `this.load()` for a virtual dependency can wait on the
@@ -1106,6 +1480,7 @@ export function octane(options = {}) {
 		output: options.output,
 		profile: profileEnabled,
 		strong: options.strong,
+		strongImports: options.strongImports,
 		strongDependencies: options.strongDependencies,
 		knownAttributeSpreads: options.knownAttributeSpreads,
 		domBindingFixedProps: options.domBindingFixedProps,
@@ -1128,6 +1503,16 @@ export function octane(options = {}) {
 		throw new Error(
 			'octane: `dataClient` needs the generated `octane/data/manifest`; drop `data: false`.',
 		);
+	if (options.sharedWorkerHost !== undefined && options.sharedWorkerHost !== 'dataWorker')
+		throw new TypeError(
+			"octane/compiler/vite: `sharedWorkerHost` must be 'dataWorker' when provided.",
+		);
+	/** Whether the data worker also serves the app's `module sharedWorker` blocks. */
+	const sharesDataWorker = options.sharedWorkerHost === 'dataWorker';
+	if (sharesDataWorker && !options.dataWorker && !options.dataClient)
+		throw new Error("octane: `sharedWorkerHost: 'dataWorker'` needs `dataWorker` or `dataClient`.");
+	/** The name of the dev server's shared blocks, which each edit that reaches one changes. */
+	let sharedWorkerBuild = `dev-${nodeCrypto.randomUUID()}`;
 	/** The data worker's entry: the app's own module, or the one generated from its data client. */
 	const dataWorkerEntry = () =>
 		options.dataWorker
@@ -1137,6 +1522,27 @@ export function octane(options = {}) {
 				: null;
 	const dataClientFile = () =>
 		nodePath.resolve(projectRoot, options.dataClient).replaceAll('\\', '/');
+	/** Each environment's emitted data worker chunk. */
+	const dataWorkers = new Map();
+	/**
+	 * What `octane/data/manifest` adds to tell the page where the data worker is
+	 * served, which `base` moves. At the site root `sharedOwner` already starts it there.
+	 */
+	const setDataWorker = (context) => {
+		if (resolvedConfig.base === '/') return '';
+		let url;
+		if (resolvedConfig.command === 'build') {
+			const worker = dataWorkers.get(context.environment);
+			if (worker === undefined) return '';
+			url = `import.meta.ROLLUP_FILE_URL_${worker}`;
+		} else if (dataWorkerEntry() !== null) {
+			url = JSON.stringify(resolvedConfig.base + DATA_WORKER_PATH.slice(1));
+		} else return '';
+		return (
+			"import { __setDataWorker } from 'octane/internal/data-client';\n" +
+			`__setDataWorker(${url});\n`
+		);
+	};
 	let dataProgram = options.data === false ? null : createDataProgram(projectRoot);
 	const routeFiles = options.routes === true ? {} : options.routes || null;
 	/** @type {ReturnType<typeof createServerImportTypes> | null} */
@@ -1163,6 +1569,7 @@ export function octane(options = {}) {
 		descriptorGraphCache.clear();
 		cssModuleProofStates.clear();
 		proofWaitGraphs.clear();
+		strongImportAnswers.clear();
 		projectRoot = nodePath.resolve(root);
 		if (dataProgram !== null) dataProgram = createDataProgram(projectRoot);
 		serverImportTypes = null;
@@ -1174,6 +1581,7 @@ export function octane(options = {}) {
 			output: options.output,
 			profile: profileEnabled,
 			strong: options.strong,
+			strongImports: options.strongImports,
 			strongDependencies: options.strongDependencies,
 			knownAttributeSpreads: options.knownAttributeSpreads,
 			domBindingFixedProps: options.domBindingFixedProps,
@@ -1302,7 +1710,10 @@ export function octane(options = {}) {
 			const optimizeDepsExclusions = [
 				...new Set([...sourceDependencies, ...discovery.viteOptimizeDepsExclusions]),
 			].sort();
+			// Preview gets the headers in configResolved: setting `preview.headers` here
+			// would stop `vite preview` inheriting the rest of `server.headers`.
 			return {
+				server: options.crossOriginIsolation ? { headers: CROSS_ORIGIN_ISOLATION } : {},
 				// The runtime uses this reserved constant to make normal builds erase
 				// profiling branches completely. Keep it defined in both modes so Vite's
 				// production optimizer never has to preserve a runtime feature check.
@@ -1341,20 +1752,6 @@ export function octane(options = {}) {
 					// specifier shape for its deferred client-module mocking).
 					extensions: ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json', '.tsrx'],
 				},
-				// Vite's preload helper inserts <link> elements, and a worker has no document.
-				...((options.dataWorker || options.dataClient) && config.build?.modulePreload !== false
-					? {
-							build: {
-								modulePreload: {
-									resolveDependencies: (file, deps, context) =>
-										dataWorkerChunks.has(context.hostId)
-											? []
-											: (config.build?.modulePreload?.resolveDependencies?.(file, deps, context) ??
-												deps),
-								},
-							},
-						}
-					: null),
 			};
 		},
 		configEnvironment(name) {
@@ -1399,18 +1796,76 @@ export function octane(options = {}) {
 				server.watcher.on('add', refresh);
 				server.watcher.on('unlink', refresh);
 			}
+			// Workers keep fixed paths, which import their real entries. This middleware
+			// runs before Vite strips `base`, so the paths carry it.
+			const { base } = server.config;
+			const workers = new Map(
+				Object.values(WORKER_HOSTS).map((host) => [
+					base + host.path.slice(1),
+					`${base}@id/__x00__${host.id.slice(1)}`,
+				]),
+			);
 			const entry = dataWorkerEntry();
-			if (entry === null) return;
-			const url =
-				entry === DATA_CLIENT_WORKER_ID
-					? `/@id/__x00__${DATA_CLIENT_WORKER_ID.slice(1)}`
-					: `/@fs/${entry.replaceAll('\\', '/').replace(/^\/+/, '')}`;
-			const source = `import ${JSON.stringify(url)};\n`;
+			if (entry !== null) {
+				workers.set(
+					base + DATA_WORKER_PATH.slice(1),
+					sharesDataWorker || entry === DATA_CLIENT_WORKER_ID
+						? `${base}@id/__x00__${(sharesDataWorker ? DATA_WORKER_ID : entry).slice(1)}`
+						: `${base}@fs/${entry.replaceAll('\\', '/').replace(/^\/+/, '')}`,
+				);
+			}
 			server.middlewares.use((request, response, next) => {
-				if (request.url?.split('?')[0] !== DATA_WORKER_PATH) return next();
+				const url = workers.get(request.url?.split('?')[0]);
+				if (url === undefined) return next();
+				// Vite sends `server.headers` only with its own responses, and a cross-origin
+				// isolated page's worker needs them too: its embedder policy.
+				for (const [name, value] of Object.entries(server.config.server.headers ?? {})) {
+					if (value !== undefined) response.setHeader(name, value);
+				}
 				response.setHeader('content-type', 'text/javascript');
-				response.end(source);
+				response.end(`import ${JSON.stringify(url)};\n`);
 			});
+		},
+		// The host imports a block's worker code by URL at run time, so that code
+		// has no importer in Vite's graph, and Vite would take an update reaching
+		// it for a dead end and reload the page. It is marked as taking its own
+		// updates instead, so the page's boundaries update as usual, and the host
+		// of each block it reached restarts, importing the new code on its next call.
+		//
+		// Vite reuses the old transform of a module that statically imports the
+		// edited file. A module whose transform read that file, as the Strong
+		// import checks do, has to run again.
+		hotUpdate({ file, modules }) {
+			for (const id of transformsReading.get(file) ?? []) {
+				const { moduleGraph } = this.environment;
+				const module = moduleGraph.getModuleById(id);
+				if (module) moduleGraph.invalidateModule(module);
+			}
+			if (!workerBlocksServed) return;
+			const restart = new Set();
+			const seen = new Set();
+			const walk = (node) => {
+				if (seen.has(node)) return;
+				seen.add(node);
+				const host = WORKER_HOSTS[moduleBlockRequest(node.id ?? '')];
+				if (host !== undefined) {
+					node.isSelfAccepting = true;
+					restart.add(host.event);
+				} else for (const importer of node.importers) walk(importer);
+			};
+			for (const module of modules) walk(module);
+			const shared = WORKER_HOSTS['shared-worker-chunk'];
+			if (sharesDataWorker && restart.has(shared.event)) {
+				// The data worker keeps the code it loaded, so the new code gets a new
+				// name, which it refuses: each tab, and each page loaded from now on,
+				// takes its calls to the shared host, which restarts.
+				sharedWorkerBuild = `dev-${nodeCrypto.randomUUID()}`;
+				const { moduleGraph } = this.environment;
+				const build = moduleGraph.getModuleById(`\0${SHARED_WORKER_BUILD}`);
+				if (build) moduleGraph.invalidateModule(build);
+			}
+			for (const event of restart)
+				this.environment.hot.send(event, event === shared.event ? sharedWorkerBuild : undefined);
 		},
 		configResolved(config) {
 			resolvedConfig = config;
@@ -1428,6 +1883,24 @@ export function octane(options = {}) {
 			// Re-check the final merged value so a later plugin cannot silently win the
 			// reserved definition and desynchronize compiler metadata from the runtime.
 			assertProfilingDefineAvailable(config.define, profileEnabled);
+			if (options.crossOriginIsolation) {
+				// `vite preview` sends `preview.headers`, or `server.headers` when no config
+				// sets them. Add the isolation headers to whichever set it resolved, so an
+				// app's or a later plugin's `preview.headers` keep them too. Node matches
+				// header names in any case, and the last one set wins, so drop the two
+				// names in every case first. Read the names with `for...in`, as Vite
+				// does when it sends them, so an inherited header is kept too.
+				const isolated = new Set(
+					Object.keys(CROSS_ORIGIN_ISOLATION).map((name) => name.toLowerCase()),
+				);
+				const inherited = config.preview.headers ?? {};
+				/** @type {Record<string, any>} */
+				const headers = {};
+				for (const name in inherited) {
+					if (!isolated.has(name.toLowerCase())) headers[name] = inherited[name];
+				}
+				config.preview.headers = { ...headers, ...CROSS_ORIGIN_ISOLATION };
+			}
 			if (realRoot(nodePath.resolve(config.root)) !== realRoot(projectRoot))
 				resetCompiler(config.root);
 			if (hmrEnabled === undefined) hmrEnabled = config.command === 'serve';
@@ -1472,9 +1945,19 @@ export function octane(options = {}) {
 			}
 			// The data worker keeps one path across deploys, so every tab shares one SharedWorker.
 			const entry = dataWorkerEntry();
+			dataWorkers.delete(this.environment);
 			if (entry !== null && resolvedConfig?.command === 'build' && emitClientReferenceManifest) {
-				this.emitFile({ type: 'chunk', id: entry, fileName: DATA_WORKER_PATH.slice(1) });
+				exemptWorkerChunks(this);
+				dataWorkers.set(
+					this.environment,
+					this.emitFile({
+						type: 'chunk',
+						id: sharesDataWorker ? DATA_WORKER_ID : entry,
+						fileName: DATA_WORKER_PATH.slice(1),
+					}),
+				);
 			}
+			workerBuilds.delete(this.environment);
 			if (this.environment === undefined) {
 				cssModuleProofStates.clear();
 				proofWaitGraphs.clear();
@@ -1534,21 +2017,51 @@ export function octane(options = {}) {
 			descriptorExportCache.clear();
 			descriptorGraphCache.clear();
 			cssModuleProofStates.clear();
+			strongImportAnswers.clear();
 		},
 		closeBundle() {
 			releaseTextTypeProject();
 		},
-		generateBundle(_outputOptions, bundle) {
+		outputOptions(output) {
+			if (resolvedConfig?.command !== 'build') return null;
+			// Rolldown names an emitted chunk, such as the host, by `chunkFileNames`.
+			const names = output.chunkFileNames ?? '[name]-[hash].js';
+			return {
+				...output,
+				chunkFileNames: (chunk) =>
+					(chunk.facadeModuleId && workerHostById(chunk.facadeModuleId)?.fileNames) ??
+					(typeof names === 'function' ? names(chunk) : names),
+			};
+		},
+		renderChunk(code, chunk) {
+			if (chunk.facadeModuleId === DATA_WORKER_ID) {
+				// The shared host's blocks, named by its file, whose hash covers them.
+				const shared = WORKER_HOSTS['shared-worker-chunk'];
+				const worker = workerBuilds.get(this.environment)?.get(shared);
+				const build = worker ? nodePath.posix.basename(this.getFileName(worker.host)) : '';
+				return renderWorkerHost(this, code, chunk, shared.blocks, worker?.blocks ?? [], build);
+			}
+			const host = chunk.facadeModuleId && workerHostById(chunk.facadeModuleId);
+			const worker = host && workerBuilds.get(this.environment)?.get(host);
+			if (!worker) return null;
+			return renderWorkerHost(this, code, chunk, host.blocks, worker.blocks);
+		},
+		async generateBundle(outputOptions, bundle) {
 			if (!emitClientReferenceManifest) return;
+			const chunks = new Set();
+			workerChunks.set(this.environment, chunks);
+			const add = (fileName) => addChunks(bundle, fileName, chunks);
+			// Vite's preload markers left in each worker's file are filled after this, with none.
 			if (dataWorkerEntry() !== null) {
-				dataWorkerChunks.clear();
-				const add = (fileName) => {
-					const chunk = bundle[fileName];
-					if (chunk?.type !== 'chunk' || dataWorkerChunks.has(fileName)) return;
-					dataWorkerChunks.add(fileName);
-					chunk.imports.forEach(add);
-				};
-				add(DATA_WORKER_PATH.slice(1));
+				const file = DATA_WORKER_PATH.slice(1);
+				add(file);
+				await bundleWorker(this, outputOptions, bundle, file, new Map(), chunks);
+			}
+			for (const worker of workerBuilds.get(this.environment)?.values() ?? []) {
+				const file = this.getFileName(worker.host);
+				add(file);
+				for (const chunk of worker.blocks.values()) add(this.getFileName(chunk));
+				await bundleWorker(this, outputOptions, bundle, file, worker.blocks, chunks);
 			}
 			const clientReferences = clientReferenceManifest(this, bundle);
 			if (Object.keys(clientReferences.references).length > 0) {
@@ -1592,6 +2105,13 @@ export function octane(options = {}) {
 			if (dataClientOption && (source === DATA_CLIENT_MODULE || source === DATA_CLIENT_ID))
 				return DATA_CLIENT_ID;
 			if (dataClientOption && source === DATA_CLIENT_WORKER_ID) return DATA_CLIENT_WORKER_ID;
+			if (sharesDataWorker) {
+				if (source === DATA_WORKER_ID) return source;
+				if (source === DATA_WORKER_SHARED || source === SHARED_WORKER_BUILD) return `\0${source}`;
+			}
+			const host = workerHostById(source);
+			if (host?.id === source) return source;
+			if (host !== undefined) return { id: source, external: true };
 			if (source === DATA_MANIFEST_MODULE && dataProgram !== null) {
 				manifestResolved = true;
 				return DATA_MANIFEST_ID;
@@ -1658,11 +2178,36 @@ export function octane(options = {}) {
 		load(id) {
 			if (id === DATA_CLIENT_ID) return dataClientModule(dataClientFile());
 			if (id === DATA_CLIENT_WORKER_ID) return dataClientWorker(dataClientFile());
+			if (sharesDataWorker) {
+				if (id === DATA_WORKER_ID) {
+					const entry = dataWorkerEntry().replaceAll('\\', '/');
+					return `import '${DATA_WORKER_SHARED}';\nimport ${JSON.stringify(entry)};\n`;
+				}
+				if (id === `\0${DATA_WORKER_SHARED}`) {
+					// A build's blocks are in its data worker, under the shared host's
+					// name; the dev server's load by URL, under the current name.
+					return (
+						"import { serveSharedWorkerCalls } from 'octane/internal/worker-rpc';\n" +
+						(resolvedConfig.command === 'build'
+							? `import blocks, { build } from '${WORKER_HOSTS['shared-worker-chunk'].blocks}';\n` +
+								'serveSharedWorkerCalls(self, (key) => blocks[key](), build);\n'
+							: `import build from '${SHARED_WORKER_BUILD}';\n` +
+								'serveSharedWorkerCalls(self, undefined, build);\n')
+					);
+				}
+				if (id === `\0${SHARED_WORKER_BUILD}`)
+					return `export default ${JSON.stringify(sharedWorkerBuild)};\n`;
+			}
+			const host = workerHostById(id);
+			if (host?.id === id) return workerHostSource(host, resolvedConfig.command === 'build');
+			const request = moduleBlockRequest(id);
+			if (request === 'worker-url' || request === 'shared-worker-url')
+				return workerUrlModule(this, cleanModuleId(id), request.replace(/url$/, 'chunk'));
 			if (id !== DATA_MANIFEST_ID) return null;
 			const { code, files } = dataProgram.manifest();
 			for (const file of files) this.addWatchFile(file);
 			if (resolvedConfig?.command === 'serve') warnDataProgram();
-			return code;
+			return code + setDataWorker(this);
 		},
 		transform(code, id, transformOptions) {
 			if (dataProgram !== null && id[0] !== '\0') {
@@ -1681,9 +2226,11 @@ export function octane(options = {}) {
 					? forceSsr
 					: transformOptions?.ssr === true || this.environment?.config?.consumer === 'server';
 			const environment = server ? 'server' : 'client';
-			// `x.tsrx?server` holds only the block's exports, so none of the
-			// component preflight below applies.
-			if (isServerExportsRequest(id)) {
+			// `x.tsrx?server` and the worker's requests hold only a block, so none
+			// of the component preflight below applies.
+			const blockRequest = moduleBlockRequest(id);
+			if (blockRequest === 'worker-url' || blockRequest === 'shared-worker-url') return null;
+			if (blockRequest !== null) {
 				const result = compiler.transform(code, id, { environment });
 				return { code: result.code, map: result.map };
 			}
@@ -1724,7 +2271,14 @@ export function octane(options = {}) {
 					Array.isArray(result.independentWidgets) ? result.independentWidgets : [],
 					result.streamedSignals === true,
 				);
-				for (const dependency of result.dependencies) this.addWatchFile?.(dependency);
+				for (const dependency of result.dependencies) {
+					this.addWatchFile?.(dependency);
+					if (resolvedConfig?.command !== 'serve') continue;
+					const file = dependency.replaceAll('\\', '/');
+					let ids = transformsReading.get(file);
+					if (ids === undefined) transformsReading.set(file, (ids = new Set()));
+					ids.add(id);
+				}
 				const meta = {};
 				if (result.bindingConstants !== undefined) {
 					meta['octane:binding-constants'] = result.bindingConstants;
@@ -1764,9 +2318,15 @@ export function octane(options = {}) {
 					};
 				}
 				// A hint, not a proof: the importer's region still reads the runtime
-				// witness, so a stale entry costs only a region that misses.
+				// witness, so a stale entry costs only a region that misses. The props
+				// an export renders describe the same body its runtime proof covers.
 				if (result.kind === 'compile' && Array.isArray(result.compilerMemoExports)) {
-					meta[COMPILER_MEMO_EXPORTS_META] = { exports: result.compilerMemoExports };
+					meta[COMPILER_MEMO_EXPORTS_META] = {
+						exports: result.compilerMemoExports,
+						...(result.compilerMemoRenderedProps === undefined
+							? null
+							: { renderedProps: result.compilerMemoRenderedProps }),
+					};
 				}
 				if (
 					(result.kind === 'compile' && Array.isArray(result.descriptorChildrenExports)) ||
@@ -1788,122 +2348,134 @@ export function octane(options = {}) {
 
 			const transformWithProof = (
 				proven,
-				descriptorProven = new Set(),
+				descriptorProven = new Map(),
 				clientOnlyImports = [],
 				cssImports = null,
 				memoProven = null,
 			) => {
-				const propagatedExports = [...descriptorProven]
+				const propagatedExports = [...descriptorProven.keys()]
 					.filter((key) => key.startsWith('export\0'))
 					.map((key) => key.slice('export\0'.length));
-				// Mint this transform's one-use proof from the reusable receipt.
-				const descriptorExportsProof =
-					preflight.descriptorExportsReceipt === null
-						? null
-						: compiler._prepareDescriptorChildrenExports(
-								DESCRIPTOR_PREFLIGHT_AUTHORITY,
-								preflight.descriptorExportsReceipt,
-								code,
-								id,
+				const compile = (resolveImport) => {
+					// Mint this compile's one-use proof from the reusable receipt.
+					const descriptorExportsProof =
+						preflight.descriptorExportsReceipt === null
+							? null
+							: compiler._prepareDescriptorChildrenExports(
+									DESCRIPTOR_PREFLIGHT_AUTHORITY,
+									preflight.descriptorExportsReceipt,
+									code,
+									id,
+								);
+					return compiler.transform(code, id, {
+						...(descriptorExportsProof === null
+							? null
+							: { _descriptorChildrenExportsProof: descriptorExportsProof }),
+						environment,
+						...(resolveImport === undefined ? null : { resolveImport }),
+						// Vite applies `resolve.alias` before any plugin's resolveId, so an
+						// alias for bare `octane` would hand server modules the client
+						// runtime. Name the server runtime in the source instead, as compiled
+						// `.tsrx` output already does; resolveId still covers other importers.
+						explicitRuntimeRequests: server,
+						...(typedTextEnabled ? { textTypeFacts: textFactsFor(code, id, environment) } : null),
+						hmr: !server && hmrEnabled ? 'vite' : false,
+						// DEV server transforms also carry SSR-only diagnostics. HMR itself
+						// remains client-only; an explicit `hmr: false` keeps both transforms
+						// on the production compiler path.
+						dev: !!hmrEnabled,
+						profile: !server && profileEnabled,
+						collectVoidComponentExports:
+							specializeProductionRoots && !server && !hmrEnabled && !profileEnabled,
+						...(clientOnlyImports.length > 0 ? { clientOnlyImports } : null),
+						...(proven?.size
+							? {
+									isVoidComponentImport: (request, imported) =>
+										proven.has(voidImportKey(request, imported)),
+									isLiteComponentImport: (request, imported) =>
+										proven.has(liteImportKey(request, imported)),
+									isStrongLiteComponentImport: (request, imported) =>
+										proven.has(strongLiteImportKey(request, imported)),
+									isAnchorlessComponentImport: (request, imported) =>
+										proven.has(anchorlessImportKey(request, imported)),
+								}
+							: {}),
+						// Production client output always answers this, so a component over
+						// an import without a proof publishes none of its own.
+						...(specializeProductionRoots && !server && !hmrEnabled && !profileEnabled
+							? {
+									isCompilerMemoImport: (request, imported) =>
+										memoProven?.has(voidImportKey(request, imported)) === true,
+									compilerMemoImportRenderedProps: (request, imported) =>
+										memoProven?.get(voidImportKey(request, imported)),
+								}
+							: {}),
+						...(descriptorProven.size
+							? {
+									isDescriptorChildrenImport: (request, imported) =>
+										descriptorProven.get(voidImportKey(request, imported))?.descriptorChildren ===
+										true,
+									propSlotsForImport: (request, imported) =>
+										descriptorProven.get(voidImportKey(request, imported))?.propSlots,
+								}
+							: {}),
+						...(cssImports === null
+							? null
+							: {
+									resolveCssModuleConstant: cssImports.resolve,
+									// A real class read must survive in each independently retained
+									// template. A global side-effect override would make styles from
+									// an unused exported component newly eager.
+									preserveCssModuleReferences: cssImports.requests,
+								}),
+					});
+				};
+				const finish = (result) => {
+					if (result?.lang === 'ts') {
+						// Vite owns this downstream compiler and map composition. Keep it
+						// lazy so ordinary JS compilation and browser imports do not load Vite.
+						const oxc = this.environment?.config?.oxc ?? resolvedConfig?.oxc ?? {};
+						if (oxc === false) {
+							throw new Error("octane output: 'ts' requires Vite's OXC transform to be enabled.");
+						}
+						const {
+							include,
+							exclude,
+							jsxInject,
+							jsxRefreshInclude,
+							jsxRefreshExclude,
+							...transformOptions
+						} = oxc;
+						return import('vite')
+							.then(({ transformWithOxc }) =>
+								transformWithOxc(
+									result.code,
+									cleanModuleId(id),
+									{ ...transformOptions, lang: 'ts', sourcemap: true },
+									result.map,
+									resolvedConfig,
+								),
+							)
+							.then((emitted) =>
+								finishTransform(
+									{ ...result, code: emitted.code, map: emitted.map },
+									cssImports,
+									propagatedExports,
+								),
 							);
-				const result = compiler.transform(code, id, {
-					...(descriptorExportsProof === null
-						? null
-						: { _descriptorChildrenExportsProof: descriptorExportsProof }),
-					environment,
-					// Vite applies `resolve.alias` before any plugin's resolveId, so an
-					// alias for bare `octane` would hand server modules the client
-					// runtime. Name the server runtime in the source instead, as compiled
-					// `.tsrx` output already does; resolveId still covers other importers.
-					explicitRuntimeRequests: server,
-					...(typedTextEnabled ? { textTypeFacts: textFactsFor(code, id, environment) } : null),
-					hmr: !server && hmrEnabled ? 'vite' : false,
-					// DEV server transforms also carry SSR-only diagnostics. HMR itself
-					// remains client-only; an explicit `hmr: false` keeps both transforms
-					// on the production compiler path.
-					dev: !!hmrEnabled,
-					profile: !server && profileEnabled,
-					collectVoidComponentExports:
-						specializeProductionRoots && !server && !hmrEnabled && !profileEnabled,
-					...(clientOnlyImports.length > 0 ? { clientOnlyImports } : null),
-					...(proven?.size
-						? {
-								isVoidComponentImport: (request, imported) =>
-									proven.has(voidImportKey(request, imported)),
-								isLiteComponentImport: (request, imported) =>
-									proven.has(liteImportKey(request, imported)),
-								isStrongLiteComponentImport: (request, imported) =>
-									proven.has(strongLiteImportKey(request, imported)),
-								isAnchorlessComponentImport: (request, imported) =>
-									proven.has(anchorlessImportKey(request, imported)),
-							}
-						: {}),
-					// Production client output always answers this, so a component over
-					// an import without a proof publishes none of its own.
-					...(specializeProductionRoots && !server && !hmrEnabled && !profileEnabled
-						? {
-								isCompilerMemoImport: (request, imported) =>
-									memoProven?.has(voidImportKey(request, imported)) === true,
-							}
-						: {}),
-					// Production client output always answers this, so a component over
-					// an import without a proof publishes none of its own.
-					...(specializeProductionRoots && !server && !hmrEnabled && !profileEnabled
-						? {
-								isCompilerMemoImport: (request, imported) =>
-									memoProven?.has(voidImportKey(request, imported)) === true,
-							}
-						: {}),
-					...(descriptorProven.size
-						? {
-								isDescriptorChildrenImport: (request, imported) =>
-									descriptorProven.has(voidImportKey(request, imported)),
-							}
-						: {}),
-					...(cssImports === null
-						? null
-						: {
-								resolveCssModuleConstant: cssImports.resolve,
-								// A real class read must survive in each independently retained
-								// template. A global side-effect override would make styles from
-								// an unused exported component newly eager.
-								preserveCssModuleReferences: cssImports.requests,
-							}),
-				});
-				if (result?.lang === 'ts') {
-					// Vite owns this downstream compiler and map composition. Keep it
-					// lazy so ordinary JS compilation and browser imports do not load Vite.
-					const oxc = this.environment?.config?.oxc ?? resolvedConfig?.oxc ?? {};
-					if (oxc === false) {
-						throw new Error("octane output: 'ts' requires Vite's OXC transform to be enabled.");
 					}
-					const {
-						include,
-						exclude,
-						jsxInject,
-						jsxRefreshInclude,
-						jsxRefreshExclude,
-						...transformOptions
-					} = oxc;
-					return import('vite')
-						.then(({ transformWithOxc }) =>
-							transformWithOxc(
-								result.code,
-								cleanModuleId(id),
-								{ ...transformOptions, lang: 'ts', sourcemap: true },
-								result.map,
-								resolvedConfig,
-							),
-						)
-						.then((emitted) =>
-							finishTransform(
-								{ ...result, code: emitted.code, map: emitted.map },
-								cssImports,
-								propagatedExports,
-							),
-						);
-				}
-				return finishTransform(result, cssImports, propagatedExports);
+					return finishTransform(result, cssImports, propagatedExports);
+				};
+				const compiled = compiler.resolvingImports(
+					code,
+					id,
+					// `skipSelf: false` keeps this plugin's own tsconfig `paths` fallback.
+					async (request, importer) =>
+						(await this.resolve?.(request, importer, { skipSelf: false }))?.id,
+					compile,
+					strongImportAnswersFor(this, environment),
+				);
+				return compiled instanceof Promise ? compiled.then(finish) : finish(compiled);
 			};
 
 			if (server) {
@@ -1937,7 +2509,8 @@ export function octane(options = {}) {
 			if (voidImports.length === 0 && descriptorImports.length === 0 && cssRequests.length === 0) {
 				return transformWithProof(null);
 			}
-			const memoProven = new Set();
+			// Each hinted memo import, with the props its export renders.
+			const memoProven = new Map();
 			return Promise.all([
 				loadVoidComponentImports(
 					this,

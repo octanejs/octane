@@ -6,6 +6,7 @@
 import {
 	DataError,
 	DataUncertainError,
+	createDataOwner,
 	createDataStore,
 	createReplica,
 	indexedDBStorage,
@@ -92,7 +93,10 @@ export function openSession(account: Account, namespace = '', seed?: string | nu
 	const log = (label: string) =>
 		network.set([{ id: ++sequence, label }, ...network.get()].slice(0, 6));
 	// This page's own requests, when it has its own store or the data worker cannot serve it.
-	const transport = withFaults(serverTransport(data), faults, log);
+	const backend = () => ({
+		transport: withFaults(serverTransport(data), faults, log),
+		listen: serverListener(events),
+	});
 	// The switches this page shows. With the data worker they ask it, and show what it confirms.
 	let switches = faults;
 	if (!local) {
@@ -115,14 +119,15 @@ export function openSession(account: Account, namespace = '', seed?: string | nu
 		// A write still unsettled when the page closes is shown again on the next load, then settled by its receipt.
 		journal: { writes, receipt },
 	};
-	// Another tab's or device's change arrives as an event, so this page shows it without loading.
-	const listen = serverListener(events);
-	// The account's tabs share the data worker's owner, which makes their requests. A tab the
-	// owner cannot serve, such as one from another deploy, carries on with these same options as
-	// its own store; so does a page opened with `?owner=local`.
 	const store = local
-		? createDataStore({ transport, seed, persist, listen })
-		: createReplica(sharedOwner(partition), { transport, seed, persist, listen, contracts });
+		? createDataStore({ ...backend(), seed, persist })
+		: createReplica(sharedOwner(partition), {
+				account: partition,
+				fallbackOwner: () => createDataOwner(backend()),
+				seed,
+				persist,
+				contracts,
+			});
 	return sessionFor(account, store, switches, network);
 }
 

@@ -11,6 +11,7 @@ import type {
 } from './graph.js';
 import type { NativeReadSource, NativeReadSubscription } from './read-protocol.js';
 import { READ_PENDING, setSignalMode } from './read-protocol.js';
+import { markSignalPendingUsed } from './signal-flags.js';
 import type { ResourceBinding } from './requests.js';
 
 /**
@@ -25,6 +26,10 @@ import type { ResourceBinding } from './requests.js';
  */
 export interface GraphBridge {
 	ScopedNode: typeof import('./graph.js').ScopedNode;
+	getNodeState<T>(node: ScopedNode<T>): NodeState<T> | undefined;
+	setNodeState<T>(node: ScopedNode<T>, state: NodeState<T> | undefined): void;
+	getNodeLastState<T>(node: ScopedNode<T>): NodeState<T> | undefined;
+	setNodeLastState<T>(node: ScopedNode<T>, state: NodeState<T> | undefined): void;
 	unlink: SignalGraph['unlink'];
 	propagateWritable(subs: NonNullable<ScopedNode['subs']>): void;
 	propagate: SignalGraph['propagate'] | undefined;
@@ -99,6 +104,17 @@ export interface PendingSlotLike {
 	refreshDeclaration(): void;
 }
 
+export type PendingHold =
+	| PendingSlotLike
+	| {
+			readonly ref: { deref(): PendingSlotLike | undefined };
+			readonly observers: GraphOwner['observers'];
+	  };
+
+export function heldSlot(hold: PendingHold): PendingSlotLike | undefined {
+	return 'node' in hold ? hold : hold.ref.deref();
+}
+
 /** A forked binding runs and resolves its reads in its slot's batch. */
 export interface CandidateContext {
 	run<T>(callback: () => T): T;
@@ -121,7 +137,7 @@ export interface PendingSignals {
 	/** A committed node whose pending state the current read sees instead. */
 	hides(node: ScopedNode): boolean;
 	source(shadow: ScopedNode, read: SignalReadMode): NativeReadSource;
-	drop(slot: PendingSlotLike): void;
+	drop(slot: PendingSlotLike | undefined): void;
 	promote(slots: readonly PendingSlotLike[]): void;
 }
 
@@ -152,6 +168,7 @@ export function registerPendingSignals(create: () => PendingSignals): void {
 }
 
 export function registerPendingHost(value: PendingHost): void {
+	markSignalPendingUsed();
 	pendingHostRegistered = true;
 	host = value;
 	if (implementationFactory) activate();

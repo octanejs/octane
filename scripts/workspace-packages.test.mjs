@@ -212,7 +212,7 @@ for (const name of ['base-ui-utils', 'shadcn', 'testing-library']) {
 }
 
 for (const name of ['base-ui', 'floating-ui']) {
-	test(`${name} excludes runtimes without deferred resize observers`, () => {
+	test(`${name} preserves its historical Octane 0.3.7 peer minimum`, () => {
 		const manifest = JSON.parse(
 			readFileSync(new URL(`../packages/${name}/package.json`, import.meta.url)),
 		);

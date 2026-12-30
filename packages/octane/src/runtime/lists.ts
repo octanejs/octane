@@ -31,15 +31,15 @@ import {
 } from './engine.js';
 import {
 	type TrackedThenable,
+	SuspenseException,
 	isSuspenseException,
 	retainDiscardedWarmMemos,
 	suspensionOnAll,
 } from './use.js';
-import { ensureHydrationSlots } from './drivers.js';
+import { ensureHydrationSlots, installKeyedReconciler } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
 	KEYED_LISTS_USED,
-	enableKeyedLists,
 	ROOT_SIGNAL_OPTIONS,
 	FOR_SLOTS_USED,
 	enableForSlots,
@@ -58,6 +58,7 @@ import {
 import {
 	discardSignalRetryItem,
 	CURRENT_BLOCK,
+	setCurrentBlock,
 	ROOT_RENDER_TRANSACTION,
 	preserveRootCreatedDom,
 	mountFastHostItems,
@@ -66,7 +67,7 @@ import {
 import { isAdoptionControl } from './hydration-presentation.js';
 import { isHostElementOfType } from './host-props.js';
 import { isElementDescriptor, isHostDescriptor } from './elements.js';
-import { restampCachedContextScope, refreshBlockForContext } from './component-slots.js';
+import { refreshBlockForContext } from './component-slots.js';
 import { mapSlot } from './child-slots.js';
 import {
 	frontierSentinel,
@@ -111,6 +112,7 @@ import {
 } from './drivers.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { focusEntry } from '../focus-flag.js';
+import { sliceUnwindLength, wrapSliceBoundary } from './transitions.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -202,6 +204,46 @@ export interface ForSlot {
 	 */
 	next: SlotNext | null;
 }
+
+export interface ForSliceRange {
+	__kind: 'forRange';
+	slot: ForSlot;
+	owner: Block;
+	from: number;
+}
+
+const enum KeyedSlicePhase {
+	PREFIX = 0,
+	SUFFIX = 1,
+	PURE_INSERT = 2,
+	MIDDLE_WALK = 3,
+	MIDDLE_INSERT = 4,
+}
+
+type KeyedSliceState = [
+	phase: KeyedSlicePhase,
+	range: ForSliceRange | null,
+	oldFirst: Block | null,
+	prefixLen: number,
+	at: number,
+	journalShape: boolean,
+	record: ForSlotRecord | null,
+	next: SlotNext | null | undefined,
+	observeKey: ((index: number, key: unknown) => void) | undefined,
+	resume: () => void,
+	extra: any[] | null,
+];
+
+type UnkeyedSliceState = [
+	index: number,
+	cur: Block | null,
+	prev: Block | null,
+	at: number,
+	next: SlotNext | null | undefined,
+	journalShape: boolean,
+	observeKey: ((index: number, key: unknown) => void) | undefined,
+	resume: () => void,
+];
 
 function forBlockImpl<T>(
 	parentScope: Scope,
@@ -313,7 +355,7 @@ function forBlockImpl<T>(
 		}
 		FOR_BLOCK_USED = true;
 		if (!FOR_SLOTS_USED) enableForSlots();
-		if (!KEYED_LISTS_USED) enableKeyedLists();
+		if (!KEYED_LISTS_USED) installKeyedReconciler();
 		state = {
 			__kind: 'forBlockSlot',
 			start,
@@ -443,13 +485,17 @@ function forBlockImpl<T>(
 				if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
 					const emptyFrag = frag!;
 					const emptySentinel = sentinel;
-					TRANSITION_ROOT_DRIVER.defer(() => {
-						if (b.disposed) return;
-						if (emptySentinel.parentNode === emptyFrag)
-							releaseFrontierSentinel(b, emptyFrag, emptySentinel, state.end);
-						b.startMarker = state.start;
-						b.endMarker = state.end;
-					});
+					TRANSITION_ROOT_DRIVER.defer(
+						() => {
+							if (b.disposed) return;
+							if (emptySentinel.parentNode === emptyFrag)
+								releaseFrontierSentinel(b, emptyFrag, emptySentinel, state.end);
+							b.startMarker = state.start;
+							b.endMarker = state.end;
+						},
+						undefined,
+						b,
+					);
 				} else {
 					// Its root slots insert where its content lands; its bound is the list's.
 					releaseFrontierSentinel(b, frag!, sentinel, state.end);
@@ -569,20 +615,33 @@ export const forBlock: typeof forBlockImpl = /* @__PURE__ */ focusEntry(forBlock
 // A pure row skip bypasses the row's render, and with it the context work its
 // slots would do: a value hole can still mount a consumer, as an armed
 // childSlot that records its reads. So, as a memo bail does, a skipped row
-// refreshes after a Provider commit when it is stamped at an older epoch, and
-// under memo ancestry restores its reads onto the ancestors whose render
-// cleared them. A pure body is hookless, so a row with no child scope or slot
-// reads no context.
-export function refreshSkippedRows(list: ForSlot, owner: Block): void {
+// refreshes after a Provider commit when it is stamped at an older epoch. Its
+// reads stay recorded on the memo ancestors that rerender (renewCtxReads). A
+// pure body is hookless, so a row with no child scope or slot reads no context.
+function runSkippedRows(list: ForSlot): void {
 	const epoch = EPOCH_CELL.value;
-	const refresh = list.ctxEpoch !== epoch;
-	if (!refresh && !owner.memoInChain) return;
 	for (let item: Block | null = list.head; item !== null; item = item.nextSibling) {
 		if (item._slots === null && item.children === null) continue;
-		if (refresh && item.$$ctxDepsEpoch !== epoch) refreshBlockForContext(item);
-		if (owner.memoInChain) restampCachedContextScope(item);
+		if (item.$$ctxDepsEpoch !== epoch) refreshBlockForContext(item);
 	}
 	list.ctxEpoch = epoch;
+}
+
+export function refreshSkippedRows(list: ForSlot, owner: Block): void {
+	if (list.ctxEpoch === EPOCH_CELL.value) return;
+	if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
+		// Target the whole ForSlot: runSkippedRows walks every row for context
+		// refresh, so an urgent update inside this list must preempt.
+		TRANSITION_ROOT_DRIVER.defer(
+			() => {
+				if (!owner.disposed) runSkippedRows(list);
+			},
+			undefined,
+			list,
+		);
+		return;
+	}
+	runSkippedRows(list);
 }
 
 /**
@@ -982,7 +1041,9 @@ let keyedLisPredecessors: Int32Array | null = null;
 // them. Suspending at the first row instead retried once per suspending row,
 // and every retry rendered all the rows before the next pending one again.
 // Only a survivor's update and a first fill defer: a row they leave suspended
-// changes no list structure, as a mount between surviving rows would.
+// changes no list structure, as a mount between surviving rows would. A
+// transition slice that yields inside the list leaves rows for later slices,
+// so the collection carries over to them (carryRows).
 const SUSPENDED_ROWS: TrackedThenable<unknown>[] = [];
 let ROWS_FROM = -1;
 
@@ -999,10 +1060,14 @@ function deferSurvivor<T>(
 		!TRANSITION_ROOT_DRIVER!.checkYield()
 	)
 		return false;
-	if (lite) {
-		TRANSITION_ROOT_DRIVER!.defer(() => {
-			if (!block.disposed) renderLiteListItem(block, itemBody as ComponentBody, env);
-		});
+	if ((FOR_BLOCK_USED || MAP_SLOTS_USED) && lite) {
+		TRANSITION_ROOT_DRIVER!.defer(
+			() => {
+				if (!block.disposed) renderLiteListItem(block, itemBody as ComponentBody, env);
+			},
+			undefined,
+			block,
+		);
 		return true;
 	}
 	return TRANSITION_ROOT_DRIVER!.deferIfYielded(block);
@@ -1042,7 +1107,12 @@ function updateSurvivor<T>(
 		? ROOT_RENDER_TRANSACTION !== null && !ROOT_RENDER_ROLLBACK
 		: false;
 	if (journal && block.body !== itemBody) journalRootProperty(block, 'body', block.body);
-	if (pure && block.props === newItem && (indexIndependent || block.itemIndex === newIdx)) {
+	if (
+		(FOR_BLOCK_USED || MAP_SLOTS_USED) &&
+		pure &&
+		block.props === newItem &&
+		(indexIndependent || block.itemIndex === newIdx)
+	) {
 		block.itemIndex = newIdx;
 		block.body = itemBody as ComponentBody;
 	} else if (
@@ -1059,7 +1129,7 @@ function updateSurvivor<T>(
 		block.itemIndex = newIdx;
 		block.extra = env;
 		if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && deferSurvivor(block, itemBody, env, lite)) return;
-		if (lite) {
+		if ((FOR_BLOCK_USED || MAP_SLOTS_USED) && lite) {
 			// Lite survivors bypass renderBlock — pass the tuple directly as the
 			// body's third arg (the same slot renderBlock forwards block.extra to).
 			renderLiteListItem(block, itemBody as ComponentBody, env);
@@ -1103,6 +1173,7 @@ function collectRows<T>(
 ): void {
 	const outer = openRows();
 	const from = ROWS_FROM;
+	const mark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
 	ROWS_ENTRY = state;
 	try {
 		reconcileKeyed(
@@ -1121,8 +1192,74 @@ function collectRows<T>(
 	} catch (error) {
 		throw closeRows(outer, from, error);
 	}
+	finishRows(outer, from, mark, null);
+}
+
+/**
+ * Close the collection a list's pass opened at `from` once the pass returns,
+ * throwing its rows' suspension. When the pass left rows for later slices
+ * (the unwind stack grew past `mark`), they carry the collection instead.
+ * `fill` is the list when the pass fills it.
+ */
+function finishRows(outer: number, from: number, mark: number, fill: ForSlot | null): void {
+	if (TRANSITION_ROOT_DRIVER && mark >= 0 && from >= 0 && sliceUnwindLength() > mark) {
+		carryRows(mark, SUSPENDED_ROWS.splice(from), fill);
+		ROWS_FROM = outer;
+		return;
+	}
 	const suspended = closeRows(outer, from, null);
 	if (suspended !== null) throw suspended;
+}
+
+/**
+ * Runs the work a list's pass deferred past `mark` as one slice task that
+ * collects into a reopened collection, starting from the rows that already
+ * suspended (`held`). A task that suspends ends only its row, as it would
+ * have in the pass, and the list suspends once its last task finishes. The
+ * list's own continuations collect here rather than opening another. A fill
+ * that suspends is discarded, as one that throws in its pass is, including
+ * when a throw elsewhere discards this task before it finishes. So is an
+ * upgrade of committed host rows whose completion this task still holds: its
+ * retry adopts those rows again.
+ */
+function carryRows(mark: number, held: TrackedThenable<unknown>[], fill: ForSlot | null): void {
+	let outer = -1;
+	let from = -1;
+	const close = (error: unknown): unknown => {
+		const thrown = closeRows(outer, from, error);
+		if (fill !== null && thrown !== null) discardFill(fill, fill.tail, thrown, false, null);
+		return thrown;
+	};
+	wrapSliceBoundary(
+		mark,
+		() => {
+			outer = openRows();
+			from = ROWS_FROM;
+			for (let i = 0; i < held.length; i++) SUSPENDED_ROWS.push(held[i]);
+		},
+		() => {
+			held = SUSPENDED_ROWS.splice(from);
+			ROWS_FROM = outer;
+		},
+		() => {
+			const suspended = close(null);
+			if (suspended !== null) throw suspended;
+		},
+		(error) => {
+			throw close(error);
+		},
+		fill === null
+			? null
+			: () => {
+					// A fill with no suspended row is a whole prefix, which a hidden
+					// Activity may keep. An upgrade that did not finish is not.
+					if (held.length !== 0)
+						discardFill(fill, fill.tail, new SuspenseException(held[0]), false, null);
+					else if (HOST_BODY && fill.adopt !== null)
+						discardFill(fill, fill.tail, null, false, null);
+				},
+		deferRowSuspension,
+	);
 }
 
 function deferRowSuspension(error: unknown): boolean {
@@ -1147,6 +1284,8 @@ function closeRows(outer: number, from: number, error: unknown): unknown {
 
 export type ListKeySource<T> = readonly any[] | ((item: T, index: number) => any);
 
+export const INT_PREFIX_KEYS: string[] = [];
+
 // Prepared descriptor keys already have their reconciliation encoding. Compiled
 // maps normalize each callback result at the original read site; ordinary @for
 // callbacks retain their raw key identity and receive exactly two arguments.
@@ -1158,7 +1297,11 @@ export function readListKey<T>(
 	normalizeKey: boolean,
 ): any {
 	if (typeof keySource !== 'function') return keySource[index];
-	return normalizeKey ? 'k' + String(keySource(item, index)) : keySource(item, index);
+	const raw = keySource(item, index);
+	if (!normalizeKey) return raw;
+	return typeof raw === 'number' && (raw | 0) === raw && raw >= 0 && raw < 4096
+		? (INT_PREFIX_KEYS[raw] ??= 'k' + raw)
+		: 'k' + String(raw);
 }
 
 /**
@@ -1193,10 +1336,93 @@ function checkedListKey<T>(
 	};
 }
 
-// Cold completion hook for pure-host -> blocks upgrades when mountItemsSliced yields.
+// Cold completion hook for pure-host -> blocks upgrades when mountItemsLinear yields.
 let SLICE_UPGRADE_DONE: ((wraps: any[] | null) => void) | null = null;
 export function setSliceUpgradeDone(fn: ((wraps: any[] | null) => void) | null): void {
 	SLICE_UPGRADE_DONE = fn;
+}
+
+type MountSliceState = [
+	index: number,
+	prev: Block | null,
+	run: DocumentFragment | null,
+	wraps: any[] | null,
+	observeKey: ((index: number, key: unknown) => void) | undefined,
+	onSliceDone: ((wraps: any[] | null) => void) | null,
+	resume: () => void,
+];
+let MOUNT_SLICE_RESUME: MountSliceState | null = null;
+
+function deferListSlice(
+	parentBlock: Block,
+	target: ForSlot | ForSliceRange,
+	run: () => void,
+): () => void {
+	const mode = CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
+	const deferred = CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
+	const resume = () => {
+		if (parentBlock.disposed) return;
+		parentBlock.currentRenderMode = mode;
+		parentBlock.currentRenderDeferred = deferred;
+		const prevBlock = setCurrentBlock(parentBlock);
+		try {
+			run();
+		} finally {
+			setCurrentBlock(prevBlock);
+		}
+	};
+	TRANSITION_ROOT_DRIVER!.defer(resume, undefined, target);
+	return resume;
+}
+
+function deferMountSlice<T>(
+	slice: MountSliceState | null,
+	parentBlock: Block,
+	state: ForSlot,
+	items: ArrayLike<T>,
+	keySource: ListKeySource<T>,
+	itemBody: (item: T, scope: Scope) => void,
+	singleRoot: boolean | 2,
+	ssrMarkerless: boolean | 2,
+	normalizeKey: boolean,
+	upgradeHost: Node | null,
+	adoptByKey: Map<any, number> | null,
+	index: number,
+	prev: Block | null,
+	run: DocumentFragment | null,
+	wraps: any[] | null,
+	observeKey: ((index: number, key: unknown) => void) | undefined,
+	onSliceDone: ((wraps: any[] | null) => void) | null,
+): void {
+	if (slice !== null) {
+		slice[0] = index;
+		slice[1] = prev;
+		slice[2] = run;
+		slice[3] = wraps;
+		TRANSITION_ROOT_DRIVER!.defer(slice[6], undefined, state);
+		return;
+	}
+	const nextSlice: MountSliceState = [index, prev, run, wraps, observeKey, onSliceDone, null!];
+	nextSlice[6] = deferListSlice(parentBlock, state, () => {
+		MOUNT_SLICE_RESUME = nextSlice;
+		try {
+			mountItemsLinear(
+				parentBlock,
+				state,
+				items,
+				keySource,
+				itemBody,
+				singleRoot,
+				ssrMarkerless,
+				normalizeKey,
+				false,
+				upgradeHost,
+				adoptByKey,
+			);
+		} finally {
+			MOUNT_SLICE_RESUME = null;
+		}
+	});
 }
 
 export function mountItemsLinear<T>(
@@ -1216,41 +1442,54 @@ export function mountItemsLinear<T>(
 	// its node cannot be adopted twice, and the original queue survives a retry.
 	adoptByKey: Map<any, number> | null = null,
 ): any[] | null {
-	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && !hydrating && !passthroughList) {
-		const onDone = SLICE_UPGRADE_DONE;
-		SLICE_UPGRADE_DONE = null;
-		return mountItemsSliced(
-			parentBlock,
-			state,
-			items,
-			keySource,
-			itemBody,
-			singleRoot,
-			ssrMarkerless,
-			normalizeKey,
-			upgradeHost,
-			adoptByKey,
-			onDone,
-		);
-	}
+	const slice = TRANSITION_ROOT_DRIVER ? MOUNT_SLICE_RESUME : null;
+	if (slice !== null) MOUNT_SLICE_RESUME = null;
 	const newLen = items.length;
-	const observeKey =
-		(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
-		ROOT_SUSPENSE &&
-		parentBlock.idState.renderOwner?.signalOwner !== undefined
-			? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
-			: undefined;
-	if (newLen === 0) return null;
-	if (process.env.NODE_ENV !== 'production') {
-		keySource = checkedListKey(keySource, normalizeKey);
-		normalizeKey = false;
+	let startIndex: number;
+	let prev: Block | null;
+	let run: DocumentFragment | null;
+	let wraps: any[] | null;
+	let observeKey: ((index: number, key: unknown) => void) | undefined;
+	let onSliceDone: ((wraps: any[] | null) => void) | null;
+	if (slice !== null) {
+		startIndex = slice[0];
+		prev = slice[1];
+		run = slice[2];
+		wraps = slice[3];
+		observeKey = slice[4];
+		onSliceDone = slice[5];
+	} else {
+		if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) {
+			onSliceDone = SLICE_UPGRADE_DONE;
+			SLICE_UPGRADE_DONE = null;
+		} else {
+			onSliceDone = null;
+		}
+		observeKey =
+			(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
+			ROOT_SUSPENSE &&
+			parentBlock.idState.renderOwner?.signalOwner !== undefined
+				? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
+				: undefined;
+		if (newLen === 0) {
+			if (onSliceDone !== null) onSliceDone(null);
+			return null;
+		}
+		if (process.env.NODE_ENV !== 'production') {
+			keySource = checkedListKey(keySource, normalizeKey);
+			normalizeKey = false;
+		}
+		// Every 0 -> N fill funnels through here (forBlock, the value-position array
+		// path, and reconcileKeyed's own empty branch). An empty list is still a
+		// shape to go back to: a fill during a render that may yet hold must come
+		// back out — rows, scopes and queued effects together — or the held boundary
+		// shows fresh rows with their bindings half rolled back underneath them.
+		if (TRANSITION_JOURNAL) journalForSlot(state);
+		startIndex = 0;
+		prev = null;
+		run = null;
+		wraps = null;
 	}
-	// Every 0 -> N fill funnels through here (forBlock, the value-position array
-	// path, and reconcileKeyed's own empty branch). An empty list is still a
-	// shape to go back to: a fill during a render that may yet hold must come
-	// back out — rows, scopes and queued effects together — or the held boundary
-	// shows fresh rows with their bindings half rolled back underneath them.
-	if (TRANSITION_JOURNAL) journalForSlot(state);
 	const oldItems = state.items;
 	// A hydrating list's end may still be to place (placeAtCommit).
 	const parentNode = upgradeHost ?? markerParent(state.end)!;
@@ -1260,16 +1499,43 @@ export function mountItemsLinear<T>(
 			? null
 			: listNext(state, parentBlock, ROOT_RENDER_TRANSACTION.ops.length);
 	const adopt = HOST_BODY ? state.adopt : null;
-	// A staged upgrade's new rows, off-document, and its adopted rows whose pair
-	// wraps their node at commit.
-	let run: DocumentFragment | null = null;
-	let wraps: any[] | null = null;
-	let prev: Block | null = null;
-	// A bundle that cannot suspend never collects (rollback-flag.ts).
-	const outer = ROOT_SUSPENSE ? openRows() : -1;
-	const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
+	// A bundle that cannot suspend never collects (rollback-flag.ts). A resumed
+	// fill collects into the collection its first pass carries (carryRows).
+	const outer = ROOT_SUSPENSE ? (slice === null ? openRows() : ROWS_FROM) : -1;
+	const from = ROOT_SUSPENSE && slice === null ? ROWS_FROM : -1;
+	const mark = from >= 0 && TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
 	try {
-		for (let i = 0; i < newLen; i++) {
+		for (let i = startIndex; i < newLen; i++) {
+			if (
+				TRANSITION_ROOT_DRIVER &&
+				SLICE_ACTIVE &&
+				!passthroughList &&
+				shouldSliceYield(i > startIndex)
+			) {
+				state.tail = prev;
+				state.size = i;
+				deferMountSlice(
+					slice,
+					parentBlock,
+					state,
+					items,
+					keySource,
+					itemBody,
+					singleRoot,
+					ssrMarkerless,
+					normalizeKey,
+					upgradeHost,
+					adoptByKey,
+					i,
+					prev,
+					run,
+					wraps,
+					observeKey,
+					onSliceDone,
+				);
+				if (ROOT_SUSPENSE) finishRows(outer, from, mark, state);
+				return null;
+			}
 			const item = items[i];
 			const key = readListKey(keySource, item, i, normalizeKey);
 			if (observeKey !== undefined) observeKey(i, key);
@@ -1328,199 +1594,82 @@ export function mountItemsLinear<T>(
 			else state.head = block;
 			prev = block;
 		}
-		if (ROOT_SUSPENSE) {
-			const suspended = closeRows(outer, from, null);
-			if (suspended !== null) throw suspended;
+		if (
+			ROOT_SUSPENSE &&
+			onSliceDone !== null &&
+			(slice !== null || (mark >= 0 && sliceUnwindLength() > mark))
+		) {
+			// A carried fill completes after its rows' later work, unless a row
+			// suspends and carryRows discards it.
+			const done = onSliceDone;
+			const final = wraps;
+			TRANSITION_ROOT_DRIVER!.defer(
+				() => {
+					if (SUSPENDED_ROWS.length === ROWS_FROM) done(final);
+				},
+				undefined,
+				state,
+			);
+			onSliceDone = null;
 		}
+		if (ROOT_SUSPENSE) finishRows(outer, from, mark, state);
 		state.tail = prev;
 		state.size = newLen;
+		if (onSliceDone !== null) onSliceDone(wraps);
 	} catch (thrown) {
 		const error = ROOT_SUSPENSE ? closeRows(outer, from, thrown) : thrown;
 		// Adopted nodes still belong to the committed raw host tree and the cleanup
-		// below deliberately leaves them connected. Keep the full queue so the root
+		// deliberately leaves them connected. Keep the full queue so the root
 		// rollback/retry can adopt the same prefix instead of mounting duplicates.
 		// A list item may suspend while mounting (most visibly a lazy
-		// component). None of this empty->fill pass has committed yet: discard
-		// every completed prefix item, while mountItem discards the throwing
-		// item itself. A retry then starts from a genuinely empty list instead
-		// of duplicating the completed prefix and overwriting its Map entry.
-		while (prev !== null) {
-			const block = prev;
-			prev = block.prevSibling;
-			oldItems.delete(block.key);
-			const start = hydrating && passthroughList ? block.startMarker : null;
-			const end = hydrating && passthroughList ? block.endMarker : null;
-			const discardOwnedDom =
-				hydrating &&
-				passthroughList &&
-				!(ROOT_SUSPENSE && isSuspenseException(error)) &&
-				!isHostContextRequest(error) &&
-				!isAdoptionControl(error);
-			if (ROOT_SUSPENSE && isSuspenseException(error)) retainDiscardedWarmMemos(block);
-			// A hydrating item adopted server DOM, which a failed attempt leaves.
-			if (
-				ROOT_SUSPENSE &&
-				(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
-				block.idState.renderOwner?.signalOwner !== undefined
-			)
-				discardSignalRetryItem(block, error);
-			else unmountBlock(block, !hydrating && !ROOT_RENDER_TRANSACTION?.retainedCreated?.has(block));
-			if (hydrating && start !== null && end !== null)
-				removePassthroughItemRange(parentNode, start, end, discardOwnedDom);
-		}
-		state.head = null;
-		state.tail = null;
-		state.size = 0;
+		// component); mountItem discards the throwing item itself.
+		discardFill(state, prev, error, passthroughList, parentNode);
 		throw error;
 	}
 	return wraps;
 }
 
-// Cold sliced 0 -> N fill: keeps mountItemsLinear's hot loop untouched and uses
-// an inner `step` closure so the outer function has no self-reference and OXC
-// drops it completely when transitions are absent.
-function mountItemsSliced<T>(
-	parentBlock: Block,
+/**
+ * Discard a fill that cannot complete, from its last row `prev` back. None of
+ * this empty->fill pass has committed yet, so a retry starts from a genuinely
+ * empty list instead of duplicating the completed prefix and overwriting its
+ * Map entry.
+ */
+function discardFill(
 	state: ForSlot,
-	items: ArrayLike<T>,
-	keySource: ListKeySource<T>,
-	itemBody: (item: T, scope: Scope) => void,
-	singleRoot: boolean | 2,
-	ssrMarkerless: boolean | 2,
-	normalizeKey: boolean,
-	upgradeHost: Node | null,
-	adoptByKey: Map<any, number> | null,
-	onSliceDone: ((wraps: any[] | null) => void) | null,
-): any[] | null {
-	const newLen = items.length;
-	const observeKey =
-		parentBlock.idState.renderOwner?.signalOwner !== undefined
-			? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
-			: undefined;
-	if (newLen === 0) {
-		if (onSliceDone !== null) onSliceDone(null);
-		return null;
+	prev: Block | null,
+	error: unknown,
+	passthroughList: boolean,
+	// Read only while hydrating, which a slice never does.
+	parentNode: Node | null,
+): void {
+	while (prev !== null) {
+		const block = prev;
+		prev = block.prevSibling;
+		state.items.delete(block.key);
+		const start = hydrating && passthroughList ? block.startMarker : null;
+		const end = hydrating && passthroughList ? block.endMarker : null;
+		const discardOwnedDom =
+			hydrating &&
+			passthroughList &&
+			!(ROOT_SUSPENSE && isSuspenseException(error)) &&
+			!isHostContextRequest(error) &&
+			!isAdoptionControl(error);
+		if (ROOT_SUSPENSE && isSuspenseException(error)) retainDiscardedWarmMemos(block);
+		// A hydrating item adopted server DOM, which a failed attempt leaves.
+		if (
+			ROOT_SUSPENSE &&
+			(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
+			block.idState.renderOwner?.signalOwner !== undefined
+		)
+			discardSignalRetryItem(block, error);
+		else unmountBlock(block, !hydrating && !ROOT_RENDER_TRANSACTION?.retainedCreated?.has(block));
+		if (hydrating && start !== null && end !== null)
+			removePassthroughItemRange(parentNode!, start, end, discardOwnedDom);
 	}
-	if (process.env.NODE_ENV !== 'production') {
-		keySource = checkedListKey(keySource, normalizeKey);
-		normalizeKey = false;
-	}
-	if (TRANSITION_JOURNAL) journalForSlot(state);
-	const oldItems = state.items;
-	const parentNode = upgradeHost ?? markerParent(state.end)!;
-	const adopt = state.adopt;
-	function step(
-		startIndex: number,
-		prev: Block | null,
-		run: DocumentFragment | null,
-		wraps: any[] | null,
-	): any[] | null {
-		const next =
-			ROOT_RENDER_TRANSACTION === null
-				? null
-				: listNext(state, parentBlock, ROOT_RENDER_TRANSACTION.ops.length);
-		const outer = ROOT_SUSPENSE ? openRows() : -1;
-		const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
-		try {
-			for (let i = startIndex; i < newLen; i++) {
-				if (
-					(i > startIndex || SLICE_YIELDED) &&
-					(!ROOT_SUSPENSE || SUSPENDED_ROWS.length === from) &&
-					TRANSITION_ROOT_DRIVER!.checkYield()
-				) {
-					state.tail = prev;
-					state.size = i;
-					if (ROOT_SUSPENSE) closeRows(outer, from, null);
-					const resumeIndex = i;
-					const resumePrev = prev;
-					const resumeRun = run;
-					const resumeWraps = wraps;
-					const resumeMode =
-						CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
-					const resumeDeferred =
-						CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
-					TRANSITION_ROOT_DRIVER!.defer(() => {
-						if (parentBlock.disposed) return;
-						parentBlock.currentRenderMode = resumeMode;
-						parentBlock.currentRenderDeferred = resumeDeferred;
-						step(resumeIndex, resumePrev, resumeRun, resumeWraps);
-					});
-					return null;
-				}
-				const item = items[i];
-				const key = readListKey(keySource, item, i, normalizeKey);
-				if (observeKey !== undefined) observeKey(i, key);
-				let adoptNode: Node | null = null;
-				let anchor: Node | null = state.end;
-				let into = parentNode;
-				if (HOST_BODY && adoptByKey !== null) {
-					const candidate = adoptByKey.get(key);
-					anchor = null;
-					if (candidate !== undefined && candidate >= 0) {
-						adoptNode = adopt![candidate].node;
-						adoptByKey.set(key, -candidate - 1);
-					} else into = run ??= queueFrontier(parentBlock, parentNode, null);
-				}
-				let block: Block;
-				try {
-					block = mountItem(
-						parentBlock,
-						into,
-						anchor,
-						item,
-						i,
-						key,
-						itemBody,
-						state,
-						singleRoot,
-						ssrMarkerless,
-						adoptNode,
-						false,
-						next,
-					);
-				} catch (error) {
-					if (ROOT_SUSPENSE && deferRowSuspension(error)) continue;
-					throw error;
-				}
-				if (HOST_BODY && adoptNode !== null && block.startMarker !== adoptNode)
-					(wraps ??= []).push(block, adoptNode);
-				oldItems.set(key, block);
-				block.prevSibling = prev;
-				block.nextSibling = null;
-				if (prev) prev.nextSibling = block;
-				else state.head = block;
-				prev = block;
-			}
-			if (ROOT_SUSPENSE) {
-				const suspended = closeRows(outer, from, null);
-				if (suspended !== null) throw suspended;
-			}
-			state.tail = prev;
-			state.size = newLen;
-			if (onSliceDone !== null) onSliceDone(wraps);
-		} catch (thrown) {
-			const error = ROOT_SUSPENSE ? closeRows(outer, from, thrown) : thrown;
-			while (prev !== null) {
-				const block = prev;
-				prev = block.prevSibling;
-				oldItems.delete(block.key);
-				if (ROOT_SUSPENSE && isSuspenseException(error)) retainDiscardedWarmMemos(block);
-				if (
-					ROOT_SUSPENSE &&
-					(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
-					block.idState.renderOwner?.signalOwner !== undefined
-				)
-					discardSignalRetryItem(block, error);
-				else unmountBlock(block, !ROOT_RENDER_TRANSACTION?.retainedCreated?.has(block));
-			}
-			state.head = null;
-			state.tail = null;
-			state.size = 0;
-			throw error;
-		}
-		return wraps;
-	}
-	return step(0, null, null, null);
+	state.head = null;
+	state.tail = null;
+	state.size = 0;
 }
 
 // A list above a selected hydration owner has no server list frames in the
@@ -1634,6 +1783,128 @@ function refreshMatchingRowBindings(env: ForEnvironment, block: Block, index: nu
 	return true;
 }
 
+// Resumed state for cold list time-slicing. Cleared on entry to reconcileKeyed
+// / reconcileUnkeyed before any item body can run so nested lists never see it.
+let SLICE_RESUME: KeyedSliceState | null = null;
+let UNKEYED_SLICE_RESUME: UnkeyedSliceState | null = null;
+
+function shouldSliceYield(afterFirst: boolean): boolean {
+	return (
+		!hydrating &&
+		(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM) &&
+		(SLICE_YIELDED || (afterFirst && TRANSITION_ROOT_DRIVER!.checkYield()))
+	);
+}
+
+// Cold helper: parks the unvisited remainder of reconcileKeyed (prefix, suffix,
+// pure-insert, middle walk, or middle insert) in a single reused continuation so
+// yielding after a heavy row exits in O(1) and multi-slice lists allocate one
+// closure across phases. Prefix yields target a ForSliceRange so intra-@for
+// bailed rows commit without preempting later rows; structural phases target the
+// ForSlot.
+function deferKeyedSlice<T>(
+	slice: KeyedSliceState | null,
+	phase: KeyedSlicePhase,
+	parentBlock: Block,
+	state: ForSlot,
+	items: ArrayLike<T>,
+	keySource: ListKeySource<T>,
+	itemBody: (item: T, scope: Scope) => void,
+	pure: boolean,
+	singleRoot: boolean | 2,
+	lite: boolean,
+	indexIndependent: boolean,
+	ssrMarkerless: boolean | 2,
+	normalizeKey: boolean,
+	oldFirst: Block | null,
+	prefixLen: number,
+	at: number,
+	journalShape: boolean,
+	record: ForSlotRecord | null,
+	next: SlotNext | null | undefined,
+	observeKey: ((index: number, key: unknown) => void) | undefined,
+	extra: any[] | null,
+): void {
+	if (slice !== null) {
+		slice[0] = phase;
+		if (phase === KeyedSlicePhase.PREFIX) slice[1]!.from = prefixLen;
+		else slice[1] = null;
+		slice[2] = oldFirst;
+		slice[3] = prefixLen;
+		slice[5] = journalShape;
+		slice[6] = record;
+		slice[7] = next;
+		slice[10] = extra;
+		TRANSITION_ROOT_DRIVER!.defer(slice[9], undefined, slice[1] ?? state);
+		return;
+	}
+	const range: ForSliceRange | null =
+		phase === KeyedSlicePhase.PREFIX
+			? { __kind: 'forRange', slot: state, owner: parentBlock, from: prefixLen }
+			: null;
+	const nextSlice: KeyedSliceState = [
+		phase,
+		range,
+		oldFirst,
+		prefixLen,
+		at,
+		journalShape,
+		record,
+		next,
+		observeKey,
+		null!,
+		extra,
+	];
+	nextSlice[9] = deferListSlice(parentBlock, range ?? state, () => {
+		const p = nextSlice[0];
+		const ex = nextSlice[10];
+		const stale =
+			p === KeyedSlicePhase.PREFIX
+				? nextSlice[2]!.disposed
+				: p === KeyedSlicePhase.SUFFIX
+					? ex![0].disposed || (nextSlice[2] !== null && nextSlice[2].disposed)
+					: (ex![0] !== null && ex![0].disposed) ||
+						(ex![1] !== null && ex![1].disposed) ||
+						(ex![4] !== null && ex![4].disposed);
+		if (stale) {
+			if (p >= KeyedSlicePhase.MIDDLE_WALK) {
+				const src = ex![6] as Int32Array | null;
+				if (src !== null) {
+					if (
+						src.length <= MAX_KEYED_REORDER_SCRATCH &&
+						(keyedReorderSources === null || keyedReorderSources.length < src.length)
+					) {
+						keyedReorderSources = src;
+					}
+					ex![6] = null;
+				}
+			}
+			SLICE_RESUME = null;
+		} else {
+			SLICE_RESUME = nextSlice;
+		}
+		// Its rows collect into the collection carryRows keeps for this list.
+		if (ROOT_SUSPENSE) ROWS_ENTRY = state;
+		try {
+			reconcileKeyed(
+				parentBlock,
+				state,
+				items,
+				keySource,
+				itemBody,
+				pure,
+				singleRoot,
+				lite,
+				indexIndependent,
+				ssrMarkerless,
+				normalizeKey,
+			);
+		} finally {
+			SLICE_RESUME = null;
+		}
+	});
+}
+
 export function reconcileKeyed<T>(
 	parentBlock: Block,
 	state: ForSlot,
@@ -1673,8 +1944,6 @@ export function reconcileKeyed<T>(
 		}
 		ROWS_ENTRY = null;
 	}
-	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-		__profileCount(ProfileCounter.LIST_RECONCILE);
 	const oldItems = state.items;
 	const preparedEnv =
 		(FOR_BLOCK_USED || MAP_SLOTS_USED) && pure && state.env?.__rowBindings !== undefined
@@ -1685,7 +1954,6 @@ export function reconcileKeyed<T>(
 	const parentNode = state.end.parentNode!;
 	// Where this reconcile's commit entry goes if it changes the list's structure
 	// (listNext), and that entry's pending structure once it does.
-	const at = ROOT_RENDER_TRANSACTION === null ? 0 : ROOT_RENDER_TRANSACTION.ops.length;
 	let next: SlotNext | null | undefined;
 	// Scalar survivor updates journal their own bindings. Capture the chain and
 	// key map only if reconciliation actually changes membership or order, so
@@ -1695,139 +1963,139 @@ export function reconcileKeyed<T>(
 	// Index writes and the bounded relinks (inserts, removals, a small
 	// displacement) take the link form and record the rows they relink; a
 	// wholesale relink takes the full form (journalForSlot).
-	let journalShape = TRANSITION_JOURNAL ? true : false;
-	let record: ForSlotRecord | null = null;
-
-	// Fast path: empty → fill — the linear first-fill pass (callers on the
-	// first-mount path dispatch to it directly and skip this function entirely).
-	if (oldSize === 0) {
-		mountItemsLinear(
-			parentBlock,
-			state,
-			items,
-			keySource,
-			itemBody,
-			singleRoot,
-			ssrMarkerless,
-			normalizeKey,
-		);
-		return;
-	}
-	const observeKey =
-		(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
-		ROOT_SUSPENSE &&
-		parentBlock.idState.renderOwner?.signalOwner !== undefined
-			? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
-			: undefined;
-	if (process.env.NODE_ENV !== 'production') {
-		keySource = checkedListKey(keySource, normalizeKey);
-		normalizeKey = false;
-	}
-	// Fast path: clear all.
-	if (newLen === 0) {
-		next = listNext(state, parentBlock, at);
-		// A committed list's rows change nothing before its commit clears them.
-		if (
-			TRANSITION_JOURNAL &&
-			next !== null &&
-			(TRANSITION_JOURNAL_BAGS!.get(state) ?? -1) < TRANSITION_JOURNAL_CHECKPOINT
-		)
-			journalForListClear(state);
-		else if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
-		// The undo holds the old key map; clear only the one the list now has.
-		batchClearItems(state, state.items, next);
-		state.head = null;
-		state.tail = null;
-		state.size = 0;
-		state.inOrder = true;
-		return;
+	const slice = TRANSITION_ROOT_DRIVER ? SLICE_RESUME : null;
+	if (slice !== null) SLICE_RESUME = null;
+	const slicePhase = slice !== null ? slice[0] : KeyedSlicePhase.PREFIX;
+	let at: number;
+	let journalShape: boolean;
+	let record: ForSlotRecord | null;
+	let observeKey: ((index: number, key: unknown) => void) | undefined;
+	let oldFirst: Block | null;
+	let prefixLen: number;
+	let startPrefix: number;
+	if (slice !== null) {
+		oldFirst = slice[2];
+		prefixLen = startPrefix = slice[3];
+		at = slice[4];
+		journalShape = slice[5];
+		record = slice[6];
+		next = slice[7];
+		observeKey = slice[8];
+	} else {
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+			__profileCount(ProfileCounter.LIST_RECONCILE);
+		at = ROOT_RENDER_TRANSACTION === null ? 0 : ROOT_RENDER_TRANSACTION.ops.length;
+		journalShape = TRANSITION_JOURNAL ? true : false;
+		record = null;
+		// Fast path: empty → fill — the linear first-fill pass (callers on the
+		// first-mount path dispatch to it directly and skip this function entirely).
+		if (oldSize === 0) {
+			mountItemsLinear(
+				parentBlock,
+				state,
+				items,
+				keySource,
+				itemBody,
+				singleRoot,
+				ssrMarkerless,
+				normalizeKey,
+			);
+			return;
+		}
+		observeKey =
+			(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
+			ROOT_SUSPENSE &&
+			parentBlock.idState.renderOwner?.signalOwner !== undefined
+				? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
+				: undefined;
+		if (process.env.NODE_ENV !== 'production') {
+			keySource = checkedListKey(keySource, normalizeKey);
+			normalizeKey = false;
+		}
+		// Fast path: clear all.
+		if (newLen === 0) {
+			next = listNext(state, parentBlock, at);
+			// A committed list's rows change nothing before its commit clears them.
+			if (
+				TRANSITION_JOURNAL &&
+				next !== null &&
+				(TRANSITION_JOURNAL_BAGS!.get(state) ?? -1) < TRANSITION_JOURNAL_CHECKPOINT
+			)
+				journalForListClear(state);
+			else if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
+			// The undo holds the old key map; clear only the one the list now has.
+			batchClearItems(state, state.items, next);
+			state.head = null;
+			state.tail = null;
+			state.size = 0;
+			state.inOrder = true;
+			return;
+		}
+		oldFirst = state.head;
+		prefixLen = 0;
+		startPrefix = 0;
 	}
 
 	// ── Prefix walk: advance head cursor while keys match new[i] at position i.
-	let oldFirst: Block | null = state.head;
-	let prefixLen = 0;
-	while (oldFirst !== null && prefixLen < newLen) {
-		const newItem = items[prefixLen];
-		const newKey = readListKey(keySource, newItem, prefixLen, normalizeKey);
-		if (oldFirst.key !== newKey) break;
-		if (observeKey !== undefined) observeKey(prefixLen, newKey);
-		const block = oldFirst;
-		const rowPure =
-			pure &&
-			(preparedEnv === undefined ||
-				(block.props === newItem && refreshMatchingRowBindings(preparedEnv, block, prefixLen)));
-		// Stable-survivor skip: updateSurvivor writes itemIndex/body only when
-		// they differ, journals only on a difference, and renders only when the
-		// item (or index, for an index-reading body) changed. A pure body whose
-		// item ref, body, and position all match is a provable no-op call — on a
-		// mostly-stable list that is one call per row per update. Skip it; the
-		// key read above already ran, so dev-mode duplicate-key checks are
-		// unchanged. The env tuple is never consumed by the pure branch, and a
-		// non-pure body still enters updateSurvivor for its renderBlock.
-		if (
-			!rowPure ||
-			block.props !== newItem ||
-			block.body !== itemBody ||
-			block.itemIndex !== prefixLen
-		) {
-			if (TRANSITION_JOURNAL && journalShape && block.itemIndex !== prefixLen) {
-				record = journalForSlot(state, true);
-				journalShape = false;
+	if (slicePhase === KeyedSlicePhase.PREFIX) {
+		while (oldFirst !== null && prefixLen < newLen) {
+			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(prefixLen > startPrefix)) {
+				deferKeyedSlice(
+					slice,
+					KeyedSlicePhase.PREFIX,
+					parentBlock,
+					state,
+					items,
+					keySource,
+					itemBody,
+					pure,
+					singleRoot,
+					lite,
+					indexIndependent,
+					ssrMarkerless,
+					normalizeKey,
+					oldFirst,
+					prefixLen,
+					at,
+					journalShape,
+					record,
+					next,
+					observeKey,
+					null,
+				);
+				return;
 			}
-			updateSurvivor(
-				block,
-				newItem,
-				prefixLen,
-				itemBody,
-				rowPure,
-				lite,
-				indexIndependent,
-				state.env,
-			);
-		}
-		oldFirst = block.nextSibling!;
-		prefixLen++;
-	}
-
-	// Both lists fully consumed by prefix? Identical → done.
-	if (prefixLen === newLen && oldFirst === null) return;
-
-	// ── Suffix walk: retreat tail cursor while keys match new[newEnd].
-	let oldLast: Block | null = state.tail;
-	let newEnd = newLen - 1;
-	let oldRemain = oldSize - prefixLen;
-	while (oldLast !== null && oldRemain > 0 && newEnd >= prefixLen) {
-		const newItem = items[newEnd];
-		const newKey = readListKey(keySource, newItem, newEnd, normalizeKey);
-		if (oldLast.key !== newKey) break;
-		if (observeKey !== undefined) observeKey(newEnd, newKey);
-		const block = oldLast;
-		const rowPure =
-			pure &&
-			(preparedEnv === undefined ||
-				(block.props === newItem && refreshMatchingRowBindings(preparedEnv, block, newEnd)));
-		// Same stable-survivor skip as the prefix walk (see above).
-		if (
-			!rowPure ||
-			block.props !== newItem ||
-			block.body !== itemBody ||
-			block.itemIndex !== newEnd
-		) {
-			if (TRANSITION_JOURNAL && journalShape && block.itemIndex !== newEnd) {
-				record = journalForSlot(state, true);
-				journalShape = false;
-			}
-			// Mirror updateSurvivor's pure branch when its body is also unchanged.
-			// Keep profiling and index bookkeeping aligned with that branch.
-			if (rowPure && indexIndependent && block.props === newItem && block.body === itemBody) {
-				if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-					__profileCount(ProfileCounter.LIST_UPDATE);
-				block.itemIndex = newEnd;
-			} else {
+			const newItem = items[prefixLen];
+			const newKey = readListKey(keySource, newItem, prefixLen, normalizeKey);
+			if (oldFirst.key !== newKey) break;
+			if (observeKey !== undefined) observeKey(prefixLen, newKey);
+			const block = oldFirst;
+			const rowPure =
+				pure &&
+				(preparedEnv === undefined ||
+					(block.props === newItem && refreshMatchingRowBindings(preparedEnv, block, prefixLen)));
+			// Stable-survivor skip: updateSurvivor writes itemIndex/body only when
+			// they differ, journals only on a difference, and renders only when the
+			// item (or index, for an index-reading body) changed. A pure body whose
+			// item ref, body, and position all match is a provable no-op call — on a
+			// mostly-stable list that is one call per row per update. Skip it; the
+			// key read above already ran, so dev-mode duplicate-key checks are
+			// unchanged. The env tuple is never consumed by the pure branch, and a
+			// non-pure body still enters updateSurvivor for its renderBlock.
+			if (
+				!rowPure ||
+				block.props !== newItem ||
+				block.body !== itemBody ||
+				block.itemIndex !== prefixLen
+			) {
+				if (TRANSITION_JOURNAL && journalShape && block.itemIndex !== prefixLen) {
+					record = journalForSlot(state, true);
+					journalShape = false;
+				}
 				updateSurvivor(
 					block,
 					newItem,
-					newEnd,
+					prefixLen,
 					itemBody,
 					rowPure,
 					lite,
@@ -1835,46 +2103,184 @@ export function reconcileKeyed<T>(
 					state.env,
 				);
 			}
+			oldFirst = block.nextSibling!;
+			prefixLen++;
 		}
-		oldLast = block.prevSibling!;
-		newEnd--;
-		oldRemain--;
+
+		// Both lists fully consumed by prefix? Identical → done.
+		if (prefixLen === newLen && oldFirst === null) return;
 	}
 
-	// Boundaries of the OLD middle in the linked list.
-	//   beforeMiddle = last prefix-matched block (or null if prefix empty)
-	//   afterMiddle  = first suffix-matched block (or null if suffix empty)
-	// When oldRemain === 0, the OLD middle is empty — oldFirst is either null
-	// (prefix consumed all of old) or it points at the first suffix-matched block.
+	// ── Suffix walk: retreat tail cursor while keys match new[newEnd].
+	let newEnd = 0;
+	let oldRemain = 0;
 	let beforeMiddle: Block | null;
 	let afterMiddle: Block | null;
-	if (oldRemain === 0) {
-		afterMiddle = oldFirst;
-		beforeMiddle = afterMiddle ? afterMiddle.prevSibling! : state.tail;
+	if (slicePhase <= KeyedSlicePhase.SUFFIX) {
+		let oldLast: Block | null;
+		if (slicePhase === KeyedSlicePhase.SUFFIX) {
+			const extra = slice![10]!;
+			oldLast = extra[0];
+			newEnd = extra[1];
+			oldRemain = extra[2];
+		} else {
+			oldLast = state.tail;
+			newEnd = newLen - 1;
+			oldRemain = oldSize - prefixLen;
+		}
+		const startEnd = newEnd;
+		while (oldLast !== null && oldRemain > 0 && newEnd >= prefixLen) {
+			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(newEnd < startEnd)) {
+				deferKeyedSlice(
+					slice,
+					KeyedSlicePhase.SUFFIX,
+					parentBlock,
+					state,
+					items,
+					keySource,
+					itemBody,
+					pure,
+					singleRoot,
+					lite,
+					indexIndependent,
+					ssrMarkerless,
+					normalizeKey,
+					oldFirst,
+					prefixLen,
+					at,
+					journalShape,
+					record,
+					next,
+					observeKey,
+					[oldLast, newEnd, oldRemain],
+				);
+				return;
+			}
+			const newItem = items[newEnd];
+			const newKey = readListKey(keySource, newItem, newEnd, normalizeKey);
+			if (oldLast.key !== newKey) break;
+			if (observeKey !== undefined) observeKey(newEnd, newKey);
+			const block = oldLast;
+			const rowPure =
+				pure &&
+				(preparedEnv === undefined ||
+					(block.props === newItem && refreshMatchingRowBindings(preparedEnv, block, newEnd)));
+			// Same stable-survivor skip as the prefix walk (see above).
+			if (
+				!rowPure ||
+				block.props !== newItem ||
+				block.body !== itemBody ||
+				block.itemIndex !== newEnd
+			) {
+				if (TRANSITION_JOURNAL && journalShape && block.itemIndex !== newEnd) {
+					record = journalForSlot(state, true);
+					journalShape = false;
+				}
+				// Mirror updateSurvivor's pure branch when its body is also unchanged.
+				// Keep profiling and index bookkeeping aligned with that branch.
+				if (rowPure && indexIndependent && block.props === newItem && block.body === itemBody) {
+					if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+						__profileCount(ProfileCounter.LIST_UPDATE);
+					block.itemIndex = newEnd;
+				} else {
+					updateSurvivor(
+						block,
+						newItem,
+						newEnd,
+						itemBody,
+						rowPure,
+						lite,
+						indexIndependent,
+						state.env,
+					);
+				}
+			}
+			oldLast = block.prevSibling!;
+			newEnd--;
+			oldRemain--;
+		}
+
+		// Boundaries of the OLD middle in the linked list.
+		//   beforeMiddle = last prefix-matched block (or null if prefix empty)
+		//   afterMiddle  = first suffix-matched block (or null if suffix empty)
+		// When oldRemain === 0, the OLD middle is empty — oldFirst is either null
+		// (prefix consumed all of old) or it points at the first suffix-matched block.
+		if (oldRemain === 0) {
+			afterMiddle = oldFirst;
+			beforeMiddle = afterMiddle ? afterMiddle.prevSibling! : state.tail;
+		} else {
+			beforeMiddle = oldFirst!.prevSibling!;
+			afterMiddle = oldLast!.nextSibling!;
+		}
 	} else {
-		beforeMiddle = oldFirst!.prevSibling!;
-		afterMiddle = oldLast!.nextSibling!;
+		const extra = slice![10]!;
+		beforeMiddle = extra[0];
+		afterMiddle = extra[1];
 	}
 
 	// Case: old middle empty, new middle non-empty → only inserts.
-	if (oldRemain === 0) {
-		if (TRANSITION_JOURNAL) {
-			if (journalShape) record = journalForSlot(state, true);
-			// Only `beforeMiddle` gets a new nextSibling; new keys append to the Map,
-			// which a middle insert leaves out of chain order.
-			const links = forSlotLinks(record);
-			if (links !== null && beforeMiddle !== null && !links.has(beforeMiddle))
-				links.set(beforeMiddle, beforeMiddle.nextSibling);
+	if (
+		slicePhase === KeyedSlicePhase.PURE_INSERT ||
+		(slicePhase <= KeyedSlicePhase.SUFFIX && oldRemain === 0)
+	) {
+		let prev: Block | null;
+		let startInsert: number;
+		let precomputedKeys: any[] | null = null;
+		if (slicePhase === KeyedSlicePhase.PURE_INSERT) {
+			const extra = slice![10]!;
+			newEnd = extra[2];
+			precomputedKeys = extra[3];
+			prev = extra[4];
+			startInsert = extra[5];
+		} else {
+			if (TRANSITION_JOURNAL) {
+				if (journalShape) record = journalForSlot(state, true);
+				// Only `beforeMiddle` gets a new nextSibling; new keys append to the Map,
+				// which a middle insert leaves out of chain order.
+				const links = forSlotLinks(record);
+				if (links !== null && beforeMiddle !== null && !links.has(beforeMiddle))
+					links.set(beforeMiddle, beforeMiddle.nextSibling);
+			}
+			if (afterMiddle !== null) state.inOrder = false;
+			// Fresh rows render off-document and land before the anchor at commit.
+			next = listNext(state, parentBlock, at);
+			prev = beforeMiddle;
+			startInsert = prefixLen;
 		}
-		if (afterMiddle !== null) state.inOrder = false;
 		const anchor: Node = afterMiddle ? afterMiddle.startMarker! : state.end;
-		// Fresh rows render off-document and land before the anchor at commit.
-		next = listNext(state, parentBlock, at);
-		let prev: Block | null = beforeMiddle;
-		for (let i = prefixLen; i <= newEnd; i++) {
+		for (let i = startInsert; i <= newEnd; i++) {
+			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(i > startInsert)) {
+				deferKeyedSlice(
+					slice,
+					KeyedSlicePhase.PURE_INSERT,
+					parentBlock,
+					state,
+					items,
+					keySource,
+					itemBody,
+					pure,
+					singleRoot,
+					lite,
+					indexIndependent,
+					ssrMarkerless,
+					normalizeKey,
+					oldFirst,
+					prefixLen,
+					at,
+					false,
+					record,
+					next,
+					observeKey,
+					[beforeMiddle, afterMiddle, newEnd, precomputedKeys, prev, i],
+				);
+				return;
+			}
 			const item = items[i];
-			const key = readListKey(keySource, item, i, normalizeKey);
-			if (observeKey !== undefined) observeKey(i, key);
+			const key =
+				precomputedKeys !== null
+					? precomputedKeys[i]
+					: readListKey(keySource, item, i, normalizeKey);
+			if (precomputedKeys === null && observeKey !== undefined) observeKey(i, key);
 			const block = mountItem(
 				parentBlock,
 				parentNode,
@@ -1904,7 +2310,7 @@ export function reconcileKeyed<T>(
 	}
 
 	// Case: new middle empty, old middle non-empty → only removes.
-	if (prefixLen > newEnd) {
+	if (slicePhase < KeyedSlicePhase.MIDDLE_WALK && prefixLen > newEnd) {
 		if (TRANSITION_JOURNAL) {
 			if (journalShape) record = journalForSlot(state, true);
 			// The removed run keeps its own links; only `beforeMiddle` gets a new
@@ -1940,320 +2346,458 @@ export function reconcileKeyed<T>(
 	}
 
 	// ── General case: both middles non-empty. Partition + LIS-move.
-	const newMidLen = newEnd - prefixLen + 1;
-	const newKeys: any[] = [];
-	const newKeysToIdx = new Map<any, number>(); // key → MIDDLE-RELATIVE index (0..newMidLen-1)
-	// Equal-length middles can match unchanged positions directly. Keep only
-	// the other keys in the lookup map; local swaps then avoid indexing every
-	// untouched row between the moved ones. NaN retains Map's equality semantics.
-	// A fresh first key commonly starts a full replacement, where the extra
-	// chain walk earns nothing. Select the strategy from the first middle key,
-	// without keeping another value live across the prefix/suffix fast paths.
-	let keyCursor = oldRemain === newMidLen ? oldFirst : null;
+	let newMidLen: number;
+	let newKeys: any[];
+	let newKeysToIdx: Map<any, number> | null = null;
 	let hasStableKeys = false;
-	for (let i = 0; i < newMidLen; i++) {
-		const key = readListKey(keySource, items[prefixLen + i], prefixLen + i, normalizeKey);
-		newKeys[i] = key;
-		if (i === 0 && keyCursor !== null && !oldItems.has(key)) keyCursor = null;
-		if (keyCursor !== null) {
-			if (keyCursor.key === key) hasStableKeys = true;
-			else newKeysToIdx.set(key, i);
-			keyCursor = keyCursor.nextSibling;
-		} else newKeysToIdx.set(key, i);
-		if (observeKey !== undefined) observeKey(prefixLen + i, key);
-	}
-
-	// Full-replace fast path — when prefix/suffix are empty AND no old items
-	// survive, batch-clear with `textContent = ''` (one DOM op vs N removeChild)
-	// and mass-mount. Detect "no survivors" by checking just the first old block
-	// (the loop in the original code exits after one hit too).
-	if (
-		!hasStableKeys &&
-		beforeMiddle === null &&
-		afterMiddle === null &&
-		!newKeysToIdx.has(oldFirst!.key)
-	) {
-		// Quick scan: confirm no survivor before committing to batch-clear.
-		let anySurvivors = false;
-		let cur: Block | null = oldFirst!.nextSibling!;
-		while (cur !== null) {
-			if (newKeysToIdx.has(cur.key)) {
-				anySurvivors = true;
-				break;
-			}
-			cur = cur.nextSibling!;
-		}
-		if (!anySurvivors) {
-			if (TRANSITION_JOURNAL && (journalShape || record !== null)) journalForSlot(state);
-			next = listNext(state, parentBlock, at);
-			batchClearItems(state, oldItems, next);
-			state.inOrder = true;
-			state.head = null;
-			state.tail = null;
-			state.size = 0;
-			let prev: Block | null = null;
-			for (let i = 0; i < newLen; i++) {
-				const item = items[i];
-				const key = newKeys[i]; // prefixLen === 0, so newKeys spans the full list
-				const block = mountItem(
-					parentBlock,
-					parentNode,
-					state.end,
-					item,
-					i,
-					key,
-					itemBody,
-					state,
-					singleRoot,
-					ssrMarkerless,
-					null,
-					true,
-					next,
-				);
-				oldItems.set(key, block);
-				block.prevSibling = prev;
-				block.nextSibling = null;
-				if (prev) prev.nextSibling = block;
-				else state.head = block;
-				prev = block;
-				state.tail = block;
-				state.size++;
-			}
-			return;
-		}
-	}
-
-	// sources[i] = old middle-relative index for new[prefixLen + i], or -1 if new.
-	const cachedSources = keyedReorderSources;
 	let sources: Int32Array;
-	if (cachedSources !== null && cachedSources.length >= newMidLen) {
-		keyedReorderSources = null;
-		sources = cachedSources;
+	let yieldedMiddle = false;
+	if (slicePhase >= KeyedSlicePhase.MIDDLE_WALK) {
+		const extra = slice![10]!;
+		newMidLen = extra[2];
+		newKeys = extra[3];
+		sources = extra[6];
+		extra[6] = null;
 	} else {
-		sources = new Int32Array(newMidLen);
-	}
-	try {
-		for (let i = 0; i < newMidLen; i++) sources[i] = -1;
-
-		let moved = false;
-		let lastIdx = 0;
-		let patched = 0;
-
-		// Walk old middle (linked-list traversal): re-render survivors, unmount removed.
-		let cur: Block | null = oldFirst;
-		let oldIdx = 0;
-		while (cur !== afterMiddle) {
-			const following: Block | null = cur!.nextSibling!;
-			const newRelIdx =
-				hasStableKeys && newKeys[oldIdx] === cur!.key ? oldIdx : newKeysToIdx.get(cur!.key);
-			if (newRelIdx === undefined) {
-				if (TRANSITION_JOURNAL && (journalShape || record !== null)) {
-					journalForSlot(state);
-					journalShape = false;
-					record = null;
-				}
-				if (next === undefined) next = listNext(state, parentBlock, at);
-				if (next !== null) queueRootUnmount(cur!, false, next.out);
-				else unmountBlock(cur!);
-				if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-					__profileCount(ProfileCounter.LIST_REMOVE);
-				oldItems.delete(cur!.key);
-				state.size--;
-				// Later row rendering can suspend. Keep the live chain consistent
-				// with completed removals before another row can be rendered.
-				const previous = cur!.prevSibling;
-				if (previous) previous.nextSibling = following;
-				else state.head = following;
-				if (following) following.prevSibling = previous;
-				else state.tail = previous;
-			} else {
-				sources[newRelIdx] = oldIdx;
-				if (KEYED_LISTS_USED && newRelIdx < lastIdx) moved = true;
-				else lastIdx = newRelIdx;
-				patched++;
-				const newIdx = prefixLen + newRelIdx;
-				const newItem = items[newIdx];
-				const rowPure =
-					pure &&
-					(preparedEnv === undefined ||
-						(cur!.props === newItem && refreshMatchingRowBindings(preparedEnv, cur!, newIdx)));
-				// Same stable-survivor skip as the prefix walk (see above).
-				if (
-					!rowPure ||
-					cur!.props !== newItem ||
-					cur!.body !== itemBody ||
-					cur!.itemIndex !== newIdx
-				) {
-					if (TRANSITION_JOURNAL && journalShape && cur!.itemIndex !== newIdx) {
-						record = journalForSlot(state, true);
-						journalShape = false;
-					}
-					updateSurvivor(
-						cur!,
-						newItem,
-						newIdx,
-						itemBody,
-						rowPure,
-						lite,
-						indexIndependent,
-						state.env,
-					);
-				}
-			}
-			cur = following;
-			oldIdx++;
+		newMidLen = newEnd - prefixLen + 1;
+		newKeys = [];
+		newKeysToIdx = new Map<any, number>(); // key → MIDDLE-RELATIVE index (0..newMidLen-1)
+		// Equal-length middles can match unchanged positions directly. Keep only
+		// the other keys in the lookup map; local swaps then avoid indexing every
+		// untouched row between the moved ones. NaN retains Map's equality semantics.
+		// A fresh first key commonly starts a full replacement, where the extra
+		// chain walk earns nothing. Select the strategy from the first middle key,
+		// without keeping another value live across the prefix/suffix fast paths.
+		let keyCursor = oldRemain === newMidLen ? oldFirst : null;
+		hasStableKeys = false;
+		for (let i = 0; i < newMidLen; i++) {
+			const key = readListKey(keySource, items[prefixLen + i], prefixLen + i, normalizeKey);
+			newKeys[i] = key;
+			if (i === 0 && keyCursor !== null && !oldItems.has(key)) keyCursor = null;
+			if (keyCursor !== null) {
+				if (keyCursor.key === key) hasStableKeys = true;
+				else newKeysToIdx.set(key, i);
+				keyCursor = keyCursor.nextSibling;
+			} else newKeysToIdx.set(key, i);
+			if (observeKey !== undefined) observeKey(prefixLen + i, key);
 		}
 
-		// Fast bail: all survivors AND no moves AND no mounts → old middle is the
-		// same shape & order as new middle.
-		if (!moved && patched === newMidLen) return;
-
-		// The remaining middle needs a move or an insertion. Pure survivor
-		// updates above may have completed first, but have not changed the chain.
-		state.inOrder = false;
-
-		// ── Small-displacement shortcut. When every old item survived AND only a
-		// small number of positions actually changed (≤ K_DISP), we can compute
-		// the exact move set in O(K_DISP) instead of paying the LIS path's O(N)
-		// allocation + back-walk that rewrites every prev/next pointer. This is
-		// a general property of permutations — when survivors are stable and the
-		// permutation has few fixed-point misses, LIS does provably wasted work.
-		//
-		// Real shapes this covers:
-		//   - drag-and-drop reorder (swap two rows, rotate three)
-		//   - undo/redo of a recent local edit
-		//   - animated swap / sort transitions
-		//   - A/B variant toggle that flips a small set of cells
-		//   - any benchmark or test fixture that mutates exactly K positions
-		//
-		// Bail cost on a true large-shuffle permutation: K_DISP + 1 source
-		// compares before falling through to the LIS path, which is sub-µs.
-		if (KEYED_LISTS_USED && moved && patched === newMidLen) {
-			let dCount = 0;
-			for (let i = 0; i < newMidLen; i++) {
-				if (sources[i] !== i) {
-					if (dCount === K_DISP) {
-						dCount = K_DISP + 1;
-						break;
-					}
-					_disp[dCount++] = i;
+		// Full-replace fast path — when prefix/suffix are empty AND no old items
+		// survive, batch-clear with `textContent = ''` (one DOM op vs N removeChild)
+		// and mass-mount. Detect "no survivors" by checking just the first old block
+		// (the loop in the original code exits after one hit too).
+		if (
+			!hasStableKeys &&
+			beforeMiddle === null &&
+			afterMiddle === null &&
+			!newKeysToIdx.has(oldFirst!.key)
+		) {
+			// Quick scan: confirm no survivor before committing to batch-clear.
+			let anySurvivors = false;
+			let cur: Block | null = oldFirst!.nextSibling!;
+			while (cur !== null) {
+				if (newKeysToIdx.has(cur.key)) {
+					anySurvivors = true;
+					break;
 				}
+				cur = cur.nextSibling!;
 			}
-			if (dCount <= K_DISP) {
-				if (TRANSITION_JOURNAL) {
-					if (journalShape) record = journalForSlot(state, true);
-					// Before the first write, record each row whose nextSibling this
-					// shortcut rewrites: every displaced row and the row it lands after,
-					// the new middle's last row, and `beforeMiddle`.
-					const links = forSlotLinks(record);
-					if (links !== null) {
-						const touched: (Block | null)[] = [beforeMiddle, oldItems.get(newKeys[newMidLen - 1])!];
-						for (let j = 0; j < dCount; j++) {
-							const i = _disp[j];
-							touched.push(oldItems.get(newKeys[i])!, i > 0 ? oldItems.get(newKeys[i - 1])! : null);
-						}
-						for (const b of touched) if (b !== null && !links.has(b)) links.set(b, b.nextSibling);
+			if (!anySurvivors) {
+				if (TRANSITION_JOURNAL && (journalShape || record !== null)) journalForSlot(state);
+				next = listNext(state, parentBlock, at);
+				batchClearItems(state, oldItems, next);
+				state.inOrder = true;
+				state.head = null;
+				state.tail = null;
+				state.size = 0;
+				let prev: Block | null = null;
+				for (let i = 0; i < newLen; i++) {
+					if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(i > 0)) {
+						deferKeyedSlice(
+							slice,
+							KeyedSlicePhase.PURE_INSERT,
+							parentBlock,
+							state,
+							items,
+							keySource,
+							itemBody,
+							pure,
+							singleRoot,
+							lite,
+							indexIndependent,
+							ssrMarkerless,
+							normalizeKey,
+							null,
+							0,
+							at,
+							false,
+							null,
+							next,
+							observeKey,
+							[null, null, newLen - 1, newKeys, prev, i],
+						);
+						return;
 					}
-				}
-				const endAnchor: Node = afterMiddle ? afterMiddle.startMarker! : state.end;
-				if (next === undefined) next = listNext(state, parentBlock, at);
-				// Move right-to-left. Positions to the right of the rightmost
-				// displaced index are identity-mapped and have stable startMarkers;
-				// each moved block becomes the next iteration's anchor.
-				for (let j = dCount - 1; j >= 0; j--) {
-					const i = _disp[j];
-					const block = oldItems.get(newKeys[i])!;
-					const anchor: Node =
-						i + 1 < newMidLen ? oldItems.get(newKeys[i + 1])!.startMarker! : endAnchor;
-					if (next === null) moveBlockBefore(block, anchor);
-					else next.out.push(moveBlockBefore, block, anchor);
-				}
-				// Relink prev/next around each displaced position. Non-displaced
-				// neighbours of displaced blocks get their boundary pointers updated
-				// here too; non-displaced blocks BETWEEN two displaced positions keep
-				// their internal pointers (they were never touched by the survivor
-				// walk and the moves above don't reorder them).
-				for (let j = 0; j < dCount; j++) {
-					const i = _disp[j];
-					const block = oldItems.get(newKeys[i])!;
-					const prev = i > 0 ? oldItems.get(newKeys[i - 1])! : beforeMiddle;
-					const next = i + 1 < newMidLen ? oldItems.get(newKeys[i + 1])! : afterMiddle;
+					const item = items[i];
+					const key = newKeys[i]; // prefixLen === 0, so newKeys spans the full list
+					const block = mountItem(
+						parentBlock,
+						parentNode,
+						state.end,
+						item,
+						i,
+						key,
+						itemBody,
+						state,
+						singleRoot,
+						ssrMarkerless,
+						null,
+						true,
+						next,
+					);
+					oldItems.set(key, block);
 					block.prevSibling = prev;
-					block.nextSibling = next;
+					block.nextSibling = null;
 					if (prev) prev.nextSibling = block;
 					else state.head = block;
-					if (next) next.prevSibling = block;
-					else state.tail = block;
+					prev = block;
+					state.tail = block;
+					state.size++;
 				}
-				// A boundary row may be identity-mapped and untouched above. Re-pin
-				// both ends of the reordered middle to their surrounding rows.
-				const newMidFirst = oldItems.get(newKeys[0])!;
-				const newMidLast = oldItems.get(newKeys[newMidLen - 1])!;
-				newMidFirst.prevSibling = beforeMiddle;
-				newMidLast.nextSibling = afterMiddle;
-				if (beforeMiddle) beforeMiddle.nextSibling = newMidFirst;
-				else state.head = newMidFirst;
-				if (afterMiddle) afterMiddle.prevSibling = newMidLast;
-				else state.tail = newMidLast;
 				return;
 			}
 		}
 
-		if (TRANSITION_JOURNAL && (journalShape || record !== null)) journalForSlot(state);
-		if (next === undefined) next = listNext(state, parentBlock, at);
-		// Place survivors first, then mount new rows in authored order. Reversing
-		// mounts reverses their ref/layout/effect order even when the DOM is right.
+		// sources[i] = old middle-relative index for new[prefixLen + i], or -1 if new.
+		const cachedSources = keyedReorderSources;
+		if (cachedSources !== null && cachedSources.length >= newMidLen) {
+			keyedReorderSources = null;
+			sources = cachedSources;
+		} else {
+			sources = new Int32Array(newMidLen);
+		}
+		for (let i = 0; i < newMidLen; i++) sources[i] = -1;
+	}
+	try {
 		const middleEndAnchor: Node = afterMiddle ? afterMiddle.startMarker! : state.end;
-		if (KEYED_LISTS_USED && moved && patched === newMidLen) {
-			// A pure reorder has no mount callbacks to sequence. Move and relink
-			// in one backward walk, keeping the established reorder cost.
-			const seq = lis(sources, newMidLen);
-			let seqIdx = seq.length - 1;
-			let nextBlock = afterMiddle;
-			for (let i = newMidLen - 1; i >= 0; i--) {
-				const block = oldItems.get(newKeys[i])!;
-				if (seqIdx < 0 || i !== seq[seqIdx]) {
-					const anchor = nextBlock ? nextBlock.startMarker! : middleEndAnchor;
-					if (next === null) moveBlockBefore(block, anchor);
-					else next.out.push(moveBlockBefore, block, anchor);
-				} else seqIdx--;
-				block.nextSibling = nextBlock;
-				if (nextBlock) nextBlock.prevSibling = block;
-				else state.tail = block;
-				nextBlock = block;
+		if (slicePhase !== KeyedSlicePhase.MIDDLE_INSERT) {
+			let moved: boolean;
+			let lastIdx: number;
+			let patched: number;
+			let cur: Block | null;
+			let oldIdx: number;
+			if (slicePhase === KeyedSlicePhase.MIDDLE_WALK) {
+				const extra = slice![10]!;
+				cur = extra[4];
+				oldIdx = extra[5];
+				newKeysToIdx = extra[7];
+				hasStableKeys = extra[8];
+				moved = extra[9];
+				lastIdx = extra[10];
+				patched = extra[11];
+			} else {
+				moved = false;
+				lastIdx = 0;
+				patched = 0;
+				cur = oldFirst;
+				oldIdx = 0;
 			}
-			nextBlock!.prevSibling = beforeMiddle;
-			if (beforeMiddle) beforeMiddle.nextSibling = nextBlock;
-			else state.head = nextBlock;
-			return;
-		}
-		if (KEYED_LISTS_USED && moved) {
-			const seq = lis(sources, newMidLen);
-			let seqIdx = seq.length - 1;
-			let nextBlock = afterMiddle;
-			for (let i = newMidLen - 1; i >= 0; i--) {
-				if (sources[i] === -1) continue;
-				const block = oldItems.get(newKeys[i])!;
-				if (seqIdx < 0 || i !== seq[seqIdx]) {
-					const anchor = nextBlock ? nextBlock.startMarker! : middleEndAnchor;
-					if (next === null) moveBlockBefore(block, anchor);
-					else next.out.push(moveBlockBefore, block, anchor);
-				} else seqIdx--;
-				block.nextSibling = nextBlock;
-				if (nextBlock) nextBlock.prevSibling = block;
-				else state.tail = block;
-				nextBlock = block;
+			const startOldIdx = oldIdx;
+
+			// Walk old middle (linked-list traversal): re-render survivors, unmount removed.
+			while (cur !== afterMiddle) {
+				if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(oldIdx > startOldIdx)) {
+					yieldedMiddle = true;
+					deferKeyedSlice(
+						slice,
+						KeyedSlicePhase.MIDDLE_WALK,
+						parentBlock,
+						state,
+						items,
+						keySource,
+						itemBody,
+						pure,
+						singleRoot,
+						lite,
+						indexIndependent,
+						ssrMarkerless,
+						normalizeKey,
+						oldFirst,
+						prefixLen,
+						at,
+						journalShape,
+						record,
+						next,
+						observeKey,
+						[
+							beforeMiddle,
+							afterMiddle,
+							newMidLen,
+							newKeys,
+							cur,
+							oldIdx,
+							sources,
+							newKeysToIdx,
+							hasStableKeys,
+							moved,
+							lastIdx,
+							patched,
+						],
+					);
+					return;
+				}
+				const following: Block | null = cur!.nextSibling!;
+				const newRelIdx =
+					hasStableKeys && newKeys[oldIdx] === cur!.key ? oldIdx : newKeysToIdx!.get(cur!.key);
+				if (newRelIdx === undefined) {
+					if (TRANSITION_JOURNAL && (journalShape || record !== null)) {
+						journalForSlot(state);
+						journalShape = false;
+						record = null;
+					}
+					if (next === undefined) next = listNext(state, parentBlock, at);
+					if (next !== null) queueRootUnmount(cur!, false, next.out);
+					else unmountBlock(cur!);
+					if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+						__profileCount(ProfileCounter.LIST_REMOVE);
+					oldItems.delete(cur!.key);
+					state.size--;
+					// Later row rendering can suspend. Keep the live chain consistent
+					// with completed removals before another row can be rendered.
+					const previous = cur!.prevSibling;
+					if (previous) previous.nextSibling = following;
+					else state.head = following;
+					if (following) following.prevSibling = previous;
+					else state.tail = previous;
+				} else {
+					sources[newRelIdx] = oldIdx;
+					if (KEYED_LISTS_USED && newRelIdx < lastIdx) moved = true;
+					else lastIdx = newRelIdx;
+					patched++;
+					const newIdx = prefixLen + newRelIdx;
+					const newItem = items[newIdx];
+					const rowPure =
+						pure &&
+						(preparedEnv === undefined ||
+							(cur!.props === newItem && refreshMatchingRowBindings(preparedEnv, cur!, newIdx)));
+					// Same stable-survivor skip as the prefix walk (see above).
+					if (
+						!rowPure ||
+						cur!.props !== newItem ||
+						cur!.body !== itemBody ||
+						cur!.itemIndex !== newIdx
+					) {
+						if (TRANSITION_JOURNAL && journalShape && cur!.itemIndex !== newIdx) {
+							record = journalForSlot(state, true);
+							journalShape = false;
+						}
+						updateSurvivor(
+							cur!,
+							newItem,
+							newIdx,
+							itemBody,
+							rowPure,
+							lite,
+							indexIndependent,
+							state.env,
+						);
+					}
+				}
+				cur = following;
+				oldIdx++;
 			}
-			nextBlock!.prevSibling = beforeMiddle;
-			if (beforeMiddle) beforeMiddle.nextSibling = nextBlock;
-			else state.head = nextBlock;
+
+			// Fast bail: all survivors AND no moves AND no mounts → old middle is the
+			// same shape & order as new middle.
+			if (!moved && patched === newMidLen) return;
+
+			// The remaining middle needs a move or an insertion. Pure survivor
+			// updates above may have completed first, but have not changed the chain.
+			state.inOrder = false;
+
+			// ── Small-displacement shortcut. When every old item survived AND only a
+			// small number of positions actually changed (≤ K_DISP), we can compute
+			// the exact move set in O(K_DISP) instead of paying the LIS path's O(N)
+			// allocation + back-walk that rewrites every prev/next pointer. This is
+			// a general property of permutations — when survivors are stable and the
+			// permutation has few fixed-point misses, LIS does provably wasted work.
+			//
+			// Real shapes this covers:
+			//   - drag-and-drop reorder (swap two rows, rotate three)
+			//   - undo/redo of a recent local edit
+			//   - animated swap / sort transitions
+			//   - A/B variant toggle that flips a small set of cells
+			//   - any benchmark or test fixture that mutates exactly K positions
+			//
+			// Bail cost on a true large-shuffle permutation: K_DISP + 1 source
+			// compares before falling through to the LIS path, which is sub-µs.
+			if (KEYED_LISTS_USED && moved && patched === newMidLen) {
+				let dCount = 0;
+				for (let i = 0; i < newMidLen; i++) {
+					if (sources[i] !== i) {
+						if (dCount === K_DISP) {
+							dCount = K_DISP + 1;
+							break;
+						}
+						_disp[dCount++] = i;
+					}
+				}
+				if (dCount <= K_DISP) {
+					if (TRANSITION_JOURNAL) {
+						if (journalShape) record = journalForSlot(state, true);
+						// Before the first write, record each row whose nextSibling this
+						// shortcut rewrites: every displaced row and the row it lands after,
+						// the new middle's last row, and `beforeMiddle`.
+						const links = forSlotLinks(record);
+						if (links !== null) {
+							const touched: (Block | null)[] = [
+								beforeMiddle,
+								oldItems.get(newKeys[newMidLen - 1])!,
+							];
+							for (let j = 0; j < dCount; j++) {
+								const i = _disp[j];
+								touched.push(
+									oldItems.get(newKeys[i])!,
+									i > 0 ? oldItems.get(newKeys[i - 1])! : null,
+								);
+							}
+							for (const b of touched) if (b !== null && !links.has(b)) links.set(b, b.nextSibling);
+						}
+					}
+					const endAnchor: Node = afterMiddle ? afterMiddle.startMarker! : state.end;
+					if (next === undefined) next = listNext(state, parentBlock, at);
+					// Move right-to-left. Positions to the right of the rightmost
+					// displaced index are identity-mapped and have stable startMarkers;
+					// each moved block becomes the next iteration's anchor.
+					for (let j = dCount - 1; j >= 0; j--) {
+						const i = _disp[j];
+						const block = oldItems.get(newKeys[i])!;
+						const anchor: Node =
+							i + 1 < newMidLen ? oldItems.get(newKeys[i + 1])!.startMarker! : endAnchor;
+						if (next === null) moveBlockBefore(block, anchor);
+						else next.out.push(moveBlockBefore, block, anchor);
+					}
+					// Relink prev/next around each displaced position. Non-displaced
+					// neighbours of displaced blocks get their boundary pointers updated
+					// here too; non-displaced blocks BETWEEN two displaced positions keep
+					// their internal pointers (they were never touched by the survivor
+					// walk and the moves above don't reorder them).
+					for (let j = 0; j < dCount; j++) {
+						const i = _disp[j];
+						const block = oldItems.get(newKeys[i])!;
+						const prev = i > 0 ? oldItems.get(newKeys[i - 1])! : beforeMiddle;
+						const next = i + 1 < newMidLen ? oldItems.get(newKeys[i + 1])! : afterMiddle;
+						block.prevSibling = prev;
+						block.nextSibling = next;
+						if (prev) prev.nextSibling = block;
+						else state.head = block;
+						if (next) next.prevSibling = block;
+						else state.tail = block;
+					}
+					// A boundary row may be identity-mapped and untouched above. Re-pin
+					// both ends of the reordered middle to their surrounding rows.
+					const newMidFirst = oldItems.get(newKeys[0])!;
+					const newMidLast = oldItems.get(newKeys[newMidLen - 1])!;
+					newMidFirst.prevSibling = beforeMiddle;
+					newMidLast.nextSibling = afterMiddle;
+					if (beforeMiddle) beforeMiddle.nextSibling = newMidFirst;
+					else state.head = newMidFirst;
+					if (afterMiddle) afterMiddle.prevSibling = newMidLast;
+					else state.tail = newMidLast;
+					return;
+				}
+			}
+
+			if (TRANSITION_JOURNAL && (journalShape || record !== null)) journalForSlot(state);
+			if (next === undefined) next = listNext(state, parentBlock, at);
+			// Place survivors first, then mount new rows in authored order. Reversing
+			// mounts reverses their ref/layout/effect order even when the DOM is right.
+			if (KEYED_LISTS_USED && moved && patched === newMidLen) {
+				// A pure reorder has no mount callbacks to sequence. Move and relink
+				// in one backward walk, keeping the established reorder cost.
+				const seq = lis(sources, newMidLen);
+				let seqIdx = seq.length - 1;
+				let nextBlock = afterMiddle;
+				for (let i = newMidLen - 1; i >= 0; i--) {
+					const block = oldItems.get(newKeys[i])!;
+					if (seqIdx < 0 || i !== seq[seqIdx]) {
+						const anchor = nextBlock ? nextBlock.startMarker! : middleEndAnchor;
+						if (next === null) moveBlockBefore(block, anchor);
+						else next.out.push(moveBlockBefore, block, anchor);
+					} else seqIdx--;
+					block.nextSibling = nextBlock;
+					if (nextBlock) nextBlock.prevSibling = block;
+					else state.tail = block;
+					nextBlock = block;
+				}
+				nextBlock!.prevSibling = beforeMiddle;
+				if (beforeMiddle) beforeMiddle.nextSibling = nextBlock;
+				else state.head = nextBlock;
+				return;
+			}
+			if (KEYED_LISTS_USED && moved) {
+				const seq = lis(sources, newMidLen);
+				let seqIdx = seq.length - 1;
+				let nextBlock = afterMiddle;
+				for (let i = newMidLen - 1; i >= 0; i--) {
+					if (sources[i] === -1) continue;
+					const block = oldItems.get(newKeys[i])!;
+					if (seqIdx < 0 || i !== seq[seqIdx]) {
+						const anchor = nextBlock ? nextBlock.startMarker! : middleEndAnchor;
+						if (next === null) moveBlockBefore(block, anchor);
+						else next.out.push(moveBlockBefore, block, anchor);
+					} else seqIdx--;
+					block.nextSibling = nextBlock;
+					if (nextBlock) nextBlock.prevSibling = block;
+					else state.tail = block;
+					nextBlock = block;
+				}
+				nextBlock!.prevSibling = beforeMiddle;
+				if (beforeMiddle) beforeMiddle.nextSibling = nextBlock;
+				else state.head = nextBlock;
+			}
 		}
-		let previous = beforeMiddle;
+		let previous: Block | null = beforeMiddle;
 		let nextSurvivor = 0;
-		for (let i = 0; i < newMidLen; i++) {
+		let startMidInsert = 0;
+		if (slicePhase === KeyedSlicePhase.MIDDLE_INSERT) {
+			const extra = slice![10]!;
+			previous = extra[4];
+			startMidInsert = extra[5];
+			nextSurvivor = extra[7];
+		}
+		let mountedInSlice = false;
+		for (let i = startMidInsert; i < newMidLen; i++) {
 			const key = newKeys[i];
 			let block: Block;
 			if (sources[i] === -1) {
+				if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(mountedInSlice)) {
+					yieldedMiddle = true;
+					deferKeyedSlice(
+						slice,
+						KeyedSlicePhase.MIDDLE_INSERT,
+						parentBlock,
+						state,
+						items,
+						keySource,
+						itemBody,
+						pure,
+						singleRoot,
+						lite,
+						indexIndependent,
+						ssrMarkerless,
+						normalizeKey,
+						oldFirst,
+						prefixLen,
+						at,
+						false,
+						null,
+						next,
+						observeKey,
+						[beforeMiddle, afterMiddle, newMidLen, newKeys, previous, i, sources, nextSurvivor],
+					);
+					return;
+				}
 				if (nextSurvivor <= i) {
 					nextSurvivor = i + 1;
 					while (nextSurvivor < newMidLen && sources[nextSurvivor] === -1) nextSurvivor++;
@@ -2285,17 +2829,267 @@ export function reconcileKeyed<T>(
 				else state.head = block;
 				if (nextBlock) nextBlock.prevSibling = block;
 				else state.tail = block;
+				mountedInSlice = true;
 			} else block = oldItems.get(key)!;
 			previous = block;
 		}
 	} finally {
 		if (
+			!yieldedMiddle &&
 			sources.length <= MAX_KEYED_REORDER_SCRATCH &&
 			(keyedReorderSources === null || keyedReorderSources.length < sources.length)
 		) {
 			keyedReorderSources = sources;
 		}
 	}
+}
+
+/**
+ * Positional reconciler for unkeyed de-opt arrays (`!KEYED_LISTS_USED`).
+ * Without explicit keys, `flattenReactChildContainer` emits keys in strictly
+ * increasing tree-path order so surviving rows never reorder. Operates on the
+ * same `ForSlot` chain/Map as `reconcileKeyed`, keeping mid-life lazy keyed
+ * upgrades seamless while letting unkeyed `childSlot` bundles drop
+ * `reconcileKeyed`.
+ */
+function deferUnkeyedSlice<T>(
+	slice: UnkeyedSliceState | null,
+	parentBlock: Block,
+	state: ForSlot,
+	items: ArrayLike<T>,
+	keys: readonly any[],
+	itemBody: (item: T, scope: Scope) => void,
+	index: number,
+	cur: Block | null,
+	prev: Block | null,
+	at: number,
+	next: SlotNext | null | undefined,
+	journalShape: boolean,
+	observeKey: ((index: number, key: unknown) => void) | undefined,
+): void {
+	if (slice !== null) {
+		slice[0] = index;
+		slice[1] = cur;
+		slice[2] = prev;
+		slice[4] = next;
+		slice[5] = journalShape;
+		TRANSITION_ROOT_DRIVER!.defer(slice[7], undefined, state);
+		return;
+	}
+	const nextSlice: UnkeyedSliceState = [
+		index,
+		cur,
+		prev,
+		at,
+		next,
+		journalShape,
+		observeKey,
+		null!,
+	];
+	nextSlice[7] = deferListSlice(parentBlock, state, () => {
+		UNKEYED_SLICE_RESUME =
+			(nextSlice[1] !== null && nextSlice[1].disposed) ||
+			(nextSlice[2] !== null && nextSlice[2].disposed)
+				? null
+				: nextSlice;
+		try {
+			reconcileUnkeyed(parentBlock, state, items, keys, itemBody);
+		} finally {
+			UNKEYED_SLICE_RESUME = null;
+		}
+	});
+}
+
+// Cold helpers for unkeyed removals and mounts so the in-order survivor loop
+// stays small for V8 lazy compilation and avoids Map lookups on aligned lists.
+function removeUnkeyedRun(
+	parentBlock: Block,
+	state: ForSlot,
+	cur: Block | null,
+	prev: Block | null,
+	stop: Block | null,
+	next: SlotNext | null,
+): boolean {
+	const oldItems = state.items;
+	while (cur !== stop) {
+		const removed = cur!;
+		const following: Block | null = removed.nextSibling!;
+		oldItems.delete(removed.key);
+		state.size--;
+		if (prev) prev.nextSibling = following;
+		else state.head = following;
+		if (following) following.prevSibling = prev;
+		else state.tail = prev;
+		cur = following;
+		if (next !== null) queueRootUnmount(removed, false, next.out);
+		else {
+			unmountBlock(removed);
+			if (parentBlock.disposed) return true;
+		}
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+			__profileCount(ProfileCounter.LIST_REMOVE);
+	}
+	return false;
+}
+
+function mountUnkeyedRow<T>(
+	parentBlock: Block,
+	state: ForSlot,
+	item: T,
+	index: number,
+	key: unknown,
+	itemBody: (item: T, scope: Scope) => void,
+	cur: Block | null,
+	prev: Block | null,
+	next: SlotNext | null,
+): Block {
+	if (cur !== null) state.inOrder = false;
+	const block = mountItem(
+		parentBlock,
+		state.end.parentNode!,
+		cur ? cur.startMarker! : state.end,
+		item,
+		index,
+		key,
+		itemBody,
+		state,
+		2,
+		false,
+		null,
+		true,
+		next,
+	);
+	state.items.set(key, block);
+	state.size++;
+	block.prevSibling = prev;
+	block.nextSibling = cur;
+	if (prev) prev.nextSibling = block;
+	else state.head = block;
+	if (cur) cur.prevSibling = block;
+	else state.tail = block;
+	return block;
+}
+
+export function reconcileUnkeyed<T>(
+	parentBlock: Block,
+	state: ForSlot,
+	items: ArrayLike<T>,
+	keys: readonly any[],
+	itemBody: (item: T, scope: Scope) => void,
+): void {
+	const slice = TRANSITION_ROOT_DRIVER ? UNKEYED_SLICE_RESUME : null;
+	if (slice !== null) UNKEYED_SLICE_RESUME = null;
+	const newLen = items.length;
+	let at: number;
+	let next: SlotNext | null | undefined;
+	let journalShape: boolean;
+	let observeKey: ((index: number, key: unknown) => void) | undefined;
+	let cur: Block | null;
+	let prev: Block | null;
+	let startIndex: number;
+	if (slice !== null) {
+		startIndex = slice[0];
+		cur = slice[1];
+		prev = slice[2];
+		at = slice[3];
+		next = slice[4];
+		journalShape = slice[5];
+		observeKey = slice[6];
+	} else {
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+			__profileCount(ProfileCounter.LIST_RECONCILE);
+		at = ROOT_RENDER_TRANSACTION === null ? 0 : ROOT_RENDER_TRANSACTION.ops.length;
+		journalShape = TRANSITION_JOURNAL ? true : false;
+		observeKey =
+			(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
+			ROOT_SUSPENSE &&
+			parentBlock.idState.renderOwner?.signalOwner !== undefined
+				? trackSignalRetryListKeys(parentBlock, state, newLen, keys)
+				: undefined;
+		if (newLen === 0) {
+			next = listNext(state, parentBlock, at);
+			if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
+			batchClearItems(state, state.items, next);
+			state.head = null;
+			state.tail = null;
+			state.size = 0;
+			state.inOrder = true;
+			return;
+		}
+		startIndex = 0;
+		cur = state.head;
+		prev = null;
+	}
+	// A resumed pass collects into the collection its first pass carries.
+	const outer = ROOT_SUSPENSE ? (slice === null ? openRows() : ROWS_FROM) : -1;
+	const from = ROOT_SUSPENSE && slice === null ? ROWS_FROM : -1;
+	const mark = from >= 0 && TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
+	try {
+		for (let i = startIndex; ; i++) {
+			if (i === newLen && cur === null) break;
+			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(i > startIndex)) {
+				deferUnkeyedSlice(
+					slice,
+					parentBlock,
+					state,
+					items,
+					keys,
+					itemBody,
+					i,
+					cur,
+					prev,
+					at,
+					next,
+					journalShape,
+					observeKey,
+				);
+				if (ROOT_SUSPENSE) finishRows(outer, from, mark, null);
+				return;
+			}
+			if (i === newLen) {
+				if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
+				if (next === undefined) next = listNext(state, parentBlock, at);
+				if (removeUnkeyedRun(parentBlock, state, cur, prev, null, next)) {
+					if (ROOT_SUSPENSE) closeRows(outer, from, null);
+					return;
+				}
+				break;
+			}
+			const key = keys[i];
+			let block: Block | undefined = cur !== null && cur.key === key ? cur : undefined;
+			if (block === undefined) {
+				if (TRANSITION_JOURNAL && journalShape) {
+					journalForSlot(state);
+					journalShape = false;
+				}
+				if (next === undefined) next = listNext(state, parentBlock, at);
+				block = state.items.get(key);
+				if (block !== undefined) {
+					if (removeUnkeyedRun(parentBlock, state, cur, prev, block, next)) {
+						if (ROOT_SUSPENSE) closeRows(outer, from, null);
+						return;
+					}
+					cur = block;
+				} else {
+					if (observeKey !== undefined) observeKey(i, key);
+					prev = mountUnkeyedRow(parentBlock, state, items[i], i, key, itemBody, cur, prev, next);
+					continue;
+				}
+			}
+			if (observeKey !== undefined) observeKey(i, key);
+			if (TRANSITION_JOURNAL && journalShape && block.itemIndex !== i) {
+				journalForSlot(state);
+				journalShape = false;
+			}
+			updateSurvivor(block, items[i], i, itemBody, false, false, false, undefined);
+			prev = block;
+			cur = block.nextSibling;
+		}
+	} catch (error) {
+		if (ROOT_SUSPENSE) throw closeRows(outer, from, error);
+		throw error;
+	}
+	if (ROOT_SUSPENSE) finishRows(outer, from, mark, null);
 }
 
 /**
@@ -2499,12 +3293,15 @@ function mountItem<T>(
 		return block;
 	}
 	// Any other row of a committed list renders into a run fragment.
-	if (next !== null && !(singleRoot === true && ssrMarkerless)) {
+	if (
+		next !== null &&
+		!((FOR_BLOCK_USED || MAP_SLOTS_USED) && singleRoot === true && ssrMarkerless)
+	) {
 		parentNode = listRun(next, anchor!);
 		anchor = null;
 	}
 	if (
-		singleRoot === true ||
+		((FOR_BLOCK_USED || MAP_SLOTS_USED) && singleRoot === true) ||
 		(singleRoot === 2 && HOST_BODY && isHostDescriptor(item) && !descNeedsBlocks(item))
 	) {
 		// Compiler verified the body emits exactly one Element root (true) — or,
@@ -2643,8 +3440,12 @@ function lastBefore(parent: Node, anchor: Node | null): ChildNode | null {
 	return anchor === null ? parent.lastChild : anchor.previousSibling;
 }
 
-export function moveBlockBefore(block: Block, anchor: Node): void {
-	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+export function moveBlockBefore(block: Block, anchor: Node | null): void {
+	if (
+		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
+		__OCTANE_PROFILE_ENABLED__ &&
+		block.kind !== 'portal'
+	)
 		__profileCount(ProfileCounter.LIST_MOVE);
 	const start = block.startMarker!;
 	const parent = start.parentNode!;

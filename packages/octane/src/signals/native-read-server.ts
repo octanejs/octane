@@ -12,7 +12,7 @@ import {
 } from './native-read-seeds.js';
 import { serializeScopeRead } from './seed-serialization.js';
 
-interface ServerFrame {
+export interface ServerFrame {
 	collectorToken: number;
 	reads: NativeSeedReads | null;
 	/** The declaration invocation this scope interrupted, restored when it ends. */

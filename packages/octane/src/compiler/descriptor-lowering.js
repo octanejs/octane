@@ -2,15 +2,17 @@
  * Where authored template JSX also lowers to element descriptors.
  *
  * A component rendered from a `@{ … }` body normally receives its children as
- * a compiled body. Two authored shapes lower that JSX to element descriptors
+ * a compiled body. Three authored shapes lower that JSX to element descriptors
  * instead, and a proof that relies on compiled bodies (see private-context.js)
- * must stop at both:
+ * must stop at each:
  *
  * - the children of a component marked with `descriptorChildren`, or of a
  *   transport boundary such as `ReactCompat`, stay inspectable descriptors;
  * - a `@{ … }` function that code calls directly also compiles to its
  *   returned-JSX form, whose JSX is a value (see splitDirectlyCalledComponents
- *   and lowerDirectlyCalledTemplateFunctions in compile.js).
+ *   and lowerDirectlyCalledTemplateFunctions in compile.js);
+ * - a `@{ … }` function that can return early returns its template as a value
+ *   too, so that the runtime can replace either output with the other.
  *
  * The compiler's lowering passes and those proofs share these predicates.
  */
@@ -148,9 +150,15 @@ export function portalImportBinding(ast) {
 
 /**
  * The template functions that lowerDirectlyCalledTemplateFunctions rewrites to
- * their returned-JSX form. Its comment in compile.js states the rules.
+ * their returned-JSX form. Its comment in compile.js states the rules. A
+ * function that only escapes as a component prop goes in `passed` instead, to
+ * keep its template body beside a direct-call path.
  */
-export function findDirectlyCalledTemplateFunctions(ast, portalBinding = portalImportBinding(ast)) {
+export function findDirectlyCalledTemplateFunctions(
+	ast,
+	passed,
+	portalBinding = portalImportBinding(ast),
+) {
 	// Template function expressions, found anywhere.
 	const expressions = new Set();
 	// Nested template function node → [binding name, the function declaring it].
@@ -193,17 +201,33 @@ export function findDirectlyCalledTemplateFunctions(ast, portalBinding = portalI
 	};
 	const lowered = new Set();
 	const names = new Set([...candidates.values()].map(([name]) => name));
-	// Function node → candidate names that code inside it calls or passes on.
+	// Function node → candidate names that code inside it calls or passes on,
+	// and those it passes as a component prop.
 	const calledIn = new Map();
-	const markCalled = (functions, name) => {
+	const passedIn = new Map();
+	const mark = (map, functions, name) => {
 		for (const fn of functions) {
-			let called = calledIn.get(fn);
-			if (called === undefined) calledIn.set(fn, (called = new Set()));
+			let called = map.get(fn);
+			if (called === undefined) map.set(fn, (called = new Set()));
 			called.add(name);
 		}
 	};
+	const markCalled = (functions, name) => mark(calledIn, functions, name);
 	walkWithEnclosingFunctions(ast.body, (node, functions) => {
 		const type = node.type;
+		// What receives a function attribute may call it, as a component calls a
+		// React render prop. Only the runtime renders the children body that
+		// hydrate-boundaries.js gives a `<Hydrate independent>` boundary, so it
+		// needs no direct-call form.
+		if (type === 'JSXAttribute') {
+			const value = unwrapTsExpr(node.value?.expression);
+			if (expressions.has(value)) {
+				if (value.body._octaneHydrateBoundary !== true) passed.add(value);
+			} else if (value?.type === 'Identifier' && names.has(value.name)) {
+				mark(passedIn, functions, value.name);
+			}
+			return;
+		}
 		if (
 			type !== 'CallExpression' &&
 			type !== 'OptionalCallExpression' &&
@@ -227,6 +251,7 @@ export function findDirectlyCalledTemplateFunctions(ast, portalBinding = portalI
 	});
 	for (const [fn, [name, owner]] of candidates) {
 		if (calledIn.get(owner)?.has(name)) lowered.add(fn);
+		else if (passedIn.get(owner)?.has(name)) passed.add(fn);
 	}
 	return lowered;
 }
@@ -235,7 +260,8 @@ export function findDirectlyCalledTemplateFunctions(ast, portalBinding = portalI
  * The `@{ … }` bodies of a module whose JSX also lowers to element
  * descriptors: each module-level component that code calls directly, which
  * splitDirectlyCalledComponents gives a returned-JSX twin, and each function
- * findDirectlyCalledTemplateFunctions finds. Bodies are keyed by their block,
+ * findDirectlyCalledTemplateFunctions finds, component props included, whose
+ * direct calls run a returned-JSX form. Bodies are keyed by their block,
  * which normalizeArrowComponents keeps for `const X = () => @{ … }`, so an
  * authored module answers for the module the compiler lowers.
  */
@@ -265,10 +291,53 @@ export function findReturnedJsxTemplateBodies(ast) {
 			components.set(node.id.name, node.body);
 	}
 	const bodies = new Set();
-	for (const fn of findDirectlyCalledTemplateFunctions(ast)) bodies.add(fn.body);
+	const passed = new Set();
+	for (const fn of findDirectlyCalledTemplateFunctions(ast, passed)) bodies.add(fn.body);
+	for (const fn of passed) bodies.add(fn.body);
 	for (const name of findDirectlyCalledNames(statements, new Set(components.keys())))
 		bodies.add(components.get(name));
 	return bodies;
+}
+
+const WALK_SKIP_KEYS = new Set(['type', 'loc', 'start', 'end', 'range', 'metadata', 'parent']);
+
+/**
+ * Whether a function can return from its own body before reaching its compiled
+ * output. Nested functions are separate execution scopes and do not affect the
+ * component's return contract. Bare returns count too: after an earlier render
+ * reached the template, `return;` must reconcile that previous output to empty.
+ *
+ * This intentionally treats syntactically present value returns as reachable.
+ * Conservative false negatives only retain the generic runtime path; trying to
+ * prove arbitrary JavaScript control-flow here would make the size optimization
+ * much harder to audit.
+ */
+export function hasOwnValueReturn(node) {
+	const body = node?.body;
+	if (!body || (body.type !== 'JSXCodeBlock' && body.type !== 'BlockStatement')) return false;
+	const seen = new WeakSet();
+	const walk = (value) => {
+		if (!value || typeof value !== 'object') return false;
+		if (Array.isArray(value)) {
+			for (const child of value) if (walk(child)) return true;
+			return false;
+		}
+		if (seen.has(value)) return false;
+		seen.add(value);
+		if (
+			value.type === 'FunctionDeclaration' ||
+			value.type === 'FunctionExpression' ||
+			value.type === 'ArrowFunctionExpression'
+		)
+			return false;
+		if (value.type === 'ReturnStatement') return true;
+		for (const key in value) {
+			if (WALK_SKIP_KEYS.has(key)) continue;
+			if (walk(value[key])) return true;
+		}
+		return false;
+	};
+	return walk(body.body || []);
 }
 
 export function isLowerableTemplateFunction(fn) {

@@ -304,10 +304,14 @@ child values, including values returned by `createValdiChildren`. The capability
 may be combined with `host-ref`; the adapter must implement each selected
 contract.
 
+A single spread of `props(...)` imported from `stylex/src/StyleX` on an intrinsic
+supplies its native `style`. Component spreads, shadowed imports and
+conflicting attributes keep their normal spread semantics.
+
 ABI 4 accepts `createContext`, `useContext`, `useSyncExternalStore`, `useEffect`,
 `useEffectEvent`, `useLinkedState`, `useId`, `useLayoutSnapshot`, `useLazyRef`,
 `flushSync`, `ErrorBoundary`, `Suspense`, and `lazy` from `octane`, in addition
-to the baseline hooks. Adapters may also export `useInitialValue` and `memo`.
+to the baseline hooks. Adapters may also export `useInitialValue`, `useReducer` and `memo`.
 Each initial value has a compiler-assigned hook slot. At module scope,
 `memo(Row)`, `const Row = memo(props => …)` and `export default memo(…)`
 wrap a registered descriptor. The adapter handles prop comparison.
@@ -380,6 +384,57 @@ The adapter also owns component instances, scheduling, error recovery, unmount,
 hook state, and effect cleanup. Writer calls are not a transaction or a native
 renderer implementation supplied by this compiler. If rendering throws, the
 adapter must restore its writer and hook scopes.
+
+### Native signals in ABI 5
+
+To use signals with an ABI 4 adapter, add the `signal-bindings` capability
+and set `signalsModule` to the adapter's signals entry. Modules that import
+signals check ABI 5 before registration. Other modules keep their previous
+ABI. `ValdiSignalRuntimeAdapter` describes the extra writer methods.
+
+Use named imports for signal values. The compiler routes static imports from
+`octane/signals` to that entry, `octane/signals/core` to
+its `/core` subpath and client or server hooks to `/universal`. Bundle these
+entries together with `octane/signals/renderer` so they share one graph.
+Install owner and declaration hooks once during renderer startup. Resolve
+the current render handle with `resolveCurrentSignalHandle` and subscribe
+to its committed cell with `getCanonicalBindingHandle`. Attach
+`attachNativeReadWitnesses` to the collector to replay cached reads and
+check whether a memo is still valid.
+
+When bundling for QuickJS, add `octane-valdi` to the bundler's resolution
+conditions for all these entries. Older collectors can keep a weak-map key
+alive when its value refers back to the key. This condition stores the
+graph's associated values on the nodes instead. Ordinary builds keep
+their existing weak maps.
+
+Static components can use the ordinary writer. Components that can read or
+bind signals use `signalJsx`. A keyed row that declares a signal gets its
+own render scope. An `@try` boundary delegates rendering, pending output and
+recovery to the adapter. Put hooks in child components of boundary arms.
+
+### Template children in ABI 6 and 7
+
+Add `template-children` to the component runtime capabilities if the adapter
+implements both of these methods. With this capability, registration includes
+the authored component name for diagnostics.
+
+- `jsx.renderOnlyText(prototype, value)` receives a host text value at the
+  only direct child site of an intrinsic. A single site can still produce an
+  array or an empty value. With `signal-bindings`, implement the same method
+  on `signalJsx`. Modules using this method require ABI 6.
+- `markValdiTemplate(fn)` identifies a zero-argument JSX template passed as a
+  value. Return the same function without invoking it. The adapter decides
+  where to render it. Modules using this helper require ABI 7.
+
+With this capability, a component child such as `<Slot>{read()}</Slot>`
+evaluates once at each site that renders it, even when it has no siblings.
+If the receiver skips the child, `read()` never runs. Inline render props
+and local JSX helpers stay callable. Use `children={value}` to pass a value
+or callback directly, including an imported callback.
+
+The compiler checks the highest ABI the emitted module needs. Writers without
+this capability keep their existing text and callback handling.
 
 ### Synchronous JSX helpers in ABI 4
 
@@ -490,7 +545,7 @@ parameter’s type depends on the generic.
 Unsupported constructs fail with diagnostics rather than falling back to DOM
 code. These include server rendering/hydration, HMR, Octane profiling,
 cross-renderer boundaries, namespace component tags, authored host `children`
-props, `@try`, and `style`/`slot`/`slotted` elements. Dynamic component tags,
+props and `style`/`slot`/`slotted` elements. `@try` requires ABI 5. Dynamic component tags,
 ordinary JSX component children, block props and template switches require
 ABI 4. Host refs require the `host-ref` capability;
 component refs remain unsupported. Unsupported spread `ref` and host `children` values are checked at

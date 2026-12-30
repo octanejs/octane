@@ -52,6 +52,56 @@ function messageOf(source: string, filename: string, code: string): string {
 	return diagnostic!.message;
 }
 
+describe('Strong render calls through aliases', () => {
+	it('rejects a local clock alias at the call that computes a key', () => {
+		const source = `export function App() {
+  const read = Date.now;
+  return <p key={read()} />;
+}`;
+		expectStrongError(source, '/src/App.tsrx', RENDER_IMPURE_CALL);
+		expect(messageOf(source, '/src/App.tsrx', RENDER_IMPURE_CALL)).toContain('stable ID');
+	});
+
+	it.each(['Math.random', "performance['now']", 'crypto.randomUUID'])(
+		'follows a module alias of %s through a local copy',
+		(method) => {
+			expectStrongError(
+				`export function App() {
+  const read = sample;
+  return <p>{read()}</p>;
+}
+const sample = ${method};`,
+				'/src/App.tsrx',
+				RENDER_IMPURE_CALL,
+			);
+		},
+	);
+
+	it('resolves hoisted module bindings before classifying aliases', () => {
+		expectStrongValid(
+			`if (true) { var Date = { now: () => 1 }; }
+const read = Date.now;
+export function App() { return <p>{read()}</p>; }`,
+			'/src/App.tsrx',
+		);
+	});
+
+	it('allows lazy and deferred calls, shadowing and reassignment', () => {
+		expectStrongValid(
+			`${IMPORTS}const read = Date.now;
+export function App({ Math }) {
+  const [time, setTime] = useState(() => read());
+  const sample = Math.random;
+  let clock = Date.now;
+  clock = () => 1;
+  return <button onClick={() => setTime(read())}>{time}{sample()}{clock()}</button>;
+}
+export function Other({ read }) { return <p>{read()}</p>; }`,
+			'/src/App.tsrx',
+		);
+	});
+});
+
 describe('Strong render-phase array callbacks', () => {
 	it.each([
 		['map', 'items.map((item) => item.value * Math.random())'],
@@ -68,6 +118,16 @@ describe('Strong render-phase array callbacks', () => {
 		['sort', '[...items].sort(() => Math.random() - 0.5)'],
 		['toSorted', 'items.toSorted(() => Math.random() - 0.5)'],
 		['Array.from', 'Array.from(items, () => Math.random())'],
+		['replace', 'String(items).replace(/a/g, () => String(Math.random()))'],
+		['replaceAll', 'String(items).replaceAll(/a/g, () => String(Date.now()))'],
+		[
+			'replace with a RegExp object',
+			"String(items).replace(new RegExp('a'), () => String(Math.random()))",
+		],
+		[
+			'replace with a spread pattern',
+			'String(items).replace(...[/a/g], () => String(Math.random()))',
+		],
 		['optional calls', 'items?.map?.(() => Math.random())'],
 		['computed method names', "items['map'](() => Math.random())"],
 	])('rejects nondeterminism in a %s callback', (_label, call) => {
@@ -117,6 +177,52 @@ describe('Strong render-phase array callbacks', () => {
 }`,
 			'/src/App.tsrx',
 			RENDER_REF_READ,
+		);
+	});
+
+	it('checks a replacement function with a RegExp pattern as render, through a const alias too', () => {
+		expectStrongError(
+			`${IMPORTS}export function App({ text }) {
+  const [hits, setHits] = useState(0);
+  const marked = text.replace(/a/g, (match) => { setHits(hits + 1); return match; });
+  return <p>{marked}{hits}</p>;
+}`,
+			'/src/App.tsrx',
+			RENDER_STATE_UPDATE,
+		);
+		expectStrongError(
+			`const TOKEN = /\\{(\\w+)\\}/g;
+export function App({ template }) {
+  const local = new RegExp('x', 'g');
+  const filled = template.replace(TOKEN, () => String(Math.random())).replace(local, 'y');
+  return <p>{filled}</p>;
+}`,
+			'/src/App.tsrx',
+			RENDER_IMPURE_CALL,
+		);
+		expectStrongError(
+			`export function App({ text }) {
+  const local = new RegExp('x', 'g');
+  return <p>{text.replaceAll(local, () => String(Date.now()))}</p>;
+}`,
+			'/src/App.tsrx',
+			RENDER_IMPURE_CALL,
+		);
+	});
+
+	it('leaves other replace calls, and replacement functions outside render, to their existing rules', () => {
+		expectStrongValid(
+			`${IMPORTS}const registry = { replace: (_key, callback) => callback };
+const pattern = { [Symbol.replace]: (text) => text };
+export function App({ text }) {
+  const [hits, setHits] = useState(0);
+  const plain = text.replace(/a/g, 'b').replaceAll('c', 'd');
+  const later = registry.replace('clock', () => Date.now());
+  const custom = text.replace(pattern, () => String(Math.random()));
+  const spread = text.replace(...[/a/, 'b'], () => String(Math.random()));
+  return <button onClick={() => { later(); text.replace(/a/g, () => { setHits(hits + 1); return ''; }); }}>{plain}{custom}{spread}{hits}</button>;
+}`,
+			'/src/App.tsrx',
 		);
 	});
 
@@ -563,5 +669,208 @@ export function Tick({ notify }) {
 			const strong = compile(source, '/src/Tick.tsrx', { mode, strong: true } as any);
 			expect(strong.code).toBe(standard.code);
 		}
+	});
+});
+
+const RENDER_PROP_MUTATION = 'OCTANE_STRONG_RENDER_PROP_MUTATION';
+const RENDER_MODULE_STATE_WRITE = 'OCTANE_STRONG_RENDER_MODULE_STATE_WRITE';
+
+describe('Strong prop mutation during render', () => {
+	it.each([
+		['direct property assignment', 'props.item.name = "changed";'],
+		['top-level prop assignment', 'props.name = "changed";'],
+		['const alias mutation', 'const item = props.item; item.name = "changed";'],
+		[
+			'chained alias mutation',
+			'const item = props.item; const alias = item; alias.name = "changed";',
+		],
+		['destructured prop mutation', 'const { item } = props; item.name = "changed";'],
+		['compound assignment', 'const item = props.item; item.count += 1;'],
+		['update expression', 'const item = props.item; item.count++;'],
+		['property deletion', 'const item = props.item; delete item.name;'],
+		['destructuring target write', '[props.item.name] = ["changed"];'],
+		['Object.assign mutation', 'Object.assign(props.item, { name: "changed" });'],
+		['Reflect.set mutation', 'Reflect.set(props.item, "name", "changed");'],
+		['array mutator on prop', 'props.items.push("next");'],
+		['array sort on prop alias', 'const list = props.items; list.sort();'],
+		['fallback alias mutation', 'const item = props.item ?? { name: "" }; item.name = "changed";'],
+		[
+			'synchronous helper mutation',
+			'function rename(target) { target.name = "changed"; } rename(props.item);',
+		],
+	])('rejects %s during render', (_label, mutation) => {
+		const source = `export function Card(props) @{
+  ${mutation}
+  <p>{props.item.name as string}</p>
+}`;
+		expectStrongError(source, '/src/Card.tsrx', RENDER_PROP_MUTATION);
+		expect(messageOf(source, '/src/Card.tsrx', RENDER_PROP_MUTATION)).toContain('local copy');
+	});
+
+	it('rejects mutating a destructured parameter prop during render', () => {
+		const source = `export function Card({ item }) @{
+  item.name = "changed";
+  <p>{item.name as string}</p>
+}`;
+		expectStrongError(source, '/src/Card.tsrx', RENDER_PROP_MUTATION);
+	});
+
+	it('allows mutating fresh local copies, rest copies, and event/effect prop updates', () => {
+		expectStrongValid(
+			`${IMPORTS}export function Card(props) @{
+  const copy = { ...props.item };
+  copy.name = "changed";
+  const cloned = Object.assign({}, props.item);
+  cloned.name = "changed";
+  const { ...rest } = props.item;
+  rest.name = "changed";
+  const sorted = [...props.items].sort();
+  const sliced = props.items.slice();
+  sliced.push("next");
+  useEffect(() => {
+    props.onReady?.();
+  });
+  <button onClick={() => { props.item.name = "changed"; }}>
+    {copy.name as string}{sorted.length as string}{sliced.length as string}
+  </button>
+}`,
+			'/src/Card.tsrx',
+		);
+	});
+});
+
+describe('Strong module-level variable writes during render', () => {
+	it.each([
+		['write-only let assignment', 'let lastId = "";', 'lastId = props.id;'],
+		['write-only var assignment', 'var lastId = "";', 'lastId = props.id;'],
+		['destructuring assignment to module let', 'let lastId = "";', '[lastId] = [props.id];'],
+		['for-of assignment to module let', 'let lastId = "";', 'for (lastId of props.ids) {}'],
+		[
+			'property assignment on module object',
+			'const cache = { last: "" };',
+			'cache.last = props.id;',
+		],
+		['property deletion on module object', 'const cache = { last: "" };', 'delete cache.last;'],
+		['property update on module object', 'const stats = { count: 0 };', 'stats.count++;'],
+		[
+			'Object.assign on module object',
+			'const cache = {};',
+			'Object.assign(cache, { last: props.id });',
+		],
+		['push on module array', 'const seen = [];', 'seen.push(props.id);'],
+		['set on module Map', 'const cache = new Map();', 'cache.set(props.id, true);'],
+		['add on module Set', 'const seen = new Set();', 'seen.add(props.id);'],
+		[
+			'write through synchronous module helper',
+			'let lastId = ""; function record(id) { lastId = id; }',
+			'record(props.id);',
+		],
+	])('rejects %s during render even without reading it back', (_label, moduleDecl, renderStmt) => {
+		const source = `${moduleDecl}
+export function App(props) @{
+  ${renderStmt}
+  <p>{props.id as string}</p>
+}`;
+		expectStrongError(source, '/src/App.tsrx', RENDER_MODULE_STATE_WRITE);
+		expect(messageOf(source, '/src/App.tsrx', RENDER_MODULE_STATE_WRITE)).toContain(
+			'module-level variable during render',
+		);
+	});
+
+	it('allows module initialization, local writes, shadowed writes, and event/effect module updates', () => {
+		expectStrongValid(
+			`${IMPORTS}let lastId = "";
+lastId = "init";
+const log = [];
+function record(id) {
+  lastId = id;
+  log.push(id);
+}
+export function App(props) @{
+  let local = 0;
+  local = 1;
+  let lastId = "";
+  lastId = props.id;
+  const items = [];
+  items.push(props.id);
+  useEffect(() => {
+    record(props.id);
+  });
+  <button onClick={() => record(props.id)}>{lastId as string}{local as string}{items.length as string}</button>
+}`,
+			'/src/App.tsrx',
+		);
+	});
+});
+
+describe('Strong Promise executors', () => {
+	it('checks inline and named executors during render', () => {
+		expectStrongError(
+			`export function App() {
+  new Promise(resolve => setTimeout(resolve, 100));
+  return <p />;
+}`,
+			'/src/App.tsrx',
+			RENDER_SIDE_EFFECT,
+		);
+		expectStrongError(
+			`${IMPORTS}export function App() {
+  const [count, setCount] = useState(0);
+  const run = resolve => { setCount(1); resolve(); };
+  new Promise(run);
+  return <p>{count}</p>;
+}`,
+			'/src/App.tsrx',
+			RENDER_STATE_UPDATE,
+		);
+	});
+
+	it('supplies both resolver functions and allows synchronous local assignments', () => {
+		expectStrongValid(
+			`export function App() {
+  let value = 0;
+  const run = (resolve, reject = Date.now()) => { value++; resolve(); };
+  function start() { return new Promise(run); }
+  start();
+  new Promise((resolve = Date.now()) => { value++; resolve(); });
+  return <p>{value}</p>;
+}`,
+			'/src/App.tsrx',
+		);
+	});
+
+	it('recognizes only the result of a compound expression as the synchronous executor', () => {
+		const source = `export function App({ flag, fallback, register }) {
+  let count = 0;
+  function run(resolve) { count++; resolve(); }
+  new Promise(flag ? run : fallback ?? (0, resolve => { count++; resolve(); }));
+  return <p>{count}</p>;
+}`;
+		expectStrongValid(source, '/src/App.tsrx');
+		expectStrongError(
+			source.replace('(0,', '(register(run),'),
+			'/src/App.tsrx',
+			'OCTANE_STRONG_LOCAL_REASSIGNMENT',
+		);
+		expectStrongError(
+			source.replace('resolve => { count++;', 'resolve => { Date.now();'),
+			'/src/App.tsrx',
+			RENDER_IMPURE_CALL,
+		);
+	});
+
+	it('does not move deferred work, events or shadowed constructors into render', () => {
+		expectStrongValid(
+			`export function App({ request }) {
+  new Promise(resolve => resolve(1)).then(() => Date.now());
+  new Promise(async resolve => { await request; resolve(Date.now()); });
+  return <button onClick={() => new Promise(resolve => resolve(Date.now()))} />;
+}
+export function Other({ Promise }) {
+  new Promise(() => Date.now());
+  return <p />;
+}`,
+			'/src/App.tsrx',
+		);
 	});
 });

@@ -123,6 +123,28 @@ describe('the CLI kernel', () => {
 		}
 	});
 
+	it('honors the last JSON flag when reporting an error after parsing', async () => {
+		const argv = ['doctor', '--cwd', '/definitely/not/here'];
+		for (const flags of [['--json=false'], ['--json', '--no-json'], ['--json', '--json=false']]) {
+			const result = await runCli([...argv, ...flags]);
+			expect(result.exitCode, String(flags)).toBe(2);
+			expect(result.stderr, String(flags)).toMatch(/^\n--cwd directory does not exist/);
+		}
+
+		const result = await runCli([...argv, '--no-json', '--json=true']);
+		expect(result.exitCode).toBe(2);
+		expect(JSON.parse(result.stderr)).toMatchObject({
+			ok: false,
+			error: expect.stringContaining('--cwd directory does not exist'),
+		});
+	});
+
+	it('does not treat a JSON token after the terminator as an output flag', async () => {
+		const result = await runCli(['create', 'app', '--', '--json']);
+		expect(result.exitCode).toBe(2);
+		expect(result.stderr).toMatch(/^\nUnexpected arguments after --: --json/);
+	});
+
 	it('prints the version, and does so on a subcommand too', async () => {
 		// Help lists --version under "Global options" for every command, so it has
 		// to answer there rather than silently running the command instead.

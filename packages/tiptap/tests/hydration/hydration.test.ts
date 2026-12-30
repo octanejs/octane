@@ -1,6 +1,6 @@
 import type { Editor } from '@tiptap/core';
 import { flushSync, hydrateRoot } from 'octane';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { renderHydrationFixture } from '../../../octane/tests/_hydration-ssr';
 import { DeferredEditor } from '../_fixtures/deferred-editor.tsrx';
@@ -35,11 +35,21 @@ afterEach(() => {
 });
 
 describe('@octanejs/tiptap hydration', () => {
-	it('adopts the deferred server host and mounts a live editor after hydration', async () => {
-		const html = await serverShell('deferred-editor.tsrx', 'DeferredEditor');
+	let editorShell: string;
+	let customViewsShell: string;
+
+	// Each shell starts a cold Vite SSR server and compiles its fixture, the
+	// binding and the server runtime: about 0.5 s idle, past 5 s on a loaded CI
+	// shard. That is fixture setup, so it runs here rather than in a test's budget.
+	beforeAll(async () => {
+		editorShell = await serverShell('deferred-editor.tsrx', 'DeferredEditor');
+		customViewsShell = await serverShell('deferred-custom-views.tsrx', 'DeferredCustomViews');
+	}, 30_000);
+
+	it('adopts the deferred server host and mounts a live editor after hydration', () => {
 		vi.useFakeTimers();
 		const container = document.createElement('div');
-		container.innerHTML = html;
+		container.innerHTML = editorShell;
 		document.body.appendChild(container);
 		const serverMain = container.querySelector('main');
 		const serverStatus = container.querySelector('#deferred-status');
@@ -79,10 +89,9 @@ describe('@octanejs/tiptap hydration', () => {
 	});
 
 	it('adopts a deferred shell before mounting an interactive custom view and menu', async () => {
-		const html = await serverShell('deferred-custom-views.tsrx', 'DeferredCustomViews');
 		vi.useFakeTimers();
 		const container = document.createElement('div');
-		container.innerHTML = html;
+		container.innerHTML = customViewsShell;
 		document.body.appendChild(container);
 		const serverMain = container.querySelector('#deferred-custom-views');
 		const serverTitle = container.querySelector('#deferred-custom-title');

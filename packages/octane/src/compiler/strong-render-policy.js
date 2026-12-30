@@ -42,6 +42,9 @@ const INTL_SERVICES = new Set([
 ]);
 const DATE = { kind: 'date' };
 const CRYPTO = { kind: 'crypto' };
+const IMPURE = { kind: 'impure' };
+const RANDOM_CRYPTO = { kind: 'impure', message: STRONG_RANDOM_ID_MESSAGE };
+const REGEXP = { kind: 'regexp' };
 // Platform schedulers. Registering the callback is itself a side effect, even
 // though the callback runs later.
 const SCHEDULERS = new Map(
@@ -53,11 +56,12 @@ const SCHEDULERS = new Map(
 		'requestIdleCallback',
 	].map((name) => [name, { kind: 'scheduler', name }]),
 );
+const SCHEDULER_HOST = { kind: 'scheduler-host' };
 
 /**
  * Render determinism and side-effect rules that share the Strong visitor's phases
  * and lexical scopes. `visit` observes every visited node to remember proven
- * Date, Intl, crypto and scheduler values by their declaring scope; the other
+ * built-in values and methods by their declaring scope; the other
  * hooks run only where the visitor has already established a synchronous render
  * phase. Nothing here annotates the parser tree or changes emitted code.
  */
@@ -70,12 +74,13 @@ export function createStrongRenderPolicy({
 	resolveScope,
 	unwrap,
 	staticPrimitiveValue,
+	ambientPropertyKey,
 	isReassigned,
 	isGlobalObject,
 }) {
 	const values = new WeakMap();
 	const keys = [];
-	// Most modules declare no Date, Intl, crypto or scheduler values; skip their scope walks.
+	// Skip scope walks until the first known value is recorded.
 	let recorded = 0;
 	let moduleFormatters = 0;
 
@@ -103,7 +108,7 @@ export function createStrongRenderPolicy({
 
 	// An unshadowed scheduler, read directly, from `window` or `globalThis`, or
 	// through an unreassigned alias of either.
-	function scheduler(expression, scope) {
+	function scheduler(expression, scope, memberKey) {
 		const value = unwrap(expression);
 		if (value?.type === 'Identifier') {
 			const known = SCHEDULERS.get(value.name);
@@ -111,16 +116,59 @@ export function createStrongRenderPolicy({
 			const alias = aliasValue(value, scope);
 			return alias?.kind === 'scheduler' ? alias : null;
 		}
-		const name = propertyName(value, scope);
-		return typeof name === 'string' && SCHEDULERS.has(name) && isGlobalObject(value.object, scope)
-			? SCHEDULERS.get(name)
+		if (value?.type !== 'MemberExpression') return null;
+		const key = value.computed ? aliasValue(value.property, scope) : null;
+		const name = typeof key === 'string' ? key : (memberKey ?? ambientPropertyKey(value, scope));
+		const known = SCHEDULERS.get(name);
+		if (known === undefined) return null;
+		return isGlobalObject(value.object, scope) || aliasValue(value.object, scope) === SCHEDULER_HOST
+			? known
 			: null;
+	}
+
+	// A forward scheduler alias can itself depend on earlier local aliases of
+	// the global object and the property key. Neither is callable.
+	function schedulerInput(expression, scope) {
+		const value = unwrap(expression);
+		if (value?.type === 'Identifier') {
+			const alias = aliasValue(value, scope);
+			if (alias === SCHEDULER_HOST || typeof alias === 'string') return alias;
+			if (isGlobalObject(value, scope)) return SCHEDULER_HOST;
+		}
+		if (value?.type === 'Literal' && SCHEDULERS.has(value.value)) return value.value;
+		return scheduler(value, scope);
 	}
 
 	function isDate(expression, scope) {
 		const value = unwrap(expression);
 		if (value?.type === 'NewExpression') return unshadowed(value.callee, scope, 'Date');
 		return aliasValue(value, scope) === DATE;
+	}
+
+	// A regular expression literal, or one built by `new` with an unshadowed `RegExp`.
+	// Called without `new`, `RegExp(value)` can return its argument unchanged.
+	function isRegExpValue(value, scope) {
+		return (
+			(value?.type === 'Literal' && value.regex != null) ||
+			(value?.type === 'NewExpression' && unshadowed(value.callee, scope, 'RegExp'))
+		);
+	}
+
+	function isRegExp(expression, scope) {
+		if (expression == null) return false;
+		const value = unwrap(expression);
+		return isRegExpValue(value, scope) || aliasValue(value, scope) === REGEXP;
+	}
+
+	// The pattern a replace call receives in its first syntactic argument. A literal
+	// one-element spread (`...[/a/g]`) passes its element and leaves the replacement
+	// function second; any other spread moves it, so there is no pattern to check.
+	function replacePattern(argument) {
+		if (argument?.type !== 'SpreadElement') return argument;
+		const array = unwrap(argument.argument);
+		const element =
+			array?.type === 'ArrayExpression' && array.elements.length === 1 ? array.elements[0] : null;
+		return element?.type === 'SpreadElement' ? null : element;
 	}
 
 	// A spread in the locale or options position can supply both, so neither is
@@ -179,23 +227,44 @@ export function createStrongRenderPolicy({
 		};
 	}
 
+	function impureMethod(member, name, scope) {
+		if (
+			(name === 'random' && unshadowed(member.object, scope, 'Math')) ||
+			(name === 'now' &&
+				(unshadowed(member.object, scope, 'Date') ||
+					unshadowed(member.object, scope, 'performance')))
+		)
+			return IMPURE;
+		if (
+			RANDOM_CRYPTO_METHODS.has(name) &&
+			(unshadowed(member.object, scope, 'crypto') || aliasValue(member.object, scope) === CRYPTO)
+		)
+			return RANDOM_CRYPTO;
+		return null;
+	}
+
 	function classify(expression, scope) {
 		const value = unwrap(expression);
 		if (value?.type === 'NewExpression' && unshadowed(value.callee, scope, 'Date')) return DATE;
+		if (isRegExpValue(value, scope)) return REGEXP;
 		const intl = intlService(value, scope);
 		// A formatter built during render is reported at its constructor; one built
 		// at module scope is reported wherever render uses it, including via aliases.
 		if (intl !== null) return { ...intl, module: scope === moduleScope };
 		if (unshadowed(value, scope, 'crypto')) return CRYPTO;
+		if (value?.type === 'MemberExpression') {
+			const method = impureMethod(value, propertyName(value, scope), scope);
+			if (method !== null) return method;
+		}
 		return scheduler(value, scope) ?? aliasValue(value, scope);
 	}
 
-	function recordDeclaration(node, scope) {
+	function recordDeclaration(node, scope, classifyValue = classify) {
 		if (node.kind === 'var' || node.declare === true) return;
 		for (const declaration of node.declarations ?? []) {
 			const id = declaration.id;
 			if (id?.type !== 'Identifier' || (node.kind !== 'const' && isReassigned(id))) continue;
-			const value = classify(declaration.init, scope);
+			const value = classifyValue(declaration.init, scope);
 			if (value === null) continue;
 			let names = values.get(scope);
 			if (names === undefined) values.set(scope, (names = new Map()));
@@ -250,11 +319,18 @@ export function createStrongRenderPolicy({
 			return keys.some((key) => key.start <= start && end <= key.end) ? KEY_MESSAGE : message;
 		},
 
-		/** Index of the argument a known array method calls before returning. */
-		arrayCallbackIndex(callee, scope) {
+		/** Index of the argument a known array or string method calls before returning. */
+		arrayCallbackIndex(callee, scope, args) {
 			const member = unwrap(callee);
 			const name = propertyName(member, scope);
 			if (name === 'from' && unshadowed(member.object, scope, 'Array')) return 1;
+			// With a RegExp pattern, a string's replace and replaceAll call the replacement
+			// function once per match. Other patterns can define their own Symbol.replace,
+			// and a non-string `replace(key, callback)` API may keep the callback for later,
+			// so only a RegExp pattern counts.
+			if (name === 'replace' || name === 'replaceAll') {
+				return isRegExp(replacePattern(args?.[0]), scope) ? 1 : -1;
+			}
 			return SYNCHRONOUS_ARRAY_CALLBACKS.has(name) ? 0 : -1;
 		},
 
@@ -263,15 +339,16 @@ export function createStrongRenderPolicy({
 		// after an event, and a replay there formats the same way.
 		call(node, callee, scope, checkLocale) {
 			const member = unwrap(callee);
+			if (member?.type === 'Identifier') {
+				const method = unshadowed(member, scope, 'Date') ? IMPURE : aliasValue(member, scope);
+				if (method?.kind === 'impure') reportImpureCall(member, method.message);
+				return;
+			}
 			const name = propertyName(member, scope);
 			if (typeof name !== 'string') return;
-			if (RANDOM_CRYPTO_METHODS.has(name)) {
-				if (
-					unshadowed(member.object, scope, 'crypto') ||
-					aliasValue(member.object, scope) === CRYPTO
-				) {
-					reportImpureCall(member, STRONG_RANDOM_ID_MESSAGE);
-				}
+			const method = impureMethod(member, name, scope);
+			if (method !== null) {
+				reportImpureCall(member, method.message);
 				return;
 			}
 			if (!checkLocale) return;
@@ -306,6 +383,17 @@ export function createStrongRenderPolicy({
 					member,
 					`Strong mode does not allow Date \`${name}()\` during render; its text includes the runtime's time zone, so server and browser output differ. Use \`toISOString()\`, or \`Intl.DateTimeFormat\` with an explicit locale and \`timeZone\`.`,
 				);
+			}
+		},
+
+		scheduler,
+
+		// A handler can close over a scheduler initialized later in the same scope.
+		// Record stable aliases after hoisted names and parameters are in place.
+		predeclareSchedulers(statements, scope) {
+			for (const statement of statements ?? []) {
+				if (statement.type === 'VariableDeclaration')
+					recordDeclaration(statement, scope, schedulerInput);
 			}
 		},
 

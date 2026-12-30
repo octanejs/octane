@@ -71,7 +71,7 @@ and an `inspect-clear` event; runtimes without native inspection omit the detail
 
 The Profiler tab reads the same profiling data the runtime already collects
 internally (`octane/profiling`, tree-shaken out of non-devtools/profile
-builds) and renders it as two views:
+builds) and renders it as three views:
 
 - **Slowest components (self time)** — a table of every profiled component,
   ranked by total self time, with columns for **Component**, **Renders**
@@ -79,6 +79,14 @@ builds) and renders it as two views:
   inclusive time), **Queue ms** (average scheduling delay before the render
   ran), and **Cause** (the component's most frequent re-render trigger, or `-`
   when none was recorded).
+- **Slowest handlers, effects and renders (self time)** — every timed call
+  site from the profiler's `timings()`: its **Kind** (`handler`, `effect`,
+  `cleanup` or `render`), its **Site** (the event type, effect hook or
+  component, with its owning component; hover for the source location),
+  **Calls**, total **Self ms**, **Max ms**, and how many calls ran **Over 16 ms**
+  (a frame) and **Over 50 ms** (a long task, which also warns in the console).
+  Self time leaves out the timed calls nested inside, such as a render a handler
+  flushes. Shown once any call site has been timed.
 - **Recent commits** — a chronological list of the latest render events, each
   showing the component name, phase (`mount` or `update`), self time in
   milliseconds, and its causes (or the render's outcome when no cause was

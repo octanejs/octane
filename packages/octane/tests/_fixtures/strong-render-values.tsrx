@@ -9,6 +9,7 @@ import {
 	useState,
 	type OctaneNode,
 } from 'octane';
+import { DynamicHost } from './dynamic-host-tag.tsrx';
 
 const Channel = createContext('author');
 type Subscribe = (channel: string) => () => void;
@@ -59,6 +60,34 @@ export function WrappedRenderValues(props: { label: string; visible: boolean }) 
 			}
 		/>
 	</div>
+}
+
+export function ConditionalRenderValue(props: {
+	label: string;
+	detail: { title: string } | null;
+	visible: boolean;
+	mode: 'label' | 'detail' | 'element' | 'empty';
+}) @{
+	<Slot
+		visible={props.visible}
+		channel="receiver"
+		content={
+			props.mode === 'label' ? (
+				@{
+					const channel = useContext(Channel);
+					<b>
+						{channel}:{props.label}
+					</b>
+				}
+			) : props.mode === 'detail' ? (
+				@{
+					<i>{props.detail!.title}</i>
+				}
+			) : props.mode === 'element' ? (
+				<span>{props.label}</span>
+			) : null
+		}
+	/>
 }
 
 export function NamedRenderValue(props: {
@@ -314,10 +343,6 @@ export function PureLocalRenderValue(props: { label: string }) @{
 			<span>{label}</span>
 		}}
 	/>
-}
-
-export function DynamicHost(props: { tag: 'div'; content: OctaneNode }) @{
-	<props.tag children={props.content} />
 }
 
 export function PureLeafRenderValue(props: { label: string; visible: boolean }) @{

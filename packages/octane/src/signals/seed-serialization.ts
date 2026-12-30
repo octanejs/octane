@@ -2,7 +2,7 @@ import { formatClientError } from '../error-codes.client.generated.js';
 import type { ScopeImpl } from './engine.js';
 import { encodeSignalValue } from './encoding.js';
 import { assertAlive, ScopeDisposedError, SignalFrameError } from './errors.js';
-import type { ScopedNode, SignalReadMode } from './graph.js';
+import type { NodeState, ScopedNode, SignalReadMode } from './graph.js';
 import { isNativeAdoptionMiss, type NativeSerializedScope } from './read-protocol.js';
 import type { SignalSeedEntry } from './types.js';
 
@@ -12,13 +12,32 @@ import type { SignalSeedEntry } from './types.js';
 // graph there would load it on every server render, in applications that never
 // create a signal.
 
+function seedNodeState(node: ScopedNode): NodeState | undefined {
+	const cold = (node.constructor as typeof ScopedNode).coldOf(node);
+	if (cold?.storedState !== undefined) return cold.storedState;
+	assertAlive(node.owner);
+	return undefined;
+}
+
 /** One node's seed entry, for serialization and native-read handoff. */
 export function scopeSeedEntry(
 	scope: ScopeImpl,
 	node: ScopedNode,
 	read: SignalReadMode = 'value',
 ): SignalSeedEntry | undefined {
-	const current = node.state?.snapshot;
+	if (node.valueOnly) {
+		return {
+			key: node.key,
+			kind: node.kind,
+			...(read !== 'value' ? { read } : {}),
+			value: encodeSignalValue(node.last),
+			complete: true,
+			refreshing: false,
+			connection: 'none',
+		};
+	}
+	const state = seedNodeState(node);
+	const current = state?.snapshot;
 	if (
 		current?.status === 'error' &&
 		(current.error instanceof ScopeDisposedError ||
@@ -28,7 +47,9 @@ export function scopeSeedEntry(
 		throw current.error;
 	}
 	const presented =
-		read === 'latest' && node.state?.snapshot.status !== 'ready' ? node.lastState : node.state;
+		read === 'latest' && current?.status !== 'ready'
+			? (node.constructor as typeof ScopedNode).coldOf(node)?.storedLastState
+			: state;
 	// A producer's cancellation callback may serialize before graph teardown.
 	// Only still-live inputs may be copied into a new historical handoff.
 	if (presented?.owners) for (const owner of presented.owners) assertAlive(owner);
@@ -71,7 +92,7 @@ export function serializeScopeRead(
 	// the read carries no seed rather than an invented ready one. Any other
 	// unready read completed by mistake.
 	if (!rootEntry)
-		return read === 'snapshot' && root.state?.snapshot.status !== 'ready' ? [] : undefined;
+		return read === 'snapshot' && seedNodeState(root)?.snapshot.status !== 'ready' ? [] : undefined;
 	const owners = new Map<ScopeImpl, SignalSeedEntry[]>();
 	const keys = new Map<string, ScopeImpl>();
 	const seen = new Set<ScopedNode>();

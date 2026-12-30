@@ -649,8 +649,7 @@ export default function App() @{
 const DYNAMIC_TSRX = `import { useState } from 'octane';
 
 // <{expr}> renders a component chosen from an expression. Swapping the
-// expression remounts just that slot's subtree — the parent never
-// re-renders.
+// expression remounts only that slot's subtree, leaving sibling DOM untouched.
 function Red(props: { label: string }) @{
 	<>
 		<span class="chip">{'red: ' + props.label}</span>
@@ -1592,9 +1591,9 @@ export const dark = <style apply={base}>
 const THEME_APP_TSRX = `import { useState } from 'octane';
 import { dark, light } from './theme.tsrx';
 
-// A block is a theme as soon as something reads its $class, even if nothing
-// exports or applies it: \`accent\` keeps its element rules, and only the
-// elements that carry accent.$class pick them up.
+// Assigning a <style> block makes it a theme, even if nothing exports or
+// applies it: \`accent\` keeps its element rules, and only the elements that
+// carry accent.$class pick them up.
 const accent = <style>
 	p {
 		border-left: 3px solid #5b4bff;

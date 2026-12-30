@@ -27,7 +27,7 @@ describe('identifier JSX tags — host vs component classification', () => {
 
 	it('`<_Inner/>` is a component reference in server mode', () => {
 		const out = server(APP('_Inner'));
-		expect(out).toContain('ssrComponent(__s, _Inner,');
+		expect(out).toContain('ssrEnterComponent(__s, _Inner,');
 		expect(out).not.toMatch(/['"<]_Inner\b/);
 	});
 
@@ -39,7 +39,7 @@ describe('identifier JSX tags — host vs component classification', () => {
 
 	it('`<$Inner/>` is a component reference in server mode', () => {
 		const out = server(APP('$Inner'));
-		expect(out).toContain('ssrComponent(__s, $Inner,');
+		expect(out).toContain('ssrEnterComponent(__s, $Inner,');
 		expect(out).not.toMatch(/['"<]\$Inner/);
 	});
 

@@ -1376,9 +1376,17 @@ export function App(props) @{ <section><span>{props.ready ? "ready" : "waiting"}
 		expect(onRecoverableError).not.toHaveBeenCalled();
 	});
 
-	it.each(['resolve', 'changed nonblocking', 'changed reader', 'error'] as const)(
+	it.each([
+		'resolve',
+		'changed nonblocking',
+		'changed reader',
+		'error',
+		'Strong nonblocking',
+	] as const)(
 		'keeps imported spread hydration atomic through a derived read: %s',
-		async (scenario) => {
+		async (testCase) => {
+			const strong = testCase === 'Strong nonblocking';
+			const scenario = strong ? 'changed nonblocking' : testCase;
 			const gateSource = `import { useEffect } from 'octane';
 import { derived$ } from 'octane/signals';
 function Secondary(props) @{ <output>{props.read()}</output>; }
@@ -1405,7 +1413,7 @@ export function App(props) @{ <section><span>{props.revision}</span><i>{props.re
 				return loadCompiledFixtureSource(appSource, {
 					id: '/src/app.tsrx',
 					mode,
-					compileOptions,
+					compileOptions: { ...compileOptions, strong },
 					runtimeModules: { './gate': gateModule },
 				});
 			};

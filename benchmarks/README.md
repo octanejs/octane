@@ -95,7 +95,8 @@ runner loops their per-target invocations and merges them),
 **universal-template-events**, **universal-native-hover**, **universal-owner-drafts**,
 **universal-hook-slot**,
 **universal-draft-lookup**, **scoped-descriptor-shapes**, **memo-wrapper-shapes**,
-**universal-external-store**,
+**runtime-object-shapes**,
+**universal-external-store**, **universal-transition-slicing**,
 **lynx-render**, **lynx-bundle-size**, **tsrx-renderer-validation-ranges**, and
 **tsrx-local-component-name-catalog** are Node-only,
 **ssr-http** and **tanstack-start** boot (and kill) their own production HTTP
@@ -389,7 +390,9 @@ internally, get their own baseline and guard namespace.
 | `universal-draft-lookup` | universal-draft-lookup | none (Node-only) | root-owned ref lookups from 0, 1, 128, and 1,024 changing child owners, with own-ref and plain-object controls and host, state, and structural-command checks |
 | `scoped-descriptor-shapes` | scoped-descriptor-shapes | none (Node-only) | production client/server scoped element and value descriptor creation, reads, enumeration, cloning, Children.map and SSR, with plain-element controls and deferred-child/key/order checks |
 | `memo-wrapper-shapes` | memo-wrapper-shapes | none (Node-only) | production client/server creation and metadata reads across 128 and 1,024 distinct memo wrappers, with plain-function/data-only controls, live defaults, static-hoisting checks, and untimed V8 shape diagnostics |
+| `runtime-object-shapes` | runtime-object-shapes | none (Node-only) | untimed V8 fast-properties gate for the record an attached native-read witness controller shares with its collector, with nested, detached and replayed witness outcome controls; `run.mjs` there stays a manual runtime-bundle diagnostic |
 | `universal-external-store` | universal-external-store | none (Node-only) | 128 native universal store subscribers, getter/subscribe identity controls, notification bursts, and deterministic subscription-lifetime and state-projection guards |
+| `universal-transition-slicing` | universal-transition-slicing | none (Node-only) | time-sliced universal transitions over 10,000 rows on a direct root and an async transport, each beside the same transition rendered whole: longest task and its unsliced transaction and commit parts, busy time, garbage, and the latency of an urgent update during a paused render, plus a suspended transition's retry and the render time of 10,000 compiler leaf rows, with final-tree, commit-order and restart checks |
 | `lynx-render` | lynx-render | none (Node-only) | dual-thread Lynx render CPU: empty startup, create 1,000 and 10,000 keyed rows through the real background root, transport, and main receiver over a cheap fake Element PAPI, plus a gate that a native tap reaches its background handler via the engine `publishEvent` receiver |
 | `lynx-table` | lynx-table | none (Node-only; separate Chromium harness) | deterministic per-operation wire cost of the cross-framework krausest table (command counts and serialized commit bytes vs a changed-rows floor) through the real dual-thread path and real tap tokens |
 | `lynx-table-web` | lynx-table | none (headless Chromium) | Lynx-for-Web wall clock: the same table app for Octane and the vendored ReactLynx / Vue Lynx reference bundles under one byte-identical page driver; host-bound medians, no ratio guards |
@@ -521,6 +524,14 @@ install. The `octane/behavior` fixture adopts existing DOM,
 registers an externally owned range, handles a native click, and disposes its
 owners and handlers while preserving the original nodes. Both production builds
 reject renderer, compiler, and server modules.
+
+Run `node benchmarks/bundle-size/run-minimal.mjs guest-home` to compare the
+ordinary and compiled TanStack Router entries on the same server-rendered
+reading list. Both builds use default transition and function form action support.
+The client adopts a form, updates a signal from input, moves a keyed row on
+submission and navigates to a second route. Each build reports the renderer,
+signals and total client bytes, compressed per chunk, using the split below.
+The total includes the router and the code that exercises the page.
 
 The `split-shell` fixture ships the way a production Rolldown and oxc application
 does: ESM chunks whose `codeSplitting` groups put Octane's signal engine and the

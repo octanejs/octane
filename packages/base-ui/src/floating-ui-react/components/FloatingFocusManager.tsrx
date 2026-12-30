@@ -919,7 +919,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 
 	return (
 		<React.Fragment>
-			{shouldRenderGuards && (
+			@if (shouldRenderGuards) {
 				<FocusGuard
 					data-type="inside"
 					ref={mergedBeforeGuardRef}
@@ -939,9 +939,9 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 						}
 					}}
 				/>
-			)}
+			}
 			{children}
-			{shouldRenderGuards && (
+			@if (shouldRenderGuards) {
 				<FocusGuard
 					data-type="inside"
 					ref={mergedAfterGuardRef}
@@ -963,7 +963,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 						}
 					}}
 				/>
-			)}
+			}
 		</React.Fragment>
 	);
 }

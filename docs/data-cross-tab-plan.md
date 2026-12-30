@@ -3,6 +3,10 @@
 Status: agreed 2026-11-13 (all four recommendations). Tracks #2532, phase 6
 of the octane/data RFC (#2362).
 
+The [current owner API](data.md#cross-tab-owner) supersedes the fallback
+policy and replica options in this historical plan. Denied handshakes retire
+the replica.
+
 ## The problem today
 
 Each tab opens its own `createDataStore`. Two tabs of one account therefore:

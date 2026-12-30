@@ -147,6 +147,8 @@ export type BlockKind = 'root' | 'control-flow' | 'dynamic' | 'portal';
 export const RENDER_VALID = 0;
 export const RENDER_INVALID = 1;
 export const RENDER_RETRYING = 2;
+/** Invalid unless the scheduled reader can prove its committed reads still current. */
+export const RENDER_CHECK_READS = 3;
 
 // Client-only roots need a namespace beyond their root-local useId counter: two
 // createRoot() calls can otherwise both emit `:in-0:` into the same document.
@@ -373,7 +375,13 @@ export interface BlockRare {
 	// Try/Suspense/Activity boundary registration on the boundary's own blocks.
 	tryHandler: TryHandler | undefined;
 	suspenseHandler:
-		((thenable: TrackedThenable<unknown>, sourceBlock: Block) => void) | null | undefined;
+		| ((
+				thenable: TrackedThenable<unknown>,
+				sourceBlock: Block,
+				mode: Block['currentRenderMode'],
+		  ) => void)
+		| null
+		| undefined;
 	trySlot: TrySlot | undefined;
 	activitySlot: ActivitySlot | undefined;
 	// `use(thenable)` state: entries plus the per-render call-order counter, which
@@ -404,6 +412,9 @@ export interface BlockRare {
 	eventCommitted: number;
 	// A `<ViewTransition>` component's current props (docs/view-transitions-plan.md).
 	vt: ViewTransitionProps | null;
+	// A universal root's boundary. The root keeps its own unfinished transitions,
+	// so an enclosing @try has nothing to roll back when they render.
+	keepsTransitions: boolean;
 }
 
 /** The Block's feature-only record, allocated on first use. Never call it on a LiteBlockImpl. */
@@ -424,6 +435,7 @@ export function blockRare(block: Block): BlockRare {
 		eventRender: 0,
 		eventCommitted: 0,
 		vt: null,
+		keepsTransitions: false,
 	});
 }
 
@@ -1394,7 +1406,7 @@ export function unmountScopeChildrenAndSlotsOnly(scope: Scope, detachDom: boolea
 		for (; c < children.length; c++) unmountScope(children[c].scope, detachDom);
 }
 
-export function unmountSlot(val: any, detachDom: boolean): void {
+export function unmountSlot(val: any, detachDom: boolean, detachPortals = true): void {
 	if ((val.__flags & SLOT_FLAG_TEARDOWN) !== 0) val.__teardown(val, detachDom);
 	// Read __kind ONCE per slot — the property access is megamorphic across
 	// six slot shapes, so caching the local saves three repeat IC walks.
@@ -1434,9 +1446,13 @@ export function unmountSlot(val: any, detachDom: boolean): void {
 		// componentSlotSlot | portalSlotSlot | optional boundary slots
 		// Portal DOM lives in a FOREIGN target — the root-level batched clear
 		// never reaches it, so portals must always self-detach individually.
-		const childDetach = PORTAL_EVENTS_USED && k === 'portalSlotSlot' ? true : detachDom;
-		if (val.block) unmountBlock(val.block, childDetach);
-		if (PORTAL_EVENTS_USED && k === 'portalSlotSlot') releasePortalTarget(val);
+		const isPortal = PORTAL_EVENTS_USED ? k === 'portalSlotSlot' : false;
+		const childDetach = isPortal ? detachPortals : detachDom;
+		if (val.block) {
+			unmountBlock(val.block, childDetach);
+			if (isPortal) val.block = null;
+		}
+		if (isPortal) releasePortalTarget(val);
 	}
 }
 

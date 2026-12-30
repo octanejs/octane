@@ -82,7 +82,7 @@ shape. These shared homes are the ones most often duplicated:
 | URL attribute sanitizing | `sanitize-url.js` |
 | `class` and `className` composition | `normalizeClass` in `class-names.ts` |
 | Own-property checks | `hasOwnProp` in `has-own.ts` |
-| Posting a task | `postHostTask` in `host-task.ts`; `schedulePostPaint`, `createResizeObserver`, and `resumeOnSettle` for their cases |
+| Posting a task | `postHostTask` in `host-task.ts`; `schedulePostPaint` and `resumeOnSettle` for their cases |
 | Framework errors visible in production | the catalog in `packages/octane/error-codes/` |
 | Generated JavaScript | `@tsrx/core` builders and clone helpers, per `core-engineering` |
 | Mounting and flushing in core tests | `packages/octane/tests/_helpers.ts` and the other `_*.ts` harnesses |

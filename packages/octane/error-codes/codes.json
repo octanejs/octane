@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "nextCode": 376,
+  "nextCode": 382,
   "codes": {
     "1": {
       "message": "Maximum update depth exceeded. Octane limits the number of nested updates to prevent infinite loops.",
@@ -2255,6 +2255,43 @@
       "runtime": ["client"],
       "status": "active",
       "note": "A plain `.ts` or `.js` module gets hook slots when it sits inside the app root or its nearest package.json declares `octane`. Without them, each base hook in a custom hook takes the custom hook's call site as its slot, which holds the state of one hook, plus one `useSyncExternalStore`, whose state sits under keys derived from that slot. Modules marked `// octane-no-slot`, matched by the plugin's `exclude`, under a package's `octane.hookSlots.manual` directories, or left unmarked in a `requireDirective` build are not slotted. Development builds report the second such hook; production builds do not check."
+    },
+    "376": {
+      "message": "This build disables function-valued action and formAction props. Remove the __OCTANE_FUNCTION_FORM_ACTIONS__ define to enable them.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "377": {
+      "message": "Hooks, including `use`, cannot be called inside a function wrapped by `cache()`. A cache hit skips the function body, so its hooks would run only on a miss. Call the hook in the component and pass the value to the cached function.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "378": {
+      "message": "The JavaScript call stack overflowed while server rendering a component %s levels deep. Server rendering keeps stack frames for every level of component nesting, so a very deep tree can exhaust the stack: flatten it, or render in a Worker with a larger resourceLimits.stackSizeMb. At a shallow depth, look for unbounded recursion inside a component instead.",
+      "argumentCount": 1,
+      "runtime": ["server"],
+      "status": "active",
+      "note": "The original RangeError is the error's cause. React recovers from a deep tree by resuming the deep subtree in a fresh task; Octane does not, so the whole render fails. With the default stack, a fresh Node process renders about 1,000 nested components, and more once the process has warmed up."
+    },
+    "379": {
+      "message": "storeBinding requires a store from createStore.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "380": {
+      "message": "useDebouncedValue expects two arguments: a string, number, boolean, bigint, null, or undefined and a delay from 0 to 2147483647 milliseconds.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
+      "status": "active"
+    },
+    "381": {
+      "message": "The prop slot for `%s` was rendered as a component. Octane compiles a prop slot into its parent's prop, so it never renders. Write it as a direct child of its parent, import the parent by name, and declare the slot on the parent with propSlot(Component, \"prop\").",
+      "argumentCount": 1,
+      "runtime": ["client", "server"],
+      "status": "active"
     }
   }
 }

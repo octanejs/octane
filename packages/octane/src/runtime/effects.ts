@@ -246,14 +246,18 @@ export function drainPassiveEffects(): void {
  * "pending" by this definition — they need `waitFor`/async `act`.
  */
 export function hasPendingWork(): boolean {
+	return hasPendingSchedulerWork(true);
+}
+
+export function hasPendingSchedulerWork(includePassive: boolean): boolean {
 	return (
 		(TRANSITION_ROOT_DRIVER && (TRANSITION_QUEUE.length > 0 || TRANSITION_FALLS.length > 0)) ||
-		hasScheduledWork()
+		hasScheduledWork(includePassive)
 	);
 }
 
 /** hasPendingWork() without the transition renders waiting for their task. */
-export function hasScheduledWork(): boolean {
+export function hasScheduledWork(includePassive = true): boolean {
 	return (
 		QUEUE.length > 0 ||
 		ROOT_RENDER_TRANSACTIONS.length > 0 ||
@@ -265,7 +269,7 @@ export function hasScheduledWork(): boolean {
 		(MUTATION_EFFECTS
 			? effectQueues[INSERTION].length > 0 || effectQueues[LAYOUT].length > 0
 			: false) ||
-		(PASSIVE_EFFECTS
+		(PASSIVE_EFFECTS && includePassive
 			? effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0
 			: false) ||
 		(STORE_SYNC_ENABLED ? storeSyncQueue.length > 0 : false) ||
@@ -444,7 +448,7 @@ export function nativeEffectPublicationCurrent(entry: PendingEffect, slot: Effec
 	// A skipped setup still belongs to the next render, even with an unchanged
 	// explicit dependency array or a memoized parent. Preserve any connected
 	// cleanup until that render decides whether the call site remains present.
-	if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(slot);
+	if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(slot, entry.scope.block);
 	slot.deps = undefined;
 	slot.active = slot.connectedFn !== null;
 	// The superseding render may have already drained before this old entry was
@@ -599,12 +603,16 @@ export function drainRegisteredPassiveUnmounts(): void {
 }
 
 // True if the store's current snapshot differs from the inst's last-committed
-// value. A throwing getSnapshot is treated as "changed" so the render-phase read
-// re-runs and surfaces the error (React's behavior). Hoisted (not a per-render
-// closure) — the inst carries everything it needs.
+// value or from the read of its latest render attempt. React compares only the
+// committed value, but its retries always render afresh; an Octane Suspense
+// replay instead reuses the suspended attempt's use() reads unless the owner has
+// an update queued. A throwing getSnapshot is treated as "changed" so the
+// render-phase read re-runs and surfaces the error (React's behavior). Hoisted
+// (not a per-render closure) — the inst carries everything it needs.
 export function checkStoreChanged(inst: StoreInst<any>): boolean {
 	try {
-		return !Object.is(inst.value, inst.getSnapshot());
+		const snapshot = inst.getSnapshot();
+		return !Object.is(inst.value, snapshot) || !Object.is(inst.rendered, snapshot);
 	} catch {
 		return true;
 	}

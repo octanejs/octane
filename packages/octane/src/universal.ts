@@ -6,6 +6,7 @@
  * retains Octane's existing DOM `createContext` identity.
  */
 export * from './universal-core.js';
+export { cache, cacheSignal } from './client-cache.js';
 export * from './universal-styles.js';
 export { normalizeClass } from './class-names.js';
 export {

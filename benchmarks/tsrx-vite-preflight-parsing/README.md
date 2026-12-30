@@ -47,7 +47,9 @@ the same plugin; both passes must return the unchanged pass-through result for
 every module. The isolated
 control runs the descriptor-import and descriptor-export classifiers either on
 the source string twice or on one explicitly shared `@tsrx/core` AST, requiring
-identical classification checksums before publishing timings.
+identical classification checksums before publishing timings. Each control
+sample is the median of nine back-to-back classifications of one kind, so a
+single garbage-collection pause cannot decide it.
 
 ```bash
 node benchmarks/bench.mjs --quick --ratios tsrx-vite-preflight-parsing
@@ -74,7 +76,7 @@ The valid-source adapter/authoritative/total parse matrix changed from `3/1/4`,
 now stops after one failed adapter preflight plus the compiler-owned descriptor
 fallback, for `2/1/3` in development client and production server transforms.
 The final isolated ratio is
-`105.083 / 209.627 = 0.5013`, below the committed `0.65` ceiling. Both isolated
+`105.083 / 209.627 = 0.5013`, below the `0.65` ceiling committed then. Both isolated
 targets must publish classification checksum
 `ce336f36e31d0df9ab509e0e526bf8e588bbb732a507b2fff6990d04b99dd607`
 before the ratio is accepted.
@@ -128,7 +130,12 @@ output changes with no fixture change: numbered name suffixes (#2245),
 `octane/internal/client` and `octane/internal/server` (#3073), plus denser
 source maps from upgraded TSRX and printer dependencies. The client metadata
 changed only in its compiled-code fingerprint; classification and dependency
-checksums did not change.
+checksums did not change. A fourth refresh followed the server
+compiler's switch from one `ssrComponent` call to
+`ssrRenderComponent(ssrEnterComponent(...))` per component (#3619), which keeps
+deep server trees within the default stack. Only the server entries' output and
+map checksums changed; the client entries and every classification, dependency,
+and metadata checksum did not.
 
 The wall-clock targets and local baseline are machine-specific evidence, not
 portable budgets. CI enforces the same-run, checksum-backed classification

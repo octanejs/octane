@@ -228,6 +228,15 @@ async function runSuite(mod, countAllocations) {
 			hidden: true,
 			reveal: false,
 		},
+		{
+			id: 'mixed_list',
+			component: mod.MixedListBench,
+			stepMs: SLICE_STEP_MS,
+			preempt: true,
+			hidden: false,
+			reveal: false,
+			mixed: true,
+		},
 	];
 
 	for (const spec of scenarios) {
@@ -323,20 +332,32 @@ async function runSuite(mod, countAllocations) {
 				controls.startLabel(nextLabel);
 				await waitForCondition(() => {
 					tasks++;
+					const urgentEl = spec.mixed
+						? container.querySelector('#mixed-urgent')
+						: container.querySelector('#urgent');
 					return (
 						container.querySelector('#label')?.textContent === nextLabel &&
 						container.querySelector('#status')?.textContent === 'idle' &&
-						(!spec.preempt || container.querySelector('#urgent')?.textContent === currentUrgent)
+						(!spec.preempt || urgentEl?.textContent === currentUrgent)
 					);
 				});
 			}
 			sliceTasks += tasks;
 
 			// Semantic controls on every cycle.
-			const rows = Array.from(container.querySelectorAll('#rows li'));
+			const rows = Array.from(
+				container.querySelectorAll(spec.mixed ? '#mixed-rows li[data-update-id]' : '#rows li'),
+			);
 			assert.equal(rows.length, ROWS, `${spec.id}: expected ${ROWS} rows`);
 			assert.equal(rows[0].textContent, `${nextLabel}:0`);
 			assert.equal(rows[ROWS - 1].textContent, `${nextLabel}:${ROWS - 1}`);
+			if (spec.mixed) {
+				assert.equal(
+					container.querySelector('#mixed-urgent')?.textContent,
+					currentUrgent,
+					`${spec.id}: urgent edit on first memoized sibling must survive final commit`,
+				);
+			}
 			if (spec.hidden) {
 				for (const row of rows) {
 					assert.equal(

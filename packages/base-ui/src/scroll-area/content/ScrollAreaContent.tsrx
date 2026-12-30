@@ -31,9 +31,8 @@ export const ScrollAreaContent = function ScrollAreaContent(
 			return undefined;
 		}
 
-		// Deferred notifications can include a resize that happened after the mount
-		// measurement, so the first delivery must also recompute the current geometry.
-		const resizeObserver = React.createResizeObserver(computeThumbPosition);
+		// Content can resize between the mount measurement and the first notification.
+		const resizeObserver = new ResizeObserver(computeThumbPosition);
 
 		if (contentWrapperRef.current) {
 			resizeObserver.observe(contentWrapperRef.current);

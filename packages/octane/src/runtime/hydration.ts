@@ -16,7 +16,14 @@ import {
 	HYDRATION_TEXT_SEP,
 } from '../constants.js';
 import { unpatchedStatics, unpatchedHTML, takeUnpatchedValues } from '../hydration/dev-values.js';
+import { SEED_DECODER } from '../hydration/use-seeds.js';
 import { formatClientError } from '../error-codes.client.generated.js';
+import {
+	__devtoolsRecordHydrationMismatch,
+	type DevtoolsHydrationMismatchInput,
+} from '../devtools-hook.js';
+
+declare const __OCTANE_PROFILE_ENABLED__: boolean;
 import { BINDING_OPEN_PREFIX, isBindingTryPrimaryMarker } from '../dom-binding-protocol.js';
 import {
 	HYDRATION_PROTOCOL_VERSION,
@@ -35,7 +42,11 @@ import {
 	isRangeOpen,
 } from '../hydration-protocol.js';
 import { PORTAL_TAG } from '../runtime-tags.js';
-import { isBlockOpen, isRendererStreamBoundaryTemplate } from '../stream-protocol.js';
+import {
+	isBlockOpen,
+	isRendererStreamBoundaryTemplate,
+	STREAM_RETRY_PROP,
+} from '../stream-protocol.js';
 import { setNativeAdoptionResolver, NativeAdoptionMiss } from '../signals/read-protocol.js';
 import type { NativeAdoptionState } from '../signals/native-adoption.js';
 import type {
@@ -45,10 +56,17 @@ import type {
 	ChildSlot,
 	TrySlot,
 	RootContainer,
+	RootRenderOwner,
+	TransitionActionBatch,
 } from './types.js';
 import { HOST_BODY, installHydrationDriver, ROOT_RENDER_ROLLBACK } from './drivers.js';
 import { ELEMENT_DESCRIPTORS, FOR_SLOTS_USED } from '../capability-flags.js';
+import { STORE_HYDRATION_USED } from '../signals/signal-flags.js';
+import { heldSlot } from '../signals/transition-state.js';
+import { isStoreOwner } from '../store.js';
+import { rootTransitionBatch, raiseHeldTransitionBatch } from './transitions.js';
 import { renderBlock } from './signal-owners.js';
+import { enqueueEffectEventCommitAction } from './block.js';
 import {
 	QUEUE,
 	journalUndo,
@@ -56,6 +74,9 @@ import {
 	inRootHydrationAttempt,
 	acceptHydrationHostEvents,
 	placeRun,
+	scheduleNativeRead,
+	retryTransitionBatch,
+	sourceComponents,
 } from './engine.js';
 import {
 	type TrackedThenable,
@@ -73,6 +94,7 @@ import {
 	ROOT_RENDER_TRANSACTION,
 	WIP_CAPTURE,
 	preserveRootCreatedDom,
+	flushHydratingStores,
 	renderInitialSuspenseHydration,
 } from './render.js';
 import { noteRecoverableHydrationError, isDocumentSingleton } from './roots.js';
@@ -192,9 +214,19 @@ export function clearHydrationThrow(): void {
  * wait for its root attempt's commit. An attempt that is rolled back is
  * retried, and the retry repeats the warning.
  */
-function logHydrationMismatch(message: string): void {
-	if (HYDRATION_PASS?.holds(() => logHydrationMismatch(message)) === true) return;
-	if (HYDRATION_PASS?.awaitsCommit(() => console.error(message)) !== true) console.error(message);
+function logHydrationMismatch(message: string, report?: DevtoolsHydrationMismatchInput): void {
+	if (HYDRATION_PASS?.holds(() => logHydrationMismatch(message, report)) === true) return;
+	const emit = () => {
+		if (
+			report !== undefined &&
+			typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
+			__OCTANE_PROFILE_ENABLED__
+		) {
+			__devtoolsRecordHydrationMismatch(report);
+		}
+		console.error(message);
+	};
+	if (HYDRATION_PASS?.awaitsCommit(emit) !== true) emit();
 }
 
 /** DEV-only human-readable description of the server node at the cursor (for warnings). */
@@ -221,11 +253,37 @@ function describeHydrationNode(node: Node | null): string {
  * defense-in-depth. The fallback the mismatch causes runs in dev AND prod regardless.
  * Returns the warning it logged.
  */
+function currentHydrationComponentName(): string | null {
+	// The innermost authored component, as devtools sourceFor() names it: past
+	// control-flow arms and the dev HMR wrapper, and a hookless child that
+	// renders in its parent's block by its own name. An unnamed component, which
+	// it calls 'Unknown', is reported as null.
+	const owner = sourceComponents(CURRENT_SCOPE)[0];
+	return owner === undefined || owner.name === 'Unknown' ? null : owner.name;
+}
+
+function buildStructuralMismatchReport(
+	loc: string,
+	expected: string,
+	actual: string,
+	message: string,
+): DevtoolsHydrationMismatchInput {
+	return {
+		kind: 'structural',
+		component: currentHydrationComponentName(),
+		expected,
+		actual,
+		source: loc,
+		message,
+	};
+}
+
 function warnHydrationStructuralMismatch(
 	loc: string | undefined,
 	expected: string,
 	actual: string,
 	log = true,
+	out?: { report?: DevtoolsHydrationMismatchInput | undefined },
 ): string | undefined {
 	if (process.env.NODE_ENV === 'production') return; // build-time stripped
 	if (!loc) return;
@@ -233,7 +291,12 @@ function warnHydrationStructuralMismatch(
 		`Octane hydration mismatch at ${loc}: the client expected ${expected} but the server ` +
 		`rendered ${actual}. The nearest Suspense or Hydrate boundary, or the root, will be ` +
 		`regenerated on the client.`;
-	if (log) logHydrationMismatch(message);
+	const report =
+		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
+			? buildStructuralMismatchReport(loc, expected, actual, message)
+			: undefined;
+	if (out !== undefined) out.report = report;
+	if (log) logHydrationMismatch(message, report);
 	return message;
 }
 
@@ -244,12 +307,36 @@ function warnHydrationStructuralMismatch(
  */
 function warnHydrationUnpatched(lines: readonly string[]): void {
 	if (process.env.NODE_ENV === 'production') return; // build-time stripped
-	logHydrationMismatch(
+	const message =
 		`Octane hydration mismatch: a tree hydrated but some attributes of the server rendered ` +
-			`HTML didn't match the client. This won't be patched up. If a difference is intentional ` +
-			`(e.g. a timestamp or random id), add suppressHydrationWarning to the element.\n  ` +
-			lines.join('\n  '),
-	);
+		`HTML didn't match the client. This won't be patched up. If a difference is intentional ` +
+		`(e.g. a timestamp or random id), add suppressHydrationWarning to the element.\n  ` +
+		lines.join('\n  ');
+	const report: DevtoolsHydrationMismatchInput | undefined =
+		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
+			? buildUnpatchedReport(lines, message)
+			: undefined;
+	logHydrationMismatch(message, report);
+}
+
+/**
+ * The pass reports its differences once its components have rendered, and they
+ * can come from several components: the report's source is its first located
+ * line's (`file:line:col: ...`).
+ */
+function buildUnpatchedReport(
+	lines: readonly string[],
+	message: string,
+): DevtoolsHydrationMismatchInput {
+	const actual = lines.join('\n');
+	return {
+		kind: 'unpatched',
+		component: null,
+		expected: null,
+		actual,
+		source: /^(.+?:\d+:\d+): /m.exec(actual)?.[1] ?? null,
+		message,
+	};
 }
 
 /**
@@ -359,6 +446,17 @@ function commitTextValue([node, text]: [Text, string]): void {
 export let HYDRATION_PASS: HydrationCapability | null = null;
 /** The current pass while it adopts server DOM: null while a render suspends it. */
 export let CURSOR: HydrationCapability | null = null;
+
+function wakeStoreReaders(readers: Set<Block> | undefined): void {
+	if (readers) for (const block of readers) if (!block.disposed) scheduleNativeRead(block);
+}
+
+export function bindHydratingStore(store: object): void {
+	// The server records the accepted body only. A render-phase retry may
+	// switch stores, so discard its first read with the other commit actions.
+	const pass = CURSOR;
+	if (pass !== null) enqueueEffectEventCommitAction(() => pass.bindStore(store));
+}
 
 /**
  * Make `next` the current hydration pass, keeping the `hydrating` flag in step,
@@ -549,7 +647,153 @@ export class HydrationCapability {
 	 */
 	replayDepth = -1;
 	seedCursor = 0;
-	seeds: unknown[] | null | undefined = undefined;
+	seeds: HydrationSeedArray | null | undefined = undefined;
+	storeCursor = 0;
+
+	private storeReads() {
+		return STORE_HYDRATION_USED ? getSeeds(this)?.stores : undefined;
+	}
+
+	private storeState(): RootRenderOwner['storeHydration'] {
+		const root = this.rootBlock.idState.renderOwner;
+		if (root)
+			return (root.storeHydration ??= {
+				ids: new WeakMap(),
+				bound: new Set(),
+				pending: new Map(),
+				batches: undefined,
+			});
+	}
+
+	bindStore(store: object): void {
+		const ids = this.storeReads();
+		if (!ids) return;
+		// Skip repeated reads and dependencies of nested arms.
+		const state = this.storeState();
+		if (!state || state.ids.has(store)) return;
+		while (this.storeCursor < ids.length) {
+			const id = ids[this.storeCursor++];
+			if (id > 0 && !state.bound.has(id)) {
+				state.ids.set(store, id);
+				state.bound.add(id);
+				return;
+			}
+		}
+	}
+
+	/** A shell can start showing live values before its next arm arrives. */
+	watchStoreStream(): (() => void) | undefined {
+		const state = this.storeState();
+		if (!state) return;
+		const stream = (state.stream ??= { count: 0, readers: new Map() });
+		stream.count++;
+		return () => {
+			if (--stream.count === 0) {
+				state.stream = undefined;
+				for (const readers of stream.readers.values()) readers.clear();
+			}
+		};
+	}
+
+	/** Retain only the stores this still-visible server arm actually read. */
+	holdStores(arm: TrySlot, start: Node, end: Node): (() => void) | undefined {
+		if (!STORE_HYDRATION_USED) return;
+		const reads = this.storeReads();
+		const stash = typeof window !== 'undefined' ? (window as any).$OCTS : undefined;
+		if (!reads && !stash) return;
+		const state = this.storeState();
+		if (!state) return;
+		const { pending } = state;
+		const ids = new Set<number>();
+		const retain = (stores: number[]) => {
+			for (const store of stores) {
+				const id = Math.abs(store);
+				if (ids.has(id)) continue;
+				ids.add(id);
+				const hold = pending.get(id);
+				if (hold) hold.arms.add(arm);
+				else {
+					pending.set(id, { arms: new Set([arm]), readers: new Set() });
+					// A segment arriving after an update can put the server
+					// snapshot back on screen. Reconcile its live readers too.
+					const readers = state.stream?.readers;
+					if (readers) {
+						wakeStoreReaders(readers.get(id));
+						// A different segment may have identified these readers since
+						// they committed. Recheck their current bindings on reveal.
+						wakeStoreReaders(readers.get(undefined));
+					}
+				}
+			}
+		};
+		if (reads) retain(reads);
+		let cleanups: (() => void)[] | undefined;
+		// A streamed child can reveal after the parent flushed its own seeds.
+		// Read only markers inside this arm, leaving each child's seeds for its retry.
+		const parent = stash ? start.parentNode : null;
+		if (parent && parent === end.parentNode) {
+			const segment = (id: string) => {
+				const raw = stash[id];
+				const stores = typeof raw === 'string' && parseSeedJson(raw)?.stores;
+				if (stores) retain(stores);
+			};
+			const walker = start.ownerDocument!.createTreeWalker(parent, 128 /* SHOW_COMMENT */);
+			walker.currentNode = start;
+			let node: Node | null;
+			while ((node = walker.nextNode()) !== null && node !== end) {
+				const data = (node as Comment).data;
+				if (data.startsWith(STREAM_SEED_COMMENT)) {
+					segment(data.slice(STREAM_SEED_COMMENT.length));
+					continue;
+				}
+				const streamed = data.startsWith(BOUNDARY_STREAMED);
+				if (!streamed && !data.startsWith(BINDING_OPEN_PREFIX)) continue;
+				const next = getNextSibling(node);
+				if (next?.nodeType === 1 && isRendererStreamBoundaryTemplate(next as Element)) {
+					// The shell arrived first. The reveal hook runs after the stream
+					// publishes this child's seeds, before the next store update.
+					const id = (next as Element).getAttribute(STREAM_BOUNDARY_ATTR)!;
+					const open = node as Comment & { [STREAM_RETRY_PROP]?: (() => void) | undefined };
+					const previous = open[STREAM_RETRY_PROP];
+					const release = this.watchStoreStream();
+					let waiting = true;
+					const detach = () => {
+						if (!waiting) return;
+						waiting = false;
+						if (open[STREAM_RETRY_PROP] === retry) open[STREAM_RETRY_PROP] = previous;
+						release?.();
+					};
+					const retry = () => {
+						if (waiting) segment(id);
+						detach();
+						previous?.();
+					};
+					open[STREAM_RETRY_PROP] = retry;
+					(cleanups ??= []).push(detach);
+				} else if (streamed) segment(data.slice(BOUNDARY_STREAMED.length));
+			}
+		}
+		if (!ids.size && !cleanups) return;
+		return () => {
+			if (cleanups) for (const cleanup of cleanups) cleanup();
+			for (const id of ids) {
+				const hold = pending.get(id)!;
+				hold.arms.delete(arm);
+				if (hold.arms.size) continue;
+				pending.delete(id);
+				wakeStoreReaders(hold.readers);
+				hold.readers.clear();
+				// Any arm can identify a first reader. Recheck against the
+				// remaining IDs instead of waiting for an unrelated arm.
+				const batches = state.batches;
+				state.batches = undefined;
+				if (batches)
+					for (const batch of batches) {
+						retryTransitionBatch(rootTransitionBatch(batch), true, --batch.pendingHolds! === 0);
+					}
+			}
+		};
+	}
 	/** Pairs discovered while matching an outer range; released with this hydration pass. */
 	private matchingCloses: WeakMap<Node, Comment> | null = null;
 	/**
@@ -690,16 +934,24 @@ export class HydrationCapability {
 		if (process.env.NODE_ENV !== 'production') {
 			// A mismatch that a template's adoption defers is reported only when the
 			// render reaches it (claimDeferred).
+			const capture: { report?: DevtoolsHydrationMismatchInput | undefined } = {};
 			const message = warnHydrationStructuralMismatch(
 				loc || componentSourceLoc(CURRENT_BLOCK?.body) || CURRENT_SCOPE?.locFile,
 				expected!(),
 				describeHydrationNode(actual ?? null),
 				!this.adopting,
+				capture,
 			);
-			if (this.adopting) error.warning = message;
+			if (this.adopting) {
+				error.warning = message;
+				error.report = capture.report;
+			}
 			// A root's attempt publishes its diagnostics when it commits, which this
 			// mismatch prevents if the root is what falls back (hydrateRoot).
-			if (inRootHydrationAttempt()) error.diagnostic = message;
+			if (inRootHydrationAttempt()) {
+				error.diagnostic = message;
+				error.report = capture.report;
+			}
 		}
 		throw error;
 	}
@@ -1151,13 +1403,14 @@ export interface HydrationUseSeeds {
 	): T;
 }
 
-export function createHydrationUseSeeds(): HydrationUseSeeds {
-	function getSeeds(h: HydrationCapability): unknown[] | null {
-		if (h.seeds === undefined) {
-			h.seeds = h.seedRaw !== null ? parseSeedJson(h.seedRaw) : null;
-		}
-		return h.seeds;
+function getSeeds(h: HydrationCapability): HydrationSeedArray | null {
+	if (h.seeds === undefined) {
+		h.seeds = h.seedRaw !== null ? parseSeedJson(h.seedRaw) : null;
 	}
+	return h.seeds;
+}
+
+export function createHydrationUseSeeds(): HydrationUseSeeds {
 	return {
 		consumesSeeds: (h) => h.depth === 0 || h.depth === h.replayDepth,
 		seeds: getSeeds,
@@ -1205,7 +1458,9 @@ export function createHydrationUseSeeds(): HydrationUseSeeds {
 				!ROOT_RENDER_ROLLBACK
 			)
 				journalUndo(restore);
-			const value = seed as T;
+			const value = (
+				SEED_DECODER && seed instanceof EncodedSeed ? SEED_DECODER(seed.text) : seed
+			) as T;
 			thenable.status = 'fulfilled';
 			thenable.value = value;
 			state[index] = thenable;
@@ -1530,7 +1785,40 @@ export function createHydrationOptionalDom(): HydrationOptionalDom {
 	};
 }
 
+// A visible server arm can still be showing a store's initial value even
+// before it has a client reader. Hold linked hooks and signals in this
+// root only, without suspending the batch in other roots.
+function holdStoreBatch(
+	owner: RootRenderOwner,
+	batch: TransitionActionBatch,
+	firstRead = false,
+): boolean {
+	const state = owner.storeHydration;
+	if (!STORE_HYDRATION_USED || !state?.pending.size) return false;
+	if (state.batches?.has(batch)) return true;
+	if (!firstRead) {
+		if (batch.storeWrite !== 'explicit' || !batch.signals) return false;
+		// Only a private store can match an as yet unidentified server read.
+		const linked = batch.signals.some((hold) => {
+			const node = heldSlot(hold)?.node;
+			if (!node) return false;
+			const id = state.ids.get(node);
+			if (id !== undefined) return state.pending.has(id);
+			if (!isStoreOwner(node.owner)) return false;
+			for (const key of state.pending.keys()) if (!state.bound.has(key)) return true;
+			return false;
+		});
+		if (!linked) return false;
+	}
+	(state.batches ??= new Set()).add(batch);
+	batch.pendingHolds = (batch.pendingHolds ?? 0) + 1;
+	raiseHeldTransitionBatch(batch);
+	return true;
+}
+
 export interface HydrationSuspense {
+	holdStoreBatch: typeof holdStoreBatch;
+	flushStores: typeof flushHydratingStores;
 	renderInitialSuspense: typeof renderInitialSuspenseHydration;
 	acceptHostEvents: typeof acceptHydrationHostEvents;
 	renderTryBody(h: HydrationCapability, block: Block, catches: boolean): void;
@@ -1588,6 +1876,8 @@ export function createHydrationSuspense(): HydrationSuspense {
 		return HYDRATION_START;
 	}
 	return {
+		holdStoreBatch,
+		flushStores: flushHydratingStores,
 		renderInitialSuspense: renderInitialSuspenseHydration,
 		acceptHostEvents: acceptHydrationHostEvents,
 		renderTryBody(h, block, catches) {
@@ -1870,7 +2160,7 @@ function adoptOrDefer(
 		const scope = CURRENT_SCOPE;
 		if (scope === null) {
 			if (process.env.NODE_ENV !== 'production' && error.warning !== undefined)
-				logHydrationMismatch(error.warning);
+				logHydrationMismatch(error.warning, error.report);
 			throw error;
 		}
 		const parsed = template ?? resolveLazyTemplate(lazy!);
@@ -1916,7 +2206,7 @@ function takeDeferred(h: HydrationCapability): HydrationMismatch {
 	const error = h.deferred!;
 	h.deferred = null;
 	if (process.env.NODE_ENV !== 'production' && error.warning !== undefined)
-		logHydrationMismatch(error.warning);
+		logHydrationMismatch(error.warning, error.report);
 	return error;
 }
 
@@ -2255,6 +2545,14 @@ function showsContent(parent: Node): boolean {
 	return false;
 }
 
+/** A seed the server encoded as text (`SEED_DECODER`). */
+class EncodedSeed {
+	readonly text: string;
+	constructor(text: string) {
+		this.text = text;
+	}
+}
+
 /**
  * Parse a seed-JSON payload (the shell's `data-octane-suspense` script or a
  * streamed boundary's `window.$OCTS[id]` stash). Successful values retain the
@@ -2264,13 +2562,16 @@ function showsContent(parent: Node): boolean {
  * unescapes prefix-leading user strings. Returns null on malformed input (the
  * caller re-suspends client-side).
  */
-export function parseSeedJson(raw: string): unknown[] | null {
+export function parseSeedJson(raw: string): HydrationSeedArray | null {
 	const undefinedWire = SUSPENSE_SEED_WIRE_PREFIX + 'u';
 	const escapedStringWire = SUSPENSE_SEED_WIRE_PREFIX + 's';
+	const encodedWire = SUSPENSE_SEED_WIRE_PREFIX + 'c';
 	function decodeSeedWire(value: unknown): unknown {
 		if (typeof value === 'string') {
 			if (value === undefinedWire) return undefined;
 			if (value.startsWith(escapedStringWire)) return value.slice(escapedStringWire.length);
+			// Decoded where use() takes it, by when the decoder's module has loaded.
+			if (value.startsWith(encodedWire)) return new EncodedSeed(value.slice(encodedWire.length));
 			return value;
 		}
 		if (Array.isArray(value)) {
@@ -2324,8 +2625,15 @@ export function parseSeedJson(raw: string): unknown[] | null {
 			if (queue === undefined) queues.set(entry[0], [index]);
 			else queue.push(index);
 		}
-		if (seededSites.size === 0) return null;
-		values[HYDRATION_SITE_EVENTS] = { queues, offsets: new Map() };
+		const stores = envelope.stores;
+		if (
+			Array.isArray(stores) &&
+			stores.length &&
+			stores.every((id) => Number.isSafeInteger(id) && id !== 0)
+		)
+			values.stores = stores;
+		if (seededSites.size === 0 && !values.stores) return null;
+		if (seededSites.size !== 0) values[HYDRATION_SITE_EVENTS] = { queues, offsets: new Map() };
 		return values;
 	} catch {
 		return null;
@@ -2428,6 +2736,8 @@ export class HydrationMismatch extends NativeAdoptionMiss {
 	declare diagnostic: string | undefined;
 	/** DEV-only: the warning of a deferred mismatch, logged when the render reaches it. */
 	declare warning: string | undefined;
+	/** DEV-only: structured report paired with `warning` for DevTools and the agent driver. */
+	declare report: DevtoolsHydrationMismatchInput | undefined;
 	constructor(message = formatClientError(339)) {
 		super('', '');
 		this.name = 'HydrationMismatch';

@@ -617,9 +617,8 @@ for (const dev of [false, true]) {
 				expect(live.getAttribute('data-initial-visibility')).toBe('hidden');
 				expect(liveButton.hasAttribute('hidden')).toBe(false);
 				expect(effects).toEqual([['mount', null, true]]);
-				// The inline ref callback is a new function in the update, which detaches
-				// the hydrated one and attaches the new one, as React does.
-				expect(refs).toEqual([liveButton, null, liveButton]);
+				// The update keeps the hydrated ref attached because onRef is unchanged.
+				expect(refs).toEqual([liveButton]);
 				expect(hydrated).toBe(1);
 				liveButton.click();
 				await root.settle();
@@ -645,6 +644,7 @@ for (const dev of [false, true]) {
 				expect(view.host.querySelector('#updated-capture-action')).toBe(liveButton);
 				expect(root.recoverable).toEqual([]);
 				root.unmount();
+				expect(refs).toEqual([liveButton, null]);
 				expect(effects).toEqual([
 					['mount', null, true],
 					['cleanup', null, true],
@@ -1123,15 +1123,14 @@ for (const dev of [false, true]) {
 					expect(live.getAttribute('data-initial-visibility')).toBe('hidden');
 					expect(liveButton.hasAttribute('hidden')).toBe(false);
 					expect(effects).toEqual([['mount', claimed, true]]);
-					// The update's inline ref callback replaces the hydrated one.
-					expect(refs).toEqual([liveButton, null, liveButton]);
+					expect(refs).toEqual([liveButton]);
 					// Identical captures change nothing more.
 					await root.update({ ...outerProps });
 					expect(view.host.querySelector('#updated-capture-controls')).toBe(live);
 					expect(effects).toEqual([['mount', claimed, true]]);
 					expect(root.recoverable).toEqual([]);
 					root.unmount();
-					expect(refs.at(-1)).toBeNull();
+					expect(refs).toEqual([liveButton, null]);
 					expect(effects).toEqual([
 						['mount', claimed, true],
 						['cleanup', claimed, true],
@@ -1201,7 +1200,7 @@ for (const dev of [false, true]) {
 				expect(live.getAttribute('data-probe-id')).toBe('committed-id');
 				expect(liveButton.hasAttribute('hidden')).toBe(false);
 				expect(effects).toEqual([['mount', null, true]]);
-				expect(refs).toEqual([liveButton, null, liveButton]);
+				expect(refs).toEqual([liveButton]);
 				expect(portalTarget.querySelector('#foreign-kept')).toBe(foreignNode);
 				const portalButton = portalTarget.querySelector(
 					'#updated-capture-portal-action',
@@ -1224,7 +1223,7 @@ for (const dev of [false, true]) {
 				);
 				expect(root.recoverable).toEqual([]);
 				root.unmount();
-				expect(refs.at(-1)).toBeNull();
+				expect(refs).toEqual([liveButton, null]);
 				expect(effects).toEqual([
 					['mount', null, true],
 					['cleanup', null, true],

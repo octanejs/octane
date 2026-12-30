@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { gt, inc, major, satisfies } from 'semver';
+import { inc, major, satisfies } from 'semver';
 
 const packageDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const utilsManifestPath = resolve(packageDirectory, '../base-ui-utils/package.json');
@@ -20,19 +20,16 @@ function publishedOctanePeer(manifestPath: string): string {
 }
 
 describe('@octanejs/base-ui Octane peer minimum', function () {
-	it('requires the Octane release that provides deferred resize observers', function () {
+	it('accepts the current Octane release and compatible patches', function () {
 		const range = publishedOctanePeer(resolve(packageDirectory, 'package.json'));
 		expect(satisfies('0.2.3', range)).toBe(false);
 		expect(satisfies('0.2.4', range)).toBe(false);
 		expect(satisfies('0.2.5', range)).toBe(false);
 		expect(satisfies('0.3.0', range)).toBe(false);
 		expect(satisfies('0.3.6', range)).toBe(false);
-		// Source may require an API scheduled for the next patch. After a minor
-		// release, Changesets legitimately drops support for the previous line.
-		const supportedVersion = gt(octaneVersion, '0.3.7') ? octaneVersion : '0.3.7';
-		expect(satisfies(supportedVersion, range)).toBe(true);
-		expect(satisfies(inc(supportedVersion, 'patch')!, range)).toBe(true);
-		const nextBreaking = inc(supportedVersion, major(supportedVersion) === 0 ? 'minor' : 'major')!;
+		expect(satisfies(octaneVersion, range)).toBe(true);
+		expect(satisfies(inc(octaneVersion, 'patch')!, range)).toBe(true);
+		const nextBreaking = inc(octaneVersion, major(octaneVersion) === 0 ? 'minor' : 'major')!;
 		expect(satisfies(nextBreaking, range)).toBe(false);
 	});
 

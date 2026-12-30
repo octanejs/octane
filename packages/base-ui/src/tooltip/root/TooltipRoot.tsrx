@@ -133,10 +133,12 @@ export const TooltipRoot = function TooltipRoot<Payload>(props: TooltipRoot.Prop
 
 	return (
 		<TooltipRootContext value={store as TooltipRootContext}>
-			{handle && <PopupHandleAttachment handle={handle} store={store} />}
-			{shouldRenderInteractions && (
+			@if (handle) {
+				<PopupHandleAttachment handle={handle} store={store} />
+			}
+			@if (shouldRenderInteractions) {
 				<TooltipInteractions store={store} disabled={disabled} trackCursorAxis={trackCursorAxis} />
-			)}
+			}
 			{typeof children === 'function' && !React.isChildrenBlock(children)
 				? children({ payload })
 				: children}

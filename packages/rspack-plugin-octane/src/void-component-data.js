@@ -124,7 +124,8 @@ export function prepareVoidComponents(context, source, id, options) {
 			: null;
 	const lite = new Set(proven === null ? null : data.proof.lite);
 	const anchorless = new Set(proven === null ? null : data.proof.anchorless);
-	const memo = new Set(data.memo);
+	// Each hinted memo import, with the props its export renders.
+	const memo = new Map(data.memo);
 	// A proof or hint is a fact about other modules' output, outside this
 	// module's cache key. Output that may consume one is never cached.
 	if (proven !== null || memo.size > 0) context.cacheable?.(false);
@@ -139,6 +140,8 @@ export function prepareVoidComponents(context, source, id, options) {
 			// Always answered, so an export over an unhinted import publishes no
 			// memo proof of its own.
 			isCompilerMemoImport: (request, imported) => memo.has(voidImportKey(request, imported)),
+			compilerMemoImportRenderedProps: (request, imported) =>
+				memo.get(voidImportKey(request, imported)),
 			...(proven === null
 				? null
 				: {
@@ -181,6 +184,10 @@ export function finishVoidComponents(context, prepared, result) {
 		compiled && Array.isArray(result.voidComponentExports) ? result.voidComponentExports : [];
 	const memoExports =
 		compiled && Array.isArray(result.compilerMemoExports) ? result.compilerMemoExports : [];
+	const memoRenderedProps =
+		compiled && Array.isArray(result.compilerMemoRenderedProps)
+			? result.compilerMemoRenderedProps
+			: [];
 	const lowered =
 		compiled && (context[VOID_COMPONENT_CONTEXT_KEY].lowersOnly ?? lowersOnly(context));
 	const lite =
@@ -207,6 +214,7 @@ export function finishVoidComponents(context, prepared, result) {
 		sourceHash: prepared.sourceHash ?? sourceHash(prepared.source),
 		exports: [...exports],
 		memoExports: [...memoExports],
+		memoRenderedProps: memoRenderedProps.map(([name, paths]) => [name, [...paths]]),
 		lite: [...lite],
 		anchorless: [...anchorless],
 		imports: imports.map(({ request, imported }) => ({ request, imported })),

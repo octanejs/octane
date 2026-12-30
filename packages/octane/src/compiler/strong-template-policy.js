@@ -1,5 +1,12 @@
-import { createLexicalAnalysis } from './compile-universal.js';
+import { armJump } from './arm-exits.js';
+import {
+	createLexicalAnalysis,
+	forEachRuntimeAstChild,
+	isIdentifierReference,
+	isJsxBindingReference,
+} from './compile-universal.js';
 import { createRendererRegionResolver } from './renderer-boundaries.js';
+import { logicalJsxSuggestion } from './strong-fixes.js';
 
 const COMPAT_EXPORTS = new Set(['unstable_batchedUpdates', 'StrictMode']);
 // APIs that build or inspect element descriptors, by import source.
@@ -14,12 +21,16 @@ const JSX_RUNTIME_EXPORTS = new Set(['jsx', 'jsxs', 'jsxDEV', 'Fragment']);
 const JSX_RUNTIME = /^octane\/(?:strong\/)?jsx(?:-dev)?-runtime$/;
 const SUPPRESSION_PROPS = new Set(['suppressHydrationWarning', 'suppressNativeChangeWarning']);
 const FUNCTIONS = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration']);
+const LOOP = /^(?:For|While|DoWhile)/;
+// Octane can render one of these for the whole page, however many rows hold it.
+const RESOURCE_TAGS = new Set(['link', 'script', 'style']);
 const SKIP_KEYS = new Set(['type', 'loc', 'start', 'end', 'range', 'metadata', 'parent']);
 
 // These checks share the Strong visitor's lexical bindings. The policy itself
 // never annotates the parser tree or changes the output of valid programs.
 export function createStrongTemplatePolicy({
 	ast,
+	createFunctionScope,
 	report,
 	resolve,
 	unwrap,
@@ -32,15 +43,124 @@ export function createStrongTemplatePolicy({
 	const pending = [];
 	const seen = new WeakMap();
 	const jsxReturns = new WeakMap();
+	const localComponents = new WeakSet();
 	const templateDialect = /\.tsrx(?:[?#]|$)/.test(filename);
 	const domAt =
 		options.rendererRegionResolver ?? createRendererRegionResolver(ast, source, filename, options);
-	function add(code, node, message) {
+	function add(code, node, message, suggestions = []) {
 		let codes = seen.get(node);
 		if (codes?.has(code)) return;
 		if (!codes) seen.set(node, (codes = new Set()));
 		codes.add(code);
-		pending.push({ code, node, message });
+		pending.push({ code, node, message, suggestions });
+	}
+	function recordComponent(value, lazy = false) {
+		if (value?.kind === 'callback-choice') {
+			for (const choice of value.values) recordComponent(choice, lazy);
+			return;
+		}
+		if (value?.kind !== 'callback') return;
+		if (!lazy) {
+			localComponents.add(value.node);
+			return;
+		}
+		// lazy invokes the loader without renderer arguments. Follow a simple
+		// local result, leaving arbitrary thenables and imported modules opaque.
+		const { node } = value;
+		let result = unwrap(node.body);
+		if (result.type === 'BlockStatement') {
+			if (result.body.length !== 1 || result.body[0].type !== 'ReturnStatement') return;
+			result = unwrap(result.body[0].argument);
+		}
+		const scope = createFunctionScope(node, value.scope);
+		const callee = result?.type === 'CallExpression' ? unwrap(result.callee) : null;
+		if (
+			callee?.type === 'MemberExpression' &&
+			!callee.computed &&
+			callee.object.name === 'Promise' &&
+			!resolve(scope, 'Promise') &&
+			callee.property.name === 'resolve'
+		) {
+			result = unwrap(result.arguments[0]);
+		} else if (!node.async) return;
+		if (result?.type === 'ObjectExpression') {
+			const prop = result.properties.findLast(
+				(p) => p.type !== 'Property' || p.computed || (p.key.name ?? p.key.value) === 'default',
+			);
+			if (prop?.type !== 'Property' || prop.computed || prop.kind !== 'init') return;
+			result = prop.value;
+		}
+		if (result) recordComponent(callableValue(result, scope));
+	}
+	// The renderer calls bodies with (props, scope, extra) and can supply the
+	// block as the receiver. Check source before lowering, including deferred
+	// handlers and parameter defaults. Only ordinary functions own a new frame.
+	function checkRendererScope(functions, renderRoots, hookNamedRoots) {
+		if (!templateDialect) return;
+		const component = (fn) =>
+			fn.body?.type === 'JSXCodeBlock' ||
+			localComponents.has(fn) ||
+			(renderRoots.has(fn) && !hookNamedRoots.has(fn));
+		const code = 'OCTANE_STRONG_RENDERER_SCOPE';
+		const inspect = /\b(?:arguments|this|eval|__s|__block|__extra)\b|\\u/.test(source);
+		function walk(node, parent, key, frame) {
+			if (!node?.type) return;
+			if (FUNCTIONS.has(node.type)) {
+				if (component(node)) return;
+				if (node.type !== 'ArrowFunctionExpression') frame = false;
+			}
+			if (node.type === 'StaticBlock' || (parent.type === 'PropertyDefinition' && key === 'value'))
+				frame = false;
+			const name = node.type === 'ThisExpression' ? 'this' : node.name;
+			// ESM forbids runtime bindings named eval. An ambient declaration
+			// is erased and must not hide a direct call to the intrinsic.
+			if (
+				node.type === 'CallExpression' &&
+				!node.optional &&
+				unwrap(node.callee)?.name === 'eval'
+			) {
+				add(
+					code,
+					node.callee,
+					'Direct eval can read private renderer bindings. Use an ordinary function.',
+				);
+			} else if (
+				(frame && (name === 'arguments' || name === 'this')) ||
+				name === '__s' ||
+				name === '__block' ||
+				name === '__extra'
+			) {
+				const lexical = createLexicalAnalysis(ast);
+				if (
+					node.type === 'ThisExpression' ||
+					isJsxBindingReference(node, parent, key) ||
+					(node.type === 'Identifier' &&
+						(isIdentifierReference(node, parent, key, lexical) || lexical.bindingNodes.has(node)))
+				)
+					add(
+						code,
+						node,
+						`\`${name}\` can expose or shadow a private renderer input. Use a named props parameter and alias conflicting names.`,
+					);
+			}
+			forEachRuntimeAstChild(node, (child, childKey) => walk(child, node, childKey, frame));
+		}
+		for (const { node } of functions) {
+			if (!component(node)) continue;
+			const first = node.params[0]?.name === 'this' ? 1 : 0;
+			const props = node.params[first];
+			const extra = props?.type === 'RestElement' ? props : node.params[first + 1];
+			if (extra)
+				add(
+					code,
+					extra,
+					'A Strong component accepts only props. Extra or rest parameters receive private renderer inputs. Destructure additional values from props.',
+				);
+			if (inspect) {
+				if (props) walk(props, node, 'params', true);
+				walk(node.body, node, 'body', true);
+			}
+		}
 	}
 	function elementApi(name, node) {
 		add(
@@ -97,6 +217,50 @@ export function createStrongTemplatePolicy({
 		})(ast);
 		for (const identifier of iteratedNames)
 			if (names.has(identifier.name)) singleItemFor(identifier);
+	}
+	// Whether an arm's setup can end it before its output.
+	function mayEndEarly(node, loop) {
+		if (!node || typeof node !== 'object') return false;
+		if (Array.isArray(node)) return node.some((child) => mayEndEarly(child, loop));
+		if (FUNCTIONS.has(node.type) || node.type?.startsWith('JSX')) return false;
+		if (armJump(node, loop, true) !== null) return true;
+		const inLoop = loop || LOOP.test(node.type);
+		for (const key in node)
+			if (!SKIP_KEYS.has(key) && !key.startsWith('_octane') && mayEndEarly(node[key], inLoop))
+				return true;
+		return false;
+	}
+	// Elements that each row of an `@for` renders, by the loop's iterable. A
+	// conditional arm, a callback, a prop value, and the output of a row that can
+	// end early are left out: if only one row renders them, a static `id` is unique.
+	// A nested `@for` collects its own rows.
+	const rowElements = new Map();
+	const staticRowIds = [];
+	function collectRowElements(value, iterable) {
+		const node = unwrap(value);
+		switch (node?.type) {
+			case 'BlockStatement':
+				if (!mayEndEarly(node.body, false))
+					for (const statement of node.body) collectRowElements(statement, iterable);
+				return;
+			case 'JSXCodeBlock':
+				collectRowElements(node.render, iterable);
+				return;
+			case 'JSXTryExpression':
+				collectRowElements(node.block, iterable);
+				return;
+			case 'JSXExpressionContainer':
+				collectRowElements(node.expression, iterable);
+				return;
+			case 'JSXElement':
+				if (!RESOURCE_TAGS.has(node.openingElement.name?.name))
+					rowElements.set(node.openingElement, iterable);
+				// A `<template>` holds a separate tree with its own IDs.
+				if (node.openingElement.name?.name === 'template') return;
+			// falls through
+			case 'JSXFragment':
+				for (const child of node.children) collectRowElements(child, iterable);
+		}
 	}
 	function checkKey(expression, scope) {
 		const node = unwrap(expression);
@@ -215,6 +379,71 @@ export function createStrongTemplatePolicy({
 		if (callback?.kind === 'callback') return returnsJSX(callback.node);
 		return callback?.kind === 'callback-choice' && callback.values.some(callbackReturnsJSX);
 	}
+	function isDirectLogicalJSX(node) {
+		const value = unwrap(node);
+		if (!value || FUNCTIONS.has(value.type)) return false;
+		if (
+			value.type === 'JSXElement' ||
+			value.type === 'JSXFragment' ||
+			value.type === 'JSXCodeBlock' ||
+			value.type === 'JSXIfExpression' ||
+			value.type === 'JSXForExpression' ||
+			value.type === 'JSXSwitchExpression' ||
+			value.type === 'JSXTryExpression'
+		)
+			return true;
+		if (value.type === 'LogicalExpression' && value.operator === '&&')
+			return isDirectLogicalJSX(value.right);
+		if (value.type === 'ConditionalExpression')
+			return isDirectLogicalJSX(value.consequent) || isDirectLogicalJSX(value.alternate);
+		return false;
+	}
+	function isComponent(node) {
+		const name = node.openingElement?.name;
+		return name != null && (name.type !== 'JSXIdentifier' || !/^[a-z]/.test(name.name));
+	}
+	// Whether JSX behaves the same in an `@if` arm as after `&&`. After `&&` it is a
+	// value, so a component in it gets its children as that value, a string or an
+	// element, and a hook in it belongs to the enclosing component. In an arm, a
+	// component gets a render block, and a hook's state ends when the arm hides.
+	function movesToArm(node) {
+		if (!node || typeof node !== 'object') return true;
+		if (Array.isArray(node)) return node.every(movesToArm);
+		if (node.type === 'JSXElement' && isComponent(node) && node.children.length !== 0) return false;
+		if (node.type === 'CallExpression') {
+			const callee = unwrap(node.callee);
+			if (/^use(?:[A-Z]|$)/.test(callee?.property?.name ?? callee?.name)) return false;
+		}
+		for (const key in node)
+			if (!SKIP_KEYS.has(key) && !key.startsWith('_octane') && !movesToArm(node[key])) return false;
+		return true;
+	}
+	function checkLogicalJSXChildren(node) {
+		if (!templateDialect) return;
+		// A component can read its own children, which the rewrite turns from a
+		// value into a block.
+		const parentReadsChildren = node.type === 'JSXElement' && isComponent(node);
+		for (const child of node.children ?? []) {
+			if (child?.type !== 'JSXExpressionContainer') continue;
+			const expression = unwrap(child.expression);
+			if (
+				expression?.type === 'LogicalExpression' &&
+				expression.operator === '&&' &&
+				isDirectLogicalJSX(expression.right)
+			) {
+				add(
+					'OCTANE_STRONG_LOGICAL_JSX',
+					expression,
+					'Use `@if` instead of `&&` to conditionally render JSX in a template. `expr && <…>` renders falsy numbers such as `0` or `NaN` as text, while `@if` renders nothing when the condition is falsy.',
+					[
+						logicalJsxSuggestion(child, expression, source, {
+							edits: !parentReadsChildren && movesToArm(expression.right),
+						}),
+					],
+				);
+			}
+		}
+	}
 	function suppression(name, node) {
 		if (SUPPRESSION_PROPS.has(name))
 			add(
@@ -307,9 +536,15 @@ export function createStrongTemplatePolicy({
 		} else if (node.type === 'JSXForExpression') {
 			const iterable = unwrap(node.right);
 			if (singleItemArray(iterable)) singleItemFor(node.right);
-			else if (iterable?.type === 'Identifier') iteratedNames.add(iterable);
+			else {
+				if (iterable?.type === 'Identifier') iteratedNames.add(iterable);
+				collectRowElements(node.body, iterable);
+			}
+		} else if (node.type === 'JSXElement' || node.type === 'JSXFragment') {
+			checkLogicalJSXChildren(node);
 		} else if (node.type === 'JSXOpeningElement') {
 			let root = node.name;
+			if (isJsxBindingReference(root, node, 'name')) recordComponent(resolve(scope, root.name));
 			let member = null;
 			while (root?.type === 'JSXMemberExpression') {
 				member = root;
@@ -323,19 +558,44 @@ export function createStrongTemplatePolicy({
 				namespaceAccess(member.property.name, member);
 			if (node.name?.type !== 'JSXIdentifier' || !/^[a-z]/.test(node.name.name) || !domAt(node))
 				return;
+			let id = null;
 			for (const attribute of node.attributes ?? []) {
-				if (attribute.type === 'JSXSpreadAttribute') spreadSuppressions(attribute.argument, scope);
-				else suppression(attribute.name?.name, attribute.name);
+				if (attribute.type === 'JSXSpreadAttribute') {
+					spreadSuppressions(attribute.argument, scope);
+					// The spread can replace an `id` written before it.
+					id = null;
+				} else {
+					suppression(attribute.name?.name, attribute.name);
+					if (attribute.name?.name === 'id') id = attribute;
+				}
 			}
+			if (id === null || !rowElements.has(node)) return;
+			const value = staticPrimitiveValue(
+				id.value?.type === 'JSXExpressionContainer' ? id.value.expression : id.value,
+				scope,
+				true,
+			);
+			if (typeof value === 'string' && value !== '')
+				staticRowIds.push({ id, value, iterable: rowElements.get(node) });
 		}
 	}
 	return {
 		visit,
+		checkRendererScope,
+		recordComponent,
 		enterKey: checkKey,
 		exitKey() {},
 		finish() {
 			if (singleItemConstants.size !== 0 && iteratedNames.size !== 0) reportSingleItemAliases();
-			for (const { code, node, message } of pending) report(code, node, message);
+			for (const { id, value, iterable } of staticRowIds)
+				if (!seen.get(iterable)?.has('OCTANE_STRONG_SINGLE_ITEM_FOR'))
+					add(
+						'OCTANE_STRONG_FOR_STATIC_ID',
+						id,
+						`Every row of this \`@for\` renders the ID \`${value}\`, so a label, ARIA attribute, or link that points at it finds only the first row. Call \`const id = useId();\` in the row, or derive the ID from the row's key, and use the same value in the attributes that refer to it.`,
+					);
+			for (const { code, node, message, suggestions } of pending)
+				report(code, node, message, suggestions);
 		},
 	};
 }

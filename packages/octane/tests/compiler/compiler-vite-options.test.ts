@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { resolveConfig, type Plugin } from 'vite';
+import { preview, resolveConfig, type InlineConfig, type Plugin } from 'vite';
 import { octane } from 'octane/compiler/vite';
 import { compile } from 'octane/compiler';
 import { createTextTypeFixture } from '../_text-type-project.js';
@@ -100,7 +100,9 @@ function componentChildren(code: string, component: string): unknown {
 				factories.add(specifier.local.name);
 			if (
 				specifier.type === 'ImportSpecifier' &&
-				['componentSlot', 'componentSlotVoid', 'ssrComponent'].includes(specifier.imported?.name)
+				['componentSlot', 'componentSlotVoid', 'ssrEnterComponent'].includes(
+					specifier.imported?.name,
+				)
 			)
 				componentSlots.add(specifier.local.name);
 		}
@@ -808,6 +810,54 @@ export function App(props: { label: Label }) @{ <p>{props.label}</p> }`;
 		}
 	});
 
+	it('keeps the contract of an imported component that gains a prop slot', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'octane-prop-slots-'));
+		try {
+			writeFileSync(
+				join(root, 'item.tsrx'),
+				`import { descriptorChildren, propSlot } from 'octane';
+export const Item = descriptorChildren(Impl);
+Item.Input = propSlot(Item, 'input');
+`,
+			);
+			writeFileSync(
+				join(root, 'extended.ts'),
+				`import { propSlot } from 'octane';
+import { Item } from './item.tsrx';
+import { External } from 'external';
+Item.Extra = propSlot(Item, 'extra');
+export { Item };
+export const Packaged = Object.assign(External, { Extra: propSlot(External, 'extra') });
+`,
+			);
+			const plugin = octane({ hmr: false });
+			configure(plugin, 'build');
+			const { code } = await (plugin.transform as any).call(
+				{
+					resolve: async (request: string) =>
+						request.startsWith('.') ? { id: join(root, request) } : { id: request, external: true },
+				},
+				`import { Item, Packaged } from './extended.ts';
+export function App(props) @{
+	<main>
+		<Item><Item.Input a={props.a} /><Item.Extra b={props.b} /><button /></Item>
+		<Packaged><Packaged.Extra c={props.c} /><i /></Packaged>
+	</main>
+}
+`,
+				join(root, 'App.tsrx'),
+			);
+			expect(code).not.toMatch(/Item\.(?:Input|Extra)|Packaged\.Extra/);
+			expect(code).toMatch(/input['"]?: \{ a: props\.a \}/);
+			expect(code).toMatch(/extra['"]?: \{ b: props\.b \}/);
+			expect(code).toMatch(/extra['"]?: \{ c: props\.c \}/);
+			expect(isChildrenBlock(code, componentChildren(code, 'Item'))).toBe(false);
+			expect(isChildrenBlock(code, componentChildren(code, 'Packaged'))).toBe(true);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it('does not load descriptor metadata for unrelated value imports', async () => {
 		const plugin = octane({ hmr: false });
 		configure(plugin, 'build');
@@ -1204,4 +1254,115 @@ export function Styled(props) @{ 'use dom bindings'; <div {...nativeAttrs(props.
 		}
 		expect(fewComments / commented).toBeLessThan(4);
 	}, 60_000);
+});
+
+describe('octane/compiler/vite crossOriginIsolation', () => {
+	const ISOLATION = {
+		'Cross-Origin-Opener-Policy': 'same-origin',
+		'Cross-Origin-Embedder-Policy': 'require-corp',
+	};
+
+	it('keeps the server.headers that vite preview inherits', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'octane-preview-isolation-'));
+		mkdirSync(join(root, 'dist'));
+		writeFileSync(join(root, 'dist/index.html'), '<main>preview</main>');
+		const server = await preview({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [octane({ hmr: false, crossOriginIsolation: true })],
+			server: { headers: { 'X-Custom': 'keep-me' } },
+			preview: { host: '127.0.0.1', port: 0 },
+		});
+		try {
+			const response = await fetch(server.resolvedUrls!.local[0]!);
+			await response.text();
+			expect(response.headers.get('x-custom')).toBe('keep-me');
+			expect(response.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+			expect(response.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+		} finally {
+			await server.close();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('adds the headers to preview.headers the app or a later plugin sets', async () => {
+		const resolvePreview = (config: InlineConfig) =>
+			resolveConfig(
+				{ root: ROOT, configFile: false, logLevel: 'silent', ...config },
+				'serve',
+				'production',
+				'production',
+				true,
+			);
+		const app = await resolvePreview({
+			plugins: [octane({ hmr: false, crossOriginIsolation: true })],
+			server: { headers: { 'X-Server': 'dev' } },
+			preview: { headers: { 'X-Preview': 'app' } },
+		});
+		expect(app.server.headers).toEqual({ 'X-Server': 'dev', ...ISOLATION });
+		expect(app.preview.headers).toEqual({ 'X-Preview': 'app', ...ISOLATION });
+
+		const later = await resolvePreview({
+			plugins: [
+				octane({ hmr: false, crossOriginIsolation: true }),
+				{ name: 'later', config: () => ({ preview: { headers: { 'X-Preview': 'plugin' } } }) },
+			],
+			server: { headers: { 'X-Server': 'dev' } },
+		});
+		expect(later.preview.headers).toEqual({ 'X-Preview': 'plugin', ...ISOLATION });
+
+		// Vite sends header names with `for...in`, inherited ones included.
+		const inheriting = await resolvePreview({
+			plugins: [
+				octane({ hmr: false, crossOriginIsolation: true }),
+				{
+					name: 'later',
+					config: () => ({
+						preview: {
+							headers: Object.assign(Object.create({ 'X-Inherited': 'base' }), {
+								'X-Own': 'own',
+							}),
+						},
+					}),
+				},
+			],
+		});
+		expect(inheriting.preview.headers).toEqual({
+			'X-Inherited': 'base',
+			'X-Own': 'own',
+			...ISOLATION,
+		});
+	});
+
+	it('keeps its isolation values over differently cased ones vite preview inherits', async () => {
+		const config = await resolveConfig(
+			{
+				root: ROOT,
+				configFile: false,
+				logLevel: 'silent',
+				plugins: [
+					octane({ hmr: false, crossOriginIsolation: true }),
+					{
+						name: 'later',
+						config: () => ({
+							server: {
+								headers: {
+									'cross-origin-opener-policy': 'unsafe-none',
+									'CROSS-ORIGIN-EMBEDDER-POLICY': 'unsafe-none',
+									'X-Later': 'kept',
+								},
+							},
+						}),
+					},
+				],
+			},
+			'serve',
+			'production',
+			'production',
+			true,
+		);
+		// Node's setHeader ignores case, so a later differently cased entry would win.
+		expect(config.preview.headers).toEqual({ 'X-Later': 'kept', ...ISOLATION });
+	});
 });

@@ -5,7 +5,7 @@ import {
 	canonicalModuleId,
 	cleanModuleId,
 	createOctaneCompiler,
-	isServerExportsRequest,
+	moduleBlockRequest,
 } from 'octane/compiler/bundler';
 import { resolveRendererForFile } from 'octane/compiler/renderers';
 import {
@@ -21,6 +21,7 @@ import {
 } from './shared.js';
 import { loadDescriptorChildrenImports } from './descriptor-children.js';
 import { textTypeFactsForLoader } from './text-types.js';
+import { WORKER_HOSTS, workerBlockKey, workerUrlModule } from './worker-host.js';
 import {
 	clearVoidComponentBuildInfo,
 	finishVoidComponents,
@@ -132,6 +133,7 @@ export default function octaneLoader(source, inputSourceMap) {
 			root,
 			profile,
 			...(options.strong === undefined ? null : { strong: options.strong }),
+			...(options.strongImports === undefined ? null : { strongImports: options.strongImports }),
 			...(options.strongDependencies === undefined
 				? null
 				: { strongDependencies: options.strongDependencies }),
@@ -153,11 +155,26 @@ export default function octaneLoader(source, inputSourceMap) {
 		});
 		const id = realModuleId(this.resource ?? this.resourcePath);
 		const authoredSource = String(source);
-		// `x.tsrx?server` holds only the block's exports, so none of the
-		// component preparation below applies.
-		const serverExports = isServerExportsRequest(id);
+		const blockRequest = moduleBlockRequest(id);
+		if (blockRequest === 'worker-url' || blockRequest === 'shared-worker-url') {
+			const key = workerBlockKey(root, cleanModuleId(id));
+			this.callback(
+				null,
+				workerUrlModule(
+					key,
+					environment === 'client' && this.hot === true,
+					options.crossOriginWorkerHost,
+					WORKER_HOSTS[blockRequest],
+					options.sharedWorkerHost === 'dataWorker',
+				),
+			);
+			return;
+		}
+		// `x.tsrx?server` and the worker's requests hold only a block, so none of
+		// the component preparation below applies.
+		const blockOnly = blockRequest !== null;
 		const textTypeCandidate =
-			!serverExports &&
+			!blockOnly &&
 			options.textTypes !== undefined &&
 			this.mode === 'production' &&
 			!dev &&
@@ -191,19 +208,22 @@ export default function octaneLoader(source, inputSourceMap) {
 			// their generic output for a later one-shot typed build either.
 			this.cacheable?.(false);
 		}
+		// A worker's child compiler holds no project and is never in watch mode
+		// itself, so both come from the page's compiler, its root.
+		const textTypeCompiler = this._compiler?.root;
 		const textTypes =
 			textTypeFilename !== undefined &&
-			this._compiler?.watchMode !== true &&
-			this._compiler?.options?.watch !== true;
+			textTypeCompiler?.watchMode !== true &&
+			textTypeCompiler?.options?.watch !== true;
 		const cssModuleConstants =
-			!serverExports && this[CSS_MODULE_CONTEXT_KEY]?.enabled === true
+			!blockOnly && this[CSS_MODULE_CONTEXT_KEY]?.enabled === true
 				? prepareCssModuleConstants(this, compiler, authoredSource, id, {
 						environment,
 						hmr,
 						dev,
 					})
 				: null;
-		const voidComponents = serverExports
+		const voidComponents = blockOnly
 			? null
 			: prepareVoidComponents(this, authoredSource, id, {
 					environment,
@@ -211,20 +231,29 @@ export default function octaneLoader(source, inputSourceMap) {
 					dev,
 					profile,
 				});
-		const finish = (clientOnlyImports, isDescriptorChildrenImport, textTypeFacts, callback) => {
-			try {
-				const result = compiler.transform(authoredSource, id, {
+		const esmResolver =
+			!blockOnly && options.strongImports === true && typeof this.getResolve === 'function'
+				? this.getResolve({ dependencyType: 'esm' })
+				: null;
+		const strongImportResolver =
+			esmResolver === null ? null : (request, importer) => esmResolver(dirname(importer), request);
+		const finish = (clientOnlyImports, componentContracts, textTypeFacts, callback) => {
+			const fail = (error) => callback(error instanceof Error ? error : new Error(String(error)));
+			const compile = (resolveImport) => {
+				return compiler.transform(authoredSource, id, {
 					environment,
+					...(resolveImport === undefined ? null : { resolveImport }),
 					hmr,
 					dev,
 					profile,
 					...(clientOnlyImports.length > 0 ? { clientOnlyImports } : null),
-					...(isDescriptorChildrenImport === null ? null : { isDescriptorChildrenImport }),
+					...componentContracts,
 					...(textTypeFacts === undefined ? null : { textTypeFacts }),
 					...cssModuleConstants?.transformOptions,
 					...voidComponents?.transformOptions,
 				});
-
+			};
+			const settle = (result) => {
 				finishVoidComponents(this, voidComponents, result);
 				if (result === null) {
 					callback(null, source, this.sourceMap === false ? undefined : inputSourceMap);
@@ -259,8 +288,16 @@ export default function octaneLoader(source, inputSourceMap) {
 				const sourceMap =
 					this.sourceMap === false ? undefined : composeSourceMaps(result.map, inputSourceMap);
 				callback(null, result.code, sourceMap);
+			};
+			try {
+				const compiled =
+					strongImportResolver === null
+						? compile()
+						: compiler.resolvingImports(authoredSource, id, strongImportResolver, compile);
+				if (compiled instanceof Promise) compiled.then(settle).catch(fail);
+				else settle(compiled);
 			} catch (error) {
-				callback(error instanceof Error ? error : new Error(String(error)));
+				fail(error);
 			}
 		};
 
@@ -270,7 +307,7 @@ export default function octaneLoader(source, inputSourceMap) {
 				? compiler.clientReferenceForFile(id)
 				: null;
 		const needsServerImports =
-			!serverExports &&
+			!blockOnly &&
 			environment === 'server' &&
 			currentReference === null &&
 			typeof this.getResolve === 'function';
@@ -278,20 +315,25 @@ export default function octaneLoader(source, inputSourceMap) {
 			? compiler.findServerImportRequests(authoredSource, id)
 			: [];
 		const mayUseDescriptorImports =
-			!serverExports &&
+			!blockOnly &&
 			typeof this.getResolve === 'function' &&
 			(environment !== 'server' || currentReference === null) &&
 			/\.(?:tsrx|tsx)$/.test(cleanModuleId(id)) &&
 			/<\s*[A-Z_$]/.test(authoredSource) &&
 			authoredSource.includes('import');
-		if (requests.length > 0 || mayUseDescriptorImports || textTypes) {
+		if (
+			requests.length > 0 ||
+			mayUseDescriptorImports ||
+			textTypes ||
+			strongImportResolver !== null
+		) {
 			const asyncCallback = this.async?.() ?? callback;
 			Promise.all([
 				requests.length > 0 ? resolveClientOnlyImports(this, compiler, authoredSource, id) : [],
 				mayUseDescriptorImports ? loadDescriptorChildrenImports(this, authoredSource, id) : null,
 				textTypes
 					? textTypeFactsForLoader(
-							this._compiler,
+							textTypeCompiler,
 							options.textTypes.tsconfig,
 							compilerOptions.renderers,
 							cleanModuleId(id),
@@ -304,8 +346,8 @@ export default function octaneLoader(source, inputSourceMap) {
 						}))
 					: undefined,
 			]).then(
-				([imports, descriptorImport, textTypeFacts]) =>
-					finish(imports, descriptorImport, textTypeFacts, asyncCallback),
+				([imports, componentContracts, textTypeFacts]) =>
+					finish(imports, componentContracts, textTypeFacts, asyncCallback),
 				(error) => asyncCallback(error instanceof Error ? error : new Error(String(error))),
 			);
 			return;

@@ -24,6 +24,12 @@ const compiled = compile(fixture, fixturePath, { dev: false, hmr: false, mode: '
 assert.deepEqual(compiled.diagnostics, []);
 
 async function bundle(instrument) {
+	// The generic writer lived in src/runtime.ts until the #2103 runtime split moved
+	// it to src/runtime/host-props.ts. Instrument either layout so frozen pre-split
+	// source roots still work, and require exactly one definition across the bundle:
+	// zero would leave the counter untouched and make every routing count vacuously 0.
+	const entry = 'export function setAttribute(el: Element, name: string, value: any): void {';
+	let entryMatches = 0;
 	const result = await build({
 		entryPoints: [path.join(import.meta.dirname, 'entry.mjs')],
 		bundle: true,
@@ -48,22 +54,23 @@ async function bundle(instrument) {
 						resolveDir: import.meta.dirname,
 					}));
 					if (instrument)
-						plugin.onLoad({ filter: /\/src\/runtime\.ts$/ }, ({ path: filename }) => {
-							let contents = fs.readFileSync(filename, 'utf8');
-							const entry =
-								'export function setAttribute(el: Element, name: string, value: any): void {';
-							assert.equal(
-								contents.split(entry).length,
-								2,
-								'generic writer instrumentation must match once',
-							);
-							contents = contents.replace(entry, entry + '\n globalThis.__attributeRouting++;');
-							return { contents, loader: 'ts', resolveDir: path.dirname(filename) };
-						});
+						plugin.onLoad(
+							{ filter: /\/src\/runtime(?:\/host-props)?\.ts$/ },
+							({ path: filename }) => {
+								let contents = fs.readFileSync(filename, 'utf8');
+								const matches = contents.split(entry).length - 1;
+								if (matches === 0) return undefined;
+								entryMatches += matches;
+								assert.equal(matches, 1, 'generic writer instrumentation must match once');
+								contents = contents.replace(entry, entry + '\n globalThis.__attributeRouting++;');
+								return { contents, loader: 'ts', resolveDir: path.dirname(filename) };
+							},
+						);
 				},
 			},
 		],
 	});
+	if (instrument) assert.equal(entryMatches, 1, 'generic writer instrumentation must match once');
 	return result.outputFiles[0].text;
 }
 

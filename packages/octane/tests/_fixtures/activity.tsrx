@@ -1,4 +1,12 @@
-import { Activity, use, useState, useEffect, useLayoutEffect, useInsertionEffect } from 'octane';
+import {
+	Activity,
+	memo,
+	use,
+	useState,
+	useEffect,
+	useLayoutEffect,
+	useInsertionEffect,
+} from 'octane';
 
 // Child logs render + effect mount/unmount, exposes its setState so the test can
 // bump state, and renders its count so state preservation is observable.
@@ -228,4 +236,95 @@ export function OrderActivity(props) @{
 			<OrderParent log={props.log} />
 		</Activity>
 	</div>
+}
+
+function InsertionRows(props) @{
+	useInsertionEffect(() => {
+		props.log(`ins:${props.query}`);
+		return () => props.log(`ins-clean:${props.query}`);
+	}, [props.query]);
+	if (props.promise) use(props.promise);
+	@for (const id of props.items; key id) {
+		<li class="ins-row">{`${props.query}:${id}`}</li>
+	}
+}
+const MemoInsertionRows = memo(InsertionRows);
+
+export function HiddenBailAndInsertActivity(props) @{
+	<div id="host">
+		<span id="urgent-out">{props.urgent as string}</span>
+		<ul id="ins-rows">
+			<Activity mode="hidden">
+				<MemoInsertionRows
+					query={props.query}
+					items={props.items}
+					promise={props.promise}
+					log={props.log}
+				/>
+			</Activity>
+		</ul>
+	</div>
+}
+
+function ReplacingRow(props) @{
+	const [before, setBefore] = useState(true);
+	props.expose(setBefore);
+	@if (before) {
+		<b id={`${props.id}-before`}>{'before'}</b>
+	} @else {
+		<i id={`${props.id}-after`}>{'after'}</i>
+	}
+}
+
+function FailingRow(props) @{
+	const [fail, setFail] = useState(false);
+	props.expose(setFail);
+	if (fail) throw new Error('row failed');
+	<u id="row-ok">{'ok'}</u>
+}
+
+// Sibling rows replace their own roots in one commit while a caught failure
+// between them swaps in its fallback. Every new root must stay hidden.
+export function SiblingReplacingRowsActivity(props) @{
+	<div id="host">
+		<Activity mode={props.mode}>
+			<ReplacingRow id="first" expose={props.exposeFirst} />
+			@try {
+				<FailingRow expose={props.exposeFail} />
+			} @catch (error, reset) {
+				<em id="row-fallback">{'failed'}</em>
+			}
+			<ReplacingRow id="last" expose={props.exposeLast} />
+		</Activity>
+	</div>
+}
+
+// Two hidden rows replace their roots in one flush while a sibling unmounts a
+// child with a layout cleanup between them.
+function LayoutCleanupChild(props) @{
+	useLayoutEffect(() => () => props.onDetach(), []);
+	<span id="trigger">{'trigger'}</span>
+}
+
+function LayoutCleanupTrigger(props) @{
+	const [show, setShow] = useState(true);
+	props.expose(setShow);
+	@if (show) {
+		<LayoutCleanupChild onDetach={props.onDetach} />
+	}
+}
+
+export function EarlyStopSiblingReplacingActivity(props) @{
+	<div id="host">
+		<Activity mode="hidden">
+			<ReplacingRow id="first" expose={props.exposeFirst} />
+			<ReplacingRow id="last" expose={props.exposeLast} />
+		</Activity>
+		<LayoutCleanupTrigger expose={props.exposeTrigger} onDetach={props.onDetach} />
+	</div>
+}
+
+export function SuspendingReplacementRoot(props) @{
+	const value = use(props.promise);
+	<div id="replacement">{value as string}</div>
 }

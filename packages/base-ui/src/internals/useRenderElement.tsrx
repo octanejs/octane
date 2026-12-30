@@ -11,7 +11,7 @@ import { resolveStyle } from '../utils/resolveStyle';
 import { mergeStyles } from '../utils/mergeStyles';
 import { mergeProps, mergePropsN, mergeClassNames } from '../merge-props';
 
-type IntrinsicTagName = keyof React.JSX.IntrinsicElements;
+export type DefaultTagName = keyof typeof defaultHosts;
 
 /**
  * Renders a Base UI element.
@@ -23,7 +23,7 @@ type IntrinsicTagName = keyof React.JSX.IntrinsicElements;
 export function useRenderElement<
 	State extends Record<string, any>,
 	RenderedElementType extends Element,
-	TagName extends IntrinsicTagName | undefined,
+	TagName extends DefaultTagName | undefined,
 	Enabled extends boolean | undefined = undefined,
 >(
 	element: TagName,
@@ -50,7 +50,7 @@ export function useRenderElement<
 function useRenderElementProps<
 	State extends Record<string, any>,
 	RenderedElementType extends Element,
-	TagName extends IntrinsicTagName | undefined,
+	TagName extends DefaultTagName | undefined,
 	Enabled extends boolean | undefined,
 >(
 	componentProps: UseRenderElementComponentProps<State>,
@@ -111,7 +111,7 @@ function useRenderElementProps<
 	return outProps;
 }
 
-function resolveRenderFunctionProps<TagName extends IntrinsicTagName | undefined>(
+function resolveRenderFunctionProps<TagName extends DefaultTagName | undefined>(
 	props: NonNullable<UseRenderElementParameters<any, any, TagName, any>['props']>,
 ): RenderFunctionProps<TagName> {
 	if (Array.isArray(props)) {
@@ -125,7 +125,7 @@ const COMPONENT_IDENTIFIER_PATTERN = /^[A-Z][A-Za-z0-9$]*$/;
 const LOWERCASE_CHARACTER_PATTERN = /[a-z]/;
 
 function evaluateRenderProp<T extends React.ElementType, S>(
-	element: IntrinsicTagName | undefined,
+	element: DefaultTagName | undefined,
 	render: BaseUIComponentProps<T, S>['render'],
 	props: HTMLProps,
 	state: S,
@@ -147,11 +147,7 @@ function evaluateRenderProp<T extends React.ElementType, S>(
 		}
 		return render(props, state);
 	}
-	if (element) {
-		if (typeof element === 'string') {
-			return renderTag(element, props);
-		}
-	}
+	if (typeof element === 'string') return renderTag(element, props);
 	// Unreachable, but the typings on `useRenderElement` need to be reworked
 	// to annotate it correctly.
 	throw new Error('Base UI: Render element or function are not defined.');
@@ -181,18 +177,35 @@ function warnIfRenderPropLooksLikeComponent(renderFn: { name: string }) {
 	);
 }
 
-function renderTag(Tag: string, props: Record<string, any>) {
-	if (Tag === 'button') {
-		return <button type="button" {...props} key={props.key} />;
+// OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]:
+// Strong hosts must be literal. Call these renderers directly to return a host
+// descriptor with the caller's key and ref, without another component boundary.
+const defaultHosts = {
+	a: React.tag`a`,
+	button: (props: Record<string, any>) => <button type="button" {...props} key={props.key} />,
+	div: React.tag`div`,
+	fieldset: React.tag`fieldset`,
+	form: React.tag`form`,
+	h2: React.tag`h2`,
+	h3: React.tag`h3`,
+	img: (props: Record<string, any>) => <img alt="" {...props} key={props.key} />,
+	input: React.tag`input`,
+	label: React.tag`label`,
+	li: React.tag`li`,
+	nav: React.tag`nav`,
+	output: React.tag`output`,
+	p: React.tag`p`,
+	span: React.tag`span`,
+	ul: React.tag`ul`,
+};
+
+function renderTag(name: DefaultTagName, props: Record<string, any>) {
+	if (!Object.hasOwn(defaultHosts, name)) {
+		throw new TypeError(
+			'Base UI: Unsupported defaultTagName. Use a render function to choose another host.',
+		);
 	}
-	if (Tag === 'img') {
-		return <img alt="" {...props} key={props.key} />;
-	}
-	// OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: template JSX
-	// replaces `createElement`, which Strong mode rejects. The spread carries `key`, and a direct
-	// call whose JSX spreads only an unreassigned parameter builds the element during the call, as
-	// `createElement` did (octanejs/octane#3283).
-	return <Tag {...props} />;
+	return defaultHosts[name](props);
 }
 
 type RenderFunctionProps<TagName> = TagName extends keyof React.JSX.IntrinsicElements

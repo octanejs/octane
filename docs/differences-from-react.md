@@ -497,6 +497,25 @@ Also never cached in compatibility mode:
 - **Values the render tree never reads.** A calculation used only by an event
   handler pays nothing.
 
+In either mode, a value that its own render changes is computed again on every
+render, as plain JavaScript computes it:
+
+```tsx
+const rows = buildRows(items);
+rows.push(footer); // Not cached: a reused array would gain a second footer.
+const totals = buildTotals(items);
+const ranked = [...totals].sort(byAmount); // `totals` stays cached: sort changes a copy.
+```
+
+Setup or the template changes a value when it writes or deletes one of its
+properties, calls a built-in method that changes it (`push`, `sort`, `set`,
+`add`, and the like), passes it to a call whose result is unused, or does any
+of these to an alias or to one of its parts. A call whose result is used reads
+its arguments, under the projection contract above. Handlers and effects run
+after the render, so a change they make keeps the cached value. So does a
+write to a signal handle (a `$`-named value), which holds its value between
+renders.
+
 Within those bounds the contract is pure render: the cached value is reused while
 its tracked inputs are unchanged, so a projection that reads state no input
 witnesses keeps its old value. Pass such state through
@@ -533,6 +552,19 @@ can be observed, preserving the existing runtime path and allocation profile for
 ordinary two-item destructuring. Escaped or ambiguous tuples conservatively
 receive the complete three-item shape.
 
+## Experimental shared stores
+
+A store from `octane/signals/client` can have readers in multiple roots,
+as in [React's experimental store tests](https://github.com/react/react/blob/98a58fcec8d1e75fe6af046611fd25bd640180aa/packages/react-reconciler/src/__tests__/ReactUseStore-test.js#L3791-L3817).
+Each Octane root hydrates independently.
+A visible server snapshot can delay readers in its own root while readers
+in another root already show the latest value. Unmounting one root leaves
+subscribers in other roots connected.
+
+Octane enforces the Signals write guard. Calling `store.set(value)` during
+client or server rendering throws `SignalWriteError`. Write from an event or
+effect instead.
+
 ## Linked state updates without a render-time setter
 
 React sometimes keeps local state in sync with a changing prop by calling a
@@ -565,7 +597,8 @@ The tuple also supports the same optional latest-value getter as `useState`.
 ## Optional Strong mode
 
 Strong modules infer effect dependencies and cache eligible declarations. They
-also require keyed `@for` lists and branded HTML values. Strong compiles `.tsrx`,
+also require keyed `@for` lists and branded HTML values, and [reject dynamic
+string tags](#restricting-dynamic-jsx-tags) at runtime. Strong compiles `.tsrx`,
 `.ts`, and `.js` modules; a `.tsx` or `.jsx` module that it reaches reports
 `OCTANE_STRONG_TSX_MODULE`, because its JSX lowers to element descriptors
 instead of compiled templates. See the
@@ -938,6 +971,65 @@ For a function-as-child API that also accepts ordinary template children, use
 `typeof children === 'function' && !isChildrenBlock(children)` before invoking a
 render prop. A compiled children body must be rendered through Octane.
 
+### Prop slots
+
+`propSlot(Component, 'prop')` declares a member component whose attributes are
+one prop of its parent:
+
+```tsrx
+import { propSlot, type OctaneNode } from 'octane';
+
+interface Action<Input> {
+  run: (input: Input) => void;
+}
+
+function Root<Input>(props: {
+  action: Action<Input>;
+  input: Input;
+  children?: OctaneNode;
+}) @{
+  <button onClick={() => props.action.run(props.input)}>{props.children}</button>
+}
+
+const ActionItem = Object.assign(Root, { Input: propSlot(Root, 'input') });
+
+function React(props: { message: string; react: Action<{ message: string; emoji: string }> }) @{
+  <ActionItem action={props.react}>
+    <ActionItem.Input message={props.message} emoji="👍" />
+    <b>React</b>
+  </ActionItem>
+}
+```
+
+The call compiles as
+`<ActionItem action={props.react} input={{ message: props.message, emoji: '👍' }}>`
+with `<b>` as its only child. The slot never renders, and `children` does not
+contain it. In `.tsrx` files, TypeScript infers the prop's type from the
+parent's other attributes, then completes and checks the slot's own attributes
+against it.
+
+Only a declared slot compiles this way; any other member called `Input` stays an
+ordinary child. A declared slot must be one prop of its parent, so these are
+compile errors (`OCTANE_PROP_SLOT`):
+
+- a slot that is not a direct child of its parent, such as one inside `@if`,
+  `@for`, an expression, a fragment, or another component. Pass `input={…}` to
+  choose the value conditionally;
+- a second slot for the same prop, or the slot and the prop together;
+- children or a `key` on the slot.
+
+A spread on the parent may hold the same prop. The slot comes after it, so the
+slot's value wins.
+
+Declare the slot on a module-level component, with `Object.assign` as above or
+with `ActionItem.Input = propSlot(ActionItem, 'input')`, and write the prop name
+as a string literal. Import the component by name or as a default export: the
+Vite and Rspack plugins follow its named re-exports, and a module that adds
+members to an imported component keeps that component's slots. They do not follow
+a namespace import or `export *`. A slot that the compiler could not place throws
+when it renders. Because the slot is written as a child, the parent's props type
+needs `children`. Prop slots require the DOM renderer.
+
 ### Named render bodies
 
 In Strong-mode DOM templates, a block passed directly to a component prop is
@@ -1245,6 +1337,41 @@ Other current differences:
   aliases `float`.
 - Child boundaries can leave empty comment anchors inside an `option`; its
   visible text and selected value are the supported observations.
+
+## Restricting dynamic JSX tags
+
+By default, a string used as a component type selects a host element, as in
+React. [Strong mode](#optional-strong-mode) prevents data from choosing an
+arbitrary host name in compiled DOM JSX, both on the client and during SSR.
+
+In Strong modules, `<Tag />`, `<props.Tag />` and `<{expr} />` throw a
+`TypeError` at runtime if the evaluated tag is a string. Static JSX like
+`<button />` and component functions still work. Select among components or
+declare literal names with the `tag` template.
+
+```tsrx
+'use strong';
+import { tag } from 'octane';
+
+const Heading = tag`h2`;
+const Subheading = tag`h3`;
+
+function Title({ secondary, children }) {
+  const Tag = secondary ? Subheading : Heading;
+  return <Tag>{children}</Tag>;
+}
+```
+
+Declare these components at module scope to preserve their identity across
+renders. Use a single name without escapes or substitutions. The helper expects
+a frozen template array, as produced by native tagged templates. TypeScript
+checks event handlers and requires trusted HTML for `dangerouslySetInnerHTML`.
+It can't infer tag-specific attributes from template text.
+
+Compatibility modules and native renderers keep their existing behavior.
+Strong already disallows importing `createElement` from `octane`. Authors
+still choose which tags and props are safe to expose. The tag check doesn't
+sanitize props or HTML.
 
 ## Trusted Types
 
@@ -1566,7 +1693,17 @@ transition's components, or when the transition updates nothing. When `flushSync
 first and the falling edge takes a later task. A cue keeps transition priority and renders the
 transition's work with it when that work is not hook state, inside a Suspense
 boundary that is holding a suspended transition, when `flushSync` drains both, or
-when the cue starts during a render, a commit, or the transition's task. An urgent
+when the cue starts during a render, a commit, or the transition's task. If that
+combined render suspends into a hold, the cue renders again on its own, against
+the committed work. A `root.render` inside a transition is part of the transition,
+as React queues it in the transition's lane: `isPending` falls when the request
+commits and stays raised while its render is held. A later `root.render`
+supersedes a held one, as both share the root's queue. A transition request keeps
+the earlier transition pending with its own, and an urgent request ends it, so
+that transition's `isPending` falls after the urgent commit. A `root.render` made
+after `await` in an Action joins the pending Action like Octane's other post-`await`
+updates, so a held render keeps the screen and `isPending`; React renders it at
+default priority. An urgent
 update to a component whose transition is waiting renders it in the microtask
 flush. `flushSync` and `act()` drain both priorities.
 
@@ -1609,12 +1746,67 @@ inside `<Suspense>` (updates, mounts, and hidden-reveal replays), `@try`/`@pendi
 `<ErrorBoundary>`/`@catch`, and `<Activity>`
 (offscreen hidden prerendering, updates inside hidden subtrees, hiding, and revealing) —
 when its ~5 ms slice expires (or `navigator.scheduling.isInputPending()` signals
-waiting input), committing atomically only once the full pass finishes. An urgent
-update, controlled input, `flushSync`, or newer transition targeting the same root
-rolls back the paused transaction cleanly and lets urgent work commit immediately
-before resuming or restarting the transition; a single atomic component body (or a
+waiting input), committing atomically only once the full pass finishes. Urgent
+edits can commit without restarting a paused DOM transition when their work is
+disjoint. For example, while a keyed `@for` is still matching keys from the
+start of the list, a component in a row it hasn't reached yet can update.
+The transition keeps the completed rows and reconciles the rest against the
+latest committed state. Overlapping urgent work, `flushSync`, or a superseding
+transition rolls back the paused transaction. If the parent owns both an input
+and the list, it renders again over the latest edit. On a retry of the same
+transition, Octane can reuse staged binding updates from completed, props-only
+`memo` rows with shallowly equal inputs. Rows with hooks, context reads, or
+custom comparators still render normally. When an eligible row queues
+separate style writes, Octane can replay them in order with its other
+bindings. This requires a fixed-size binding cache and a contiguous set
+of writes owned by the row. Unrecognized writes and snapshots prevent
+saving rows from that attempt.
+A single atomic component body (or a
 hydration pass) still runs to completion within its slice, and a
 5 s starvation deadline finishes a repeatedly-yielded pass.
+
+Universal renderers (`octane/universal`, used by `@octanejs/three` and
+`@octanejs/lynx`) also render transition and `useDeferredValue` work in a later
+host task, including a suspended transition's retry once its data settles. A
+retry that also reveals a fallback an urgent render committed keeps the
+microtask. A universal transition render in that task yields between components,
+keyed `@for` rows, and branches when its ~5 ms slice expires, and commits only
+once every component has rendered. Urgent work, a newer transition, or a direct
+`root.render()` restarts it; a sync flush, `act()`, a transported root's
+`flushTransport()`, or the 5 s starvation deadline finishes it without yielding.
+A retry of suspended content, compact list rows, and compiler leaf rows still
+render whole ([#3459](https://github.com/octanejs/octane/issues/3459)). A
+universal root inside a DOM boundary, such as Three's `Canvas`, renders that
+work as a DOM transition of the boundary, sharing the DOM's ~5 ms slices and
+commit; a `Canvas` prop change or first mount still renders whole. A host with no timers can pass
+`scheduleTask`; without it, the root renders that work on its microtask
+scheduler.
+
+A universal `root.render` (or `renderAsync`, or `prepare`) inside a universal
+`startTransition` is part of that transition, as on DOM roots: `isPending` stays
+raised until the request commits, including while its render is held, and a
+`universalTry` boundary that already shows content keeps it. Unlike React, the
+call still renders at once: it returns its attempt, `suspended` while the new tree
+waits for data, without committing a fallback, and the retry commits in a later
+host task. Aborting the returned attempt, or a transport rejecting it before
+acknowledgement, ends the request; state its transition staged on that root still
+commits. A later
+`root.render` supersedes a held one: a transition request keeps the earlier
+transition pending with its own, and an urgent request ends it. Urgent work on the
+root while a request is held renders against the input the request has not
+replaced yet. When one transition renders several universal roots, `isPending`
+stays raised until every one of them commits, as for DOM roots. Only the
+synchronous `startTransition` scope counts: a `root.render` after an Action's
+`await` is urgent, as in React. A DOM root's `root.render` instead joins the
+pending Action (see above). Universal hook setters called after `await` still join
+the in-flight Action; only a universal `root.render` does not. A root's first
+render, and a root inside a DOM boundary such as Three's `Canvas`, stay urgent.
+
+DOM and universal transitions are separate systems. Each runtime tracks its own
+`startTransition` scopes and its own `isPending`: a universal `root.render` inside
+the DOM's `startTransition` renders urgently, a DOM `useTransition` does not track
+universal work, and a universal `useTransition` does not track DOM work. React has
+one transition across every root, custom renderers included.
 
 Ready query and asynchronous `derived$` publications coalesce native component
 rendering in the same host-task queue. Source subscriptions, graph effects, and
@@ -1652,41 +1844,14 @@ earlier-settled success that is waiting for admission. Bursts of expensive error
 subscribers or `@catch` work remain unpaced. This preserves the existing failure
 contract; the successful-publication guarantee does not bound rejection work.
 
-Native `ResizeObserver` callbacks run inside the browser's resize delivery loop.
-An ordinary microtask commit that resizes an already-delivered target can trigger
-`ResizeObserver loop completed with undelivered notifications`, even when the
-layout eventually settles. A transition-only update renders in a later task, outside
-that loop, but an urgent update or `flushSync` still commits inside it.
-Use Octane's `createResizeObserver` when a callback updates state or writes DOM
-that can resize its observed targets:
-
-```ts
-import { createResizeObserver } from 'octane';
-
-const observer = createResizeObserver((entries) => {
-  setWidth(entries[0].contentRect.width);
-});
-observer.observe(element);
-// Cleanup also discards callbacks that have not been delivered yet.
-observer.disconnect();
-```
-
-The helper returns a native observer and delivers callbacks in a separate task,
-coalescing entries per target and retaining the latest native measurement.
-`unobserve` removes a target's queued entry; `disconnect` clears the batch and
-the observer can be used again. Changing an observed target's box option also
-discards its queued entry. Manage observation through the returned instance's
-methods so deferred cleanup takes effect. Pass a second constructor argument,
-such as `iframe.contentWindow.ResizeObserver`, to use another window's observer.
-
-The global constructor and ordinary microtask batching stay unchanged. Native
-observers in unmodified dependencies still need an adapter. Deferral moves
-geometry changes outside the current delivery loop; it does not make a cyclic
-resize calculation converge. Initial synchronous measurement can remain in a
-layout effect before installing the observer.
-
-See the [Core APIs resize measurement guide](https://octanejs.dev/docs/core-apis#createResizeObserver)
-for a complete component and cleanup example.
+The browser delivers native `ResizeObserver` entries after animation frame
+callbacks and before paint. Update state directly in the observer callback
+when the UI needs to reflect the new size in that frame. An urgent update can
+commit in a microtask during the resize loop. A transition or a separate task
+can leave stale geometry on screen for a frame. If the update resizes the
+observed element, the browser may report
+`ResizeObserver loop completed with undelivered notifications`. Where possible,
+observe a container whose size is independent of the content you update.
 
 Delegated events commit on React's `batchedUpdates` schedule. The outermost
 dispatch of a discrete event such as `click`, `keydown`, `input`, or `submit`
@@ -1846,9 +2011,12 @@ Other consequences:
   [Suspense divergence #4](../packages/octane/audit/SUSPENSE_DIVERGENCE.md).
 - Multiple unhandled root errors in one flush throw an `AggregateError`; an
   unhandled error unmounts its root's whole tree (both match React).
-- `useSyncExternalStore` skips React's commit-time getSnapshot re-read for
-  unchanged values (the concurrent-interleaving window it guards doesn't exist
-  here).
+- `useSyncExternalStore` in the DOM renderer skips React's getSnapshot re-read
+  before a commit. If a store changes while a transition is paused, components
+  the transition mounts can commit different values of it. Layout effects can see
+  that; Octane corrects it before the browser paints. Universal roots check the
+  stores and signals a paused render read, and start over without yielding if one
+  changed, as React does.
 - Transition-priority `<Activity>` work — offscreen prerendering of a hidden
   `<Activity>`, transitions triggered inside a hidden `<Activity>`, hiding, and
   revealing — cooperatively time-slices in ~5 ms chunks and preempts cleanly on
@@ -1870,6 +2038,34 @@ Other consequences:
 - `version` reports Octane's own package version (`0.x`), not a React version —
   ported code gating on `version >= '19'` must not rely on it. The same value is
   exported by the client, server, and static entry points.
+
+## Client `cache(fn)`
+
+In stable React 19, a client `cache(fn)` wrapper calls `fn` every time.
+Octane follows [React’s experimental client cache](https://github.com/react/react/pull/38698).
+Components that call the same cached function with the same arguments can
+share a result across DOM roots in one batch. If you need a fresh object
+on every call, call `fn` directly.
+
+A transition can preload a result by calling a cached function before scheduling
+an update. Suspense and hidden Activity boundaries keep entries for retries
+until the content becomes visible. The compiler still memoizes ordinary
+promise creations feeding `use()` independently.
+
+Universal renderers such as Ink and OpenTUI share results within a render,
+across its Suspense retries and between roots in a Universal transition. In
+a browser, a transition preload can serve both DOM and Universal roots.
+Universal retries replay the whole root. A new reader outside a pending
+boundary in that root can reuse the same result until the boundary reveals.
+Without `window`, calls outside a render or Universal transition run uncached.
+
+## Server `cache(fn)`
+
+Octane also follows [React’s experimental SSR cache](https://github.com/react/react/pull/38730).
+Each [server render](./ssr.md#share-data-within-one-server-render) owns a
+cache, including static markup. This does not require Server Components.
+Without async storage, calls after an `await` run uncached. `cacheSignal()`
+returns `null` on both entry points.
 
 ## Parallel `use()`: no suspense waterfalls
 
@@ -1910,7 +2106,9 @@ and remains sequential.
   `benchmarks/async-waterfall`: 20.1ms vs React's 307.3ms on a 10-level chain.
 - **Suspending rows of one keyed list start together**: the rows after a
   suspended row still render in that pass, so the list suspends once, on every
-  row's thenable, and retries once. React replays the suspended row once its
+  row's thenable, and retries once. That holds when a transition's time slice
+  yields partway through the list: its later slices finish the rows before the
+  list suspends. React replays the suspended row once its
   data lands and then continues to the next, so requests that rows create while
   rendering start one after another. Rows behind a suspended one cannot report
   an error before it settles, as in React.
@@ -2127,7 +2325,14 @@ errors; the failed root's tree still unmounts), and `onRecoverableError`
 its server DOM and render on the client — see the hydration section).
 Each callback receives only the error: there is no `errorInfo`/`componentStack`
 second argument, matching the documented SSR `onError` shape (owner stacks are
-not part of Octane's API). Deletion-phase teardown errors (effect cleanups and
+not part of Octane's API).
+
+A layout snapshot depth error during `flushSync` follows React 19's browser
+default. If no boundary or `onUncaughtError` handles it, Octane unmounts the
+failed tree and reports the error to the browser before the flush returns.
+Inside `act()`, the test still receives the error.
+
+Deletion-phase teardown errors (effect cleanups and
 ref detaches thrown while a subtree unmounts) keep their existing boundary
 routing and report through the same callbacks: boundary-claimed →
 `onCaughtError`, unclaimed → `onUncaughtError` (else the default
@@ -2152,6 +2357,18 @@ function Search({ ref }) @{
 
 A ref may be a callback, a `{ current }` object, or an array of refs as shown
 above.
+
+In both compatibility and Strong modes, the compiler can keep an inline
+arrow or a local `const` arrow used only as a DOM ref attached across renders.
+When the node stays mounted and the values captured by the arrow stay the same,
+an unrelated update leaves its cleanup alone. A changed capture replaces the
+callback and runs the previous cleanup before attaching the new one.
+
+A ref can still reattach if it reads a nested or computed field such as
+`item.meta.id` or `item[key]`, or if later render code could change a captured
+field. To make the dependency explicit, read the value into a local before
+creating the callback. Use `useCallback(callback, null)` to request a fresh
+callback on every render.
 
 Octane also supports lazy initialization of a mutable ref with
 `useLazyRef(() => createValue())`. Plain `useRef(callback)` retains React-compatible
@@ -2251,6 +2468,17 @@ Server `useSyncExternalStore` falls back to `getSnapshot` when
 server hooks are no-ops; a server hook's transition starter does not invoke its
 callback. Portals emit an empty placeholder. A pending promise with no boundary
 makes a synchronous buffered render throw instead of returning partial HTML.
+
+Server rendering recurses once per nested component, so the JavaScript call
+stack bounds how deeply a tree can nest. Fizz resumes a subtree that overflows
+the stack in a fresh task; Octane does not, so the overflow fails the render
+with a `RangeError` that names the depth it reached and keeps the engine's error
+as its `cause` (production error 378). In a fresh Node process with the default
+stack, a component that returns its child nests past 2,000 levels, one that
+renders its child from an `@if` arm or through `createElement` past 1,000, and
+an `@for` row past 850. Levels that keep more of their own frames reach less,
+and a process the JIT has warmed reaches more. For deeper trees, flatten the
+nesting or render in a `Worker` created with a larger `resourceLimits.stackSizeMb`.
 
 ### Streaming
 
@@ -2498,8 +2726,7 @@ scheduling, and browser support.
 Octane does not implement:
 
 - class components or legacy `ReactDOM.render` roots;
-- Server Components/RSC, including `cache()`, `cacheSignal()`, and
-  `hydrateRoot`'s `formState` option;
+- Server Components/RSC and `hydrateRoot`'s `formState` option;
 - `StrictMode` double-invoke;
 - `Profiler`, `SuspenseList`, `forwardRef`, or `createRef`;
 - `captureOwnerStack` and development owner-stack collection (diagnostics

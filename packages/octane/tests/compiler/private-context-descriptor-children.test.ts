@@ -19,6 +19,7 @@ export function App() @{ <ReactCompat>${provider}</ReactCompat> }`,
 export function App() @{ <Frame>${provider}</Frame> }`,
 	'a directly called @{} function': `function Helper() @{ ${provider} }
 export function App() @{ <div>{Helper()}</div> }`,
+	'an @{} function that can return early': `export function App(props) @{ if (props.off) return null; ${provider} }`,
 };
 const isDescriptorChildrenImport = (request: string, imported: string) =>
 	request === './frame.tsrx' && imported === 'Frame';

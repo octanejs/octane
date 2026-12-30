@@ -35,10 +35,15 @@ import { Select } from '@octanejs/base-ui/select';
 import { Combobox } from '@octanejs/base-ui/combobox';
 ```
 
-Rendered component parts support Base UI's composition props — `render` (a JSX element or
-`(props, state) => element`), `className` (string or `(state) => string`), and `style`
-(object or `(state) => object`) — routed through `useRenderElement`.
+Rendered component parts accept a `render` function, `className` (string or
+`(state) => string`), and `style` (object or `(state) => object`).
 CSS text strings are not accepted by Base UI's style composition API.
+
+Base UI compiles in Strong mode. `useRender` now limits `defaultTagName` to
+`a`, `button`, `div`, `fieldset`, `form`, `h2`, `h3`, `img`, `input`, `label`,
+`li`, `nav`, `output`, `p`, `span`, and `ul`. Other names throw when used as
+the default host. For another element, replace `defaultTagName: 'section'`
+with `render: (props) => <section {...props} />`.
 
 The optional temporal adapters require their matching peer packages:
 

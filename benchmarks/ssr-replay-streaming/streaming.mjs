@@ -104,12 +104,23 @@ export async function measureStreamingRecorders(runtime, size, group, mode = 'pl
 export function instrumentStreamingRecorders(source, counter) {
 	// This source observer counts executions, never static helper occurrences.
 	const baseline = 'const value = await promise;\n\t\t\t\t\tconst outcome';
-	const candidate = 'async function recordStreamSettlement(';
-	if (source.includes(candidate)) {
+	// Each recorder start runs its settlement helper once: the synchronous
+	// attachStreamSettlement, or the awaiting recordStreamSettlement it replaced.
+	for (const [candidate, signature] of [
+		['function attachStreamSettlement(', '): void {'],
+		['async function recordStreamSettlement(', '): Promise<void> {'],
+	]) {
+		if (!source.includes(candidate)) continue;
+		assert.equal(source.split(candidate).length, 2, `one ${candidate}`);
 		const start = source.indexOf(candidate);
-		const body = source.indexOf('): Promise<void> {', start);
-		assert.ok(body > start, 'stream recorder signature exists');
-		const at = body + '): Promise<void> {'.length;
+		const body = source.indexOf(signature, start);
+		// The signature must close this declaration's parameter list, not a later
+		// function's: the typed parameters contain no braces.
+		assert.ok(
+			body > start && !source.slice(start + candidate.length, body).includes('{'),
+			`stream recorder signature exists: ${candidate}...${signature}`,
+		);
+		const at = body + signature.length;
 		return source.slice(0, at) + `\nglobalThis.${counter}.recorders++;` + source.slice(at);
 	}
 	assert.ok(source.includes(baseline), 'baseline recorder exists');

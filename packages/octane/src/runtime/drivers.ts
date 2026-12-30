@@ -25,7 +25,10 @@ import {
 	registerSignalDeclarationStage,
 	supplyNativeAdoptionMiss,
 } from '../signals/read-protocol.js';
-import { signalOwnerUse } from '../signals/owner-context.js';
+import {
+	NATIVE_PRODUCER_PUBLICATION_USED,
+	markSignalOwnerActive,
+} from '../signals/signal-flags.js';
 import { enableSignalDocument } from '../signals/document-owner.js';
 import type { VtScopeDriver, VtCallbackDriver, VtRelayDriver } from './view-transition.js';
 import type {
@@ -40,6 +43,7 @@ import type {
 	UncommittedRefAttaches,
 	SuspenseRefEntry,
 	OffscreenCapture,
+	EffectSlot,
 } from './types.js';
 import {
 	currentSignalDeclarationStage,
@@ -95,6 +99,7 @@ import {
 } from './hooks.js';
 import {
 	type TransitionRootDriver,
+	type TransitionSuspenseDriver,
 	installPendingSignalHost,
 	transitionMemoCells,
 	foldTransitionUpdate,
@@ -102,11 +107,13 @@ import {
 	dropTransitionRender,
 	holdsUnrenderedTransition,
 	discardHeldRoot,
+	supersedeRootRequest,
 	placeUrgentBeforeTransitions,
 	queueTransitionBlock,
 	splitsTransitionCue,
 	splitTransitionCue,
 	armTransitionFalls,
+	deferOverlappingStores,
 	cancelTransitionFall,
 	addTransitionHookToBatch,
 	publishTransitionHookBatch,
@@ -118,6 +125,7 @@ import {
 	checkSliceYield,
 	deferSliceWork,
 	deferBlockIfYielded,
+	recordSliceBailout,
 	inhibitSlice,
 	hasPausedTransitions,
 	isOwnerPaused,
@@ -190,6 +198,7 @@ import {
 	spliceOffscreenCapture,
 	discardOffscreenCapture,
 } from './component-slots.js';
+import { reconcileKeyed } from './lists.js';
 import {
 	reconcileDeoptHost,
 	hostElementBody,
@@ -233,6 +242,7 @@ import {
 	markEffectEventUpdatesUsed,
 	markEffectEventActionsUsed,
 	markControlledSyncsUsed,
+	enableKeyedLists,
 	markMutationEffectsUsed,
 	markPassiveEffectsUsed,
 	enableDescriptorHosts,
@@ -332,7 +342,9 @@ export function setAbortedUnmountRoot(root: Scope | null): void {
 // these declarations sit here, away from their features. Read every optional
 // driver in this module that way, NATIVE_READ_DRIVER included.
 export let TRANSITION_TASK_DRIVER: TransitionTaskDriver | null = null;
+export let TRANSITION_TASK_FACTORY: (() => TransitionTaskDriver | null) | null = null;
 export let TRANSITION_ROOT_DRIVER: TransitionRootDriver | null = null;
+export let TRANSITION_SUSPENSE_DRIVER: TransitionSuspenseDriver | null = null;
 export let SCHEDULED_VISIBILITY_DRIVER: ScheduledVisibilityDriver | null = null;
 // Time-slicing state for transition host tasks. Only transitions.ts writes
 // these via setSliceState, so bundles without transitions fold every
@@ -519,6 +531,22 @@ export let NATIVE_READ_DRIVER: NativeReadDriver | null = null;
 let NATIVE_READ_PUBLICATIONS_FACTORY: (() => NativeReadPublications) | null = null;
 export let NATIVE_READ_PUBLICATIONS: NativeReadPublications | null = null;
 export let NATIVE_READ_WITNESSES: NativeReadWitnessController | null = null;
+// Installed only by cache(fn). No per-root or per-block fields for other applications.
+interface ClientCacheDriver {
+	schedule(owner: RootRenderOwner): void;
+	suspend(transaction: RootRenderTransaction): void;
+	claim(transaction: RootRenderTransaction): void;
+	release(owner: RootRenderOwner, commit?: RootRenderTransaction): void;
+	layout(transactions: RootRenderTransaction[], active: boolean): void;
+	hold(boundary: object): void;
+	reveal(boundary: object): void;
+}
+
+export let CLIENT_CACHE_DRIVER: ClientCacheDriver | null = null;
+export function installClientCache(driver: ClientCacheDriver): void {
+	CLIENT_CACHE_DRIVER = driver;
+}
+
 // Until withSlot first runs, the private path stack is empty. Direct component
 // hooks use their own slot; only custom-hook callers retain path composition.
 export let resolveSlot: (slot: HookSlot | undefined, derived?: boolean) => HookSlot | undefined = (
@@ -527,6 +555,27 @@ export let resolveSlot: (slot: HookSlot | undefined, derived?: boolean) => HookS
 	if (process.env.NODE_ENV !== 'production' && slot !== undefined) checkHookOwner();
 	return slot;
 };
+
+// Swap the slot resolver only on a cache miss. use() and useContext() have
+// no slots, so they consult the same throwing function directly.
+export let rejectCachedHook: (() => never) | undefined;
+
+function invalidCacheHook(): never {
+	throw new Error(formatClientError(377));
+}
+
+export function callCachedFunction(fn: (...args: any[]) => unknown, args: unknown[]): unknown {
+	const previous = resolveSlot;
+	const previousGuard = rejectCachedHook;
+	resolveSlot = rejectCachedHook = invalidCacheHook;
+	try {
+		return fn.apply(null, args);
+	} finally {
+		resolveSlot = previous;
+		rejectCachedHook = previousGuard;
+	}
+}
+
 // Only controlled bindings install event restoration. Keeping its concrete
 // entry points at that owner lets event-only applications drop the restore
 // graph without adding a wrapper call to dispatch. Read the live capability:
@@ -802,7 +851,7 @@ export function enableSignalBindings(abi = 1, potentialOnly = false): void {
 	if (abi !== 1) throw new TypeError(formatClientError(74));
 	markSignalBindingsEnabled();
 	installCapture();
-	signalOwnerUse.active = true;
+	markSignalOwnerActive();
 	SIGNAL_CHILD = bindImplicitSignalChild;
 	SIGNAL_COMMIT_RETRY = retryPendingCommit;
 	if (!potentialOnly) enableSignalDocument(abi);
@@ -816,19 +865,27 @@ export function ensureNativeReadWitnesses(): NativeReadWitnessController {
 	return (NATIVE_READ_WITNESSES ??= attachClientNativeReadWitnesses(ensureNativeReadDriver()));
 }
 
+export function setTransitionTaskDriver(driver: TransitionTaskDriver | null): void {
+	if (driver !== null) TRANSITION_TASK_DRIVER = driver;
+}
+
 export function ensureNativeReadDriver(): NativeReadDriver {
 	if (NATIVE_READ_DRIVER) return NATIVE_READ_DRIVER;
 	// A render whose native reads changed before its commit is dropped.
 	installRootRollback();
 	installCapture();
-	// Native producers share the landed host-task queue without installing
-	// the transition root or offscreen-rendering capabilities.
-	TRANSITION_TASK_DRIVER ??= {
-		queue: queueTransitionBlock,
-		adopt: adoptTransitionQueue,
-		upgrade: upgradeTransitionBlock,
-	};
 	registerSignalDeclarationStage(currentSignalDeclarationStage);
+	// Installed through this factory so signal-free esbuild bundles never pull
+	// transition-task helpers from scheduleNativeRead, while writable-only Vite
+	// bundles fold NATIVE_PRODUCER_PUBLICATION_USED to false.
+	TRANSITION_TASK_FACTORY ??= () =>
+		NATIVE_PRODUCER_PUBLICATION_USED
+			? {
+					queue: queueTransitionBlock,
+					adopt: adoptTransitionQueue,
+					upgrade: upgradeTransitionBlock,
+				}
+			: null;
 	// Installed through this factory so signal-free esbuild bundles never pull
 	// publication or deferred-ref helpers from acceptNativeCapture/drainRefAttaches.
 	NATIVE_READ_PUBLICATIONS_FACTORY ??= () =>
@@ -869,13 +926,14 @@ export function ensureTransitionDrivers(): void {
 			keep: keepTransitionWork,
 			splitCue: splitTransitionCue,
 			armFalls: armTransitionFalls,
+			deferOverlappingStores,
 			settleFalls: settleTransitionFalls,
-			drop: dropTransitionRender,
-			retry: retryTransitionHolder,
-			unsuspend: unsuspendTransitionHolder,
-			holdsUnrendered: holdsUnrenderedTransition,
-			wake: wakeHeldTransitions,
+			drop(transaction, resumed) {
+				if (ROOT_SUSPENSE) ensureTransitionSuspense();
+				return dropTransitionRender(transaction, resumed);
+			},
 			discard: discardHeldRoot,
+			supersedeRequest: supersedeRootRequest,
 			placeUrgent: placeUrgentBeforeTransitions,
 			drainYielded: false,
 			paused: false,
@@ -885,6 +943,7 @@ export function ensureTransitionDrivers(): void {
 			checkYield: checkSliceYield,
 			defer: deferSliceWork,
 			deferIfYielded: deferBlockIfYielded,
+			recordBailout: recordSliceBailout,
 			inhibit: inhibitSlice,
 			hasPaused: hasPausedTransitions,
 			isPaused: isOwnerPaused,
@@ -893,20 +952,31 @@ export function ensureTransitionDrivers(): void {
 			preempt: preemptPausedTransition,
 			preemptQueued: preemptQueuedPausedTransitions,
 			preemptAll: preemptAllPausedTransitions,
-			setPausedReveal: setPendingPausedReveal,
-			hasDeferredReveal: hasDeferredHiddenReveal,
-			takeDeferredReveal: takeDeferredHiddenReveal,
-			clearDeferredReveal: clearDeferredHiddenReveal,
-			markDiscrete: markDiscreteMicrotask,
-			deferDiscreteReveal: deferDiscreteHiddenReveal,
 		};
 		installPendingSignalHost();
+		if (ROOT_SUSPENSE && SCHEDULED_VISIBILITY_DRIVER?.reveal != null) ensureTransitionSuspense();
 	}
 	TRANSITION_TASK_DRIVER ??= {
 		queue: queueTransitionBlock,
 		adopt: adoptTransitionQueue,
 		upgrade: upgradeTransitionBlock,
 	};
+}
+
+function ensureTransitionSuspense(): TransitionSuspenseDriver | null {
+	if (!ROOT_SUSPENSE || !TRANSITION_ROOT_DRIVER) return null;
+	return (TRANSITION_SUSPENSE_DRIVER ??= {
+		retry: retryTransitionHolder,
+		unsuspend: unsuspendTransitionHolder,
+		holdsUnrendered: holdsUnrenderedTransition,
+		wake: wakeHeldTransitions,
+		setPausedReveal: setPendingPausedReveal,
+		hasDeferredReveal: hasDeferredHiddenReveal,
+		takeDeferredReveal: takeDeferredHiddenReveal,
+		clearDeferredReveal: clearDeferredHiddenReveal,
+		markDiscrete: markDiscreteMicrotask,
+		deferDiscreteReveal: deferDiscreteHiddenReveal,
+	});
 }
 
 export function ensureScheduledVisibilityDriver(): void {
@@ -923,6 +993,7 @@ export function ensureScheduledVisibilityDriver(): void {
 		driver.holdsNativeRead = holdsNativeRead;
 		driver.reveal = attemptHiddenReveal;
 		driver.visible = renderVisibleTry;
+		if (ROOT_SUSPENSE && TRANSITION_ROOT_DRIVER) ensureTransitionSuspense();
 	}
 }
 
@@ -1028,6 +1099,8 @@ export function invokeManualHook<T>(
 
 export function withSlot<T>(sym: HookSlot, fn: (...a: any[]) => T, ...args: any[]): T;
 export function withSlot<T>(sym: HookSlot, fn: (...a: any[]) => T, ...args: any[]): T {
+	// A custom hook inside a cached call must not replace its throwing resolver.
+	if (rejectCachedHook) rejectCachedHook();
 	resolveSlot = resolveCustomSlot;
 	const driver = MANUAL_HOOK_DRIVER;
 	const pending = driver?.pending;
@@ -1132,7 +1205,8 @@ export function installHydrationDriver(): void {
 }
 
 let activityRefCreated: ((block: Block, target: Element | FragmentInstance) => void) | null = null;
-export let activityInsertionEffectCreated: ((block: Block) => void) | null = null;
+export let activityInsertionEffectCreated: ((block: Block, effect: EffectSlot) => void) | null =
+	null;
 export let activityRefOwners: WeakMap<Block, boolean> | null = null;
 let liveActivityCount = 0;
 
@@ -1251,6 +1325,10 @@ export function ensureActivityRefOwners(): WeakMap<Block, boolean> {
 export function retainActivityTracking(): void {
 	markActivitySlotsUsed();
 	if (liveActivityCount++ === 0) {
+		// A hidden Activity withholds its subtree's insertion effects from the
+		// queue it read before rendering that subtree. A capture installed later,
+		// by the subtree's first effect hook, would take those effects instead.
+		installCapture();
 		activityTrackingGeneration++;
 		activityPortalCreated = registerActivityPortal;
 		activityRefCreated = registerActivityRef;
@@ -1317,6 +1395,16 @@ export let BAGS_STAGED = false;
  * journal check when absent and assigning `BAGS_STAGED` needs no helper call
  * on the first staged update.
  */
+// Keyed list reconciliation driver. Only @for, mapSlot, keyed descriptors, and
+// portals install it; unkeyed de-opt arrays use the compact positional
+// reconciler in lists.ts so non-keyed childSlot bundles drop reconcileKeyed.
+export let KEYED_RECONCILER: typeof reconcileKeyed | null = null;
+
+export function installKeyedReconciler(): void {
+	enableKeyedLists();
+	KEYED_RECONCILER = reconcileKeyed;
+}
+
 export function bagRecord(
 	s: Scope,
 	next: any[] | null,

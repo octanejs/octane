@@ -2,15 +2,18 @@ import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 import {
 	cleanModuleId,
-	findDescriptorChildrenExports,
+	findComponentContracts,
 	findDescriptorChildrenImports,
+	reexportedContract,
 } from 'octane/compiler/bundler';
 
 /**
  * A loader runs before Rspack publishes outgoing module-graph edges. Resolve
  * each JSX import with its ESM resolver, then prove the named export from the
- * resolved authored source. Every file in the proof becomes a loader dependency
- * so changing a marker or any barrel invalidates its compiled consumers.
+ * resolved authored source: whether it keeps its children as descriptors, and
+ * which props its members supply. Every file in the proof becomes a loader
+ * dependency so changing a marker or any barrel invalidates its compiled
+ * consumers.
  */
 export async function loadDescriptorChildrenImports(context, source, id) {
 	if (typeof context.getResolve !== 'function' || !/<\s*[A-Z_$]/.test(source)) return null;
@@ -21,7 +24,7 @@ export async function loadDescriptorChildrenImports(context, source, id) {
 	const resolver = context.getResolve({ dependencyType: 'esm' });
 	const analyses = new Map();
 	const classifications = new Map();
-	const proven = new Set();
+	const proven = new Map();
 
 	async function analyze(resolvedId) {
 		const filename = cleanModuleId(resolvedId);
@@ -31,17 +34,13 @@ export async function loadDescriptorChildrenImports(context, source, id) {
 			context.addDependency?.(filename);
 			analysis = readFile(filename, 'utf8')
 				.then((code) => {
-					// An ordinary source with neither the marker's name nor an
+					// An ordinary source with neither a marker's name nor an
 					// import/re-export pair cannot prove any binding. Keep that
 					// common case out of the parser entirely.
-					const mayReexport = code.includes('export') && code.includes('from');
-					return {
-						exports: code.includes('descriptorChildren')
-							? new Set(findDescriptorChildrenExports(code, filename))
-							: new Set(),
-						code: mayReexport ? code : null,
-						reexports: mayReexport ? undefined : [],
-					};
+					return /descriptorChildren|propSlot/.test(code) ||
+						(code.includes('export') && code.includes('from'))
+						? findComponentContracts(code, filename)
+						: null;
 				})
 				.catch((error) => {
 					if (error?.code === 'ENOENT') context.addMissingDependency?.(filename);
@@ -62,31 +61,29 @@ export async function loadDescriptorChildrenImports(context, source, id) {
 		}
 	}
 
-	async function isMarked(resolvedId, imported, ancestors = new Set()) {
+	async function contractOf(resolvedId, imported, ancestors = new Set()) {
 		const key = `${resolvedId}\0${imported}`;
-		if (ancestors.has(key)) return false;
+		if (ancestors.has(key)) return null;
 		let classification = ancestors.size === 0 ? classifications.get(key) : undefined;
 		if (classification === undefined) {
 			classification = (async () => {
 				const analysis = await analyze(resolvedId);
-				if (analysis === null) return false;
-				if (analysis.exports.has(imported)) return true;
-				const reexports = (analysis.reexports ??=
-					analysis.code !== null
-						? findDescriptorChildrenImports(analysis.code, cleanModuleId(resolvedId)).filter(
-								(candidate) => candidate.exported !== undefined,
-							)
-						: []);
+				if (analysis === null) return null;
+				const declared = analysis.contracts.get(imported);
+				if (declared !== undefined) return declared;
 				const nextAncestors = new Set(ancestors);
 				nextAncestors.add(key);
-				for (const candidate of reexports) {
+				for (const candidate of analysis.reexports) {
 					if (candidate.exported !== imported) continue;
 					const target = await resolveImport(candidate.request, resolvedId);
-					if (typeof target === 'string' && target !== resolvedId) {
-						if (await isMarked(target, candidate.imported, nextAncestors)) return true;
-					}
+					const read = typeof target === 'string' && target !== resolvedId;
+					const contract = reexportedContract(
+						read ? await contractOf(target, candidate.imported, nextAncestors) : null,
+						candidate,
+					);
+					if (contract !== null) return contract;
 				}
-				return false;
+				return null;
 			})();
 			// A result inside a cycle can depend on the starting point. Only root
 			// classifications are safe to share across independent import paths.
@@ -107,10 +104,17 @@ export async function loadDescriptorChildrenImports(context, source, id) {
 			if (typeof target !== 'string' || target === id) return;
 			await Promise.all(
 				candidates.map(async ({ imported }) => {
-					if (await isMarked(target, imported)) proven.add(`${request}\0${imported}`);
+					const contract = await contractOf(target, imported);
+					if (contract !== null) proven.set(`${request}\0${imported}`, contract);
 				}),
 			);
 		}),
 	);
-	return proven.size === 0 ? null : (request, imported) => proven.has(`${request}\0${imported}`);
+	if (proven.size === 0) return null;
+	const contractFor = (request, imported) => proven.get(`${request}\0${imported}`);
+	return {
+		isDescriptorChildrenImport: (request, imported) =>
+			contractFor(request, imported)?.descriptorChildren === true,
+		propSlotsForImport: (request, imported) => contractFor(request, imported)?.propSlots,
+	};
 }

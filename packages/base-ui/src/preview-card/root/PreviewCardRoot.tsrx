@@ -78,8 +78,12 @@ function PreviewCardRootComponent<Payload>(props: PreviewCardRoot.Props<Payload>
 
 	return (
 		<PreviewCardRootContext value={store as PreviewCardRootContext}>
-			{handle && <PopupHandleAttachment handle={handle} store={store} />}
-			{shouldRenderInteractions && <PreviewCardInteractions store={store} />}
+			@if (handle) {
+				<PopupHandleAttachment handle={handle} store={store} />
+			}
+			@if (shouldRenderInteractions) {
+				<PreviewCardInteractions store={store} />
+			}
 			{typeof children === 'function' && !React.isChildrenBlock(children)
 				? children({ payload })
 				: children}

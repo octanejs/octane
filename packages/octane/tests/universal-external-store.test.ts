@@ -118,6 +118,26 @@ async function flushMicrotasks(count = 8): Promise<void> {
 	for (let index = 0; index < count; index++) await Promise.resolve();
 }
 
+function hostTask(): Promise<void> {
+	return new Promise((resolve) => {
+		const channel = new MessageChannel();
+		channel.port1.onmessage = () => {
+			channel.port1.close();
+			resolve();
+		};
+		channel.port2.postMessage(null);
+	});
+}
+
+/** Drains microtasks and the host tasks transition renders wait for. */
+async function settle(): Promise<void> {
+	for (let round = 0; round < 3; round++) {
+		await flushMicrotasks();
+		await hostTask();
+	}
+	await flushMicrotasks();
+}
+
 function objectRoot(options: UniversalRootOptions<ReturnType<typeof createObjectContainer>> = {}) {
 	const container = createObjectContainer();
 	const root = createUniversalRoot(container, createObjectDriver(), options);
@@ -191,11 +211,11 @@ describe('universal useSyncExternalStore', () => {
 		root.render(Scene, undefined);
 		const host = container.children[0];
 		startTransition(() => store.set(1));
-		await flushMicrotasks();
+		await settle();
 		expect(container.children[0]).toBe(host);
 		expect(host.props.value).toBe(0);
 		startTransition(() => store.set(2));
-		await flushMicrotasks();
+		await settle();
 		expect(container.children[0]).toBe(host);
 		expect(host.props.value).toBe(2);
 		root.unmount();

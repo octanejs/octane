@@ -83,7 +83,7 @@ import { SourceMapGenerator } from 'source-map';
  * @property {boolean} [hmr] octane compiler HMR wrapping (client only; the vite plugin wires this to serve mode).
  * @property {boolean} [dev] octane compiler dev metadata (client only; same gate as `hmr`).
  * @property {boolean} [profile] octane compiler profiling metadata (client only).
- * @property {boolean} [strong] Apply Octane Strong diagnostics to the document.
+ * @property {boolean} [strong] Apply Strong mode to the document, including runtime checks on dynamic tags.
  * @property {readonly string[]} [overridableTags] Generated host tags that may be replaced through component mappings. Omit to keep every generated host overridable; an empty list makes all generated hosts native. Named components and layouts remain overridable.
  * @property {string | null} [providerImportSource]
  *   Module the emitted document reads the provider mapping from
@@ -186,7 +186,7 @@ function buildMdxOptions(id, options, diagnosticContext) {
 			seedAuthoredJsxAttributeLocations(diagnosticContext),
 			...(options.recmaPlugins ?? []),
 			restoreAuthoredJsxAttributeLocations(diagnosticContext),
-			[recmaOctaneAdapter, { overridableTags: options.overridableTags }],
+			[recmaOctaneAdapter, options],
 		],
 	};
 }
@@ -614,8 +614,8 @@ function remapDiagnostics(diagnostics, mdxMap, jsxSource, source, id, authoredAt
 
 const MDX_BODY_NAME = '_createMdxContent';
 
-/** @param {{ overridableTags?: readonly string[] }} options */
-function recmaOctaneAdapter({ overridableTags }) {
+/** @param {CompileMdxOptions} options */
+function recmaOctaneAdapter({ overridableTags, strong }) {
 	if (
 		overridableTags !== undefined &&
 		(!Array.isArray(overridableTags) ||
@@ -632,16 +632,17 @@ function recmaOctaneAdapter({ overridableTags }) {
 		...settings,
 		handlers: { ...settings.handlers, OctaneTemplateBody: printTemplateBody },
 	});
-	return (tree, file) => ({
-		...tree,
-		body: tree.body.map((statement) => {
+	return (tree, file) => {
+		const declarations = [];
+		const literalHost = strong && allowed?.size !== 0 ? literalHosts(tree, declarations) : null;
+		const body = tree.body.map((statement) => {
 			const fn = statement.type === 'ExportDefaultDeclaration' ? statement.declaration : statement;
 			if (
 				fn.type !== 'FunctionDeclaration' ||
 				(fn.id?.name !== MDX_BODY_NAME && fn.id?.name !== 'MDXContent')
 			)
 				return statement;
-			const body = adaptGeneratedHosts(fn.body, allowed);
+			const body = adaptGeneratedHosts(fn.body, allowed, literalHost);
 			const last = body.body.at(-1);
 			if (last?.type !== 'ReturnStatement') return statement;
 			const next = {
@@ -657,8 +658,54 @@ function recmaOctaneAdapter({ overridableTags }) {
 				return { ...statement, declaration: next };
 			}
 			return next;
-		}),
+		});
+		return { ...tree, body: [...declarations, ...body] };
+	};
+}
+
+// Only generated defaults become literal components. Keep provider and prop
+// overrides untouched so Strong checks the actual value selected at each site.
+function literalHosts(tree, declarations) {
+	const names = new Set();
+	mapNodes(tree, (node) => {
+		if (node.type === 'Identifier' || node.type === 'JSXIdentifier') names.add(node.name);
 	});
+	let index = 0;
+	const fresh = () => {
+		while (names.has(`_mdxHost${index}`)) index++;
+		return { type: 'Identifier', name: `_mdxHost${index++}` };
+	};
+	const tag = fresh();
+	return (name) => {
+		// Names from rehype plugins must also be safe as raw template text.
+		if (!/^[a-zA-Z][\w:.-]*$/.test(name)) throw new TypeError('Invalid MDX host name.');
+		if (declarations.length === 0) {
+			declarations.push({
+				type: 'ImportDeclaration',
+				specifiers: [
+					{ type: 'ImportSpecifier', imported: { type: 'Identifier', name: 'tag' }, local: tag },
+				],
+				source: { type: 'Literal', value: 'octane' },
+			});
+		}
+		// A component created inside _createMdxContent would remount on each render.
+		const id = fresh();
+		const init = {
+			type: 'TaggedTemplateExpression',
+			tag,
+			quasi: {
+				type: 'TemplateLiteral',
+				expressions: [],
+				quasis: [{ type: 'TemplateElement', tail: true, value: { raw: name, cooked: name } }],
+			},
+		};
+		declarations.push({
+			type: 'VariableDeclaration',
+			kind: 'const',
+			declarations: [{ type: 'VariableDeclarator', id, init }],
+		});
+		return id;
+	};
 }
 
 function printTemplateBody(node, state) {
@@ -693,7 +740,8 @@ function printTemplateBody(node, state) {
  * JSX is deliberately outside the mapping contract, even when its spelling
  * happens to match a generated reference. Non-identifier tags use MDX aliases.
  */
-function adaptGeneratedHosts(body, allowed) {
+function adaptGeneratedHosts(body, allowed, literalHost) {
+	const defaults = new Map();
 	const tags = new Set();
 	const aliases = new Map();
 	for (const statement of body.body) {
@@ -701,7 +749,12 @@ function adaptGeneratedHosts(body, allowed) {
 			if (declaration.id.name === '_components' && declaration.init?.type === 'ObjectExpression') {
 				for (const property of declaration.init.properties) {
 					const name = property.key?.name ?? property.key?.value;
-					if (property.type === 'Property' && property.value?.value === name) tags.add(name);
+					if (property.type === 'Property' && property.value?.value === name) {
+						tags.add(name);
+						if (literalHost && (allowed === null || allowed.has(name))) {
+							defaults.set(property, literalHost(name));
+						}
+					}
 				}
 			}
 			if (
@@ -717,6 +770,7 @@ function adaptGeneratedHosts(body, allowed) {
 	}
 	if (tags.size === 0) return body;
 	return mapNodes(body, (node) => {
+		if (defaults.has(node)) return { ...node, value: defaults.get(node) };
 		if (node.type !== 'JSXElement' || node.data?._mdxExplicitJsx) return null;
 		const name = node.openingElement.name;
 		const tag =

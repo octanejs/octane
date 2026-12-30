@@ -9,10 +9,13 @@ export type {
 	ValdiComponentRuntimeAdapter,
 	ValdiContext,
 	ValdiHookSlot,
+	ValdiSignalRuntimeAdapter,
 	ValdiWriter,
 } from './valdi.js';
 
 export interface CompileRenderer {
+	/** Valdi adapter entry for signals when the signal-bindings capability is enabled. */
+	readonly signalsModule?: string;
 	id: string;
 	module: string;
 	target: 'dom' | 'universal' | 'valdi';
@@ -102,6 +105,29 @@ export interface BuiltinHookImport {
 	hook: string;
 }
 
+/**
+ * What a call to `imported` from `request` reaches in the module that defines
+ * it, and an opaque description of what the call returns. `args` describes what
+ * the call proves about each argument, or is `null` for a spread. `context` says
+ * where a call outside render runs.
+ */
+export type ImportedCallCheck = (
+	request: string,
+	imported: string,
+	args: readonly unknown[] | null,
+	context?: unknown,
+) => {
+	found: { code: string; message: string; source: string; location: string }[];
+	returned: unknown;
+};
+
+/**
+ * The values a compiler memo export renders from its props, each a member path
+ * joined with dots: `content` is a prop, `config.icon` a member of one, and `''`
+ * the props object itself, so every prop.
+ */
+export type CompilerMemoRenderedProps = readonly string[];
+
 export interface CompileOptions {
 	/** Preserve TypeScript syntax and declaration comments for DOM/SSR and Valdi. */
 	output?: 'js' | 'ts';
@@ -112,6 +138,8 @@ export interface CompileOptions {
 	strong?: boolean;
 	/** Strong diagnostics check a call through one of these as a call to its built-in. Output does not change. */
 	builtinHookImports?: readonly BuiltinHookImport[];
+	/** Strong diagnostics report what this finds a render call to an import reaches. Output does not change. */
+	importedCall?: ImportedCallCheck;
 	profile?: boolean;
 	profileFilename?: string;
 	/** Include out-of-band source-origin inspection data. */
@@ -173,6 +201,14 @@ export interface CompileOptions {
 	isVoidComponentImport?: (request: string, imported: string) => boolean;
 	/** Whether an imported component's module published a compiler memo proof for it. */
 	isCompilerMemoImport?: (request: string, imported: string) => boolean;
+	/**
+	 * The values an imported memo export renders from its props, as its module
+	 * published them in `compilerMemoRenderedProps`.
+	 */
+	compilerMemoImportRenderedProps?: (
+		request: string,
+		imported: string,
+	) => CompilerMemoRenderedProps | null | undefined;
 	/** Whether an imported component's module published it as a lite export. */
 	isLiteComponentImport?: (request: string, imported: string) => boolean;
 	/** Whether a Strong module published an export whose lite subtree holds hook state. */
@@ -180,6 +216,11 @@ export interface CompileOptions {
 	/** Whether a lite import's module also published its body root as anchorless-safe. */
 	isAnchorlessComponentImport?: (request: string, imported: string) => boolean;
 	isDescriptorChildrenImport?: (request: string, imported: string) => boolean;
+	/** The prop each member of an imported component supplies (`propSlot`), by member name. */
+	propSlotsForImport?: (
+		request: string,
+		imported: string,
+	) => ReadonlyMap<string, string> | undefined;
 	/** Preserve the compiler's existing experimental integration options. */
 	[option: string]: unknown;
 }
@@ -223,6 +264,18 @@ export interface CompileDiagnostic {
 	start: CompilePosition;
 	end: CompilePosition;
 	suggestions?: readonly (CompileSuggestion | CompileAttributeSuggestion)[];
+	/** For a call that reaches the problem in another module, under `strongImports`. */
+	cause?: CompileDiagnosticCause;
+}
+
+/** The expression a call reaches in another module. Calls that reach one share it. */
+export interface CompileDiagnosticCause {
+	/** The diagnostic's message without the call. */
+	message: string;
+	/** The expression's source text. */
+	source: string;
+	/** Its file, relative to the project root, and line: `src/clock.ts:3`. */
+	location: string;
 }
 
 export interface CompileSourceMap {
@@ -319,6 +372,12 @@ export interface CompileResult {
 	streamedSignals?: true;
 	/** Exports carrying a production compiler memo proof; build-time adapter metadata. */
 	compilerMemoExports?: readonly string[];
+	/**
+	 * `[export, paths]` for each `compilerMemoExports` entry that renders a value
+	 * from its props; build-time adapter metadata for
+	 * `compilerMemoImportRenderedProps`.
+	 */
+	compilerMemoRenderedProps?: readonly (readonly [string, CompilerMemoRenderedProps])[];
 	/** Production client constants used by compiled binding views; build-time adapter metadata. */
 	bindingConstants?: {
 		version: 1;
@@ -346,6 +405,24 @@ export function collectDiagnostics(
 	filename: string,
 	options?: CompileOptions,
 ): { diagnostics: CompileDiagnostic[]; error: unknown };
+
+/**
+ * The "Move to module worker" action at `offset` of a Strong module: the
+ * handler, effect, `useMemo` callback or render region there becomes an export
+ * of the file's `module worker` block, and its place calls that export. The
+ * result names the region's verdict, with `edits` only when a worker helps and
+ * the move keeps the code's behavior; apply them together. Null when nothing
+ * at `offset` can move, or the module is not Strong.
+ */
+export function moveToWorker(
+	source: string,
+	filename: string,
+	offset: number,
+	options?: CompileOptions & {
+		/** The export's name, in place of one derived from the region. */
+		name?: string;
+	},
+): CompileSuggestion | null;
 
 /**
  * Produce typed virtual TSX and authored-source mappings for language tooling.

@@ -7,7 +7,7 @@ import { HydratedVirtualList, observerLifecycle } from './_fixtures/hydration.ts
 let html: string;
 
 // Rendering the server twin starts a cold Vite SSR server and compiles the
-// whole server runtime: about 0.5 s idle and 2-3 s on a loaded CI shard. That
+// whole server runtime: about 0.5 s idle, past 10 s on a loaded CI shard. That
 // is fixture setup, so it runs here rather than inside the test's budget.
 beforeAll(async () => {
 	({ html } = await renderHydrationFixture(
@@ -16,7 +16,7 @@ beforeAll(async () => {
 		'HydratedVirtualList',
 		{},
 	));
-});
+}, 30_000);
 
 afterEach(() => document.body.replaceChildren());
 

@@ -1,8 +1,67 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mount, nextPaint } from '../_helpers';
+import { DebouncedValues } from '../_fixtures/debounced-value.tsrx';
+import { DocumentVisibility } from '../_fixtures/document-visibility.tsrx';
 import { CounterWithOmittedOptions, FetchHooks, StateHooks } from '../_fixtures/state-hooks.tsrx';
 
 describe('@octanejs/mantine-hooks state hooks', () => {
+	it('matches octane/dom visibility after mounting hidden and switching tabs', async ({
+		onTestFinished,
+	}) => {
+		const state = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+		onTestFinished(() => state.mockRestore());
+		const result = mount(DocumentVisibility, {});
+		onTestFinished(result.unmount);
+		await nextPaint();
+		expect(result.find('output').textContent).toBe('hidden:hidden');
+		for (const next of ['visible', 'hidden'] as const) {
+			state.mockReturnValue(next);
+			document.dispatchEvent(new Event('visibilitychange'));
+			await nextPaint();
+			expect(result.find('output').textContent).toBe(`${next}:${next}`);
+		}
+	});
+
+	it('matches Octane trailing values while keeping Mantine leading and controls independent', async ({
+		onTestFinished,
+	}) => {
+		vi.useFakeTimers();
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		const result = mount(DebouncedValues, { value: 'a', wait: 20 });
+		onTestFinished(result.unmount);
+		async function expectValuesAfter(ms: number, expected: string) {
+			vi.advanceTimersByTime(ms);
+			await nextPaint();
+			expect(result.find('output').textContent).toBe(expected);
+		}
+		await nextPaint();
+		expect(result.find('output').textContent).toBe('a:a');
+
+		result.update(DebouncedValues, { value: 'b', wait: 20 });
+		await nextPaint();
+		await expectValuesAfter(10, 'a:a');
+		expect(result.find('span').textContent).toBe('b');
+
+		result.update(DebouncedValues, { value: 'c', wait: 20 });
+		await nextPaint();
+		expect(result.find('span').textContent).toBe('b');
+		result.click('#flush');
+		expect(result.find('span').textContent).toBe('c');
+		await expectValuesAfter(15, 'a:a');
+
+		result.update(DebouncedValues, { value: 'c', wait: 10 });
+		await nextPaint();
+		await expectValuesAfter(9, 'a:a');
+		await expectValuesAfter(1, 'c:c');
+
+		result.update(DebouncedValues, { value: 'd', wait: 10 });
+		await nextPaint();
+		result.click('#cancel');
+		await expectValuesAfter(10, 'd:c');
+	});
+
 	it('uses counter defaults when TSRX omits options', () => {
 		const result = mount(CounterWithOmittedOptions, {});
 		expect(result.find('#optional-counter').textContent).toBe('1');

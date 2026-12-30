@@ -210,9 +210,14 @@ function fragmentTemplate(wrapper: Element): Node {
 	return fragment;
 }
 
+let SHARED_TEMPLATE: HTMLTemplateElement | null = null;
+
 function parseTemplate(html: string, ns: 0 | 1 | 2, frag: number): Node {
 	initDomOperations();
-	const t = document.createElement('template');
+	let t = SHARED_TEMPLATE;
+	if (t === null || t.ownerDocument !== document) {
+		t = SHARED_TEMPLATE = document.createElement('template');
+	}
 	if (ns === 0) {
 		// Parse roots in template context first: a synthetic HTML parent would
 		// discard table sections, rows, and cells before they reach their host.
@@ -226,6 +231,7 @@ function parseTemplate(html: string, ns: 0 | 1 | 2, frag: number): Node {
 			return fragmentTemplate(wrapper);
 		}
 		const root = getFirstChild(t.content) as Element;
+		t.content.removeChild(root);
 		// Keep accepting older compiled markup with an explicit fragment wrapper.
 		if (root.nodeType === 1 && root.localName === 'octane-frag') {
 			return fragmentTemplate(root);
@@ -242,6 +248,7 @@ function parseTemplate(html: string, ns: 0 | 1 | 2, frag: number): Node {
 	const wrapped = `<${wrap}>${html}</${wrap}>`;
 	t.innerHTML = FRAMEWORK_POLICY ? FRAMEWORK_POLICY.createHTML(wrapped) : wrapped;
 	const wrapEl = getFirstChild(t.content) as Element;
+	t.content.removeChild(wrapEl);
 	if (frag) {
 		return fragmentTemplate(wrapEl);
 	}

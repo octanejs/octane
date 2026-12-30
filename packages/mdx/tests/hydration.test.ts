@@ -195,9 +195,9 @@ describe('hydration', () => {
 					'./counter.tsrx': { default: Counter },
 				},
 			);
-			const components = { h1: 'h2', p: 'aside' };
+			const components = { h1: ClientRT.tag`h2`, p: ClientRT.tag`aside` };
 			const { html } = ServerRT.renderToString(ServerProvider.MDXProvider as any, {
-				components,
+				components: { h1: ServerRT.tag`h2`, p: ServerRT.tag`aside` },
 				children: ServerRT.createElement(mod.default as any, {}),
 			});
 			container.innerHTML = html;
@@ -223,7 +223,9 @@ describe('hydration', () => {
 				flushSync(() => button.click());
 				expect(button.textContent).toBe('count: 3');
 
-				flushSync(() => root.render(MDXProvider, { components: { h1: 'h3' }, children }));
+				flushSync(() =>
+					root.render(MDXProvider, { components: { h1: ClientRT.tag`h3` }, children }),
+				);
 				expect(container.querySelector('h3')?.textContent).toBe('Interactive');
 				expect(container.querySelector('h2')).toBeNull();
 				expect(container.querySelector('[data-testid="counter"]')).toBe(button);
