@@ -4,8 +4,10 @@ type CaseProps = {
 	user: string;
 	open?: boolean;
 	hide?: boolean;
-	when?: HydrateProps['when'];
-	onHydrated?: () => void;
+};
+
+type HydrateCaseProps = CaseProps & {
+	when: NonNullable<HydrateProps['when']>;
 };
 
 function Profile({ name }: { name: string }) @{
@@ -68,7 +70,12 @@ export function KeyedCard({ user, open = true }: CaseProps) {
 	);
 }
 
-export function SplitDefault({ user, open = true, when, onHydrated }: CaseProps) {
+export function SplitDefault({
+	user,
+	open = true,
+	when,
+	onHydrated,
+}: HydrateCaseProps & { onHydrated: () => void }) {
 	return (
 		<main>
 			<Hydrate when={when} onHydrated={onHydrated}>
@@ -81,10 +88,10 @@ export function SplitDefault({ user, open = true, when, onHydrated }: CaseProps)
 	);
 }
 
-export function SplitDisabled({ user, open = true, when, onHydrated }: CaseProps) {
+export function SplitDisabled({ user, open = true, when }: HydrateCaseProps) {
 	return (
 		<main>
-			<Hydrate split={false} when={when} onHydrated={onHydrated}>
+			<Hydrate split={false} when={when}>
 				<Profile key={user} name={user} />
 				@if (open) {
 					<p>Details</p>

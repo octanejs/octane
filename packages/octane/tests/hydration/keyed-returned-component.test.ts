@@ -74,7 +74,7 @@ async function adoptsTypedKeyedInput(component: any, html: string, props: Record
 	expect(serverInput.value).toBe('draft');
 
 	await act(async () => serverButton.click());
-	expect(serverButton.textContent).toBe(String(props.user) + ':1');
+	expect(serverButton.textContent).toBe(String(props['user']) + ':1');
 	await act(async () => root.render(component, { ...props }));
 	expect(container.querySelector('input')).toBe(serverInput);
 	expect(serverInput.value).toBe('draft');
@@ -146,7 +146,7 @@ describe('hydrateRoot: a keyed component in returned JSX', () => {
 	it('adopts a keyed component activated in a default-split Hydrate next to a directive', async () => {
 		const onHydrated = vi.fn();
 		const props = { user: 'Ada', open: true, when: load(), onHydrated };
-		const { html } = ServerRT.renderToString(casesServer.SplitDefault, props);
+		const { html } = ServerRT.renderToString(casesServer['SplitDefault'], props);
 		container.innerHTML = html;
 		const serverInput = container.querySelector('input')!;
 		const serverButton = container.querySelector('button')!;
@@ -154,7 +154,7 @@ describe('hydrateRoot: a keyed component in returned JSX', () => {
 		const recoverable: unknown[] = [];
 		let root!: ReturnType<typeof hydrateRoot>;
 		await act(async () => {
-			root = hydrateRoot(container, casesClient.SplitDefault, props, {
+			root = hydrateRoot(container, casesClient['SplitDefault'], props, {
 				onRecoverableError: (error) => recoverable.push(error),
 			});
 		});
@@ -177,7 +177,7 @@ describe('hydrateRoot: a keyed component in returned JSX', () => {
 
 	it('adopts a keyed component in an unsplit Hydrate next to a directive', async () => {
 		const props = { user: 'Ada', open: true, when: load() };
-		const { html } = ServerRT.renderToString(casesServer.SplitDisabled, props);
-		await adoptsTypedKeyedInput(casesClient.SplitDisabled, html, props);
+		const { html } = ServerRT.renderToString(casesServer['SplitDisabled'], props);
+		await adoptsTypedKeyedInput(casesClient['SplitDisabled'], html, props);
 	});
 });
