@@ -29,6 +29,15 @@ export function compiledSplitHydrateTagsForAst(ast) {
 	return compiledSplitHydrateTags.get(ast);
 }
 
+// Split ownership is broader than the compiled-template optimization: a
+// boundary with a fallback or spread still extracts its children for the
+// client, even though it cannot use the optimized compiled entry.
+const splitHydrateTags = new WeakMap();
+
+export function splitHydrateTagsForAst(ast) {
+	return splitHydrateTags.get(ast);
+}
+
 // Query captures keep module-owned identities, but their generated const
 // bindings no longer look like imports or same-module declarations. Keep that
 // provenance on the prepared tree, outside parser metadata and authored props.
@@ -37,10 +46,27 @@ export function moduleCapturesForHydrateAst(ast) {
 	return splitModuleCaptures.get(ast);
 }
 
+// The client extraction frontier splits every enabled, non-static boundary.
+// A disabled boundary is transparent to its children; a permanent-static one
+// hides its whole subtree from later extraction.
+function isSplitHydrateBoundary(boundary) {
+	return (
+		!boundary.disabled && !boundary.permanentStatic && !hasPermanentStaticAncestor(boundary)
+	);
+}
+
+function hydrateTemplateTags(boundaries, include) {
+	return new Map(
+		boundaries
+			.filter(include)
+			.map((boundary) => [boundary.node.openingElement.name, boundary.independent]),
+	);
+}
+
 // An independent boundary qualifies: its own root renders the children, so the
 // parent's entry only decides whether the general child renderer ships.
 function isCompiledSplitHydrateBoundary(boundary) {
-	if (boundary.disabled || boundary.permanentStatic) return false;
+	if (!isSplitHydrateBoundary(boundary)) return false;
 	const opening = boundary.node.openingElement;
 	if (opening.name?.type !== 'JSXIdentifier') return false;
 	if (
@@ -1744,12 +1770,10 @@ function sameSourceRequest(filename) {
 function extractionFrontier(boundaries) {
 	const output = [];
 	const visit = (boundary) => {
-		if (boundary.permanentStatic) {
+		if (boundary.permanentStatic || isSplitHydrateBoundary(boundary)) {
 			output.push(boundary);
 		} else if (boundary.disabled) {
 			for (const child of boundary.children) visit(child);
-		} else {
-			output.push(boundary);
 		}
 	};
 	for (const boundary of boundaries) visit(boundary);
@@ -2511,11 +2535,7 @@ export function prepareHydrateBoundaries(
 		}
 	}
 	// Each tag maps to whether its boundary is independent, which selects the entry.
-	const templateTags = new Map(
-		analysis.boundaries
-			.filter(isCompiledSplitHydrateBoundary)
-			.map((boundary) => [boundary.node.openingElement.name, boundary.independent]),
-	);
+	const templateTags = hydrateTemplateTags(analysis.boundaries, isCompiledSplitHydrateBoundary);
 	if (templateTags.size > 0) compiledSplitHydrateTags.set(ast, templateTags);
 	certifySplitContexts(ast, contexts, captureBindings);
 	return {
@@ -2700,14 +2720,12 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 	// Record the exact client split answer even when server preparation has no
 	// authored fallback or island rewrite of its own. SSR keeps these children
 	// inline, but their ownership still follows the client template extraction.
-	const templateTags = new Map(
-		analysis.boundaries
-			.filter(isCompiledSplitHydrateBoundary)
-			.map((boundary) => [boundary.node.openingElement.name, boundary.independent]),
-	);
+	const templateTags = hydrateTemplateTags(analysis.boundaries, isCompiledSplitHydrateBoundary);
+	const splitTags = hydrateTemplateTags(analysis.boundaries, isSplitHydrateBoundary);
 	if (elementUpdates.size === 0 && objectUpdates.size === 0) {
-		if (templateTags.size === 0) return null;
-		compiledSplitHydrateTags.set(analysis.ast, templateTags);
+		if (templateTags.size === 0 && splitTags.size === 0) return null;
+		if (templateTags.size > 0) compiledSplitHydrateTags.set(analysis.ast, templateTags);
+		if (splitTags.size > 0) splitHydrateTags.set(analysis.ast, splitTags);
 		return {
 			ast: analysis.ast,
 			boundaryPath: null,
@@ -2781,6 +2799,7 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 		return undefined;
 	});
 	if (templateTags.size > 0) compiledSplitHydrateTags.set(ast, templateTags);
+	if (splitTags.size > 0) splitHydrateTags.set(ast, splitTags);
 	return {
 		ast,
 		boundaryPath: null,

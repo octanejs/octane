@@ -131,6 +131,7 @@ import {
 } from './compile-renderer-boundaries.js';
 import {
 	compiledSplitHydrateTagsForAst,
+	splitHydrateTagsForAst,
 	moduleCapturesForHydrateAst,
 	privateCompiledContextsForHydrateAst,
 	hydrateBoundaryPathFromId,
@@ -16230,6 +16231,7 @@ function compileServer(
 		consumedRuntimeLocals,
 		inspect: !!(options && options.inspect),
 		compiledSplitHydrateTags: compiledSplitHydrateTagsForAst(parsedAst),
+		splitHydrateTags: splitHydrateTagsForAst(parsedAst),
 		exactOrigins: new Map(), // see registerExactOrigin
 		originAliases: [], // see registerOriginAlias
 		// One entry per static HTML run the SSR emit bakes into a quasi, with the
@@ -16667,9 +16669,10 @@ function returnedValueRoot(bodyNodes) {
 // extractFragmentRoot keeps an ordinary component root of a render-only
 // `@{ }` block in the client template even though server normalization flattens
 // that transparent block into its siblings. Record those exact authored roots
-// while the returned tree is still intact; the normalized Element retains the
-// same openingElement object, so emission can ask the same ownership question
-// without relying on the flattened sibling position.
+// while the returned tree is still intact. Normalization keeps the openingElement
+// object, and Hydrate extraction keeps its tag object when it copies the element,
+// so emission can ask the same ownership question without relying on the flattened
+// sibling position.
 function noteReturnedTemplateComponentBlocks(node, ctx) {
 	const roots = (ctx._ssrReturnedTemplateComponents ??= new WeakSet());
 	const visit = (value) => {
@@ -16688,7 +16691,10 @@ function noteReturnedTemplateComponentBlocks(node, ctx) {
 				!isFragmentLongForm(render, ctx)
 			) {
 				roots.add(render);
-				if (render.openingElement) roots.add(render.openingElement);
+				if (render.openingElement) {
+					roots.add(render.openingElement);
+					roots.add(render.openingElement.name);
+				}
 			}
 			visit(render);
 			return;
@@ -18943,7 +18949,8 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 		inReturnedFragment && requiresTemplateNormalization(node, parentNs, true, ctx);
 	const returnedTemplateComponentRoot =
 		ctx._ssrReturnedTemplateComponents?.has(node) === true ||
-		ctx._ssrReturnedTemplateComponents?.has(node.openingElement) === true;
+		ctx._ssrReturnedTemplateComponents?.has(node.openingElement) === true ||
+		ctx._ssrReturnedTemplateComponents?.has(node.openingElement?.name ?? node.id) === true;
 	// extractFragment keeps a component in the template when its own subtree has
 	// template-only syntax (or when it is the root of transparent render-only
 	// grouping). Its children then remain inside that extraction. Every other
@@ -40063,7 +40070,7 @@ function requireCompiledHydrateAlias(ctx, tag, attrs) {
 // the server keeps the real children inline for SSR. `split={false}` remains in
 // its parent's returned-fragment extraction.
 function isSplitHydrateBoundary(node, ctx) {
-	return ctx.compiledSplitHydrateTags?.has(node.openingElement?.name ?? node.id) === true;
+	return ctx.splitHydrateTags?.has(node.openingElement?.name ?? node.id) === true;
 }
 
 function hydrateChildrenCaptures(node, children, ctx) {
