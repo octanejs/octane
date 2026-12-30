@@ -132,9 +132,13 @@ describe('hydrateRoot: a keyed component in returned JSX', () => {
 		},
 	);
 
-	it.each(
-		['BlockOnly', 'FragmentIf', 'FragmentKeyedCard', 'KeyedCard', 'TemplateEarlyReturn'] as const,
-	)(
+	it.each([
+		'BlockOnly',
+		'FragmentIf',
+		'FragmentKeyedCard',
+		'KeyedCard',
+		'TemplateEarlyReturn',
+	] as const)(
 		'adopts the server DOM through a keyed component edge case (%s)',
 		async (name) => {
 			const props = { user: 'Ada', open: true, hide: false };
