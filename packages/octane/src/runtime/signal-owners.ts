@@ -1583,7 +1583,7 @@ export function renderBlock(block: Block): void {
 	if (RENDER_PHASE_UPDATES_USED) renderPhaseUpdates = null;
 	try {
 		let retries = 0;
-		while (renderBlockInner(block)) {
+		while (renderBlockInner(block, retries !== 0)) {
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 				__profileCount(ProfileCounter.RENDER_PHASE_REPLAY);
 			if (block.rare?.updateError) {

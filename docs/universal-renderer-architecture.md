@@ -995,7 +995,10 @@ property value. A scoped `signal$` from `octane/signals` is one such source.
 The root shares one subscription per source, reads a notified source once for
 its bound hosts, and publishes changed selected properties in an accepted host batch. This
 updates the host without rerunning the component or its effects; a later
-component render reads the latest source value. Bindings are released when
+component render reads the latest source value. A write is published in a
+microtask, or after the commit of urgent work already scheduled; a transition
+that waits for its host task or is paused between slices (§6) does not hold it
+back. Bindings are released when
 their host is replaced, hidden, or unmounted. They are opt-in for local direct
 roots and host properties the driver can update in place. Transported roots,
 DOM-owned bridges, event props, and specialized compact `universalFor` leaf
@@ -1076,8 +1079,11 @@ keyed `@for` rows, and scoped branches) once its ~5 ms budget is spent, and
 resumes in the root's next task. Yielding claims each remaining owner, which
 fixes its identity and position, and queues the continuation that renders it;
 continuations run in the order an unsliced render would reach them. A paused
-render is a staged attempt: nothing reaches the host until its last owner has
-rendered. Urgent work, a newer transition, or a direct `render()` reaching the
+render is a staged attempt: nothing it renders reaches the host until its last
+owner has rendered. Host binding updates are not part of it and still reach the
+host during the pause. The commit may then write a bound value read before such
+an update, and the same task sends the current value again.
+Urgent work, a newer transition, or a direct `render()` reaching the
 root while it is paused discards it, requeues its transitions, and starts over.
 A drain (`flushUniversalSync`, `act`, or a transported root's
 `flushTransport()`) finishes it without yielding, as does the first task after

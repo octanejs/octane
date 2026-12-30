@@ -8856,6 +8856,397 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
+	const assignedTodo = write({
+		name: 'todos.assigned',
+		input: addTodo.input,
+		output: Todo.one,
+		creates: Todo,
+		draft: addTodo.draft!,
+		serverId: (todo) => todo.id,
+	});
+
+	/** Two tabs that show one edit, whose reply the test gives. */
+	async function sharedEdit(wrap = (port: OwnerPort) => port) {
+		const server = createServer();
+		const end = Promise.withResolvers<DataReply>();
+		const owner = createDataOwner({
+			transport: (request, signal) =>
+				request.kind === 'write' ? end.promise : server.transport(request, signal),
+		});
+		const open = () => createOwnerPort('ada', appPort(owner));
+		const writer = createReplica(open(), { contracts });
+		const peer = createReplica(createOwnerPort('ada', wrap(appPort(owner))), { contracts });
+		closers.push(
+			() => void writer.dispose(),
+			() => void peer.dispose(),
+			() => end.resolve({ ok: false, code: 'refused' }),
+		);
+		await observed(writer.read(todos));
+		const rows = await observed(peer.read(todos));
+		const edit = writer.write(setDone, { id: 'a', done: true }).catch((error) => error);
+		await vi.waitFor(() => expect(done(rows)).toBe(true));
+		return { server, end, open, writer, peer, rows, edit };
+	}
+
+	/** Called with each message of kind `t` the owner sends to `port`. */
+	function heard(port: OwnerPort, t: string) {
+		const receive = vi.fn();
+		port.addEventListener('message', ({ data }) => {
+			const message = typeof data === 'string' ? JSON.parse(data) : data;
+			if (message.t === t) receive(message);
+		});
+		return receive;
+	}
+
+	it.each([
+		['peer', 'refused'],
+		['peer', 'applied'],
+		['peer', 'settled as refused'],
+		['peer', 'settled as applied'],
+		['writer', 'refused'],
+		['writer', 'applied'],
+	])('tells a returning %s that the write was %s while it was away', async (who, how) => {
+		const { server, end, open, writer, peer, edit } = await sharedEdit();
+		const [away, other] = who === 'peer' ? [peer, writer] : [writer, peer];
+		const next = Promise.withResolvers<OwnerPort>();
+		away.reconnect(next.promise);
+		if (how === 'refused') end.resolve({ ok: false, code: 'refused' });
+		else if (how === 'applied') end.resolve({ ok: true, value: undefined });
+		else {
+			end.reject(new Error('no reply'));
+			const error = await edit;
+			assert.instanceOf(error, DataUncertainError);
+			other.settle(error.operationId, how === 'settled as applied');
+		}
+		await other.read(todos).refresh();
+		next.resolve(open());
+		const list = away.read(todos);
+		await list.refresh();
+		// The server refused the edit, or someone has undone it since.
+		await vi.waitFor(() => expect(list.getSnapshot().value).toEqual(server.rows));
+	});
+
+	it.each([
+		['refused', 'back'],
+		['refused', 'still away'],
+		['applied', 'back'],
+		['applied', 'still away'],
+	])(
+		'settles a write as %s in a peer that is %s, after the owner that told the writer was replaced',
+		async (how, where) => {
+			const { server, end, open, writer, peer, edit } = await sharedEdit();
+			const [back, peerBack] = [writer, peer].map((store) => {
+				const next = Promise.withResolvers<OwnerPort>();
+				store.reconnect(next.promise);
+				return next.resolve;
+			});
+			const error = await edit;
+			assert.instanceOf(error, DataUncertainError);
+			end.resolve(how === 'refused' ? { ok: false, code: how } : { ok: true, value: undefined });
+			back!(open());
+			await vi.waitFor(() => expect(writer.read(todos).getSnapshot().value).toEqual(server.rows));
+
+			const replacement = createDataOwner({ transport: server.transport });
+			const reopen = () => createOwnerPort('ada', appPort(replacement));
+			writer.reconnect(Promise.resolve(reopen()));
+			await writer.read(todos).refresh();
+			const list = peer.read(todos);
+			if (where === 'back') {
+				peerBack!(reopen());
+				await list.refresh();
+				// Nobody told the peer: the new owner doesn't know the write.
+				expect(list.getSnapshot().value![0]!.done).toBe(true);
+			}
+			writer.settle(error.operationId, how === 'applied');
+			if (where === 'still away') peerBack!(reopen());
+			await vi.waitFor(() => expect(list.getSnapshot().value).toEqual(server.rows));
+			// A reader that mounts later shows the same.
+			const later = await observed(peer.read(todoPages));
+			expect(later()).toEqual(server.rows);
+		},
+	);
+
+	it('ignores a settlement in every tab while the write still waits for its reply', async () => {
+		let announced!: ReturnType<typeof heard>;
+		const { end, writer, rows, edit } = await sharedEdit((port) => {
+			announced = heard(port, 'write');
+			return port;
+		});
+		writer.settle(announced.mock.lastCall![0].op, false);
+		await landed();
+		expect(done(rows)).toBe(true);
+		end.resolve({ ok: true, value: undefined });
+		expect(await edit).toBeUndefined();
+	});
+
+	it('tells a tab once how a write still running on its return ended, and a new tab nothing', async () => {
+		const { end, open, peer, rows } = await sharedEdit();
+		const back = open();
+		const returning = heard(back, 'outcome');
+		peer.reconnect(Promise.resolve(back));
+		await peer.read(todos).refresh();
+		expect(done(rows)).toBe(true);
+		expect(returning).not.toHaveBeenCalled();
+		end.resolve({ ok: false, code: 'refused' });
+		await vi.waitFor(() => expect(done(rows)).toBe(false));
+		await peer.read(todos).refresh();
+		expect(returning).toHaveBeenCalledOnce();
+
+		const port = open();
+		const first = heard(port, 'outcome');
+		const newcomer = createReplica(port, { contracts });
+		closers.push(() => void newcomer.dispose());
+		await newcomer.prefetch(todos, undefined);
+		expect(first).not.toHaveBeenCalled();
+	});
+
+	/** The port of a tab that sends too few pings for the owner while `silent`, but never loses it. */
+	function throttledPort() {
+		const throttled = {
+			silent: false,
+			wrap(port: OwnerPort): OwnerPort {
+				let receive!: Parameters<OwnerPort['addEventListener']>[1];
+				return {
+					addEventListener(type, listener) {
+						receive = listener;
+						port.addEventListener(type, listener);
+					},
+					start: () => port.start?.(),
+					postMessage: (message) =>
+						throttled.silent ? receive({ data: { t: 'live' } }) : port.postMessage(message),
+				};
+			},
+		};
+		return throttled;
+	}
+
+	/** Two tabs, one of which can fall silent, and a write whose reply the test gives. */
+	async function silentTab() {
+		const clock = installTestClock();
+		closers.push(() => clock.uninstall());
+		const server = createServer();
+		const end = Promise.withResolvers<DataReply>();
+		const owner = createDataOwner({
+			transport: (request, signal) =>
+				request.kind === 'write' ? end.promise : server.transport(request, signal),
+		});
+		const throttled = throttledPort();
+		const options = { contracts: [...contracts, assignedTodo] };
+		const writer = createReplica(createOwnerPort('ada', appPort(owner)), options);
+		const port = throttled.wrap(createOwnerPort('ada', appPort(owner)));
+		const peer = createReplica(port, options);
+		closers.push(
+			() => void writer.dispose(),
+			() => void peer.dispose(),
+		);
+		/** Until the owner drops the tab. */
+		const sleep = async () => {
+			throttled.silent = true;
+			for (let beat = 0; beat < 4; beat++) {
+				await clock.advance(5_000);
+				await landed();
+			}
+		};
+		return { clock, server, end, writer, peer, throttled, sleep };
+	}
+
+	it.each(['refused', 'applied'])(
+		'tells a tab dropped as silent that a write was %s once it is heard from again',
+		async (how) => {
+			const clock = installTestClock();
+			closers.push(() => clock.uninstall());
+			const throttled = throttledPort();
+			const { end, writer, peer, rows } = await sharedEdit(throttled.wrap);
+			throttled.silent = true;
+			for (let beat = 0; beat < 4; beat++) {
+				await clock.advance(5_000);
+				await landed();
+			}
+			end.resolve(how === 'refused' ? { ok: false, code: how } : { ok: true, value: undefined });
+			await writer.read(todos).refresh();
+			throttled.silent = false;
+			await peer.read(todos).refresh();
+			expect(done(rows)).toBe(true);
+			await clock.advance(5_000);
+			await vi.waitFor(() => expect(done(rows)).toBe(false));
+		},
+	);
+
+	it('shows a record restored after a removal that a tab dropped as silent missed', async () => {
+		const { clock, server, end, writer, peer, throttled, sleep } = await silentTab();
+		const rows = await observed(peer.read(todoPages));
+		const removal = writer.write(removeTodo, { id: 'a' });
+		await vi.waitFor(() => expect(rows()).toEqual([]));
+		await sleep();
+		// The server removes the record, then someone adds it again.
+		end.resolve({ ok: true, value: undefined });
+		await removal;
+		throttled.silent = false;
+		await clock.advance(5_000);
+		await vi.waitFor(() => expect(rows()).toEqual(server.rows));
+	});
+
+	it.each([
+		['rename', renameTodo, { id: 'a', title: 'Old' }],
+		['create', assignedTodo, { title: 'Old' }],
+		['removal', removeTodo, { id: 'a' }],
+	] as const)(
+		'keeps a row that changed after a %s it hears of only on its return',
+		async (_, edited, input) => {
+			const server = createServer();
+			const page = { ...todoPages, fresh: Infinity };
+			const end = Promise.withResolvers<DataReply>();
+			const owner = createDataOwner({
+				transport: (request, signal) =>
+					request.kind === 'write' ? end.promise : server.transport(request, signal),
+			});
+			const open = () => createOwnerPort('ada', appPort(owner));
+			const options = { contracts: [page, edited] };
+			const writer = createReplica(open(), options);
+			const port = open();
+			const peer = createReplica(port, options);
+			const rendering = createDataStore({ transport: server.transport });
+			closers.push(
+				() => void writer.dispose(),
+				() => void peer.dispose(),
+				() => void rendering.retire(),
+			);
+			const announced = heard(port, 'write');
+			const write = writer.write(edited as typeof removeTodo, input as { id: string });
+			await vi.waitFor(() => expect(announced).toHaveBeenCalled());
+			const next = Promise.withResolvers<OwnerPort>();
+			peer.reconnect(next.promise);
+			const value = { id: 'a', title: 'Old', done: false };
+			end.resolve({ ok: true, value: edited === (removeTodo as unknown) ? undefined : value });
+			await write;
+
+			server.rows[0]!.title = 'New';
+			await rendering.prefetch(page, undefined);
+			const rows = peer.read(page);
+			peer.seedReceiver([rows])(rendering.dehydrateReads([rendering.read(page)]));
+			closers.push(rows.subscribe(() => {}));
+			const back = open();
+			const outcome = heard(back, 'outcome');
+			next.resolve(back);
+			await vi.waitFor(() => expect(outcome).toHaveBeenCalled());
+			await vi.waitFor(() => expect(rows.getSnapshot().value).toEqual(server.rows));
+		},
+	);
+
+	it('refuses an edit to a peer’s draft once it hears of the create without the server’s ID', async () => {
+		const { clock, server, end, writer, peer, throttled, sleep } = await silentTab();
+		const rows = await observed(peer.read(todos));
+		const value = { id: 'server-1', title: 'Reef', done: false };
+		const added = writer.write(assignedTodo, { title: 'Reef' });
+		await vi.waitFor(() => expect(rows()).toHaveLength(2));
+		const edit = peer.write(setDone, { id: rows()[1]!.id, done: true }).catch((error) => error);
+		await sleep();
+		server.rows.push(value);
+		end.resolve({ ok: true, value });
+		await added;
+		throttled.silent = false;
+		await clock.advance(5_000);
+		expect(await edit).toMatchObject({ code: 'dependency' });
+		await vi.waitFor(() => expect(rows()).toEqual(server.rows));
+	});
+
+	it('leaves a create the server names for the app to settle with its reply', async () => {
+		const end = Promise.withResolvers<DataReply>();
+		const transport = vi.fn<Transport>(async () => ({ ok: true, value: undefined }));
+		transport.mockReturnValueOnce(end.promise);
+		const owner = createDataOwner({ transport });
+		const options = { contracts: [assignedTodo, setDone] };
+		const store = createReplica(createOwnerPort('ada', appPort(owner)), options);
+		closers.push(() => void store.dispose());
+		const added = store.write(assignedTodo, { title: 'Reef' }).catch((error) => error);
+		await vi.waitFor(() => expect(transport).toHaveBeenCalled());
+		const next = Promise.withResolvers<OwnerPort>();
+		store.reconnect(next.promise);
+		const { operationId } = await added;
+		const value = { id: 'server-1', title: 'Reef', done: false };
+		end.resolve({ ok: true, value });
+		await end.promise;
+		const back = createOwnerPort('ada', appPort(owner));
+		const outcome = heard(back, 'outcome');
+		next.resolve(back);
+		await vi.waitFor(() => expect(outcome).toHaveBeenCalled());
+		const edit = store.write(setDone, { id: operationId, done: true });
+		store.settle(operationId, true, value);
+		await edit;
+		expect(transport.mock.lastCall![0].input).toEqual({ id: 'server-1', done: true });
+	});
+
+	it('drops a peer’s draft on its return once the replica that sent the create settled it', async () => {
+		const server = createServer();
+		const owner = createDataOwner({
+			transport: async (request, signal) => {
+				if (request.kind === 'write') throw new Error('no reply');
+				return server.transport(request, signal);
+			},
+		});
+		const open = () => createOwnerPort('ada', appPort(owner));
+		const options = { contracts: [todos, assignedTodo] };
+		const writer = createReplica(open(), options);
+		const port = open();
+		const failed = heard(port, 'outcome');
+		const peer = createReplica(port, options);
+		closers.push(
+			() => void writer.dispose(),
+			() => void peer.dispose(),
+		);
+		const rows = await observed(peer.read(todos));
+		const error = await writer.write(assignedTodo, { title: 'Reef' }).catch((error) => error);
+		assert.instanceOf(error, DataUncertainError);
+		await vi.waitFor(() => expect(failed).toHaveBeenCalled());
+		const next = Promise.withResolvers<OwnerPort>();
+		peer.reconnect(next.promise);
+		const value = { id: 'server-1', title: 'Reef', done: false };
+		server.rows.push(value);
+		writer.settle(error.operationId, true, value);
+		await writer.read(todos).refresh();
+		expect(rows()).toHaveLength(2);
+		next.resolve(open());
+		await vi.waitFor(() => expect(rows()).toEqual(server.rows));
+	});
+
+	it('recalls the last 256 writes, and none once the account has signed out', async () => {
+		const owner = createDataOwner({
+			transport: async () => ({ ok: false, code: 'refused' }),
+			fence: 'explicit',
+			fenceStorage: createMemoryFenceStorage(),
+		});
+		await owner.activate('ada');
+		const connect = (account: string, unsettled?: string[]) => {
+			const port = appPort(owner);
+			const [live, reply, outcome] = ['live', 'reply', 'outcome'].map((t) => heard(port, t));
+			port.start();
+			port.postMessage({ t: 'hello', account, identity: contractIdentity(contracts) });
+			port.postMessage({ t: 'ping', unsettled });
+			return { port, live: live!, reply: reply!, outcome: outcome! };
+		};
+		const writer = connect('ada');
+		for (let id = 0; id <= 256; id++)
+			writer.port.postMessage({
+				t: 'request',
+				id,
+				request: { kind: 'write', name: setDone.name, operationId: `op ${id}` },
+				fresh: false,
+				receipt: false,
+			});
+		await vi.waitFor(() => expect(writer.reply).toHaveBeenCalledTimes(257));
+		const missed = ['op 0', 'op 1', 'op 256'];
+		const back = connect('ada', missed);
+		await vi.waitFor(() => expect(back.outcome).toHaveBeenCalledTimes(2));
+		expect(back.outcome.mock.calls.map(([{ op }]) => op)).toEqual(['op 1', 'op 256']);
+
+		await owner.activate('grace');
+		const next = connect('grace', missed);
+		// An outcome would arrive before the answer to a later ping.
+		next.port.postMessage({ t: 'ping' });
+		await vi.waitFor(() => expect(next.live).toHaveBeenCalledTimes(3));
+		expect(next.outcome).not.toHaveBeenCalled();
+	});
+
 	it.each(['admission', 'save'])(
 		'rolls back a write waiting on its journal before the new owner answers (%s)',
 		async (phase) => {

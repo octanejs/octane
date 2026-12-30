@@ -333,7 +333,7 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain, retir
 			notify();
 			return replaced;
 		}
-		const failed = shown.find((item) => item.handle.getSnapshot().status === 'error');
+		const failed = shown.find((item) => item.handle.getSnapshot().error !== undefined);
 		if (failed)
 			return internals.get(store)!.entries.get(failed.key)?.inflight ?? failed.handle.refresh();
 		const last = shown[shown.length - 1]!;
@@ -406,7 +406,7 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain, retir
 		const before = snapshot?.value;
 		if (before?.length === rows.length && rows.every((row, index) => row === before[index]))
 			rows = before;
-		const failed = current.find((part) => part.status === 'error');
+		const failed = current.find((part) => part.error !== undefined);
 		snapshot = {
 			status: ready ? 'ready' : first.status === 'error' ? 'error' : 'pending',
 			value: ready ? rows : undefined,
