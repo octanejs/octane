@@ -84,6 +84,26 @@ function matchBrace(text, open) {
 }
 
 /**
+ * Skip whitespace and comments between a property name, colon and value.
+ * @param {string} text
+ * @param {number} i
+ * @param {number} limit
+ * @returns {number}
+ */
+function skipPropertyTrivia(text, i, limit) {
+	while (i < limit) {
+		if (/\s/.test(text[i])) {
+			i++;
+			continue;
+		}
+		const trivia = text[i] === '/' ? skipTrivia(text, i) : null;
+		if (!trivia) break;
+		i = trivia.end;
+	}
+	return i;
+}
+
+/**
  * Locate a top-level property inside the object spanning [open, close].
  *
  * @param {string} text
@@ -100,11 +120,9 @@ function findProperty(text, open, close, key) {
 		const trivia = skipTrivia(text, i);
 		if (trivia) {
 			if (trivia.kind === 'string' && depth === 0 && text.slice(i, trivia.end) === needle) {
-				let cursor = trivia.end;
-				while (cursor < close && /\s/.test(text[cursor])) cursor++;
-				if (text[cursor] === ':') {
-					cursor++;
-					while (cursor < close && /\s/.test(text[cursor])) cursor++;
+				const colon = skipPropertyTrivia(text, trivia.end, close);
+				if (text[colon] === ':') {
+					const cursor = skipPropertyTrivia(text, colon + 1, close);
 					const valueStart = cursor;
 					const valueEnd =
 						text[cursor] === '{' || text[cursor] === '['
