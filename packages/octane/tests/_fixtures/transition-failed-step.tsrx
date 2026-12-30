@@ -1,4 +1,5 @@
 import { Activity, use, useState, useTransition } from 'octane';
+import { bindRendererRegionOwner } from 'octane/internal/client';
 
 function Cue(props) @{
 	const [isPending, start] = useTransition();
@@ -62,7 +63,16 @@ function Panel(props) @{
 		@try {
 			<Shelf page={page} />
 		} @catch (error) {
-			<Fallback text={page.far} error={error} />
+			<>
+				<Fallback text={page.far} error={error} />
+				@if (page.inner) {
+					@try {
+						<Fallback text={page.near} />
+					} @catch (error) {
+						<Fallback text={page.inner} error={error} />
+					}
+				}
+			</>
 		}
 	} @else {
 		<Near page={page} />
@@ -87,4 +97,86 @@ export function Page(props) @{
 			<Panel page={page} />
 		}
 	</>
+}
+
+function Basket(props) @{
+	const [basket, setBasket] = useState('empty');
+	props.page.setBasket = setBasket;
+	<p>{('basket ' + basket + '. ') as string}</p>
+}
+
+/** A visible part, and a hidden tab with a @pending around the @try. */
+export function BasketPage(props) @{
+	const { page } = props;
+	<>
+		<Cue page={page} />
+		<Basket page={page} />
+		<Activity mode="hidden">
+			@try {
+				<Near page={page} />
+			} @pending {
+				<p>{'loading tab. '}</p>
+			}
+		</Activity>
+	</>
+}
+
+function Part(props) @{
+	const { name, page } = props;
+	const [failed, setFailed] = useState('');
+	page.parts[name] = setFailed;
+	page.work();
+	if (failed) throw new Error(name + ' ' + failed);
+	<p>{(name + '. ') as string}</p>
+}
+
+function Text(props) @{
+	props.page.work();
+	<p>{use(props.page.near) as string}</p>
+}
+
+function SlowFallback(props) @{
+	const { page, error } = props;
+	page.work();
+	<>
+		<p>{('no ' + error.message + '. ') as string}</p>
+		<Text page={page} />
+	</>
+}
+
+/** The @try has another one in it, with a @pending around that. */
+export function PartsPage(props) @{
+	const { page } = props;
+	<>
+		<Cue page={page} />
+		<Basket page={page} />
+		@try {
+			<>
+				@try {
+					<>
+						<Part name="picture" page={page} />
+						@try {
+							<Part name="rating" page={page} />
+						} @catch (error) {
+							<p>{('no ' + (error as Error).message + '. ') as string}</p>
+						}
+					</>
+				} @pending {
+					<p>{'loading picture. '}</p>
+				}
+				<Part name="stock" page={page} />
+			</>
+		} @pending {
+			<p>{'loading. '}</p>
+		} @catch (error) {
+			<SlowFallback page={page} error={error} />
+		}
+	</>
+}
+
+/** A page inside another renderer's page. That one takes the errors no @catch is left for. */
+export function HostedPage(props) @{
+	bindRendererRegionOwner(props);
+
+	<Page page={props.page} />
 }

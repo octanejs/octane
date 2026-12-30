@@ -3711,10 +3711,11 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		state.env,
 	);
 	caught.idState = state.idState;
-	const inFailedStep = FAILED_STEP && CURRENT_BLOCK === null;
 	const fromFallback = FALLBACK_FAILED;
 	FALLBACK_FAILED = false;
-	if (inFailedStep) caught.pendingMode = 'transition';
+	// It waits as part of the transition. Nobody sees a hidden one, so that doesn't hold it back.
+	if (FAILED_STEP && !(ACTIVITY_SLOTS_USED && findHiddenActivity(state.parentBlock)))
+		caught.pendingMode = 'transition';
 	state.block = caught;
 	let control = false;
 	try {
@@ -3750,9 +3751,16 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		FALLBACK_FAILED = parent !== null && CURRENT_BLOCK === null;
 		if ((CURRENT_BLOCK !== null || (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE)) && parent !== null)
 			throw nextError;
-		if (parent !== null) parent(nextError);
+		if (parent !== null) {
+			try {
+				parent(nextError);
+			} finally {
+				// Another renderer may have taken it: no boundary cleared this.
+				FALLBACK_FAILED = false;
+			}
+		}
 		// No boundary is left for the transition: the drain reports it and removes the root.
-		else if (inFailedStep && fromFallback) throw nextError;
+		else if (FAILED_STEP && fromFallback) throw nextError;
 		else console.error('catch body threw, no outer tryBlock:', nextError);
 	} finally {
 		// The arm is new, and a hidden Activity around it may not render again.
@@ -3788,7 +3796,7 @@ export function handleStepError(block: Block, err: unknown): void {
 	try {
 		handleRenderError(block, err, 'transition');
 	} finally {
-		FAILED_STEP = false;
+		FAILED_STEP = FALLBACK_FAILED = false;
 	}
 }
 
@@ -3827,7 +3835,7 @@ export function handleRenderError(block: Block, err: any, mode = block.currentRe
 			external(err.thenable);
 			return;
 		}
-		if (suspendRootRender(block, err.thenable, mode)) return;
+		if (suspendRootRender(block, err.thenable)) return;
 		throw err;
 	}
 	if (CATCH_ARM_ENABLED) {
