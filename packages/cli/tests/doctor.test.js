@@ -293,14 +293,16 @@ describe('octane doctor', () => {
 	});
 
 	it.each([
-		['8.1.5', 'pass'],
-		['7.9.0', 'fail'],
-	])('evaluates spaced peer ranges for Vite %s', async (version, status) => {
+		['8.1.5', '>= 8.0.16 < 9.0.0', 'pass'],
+		['7.9.0', '>= 8.0.16 < 9.0.0', 'fail'],
+		['8.1.5', '8.x', 'pass'],
+		['8.1.5', '>8', 'fail'],
+	])('evaluates Vite %s against the peer range %s', async (version, range, status) => {
 		const { root } = fixture({
 			...HEALTHY,
 			...installed('octane', '0.1.17', {
 				exports: { '.': './index.js' },
-				peerDependencies: { vite: '>= 8.0.16 < 9.0.0' },
+				peerDependencies: { vite: range },
 			}),
 			...installed('vite', version),
 		});
