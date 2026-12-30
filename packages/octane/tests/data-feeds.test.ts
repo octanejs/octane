@@ -5,6 +5,7 @@
  * missed.
  */
 import * as devalue from 'devalue';
+import { inspectData } from 'octane/internal/data-observe';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	createDataStore,
@@ -2282,6 +2283,58 @@ describe('feeds', () => {
 		await vi.waitFor(() => expect(live.connections).toHaveLength(2));
 		live.connections[1]!.send({ id: 'hello' });
 		await vi.waitFor(() => expect(shown()[0]!.title).toBe('Atoll'));
+	});
+
+	it.each([
+		['nothing by default', {}, {}, 1],
+		['once with refreshOnConnect', { refreshOnConnect: true }, {}, 2],
+		['once if the source names its position', { refreshOnConnect: true }, { cursor: 'c1' }, 2],
+		['once if the source also reports a gap', { refreshOnConnect: true }, { gap: true }, 2],
+	] as const)(
+		'reloads %s when a first connection opens without a cursor',
+		async (_, option, opening, loads) => {
+			const server = createServer();
+			const transport = vi.fn(server.transport);
+			const { store, connections } = setup(transport);
+			const refreshed = vi.fn();
+			const inspected = inspectData(store, (event) => {
+				if (event.type === 'feed' && event.status === 'gap') refreshed();
+			});
+			stops.push(() => inspected?.unsubscribe());
+			const list = await observed(store.read(todos, undefined));
+			const handle = listen(store, { ...todoChanges, ...option });
+			stops.push(handle.subscribe(() => {}));
+			server.rows[0]!.title = 'Atoll';
+			connections[0]!.send(opening);
+			await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('live'));
+			await vi.waitFor(() => expect(list()[0]!.title).toBe(loads === 1 ? 'Tides' : 'Atoll'));
+			await settle();
+			expect(refreshed).toHaveBeenCalledTimes(loads - 1);
+			expect(transport).toHaveBeenCalledTimes(loads);
+		},
+	);
+
+	it('does not reload when a first connection resumes from a cursor, even with refreshOnConnect', async () => {
+		const server = createServer();
+		const transport = vi.fn(server.transport);
+		const { listener, connections } = scripted();
+		const store = createDataStore({
+			listen: listener,
+			transport,
+			seed: devalue.stringify({
+				reads: [],
+				cursors: [[todoChanges.name + '\nundefined', 'before-render']],
+			}),
+		});
+		const list = await observed(store.read(todos, undefined));
+		const handle = listen(store, { ...todoChanges, refreshOnConnect: true });
+		stops.push(handle.subscribe(() => {}));
+		expect(connections[0]!.request.cursor).toBe('before-render');
+		connections[0]!.send({});
+		connections[0]!.send({ event: { id: 'a', title: 'Atoll', done: false } });
+		await vi.waitFor(() => expect(list()[0]!.title).toBe('Atoll'));
+		await settle();
+		expect(transport).toHaveBeenCalledTimes(1);
 	});
 
 	it.each(['ends', 'fails', 'loses its last observer'])(

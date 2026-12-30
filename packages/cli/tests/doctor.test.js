@@ -416,6 +416,25 @@ describe('octane doctor --fix', () => {
 		).toBe('tsrx-tsc --noEmit -p tsconfig.json');
 	});
 
+	it('repairs a JSX import source without disturbing adjacent JSONC comments', async () => {
+		const source = `{
+	"compilerOptions" /* compiler settings */: {
+		"jsxImportSource": /* old runtime */ "react",
+		"moduleResolution": "bundler",
+		"plugins": [{ "name": "@tsrx/typescript-plugin" }]
+	}
+}`;
+		const { root } = fixture({ ...HEALTHY, 'tsconfig.json': source });
+		const args = ['doctor', '--cwd', root, '--json', '--only', 'ts.jsx-import-source'];
+
+		await runCli([...args, '--fix', '--yes']);
+
+		expect(readFileSync(path.join(root, 'tsconfig.json'), 'utf8')).toBe(
+			source.replace('"react"', '"octane"'),
+		);
+		expect((await runCli(args)).exitCode).toBe(0);
+	});
+
 	it('is idempotent', async () => {
 		const { root } = fixture(BROKEN_TS);
 		const args = ['doctor', '--cwd', root, '--fix', '--yes', '--category', 'typescript'];
