@@ -323,16 +323,19 @@ export interface StoreInternals {
 	): boolean | 'superseded';
 	/** Remember a feed removal outside the shared table for later streamed reads only. */
 	streamRemoval(entity: Entity<any>, id: string): void;
-	/** Apply a record or removal to the views. False means a newer copy supersedes the edit. */
+	/** Whether a read holding the record has a newer copy, which supersedes the edit. */
+	hasNewerCopy(entity: Entity<any>, id: string, value: unknown, newer: NewerCopy): boolean;
+	/** The shared record as a view shows it, or `undefined` where its load found none. */
+	relatedRecord(entry: Entry, entity: Entity<any>, id: string): unknown;
+	/** Apply a record or removal to the views. */
 	record(
 		entity: Entity<any>,
 		id: string,
 		value: unknown,
 		reload: Set<Entry>,
-		overtaken: NewerCopy,
 		receivedAt: number,
 		frame?: FrameOrderCheck,
-	): boolean;
+	): void;
 	/**
 	 * Give a read a new confirmed value; `edited` keeps its load's age and sequence, for a value
 	 * changed in part, and otherwise it loaded `age` milliseconds ago, by the shared owner's
@@ -472,6 +475,8 @@ interface Span {
 interface LocalOrder {
 	readonly seq: number;
 	readonly publishedAt: number;
+	/** The same moment by the clock that dates requests. Only a publication has one. */
+	readonly date?: number;
 }
 
 interface StoredRecord {
@@ -791,6 +796,20 @@ export function frameTime(): number {
 		: hostDateNow();
 }
 
+/** `frameTime` can stop during sleep, so a publication also keeps the date, which requests carry. */
+export const publicationTime = () => ({ publishedAt: frameTime(), date: hostDateNow() });
+
+/**
+ * When a value was published, for comparing with the date of a request. In the same millisecond
+ * the publication is the later one. If the date was set back since then, counting back from now
+ * gives the time by today's date. After a sleep that count is too late, so the earlier one is right.
+ */
+function publishedOn(order?: { publishedAt?: number; date?: number }): number | undefined {
+	return order?.date === undefined
+		? undefined
+		: Math.min(order.date, hostDateNow() - frameTime() + order.publishedAt!) + 1;
+}
+
 interface FeedReceipt {
 	receivedAt: number;
 	through: number | null;
@@ -818,6 +837,7 @@ interface RefreshOrder {
 	failedRecheck?: RefreshOrder;
 	finishedAt?: number;
 	publishedAt?: number;
+	date?: number;
 	start: number;
 	finish: number;
 	id: number;
@@ -1352,7 +1372,7 @@ export function createStore(
 	let latestRefreshSeq = 0;
 	function recordRefresh(order: RefreshOrder): void {
 		latestRefreshSeq = Math.max(latestRefreshSeq, order.start);
-		latestOrder = Math.max(latestOrder, order.requestedAt ?? order.publishedAt ?? 0);
+		latestOrder = Math.max(latestOrder, order.requestedAt ?? (order.date ?? 0) + 1);
 	}
 	function dateFeed(entry: Entry, feedAt: number | undefined) {
 		entry.feedAt = feedAt;
@@ -1370,7 +1390,7 @@ export function createStore(
 			if (at !== undefined && current !== undefined) return current > at;
 			const order = confirmedRefresh(other);
 			if (!order) return false;
-			const time = order.requestedAt ?? order.publishedAt;
+			const time = order.requestedAt ?? publishedOn(order);
 			return at !== undefined && time !== undefined ? time > at : order.start > seq;
 		};
 	}
@@ -2237,7 +2257,7 @@ export function createStore(
 				// An older joined load can have borrowed the row from a newer request or publication.
 				(start === 'edit' &&
 					typeof origin === 'number' &&
-					(typeof held?.origin === 'number' ? held.origin : (held?.localOrder?.publishedAt ?? 0)) >
+					(typeof held?.origin === 'number' ? held.origin : (publishedOn(held?.localOrder) ?? 0)) >
 						origin) ||
 				(held && refreshing && laterRow(held.seq, held.origin, startedSeq, origin)) ||
 				(held && write && predatesValue(write, held.localOrder, held.origin)) ||
@@ -4672,7 +4692,7 @@ export function createStore(
 			entry.peerSince = hostDateNow() + 1;
 			// A replacement takes the same shared-record checks as a refresh reply.
 			const startedSeq = previous ? attempt : ++sequence;
-			const publishedAt = frameTime();
+			const published = publicationTime();
 			const current = () => !retired && entry.attempt === attempt;
 			let refused = false;
 			let reason: unknown;
@@ -4687,7 +4707,7 @@ export function createStore(
 						const changed = entry.read.entities && selectionChanges.get(done);
 						if (changed && selected.some(({ entity }) => changed.has(entity.name)))
 							return void invalidateEntry(entry, Infinity);
-						entry.localOrder = { seq: startedSeq, publishedAt };
+						entry.localOrder = { seq: startedSeq, ...published };
 						const kept = adopt(entry, parsed, startedSeq, 0, undefined, undefined, selected);
 						if (process.env.NODE_ENV !== 'production') trace.apply(store, entry, 'publish');
 						if (previous && kept) return void invalidateEntry(entry);
@@ -4726,7 +4746,7 @@ export function createStore(
 				}
 			}
 			if (previous) {
-				previous.order.publishedAt = publishedAt;
+				Object.assign(previous.order, published);
 				previous.replace(waitForRefresh(entry, done, previous));
 			}
 			fly(entry, done);
@@ -4900,12 +4920,12 @@ export function createStore(
 				streamTags = undefined;
 			}
 		},
-		record(entity, id, value, reload, newer, receivedAt, frame) {
-			if (hasNewerCopy(entity, id, value, newer)) return false;
+		hasNewerCopy,
+		relatedRecord,
+		record(entity, id, value, reload, receivedAt, frame) {
 			const seq = ++sequence;
 			if (value === null) deleteRecord(entity, id, reload, receivedAt);
 			else putRecord(entity, value, seq, null, reload, true, undefined, frame, receivedAt);
-			return true;
 		},
 		rebase(
 			entry,
