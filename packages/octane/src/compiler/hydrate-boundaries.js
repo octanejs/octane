@@ -2118,10 +2118,10 @@ function createModuleMovePlanAst(analysis, request) {
 			records.add(record);
 		}
 	}
-	const markEager = (seeds) => {
+	const markEager = (seeds, excluded = new Set()) => {
 		const queue = [];
 		const enqueue = (record) => {
-			if (record === undefined || eagerRecords.has(record)) return;
+			if (record === undefined || eagerRecords.has(record) || excluded.has(record)) return;
 			eagerRecords.add(record);
 			queue.push(record);
 		};
@@ -2177,18 +2177,22 @@ function createModuleMovePlanAst(analysis, request) {
 			preliminaryCounts.set(record, (preliminaryCounts.get(record) ?? 0) + 1);
 		}
 	}
+	markEager([...preliminaryCounts].filter(([, count]) => count > 1).map(([record]) => record));
 	// A declaration that no boundary takes runs in the parent, so everything it
-	// reads has to stay there too. An unused function never runs.
+	// reads has to stay there too. An unused function never runs, and an
+	// independent boundary keeps its declarations because it can't use the parent's.
 	const runsInParent = ({ node }) =>
 		node.type !== 'FunctionDeclaration' &&
 		!node.declarations?.every(({ init }) =>
 			['ArrowFunctionExpression', 'FunctionExpression'].includes(unwrapExpression(init)?.type),
 		);
 	markEager(
-		candidates.records.filter((record) => {
-			const count = preliminaryCounts.get(record);
-			return count === undefined ? runsInParent(record) : count > 1;
-		}),
+		candidates.records.filter((record) => !preliminaryCounts.has(record) && runsInParent(record)),
+		new Set(
+			analysis.boundaries.flatMap((boundary) =>
+				boundary.independent ? [...(preliminaryRecordsByPath.get(boundary.path) ?? [])] : [],
+			),
+		),
 	);
 
 	const bindingsByPath = new Map();
