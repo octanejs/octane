@@ -744,13 +744,120 @@ describe('universal transition scheduling', () => {
 
 		revealUrgently();
 		flushAll();
+		// The urgent update hid the content, so the transition waits for nothing.
 		expect(values(container)).toEqual({
-			pending: true,
+			pending: false,
 			content: 'first',
 			fallback: 'loading',
 		});
 		expect(container.children.find((child) => child.props.id === 'content')?.visible).toBe(false);
 		expect(container.children.find((child) => child.props.id === 'fallback')?.visible).toBe(true);
+		root.unmount();
+	});
+
+	it('commits a transition beside a panel that already shows its fallback', async () => {
+		const first = fulfilled('first');
+		const second = deferred<string>();
+		const shown: string[] = [];
+		let reload!: () => void;
+		let navigate!: () => void;
+		let setDraft!: (value: string) => void;
+		const Panel = defineUniversalComponent(
+			'object',
+			(props: { resource: Promise<string>; label: string }) => {
+				const [draft, updateDraft] = useState('empty', 'draft');
+				setDraft = updateDraft;
+				const text = `${use(props.resource)} ${props.label} ${draft}`;
+				useLayoutEffect(() => void shown.push(text), [text], 'shown');
+				return node('panel', text);
+			},
+		);
+		const Scene = defineUniversalComponent('object', () => {
+			const [resource, setResource] = useState<Promise<string>>(first, 'resource');
+			const [label, setLabel] = useState('old', 'label');
+			const [page, setPage] = useState('home', 'page');
+			const [pending, start] = useTransition('transition');
+			reload = () => setResource(second.promise);
+			navigate = () =>
+				start(() => {
+					setPage('next');
+					setLabel('new');
+					setDraft('sent');
+				});
+			return [
+				node('pending', pending),
+				node('page', page),
+				universalTry(
+					() => universalComponent('object', Panel, { resource, label }),
+					() => node('fallback', `loading ${label}`),
+				),
+			];
+		});
+		const { container, root } = objectRoot();
+
+		root.render(Scene, undefined);
+		reload();
+		await settle();
+		const panel = 'first old empty';
+		const loading = { pending: false, page: 'home', panel, fallback: 'loading old' };
+		expect(values(container)).toEqual(loading);
+
+		navigate();
+		await drainMicrotasks();
+		expect(values(container)).toEqual({ ...loading, pending: true });
+		await settle();
+		expect(values(container)).toEqual({
+			pending: false,
+			page: 'next',
+			panel,
+			fallback: 'loading new',
+		});
+
+		second.resolve('second');
+		await settle();
+		expect(values(container)).toEqual({ pending: false, page: 'next', panel: 'second new sent' });
+		expect(shown).toEqual([panel, 'second new sent']);
+		root.unmount();
+	});
+
+	it('keeps content on screen that a transition suspends around a loading panel', async () => {
+		const first = fulfilled('first');
+		const inner = deferred<string>();
+		const outer = deferred<string>();
+		let reloadInner!: () => void;
+		let begin!: () => void;
+		const Scene = defineUniversalComponent('object', () => {
+			const [innerResource, setInner] = useState<Promise<string>>(first, 'inner');
+			const [outerResource, setOuter] = useState<Promise<string>>(first, 'outer');
+			const [pending, start] = useTransition('transition');
+			reloadInner = () => setInner(inner.promise);
+			begin = () => start(() => setOuter(outer.promise));
+			return [
+				node('pending', pending),
+				universalTry(
+					() => [
+						universalTry(
+							() => node('inner', use(innerResource)),
+							() => node('inner-fallback', 'loading'),
+						),
+						node('outer', use(outerResource)),
+					],
+					() => node('outer-fallback', 'loading'),
+				),
+			];
+		});
+		const { container, root } = objectRoot();
+
+		root.render(Scene, undefined);
+		reloadInner();
+		begin();
+		await settle();
+		const accepted = { inner: 'first', 'inner-fallback': 'loading', outer: 'first' };
+		expect(values(container)).toEqual({ ...accepted, pending: true });
+
+		outer.resolve('second');
+		await settle();
+		expect(values(container)).toEqual({ ...accepted, outer: 'second', pending: false });
 		root.unmount();
 	});
 
