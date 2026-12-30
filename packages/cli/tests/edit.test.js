@@ -69,6 +69,13 @@ describe('setCompilerOption', () => {
 		expect(parseJsonc(edited.text).compilerOptions.jsxImportSource).toBe('octane');
 	});
 
+	it('preserves comments between an option name, colon, and value', () => {
+		const source = '{"compilerOptions": {"jsxImportSource" /* option */: /* value */ "react"}}';
+		const edited = setCompilerOption(source, 'jsxImportSource', 'octane');
+		expect(edited.text).toBe(source.replace('"react"', '"octane"'));
+		expect(parseJsonc(edited.text).compilerOptions.jsxImportSource).toBe('octane');
+	});
+
 	it('replaces an existing value in place', () => {
 		const source = '{\n\t"compilerOptions": {\n\t\t"jsxImportSource": "react"\n\t}\n}';
 		const edited = setCompilerOption(source, 'jsxImportSource', 'octane');
