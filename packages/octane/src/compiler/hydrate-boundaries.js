@@ -2142,10 +2142,10 @@ function createModuleMovePlanAst(analysis, request) {
 			records.add(record);
 		}
 	}
-	const markEager = (seeds) => {
+	const markEager = (seeds, excluded = new Set(), unused = new Set()) => {
 		const queue = [];
 		const enqueue = (record) => {
-			if (record === undefined || eagerRecords.has(record)) return;
+			if (record === undefined || eagerRecords.has(record) || excluded.has(record)) return;
 			eagerRecords.add(record);
 			queue.push(record);
 		};
@@ -2153,7 +2153,9 @@ function createModuleMovePlanAst(analysis, request) {
 		for (let index = 0; index < queue.length; index++) {
 			const record = queue[index];
 			for (const dependency of record.dependencies) enqueue(candidates.byBinding.get(dependency));
-			for (const dependent of dependents.get(record) ?? []) enqueue(dependent);
+			for (const dependent of dependents.get(record) ?? []) {
+				if (!unused.has(dependent)) enqueue(dependent);
+			}
 		}
 	};
 	const eagerSeeds = candidates.records.filter((record) => record.retainedDependencies.size > 0);
@@ -2202,6 +2204,25 @@ function createModuleMovePlanAst(analysis, request) {
 		}
 	}
 	markEager([...preliminaryCounts].filter(([, count]) => count > 1).map(([record]) => record));
+	// A declaration that no boundary takes runs in the parent, so everything it
+	// reads has to stay there too. An unused function never runs, and an
+	// independent boundary keeps its declarations because it can't use the parent's.
+	const runsInParent = ({ node }) =>
+		node.type !== 'FunctionDeclaration' &&
+		!node.declarations?.every(({ init }) =>
+			['ArrowFunctionExpression', 'FunctionExpression'].includes(unwrapExpression(init)?.type),
+		);
+	const untaken = candidates.records.filter((record) => !preliminaryCounts.has(record));
+	markEager(
+		untaken.filter(runsInParent),
+		new Set(
+			analysis.boundaries.flatMap((boundary) =>
+				boundary.independent ? [...(preliminaryRecordsByPath.get(boundary.path) ?? [])] : [],
+			),
+		),
+		// Reading such a declaration does not make an unused function run.
+		new Set(untaken.filter((record) => !runsInParent(record))),
+	);
 
 	const bindingsByPath = new Map();
 	const declarationsByPath = new Map();
