@@ -16,7 +16,9 @@ import {
 	view,
 	write,
 	type DataReply,
+	type ReadHandle,
 	type Transport,
+	type Write,
 } from '../src/data/index.js';
 import { createDataHandler } from '../src/data/server.js';
 import { loading } from '../src/data/store.js';
@@ -426,6 +428,143 @@ describe('octane/data store', () => {
 			}
 		},
 	);
+
+	describe('an edit that reaches the server after a refresh read its rows', () => {
+		/** A list and a store whose writes reach the server once `send` is called. */
+		function lateWrites({ transport }: { transport: Transport } = createServer()) {
+			const sent = Promise.withResolvers<void>();
+			let offline = false;
+			const store = createDataStore({
+				async transport(request, signal) {
+					if (request.kind === 'write') await sent.promise;
+					else if (offline) throw new Error('offline');
+					return transport(request, signal);
+				},
+			});
+			return {
+				store,
+				list: store.read({ ...todos, fresh: Infinity }),
+				send: sent.resolve,
+				offline: (value: boolean) => (offline = value),
+			};
+		}
+
+		/** Subscribe to a read. Returns every state it shows, as its titles, with `+` for done. */
+		function record(handle: ReadHandle<TodoItem[]>, options?: { fetch: boolean }) {
+			const shown: string[] = [];
+			const look = () => {
+				const { value } = handle.getSnapshot();
+				const rows = value?.map(({ title, done }) => title + (done ? '+' : '')).join(', ');
+				if (rows !== undefined && rows !== shown.at(-1)) shown.push(rows);
+			};
+			handle.subscribe(look, options);
+			look();
+			return shown;
+		}
+
+		it.each<[string, Write<any, any>, object, string]>([
+			['a changed row', setDone, { id: 'a', done: true }, 'Tides+'],
+			['a renamed row', renameTodo, { id: 'a', title: 'Edited' }, 'Edited'],
+			['a new row', addTodo, { title: 'Waves' }, 'Tides, Waves'],
+			['a removed row', removeTodo, { id: 'a' }, ''],
+		])('keeps %s on screen until the reload lands', async (_, write, input, edited) => {
+			const { store, list, send } = lateWrites();
+			const page = store.read({ ...todoPages, fresh: Infinity }, undefined);
+			const shown = [record(list), record(page)];
+			await Promise.all([list.refresh(), page.refresh()]);
+			const edit = store.write(write, input);
+			await Promise.all([list.refresh(), page.refresh()]);
+			send();
+			await edit;
+			await vi.waitFor(() => {
+				for (const handle of [list, page])
+					expect(handle.getSnapshot()).toMatchObject({ refreshing: false, stale: false });
+			});
+			expect(shown).toEqual([
+				['Tides', edited],
+				['Tides', edited],
+			]);
+			await store.dispose();
+		});
+
+		it('keeps a rename whose refresh read other changes', async () => {
+			const server = createServer();
+			server.rows.push({ id: 'b', title: 'Waves', done: false });
+			const { store, list, send } = lateWrites(server);
+			const shown = record(list);
+			await list.refresh();
+			const edit = store.write(renameTodo, { id: 'a', title: 'Edited' });
+			for (const row of server.rows) row.done = true;
+			await list.refresh();
+			send();
+			await edit;
+			await vi.waitFor(() => expect(list.getSnapshot().stale).toBe(false));
+			expect(shown).toEqual(['Tides, Waves', 'Edited, Waves', 'Edited+, Waves+']);
+			await store.dispose();
+		});
+
+		it('shows what the refresh read if the reload fails, and the edit no more', async () => {
+			const server = createServer();
+			const { store, list, send, offline } = lateWrites(server);
+			const shown = record(list);
+			// A read from before the edit still needs it.
+			await Promise.all([list.refresh(), store.prefetch(firstTodo, undefined)]);
+			const edit = store.write(setDone, { id: 'a', done: true });
+			await list.refresh();
+			offline(true);
+			send();
+			await edit;
+			await vi.waitFor(() => expect(list.getSnapshot().error).toBeDefined());
+			expect(shown).toEqual(['Tides', 'Tides+', 'Tides']);
+			offline(false);
+			server.rows[0] = { id: 'a', title: 'Newer', done: false };
+			await list.refresh();
+			expect(shown).toEqual(['Tides', 'Tides+', 'Tides', 'Newer']);
+			await store.dispose();
+		});
+
+		it('does not show it again to a paused reader that resumes', async () => {
+			const server = createServer();
+			const { store, list, send } = lateWrites(server);
+			await Promise.all([list.refresh(), store.prefetch(firstTodo, undefined)]);
+			const shown = record(list, { fetch: false });
+			const edit = store.write(setDone, { id: 'a', done: true });
+			await list.refresh();
+			send();
+			await edit;
+			expect(shown).toEqual(['Tides', 'Tides+', 'Tides']);
+			server.rows[0] = { id: 'a', title: 'Newer', done: false };
+			list.subscribe(() => {});
+			await vi.waitFor(() => expect(list.getSnapshot().stale).toBe(false));
+			expect(shown).toEqual(['Tides', 'Tides+', 'Tides', 'Newer']);
+			await store.dispose();
+		});
+
+		it('drops a new row the list leaves out without another request', async () => {
+			const log: string[] = [];
+			const handler = createDataHandler({}, (handle) => [
+				handle(todos, () => (log.push('list'), [{ id: 'a', title: 'Tides', done: false }])),
+				handle(addTodo, () => void log.push('add')),
+			]);
+			const { store, list, send } = lateWrites({
+				transport: httpTransport('https://app.test/data', {
+					fetch: (url, init) => handler(new Request(url as string, init)),
+				}),
+			});
+			const shown = record(list);
+			await list.refresh();
+			const edit = store.write(addTodo, { title: 'Waves' });
+			await list.refresh();
+			log.length = 0;
+			send();
+			await edit;
+			await vi.waitFor(() => expect(shown).toEqual(['Tides', 'Tides, Waves', 'Tides']));
+			await settled();
+			// The reply to the write brings the list along.
+			expect(log).toEqual(['add', 'list']);
+			await store.dispose();
+		});
+	});
 
 	it.each(['changed', 'added'])(
 		'keeps a row %s since a bundled page was read, even after forgetting its newer list',

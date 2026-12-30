@@ -621,6 +621,8 @@ export interface Operation {
 	sentAt: number | undefined;
 	/** At confirmation a refreshed read already held a newer copy. */
 	overtaken?: boolean;
+	/** Reads that show the edit, with what it replaced. Once confirmed, until a load settles them. */
+	readonly undecided: Map<Entry, unknown>;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
 	settledSeq: number;
 }
@@ -1327,10 +1329,12 @@ export function createStore(
 	function shows(operation: Operation, entry: Entry): boolean {
 		if (operation.status !== 'confirmed') return true;
 		if (entry.baseSeq >= operation.settledSeq) return false;
+		const decided = !operation.undecided.has(entry);
 		// A conflicting row is shared by every view, even one loaded before the edit.
-		if (operation.overtaken && entry.span) return false;
+		if (decided && operation.overtaken && entry.span) return false;
 		// A list can omit a created row without selecting its ID.
 		if (
+			decided &&
 			(operation.overtaken || operation.write.effect?.kind === 'create') &&
 			predatesRead(operation, entry)
 		)
@@ -1558,6 +1562,8 @@ export function createStore(
 					entityId === operation.entityId,
 			);
 		if (drafted) for (const entry of selectors(name)) reached.add(entry);
+		if (operation.status !== 'confirmed')
+			for (const entry of reached) operation.undecided.set(entry, replaced(entry, operation));
 	}
 
 	/** The reads listed under `key`. Most records have one, so a set is made only for a second. */
@@ -2058,6 +2064,18 @@ export function createStore(
 		for (const entry of reached) all.add(entry);
 		reached.clear();
 		commit(all, rejectedBase);
+	}
+
+	/** What a read has confirmed for the fields that `operation` changes. */
+	function replaced(entry: Entry, { write, entityId, input }: Operation): unknown[] {
+		const { name, id } = write.effect!.entity;
+		const rows = baseSelection(entry).flatMap((item) =>
+			item.entity.name === name ? item.source : [],
+		);
+		const row: any = entry.span
+			? records.get(name)?.get(entityId)?.value
+			: rows.find((item) => id(item) === entityId);
+		return Object.keys(input as object).map((key) => row?.[key]);
 	}
 
 	/** Commit the reads `operation`'s edit shows in, after it was added, removed or settled. */
@@ -3298,6 +3316,8 @@ export function createStore(
 				}
 			}
 			fly(entry, null);
+			for (const { status, undecided } of operations)
+				if (status === 'confirmed') undecided.delete(entry);
 			entry.abort = null;
 			if (startup?.pending && entry.wanted === done) handOver(entry, done);
 			if (startup) {
@@ -3850,7 +3870,8 @@ export function createStore(
 							if (overtaken) {
 								// The feed can echo this write before its reply arrives.
 								if (!sameWireValue(entry.base, value)) invalidateEntry(entry, undefined, reload);
-								return undefined;
+								else operation.undecided.delete(entry);
+								return entry;
 							}
 							// As old as the write that carried it, whose own edit the server had applied.
 							const edited = effect && recordKey(effect.entity, operation.entityId);
@@ -3919,6 +3940,14 @@ export function createStore(
 		}
 		// A load whose read names no entity yet may predate the write. Check it by what its reply names.
 		if (late && tags.length > 0) markInvalidated(tags);
+		// A read that still has what the edit replaced missed the write, and keeps showing it until
+		// its reload lands. Any other value is a later change, which counts at once.
+		for (const [entry, before] of operation.undecided)
+			if (
+				!(reload.has(entry) ? hasDemand(entry) : refreshed.has(entry)) ||
+				!sameWireValue(before, replaced(entry, operation))
+			)
+				operation.undecided.delete(entry);
 		reloadAll(reload, confirmedAt);
 		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);
 		collect();
@@ -4104,6 +4133,7 @@ export function createStore(
 			madeSeq,
 			sentAt: undefined,
 			settledSeq: 0,
+			undecided: new Map(),
 		};
 	}
 

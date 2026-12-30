@@ -2035,6 +2035,53 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
+	it('keeps a peer edit on screen that reaches the server after a refresh read the list', async () => {
+		const server = createServer();
+		const sent = Promise.withResolvers<void>();
+		const [writer, peer] = tabs(async (request, signal) => {
+			if (request.kind === 'write') await sent.promise;
+			return server.transport(request, signal);
+		}, 2);
+		const handle = peer!.read({ ...todos, fresh: Infinity });
+		const list = await observed(handle);
+		const edit = writer!.write(setDone, { id: 'a', done: true });
+		await vi.waitFor(() => expect(done(list)).toBe(true));
+		const shown: unknown[] = [];
+		closers.push(handle.subscribe(() => shown.push(handle.getSnapshot().value?.[0]?.done)));
+		await handle.refresh();
+		sent.resolve();
+		await edit;
+		await landed();
+		expect(handle.getSnapshot()).toMatchObject({ refreshing: false, stale: false });
+		expect(shown).not.toContain(false);
+		expect(server.log).toEqual(['list', 'list', 'setDone true', 'list']);
+	});
+
+	it('keeps a peer’s new row in a paused list whose refresh did not have it', async () => {
+		const server = createServer();
+		const sent = Promise.withResolvers<void>();
+		const [writer, peer] = tabs(async (request, signal) => {
+			if (request.kind === 'write') await sent.promise;
+			return server.transport(request, signal);
+		}, 2);
+		await observed(writer!.read(todos));
+		const list = peer!.read({ ...todos, fresh: Infinity });
+		await list.refresh();
+		const rows = () => list.getSnapshot().value?.length;
+		const shown: unknown[] = [];
+		closers.push(list.subscribe(() => shown.push(rows()), { fetch: false }));
+		const edit = writer!.write(addTodo, { title: 'Waves' });
+		await vi.waitFor(() => expect(rows()).toBe(2));
+		await list.refresh();
+		shown.length = 0;
+		sent.resolve();
+		await edit;
+		await landed();
+		// The reply to the write shows that the refresh missed the row.
+		expect(shown).not.toContain(1);
+		expect(rows()).toBe(2);
+	});
+
 	it.each(['list', 'list and record', 'list edited by a feed', 'list edited after overlap'])(
 		'keeps a newer prefetch when a peer write returns an earlier %s',
 		async (result) => {
