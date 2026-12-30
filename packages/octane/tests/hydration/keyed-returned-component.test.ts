@@ -181,4 +181,42 @@ describe('hydrateRoot: a keyed component in returned JSX', () => {
 		const { html } = ServerRT.renderToString(casesServer['SplitDisabled'], props);
 		await adoptsTypedKeyedInput(casesClient['SplitDisabled'], html, props);
 	});
+
+	it.each([
+		'SplitDirect',
+		'SplitFallbackDirect',
+		'SplitSpreadDirect',
+		'KeyedHydrateBlockOnly',
+		'PlainMainHydrate',
+	] as const)('adopts typed input in a split Hydrate ownership case (%s)', async (name) => {
+		const onHydrated = vi.fn();
+		const props = { user: 'Ada', open: true, when: load(), onHydrated };
+		const { html } = ServerRT.renderToString(casesServer[name], props);
+		container.innerHTML = html;
+		const serverInput = container.querySelector('input')!;
+		const serverButton = container.querySelector('button')!;
+		serverInput.value = 'draft';
+		const recoverable: unknown[] = [];
+		let root!: ReturnType<typeof hydrateRoot>;
+		await act(async () => {
+			root = hydrateRoot(container, casesClient[name], props, {
+				onRecoverableError: (error) => recoverable.push(error),
+			});
+		});
+		await vi.waitFor(
+			async () => {
+				await act(async () => {});
+				expect(onHydrated).toHaveBeenCalledOnce();
+			},
+			{ timeout: 4000 },
+		);
+
+		expect(recoverable).toEqual([]);
+		expect(container.querySelector('input')).toBe(serverInput);
+		expect(serverInput.value).toBe('draft');
+		await act(async () => serverButton.click());
+		expect(serverButton.textContent).toBe('Ada:1');
+		root.unmount();
+		expect(container.childNodes).toHaveLength(0);
+	});
 });

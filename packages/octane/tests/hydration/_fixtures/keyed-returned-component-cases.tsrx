@@ -101,6 +101,83 @@ export function SplitDisabled({ user, open = true, when }: HydrateCaseProps) {
 	);
 }
 
+export function SplitDirect({
+	user,
+	open = true,
+	when,
+	onHydrated,
+}: HydrateCaseProps & { onHydrated: () => void }) {
+	return (
+		<Hydrate when={when} onHydrated={onHydrated}>
+			<Profile key={user} name={user} />
+			@if (open) {
+				<p>Details</p>
+			}
+		</Hydrate>
+	);
+}
+
+export function SplitFallbackDirect({
+	user,
+	open = true,
+	when,
+	onHydrated,
+}: HydrateCaseProps & { onHydrated: () => void }) {
+	return (
+		<Hydrate when={when} fallback={<p>Loading</p>} onHydrated={onHydrated}>
+			<Profile key={user} name={user} />
+			@if (open) {
+				<p>Details</p>
+			}
+		</Hydrate>
+	);
+}
+
+export function SplitSpreadDirect({
+	user,
+	open = true,
+	when,
+	onHydrated,
+}: HydrateCaseProps & { onHydrated: () => void }) {
+	const options = { when, onHydrated };
+	return (
+		<Hydrate {...options}>
+			<Profile key={user} name={user} />
+			@if (open) {
+				<p>Details</p>
+			}
+		</Hydrate>
+	);
+}
+
+export function KeyedHydrateBlockOnly({
+	user,
+	when,
+	onHydrated,
+}: HydrateCaseProps & { onHydrated: () => void }) {
+	return (
+		<main>@{
+			<Hydrate key={user} when={when} onHydrated={onHydrated}>
+				<Profile name={user} />
+			</Hydrate>
+		}</main>
+	);
+}
+
+export function PlainMainHydrate({
+	user,
+	when,
+	onHydrated,
+}: HydrateCaseProps & { onHydrated: () => void }) {
+	return (
+		<main>
+			<Hydrate when={when} onHydrated={onHydrated}>
+				<Profile name={user} />
+			</Hydrate>
+		</main>
+	);
+}
+
 export function TemplateEarlyReturn({ user, hide = false }: CaseProps) @{
 	if (hide) return null;
 	<main>
