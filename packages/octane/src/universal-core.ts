@@ -1732,6 +1732,9 @@ interface RenderAttempt {
 	replayEntries: readonly SuspendedMemoEntry[];
 	retryThenables: Set<PromiseLike<unknown>>;
 	retryStores?: Map<NativeReadSource, number>;
+	// What failed inside each boundary that caught an error. An arm that suspended
+	// is not kept: it renders again once its data settles.
+	failedArms?: DraftOwner[];
 	nextUniversalId: number;
 	implicitSlot: number;
 	transitionBatches: ReadonlySet<UniversalTransitionBatch>;
@@ -4492,6 +4495,7 @@ function catchTryBoundary(
 		const nodes = materializeScoped(owner, [...path, 'try-arm'], 'pending', boundary.pending);
 		return ownerRange(owner, nodes);
 	}
+	(attempt.failedArms ??= []).push(...owner.children);
 	const kept = error ?? null; // Undefined means no error.
 	// The fallback's own error is not one of the content behind it.
 	if (
@@ -8627,10 +8631,11 @@ function updateUniversalStoreInstance<T>(
 }
 
 // The snapshot layout effect already carries the render's read. Inspect only
-// the final draft tree: abandoned branches and retained committed hooks do not
+// the final draft tree and the arms that failed, whose error may come from a value
+// that is gone: other abandoned branches and retained committed hooks do not
 // represent new reads. A throwing getter also needs a fresh render so the
 // nearest error boundary can handle it in the ordinary render path.
-function hasTornExternalStore(owner: DraftOwner): boolean {
+function hasTornExternalStore(owner: DraftOwner, failed = false): boolean {
 	for (const effect of owner.seenEffects) {
 		if (
 			effect.create !== (updateUniversalStoreInstance as () => void) ||
@@ -8644,8 +8649,15 @@ function hasTornExternalStore(owner: DraftOwner): boolean {
 			return true;
 		}
 	}
+	// Hidden content renders again before it shows, and memo compares these versions,
+	// unlike the snapshots above. Only an error that the content caught would stay.
+	if (failed || owner.visibility === 'visible') {
+		for (const [source, version] of owner.nativeReads ?? NO_NATIVE_READS) {
+			if (source.getVersion() !== version) return true;
+		}
+	}
 	for (const child of owner.children) {
-		if (hasTornExternalStore(child)) return true;
+		if (hasTornExternalStore(child, failed)) return true;
 	}
 	return false;
 }
@@ -12572,7 +12584,11 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			});
 			if (nodes instanceof UniversalSuspendedAttemptImpl) result = nodes;
 			else if (paused.work.length !== 0) return this.pauseRender(paused);
-			else if (attempt.hasExternalStoreReads && hasTornExternalStore(attempt.owner)) {
+			else if (
+				(attempt.hasExternalStoreReads || NATIVE_READS !== null) &&
+				(hasTornExternalStore(attempt.owner) ||
+					attempt.failedArms?.some((arm) => hasTornExternalStore(arm, true)))
+			) {
 				// External stores may change between slices before a reader has
 				// subscribed. Restart without yielding before publishing any draft.
 				this.discardDraftOwners(attempt.owners);

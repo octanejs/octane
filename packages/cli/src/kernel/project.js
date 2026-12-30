@@ -214,9 +214,61 @@ export function findCopies(root, name) {
 		}
 	}
 
+	/** @type {Set<string>} */
+	const pnpmStores = new Set();
+	const projectDir = path.resolve(root);
+	// Workspace packages link into the workspace root's default virtual store.
+	for (let dir = projectDir; ; dir = path.dirname(dir)) {
+		const workspace = existsSync(path.join(dir, 'pnpm-workspace.yaml'));
+		if (dir === projectDir || workspace) {
+			try {
+				pnpmStores.add(realpathSync(path.join(dir, 'node_modules', '.pnpm')));
+			} catch {
+				// No default pnpm virtual store here.
+			}
+		}
+		if (workspace || path.dirname(dir) === dir) break;
+	}
+
 	for (const owner of owners) {
 		if (owner === name) continue;
-		record(path.join(modules, owner, 'node_modules', name), owner);
+		const ownerDir = path.join(modules, owner);
+		record(path.join(ownerDir, 'node_modules', name), owner);
+
+		// pnpm links the direct dependency into node_modules but places its own
+		// dependencies beside the real package in the virtual store, not inside
+		// the link. Resolve from the physical owner as Node does.
+		let realOwner;
+		try {
+			realOwner = realpathSync(ownerDir);
+		} catch {
+			continue;
+		}
+		if (realOwner === ownerDir) continue;
+
+		// An isolated pnpm package's sibling links are its installed edges,
+		// including dependencies added by packageExtensions or readPackage.
+		let ownerModules = path.dirname(realOwner);
+		if (path.basename(ownerModules).startsWith('@')) ownerModules = path.dirname(ownerModules);
+		if (
+			path.basename(ownerModules) === 'node_modules' &&
+			pnpmStores.has(path.dirname(path.dirname(ownerModules)))
+		) {
+			record(path.join(ownerModules, name), owner);
+		}
+
+		// A linked package may live under an unrelated project's hoisted
+		// modules. Only search its ancestors along declared runtime edges.
+		const manifest = readJsonc(path.join(realOwner, 'package.json'));
+		if (
+			!Object.hasOwn(manifest?.dependencies ?? {}, name) &&
+			!Object.hasOwn(manifest?.peerDependencies ?? {}, name) &&
+			!Object.hasOwn(manifest?.optionalDependencies ?? {}, name)
+		)
+			continue;
+
+		const installed = readInstalled(realOwner, name);
+		if (installed) record(installed.dir, owner);
 	}
 
 	return [...found.values()];

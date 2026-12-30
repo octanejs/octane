@@ -1089,9 +1089,14 @@ A drain (`flushUniversalSync`, `act`, or a transported root's
 `flushTransport()`) finishes it without yielding, as does the first task after
 it has been paused for 5 s. On an asynchronous transport (Lynx), the batch
 version is taken when the last slice commits, so a preempted render consumes
-none and the host acknowledges versions in order. A render that discards its
-output, through a throw or a render-phase update, first runs what it deferred,
-so slicing changes neither what renders nor which error a boundary catches.
+none and the host acknowledges versions in order. When the last slice of a paused
+render ends, the root checks the stores and signals it read, also in content whose
+error a boundary caught. If one has changed, the root starts over without yielding,
+so the commit does not mix values from before and after the change. Signals and
+`use(store)` in hidden content are not checked, because it renders again before it
+shows. A render that discards its output, through a throw or a render-phase update,
+first runs what it deferred, so slicing changes neither what renders nor which
+error a boundary catches.
 A retry of suspended content, a compact list's rows, and compiler leaf rows
 still render whole ([#3459](https://github.com/octanejs/octane/issues/3459)).
 A root inside a DOM boundary, such as Three's `Canvas`, renders transition work
