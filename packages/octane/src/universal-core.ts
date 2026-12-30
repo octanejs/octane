@@ -1736,6 +1736,7 @@ interface RenderAttempt {
 	implicitSlot: number;
 	transitionBatches: ReadonlySet<UniversalTransitionBatch>;
 	transitionRender: boolean;
+	hasExternalStoreReads: boolean;
 	direct: boolean;
 	bridgeContextReads: Map<UniversalContext<any>, unknown> | null;
 	// Whether this attempt may reuse committed component subtrees whose inputs
@@ -8625,6 +8626,30 @@ function updateUniversalStoreInstance<T>(
 	checkUniversalStore(instance);
 }
 
+// The snapshot layout effect already carries the render's read. Inspect only
+// the final draft tree: abandoned branches and retained committed hooks do not
+// represent new reads. A throwing getter also needs a fresh render so the
+// nearest error boundary can handle it in the ordinary render path.
+function hasTornExternalStore(owner: DraftOwner): boolean {
+	for (const effect of owner.seenEffects) {
+		if (
+			effect.create !== (updateUniversalStoreInstance as () => void) ||
+			owner.record.hooks.get(effect.slot) === effect
+		)
+			continue;
+		const [, snapshot, getSnapshot] = effect.deps!;
+		try {
+			if (!Object.is(snapshot, (getSnapshot as () => unknown)())) return true;
+		} catch {
+			return true;
+		}
+	}
+	for (const child of owner.children) {
+		if (hasTornExternalStore(child)) return true;
+	}
+	return false;
+}
+
 function subscribeToUniversalStore<T>(
 	instance: UniversalStoreInstance<T>,
 	subscribe: (onStoreChange: () => void) => () => void,
@@ -8685,6 +8710,7 @@ export function useSyncExternalStore<T>(
 	const base = resolveHookSlot(slot);
 	return withSlot(base, () => {
 		const snapshot = getSnapshot();
+		if (UNIVERSAL_SLICE !== null) currentAttempt().hasExternalStoreReads = true;
 		const [state, forceUpdate] = useState<UniversalStoreState<T>>(() => {
 			const initial = {} as UniversalStoreState<T>;
 			const instance: UniversalStoreInstance<T> = {
@@ -11883,6 +11909,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			implicitSlot: 0,
 			transitionBatches: EMPTY_UNIVERSAL_TRANSITION_BATCHES,
 			transitionRender: false,
+			hasExternalStoreReads: false,
 			direct: false,
 			bridgeContextReads: null,
 			// The owned-update guards already require a plain urgent local-driver
@@ -12305,6 +12332,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			implicitSlot: 0,
 			transitionBatches,
 			transitionRender,
+			hasExternalStoreReads: false,
 			direct,
 			bridgeContextReads: null,
 			// Replay, transition, and bridge attempts re-execute every owner for
@@ -12526,7 +12554,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			units: 0,
 			yielded: false,
 		};
-		let result: UniversalTransactionImpl<Container, PublicInstance> | UniversalSuspendedAttemptImpl;
+		let result:
+			| UniversalTransactionImpl<Container, PublicInstance>
+			| UniversalSuspendedAttemptImpl
+			| UniversalPausedRender;
 		try {
 			const nodes = this.materializeAttempt(attempt, component, props, current, () => {
 				if (!runUniversalSliceWork(current, paused.work) && TRACK_NATIVE_READS) {
@@ -12541,7 +12572,21 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			});
 			if (nodes instanceof UniversalSuspendedAttemptImpl) result = nodes;
 			else if (paused.work.length !== 0) return this.pauseRender(paused);
-			else result = this.transactionFor(attempt, nodes, component, props);
+			else if (attempt.hasExternalStoreReads && hasTornExternalStore(attempt.owner)) {
+				// External stores may change between slices before a reader has
+				// subscribed. Restart without yielding before publishing any draft.
+				this.discardDraftOwners(attempt.owners);
+				result = this.prepareWithReplay(
+					component,
+					props,
+					attempt.replayEntries,
+					attempt.transitionBatches,
+					attempt.transitionRender,
+					false,
+					false,
+					attempt.direct,
+				);
+			} else result = this.transactionFor(attempt, nodes, component, props);
 		} catch (error) {
 			// As prepare() does when a scheduled transition render throws.
 			this.finishTransitionBatches(attempt.transitionBatches);
