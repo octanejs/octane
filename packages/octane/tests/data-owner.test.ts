@@ -127,6 +127,24 @@ async function observed<T>(handle: ReadHandle<T>): Promise<() => T> {
 	return () => handle.getSnapshot().value!;
 }
 
+/**
+ * Make owners like those of 0.42.0. They don't say which requests joined another, or when they
+ * heard of an invalidation.
+ */
+function olderOwners() {
+	const { postMessage } = MessagePort.prototype;
+	const spy = vi.spyOn(MessagePort.prototype, 'postMessage').mockImplementation(function (
+		this: MessagePort,
+		data,
+	) {
+		const { joined, ...message } = typeof data === 'string' ? JSON.parse(data) : data;
+		if (message.t === 'invalidated') return;
+		if (message.t === 'live') delete message.at;
+		postMessage.call(this, message);
+	});
+	closers.push(() => spy.mockRestore());
+}
+
 /** Time for messages and saves under way to land, on real timers. */
 const landed = () => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -13640,37 +13658,53 @@ describe('octane/data publications beside another tab', () => {
 		expect(server.log).toEqual(['first', 'page 0']);
 	});
 
-	it('keeps a newer row in a page when other reads join requests from before it', async () => {
+	it.each(['this', 'an older'])(
+		'keeps a newer row in a page when other reads join requests from before it, with a worker from %s build',
+		async (build) => {
+			if (build === 'an older') olderOwners();
+			const server = createServer();
+			const plain = read({ name: 'plain', output: schema<number>(Number.isInteger) });
+			const first = holdOneReply(async (request, signal) =>
+				request.name === plain.name
+					? { ok: true, value: 1 }
+					: (await server.transport(request, signal))!,
+			);
+			const second = holdOneReply(first.transport);
+			const [other, peer] = tabs(second.transport, 2, undefined, undefined, undefined, [
+				...contracts,
+				plain,
+			]);
+			first.hold();
+			const earlier = [other!.prefetch(plain, undefined)];
+			await first.answered;
+			second.hold();
+			earlier.push(other!.prefetch(todos, undefined));
+			await second.answered;
+			server.rows[0] = titled('Later');
+			const page = await observed(peer!.read(todoPages, undefined));
+			const joined = [peer!.prefetch(plain, undefined), peer!.prefetch(todos, undefined)];
+			await landed();
+			// Neither reply may date the page before itself.
+			first.release();
+			await landed();
+			second.release();
+			await Promise.all([...earlier, ...joined]);
+			await landed();
+			expect(server.log).toEqual(['list', 'page 0']);
+			expect(page()).toEqual([titled('Later')]);
+		},
+	);
+
+	it('asks once for a list opened after invalidate(), with a worker from an older build', async () => {
+		olderOwners();
 		const server = createServer();
-		const plain = read({ name: 'plain', output: schema<number>(Number.isInteger) });
-		const first = holdOneReply(async (request, signal) =>
-			request.name === plain.name
-				? { ok: true, value: 1 }
-				: (await server.transport(request, signal))!,
-		);
-		const second = holdOneReply(first.transport);
-		const [other, peer] = tabs(second.transport, 2, undefined, undefined, undefined, [
-			...contracts,
-			plain,
-		]);
-		first.hold();
-		const earlier = [other!.prefetch(plain, undefined)];
-		await first.answered;
-		second.hold();
-		earlier.push(other!.prefetch(todos, undefined));
-		await second.answered;
-		server.rows[0] = titled('Later');
-		const page = await observed(peer!.read(todoPages, undefined));
-		const joined = [peer!.prefetch(plain, undefined), peer!.prefetch(todos, undefined)];
+		const [store] = tabs(server.transport, 1);
+		void store!.invalidate(['todo']);
 		await landed();
-		// Neither reply may date the page before itself.
-		first.release();
+		const list = await observed(store!.read(todos));
 		await landed();
-		second.release();
-		await Promise.all([...earlier, ...joined]);
-		await landed();
-		expect(server.log).toEqual(['list', 'page 0']);
-		expect(page()).toEqual([titled('Later')]);
+		expect(server.log).toEqual(['list']);
+		expect(list()).toEqual([titled('Tides')]);
 	});
 
 	it('keeps a row from receive() over a list asked for in the same millisecond', async () => {
