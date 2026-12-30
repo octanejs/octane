@@ -1,4 +1,4 @@
-import { readFileSync, symlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -276,66 +276,81 @@ describe('octane doctor', () => {
 	});
 
 	it.each([
-		['0.1.10', 'fail', true],
-		['0.1.17', 'pass', true],
-		['0.1.10', 'fail', false],
-	])('detects pnpm runtimes (%s, %s, declared=%s)', async (version, status, declared) => {
-		const { root } = fixture({
-			'package.json': {
-				name: 'pnpm-app',
-				dependencies: { octane: '0.1.17', 'some-lib': '1.0.0' },
-			},
-			'pnpm-lock.yaml': 'lockfileVersion: 9\n',
-			'node_modules/.pnpm/octane@0.1.17/node_modules/octane/package.json': {
-				name: 'octane',
-				version: '0.1.17',
-			},
-			[`node_modules/.pnpm/octane@${version}/node_modules/octane/package.json`]: {
-				name: 'octane',
-				version,
-			},
-			'node_modules/.pnpm/some-lib@1.0.0/node_modules/some-lib/package.json': {
-				name: 'some-lib',
-				version: '1.0.0',
-				...(declared ? { dependencies: { octane: version } } : {}),
-			},
-		});
-		const modules = path.join(root, 'node_modules');
-		const store = path.join(modules, '.pnpm');
-		const owner = path.join(store, 'some-lib@1.0.0', 'node_modules');
-		symlinkSync(
-			path.join(store, 'octane@0.1.17/node_modules/octane'),
-			path.join(modules, 'octane'),
-			'junction',
-		);
-		symlinkSync(path.join(owner, 'some-lib'), path.join(modules, 'some-lib'), 'junction');
-		symlinkSync(
-			path.join(store, `octane@${version}/node_modules/octane`),
-			path.join(owner, 'octane'),
-			'junction',
-		);
+		['0.1.10', 'fail', true, 'local', 'some-lib'],
+		['0.1.17', 'pass', true, 'local', 'some-lib'],
+		['0.1.10', 'fail', false, 'local', 'some-lib'],
+		['0.1.10', 'fail', false, 'workspace', 'some-lib'],
+		['0.1.10', 'fail', false, 'workspace', '@example/some-lib'],
+		['0.1.17', 'pass', false, 'workspace', '@example/some-lib'],
+		['0.1.10', 'pass', false, 'ancestor', 'some-lib'],
+	])(
+		'detects pnpm runtimes (%s, %s, declared=%s, %s, %s)',
+		async (version, status, declared, placement, ownerName) => {
+			const appDir = placement === 'local' ? '' : 'packages/app/';
+			const virtualStore = 'node_modules/.pnpm';
+			const ownerStore = `${virtualStore}/${ownerName.replace('/', '+')}@1.0.0/node_modules`;
+			const { root } = fixture({
+				[`${appDir}package.json`]: {
+					name: 'pnpm-app',
+					dependencies: { octane: '0.1.17', [ownerName]: '1.0.0' },
+				},
+				...(placement === 'workspace'
+					? { 'pnpm-workspace.yaml': 'packages:\n  - packages/*\n' }
+					: {}),
+				'pnpm-lock.yaml': 'lockfileVersion: 9\n',
+				[`${virtualStore}/octane@0.1.17/node_modules/octane/package.json`]: {
+					name: 'octane',
+					version: '0.1.17',
+				},
+				[`${virtualStore}/octane@${version}/node_modules/octane/package.json`]: {
+					name: 'octane',
+					version,
+				},
+				[`${ownerStore}/${ownerName}/package.json`]: {
+					name: ownerName,
+					version: '1.0.0',
+					...(declared ? { dependencies: { octane: version } } : {}),
+				},
+			});
+			const app = path.join(root, appDir);
+			const modules = path.join(app, 'node_modules');
+			const store = path.join(root, virtualStore);
+			const owner = path.join(root, ownerStore);
+			mkdirSync(path.dirname(path.join(modules, ownerName)), { recursive: true });
+			symlinkSync(
+				path.join(store, 'octane@0.1.17/node_modules/octane'),
+				path.join(modules, 'octane'),
+				'junction',
+			);
+			symlinkSync(path.join(owner, ownerName), path.join(modules, ownerName), 'junction');
+			symlinkSync(
+				path.join(store, `octane@${version}/node_modules/octane`),
+				path.join(owner, 'octane'),
+				'junction',
+			);
 
-		// Confirm the fixture resolves the same way a real pnpm installation does.
-		const appRequire = createRequire(path.join(root, 'package.json'));
-		const ownerRequire = createRequire(appRequire.resolve('some-lib/package.json'));
-		expect(appRequire('octane/package.json').version).toBe('0.1.17');
-		expect(ownerRequire('octane/package.json').version).toBe(version);
+			// Confirm the fixture resolves the same way a real pnpm installation does.
+			const appRequire = createRequire(path.join(app, 'package.json'));
+			const ownerRequire = createRequire(appRequire.resolve(`${ownerName}/package.json`));
+			expect(appRequire('octane/package.json').version).toBe('0.1.17');
+			expect(ownerRequire('octane/package.json').version).toBe(version);
 
-		const result = await runCli([
-			'doctor',
-			'--cwd',
-			root,
-			'--json',
-			'--only',
-			'deps.octane-duplicates',
-		]);
-		const duplicate = check(result.json(), 'deps.octane-duplicates');
-		expect(duplicate.status).toBe(status);
-		if (status === 'fail') {
-			expect(duplicate.message).toMatch(/2 copies/);
-			expect(duplicate.detail.join('\n')).toMatch(/some-lib/);
-		}
-	});
+			const result = await runCli([
+				'doctor',
+				'--cwd',
+				app,
+				'--json',
+				'--only',
+				'deps.octane-duplicates',
+			]);
+			const duplicate = check(result.json(), 'deps.octane-duplicates');
+			expect(duplicate.status).toBe(status);
+			if (status === 'fail') {
+				expect(duplicate.message).toMatch(/2 copies/);
+				expect(duplicate.detail.join('\n')).toContain(ownerName);
+			}
+		},
+	);
 
 	it.each([
 		[undefined, 'pass'],

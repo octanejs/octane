@@ -214,11 +214,20 @@ export function findCopies(root, name) {
 		}
 	}
 
-	let pnpmStore;
-	try {
-		pnpmStore = realpathSync(path.join(modules, '.pnpm'));
-	} catch {
-		// No default pnpm virtual store.
+	/** @type {Set<string>} */
+	const pnpmStores = new Set();
+	const projectDir = path.resolve(root);
+	// Workspace packages link into the workspace root's default virtual store.
+	for (let dir = projectDir; ; dir = path.dirname(dir)) {
+		const workspace = existsSync(path.join(dir, 'pnpm-workspace.yaml'));
+		if (dir === projectDir || workspace) {
+			try {
+				pnpmStores.add(realpathSync(path.join(dir, 'node_modules', '.pnpm')));
+			} catch {
+				// No default pnpm virtual store here.
+			}
+		}
+		if (workspace || path.dirname(dir) === dir) break;
 	}
 
 	for (const owner of owners) {
@@ -243,7 +252,7 @@ export function findCopies(root, name) {
 		if (path.basename(ownerModules).startsWith('@')) ownerModules = path.dirname(ownerModules);
 		if (
 			path.basename(ownerModules) === 'node_modules' &&
-			path.dirname(path.dirname(ownerModules)) === pnpmStore
+			pnpmStores.has(path.dirname(path.dirname(ownerModules)))
 		) {
 			record(path.join(ownerModules, name), owner);
 		}
