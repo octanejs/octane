@@ -539,7 +539,11 @@ export function preserveRootCreatedDom(block: Block): void {
 	}
 }
 
-export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>): boolean {
+export function suspendRootRender(
+	block: Block,
+	wakeable: PromiseLike<unknown>,
+	mode: Block['currentRenderMode'],
+): boolean {
 	const owner = block.idState.renderOwner;
 	if (owner === undefined || owner.disposed) return false;
 	const transaction = owner.transaction;
@@ -551,7 +555,7 @@ export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>):
 	const spawning = block.currentRenderDeferred ? owner.wakeable : null;
 	// A transition render holds its batches at the root; the origin's end drops it.
 	if (
-		block.currentRenderMode === 'transition' &&
+		mode === 'transition' &&
 		(transaction.batches !== null || (transaction.rootRequest && owner.requestBatch !== null))
 	)
 		(transaction.holders ??= []).push(owner);
