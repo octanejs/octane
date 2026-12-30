@@ -16669,10 +16669,9 @@ function returnedValueRoot(bodyNodes) {
 // extractFragmentRoot keeps an ordinary component root of a render-only
 // `@{ }` block in the client template even though server normalization flattens
 // that transparent block into its siblings. Record those exact authored roots
-// while the returned tree is still intact. Normalization keeps the openingElement
-// object, and Hydrate extraction keeps its tag object when it copies the element,
-// so emission can ask the same ownership question without relying on the flattened
-// sibling position.
+// while the returned tree is still intact. Normalization and Hydrate preparation
+// copy element/opening objects while retaining the tag object, so emission can
+// ask the same ownership question without relying on the flattened sibling position.
 function noteReturnedTemplateComponentBlocks(node, ctx) {
 	const roots = (ctx._ssrReturnedTemplateComponents ??= new WeakSet());
 	const visit = (value) => {
@@ -18954,14 +18953,15 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 	// extractFragment keeps a component in the template when its own subtree has
 	// template-only syntax (or when it is the root of transparent render-only
 	// grouping). Its children then remain inside that extraction. Every other
-	// component in returned JSX is a descriptor value hole.
+	// component in returned JSX is a descriptor value hole. A split Hydrate
+	// boundary moves its children into their own extraction, so only ownership
+	// intrinsic to the boundary call itself applies to the parent template.
 	const returnedTemplateComponent =
 		inReturnedFragment &&
-		!splitHydrateBoundary &&
-		(componentRequiresTemplate ||
-			returnedTemplateComponentRoot ||
-			(returnedFragmentTemplate && node._octaneBindingSite !== undefined));
-	const childrenReturnedFragmentTemplate = returnedTemplateComponent;
+		(returnedTemplateComponentRoot ||
+			(returnedFragmentTemplate && node._octaneBindingSite !== undefined) ||
+			(!splitHydrateBoundary && componentRequiresTemplate));
+	const childrenReturnedFragmentTemplate = returnedTemplateComponent && !splitHydrateBoundary;
 	const activityDescriptor = isActivityLongForm(node, ctx);
 	// The client renders a keyed component in returned JSX as a value hole, a
 	// one-item keyed list, unless extractFragment keeps the call in the template.

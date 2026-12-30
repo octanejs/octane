@@ -1,4 +1,5 @@
 import { Hydrate, useState, type HydrateProps, type OctaneNode } from 'octane';
+import { load } from 'octane/hydration';
 
 type CaseProps = {
 	user: string;
@@ -166,12 +167,11 @@ export function KeyedHydrateBlockOnly({
 
 export function PlainMainHydrate({
 	user,
-	when,
 	onHydrated,
 }: HydrateCaseProps & { onHydrated: () => void }) {
 	return (
 		<main>
-			<Hydrate when={when} onHydrated={onHydrated}>
+			<Hydrate when={load()} onHydrated={onHydrated}>
 				<Profile name={user} />
 			</Hydrate>
 		</main>

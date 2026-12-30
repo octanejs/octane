@@ -1770,10 +1770,12 @@ function sameSourceRequest(filename) {
 function extractionFrontier(boundaries) {
 	const output = [];
 	const visit = (boundary) => {
-		if (boundary.permanentStatic || isSplitHydrateBoundary(boundary)) {
+		if (boundary.permanentStatic) {
 			output.push(boundary);
 		} else if (boundary.disabled) {
 			for (const child of boundary.children) visit(child);
+		} else {
+			output.push(boundary);
 		}
 	};
 	for (const boundary of boundaries) visit(boundary);
