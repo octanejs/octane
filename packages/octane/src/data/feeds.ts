@@ -10,7 +10,8 @@
  *   persistent store saves for its next session. When it may have missed
  *   events, it marks the feed's `covers` stale: on a gap frame, on an event it
  *   cannot validate or apply, and on a cursorless reconnect, even if the
- *   previous attempt ended before its first frame.
+ *   previous attempt ended before its first frame. With `refreshOnConnect`, a
+ *   cursorless first connection counts too.
  * - The connection closes when its last observer leaves, and when the store
  *   retires. A failed connection retries with growing, jittered delays.
  */

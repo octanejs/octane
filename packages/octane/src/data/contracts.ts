@@ -651,7 +651,7 @@ export interface Feed<Params, Event> {
 	readonly changes: (event: Event, params: Params) => FeedChange | readonly FeedChange[];
 	/** Tags and entity names of the reads this feed keeps current; missed events mark them stale. */
 	readonly covers: readonly string[];
-	/** Refresh covered reads on the first frame when there was no cursor to resume from. */
+	/** Whether a first connection without a cursor to resume from also marks those reads stale. */
 	readonly refreshOnConnect?: boolean;
 	/** Builds that declare another version of this feed never share a data worker's owner. */
 	readonly version: string;
@@ -673,8 +673,8 @@ interface FeedOptions<Event, Params> {
 	changes: (event: Event, params: Params) => FeedChange | readonly FeedChange[];
 	covers: readonly string[];
 	/**
-	 * Refresh covered reads when connecting without a cursor. The source must
-	 * yield its first frame (possibly just {}) once the subscription is active.
+	 * Also refresh covered reads when a first connection opens without a cursor
+	 * to resume from. A reconnect without one always does.
 	 */
 	refreshOnConnect?: boolean;
 	/**

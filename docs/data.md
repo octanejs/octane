@@ -644,15 +644,14 @@ active. A refresh then could miss an edit made before the source subscribes.
 
 - One connection per store, feed and parameters, open while observed and
   closed when the last observer leaves or the store retires.
-- Set `refreshOnConnect: true` to catch changes made before a new subscription
-  became active. When there is no cursor to resume from, the first frame marks
-  the reads in `covers` stale and reloads observed ones. A cursor on that frame
-  is a new position, not proof that the source replayed earlier events.
-  With this option, `createDataHandler` waits for the handler's first frame
-  instead of announcing an open connection itself. Yield `{}` **after** the
-  source starts buffering events, even if no changes arrive. A listener that
-  announces an open connection before the subscription is active must send
-  `{ gap: true }` once active instead.
+- By default, only a reconnect refreshes. A change made after a read loaded, but
+  before a first connection's source was listening, can stay unseen. Set
+  `refreshOnConnect: true` on the feed to catch it: the opening frame of a first
+  connection also marks the reads in `covers` stale. Those in use reload, and a
+  load still running starts over. This includes a tab that joins a connection
+  another tab already has open, which an opening `{ gap: true }` from the
+  source does not reach. With a cursor from a server render or from storage,
+  the source resumes after it and nothing reloads.
 - Frames apply in order. Event IDs seen recently (256 per feed) apply once.
   An event received before a failed refresh can supply a stale value alongside
   the error, even if validation finishes later.
