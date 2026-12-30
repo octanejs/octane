@@ -111,7 +111,6 @@ export interface AppliedUniversalUrgentUpdates<Batch = unknown> {
 	readonly lane: false;
 	readonly queue: UniversalHookUpdateQueue<Batch>;
 	readonly consumed: number;
-	readonly baseState: unknown;
 }
 
 export interface AppliedUniversalLaneUpdates<Batch = unknown> {

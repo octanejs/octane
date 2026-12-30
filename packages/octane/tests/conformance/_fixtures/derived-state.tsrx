@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'octane';
+import { Activity, memo, use, useState, useEffect } from 'octane';
 
 let _renderCount = 0;
 export function resetRenderCount() {
@@ -50,6 +50,67 @@ export function CaughtRenderLoop() @{
 			<span id="err">{err.message as string}</span>
 		}
 	</>
+}
+
+export interface DoubledControls {
+	setCount: (count: number) => void;
+	setLabel: (label: string) => void;
+	wait: (data: Promise<string>) => void;
+}
+
+// Derives state from its own state. A negative count never settles.
+function Doubled(props: { controls: DoubledControls; label?: string }) @{
+	const [count, setCount] = useState(0);
+	const [double, setDouble] = useState(0);
+	props.controls.setCount = setCount;
+	if (count < 0) setDouble(double - 1);
+	else if (double !== count * 2) setDouble(count * 2);
+	<b>{`${props.label ?? ''}${count}/${double} `}</b>
+}
+const MemoDoubled = memo(Doubled);
+
+function Reader(props: { controls: DoubledControls }) @{
+	const [data, setData] = useState<Promise<string> | null>(null);
+	props.controls.wait = setData;
+	<i>{(data === null ? 'idle' : use(data)) as string}</i>
+}
+
+export function DoubledInActivity(props: { controls: DoubledControls }) @{
+	<Activity mode="hidden">
+		<Doubled controls={props.controls} />
+		<Reader controls={props.controls} />
+	</Activity>
+}
+
+export function DoubledInTry(props: { controls: DoubledControls }) @{
+	@try {
+		<>
+			<Doubled controls={props.controls} />
+			<Reader controls={props.controls} />
+		</>
+	} @pending {
+		<i>{'loading'}</i>
+	}
+}
+
+export function MemoDoubledInTry(props: { controls: DoubledControls }) @{
+	@try {
+		<>
+			<MemoDoubled controls={props.controls} />
+			<Reader controls={props.controls} />
+		</>
+	} @pending {
+		<i>{'loading'}</i>
+	}
+}
+
+export function DoubledInParent(props: { controls: DoubledControls }) @{
+	const [label, setLabel] = useState('a');
+	props.controls.setLabel = setLabel;
+	<div>
+		<Doubled controls={props.controls} label={label as string} />
+		<Reader controls={props.controls} />
+	</div>
 }
 
 // The initial useState argument is only meaningful on mount — a changed prop

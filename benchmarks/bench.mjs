@@ -1161,6 +1161,16 @@ const SUITES = [
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
 	},
 	{
+		// Time-sliced universal transitions (Node-only, #3459): longest task, busy
+		// time and urgent latency on a direct root and an async transport, each
+		// beside the same transition drained in one go.
+		name: 'universal-transition-slicing',
+		cwd: 'universal-transition-slicing',
+		servers: [],
+		iter: { normal: 30, quick: 5 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
 		// Compiled Octane and pinned ReactLynx dual-thread render cost (Node-only)
 		// on the same cheap Element PAPI. Both visible trees and real native taps
 		// must match; three quick samples keep same-run ratio guards stable.
