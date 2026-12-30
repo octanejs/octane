@@ -5070,7 +5070,15 @@ function materializeValue(
 	if ((value as UniversalTryValue)?.$$kind === UNIVERSAL_TRY) {
 		const boundary = value as UniversalTryValue;
 		const parent = CURRENT_OWNER!;
-		const owner = claimChildOwner(parent, null, [...path, 'try-boundary'], null);
+		// A caught error or awaited promise belongs to the arms that handle it. Without
+		// the arms in its identity, another boundary at this position would inherit it.
+		const arms =
+			boundary.catch === null
+				? 'try-pending'
+				: boundary.pending === null
+					? 'try-catch'
+					: 'try-both';
+		const owner = claimChildOwner(parent, null, [...path, arms], null);
 		owner.isBoundary = true;
 		owner.canHandleSuspense = boundary.pending !== null;
 		let branch: () => UniversalRenderable = boundary.body;
@@ -9938,7 +9946,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	private readonly publishedListeners = new Set<number>();
 	pending: UniversalRootPendingTransaction | null = null;
 	private suspended: UniversalSuspendedAttemptImpl | null = null;
-	private paused: UniversalPausedRender | null = null;
+	paused: UniversalPausedRender | null = null;
 	private restarted: UniversalRestartedRender | null = null;
 	urgentBoundarySuspension: UniversalSuspendedAttemptImpl | null = null;
 	private awaitingReplay: SuspendedMemoReplay | null = null;
@@ -11030,7 +11038,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	// transition work posts its own rather than joining one posted before input
 	// that arrived in between. A host with no task source (only a microtask hook)
 	// keeps it on the microtask flush.
-	private waitsForTask(): boolean {
+	waitsForTask(): boolean {
 		return !this.scheduledUrgent && (this.taskScheduler !== null || hostTasksRun());
 	}
 
@@ -15848,8 +15856,10 @@ function restoreDirtyHostBindings(
 function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 	const state = root.hostBindings;
 	if (state === null) return;
+	// While a render is paused, records left to check again wait for it to end: they
+	// join a new write's flush, but do not start one.
 	if (
-		(state.dirtyHosts.length === 0 && state.dirtySources.length === 0) ||
+		(state.dirtySources.length === 0 && (state.dirtyHosts.length === 0 || root.paused !== null)) ||
 		root.unmounted ||
 		root.unmounting
 	) {
@@ -15857,7 +15867,7 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 		if (!root.scheduled) SCHEDULED_UNIVERSAL_ROOTS.delete(root);
 		return;
 	}
-	if (root.pending !== null || root.scheduled) {
+	if (root.pending !== null || (root.scheduled && !root.waitsForTask())) {
 		// The queued microtask has been consumed; the pending transaction or
 		// scheduled render will arrange the next drain once it settles.
 		state.scheduled = false;
@@ -15865,7 +15875,8 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 		return;
 	}
 	state.scheduled = false;
-	SCHEDULED_UNIVERSAL_ROOTS.delete(root);
+	// A transition waiting for its task stays findable by a synchronous drain.
+	if (!root.scheduled) SCHEDULED_UNIVERSAL_ROOTS.delete(root);
 	let records = state.dirtyHosts;
 	const groups = state.dirtySources;
 	// Records queued by a commit-time staleness check read every binding; the
@@ -15895,7 +15906,8 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 		typeof mutations.prepareStyleEntry === 'function' &&
 		typeof mutations.commitStyleEntry === 'function' &&
 		checkedRecords === 0 &&
-		groupCount > 0
+		groupCount > 0 &&
+		root.paused === null
 	) {
 		let preparedCount = 0;
 		let allImmediateStyle = true;
@@ -16021,6 +16033,9 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 		}
 	}
 	groups.length = 0;
+	// A paused render may hold the values these records had before this flush. Its
+	// commit writes them, so check the records again after it.
+	if (root.paused !== null) restoreDirtyHostBindings(root, records);
 	let changedRecords: LogicalRecord[] | null = null;
 	// Per command: the program values a slot update commits (null for a record prop update).
 	let changedValues: (readonly UniversalHostTemplateProgramValue[] | null)[] | null = null;
