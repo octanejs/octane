@@ -117,6 +117,33 @@ function OuterSignalApp(props: {
 	<OuterSignalLayout urgent$={props.urgent$} k={props.selected$.get()} load={props.load} />
 }
 
+type SuspendingControls = {
+	setText?: (value: string | Promise<string>) => void;
+	setCount?: (update: (count: number) => number) => void;
+};
+
+function SuspendingText(props: { controls: SuspendingControls }) @{
+	const [text, setText] = useState<string | Promise<string>>('old');
+	props.controls.setText = setText;
+	<p class="text">{(typeof text === 'string' ? text : use(text)) as string}</p>
+}
+
+function SuspendingApp(props: { controls: SuspendingControls }) @{
+	const [count, setCount] = useState(5);
+	props.controls.setCount = setCount;
+	<div class="app" data-count={String(count)}>
+		<SuspendingText controls={props.controls} />
+	</div>
+}
+
+function SuspendingAppInBoundary(props: { controls: SuspendingControls }) @{
+	@try {
+		<SuspendingApp controls={props.controls} />
+	} @pending {
+		<p class="fallback">{'fallback'}</p>
+	}
+}
+
 const actModes = [
 	['sync act', (fn: () => void) => act(fn)],
 	['async act', (fn: () => void) => act(async () => fn())],
@@ -250,4 +277,40 @@ describe('an urgent update in the same tick as a suspending transition', () => {
 			}
 		});
 	});
+
+	it.each([
+		// Without a boundary, the root keeps the committed screen while it waits.
+		['its data arrives', SuspendingApp, 'one', 0],
+		['an update replaces its data', SuspendingApp, 'two', 0],
+		['its data arrives, in a boundary', SuspendingAppInBoundary, 'one', 1],
+		['an update replaces its data, in a boundary', SuspendingAppInBoundary, 'two', 1],
+	] as const)(
+		'keeps updating a component whose urgent update suspended, once %s',
+		async (_, App, text, fallbacks) => {
+			const controls: SuspendingControls = {};
+			const root = mount(App, { controls });
+			try {
+				let arrive!: (value: string) => void;
+				const data = new Promise<string>((resolve) => (arrive = resolve));
+				await act(() => {
+					startTransition(() => controls.setCount!((count) => count + 1));
+					flushSync(() => {
+						controls.setText!(data);
+						controls.setCount!((count) => count * 2);
+					});
+				});
+				expect(root.findAll('.fallback')).toHaveLength(fallbacks);
+
+				await act(() => (text === 'one' ? arrive(text) : controls.setText!(text)));
+				expect(root.find('.text').textContent).toBe(text);
+				expect(root.findAll('.fallback')).toHaveLength(0);
+
+				// Every update applies once and in call order: ((5 + 1) * 2) + 100.
+				await act(() => controls.setCount!((count) => count + 100));
+				expect(root.find('.app').getAttribute('data-count')).toBe('112');
+			} finally {
+				root.unmount();
+			}
+		},
+	);
 });
