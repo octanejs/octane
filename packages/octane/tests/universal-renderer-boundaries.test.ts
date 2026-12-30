@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
 	act,
+	Activity,
 	createContext as createDomContext,
 	createElement,
 	createRoot,
 	flushSync,
+	memo,
 	startTransition as startDomTransition,
 	useContext as useDomContext,
 	type ComponentBody,
@@ -1813,6 +1815,70 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		} finally {
 			errors.mockRestore();
 		}
+	});
+
+	it.each([
+		['a sibling waits', 'gets its data'],
+		['a sibling waits', 'reads a store that changes'],
+		['its Activity is hidden', 'gets its data'],
+	])('renders nothing while %s and a panel %s', async (reason, change) => {
+		const { createStore } = await import('octane/signals/client');
+		const store = createStore<Promise<string>>(new Promise(() => {}));
+		const panelData = deferred<string>();
+		const siblingData = deferred<void>();
+		let rendered = 0;
+		let openPanel!: () => void;
+		let setSuspend!: (value: boolean) => void;
+		const Panel = defineUniversalComponent('object', () =>
+			universalValue(rowPlan, [
+				'panel',
+				use(change === 'gets its data' ? panelData.promise : use(store)),
+			]),
+		);
+		const Scene = defineUniversalComponent('object', () => {
+			// Without this limit, a scene that keeps rendering in microtasks hangs the test.
+			if (++rendered > 100) throw new Error('The scene renders without end.');
+			const [open, setOpen] = useState(false, 'open');
+			openPanel = () => setOpen(true);
+			return universalTry(
+				() => (open ? universalComponent('object', Panel, {}) : null),
+				() => universalValue(rowPlan, ['panel', 'loading']),
+			);
+		});
+		const { container, root } = objectRoot();
+		const scene = { root, component: Scene };
+		// Showing this Activity doesn't render the boundary inside it.
+		const MemoBoundary = memo(UniversalPendingBoundaryFixture);
+		const ActivityPage = ({ mode }: { mode: 'visible' | 'hidden' }) =>
+			createElement(Activity, { mode }, createElement(MemoBoundary, scene));
+		const hasSibling = reason === 'a sibling waits';
+		const mounted = hasSibling
+			? mount(UniversalSuspendingSiblingFixture, {
+					...scene,
+					wait: siblingData.promise,
+					captureUpdate: (update: typeof setSuspend) => (setSuspend = update),
+				})
+			: mount(ActivityPage, { mode: 'visible' });
+		openPanel();
+		await settle();
+		if (hasSibling) setSuspend(true);
+		else mounted.update(ActivityPage, { mode: 'hidden' });
+		await settle();
+
+		rendered = 0;
+		if (change === 'gets its data') panelData.resolve('ready');
+		else store.set(Promise.resolve('ready'));
+		await new Promise((done) => setTimeout(done, 30));
+		expect(rendered).toBe(0);
+		expect(rows(container)).toEqual(['panel:loading']);
+
+		if (hasSibling) siblingData.resolve();
+		else mounted.update(ActivityPage, { mode: 'visible' });
+		await vi.waitFor(() => expect(rows(container)).toEqual(['panel:ready']));
+		await settle();
+		// The store's new promise is first read now, so the panel waits once more.
+		expect(rendered).toBe(change === 'gets its data' ? 1 : 2);
+		mounted.unmount();
 	});
 
 	it('routes a throw from a later slice to the DOM boundary around the root', async () => {
