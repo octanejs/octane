@@ -101,8 +101,9 @@ called.
   on React 19. Each step goes to both pages, and they must agree once settled: scroll
   geometry, the rows mounted inside the buffered window and their offsets, DOM order after
   the reorder, rows left over from removed data, snap anchors, `getState()` and the callback
-  log. The scenarios follow T3 Code's uses: its chat timeline, pickers, restored work log and
-  anchored end space.
+  log. The driver steps one clock for both pages, because the rows the list measures depend
+  on elapsed time. The scenarios follow T3 Code's uses: its chat timeline, pickers, restored
+  work log and anchored end space.
 - **SSR differential** (`legendapp-list-ssr`): six prop sets render through `octane/server`
   and through `react-dom/server`, and the markup matches.
 
