@@ -6769,6 +6769,37 @@ describe('octane/data owner and replicas', () => {
 		expect(updates.getSnapshot().status).toBe('live');
 	});
 
+	it('refreshes a second tab when it joins a feed that another tab already has open', async () => {
+		const events = { ...todoChanges, refreshOnConnect: true };
+		const server = createServer();
+		const changed = Promise.withResolvers<void>();
+		let connections = 0;
+		const [first, second] = tabs(server.transport, 2, async function* (_, signal) {
+			connections++;
+			// Only the tab that opens the connection hears this gap.
+			yield { gap: true };
+			await changed.promise;
+			yield { event: { ...server.rows[0]! } };
+			await new Promise((resolve) => signal.addEventListener('abort', resolve));
+		});
+		closers.push(listen(first!, events).subscribe(() => {}));
+		await vi.waitFor(() => expect(listen(first!, events).getSnapshot().status).toBe('live'));
+		const one = await observed(first!.read(todos));
+		const two = await observed(second!.read(todos));
+		const loads = server.log.length;
+
+		server.rows[0]!.title = 'Atoll';
+		changed.resolve();
+		await vi.waitFor(() => expect(one()[0]!.title).toBe('Atoll'));
+		expect(two()[0]!.title).toBe('Tides');
+
+		closers.push(listen(second!, events).subscribe(() => {}));
+		await vi.waitFor(() => expect(two()[0]!.title).toBe('Atoll'));
+		expect(connections).toBe(1);
+		// The first tab has the change already, so only the second one loads.
+		expect(server.log).toHaveLength(loads + 1);
+	});
+
 	it('holds one feed connection for every tab, and closes it when the last tab stops listening', async () => {
 		const server = createServer();
 		const connections: Array<{ signal: AbortSignal; send(frame: FeedFrame): void }> = [];
