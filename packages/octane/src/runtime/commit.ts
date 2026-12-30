@@ -715,7 +715,7 @@ export function dropRootOps(
 	for (let i = from; i < ops.length; i += 2) {
 		const target = ops[i + 1];
 		const slot = ops[i] === applySlotNext;
-		if (replaced && (slot ? target.next !== null : ops[i] === applyOutgoing)) {
+		if (replaced && (slot || ops[i] === applyOutgoing)) {
 			ops[end++] = applyOutgoing;
 			ops[end++] = slot ? slotDeletions(target.next) : target;
 		}
