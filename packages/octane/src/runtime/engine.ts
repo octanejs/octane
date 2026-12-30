@@ -1835,6 +1835,9 @@ export function commitRootRenders(): void {
 					if (CAPTURE_DRIVER) CAPTURE_DRIVER.discard(capture);
 					continue;
 				}
+				if (ROOT_SUSPENSE && MISSED.size !== 0)
+					// After the flush that newer updates have scheduled.
+					queueMicrotask(() => queueMicrotask(requeueMissed));
 				const split = REF_ATTACH_DRIVER ? refAttachQueue.length : 0;
 				if (CAPTURE_DRIVER && capture !== null)
 					CAPTURE_DRIVER.splice(capture, deferredNativeAcceptance);
@@ -2889,6 +2892,60 @@ function onResumePausedError(origin: Block, err: unknown): Block | null {
 
 function onResumePausedTeardown(root: Block): void {
 	teardownUncaughtRoot(root, resumeUncaught);
+}
+
+/** Per root, the Blocks whose update a suspended attempt left off the screen, and those it waits in. */
+export const MISSED = new Map<
+	RootRenderOwner,
+	{ updates: Set<Block>; waiting: (Block | null)[] }
+>();
+
+/** Any render of a Block shows its update, and tells whether it still waits. */
+const unseen = (block: Block | null): boolean =>
+	block !== null &&
+	!block.disposed &&
+	(block.pendingMode !== null || block.renderStatus === RENDER_INVALID);
+
+/**
+ * Queue the updates again that a suspended attempt left off the screen, once their
+ * root no longer waits or a Block it waits in has rendered without waiting or is
+ * gone: that Block's promise may never settle. With `ask`, only tell if there are any.
+ */
+function releaseMissed(ask: boolean): boolean {
+	for (const [owner, { updates, waiting }] of MISSED) {
+		if (
+			// A retry would replace the newer root.render() that waits for its turn.
+			owner.request !== null ||
+			(owner.wakeable !== null && waiting.every(unseen))
+		)
+			continue;
+		for (const block of updates) {
+			if (unseen(block)) {
+				// Hidden content catches up when it shows.
+				if (inInactiveSubtree(block)) continue;
+				if (ask) return true;
+				if ((block.pendingMode ?? block.currentRenderMode) === 'transition') {
+					TRANSITION_DEPTH++;
+					scheduleRender(block);
+					TRANSITION_DEPTH--;
+				} else if (block === owner.current)
+					// The attempt can have lost new root props too.
+					owner.retry();
+				else scheduleRender(block);
+			}
+			updates.delete(block);
+		}
+		if (updates.size === 0) MISSED.delete(owner);
+	}
+	return false;
+}
+
+/** After a commit. The updates can wait again: newer ones, also from its effects, go first. */
+function requeueMissed(): void {
+	if (!releaseMissed(true)) return;
+	drainPassivesBeforeRender();
+	if (QUEUE.length !== 0) flush();
+	releaseMissed(false);
 }
 
 // Drain QUEUE. Order ancestors before descendants so a parent's cascade coalesces

@@ -193,6 +193,8 @@ import {
 	ARMED_TRANSITION_FALLS,
 	type RootRenderFrame,
 	ROOT_RENDER_TRANSACTIONS,
+	QUEUE,
+	MISSED,
 	journalUndo,
 	journalRootProperty,
 	isCreatedInRootRender,
@@ -542,7 +544,7 @@ export function preserveRootCreatedDom(block: Block): void {
 	}
 }
 
-export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>): boolean {
+export function suspendRootRender(block: Block, suspension: SuspenseException): boolean {
 	const owner = block.idState.renderOwner;
 	if (owner === undefined || owner.disposed) return false;
 	const transaction = owner.transaction;
@@ -579,7 +581,21 @@ export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>):
 	} finally {
 		RETAINED_SIGNAL_OWNERS = previousRetainedOwners;
 	}
-	owner.wakeable = wakeable;
+	const wakeable = (owner.wakeable = suspension.thenable);
+	const updates = MISSED.get(owner)?.updates ?? new Set<Block>();
+	for (const queued of QUEUE)
+		if (!queued.disposed && queued.idState.renderOwner === owner) updates.add(queued);
+	// Only the data of a held transition ends its wait. A Block that this attempt
+	// created is gone: the mounted one above it, left invalid too, waits instead.
+	const waiting = block.currentRenderMode === 'transition' ? [] : suspension.blocks;
+	MISSED.set(owner, {
+		updates,
+		waiting: waiting.map((from) => {
+			while (from !== null && (from.disposed || from.renderStatus !== RENDER_INVALID))
+				from = from.parentBlock;
+			return from;
+		}),
+	});
 	const generation = ++owner.generation;
 	let notified = false;
 	const ping = () => {
