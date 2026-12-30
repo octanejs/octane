@@ -934,6 +934,87 @@ export function App() @{
 		expect(root.code).not.toContain('data-sibling');
 	});
 
+	it.each(
+		[false, true].flatMap((dev) =>
+			(
+				[
+					[
+						'only in the inner part',
+						['0.0', '0'],
+						`<Hydrate when={load()}><div><Hydrate when={load()}><Reviews /></Hydrate></div></Hydrate>`,
+					],
+					[
+						'only in the innermost of three parts',
+						['0.0.0', '0.0', '0'],
+						`<Hydrate when={load()}><div><Hydrate when={load()}><section><Hydrate when={load()}><Reviews /></Hydrate></section></Hydrate></div></Hydrate>`,
+					],
+					[
+						'below a split-disabled part',
+						['0.0.0', '0'],
+						`<Hydrate when={load()}><div><Hydrate when={load()} split={false}><section><Hydrate when={load()}><Reviews /></Hydrate></section></Hydrate></div></Hydrate>`,
+					],
+					[
+						'in two inner parts',
+						['0.1', '0.0', '0'],
+						`<Hydrate when={load()}><div><Hydrate when={load()}><Reviews /></Hydrate><Hydrate when={load()}><Reviews /></Hydrate></div></Hydrate>`,
+					],
+					[
+						'in the outer and the inner part',
+						['0.0', '0'],
+						`<Hydrate when={load()}><div><Reviews /><Hydrate when={load()}><Reviews /></Hydrate></div></Hydrate>`,
+					],
+				] as const
+			).map(([use, paths, content]) => ({ use, dev, paths, content })),
+		),
+	)(
+		'hydrates nested parts with a same-module component used $use (dev=$dev)',
+		async ({ dev, paths, content }) => {
+			const source = `
+import { Hydrate, useState } from 'octane';
+import { load } from 'octane/hydration';
+function Reviews() @{
+  const [count, setCount] = useState(0);
+  <button onClick={() => setCount(count + 1)}>{'Reviews ' + count}</button>
+}
+export function App() @{ ${content} }
+`;
+			const runtimeModules: Record<string, any> = {};
+			const evaluate = (query: string, mode: 'client' | 'server') =>
+				loadCompiledFixtureSource(source, {
+					id: FILE + query,
+					mode,
+					compileOptions: { dev, hmr: false },
+					runtimeModules,
+				});
+			for (const path of paths) {
+				const query = `?octane-hydrate=${path}`;
+				runtimeModules[`./App.tsrx${query}`] = evaluate(query, 'client');
+			}
+			const { App } = evaluate('', 'client');
+			const { App: ServerApp } = evaluate('', 'server');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(ServerApp).html;
+			document.body.append(host);
+			const buttons = [...host.querySelectorAll('button')];
+			const errors: unknown[] = [];
+			let root!: ReturnType<typeof hydrateRoot>;
+			try {
+				await act(async () => {
+					root = hydrateRoot(host, App, undefined, {
+						onRecoverableError: (error) => errors.push(error),
+					});
+				});
+				for (const button of buttons) await act(async () => button.click());
+				expect(buttons.map((button) => button.textContent)).toEqual(buttons.map(() => 'Reviews 1'));
+				expect([...host.querySelectorAll('button')]).toEqual(buttons);
+				expect(errors).toEqual([]);
+			} finally {
+				root?.unmount();
+				host.remove();
+			}
+		},
+	);
+
 	it('can derive a queried child in a fresh compiler instance', () => {
 		const source = `
 import { Hydrate } from 'octane';

@@ -2190,7 +2190,13 @@ function createModuleMovePlanAst(analysis, request) {
 			.filter((record) => !eagerRecords.has(record))
 			.sort((left, right) => left.order - right.order);
 		if (ordered.length === 0) continue;
-		bindingsByPath.set(boundary.path, new Set(ordered.flatMap((record) => [...record.bindings])));
+		// A boundary around this one can't capture these names for it either: they
+		// leave the parent with this boundary's declarations.
+		for (let part = boundary; part !== null; part = part.parent) {
+			const bindings = bindingsByPath.get(part.path) ?? new Set();
+			for (const record of ordered) for (const name of record.bindings) bindings.add(name);
+			bindingsByPath.set(part.path, bindings);
+		}
 		declarationsByPath.set(boundary.path, ordered);
 		for (const record of ordered) movedRecords.add(record);
 	}

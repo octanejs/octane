@@ -472,6 +472,59 @@ function Unrelated() {
 		},
 	);
 
+	it.each([false, true])(
+		'activates a widget whose nested part alone uses a same-module component (dev=%s)',
+		async (dev) => {
+			const source = `import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import { choose } from './actions';
+function Reviews() @{ <button type="button" onClick={choose}>Reviews</button> }
+export function App() @{
+  <Hydrate independent when={load()}>
+    <section><Hydrate when={load()}><Reviews /></Hydrate></section>
+  </Hydrate>
+}`;
+			const file = '/project/src/NestedPart.tsrx';
+			const choose = vi.fn();
+			const evaluate = (query: string, mode: 'client' | 'server', modules = {}) =>
+				evaluateCompiledFixtureCode(compile(source, file + query, { mode, dev }).code, file, mode, {
+					'./actions': { choose },
+					...modules,
+				});
+			const widget = evaluate('?octane-hydrate=0', 'client', {
+				'./NestedPart.tsrx?octane-hydrate=0.0': evaluate('?octane-hydrate=0.0', 'client'),
+			});
+			const { App } = evaluate('', 'server');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(App, undefined, {
+				independentHydration: {
+					buildId: 'nested-part-test',
+					resolve: (moduleId) => ({ moduleId, styles: [] }),
+				},
+			}).html;
+			document.body.append(host);
+			const button = host.querySelector('button')!;
+			const errors: unknown[] = [];
+			const cleanup = bootstrapIndependentHydration(host, {
+				buildId: 'nested-part-test',
+				loadStyles() {},
+				loadModule: async () => widget,
+				onError: (error) => errors.push(error),
+			});
+			try {
+				await vi.waitFor(() => {
+					button.click();
+					expect(choose).toHaveBeenCalled();
+				});
+				expect(host.querySelector('button')).toBe(button);
+				expect(errors).toEqual([]);
+			} finally {
+				cleanup();
+				host.remove();
+			}
+		},
+	);
+
 	it('resumes an automatically loading widget after pausing its pending stylesheet', async () => {
 		const host = document.createElement('main');
 		const widget = island('widget', 'paused-load', 'widget.js', 'Waiting');
