@@ -9,9 +9,11 @@ import {
 	createDataOwner,
 	createDataStore,
 	createReplica,
+	entity,
 	memoryStorage,
 	pages,
 	read,
+	receive,
 	view,
 	write,
 	type DataReply,
@@ -38,6 +40,10 @@ interface Query {
 	after?: string;
 }
 
+const Book = entity(
+	'book',
+	schema<Book>((value) => typeof value?.id === 'string'),
+);
 const isShelf = (value: any) =>
 	Array.isArray(value?.books) && value.books.every((book: any) => typeof book?.title === 'string');
 const query = schema<Query>((value) => typeof value?.q === 'string');
@@ -306,6 +312,32 @@ describe('octane/data previews', () => {
 		expect(titles(found)).toEqual(['Fern Atlas', 'Tree Ferns']);
 	});
 
+	it.each(['prefetch', 'refresh'])(
+		'stops the replaced load and settles a %s when a subscriber throws as the preview clears',
+		async (method) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(search, input);
+			const notify = vi.fn();
+			const stop = found.subscribe(notify);
+			const waiting = method === 'prefetch' ? store.prefetch(search, input) : found.refresh();
+			const seen = waiting.then(() => titles(found));
+			const replaced = await server.call(0);
+			replaced.preview(shelf(['Preview']));
+			notify.mockImplementationOnce(() => {
+				throw new Error('subscriber');
+			});
+
+			expect(() => store.invalidate(['catalog'])).toThrow('subscriber');
+			expect(replaced.signal.aborted).toBe(true);
+			(await server.call(1)).finish(shelf(['Fern Atlas']));
+			expect(await seen).toEqual(['Fern Atlas']);
+			stop();
+			await store.dispose();
+		},
+	);
+
 	it('gives a view no way to preview, since its rows need the bounds of its reply', async () => {
 		const server = catalog();
 		const store = createDataStore({ transport: server.transport });
@@ -377,6 +409,231 @@ describe('octane/data reads that cancel', () => {
 		stopLast();
 		expect(last.signal.aborted).toBe(true);
 	});
+
+	it.each([
+		['one its transport stops', false],
+		['one that never answers', true],
+	])('keeps a prefetch waiting for the load that replaces %s', async (_, deaf) => {
+		const server = catalog(deaf);
+		const store = createDataStore({ transport: server.transport });
+		const input = { q: 'fern' };
+		const books = { ...search, entities: (found: Shelf) => Book.from(found.books) };
+		const found = store.read(books, input);
+		const stop = found.subscribe(() => {});
+		const settled = vi.fn();
+		const waiting = store.prefetch(books, input).then(settled);
+		await server.call(0);
+
+		// The prefetch wants each replacement too, so it outlives the last subscriber.
+		store.invalidate(['catalog']);
+		await server.call(1);
+		await quiet();
+		expect(settled).not.toHaveBeenCalled();
+		store.invalidate(['catalog']);
+		stop();
+		const last = await server.call(2);
+		await quiet();
+		expect(settled).not.toHaveBeenCalled();
+		expect(last.signal.aborted).toBe(false);
+		last.finish(shelf(['Fern Atlas']));
+		await waiting;
+		expect(titles(found)).toEqual(['Fern Atlas']);
+		await store.dispose();
+	});
+
+	it.each(['publish', 'receive'])(
+		'finishes a prefetch once %s supplies the value its load was for',
+		async (source) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(search, input);
+			const waiting = store.prefetch(search, input).then(() => titles(found));
+			const replaced = await server.call(0);
+			const value = shelf(['Published']);
+			if (source === 'publish') await store.publish(search, input, value);
+			else receive(store, [{ read: search, input, value }]);
+
+			expect(await waiting).toEqual(['Published']);
+			replaced.finish(shelf(['Fern Atlas']));
+			await quiet();
+			expect(titles(found)).toEqual(['Published']);
+			expect(server.calls).toHaveLength(1);
+			await store.dispose();
+		},
+	);
+
+	it.each([true, false])(
+		'loads again for a prefetch when the publication that replaced its load is refused (observed: %s)',
+		async (observed) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(search, input);
+			const stop = found.subscribe(() => {}, { fetch: observed });
+			const waiting = store.prefetch(search, input).then(() => titles(found));
+			await server.call(0);
+			await expect(store.publish(search, input, null as never)).rejects.toThrow();
+			(await server.call(1)).finish(shelf(['Fern Atlas']));
+			expect(await waiting).toEqual(['Fern Atlas']);
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each([
+		['read that cancels', search, false],
+		['read that cancels, with a paused reader', search, true],
+		['read that does not cancel', { ...search, cancel: false }, false],
+	])(
+		'loads again for a prefetch no one observes when a %s is invalidated',
+		async (_, contract, paused) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const found = store.read(contract, input);
+			if (paused) found.subscribe(() => {}, { fetch: false });
+			const waiting = store.prefetch(contract, input);
+			expect(store.prefetch(contract, input)).toBe(waiting);
+			const settled = vi.fn();
+			void waiting.then(settled);
+			const replaced = await server.call(0);
+			store.invalidate(['catalog']);
+			const reload = await server.call(1);
+			const later = store.prefetch(contract, input);
+			expect(store.prefetch(contract, input)).toBe(later);
+			replaced.finish(shelf(['Old']));
+			await quiet();
+			expect(settled).not.toHaveBeenCalled();
+			reload.finish(shelf(['Fern Atlas']));
+			await Promise.all([waiting, later]);
+			expect(titles(found)).toEqual(['Fern Atlas']);
+
+			// Nothing waits on it now.
+			store.invalidate(['catalog']);
+			await quiet();
+			expect(server.calls).toHaveLength(2);
+			await store.dispose();
+		},
+	);
+
+	it.each([
+		['once', true],
+		['once', false],
+		['every time', true],
+		['every time', false],
+	])(
+		'loads for a prefetch whose own notification invalidates the read %s (cancel: %s)',
+		async (times, cancel) => {
+			const server = catalog(true);
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const contract = { ...search, cancel };
+			await store.publish(contract, input, shelf(['Old']));
+			const found = store.read(contract, input);
+			const notified = vi.fn(() => {
+				if (times === 'every time' || notified.mock.calls.length === 1)
+					store.invalidate(['catalog']);
+			});
+			const stop = found.subscribe(notified, { fetch: false });
+			const waiting = store.prefetch(contract, input);
+			expect(notified).toHaveBeenCalled();
+			(await server.call(0)).finish(shelf(['Fern Atlas']));
+			await waiting;
+			expect(titles(found)).toEqual(['Fern Atlas']);
+			await quiet();
+			expect(server.calls).toHaveLength(1);
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each(['forget', 'dispose', 'retire', 'refuse'] as const)(
+		'ends a prefetch without another load when its read is stopped by %s',
+		async (how) => {
+			const input = { q: 'fern' };
+			for (const during of ['notification', 'request']) {
+				const server = catalog(true);
+				const store = createDataStore({ transport: server.transport });
+				await store.publish(search, input, shelf(['Old']));
+				const found = store.read(search, input);
+				const end = async () => {
+					if (how === 'dispose' || how === 'retire') return void store[how]();
+					if (how === 'refuse') return (await server.call(0)).fail();
+					void store.forget(search, input);
+					store.invalidate(['catalog']);
+				};
+				const stop = found.subscribe(
+					() => {
+						stop();
+						if (during === 'notification') void end();
+					},
+					{ fetch: false },
+				);
+				const waiting = store.prefetch(search, input);
+				if (during === 'request') {
+					await server.call(0);
+					await end();
+				}
+				await waiting;
+				await quiet();
+				expect(server.calls).toHaveLength(during === 'request' || how === 'refuse' ? 1 : 0);
+				await store.dispose();
+			}
+		},
+	);
+
+	it('keeps the replacement a prefetch waits for when its first notification removes the last subscriber', async () => {
+		const server = catalog();
+		const store = createDataStore({ transport: server.transport });
+		const input = { q: 'fern' };
+		const found = store.read(search, input);
+		const notify = vi.fn();
+		const stop = found.subscribe(notify);
+		const waiting = store.prefetch(search, input).then(() => titles(found));
+		(await server.call(0)).preview(shelf(['Preview']));
+		notify.mockClear();
+		notify.mockImplementationOnce(stop);
+		store.invalidate(['catalog']);
+		expect(notify).toHaveBeenCalledTimes(1);
+		(await server.call(1)).finish(shelf(['Fern Atlas']));
+		expect(await waiting).toEqual(['Fern Atlas']);
+		await store.dispose();
+	});
+
+	it.each(['leaves', 'throws'])(
+		'keeps the load a prefetch starts only while it waits when the last subscriber %s',
+		async (action) => {
+			const server = catalog();
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			await store.publish(search, input, shelf(['Old']));
+			store.invalidate(['catalog']);
+			const found = store.read(search, input);
+			const notify = vi.fn();
+			const stop = found.subscribe(notify);
+			(await server.call(0)).fail();
+			await vi.waitFor(() => expect(found.getSnapshot().refreshing).toBe(false));
+			notify.mockClear();
+			if (action === 'leaves') {
+				notify.mockImplementationOnce(stop);
+				const waiting = store.prefetch(search, input);
+				expect(notify).toHaveBeenCalledTimes(1);
+				(await server.call(1)).finish(shelf(['Fern Atlas']));
+				await waiting;
+				expect(titles(found)).toEqual(['Fern Atlas']);
+			} else {
+				notify.mockImplementationOnce(() => {
+					throw new Error('subscriber');
+				});
+				expect(() => store.prefetch(search, input)).toThrow('subscriber');
+				const { signal } = await server.call(1);
+				stop();
+				expect(signal.aborted).toBe(true);
+			}
+			await store.dispose();
+		},
+	);
 
 	it('keeps the confirmed value when its reload is stopped', async () => {
 		const server = catalog();
