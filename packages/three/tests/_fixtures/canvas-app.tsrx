@@ -1,6 +1,6 @@
 import { Canvas } from '@octanejs/three';
 import { CanvasTheme } from './canvas-context.ts';
-import { CanvasScene, ContextCanvasScene } from './canvas-scene.three.tsrx';
+import { CanvasScene, ContextCanvasScene, TransitionCanvasScene } from './canvas-scene.three.tsrx';
 import { ProjectedAssetScene, ProjectedErrorScene } from './suspense.three.tsrx';
 
 export function CanvasApp(props) @{
@@ -46,6 +46,16 @@ export function CanvasPendingProjectionApp(props) @{
 		<p class="canvas-pending">{'Loading 3D asset'}</p>
 	} @catch (error) {
 		<p class="canvas-error">{error.message as string}</p>
+	}
+}
+
+export function CanvasTransitionApp(props) @{
+	@try {
+		<Canvas gl={props.gl} frameloop="never" className="canvas-shell">
+			<TransitionCanvasScene captureUpdate={props.captureUpdate} objectRef={props.objectRef} />
+		</Canvas>
+	} @pending {
+		<p class="canvas-pending">{'Loading 3D asset'}</p>
 	}
 }
 

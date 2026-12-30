@@ -2432,9 +2432,8 @@ function splitsOwner(block: Block): boolean {
  * descendants with transition work waiting show their committed cells
  * (renderBlockInner) and keep that work for the task. A split cue also shows
  * its own block's committed cells (renderTransitionCue), and so does an urgent
- * update to a block with ready transition hook work (renderUrgentBeforeTransition).
- * Otherwise the drain's own render consumes any transition work the block also
- * has waiting.
+ * update to a block with ready transition hook work. Otherwise the drain's own
+ * render consumes any transition work the block also has waiting.
  */
 export function splitTransitionCue(block: Block, position: number): typeof renderBlock | undefined {
 	// Release an earlier drain's cues at the next drained block.
@@ -2455,7 +2454,7 @@ export function splitTransitionCue(block: Block, position: number): typeof rende
 			hasQueuedTransitionCells(block) &&
 			splitsOwner(block)
 		)
-			return renderUrgentBeforeTransition;
+			return renderTransitionCue;
 		// Otherwise this render takes over any work the block has waiting.
 		if (TRANSITION_QUEUE.length === 0) return;
 	} else if (TRANSITION_HOOK_DRIVER && TRANSITION_HOOK_DRIVER.splitsCue(block)) {
@@ -2504,11 +2503,13 @@ function hasQueuedTransitionCells(block: Block): boolean {
 }
 
 /**
- * Render a split pending cue (splitTransitionCue) at urgent priority, which
- * folds only the block's urgent updates, as an urgent ancestor renders a child
- * whose transition is queued, then leave the block pending at transition
- * priority for the task. React likewise renders `isPending` in an urgent lane
- * and the transition's own updates later.
+ * Render a split pending cue or urgent update (splitTransitionCue) at urgent
+ * priority, which folds only the block's urgent updates, as an urgent ancestor
+ * renders a child whose transition is queued, then leave the block pending at
+ * transition priority. React likewise renders the urgent lane first: a
+ * transition that then suspends does so inside revealed content and holds it.
+ * Its work renders in the task it waits for, or later in this drain when a
+ * flushSync, act() or discrete drain adopted it.
  */
 function renderTransitionCue(block: Block): void {
 	const pendingDeferred = block.pendingDeferred;
@@ -2520,19 +2521,10 @@ function renderTransitionCue(block: Block): void {
 	} finally {
 		CUE_RENDERS.pop();
 		keepTransitionWork(block, pendingDeferred, queueEpoch);
+		// Also when the render suspended or threw: scheduleRender takes a pending
+		// Block for queued, so one without a queue entry would never render again.
+		if (block.pending && TRANSITION_QUEUE.indexOf(block) === -1) QUEUE.push(block);
 	}
-}
-
-/**
- * Render an urgent update apart from the block's ready transition work, as React
- * renders the urgent lane first: the transition then suspends inside revealed
- * content and holds it. The work renders at transition priority in the task it
- * waits for, or later in this drain when a flushSync, act() or discrete drain
- * adopted it.
- */
-function renderUrgentBeforeTransition(block: Block): void {
-	renderTransitionCue(block);
-	if (block.pending && TRANSITION_QUEUE.indexOf(block) === -1) QUEUE.push(block);
 }
 
 /**

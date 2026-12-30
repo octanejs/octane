@@ -2979,8 +2979,17 @@ function drainQueue(): { err: any } | null {
 		const render =
 			(TRANSITION_ROOT_DRIVER ? TRANSITION_ROOT_DRIVER.splitCue(block, i) : undefined) ??
 			renderBlock;
+		// A visible @try renders its whole body for a transition in it. For a universal
+		// root's own transition that would give the root, and other roots in the @try,
+		// new props: an urgent render, which starts their transitions over without end.
 		const visibilityOwner = SCHEDULED_VISIBILITY_DRIVER
-			? SCHEDULED_VISIBILITY_DRIVER.find(block, true, block.pendingMode ?? 'urgent')
+			? SCHEDULED_VISIBILITY_DRIVER.find(
+					block,
+					true,
+					wasTransition && block.rare?.keepsTransitions
+						? undefined
+						: (block.pendingMode ?? 'urgent'),
+				)
 			: null;
 		let hiddenActivity: ActivitySlot | null = null;
 		let hiddenTry: TrySlot | null = null;
