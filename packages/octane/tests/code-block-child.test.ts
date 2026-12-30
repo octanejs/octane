@@ -23,6 +23,7 @@ import {
 	HandlerReadsChildLocal,
 	ChildShadowsStableSetter,
 } from './_fixtures/code-block-child.tsrx';
+import * as fixtures from './_fixtures/code-block-child.tsrx';
 
 const FIXTURE = 'packages/octane/tests/_fixtures/code-block-child.tsrx';
 
@@ -33,6 +34,48 @@ describe('@{ } at JSX child position', () => {
 		expect(spans.map((s) => s.className)).toEqual(['lead', 'block', 'tail']);
 		expect(r.find('.block').textContent).toBe('block-body');
 		r.unmount();
+	});
+
+	it.each([
+		['@if', 'ReturnedIfBlock', '<main><p>one</p></main>', '<main><i>two</i></main>'],
+		[
+			'@for',
+			'ReturnedForBlock',
+			'<main><p>a-one</p><p>b-one</p></main>',
+			'<main><p>b-two</p><p>c-two</p></main>',
+		],
+		['@switch', 'ReturnedSwitchBlock', '<main><p>one</p></main>', '<main><i>two</i></main>'],
+		['@try', 'ReturnedTryBlock', '<main><p>one</p></main>', '<main><p>two</p></main>'],
+		['@{ }', 'ReturnedNestedBlock', '<main><p>one</p></main>', '<main><p>two</p></main>'],
+		['@if in a fragment', 'ReturnedFragmentBlock', '<p>one</p><b>one</b>', '<b>two</b>'],
+	] as const)('renders %s as the only output of a returned block', (_case, name, first, second) => {
+		const Component = fixtures[name];
+		const before = { open: true, label: 'one', items: ['a-', 'b-'] };
+		const after = { open: false, label: 'two', items: ['b-', 'c-'] };
+		const visible = (node: Element) => node.innerHTML.replace(/<!--.*?-->/g, '');
+
+		const r = mount(Component, before);
+		expect(visible(r.container)).toBe(first);
+		r.update(Component, after);
+		expect(visible(r.container)).toBe(second);
+		r.unmount();
+
+		const server = loadServerFixture(FIXTURE);
+		const container = document.createElement('div');
+		container.innerHTML = ServerRuntime.renderToString(server[name], before).html;
+		expect(visible(container)).toBe(first);
+		const output = container.querySelector('p');
+		const errors: unknown[] = [];
+		const root = hydrateRoot(container, Component, before, {
+			onRecoverableError: (error) => errors.push(error),
+		});
+		flushSync(() => {});
+		expect(errors).toEqual([]);
+		expect(container.querySelector('p')).toBe(output);
+		root.render(Component, after);
+		flushSync(() => {});
+		expect(visible(container)).toBe(second);
+		root.unmount();
 	});
 
 	it('multiple @{} siblings each render their root in source order', () => {
