@@ -1418,6 +1418,44 @@ describe('reverse renderer owner bridge', () => {
 		root.unmount();
 	});
 
+	it('reports an error of the fallback itself once while a DOM child in it suspends', async () => {
+		const errors: string[] = [];
+		const container = createObjectContainer();
+		const root = createUniversalRoot(container, createObjectDriver(), {
+			onUncaughtError: (error) => void errors.push((error as Error).message),
+		});
+		const never = new Promise<never>(() => {});
+		let fail!: (failed: boolean) => void;
+		let renders = 0;
+		const Content = defineUniversalComponent('object', () => use(never));
+		const Fallback = defineUniversalComponent('object', () => {
+			const [failed, setFailed] = useState(false, 'failed');
+			fail = setFailed;
+			renders++;
+			if (failed) throw new Error(`failed in render ${renders}`);
+			return universalValue(reverseRegionPlan, [
+				rendererRegion('object', 'dom', ReverseOwnerDom, { log() {}, thenable: never }),
+			]);
+		});
+		const Scene = defineUniversalComponent('object', () =>
+			universalTry(
+				() => universalComponent('object', Content, {}),
+				() => universalComponent('object', Fallback, {}),
+			),
+		);
+		root.render(Scene, {});
+		const region = committedDomRegion(container);
+		const dom = mount(region.component as ComponentBody<any>, region.props);
+		await flushBridgeWork();
+		renders = 0;
+		fail(true);
+		await flushBridgeWork();
+		expect(errors).toEqual(['failed in render 1']);
+		expect(container.children).toMatchObject([{ type: 'html-region', visible: true }]);
+		dom.unmount();
+		root.unmount();
+	});
+
 	it('retains transition updates owned by a renderer region while its try arm is pending', async () => {
 		const { container, root } = objectRoot();
 		const pending = deferred<void>();

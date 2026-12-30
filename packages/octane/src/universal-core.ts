@@ -4492,7 +4492,13 @@ function catchTryBoundary(
 		return ownerRange(owner, nodes);
 	}
 	const kept = error ?? null; // Undefined means no error.
-	if (boundary.catch === null && boundary.pending !== null && keepsFallback(attempt, owner, kept)) {
+	// The fallback's own error is not one of the content behind it.
+	if (
+		branchKey === 'try' &&
+		boundary.catch === null &&
+		boundary.pending !== null &&
+		keepsFallback(attempt, owner, kept)
+	) {
 		owner.boundaryError = kept;
 		// A transition reports it once it commits, and an urgent render in any case.
 		if (!attempt.transitionRender && !Object.is(owner.record.boundaryError, kept)) {
