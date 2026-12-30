@@ -5058,7 +5058,15 @@ function materializeValue(
 	if ((value as UniversalTryValue)?.$$kind === UNIVERSAL_TRY) {
 		const boundary = value as UniversalTryValue;
 		const parent = CURRENT_OWNER!;
-		const owner = claimChildOwner(parent, null, [...path, 'try-boundary'], null);
+		// A caught error or awaited promise belongs to the arms that handle it. Without
+		// the arms in its identity, another boundary at this position would inherit it.
+		const arms =
+			boundary.catch === null
+				? 'try-pending'
+				: boundary.pending === null
+					? 'try-catch'
+					: 'try-both';
+		const owner = claimChildOwner(parent, null, [...path, arms], null);
 		owner.isBoundary = true;
 		owner.canHandleSuspense = boundary.pending !== null;
 		let branch: () => UniversalRenderable = boundary.body;
