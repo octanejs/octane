@@ -609,6 +609,94 @@ export function App(props) @{
 		expect(identifierArrays(root.code)).toContainEqual(['Reviews', 'props']);
 	});
 
+	it.each(
+		[true, false].flatMap((dev) =>
+			[
+				['constant', 'const Unused = memo(Reviews);'],
+				['chain of constants', 'const First = memo(Reviews);\nconst Second = { First };'],
+				[
+					'constant whose type is used',
+					'const initial = { size: sizes[0] };\ntype Initial = typeof initial;',
+				],
+				['class with a static field', 'class Registry { static entry = Reviews; }'],
+			].map(([kind, declaration]) => [kind, dev, declaration] as const),
+		),
+	)(
+		'hydrates a split child next to an otherwise unused %s (dev: %s)',
+		async (_kind, dev, declaration) => {
+			const source = `
+import { Hydrate, memo } from 'octane';
+import { load } from 'octane/hydration';
+const sizes = ['small', 'large'];
+function Reviews(props) @{ <button>{(props.label + sizes.length) as string}</button> }
+${declaration}
+export function App(props) @{
+  <Hydrate when={load()}><Reviews label={props.label} /></Hydrate>
+}
+`;
+			const compileOptions = { dev, hmr: false };
+			const request = './App.tsrx?octane-hydrate=0';
+			const child = loadCompiledFixtureSource(source, {
+				id: `${FILE}?octane-hydrate=0`,
+				mode: 'client',
+				compileOptions,
+			});
+			const { App } = loadCompiledFixtureSource(source, {
+				id: FILE,
+				mode: 'client',
+				compileOptions,
+				runtimeModules: { [request]: child },
+			});
+			const { App: ServerApp } = loadCompiledFixtureSource(source, {
+				id: FILE,
+				mode: 'server',
+				compileOptions,
+			});
+			const container = document.createElement('div');
+			container.innerHTML = renderToString(ServerApp, { label: 'Reviews: ' }).html;
+			const button = container.querySelector('button')!;
+			expect(button.textContent).toBe('Reviews: 2');
+
+			const errors: unknown[] = [];
+			let root!: ReturnType<typeof hydrateRoot>;
+			await act(async () => {
+				root = hydrateRoot(
+					container,
+					App,
+					{ label: 'Reviews: ' },
+					{
+						onRecoverableError: (error) => errors.push(error),
+					},
+				);
+			});
+			await act(async () => root.render(App, { label: 'Updated: ' }));
+			expect(errors).toEqual([]);
+			expect(container.querySelector('button')).toBe(button);
+			expect(button.textContent).toBe('Updated: 2');
+			root.unmount();
+		},
+	);
+
+	it('moves a split child past an unused function that reads it', () => {
+		const source = `
+import { Hydrate } from 'octane';
+import { reviewPrefix } from './review-data.js';
+function Reviews(props) @{ <button>{(reviewPrefix + props.label) as string}</button> }
+function Unused() @{ <Reviews label="unused" /> }
+const AlsoUnused = () => @{ <Reviews label="unused" /> };
+export function App(props) @{
+  <Hydrate when={gate}><Reviews label={props.label} /></Hydrate>
+}
+`;
+		const instance = compiler();
+		const root = instance.transform(source, FILE, { environment: 'client' })!;
+		expect(hasStaticImport(root.code, './review-data.js')).toBe(false);
+		const child = instance.transform(source, `${FILE}?octane-hydrate=0`, {
+			environment: 'client',
+		})!;
+		expect(staticImportLocals(child.code, './review-data.js')).toEqual(['reviewPrefix']);
+	});
+
 	it('keeps one module identity for declarations shared by sibling split children', () => {
 		const source = `
 import { Hydrate } from 'octane';

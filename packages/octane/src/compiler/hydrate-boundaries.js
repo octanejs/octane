@@ -2177,7 +2177,19 @@ function createModuleMovePlanAst(analysis, request) {
 			preliminaryCounts.set(record, (preliminaryCounts.get(record) ?? 0) + 1);
 		}
 	}
-	markEager([...preliminaryCounts].filter(([, count]) => count > 1).map(([record]) => record));
+	// A declaration that no boundary takes runs in the parent, so everything it
+	// reads has to stay there too. An unused function never runs.
+	const runsInParent = ({ node }) =>
+		node.type !== 'FunctionDeclaration' &&
+		!node.declarations?.every(({ init }) =>
+			['ArrowFunctionExpression', 'FunctionExpression'].includes(unwrapExpression(init)?.type),
+		);
+	markEager(
+		candidates.records.filter((record) => {
+			const count = preliminaryCounts.get(record);
+			return count === undefined ? runsInParent(record) : count > 1;
+		}),
+	);
 
 	const bindingsByPath = new Map();
 	const declarationsByPath = new Map();
