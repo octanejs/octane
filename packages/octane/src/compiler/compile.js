@@ -18953,7 +18953,7 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 		!splitHydrateBoundary &&
 		(componentRequiresTemplate ||
 			returnedTemplateComponentRoot ||
-			node._octaneBindingSite !== undefined);
+			(returnedFragmentTemplate && node._octaneBindingSite !== undefined));
 	const childrenReturnedFragmentTemplate = returnedTemplateComponent;
 	const activityDescriptor = isActivityLongForm(node, ctx);
 	// The client renders a keyed component in returned JSX as a value hole, a
