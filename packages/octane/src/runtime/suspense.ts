@@ -1323,16 +1323,29 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 	);
 	body.idState = state.idState;
 	if (hydrationStarted && start === state.start) body.exclusiveMarkers = true;
-	blockRare(body).tryHandler = (error: unknown) => {
-		switchErrorToCatch(state, error);
-		return state.block;
-	};
+	blockRare(body).tryHandler = (error: unknown) => catchBodyError(state, error, switchErrorToCatch);
 	state.block = body;
 	// A boundary the server left to the client renders there, catch arm included,
 	// so a body that throws takes its client-built DOM with it.
 	if (hydrationStarted && freshBoundary)
 		hydration!.suspend(() => renderErrorBody(state, body, hydration));
 	else renderErrorBody(state, body, hydration);
+}
+
+/**
+ * Show an error of `state`'s body in its catch arm, and return that arm. A
+ * cleanup of content the body deleted can throw after the boundary itself has
+ * left with its surroundings. The next boundary out takes that error.
+ */
+function catchBodyError<S extends TrySlot | ErrorSlot>(
+	state: S,
+	error: unknown,
+	switchToArm: (state: S, error: unknown) => void,
+): ReturnType<TryHandler> {
+	const outer = state.parentBlock.disposed ? findTryHandler(state.parentBlock) : null;
+	if (outer !== null) return outer(error);
+	switchToArm(state, error);
+	return state.block;
 }
 
 // `unwindMark`: where the slice queue stood when the body began rendering. Its
@@ -1776,10 +1789,7 @@ function createTryBody(
 	if (hydrationStarted && start === state.start) block.exclusiveMarkers = true;
 	const rare = blockRare(block);
 	rare.trySlot = state;
-	rare.tryHandler = (error: unknown) => {
-		switchToCatch(state, error);
-		return state.block;
-	};
+	rare.tryHandler = (error: unknown) => catchBodyError(state, error, switchToCatch);
 	if (!state.propagateSuspense) {
 		rare.suspenseHandler = (thenable: TrackedThenable<any>, sourceBlock: Block) => {
 			handleSuspense(state, thenable, sourceBlock);

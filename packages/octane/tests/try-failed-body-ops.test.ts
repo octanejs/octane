@@ -423,7 +423,57 @@ function Fields(props) @{
 		<p>{'loading'}</p>
 	}
 }
-const contents = { If, Rows, Keyed, Portal, Nested, NestedCatch, FailingFallback, Fields };
+function BadCleanup(props) @{
+	const fail = () => {
+		throw new Error('the cleanup failed');
+	};
+	useEffect(() => (props.cleanup === 'effect' ? fail : undefined), []);
+	<p ref={(el) => (props.cleanup === 'ref' && el !== null ? fail : undefined)}>{'old'}</p>
+}
+function CleanupInTry(props) @{
+	<>
+		@try {
+			@if (props.fails) {
+				<i />
+			} @else {
+				<BadCleanup {...props} />
+			}
+		} @catch (err) {
+			<p>{('inner: ' + err.message) as string}</p>
+		}
+		<Part {...props} name="beside" />
+		<Failing {...props} />
+	</>
+}
+function CleanupInPending(props) @{
+	<>
+		@try {
+			@if (props.fails) {
+				<i />
+			} @else {
+				<BadCleanup {...props} />
+			}
+		} @pending {
+			<p>{'loading'}</p>
+		} @catch (err) {
+			<p>{('inner: ' + err.message) as string}</p>
+		}
+		<Part {...props} name="beside" />
+		<Failing {...props} />
+	</>
+}
+const contents = {
+	If,
+	Rows,
+	Keyed,
+	Portal,
+	Nested,
+	NestedCatch,
+	FailingFallback,
+	Fields,
+	CleanupInTry,
+	CleanupInPending,
+};
 export function Page(props) @{
 	const Content = contents[props.content];
 	<main>
@@ -447,7 +497,7 @@ export function Page(props) @{
 `;
 
 describe.each([false, true])('content a failing @try body was deleting (dev=%s)', (dev) => {
-	function mountPage(content: string, pending: boolean) {
+	function mountPage(content: string, pending: boolean, cleanup?: string) {
 		const { Page } = loadCompiledFixtureSource(OUTGOING_SOURCE, {
 			id: `try-failed-body-outgoing-${dev}.tsrx`,
 			mode: 'client',
@@ -457,14 +507,20 @@ describe.each([false, true])('content a failing @try body was deleting (dev=%s)'
 		const target = document.body.appendChild(document.createElement('div'));
 		const live = new Set<string>();
 		const set: Record<string, (value: unknown) => void> = {};
+		const caught: string[] = [];
 		const uncaught: unknown[] = [];
-		const root = createRoot(container, { onUncaughtError: (error) => uncaught.push(error) });
+		const root = createRoot(container, {
+			onCaughtError: (error) => caught.push((error as Error).message),
+			onUncaughtError: (error) => uncaught.push(error),
+		});
 		return {
 			live,
 			set,
+			caught,
 			uncaught,
 			text: () => container.textContent + target.textContent,
-			render: (fails: boolean) => root.render(Page, { content, pending, live, set, target, fails }),
+			render: (fails: boolean) =>
+				root.render(Page, { content, pending, cleanup, live, set, target, fails }),
 			remove() {
 				root.unmount();
 				container.remove();
@@ -521,6 +577,33 @@ describe.each([false, true])('content a failing @try body was deleting (dev=%s)'
 			page.remove();
 		}
 	});
+
+	// The inner boundary took the errors of this content, but it leaves with the body.
+	it.each([
+		['effect', 'CleanupInTry'],
+		['effect', 'CleanupInPending'],
+		['ref', 'CleanupInTry'],
+		['ref', 'CleanupInPending'],
+	])(
+		'passes an error of its %s cleanup on when its own @try leaves too (%s)',
+		async (cleanup, content) => {
+			for (const pending of [false, true])
+				for (const [name, update] of Object.entries(updates)) {
+					const how = `${name}, ${pending ? 'with' : 'without'} @pending`;
+					const page = mountPage(content, pending, cleanup);
+					try {
+						await act(() => page.render(false));
+						await update(() => page.render(true));
+						expect(page.text(), how).toBe('caught: the cleanup failed');
+						expect(page.caught, how).toContain('the cleanup failed');
+						expect([...page.live], how).toEqual([]);
+						expect(page.uncaught, how).toEqual([]);
+					} finally {
+						page.remove();
+					}
+				}
+		},
+	);
 
 	it('doesn’t take the page with it when an earlier transition still waits', async () => {
 		const page = mountPage('Fields', true);
