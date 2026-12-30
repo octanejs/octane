@@ -79,6 +79,7 @@ import {
 	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
 import {
+	ACTIVITY_SLOTS_USED,
 	EFFECT_HOOKS,
 	CATCH_ARM_ENABLED,
 	PORTAL_EVENTS_USED,
@@ -3727,6 +3728,9 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		if (parent !== null) parent(nextError);
 		else console.error('catch body threw, no outer tryBlock:', nextError);
 	} finally {
+		// The arm is new, and a hidden Activity around it may not render again.
+		const hiddenActivity = ACTIVITY_SLOTS_USED ? findHiddenActivity(state.parentBlock) : null;
+		if (hiddenActivity !== null) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
 		if (reportInline && !control && ROOT_ERROR_HANDLERS) registeredEnqueueInlineCaughtError(state);
 	}
 }

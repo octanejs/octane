@@ -17,6 +17,8 @@ import {
 	PartsInTry,
 	PartsInNestedTry,
 	PartsInHiddenActivity,
+	PartsInHiddenTab,
+	PartsInTwoHiddenTabs,
 	PartsInCaughtTry,
 	PartsInPanel,
 	PartsInTwoCatches,
@@ -483,6 +485,25 @@ describe('an update in one part of the page, an error in another', () => {
 		expect(uncaught).toEqual([]);
 		unmount();
 	});
+
+	it.each([
+		['an urgent update', PartsInHiddenTab, flushSync, ['updated', 'failing'], false],
+		['a transition', PartsInHiddenTab, startTransition, ['updated', 'failing'], false],
+		['the first step of a transition', PartsInHiddenTab, startTransition, ['failing'], true],
+		['a later step', PartsInHiddenTab, startTransition, ['updated', 'failing'], true],
+		['a @catch between two Activities', PartsInTwoHiddenTabs, flushSync, ['failing'], false],
+	] as const)(
+		'hides the fallback in a hidden Activity: %s',
+		async (_name, Page, update, names, inSteps) => {
+			const { container, caught, uncaught, set, unmount } = mountParts(Page);
+			if (inSteps) renderInSteps();
+			update(() => names.forEach((name) => set[name](new Error('failed'))));
+			const style = await vi.waitFor(() => container.querySelector<HTMLElement>('.hidden')!.style);
+			expect(style.display).toBe('none');
+			expect({ caught, uncaught }).toEqual({ caught: ['failed'], uncaught: [] });
+			unmount();
+		},
+	);
 
 	it.each([
 		['a transition', flushSync, startTransition, false],

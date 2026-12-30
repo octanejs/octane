@@ -377,3 +377,34 @@ export function PartsInTwoCatches(props) @{
 		<Caught name="far" err={err} />
 	}
 }
+
+function PartInPart(props) @{
+	const [value, setValue] = useState<any>('old');
+	props.set.updated = setValue;
+	<>
+		<p>{('updated ' + value + '. ') as string}</p>
+		<Part set={props.set} name="failing" />
+	</>
+}
+
+export function PartsInHiddenTab(props) @{
+	<Activity mode="hidden">
+		@try {
+			<PartInPart set={props.set} />
+		} @catch (err) {
+			<Caught name="hidden" err={err} />
+		}
+	</Activity>
+}
+
+export function PartsInTwoHiddenTabs(props) @{
+	<Activity mode="hidden">
+		@try {
+			<Activity mode="hidden">
+				<PartInPart set={props.set} />
+			</Activity>
+		} @catch (err) {
+			<Caught name="hidden" err={err} />
+		}
+	</Activity>
+}
