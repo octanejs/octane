@@ -650,8 +650,10 @@ active. A refresh then could miss an edit made before the source subscribes.
   connection also marks the reads in `covers` stale. Those in use reload, and a
   load still running starts over. This includes a tab that joins a connection
   another tab already has open, which an opening `{ gap: true }` from the
-  source does not reach. With a cursor from a server render or from storage,
-  the source resumes after it and nothing reloads.
+  source does not reach. The option does nothing if the connection starts from
+  a cursor, taken from a server render or from storage: the source then has to
+  send what came after it. With `persist`, that can be the cursor another tab
+  saved, and a change between this tab's load and that cursor stays unseen.
 - Frames apply in order. Event IDs seen recently (256 per feed) apply once.
   An event received before a failed refresh can supply a stale value alongside
   the error, even if validation finishes later.
