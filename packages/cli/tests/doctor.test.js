@@ -276,9 +276,10 @@ describe('octane doctor', () => {
 	});
 
 	it.each([
-		['0.1.10', 'fail'],
-		['0.1.17', 'pass'],
-	])('detects distinct runtimes in the pnpm virtual store (%s)', async (version, status) => {
+		['0.1.10', 'fail', true],
+		['0.1.17', 'pass', true],
+		['0.1.10', 'fail', false],
+	])('detects pnpm runtimes (%s, %s, declared=%s)', async (version, status, declared) => {
 		const { root } = fixture({
 			'package.json': {
 				name: 'pnpm-app',
@@ -296,7 +297,7 @@ describe('octane doctor', () => {
 			'node_modules/.pnpm/some-lib@1.0.0/node_modules/some-lib/package.json': {
 				name: 'some-lib',
 				version: '1.0.0',
-				dependencies: { octane: version },
+				...(declared ? { dependencies: { octane: version } } : {}),
 			},
 		});
 		const modules = path.join(root, 'node_modules');

@@ -214,6 +214,13 @@ export function findCopies(root, name) {
 		}
 	}
 
+	let pnpmStore;
+	try {
+		pnpmStore = realpathSync(path.join(modules, '.pnpm'));
+	} catch {
+		// No default pnpm virtual store.
+	}
+
 	for (const owner of owners) {
 		if (owner === name) continue;
 		const ownerDir = path.join(modules, owner);
@@ -229,6 +236,17 @@ export function findCopies(root, name) {
 			continue;
 		}
 		if (realOwner === ownerDir) continue;
+
+		// An isolated pnpm package's sibling links are its installed edges,
+		// including dependencies added by packageExtensions or readPackage.
+		let ownerModules = path.dirname(realOwner);
+		if (path.basename(ownerModules).startsWith('@')) ownerModules = path.dirname(ownerModules);
+		if (
+			path.basename(ownerModules) === 'node_modules' &&
+			path.dirname(path.dirname(ownerModules)) === pnpmStore
+		) {
+			record(path.join(ownerModules, name), owner);
+		}
 
 		// A linked package may live under an unrelated project's hoisted
 		// modules. Only search its ancestors along declared runtime edges.
