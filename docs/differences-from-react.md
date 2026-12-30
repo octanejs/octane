@@ -2011,9 +2011,12 @@ Other consequences:
   [Suspense divergence #4](../packages/octane/audit/SUSPENSE_DIVERGENCE.md).
 - Multiple unhandled root errors in one flush throw an `AggregateError`; an
   unhandled error unmounts its root's whole tree (both match React).
-- `useSyncExternalStore` skips React's commit-time getSnapshot re-read for
-  unchanged values (the concurrent-interleaving window it guards doesn't exist
-  here).
+- `useSyncExternalStore` in the DOM renderer skips React's getSnapshot re-read
+  before a commit. If a store changes while a transition is paused, components
+  the transition mounts can commit different values of it. Layout effects can see
+  that; Octane corrects it before the browser paints. Universal roots check the
+  stores and signals a paused render read, and start over without yielding if one
+  changed, as React does.
 - Transition-priority `<Activity>` work — offscreen prerendering of a hidden
   `<Activity>`, transitions triggered inside a hidden `<Activity>`, hiding, and
   revealing — cooperatively time-slices in ~5 ms chunks and preempts cleanly on
