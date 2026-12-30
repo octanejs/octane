@@ -16,6 +16,7 @@
  */
 import * as devalue from 'devalue';
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
+import { sameWireValue } from './codec.js';
 import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
 import {
 	arrivingFrame,
@@ -38,7 +39,6 @@ import {
 	recordKey,
 	requestTimes,
 	rewrite,
-	sameWireValue,
 	seedCursorKey,
 	selections,
 	type DataStore,
@@ -557,6 +557,7 @@ function applyChanges(
 		inflight,
 		holding,
 		selectionKeys,
+		namesOf,
 		persisted,
 		markInvalidated,
 		invalidateSeeds,
@@ -673,12 +674,15 @@ function applyChanges(
 			receivedAt < order.finish
 		);
 	}
-	/** Check this type when a publication or an unknown first selection validates. */
+	/** Check this type when a publication, a first load or the load of an empty list validates. */
 	function recheck(entry: Entry, name: string): void {
 		const work = entry.inflight;
 		if (
 			!work ||
-			(entry.abort && (entry.hasBase || pendingRefresh(entry))) ||
+			(entry.abort &&
+				(entry.hasBase
+					? entry.names.size > 0 || !namesOf(entry).has(name)
+					: pendingRefresh(entry))) ||
 			work === entry.storage ||
 			(!entry.abort && receivedAt < entry.attempt)
 		)
@@ -840,7 +844,8 @@ function applyChanges(
 				changed.push(entry);
 			} else {
 				discardSeed(key);
-				persisted?.discard(key);
+				// A tab may be unable to send its owner a value that is never saved.
+				persisted?.discard(key, undefined, change.read.persist ? change.value : undefined);
 			}
 			continue;
 		}

@@ -1,12 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createScope } from 'octane/signals';
+import { installTestClock, type TestClock } from '../src/testing.js';
 import {
 	createObjectContainer,
 	createObjectDriver,
 	createUniversalRoot,
 	defineUniversalComponent,
+	enableUniversalNativeReads,
 	flushUniversalSync,
 	memo,
+	startTransition,
 	universalActivity,
 	universalComponent,
 	universalFor,
@@ -1352,5 +1355,490 @@ describe('universal in-process host mutations and mutableBatches', () => {
 			failPrepare = false;
 			root.unmount();
 		}
+	});
+});
+
+describe('host bindings while a transition waits or is paused', () => {
+	// `budgetUnits: 1` yields to the host before nearly every row.
+	let clock: TestClock | null = null;
+	afterEach(() => {
+		clock?.uninstall();
+		clock = null;
+	});
+
+	const styledPlan = universalPlan('object', {
+		kind: 'host',
+		type: 'row',
+		bindings: [
+			['style', 0],
+			['label', 1],
+		],
+	});
+	const rowFault = new Error('row render failed');
+
+	/**
+	 * A heading bound to `beside`, then twenty rows whose first prop is `bind`'s
+	 * result and whose label a transition changes. `bind` is called per row render:
+	 * returning one shared binding keeps the rows' connections across renders, as
+	 * a signal handle does. The label 'broken' makes the last row throw.
+	 */
+	function pausedRows(
+		bind: (index: number) => unknown,
+		driver: ReturnType<typeof createObjectDriver> = createObjectDriver(),
+		container = createObjectContainer(),
+		plan = rowPlan,
+	) {
+		clock = installTestClock({ budgetUnits: 1 });
+		const microtasks: Array<() => void> = [];
+		const tasks: Array<() => void> = [];
+		let setLabel!: (label: string) => void;
+		let setHeading!: (heading: string) => void;
+		const beside = createSource(0);
+		const Row = defineUniversalComponent('object', (props: { label: string; index: number }) => {
+			if (props.label === 'broken' && props.index === 19) throw rowFault;
+			return universalValue(plan, [bind(props.index), props.label]);
+		});
+		const Scene = defineUniversalComponent('object', () => {
+			const [label, setLabelState] = useState('old', 'label');
+			const [heading, setHeadingState] = useState('h0', 'heading');
+			setLabel = setLabelState;
+			setHeading = setHeadingState;
+			return [
+				universalValue(rowPlan, [universalHostBinding(beside, (value) => value), heading]),
+				...Array.from({ length: 20 }, (_, index) =>
+					universalComponent('object', Row, { label, index }, `row-${index}`),
+				),
+			];
+		});
+		const root = createUniversalRoot(container, driver, {
+			scheduleMicrotask: (callback) => void microtasks.push(callback),
+			scheduleTask: (callback) => void tasks.push(callback),
+		});
+		const flushMicrotasks = () => {
+			for (let count = 0; microtasks.length > 0; count++) {
+				if (count > 100) throw new Error('Microtasks did not stabilize.');
+				microtasks.shift()!();
+			}
+		};
+		const flushTask = () => {
+			tasks.shift()!();
+			flushMicrotasks();
+		};
+		root.render(Scene, undefined);
+		return {
+			container,
+			root,
+			tasks,
+			beside,
+			flushMicrotasks,
+			/** Starts the transition to `label` and stops after its first slice. */
+			pause(label = 'new') {
+				startTransition(() => setLabel(label));
+				flushMicrotasks();
+				flushTask();
+				expect(tasks).toHaveLength(1);
+			},
+			/** Runs the next host task, then the microtasks it queued, as a host does. */
+			flushTask,
+			flushTasks() {
+				flushMicrotasks();
+				for (let count = 0; tasks.length > 0; count++) {
+					if (count > 100) throw new Error('Host tasks did not stabilize.');
+					flushTask();
+				}
+			},
+			relabel: (label: string) => startTransition(() => setLabel(label)),
+			setHeading: (heading: string) => setHeading(heading),
+			heading: () => container.children[0].props['label'],
+			active: () => [...new Set(container.children.slice(1).map((row) => row.props['active']))],
+			labels: () => [...new Set(container.children.slice(1).map((row) => row.props['label']))],
+			versions: () => container.commits.map((batch) => batch.version),
+		};
+	}
+
+	type PausedRows = ReturnType<typeof pausedRows>;
+
+	/** An object driver that also applies binding updates through `driver.mutations`. */
+	function mutatingDriver(container: ReturnType<typeof createObjectContainer>) {
+		const base = createObjectDriver();
+		const setProps = (id: number, props: Readonly<Record<string, unknown>>) => {
+			(base.getPublicInstance(container, id) as { props: unknown }).props = props;
+		};
+		const log = { resets: 0 };
+		const driver = {
+			...base,
+			mutations: {
+				commitTextUpdate: () => 0 as const,
+				commitPropUpdate(
+					id: number,
+					_type: string,
+					_name: string,
+					_value: unknown,
+					nextProps: Readonly<Record<string, unknown>>,
+				) {
+					setProps(id, { ...nextProps });
+					return 1 as const;
+				},
+				prepareStyleEntry: (id: number) => id,
+				commitStyleEntry(id: unknown, key: string, value: unknown) {
+					const { props } = base.getPublicInstance(container, id as number)!;
+					setProps(id as number, { ...props, style: { [key]: value } });
+					return true;
+				},
+				resetAfterCommit() {
+					log.resets++;
+				},
+			},
+		};
+		return { driver, log };
+	}
+
+	it('publishes a write made between two slices before the next one', () => {
+		const source = createSource(0);
+		const rows = pausedRows(() => universalHostBinding(source, (value) => value));
+		try {
+			rows.pause();
+
+			source.set(1);
+			rows.flushMicrotasks();
+			expect(rows.active()).toEqual([1]);
+			// The transition is still paused: its label waits for the last slice.
+			expect(rows.labels()).toEqual(['old']);
+			expect(rows.tasks).toHaveLength(1);
+
+			rows.flushTasks();
+			expect(rows.active()).toEqual([1]);
+			expect(rows.labels()).toEqual(['new']);
+		} finally {
+			rows.root.unmount();
+		}
+		expect(source.listenerCount).toBe(0);
+	});
+
+	// A signal handle binds through one shared object, as a binding created outside
+	// the render does. Rows that rendered before the write hold the older value.
+	it.each(['a signal handle', 'a binding created once'])(
+		'ends on a value written between two slices for %s',
+		(kind) => {
+			enableUniversalNativeReads();
+			const scope = createScope({ scopeKey: `paused-binding ${kind}` });
+			const source$ = scope.signal$('source', 0);
+			const custom = createSource(0);
+			const binding = universalHostBinding(custom, (value) => value);
+			const rows = pausedRows(() => (kind === 'a signal handle' ? source$ : binding));
+			try {
+				rows.pause();
+
+				source$.set(1);
+				custom.set(1);
+				rows.flushMicrotasks();
+				expect(rows.active()).toEqual([1]);
+				expect(rows.labels()).toEqual(['old']);
+
+				rows.flushTasks();
+				expect(rows.labels()).toEqual(['new']);
+				expect(rows.active()).toEqual([1]);
+			} finally {
+				rows.root.unmount();
+				scope.dispose();
+			}
+		},
+	);
+
+	it('applies driver.mutations for a write made between two slices', () => {
+		const source = createSource(0);
+		const container = createObjectContainer();
+		const { driver, log } = mutatingDriver(container);
+		const rows = pausedRows(
+			() => universalHostBinding(source, (value) => value),
+			driver,
+			container,
+		);
+		try {
+			rows.pause();
+			source.set(1);
+			rows.flushMicrotasks();
+			expect(rows.active()).toEqual([1]);
+			expect(rows.labels()).toEqual(['old']);
+			// A later slice that finds nothing changed applies nothing.
+			rows.flushTask();
+			expect(log.resets).toBe(1);
+
+			rows.flushTasks();
+			expect(rows.active()).toEqual([1]);
+			expect(rows.labels()).toEqual(['new']);
+		} finally {
+			rows.root.unmount();
+		}
+	});
+
+	it('publishes a write made before a transition’s first task', () => {
+		const source = createSource(0);
+		const rows = pausedRows(() => universalHostBinding(source, (value) => value));
+		try {
+			rows.relabel('new');
+			rows.flushMicrotasks();
+			expect(rows.tasks).toHaveLength(1);
+
+			source.set(1);
+			rows.flushMicrotasks();
+			expect(rows.active()).toEqual([1]);
+			expect(rows.labels()).toEqual(['old']);
+
+			rows.flushTasks();
+			expect(rows.active()).toEqual([1]);
+			expect(rows.labels()).toEqual(['new']);
+		} finally {
+			rows.root.unmount();
+		}
+	});
+
+	it('finishes a paused transition on a synchronous drain after a binding flush', () => {
+		const source = createSource(0);
+		const rows = pausedRows(() => universalHostBinding(source, (value) => value));
+		try {
+			rows.pause();
+			source.set(1);
+			rows.flushMicrotasks();
+			expect(rows.labels()).toEqual(['old']);
+
+			flushUniversalSync(() => {});
+			expect(rows.labels()).toEqual(['new']);
+			expect(rows.active()).toEqual([1]);
+		} finally {
+			rows.root.unmount();
+		}
+	});
+
+	it('publishes a write after the commit of urgent work already scheduled', () => {
+		const source = createSource(0);
+		const rows = pausedRows(() => universalHostBinding(source, (value) => value));
+		try {
+			rows.pause();
+			source.set(1);
+			rows.setHeading('h1');
+			rows.flushMicrotasks();
+			expect(rows.heading()).toBe('h1');
+			expect(rows.active()).toEqual([1]);
+			expect(rows.labels()).toEqual(['old']);
+			// The urgent commit's batch, then the binding's own.
+			const [urgent, bound] = rows.container.commits.slice(-2);
+			expect(urgent.commands).toHaveLength(1);
+			expect(bound.commands).toHaveLength(20);
+
+			rows.flushTasks();
+			expect(rows.labels()).toEqual(['new']);
+			expect(rows.active()).toEqual([1]);
+		} finally {
+			rows.root.unmount();
+		}
+	});
+
+	it('unmounts cleanly while paused after a binding flush', () => {
+		const source = createSource(0);
+		const rows = pausedRows(() => universalHostBinding(source, (value) => value));
+		rows.pause();
+		source.set(1);
+		rows.flushMicrotasks();
+		rows.root.unmount();
+		expect(rows.container.children).toHaveLength(0);
+		expect(source.listenerCount).toBe(0);
+		source.set(2);
+		expect(() => rows.flushTasks()).not.toThrow();
+		expect(rows.container.children).toHaveLength(0);
+	});
+
+	it('sends no batch for later slices that find nothing changed', () => {
+		const source = createSource(0);
+		const binding = universalHostBinding(source, (value) => value);
+		const rows = pausedRows(() => binding);
+		try {
+			rows.pause();
+			source.set(1);
+			rows.flushMicrotasks();
+			expect(rows.versions()).toEqual([1, 2]);
+			while (rows.tasks.length > 0) {
+				expect(rows.versions()).toEqual([1, 2]);
+				rows.flushTask();
+			}
+			// The transition, then the rows it rendered before the write.
+			expect(rows.versions()).toEqual([1, 2, 3, 4]);
+			expect(rows.active()).toEqual([1]);
+		} finally {
+			rows.root.unmount();
+		}
+	});
+
+	it('publishes a value that never compares equal once per write while paused', () => {
+		const source = createSource(0);
+		const binding = universalHostBinding(source, (value) => new Date(value));
+		const rows = pausedRows(() => binding);
+		const times = () => [...new Set((rows.active() as Date[]).map(Number))];
+		try {
+			rows.pause();
+			const before = rows.versions().length;
+			source.set(1);
+			rows.flushMicrotasks();
+			expect(times()).toEqual([1]);
+			rows.flushTask();
+			rows.flushTask();
+			expect(rows.versions()).toHaveLength(before + 1);
+			rows.flushTasks();
+			expect(rows.labels()).toEqual(['new']);
+			expect(times()).toEqual([1]);
+		} finally {
+			rows.root.unmount();
+		}
+	});
+
+	it('ends on a style entry written between two slices', () => {
+		enableUniversalNativeReads();
+		const scope = createScope({ scopeKey: 'paused-style-entry' });
+		const opacity$ = scope.signal$('opacity', 0);
+		const style = { opacity: opacity$ };
+		const container = createObjectContainer();
+		const { driver } = mutatingDriver(container);
+		// One bound row: the entry path takes only a style bound to a single host.
+		const rows = pausedRows((index) => (index === 0 ? style : null), driver, container, styledPlan);
+		try {
+			rows.pause();
+			opacity$.set(1);
+			rows.flushMicrotasks();
+			expect(container.children[1].props['style']).toEqual({ opacity: 1 });
+			rows.flushTasks();
+			expect(rows.labels()).toEqual(['new']);
+			expect(container.children[1].props['style']).toEqual({ opacity: 1 });
+		} finally {
+			rows.root.unmount();
+			scope.dispose();
+		}
+	});
+
+	it.each([
+		['urgent work preempts it', 'new', (rows: PausedRows) => rows.setHeading('h1')],
+		['a newer transition restarts it', 'new', (rows: PausedRows) => rows.relabel('new')],
+		['a later slice throws', 'broken', () => {}],
+	] as const)('keeps a value published in a pause when %s', (_name, label, interrupt) => {
+		const source = createSource(0);
+		let reads = 0;
+		const counted = {
+			get() {
+				reads++;
+				return source.get();
+			},
+			subscribe: source.subscribe,
+		};
+		const binding = universalHostBinding(counted, (value) => value);
+		const rows = pausedRows(() => binding);
+		try {
+			rows.pause(label);
+			source.set(1);
+			rows.flushMicrotasks();
+			interrupt(rows);
+			rows.flushMicrotasks();
+			expect(rows.active()).toEqual([1]);
+			if (label === 'broken') expect(() => rows.flushTasks()).toThrow(rowFault);
+			rows.flushTasks();
+			expect(rows.active()).toEqual([1]);
+			expect(rows.labels()).toEqual([label === 'broken' ? 'old' : label]);
+
+			// No row is still waiting to be read again: another source's flush reads none.
+			reads = 0;
+			const batches = rows.versions().length;
+			rows.beside.set(1);
+			rows.flushMicrotasks();
+			expect(rows.container.children[0].props['active']).toBe(1);
+			expect(rows.versions()).toHaveLength(batches + 1);
+			expect(reads).toBe(0);
+		} finally {
+			rows.root.unmount();
+		}
+	});
+
+	describe.each([
+		['outside a pause', false],
+		['inside a pause', true],
+	] as const)('a host failure %s', (_name, paused) => {
+		const hostFault = new Error('host failed');
+		function failingRows(step: 'prepareBatch' | 'apply') {
+			const source = createSource(0);
+			const binding = universalHostBinding(source, (value) => value);
+			const base = createObjectDriver();
+			const host = { fail: false, failures: 0 };
+			const rows = pausedRows(() => binding, {
+				...base,
+				prepareBatch(...args: Parameters<typeof base.prepareBatch>) {
+					const fault = () => {
+						host.failures++;
+						throw hostFault;
+					};
+					if (host.fail && step === 'prepareBatch') fault();
+					const prepared = base.prepareBatch(...args);
+					const fails = host.fail;
+					return {
+						...prepared,
+						apply() {
+							prepared.apply();
+							if (fails) fault();
+						},
+					};
+				},
+			});
+			if (paused) rows.pause();
+			host.fail = true;
+			source.set(1);
+			expect(() => rows.flushMicrotasks()).toThrow(hostFault);
+			// Nothing retries on its own, in microtasks or in a later slice.
+			rows.flushMicrotasks();
+			if (paused) rows.flushTask();
+			expect(host.failures).toBe(1);
+			host.fail = false;
+			return { source, rows, host };
+		}
+
+		it('rejecting the batch is reported once, and the next write publishes', () => {
+			const { source, rows, host } = failingRows('prepareBatch');
+			try {
+				expect(rows.active()).toEqual([0]);
+				source.set(2);
+				rows.flushMicrotasks();
+				expect(rows.active()).toEqual([2]);
+				rows.flushTasks();
+				expect(rows.active()).toEqual([2]);
+				expect(rows.labels()).toEqual([paused ? 'new' : 'old']);
+				expect(host.failures).toBe(1);
+			} finally {
+				rows.root.unmount();
+			}
+		});
+
+		it('rejecting the batch leaves the value to the next transition commit', () => {
+			const { rows, host } = failingRows('prepareBatch');
+			try {
+				if (!paused) rows.relabel('new');
+				rows.flushTasks();
+				expect(rows.active()).toEqual([1]);
+				expect(rows.labels()).toEqual(['new']);
+				expect(host.failures).toBe(1);
+			} finally {
+				rows.root.unmount();
+			}
+		});
+
+		it('after acceptance is reported once and keeps the accepted value', () => {
+			const { source, rows, host } = failingRows('apply');
+			try {
+				expect(rows.active()).toEqual([1]);
+				source.set(2);
+				rows.flushMicrotasks();
+				expect(rows.active()).toEqual([2]);
+				rows.flushTasks();
+				expect(rows.active()).toEqual([2]);
+				expect(rows.labels()).toEqual([paused ? 'new' : 'old']);
+				expect(host.failures).toBe(1);
+			} finally {
+				rows.root.unmount();
+			}
+		});
 	});
 });
