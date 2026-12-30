@@ -16229,6 +16229,7 @@ function compileServer(
 		userRuntimeDefaults: new Set(),
 		consumedRuntimeLocals,
 		inspect: !!(options && options.inspect),
+		compiledSplitHydrateTags: compiledSplitHydrateTagsForAst(parsedAst),
 		exactOrigins: new Map(), // see registerExactOrigin
 		originAliases: [], // see registerOriginAlias
 		// One entry per static HTML run the SSR emit bakes into a quasi, with the
@@ -16663,9 +16664,55 @@ function returnedValueRoot(bodyNodes) {
 		: root.type === 'Element' && isComponentTag(root);
 }
 
+// extractFragmentRoot keeps an ordinary component root of a render-only
+// `@{ }` block in the client template even though server normalization flattens
+// that transparent block into its siblings. Record those exact authored roots
+// while the returned tree is still intact; the normalized Element retains the
+// same openingElement object, so emission can ask the same ownership question
+// without relying on the flattened sibling position.
+function noteReturnedTemplateComponentBlocks(node, ctx) {
+	const roots = (ctx._ssrReturnedTemplateComponents ??= new WeakSet());
+	const visit = (value) => {
+		if (!value || typeof value !== 'object') return;
+		if (Array.isArray(value)) {
+			for (const child of value) visit(child);
+			return;
+		}
+		if (value.type === 'JSXCodeBlock') {
+			if ((value.body || []).length > 0) return;
+			const render = value.render;
+			if (
+				(render?.type === 'Element' || render?.type === 'JSXElement') &&
+				isComponentTag(render) &&
+				!isActivityLongForm(render, ctx) &&
+				!isFragmentLongForm(render, ctx)
+			) {
+				roots.add(render);
+				if (render.openingElement) roots.add(render.openingElement);
+			}
+			visit(render);
+			return;
+		}
+		if (
+			value.type === 'Element' ||
+			value.type === 'JSXElement' ||
+			value.type === 'Fragment' ||
+			value.type === 'JSXFragment' ||
+			value.type === 'Tsx' ||
+			value.type === 'Tsrx'
+		) {
+			visit(value.children);
+			return;
+		}
+	};
+	visit(node);
+}
+
 function ssrReturnedJsxNode(argument, ctx) {
 	const returnedHostRoot =
 		(argument.type === 'Element' || argument.type === 'JSXElement') && !isComponentTag(argument);
+	if (returnedHostRoot || requiresTemplateNormalization(argument, 'html', true, ctx))
+		noteReturnedTemplateComponentBlocks(argument, ctx);
 	if (
 		argument.type === 'JSXFragment' ||
 		argument.type === 'Fragment' ||
@@ -18890,14 +18937,32 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 	// this context flag. Only this component's immediate children sub inherits the
 	// returned-fragment mode; control-flow arm subs intentionally reset it.
 	const returnedFragmentTemplate = ctx._returnedFragmentTemplate === true;
+	const splitHydrateBoundary = isSplitHydrateBoundary(node, ctx);
+	const inReturnedFragment = ctx._tsxValuePos === true || returnedFragmentTemplate;
+	const componentRequiresTemplate =
+		inReturnedFragment && requiresTemplateNormalization(node, parentNs, true, ctx);
+	const returnedTemplateComponentRoot =
+		ctx._ssrReturnedTemplateComponents?.has(node) === true ||
+		ctx._ssrReturnedTemplateComponents?.has(node.openingElement) === true;
+	// extractFragment keeps a component in the template when its own subtree has
+	// template-only syntax (or when it is the root of transparent render-only
+	// grouping). Its children then remain inside that extraction. Every other
+	// component in returned JSX is a descriptor value hole.
+	const returnedTemplateComponent =
+		inReturnedFragment &&
+		!splitHydrateBoundary &&
+		(componentRequiresTemplate ||
+			returnedTemplateComponentRoot ||
+			node._octaneBindingSite !== undefined);
+	const childrenReturnedFragmentTemplate = returnedTemplateComponent;
 	const activityDescriptor = isActivityLongForm(node, ctx);
 	// The client renders a keyed component in returned JSX as a value hole, a
 	// one-item keyed list, unless extractFragment keeps the call in the template.
 	const keyedValue =
-		(ctx._tsxValuePos === true || returnedFragmentTemplate) &&
+		inReturnedFragment &&
 		hasJsxAttribute(node, 'key') &&
 		!node._octaneBindingSite &&
-		!requiresTemplateNormalization(node, parentNs, true, ctx);
+		!returnedTemplateComponent;
 	const descriptorConfig = activityDescriptor || keyedValue || hasKeyedSpreadConfig(node);
 	const compExpr = activityDescriptor
 		? inheritOriginLoc(b.id(requireRuntimeForContext(ctx, 'Activity')), node)
@@ -18979,8 +19044,10 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 		// its children to a children block there, so they stay one here.
 		const descriptorChildren =
 			isDescriptorChildrenTag(node, ctx) ||
-			(ctx._tsxValuePos && !activityDescriptor) ||
-			(returnedFragmentTemplate && !requiresTemplateNormalization(node, parentNs, true, ctx));
+			(inReturnedFragment &&
+				!activityDescriptor &&
+				!splitHydrateBoundary &&
+				!returnedTemplateComponent);
 		if (descriptorChildren) {
 			// VALUE position (a React-style `.tsx` `return <jsx>` body), or an ordinary
 			// component left as a descriptor hole inside a returned-fragment renderer:
@@ -19032,7 +19099,7 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 				cssHash,
 				opaqueChildren ? 'opaque' : parentNs,
 				opaqueChildren ? null : componentNs,
-				returnedFragmentTemplate,
+				childrenReturnedFragmentTemplate,
 			);
 			inlinedSubs.push(sub.fn);
 			// Tag the server children-block like the client does (see the client
@@ -39990,6 +40057,13 @@ function requireCompiledHydrateAlias(ctx, tag, attrs) {
 	}
 	ctx.runtimeNeeded.add(helper);
 	return alias;
+}
+
+// A default-split boundary owns a separately compiled client template even when
+// the server keeps the real children inline for SSR. `split={false}` remains in
+// its parent's returned-fragment extraction.
+function isSplitHydrateBoundary(node, ctx) {
+	return ctx.compiledSplitHydrateTags?.has(node.openingElement?.name ?? node.id) === true;
 }
 
 function hydrateChildrenCaptures(node, children, ctx) {

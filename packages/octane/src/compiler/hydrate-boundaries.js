@@ -2697,7 +2697,23 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 			updateObject(candidate.object);
 		}
 	}
-	if (elementUpdates.size === 0 && objectUpdates.size === 0) return null;
+	// Record the exact client split answer even when server preparation has no
+	// authored fallback or island rewrite of its own. SSR keeps these children
+	// inline, but their ownership still follows the client template extraction.
+	const templateTags = new Map(
+		analysis.boundaries
+			.filter(isCompiledSplitHydrateBoundary)
+			.map((boundary) => [boundary.node.openingElement.name, boundary.independent]),
+	);
+	if (elementUpdates.size === 0 && objectUpdates.size === 0) {
+		if (templateTags.size === 0) return null;
+		compiledSplitHydrateTags.set(analysis.ast, templateTags);
+		return {
+			ast: analysis.ast,
+			boundaryPath: null,
+			independentWidgets,
+		};
+	}
 	const ast = mapAstCowPost(analysis.ast, (original, node) => {
 		const elementUpdate = elementUpdates.get(original);
 		if (elementUpdate !== undefined) {
@@ -2764,6 +2780,7 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 		}
 		return undefined;
 	});
+	if (templateTags.size > 0) compiledSplitHydrateTags.set(ast, templateTags);
 	return {
 		ast,
 		boundaryPath: null,

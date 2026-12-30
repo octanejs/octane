@@ -1,0 +1,102 @@
+import { Hydrate, useState, type HydrateProps, type OctaneNode } from 'octane';
+
+type CaseProps = {
+	user: string;
+	open?: boolean;
+	hide?: boolean;
+	when?: HydrateProps['when'];
+	onHydrated?: () => void;
+};
+
+function Profile({ name }: { name: string }) @{
+	const [count, setCount] = useState(0);
+	<label>
+		{name as string}
+		<input defaultValue="" />
+		<button type="button" onClick={() => setCount(count + 1)}>
+			{name + ':' + count}
+		</button>
+	</label>
+}
+
+function Card(props: { children?: OctaneNode }) @{
+	<section class="keyed-card">{props.children}</section>
+}
+
+export function BlockOnly({ user }: CaseProps) {
+	return (
+		<main>@{
+			<Profile key={user} name={user} />
+		}</main>
+	);
+}
+
+export function FragmentIf({ user, open = true }: CaseProps) {
+	return (
+		<>
+			<Profile key={user} name={user} />
+			@if (open) {
+				<p>Details</p>
+			}
+		</>
+	);
+}
+
+export function FragmentKeyedCard({ user, open = true }: CaseProps) {
+	return (
+		<>
+			<Card key={user}>
+				<Profile key={user + ':inner'} name={user} />
+			</Card>
+			@if (open) {
+				<p>Details</p>
+			}
+		</>
+	);
+}
+
+export function KeyedCard({ user, open = true }: CaseProps) {
+	return (
+		<main>
+			<Card key={user}>
+				@if (open) {
+					<p>Details</p>
+				}
+				<Profile name={user} />
+			</Card>
+		</main>
+	);
+}
+
+export function SplitDefault({ user, open = true, when, onHydrated }: CaseProps) {
+	return (
+		<main>
+			<Hydrate when={when} onHydrated={onHydrated}>
+				<Profile key={user} name={user} />
+				@if (open) {
+					<p>Details</p>
+				}
+			</Hydrate>
+		</main>
+	);
+}
+
+export function SplitDisabled({ user, open = true, when, onHydrated }: CaseProps) {
+	return (
+		<main>
+			<Hydrate split={false} when={when} onHydrated={onHydrated}>
+				<Profile key={user} name={user} />
+				@if (open) {
+					<p>Details</p>
+				}
+			</Hydrate>
+		</main>
+	);
+}
+
+export function TemplateEarlyReturn({ user, hide = false }: CaseProps) @{
+	if (hide) return null;
+	<main>
+		<Profile key={user} name={user} />
+	</main>
+}
