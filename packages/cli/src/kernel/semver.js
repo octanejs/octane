@@ -87,7 +87,8 @@ export function satisfies(version, range) {
 
 	let parsed;
 	try {
-		parsed = new semver.Range(trimmed);
+		// Match init's prerelease policy so >=0.0.0 isn't simplified to '*'.
+		parsed = new semver.Range(trimmed, { includePrerelease: true });
 	} catch {
 		return null;
 	}

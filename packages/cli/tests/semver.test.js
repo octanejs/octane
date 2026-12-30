@@ -55,6 +55,14 @@ describe('satisfies', () => {
 		expect(satisfies('2.0.0', '>=2.0.0')).toBe(true);
 	});
 
+	it('distinguishes an explicit zero lower bound from a wildcard for prereleases', () => {
+		expect(satisfies('0.0.0-beta.1', '>=0.0.0')).toBe(false);
+		expect(satisfies('0.0.0-beta.1', '>=0.0.0 <1.0.0')).toBe(false);
+		expect(satisfies('0.0.0-beta.1', '^0.0.0')).toBe(false);
+		expect(satisfies('0.0.0-beta.1', '>=0.0.0-0')).toBe(true);
+		expect(satisfies('0.0.0-beta.1', '*')).toBe(true);
+	});
+
 	it.each([
 		['alpha', 'alpha.1'],
 		['alpha.1', 'alpha.beta'],
