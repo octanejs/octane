@@ -410,6 +410,252 @@ describe('octane/data persistent cache', () => {
 		await after.dispose();
 	});
 
+	it.each([undefined, 'concurrent'] as const)(
+		'keeps a prefetch waiting when an invalidation interrupts its restore (restore: %s)',
+		async (restore) => {
+			const key = Promise.withResolvers<string>();
+			const live = Promise.withResolvers<DataReply>();
+			const transport = vi.fn<Transport>(() => live.promise);
+			const offline = new Error('offline');
+			// The prefetch then waits on storage alone.
+			if (restore) transport.mockRejectedValueOnce(offline);
+			const store = createDataStore({
+				transport,
+				persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+			});
+			const contract = { ...count, tags: ['books'], restore };
+			const handle = store.read(contract);
+			const stop = handle.subscribe(() => {});
+			if (restore) await vi.waitFor(() => expect(handle.getSnapshot().error).toBe(offline));
+
+			const waiting = store.prefetch(contract, undefined).then(() => handle.getSnapshot());
+			const settled = vi.fn();
+			void waiting.then(settled);
+			store.invalidate(['books']);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(restore ? 2 : 1));
+			key.resolve(KEY);
+			await saved();
+			expect(settled).not.toHaveBeenCalled();
+			live.resolve({ ok: true, value: 4 });
+			expect(await waiting).toMatchObject({ status: 'ready', value: 4 });
+			stop();
+			await store.dispose();
+		},
+	);
+
+	it.each(['publish', 'receive', 'invalidate'] as const)(
+		'finishes a prefetch when %s replaces its restore while storage is still opening',
+		async (source) => {
+			const events: DataEvent[] = [];
+			const stopObserving = observeData((event) => events.push(event));
+			const key = Promise.withResolvers<string>();
+			const transport = vi.fn<Transport>(async () => ({ ok: true, value: 4 }));
+			const store = createDataStore({
+				transport,
+				persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+			});
+			const contract = { ...count, tags: ['books'] };
+			const handle = store.read(contract);
+			const settled = vi.fn();
+			void store.prefetch(contract, undefined).then(() => settled(handle.getSnapshot().value));
+			if (source === 'publish') await store.publish(contract, undefined, 4);
+			else if (source === 'receive') receive(store, [{ read: contract, value: 4 }]);
+			else store.invalidate(['books']);
+			await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(4));
+			expect(transport).toHaveBeenCalledTimes(source === 'invalidate' ? 1 : 0);
+			expect(events).toContain('restore_superseded');
+			stopObserving();
+			key.resolve(KEY);
+			await store.dispose();
+		},
+	);
+
+	it('finishes a prefetch whose restore a publication replaced, not with a load started after that', async () => {
+		const key = Promise.withResolvers<string>();
+		const store = createDataStore({
+			transport: () => new Promise(() => {}),
+			persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+		});
+		const contract = { ...count, tags: ['books'] };
+		const settled = vi.fn();
+		const later = vi.fn();
+		void store.prefetch(contract, undefined).then(settled);
+		await store.publish(contract, undefined, 4);
+		store.invalidate(['books']);
+		void store.prefetch(contract, undefined).then(later);
+		key.resolve(KEY);
+		await saved();
+		expect(settled).toHaveBeenCalled();
+		expect(later).not.toHaveBeenCalled();
+		await store.dispose();
+	});
+
+	it('keeps a prefetch waiting when an invalidation replaces the load its restore led to', async () => {
+		const live = Promise.withResolvers<DataReply>();
+		// The replaced request never answers.
+		const transport = vi
+			.fn<Transport>(() => live.promise)
+			.mockReturnValueOnce(new Promise(() => {}));
+		const store = createDataStore({ transport, persist: cache(memoryStorage(), 'ada') });
+		const contract = { ...count, tags: ['books'] };
+		const handle = store.read(contract);
+		const stop = handle.subscribe(() => {});
+		const waiting = store.prefetch(contract, undefined).then(() => handle.getSnapshot());
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+		store.invalidate(['books']);
+		live.resolve({ ok: true, value: 4 });
+		expect(await waiting).toMatchObject({ status: 'ready', value: 4 });
+		stop();
+		await store.dispose();
+	});
+
+	it.each([false, true])(
+		'loads live for a prefetch no one observes when an invalidation interrupts its restore (paused reader: %s)',
+		async (paused) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(count, undefined);
+			await before.dispose();
+
+			const key = Promise.withResolvers<string>();
+			const transport = vi.fn<Transport>(async () => ({ ok: true, value: 4 }));
+			const store = createDataStore({ transport, persist: { ...persist, key: () => key.promise } });
+			const contract = { ...count, tags: ['books'] };
+			const handle = store.read(contract);
+			if (paused) handle.subscribe(() => {}, { fetch: false });
+			const waiting = store.prefetch(contract, undefined);
+			store.invalidate(['books']);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+			key.resolve(KEY);
+			await waiting;
+			expect(handle.getSnapshot().value).toBe(4);
+			await store.dispose();
+		},
+	);
+
+	it.each(['prefetch', 'subscriber'] as const)(
+		'does not wait for storage to replace a reply that arrives out of date after the value expired (%s)',
+		async (reader) => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+			try {
+				const key = Promise.withResolvers<string>();
+				const older = Promise.withResolvers<DataReply>();
+				const transport = vi
+					.fn<Transport>(async () => ({ ok: true, value: books() }))
+					.mockReturnValueOnce(older.promise);
+				const store = createDataStore({
+					transport,
+					persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+				});
+				const contract = {
+					...shelf,
+					tags: ['shelf'],
+					expire: 50,
+					fresh: 10,
+					entities: (rows: Book[]) => (rows.length ? Book.from(rows) : []),
+				};
+				await store.publish(contract, undefined, []);
+				store.invalidate(['shelf']);
+				const handle = store.read(contract);
+				const stop = reader === 'subscriber' ? handle.subscribe(() => {}) : () => {};
+				const waiting = store.prefetch(contract, undefined);
+				await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+				store.invalidate(['book']);
+				vi.advanceTimersByTime(60);
+				vi.useRealTimers();
+				expect(handle.getSnapshot().value).toBe(undefined);
+				older.resolve({ ok: true, value: books().slice(0, 1) });
+				// Storage still waits for its key.
+				await Promise.race([waiting, saved()]);
+				expect(transport).toHaveBeenCalledTimes(2);
+				expect(handle.getSnapshot()).toMatchObject({ value: books(), stale: false });
+				key.resolve(KEY);
+				stop();
+				await store.dispose();
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	it.each(['restore', 'publication'] as const)(
+		'finishes a prefetch with its own %s when a subscriber then starts another',
+		async (via) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const contract = { ...count, tags: ['count'] };
+			if (via === 'restore') {
+				const before = createDataStore({ transport: server(books()).transport, persist });
+				await before.publish(contract, undefined, 3);
+				await saved();
+				await before.dispose();
+			}
+			const transport = vi.fn<Transport>(() => new Promise(() => {}));
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const store = createDataStore({ transport, persist });
+			const read =
+				via === 'restore'
+					? contract
+					: {
+							...contract,
+							output: {
+								'~standard': {
+									...count.output['~standard'],
+									async validate(value: unknown) {
+										entered.resolve();
+										await release.promise;
+										return { value: value as number };
+									},
+								},
+							},
+						};
+			const handle = store.read(read);
+			let started = false;
+			handle.subscribe(
+				() => {
+					if (started || handle.getSnapshot().value === undefined) return;
+					started = true;
+					store.invalidate(['count']);
+					void store.prefetch(read, undefined);
+				},
+				{ fetch: false },
+			);
+			if (via === 'publication') {
+				void store.publish(read, undefined, 3);
+				await entered.promise;
+			}
+			const settled = vi.fn();
+			void store.prefetch(read, undefined).then(settled, settled);
+			release.resolve();
+			await vi.waitFor(() => expect(started).toBe(true));
+			await saved();
+			expect(transport).toHaveBeenCalledTimes(1);
+			expect(settled).toHaveBeenCalledTimes(1);
+			await store.dispose();
+		},
+	);
+
+	it('keeps a prefetch waiting for a saved value when its live load fails first', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const before = createDataStore({ transport: server(books()).transport, persist });
+		await before.prefetch(count, undefined);
+		await before.dispose();
+
+		const key = Promise.withResolvers<string>();
+		const offline = new Error('offline');
+		const store = createDataStore({
+			transport: () => Promise.reject(offline),
+			persist: { ...persist, key: () => key.promise },
+		});
+		const contract = { ...count, restore: 'concurrent' as const };
+		const handle = store.read(contract);
+		const waiting = store.prefetch(contract, undefined).then(() => handle.getSnapshot());
+		await vi.waitFor(() => expect(handle.getSnapshot().error).toBe(offline));
+		key.resolve(KEY);
+		expect(await waiting).toMatchObject({ status: 'ready', value: 3 });
+		await store.dispose();
+	});
+
 	it.each(['resume', 'refresh'])(
 		'starts a required live read on %s before storage unlocks',
 		async (action) => {
@@ -608,6 +854,47 @@ describe('octane/data persistent cache', () => {
 			refreshing: false,
 		});
 		expect(transport).toHaveBeenCalledTimes(1);
+		await store.dispose();
+	});
+
+	it('retries a failed first load that missed a feed change before a concurrent restore', async () => {
+		const storage = memoryStorage();
+		const contract = read({
+			name: shelf.name,
+			output: shelf.output,
+			fresh: shelf.fresh,
+			restore: 'concurrent',
+			entities: (rows) => (rows.length ? Book.from(rows) : []),
+		});
+		const before = createDataStore({
+			transport: server([]).transport,
+			persist: cache(storage, 'ada'),
+		});
+		await before.prefetch(contract, undefined);
+		await saved();
+		await before.dispose();
+		const disk = Promise.withResolvers<void>();
+		const get = vi.fn<PersistentStorage['get']>(async (...args) => {
+			await disk.promise;
+			return storage.get(...args);
+		});
+		const live = Promise.withResolvers<DataReply>();
+		const transport = vi.fn(async (): Promise<DataReply> => ({ ok: true, value: books() }));
+		transport.mockReturnValueOnce(live.promise);
+		const store = createDataStore({ transport, persist: cache({ ...storage, get }, 'ada') });
+		const handle = store.read(contract);
+		const stop = handle.subscribe(() => {});
+		await vi.waitFor(() => expect(get).toHaveBeenCalled());
+		expect(transport).toHaveBeenCalledOnce();
+		receive(store, [{ put: Book, value: books()[0]! }]);
+		disk.resolve();
+		await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual([]));
+		live.resolve({ ok: false, code: 'offline' });
+		await vi.waitFor(() =>
+			expect(handle.getSnapshot()).toMatchObject({ value: books(), stale: false }),
+		);
+		expect(transport).toHaveBeenCalledTimes(2);
+		stop();
 		await store.dispose();
 	});
 
@@ -1386,6 +1673,435 @@ describe('octane/data persistent cache', () => {
 
 			await expectSaved(storage, 1);
 		});
+
+		/** Holds the next value a store encrypts to save, once it has `started`, until `finish`. */
+		function holdEncryption() {
+			const started = Promise.withResolvers<void>();
+			const finished = Promise.withResolvers<void>();
+			const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+			vi.spyOn(crypto.subtle, 'encrypt').mockImplementationOnce(async (...args) => {
+				started.resolve();
+				await finished.promise;
+				return encrypt(...args);
+			});
+			return { started: started.promise, finish: () => finished.resolve() };
+		}
+
+		it.each([
+			{ save: 'waits for quiet', stale: false },
+			{ save: 'waits for quiet', stale: true },
+			{ save: 'is being encrypted', stale: false },
+			{ save: 'is being encrypted', stale: true },
+		])(
+			'restores an evicted value, not the older saved one, while its save $save (stale: $stale)',
+			async ({ save, stale }) => {
+				const page = hold();
+				const storage = memoryStorage();
+				const before = counting(storage, {});
+				await before.prefetch(tagged, undefined);
+				await before.dispose();
+				const store = counting(storage, { delay: 100 });
+				await store.publish(tagged, undefined, 2);
+				page.tasks();
+				page.timers(10);
+				const encryption = holdEncryption();
+				if (save === 'is being encrypted') {
+					page.timers(90);
+					page.tasks();
+					await encryption.started;
+				}
+				if (stale) store.invalidate(['books']);
+				page.end();
+				const handle = store.read(tagged, undefined);
+				const stop = handle.subscribe(() => {}, { fetch: false });
+				await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('ready'));
+				expect(handle.getSnapshot()).toMatchObject({ value: 2, stale });
+				stop();
+				encryption.finish();
+				await store.dispose();
+				await expectSaved(storage, 2, stale);
+			},
+		);
+
+		it('does not read back a value erased while its save is being encrypted', async () => {
+			const page = hold();
+			const store = counting(memoryStorage(), { delay: 0 });
+			await store.publish(tagged, undefined, 7);
+			const encryption = holdEncryption();
+			page.tasks();
+			await encryption.started;
+			const erased = store.forget(tagged, undefined);
+			page.timers(10);
+			await store.prefetch(tagged, undefined);
+			expect(store.read(tagged, undefined).getSnapshot().value).toBe(1);
+			encryption.finish();
+			await erased;
+			page.end();
+			await store.dispose();
+		});
+
+		it.each(['waits for quiet', 'is being encrypted'])(
+			'does not restore a value a feed replaced while its save %s',
+			async (save) => {
+				const page = hold();
+				const store = counting(memoryStorage(), { delay: 100 });
+				await store.publish(tagged, undefined, 7);
+				page.tasks();
+				page.timers(10);
+				const encryption = holdEncryption();
+				if (save === 'is being encrypted') {
+					page.timers(90);
+					page.tasks();
+					await encryption.started;
+				}
+				receive(store, [{ read: tagged, value: 8 }]);
+				await store.prefetch(tagged, undefined);
+				expect(store.read(tagged, undefined).getSnapshot().value).toBe(1);
+				encryption.finish();
+				page.end();
+				await store.dispose();
+			},
+		);
+
+		it('does not save a value a feed replaced while it was being encrypted', async () => {
+			const page = hold();
+			const storage = memoryStorage();
+			const store = counting(storage, { delay: 0 });
+			await store.publish(tagged, undefined, 7);
+			const encryption = holdEncryption();
+			page.tasks();
+			await encryption.started;
+			page.timers(10);
+			receive(store, [{ read: tagged, value: 8 }]);
+			await new Promise((done) => setImmediate(done));
+			encryption.finish();
+			page.end();
+			await store.dispose();
+			const next = counting(storage, {});
+			const handle = next.read(tagged, undefined);
+			const shown: unknown[] = [];
+			const stop = handle.subscribe(() => shown.push(handle.getSnapshot().value));
+			await vi.waitFor(() => expect(shown).toContain(1));
+			expect(shown).not.toContain(7);
+			stop();
+			await next.dispose();
+		});
+
+		it('does not restore an evicted value waiting to be saved into another version of its read', async () => {
+			const page = hold();
+			const store = counting(memoryStorage(), { delay: 100 });
+			await store.publish(tagged, undefined, 7);
+			page.tasks();
+			page.timers(10);
+			const next = { ...tagged, version: '2' };
+			await store.prefetch(next, undefined);
+			expect(store.read(next, undefined).getSnapshot().value).toBe(1);
+			page.end();
+			await store.dispose();
+		});
+
+		it('restores a saved value while another version of its read waits to be saved', async () => {
+			const page = hold();
+			const storage = memoryStorage();
+			const next = { ...tagged, version: '2' };
+			const before = counting(storage, {});
+			await before.prefetch(next, undefined);
+			await before.read(next, undefined).refresh();
+			await before.dispose();
+			const store = counting(storage, { delay: 100 });
+			await store.publish(tagged, undefined, 7);
+			page.tasks();
+			page.timers(10);
+			await store.prefetch(next, undefined);
+			// A new request would answer 1.
+			expect(store.read(next, undefined).getSnapshot().value).toBe(2);
+			page.end();
+			await store.dispose();
+		});
+
+		it.each(['erased', 'replaced by a feed'])(
+			'keeps a value another tab saves after this one was %s',
+			async (change) => {
+				const page = hold();
+				const tasks: Array<() => void> = [];
+				vi.stubGlobal('scheduler', { postTask: (task: () => void) => void tasks.push(task) });
+				const persist = cache(memoryStorage(), 'ada', { delay: 100 });
+				let loads = 0;
+				const owner = createDataOwner({
+					transport: async () => ({ ok: true, value: ++loads }),
+					persist: () => persist,
+				});
+				const other = { ...count, name: 'other' };
+				const ports: MessagePort[] = [];
+				const [store, second, third] = [0, 1, 2].map(() => {
+					const channel = new MessageChannel();
+					ports.push(channel.port1);
+					owner.connect(channel.port1);
+					return createReplica(channel.port2, { persist, contracts: [tagged, other] });
+				});
+				await store!.publish(tagged, undefined, 7);
+				await store!.prefetch(other, undefined);
+				page.timers(10);
+				if (change === 'erased') await store!.forget(tagged, undefined);
+				else receive(store!, [{ read: tagged, value: 8 }]);
+				// This tab's save task is still waiting when the other tab's runs.
+				const waiting = tasks.splice(0);
+				await second!.prefetch(tagged, undefined);
+				const saved = second!.read(tagged, undefined).getSnapshot().value;
+				await second!.prefetch(other, undefined);
+				// Each erase is a round trip, so the owner has that tab's save.
+				for (const task of tasks.splice(0)) task();
+				await second!.forget(other, undefined);
+				for (const task of waiting) task();
+				await store!.forget(other, undefined);
+				page.timers(10);
+				await third!.prefetch(tagged, undefined);
+				expect(third!.read(tagged, undefined).getSnapshot().value).toBe(saved);
+				page.end();
+				await Promise.all([store, second, third].map((tab) => tab!.dispose()));
+				for (const port of ports) port.close();
+			},
+		);
+
+		it.each(['saved a newer value', 'erased the read'])(
+			'does not restore a value its replica has yet to save once another tab %s',
+			async (change) => {
+				const page = hold();
+				const tasks: Array<() => void> = [];
+				vi.stubGlobal('scheduler', { postTask: (task: () => void) => void tasks.push(task) });
+				const persist = cache(memoryStorage(), 'ada');
+				let loads = 0;
+				const owner = createDataOwner({
+					transport: async () => ({ ok: true, value: ++loads }),
+					persist: () => persist,
+				});
+				const other = { ...count, name: 'other' };
+				const ports: MessagePort[] = [];
+				const [store, second] = [0, 1].map(() => {
+					const channel = new MessageChannel();
+					ports.push(channel.port1);
+					owner.connect(channel.port1);
+					return createReplica(channel.port2, { persist, contracts: [tagged, other] });
+				});
+				await store!.prefetch(tagged, undefined);
+				page.timers(10);
+				// This tab's save task is still waiting when the other tab changes the read.
+				const waiting = tasks.splice(0);
+				if (change === 'erased the read') await second!.forget(tagged, undefined);
+				else {
+					await second!.prefetch(tagged, undefined);
+					expect(second!.read(tagged, undefined).getSnapshot().value).toBe(2);
+					// Each erase is a round trip: the owner has the save, then it is stored.
+					for (const task of tasks.splice(0)) task();
+					await second!.forget(other, undefined);
+					for (const task of tasks.splice(0)) task();
+					await second!.forget(other, undefined);
+				}
+				await store!.prefetch(tagged, undefined);
+				expect(store!.read(tagged, undefined).getSnapshot().value).toBe(2);
+				expect(loads).toBe(2);
+				for (const task of waiting) task();
+				page.end();
+				await Promise.all([store, second].map((tab) => tab!.dispose()));
+				for (const port of ports) port.close();
+			},
+		);
+
+		it.each(['store', 'replica'])(
+			'does not restore a saved value a feed replaced while a %s waits to save the new one for another version',
+			async (holder) => {
+				const page = hold();
+				const storage = memoryStorage();
+				const persist = cache(storage, 'ada', { delay: 100 });
+				const next = { ...tagged, version: '2' };
+				const before = counting(storage, {});
+				await before.prefetch(next, undefined);
+				await before.publish(next, undefined, 7);
+				await before.dispose();
+				const channel = new MessageChannel();
+				const owner = createDataOwner({
+					transport: server(books()).transport,
+					persist: () => persist,
+				});
+				owner.connect(channel.port1);
+				const store =
+					holder === 'replica'
+						? createReplica(channel.port2, { persist, contracts: [tagged, secret] })
+						: createDataStore({ transport: server(books()).transport, persist });
+				await store.publish(tagged, undefined, 8);
+				await store.prefetch(secret, undefined);
+				if (holder === 'store') page.tasks();
+				page.timers(10);
+				receive(store, [{ read: next, value: 8 }]);
+				await store.prefetch(next, undefined);
+				expect(store.read(next, undefined).getSnapshot().value).toBe(3);
+				page.end();
+				await store.dispose();
+				channel.port1.close();
+			},
+		);
+
+		it.each(['waits for quiet', 'is being encrypted', 'waits in its replica'])(
+			'saves an evicted value a feed sends again while its save %s',
+			async (save) => {
+				const page = hold();
+				const storage = memoryStorage();
+				const persist = cache(storage, 'ada', { delay: 100 });
+				const channel = new MessageChannel();
+				const owner = createDataOwner({
+					transport: server(books()).transport,
+					persist: () => persist,
+				});
+				owner.connect(channel.port1);
+				const store =
+					save === 'waits in its replica'
+						? createReplica(channel.port2, { persist, contracts: [tagged, secret] })
+						: counting(storage, { delay: 100 });
+				await store.publish(tagged, undefined, 8);
+				if (save === 'waits in its replica') await store.prefetch(secret, undefined);
+				else page.tasks();
+				page.timers(10);
+				const encryption = holdEncryption();
+				if (save === 'is being encrypted') {
+					page.timers(90);
+					page.tasks();
+					await encryption.started;
+				}
+				receive(store, [{ read: tagged, value: 8 }]);
+				encryption.finish();
+				page.tasks();
+				// Each erase waits until a shared owner has the save, then until it is stored.
+				await store.forget(secret, undefined);
+				page.timers(100);
+				page.tasks();
+				await store.forget(secret, undefined);
+				page.end();
+				await store.dispose();
+				channel.port1.close();
+				await expectSaved(storage, 8, false);
+			},
+		);
+
+		it('takes a feed value its owner cannot be sent, for a read that is never saved', async () => {
+			const unhandled = vi.fn();
+			process.on('unhandledRejection', unhandled);
+			const persist = cache(memoryStorage(), 'ada');
+			const channel = new MessageChannel();
+			const owner = createDataOwner({
+				transport: server(books()).transport,
+				persist: () => persist,
+			});
+			owner.connect(channel.port1);
+			const store = createReplica(channel.port2, { persist, contracts: [tagged, secret] });
+			await store.prefetch(tagged, undefined);
+			receive(store, [{ read: secret, value: (() => {}) as never }]);
+			await store.forget(tagged, undefined);
+			await new Promise((done) => setImmediate(done));
+			process.off('unhandledRejection', unhandled);
+			expect(unhandled).not.toHaveBeenCalled();
+			await store.dispose();
+			channel.port1.close();
+		});
+
+		it.each([
+			{ tabs: 'both tabs heard', value: 8, requests: 1 },
+			{ tabs: 'only the tab without the read heard', value: 7, requests: 2 },
+		])(
+			'saves a value waiting in a shared owner only if it is the one a feed sent ($tabs)',
+			async ({ value, requests }) => {
+				const page = hold();
+				const persist = cache(memoryStorage(), 'ada', { delay: 100 });
+				let loads = 0;
+				const owner = createDataOwner({
+					transport: async ({ name }) => ({ ok: true, value: name === 'count' ? ++loads : 0 }),
+					persist: () => persist,
+				});
+				const other = { ...count, name: 'other' };
+				const ports: MessagePort[] = [];
+				const [store, second, third] = [0, 1, 2].map(() => {
+					const channel = new MessageChannel();
+					ports.push(channel.port1);
+					owner.connect(channel.port1);
+					return createReplica(channel.port2, { persist, contracts: [tagged, other] });
+				});
+				await second!.prefetch(tagged, undefined);
+				await store!.prefetch(other, undefined);
+				receive(second!, [{ read: tagged, value }]);
+				page.tasks();
+				// Each erase is a round trip, so the owner has that tab's save, then the other's discard.
+				await second!.forget(other, undefined);
+				receive(store!, [{ read: tagged, value: 8 }]);
+				await store!.forget(other, undefined);
+				page.timers(100);
+				page.tasks();
+				// An erase also waits for the owner's save.
+				await third!.forget(other, undefined);
+				await third!.prefetch(tagged, undefined);
+				expect(third!.read(tagged, undefined).getSnapshot().value).toBe(value === 8 ? 8 : 2);
+				expect(loads).toBe(requests);
+				page.end();
+				await Promise.all([store, second, third].map((tab) => tab!.dispose()));
+				for (const port of ports) port.close();
+			},
+		);
+
+		it.each(['erased', 'replaced by a feed'])(
+			'does not restore a value %s before its replica sends the save',
+			async (change) => {
+				const page = hold();
+				const persist = cache(memoryStorage(), 'ada', { delay: 100 });
+				const channel = new MessageChannel();
+				const owner = createDataOwner({
+					transport: server(books()).transport,
+					persist: () => persist,
+				});
+				owner.connect(channel.port1);
+				const store = createReplica(channel.port2, { persist, contracts: [tagged, secret] });
+				await store.publish(tagged, undefined, 7);
+				await store.prefetch(secret, undefined);
+				page.timers(10);
+				if (change === 'erased') await store.forget(tagged, undefined);
+				else receive(store, [{ read: tagged, value: 8 }]);
+				await store.prefetch(tagged, undefined).catch(() => {});
+				expect(store.read(tagged, undefined).getSnapshot().value).not.toBe(7);
+				page.end();
+				await store.dispose();
+				channel.port1.close();
+			},
+		);
+
+		it.each(['replica', 'local replica', 'owner'])(
+			'restores an evicted replica value, not the older saved one, while the %s holds its save',
+			async (queue) => {
+				const page = hold();
+				const storage = memoryStorage();
+				const persist = cache(storage, 'ada', { delay: 100 });
+				const before = counting(storage, {});
+				await before.prefetch(tagged, undefined);
+				await before.dispose();
+				const channel = queue === 'local replica' ? null : new MessageChannel();
+				const owner = createDataOwner({
+					transport: server(books()).transport,
+					persist: () => persist,
+				});
+				if (channel) owner.connect(channel.port1);
+				const store = createReplica(channel?.port2 ?? null, {
+					fallbackOwner: () => owner,
+					persist,
+					contracts: [tagged, secret],
+				});
+				await store.publish(tagged, undefined, 2);
+				// A round trip: the replica posts its save task only once the owner has admitted it.
+				await store.prefetch(secret, undefined);
+				if (queue === 'owner') page.tasks();
+				page.timers(10);
+				await store.prefetch(tagged, undefined);
+				expect(store.read(tagged, undefined).getSnapshot().value).toBe(2);
+				page.end();
+				await store.dispose();
+				channel?.port1.close();
+			},
+		);
 
 		it.each(['local', 'replica', 'owner'])(
 			'keeps an evicted replica read stale when the %s save is delayed',

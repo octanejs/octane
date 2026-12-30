@@ -19,6 +19,8 @@ import { deferred } from './_fixtures/signals-async-controls.js';
 import {
 	createStore as createObjectStore,
 	Inbox,
+	KeepsPair,
+	KeptInbox,
 	Mailbox,
 	Message,
 	Nested,
@@ -295,6 +297,65 @@ it('retries a new reader in a mounted boundary when its store becomes ready', as
 	box.show({ store });
 	await act(() => store.set(fulfilled('Result')));
 	expect(box.read()).toBe('Result');
+});
+
+it.each([
+	['a transition', 'equal props'],
+	['a write to another store', 'equal props'],
+	['an urgent update its compare ignores', 'compare'],
+	['an urgent update of a provider around it', 'provider'],
+] as const)('keeps a memoized store reader live through %s', async (update, kept) => {
+	const { root, read } = objectRoot();
+	const [setup, content, other] = [1, 1, 1].map((value) => createObjectStore(value));
+	let setTick!: (tick: number) => void;
+	const register = (set: typeof setTick) => {
+		setTick = set;
+	};
+	const props = { kept, setup, content, other, register };
+	root.render(KeepsPair as unknown as UniversalComponent<typeof props>, props);
+	let tick = 0;
+	let written = 1;
+	const updateAround = () =>
+		act(() => {
+			if (update === 'a write to another store') other.set(++written);
+			else if (update === 'a transition') startUniversalTransition(() => setTick(++tick));
+			else setTick(++tick);
+		});
+	await updateAround();
+	await updateAround();
+	expect(read()).toBe(`tick ${tick} ${written}/setup 1/content 1`);
+	await act(() => setup.set(2));
+	expect(read()).toBe(`tick ${tick} ${written}/setup 2/content 1`);
+	await updateAround();
+	await act(() => content.set(2));
+	expect(read()).toBe(`tick ${tick} ${written}/setup 2/content 2`);
+});
+
+it('rests while a message waits beside a memoized reader whose store changed', async () => {
+	const { root, read } = objectRoot();
+	const count = createObjectStore(1);
+	const gate = deferred<string>();
+	let renders = 0;
+	const show = (gate?: Promise<string>) =>
+		act(() => {
+			root.render(KeptInbox as unknown as UniversalComponent<MessageProps & { count: Count }>, {
+				count,
+				store: null,
+				gate,
+				// Fails instead of hanging the suite.
+				onRead() {
+					if (++renders > 100) throw new Error('Rendered without end.');
+				},
+			});
+		});
+	await show();
+	await show(gate.promise);
+	await act(() => count.set(2));
+	await show(gate.promise);
+	expect(renders).toBeLessThan(10);
+	await act(() => gate.resolve('Ready'));
+	expect(read()).toBe('2/Ready');
+	expect(renders).toBeLessThan(10);
 });
 
 it.each([true, false])(

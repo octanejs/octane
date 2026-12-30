@@ -15,6 +15,8 @@
  *   replica shows it from the moment it is sent, and settles it as that
  *   replica does: confirmed with the same reply, refused, or uncertain until
  *   one of them settles it.
+ *   One that was away when a write ended asks, and hears it was applied or
+ *   refused, without the reply.
  * - A read's request runs while a replica waits on it. A replica lets go of one
  *   when its store does, as a local store aborts its transport's signal; the
  *   owner aborts its own transport's once the last replica waiting has. Each
@@ -140,7 +142,12 @@ type ToOwner =
 	/** Drop only this replica; its account and other replicas remain live. */
 	| { readonly t: 'disconnect' }
 	/** Is the account still signed in? Asked by a tab resuming from being frozen. */
-	| { readonly t: 'ping'; readonly progress?: boolean }
+	| {
+			readonly t: 'ping';
+			readonly progress?: boolean;
+			/** The writes this tab shows whose end it has not heard. */
+			readonly unsettled?: readonly string[] | undefined;
+	  }
 	/** A call to the account's persistence, which the owner alone writes; `id` 0 wants no answer. */
 	| {
 			readonly t: 'persist';
@@ -219,7 +226,13 @@ type ReplicaMessage =
 			readonly oldest: number | null;
 	  }
 	/** The account is signed in; this replica may show what it holds. */
-	| { readonly t: 'live'; readonly at?: number; readonly oldest?: number | null }
+	| {
+			readonly t: 'live';
+			readonly at?: number;
+			readonly oldest?: number | null;
+			/** The owner's `frameTime()`. An owner from an older build leaves it out. */
+			readonly clock?: number;
+	  }
 	/** The account was signed out, or another signed in: show nothing more. */
 	| { readonly t: 'retired' }
 	/** This tab cannot share the owner: its build's contracts differ, or the account cannot be recorded. */
@@ -314,6 +327,8 @@ type ReplicaMessage =
 			/** When the owner heard it, as for the reply itself. */
 			readonly at?: number;
 			readonly validated?: boolean;
+			/** Recalled for a tab that was away when the others heard. */
+			readonly missed?: true;
 	  }
 	| {
 			readonly t: 'settle';
@@ -944,11 +959,22 @@ export function createDataOwner(options: {
 		fencedWrites.add(op);
 		if (fencedWrites.size > RECEIPTS) fencedWrites.delete(fencedWrites.values().next().value!);
 	}
+	/**
+	 * How the last writes ended, for a tab that was away when the others heard. The values
+	 * of a reply are left out: the tab may hold newer ones by then, so it reads them again.
+	 */
+	const outcomes = new Map<string, ToReplica>();
+	function remember(op: string, ok: boolean, at: number) {
+		const reply: DataReply = ok ? { ok, value: undefined } : { ok, code: 'refused' };
+		outcomes.set(op, { t: 'outcome', op, reply, at, validated: true, missed: true });
+		if (outcomes.size > RECEIPTS) outcomes.delete(outcomes.keys().next().value!);
+	}
 
 	/** A lost port cannot return, even if its sign-in is still pending. */
 	const closed = new WeakSet<OwnerPort>();
 	function sendTo(port: OwnerPort, message: ToReplica, text?: string | false): void {
 		if (closed.has(port)) return;
+		if (message.t === 'live') message = { ...message, clock: frameTime() };
 		try {
 			if (process.env.NODE_ENV !== 'production') {
 				const s = inspection(owner);
@@ -1457,6 +1483,7 @@ export function createDataOwner(options: {
 		receipts.clear();
 		writing.clear();
 		fencedWrites.clear();
+		outcomes.clear();
 		recovering = false;
 		for (const upstream of upstreams.values()) {
 			if (process.env.NODE_ENV !== 'production') closedFeed(owner, upstream);
@@ -1751,6 +1778,7 @@ export function createDataOwner(options: {
 					if (process.env.NODE_ENV !== 'production') tagRequest(owner, answer, payload);
 					post(from, answer);
 					if (serving === grant) {
+						remember(op, reply.ok, at);
 						const outcome: ToReplica = { t: 'outcome', op, reply, at, validated: checked };
 						if (process.env.NODE_ENV !== 'production') tagRequest(owner, outcome, payload);
 						others(from, outcome);
@@ -2319,12 +2347,16 @@ export function createDataOwner(options: {
 				} else if (message.t === 'retire') {
 					const tell = () => (leaving.delete(port), sendTo(port, RETIRED));
 					void signOut(port).then(tell);
-				} else if (message.t === 'ping')
+				} else if (message.t === 'ping') {
 					sendTo(
 						port,
 						message.progress ? { t: 'live', at: lastStart, oldest: oldest() } : { t: 'live' },
 					);
-				else if (message.t === 'persist') {
+					for (const op of message.unsettled ?? []) {
+						const outcome = outcomes.get(op);
+						if (outcome) post(port, outcome);
+					}
+				} else if (message.t === 'persist') {
 					const current = serving;
 					const erasing = unerased.get(current.account);
 					// A save can outlive the port, but never the grant it came from.
@@ -2334,6 +2366,8 @@ export function createDataOwner(options: {
 					if (message.t === 'settle') {
 						if (message.confirmed) reading.clear();
 						fenceWrite(message.op);
+						// The server's own answer stands.
+						if (!outcomes.has(message.op)) remember(message.op, message.confirmed, nextTime());
 					}
 					if (process.env.NODE_ENV !== 'production' && message.t === 'offer') {
 						const s = inspection(owner);
@@ -3001,7 +3035,7 @@ export function createReplica(
 		for (const key of keys) {
 			// A send can replace the port even partway through the batch.
 			if (!canForward()) {
-				if (grant) ownPersistence().mark(key);
+				if (grant) ownPersistence().mark(key, released.has(key) ? collect(key) : undefined);
 				else if (!ending) {
 					if (!marked.size) void served.then(flush);
 					marked.add(key);
@@ -3024,6 +3058,11 @@ export function createReplica(
 	}
 	/** Marked values collected before their reads were evicted, for the next flush. */
 	const released = new SaveQueue();
+	/** Send nothing for a value erased or replaced: a later deletion could remove another tab's. */
+	function drop(key: string): void {
+		marked.delete(key);
+		released.delete(key);
+	}
 	const forwarded: PersistenceFactory = (collectSaving, keyInUse) => {
 		collect = (key) => {
 			if (!released.has(key)) return collectSaving(key);
@@ -3033,7 +3072,11 @@ export function createReplica(
 		};
 		inUse = keyInUse;
 		return {
-			restore: (key, read) => persistAsk('restore', [key, read]),
+			restore(key, read) {
+				// The owner first orders this tab's own save against the other tabs'.
+				if (released.has(key)) void served.then(flush);
+				return persistAsk('restore', [key, read]);
+			},
 			mark(key) {
 				if (ending) return;
 				if (marked.size === 0) void served.then(() => postHostTask(flush));
@@ -3044,7 +3087,10 @@ export function createReplica(
 				if (marked.has(key)) released.collect(key, collectSaving(key));
 				else own?.release(key);
 			},
-			discard: (key, revision) => persistTell('discard', [key, revision]),
+			discard(key, revision, value) {
+				if (revision === undefined && !released.holds(key, value)) drop(key);
+				persistTell('discard', [key, revision, value]);
+			},
 			journal: (write) => persistAsk('journal', [write]),
 			unjournal: (id) => persistTell('unjournal', [id]),
 			recover: () => persistAsk('recover', []),
@@ -3065,6 +3111,7 @@ export function createReplica(
 			cursor: (key) => persistAsk('cursor', [key]),
 			keepCursor: (key, cursor) => persistTell('keepCursor', [key, cursor]),
 			async forget(key) {
+				drop(key);
 				const result = await persistAsk('forget', [key]);
 				if (result instanceof Error) throw result;
 				if (result === ERASE_SKIPPED)
@@ -3307,6 +3354,7 @@ export function createReplica(
 		if (reconnecting && !ending && !waiting && current && (port ?? grant) === current) {
 			reconnecting = false;
 			inner.resettle();
+			if (port && unsettled()) ping();
 		}
 	}
 
@@ -3451,6 +3499,13 @@ export function createReplica(
 	 */
 	let owed = 0;
 	let stale = 0;
+	/**
+	 * Add this to the owner's `frameTime()` to get this tab's. They differ if the computer slept or
+	 * its date changed between the start of one and the other. The owner reads its clock
+	 * between `askedAt` and the arrival of its answer. Change this only if that shows it is wrong.
+	 */
+	let clockOffset = 0;
+	let askedAt = 0;
 	/** Between `freeze` and `resume`: an answer to what the tab asks then confirms nothing either. */
 	let frozen = false;
 	let freezes = 0;
@@ -3465,16 +3520,27 @@ export function createReplica(
 		grant = active;
 		accept();
 	}
+	/** The writes whose end the owner may know: all but this tab's own still waiting for a reply. */
+	const unsettled = () => {
+		const ops = inner
+			.outstanding()
+			.filter(({ id, status }) => status === 'uncertain' || followed.has(id));
+		return ops.length ? ops.map(({ id }) => id) : undefined;
+	};
 	const heartbeat = () => {
 		if (!port || store.retired) return;
 		if (unanswered >= 3) lost();
 		if (!port) return;
 		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
+		ping();
+	};
+	function ping() {
 		unanswered++;
-		owed++;
+		if (!owed++) askedAt = frameTime();
 		try {
 			checking = progress ? invalidation : 0;
-			send(checking ? { t: 'ping', progress: true } : { t: 'ping' });
+			const missed = { unsettled: unsettled() };
+			send(checking ? { t: 'ping', progress: true, ...missed } : { t: 'ping', ...missed });
 		} catch (error) {
 			// The host can replace a failing port from inside postMessage.
 			if (opening) return;
@@ -3482,7 +3548,7 @@ export function createReplica(
 			if (!unanswered) throw error;
 			return lost();
 		}
-	};
+	}
 
 	// A tab frozen in the background may have missed a sign-out: it shows nothing it held
 	// until the owner says the account is still signed in.
@@ -3540,8 +3606,9 @@ export function createReplica(
 		message: Extract<ToReplica, { t: 'write' }>,
 		madeSeq: number,
 		source: OwnerPort,
+		sentAt: number | undefined,
 	) {
-		const { op, name, raw, after, sentAt } = message;
+		const { op, name, raw, after } = message;
 		const write = byName.get(name);
 		// Even if we already settled it, an old request can arrive after
 		// replacement. Older owners echo only the operation ID.
@@ -3578,9 +3645,11 @@ export function createReplica(
 	/** Settle another replica's write the way it settled. */
 	async function outcome(message: Extract<ToReplica, { t: 'outcome' }>) {
 		const { op, reply } = message;
-		followed.delete(op);
+		const peer = reply ? followed.delete(op) : followed.has(op);
 		const operation = inner.operation(op);
-		if (!operation || operation.status === 'confirmed' || store.retired) {
+		// Without the reply's value, only the app can name the record this tab created.
+		const unnamed = !peer && operation?.write.serverId && reply?.ok && reply.value === undefined;
+		if (!operation || operation.status === 'confirmed' || store.retired || unnamed) {
 			if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, 'ignored');
 			return;
 		}
@@ -3605,7 +3674,11 @@ export function createReplica(
 			}
 			if (process.env.NODE_ENV !== 'production')
 				peerWrite(store, message, op, store.retired ? 'ignored' : 'confirmed', operation);
-			if (!store.retired) inner.confirm(operation, reply, output);
+			if (store.retired) return;
+			inner.confirm(operation, reply, output);
+			// The record may have been restored while this tab was away.
+			if (message.missed && write.effect?.kind === 'remove')
+				store.invalidate([write.effect.entity.name]);
 		}
 	}
 
@@ -3953,6 +4026,11 @@ export function createReplica(
 			switch (message.t) {
 				case 'live': {
 					owed--;
+					if (message.clock !== undefined)
+						clockOffset = Math.min(
+							Math.max(clockOffset, askedAt - message.clock),
+							frameTime() - message.clock,
+						);
 					if (stale > 0) {
 						stale--;
 						break;
@@ -4048,7 +4126,7 @@ export function createReplica(
 					if (message.validated) trust(message.frame);
 					if (message.pulled) pulledFrames.add(message.frame);
 					frameOrders.set(message.frame, {
-						at: message.receivedAt,
+						at: message.receivedAt && message.receivedAt + clockOffset,
 						ordinal: message.ordinal,
 						feedAt: message.feedAt,
 						through:
@@ -4076,7 +4154,8 @@ export function createReplica(
 				case 'write': {
 					// Dated now: this tab can confirm a removal while the input validates.
 					const madeSeq = inner.sequence();
-					inOrder(() => follow(message, madeSeq, next));
+					const sentAt = message.sentAt && message.sentAt + clockOffset;
+					inOrder(() => follow(message, madeSeq, next, sentAt));
 					break;
 				}
 				case 'outcome':
@@ -4116,6 +4195,8 @@ export function createReplica(
 		next.start?.();
 		// The new owner answers this first: what an earlier one owed went with it.
 		owed = 1;
+		askedAt = frameTime();
+		clockOffset = 0;
 		stale = frozen ? 1 : 0;
 		next.postMessage({
 			t: 'hello',
