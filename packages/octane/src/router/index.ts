@@ -794,11 +794,14 @@ export function createRouter(options: RouterOptions): Router {
 	const seedByKey = new Map(seeds?.matches.map((m) => [m.key, m.seed]));
 
 	const routerScope = createScope({ scopeKey: options.scopeKey ?? 'octane:router' });
+	// A relative link, preload or form action uses the same base as its native element.
+	const resolveUrl = (href: string, from?: RouterLocation) =>
+		new URL(href, 'http://octane.local' + (from?.href ?? '/'));
 	const parse = (
 		entry: { href: string; key: string; state: unknown },
 		previous?: RouterLocation,
 	): RouterLocation => {
-		const url = new URL(entry.href, 'http://octane.local');
+		const url = resolveUrl(entry.href, previous);
 		const search = replaceEqualDeep(previous?.search, parseSearch(url.search));
 		return {
 			pathname: url.pathname,
@@ -1332,9 +1335,7 @@ export function createRouter(options: RouterOptions): Router {
 			mode === 'pop'
 				? history.current()
 				: {
-						href: new URL(href, 'http://octane.local' + from.pathname).href.slice(
-							'http://octane.local'.length,
-						),
+						href: resolveUrl(href, from).href.slice('http://octane.local'.length),
 						key: '',
 						state: opts.state,
 						index: -1,

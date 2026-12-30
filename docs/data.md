@@ -160,8 +160,10 @@ Neither renderer's `use` accepts a read handle.
 - Every optimistic edit is an absolute patch, an insert by ID or a delete by
   ID, so it replays over any newer value without counting twice.
 - A record is whole: a newer copy replaces an older one entirely, never field
-  by field, and only when its load started later. A read that returns part
-  of a record's fields must not select its entity.
+  by field, and only when its load started later. `publish()` counts as a load
+  that starts when you call it, so a list another tab asked for earlier does
+  not replace the published record. A read that returns part of a record's
+  fields must not select its entity.
 - A view's records are shared: one table per entity holds the newest confirmed
   copy of each record any view loaded, and every view of the entity is
   evaluated over it with outstanding edits applied. The store loads a margin
@@ -652,6 +654,11 @@ active. A refresh then could miss an edit made before the source subscribes.
   event supersedes it. If the event finishes validation after a publication
   takes over or after the refresh finishes, a disagreement marks the value
   stale and fetching subscribers reload it.
+  A `put` or `remove` pulled during a refresh can also finish validating after
+  it. The tab that refreshed applies it, marks every read it changed stale, and
+  its fetching subscribers reload them. An event that arrives during that reload
+  starts it again. A tab that took the refreshed value from another one applies
+  the late event as current. Only the other tab's reload can correct that.
   The stream does not report when it queued a frame. The store treats a
   frame first pulled after the refresh finishes as a later event. If the owner
   and replica clocks tie and the request ID cannot establish order, the replica

@@ -78,8 +78,9 @@ it('keeps what it measured during an async action after the elements are removed
 	scroller.remove();
 	scroller.scrollTop = 0;
 	finish();
-	await settle();
-	expect(output.textContent).toBe('30,30,30');
-	expect(drag.y).toBe(9);
+	await vi.waitFor(() => {
+		expect(output.textContent).toBe('30,30,30');
+		expect(drag.y).toBe(9);
+	});
 	root.unmount();
 });
