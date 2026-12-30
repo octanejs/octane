@@ -50,9 +50,7 @@ export function moduleCapturesForHydrateAst(ast) {
 // A disabled boundary is transparent to its children; a permanent-static one
 // hides its whole subtree from later extraction.
 function isSplitHydrateBoundary(boundary) {
-	return (
-		!boundary.disabled && !boundary.permanentStatic && !hasPermanentStaticAncestor(boundary)
-	);
+	return !boundary.disabled && !boundary.permanentStatic && !hasPermanentStaticAncestor(boundary);
 }
 
 function hydrateTemplateTags(boundaries, include) {
