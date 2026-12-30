@@ -27593,6 +27593,10 @@ function extractFragmentRoot(node, ctx, holeProps, parentNs = 'html') {
 		// The renderer's root is a fragment around the folded boundary.
 		return inheritOriginLoc(b.jsx_fragment([foldActivity(node, ctx, holeProps)]), node);
 	}
+	if (VALUE_DIRECTIVE_ARM_TYPES.has(node.type) || node.type === 'JSXCodeBlock') {
+		// extractFragment folds directives and blocks only as children.
+		return extractFragment(setupDirectiveFragment(node), ctx, holeProps, parentNs);
+	}
 	if (
 		(node.type === 'Element' || node.type === 'JSXElement') &&
 		isComponentTag(node) &&
