@@ -1349,6 +1349,78 @@ export function Answer() @{
 		},
 	);
 
+	it.each(
+		[false, true].flatMap((dev) => [
+			{ dev, unused: 'const Unused = memo(Counter);', sibling: '' },
+			{
+				dev,
+				unused: 'const Unused = [Counter, Note];\nconst AlsoUnused = memo(Note);',
+				sibling: '<Hydrate when={load()}><Note /></Hydrate>',
+			},
+		]),
+	)(
+		'activates without the page module when an unused constant reads its component (%j)',
+		async ({ dev, unused, sibling }) => {
+			const source = `import { Hydrate, memo, useState } from 'octane';
+import { interaction, load } from 'octane/hydration';
+function Counter() @{
+  const [count, setCount] = useState(0);
+  <button type="button" onClick={() => setCount(count + 1)}>{count as string}</button>
+}
+function Note() @{ <p>note</p> }
+${unused}
+export function App() @{
+  <main>
+    <Hydrate independent when={interaction({ events: 'click' })}><Counter /></Hydrate>
+    ${sibling}
+  </main>
+}`;
+			const file = '/project/src/Page.tsrx';
+			// The page module has to build, but nothing loads it.
+			expect(compile(source, file, { mode: 'client', dev }).diagnostics).toEqual([]);
+			const { App } = evaluateCompiledFixtureCode(
+				compile(source, file, { mode: 'server', dev }).code,
+				file,
+				'server',
+				undefined,
+			);
+			const widget = evaluateCompiledFixtureCode(
+				compile(source, file + '?octane-hydrate=0', { mode: 'client', dev }).code,
+				file,
+				'client',
+				undefined,
+			);
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(App, undefined, {
+				independentHydration: {
+					buildId: 'unused-constant-build',
+					resolve: (moduleId) => ({ moduleId, styles: [] }),
+				},
+			}).html;
+			document.body.append(host);
+			const button = host.querySelector('button')!;
+			const errors: unknown[] = [];
+			const cleanup = bootstrapIndependentHydration(host, {
+				buildId: 'unused-constant-build',
+				loadStyles() {},
+				loadModule: async () => widget,
+				onError: (error) => errors.push(error),
+			});
+			try {
+				expect(button.textContent).toBe('0');
+				button.click();
+				await vi.waitFor(() => expect(button.textContent).toBe('1'));
+				button.click();
+				await vi.waitFor(() => expect(button.textContent).toBe('2'));
+				expect(host.querySelector('button')).toBe(button);
+				expect(errors).toEqual([]);
+			} finally {
+				cleanup();
+				host.remove();
+			}
+		},
+	);
+
 	it('escapes inert sidecar delimiters without losing capture data', () => {
 		const manifest = createIndependentHydrateManifest(
 			template('widget'),
