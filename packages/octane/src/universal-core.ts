@@ -11479,8 +11479,15 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	private awaitReplay(replay: SuspendedMemoReplay): void {
 		this.awaitingReplay = replay;
 		const listener = (replay.listener = new SuspenseRetry(() => this.queueReplay(replay)));
-		listener.listen(this, replay.retryStores);
-		for (const wakeable of replay.wakeables) resumeOnSettle(wakeable, listener.ping);
+		// While the DOM hides this root because the root itself waits, this replay would
+		// only suspend on that again: wait for what the root waits for, or until shown.
+		// A DOM transition also leaves an urgent suspension, but no fallback on screen.
+		const waiting = this.urgentBoundarySuspension;
+		const root = waiting !== null && this.bridge?.holdRetry() ? waiting : null;
+		listener.listen(this, (root ?? replay).retryStores);
+		for (const wakeable of root ? [root.thenable] : replay.wakeables) {
+			resumeOnSettle(wakeable, listener.ping);
+		}
 	}
 
 	private publishLocalReplay(
