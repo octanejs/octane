@@ -316,7 +316,7 @@ describe.each([false, true])('a @try body that throws in an urgent render (dev=%
 // body. Its slots have already let go of that content, so nothing else would
 // run its cleanups, remove its portals or stop its queued updates.
 const OUTGOING_SOURCE = `
-import { createPortal, use, useEffect, useState } from 'octane';
+import { createPortal, use, useEffect, useLayoutEffect, useState } from 'octane';
 function Part(props) @{
 	const { name, live } = props;
 	useEffect(() => {
@@ -407,11 +407,29 @@ function FailingFallback(props) @{
 		<Rethrow err={err} />
 	}
 }
+function Slow(props) @{
+	const [left] = useState(props.left);
+	props.set.step();
+	if (left === 0) throw new Error('the fallback failed');
+	<>
+		<i />
+		<Slow {...props} left={left - 1} />
+	</>
+}
 function Field(props) @{
 	const [value, setValue] = useState<any>('ready');
 	props.set[props.name] = setValue;
 	if (value instanceof Error) throw value;
 	<Part {...props} name={value.then ? use(value) : value} />
+}
+function SlowFallback(props) @{
+	@try {
+		<Field {...props} name="first" />
+	} @pending {
+		<p>{'loading'}</p>
+	} @catch (err) {
+		<Slow {...props} left={3} />
+	}
 }
 function Fields(props) @{
 	@try {
@@ -428,7 +446,19 @@ function BadCleanup(props) @{
 		throw new Error('the cleanup failed');
 	};
 	useEffect(() => (props.cleanup === 'effect' ? fail : undefined), []);
+	useLayoutEffect(() => (props.cleanup === 'layout effect' ? fail : undefined), []);
 	<p ref={(el) => (props.cleanup === 'ref' && el !== null ? fail : undefined)}>{'old'}</p>
+}
+function Cleanup(props) @{
+	<>
+		@if (props.fails) {
+			<i />
+		} @else {
+			<BadCleanup {...props} />
+		}
+		<Part {...props} name="beside" />
+		<Failing {...props} />
+	</>
 }
 function CleanupInTry(props) @{
 	<>
@@ -470,14 +500,18 @@ const contents = {
 	Nested,
 	NestedCatch,
 	FailingFallback,
+	SlowFallback,
 	Fields,
+	Cleanup,
 	CleanupInTry,
 	CleanupInPending,
 };
 export function Page(props) @{
 	const Content = contents[props.content];
 	<main>
-		@if (props.pending) {
+		@if (props.pending === null) {
+			<Content {...props} />
+		} @else if (props.pending) {
 			@try {
 				<Content {...props} />
 			} @pending {
@@ -497,7 +531,7 @@ export function Page(props) @{
 `;
 
 describe.each([false, true])('content a failing @try body was deleting (dev=%s)', (dev) => {
-	function mountPage(content: string, pending: boolean, cleanup?: string) {
+	function mountPage(content: string, pending: boolean | null, cleanup?: string) {
 		const { Page } = loadCompiledFixtureSource(OUTGOING_SOURCE, {
 			id: `try-failed-body-outgoing-${dev}.tsrx`,
 			mode: 'client',
@@ -604,6 +638,44 @@ describe.each([false, true])('content a failing @try body was deleting (dev=%s)'
 				}
 		},
 	);
+
+	it.each(['effect', 'layout effect', 'ref'])(
+		'reports the update’s error too when its %s cleanup throws',
+		async (cleanup) => {
+			for (const pending of [false, true])
+				for (const [name, update] of Object.entries(updates)) {
+					const how = `${name}, ${pending ? 'with' : 'without'} @pending`;
+					const page = mountPage('Cleanup', pending, cleanup);
+					try {
+						await act(() => page.render(false));
+						await update(() => page.render(true));
+						expect(page.text(), how).toBe('caught: the cleanup failed');
+						expect(page.caught.sort(), how).toEqual(['failed', 'the cleanup failed']);
+						expect(page.uncaught, how).toEqual([]);
+					} finally {
+						page.remove();
+					}
+				}
+		},
+	);
+
+	it('doesn’t report an error whose fallback never showed', async () => {
+		const page = mountPage('SlowFallback', null);
+		// Each part of the fallback uses up the time of a step.
+		let now = 0;
+		const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+		page.set.step = () => (now += 10);
+		try {
+			await act(() => page.render(false));
+			startTransition(() => page.set.first(new Error('failed')));
+			for (let i = 0; i < 20; i++) await new Promise((next) => setTimeout(next, 0));
+			await act(() => {});
+			expect(page.caught).not.toContain('failed');
+		} finally {
+			clock.mockRestore();
+			page.remove();
+		}
+	});
 
 	it('doesn’t take the page with it when an earlier transition still waits', async () => {
 		const page = mountPage('Fields', true);

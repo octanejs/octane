@@ -179,7 +179,11 @@ import {
 	attemptHiddenReveal,
 	rebaseOffscreenEffectSeq,
 } from './render.js';
-import { registeredEnqueueInlineCaughtError, noteRecoverableHydrationError } from './roots.js';
+import {
+	keepInlineCaughtError,
+	registeredEnqueueInlineCaughtError,
+	noteRecoverableHydrationError,
+} from './roots.js';
 import { isAdoptionControl, markHydrationDiscard } from './hydration-presentation.js';
 import { applyStyleValue, applyStyleProperty } from './host-props.js';
 import type { OctaneNode } from './elements.js';
@@ -1344,6 +1348,7 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 ): ReturnType<TryHandler> {
 	const outer = state.parentBlock.disposed ? findTryHandler(state.parentBlock) : null;
 	if (outer !== null) return outer(error);
+	if (ROOT_ERROR_HANDLERS) keepInlineCaughtError(state);
 	switchToArm(state, error);
 	return state.block;
 }
