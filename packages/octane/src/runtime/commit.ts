@@ -690,25 +690,40 @@ function releaseOutgoing(owner: any): void {
 	else if (UNMOUNT_LITE_ARM) releaseLiteArm(owner);
 }
 
+/** The deletions of a pending structure that is dropped, as an `applyOutgoing` target. */
+export function slotDeletions(next: SlotNext): any[] {
+	// Without its parent, the log's moves and insertions do nothing.
+	return [() => applyOutgoing(next.out), null, null];
+}
+
 /**
  * Drop the commit work a render queued from `from` on, and the deletions it
  * retired past the first `retired`. Nothing it deleted has left the DOM, so a
- * dropped render restores no nodes.
+ * dropped render restores no nodes. The deletions of a body that is `replaced`
+ * stay: its slots have already let go of that content, so unmounting the body
+ * doesn't reach it.
  */
 export function dropRootOps(
 	transaction: RootRenderTransaction,
 	from: number,
 	retired: number,
+	replaced = false,
 ): void {
 	transaction.portalFrontiers = null;
 	const ops = transaction.ops;
+	let end = from;
 	for (let i = from; i < ops.length; i += 2) {
 		const target = ops[i + 1];
+		const slot = ops[i] === applySlotNext;
+		if (replaced && (slot ? target.next !== null : ops[i] === applyOutgoing)) {
+			ops[end++] = applyOutgoing;
+			ops[end++] = slot ? slotDeletions(target.next) : target;
+		}
 		// A bag keeps its committed values; a slot drops its pending structure.
-		if (ops[i] === applySlotNext) target.next = null;
+		if (slot) target.next = null;
 		else if (BAGS_STAGED && ops[i] === commitQueuedBag) target.$ &= BAG_SIZE;
 	}
-	ops.length = from;
+	ops.length = end;
 	const set = transaction.retired;
 	if (set !== null && set.size > retired) {
 		let i = 0;

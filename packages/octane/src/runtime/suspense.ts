@@ -211,6 +211,8 @@ import {
 	noteFrontierMember,
 	usesFrontier,
 	applySlotNext,
+	applyOutgoing,
+	slotDeletions,
 	journalBag,
 	journalObjectOnce,
 	rollbackTransitionJournal,
@@ -3539,7 +3541,7 @@ export function switchToCatch(state: TrySlot, err: any, reportInline = false): v
 /**
  * Drop the commit work queued for a try body the catch arm replaces: its bags'
  * writes and its slots' structure, from any render of it in this transaction
- * (#2043). None of it may reach the page.
+ * (#2043). None of it may reach the page. Deletions stay (dropRootOps).
  */
 function dropBodyOps(transaction: RootRenderTransaction, body: Block): void {
 	const ops = transaction.ops;
@@ -3552,10 +3554,10 @@ function dropBodyOps(transaction: RootRenderTransaction, body: Block): void {
 				? target.next[target.$ & BAG_SIZE]?.block
 				: null;
 		if (owner == null || !blockIsAncestor(body, owner)) continue;
+		ops[i] = slot ? applyOutgoing : noop;
+		ops[i + 1] = slot ? slotDeletions(target.next) : null;
 		if (slot) target.next = null;
 		else target.$ &= BAG_SIZE;
-		ops[i] = noop;
-		ops[i + 1] = null;
 	}
 }
 

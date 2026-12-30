@@ -2040,7 +2040,7 @@ function handleVisibleTryThrow(
 		// reaches the page: its bag writes, structure and resources (#2043).
 		// Hints it requested went in when it requested them, as React's do.
 		if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
-			dropRootOps(transaction, opsFrom, retiredFrom);
+			dropRootOps(transaction, opsFrom, retiredFrom, true);
 		switchToCatch(state, renderError, true);
 	}
 }
@@ -2306,7 +2306,7 @@ function wrapVisibleTrySlice(
 				restoreSiblings();
 			} else {
 				if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
-					dropRootOps(transaction, opsFrom, retiredFrom);
+					dropRootOps(transaction, opsFrom, retiredFrom, true);
 				restoreSiblings();
 				switchToCatch(state, error, true);
 			}
