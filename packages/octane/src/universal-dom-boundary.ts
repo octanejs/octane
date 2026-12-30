@@ -13,6 +13,7 @@ import {
 	type Context,
 	type Scope,
 } from './runtime.js';
+import { blockRare } from './runtime/block.js';
 import {
 	isRendererRegion,
 	type RendererRegion,
@@ -22,6 +23,7 @@ import {
 	type UniversalPausedRender,
 	type UniversalPreparedAttempt,
 	type UniversalRoot,
+	type UniversalSuspendedAttempt,
 } from './universal-core.js';
 import { registerClientRendererBridge } from './renderer-bridge.js';
 
@@ -41,10 +43,13 @@ type BoundaryAttempt = UniversalPreparedAttempt | UniversalPausedRender;
 interface BoundaryOwner {
 	readContext<T>(context: UniversalContext<T>): T;
 	invalidate(transition: boolean): void;
+	/** Whether a pending arm's retry waits until the DOM shows this boundary. */
+	holdRetry(): boolean;
+	setHidden(hidden: boolean): void;
 	shouldYield(): boolean;
 	/** Prepares the root; `invalidated`: the root has scheduled work to render. */
 	prepareRoot(prepare: (invalidated: boolean) => BoundaryAttempt): BoundaryAttempt;
-	/** Aborts an attempt whose DOM render was discarded, starting no DOM transition. */
+	/** Aborts an attempt the DOM discarded or keeps hidden, starting no DOM transition. */
 	abortDiscarded(abort: () => void): void;
 }
 
@@ -54,13 +59,14 @@ interface BoundaryRoot extends UniversalRoot {
 	__prepareBoundaryScheduled(
 		component: UniversalComponent<any>,
 		props: any,
+		slice: boolean,
 	): {
 		readonly attempt: BoundaryAttempt;
 		readonly transition: boolean;
 		readonly projectedThenable: PromiseLike<unknown> | null;
 	};
 	__resumeBoundary(paused: UniversalPausedRender): BoundaryAttempt | null;
-	__abortBoundary(paused: UniversalPausedRender): void;
+	__abortBoundary(attempt: UniversalPausedRender | UniversalSuspendedAttempt): void;
 	__scheduleMicrotask(callback: () => void): void;
 	__runCommitTasks(tasks: readonly (() => void)[]): void;
 }
@@ -76,11 +82,13 @@ interface HostBoundaryState {
 	suspensionRetained: boolean;
 	/** A retained suspended attempt later failed while preparing its retry. */
 	retryErrored: boolean;
+	/** An urgent update of the root was rendered, but not committed yet. */
+	urgentOpen: boolean;
 	pending: BoundaryAttempt | null;
 }
 
 function abortAttempt(root: BoundaryRoot, attempt: BoundaryAttempt): void {
-	if (attempt.status === 'paused') root.__abortBoundary(attempt);
+	if (attempt.status === 'paused' || attempt.status === 'suspended') root.__abortBoundary(attempt);
 	else attempt.abort();
 }
 
@@ -93,6 +101,7 @@ const BOUNDARY_INVALIDATE_SLOT = Symbol('octane.universal.boundary.invalidate');
 const BOUNDARY_COMMIT_SLOT = Symbol('octane.universal.boundary.commit');
 const BOUNDARY_ATTEMPT_LIFETIME_SLOT = Symbol('octane.universal.boundary.attempt-lifetime');
 const BOUNDARY_LIFETIME_SLOT = Symbol('octane.universal.boundary.lifetime');
+const BOUNDARY_VISIBLE_SLOT = Symbol('octane.universal.boundary.visible');
 
 function assertRendererId(value: unknown): asserts value is string {
 	if (typeof value !== 'string' || value.trim() === '') {
@@ -158,6 +167,8 @@ export function createUniversalHostBoundary(renderer: string): ((
 			let preparing = false;
 			let deferred: boolean | null = null;
 			let discarding = false;
+			let hidden = false;
+			let heldRetry = false;
 			const rerender = () => invalidate((value) => value + 1);
 			const owner: BoundaryOwner = {
 				readContext<T>(context: UniversalContext<T>) {
@@ -172,6 +183,16 @@ export function createUniversalHostBoundary(renderer: string): ((
 						if (!discarding) startDomTransition(rerender);
 					} else rerender();
 				},
+				// The DOM drops what a hidden boundary renders, which gives the root this
+				// retry back. Raising it again at once would loop.
+				holdRetry() {
+					return (heldRetry = hidden);
+				},
+				// The DOM can show the boundary without rendering it.
+				setHidden(value) {
+					hidden = value;
+					if (!hidden && heldRetry) owner.invalidate(false);
+				},
 				// The root's transition render shares the budget of the DOM transition
 				// slice rendering this boundary.
 				shouldYield() {
@@ -180,6 +201,7 @@ export function createUniversalHostBoundary(renderer: string): ((
 				prepareRoot(prepare) {
 					const invalidated = rootInvalidated;
 					rootInvalidated = false;
+					heldRetry = false;
 					preparing = true;
 					try {
 						return prepare(invalidated);
@@ -188,22 +210,23 @@ export function createUniversalHostBoundary(renderer: string): ((
 						// A superseded attempt requeues its transitions as this render
 						// prepares. Re-rendering the boundary now would supersede this
 						// render's attempt in turn, and raise the same invalidation again,
-						// so the boundary renders again once this render commits or is
-						// discarded.
+						// so the boundary renders again once this render commits. If the DOM
+						// discards it or keeps it hidden, abortDiscarded applies instead.
 						if (deferred !== null) {
 							const transition = deferred;
 							deferred = null;
 							scheduleRenderCleanup(state!.root.__scheduleMicrotask, state!.root, () => {
-								if (boundaryStates.get(scope) === state) owner.invalidate(transition);
+								if (boundaryStates.get(scope) !== state) return;
+								if (!transition || state!.pending === null) owner.invalidate(transition);
 							});
 						}
 					}
 				},
 				// The DOM renders this boundary again when it renders the work it
-				// discarded: once the Suspense that discarded it settles, or when it
-				// restarts a preempted transition. The transitions the abort requeues
-				// wait for that render. A DOM transition started now would render the
-				// suspended work again at once, suspend again, and loop.
+				// discarded or shows the content it hides: once the Suspense settles,
+				// the Activity is visible, or a preempted transition restarts. The
+				// transitions the abort requeues wait for that render. A DOM transition
+				// started now would render the same work again at once, and loop.
 				abortDiscarded(abort) {
 					discarding = true;
 					try {
@@ -220,9 +243,11 @@ export function createUniversalHostBoundary(renderer: string): ((
 				lifetimeCommitted: false,
 				suspensionRetained: false,
 				retryErrored: false,
+				urgentOpen: false,
 				pending: null,
 			};
 			boundaryStates.set(scope, state);
+			blockRare(scope.block).keepsTransitions = true;
 			state.root.setBridge(owner);
 		} else if (state.root !== props.root) {
 			throw new Error('Changing the root owned by a mounted universal boundary is not supported.');
@@ -253,9 +278,20 @@ export function createUniversalHostBoundary(renderer: string): ((
 		try {
 			attempt = state.owner.prepareRoot((invalidated) => {
 				if (!invalidated) return state!.root.prepare(component, componentProps);
-				const preparation = state!.root.__prepareBoundaryScheduled(component, componentProps);
+				const { urgentOpen } = state!;
+				const preparation = state!.root.__prepareBoundaryScheduled(
+					component,
+					componentProps,
+					!urgentOpen,
+				);
 				transitionAttempt = preparation.transition;
 				projectedThenable = preparation.projectedThenable;
+				if (!transitionAttempt) state!.urgentOpen = true;
+				else if (urgentOpen && preparation.attempt.status === 'suspended') {
+					// The transition waits for data. The urgent update can't wait with it.
+					transitionAttempt = false;
+					return state!.root.prepare(component, componentProps);
+				}
 				return preparation.attempt;
 			});
 		} catch (error) {
@@ -290,7 +326,10 @@ export function createUniversalHostBoundary(renderer: string): ((
 			() => {
 				if (state!.pending !== attempt) return;
 				try {
-					if (attempt.status === 'prepared') attempt.commit();
+					if (attempt.status === 'prepared') {
+						attempt.commit();
+						state!.urgentOpen = false;
+					}
 					// Suspension commits the DOM owner's lifetime without accepting a
 					// universal host batch. Retain its bridge so settlement can retry with
 					// the same context and error owner.
@@ -309,6 +348,16 @@ export function createUniversalHostBoundary(renderer: string): ((
 			},
 			[attempt],
 			BOUNDARY_COMMIT_SLOT,
+		);
+		// The DOM disconnects layout effects while it hides their content.
+		const { owner } = state;
+		useDomLayoutEffect(
+			() => {
+				owner.setHidden(false);
+				return () => owner.setHidden(true);
+			},
+			[owner],
+			BOUNDARY_VISIBLE_SLOT,
 		);
 		// Host-root ownership must survive DOM Suspense/Activity deactivation.
 		// Mark each attempt separately: a prepared attempt that reaches insertion
@@ -357,7 +406,6 @@ export function createUniversalHostBoundary(renderer: string): ((
 			[],
 			BOUNDARY_LIFETIME_SLOT,
 		);
-		let discarded = false;
 		scheduleRenderCleanup(
 			state.root.__scheduleMicrotask,
 			state.root,
@@ -365,10 +413,7 @@ export function createUniversalHostBoundary(renderer: string): ((
 				if (state!.pending !== attempt) return;
 				state!.pending = null;
 				state!.root.__runCommitTasks([
-					() => {
-						if (discarded) state!.owner.abortDiscarded(() => abortAttempt(state!.root, attempt));
-						else abortAttempt(state!.root, attempt);
-					},
+					() => state!.owner.abortDiscarded(() => abortAttempt(state!.root, attempt)),
 					() => {
 						// Preserve either a prepared deletion lifetime or a suspended retry
 						// bridge when insertion committed before layout was skipped. Only an
@@ -381,7 +426,6 @@ export function createUniversalHostBoundary(renderer: string): ((
 				]);
 			},
 			() => {
-				discarded = true;
 				if (
 					scope.block.disposed &&
 					!state!.ownerCommitted &&

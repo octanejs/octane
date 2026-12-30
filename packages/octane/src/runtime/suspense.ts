@@ -79,6 +79,7 @@ import {
 	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
 import {
+	ACTIVITY_SLOTS_USED,
 	EFFECT_HOOKS,
 	CATCH_ARM_ENABLED,
 	PORTAL_EVENTS_USED,
@@ -179,7 +180,11 @@ import {
 	attemptHiddenReveal,
 	rebaseOffscreenEffectSeq,
 } from './render.js';
-import { registeredEnqueueInlineCaughtError, noteRecoverableHydrationError } from './roots.js';
+import {
+	keepInlineCaughtError,
+	registeredEnqueueInlineCaughtError,
+	noteRecoverableHydrationError,
+} from './roots.js';
 import { isAdoptionControl, markHydrationDiscard } from './hydration-presentation.js';
 import { applyStyleValue, applyStyleProperty } from './host-props.js';
 import type { OctaneNode } from './elements.js';
@@ -211,6 +216,8 @@ import {
 	noteFrontierMember,
 	usesFrontier,
 	applySlotNext,
+	applyOutgoing,
+	slotDeletions,
 	journalBag,
 	journalObjectOnce,
 	rollbackTransitionJournal,
@@ -1321,16 +1328,30 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 	);
 	body.idState = state.idState;
 	if (hydrationStarted && start === state.start) body.exclusiveMarkers = true;
-	blockRare(body).tryHandler = (error: unknown) => {
-		switchErrorToCatch(state, error);
-		return state.block;
-	};
+	blockRare(body).tryHandler = (error: unknown) => catchBodyError(state, error, switchErrorToCatch);
 	state.block = body;
 	// A boundary the server left to the client renders there, catch arm included,
 	// so a body that throws takes its client-built DOM with it.
 	if (hydrationStarted && freshBoundary)
 		hydration!.suspend(() => renderErrorBody(state, body, hydration));
 	else renderErrorBody(state, body, hydration);
+}
+
+/**
+ * Show an error of `state`'s body in its catch arm, and return that arm. A
+ * cleanup of content the body deleted can throw after the boundary itself has
+ * left with its surroundings. The next boundary out takes that error.
+ */
+function catchBodyError<S extends TrySlot | ErrorSlot>(
+	state: S,
+	error: unknown,
+	switchToArm: (state: S, error: unknown) => void,
+): ReturnType<TryHandler> {
+	const outer = state.parentBlock.disposed ? findTryHandler(state.parentBlock) : null;
+	if (outer !== null) return outer(error);
+	if (ROOT_ERROR_HANDLERS) keepInlineCaughtError(state);
+	switchToArm(state, error);
+	return state.block;
 }
 
 // `unwindMark`: where the slice queue stood when the body began rendering. Its
@@ -1774,13 +1795,10 @@ function createTryBody(
 	if (hydrationStarted && start === state.start) block.exclusiveMarkers = true;
 	const rare = blockRare(block);
 	rare.trySlot = state;
-	rare.tryHandler = (error: unknown) => {
-		switchToCatch(state, error);
-		return state.block;
-	};
+	rare.tryHandler = (error: unknown) => catchBodyError(state, error, switchToCatch);
 	if (!state.propagateSuspense) {
-		rare.suspenseHandler = (thenable: TrackedThenable<any>, sourceBlock: Block) => {
-			handleSuspense(state, thenable, sourceBlock);
+		rare.suspenseHandler = (thenable: TrackedThenable<any>, sourceBlock: Block, mode) => {
+			handleSuspense(state, thenable, sourceBlock, -1, mode);
 		};
 	}
 	state.tryBlock = block;
@@ -2539,6 +2557,7 @@ export function handleSuspense(
 	// every caller that renders outside an armed window (a fresh mount or a
 	// retry, neither of which has committed content to keep whole).
 	journalCheckpoint = -1,
+	mode = sourceBlock.currentRenderMode,
 ): void {
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCount(ProfileCounter.BOUNDARY_SUSPEND);
@@ -2573,7 +2592,7 @@ export function handleSuspense(
 	// through to connected hide + @pending.
 	// An urgent render supersedes the pending transition, even when it also
 	// suspends. The fallback must become visible and the old pending cue end.
-	const isTransition = sourceBlock.currentRenderMode === 'transition';
+	const isTransition = mode === 'transition';
 	if (isTransition && state.hasResolved && state.branch === 1 && state.hiddenDom === null) {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileCount(ProfileCounter.BOUNDARY_HOLD);
@@ -3539,7 +3558,7 @@ export function switchToCatch(state: TrySlot, err: any, reportInline = false): v
 /**
  * Drop the commit work queued for a try body the catch arm replaces: its bags'
  * writes and its slots' structure, from any render of it in this transaction
- * (#2043). None of it may reach the page.
+ * (#2043). None of it may reach the page. Deletions stay (dropRootOps).
  */
 function dropBodyOps(transaction: RootRenderTransaction, body: Block): void {
 	const ops = transaction.ops;
@@ -3552,10 +3571,10 @@ function dropBodyOps(transaction: RootRenderTransaction, body: Block): void {
 				? target.next[target.$ & BAG_SIZE]?.block
 				: null;
 		if (owner == null || !blockIsAncestor(body, owner)) continue;
+		ops[i] = slot ? applyOutgoing : noop;
+		ops[i + 1] = slot ? slotDeletions(target.next) : null;
 		if (slot) target.next = null;
 		else target.$ &= BAG_SIZE;
-		ops[i] = noop;
-		ops[i + 1] = null;
 	}
 }
 
@@ -3726,6 +3745,9 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		if (parent !== null) parent(nextError);
 		else console.error('catch body threw, no outer tryBlock:', nextError);
 	} finally {
+		// The arm is new, and a hidden Activity around it may not render again.
+		const hiddenActivity = ACTIVITY_SLOTS_USED ? findHiddenActivity(state.parentBlock) : null;
+		if (hiddenActivity !== null) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
 		if (reportInline && !control && ROOT_ERROR_HANDLERS) registeredEnqueueInlineCaughtError(state);
 	}
 }
@@ -3751,7 +3773,7 @@ export function findTryHandler(block: Block | null): TryHandler | null {
  * everything else goes to `rare.tryHandler`. An unowned suspension retries through
  * its client root; an unclaimed application error is rethrown to the caller.
  */
-export function handleRenderError(block: Block, err: any): void {
+export function handleRenderError(block: Block, err: any, mode = block.currentRenderMode): void {
 	if (isAdoptionControl(err)) throw err;
 	// §6.3 HostContextRequest: a foreign-context read the owner could not
 	// satisfy synchronously. This is a hosted-root control signal, NOT an
@@ -3770,7 +3792,7 @@ export function handleRenderError(block: Block, err: any): void {
 		while (b) {
 			const h = b.rare?.suspenseHandler;
 			if (h) {
-				h(err.thenable, block);
+				h(err.thenable, block, mode);
 				return;
 			}
 			b = b.parentBlock;

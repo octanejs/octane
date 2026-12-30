@@ -280,7 +280,7 @@
         {
           "path": "packages/legendapp-list/tests/browser/_driver.ts",
           "role": "support",
-          "sha256": "90679ee087f56bbccca87e681da475640555a36b320c510c25bdfc2467b36f51"
+          "sha256": "3f268f48850cf6b531622d616fff89a570a0ac3d56c7a7b4443da74f7940f25a"
         },
         {
           "path": "packages/legendapp-list/tests/browser/harness/scenarios.tsrx",

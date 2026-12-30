@@ -708,7 +708,7 @@ export function renderTransitionFall(block: Block): void {
 	}
 }
 
-export function renderBlockInner(block: Block): true | undefined {
+export function renderBlockInner(block: Block, replay: boolean): true | undefined {
 	// Keep retries visible to compiler-owned cache hits throughout the body. A
 	// fresh invalidation during this attempt replaces RETRYING, so successful
 	// hidden renders cannot erase work still waiting for their reveal.
@@ -785,10 +785,13 @@ export function renderBlockInner(block: Block): true | undefined {
 	// An urgent ancestor renders this child's urgent updates only, even when the
 	// child already queued a transition. Preserve that queue entry so its later
 	// owned pass gets the transition's boundary journal and reveal policy.
+	// A replay of a transition pass is that owned pass: its own body queued the
+	// update (scheduleRender).
 	const keepsTransition =
 		TRANSITION_ROOT_DRIVER &&
 		block.pending &&
 		block.pendingMode === 'transition' &&
+		!(replay && block.currentRenderMode === 'transition') &&
 		continuesParentTree &&
 		prevBlock!.currentRenderMode === 'urgent'
 			? TRANSITION_ROOT_DRIVER
@@ -2037,7 +2040,7 @@ function handleVisibleTryThrow(
 		// reaches the page: its bag writes, structure and resources (#2043).
 		// Hints it requested went in when it requested them, as React's do.
 		if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
-			dropRootOps(transaction, opsFrom, retiredFrom);
+			dropRootOps(transaction, opsFrom, retiredFrom, true);
 		switchToCatch(state, renderError, true);
 	}
 }
@@ -2303,7 +2306,7 @@ function wrapVisibleTrySlice(
 				restoreSiblings();
 			} else {
 				if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
-					dropRootOps(transaction, opsFrom, retiredFrom);
+					dropRootOps(transaction, opsFrom, retiredFrom, true);
 				restoreSiblings();
 				switchToCatch(state, error, true);
 			}

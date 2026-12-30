@@ -362,6 +362,25 @@ function inlineCaughtErrorOwner(block: Block): ScheduledVisibilityOwner | null {
 	return null;
 }
 
+/** Catch arms that a cleanup's error replaced, with their own still to report. */
+const REPLACED_CATCHES = new WeakSet<Block>();
+
+/**
+ * Another error is about to replace `state`'s catch arm. Once the arm's render
+ * has committed, that commit reports its error all the same.
+ */
+export function keepInlineCaughtError(state: TrySlot | ErrorSlot): void {
+	const block = state.block;
+	if (state.branch !== 0 || block === null) return;
+	// The cleanup's error can already be rendering when it reaches this arm.
+	const open = block.idState.renderOwner?.transaction;
+	if (!open || block.createdStamp !== open.createdStamp) REPLACED_CATCHES.add(block);
+}
+
+function reportsCatch(state: TrySlot | ErrorSlot, block: Block): boolean {
+	return state.block === block ? !block.disposed : REPLACED_CATCHES.has(block);
+}
+
 /** Inline boundary catches have no scheduled-error caller to report for them. */
 export function registeredEnqueueInlineCaughtError(state: TrySlot | ErrorSlot): void {
 	if (ROOT_ERROR_HANDLERS === null || state.branch !== 0) return;
@@ -377,7 +396,7 @@ export function registeredEnqueueInlineCaughtError(state: TrySlot | ErrorSlot): 
 	// during another action cannot publish it before this fallback's refs/layout.
 	const action = (owner?: ScheduledVisibilityOwner): InlineCaughtErrorReport | void => {
 		parked = null;
-		if (block.disposed || state.block !== block) return;
+		if (!reportsCatch(state, block)) return;
 		const hidden = owner ?? findScheduledVisibilityOwner(block, true);
 		if (hidden !== null) {
 			if (!cleanupRegistered) {
@@ -411,7 +430,7 @@ export function registeredPublishInlineCaughtErrorReports(
 ): void {
 	for (let i = 0; i < reports.length; i++) {
 		const report = reports[i];
-		if (report.block.disposed || report.state.block !== report.block) continue;
+		if (!reportsCatch(report.state, report.block)) continue;
 		const hidden = findScheduledVisibilityOwner(report.block, true);
 		if (hidden !== null) {
 			report.resume();

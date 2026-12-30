@@ -375,7 +375,13 @@ export interface BlockRare {
 	// Try/Suspense/Activity boundary registration on the boundary's own blocks.
 	tryHandler: TryHandler | undefined;
 	suspenseHandler:
-		((thenable: TrackedThenable<unknown>, sourceBlock: Block) => void) | null | undefined;
+		| ((
+				thenable: TrackedThenable<unknown>,
+				sourceBlock: Block,
+				mode: Block['currentRenderMode'],
+		  ) => void)
+		| null
+		| undefined;
 	trySlot: TrySlot | undefined;
 	activitySlot: ActivitySlot | undefined;
 	// `use(thenable)` state: entries plus the per-render call-order counter, which
@@ -406,6 +412,9 @@ export interface BlockRare {
 	eventCommitted: number;
 	// A `<ViewTransition>` component's current props (docs/view-transitions-plan.md).
 	vt: ViewTransitionProps | null;
+	// A universal root's boundary. The root keeps its own unfinished transitions,
+	// so an enclosing @try has nothing to roll back when they render.
+	keepsTransitions: boolean;
 }
 
 /** The Block's feature-only record, allocated on first use. Never call it on a LiteBlockImpl. */
@@ -426,6 +435,7 @@ export function blockRare(block: Block): BlockRare {
 		eventRender: 0,
 		eventCommitted: 0,
 		vt: null,
+		keepsTransitions: false,
 	});
 }
 

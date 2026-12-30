@@ -100,8 +100,8 @@ function resolveExtends(spec, fromDir) {
 
 /**
  * Load a tsconfig with its `extends` chain flattened. `compilerOptions` merges
- * shallowly with the child winning, which is what TypeScript itself does and is
- * the only part the doctor checks read.
+ * shallowly with the child winning, and later bases overriding earlier ones,
+ * which is what TypeScript itself does.
  *
  * @param {string} root
  * @param {string} [file]
@@ -114,12 +114,15 @@ export function loadTsconfig(root, file = path.join(root, 'tsconfig.json')) {
 	const chain = [];
 	/** @type {any} */
 	let merged = {};
-	/** @type {string | null} */
-	let current = file;
+	const pending = [file];
 
-	while (current && chain.length < EXTENDS_LIMIT) {
+	while (pending.length > 0 && chain.length < EXTENDS_LIMIT) {
+		const current = pending.pop();
+		if (current === undefined) break;
+		// A shared base was already merged at a higher priority.
+		if (chain.includes(current)) continue;
 		const config = readJsonc(current);
-		if (!config) break;
+		if (!config) continue;
 		chain.push(current);
 
 		merged = {
@@ -128,9 +131,13 @@ export function loadTsconfig(root, file = path.join(root, 'tsconfig.json')) {
 			compilerOptions: { ...(config.compilerOptions ?? {}), ...(merged.compilerOptions ?? {}) },
 		};
 
-		const parent = config.extends;
-		if (typeof parent !== 'string') break;
-		current = resolveExtends(parent, path.dirname(current));
+		const parents = Array.isArray(config.extends) ? config.extends : [config.extends];
+		// The stack visits later bases first so their options win the merge above.
+		for (const parent of parents) {
+			if (typeof parent !== 'string') continue;
+			const resolved = resolveExtends(parent, path.dirname(current));
+			if (resolved) pending.push(resolved);
+		}
 	}
 
 	return chain.length > 0 ? { path: file, config: merged, chain } : null;
@@ -207,9 +214,61 @@ export function findCopies(root, name) {
 		}
 	}
 
+	/** @type {Set<string>} */
+	const pnpmStores = new Set();
+	const projectDir = path.resolve(root);
+	// Workspace packages link into the workspace root's default virtual store.
+	for (let dir = projectDir; ; dir = path.dirname(dir)) {
+		const workspace = existsSync(path.join(dir, 'pnpm-workspace.yaml'));
+		if (dir === projectDir || workspace) {
+			try {
+				pnpmStores.add(realpathSync(path.join(dir, 'node_modules', '.pnpm')));
+			} catch {
+				// No default pnpm virtual store here.
+			}
+		}
+		if (workspace || path.dirname(dir) === dir) break;
+	}
+
 	for (const owner of owners) {
 		if (owner === name) continue;
-		record(path.join(modules, owner, 'node_modules', name), owner);
+		const ownerDir = path.join(modules, owner);
+		record(path.join(ownerDir, 'node_modules', name), owner);
+
+		// pnpm links the direct dependency into node_modules but places its own
+		// dependencies beside the real package in the virtual store, not inside
+		// the link. Resolve from the physical owner as Node does.
+		let realOwner;
+		try {
+			realOwner = realpathSync(ownerDir);
+		} catch {
+			continue;
+		}
+		if (realOwner === ownerDir) continue;
+
+		// An isolated pnpm package's sibling links are its installed edges,
+		// including dependencies added by packageExtensions or readPackage.
+		let ownerModules = path.dirname(realOwner);
+		if (path.basename(ownerModules).startsWith('@')) ownerModules = path.dirname(ownerModules);
+		if (
+			path.basename(ownerModules) === 'node_modules' &&
+			pnpmStores.has(path.dirname(path.dirname(ownerModules)))
+		) {
+			record(path.join(ownerModules, name), owner);
+		}
+
+		// A linked package may live under an unrelated project's hoisted
+		// modules. Only search its ancestors along declared runtime edges.
+		const manifest = readJsonc(path.join(realOwner, 'package.json'));
+		if (
+			!Object.hasOwn(manifest?.dependencies ?? {}, name) &&
+			!Object.hasOwn(manifest?.peerDependencies ?? {}, name) &&
+			!Object.hasOwn(manifest?.optionalDependencies ?? {}, name)
+		)
+			continue;
+
+		const installed = readInstalled(realOwner, name);
+		if (installed) record(installed.dir, owner);
 	}
 
 	return [...found.values()];
