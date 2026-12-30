@@ -3,13 +3,22 @@ import {
 	createObjectContainer,
 	createObjectDriver,
 	createUniversalRoot,
+	startTransition,
+	type ObjectHostContainer,
 	type ObjectHostInstance,
+	type UniversalRootOptions,
 } from '../src/universal.js';
-import { AtomicScene, CompositionScene } from './_fixtures/universal-composition.object.tsrx';
+import { act } from './_helpers';
+import {
+	AtomicScene,
+	CatchThenPendingScene,
+	CatchThenWaitingScene,
+	CompositionScene,
+} from './_fixtures/universal-composition.object.tsrx';
 
-function objectRoot() {
+function objectRoot(options?: UniversalRootOptions<ObjectHostContainer>) {
 	const container = createObjectContainer();
-	const root = createUniversalRoot(container, createObjectDriver());
+	const root = createUniversalRoot(container, createObjectDriver(), options);
 	return { container, root };
 }
 
@@ -399,6 +408,40 @@ describe('universal component composition', () => {
 		expect(findInstances(container, 'result')).toEqual([]);
 		root.unmount();
 		await Promise.resolve();
+	});
+
+	it('does not hand a caught error to a boundary without @catch that takes its place', () => {
+		const { container, root } = objectRoot();
+		const types = () => container.children.map((child) => child.type);
+		for (let round = 0; round < 2; round++) {
+			root.render(CatchThenPendingScene, { next: false });
+			expect(types()).toEqual(['caught-result']);
+			root.render(CatchThenPendingScene, { next: true });
+			expect(types()).toEqual(['result']);
+		}
+		root.unmount();
+	});
+
+	it('finishes a transition whose new boundary replaces one without @pending', async () => {
+		const { container, root } = objectRoot({ scheduleTask: queueMicrotask });
+		const types = () => container.children.map((child) => child.type);
+		let setNext!: (next: boolean) => void;
+		const resource = deferred<string>();
+		root.render(CatchThenWaitingScene, {
+			expose: (set: typeof setNext) => (setNext = set),
+			resource: resource.promise,
+		});
+		expect(types()).toEqual(['result']);
+
+		// A new boundary shows its @pending arm. Only one that already showed
+		// content of its own holds the transition back.
+		await act(() => startTransition(() => setNext(true)));
+		expect(types()).toEqual(['pending-result']);
+
+		await act(() => resource.resolve('resolved'));
+		expect(types()).toEqual(['result']);
+		expect(findInstance(container, 'result').props.value).toBe('resolved');
+		root.unmount();
 	});
 });
 

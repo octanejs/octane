@@ -955,6 +955,84 @@ it.each([
 	}
 });
 
+it('loads again for a prefetch no one observes, and never takes a reply older than the feed event', async () => {
+	const env = await setup(2);
+	const start = Date.now();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+	try {
+		env.stopLastRead();
+		const store = env.stores[1]!;
+		store.invalidate(['item']);
+		// Both tabs wait on requests sent before the event.
+		const older = env.reads[0]!.refresh();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+		const settled = vi.fn();
+		const waiting = store.prefetch(env.item, undefined).then(settled);
+		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+
+		now.mockReturnValue(start + 5);
+		env.change.resolve();
+		await vi.waitFor(() => expect(env.requests.length).toBeGreaterThan(3));
+		await Promise.all(env.stores.map((s) => s.prefetch(marker, undefined)));
+		for (const i of [1, 2]) env.requests[i]!.resolve({ ok: true, value: i });
+		await env.stores[1]!.read(marker).refresh();
+		expect(settled).not.toHaveBeenCalled();
+		expect(env.reads[1]!.getSnapshot().value).toBe(0);
+
+		for (const i of env.requests.keys()) env.requests[i]!.resolve({ ok: true, value: 5 });
+		await Promise.all([older, waiting]);
+		expect(env.reads[1]!.getSnapshot()).toMatchObject({ value: 5, stale: false });
+	} finally {
+		now.mockRestore();
+		await env.dispose();
+	}
+});
+
+it('loads for a prefetch no one observes without joining a reload older than a local value', async () => {
+	const checking = Promise.withResolvers<void>();
+	const slow: typeof output = {
+		'~standard': {
+			...output['~standard'],
+			async validate(value) {
+				if (value === 9) await checking.promise;
+				return output['~standard'].validate(value);
+			},
+		},
+	};
+	const env = await setup(2, 60_000, slow);
+	const start = Date.now();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+	try {
+		env.stopLastRead();
+		const store = env.stores[1]!;
+		store.invalidate(['item']);
+		const waiting = store.prefetch(env.item, undefined);
+		await vi.waitFor(() => expect(env.requests).toHaveLength(2));
+
+		// The first tab reloads for the event before the second hears of it.
+		now.mockReturnValue(start + 5);
+		const resume = env.holdDelivery();
+		env.change.resolve();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(3));
+		now.mockReturnValue(start + 10);
+		void store.publish(env.item, undefined, 9);
+		now.mockReturnValue(start + 15);
+		resume();
+		await vi.waitFor(() => expect(env.requests).toHaveLength(4));
+		env.requests[2]!.resolve({ ok: true, value: 2 });
+		await env.stores[0]!.read(marker).refresh();
+		expect(env.reads[1]!.getSnapshot().value).not.toBe(2);
+		env.requests[3]!.resolve({ ok: true, value: 3 });
+		checking.resolve();
+		await waiting;
+		expect(env.reads[1]!.getSnapshot()).toMatchObject({ value: 3, stale: false });
+	} finally {
+		checking.resolve();
+		now.mockRestore();
+		await env.dispose();
+	}
+});
+
 it.each(['feed event', 'confirmed write'])(
 	'shows a paused reader the shared result after a late %s',
 	async (cause) => {
@@ -1395,5 +1473,50 @@ it('converges when two replicas reload an aged read and the replies land in reve
 		);
 	} finally {
 		await env.dispose();
+	}
+});
+
+it('does not empty a list with an older shared reply after its entity is invalidated', async () => {
+	const rows = [{ id: 'a', title: 'Tides', done: false }];
+	const list = read({
+		name: 'optional',
+		output: Todo.list,
+		fresh: Infinity,
+		persist: false,
+		entities: (rows) => (rows.length ? Todo.from(rows) : []),
+	});
+	const older = Promise.withResolvers<DataReply>();
+	let lists = 0;
+	const owner = createDataOwner({
+		contracts: [list, marker],
+		transport: async ({ name }) => {
+			if (name === marker.name) return { ok: true, value: 0 };
+			return ++lists === 1 ? older.promise : { ok: true, value: rows };
+		},
+	});
+	const channels = [new MessageChannel(), new MessageChannel()];
+	const [peer, store] = channels.map(({ port1, port2 }) => {
+		owner.connect(port1);
+		return createReplica(port2, { contracts: [list, marker] });
+	});
+	try {
+		const first = peer!.prefetch(list, undefined);
+		await vi.waitFor(() => expect(lists).toBe(1));
+		await store!.publish(list, undefined, rows);
+		store!.invalidate(['todo']);
+		const second = store!.prefetch(list, undefined);
+		// The owner has seen the prefetch once it answers a later request from the same tab.
+		await store!.read(marker).refresh();
+		older.resolve({ ok: true, value: [] });
+		await Promise.all([first, second]);
+		expect(store!.read(list).getSnapshot()).toMatchObject({ value: rows, stale: false });
+	} finally {
+		older.resolve({ ok: true, value: [] });
+		await Promise.all([peer!.dispose(), store!.dispose()]);
+		for (const { port1, port2 } of channels) {
+			owner.disconnect(port1);
+			port1.close();
+			port2.close();
+		}
 	}
 });
