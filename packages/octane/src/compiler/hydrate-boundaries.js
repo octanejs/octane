@@ -2118,7 +2118,7 @@ function createModuleMovePlanAst(analysis, request) {
 			records.add(record);
 		}
 	}
-	const markEager = (seeds, excluded = new Set()) => {
+	const markEager = (seeds, excluded = new Set(), unused = new Set()) => {
 		const queue = [];
 		const enqueue = (record) => {
 			if (record === undefined || eagerRecords.has(record) || excluded.has(record)) return;
@@ -2129,7 +2129,9 @@ function createModuleMovePlanAst(analysis, request) {
 		for (let index = 0; index < queue.length; index++) {
 			const record = queue[index];
 			for (const dependency of record.dependencies) enqueue(candidates.byBinding.get(dependency));
-			for (const dependent of dependents.get(record) ?? []) enqueue(dependent);
+			for (const dependent of dependents.get(record) ?? []) {
+				if (!unused.has(dependent)) enqueue(dependent);
+			}
 		}
 	};
 	const eagerSeeds = candidates.records.filter((record) => record.retainedDependencies.size > 0);
@@ -2186,13 +2188,16 @@ function createModuleMovePlanAst(analysis, request) {
 		!node.declarations?.every(({ init }) =>
 			['ArrowFunctionExpression', 'FunctionExpression'].includes(unwrapExpression(init)?.type),
 		);
+	const untaken = candidates.records.filter((record) => !preliminaryCounts.has(record));
 	markEager(
-		candidates.records.filter((record) => !preliminaryCounts.has(record) && runsInParent(record)),
+		untaken.filter(runsInParent),
 		new Set(
 			analysis.boundaries.flatMap((boundary) =>
 				boundary.independent ? [...(preliminaryRecordsByPath.get(boundary.path) ?? [])] : [],
 			),
 		),
+		// Reading such a declaration does not make an unused function run.
+		new Set(untaken.filter((record) => !runsInParent(record))),
 	);
 
 	const bindingsByPath = new Map();

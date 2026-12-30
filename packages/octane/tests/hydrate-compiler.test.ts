@@ -682,7 +682,8 @@ export function App(props) @{
 import { Hydrate } from 'octane';
 import { reviewPrefix } from './review-data.js';
 function Reviews(props) @{ <button>{(reviewPrefix + props.label) as string}</button> }
-function Unused() @{ <Reviews label="unused" /> }
+const labels = ['unused'];
+function Unused() @{ <Reviews label={labels[0]} /> }
 const AlsoUnused = () => @{ <Reviews label="unused" /> };
 export function App(props) @{
   <Hydrate when={gate}><Reviews label={props.label} /></Hydrate>
