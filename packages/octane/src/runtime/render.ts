@@ -10,6 +10,8 @@ import {
 	EFFECT_RECONNECT_CONTEXT,
 	deferringStagedRevealEffects,
 	cancelSuspenseRetry,
+	catchInsideRetry,
+	outermostHiddenTry,
 	queueSuspenseRetry,
 	recordSuspenseCommit,
 	discardServerArm,
@@ -35,6 +37,7 @@ import {
 	beginDetachedBoundaryRender,
 	refreshPendingBody,
 	findSuspenseHiddenTry,
+	countHiddenUpdate,
 	findHiddenActivity,
 	snapshotSubtreeEffectDeps,
 	restoreSubtreeEffectDeps,
@@ -188,8 +191,11 @@ import {
 	syncFlush,
 	HOLDING_ROOT_COMMITS,
 	ARMED_TRANSITION_FALLS,
+	TRANSITION_HOLDERS,
 	type RootRenderFrame,
 	ROOT_RENDER_TRANSACTIONS,
+	QUEUE,
+	MISSED,
 	journalUndo,
 	journalRootProperty,
 	isCreatedInRootRender,
@@ -539,7 +545,7 @@ export function preserveRootCreatedDom(block: Block): void {
 	}
 }
 
-export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>): boolean {
+export function suspendRootRender(block: Block, suspension: SuspenseException): boolean {
 	const owner = block.idState.renderOwner;
 	if (owner === undefined || owner.disposed) return false;
 	const transaction = owner.transaction;
@@ -576,7 +582,30 @@ export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>):
 	} finally {
 		RETAINED_SIGNAL_OWNERS = previousRetainedOwners;
 	}
-	owner.wakeable = wakeable;
+	const wakeable = (owner.wakeable = suspension.thenable);
+	const missed = MISSED.get(owner);
+	const updates = missed?.updates ?? new Map<Block, boolean>();
+	for (const queued of QUEUE)
+		if (!queued.disposed && queued.idState.renderOwner === owner)
+			updates.set(
+				queued,
+				updates.get(queued) || (queued.pendingMode ?? queued.currentRenderMode) !== 'transition',
+			);
+	MISSED.set(owner, {
+		updates,
+		// Only the data of a held transition ends its wait, but urgent updates may still
+		// wait where they did.
+		waiting:
+			block.currentRenderMode === 'transition'
+				? (missed?.waiting ?? [])
+				: suspension.blocks.map((from) => {
+						// A Block that this attempt created is gone: the mounted one above
+						// it, left invalid too, waits instead.
+						while (from !== null && (from.disposed || from.renderStatus !== RENDER_INVALID))
+							from = from.parentBlock;
+						return from;
+					}),
+	});
 	const generation = ++owner.generation;
 	let notified = false;
 	const ping = () => {
@@ -585,7 +614,13 @@ export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>):
 		// Custom thenables may notify synchronously. Retry only after rollback
 		// and the enclosing render stack are complete, never reentrantly here.
 		queueMicrotask(() => {
-			if (owner.disposed || owner.generation !== generation || owner.wakeable !== wakeable) return;
+			if (
+				owner.disposed ||
+				((owner.generation !== generation || owner.wakeable !== wakeable) &&
+					// A later update can wait for something else while the root still holds a transition.
+					TRANSITION_HOLDERS?.get(owner)?.wakeable !== wakeable)
+			)
+				return;
 			owner.wakeable = null;
 			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_SUSPENSE_DRIVER?.retry(owner)) owner.retry();
 		});
@@ -2036,6 +2071,9 @@ function handleVisibleTryThrow(
 		if (state.propagateSuspense) throw renderError;
 		handleSuspense(state, renderError.thenable, block, journalCheckpoint);
 	} else {
+		// Without a @catch the error only passes through, and a retry of the
+		// boundary that hides this content can still need it.
+		if (state.catchBody === null && outermostHiddenTry(state) !== null) throw renderError;
 		// The catch arm replaces the body, so none of the work its render queued
 		// reaches the page: its bag writes, structure and resources (#2043).
 		// Hints it requested went in when it requested them, as React's do.
@@ -2933,6 +2971,7 @@ export function attemptHiddenReveal(
 	refreshPending = false,
 	source?: Block,
 ): boolean {
+	if (source !== undefined) countHiddenUpdate(source);
 	let effectiveState = state;
 	for (
 		let outer =
@@ -3230,6 +3269,7 @@ function failHiddenReveal(
 		state.pendingThenable = null;
 		queueSuspenseRetry(state, { error: thrown });
 	} else {
+		if (catchInsideRetry(state, thrown)) return;
 		handleResumeError(tryBlock, thrown);
 		// A saved-DOM retry can run directly from a thenable microtask, outside
 		// the scheduler's normal render→commit drain. Its terminal catch arm is a
