@@ -213,6 +213,19 @@ rejects function-as-children, hook calls directly inside the extracted JSX, and
 with `split={false}`. Ordinary lexical values can be captured by the generated
 child component.
 
+A split child receives these values from the last render of the component around
+it, not the variables themselves. This has two consequences:
+
+- The child can't assign them. `count++` is a compile error
+  (`OCTANE_HYDRATE_CAPTURE_ASSIGNMENT`) if `count` is declared outside the
+  boundary. Keep the value in state, or assign it in a function outside the
+  boundary and call that function. Only a module variable that nothing else uses
+  can be assigned, because it moves into the child's chunk.
+- The child doesn't see a change that no render followed. With `let socket;` at
+  the top of the module and an effect that assigns it, `socket.send()` in a split
+  child finds `undefined`. Read the variable in a function outside the boundary,
+  such as `const getSocket = () => socket`, or keep the value in a ref.
+
 A scoped `<style>` whose whole lexical style scope sits inside the split child
 compiles (plan S8.5). The scope is the children list the block is written in:
 its sibling blocks and the host elements they stamp. Both the server compile and
