@@ -364,6 +364,100 @@ export function App(props) @{
 		expect(child.code).toContain('reviewPrefix + label');
 	});
 
+	it.each(
+		[false, true].flatMap((dev) =>
+			(
+				[
+					['another component', `function Panel({ name }) @{ <Field name={name} /> }`],
+					[
+						'a component with children',
+						`function Panel({ name }) @{ <Frame><Field name={name} /></Frame> }`,
+					],
+					[
+						'a component that does the same',
+						`function Inner({ name }) @{ <Field name={name} /> }
+function Panel({ name }) @{ <Inner name={name} /> }`,
+					],
+					[
+						'a context provider',
+						`const Theme = createContext('plain');
+function Panel({ name }) @{ <Theme value="dark"><Frame><Field name={name} /></Frame></Theme> }`,
+					],
+				] as const
+			).flatMap(([output, declarations]) => [
+				{
+					dev,
+					output,
+					declarations,
+					place: 'inside an element',
+					content: '<div><Panel name={name} /></div>',
+				},
+				{ dev, output, declarations, place: 'as the whole part', content: '<Panel name={name} />' },
+			]),
+		),
+	)(
+		'keeps the server HTML of a part whose own component renders only $output, $place (dev=$dev)',
+		async ({ dev, declarations, content }) => {
+			const source = `
+import { Hydrate, createContext, useState } from 'octane';
+import { load } from 'octane/hydration';
+function Field({ name }) @{
+  const [count, setCount] = useState(0);
+  <label>
+    <input defaultValue="" />
+    <button onClick={() => setCount(count + 1)}>{name + ' ' + count}</button>
+  </label>
+}
+function Frame({ children }) @{ <section>{children}</section> }
+${declarations}
+export function App({ name }) @{ <main><Hydrate when={load()}>${content}</Hydrate></main> }
+`;
+			const query = '?octane-hydrate=0';
+			const evaluate = (id: string, mode: 'client' | 'server', runtimeModules = {}) =>
+				loadCompiledFixtureSource(source, {
+					id,
+					mode,
+					compileOptions: { dev, hmr: false },
+					runtimeModules,
+				});
+			const { App } = evaluate(FILE, 'client', {
+				[`./App.tsrx${query}`]: evaluate(FILE + query, 'client'),
+			});
+			const { App: ServerApp } = evaluate(FILE, 'server');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(ServerApp, { name: 'Ada' }).html;
+			document.body.append(host);
+			const input = host.querySelector('input')!;
+			const button = host.querySelector('button')!;
+			input.value = 'typed';
+			const errors: unknown[] = [];
+			let root!: ReturnType<typeof hydrateRoot>;
+			try {
+				await act(async () => {
+					root = hydrateRoot(
+						host,
+						App,
+						{ name: 'Ada' },
+						{ onRecoverableError: (error) => errors.push(error) },
+					);
+				});
+				await act(async () => button.click());
+				expect(button.textContent).toBe('Ada 1');
+				expect(host.querySelector('input')).toBe(input);
+				expect(input.value).toBe('typed');
+				expect(errors).toEqual([]);
+				await act(async () => root.render(App, { name: 'Grace' }));
+				expect(host.querySelector('button')).toBe(button);
+				expect(button.textContent).toBe('Grace 1');
+				await act(async () => root.unmount());
+				expect(host.childNodes).toHaveLength(0);
+			} finally {
+				root?.unmount();
+				host.remove();
+			}
+		},
+	);
+
 	it('keeps sibling split declarations isolated and dependency-ordered', () => {
 		const source = `
 import { Hydrate } from 'octane';
@@ -1164,6 +1258,78 @@ export function App(props) @{
 		const original = mappedOriginalPosition(child.code, child.map, 'local');
 		expect(source.split('\n')[original.line]).toContain('data-label={local}');
 		expect(original.column).toBe(source.split('\n')[original.line].indexOf('local'));
+	});
+
+	it.each([false, true])(
+		'hydrates a part that asks for a global which does not exist (dev=%s)',
+		async (dev) => {
+			const source = `
+import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+export function App() @{
+  <Hydrate when={load()}><button>{typeof analytics === 'undefined' ? 'off' : 'on'}</button></Hydrate>
+}
+`;
+			const evaluate = (query: string, mode: 'client' | 'server', runtimeModules = {}) =>
+				loadCompiledFixtureSource(source, {
+					id: FILE + query,
+					mode,
+					compileOptions: { dev, hmr: false },
+					runtimeModules,
+				});
+			const { App } = evaluate('', 'client', {
+				'./App.tsrx?octane-hydrate=0': evaluate('?octane-hydrate=0', 'client'),
+			});
+			const { App: ServerApp } = evaluate('', 'server');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(ServerApp).html;
+			const button = host.querySelector('button');
+			let root!: ReturnType<typeof hydrateRoot>;
+			await act(async () => {
+				root = hydrateRoot(host, App);
+			});
+			expect(host.innerHTML).toContain('off');
+			expect(host.querySelector('button')).toBe(button);
+			root.unmount();
+		},
+	);
+
+	it.each([
+		['word', "const word = 'text';"],
+		['word', "if (gate) { var word = 'text'; }"],
+		['Number', "for (var Number of ['text']);"],
+	])('passes on `%s` when a class `static` block around a part has `%s`', (name, statement) => {
+		const source = `
+import { Hydrate } from 'octane';
+export const parse = (value) => Number(value);
+export class Page {
+  static {
+    ${statement}
+    Page.View = function View() @{ <Hydrate when={gate}><p>{${name} as string}</p></Hydrate> };
+  }
+}
+`;
+		const root = compiler().transform(source, FILE, { environment: 'client' })!;
+		expect(identifierArrays(root.code)).toContainEqual([name]);
+	});
+
+	it.each([
+		['a component', (view) => `export function View() @{ ${view} }`],
+		['a class `static` block', (view) => `export class Page { static { Page.view = ${view}; } }`],
+	])('imports `row` for a part next to an `@for (var row of rows)` in %s', (_place, page) => {
+		const source = `
+import { Hydrate } from 'octane';
+import { row, rows } from './rows';
+${page(
+	'<div>@for (var row of rows) { <i>{row as string}</i> }<Hydrate when={gate}><p>{row as string}</p></Hydrate></div>',
+)}
+`;
+		const root = compiler().transform(source, FILE, { environment: 'client' })!;
+		const part = compiler().transform(source, `${FILE}?octane-hydrate=0`, {
+			environment: 'client',
+		})!;
+		expect(identifierArrays(root.code)).not.toContainEqual(['row']);
+		expect(part.code).toContain("import { row } from './rows'");
 	});
 
 	it('only recognizes direct static Hydrate imports and respects lexical shadowing', () => {

@@ -342,6 +342,55 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 		});
 	});
 
+	it.each([
+		['in the order of the page', ['1', '1.0', '10', '11', '11.0'], ''],
+		['the other way around', ['11.0', '11', '10', '1.0', '1'], ''],
+		['shuffled', ['10', '1.0', '11.0', '1', '11'], ''],
+		['shuffled and other parameters first', ['11', '1', '1.0', '11.0', '10'], 'v=1&'],
+	])('gives each independent part its own entry and CSS, chunks %s', (_, order, before) => {
+		const plugin = octane({ hmr: false });
+		const sourceId = '/project/src/App.tsrx';
+		const templates = ['1', '1.0', '10', '11', '11.0'].map((part) => ({
+			boundaryId: `w:${part}`,
+			request: `./App.tsrx?octane-hydrate=${part}`,
+			exportName: 'default',
+		}));
+		const chunk = (name: string, moduleId: string, css: string[]) => ({
+			type: 'chunk',
+			fileName: `assets/${name}.js`,
+			modules: { [moduleId]: {} },
+			imports: [],
+			dynamicImports: [],
+			viteMetadata: { importedCss: new Set(css) },
+		});
+		const chunks = [
+			...order.map((part) =>
+				chunk(part, `${sourceId}?${before}octane-hydrate=${part}&t=1`, [`assets/${part}.css`]),
+			),
+			chunk('root', sourceId, []),
+		];
+		let source = '';
+		(plugin.generateBundle as any).call(
+			{
+				emitFile(asset: { fileName: string; source: string }) {
+					if (asset.fileName === INDEPENDENT_HYDRATION_MANIFEST_FILENAME) source = asset.source;
+				},
+				getModuleInfo: (id: string) =>
+					id === sourceId ? { meta: { 'octane:independent-widgets': templates } } : null,
+			},
+			{},
+			Object.fromEntries(chunks.map((entry) => [entry.fileName, entry])),
+		);
+		expect(JSON.parse(source).widgets).toMatchObject(
+			Object.fromEntries(
+				order.map((part) => [
+					`w:${part}`,
+					{ moduleId: `assets/${part}.js`, styles: [`assets/${part}.css`] },
+				]),
+			),
+		);
+	});
+
 	it('requires an explicit nonempty tsconfig path for typed text', () => {
 		expect(() => octane({ textTypes: { tsconfig: ' tsconfig.json ' } })).toThrow(
 			'`textTypes` requires { tsconfig: string }.',
