@@ -722,7 +722,7 @@ function buildScopes(
 			return;
 		}
 
-		if (bindingsOnly && node.type === 'JSXSwitchExpression') {
+		if (node.type === 'JSXSwitchExpression') {
 			// Each template arm is a separate callback. Its `var` declarations
 			// belong to that callback, rather than to the enclosing function or
 			// another arm with a declaration of the same name.
@@ -730,8 +730,9 @@ function buildScopes(
 			for (const switchCase of node.cases || []) {
 				walk(switchCase.test, scope);
 				const caseScope = createScope(scope, 'function');
-				collectHoistedVars(switchCase.consequent, caseScope, true, true);
-				predeclareDirect(switchCase.consequent, caseScope, hookRuntimeModules, true);
+				if (!bindingsOnly) nodeScopes.set(switchCase, caseScope);
+				collectHoistedVars(switchCase.consequent, caseScope, true, bindingsOnly);
+				predeclareDirect(switchCase.consequent, caseScope, hookRuntimeModules, bindingsOnly);
 				for (const statement of switchCase.consequent || []) walk(statement, caseScope);
 			}
 			return;
