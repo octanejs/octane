@@ -717,7 +717,8 @@ function sameRow(a: unknown, b: unknown): boolean {
 /** Whether a plain value both rows have differs. A feed's rows can have other fields than a list's. */
 function differs(a: any, b: any): boolean {
 	return Object.keys(a).some(
-		(key) => typeof a[key] !== 'object' && typeof a[key] === typeof b[key] && a[key] !== b[key],
+		(key) =>
+			typeof a[key] !== 'object' && typeof a[key] === typeof b[key] && !Object.is(a[key], b[key]),
 	);
 }
 

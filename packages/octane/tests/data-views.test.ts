@@ -322,6 +322,11 @@ describe('octane/data views', () => {
 
 	it.each([
 		['added', 'Book 39', (books) => void books.set('new', book('new', 'Book 05a'))],
+		[
+			'added with NaN',
+			'Book 39',
+			(books) => void books.set('new', { ...book('new', 'Book 05a'), pages: NaN } as BookRow),
+		],
 		['removed', 'Book 41', (books) => void books.delete('b5')],
 		['moved below the page', 'Book 41', (books) => void books.set('b5', book('b5', 'Zebra'))],
 		[
