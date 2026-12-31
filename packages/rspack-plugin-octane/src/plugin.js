@@ -341,12 +341,9 @@ function emitClientReferenceManifest(compiler, compilation) {
 
 function emitIndependentHydrationManifest(compiler, compilation, mode) {
 	const modules = collectIndependentHydrationModules(compilation);
-	const initialChunks = new Set(
-		[...compilation.entrypoints.values()].flatMap((entrypoint) => entrypoint.chunks),
-	);
 	const widgets = {};
 	for (const { template, target } of independentHydrationTargets(modules)) {
-		const files = [...independentActivationChunks(compilation, target, initialChunks)]
+		const files = [...independentActivation(compilation, target).chunks]
 			.flatMap((chunk) => [...iterable(chunk.files), ...iterable(chunk.auxiliaryFiles)])
 			.map(String);
 		widgets[template.boundaryId] = {
@@ -442,43 +439,70 @@ function independentHydrationTargets(modules) {
 }
 
 /**
- * The chunks a part needs to start before its page. Rspack leaves a module out
- * of an async chunk if every path to that chunk has loaded it already, so what
- * the part shares with its page can be in the page's chunk only.
+ * The chunks a part needs to start before its page, and the modules in them that
+ * only a page's chunk had. Rspack leaves a module out of an async chunk if every
+ * path to that chunk has loaded it already.
  */
-function independentActivationChunks(compilation, target, initialChunks) {
+function independentActivation(compilation, target) {
 	const chunks = new Set(target.chunks);
-	const parents = new Set();
+	const entries = new Set();
+	const seen = new Set();
 	const climb = (group) => {
-		for (const parent of iterable(group.getParents())) {
-			if (parents.has(parent)) continue;
-			parents.add(parent);
-			climb(parent);
-		}
+		if (seen.has(group)) return;
+		seen.add(group);
+		if (group.isInitial()) entries.add(group);
+		else for (const parent of iterable(group.getParents())) climb(parent);
 	};
 	for (const chunk of target.chunks) {
 		for (const referenced of iterable(chunk?.getAllReferencedChunks?.())) chunks.add(referenced);
 		for (const group of iterable(chunk?.groupsIterable)) climb(group);
 	}
-	const parentChunks = new Set([...parents].flatMap((group) => group.chunks));
-	const seen = new Set();
+	const shared = new Map();
 	const visit = (module) => {
-		if (module == null || seen.has(module)) return;
+		// Extracted CSS stays in its place in the page's stylesheet, which the page links.
+		if (module == null || seen.has(module) || module.type === 'css/mini-extract') return;
 		seen.add(module);
 		const owners = [...moduleChunks(compilation, module)];
-		// What the entry has loaded comes with everything it imports.
-		if (owners.some((chunk) => initialChunks.has(chunk))) return;
-		if (!owners.some((chunk) => chunks.has(chunk))) {
-			const owner = owners.find((chunk) => parentChunks.has(chunk));
-			if (owner !== undefined) chunks.add(owner);
-		}
+		// What every entry of the part has loaded comes with everything it imports.
+		if ([...entries].every(({ chunks }) => owners.some((chunk) => chunks.includes(chunk)))) return;
+		if (owners.length > 0 && !owners.some((chunk) => chunks.has(chunk)))
+			shared.set(module.identifier(), owners.find((chunk) => !chunk.canBeInitial()) ?? owners[0]);
 		// Dynamic imports are in `blocks`, not in `dependencies`.
 		for (const dependency of iterable(module.dependencies))
 			visit(compilation.moduleGraph.getModule(dependency));
 		for (const child of iterable(module.modules)) visit(child);
 	};
 	visit(target.executableModule ?? target.module);
-	return chunks;
+	return { chunks: new Set([...chunks, ...shared.values()]), shared: shared.keys() };
+}
+
+/**
+ * Move what a part shares with its pages into a chunk of its own. The part would
+ * have to load a page's chunk otherwise, and that can be another page than the open one.
+ */
+function splitSharedModules(compiler) {
+	let compilation;
+	let shared;
+	compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (current) => {
+		compilation = current;
+		shared = undefined;
+	});
+	const isShared = (module) => {
+		if (shared === undefined) {
+			const targets = independentHydrationTargets(collectIndependentHydrationModules(compilation));
+			shared = new Set(
+				targets.flatMap(({ target }) => [...independentActivation(compilation, target).shared]),
+			);
+		}
+		return shared.size > 0 && shared.has(module.identifier());
+	};
+	new compiler.webpack.optimize.SplitChunksPlugin({
+		cacheGroups: {
+			default: false,
+			defaultVendors: false,
+			octaneIndependent: { test: isShared, chunks: 'async', enforce: true },
+		},
+	}).apply(compiler);
 }
 
 function independentHydrationRuntimeModule(compiler, compilation) {
@@ -492,7 +516,6 @@ function independentHydrationRuntimeModule(compiler, compilation) {
 		generate() {
 			const registrations = [];
 			const seen = new Set();
-			const initialChunks = new Set(this.chunk.getAllInitialChunks());
 			for (const { template, target } of independentHydrationTargets(
 				collectIndependentHydrationModules(compilation),
 			)) {
@@ -508,7 +531,7 @@ function independentHydrationRuntimeModule(compiler, compilation) {
 					);
 				}
 				const moduleId = compilation.chunkGraph.getModuleId(executable);
-				const chunkIds = [...independentActivationChunks(compilation, target, initialChunks)]
+				const chunkIds = [...independentActivation(compilation, target).chunks]
 					.filter((chunk) => chunk !== this.chunk && chunk?.id != null)
 					.map((chunk) => chunk.id)
 					.sort((left, right) => String(left).localeCompare(String(right)));
@@ -522,7 +545,8 @@ function independentHydrationRuntimeModule(compiler, compilation) {
 			}
 			return [
 				'globalThis.__OCTANE_INDEPENDENT_MODULES__ ||= Object.create(null);',
-				...registrations,
+				// Parallel compilation finds the parts in any order, and the file's hash depends on it.
+				...registrations.sort(),
 			].join('\n');
 		}
 	};
@@ -696,6 +720,7 @@ export class OctaneRspackPlugin {
 			});
 		}
 		if (voidComponents) installVoidComponentProofs(compiler);
+		if (environment === 'client') splitSharedModules(compiler);
 		const neutralCompiler = createDiscoveryCompiler(this.options, root, profile);
 		const discoveryCompilers = [neutralCompiler];
 		for (const specialization of Object.values(this.options.layerSpecializations ?? {})) {

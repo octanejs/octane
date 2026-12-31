@@ -397,8 +397,9 @@ export default defineConfig({
 	);
 }
 
-// Twelve independent parts, two of them with another part inside. The page uses
-// their component too, so Rspack puts it into the page's chunk only.
+// Two pages show the same twelve independent parts, two of them with another part
+// inside. The pages use the parts' component too, so Rspack leaves it out of the
+// parts' chunks. Each page has its own CSS.
 function writeIndependentApp(root: string) {
 	write(
 		root,
@@ -430,6 +431,7 @@ export function Count({ id, children }) @{
 `,
 	);
 	write(root, 'src/count.module.css', '.count { color: rgb(1, 2, 3); }\n');
+	write(root, 'src/admin.ts', `import { Count } from './Count.tsrx';\nconsole.log(Count);\n`);
 	const parts = Array.from({ length: 12 }, (_, index) => {
 		const inner =
 			index === 1 || index === 11
@@ -439,26 +441,52 @@ export function Count({ id, children }) @{
 	});
 	write(
 		root,
-		'src/Page.tsrx',
+		'src/Parts.tsrx',
 		`import { Hydrate } from 'octane';
 import { interaction, load } from 'octane/hydration';
 import { Count } from './Count.tsrx';
 
-export function Page() @{
-	<main data-independent-page="">
-		<Count id="page" />
+export function Parts() @{
+	<div>
 		${parts.join('\n\t\t')}
-	</main>
+	</div>
 }
 `,
 	);
+	for (const [name, color] of [
+		['Red', 'rgb(200, 0, 0)'],
+		['Green', 'rgb(0, 200, 0)'],
+	]) {
+		// As specific as `.count`, which comes later in each page's stylesheet and wins.
+		write(root, `src/${name}.css`, `[type] { background-color: ${color}; color: ${color}; }\n`);
+		write(
+			root,
+			`src/${name}.tsrx`,
+			`import './${name}.css';
+import { Count } from './Count.tsrx';
+import { Parts } from './Parts.tsrx';
+
+export function ${name}() @{
+	<main data-independent-page="">
+		<Count id="page" />
+		<Parts />
+	</main>
+}
+`,
+		);
+	}
 	write(
 		root,
 		'octane.config.ts',
 		`import { defineConfig, RenderRoute } from '@octanejs/rsbuild-plugin';
 
 export default defineConfig({
-	router: { routes: [new RenderRoute({ path: '/', entry: ['Page', '/src/Page.tsrx'] })] },
+	router: {
+		routes: [
+			new RenderRoute({ path: '/red', entry: ['Red', '/src/Red.tsrx'] }),
+			new RenderRoute({ path: '/green', entry: ['Green', '/src/Green.tsrx'] }),
+		],
+	},
 	build: { outDir: 'build' },
 });
 `,
@@ -1123,7 +1151,7 @@ document.querySelector('#root')!.textContent = typeof Counter;
 	}, 180_000);
 
 	it.each(['production', 'development'] as const)(
-		'starts independent parts that share a component with their page in %s',
+		'starts independent parts that share a component with their pages in %s',
 		async (mode) => {
 			writeIndependentApp(root);
 			const production = mode === 'production';
@@ -1131,9 +1159,15 @@ document.querySelector('#root')!.textContent = typeof Counter;
 				cwd: root,
 				rsbuildConfig: {
 					plugins: [pluginOctane({ hmr: !production })],
+					// The pages never load this entry, so it doesn't bring them the component.
+					environments: {
+						web: { source: { entry: { admin: { import: './src/admin.ts', html: false } } } },
+					},
 					dev: { lazyCompilation: false },
 					mode,
 					server: { host: '127.0.0.1' },
+					// From 2.4, Rspack moves shared CSS by itself, and that changes its order.
+					splitChunks: false,
 				} as any,
 			});
 			const page = await (await getBrowser()).newPage();
@@ -1147,7 +1181,7 @@ document.querySelector('#root')!.textContent = typeof Counter;
 					)) as { handler: (request: Request) => Promise<Response> };
 					await page.route(`${origin}/**`, async (route) => {
 						const { pathname } = new URL(route.request().url());
-						if (pathname !== '/')
+						if (pathname.includes('.'))
 							return route.fulfill({ path: join(root, 'build/client', pathname) });
 						const response = await handler(new Request(route.request().url()));
 						return route.fulfill({
@@ -1176,28 +1210,38 @@ document.querySelector('#root')!.textContent = typeof Counter;
 					if (message.type() === 'error') errors.push(message.text());
 				});
 				page.on('pageerror', (error) => errors.push('pageerror: ' + String(error)));
-				await page.goto(origin + '/');
-				const ids = await page
-					.locator('button')
-					.evaluateAll((buttons) => buttons.map((button) => button.id));
-				expect(new Set(ids).size).toBe(15);
-				for (const id of ids.filter((id) => id !== 'page')) {
-					const button = page.locator(`#${id}`);
-					await button.click();
-					await expect.poll(() => button.textContent(), { timeout: 20_000 }).toBe(`${id} 1`);
+				for (const [path, background] of [
+					['/red', 'rgb(200, 0, 0)'],
+					['/green', 'rgb(0, 200, 0)'],
+				]) {
+					heldBack = 0;
+					await page.goto(origin + path);
+					const ids = await page
+						.locator('button')
+						.evaluateAll((buttons) => buttons.map((button) => button.id));
+					expect(new Set(ids).size).toBe(15);
+					for (const id of ids.filter((id) => id !== 'page')) {
+						const button = page.locator(`#${id}`);
+						await button.click();
+						await expect.poll(() => button.textContent(), { timeout: 20_000 }).toBe(`${id} 1`);
+					}
+					// Unlike the parts, the page doesn't keep a click that comes too early.
+					const own = page.locator('#page');
+					await expect
+						.poll(async () => (await own.click(), own.textContent()), { timeout: 20_000 })
+						.not.toBe('page 0');
+					expect(
+						await page.locator('#part-11-0').evaluate((button) => {
+							const { color, backgroundColor } = getComputedStyle(button);
+							return [color, backgroundColor];
+						}),
+					).toEqual(['rgb(1, 2, 3)', background]);
+					expect(await page.evaluate(() => (globalThis as { countRuns?: number }).countRuns)).toBe(
+						1,
+					);
+					expect(heldBack).toBeGreaterThan(0);
 				}
-				// Unlike the parts, the page doesn't keep a click that comes too early.
-				const own = page.locator('#page');
-				await expect
-					.poll(async () => (await own.click(), own.textContent()), { timeout: 20_000 })
-					.not.toBe('page 0');
-				const last = page.locator('#part-11-0');
-				expect(await last.evaluate((button) => getComputedStyle(button).color)).toBe(
-					'rgb(1, 2, 3)',
-				);
-				expect(await page.evaluate(() => (globalThis as { countRuns?: number }).countRuns)).toBe(1);
 				expect(errors).toEqual([]);
-				expect(heldBack).toBeGreaterThan(0);
 			} finally {
 				await page.close();
 				await started?.server.close();
