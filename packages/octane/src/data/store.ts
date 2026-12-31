@@ -621,7 +621,7 @@ export interface Operation {
 	sentAt: number | undefined;
 	/** At confirmation a refreshed read already held a newer copy. */
 	overtaken?: boolean;
-	/** Reads that show the edit, with what it replaced. Once confirmed, until a load settles them. */
+	/** Reads that show the edit, with the copy it replaced. Once confirmed, until a load settles them. */
 	readonly undecided: Map<Entry, unknown>;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
 	settledSeq: number;
@@ -1329,7 +1329,7 @@ export function createStore(
 	function shows(operation: Operation, entry: Entry): boolean {
 		if (operation.status !== 'confirmed') return true;
 		if (entry.baseSeq >= operation.settledSeq) return false;
-		const decided = !operation.undecided.has(entry);
+		const decided = !missed(operation, entry);
 		// A conflicting row is shared by every view, even one loaded before the edit.
 		if (decided && operation.overtaken && entry.span) return false;
 		// A list can omit a created row without selecting its ID.
@@ -1563,7 +1563,7 @@ export function createStore(
 			);
 		if (drafted) for (const entry of selectors(name)) reached.add(entry);
 		if (operation.status !== 'confirmed')
-			for (const entry of reached) operation.undecided.set(entry, replaced(entry, operation));
+			for (const entry of reached) operation.undecided.set(entry, confirmedCopy(entry, operation));
 	}
 
 	/** The reads listed under `key`. Most records have one, so a set is made only for a second. */
@@ -2066,16 +2066,26 @@ export function createStore(
 		commit(all, rejectedBase);
 	}
 
-	/** What a read has confirmed for the fields that `operation` changes. */
-	function replaced(entry: Entry, { write, entityId, input }: Operation): unknown[] {
+	/** The confirmed copy an edit shows on: in a view the shared record, else the read's value. */
+	function confirmedCopy(entry: Entry, { write, entityId }: Operation): unknown {
+		return entry.span ? records.get(write.effect!.entity.name)?.get(entityId)?.value : entry.base;
+	}
+
+	/** Whether a read still has what `operation` replaced, and so most likely missed the write. */
+	function missed(operation: Operation, entry: Entry): boolean {
+		const { write, entityId, input, undecided } = operation;
+		if (!undecided.has(entry)) return false;
+		const copies = [undecided.get(entry), confirmedCopy(entry, operation)];
+		if (copies[0] === copies[1]) return true;
 		const { name, id } = write.effect!.entity;
-		const rows = baseSelection(entry).flatMap((item) =>
-			item.entity.name === name ? item.source : [],
-		);
-		const row: any = entry.span
-			? records.get(name)?.get(entityId)?.value
-			: rows.find((item) => id(item) === entityId);
-		return Object.keys(input as object).map((key) => row?.[key]);
+		const [before, now] = copies.map((copy) => {
+			const selected = entry.span || copy === undefined ? [] : selections(entry.read, copy);
+			const rows = selected.flatMap((item) => (item.entity.name === name ? item.source : []));
+			const row: any = entry.span ? copy : rows.find((item) => id(item) === entityId);
+			return Object.keys((input ?? {}) as object).map((key) => row?.[key]);
+		});
+		// Any other value is a later change, which counts at once.
+		return sameWireValue(before, now) || !undecided.delete(entry);
 	}
 
 	/** Commit the reads `operation`'s edit shows in, after it was added, removed or settled. */
@@ -3940,13 +3950,9 @@ export function createStore(
 		}
 		// A load whose read names no entity yet may predate the write. Check it by what its reply names.
 		if (late && tags.length > 0) markInvalidated(tags);
-		// A read that still has what the edit replaced missed the write, and keeps showing it until
-		// its reload lands. Any other value is a later change, which counts at once.
-		for (const [entry, before] of operation.undecided)
-			if (
-				!(reload.has(entry) ? hasDemand(entry) : refreshed.has(entry)) ||
-				!sameWireValue(before, replaced(entry, operation))
-			)
+		// A read that missed the write keeps showing the edit until its reload lands.
+		for (const entry of operation.undecided.keys())
+			if (!(reload.has(entry) ? hasDemand(entry) : refreshed.has(entry)))
 				operation.undecided.delete(entry);
 		reloadAll(reload, confirmedAt);
 		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);

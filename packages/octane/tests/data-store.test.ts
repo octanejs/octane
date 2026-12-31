@@ -540,6 +540,70 @@ describe('octane/data store', () => {
 			await store.dispose();
 		});
 
+		it.each([null, undefined])(
+			'sends a create whose input is %s, and keeps its row',
+			async (input) => {
+				const rows = [{ id: 'a', title: 'Tides', done: false }];
+				const addEmpty = write({
+					name: 'todos.addEmpty',
+					input: schema<null | undefined>((value) => value === input),
+					creates: Todo,
+					draft: (_, id) => ({ id, title: 'Waves', done: false }),
+				});
+				const { store, list, send } = lateWrites({
+					async transport(request) {
+						if (request.kind === 'read') return { ok: true, value: structuredClone(rows) };
+						rows.push({ id: request.operationId!, title: 'Waves', done: false });
+						return { ok: true, value: undefined };
+					},
+				});
+				const shown = record(list);
+				await list.refresh();
+				const edit = store.write(addEmpty, input);
+				await list.refresh();
+				send();
+				await edit;
+				await vi.waitFor(() =>
+					expect(list.getSnapshot()).toMatchObject({ refreshing: false, stale: false }),
+				);
+				expect(list.getSnapshot().value).toEqual(rows);
+				expect(shown).toEqual(['Tides', 'Tides, Waves']);
+				await store.dispose();
+			},
+		);
+
+		it.each<[string, string[], string[]]>([
+			['shows later changes', ['Later', 'Tides'], ['Later+', 'Tides+']],
+			['keeps the edit over an earlier copy', ['Tides'], ['Edited+']],
+		])('%s that a feed brings before the reload lands', async (_, titles, expected) => {
+			const server = createServer();
+			let reload: Promise<void> | undefined;
+			const { store, list, send } = lateWrites({
+				async transport(request, signal) {
+					const reply = await server.transport(request, signal);
+					if (request.kind === 'read') await reload;
+					return reply;
+				},
+			});
+			const shown = record(list);
+			await list.refresh();
+			const edit = store.write(renameTodo, { id: 'a', title: 'Edited' });
+			await list.refresh();
+			const landing = Promise.withResolvers<void>();
+			reload = landing.promise;
+			send();
+			await edit;
+			expect(shown.splice(0)).toEqual(['Tides', 'Edited']);
+			for (const title of titles)
+				receive(store, [{ put: Todo, value: { id: 'a', title, done: true } }]);
+			expect(shown).toEqual(expected);
+			server.rows[0] = { id: 'a', title: expected.at(-1)!.slice(0, -1), done: true };
+			landing.resolve();
+			await vi.waitFor(() => expect(list.getSnapshot().stale).toBe(false));
+			expect(shown).toEqual(expected);
+			await store.dispose();
+		});
+
 		it('drops a new row the list leaves out without another request', async () => {
 			const log: string[] = [];
 			const handler = createDataHandler({}, (handle) => [
