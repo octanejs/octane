@@ -302,6 +302,147 @@ describe('octane/data views', () => {
 		expect(titles(later)).toEqual(['Book 26', 'Book 27', 'Book 28']);
 	});
 
+	/** The first page, and a later one that knows the rows before 'Book 20' only by count. */
+	async function twoPages(transport?: (server: ReturnType<typeof libraryServer>) => Transport) {
+		const server = libraryServer(90);
+		const store = createDataStore({ transport: transport?.(server) ?? server.transport });
+		const first = store.read(library, undefined);
+		const later = store.read(library, { offset: 40 });
+		await ready(first);
+		await ready(later);
+		server.log.length = 0;
+		const shown = [titles(later)![0]];
+		later.subscribe(() => {
+			const title = titles(later)![0];
+			if (shown.at(-1) !== title) shown.push(title);
+		});
+		return { server, store, first, later, shown };
+	}
+	const book = (id: string, title: string): BookRow => ({ id, title, starred: false, shelf: 'A' });
+
+	it.each([
+		['added', 'Book 39', (books) => void books.set('new', book('new', 'Book 05a'))],
+		['removed', 'Book 41', (books) => void books.delete('b5')],
+		['moved below the page', 'Book 41', (books) => void books.set('b5', book('b5', 'Zebra'))],
+		[
+			'moved there from below the page',
+			'Book 39',
+			(books) => void books.set('b80', book('b80', 'A')),
+		],
+	] satisfies [string, string, (books: Map<string, BookRow>) => void][])(
+		'moves a later page once when a row above it was %s and the first page loaded that before the feed reported it',
+		async (_, title, change) => {
+			const { server, store, first, later, shown } = await twoPages();
+			const before = new Map([...server.books].map(([id, row]) => [id, { ...row }]));
+			change(server.books);
+			await first.refresh();
+			expect(shown).toEqual(['Book 40']);
+			const report = () => {
+				for (const id of new Set([...before.keys(), ...server.books.keys()])) {
+					const value = server.books.get(id);
+					if (!value) receive(store, [{ remove: Book, id }]);
+					else if (value.title !== before.get(id)?.title)
+						// A feed's rows can have other fields than a list's, in another order.
+						receive(store, [{ put: Book, value: { pages: 90, ...value } as BookRow }]);
+				}
+			};
+			report();
+			await vi.waitFor(() => expect(titles(later)![0]).toBe(title));
+			// The page has the change now, however often it is reported.
+			report();
+			await quiet();
+			expect(shown).toEqual(['Book 40', title]);
+			expect(server.log).toEqual(['books.library 0+24', 'books.library 20+44']);
+		},
+	);
+
+	it.each([
+		['remove', (store) => store.write(remove, { id: 'b5' })],
+		['move', (store) => store.write(rename, { id: 'b5', title: 'Zebra' })],
+	] satisfies [string, (store: DataStore) => Promise<unknown>][])(
+		'keeps a later page in place after a write to %s a row above it that the first page loaded before the reply',
+		async (_, change) => {
+			const reply = Promise.withResolvers<void>();
+			const { server, store, first, later, shown } = await twoPages(
+				({ transport }) =>
+					async (request, signal) => {
+						const answer = await transport(request, signal);
+						if (request.kind === 'write') await reply.promise;
+						return answer;
+					},
+			);
+			const saved = change(store);
+			expect(shown).toEqual(['Book 40', 'Book 41']);
+			await vi.waitFor(() => expect(server.log).toHaveLength(1));
+			await first.refresh();
+			reply.resolve();
+			await saved;
+			await vi.waitFor(() => expect(later.getSnapshot().refreshing).toBe(false));
+			expect(titles(later)![0]).toBe('Book 41');
+		},
+	);
+
+	it('leaves a later page’s load alone when it started after the one that was ahead of the reply', async () => {
+		const reply = Promise.withResolvers<void>();
+		const loaded = Promise.withResolvers<void>();
+		const { server, store, first, later } = await twoPages(
+			({ transport, log }) =>
+				async (request, signal) => {
+					const answer = await transport(request, signal);
+					if (request.kind === 'write') await reply.promise;
+					else if (log.length === 3) await loaded.promise;
+					return answer;
+				},
+		);
+		const saved = store.write(remove, { id: 'b5' });
+		await vi.waitFor(() => expect(server.log).toHaveLength(1));
+		await first.refresh();
+		const refreshed = later.refresh();
+		await vi.waitFor(() => expect(server.log).toHaveLength(3));
+		reply.resolve();
+		await saved;
+		loaded.resolve();
+		await refreshed;
+		await quiet();
+		expect(titles(later)![0]).toBe('Book 41');
+		expect(server.log).toEqual(['remove b5', 'books.library 0+24', 'books.library 20+44']);
+	});
+
+	it('loads a later page no more for a change its own load already had', async () => {
+		const { server, store, first, later, shown } = await twoPages();
+		server.books.delete('b5');
+		server.books.set('new', book('new', 'Book 06a'));
+		server.books.delete('b7');
+		await first.refresh();
+		await later.refresh();
+		expect(shown).toEqual(['Book 40', 'Book 41']);
+		server.log.length = 0;
+		receive(store, [{ remove: Book, id: 'b5' }]);
+		receive(store, [{ put: Book, value: { ...server.books.get('new')! } }]);
+		receive(store, [{ remove: Book, id: 'b7' }]);
+		await quiet();
+		expect(shown).toEqual(['Book 40', 'Book 41']);
+		expect(server.log).toEqual([]);
+	});
+
+	it('does not load a later page when a record above it changes in place', async () => {
+		const server = libraryServer(90);
+		const store = createDataStore({ transport: server.transport });
+		const later = store.read(library, { offset: 40 });
+		await ready(later);
+		// The first page is opened last, so the later one may have missed any of its records.
+		await ready(store.read(library, undefined));
+		server.log.length = 0;
+		for (const id of ['b1', 'b2', 'b3']) {
+			const value = server.books.get(id)!;
+			value.starred = !value.starred;
+			receive(store, [{ put: Book, value: { ...value } }]);
+		}
+		await quiet();
+		expect(titles(later)![0]).toBe('Book 40');
+		expect(server.log).toEqual([]);
+	});
+
 	it('moves a later page down when a new record lands above it', async () => {
 		const server = libraryServer(50);
 		const store = createDataStore({ transport: server.transport });
