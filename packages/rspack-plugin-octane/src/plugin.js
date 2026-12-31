@@ -8,6 +8,7 @@ import {
 	DATA_WORKER_PATH,
 	DATA_CLIENT_MODULE,
 	DATA_MANIFEST_MODULE,
+	HYDRATE_QUERY_PARAM,
 	INDEPENDENT_HYDRATION_MANIFEST_FILENAME,
 	createClientReferenceManifest,
 	createDataProgram,
@@ -340,15 +341,12 @@ function emitClientReferenceManifest(compiler, compilation) {
 
 function emitIndependentHydrationManifest(compiler, compilation, mode) {
 	const modules = collectIndependentHydrationModules(compilation);
+	const initialChunks = new Set(
+		[...compilation.entrypoints.values()].flatMap((entrypoint) => entrypoint.chunks),
+	);
 	const widgets = {};
 	for (const { template, target } of independentHydrationTargets(modules)) {
-		const activationChunks = new Set(target.chunks);
-		for (const chunk of target.chunks) {
-			for (const referenced of iterable(chunk?.getAllReferencedChunks?.())) {
-				activationChunks.add(referenced);
-			}
-		}
-		const files = [...activationChunks]
+		const files = [...independentActivationChunks(compilation, target, initialChunks)]
 			.flatMap((chunk) => [...iterable(chunk.files), ...iterable(chunk.auxiliaryFiles)])
 			.map(String);
 		widgets[template.boundaryId] = {
@@ -412,15 +410,20 @@ function collectIndependentHydrationModules(compilation) {
 	return modules;
 }
 
+/** The number of the part that a request or a resource query asks for. */
+function hydratePart(request = '') {
+	return new URLSearchParams(request.slice(request.indexOf('?'))).get(HYDRATE_QUERY_PARAM);
+}
+
 function independentHydrationTargets(modules) {
 	const targets = [];
 	for (const { info } of modules) {
 		for (const template of info.independentWidgets ?? []) {
-			const query = template.request.slice(template.request.indexOf('?'));
+			const part = hydratePart(template.request);
 			const candidates = modules.filter(
 				(candidate) =>
 					candidate.info.canonicalId === template.moduleId &&
-					candidate.info.resourceQuery?.includes(query),
+					hydratePart(candidate.info.resourceQuery) === part,
 			);
 			const target =
 				candidates.find(
@@ -438,6 +441,46 @@ function independentHydrationTargets(modules) {
 	return targets;
 }
 
+/**
+ * The chunks a part needs to start before its page. Rspack leaves a module out
+ * of an async chunk if every path to that chunk has loaded it already, so what
+ * the part shares with its page can be in the page's chunk only.
+ */
+function independentActivationChunks(compilation, target, initialChunks) {
+	const chunks = new Set(target.chunks);
+	const parents = new Set();
+	const climb = (group) => {
+		for (const parent of iterable(group.getParents())) {
+			if (parents.has(parent)) continue;
+			parents.add(parent);
+			climb(parent);
+		}
+	};
+	for (const chunk of target.chunks) {
+		for (const referenced of iterable(chunk?.getAllReferencedChunks?.())) chunks.add(referenced);
+		for (const group of iterable(chunk?.groupsIterable)) climb(group);
+	}
+	const parentChunks = new Set([...parents].flatMap((group) => group.chunks));
+	const seen = new Set();
+	const visit = (module) => {
+		if (module == null || seen.has(module)) return;
+		seen.add(module);
+		const owners = [...moduleChunks(compilation, module)];
+		// What the entry has loaded comes with everything it imports.
+		if (owners.some((chunk) => initialChunks.has(chunk))) return;
+		if (!owners.some((chunk) => chunks.has(chunk))) {
+			const owner = owners.find((chunk) => parentChunks.has(chunk));
+			if (owner !== undefined) chunks.add(owner);
+		}
+		// Dynamic imports are in `blocks`, not in `dependencies`.
+		for (const dependency of iterable(module.dependencies))
+			visit(compilation.moduleGraph.getModule(dependency));
+		for (const child of iterable(module.modules)) visit(child);
+	};
+	visit(target.executableModule ?? target.module);
+	return chunks;
+}
+
 function independentHydrationRuntimeModule(compiler, compilation) {
 	const { RuntimeGlobals, RuntimeModule } = compiler.webpack;
 	return class OctaneIndependentHydrationRuntimeModule extends RuntimeModule {
@@ -449,6 +492,7 @@ function independentHydrationRuntimeModule(compiler, compilation) {
 		generate() {
 			const registrations = [];
 			const seen = new Set();
+			const initialChunks = new Set(this.chunk.getAllInitialChunks());
 			for (const { template, target } of independentHydrationTargets(
 				collectIndependentHydrationModules(compilation),
 			)) {
@@ -464,13 +508,7 @@ function independentHydrationRuntimeModule(compiler, compilation) {
 					);
 				}
 				const moduleId = compilation.chunkGraph.getModuleId(executable);
-				const activationChunks = new Set(target.chunks);
-				for (const chunk of target.chunks) {
-					for (const referenced of iterable(chunk?.getAllReferencedChunks?.())) {
-						activationChunks.add(referenced);
-					}
-				}
-				const chunkIds = [...activationChunks]
+				const chunkIds = [...independentActivationChunks(compilation, target, initialChunks)]
 					.filter((chunk) => chunk !== this.chunk && chunk?.id != null)
 					.map((chunk) => chunk.id)
 					.sort((left, right) => String(left).localeCompare(String(right)));
@@ -479,11 +517,11 @@ function independentHydrationRuntimeModule(compiler, compilation) {
 						? 'Promise.resolve()'
 						: `Promise.all(${JSON.stringify(chunkIds)}.map(${RuntimeGlobals.ensureChunk}))`;
 				registrations.push(
-					`${RuntimeGlobals.global}.__OCTANE_INDEPENDENT_MODULES__[${JSON.stringify(template.boundaryId)}] = function() { return ${load}.then(function() { return ${RuntimeGlobals.require}(${JSON.stringify(moduleId)}); }); };`,
+					`globalThis.__OCTANE_INDEPENDENT_MODULES__[${JSON.stringify(template.boundaryId)}] = function() { return ${load}.then(function() { return ${RuntimeGlobals.require}(${JSON.stringify(moduleId)}); }); };`,
 				);
 			}
 			return [
-				`${RuntimeGlobals.global}.__OCTANE_INDEPENDENT_MODULES__ ||= Object.create(null);`,
+				'globalThis.__OCTANE_INDEPENDENT_MODULES__ ||= Object.create(null);',
 				...registrations,
 			].join('\n');
 		}
@@ -1093,7 +1131,6 @@ export class OctaneRspackPlugin {
 							return;
 						}
 						runtimeRequirements.add(compiler.webpack.RuntimeGlobals.ensureChunk);
-						runtimeRequirements.add(compiler.webpack.RuntimeGlobals.global);
 						runtimeRequirements.add(compiler.webpack.RuntimeGlobals.require);
 						compilation.addRuntimeModule(chunk, new IndependentHydrationRuntimeModule());
 					},
