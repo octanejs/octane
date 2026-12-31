@@ -186,6 +186,49 @@ installs the listeners only once per document.
 Hydration is one-way: after `condition()` becomes true and the boundary
 hydrates, making it false again does not return the subtree to a dormant state.
 
+#### Content that still waits inside the boundary
+
+Octane replays an event once the boundary itself has hydrated. Content in a
+`<Suspense>` or `@try` of its own can still be waiting then, for example for a
+`lazy()` component or for a cache that throws its promise. Its server HTML is
+visible, but its handlers don't exist yet, so they miss the replayed event:
+
+```tsrx
+const Comments = lazy(() => import('./Comments'));
+
+// The first click on a button in <Comments> does nothing.
+<Hydrate when={interaction()}>
+	<h2>Comments</h2>
+	<Suspense fallback={<Spinner />}>
+		<Comments />
+	</Suspense>
+</Hydrate>
+```
+
+Leave out the inner boundary, or put its fallback on the `<Hydrate>`. Then the
+`<Hydrate>` waits for the content and replays the click after that:
+
+```tsrx
+<Hydrate when={interaction()}>
+	<h2>Comments</h2>
+	<Comments />
+</Hydrate>
+
+<Hydrate when={interaction()} fallback={<Spinner />}>
+	<h2>Comments</h2>
+	<Comments />
+</Hydrate>
+```
+
+The price is that everything else in that `<Hydrate>` waits too. If that's too
+much, give the content a `<Hydrate>` of its own.
+
+This only affects handlers inside content that still waits. Data that the server
+read with `use()` comes with the page, so its content doesn't wait. A link, a
+submit button or a checkbox in waiting content still does what the browser does
+by itself; only its own handlers, such as an `onChange`, miss the event.
+Handlers on elements around the content run at once.
+
 ### `split`
 
 Splitting is enabled by default:

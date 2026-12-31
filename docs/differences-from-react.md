@@ -2659,6 +2659,12 @@ replayed after the captured ones instead of reaching the hydrated handlers
 first. Handlers see those events in the order the user produced them, as in
 React.
 
+The replay doesn't wait for a nested `<Suspense>` or `@try` whose content isn't
+ready yet, so handlers in there miss the event. In React they miss a click too,
+but if the focus or pointer is still there, they receive a replayed `focusin` or
+`pointerover` once their boundary hydrates. See
+[Content that still waits inside the boundary](./deferred-hydration.md#content-that-still-waits-inside-the-boundary).
+
 `hydrateRoot` has no `formState` option: resuming `useActionState` from an MPA
 form POST requires React's server-action state serialization, which is part of
 the RSC model Octane does not implement (the matching `useActionState`
