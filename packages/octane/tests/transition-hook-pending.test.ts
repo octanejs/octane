@@ -221,6 +221,7 @@ describe('a transition that starts while a deferred value loads', () => {
 		const { controls, step, unmount } = await open(MemoSearchPage);
 		await step(() => controls.startPage(() => controls.setCount(2)), 'note, results a, count 2');
 		await step(() => startTransition(() => controls.setCount(3)), 'note, results a, count 3');
+		await step(() => controls.setNote('new note'), 'new note, results a, count 3');
 		unmount();
 	});
 

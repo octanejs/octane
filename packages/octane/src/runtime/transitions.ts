@@ -43,6 +43,7 @@ import {
 	setSliceState,
 	resolveSlot,
 	ensureTransitionDrivers,
+	TRANSITION_JOURNAL,
 } from './drivers.js';
 import { renderBlock } from './signal-owners.js';
 import type { ScheduledVisibilityOwner } from './suspense.js';
@@ -1118,7 +1119,8 @@ function renderDroppedTransaction(
 ): void {
 	const owner = transaction.owner;
 	restoreTransitionMemos(transaction, true);
-	if (!transaction.aborted) rollbackRootRender(transaction, true);
+	// The retry of a root that waits must reach what the drop left behind a memo.
+	if (!transaction.aborted) rollbackRootRender(transaction, owner.wakeable === null);
 	// Later origins in this drain render, and commit, in a transaction of their own.
 	if (owner.transaction === transaction) owner.transaction = null;
 	// The scheduled Blocks this drain rendered in the dropped transaction.
@@ -2843,6 +2845,9 @@ export function useDeferredValue<T>(
 				(s.scheduled && (rootTransitionBatch(s.swap).pendingHolds ?? 0) !== 0))
 		)
 			noteTransitionBatch(ROOT_RENDER_TRANSACTION, rootTransitionBatch(s.swap));
+		// No hold renders this value again if the render is dropped: a memo above must
+		// not skip the block then.
+		else TRANSITION_JOURNAL?.push(JOURNAL_RENDER, block, true, null);
 	} else if (!mounts) {
 		if (!s.scheduled && !hasHeldDeferredSwap(s)) spawnDeferredSwap(s);
 		return s.value;

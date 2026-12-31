@@ -6375,8 +6375,9 @@ function useTransitionImpl(
 	}
 	if (s.fell !== null) {
 		// The falling edge belongs to its transition. If this render suspends, the
-		// transition waits with it: the drop rolls its updates back too.
-		if (inTransitionRender())
+		// transition waits with it: the drop rolls its updates back too. A root that
+		// waits renders them again with its retry.
+		if (inTransitionRender() && ROOT_RENDER_TRANSACTION!.owner.wakeable === null)
 			noteTransitionBatch(ROOT_RENDER_TRANSACTION!, rootTransitionBatch(s.fell));
 		journalRootProperty(s, 'fell', s.fell);
 		s.fell = null;
