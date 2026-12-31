@@ -3,8 +3,8 @@
 // Try and error slots, catching render and effect errors, suspending, hiding
 // and revealing content, retries, resuming, and initial Suspense hydration.
 
-import { EPOCH_CELL } from '../context-epoch.js';
 import { HYDRATE_STREAM_ERROR_ATTR, reserveHydrationIds } from './hydrate-boundary.js';
+import { EPOCH_CELL } from '../context-epoch.js';
 import { changePendingInitialHydrations, hydrationStarted, hydrating } from '../hydration-flag.js';
 import { setHostTimeout, clearHostTimeout, hostNow } from '../host-task.js';
 import {
@@ -1411,7 +1411,7 @@ function switchErrorToCatch(state: ErrorSlot, error: any, reportInline = false):
 	try {
 		switchErrorToCatchInner(state, error, reportInline);
 	} catch (failure) {
-		markContentLost(state);
+		markContentLost(state, failure);
 		if (frame !== null) rollbackRootRender(frame.transaction);
 		throw failure;
 	} finally {
@@ -3569,7 +3569,9 @@ export function outermostHiddenTry(state: TrySlot): TrySlot | null {
 }
 
 /** The error of `state` leaves its boundary without content that could throw it again. */
-function markContentLost(state: TrySlot | ErrorSlot): void {
+function markContentLost(state: TrySlot | ErrorSlot, failure: unknown): void {
+	// A @catch that waits hasn't failed.
+	if (ROOT_SUSPENSE && isSuspenseException(failure)) return;
 	let block: Block | null = state.parentBlock;
 	while (block !== null && block.rare?.tryHandler === undefined) block = block.parentBlock;
 	if (block !== null) block.rare!.contentLost = true;
@@ -3644,7 +3646,7 @@ export function switchToCatch(state: TrySlot, err: any, reportInline = false): v
 	try {
 		switchToCatchInner(state, err, reportInline);
 	} catch (failure) {
-		markContentLost(state);
+		markContentLost(state, failure);
 		if (frame !== null) rollbackRootRender(frame.transaction);
 		throw failure;
 	} finally {

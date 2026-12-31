@@ -200,6 +200,25 @@ describe('an inner request that fails while the outer @try shows its fallback', 
 		}
 	});
 
+	it('shows the data of a new request after a nested @catch has waited', async () => {
+		const page = open(CaughtInside, { nested: 'pending', inNested: 'wait' });
+		try {
+			// The whole page renders, so the nested @catch passes its wait on through that render.
+			await act(() => page.set.list('!orders'));
+			expect(page.text()).toBe('Loading orders, no total');
+			await act(() => page.request('reason 1').resolve('reason'));
+			await act(() => page.set.count('c'));
+			await act(() => page.set.total('t'));
+			await act(() => page.request('c').reject(new Error('count failed')));
+			await act(() => page.set.count('d'));
+			await act(() => page.request('t').resolve('total'));
+			await act(() => page.request('d').resolve('count'));
+			expect(page.text()).toBe('reason, count, total');
+		} finally {
+			page.close();
+		}
+	});
+
 	it('keeps the error that a nested @catch throws', async () => {
 		const page = open(CaughtInside, { nested: 'catch' });
 		try {

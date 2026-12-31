@@ -50,6 +50,8 @@ interface CaughtProps extends Props {
 	inCatch?: 'throw' | 'wait';
 	/** Another @try around the orders passes their error on, with or without a @pending. */
 	nested?: 'catch' | 'pending';
+	/** What the @catch of that one does. */
+	inNested?: 'throw' | 'wait';
 }
 
 function Failed(props: CaughtProps & { error: unknown; reset?: () => void }) @{
@@ -74,7 +76,7 @@ export function CaughtInside(props: CaughtProps) @{
 					@try {
 						<Orders {...props} list={list} />
 					} @catch (error) {
-						<Failed {...props} inCatch="throw" error={error} />
+						<Failed {...props} inCatch={props.inNested ?? 'throw'} error={error} />
 					}
 				} @else if (props.nested === 'pending') {
 					<section>
@@ -83,7 +85,7 @@ export function CaughtInside(props: CaughtProps) @{
 						} @pending {
 							<p>{'Loading nested orders'}</p>
 						} @catch (error) {
-							<Failed {...props} inCatch="throw" error={error} />
+							<Failed {...props} inCatch={props.inNested ?? 'throw'} error={error} />
 						}
 						<Count {...props} />
 					</section>
