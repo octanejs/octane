@@ -4723,6 +4723,7 @@ export function createStore(
 		queues.clear();
 		assigned.clear();
 		records.clear();
+		known.clear();
 		expiredTables = undefined;
 		removed.clear();
 		streamRemoved = undefined;
