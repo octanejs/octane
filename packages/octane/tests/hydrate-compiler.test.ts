@@ -1260,6 +1260,78 @@ export function App(props) @{
 		expect(original.column).toBe(source.split('\n')[original.line].indexOf('local'));
 	});
 
+	it.each([false, true])(
+		'hydrates a part that asks for a global which does not exist (dev=%s)',
+		async (dev) => {
+			const source = `
+import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+export function App() @{
+  <Hydrate when={load()}><button>{typeof analytics === 'undefined' ? 'off' : 'on'}</button></Hydrate>
+}
+`;
+			const evaluate = (query: string, mode: 'client' | 'server', runtimeModules = {}) =>
+				loadCompiledFixtureSource(source, {
+					id: FILE + query,
+					mode,
+					compileOptions: { dev, hmr: false },
+					runtimeModules,
+				});
+			const { App } = evaluate('', 'client', {
+				'./App.tsrx?octane-hydrate=0': evaluate('?octane-hydrate=0', 'client'),
+			});
+			const { App: ServerApp } = evaluate('', 'server');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(ServerApp).html;
+			const button = host.querySelector('button');
+			let root!: ReturnType<typeof hydrateRoot>;
+			await act(async () => {
+				root = hydrateRoot(host, App);
+			});
+			expect(host.innerHTML).toContain('off');
+			expect(host.querySelector('button')).toBe(button);
+			root.unmount();
+		},
+	);
+
+	it.each([
+		['word', "const word = 'text';"],
+		['word', "if (gate) { var word = 'text'; }"],
+		['Number', "for (var Number of ['text']);"],
+	])('passes on `%s` when a class `static` block around a part has `%s`', (name, statement) => {
+		const source = `
+import { Hydrate } from 'octane';
+export const parse = (value) => Number(value);
+export class Page {
+  static {
+    ${statement}
+    Page.View = function View() @{ <Hydrate when={gate}><p>{${name} as string}</p></Hydrate> };
+  }
+}
+`;
+		const root = compiler().transform(source, FILE, { environment: 'client' })!;
+		expect(identifierArrays(root.code)).toContainEqual([name]);
+	});
+
+	it.each([
+		['a component', (view) => `export function View() @{ ${view} }`],
+		['a class `static` block', (view) => `export class Page { static { Page.view = ${view}; } }`],
+	])('imports `row` for a part next to an `@for (var row of rows)` in %s', (_place, page) => {
+		const source = `
+import { Hydrate } from 'octane';
+import { row, rows } from './rows';
+${page(
+	'<div>@for (var row of rows) { <i>{row as string}</i> }<Hydrate when={gate}><p>{row as string}</p></Hydrate></div>',
+)}
+`;
+		const root = compiler().transform(source, FILE, { environment: 'client' })!;
+		const part = compiler().transform(source, `${FILE}?octane-hydrate=0`, {
+			environment: 'client',
+		})!;
+		expect(identifierArrays(root.code)).not.toContainEqual(['row']);
+		expect(part.code).toContain("import { row } from './rows'");
+	});
+
 	it('only recognizes direct static Hydrate imports and respects lexical shadowing', () => {
 		const namespace = `
 import * as Octane from 'octane';
