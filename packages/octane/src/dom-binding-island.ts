@@ -28,6 +28,9 @@ import { captureSignalOwner } from './signals/owner-context.js';
 import type { SignalRendererOwnerIdentity } from './signals/types.js';
 import { rendererRangeClose } from './stream-protocol.js';
 
+// See the matching note in profiling.ts: this file ships in the tarball.
+declare const process: { env: { NODE_ENV?: string } };
+
 // A zero-argument view reads module signals; its source snapshot is unused.
 const NO_PROPS: BindingSource<undefined> = {
 	getSnapshot: () => undefined,
@@ -76,6 +79,17 @@ export function __createBindingIslandActivator(
 ): IndependentHydrateActivator {
 	return (context: IndependentHydrateActivationContext) => {
 		const { element, hydrated, signalOwner } = context;
+		// A client mount has no server HTML to adopt. Naming the renderer here, even
+		// for a later import, would let a bundler share its code with this entry.
+		if (element.firstChild === null) {
+			if (process.env.NODE_ENV !== 'production')
+				console.error(
+					"Octane: an independent <Hydrate> whose only child is a 'use dom bindings' view " +
+						'stays empty when it first appears in the browser, because such a view needs ' +
+						"the server's HTML. Put an element around the view, or remove `independent`.",
+				);
+			return;
+		}
 		const root = islandRoot(element, program);
 		// Module signals belong to the document; an island root identity only
 		// wraps that owner for renderer-created instance scopes.

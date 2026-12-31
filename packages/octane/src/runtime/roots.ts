@@ -1403,13 +1403,19 @@ export function createIndependentHydrateActivator(
 				scope.block.endMarker,
 			);
 		};
-		const root = __hydrateVoidRoot(element, adapter, captures, {
+		const options: RootOptions = {
 			identifierPrefix: manifest.boundaryId + '-',
 			identifierSeed: manifest.idSeed,
 			signalInstancePrefix: manifest.boundaryId,
 			...(signalOwner === undefined ? {} : { signalOwner }),
 			...(initialDocumentSignals === undefined ? {} : { initialDocumentSignals }),
-		});
+		};
+		let root: Root;
+		// A wrapper that the client created has no server output to adopt.
+		if (element.firstChild === null) {
+			root = __createVoidRoot(element, options);
+			root.render(adapter, captures);
+		} else root = __hydrateVoidRoot(element, adapter, captures, options);
 		if (intents !== null) {
 			// A root that failed during hydrateRoot owes nothing; never capture for it.
 			if (hold() !== null) holdHydrationReplays(element, hold);
