@@ -577,6 +577,10 @@ export function createPersistence(
 
 	async function flush(mayRetry: boolean): Promise<void> {
 		await ready;
+		// Marks for one read concern its saved copy, and go with it.
+		if (marksChanged)
+			for (const tag of [...marks.keys()])
+				if (tag?.includes('\nwire:') && !metas.has(await nameOf(tag))) marks.delete(tag);
 		if (cleared) return;
 		const now = hostDateNow();
 		const at = Math.max(now, markTime);
@@ -588,7 +592,6 @@ export function createPersistence(
 		);
 		keys.forEach((key, i) => {
 			sealing.collect(key, saves[i]);
-			// Marks for one read concern the copy this replaces.
 			if (saves[i] !== undefined && marks.delete(key)) marksChanged = true;
 		});
 		collected.clear();

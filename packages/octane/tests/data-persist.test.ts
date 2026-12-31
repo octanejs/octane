@@ -39,6 +39,7 @@ import {
 	type Listener,
 	type OwnerPort,
 	type PersistentStorage,
+	type PersistOptions,
 	type ReadHandle,
 	type StandardSchema,
 	type Transport,
@@ -2045,6 +2046,47 @@ describe('octane/data persistent cache', () => {
 			},
 		);
 
+		it('saves a value as stale when another tab refreshed the read after its request', async () => {
+			const persist = cache(memoryStorage(), 'ada');
+			const replies: ReturnType<typeof Promise.withResolvers<DataReply>>[] = [];
+			const owner = createDataOwner({
+				transport: () => {
+					const reply = Promise.withResolvers<DataReply>();
+					replies.push(reply);
+					return reply.promise;
+				},
+				persist: () => persist,
+			});
+			const ports: MessagePort[] = [];
+			const [first, second] = [0, 1].map(() => {
+				const channel = new MessageChannel();
+				ports.push(channel.port1);
+				owner.connect(channel.port1);
+				return createReplica(channel.port2, { persist, contracts: [tagged] });
+			});
+			const stops = [first!, second!].map((tab) => tab.read(tagged).subscribe(() => {}));
+			await vi.waitFor(() => expect(replies).toHaveLength(1));
+			await saved();
+			const refreshed = second!.read(tagged).refresh();
+			await vi.waitFor(() => expect(replies).toHaveLength(2));
+			replies[0]!.resolve({ ok: true, value: 7 });
+			await vi.waitFor(() => expect(first!.read(tagged).getSnapshot().value).toBe(7));
+			await saved();
+			replies[1]!.reject(new Error('offline'));
+			await refreshed;
+			for (const stop of stops) stop();
+			await Promise.all([first!.dispose(), second!.dispose()]);
+			await saved();
+			for (const port of ports) port.close();
+
+			const after = createDataStore({ transport: () => new Promise(() => {}), persist });
+			after.read(tagged).subscribe(() => {});
+			await vi.waitFor(() =>
+				expect(after.read(tagged).getSnapshot()).toMatchObject({ value: 7, stale: true }),
+			);
+			await after.dispose();
+		});
+
 		it.each(['erased', 'replaced by a feed'])(
 			'does not restore a value %s before its replica sends the save',
 			async (change) => {
@@ -3651,37 +3693,61 @@ describe('octane/data live updates and cache lifecycle', () => {
 		},
 	);
 
-	it('forgets that a read without a value was refreshed once it saves one', async () => {
+	it('remembers that a read without a value was refreshed only while it has an older copy', async () => {
 		const storage = memoryStorage();
-		const persist = cache(storage, 'ada');
-		const marks = async () => {
-			const commits = vi.spyOn(storage, 'commit');
-			const store = createDataStore({ transport: server(books()).transport, persist });
-			store.invalidate(['count']);
-			await saved();
+		const commits = vi.spyOn(storage, 'commit');
+		const online = server(books()).transport;
+		const offline: Transport = () => Promise.reject(new Error('offline'));
+		const session = async (
+			transport: Transport,
+			step: (store: ReturnType<typeof createDataStore>) => unknown,
+			key: PersistOptions['key'] = KEY,
+		) => {
+			commits.mockClear();
+			const store = createDataStore({ transport, persist: cache(storage, 'ada', { key }) });
+			await step(store);
+			await vi.waitFor(() => expect(commits).toHaveBeenCalled());
 			await store.dispose();
-			// Marks are saved under their partition's own name.
-			const sizes = commits.mock.calls.flatMap(([partition, put]) =>
-				put.filter(({ meta }) => meta.key === partition).map(({ meta }) => meta.size),
-			);
-			commits.mockRestore();
-			return sizes.at(-1)!;
 		};
+		/** The size of the saved marks, which are kept under their partition's own name. */
+		const marks = async () => {
+			await session(online, (store) => store.invalidate(['count']));
+			const [partition, [item]] = commits.mock.lastCall!;
+			expect(item!.meta.key).toBe(partition);
+			return item!.meta.size;
+		};
+		const load = () => session(online, (store) => store.read(shelf).refresh());
 		const size = await marks();
-		const offline = createDataStore({
-			transport: () => Promise.reject(new Error('offline')),
-			persist,
+
+		// Inputs that never load, such as words typed over in a search, leave nothing behind.
+		const found = read({
+			name: 'found',
+			input: schema<string>((v) => typeof v === 'string'),
+			output: bookList,
 		});
-		await offline.prefetch(shelf, undefined);
-		await offline.read(shelf).refresh();
-		await saved();
-		await offline.dispose();
+		await session(offline, async (store) => {
+			for (const word of ['s', 'se', 'sea']) {
+				await store.prefetch(found, word);
+				await store.read(found, word).refresh();
+			}
+		});
+		expect(await marks()).toBe(size);
+
+		await load();
+		const key = Promise.withResolvers<string>();
+		await session(
+			offline,
+			async (store) => {
+				const waiting = store.prefetch(shelf, undefined);
+				store.publish(shelf, undefined, [{ id: 'd' }] as Book[]).catch(() => {});
+				await waiting;
+				key.resolve(KEY);
+			},
+			() => key.promise,
+		);
 		expect(await marks()).toBeGreaterThan(size);
 
-		const online = createDataStore({ transport: server(books()).transport, persist });
-		await online.prefetch(shelf, undefined);
-		await saved();
-		await online.dispose();
+		await load();
 		expect(await marks()).toBe(size);
 	});
 

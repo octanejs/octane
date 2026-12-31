@@ -1255,7 +1255,7 @@ export function createDataOwner(options: {
 				const seen = source && mark.sources.get(source);
 				return mark.late >= at || seen?.applied !== mark.at || seen.missed >= at;
 			};
-			if (marked(null) || stored.tags.some(marked))
+			if (marked(null) || [key, ...stored.tags].some(marked))
 				saving = { ...saving, stored: { ...stored, stale: true } };
 		}
 		invalidated.delete(key);
