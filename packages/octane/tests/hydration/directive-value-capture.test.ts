@@ -31,7 +31,7 @@ const SWITCHES = [
 const ROWS = [
 	[
 		'a @switch arm that assigns its own local',
-		`@switch (n) { @case 0: { let x = r; x += '!'; <b>{x}</b> } @default: { <i>{r}</i> } }`,
+		`@switch (n) { @case 0: { let own = r; own += '!'; <b>{own}</b> } @default: { <i>{r}</i> } }`,
 		'a!',
 	],
 	[
