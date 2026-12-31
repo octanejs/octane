@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { createRoot, startTransition } from '../src/index.js';
 import { act, mount } from './_helpers';
-import { PendingPair, type Start } from './_fixtures/transition-hook-pending.tsrx';
+import {
+	MemoSearchPage,
+	PendingPair,
+	type SearchControls,
+	SearchPage,
+	SlowPage,
+	type Start,
+} from './_fixtures/transition-hook-pending.tsrx';
 
 function deferred() {
 	let resolve!: () => void;
@@ -116,5 +124,147 @@ describe('useTransition pending ownership across overlapping Actions', () => {
 			await act(() => {});
 			if (!unmounted) root.unmount();
 		}
+	});
+});
+
+// The search defers its query, so its results load in the background. A transition's
+// last render shows isPending falling and reaches the search, which still waits: the
+// transition waits with it, as in React, and shows once the results arrive.
+describe('a transition that starts while a deferred value loads', () => {
+	/** Real timers and no act(), as in a browser. Gives the transition time to render and wait. */
+	const settle = () => new Promise<void>((done) => setTimeout(done, 40));
+
+	async function open(Page: typeof SearchPage = SearchPage) {
+		const waits = new Map<string, PromiseWithResolvers<string>>();
+		const load = (query: string) => {
+			if (!waits.has(query)) waits.set(query, Promise.withResolvers<string>());
+			return waits.get(query)!.promise;
+		};
+		const controls = {} as SearchControls;
+		const container = document.createElement('div');
+		const root = createRoot(container);
+		root.render(Page, { controls, load });
+		const text = () =>
+			[...container.querySelectorAll('h1, li, p')].map((node) => node.textContent).join(', ');
+		const step = async (action: () => void, expected: string | null) => {
+			action();
+			await settle();
+			if (expected !== null) await expect.poll(text).toBe(expected);
+		};
+		await expect.poll(text).toBe('note, results a, count 1');
+		await step(() => controls.setQuery('b'), 'note, results a, count 1');
+		return {
+			controls,
+			step,
+			arrive: (query: string, expected: string | null) =>
+				step(() => waits.get(query)!.resolve(`results ${query}`), expected),
+			unmount: () => root.unmount(),
+		};
+	}
+
+	type Row = [
+		name: string,
+		update: (controls: SearchControls) => void,
+		waiting: string,
+		arrived: string,
+	];
+	it.each<Row>([
+		[
+			'of a child, by a hook above the search',
+			({ startPage, setCount }) => startPage(() => setCount(2)),
+			'note pending, results a, count 1',
+			'note, results b, count 2',
+		],
+		[
+			'of a child, by startTransition',
+			({ setCount }) => startTransition(() => setCount(2)),
+			'note, results a, count 2',
+			'note, results b, count 2',
+		],
+		[
+			'of the component that has the hook',
+			({ startPage, setNote }) => startPage(() => setNote('new note')),
+			'note pending, results a, count 1',
+			'new note, results b, count 1',
+		],
+		[
+			'of a child with a hook of its own',
+			({ startCount, setCount }) => startCount(() => setCount(2)),
+			'note, results a, count 2',
+			'note, results b, count 2',
+		],
+		[
+			'that changes nothing',
+			({ startPage }) => startPage(() => {}),
+			'note pending, results a, count 1',
+			'note, results b, count 1',
+		],
+	])('shows an update %s', async (_name, update, waiting, arrived) => {
+		const { controls, step, arrive, unmount } = await open();
+		await step(() => update(controls), waiting);
+		await arrive('b', arrived);
+		unmount();
+	});
+
+	it('shows an update of the page and a child next to a memo search', async () => {
+		const { controls, step, arrive, unmount } = await open(MemoSearchPage);
+		const update = () => {
+			controls.setCount(2);
+			controls.setNote('new note');
+		};
+		await step(() => controls.startPage(update), 'new note, results a, count 2');
+		await arrive('b', 'new note, results b, count 2');
+		unmount();
+	});
+
+	it('shows updates of a child next to a memo search that never gets its data', async () => {
+		const { controls, step, unmount } = await open(MemoSearchPage);
+		await step(() => controls.startPage(() => controls.setCount(2)), 'note, results a, count 2');
+		await step(() => startTransition(() => controls.setCount(3)), 'note, results a, count 3');
+		unmount();
+	});
+
+	it('shows results that arrived while the search was hidden', async () => {
+		const { controls, step, arrive, unmount } = await open(MemoSearchPage);
+		controls.startPage(() => controls.setCount(2));
+		await settle();
+		controls.setHidden(true);
+		await settle();
+		await arrive('b', null);
+		await step(() => controls.setHidden(false), 'note, results b, count 2');
+		unmount();
+	});
+});
+
+describe('a transition started while the render that ends the last one is paused', () => {
+	it('ends, and so does the next one', async () => {
+		const controls = {} as SearchControls;
+		const container = document.createElement('div');
+		const root = createRoot(container);
+		const headings: string[] = [];
+		let again: (() => void) | null = null;
+		const render = (index: number, pending: boolean) => {
+			const end = performance.now() + 2;
+			while (performance.now() < end);
+			if (again !== null && index === 10 && !pending) {
+				// The rest of the rows need another slice, and this runs before it.
+				setTimeout(again);
+				again = null;
+			}
+		};
+		root.render(SlowPage, { controls, render });
+		const text = () =>
+			[...container.querySelectorAll('h1, p')].map((n) => n.textContent).join(', ');
+		await expect.poll(text).toBe('idle, count 1');
+		again = () => {
+			headings.push(text());
+			controls.startPage(() => controls.setCount(3));
+		};
+		controls.startPage(() => controls.setCount(2));
+		await expect.poll(text, { timeout: 5000 }).toBe('idle, count 3');
+		expect(headings).toEqual(['pending, count 1']);
+		controls.startPage(() => controls.setCount(4));
+		await expect.poll(text, { timeout: 5000 }).toBe('idle, count 4');
+		root.unmount();
 	});
 });

@@ -639,11 +639,11 @@ export function installTransitionHookDriver(): void {
 		finishPending(batch) {
 			batch.hooksPending = false;
 			const hook = batch.hook!;
-			if (--hook.pendingBatches === 0) hook.publish(false);
+			if (--hook.pendingBatches === 0) hook.publish(false, batch);
 			const hooks = batch.hooks;
 			if (hooks !== null) {
 				for (let i = 0; i < hooks.length; i++) {
-					if (--hooks[i].pendingBatches === 0) hooks[i].publish(false);
+					if (--hooks[i].pendingBatches === 0) hooks[i].publish(false, batch);
 				}
 			}
 		},

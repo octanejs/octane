@@ -981,7 +981,7 @@ export function queueTransitionUpdate(
 }
 
 /** A transaction that folds a batch's updates holds the batch if it is dropped. */
-function noteTransitionBatch(
+export function noteTransitionBatch(
 	transaction: RootRenderTransaction,
 	batch: TransitionActionBatch,
 ): void {
@@ -1085,6 +1085,13 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		for (const batch of batches) holdTransitionBatch(holder, batch);
 		if (requestBatch !== null) holdRootRequestBatch(holder, requestBatch);
 	}
+	// Other transitions rendered in it too. Those that no hold keeps render again now,
+	// except the blocks that still wait for their turn in this drain.
+	if (!holders.includes(owner))
+		for (const batch of transaction.batches ?? [])
+			if (!batches.includes(batch) && transitionBatchReady(batch))
+				for (const block of batch.blocks)
+					if (!block.pending && block.idState.renderOwner === owner) scheduleRender(block);
 	// Signals are shared by every root. Another root that rendered a batch with
 	// pending signals that this one now holds waits with it, rather than commit
 	// those signals alone.
@@ -1111,7 +1118,7 @@ function renderDroppedTransaction(
 ): void {
 	const owner = transaction.owner;
 	restoreTransitionMemos(transaction, true);
-	if (!transaction.aborted) rollbackRootRender(transaction);
+	if (!transaction.aborted) rollbackRootRender(transaction, true);
 	// Later origins in this drain render, and commit, in a transaction of their own.
 	if (owner.transaction === transaction) owner.transaction = null;
 	// The scheduled Blocks this drain rendered in the dropped transaction.
@@ -2677,11 +2684,13 @@ export interface TransitionHookSlot {
 	pendingBatches: number;
 	/** isPending shows a falling edge its drain has yet to settle (fallTransitionHook). */
 	tentative: boolean;
+	/** The finished transition whose falling edge no render has shown yet (useTransition). */
+	fell: TransitionActionBatch | null;
 	/** Profile-build-only hook source; the assignment is erased in normal bundles. */
 	profileSlot?: HookSlot;
 	error?: { value: unknown } | undefined;
 	start: (fn: () => void | Promise<unknown>) => void;
-	publish: (pending: boolean) => void;
+	publish: (pending: boolean, batch?: TransitionActionBatch) => void;
 }
 
 export function reportTransitionError(error: unknown, hook?: TransitionHookSlot): void {
@@ -2806,14 +2815,16 @@ export function useDeferredValue<T>(
 	// (ReactDeferredValue-test.js:746/:848/:894). Re-run mount semantics:
 	// show the NEW preview and spawn the swap, or adopt the value directly
 	// when there is no initialValue (or this is already a deferred pass).
-	if (hidden || wasHidden) {
-		if (hasInitial && !block.currentRenderDeferred && !Object.is(initialValue as T, value)) {
-			s.value = initialValue as T;
-			if (!s.scheduled) spawnDeferredSwap(s);
-			return initialValue as T;
-		}
-		s.value = value;
-		return value;
+	const mounts = hidden || wasHidden;
+	if (
+		mounts &&
+		hasInitial &&
+		!block.currentRenderDeferred &&
+		!Object.is(initialValue as T, value)
+	) {
+		s.value = initialValue as T;
+		if (!s.scheduled) spawnDeferredSwap(s);
+		return initialValue as T;
 	}
 	// If the CURRENT render is already at transition priority, don't defer —
 	// commit the new value immediately. Matches React's `useDeferredValue does
@@ -2832,9 +2843,10 @@ export function useDeferredValue<T>(
 				(s.scheduled && (rootTransitionBatch(s.swap).pendingHolds ?? 0) !== 0))
 		)
 			noteTransitionBatch(ROOT_RENDER_TRANSACTION, rootTransitionBatch(s.swap));
-		s.value = value;
-		return value;
+	} else if (!mounts) {
+		if (!s.scheduled && !hasHeldDeferredSwap(s)) spawnDeferredSwap(s);
+		return s.value;
 	}
-	if (!s.scheduled && !hasHeldDeferredSwap(s)) spawnDeferredSwap(s);
-	return s.value;
+	s.value = value;
+	return value;
 }
