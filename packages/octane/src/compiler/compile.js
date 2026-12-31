@@ -4741,6 +4741,7 @@ function findMountEventCallbackSinks(statements, jsxNodes, stable, invariant, ct
 		jsxNodes,
 		new Set(candidates.keys()),
 		invariant,
+		ctx,
 	);
 	for (const [name, candidate] of candidates) {
 		const nodes = eligibleNodes.get(name);
@@ -4759,7 +4760,7 @@ function findMountEventCallbackSinks(statements, jsxNodes, stable, invariant, ct
 	return candidates;
 }
 
-function collectStaticEventCallbackRefs(root, candidateNames, invariant) {
+function collectStaticEventCallbackRefs(root, candidateNames, invariant, ctx) {
 	const refs = new Map();
 	const add = (node) => {
 		if (node?.type !== 'Identifier' || !candidateNames.has(node.name)) return;
@@ -4809,7 +4810,7 @@ function collectStaticEventCallbackRefs(root, candidateNames, invariant) {
 				if (expr?.type === 'Identifier') {
 					add(expr);
 				} else {
-					const bundle = detectStableEventBundle(expr);
+					const bundle = detectStableEventBundle(expr, ctx);
 					if (
 						bundle &&
 						bundle.args.every((arg) => {
@@ -9581,11 +9582,15 @@ function isAutoMemoPropsParam(param) {
  * The line is drawn at VALUE STABILITY, not at "provably pure". An accepted
  * expression must yield at render time what it would have yielded at click
  * time, and must not do unbounded or author-visible work to get there. A
- * property read can reach a getter and `a + b` can reach `valueOf` — but that
+ * property read can reach a getter and `n + 1` can reach `valueOf` — but that
  * is the standing premise of the optimization, not a new risk: `select(row.id)`
- * is the shape it was built for, and refusing property reads would leave it
- * with nothing to optimize. Refusing arithmetic while accepting `row.id` would
- * draw the same line in two places, so both stay.
+ * is the shape it was built for.
+ *
+ * It must not throw at render time either. `() => save(user.id)` may belong to a
+ * button that is disabled until `user` is loaded. So a property read needs
+ * `_octaneSafeRead` (hook-deps.js): the render has read the same object before,
+ * for example for the row's key. Arithmetic needs a number or string literal,
+ * because a BigInt throws next to a value that is still missing.
  *
  * What cannot stay are the expressions that break value stability outright:
  * a CALL does unbounded work and can be observed happening (`makeData(1000)`
@@ -9614,14 +9619,23 @@ function isDeferralSafeBundleArg(node) {
 			// `ref[k]` can reach `.current` without naming it.
 			if (value.computed) return false;
 			if (value.property?.name === 'current') return false;
-			return isDeferralSafeBundleArg(value.object);
+			// `() => save(user.id)` may only run once `user` is loaded.
+			return value._octaneSafeRead === true;
 		case 'TemplateLiteral':
 			// A fresh string still compares by VALUE, so the arg diff works.
 			return (value.expressions || []).every(isDeferralSafeBundleArg);
 		case 'UnaryExpression':
 			// `delete` mutates; the rest only read their operand.
 			return value.operator !== 'delete' && isDeferralSafeBundleArg(value.argument);
-		case 'BinaryExpression':
+		case 'BinaryExpression': {
+			const { left, right, operator } = value;
+			// `in`, `instanceof` and BigInt arithmetic throw on a value that is not
+			// loaded yet. A comparison does not, nor does a number or string literal.
+			if (operator.startsWith('in')) return false;
+			const isPlain = (side) => ['number', 'string'].includes(typeof unwrapTsExpr(side).value);
+			if (!/^[=!<>]=*$/.test(operator) && !isPlain(left) && !isPlain(right)) return false;
+			return isDeferralSafeBundleArg(left) && isDeferralSafeBundleArg(right);
+		}
 		case 'LogicalExpression':
 			return isDeferralSafeBundleArg(value.left) && isDeferralSafeBundleArg(value.right);
 		case 'ConditionalExpression':
@@ -9650,7 +9664,7 @@ function isDeferralSafeBundleArg(node) {
  * would be undefined inside the method (`() => props.log.push(x)` threw). Member
  * callees keep the ordinary closure handler instead.
  */
-function detectStableEventBundle(node) {
+function detectStableEventBundle(node, ctx) {
 	if (!node || node.type !== 'ArrowFunctionExpression') return null;
 	if (node.params.length !== 0) return null;
 	// The body may be a BlockStatement with a single `return call()` or just
@@ -9669,6 +9683,23 @@ function detectStableEventBundle(node) {
 	// Bail if any arg is a spread — bundle args are positional only. Everything
 	// else has to survive being hoisted to render time; see the note above.
 	if (!body.arguments.every(isDeferralSafeBundleArg)) return null;
+	if (body.callee._octaneLateRead) return null;
+	// A global function may load after the render.
+	const callee = body.callee.name;
+	if (
+		!ctx.currentComponentLocals?.has(callee) &&
+		!ctx.importedNames.has(callee) &&
+		isUnwitnessedAmbientRead(callee, ctx)
+	)
+		return null;
+	// The value must still be the same when the event fires. A variable can be
+	// assigned until then, an import by its own module, and `location` anytime.
+	const lateReads = new Set();
+	for (const name of collectFreeIdentifiers(body.arguments, [], null, null, lateReads)) {
+		if (lateReads.has(name)) return null;
+		if (ctx.currentComponentLocals?.has(name)) continue;
+		if (ctx.foreignImportLocals?.has(name) || isUnwitnessedAmbientRead(name, ctx)) return null;
+	}
 	return { callee: body.callee, args: body.arguments };
 }
 
@@ -38088,7 +38119,7 @@ function emitElementHtml(
 			// changed. Huge win for keyed-list survivors whose item refs are
 			// unchanged (e.g. js-framework-benchmark swap rows).
 			const bundleInfo =
-				detectStableEventBundle(inner) ?? liftBlockEventBundle(inner, ctx, attrs, attr);
+				detectStableEventBundle(inner, ctx) ?? liftBlockEventBundle(inner, ctx, attrs, attr);
 			if (bundleInfo) {
 				bindings.push({
 					id: bindings.length,

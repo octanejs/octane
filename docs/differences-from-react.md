@@ -1157,6 +1157,11 @@ What differs is the event API and synthesis layer:
   dispatched and empty afterwards, as in the browser and in React. Capture it
   before an `await` or a timer; Strong mode rejects a later read as
   `OCTANE_STRONG_DEFERRED_CURRENT_TARGET`.
+- In a list row with a key such as `row.id`, a handler that is only one call
+  without an `event` parameter, such as `onClick={() => select(row.label)}`, can
+  read `row.label` when the row renders instead of when the event fires. If your
+  code changes the row object without a render, read it in a function: `const
+  pick = () => select(row.label)` and `onClick={pick}`.
 - `mouseenter`/`pointerenter` families are the real per-element native events —
   no synthesis from `over`/`out`.
 - `onFocus`/`onBlur` use the browser's bubbling `focusin`/`focusout` events,
