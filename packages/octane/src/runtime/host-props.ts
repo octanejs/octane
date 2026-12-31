@@ -948,6 +948,9 @@ function devWarnAttributeOnce(_el: Element, name: string, message: string): void
 	console.error(message);
 }
 
+/** How often each head-tag report was found, so that a list gives one message. */
+let DEV_HEAD_TAGS: Map<string, number> | null = null;
+
 /**
  * React 19.2 moves these tags to the `<head>` (isHostHoistableType in react-dom).
  * Octane does so for a tag in a template and leaves a JSX value where it is
@@ -976,26 +979,39 @@ function devCheckHeadTag(el: Element, props: Record<string, unknown>, scope: Sco
 			tag === 'link'
 				? ['rel', rel]
 				: Object.entries(props).find(([name]) => /^(name|property|httpEquiv|charSet)$/.test(name));
-		const label = kind ? `<${tag} ${kind[0]}="${kind[1]}">` : `<${tag}>`;
-		// Without the render bodies that the compiler and root.render() add.
+		const label = kind ? `<${tag} ${kind[0]}="${String(kind[1])}">` : `<${tag}>`;
+		let parent: (Element & { __oct_src?: string }) | null = el.parentElement;
+		while (parent !== null && parent.__oct_src === undefined) parent = parent.parentElement;
+		const place = parent ? `, in the <${parent.localName}> at ${parent.__oct_src}` : '';
+		// Without the render bodies that the compiler and root.render() add, and the
+		// wrappers of a generated entry (app-core's codegen.js), which call the page.
 		const chain = sourceComponents(scope).filter(
-			({ children, name }) =>
-				!children && !/^(_frag\$\d+|hostElementBody|ROOT_RENDERABLE_BODY)$/.test(name),
+			({ children, name, loc }) =>
+				!children &&
+				!/^(_frag\$\d+|hostElementBody|ROOT_RENDERABLE_BODY)$/.test(name) &&
+				(loc !== undefined || !/^(Content|children|body)$/.test(name)),
 		);
 		// A library's component has no location, so name the closest one that has.
-		const owners = new Set([chain[0], chain.find(({ loc }) => typeof loc === 'string')]);
-		const by =
-			Array.from(owners, (owner) => owner && `<${owner.name}>${owner.loc ? ` (${owner.loc})` : ''}`)
-				.filter(Boolean)
-				.join(' in ') || 'root.render()';
-		devWarnAttributeOnce(
-			el,
-			label + by,
-			`Octane: ${label} stays in the page, outside of the <head>. It is a JSX value that is ` +
-				`rendered by ${by}, or passed to it. React moves it to the <head>. Octane does that ` +
-				'for a tag in a template: put it in an `@if`, or in a component of its own. See ' +
-				'https://github.com/octanejs/octane/blob/main/docs/differences-from-react.md#document-metadata-and-float-resources',
-		);
+		const located = chain.find(({ loc }) => typeof loc === 'string');
+		const by = chain
+			.filter((owner, i) => i === 0 || owner === located)
+			.map(({ name, loc }) => `<${name}>${loc ? ` (${loc})` : ''}`)
+			.join(' in ');
+		const key = `${tag} ${kind?.[tag === 'link' ? 1 : 0]}${place} ${by}`;
+		const found = (DEV_HEAD_TAGS ??= new Map());
+		const count = found.get(key) ?? 0;
+		found.set(key, count + 1);
+		if (count > 0) return;
+		queueMicrotask(() => {
+			const more = found.get(key)! - 1;
+			console.error(
+				`Octane: ${label}${more ? ` (and ${more} more like it)` : ''} stays in the page, outside ` +
+					`of the <head>${place}. It is a JSX value${by && ` that is rendered by ${by}, or passed to it`}. ` +
+					'React moves it to the <head>. Octane does that for a tag in a template: put it in an ' +
+					'`@if`, or in a component of its own. See ' +
+					'https://github.com/octanejs/octane/blob/main/docs/differences-from-react.md#document-metadata-and-float-resources',
+			);
+		});
 	};
 	// A new tag lands after the entries of its content, so look once they all ran.
 	const queue = () => queueMicrotask(check);

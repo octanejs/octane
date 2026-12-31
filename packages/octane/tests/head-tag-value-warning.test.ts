@@ -128,6 +128,33 @@ export { ${name} as Page };`;
 		expect(reported()).toHaveLength(expected);
 	});
 
+	it('reports a list once, with the number and the place', async () => {
+		const page = load(
+			"return <main>{['a', 'b', 'c'].map((x) => <meta key={x} property={x + t} />)}</main>;",
+		);
+		await render(page);
+		const messages = reported();
+		expect(messages).toHaveLength(expected);
+		for (const message of messages) {
+			expect(message).toContain('<meta property="aa"> (and 2 more like it) stays');
+			if (dev) expect(message).toMatch(/, in the <main> at \S+\.tsrx:\d+:\d+\./);
+			else expect(message).not.toContain(' at ');
+		}
+	});
+
+	it('reports two kinds of tags in one place', async () => {
+		await render(
+			load('return <main>{t && <link rel="icon" href={t} />}{t && <meta name={t} />}</main>;'),
+		);
+		expect(reported()).toHaveLength(2 * expected);
+	});
+
+	it('renders a tag whose name is a symbol', async () => {
+		await render(load("return <main>{t && <meta name={Symbol('x')} />}</main>;"));
+		expect(document.querySelector('main meta')).not.toBeNull();
+		expect(reported()).toHaveLength(expected);
+	});
+
 	it('is quiet in a frame', async () => {
 		const frame = document.createElement('iframe');
 		document.body.append(frame);
