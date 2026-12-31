@@ -25,5 +25,6 @@ export {
 } from './server/request-context.js';
 export { runServerRequest } from './server/signal-owners.js';
 export { createServerCallHost } from './server/server-calls.js';
+export { services } from './server/services.js';
 export { createRpcRegistry } from './server/rpc-registry.js';
 export { routeSeed } from './seeds.js';
