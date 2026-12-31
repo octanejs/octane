@@ -472,6 +472,71 @@ function Unrelated() {
 		},
 	);
 
+	it.each(
+		[false, true].flatMap((dev) => [
+			{ dev, content: '<Reviews />', still: '' },
+			// The part beside it shows the same in static text, which never needs it here.
+			{ dev, content: '<Reviews />', still: '<Reviews />' },
+			{ dev, content: '<button type="button" onClick={choose}>{title}</button>', still: '{title}' },
+		]),
+	)(
+		'activates a widget whose nested part alone hydrates a same-module declaration (%j)',
+		async ({ dev, content, still }) => {
+			const source = `import { Hydrate } from 'octane';
+import { load, never } from 'octane/hydration';
+import { choose } from './actions';
+const title = 'Reviews';
+function Reviews() @{ <button type="button" onClick={choose}>Reviews</button> }
+export function App() @{
+  <Hydrate independent when={load()}>
+    <section>
+      <Hydrate when={load()}>${content}</Hydrate>
+      <Hydrate when={load()}><p><Hydrate split={false} when={never()}>${still}</Hydrate></p></Hydrate>
+    </section>
+  </Hydrate>
+}`;
+			const file = '/project/src/NestedPart.tsrx';
+			const choose = vi.fn();
+			const evaluate = (query: string, mode: 'client' | 'server', modules = {}) =>
+				evaluateCompiledFixtureCode(compile(source, file + query, { mode, dev }).code, file, mode, {
+					'./actions': { choose },
+					...modules,
+				});
+			const widget = evaluate('?octane-hydrate=0', 'client', {
+				'./NestedPart.tsrx?octane-hydrate=0.0': evaluate('?octane-hydrate=0.0', 'client'),
+				'./NestedPart.tsrx?octane-hydrate=0.1': evaluate('?octane-hydrate=0.1', 'client'),
+			});
+			const { App } = evaluate('', 'server');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(App, undefined, {
+				independentHydration: {
+					buildId: 'nested-part-test',
+					resolve: (moduleId) => ({ moduleId, styles: [] }),
+				},
+			}).html;
+			document.body.append(host);
+			const button = host.querySelector('button')!;
+			const errors: unknown[] = [];
+			const cleanup = bootstrapIndependentHydration(host, {
+				buildId: 'nested-part-test',
+				loadStyles() {},
+				loadModule: async () => widget,
+				onError: (error) => errors.push(error),
+			});
+			try {
+				await vi.waitFor(() => {
+					button.click();
+					expect(choose).toHaveBeenCalled();
+				});
+				expect(host.querySelector('button')).toBe(button);
+				expect(errors).toEqual([]);
+			} finally {
+				cleanup();
+				host.remove();
+			}
+		},
+	);
+
 	it('resumes an automatically loading widget after pausing its pending stylesheet', async () => {
 		const host = document.createElement('main');
 		const widget = island('widget', 'paused-load', 'widget.js', 'Waiting');
