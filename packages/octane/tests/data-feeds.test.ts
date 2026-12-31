@@ -1341,6 +1341,92 @@ describe('feeds', () => {
 			}
 		});
 
+		it.each(['development', 'production'])(
+			"keeps a change that a reader told of the reply's row brings in (%s)",
+			async (build) => {
+				vi.stubEnv('NODE_ENV', build);
+				stops.push(() => vi.unstubAllEnvs());
+				const { clock, server, requests, store, edit } = busy();
+				const sent = (name: string) => requests.filter((request) => request.name === name);
+				const list = { ...todoPages, fresh: Infinity };
+				const handle = store.read(list);
+				stops.push(handle.subscribe(() => {}));
+				let told: (() => void) | undefined;
+				const lower = store.read({ ...list, name: 'todos.lower' }, { offset: 21 });
+				stops.push(lower.subscribe(() => told?.()));
+				await clock.advance(0);
+				for (const { reply } of requests) await reply();
+				store.invalidate(['todo']);
+				await clock.advance(0);
+				await sent('todos.lower').at(-1)!.reply();
+				// No event says that a row of the lower page moved above it.
+				const [a, b, c] = server.rows;
+				server.rows = [a!, { ...c!, title: 'aa' }, b!];
+				await edit();
+				await clock.advance(2000);
+				told = () => {
+					told = undefined;
+					server.rows = [{ ...server.rows[0]!, title: 'a2' }, ...server.rows.slice(1)];
+					receive(store, [{ invalidates: ['todo'] }]);
+				};
+				await sent(list.name).at(-1)!.reply();
+				expect(told).toBeUndefined();
+				expect(handle.getSnapshot().stale).toBe(true);
+				await clock.advance(250);
+				await sent(list.name).at(-1)!.reply();
+				expect(handle.getSnapshot()).toMatchObject({ stale: false, value: [{ title: 'a2' }, {}] });
+			},
+		);
+
+		it.each(['development', 'production'])(
+			'counts a change that arrives as a closed load is cancelled for the next one (%s)',
+			async (build) => {
+				vi.stubEnv('NODE_ENV', build);
+				stops.push(() => vi.unstubAllEnvs());
+				const { clock, requests, store, edit } = busy();
+				const handle = store.read({ ...todoPages, fresh: Infinity, cancel: true });
+				const close = handle.subscribe(() => {});
+				await clock.advance(0);
+				await requests.at(-1)!.reply();
+				store.invalidate(['todo']);
+				await edit();
+				await clock.advance(2000);
+				requests.at(-1)!.signal.addEventListener('abort', () => {
+					stops.push(handle.subscribe(() => {}));
+					receive(store, [{ invalidates: ['todo'] }]);
+				});
+				const { length } = requests;
+				close();
+				await clock.advance(0);
+				await requests.at(-1)!.reply();
+				// The request left after the change, so its reply has it.
+				expect(handle.getSnapshot()).toMatchObject({ stale: false, refreshing: false });
+				expect(requests).toHaveLength(length + 1);
+			},
+		);
+
+		it('shows a paused reader the mark of a late reply that an inspector sees applied', async () => {
+			const { clock, requests, store, edit } = busy();
+			const handle = store.read({ ...todos, fresh: Infinity, cancel: true });
+			const close = handle.subscribe(() => {});
+			stops.push(handle.subscribe(() => {}, { fetch: false }));
+			await clock.advance(0);
+			await requests.at(-1)!.reply();
+			store.invalidate(['todo']);
+			await edit();
+			await clock.advance(2000);
+			receive(store, [{ invalidates: ['todo'] }]);
+			const applied = vi.fn(close);
+			stops.push(
+				inspectData(store, (event) => {
+					if (event.type === 'apply') applied();
+				})!.unsubscribe,
+			);
+			await requests.at(-1)!.reply();
+			expect(applied).toHaveBeenCalledOnce();
+			expect(handle.getSnapshot().stale).toBe(true);
+		});
+
 		it('finishes a prefetch() that nobody else reads', async () => {
 			const { requests, server, store, edit } = busy();
 			const done = vi.fn();
