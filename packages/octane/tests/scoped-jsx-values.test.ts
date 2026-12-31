@@ -727,6 +727,53 @@ export function LoopPushedValues({ count }: { count: number }) @{
 	<ol>{rows}</ol>
 }
 
+// A row that reads a variable from further down has no value to capture. It
+// reads the variable once, when it renders.
+export function LaterDeclaredValues() {
+	const rows = ['a', 'b'].map((x) => (
+		<li key={x} data-snapshot="later">
+			<em data-value={label}>{label as string}</em>
+		</li>
+	));
+	let label = 'declared';
+	label = 'reassigned';
+	return <ul>{rows}</ul>;
+}
+
+export function InspectedLaterValues() {
+	const rows = ['a', 'b'].map((x) => (
+		<li key={x} data-snapshot="inspected">
+			<em data-value={label}>{label as string}</em>
+		</li>
+	));
+	let label = 'inspected';
+	for (const row of rows) Children.count(row.props.children);
+	label = 'reassigned';
+	return <ul>{rows}</ul>;
+}
+
+export function TooEarlyInspectedValue() {
+	const rows = ['a'].map((x) => <li key={x}>{label as string}</li>);
+	Children.count(rows[0]!.props.children);
+	let label = 'declared';
+	label = 'reassigned';
+	return <ul>{rows}</ul>;
+}
+
+// An iterator calls back when it is read, which is after the declaration here.
+export function IteratorCounterValues() {
+	const rows = ['a', 'b'].values().map((x) => {
+		n++;
+		return (
+			<li key={x} data-snapshot="iterator">
+				<em data-value={String(n)}>{String(n)}</em>
+			</li>
+		);
+	});
+	let n = 0;
+	return <ul>{[...rows]}</ul>;
+}
+
 export function SnapshotWithinProvider() @{
 	let label = 'created';
 	const content = <ValueContext value="inner">
@@ -1298,6 +1345,9 @@ for (const fixture of fixtures) {
 		for (const [exportName, props, expected] of [
 			['MappedCounterValues', undefined, ['00|0', '11|1', '22|2']],
 			['LoopPushedValues', { count: 5 }, ['5row 0|row 0', '4row 1|row 1', '3row 2|row 2']],
+			['LaterDeclaredValues', undefined, ['reassigned|reassigned', 'reassigned|reassigned']],
+			['InspectedLaterValues', undefined, ['inspected|inspected', 'inspected|inspected']],
+			['IteratorCounterValues', undefined, ['1|1', '2|2']],
 			['SnapshotWithinProvider', undefined, ['inner|created']],
 			['WrappedReassignment', undefined, ['inner|inner']],
 			// OCTANE DIVERGENCE: JSX a named function returns when called directly
@@ -1344,6 +1394,14 @@ for (const fixture of fixtures) {
 				container.remove();
 			});
 		}
+
+		it('TooEarlyInspectedValue throws for a variable that still has no value', () => {
+			const message = "Cannot access 'label' before initialization";
+			expect(() => mount(fixture.client.TooEarlyInspectedValue)).toThrow(message);
+			expect(() => ServerRuntime.renderToString(fixture.server.TooEarlyInspectedValue)).toThrow(
+				message,
+			);
+		});
 
 		// A method that builds JSX inside a synchronous scope, as Lexical calls
 		// DecoratorNode.decorate() while its editor state is active. The element

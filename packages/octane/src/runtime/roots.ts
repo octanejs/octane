@@ -382,7 +382,10 @@ function reportsCatch(state: TrySlot | ErrorSlot, block: Block): boolean {
 }
 
 /** Inline boundary catches have no scheduled-error caller to report for them. */
-export function registeredEnqueueInlineCaughtError(state: TrySlot | ErrorSlot): void {
+export function registeredEnqueueInlineCaughtError(
+	state: TrySlot | ErrorSlot,
+	committing = false,
+): InlineCaughtErrorReport | void {
 	if (ROOT_ERROR_HANDLERS === null || state.branch !== 0) return;
 	const block = state.block;
 	if (block === null) return;
@@ -415,6 +418,7 @@ export function registeredEnqueueInlineCaughtError(state: TrySlot | ErrorSlot): 
 		}
 		return { state, block, error, handler, resume: action };
 	};
+	if (committing) return action();
 	const owner = inlineCaughtErrorOwner(block);
 	if (owner !== null) {
 		// The fallback or a later sibling can suspend again. Keep this report with
