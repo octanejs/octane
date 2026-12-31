@@ -2046,46 +2046,77 @@ describe('octane/data persistent cache', () => {
 			},
 		);
 
-		it('saves a value as stale when another tab refreshed the read after its request', async () => {
-			const persist = cache(memoryStorage(), 'ada');
-			const replies: ReturnType<typeof Promise.withResolvers<DataReply>>[] = [];
-			const owner = createDataOwner({
-				transport: () => {
-					const reply = Promise.withResolvers<DataReply>();
-					replies.push(reply);
-					return reply.promise;
-				},
-				persist: () => persist,
-			});
-			const ports: MessagePort[] = [];
-			const [first, second] = [0, 1].map(() => {
-				const channel = new MessageChannel();
-				ports.push(channel.port1);
-				owner.connect(channel.port1);
-				return createReplica(channel.port2, { persist, contracts: [tagged] });
-			});
-			const stops = [first!, second!].map((tab) => tab.read(tagged).subscribe(() => {}));
-			await vi.waitFor(() => expect(replies).toHaveLength(1));
-			await saved();
-			const refreshed = second!.read(tagged).refresh();
-			await vi.waitFor(() => expect(replies).toHaveLength(2));
-			replies[0]!.resolve({ ok: true, value: 7 });
-			await vi.waitFor(() => expect(first!.read(tagged).getSnapshot().value).toBe(7));
-			await saved();
-			replies[1]!.reject(new Error('offline'));
-			await refreshed;
-			for (const stop of stops) stop();
-			await Promise.all([first!.dispose(), second!.dispose()]);
-			await saved();
-			for (const port of ports) port.close();
+		it.each([
+			['storage had none', false],
+			['it looked in storage', false],
+			['it looked in storage', true],
+			['storage answered', true],
+		] as const)(
+			'saves an earlier reply as stale after another tab refreshed the read once %s (saved copy: %s)',
+			async (when, copy) => {
+				const storage = memoryStorage();
+				const persist = cache(storage, 'ada');
+				if (copy) {
+					const before = createDataStore({
+						transport: async () => ({ ok: true, value: 6 }),
+						persist,
+					});
+					await before.prefetch(tagged, undefined);
+					await before.dispose();
+				}
+				const replies: ReturnType<typeof Promise.withResolvers<DataReply>>[] = [];
+				const owner = createDataOwner({
+					transport: () => {
+						const reply = Promise.withResolvers<DataReply>();
+						replies.push(reply);
+						return reply.promise;
+					},
+					persist: () => persist,
+				});
+				const ports: MessagePort[] = [];
+				const [first, second] = [0, 1].map(() => {
+					const channel = new MessageChannel();
+					ports.push(channel.port1);
+					owner.connect(channel.port1);
+					return createReplica(channel.port2, { persist, contracts: [tagged] });
+				});
+				const reload = { ...tagged, fresh: 0 };
+				const stops = [first!.read(reload).subscribe(() => {})];
+				await vi.waitFor(() => expect(replies).toHaveLength(1));
+				await saved();
+				const answered = Promise.withResolvers<void>();
+				if (when === 'storage answered') {
+					const { get } = storage;
+					vi.spyOn(storage, 'get').mockImplementation(async (...args) => {
+						await answered.promise;
+						return get.apply(storage, args);
+					});
+				}
+				if (when !== 'it looked in storage') stops.push(second!.read(reload).subscribe(() => {}));
+				if (when === 'storage had none') await saved();
+				const refreshed = second!.read(reload).refresh();
+				await vi.waitFor(() => expect(replies).toHaveLength(2));
+				answered.resolve();
+				await saved();
+				replies[1]!.reject(new Error('offline'));
+				await refreshed;
+				await saved();
+				replies[0]!.resolve({ ok: true, value: 7 });
+				await vi.waitFor(() => expect(first!.read(reload).getSnapshot().value).toBe(7));
+				await saved();
+				for (const stop of stops) stop();
+				await Promise.all([first!.dispose(), second!.dispose()]);
+				await saved();
+				for (const port of ports) port.close();
 
-			const after = createDataStore({ transport: () => new Promise(() => {}), persist });
-			after.read(tagged).subscribe(() => {});
-			await vi.waitFor(() =>
-				expect(after.read(tagged).getSnapshot()).toMatchObject({ value: 7, stale: true }),
-			);
-			await after.dispose();
-		});
+				const after = createDataStore({ transport: () => new Promise(() => {}), persist });
+				after.read(tagged).subscribe(() => {});
+				await vi.waitFor(() =>
+					expect(after.read(tagged).getSnapshot()).toMatchObject({ value: 7, stale: true }),
+				);
+				await after.dispose();
+			},
+		);
 
 		it.each(['erased', 'replaced by a feed'])(
 			'does not restore a value %s before its replica sends the save',
@@ -3692,6 +3723,26 @@ describe('octane/data live updates and cache lifecycle', () => {
 			await after.dispose();
 		},
 	);
+
+	it('restores a value as stale after a tag that looks like a read was invalidated', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const tagged = { ...shelf, tags: ['project\nwire:7'] };
+		const before = createDataStore({ transport: server(books()).transport, persist });
+		await before.prefetch(tagged, undefined);
+		await before.dispose();
+
+		const other = createDataStore({ transport: () => new Promise(() => {}), persist });
+		other.invalidate(tagged.tags);
+		await saved();
+		await other.dispose();
+
+		const after = createDataStore({ transport: () => new Promise(() => {}), persist });
+		after.read({ ...tagged, fresh: Infinity }).subscribe(() => {});
+		await vi.waitFor(() =>
+			expect(after.read(tagged).getSnapshot()).toMatchObject({ value: books(), stale: true }),
+		);
+		await after.dispose();
+	});
 
 	it('remembers that a read without a value was refreshed only while it has an older copy', async () => {
 		const storage = memoryStorage();

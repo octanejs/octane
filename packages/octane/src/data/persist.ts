@@ -580,7 +580,7 @@ export function createPersistence(
 		// Marks for one read concern its saved copy, and go with it.
 		if (marksChanged)
 			for (const tag of [...marks.keys()])
-				if (tag?.includes('\nwire:') && !metas.has(await nameOf(tag))) marks.delete(tag);
+				if (tag?.startsWith('\0') && !metas.has(await nameOf(tag.slice(1)))) marks.delete(tag);
 		if (cleared) return;
 		const now = hostDateNow();
 		const at = Math.max(now, markTime);
@@ -592,7 +592,7 @@ export function createPersistence(
 		);
 		keys.forEach((key, i) => {
 			sealing.collect(key, saves[i]);
-			if (saves[i] !== undefined && marks.delete(key)) marksChanged = true;
+			if (saves[i] !== undefined && marks.delete(readMark(key))) marksChanged = true;
 		});
 		collected.clear();
 		dirty.clear();
@@ -750,7 +750,7 @@ export function createPersistence(
 				schedule();
 				const marked =
 					(marks.get(null) ?? 0) > stored.at ||
-					[key, ...stored.tags].some((tag) => (marks.get(tag) ?? 0) > stored.at);
+					[readMark(key), ...stored.tags].some((tag) => (marks.get(tag) ?? 0) > stored.at);
 				return { ...stored, stale: marked || stored.stale, revision };
 			} catch {
 				if (currentRevision(name, revision)) forget(name);
@@ -889,6 +889,9 @@ export function createPersistence(
 	};
 }
 
+/** The name one read is marked stale under, apart from the app's tags. */
+export const readMark = (key: string) => `\0${key}`;
+
 /** Without a request date, a wall-clock tie is ambiguous, as it is for an erase. */
 export function saveTime(saving: Saving): number {
 	return saving.requestedAt ?? saving.stored.savedAt;
@@ -926,7 +929,7 @@ export class SaveQueue extends Map<string, { saving: Saving | null | undefined; 
 			}
 			return false;
 		};
-		return marked(null) || [key, ...saving.stored.tags].some(marked)
+		return marked(null) || [readMark(key), ...saving.stored.tags].some(marked)
 			? { ...saving, stored: { ...saving.stored, stale: true } }
 			: saving;
 	}

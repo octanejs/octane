@@ -73,6 +73,7 @@ import {
 	checkCacheKey,
 	createPersistence,
 	persistedRead,
+	readMark,
 	type Persistence,
 	type PersistOptions,
 	type Saving,
@@ -3527,7 +3528,8 @@ export function createStore(
 		// interrupts is out of date. Only an invalidation records that by the read's tags.
 		if (typeof entry.storage !== 'object') {
 			if (entry.hasBase) persisted?.mark(entry.key);
-			else if (entry.read.persist && !needsStorage(entry)) persisted?.invalidated([entry.key]);
+			else if (entry.read.persist && !needsStorage(entry))
+				persisted?.invalidated([readMark(entry.key)]);
 		}
 		let next: Promise<void> | undefined;
 		// The last subscriber can leave as the replacement notifies it.
