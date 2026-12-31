@@ -95,17 +95,24 @@ function runParallelLoader({
 	source = 'export function App() @{ <div /> }',
 	inputSourceMap,
 	module = { buildInfo: {} as Record<string, unknown>, layer: undefined as string | undefined },
+	cssModuleData,
+	previousLoader = (data) => ({ loaderItem: { data } }),
+	workerModule = () => ({ buildInfo: {}, layer: undefined }),
 }: {
 	options?: Record<string, unknown>;
 	source?: string;
 	inputSourceMap?: unknown;
 	module?: { buildInfo: Record<string, unknown>; layer?: string };
+	cssModuleData?: Record<string, unknown>;
+	previousLoader?: (data: Record<string, unknown>) => object;
+	workerModule?: (layer: string | undefined) => object;
 } = {}) {
 	const dependencies: string[] = [];
 	const missingDependencies: string[] = [];
 	let result: LoaderResult | undefined;
 	const finalizer = {
 		_module: module,
+		[CSS_MODULE_CONTEXT_KEY]: cssModuleData,
 		data: {} as Record<string, unknown>,
 		addMissingDependency: (dependency: string) => missingDependencies.push(dependency),
 		callback: (
@@ -139,8 +146,9 @@ function runParallelLoader({
 		hot: false,
 		mode: 'development',
 		sourceMap: true,
-		_module: { buildInfo: {} as Record<string, unknown>, layer: undefined as string | undefined },
-		loaders: [{ loaderItem: { data: finalizer.data } }, {}],
+		_module: workerModule(module.layer),
+		[CSS_MODULE_CONTEXT_KEY]: undefined as Record<string, unknown> | undefined,
+		loaders: [previousLoader(finalizer.data), {}],
 		loaderIndex: 1,
 		cacheable: vi.fn(),
 		getOptions: () => options,
@@ -149,7 +157,7 @@ function runParallelLoader({
 		async: () => workerCallback,
 	};
 	parallelOctaneLoader.call(worker, source, inputSourceMap);
-	return { dependencies, missingDependencies, module, result: result! };
+	return { dependencies, missingDependencies, module, result: result!, worker };
 }
 
 describe('octane Rspack loader', () => {
@@ -586,6 +594,48 @@ describe('octane Rspack loader', () => {
 			clientReference,
 		});
 	});
+
+	// Rspack 2 has changed what a worker's loader sees twice.
+	it.each([
+		{ rspack: '2.0.0', previousLoader: (data) => ({ loaderItem: { data } }) },
+		{ rspack: '2.3.6', previousLoader: (data) => ({ data }) },
+		{
+			rspack: '2.4.0',
+			previousLoader: (data) => ({ data }),
+			workerModule: (layer) => ({
+				buildInfo: {},
+				get layer() {
+					return layer;
+				},
+			}),
+		},
+	] satisfies Array<{ rspack: string } & Parameters<typeof runParallelLoader>[0]>)(
+		'gives a worker of Rspack $rspack its layer and its CSS module facts',
+		({ previousLoader, workerModule }) => {
+			mocks.transform.mockReturnValue({ code: 'export {};', map: null, kind: 'compile' });
+			const cssModuleData = { enabled: true, proof: null };
+			const { result, worker } = runParallelLoader({
+				previousLoader,
+				workerModule: workerModule ?? (() => ({ buildInfo: {} })),
+				cssModuleData,
+				module: { buildInfo: {}, layer: 'octane:main-thread' },
+				options: {
+					universalRuntime: { runtime: 'object', thread: 'background' },
+					layerSpecializations: {
+						'octane:main-thread': {
+							universalRuntime: { runtime: 'object', thread: 'main-thread' },
+						},
+					},
+				},
+			});
+
+			expect(result.error).toBeNull();
+			expect(mocks.createOctaneCompiler).toHaveBeenCalledWith(
+				expect.objectContaining({ universalRuntime: { runtime: 'object', thread: 'main-thread' } }),
+			);
+			expect(worker[CSS_MODULE_CONTEXT_KEY]).toEqual(cssModuleData);
+		},
+	);
 
 	it('clears obsolete parallel-build metadata when a module becomes pass-through', () => {
 		mocks.transform.mockReturnValue({
