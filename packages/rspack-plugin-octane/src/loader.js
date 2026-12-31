@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import remapping from '@jridgewell/remapping';
 import {
+	blankServerSourceInMap,
 	canonicalModuleId,
 	cleanModuleId,
 	createOctaneCompiler,
@@ -287,6 +288,8 @@ export default function octaneLoader(source, inputSourceMap) {
 				});
 				const sourceMap =
 					this.sourceMap === false ? undefined : composeSourceMaps(result.map, inputSourceMap);
+				// The input map brings back the text an earlier loader read.
+				if (environment === 'client') blankServerSourceInMap(sourceMap);
 				callback(null, result.code, sourceMap);
 			};
 			try {

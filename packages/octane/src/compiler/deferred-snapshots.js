@@ -35,6 +35,21 @@
 // run from its block's start. So `let x; if (c) x = a; else x = b;` before the
 // JSX needs no snapshot, and its output stays byte-identical.
 //
+// A `let` declared after the JSX may have no value yet when the thunk is
+// created. Reading it then throws, so such a snapshot falls back to reading the
+// binding once at render, where a `const` declared there is read too:
+//
+//   xs.map((x) => createScopedElement('li', { key: x }, ((n$) => () => String(n$()))(
+//     (() => {
+//       try { const n$ = n; return () => n$; }
+//       catch { let n$; return () => (n$ ??= [n])[0]; }
+//     })())));
+//   let n = 1;
+//
+// Only the running code knows which it is: `.map()` calls back at once, an
+// iterator's `.map()` later. A function that isn't passed to a call or called
+// on the spot is taken to run after the declaration.
+//
 // The record a module-level function declaration returns when called directly
 // keeps reading at render (docs/differences-from-react.md). Both emitters mark
 // that record DEFERRED_LIVE, so server and client agree. Value JSX built in a
@@ -47,6 +62,7 @@
 // same binding.
 
 import { builders as b } from '@tsrx/core';
+import { inheritGeneratedOrigin } from './generated-origin.js';
 
 /** Marker on compiler-built deferral thunks (arrow functions with no params). */
 export const DEFERRED_READ = '_octaneDeferredRead';
@@ -207,8 +223,10 @@ export function snapshotDeferredReads(program, allocateName) {
 function analyze(program) {
 	const sites = new Map();
 	// Each enclosing function, loop, and thunk: its walk-order start, and for a
-	// loop the bindings of outer frames it writes.
+	// loop the bindings of outer frames it writes. `early` is false for a function
+	// that is only stored where it is created.
 	const frames = [];
+	const calledEarly = new WeakSet();
 	let clock = 0;
 	let blockStart = 0;
 	let site = null;
@@ -225,6 +243,7 @@ function analyze(program) {
 					scope,
 					frame: frames.length - 1,
 					volatile: false,
+					initialized: -1,
 					lastWrite: -1,
 					loop: null,
 					hoisted: false,
@@ -280,10 +299,14 @@ function analyze(program) {
 		// The outermost frame between the binding's and this read: a write before
 		// it in the binding's frame has already run when the thunk is created.
 		const anchor = frames[binding.frame + 1].start;
+		const early = frames.slice(binding.frame + 1).every((entry) => entry.early);
 		const previous = site.reads.get(name);
-		if (previous === undefined) site.reads.set(name, { binding, anchor });
+		if (previous === undefined) site.reads.set(name, { binding, anchor, early });
 		else if (previous.binding !== binding) site.conflicts.add(name);
-		else if (anchor < previous.anchor) previous.anchor = anchor;
+		else {
+			if (anchor < previous.anchor) previous.anchor = anchor;
+			previous.early ||= early;
+		}
 	};
 
 	const writePattern = (pattern, scope) => {
@@ -354,8 +377,8 @@ function analyze(program) {
 	};
 
 	// Walk `visit` inside a new frame that starts at `start`.
-	const frame = (start, visit, loop = false) => {
-		const entry = { start, writes: loop ? new Set() : null };
+	const frame = (start, visit, loop = false, early = loop) => {
+		const entry = { start, writes: loop ? new Set() : null, early };
 		frames.push(entry);
 		visit();
 		frames.pop();
@@ -386,7 +409,7 @@ function analyze(program) {
 		loopUpdate = null;
 		const declared =
 			node.type === 'FunctionDeclaration' && node.id ? resolve(scope, node.id.name) : null;
-		frame(declared?.referenced === true ? blockStart : clock, () => {
+		const visit = () => {
 			blockStart = clock;
 			const inner = createScope(scope, site);
 			if (node.type === 'FunctionExpression' && node.id) declare(inner, [node.id.name]);
@@ -398,7 +421,9 @@ function analyze(program) {
 			for (const param of node.params || []) declarationPattern(param, inner);
 			if (node.body?.type === 'BlockStatement') walk(node.body.body, inner);
 			else walk(node.body, inner);
-		});
+		};
+		const start = declared?.referenced === true ? blockStart : clock;
+		frame(start, visit, false, thunk || calledEarly.has(node));
 		site = savedSite;
 		live = savedLive;
 		loopUpdate = savedLoopUpdate;
@@ -436,8 +461,9 @@ function analyze(program) {
 			walk(declaration.init, scope);
 			// A `var` initializer assigns an existing function-scoped binding: it
 			// re-runs on each loop iteration and whenever the name is declared again.
-			if (node.kind === 'var' && declaration.init != null) {
-				for (const name of patternNames(declaration.id, [])) write(name, scope);
+			for (const name of patternNames(declaration.id, [])) {
+				if (node.kind !== 'var') resolve(scope, name).initialized = clock;
+				else if (declaration.init != null) write(name, scope);
 			}
 		}
 	};
@@ -602,6 +628,10 @@ function analyze(program) {
 					walk(node.argument, scope);
 				}
 				return;
+			case 'CallExpression':
+			case 'NewExpression':
+				for (const child of [node.callee, ...node.arguments]) calledEarly.add(child);
+				break;
 			case 'MemberExpression':
 			case 'OptionalMemberExpression':
 				walk(node.object, scope);
@@ -639,15 +669,27 @@ function analyze(program) {
 
 	let needed = false;
 	for (const entry of sites.values()) {
-		const captures = [];
-		for (const [name, { binding, anchor }] of entry.reads) {
+		// Each name to capture, and whether it may have no value yet.
+		const captures = new Map();
+		for (const [name, { binding, anchor, early }] of entry.reads) {
 			if (entry.writes.has(name) || entry.conflicts.has(name)) continue;
-			if (binding.volatile || binding.lastWrite > anchor) captures.push(name);
+			if (!binding.volatile && binding.lastWrite <= anchor) continue;
+			captures.set(name, early && binding.initialized > anchor);
 		}
 		entry.captures = captures;
-		if (captures.length > 0) needed = true;
+		if (captures.size > 0) needed = true;
 	}
 	return needed ? sites : null;
+}
+
+// A function that returns the value the binding has now. A binding without one,
+// which only throws when read, is read at the first call instead.
+function readIfInitialized(binding, value) {
+	const held = [b.const(value, binding), b.return(b.arrow([], value))];
+	const first = b.assignment('??=', value, b.array([binding]));
+	const later = [b.let(value), b.return(b.arrow([], b.member(first, b.literal(0), true)))];
+	const body = b.try(b.block(held), b.catch_clause(null, null, b.block(later)));
+	return b.call(b.arrow([], b.block([body])));
 }
 
 // Walk 2: copy-on-write rewrite, tracking the same site boundaries as walk 1.
@@ -687,22 +729,18 @@ function rewrite(program, sites, snapshotName) {
 
 	const thunk = (node) => {
 		if (renames !== null || live) return children(node);
-		const captures = sites.get(node)?.captures ?? [];
-		if (captures.length === 0) return within(new Map(), false, () => children(node));
-		const own = new Map(captures.map((name) => [name, snapshotName(name)]));
+		const captures = sites.get(node)?.captures ?? new Map();
+		if (captures.size === 0) return within(captures, false, () => children(node));
+		const own = new Map();
+		for (const [name, late] of captures) own.set(name, { snapshot: snapshotName(name), late });
 		const body = within(own, false, () => children(node));
-		const origin = (created) =>
-			node.loc == null ? created : { ...created, start: node.start, end: node.end, loc: node.loc };
-		return origin(
-			b.call(
-				origin(
-					b.arrow(
-						captures.map((name) => origin(b.id(own.get(name)))),
-						body,
-					),
-				),
-				...captures.map((name) => origin(b.id(name))),
-			),
+		const names = [...own.keys()];
+		const param = (name) => b.id(own.get(name).snapshot);
+		const read = (name) =>
+			own.get(name).late ? readIfInitialized(b.id(name), param(name)) : b.id(name);
+		return inheritGeneratedOrigin(
+			b.call(b.arrow(names.map(param), body), ...names.map(read)),
+			node,
 		);
 	};
 
@@ -728,8 +766,10 @@ function rewrite(program, sites, snapshotName) {
 	function visitNode(node, type) {
 		switch (type) {
 			case 'Identifier': {
-				const snapshot = renames?.get(node.name);
-				return snapshot === undefined ? node : { ...node, name: snapshot };
+				const own = renames?.get(node.name);
+				if (own === undefined) return node;
+				const read = { ...node, name: own.snapshot };
+				return own.late ? inheritGeneratedOrigin(b.call(read), node) : read;
 			}
 			case 'ArrowFunctionExpression':
 				if (isDeferredThunk(node)) return thunk(node);
