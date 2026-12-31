@@ -91,7 +91,11 @@ export { createDataProgram, DATA_MANIFEST_MODULE, formatDataDiagnostic } from '.
 export { ROUTE_FILES_DEFAULTS, routeTreeSource, writeRouteTree } from './router-files.js';
 export { createServerImportTypes } from './server-imports.js';
 export { DATA_CLIENT_MODULE, dataClientModule, dataClientWorker } from './data-client.js';
-import { dataServerRanges, stripDataImplementations } from './data-contracts.js';
+import {
+	dataImplementationWarnings,
+	dataServerRanges,
+	stripDataImplementations,
+} from './data-contracts.js';
 import { blankServerSource, serverBlockRanges } from './server-source.js';
 export { analyzeIslandsShell } from './islands-shell.js';
 export {
@@ -1699,6 +1703,17 @@ class OctaneBundlerCompiler {
 		}
 	}
 
+	/** Only a `*.data.ts` module loses the functions that serve its contracts. */
+	_warnDataImplementations(code, file) {
+		// Vitest compiles for the client too, and may serve the contracts of a test there.
+		if (this.warn === null || process.env.VITEST) return;
+		for (const message of dataImplementationWarnings(code, file)) {
+			if (this.warnedCompileDiagnostics.has(message)) continue;
+			this.warnedCompileDiagnostics.add(message);
+			this.warn(message);
+		}
+	}
+
 	_assertClientOnlySourceSupported(file, filename, renderer, collected) {
 		if (renderer.server !== 'client-only' || this._isFullCompileSource(file, collected)) return;
 		const error = new Error(
@@ -2183,6 +2198,7 @@ class OctaneBundlerCompiler {
 		const dataClient = environment === 'client' ? stripDataImplementations(code, file) : null;
 		if (dataClient !== null)
 			return { ...dataClient, kind: 'data-client', ...finishMetadata(collected) };
+		if (environment === 'client') this._warnDataImplementations(code, file);
 		const clientOnlyImports =
 			environment === 'server' && Array.isArray(options.clientOnlyImports)
 				? options.clientOnlyImports
