@@ -306,6 +306,16 @@ export function getRequestContext(): Context;
 export function tryGetRequestContext(): Context | null;
 
 /**
+ * Middleware that gives each request the services of a host from
+ * `octane/inject/host`, so `take()` resolves inside the request: in middleware
+ * after this one, routes, `module server` functions and the page render. A
+ * request keeps the services it started with until its response body is
+ * complete, including while a plug-in is replaced. It answers 404 to a browser
+ * call of the `plugin` function a `.service` file exports for the host.
+ */
+export function services(host: import('octane/inject/host').ServiceHost): Middleware;
+
+/**
  * The `globalThis.rpc_modules` registry compiled `module server` declarations
  * register into, guarding against an id collision.
  *

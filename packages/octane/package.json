@@ -112,6 +112,8 @@
     "./react/server": "./src/react/server.ts",
     "./server": "./src/server/index.ts",
     "./worker": "./src/worker.ts",
+    "./inject": "./src/inject/index.ts",
+    "./inject/host": "./src/inject/host.ts",
     "./data": "./src/data/index.ts",
     "./data/server": "./src/data/server.ts",
     "./data/react": "./src/data/react.ts",
@@ -357,6 +359,16 @@
         "types": "./dist/worker.d.ts",
         "node": "./dist/node/worker.js",
         "default": "./dist/worker.js"
+      },
+      "./inject": {
+        "types": "./dist/inject/index.d.ts",
+        "node": "./dist/node/inject/index.js",
+        "default": "./dist/inject/index.js"
+      },
+      "./inject/host": {
+        "types": "./dist/inject/host.d.ts",
+        "node": "./dist/node/inject/host.js",
+        "default": "./dist/inject/host.js"
       },
       "./react/server": {
         "types": "./dist/react/server.d.ts",
