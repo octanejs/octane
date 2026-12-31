@@ -460,6 +460,24 @@ export ${component('App({ title })', page)}`;
 		],
 		['an array', `<Frame>{title ? [${title}] : null}<p>x</p></Frame>`],
 		['a component in a prop', `<Slot value={<Frame>{title && ${title}}<p>x</p></Frame>} />`],
+		// A directive or code block can be a value too. Its own children are not.
+		['&& and an @if', `<Frame>{title && @if (title) { ${title} }}<p>x</p></Frame>`],
+		[
+			'an @if in an @for',
+			`<Frame>{title && @for (const t of [title]; key t) { @if (t) { ${title} } }}<p>x</p></Frame>`,
+		],
+		[
+			'.map() with a @switch',
+			`<Frame>{[title].map((t) => @switch (t) { @case '': { <i /> } @default: { ${title} } })}<p>x</p></Frame>`,
+		],
+		[
+			'a ternary with a @try',
+			`<Frame>{title ? @try { ${title} } @catch (e) { <i /> } : <i />}<p>x</p></Frame>`,
+		],
+		[
+			'a function with a code block',
+			`<Frame>{() => @{ @if (title) { ${title} } }}<p>x</p></Frame>`,
+		],
 	])('renders and hydrates a title in %s', (_name, page) => {
 		const { client, server } = load(page);
 		const mounted = mount(client, { title: 'one' });

@@ -30159,11 +30159,10 @@ function rewriteOpaqueTitles(node, ctx, namespace = 'html') {
 		return {
 			...node,
 			expression: mapAst(node.expression, (inner) => {
+				// The children of an element, a directive or a code block are JSX children.
 				if (
-					inner.type === 'Element' ||
-					inner.type === 'JSXElement' ||
-					inner.type === 'Fragment' ||
-					inner.type === 'JSXFragment'
+					JSX_CHILDREN_BEARING_TYPES.has(inner.type) ||
+					SETUP_VALUE_DIRECTIVE_TYPES.has(inner.type)
 				) {
 					// A deferred title comes back as a JSX child. An expression takes its value.
 					const rewritten = rewriteOpaqueTitles(inner, ctx, namespace);
