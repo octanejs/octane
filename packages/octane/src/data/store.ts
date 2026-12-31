@@ -2098,13 +2098,16 @@ export function createStore(
 		if (copies[0] === copies[1]) return true;
 		const { name, id } = write.effect!.entity;
 		const [before, now] = copies.map((copy) => {
-			const selected = entry.span || copy === undefined ? [] : selections(entry.read, copy);
-			const rows = selected.flatMap((item) => (item.entity.name === name ? item.source : []));
-			const row: any = entry.span ? copy : rows.find((item) => id(item) === entityId);
+			let row: any = entry.span ? copy : undefined;
+			for (const { entity, source } of entry.span || !copy ? [] : selections(entry.read, copy))
+				if (entity.name === name)
+					row ??= (Array.isArray(source) ? source : [source]).find((item) => id(item) === entityId);
 			return Object.keys((input ?? {}) as object).map((key) => row?.[key]);
 		});
 		// Any other value is a later change, which counts at once.
-		return sameWireValue(before, now) || !undecided.delete(entry);
+		if (!sameWireValue(before, now)) return !undecided.delete(entry);
+		undecided.set(entry, copies[1]);
+		return true;
 	}
 
 	/** Commit the reads `operation`'s edit shows in, after it was added, removed or settled. */

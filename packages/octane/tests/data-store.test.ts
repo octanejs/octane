@@ -604,6 +604,39 @@ describe('octane/data store', () => {
 			await store.dispose();
 		});
 
+		it('does not bring back a new row that a feed removes from a list that had it', async () => {
+			const rows = [{ id: 'a', title: 'Tides', done: false }];
+			let reload: Promise<void> | undefined;
+			const { store, list, send } = lateWrites({
+				async transport({ kind, name }) {
+					if (kind === 'write') return { ok: true, value: undefined };
+					// The other list's refresh runs before the write reaches the server.
+					const missed = name === 'todos.other' && !reload;
+					await reload;
+					return { ok: true, value: structuredClone(missed ? rows.slice(0, 1) : rows) };
+				},
+			});
+			const other = store.read({ ...todos, name: 'todos.other', fresh: Infinity });
+			const shown = record(list);
+			record(other);
+			await Promise.all([list.refresh(), other.refresh()]);
+			const edit = store.write(addTodo, { title: 'Waves' });
+			const added = list.getSnapshot().value![1]!;
+			rows.push(added);
+			await Promise.all([list.refresh(), other.refresh()]);
+			const landing = Promise.withResolvers<void>();
+			reload = landing.promise;
+			send();
+			await edit;
+			rows.pop();
+			receive(store, [{ remove: Todo, id: added.id }]);
+			expect(shown).toEqual(['Tides', 'Tides, Waves', 'Tides']);
+			landing.resolve();
+			await vi.waitFor(() => expect(list.getSnapshot().stale).toBe(false));
+			expect(shown).toEqual(['Tides', 'Tides, Waves', 'Tides']);
+			await store.dispose();
+		});
+
 		it('drops a new row the list leaves out without another request', async () => {
 			const log: string[] = [];
 			const handler = createDataHandler({}, (handle) => [
