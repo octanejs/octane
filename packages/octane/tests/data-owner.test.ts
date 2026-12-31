@@ -4645,7 +4645,9 @@ describe('octane/data owner and replicas', () => {
 	it.each(
 		['feed', 'receive()'].flatMap((via) =>
 			['list', 'view'].flatMap((kind) =>
-				['remove', 'put', 'invalidate', 'other'].map((change) => ({ via, kind, change })),
+				['remove', 'put', 'invalidate', 'other', ...(kind === 'list' ? ['replace'] : [])].map(
+					(change) => ({ via, kind, change }),
+				),
 			),
 		),
 	)(
@@ -4662,6 +4664,8 @@ describe('octane/data owner and replicas', () => {
 				heard.resolve();
 				if (change === 'remove') return { remove: Todo, id: 'a' };
 				if (change === 'put') return { put: Todo, value: { ...server.rows[0]! } };
+				if (change === 'replace')
+					return { read: read as typeof todos, value: structuredClone(server.rows) };
 				if (change === 'other') return { put: Other, value: { id: 'a' } };
 				// More names than a tab remembers.
 				const others = Array.from({ length: 512 }, (_, i) => `project:${i}`);
@@ -4701,6 +4705,68 @@ describe('octane/data owner and replicas', () => {
 			expect(value).toEqual(server.rows);
 			const requests = server.log.filter((entry) => entry !== 'first');
 			expect(requests).toHaveLength(change === 'other' ? 1 : 2);
+		},
+	);
+
+	it.each(['a second change', 'a change that is checked before an earlier one'])(
+		'opens a list with a request of its own when the last one started before %s',
+		async (which) => {
+			const server = createServer();
+			server.rows.push({ id: 'b', title: 'Waves', done: false });
+			const held = holdOneReply(server.transport);
+			const checked = Promise.withResolvers<void>();
+			const pushes: ((event: TodoItem) => void)[] = [];
+			const [older, tab] = tabs(
+				held.transport,
+				2,
+				pubSubListener((_, push) => {
+					pushes.push(push);
+					return () => {};
+				}),
+			);
+			const applied: string[] = [];
+			const changes = (name: string, event = todoChanges.event) =>
+				listen(tab!, {
+					...todoChanges,
+					name,
+					event,
+					changes(todo) {
+						applied.push(todo.id);
+						return { put: Todo, value: todo };
+					},
+				});
+			const second = which === 'a second change';
+			closers.push(changes('all').subscribe(() => {}));
+			if (!second) {
+				// The other feed's event reaches the tab first, but its check takes longer.
+				const { '~standard': standard } = todoChanges.event;
+				const validate = async (value: unknown) => {
+					await checked.promise;
+					return standard.validate(value);
+				};
+				closers.push(
+					changes('slow', { '~standard': { ...standard, validate } }).subscribe(() => {}),
+				);
+			}
+			await vi.waitFor(() => expect(pushes).toHaveLength(second ? 1 : 2));
+			pushes.at(-1)!({ ...server.rows[1]! });
+			if (second) await vi.waitFor(() => expect(applied).toEqual(['b']));
+
+			const list = { ...todos, fresh: Infinity };
+			held.hold();
+			const first = older!.prefetch(list, undefined);
+			await held.answered;
+			server.rows[0]!.title = 'Storms';
+			pushes[0]!({ ...server.rows[0]! });
+			await vi.waitFor(() => expect(applied.at(-1)).toBe('a'));
+			checked.resolve();
+			await vi.waitFor(() => expect(applied).toHaveLength(2));
+			const next = tab!.prefetch(list, undefined);
+			// A reply on this port confirms the owner saw the preceding messages.
+			await tab!.read({ ...firstTodo, entities: undefined, output: schema(() => true) }).refresh();
+			held.release();
+			await Promise.all([first, next]);
+			expect(tab!.read(list).getSnapshot()).toMatchObject({ stale: false, value: server.rows });
 		},
 	);
 

@@ -581,6 +581,8 @@ function applyChanges(
 	let deferred: Set<Entry> | undefined;
 	const names = new Set<string>();
 	const tags: string[] = [];
+	/** The keys of the reads this frame replaces as a whole. */
+	const replaced: string[] = [];
 	const frame = source && frameOrders.get(source);
 	if (process.env.NODE_ENV !== 'production') {
 		const s = inspection(store);
@@ -735,6 +737,7 @@ function applyChanges(
 			}
 			// Only a read the store holds takes it; a saved copy of one it does not is out of date.
 			const key = entryKey(change.read.name, change.input);
+			replaced.push(key);
 			const entry = entries.get(key);
 			if (entry) {
 				const older = overtaken(entry);
@@ -934,7 +937,7 @@ function applyChanges(
 	// The live request checks deferred values. Edits and tags from the same
 	// frame must not cancel that request or its recheck.
 	if (deferred) for (const entry of deferred) reload.delete(entry);
-	markChanged(tags, names, after, deferred);
+	markChanged(tags, [...names, ...replaced], after, deferred);
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
 	if (names.size > 0) {
 		invalidateSeeds(names);

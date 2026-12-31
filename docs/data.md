@@ -865,7 +865,7 @@ active. A refresh then could miss an edit made before the source subscribes.
   that started before a write since confirmed or settled as applied. So a
   tab's first read after a write includes that write. Nor does a replica that
   heard of a change, from a feed or `receive()`, join a request for the changed
-  records or tags that started before it. A tab that
+  records, read or tags that started before it. A tab that
   opens a read with `fetch: false` after a write takes no value from another tab
   that was read before the write, unless the write leaves that read alone. One
   upstream connection serves every replica listening to a feed with the same

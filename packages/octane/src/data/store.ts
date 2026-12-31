@@ -3119,7 +3119,7 @@ export function createStore(
 		else if (after !== undefined) requestTimes.set(abort.signal, after);
 		else if (forwarded) {
 			// An older reply can be empty, and so not name the entities the held value did.
-			const changed = Math.max(0, ...[...entry.tags, ...namesOf(entry)].map(changedAt));
+			const changed = Math.max(0, ...[entry.key, ...entry.tags, ...namesOf(entry)].map(changedAt));
 			if (changed || entry.read.entities) invalidatedReads.set(abort.signal, changed);
 		}
 		const { read } = entry;
@@ -4984,12 +4984,14 @@ export function createStore(
 				return;
 			}
 			for (const name of [...tags, ...names]) {
+				// Another feed's later change may have been applied first.
+				const at = Math.max(after, heard.get(name) ?? 0);
 				heard.delete(name);
-				heard.set(name, after);
+				heard.set(name, at);
 				if (heard.size > 512) {
-					const [oldest, at] = heard.entries().next().value!;
+					const [oldest, date] = heard.entries().next().value!;
 					heard.delete(oldest);
-					dropped = at;
+					dropped = date;
 				}
 			}
 		},
