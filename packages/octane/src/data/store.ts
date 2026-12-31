@@ -2919,10 +2919,10 @@ export function createStore(
 	/** The wait that every prefetch of one load, restore or publication shares, and the next one. */
 	const followed = new WeakMap<Promise<void>, { done: Promise<void>; next?: Promise<void> }>();
 	/** Wait for the active load, or for each replacement `handOver` names. */
-	function follow(entry: Entry, loading: Promise<void>): Promise<void> {
+	function follow(entry: Entry, loading: Promise<void>, restoring = false): Promise<void> {
 		const work = (entry.wanted = activeLoad(entry, loading));
-		// A refresh already hands its wait to its replacement.
-		if (pendingRefresh(entry)) return work;
+		// A refresh already hands its wait to its replacement, but not to a restore it doesn't wait for.
+		if (pendingRefresh(entry) && !restoring) return work;
 		const joined = followed.get(work);
 		if (joined) return joined.done;
 		// A transport that ignores its signal might never settle a replaced load.
@@ -2938,7 +2938,7 @@ export function createStore(
 	function handOver(entry: Entry, replaced: Promise<void>): void {
 		const next = (entry.wanted = waitingOn(entry));
 		const wait = followed.get(replaced);
-		if (wait && next) wait.next = follow(entry, next);
+		if (wait && next) wait.next = follow(entry, next, entry.startup?.pending);
 	}
 
 	// Only announce an initial restore once callers can join its installed flight.
