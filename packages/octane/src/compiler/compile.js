@@ -16997,7 +16997,10 @@ function ssrCompileBodyWithMapTemps(
 		((!!(node.body && node.body.type === 'JSXCodeBlock') &&
 			!returnedOutput &&
 			node.body._octaneHydrateBoundary !== true) ||
-			returnedFragmentRoot) &&
+			// Beside a head tag, the component itself decides, as in extractFragment.
+			(returnedFragmentRoot &&
+				(headNodes.length === 0 ||
+					requiresTemplateNormalization(bodyNodes[0], parentNs, true, ctx)))) &&
 		inheritSoleCompRoot(bodyNodes, ctx)
 			? true
 			: (returnedOutput || node.body?.type === 'BlockStatement') &&
@@ -17517,9 +17520,17 @@ function ssrEmitNodes(
 	// element's sole child needs no stand-in: the client mounts it with htext,
 	// which hydrates an empty host as ''.
 	const hostChildren = ctx._ssrHostChildPos === true;
-	const textSlots = nodes.length > 1 || !hostChildren;
+	const textSlots = nodes.filter((n) => n.type !== 'HeadHoist').length > 1 || !hostChildren;
 	let prevText = null; // 'static' | 'dyn' | null — last emitted part's text kind
+	let headParts = 0;
 	for (const n of nodes) {
+		// A head tag leaves nothing here, and the client's template skips it. So
+		// the texts on its two sides are neighbors.
+		if (n.type === 'HeadHoist') {
+			parts.push(ssrEmitNode(n, ctx, name, inlinedSubs, parentNs, cssHash, componentNs));
+			headParts++;
+			continue;
+		}
 		const kind = textAdjacencyKind(n, ctx);
 		// A root literal occupies its own client text slot. Inside host elements,
 		// the client instead folds static runs and drops empty literal children.
@@ -17530,7 +17541,7 @@ function ssrEmitNodes(
 			}
 			continue;
 		}
-		const nlGuard = nlGuardFirst && parts.length === 0;
+		const nlGuard = nlGuardFirst && parts.length === headParts;
 		let p = ssrEmitNode(n, ctx, name, inlinedSubs, parentNs, cssHash, componentNs, nlGuard);
 		if (p && kind === 'dyn' && textSlots) {
 			ctx.runtimeNeeded.add('ssrTextSlot');
@@ -18690,13 +18701,15 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 	// a frame around a primitive would parse as literal text.
 	// A ternary with a JSX arm is a value hole too wherever the client folds it
 	// into one (a returned `.tsx` tree), not an @if.
+	// A head tag is no sibling: it leaves nothing here, on either side.
+	const contentChildren = normChildren.filter((child) => child.type !== 'HeadHoist');
 	const onlyChild0 =
-		normChildren.length === 1 &&
-		(normChildren[0].type === 'Text' ||
-			(normChildren[0].type === 'TSRXExpression' &&
+		contentChildren.length === 1 &&
+		(contentChildren[0].type === 'Text' ||
+			(contentChildren[0].type === 'TSRXExpression' &&
 				(ctx._tsxValuePos === true || ctx._ssrFoldedExprHoles === true) &&
-				isConditionalJsx(normChildren[0].expression)))
-			? normChildren[0]
+				isConditionalJsx(contentChildren[0].expression)))
+			? contentChildren[0]
 			: null;
 	const textareaParts = textareaTextParts(tag, selfNs, normChildren, ctx);
 	let childrenExpr;
@@ -18761,6 +18774,15 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 				],
 				onlyChild0,
 			);
+		}
+		if (normChildren.length > 1) {
+			// The head tags still run in the order they are written.
+			const parts = normChildren.map((child) =>
+				child === onlyChild0
+					? childrenExpr
+					: ssrEmitNode(child, ctx, name, inlinedSubs, childNs, cssHash, childComponentNs),
+			);
+			childrenExpr = ssrHtmlTemplate(parts, node, ctx);
 		}
 	} else {
 		// pre/textarea/listing: the parser eats a '\n' right after the opening tag —
