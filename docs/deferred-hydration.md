@@ -188,8 +188,8 @@ hydrates, making it false again does not return the subtree to a dormant state.
 
 #### Content that still waits inside the boundary
 
-Octane replays an event once the boundary itself has hydrated. Content in a
-`<Suspense>` or `@try` of its own can still be waiting then, for example for a
+Octane replays an event once the boundary itself has hydrated. Content with its
+own `<Suspense>` or `@pending` can still be waiting then, for example for a
 `lazy()` component or for a cache that throws its promise. Its server HTML is
 visible, but its handlers don't exist yet, so they miss the replayed event:
 
@@ -205,8 +205,9 @@ const Comments = lazy(() => import('./Comments'));
 </Hydrate>
 ```
 
-Leave out the inner boundary, or put its fallback on the `<Hydrate>`. Then the
-`<Hydrate>` waits for the content and replays the click after that:
+Leave out the inner `<Suspense>` or `@pending`, or put its fallback on the
+`<Hydrate>`. Then the `<Hydrate>` waits for the content and replays the click
+after that:
 
 ```tsrx
 <Hydrate when={interaction()}>
@@ -221,13 +222,16 @@ Leave out the inner boundary, or put its fallback on the `<Hydrate>`. Then the
 ```
 
 The price is that everything else in that `<Hydrate>` waits too. If that's too
-much, give the content a `<Hydrate>` of its own.
+much, give the content its own `<Hydrate when={interaction()}>` instead of the
+inner boundary.
 
 This only affects handlers inside content that still waits. Data that the server
-read with `use()` comes with the page, so its content doesn't wait. A link, a
-submit button or a checkbox in waiting content still does what the browser does
-by itself; only its own handlers, such as an `onChange`, miss the event.
-Handlers on elements around the content run at once.
+read with `use()` or a `query$` comes with the page, so its content doesn't
+wait. The same goes for `useRead` if the browser's store has the page's seed and
+the value hasn't passed its `expire` time. A link, a submit button or a checkbox
+in waiting content still does what the browser does by itself; only its own
+handlers, such as an `onChange`, miss the event. Handlers on elements around the
+content run at once.
 
 ### `split`
 
