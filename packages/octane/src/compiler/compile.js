@@ -9615,14 +9615,23 @@ function isDeferralSafeBundleArg(node) {
 			// `ref[k]` can reach `.current` without naming it.
 			if (value.computed) return false;
 			if (value.property?.name === 'current') return false;
-			return isDeferralSafeBundleArg(value.object);
+			// `() => save(user.id)` may only run once `user` is loaded.
+			return value._octaneSafeRead === true;
 		case 'TemplateLiteral':
 			// A fresh string still compares by VALUE, so the arg diff works.
 			return (value.expressions || []).every(isDeferralSafeBundleArg);
 		case 'UnaryExpression':
 			// `delete` mutates; the rest only read their operand.
 			return value.operator !== 'delete' && isDeferralSafeBundleArg(value.argument);
-		case 'BinaryExpression':
+		case 'BinaryExpression': {
+			const { left, right, operator } = value;
+			// `in`, `instanceof` and BigInt arithmetic throw on a value that is not
+			// loaded yet. A comparison does not, nor does a number or string literal.
+			if (operator.startsWith('in')) return false;
+			const isPlain = (side) => ['number', 'string'].includes(typeof unwrapTsExpr(side).value);
+			if (!/^[=!<>]=*$/.test(operator) && !isPlain(left) && !isPlain(right)) return false;
+			return isDeferralSafeBundleArg(left) && isDeferralSafeBundleArg(right);
+		}
 		case 'LogicalExpression':
 			return isDeferralSafeBundleArg(value.left) && isDeferralSafeBundleArg(value.right);
 		case 'ConditionalExpression':
@@ -9671,6 +9680,14 @@ function detectStableEventBundle(node, ctx) {
 	// else has to survive being hoisted to render time; see the note above.
 	if (!body.arguments.every(isDeferralSafeBundleArg)) return null;
 	if (body.callee._octaneLateRead) return null;
+	// A global function may load after the render.
+	const callee = body.callee.name;
+	if (
+		!ctx.currentComponentLocals?.has(callee) &&
+		!ctx.importedNames.has(callee) &&
+		isUnwitnessedAmbientRead(callee, ctx)
+	)
+		return null;
 	// The value must still be the same when the event fires. A variable can be
 	// assigned until then, an import by its own module, and `location` anytime.
 	const lateReads = new Set();
