@@ -2539,7 +2539,7 @@ export function returnTransitionWork(block: Block): void {
 		const batch = ARMED_TRANSITION_FALLS[i] as TransitionActionBatch;
 		const { blocks } = rootTransitionBatch(batch);
 		if (blocks.length === 0 || blocks.includes(block)) {
-			if (batch.falling) cancelTransitionFall(batch);
+			if (TRANSITION_HOOK_DRIVER && batch.falling) TRANSITION_HOOK_DRIVER.cancelFall(batch);
 			TRANSITION_FALLS.push(...ARMED_TRANSITION_FALLS.splice(i, 2));
 		} else i += 2;
 	}
