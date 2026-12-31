@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createRoot, startTransition, Suspense, use } from 'octane';
+import { createRoot, startTransition, Suspense, use, useState } from 'octane';
 import { act, collectGarbage } from './_helpers';
 import { deferred } from './_fixtures/signals-async-controls.js';
 
@@ -88,6 +88,47 @@ it('releases the first listener even when its render rolled back', async () => {
 	const ref = await rollBackAndRemove();
 	await collectGarbage();
 	const retained = ref.deref() !== undefined;
+	await act(() => request.resolve());
+	expect(retained).toBe(false);
+});
+
+it('releases a root that was unmounted before its first data arrived', async () => {
+	const request = deferred<void>();
+	async function waitAndRemove() {
+		const container = document.createElement('div');
+		const root = createRoot(container);
+		await act(() => startTransition(() => root.render(Gate, { wait: request.promise })));
+		await act(() => root.unmount());
+		return new WeakRef(container);
+	}
+	const container = await waitAndRemove();
+	await collectGarbage();
+	const retained = container.deref() !== undefined;
+	await act(() => request.resolve());
+	expect(retained).toBe(false);
+});
+
+it('releases a root that was unmounted while an update of it waited', async () => {
+	const request = deferred<void>();
+	async function waitAndRemove() {
+		const container = document.createElement('div');
+		const root = createRoot(container);
+		let setPending: (pending: Promise<void>) => void;
+		function Page() @{
+			const [pending, set] = useState<Promise<void> | undefined>(undefined);
+			setPending = set;
+			if (pending) use(pending);
+			<output>page</output>
+		}
+		await act(() => root.render(Page));
+		const page = new WeakRef(container.firstElementChild!);
+		await act(() => setPending(request.promise));
+		await act(() => root.unmount());
+		return page;
+	}
+	const page = await waitAndRemove();
+	await collectGarbage();
+	const retained = page.deref() !== undefined;
 	await act(() => request.resolve());
 	expect(retained).toBe(false);
 });
