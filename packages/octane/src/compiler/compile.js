@@ -21283,9 +21283,11 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 	} else {
 		const bodyRewritten = splitArmExits(unwrapOutputCodeBlock(node.body), ctx);
 		// The split can declare a name of its own (a hooked tail's handoff), which
-		// the arms nested in this body capture like any other local of it.
+		// the arms nested in this body capture like any other local of it. If a
+		// row stays inside the component, its item is such a local too.
 		if (previousComponentLocals) {
 			const declared = new Set();
+			for (const param of node.params) collectBindings(param, declared);
 			for (const statement of bodyRewritten) collectStatementBindings(statement, declared);
 			if ([...declared].some((name) => !previousComponentLocals.has(name))) {
 				ctx.currentComponentLocals = new Set([...previousComponentLocals, ...declared]);
