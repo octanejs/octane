@@ -2550,7 +2550,16 @@ export function createStore(
 			if (seed && selecting.size && !kept) kept = missesSelection(entry, of, loaded, order);
 			// An older copy inside this span that the server left out has changed since.
 			for (const [id, record] of records.get(of.name) ?? []) {
-				if (loaded.has(id) || !inSpan(entry, record.value)) continue;
+				if (loaded.has(id)) continue;
+				const { replaced } = record;
+				const shown = inSpan(entry, record.value);
+				if (replaced !== undefined && (shown || inSpan(entry, replaced))) {
+					// A load from before the reply leaves its check due. A later one that has neither copy
+					// says that the replaced one is gone.
+					if (predates(record.change!, recordKey(of, id))) entry.span.omitted = true;
+					else if (!shown) record.replaced = undefined;
+				}
+				if (!shown) continue;
 				if (
 					!laterRow(startedSeq, origin, record.seq, record.origin) ||
 					publishedSince(record.localOrder, requestedAt) > 0 ||
@@ -2568,7 +2577,6 @@ export function createStore(
 					kept = true;
 					continue;
 				}
-				const { replaced } = record;
 				if (replaced !== undefined && !inSpan(entry, replaced)) {
 					// The change that the reply missed is what took the row out of this view.
 					putRecord(of, replaced, startedSeq, entry, later, false, undefined, origin);

@@ -1145,12 +1145,17 @@ describe('octane/data views', () => {
 
 	/**
 	 * A store whose replies wait for `answer`. A write goes by the ID it patches, a load by its
-	 * read and offset. `shown` holds each title 'b1' had in the library.
+	 * read and offset. `shown` holds each title 'b1' had in the library, or in what `open` reads.
 	 */
 	async function answering({
 		before,
 		count = 2,
-	}: { before?: (key: string) => Promise<void> | undefined; count?: number } = {}) {
+		open = (store) => store.read({ ...library, tags: ['library'], fresh: Infinity }),
+	}: {
+		before?: (key: string) => Promise<void> | undefined;
+		count?: number;
+		open?: (store: DataStore) => ReadHandle<readonly BookRow[]>;
+	} = {}) {
 		const server = libraryServer(count);
 		const waiting = new Map<string, (lost: boolean) => void>();
 		let holding = false;
@@ -1166,7 +1171,7 @@ describe('octane/data views', () => {
 				return reply;
 			},
 		});
-		const all = store.read({ ...library, tags: ['library'], fresh: Infinity });
+		const all = open(store);
 		await ready(all);
 		holding = true;
 		const shown: string[] = [];
@@ -1423,6 +1428,85 @@ describe('octane/data views', () => {
 		await saved;
 		await answer('books.library 0');
 		expect(shown).toEqual(['Book 01', 'Mine', 'gone']);
+	});
+
+	const onShelf = (name: 'A' | 'B') => (store: DataStore) =>
+		store.read({ ...shelf, tags: ['shelf'], fresh: Infinity }, { shelf: name });
+
+	it("does not bring back somebody else's copy that a load after the reply no longer had", async () => {
+		const { server, store, all: from, answer, handled } = await answering({ open: onShelf('B') });
+		const book = server.books.get('b0')!;
+		// Somebody else's change is the older one, and the feed doesn't repeat this tab's write.
+		book.starred = false;
+		const theirs = { ...book };
+		const saved = store.write(rename, { id: 'b0', title: 'Mine', shelf: 'A' });
+		await handled('b0');
+		receive(store, [{ put: Book, value: theirs }]);
+		await answer('b0');
+		await saved;
+		await answer('books.shelf 0');
+		expect(titles(from)).toEqual([]);
+
+		// No event tells the store that the record was removed after that.
+		server.books.delete('b0');
+		const to = onShelf('A')(store);
+		to.subscribe(() => {});
+		await answer('books.shelf 0');
+		expect(titles(to)).toEqual(['Book 01']);
+		expect(titles(from)).toEqual([]);
+	});
+
+	it('still checks a filtered view when a load from before the reply lands during another write', async () => {
+		const { server, store, all, shown, answer, handled } = await answering({
+			count: 3,
+			open: onShelf('A'),
+		});
+		const saved = store.write(rename, { id: 'b1', title: 'Mine' });
+		await handled('b1');
+		server.books.get('b1')!.shelf = 'B';
+		receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+		store.invalidate(['shelf']);
+		await handled('books.shelf 0');
+		// The check waits for this edit of another book.
+		const other = store.write(rename, { id: 'b2', title: 'Other' });
+		await answer('b1');
+		await saved;
+		await answer('books.shelf 0');
+		await answer('b2');
+		await other;
+		await answer('books.shelf 0');
+		expect(shown).toEqual(['Book 01', 'Mine', 'gone', 'Mine', 'gone']);
+		expect(titles(all)).toEqual(['Other']);
+	});
+
+	it("keeps somebody else's copy when a load from before the reply lacks it", async () => {
+		const { server, store, answer, handled } = await answering({ open: onShelf('A') });
+		const starred = store.read(bookmarks);
+		starred.subscribe(() => {});
+		await answer('books.bookmarks 0');
+		const saved = store.write(rename, { id: 'b1', title: 'Mine' });
+		await handled('b1');
+		// The feed is ahead of the database copy that answers the next load.
+		const theirs = { ...server.books.get('b1')!, starred: true, shelf: 'B' as const };
+		receive(store, [{ put: Book, value: theirs }]);
+		store.invalidate(['book']);
+		await handled('books.bookmarks 0');
+		await handled('books.shelf 0');
+		server.books.set('b1', theirs);
+		const other = store.write(rename, { id: 'b0', title: 'Other' });
+		await answer('b1');
+		await saved;
+		await answer('books.bookmarks 0');
+		await answer('books.shelf 0');
+		expect(titles(starred)).toEqual(['Other']);
+
+		// The shelf's next load no longer has the book, and the one that would show it fails.
+		store.invalidate(['book']);
+		await answer('b0');
+		await other;
+		await answer('books.shelf 0');
+		await answer('books.bookmarks 0', true);
+		expect(titles(starred)).toEqual(['Mine', 'Other']);
 	});
 
 	it("checks somebody else's change that came between two writes, the second refused", async () => {
