@@ -1096,6 +1096,36 @@ describe('octane/data views', () => {
 		expect(shown).toEqual(['Book 01', 'Mine', 'Theirs']);
 	});
 
+	it.each([
+		['renamed it before', 'Theirs', ['patch b1', 'books.library 0+24']],
+		['saved it unchanged before', 'Book 01', ['patch b1']],
+	])(
+		'drops a field that a write cleared without naming it when somebody else %s',
+		async (_, title, log) => {
+			const { server, store, all, answer } = await answering({
+				before: async (key) => {
+					if (key !== 'b1') return;
+					const book = server.books.get('b1')!;
+					book.title = title;
+					receive(store, [{ put: Book, value: { ...book } }]);
+					delete book.note;
+				},
+			});
+			server.books.get('b1')!.note = 'Old';
+			receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+			await quiet();
+			server.log.length = 0;
+			const saved = store.write(rename, { id: 'b1' });
+			await answer('b1');
+			await saved;
+			expect(all.getSnapshot().value![1]!.note).toBeUndefined();
+			if (log.length > 1) await answer('books.library 0');
+			expect(all.getSnapshot().value![1]).toMatchObject({ title });
+			expect(all.getSnapshot().value![1]!.note).toBeUndefined();
+			expect(server.log).toEqual(log);
+		},
+	);
+
 	it('keeps a field that somebody else filled, without a load, when a reply lacks it', async () => {
 		const { server, store, all, answer, handled } = await answering();
 		server.log.length = 0;

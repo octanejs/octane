@@ -3902,7 +3902,13 @@ export function createStore(
 		const told = { ...(operation.input as object), ...(record as object | null) };
 		const changed = !conflict && held && record !== null && held.seq > operation.madeSeq;
 		// A row that has all of the reply stays: what it has on top may be the newer change.
-		const ahead = changed && hasAll(held.value, told);
+		const ahead =
+			changed &&
+			hasAll(held.value, told) &&
+			// The write may have cleared a field that the reply lacks and a known copy has.
+			!Object.keys(held.value as object).some(
+				(key) => !(key in told) && held.copies.some((copy: any) => copy[key] !== undefined),
+			);
 		const doubt =
 			changed &&
 			!ahead &&
