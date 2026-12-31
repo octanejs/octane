@@ -6587,6 +6587,7 @@ export function makeRoot(
 	};
 	const renderOwner: RootRenderOwner = {
 		current: rootBlock,
+		container,
 		signalOwner,
 		retry: noop,
 		request: null,
@@ -7070,6 +7071,7 @@ export function makeRoot(
 						NATIVE_READ_PUBLICATIONS.clearDeferredRefs(renderOwner);
 				}
 				renderOwner.current = null;
+				renderOwner.container = null;
 				renderOwner.retry = noop;
 				renderOwner.adopt = undefined;
 				renderOwner.initialDocumentSignals = undefined;

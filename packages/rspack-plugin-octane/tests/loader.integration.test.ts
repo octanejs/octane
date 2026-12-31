@@ -32,6 +32,7 @@ function transform({
 	watch = false,
 	mode = 'development',
 	options = {},
+	inputSourceMap,
 }: {
 	root: string;
 	resourcePath: string;
@@ -42,6 +43,7 @@ function transform({
 	watch?: boolean;
 	mode?: string;
 	options?: Record<string, unknown>;
+	inputSourceMap?: unknown;
 }) {
 	const dependencies: string[] = [];
 	const missingDependencies: string[] = [];
@@ -73,6 +75,7 @@ function transform({
 			},
 		},
 		source,
+		inputSourceMap,
 	);
 	if (!output) throw new Error('Octane loader did not invoke its callback.');
 	if (output.error) throw output.error;
@@ -111,6 +114,40 @@ describe('loader with the neutral compiler', () => {
 			transformKind: 'compile',
 			serverRpc: false,
 		});
+	});
+
+	it('carries no `module server` text from the input of an earlier loader', () => {
+		const authored = `module server {
+	const key = 'SECRET';
+	export async function load() { return key; }
+}
+import { load } from 'server';
+export function App() @{ <button onClick={() => load()}>ready</button> }
+`;
+		const resourcePath = write(root, 'src/Loaded.tsrx', authored);
+		const inputSourceMap = {
+			version: 3,
+			sources: [resourcePath],
+			sourcesContent: [authored],
+			names: [],
+			mappings:
+				';' +
+				authored
+					.split('\n')
+					.map((_, line) => (line ? 'AACA' : 'AAAA'))
+					.join(';'),
+		};
+		const source = '// banner\n' + authored;
+		for (const [target, held] of [
+			['web', false],
+			['node', true],
+		] as const) {
+			const { map } = transform({ root, resourcePath, source, target, inputSourceMap });
+			const [text] = (map as { sourcesContent: string[] }).sourcesContent;
+			expect(text.includes('SECRET')).toBe(held);
+			expect(text).toContain('ready</button>');
+			expect(text.length).toBe(authored.length);
+		}
 	});
 
 	it('removes hot-update output when hmr is explicitly false in a hot compilation', () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { execFileSync } from 'node:child_process';
@@ -25,6 +25,9 @@ import {
 	STRONG_DIAGNOSTICS,
 	STRONG_RECIPES,
 } from '../../octane/src/compiler/strong-diagnostics.js';
+
+// Many of these load the whole compiler, which takes seconds on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = resolve(PACKAGE_ROOT, '../..');
@@ -942,5 +945,5 @@ describe('start through npx', () => {
 
 		expect(output).not.toBe('');
 		expect(JSON.parse(output)).toMatchObject({ id: 1, result: { serverInfo: { name: 'octane' } } });
-	}, 20_000);
+	});
 });

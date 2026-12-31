@@ -131,6 +131,7 @@ import {
 } from './compile-renderer-boundaries.js';
 import {
 	compiledSplitHydrateTagsForAst,
+	authoredHydrateElementsForAst,
 	splitHydrateTagsForAst,
 	moduleCapturesForHydrateAst,
 	privateCompiledContextsForHydrateAst,
@@ -9927,6 +9928,30 @@ function mapCallbackHasEffects(node) {
 	);
 }
 
+// The server compiles a `<Hydrate>`'s children in place and drops its fallback.
+// The client splits the children off and keeps the fallback. Both have to decide
+// alike whether a `.map()` can be a loop, or their DOM ranges differ, so the
+// server looks at the callback as the client has it.
+function mapCallbackOnClient(node, ctx) {
+	const authoredElements = ctx.authoredHydrateElements;
+	if (authoredElements === undefined) return node;
+	return mapAst(node, (inner) => {
+		const tag = inner.openingElement?.name;
+		const authored = tag && authoredElements.get(tag.start);
+		if (authored === undefined) return null;
+		if (isSplitHydrateBoundary(inner, ctx)) return { ...authored, children: [] };
+		// In an unsplit one, the client also splits a `<Hydrate>` in the fallback.
+		return {
+			...authored,
+			openingElement: {
+				...authored.openingElement,
+				attributes: mapCallbackOnClient(authored.openingElement.attributes, ctx),
+			},
+			children: mapCallbackOnClient(authored.children, ctx),
+		};
+	});
+}
+
 /**
  * Convert a `{xs.map((item[, index]) => <jsx key={K}>…)}` JSX child into a
  * guarded synthetic `@for` dispatched through the shared map slot so a genuine,
@@ -9955,6 +9980,8 @@ function mapCallToForOf(expr, ctx) {
 	// callback path; arbitrary external receivers cannot be classified safely.
 	if (isSourceProxyMapReceiver(expr.callee.object, ctx)) return null;
 	const arrow = expr.arguments[0];
+	const clientArrow = mapCallbackOnClient(arrow, ctx);
+	const clientBody = clientArrow.body;
 	const params = arrow.params || [];
 	// `(item)` and `(item, index)` map to a for-of header; the rarely-used
 	// `array`/thisArg params (or a destructured index) don't, so bail to childSlot.
@@ -9965,7 +9992,7 @@ function mapCallToForOf(expr, ctx) {
 		params[0].type === 'AssignmentPattern' ||
 		params[0].type === 'RestElement' ||
 		mapCallbackPatternSome(params[0], mapPatternExpressionNeedsOriginalCallback, true) ||
-		mapCallbackCapturesLexicalReceiver(arrow.body)
+		mapCallbackCapturesLexicalReceiver([arrow.body, clientBody])
 	) {
 		return null;
 	}
@@ -9976,10 +10003,10 @@ function mapCallToForOf(expr, ctx) {
 	if (!body || (body.type !== 'JSXElement' && body.type !== 'Element')) return null;
 	// Fusion interleaves callbacks and row rendering. Preserve authored callback
 	// order when a write, call or coercion can be observed.
-	if (containsRenderCall([body], null, mapCallbackHasEffects)) return null;
+	if (containsRenderCall([clientBody], null, mapCallbackHasEffects)) return null;
 	// The row helper exposes a read-only position. A writable callback index
 	// needs its original binding, including when a handler captures it.
-	if (params[1] && collectReassignedBindings({ body: [b.stmt(arrow)] }).has(params[1])) {
+	if (params[1] && collectReassignedBindings({ body: [b.stmt(clientArrow)] }).has(params[1])) {
 		return null;
 	}
 	// Pull a `key={…}` attribute off the returned element → the for-of header key,
@@ -10005,6 +10032,8 @@ function mapCallToForOf(expr, ctx) {
 	let keyReadsTag = false;
 	const keyAttr = attributes[keyIndex];
 	if (keyAttr) {
+		const clientAttributes = clientBody.openingElement?.attributes || clientBody.attributes || [];
+		const clientKeyAttr = clientAttributes.find((attr) => nameOf(attr) === 'key');
 		keyExpr =
 			keyAttr.value && keyAttr.value.type === 'JSXExpressionContainer'
 				? keyAttr.value.expression
@@ -10021,7 +10050,7 @@ function mapCallToForOf(expr, ctx) {
 			key?.type === 'Identifier' &&
 			key.name === params[1]?.name &&
 			containsRenderCall(
-				attributes.filter((attribute) => attribute !== keyAttr),
+				clientAttributes.filter((attribute) => attribute !== clientKeyAttr),
 				null,
 				(node) => node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression',
 			)
@@ -10032,10 +10061,10 @@ function mapCallToForOf(expr, ctx) {
 			params[0].type === 'Identifier' &&
 			key?.type === 'Identifier' &&
 			key.name === params[1]?.name &&
-			!directCallAssignedNames(arrow).has(key.name) &&
-			!hasInlineMemoDirectEval(arrow);
+			!directCallAssignedNames(clientArrow).has(key.name) &&
+			!hasInlineMemoDirectEval(clientArrow);
 		if (!isInvariantLiteral(key) && !ordinalKey) {
-			if (jsxValueRootNeedsRenderScope(body, null, keyAttr)) return null;
+			if (jsxValueRootNeedsRenderScope(clientBody, null, clientKeyAttr)) return null;
 			const tag = body.openingElement?.name || body.id;
 			if (descriptorTagKind(ctx, tag, componentTag) === 'dynamic') {
 				if (!isImmutableModuleTag(tag, ctx)) return null;
@@ -16258,6 +16287,7 @@ function compileServer(
 		inspect: !!(options && options.inspect),
 		compiledSplitHydrateTags: compiledSplitHydrateTagsForAst(parsedAst),
 		splitHydrateTags: splitHydrateTagsForAst(parsedAst),
+		authoredHydrateElements: authoredHydrateElementsForAst(parsedAst),
 		exactOrigins: new Map(), // see registerExactOrigin
 		originAliases: [], // see registerOriginAlias
 		// One entry per static HTML run the SSR emit bakes into a quasi, with the

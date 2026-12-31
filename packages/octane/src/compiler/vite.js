@@ -26,6 +26,7 @@ import {
 	CLIENT_REFERENCE_MANIFEST_FILENAME,
 	INDEPENDENT_HYDRATION_MANIFEST_FILENAME,
 	DATA_MANIFEST_MODULE,
+	blankServerSourceInMap,
 	cleanModuleId,
 	createClientReferenceManifest,
 	createDataProgram,
@@ -1155,6 +1156,35 @@ async function bundleWorker(context, outputOptions, bundle, file, blocks, worker
 	}
 }
 
+/** A finished file's text with `map` in place of the map attached to its end. */
+function withAttachedMap(text, map) {
+	const comment = text.lastIndexOf('\n//# sourceMappingURL=data:');
+	if (comment === -1) return text;
+	const start = text.indexOf(',', comment) + 1;
+	const end = text.indexOf('\n', start);
+	const data = Buffer.from(JSON.stringify(map)).toString('base64');
+	return text.slice(0, start) + data + (end === -1 ? '' : text.slice(end));
+}
+
+/**
+ * Blanks server code in the maps of a finished build. The compiler's own maps
+ * have none, but Rolldown composes them with those of plugins that ran before,
+ * which carry the authored text again.
+ */
+function blankServerSourceInBundle(bundle, inline) {
+	for (const chunk of Object.values(bundle)) {
+		if (chunk.type !== 'chunk') continue;
+		const { code, map } = chunk;
+		if (blankServerSourceInMap(map))
+			Object.assign(chunk, inline ? { code: withAttachedMap(code, map), map } : { map });
+		// Set by `output.sourcemapFileNames`, else named after the chunk.
+		const file = bundle[chunk.sourcemapFileName ?? `${chunk.fileName}.map`];
+		if (file?.type !== 'asset') continue;
+		const written = JSON.parse(Buffer.from(file.source).toString());
+		if (blankServerSourceInMap(written)) file.source = JSON.stringify(written);
+	}
+}
+
 /** The headers that make a page cross-origin isolated (`crossOriginIsolation`). */
 const CROSS_ORIGIN_ISOLATION = {
 	'Cross-Origin-Opener-Policy': 'same-origin',
@@ -2050,6 +2080,8 @@ export function octane(options = {}) {
 		},
 		async generateBundle(outputOptions, bundle) {
 			if (!emitClientReferenceManifest) return;
+			if ((this.environment?.config.consumer ?? 'client') === 'client')
+				blankServerSourceInBundle(bundle, outputOptions.sourcemap === 'inline');
 			const chunks = new Set();
 			workerChunks.set(this.environment, chunks);
 			const add = (fileName) => addChunks(bundle, fileName, chunks);
