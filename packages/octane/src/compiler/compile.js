@@ -19045,7 +19045,11 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 			),
 		);
 	} else if (sourceChildren.length > 0) {
-		const children = rewriteOpaqueTitles(sourceChildren, ctx, 'opaque');
+		const children = rewriteOpaqueTitles(
+			sourceChildren,
+			ctx,
+			componentChildrenNamespace(node, ctx),
+		);
 		const opaqueChildren = !activityDescriptor && !isFragmentLongForm(node, ctx);
 		// Activity is template syntax even in a `.tsx` return: the client compiles
 		// its children to a children block there, so they stay one here.
@@ -30065,6 +30069,13 @@ function opaqueHostChildNamespace(tag, namespace) {
 	return 'opaque';
 }
 
+// Only the component knows where its children go. A split `<Hydrate>` renders
+// them in its own <div>, and the part's module, which compiles them on their own
+// for the browser, expects an HTML title there.
+function componentChildrenNamespace(node, ctx) {
+	return isSplitHydrateBoundary(node, ctx) ? 'html' : 'opaque';
+}
+
 // Recursively mark titles whose destination crosses an ordinary component
 // boundary. Directive arms are rewritten before they become independent helper
 // bodies, so their control-flow subs keep the normal reset semantics while the
@@ -30085,7 +30096,7 @@ function rewriteOpaqueTitles(node, ctx, namespace = 'html') {
 			return deferredTitleElement(node, ctx);
 		}
 		const childNamespace = ordinaryComponent
-			? 'opaque'
+			? componentChildrenNamespace(node, ctx)
 			: typeof tag === 'string'
 				? opaqueHostChildNamespace(tag, namespace)
 				: namespace;
