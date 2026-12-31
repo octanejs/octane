@@ -224,14 +224,17 @@ describe('a transition that starts while a deferred value loads', () => {
 		unmount();
 	});
 
-	it('shows results that arrived while the search was hidden', async () => {
+	it.each([
+		['', 1],
+		[' after a transition', 2],
+	])('shows results that arrived while the search was hidden%s', async (_name, count) => {
 		const { controls, step, arrive, unmount } = await open(MemoSearchPage);
-		controls.startPage(() => controls.setCount(2));
+		if (count === 2) controls.startPage(() => controls.setCount(count));
 		await settle();
 		controls.setHidden(true);
 		await settle();
 		await arrive('b', null);
-		await step(() => controls.setHidden(false), 'note, results b, count 2');
+		await step(() => controls.setHidden(false), `note, results b, count ${count}`);
 		unmount();
 	});
 });
