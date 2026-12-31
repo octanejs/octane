@@ -715,8 +715,16 @@ function wireInput(entry: Entry): unknown {
 	return { ...(entry.input as object), offset: start, limit: count };
 }
 
-function hasCopy(copies: readonly unknown[], value: unknown): boolean {
-	return copies.some((copy) => sameWireValue(copy, value));
+/** Whether `row` says the same as `part` in every field of `part`. */
+function hasAll(row: any, part: any): boolean {
+	return Object.keys(part).every((key) => sameWireValue(row[key], part[key]));
+}
+
+/** With a `reply`, fields that a copy lacks count as known unless the reply says something else. */
+function hasCopy(copies: readonly unknown[], value: unknown, reply?: object): boolean {
+	return copies.some(
+		(copy: any) => sameWireValue(copy, value) || (reply && hasAll(value, { ...reply, ...copy })),
+	);
 }
 
 function withCopy(copies: readonly unknown[], value: unknown): readonly unknown[] {
@@ -3890,13 +3898,16 @@ export function createStore(
 				hasNewerCopy(effect.entity, operation.entityId, record, newer));
 		// Somebody else changed the row while the write was out. Only the server knows which came
 		// last, so show the reply, then have every view of the row check once no edit is waiting.
+		// A feed's rows can have more fields than the reply, which can lack one that the write cleared.
+		const told = { ...(operation.input as object), ...(record as object | null) };
+		const changed = !conflict && held && record !== null && held.seq > operation.madeSeq;
+		// A row that has all of the reply stays: what it has on top may be the newer change.
+		const ahead = changed && hasAll(held.value, told);
 		const doubt =
-			!conflict &&
-			held &&
-			record !== null &&
-			held.seq > operation.madeSeq &&
+			changed &&
+			!ahead &&
 			!sameWireValue(held.value, record) &&
-			!hasCopy(held.copies, held.value);
+			!hasCopy(held.copies, held.value, told);
 		if (conflict) {
 			operation.overtaken = true;
 		} else if (effect?.kind === 'remove') {
@@ -3904,7 +3915,10 @@ export function createStore(
 			local = true;
 		} else if (effect && record !== null) {
 			const created = effect.kind === 'create';
-			putRecord(effect.entity, record, operation.settledSeq, null, reload, created, operation);
+			const row = ahead ? held!.value : record;
+			putRecord(effect.entity, row, operation.settledSeq, null, reload, created, operation);
+			const stored = records.get(effect.entity.name)!.get(operation.entityId)!;
+			if (ahead) stored.copies = withCopy(held!.copies, record);
 			local = true;
 		}
 		// A bundled refresh can abort a read whose listener opens another seed.

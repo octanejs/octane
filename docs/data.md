@@ -656,6 +656,10 @@ active. A refresh then could miss an edit made before the source subscribes.
   a cursor, taken from a server render or from storage: the source then has to
   send what came after it. With `persist`, that can be the cursor another tab
   saved, and a change between this tab's load and that cursor stays unseen.
+- Send rows with the same fields as the reads have. If a row lacks a field that
+  a write's reply has, or has more fields in a nested object, the store can't
+  tell your own write from somebody else's change. A write whose event arrives
+  before its reply then reloads the views once.
 - Frames apply in order. Event IDs seen recently (256 per feed) apply once.
   An event received before a failed refresh can supply a stale value alongside
   the error, even if validation finishes later.

@@ -25,6 +25,8 @@ interface BookRow {
 	title: string;
 	starred: boolean;
 	shelf: 'A' | 'B';
+	/** Left out while a book has none. */
+	note?: string | undefined;
 }
 
 const isBook = (value: any) =>
@@ -963,9 +965,16 @@ describe('octane/data views', () => {
 		expect(titles(all)).toEqual(['Book 00', 'Mine']);
 	});
 
-	it.each([1, 3, 7])(
-		'loads nothing when the feed echoes its writes %i late while typing goes on',
-		async (behind) => {
+	const wider = (book: BookRow) =>
+		Object.fromEntries(Object.entries({ ...book, note: 'Long' }).reverse()) as unknown as BookRow;
+	it.each([
+		[1, '', (book: BookRow) => ({ ...book })],
+		[3, '', (book: BookRow) => ({ ...book })],
+		[7, '', (book: BookRow) => ({ ...book })],
+		[3, ', with another field and in another order', wider],
+	])(
+		'loads nothing when the feed echoes its writes %i late%s while typing goes on',
+		async (behind, _, sent) => {
 			const server = libraryServer(2);
 			const store = createDataStore({ transport: server.transport });
 			const all = store.read(library);
@@ -980,7 +989,7 @@ describe('octane/data views', () => {
 				if (echo) receive(store, [{ put: Book, value: echo }]);
 				await saved;
 				shown.add(titles(all)![1]!);
-				echoes.push({ ...server.books.get('b1')! });
+				echoes.push(sent(server.books.get('b1')!));
 			}
 			await quiet();
 			expect(server.log).toEqual(Array(typed.length).fill('patch b1'));
@@ -1004,7 +1013,8 @@ describe('octane/data views', () => {
 				const input = request.input as BookRow & { offset: number };
 				const key = request.kind === 'write' ? input.id : `${request.name} ${input.offset}`;
 				await before?.(key);
-				const reply = await server.transport(request, signal);
+				// As over HTTP: a field that a write cleared is missing in the reply.
+				const reply = JSON.parse(JSON.stringify(await server.transport(request, signal)));
 				if (holding && (await new Promise<boolean>((done) => waiting.set(key, done))))
 					throw new Error('lost');
 				return reply;
@@ -1084,6 +1094,36 @@ describe('octane/data views', () => {
 		await Promise.all(writes);
 		await answer('books.library 0');
 		expect(shown).toEqual(['Book 01', 'Mine', 'Theirs']);
+	});
+
+	it('keeps a field that somebody else filled, without a load, when a reply lacks it', async () => {
+		const { server, store, all, answer, handled } = await answering();
+		server.log.length = 0;
+		const saved = store.write(rename, { id: 'b1', title: 'Mine' });
+		await handled('b1');
+		receive(store, [{ put: Book, value: { ...server.books.get('b1')!, note: 'Theirs' } }]);
+		await answer('b1');
+		await saved;
+		expect(all.getSnapshot().value![1]).toMatchObject({ title: 'Mine', note: 'Theirs' });
+		expect(all.getSnapshot().stale).toBe(false);
+		expect(server.log).toEqual(['patch b1']);
+	});
+
+	it.each([
+		['filled the same empty field later', 'Mine', 'Theirs'],
+		['had filled a field that the write clears', undefined, undefined],
+	])('checks the record when somebody else %s', async (_, note, last) => {
+		const { server, store, all, answer, handled } = await answering();
+		const saved = store.write(rename, { id: 'b1', note });
+		await handled('b1');
+		const book = server.books.get('b1')!;
+		receive(store, [{ put: Book, value: { ...book, note: 'Theirs' } }]);
+		if (last) book.note = last;
+		await answer('b1');
+		await saved;
+		expect(all.getSnapshot().value![1]!.note).toBe(note);
+		await answer('books.library 0');
+		expect(all.getSnapshot().value![1]!.note).toBe(last);
 	});
 
 	it.each(['lands', 'fails'])(
@@ -1279,7 +1319,8 @@ describe('octane/data views', () => {
 		expect(all.getSnapshot().stale).toBe(false);
 	});
 
-	it('does not go back to the first of two edits of one field from two tabs', async () => {
+	/** Two tabs on one owner. A write's reply waits in `replies`. */
+	function twoTabs() {
 		const server = libraryServer(2);
 		const replies: Array<() => void> = [];
 		const owner = createDataOwner({
@@ -1294,6 +1335,19 @@ describe('octane/data views', () => {
 			owner.connect(port1);
 			return createReplica(port2, { contracts: [library, rename] });
 		});
+		const close = async () => {
+			await Promise.all(tabs.map((tab) => tab.dispose()));
+			for (const { port1, port2 } of channels) {
+				owner.disconnect(port1);
+				port1.close();
+				port2.close();
+			}
+		};
+		return { server, replies, tabs, close };
+	}
+
+	it('does not go back to the first of two edits of one field from two tabs', async () => {
+		const { server, replies, tabs, close } = twoTabs();
 		const seen = await Promise.all(
 			tabs.map(async (tab) => {
 				const all = tab.read(library);
@@ -1321,12 +1375,29 @@ describe('octane/data views', () => {
 		await Promise.all(writes);
 		await quiet();
 		expect(seen).toEqual(tabs.map(() => ['Book 01', 'First', 'Second']));
-		await Promise.all(tabs.map((tab) => tab.dispose()));
-		for (const { port1, port2 } of channels) {
-			owner.disconnect(port1);
-			port1.close();
-			port2.close();
+		await close();
+	});
+
+	it("checks somebody else's change that the replies to two tabs lack", async () => {
+		const { server, replies, tabs, close } = twoTabs();
+		const lists = tabs.map((tab) => tab.read(library));
+		await Promise.all(lists.map(ready));
+		const book = server.books.get('b1')!;
+		const saved = [
+			tabs[0]!.write(rename, { id: 'b1', title: 'Mine' }),
+			tabs[1]!.write(rename, { id: 'b1', note: 'Mine' }),
+		];
+		await vi.waitFor(() => expect(replies).toHaveLength(2));
+		book.note = 'Theirs';
+		for (const tab of tabs) receive(tab, [{ put: Book, value: { ...book } }]);
+		for (const reply of replies) {
+			reply();
+			await quiet();
 		}
+		await Promise.all(saved);
+		for (const list of lists)
+			await vi.waitFor(() => expect(list.getSnapshot().value![1]!.note).toBe('Theirs'));
+		await close();
 	});
 
 	it("checks the list in a reply that misses somebody else's change", async () => {
