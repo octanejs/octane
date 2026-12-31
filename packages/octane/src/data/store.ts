@@ -598,6 +598,13 @@ export interface Entry {
 	rollback: readonly string[];
 }
 
+/** What a read shows of a row without edits: `row` over the one `read` selects from `value`. */
+interface ConfirmedCopy {
+	readonly read?: Read<any, any>;
+	readonly value?: unknown;
+	readonly row?: unknown;
+}
+
 /** @internal */
 export interface Operation {
 	readonly id: string;
@@ -622,7 +629,7 @@ export interface Operation {
 	/** At confirmation a refreshed read already held a newer copy. */
 	overtaken?: boolean;
 	/** Reads that show the edit, with the copy it replaced. Once confirmed, until a load settles them. */
-	readonly undecided: Map<Entry, unknown>;
+	readonly undecided: Map<Entry, ConfirmedCopy>;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
 	settledSeq: number;
 }
@@ -1889,6 +1896,24 @@ export function createStore(
 		return next;
 	}
 
+	/** The copy of a record that a read other than a view shows instead of its own older one. */
+	function laterRecord(
+		entry: Entry,
+		table: ReadonlyMap<string, StoredRecord> | undefined,
+		entity: Entity<any>,
+		id: string,
+	): StoredRecord | undefined {
+		let record = table?.get(id);
+		if (table && entry.retained) {
+			const key = recordKey(entity, id);
+			const saved = entry.retained.get(key);
+			if (saved && (!record || saved.seq > record.seq)) record = saved;
+			else if (saved) entry.retained.delete(key);
+		}
+		const at = entry.requestedAt ?? entry.feedAt;
+		return record && laterRow(record.seq, record.origin, entry.baseSeq, at) ? record : undefined;
+	}
+
 	/** The confirmed value with every outstanding edit applied, in submission order. */
 	function project(entry: Entry, confirmedOnly = false): unknown {
 		if (!entry.read.entities || (operations.length === 0 && records.size === 0)) return entry.base;
@@ -1913,21 +1938,9 @@ export function createStore(
 			// A copy of a record newer than this read's load, from a view or another read.
 			const table = records.get(entity.name);
 			if (table) {
-				const at = entry.requestedAt ?? entry.feedAt;
 				for (let index = 0; index < items.length; index++) {
-					const id = entity.id(items[index]);
-					let record = table.get(id);
-					if (entry.retained) {
-						const key = recordKey(entity, id);
-						const saved = entry.retained.get(key);
-						if (saved && (!record || saved.seq > record.seq)) record = saved;
-						else if (saved) entry.retained.delete(key);
-					}
-					if (
-						record &&
-						laterRow(record.seq, record.origin, entry.baseSeq, at) &&
-						!sameRow(record.value, items[index])
-					) {
+					const record = laterRecord(entry, table, entity, entity.id(items[index]));
+					if (record && !sameRow(record.value, items[index])) {
 						if (items === source) items = items.slice();
 						items[index] = record.value;
 					}
@@ -2085,28 +2098,34 @@ export function createStore(
 		commit(all, rejectedBase);
 	}
 
-	/** The confirmed copy an edit shows on: in a view the shared record, else the read's value. */
-	function confirmedCopy(entry: Entry, { write, entityId }: Operation): unknown {
-		return entry.span ? records.get(write.effect!.entity.name)?.get(entityId)?.value : entry.base;
+	/** What an edit shows on: a view's shared record, or a read's value with any newer record. */
+	function confirmedCopy(entry: Entry, { write, entityId }: Operation): ConfirmedCopy {
+		const { entity } = write.effect!;
+		const table = records.get(entity.name);
+		if (entry.span) return { row: table?.get(entityId)?.value };
+		const row = laterRecord(entry, table, entity, entityId)?.value;
+		return { read: entry.read, value: entry.base, row };
 	}
 
 	/** Whether a read still has what `operation` replaced, and so most likely missed the write. */
 	function missed(operation: Operation, entry: Entry): boolean {
 		const { write, entityId, input, undecided } = operation;
-		if (!undecided.has(entry)) return false;
-		const copies = [undecided.get(entry), confirmedCopy(entry, operation)];
-		if (copies[0] === copies[1]) return true;
+		const replaced = undecided.get(entry);
+		if (!replaced) return false;
+		const current = confirmedCopy(entry, operation);
+		if (replaced.value === current.value && replaced.row === current.row) return true;
 		const { name, id } = write.effect!.entity;
-		const [before, now] = copies.map((copy) => {
-			let row: any = entry.span ? copy : undefined;
-			for (const { entity, source } of entry.span || !copy ? [] : selections(entry.read, copy))
+		const [before, now] = [replaced, current].map(({ read, value, row: newer }) => {
+			let row: any = read ? undefined : newer;
+			for (const { entity, source } of read && value ? selections(read, value) : [])
 				if (entity.name === name)
 					row ??= (Array.isArray(source) ? source : [source]).find((item) => id(item) === entityId);
+			if (row) row = newer ?? row;
 			return Object.keys((input ?? {}) as object).map((key) => row?.[key]);
 		});
 		// Any other value is a later change, which counts at once.
 		if (!sameWireValue(before, now)) return !undecided.delete(entry);
-		undecided.set(entry, copies[1]);
+		undecided.set(entry, current);
 		return true;
 	}
 
@@ -2563,6 +2582,14 @@ export function createStore(
 				// It needs a real row, so they stay unknown until a list holds one.
 			}
 		}
+		// A read opened after an edit can miss it too. It is compared with what the edit replaced elsewhere.
+		for (const { status, write, undecided } of operations)
+			if (
+				status !== 'confirmed' &&
+				entry.names.has(write.effect?.entity.name!) &&
+				!undecided.has(entry)
+			)
+				undecided.set(entry, undecided.values().next().value ?? {});
 		entry.fetchedAt = hostDateNow() - age;
 		if (start !== 'edit') entry.requestedAt = entry.feedAt = undefined;
 		entry.peerSince = 0;

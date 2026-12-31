@@ -637,6 +637,64 @@ describe('octane/data store', () => {
 			await store.dispose();
 		});
 
+		it('shows a later change that another read brings before its own reload lands', async () => {
+			const server = createServer();
+			const landing = Promise.withResolvers<void>();
+			let confirmed = false;
+			const { store, list, send } = lateWrites({
+				async transport(request, signal) {
+					const reply = await server.transport(request, signal);
+					if (request.kind === 'write') {
+						confirmed = true;
+						server.rows[0]!.title = 'Later';
+					} else if (confirmed && request.name === todos.name) await landing.promise;
+					return reply;
+				},
+			});
+			const page = store.read({ ...todoPages, fresh: Infinity }, undefined);
+			const shown = [record(list), record(page)];
+			await Promise.all([list.refresh(), page.refresh()]);
+			const edit = store.write(renameTodo, { id: 'a', title: 'Edited' });
+			await Promise.all([list.refresh(), page.refresh()]);
+			send();
+			await edit;
+			await vi.waitFor(() => expect(page.getSnapshot().stale).toBe(false));
+			expect(list.getSnapshot().stale).toBe(true);
+			expect(shown).toEqual([
+				['Tides', 'Edited', 'Later'],
+				['Tides', 'Edited', 'Later'],
+			]);
+			landing.resolve();
+			await store.dispose();
+		});
+
+		it.each<[string, Write<any, any>, object, string]>([
+			['a changed row', setDone, { id: 'a', done: true }, 'Tides+'],
+			['a renamed row', renameTodo, { id: 'a', title: 'Edited' }, 'Edited'],
+			['a new row', addTodo, { title: 'Waves' }, 'Tides, Waves'],
+			['a removed row', removeTodo, { id: 'a' }, ''],
+		])('keeps %s on screen in a read opened after the edit', async (_, write, input, edited) => {
+			for (const opened of ['list', 'page']) {
+				const { store, list, send } = lateWrites();
+				const page = store.read({ ...todoPages, fresh: Infinity }, undefined);
+				const [first, second] = opened === 'page' ? [list, page] : [page, list];
+				record(first);
+				await first.refresh();
+				const edit = store.write(write, input);
+				// Its first load still misses the edit.
+				const shown = record(second);
+				await vi.waitFor(() => expect(second.getSnapshot().status).toBe('ready'));
+				send();
+				await edit;
+				await vi.waitFor(() => {
+					for (const handle of [list, page])
+						expect(handle.getSnapshot()).toMatchObject({ refreshing: false, stale: false });
+				});
+				expect(shown).toEqual([edited]);
+				await store.dispose();
+			}
+		});
+
 		it('drops a new row the list leaves out without another request', async () => {
 			const log: string[] = [];
 			const handler = createDataHandler({}, (handle) => [
