@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { act, mount } from './_helpers';
-import { PendingPair, type Start } from './_fixtures/transition-hook-pending.tsrx';
+import { PageWithDialog, PendingPair, type Start } from './_fixtures/transition-hook-pending.tsrx';
 
 function deferred() {
 	let resolve!: () => void;
@@ -115,6 +115,83 @@ describe('useTransition pending ownership across overlapping Actions', () => {
 			pending.resolve();
 			await act(() => {});
 			if (!unmounted) root.unmount();
+		}
+	});
+});
+
+// React parity: start keeps working after its component is gone.
+describe('useTransition start of a removed component', () => {
+	function mountClosed() {
+		let start!: Start;
+		let setOpen!: (open: boolean) => void;
+		let setResult!: (result: string) => void;
+		const root = mount(PageWithDialog, {
+			bindStart: (value) => {
+				start = value;
+			},
+			bind: (open, result) => {
+				setOpen = open;
+				setResult = result;
+			},
+		});
+		return {
+			root,
+			close: () => act(() => setOpen(false)),
+			start: (fn: Parameters<Start>[0]) => start(fn),
+			setResult: (result: string) => setResult(result),
+		};
+	}
+
+	it('runs its function, which updates another component', async () => {
+		const { root, close, start, setResult } = mountClosed();
+		try {
+			await close();
+			expect(root.find('main').querySelector('dialog')).toBe(null);
+			await act(() => start(() => setResult('saved')));
+			expect(root.find('p').textContent).toBe('saved:false');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('runs an async Action, whose later update shows', async () => {
+		const saved = deferred();
+		const { root, close, start, setResult } = mountClosed();
+		try {
+			await close();
+			await act(() =>
+				start(async () => {
+					await saved.promise;
+					setResult('saved');
+				}),
+			);
+			expect(root.find('p').textContent).toBe('none:false');
+			await act(async () => {
+				saved.resolve();
+				await saved.promise;
+			});
+			expect(root.find('p').textContent).toBe('saved:false');
+		} finally {
+			saved.resolve();
+			await act(() => {});
+			root.unmount();
+		}
+	});
+
+	it('runs when the component closes in the same event', async () => {
+		const { root, start, setResult } = mountClosed();
+		const page = mountClosed();
+		try {
+			await act(async () => {
+				await page.close();
+				page.start(() => page.setResult('saved'));
+			});
+			expect(page.root.find('p').textContent).toBe('saved:false');
+			await act(() => start(() => setResult('open')));
+			expect(root.find('p').textContent).toBe('open:false');
+		} finally {
+			page.root.unmount();
+			root.unmount();
 		}
 	});
 });

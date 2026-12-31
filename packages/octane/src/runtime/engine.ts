@@ -296,6 +296,7 @@ import {
 	transitionActionBatchForUpdate,
 	transitionBatchReady,
 	noteTransitionBlock,
+	undoWithPausedTransition,
 	FLUSHED_TRANSITION_BATCHES,
 	CONSUMED_TRANSITION_BLOCKS,
 	clearFlushedTransitions,
@@ -308,6 +309,7 @@ import {
 	HELD_TRANSITIONS,
 	type WarmHarvestEntry,
 	rootTransitionBatch,
+	rootRequestBatch,
 	type queueTransitionBlock,
 	queueTransitionFall,
 	startTransition,
@@ -970,6 +972,7 @@ export function suspendingTransitionHold(holder: object): TransitionHold {
 				request: -1,
 				requestBatch: null,
 				rootStamp: -1,
+				wakeable: null,
 			}),
 		);
 	else if (!hold.suspends) {
@@ -1835,6 +1838,9 @@ export function commitRootRenders(): void {
 					if (CAPTURE_DRIVER) CAPTURE_DRIVER.discard(capture);
 					continue;
 				}
+				if (ROOT_SUSPENSE && MISSED.size !== 0)
+					// After the flush that newer updates have scheduled.
+					queueMicrotask(() => queueMicrotask(requeueMissed));
 				const split = REF_ATTACH_DRIVER ? refAttachQueue.length : 0;
 				if (CAPTURE_DRIVER && capture !== null)
 					CAPTURE_DRIVER.splice(capture, deferredNativeAcceptance);
@@ -2514,8 +2520,8 @@ export function upgradeTransitionBlock(
 	mode: 'urgent' | 'transition',
 	cue?: boolean,
 ): void {
-	// flushSync adopts the whole queue itself.
-	if (syncFlush) return;
+	// flushSync adopts the whole queue itself. Its drain can give work back.
+	if (syncFlush && !inFlush) return;
 	if (mode === 'transition' && !inFlush && CURRENT_BLOCK === null && !TRANSITION_TASK_ACTIVE) {
 		// Outside a flush a transition-priority block is queued in exactly one
 		// place, or in both once its cue and its transition work are split.
@@ -2541,7 +2547,7 @@ export function upgradeTransitionBlock(
 	// committed cells and leaves the transition work for the task, or takes the
 	// work over when the two cannot be split (splitTransitionCue).
 	QUEUE.push(block);
-	if (!scheduled) {
+	if (!scheduled && !syncFlush) {
 		scheduled = true;
 		queueMicrotask(flush);
 		markDiscreteFlush();
@@ -2828,13 +2834,14 @@ function captureDrainError(
 	block: Block,
 	err: unknown,
 	pendingError: { err: any; all: any[] } | null,
+	updated = block,
 ): {
 	pendingError: { err: any; all: any[] } | null;
 	uncaughtRoot: Block | null;
 	uncaught: unknown;
 } {
 	try {
-		handleStepError(block, err);
+		handleStepError(block, err, updated);
 		return { pendingError, uncaughtRoot: null, uncaught: undefined };
 	} catch (unhandled) {
 		const transaction = block.idState.renderOwner?.transaction;
@@ -2880,8 +2887,8 @@ function teardownUncaughtRoot(uncaughtRoot: Block, uncaught: unknown): void {
 let resumePendingError: { err: any; all: any[] } | null = null;
 let resumeUncaught: unknown;
 
-function onResumePausedError(origin: Block, err: unknown): Block | null {
-	const r = captureDrainError(origin, err, resumePendingError);
+function onResumePausedError(block: Block, err: unknown, updated: Block): Block | null {
+	const r = captureDrainError(block, err, resumePendingError, updated);
 	resumePendingError = r.pendingError;
 	resumeUncaught = r.uncaught;
 	return r.uncaughtRoot;
@@ -2889,6 +2896,65 @@ function onResumePausedError(origin: Block, err: unknown): Block | null {
 
 function onResumePausedTeardown(root: Block): void {
 	teardownUncaughtRoot(root, resumeUncaught);
+}
+
+/**
+ * Per root, the Blocks whose update a suspended attempt left off the screen (true if
+ * it is urgent), and those it waits in.
+ */
+export const MISSED = new Map<
+	RootRenderOwner,
+	{ updates: Map<Block, boolean>; waiting: (Block | null)[] }
+>();
+
+/** Any render of a Block shows its update, and tells whether it still waits. */
+const unseen = (block: Block | null): boolean =>
+	block !== null &&
+	!block.disposed &&
+	(block.pendingMode !== null || block.renderStatus === RENDER_INVALID);
+
+/**
+ * Queue the updates again that a suspended attempt left off the screen, once their
+ * root no longer waits or a Block it waits in has rendered without waiting or is
+ * gone: that Block's promise may never settle. With `ask`, only tell if there are any.
+ */
+function releaseMissed(ask: boolean): boolean {
+	for (const [owner, { updates, waiting }] of MISSED) {
+		for (const block of updates.keys()) if (!unseen(block)) updates.delete(block);
+		if (
+			// A retry would replace the newer root.render() that waits for its turn.
+			(owner.request !== null && owner.current!.pending) ||
+			(owner.wakeable !== null && waiting.every(unseen))
+		)
+			continue;
+		const held = TRANSITION_HOLDERS?.has(owner) === true;
+		for (const [block, urgent] of updates) {
+			// A hidden Activity catches up when it shows.
+			if (findHiddenActivity(block) !== null) continue;
+			// The updates of a transition that waits stay together.
+			if (!urgent && held) continue;
+			if (ask) return true;
+			if (!urgent) {
+				TRANSITION_DEPTH++;
+				scheduleRender(block);
+				TRANSITION_DEPTH--;
+			} else if (block === owner.current && !(held && rootRequestBatch(owner)))
+				// The attempt can have lost new root props too. A held transition brings its own.
+				owner.retry();
+			else scheduleRender(block);
+			updates.delete(block);
+		}
+		if (updates.size === 0) MISSED.delete(owner);
+	}
+	return false;
+}
+
+/** After a commit. The updates can wait again: newer ones, also from its effects, go first. */
+function requeueMissed(): void {
+	if (!releaseMissed(true)) return;
+	drainPassivesBeforeRender();
+	if (QUEUE.length !== 0) flush();
+	releaseMissed(false);
 }
 
 // Drain QUEUE. Order ancestors before descendants so a parent's cascade coalesces
@@ -3002,6 +3068,18 @@ function drainQueue(): { err: any } | null {
 			} else if (ACTIVITY_SLOTS_USED && visibilityOwner.__kind === 'activityBlockSlot')
 				hiddenActivity = visibilityOwner;
 		}
+		// A flushSync, unlike the drain of act(), leaves the transition work of a
+		// hidden @try to its task, as React renders a transition lane.
+		if (
+			TRANSITION_ROOT_DRIVER &&
+			wasTransition &&
+			hiddenTry !== null &&
+			syncFlush &&
+			(actScopeDepth === 0 || isInActScope())
+		) {
+			TRANSITION_ROOT_DRIVER.returnWork(block);
+			continue;
+		}
 		const owner = block.idState.renderOwner;
 		if (
 			SIGNAL_SCOPE_DERIVED_USED &&
@@ -3074,7 +3152,7 @@ function drainQueue(): { err: any } | null {
 				hiddenActivity.pendingThenable !== null
 			) {
 				failedFrom = hiddenActivity.block!;
-				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true);
+				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true, block);
 				continue;
 			}
 			// A hold drops the transaction for the batches this origin folds.
@@ -3200,6 +3278,7 @@ function drainQueue(): { err: any } | null {
 					i,
 					sliceStartedAt,
 					uncaughtRoot !== null,
+					failedFrom,
 				)
 			) {
 				QUEUE_REINDEX_EPOCH++;
@@ -6278,9 +6357,8 @@ function useTransitionImpl(
 			block,
 			pendingBatches: 0,
 			tentative: false,
-			start: (fn) => {
-				if (!block.disposed) runTransition(fn, hook);
-			},
+			// Also once the component is gone, as in React: fn can update other parts.
+			start: (fn) => runTransition(fn, hook),
 			publish: (pending) => {
 				hook.tentative = false;
 				if (hook.isPending === pending || block.disposed) return;
@@ -6400,7 +6478,13 @@ function swapDeferredValue<T>(s: DeferredSlot<T>): RootRenderOwner | null {
 		if (owner.current === null || owner.current.disposed) return owner;
 		return TRANSITION_HOLDERS?.get(owner)?.rootStamp === s.block.createdStamp ? owner : null;
 	}
-	if (Object.is(s.value, s.next)) return null;
+	if (Object.is(s.value, s.next)) {
+		// Only a paused render may have the value. If it drops, the swap is due again,
+		// unless the last one is held: its retry renders the value.
+		if (s.swap === null || !rootTransitionBatch(s.swap).pendingHolds)
+			undoWithPausedTransition(s.block.idState.renderOwner, () => spawnDeferredSwap(s));
+		return null;
+	}
 	// Set the flag INSIDE the callback so it wraps only the scheduleRender
 	// for the deferred block: startTransition synchronously notifies
 	// useTransition listeners (tickTransitionCount) BEFORE running fn, and
@@ -6503,6 +6587,7 @@ export function makeRoot(
 	};
 	const renderOwner: RootRenderOwner = {
 		current: rootBlock,
+		container,
 		signalOwner,
 		retry: noop,
 		request: null,
@@ -6986,6 +7071,7 @@ export function makeRoot(
 						NATIVE_READ_PUBLICATIONS.clearDeferredRefs(renderOwner);
 				}
 				renderOwner.current = null;
+				renderOwner.container = null;
 				renderOwner.retry = noop;
 				renderOwner.adopt = undefined;
 				renderOwner.initialDocumentSignals = undefined;
