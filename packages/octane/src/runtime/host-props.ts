@@ -64,7 +64,12 @@ import {
 	hiddenStyleWriter,
 } from '../capability-flags.js';
 import { queueRefDetach, attachRef } from './refs.js';
-import { VIEW_TRANSITION_DRIVER, journalRootProperty, reportEffectError } from './engine.js';
+import {
+	VIEW_TRANSITION_DRIVER,
+	journalRootProperty,
+	reportEffectError,
+	sourceComponents,
+} from './engine.js';
 import { HYDRATION_PASS, CURSOR } from './hydration.js';
 import {
 	CURRENT_SCOPE,
@@ -941,6 +946,61 @@ function devWarnAttributeOnce(_el: Element, name: string, message: string): void
 	if (warned.has(name)) return;
 	warned.add(name);
 	console.error(message);
+}
+
+/**
+ * React 19.2 moves these tags to the `<head>` (isHostHoistableType in react-dom).
+ * Octane does so for a tag in a template and leaves a JSX value where it is
+ * rendered. Report one that ends up in the page, after the commit: only then is
+ * it in its final place, and a render that never commits stays quiet.
+ */
+function devCheckHeadTag(el: Element, props: Record<string, unknown>, scope: Scope): void {
+	const tag = el.localName;
+	if (tag !== 'title' && tag !== 'meta' && tag !== 'link') return;
+	if (el.namespaceURI !== HTML_NS || props['itemProp'] != null || props['itemprop'] != null) return;
+	const { rel, href } = props;
+	if (
+		tag === 'link' &&
+		(typeof rel !== 'string' ||
+			typeof href !== 'string' ||
+			href === '' ||
+			!!props['onLoad'] ||
+			!!props['onError'] ||
+			(rel === 'stylesheet' &&
+				(typeof props['precedence'] !== 'string' || props['disabled'] != null)))
+	)
+		return;
+	const check = () => {
+		if (!el.isConnected || el.ownerDocument !== document || el.closest('head,noscript')) return;
+		const kind =
+			tag === 'link'
+				? ['rel', rel]
+				: Object.entries(props).find(([name]) => /^(name|property|httpEquiv|charSet)$/.test(name));
+		const label = kind ? `<${tag} ${kind[0]}="${kind[1]}">` : `<${tag}>`;
+		// Without the render bodies that the compiler and root.render() add.
+		const chain = sourceComponents(scope).filter(
+			({ children, name }) =>
+				!children && !/^(_frag\$\d+|hostElementBody|ROOT_RENDERABLE_BODY)$/.test(name),
+		);
+		// A library's component has no location, so name the closest one that has.
+		const owners = new Set([chain[0], chain.find(({ loc }) => typeof loc === 'string')]);
+		const by =
+			Array.from(owners, (owner) => owner && `<${owner.name}>${owner.loc ? ` (${owner.loc})` : ''}`)
+				.filter(Boolean)
+				.join(' in ') || 'root.render()';
+		devWarnAttributeOnce(
+			el,
+			label + by,
+			`Octane: ${label} stays in the page, outside of the <head>. It is a JSX value that is ` +
+				`rendered by ${by}, or passed to it. React moves it to the <head>. Octane does that ` +
+				'for a tag in a template: put it in an `@if`, or in a component of its own. See ' +
+				'https://github.com/octanejs/octane/blob/main/docs/differences-from-react.md#document-metadata-and-float-resources',
+		);
+	};
+	// A new tag lands after the entries of its content, so look once they all ran.
+	const queue = () => queueMicrotask(check);
+	if (ROOT_RENDER_TRANSACTION !== null) ROOT_RENDER_TRANSACTION.ops.push(queue, null);
+	else queue();
 }
 
 function devValidateAriaProps(el: Element, props: Record<string, unknown>): void {
@@ -2583,6 +2643,8 @@ export function setHostProps(
 	if (process.env.NODE_ENV !== 'production' && value != null) {
 		devValidateAriaProps(el, Object(value) as Record<string, unknown>);
 		devValidateHostProps(el, Object(value) as Record<string, unknown>);
+		if (descriptor && prev == null && mountScope !== undefined)
+			devCheckHeadTag(el, value, mountScope);
 	}
 	// `mountScope` is passed only on the mount call (not on updates). When present
 	// a spread-supplied ref attach is DEFERRED to commit so a callback ref sees a
