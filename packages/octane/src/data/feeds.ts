@@ -563,7 +563,7 @@ function applyChanges(
 		selectionKeys,
 		namesOf,
 		persisted,
-		markInvalidated,
+		markChanged,
 		invalidateSeeds,
 		conflictSeed,
 		discardSeed,
@@ -934,9 +934,7 @@ function applyChanges(
 	// The live request checks deferred values. Edits and tags from the same
 	// frame must not cancel that request or its recheck.
 	if (deferred) for (const entry of deferred) reload.delete(entry);
-	// The owner's date orders its own frames. Without one, a later load must not
-	// join a request another tab started before this change.
-	if (tags.length > 0 && after === undefined) markInvalidated(tags, deferred);
+	markChanged(tags, names, after, deferred);
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
 	if (names.size > 0) {
 		invalidateSeeds(names);

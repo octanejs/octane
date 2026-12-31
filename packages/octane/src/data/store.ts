@@ -303,8 +303,16 @@ export interface StoreInternals {
 	discardSeed(key: string): void;
 	/** The entities a read can show, also while it is empty and its selector returns none. */
 	namesOf(entry: Entry): Set<string>;
-	/** Record tags this store found outdated without a date from the shared owner. */
-	markInvalidated(tags: readonly string[], deferred?: Set<Entry>): void;
+	/**
+	 * Record a feed's changes, so a later load does not join a request another tab started
+	 * before them. `after` is the shared owner's date for the frame that carried them.
+	 */
+	markChanged(
+		tags: readonly string[],
+		names: Iterable<string>,
+		after: number | undefined,
+		deferred?: Set<Entry>,
+	): void;
 	dateInvalidations(seq: number, at: number | undefined, oldest: number): boolean;
 	beforeInvalidation(tag: string, at: number): boolean;
 	readonly entries: ReadonlyMap<string, Entry>;
@@ -1108,6 +1116,15 @@ export function createStore(
 		skip?: Set<number>;
 	};
 	let invalidations: Map<string, Invalidation> | undefined;
+	/** The owner's date for a feed's last change to each tag or entity name, oldest first. */
+	const heard = new Map<string, number>();
+	/** The date of the last change `heard` dropped, which stands in for every name it lacks. */
+	let dropped = 0;
+	/** A request the owner started by then may lack a change to `tag`; 0 if none is known. */
+	const changedAt = (tag: string) => {
+		const mark = invalidations?.get(tag);
+		return Math.max(mark ? (mark.at ?? Infinity) : 0, heard.get(tag) ?? dropped);
+	};
 	let retired = false;
 	/** Reads show nothing until the account is confirmed, as a retired store's do. */
 	let fenced: { readonly lifted: Promise<void>; lift(): void } | null = null;
@@ -3101,14 +3118,9 @@ export function createStore(
 			requestTimes.set(abort.signal, Infinity);
 		else if (after !== undefined) requestTimes.set(abort.signal, after);
 		else if (forwarded) {
-			let afterTag: number | undefined;
 			// An older reply can be empty, and so not name the entities the held value did.
-			for (const tag of [...entry.tags, ...namesOf(entry)]) {
-				const mark = invalidations?.get(tag);
-				if (mark) afterTag = Math.max(afterTag ?? 0, mark.at ?? Infinity);
-			}
-			if (afterTag !== undefined || entry.read.entities)
-				invalidatedReads.set(abort.signal, afterTag ?? 0);
+			const changed = Math.max(0, ...[...entry.tags, ...namesOf(entry)].map(changedAt));
+			if (changed || entry.read.entities) invalidatedReads.set(abort.signal, changed);
 		}
 		const { read } = entry;
 		const heldDate = latestDate;
@@ -3165,7 +3177,7 @@ export function createStore(
 				}
 				if (!ok) throw new DataError(reply.code, reply.data, reply.issues);
 				requestedAt = requestTimes.get(reply);
-				if (invalidations) joinedAt = invalidatedReads.get(reply);
+				joinedAt = invalidatedReads.get(reply);
 				// Only a request this read joined can be older than what the tab held.
 				if (read.entities && requestedAt! < heldDate && !invalidatedReads.has(reply))
 					dateBefore(requestedAt!, startedSeq);
@@ -3197,15 +3209,10 @@ export function createStore(
 						if (
 							(changed &&
 								(!selected.length || selected.some(({ entity }) => changed.has(entity.name)))) ||
-							(invalidations &&
-								selected.some(({ entity }) => {
-									const mark = invalidations!.get(entity.name);
-									return (
-										mark &&
-										(changedSince(mark, startedSeq) ||
-											(joinedAt !== undefined && joinedAt <= (mark.at ?? Infinity)))
-									);
-								}))
+							selected.some(({ entity: { name } }) => {
+								const mark = invalidations?.get(name);
+								return (mark && changedSince(mark, startedSeq)) || joinedAt! <= changedAt(name);
+							})
 						) {
 							return recheckLoad();
 						}
@@ -4672,6 +4679,7 @@ export function createStore(
 		recovering.clear();
 		inflight.clear();
 		invalidations = undefined;
+		heard.clear();
 		reached.clear();
 		seeds.clear();
 		streamTags = undefined;
@@ -4968,7 +4976,23 @@ export function createStore(
 		},
 		discardSeed,
 		namesOf,
-		markInvalidated,
+		markChanged(tags, names, after, deferred) {
+			if (after === undefined) {
+				markInvalidated(tags, deferred);
+				// The feed has already checked the loads in flight for these.
+				if (forwarded) markInvalidated([...names], inflight);
+				return;
+			}
+			for (const name of [...tags, ...names]) {
+				heard.delete(name);
+				heard.set(name, after);
+				if (heard.size > 512) {
+					const [oldest, at] = heard.entries().next().value!;
+					heard.delete(oldest);
+					dropped = at;
+				}
+			}
+		},
 		dateInvalidations(seq, at, oldest) {
 			if (!invalidations) return false;
 			let waiting = false;
