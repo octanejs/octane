@@ -398,6 +398,12 @@ function functionVarBindings(body) {
 		) {
 			return;
 		}
+		// The row of an `@for (var row of rows)` is only visible in its body.
+		if (node.type === 'JSXForExpression') {
+			visit(node.body);
+			visit(node.empty);
+			return;
+		}
 		if (node.type === 'VariableDeclaration' && node.kind === 'var') {
 			for (const item of node.declarations ?? []) collectBindingNames(item.id, bindings);
 		}

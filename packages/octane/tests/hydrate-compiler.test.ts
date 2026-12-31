@@ -1219,6 +1219,25 @@ export class Page {
 		expect(identifierArrays(root.code)).toContainEqual([name]);
 	});
 
+	it.each([
+		['a component', (view) => `export function View() @{ ${view} }`],
+		['a class `static` block', (view) => `export class Page { static { Page.view = ${view}; } }`],
+	])('imports `row` for a part next to an `@for (var row of rows)` in %s', (_place, page) => {
+		const source = `
+import { Hydrate } from 'octane';
+import { row, rows } from './rows';
+${page(
+	'<div>@for (var row of rows) { <i>{row as string}</i> }<Hydrate when={gate}><p>{row as string}</p></Hydrate></div>',
+)}
+`;
+		const root = compiler().transform(source, FILE, { environment: 'client' })!;
+		const part = compiler().transform(source, `${FILE}?octane-hydrate=0`, {
+			environment: 'client',
+		})!;
+		expect(identifierArrays(root.code)).not.toContainEqual(['row']);
+		expect(part.code).toContain("import { row } from './rows'");
+	});
+
 	it('only recognizes direct static Hydrate imports and respects lexical shadowing', () => {
 		const namespace = `
 import * as Octane from 'octane';
