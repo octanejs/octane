@@ -168,9 +168,9 @@ Neither renderer's `use` accepts a read handle.
   copy of each record any view loaded, and every view of the entity is
   evaluated over it with outstanding edits applied. The store loads a margin
   beyond the visible window. If a feed or another load changed a record while
-  a write to it was out, the views keep that change when the write's reply
-  arrives, and reload once no edit is pending, since only the server knows
-  which came last.
+  a write to it was out, only the server knows which came last. The views then
+  keep showing the edit when the write's reply arrives, and reload once no
+  edit is pending.
 - A view's related records are shared records of their own entities. A row
   shows each with outstanding edits applied, and is the same object until its
   record or one of its related records changes. A change to a related record

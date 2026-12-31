@@ -2,4 +2,4 @@
 'octane': patch
 ---
 
-Keep a newer record in views when the reply to an earlier write arrives after it, from the server or through `settle()`, and reload them to learn which one came last. Before, the older record replaced it and stayed.
+Reload the views of a record when somebody else changed it while a write was out and the write's reply arrives after that change, from the server or through `settle()`. Your edit stays on screen until the reload lands. Before, the older record from the reply replaced the change and stayed.

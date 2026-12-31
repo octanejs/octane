@@ -882,8 +882,8 @@ describe('octane/data views', () => {
 			writeReply.resolve();
 			const result = await saved;
 			if (how === 'settle()') store.settle((result as DataUncertainError).operationId, true, row);
-			if (source === 'an event') expect(shown()).toEqual(all('Theirs'));
 			await quiet();
+			expect(shown()).toEqual(all('Mine'));
 			readReplies.resolve();
 			await vi.waitFor(() => expect(shown()).toEqual(all('Theirs')));
 			await quiet();
@@ -893,6 +893,54 @@ describe('octane/data views', () => {
 			await store.dispose();
 			port1.close();
 			port2.close();
+		},
+	);
+
+	it.each(['lands', 'fails'])(
+		'keeps an edit on screen when its reply follows another change and the reload %s',
+		async (reload) => {
+			const server = libraryServer(2);
+			let offline = false;
+			const store = createDataStore({
+				transport: (request, signal) =>
+					offline && request.kind === 'read'
+						? Promise.reject(new Error('offline'))
+						: server.transport(request, signal),
+			});
+			const all = store.read(library);
+			const found = store.read(search, { q: '' });
+			await Promise.all([ready(all), ready(found)]);
+			const row = (handle: typeof all | typeof found) => {
+				const { title, starred } = handle.getSnapshot().value!.find(({ id }) => id === 'b1')!;
+				return title + (starred ? '*' : '');
+			};
+			const seen = [all, found].map((handle) => {
+				const rows = [row(handle)];
+				const stop = handle.subscribe(() => {
+					if (rows.at(-1) !== row(handle)) rows.push(row(handle));
+				});
+				return { rows, stop };
+			});
+			server.hold();
+			const saved = store.write(rename, { id: 'b1', title: 'Mine' });
+			// The server gets the other user's star first. The feed brings it before the reply.
+			server.books.get('b1')!.starred = true;
+			receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+			offline = reload === 'fails';
+			server.release();
+			await saved;
+			await quiet();
+			for (const { rows, stop } of seen) {
+				expect(rows).toEqual(['Book 01', 'Mine', 'Mine*']);
+				stop();
+			}
+			expect(!!all.getSnapshot().error).toBe(offline);
+
+			offline = false;
+			server.books.get('b1')!.title = 'Theirs';
+			await all.refresh();
+			expect(row(all)).toBe('Theirs*');
+			await store.dispose();
 		},
 	);
 
