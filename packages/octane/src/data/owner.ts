@@ -85,6 +85,7 @@ import {
 } from './store.js';
 import {
 	createPersistence,
+	readMark,
 	SaveQueue,
 	saveTime,
 	schemaShape,
@@ -243,6 +244,8 @@ type ReplicaMessage =
 			readonly t: 'persisted';
 			readonly id: number;
 			readonly value: unknown;
+			/** When a restore was asked for, on the clock of request starts. */
+			readonly at?: number | undefined;
 			readonly validated?: boolean;
 			readonly eraseFailed?: true;
 	  }
@@ -293,6 +296,8 @@ type ReplicaMessage =
 			readonly connecting?: string;
 			/** Both the joining replica and the opening source supplied a cursor. */
 			readonly resumed?: boolean;
+			/** Only reads whose value is from before this can have missed something. */
+			readonly before?: number;
 			readonly validated?: boolean;
 	  }
 	| { readonly t: 'end'; readonly id: number; readonly error?: unknown }
@@ -1203,6 +1208,8 @@ export function createDataOwner(options: {
 	 * an erase that succeeded or that a value saved since was not older than.
 	 */
 	const newestSaved = new Map<string, number>();
+	/** When the last request that could not share an earlier one started for each saved read. */
+	const renewedAt = new Map<string, number>();
 	/** The owner clock orders invalidations against saves still queued in other replicas. */
 	const invalidated = new Map<string | null, OwnerMark>();
 	const erasing = new Map<string, Erasure>();
@@ -1219,6 +1226,9 @@ export function createDataOwner(options: {
 	const kept = new Map<string, Map<number, unknown>>();
 	/** Keys some tab restored or saved this session, which purging leaves alone. */
 	const shown = new Set<string>();
+	/** When each tab joined, and when a tab last saved each feed's cursor, on the clock of request starts. */
+	const joinedAt = new WeakMap<OwnerPort, number>();
+	const cursorSavedAt = new Map<string, number>();
 	/** Only the first tab to ask recovers the journal, so each write is looked up once. */
 	let recovering = false;
 	/** Writes journaled through this owner and not yet settled, which are no tab's to recover. */
@@ -1246,7 +1256,7 @@ export function createDataOwner(options: {
 		saving: Saving | null,
 		source: OwnerPort | null,
 	): void {
-		if (saving && !saving.stored.stale && invalidated.size) {
+		if (saving && !saving.stored.stale) {
 			const { stored } = saving;
 			const at = saveTime(saving);
 			const marked = (tag: string | null) => {
@@ -1255,19 +1265,18 @@ export function createDataOwner(options: {
 				const seen = source && mark.sources.get(source);
 				return mark.late >= at || seen?.applied !== mark.at || seen.missed >= at;
 			};
-			if (marked(null) || stored.tags.some(marked))
+			// Whoever refreshed the read holds an earlier reply out of date, even if theirs fails.
+			const renewed = saving.requestedAt! < renewedAt.get(key)!;
+			if (renewed || marked(null) || [readMark(key), ...stored.tags].some(marked))
 				saving = { ...saving, stored: { ...stored, stale: true } };
 		}
 		p.mark(key, saving);
 	}
 	function persist(port: OwnerPort, { id, op, args }: Extract<ToOwner, { t: 'persist' }>): void {
 		if (!replicas.has(port) && (op === 'restore' || op === 'recover' || op === 'cursor')) return;
+		const at = op === 'restore' ? nextTime() : undefined;
 		const answer = (value: unknown, validated = false) => {
-			if (id)
-				post(
-					port,
-					validated ? { t: 'persisted', id, value, validated } : { t: 'persisted', id, value },
-				);
+			if (id) post(port, { t: 'persisted', id, value, at, ...(validated && { validated }) });
 		};
 		if (fence === 'explicit' && op === 'clear') return answer(undefined);
 		const p = persistenceFor();
@@ -1394,6 +1403,7 @@ export function createDataOwner(options: {
 			if (changed.length) p.invalidated(changed, at);
 			return;
 		}
+		if (op === 'keepCursor') cursorSavedAt.set(key, nextTime());
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
 		if (op === 'unjournal') journaled.delete(key);
 		if (op === 'recover') {
@@ -1417,6 +1427,15 @@ export function createDataOwner(options: {
 						)),
 					);
 				if (op === 'forget') settled(true);
+				// This tab may have read something before another one saved this cursor. It resumes from
+				// there all the same, so it has to load that again. An earlier owner's saves are unknown.
+				const savedAt = cursorSavedAt.get(key) ?? 0;
+				const joined = joinedAt.get(port)!;
+				if (op === 'cursor' && value !== null && (args[1] || savedAt > joined)) {
+					const frame = { gap: true, cursor: value as string } as const;
+					const before = Math.max(savedAt, joined);
+					post(port, { t: 'frame', id: 0, frame, connecting: key, resumed: true, before });
+				}
 				answer(value);
 			},
 			() => {
@@ -1479,11 +1498,13 @@ export function createDataOwner(options: {
 		}
 		persistence = null;
 		newestSaved.clear();
+		renewedAt.clear();
 		invalidated.clear();
 		erasing.clear();
 		erased.clear();
 		kept.clear();
 		shown.clear();
+		cursorSavedAt.clear();
 		journaled.clear();
 		receipts.clear();
 		writing.clear();
@@ -1530,6 +1551,7 @@ export function createDataOwner(options: {
 		grants.set(port, serving);
 		if (closed.has(port)) return;
 		replicas.add(port);
+		joinedAt.set(port, nextTime());
 		watch(port);
 		if (process.env.NODE_ENV !== 'production') {
 			client(owner, port, 'admitted');
@@ -1815,6 +1837,7 @@ export function createDataOwner(options: {
 		const sharing = process.env.NODE_ENV !== 'production' && !!shared;
 		if (!shared) {
 			const at = tick();
+			if (message.fresh && keep) renewedAt.set(cacheKey, at);
 			const after = message.after ?? message.refreshAfter;
 			const asking: Asking = {
 				cacheKey,
@@ -1912,6 +1935,8 @@ export function createDataOwner(options: {
 				started.then(
 					(reply) => {
 						if (!reply.ok || serving !== grant) return;
+						// Once a refresh is answered, only a save of its value supersedes earlier replies.
+						if (renewedAt.get(cacheKey) === at) renewedAt.delete(cacheKey);
 						// Kept for the tabs that save it, beside any older reply still waiting.
 						const held = kept.get(cacheKey);
 						const saves = asking.keep && !receipt && options.persist && (held?.size ?? 0) < KEPT;
@@ -3116,7 +3141,8 @@ export function createReplica(
 					reportPendingError(error);
 				}
 			},
-			cursor: (key) => persistAsk('cursor', [key]),
+			// A new owner cannot tell how old the reads this tab brings are.
+			cursor: (key) => persistAsk('cursor', [key, previousOwner > 0]),
 			keepCursor: (key, cursor) => persistTell('keepCursor', [key, cursor]),
 			async forget(key) {
 				drop(key);
@@ -4078,6 +4104,7 @@ export function createReplica(
 				}
 				case 'persisted':
 					if (message.validated) trust(message.value);
+					if (message.at && message.value) requestTimes.set(message.value as object, message.at);
 					asked
 						.get(message.id)
 						?.resolve(
@@ -4143,6 +4170,7 @@ export function createReplica(
 							message.resumed === true,
 							message.frame,
 							receipt,
+							message.before,
 						);
 						break;
 					}

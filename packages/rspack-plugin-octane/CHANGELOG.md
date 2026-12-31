@@ -1,5 +1,117 @@
 # @octanejs/rspack-plugin
 
+## 0.7.2
+
+### Patch Changes
+
+- 3194a26: Leave the text of `module server` blocks, and of the functions that serve a `*.data.ts` module, out of the source maps for the browser. The compiled code doesn't contain them, but a build with source maps (`build.sourcemap` in Vite, `output.sourceMap.js` in Rsbuild) wrote the whole authored file into the maps, also with `inline` and `hidden`. The rest of each file and every line and column in it stay as they were, and so do the server's own maps. The default of a production build is no source maps.
+
+  If you published such maps, or gave them to an error tracking service, build again and replace them. Then replace every secret that was written directly into such a block or function. Values read from the environment were never in them.
+- aa629bd: Start pages with `<Hydrate independent>` in Rspack and Rsbuild builds:
+
+  - The client stopped with "Cannot read properties of undefined (reading '__OCTANE_INDEPENDENT_MODULES__')", so no page of the app reacted to input.
+  - A part failed if it used a component of its page and the page hadn't loaded yet. What a part shares with its pages now has a chunk of its own.
+  - A part always gets its own code. In a file with eleven or more `<Hydrate>` blocks, or with one inside another, it could get the code of a different part.
+- 79f53ac: Build with Rspack and Rsbuild 2.4. Every build stopped with "Cannot set property layer of #<NormalModule> which has only a getter", unless `parallel` was `false`.
+
+  With Rspack 2.3.6 and 2.3.7, parallel builds again apply `layerSpecializations` and the production optimizations for CSS modules and imported components. They were skipped without an error.
+
+## 0.7.1
+
+### Patch Changes
+
+- ea660bf: Compile standard decorators in `.tsrx`, `.tsx` and `.ts` modules instead of failing the build with "Expression expected".
+- Updated dependencies [232dc0f]
+- Updated dependencies [586d5ba]
+- Updated dependencies [0681425]
+- Updated dependencies [c1ebc6e]
+- Updated dependencies [5b51802]
+- Updated dependencies [a93c5cb]
+- Updated dependencies [ce836ed]
+- Updated dependencies [be5d97b]
+- Updated dependencies [83ecc35]
+- Updated dependencies [2ae2d7a]
+- Updated dependencies [b4e8546]
+- Updated dependencies [291d910]
+- Updated dependencies [829557f]
+- Updated dependencies [6a3a48d]
+- Updated dependencies [cfb46d0]
+- Updated dependencies [cfb46d0]
+- Updated dependencies [8640732]
+- Updated dependencies [2f0672f]
+- Updated dependencies [0a508ae]
+- Updated dependencies [9124417]
+- Updated dependencies [7d78868]
+- Updated dependencies [c8b4810]
+- Updated dependencies [236ad45]
+- Updated dependencies [ed47d1e]
+- Updated dependencies [424eb3e]
+- Updated dependencies [02db097]
+- Updated dependencies [4e34943]
+- Updated dependencies [2ae2d7a]
+- Updated dependencies [25c5da7]
+- Updated dependencies [56c0026]
+- Updated dependencies [7ceb484]
+- Updated dependencies [cce4cf6]
+- Updated dependencies [470c42f]
+- Updated dependencies [a312e2a]
+- Updated dependencies [79053a0]
+- Updated dependencies [bec6f7a]
+- Updated dependencies [1d01e99]
+- Updated dependencies [1071186]
+- Updated dependencies [adf6dc2]
+- Updated dependencies [f52bb1c]
+- Updated dependencies [c868379]
+- Updated dependencies [c9d29ba]
+- Updated dependencies [c1ebc6e]
+- Updated dependencies [cb8aee8]
+- Updated dependencies [a7396f6]
+- Updated dependencies [724ad10]
+- Updated dependencies [4b5b260]
+- Updated dependencies [3fdc1eb]
+- Updated dependencies [6d3516b]
+- Updated dependencies [af6eed7]
+- Updated dependencies [27bf6b9]
+- Updated dependencies [0e8fb73]
+- Updated dependencies [1078f9a]
+- Updated dependencies [a57a39b]
+- Updated dependencies [c9d29ba]
+- Updated dependencies [0f3393c]
+- Updated dependencies [7988928]
+- Updated dependencies [fb476a1]
+- Updated dependencies [ed03b5e]
+- Updated dependencies [15a4552]
+- Updated dependencies [6093526]
+- Updated dependencies [8ca2541]
+- Updated dependencies [5c8923f]
+- Updated dependencies [36d401c]
+- Updated dependencies [871648d]
+- Updated dependencies [3886677]
+- Updated dependencies [104b177]
+- Updated dependencies [ad34df0]
+- Updated dependencies [8527270]
+- Updated dependencies [cee84c1]
+- Updated dependencies [5e09f74]
+- Updated dependencies [adfae90]
+- Updated dependencies [0e9462f]
+- Updated dependencies [1e89197]
+- Updated dependencies [c62951c]
+- Updated dependencies [fba5daa]
+- Updated dependencies [528455b]
+- Updated dependencies [fba5daa]
+- Updated dependencies [be5ec43]
+- Updated dependencies [3efc4dd]
+- Updated dependencies [e21c631]
+- Updated dependencies [9201bff]
+- Updated dependencies [6c0f3ea]
+- Updated dependencies [36af9c7]
+- Updated dependencies [36af9c7]
+- Updated dependencies [3e37186]
+- Updated dependencies [427e019]
+- Updated dependencies [5a980cf]
+- Updated dependencies [5ec801b]
+  - octane@0.46.0
+
 ## 0.7.0
 
 ### Minor Changes
