@@ -9908,11 +9908,15 @@ function mapCallbackOnClient(node, ctx) {
 		const tag = inner.openingElement?.name;
 		const authored = tag && authoredElements.get(tag.start);
 		if (authored === undefined) return null;
+		if (isSplitHydrateBoundary(inner, ctx)) return { ...authored, children: [] };
+		// In an unsplit one, the client also splits a `<Hydrate>` in the fallback.
 		return {
 			...authored,
-			children: isSplitHydrateBoundary(inner, ctx)
-				? []
-				: mapCallbackOnClient(authored.children, ctx),
+			openingElement: {
+				...authored.openingElement,
+				attributes: mapCallbackOnClient(authored.openingElement.attributes, ctx),
+			},
+			children: mapCallbackOnClient(authored.children, ctx),
 		};
 	});
 }
@@ -9997,6 +10001,8 @@ function mapCallToForOf(expr, ctx) {
 	let keyReadsTag = false;
 	const keyAttr = attributes[keyIndex];
 	if (keyAttr) {
+		const clientAttributes = clientBody.openingElement?.attributes || clientBody.attributes || [];
+		const clientKeyAttr = clientAttributes.find((attr) => nameOf(attr) === 'key');
 		keyExpr =
 			keyAttr.value && keyAttr.value.type === 'JSXExpressionContainer'
 				? keyAttr.value.expression
@@ -10013,9 +10019,7 @@ function mapCallToForOf(expr, ctx) {
 			key?.type === 'Identifier' &&
 			key.name === params[1]?.name &&
 			containsRenderCall(
-				(clientBody.openingElement?.attributes || clientBody.attributes || []).filter(
-					(attribute) => attribute !== keyAttr,
-				),
+				clientAttributes.filter((attribute) => attribute !== clientKeyAttr),
 				null,
 				(node) => node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression',
 			)
@@ -10029,7 +10033,7 @@ function mapCallToForOf(expr, ctx) {
 			!directCallAssignedNames(clientArrow).has(key.name) &&
 			!hasInlineMemoDirectEval(clientArrow);
 		if (!isInvariantLiteral(key) && !ordinalKey) {
-			if (jsxValueRootNeedsRenderScope(clientBody, null, keyAttr)) return null;
+			if (jsxValueRootNeedsRenderScope(clientBody, null, clientKeyAttr)) return null;
 			const tag = body.openingElement?.name || body.id;
 			if (descriptorTagKind(ctx, tag, componentTag) === 'dynamic') {
 				if (!isImmutableModuleTag(tag, ctx)) return null;

@@ -55,6 +55,16 @@ const ROWS: Record<string, Row> = {
 		row: part('<p>{item}</p>', 'split={false} fallback={<i>{same(item)}</i>}'),
 		parts: [],
 	},
+	'a call in a boundary in the fallback of an unsplit one': {
+		row: part(
+			'<p>{item}</p>',
+			'split={false} fallback={<Hydrate when={when}><i>{same(item)}</i></Hydrate>}',
+		),
+		parts: ['1'],
+	},
+	'a boundary as the row, with a handler that assigns the item': {
+		row: "<Hydrate key={item} when={when}><p onClick={() => { item = ''; }}>{item}</p></Hydrate>",
+	},
 };
 
 function load(testCase: Row, dev: boolean) {
