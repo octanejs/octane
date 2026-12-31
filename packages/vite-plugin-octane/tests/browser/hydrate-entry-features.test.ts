@@ -236,6 +236,45 @@ export function Page() @{
 		});
 	});
 
+	it('starts each of twelve independent parts with its own code', async () => {
+		// Parts 1 and 11 have another part inside.
+		const inner = (id: string) =>
+			`<Hydrate independent when={interaction()}><Count id="${id}" /></Hydrate>`;
+		const parts = Array.from({ length: 12 }, (_, index) => {
+			const nested = index === 1 || index === 11 ? inner(`part-${index}-0`) : '';
+			return `<Hydrate independent when={load()}><Count id="part-${index}">${nested}</Count></Hydrate>`;
+		});
+		const { root } = await buildProject({
+			...independentPage,
+			'src/Page.tsrx': `import { Hydrate } from 'octane';
+import { interaction, load } from 'octane/hydration';
+import { Count } from './Count.tsrx';
+export function Page() @{ <main>${parts.join('')}</main> }`,
+			// Vite sorts the chunks by file name, and here 1.0, 10 and 11 come before 1.
+			'vite.config.ts': `import { defineConfig } from 'vite';
+import { octane } from '@octanejs/vite-plugin';
+const chunkFileNames = ({ facadeModuleId }) => {
+	const part = facadeModuleId?.split('octane-hydrate=')[1] ?? '';
+	return \`assets/\${9 - part.length}-[hash].js\`;
+};
+export default defineConfig({
+	plugins: [octane()],
+	logLevel: 'silent',
+	build: { rollupOptions: { output: { chunkFileNames } } },
+});`,
+		});
+		await withPage(root, async (page, errors) => {
+			const ids = await page.locator('button').evaluateAll((all) => all.map((button) => button.id));
+			expect(new Set(ids).size).toBe(14);
+			for (const id of ids) {
+				const button = page.locator(`#${id}`);
+				await button.click();
+				await expect.poll(() => button.textContent()).toBe(`${id} 1`);
+			}
+			expect(errors).toEqual([]);
+		});
+	});
+
 	it('reports signals that only the server build has', async () => {
 		const { root, renders } = await buildProject({
 			...independentPage,
