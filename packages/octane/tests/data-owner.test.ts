@@ -5812,6 +5812,318 @@ describe('octane/data owner and replicas', () => {
 		});
 	});
 
+	describe('a feed position another tab saved', () => {
+		/** Names no records, so only its tag ties it to the feed. */
+		const titles = read({
+			name: 'todos.titles',
+			output: schema<string[]>(Array.isArray),
+			tags: ['todo'],
+		});
+
+		/** Two todos behind a source that replays what followed a cursor, and tabs that share a cache. */
+		function setup(storage: PersistentStorage = memoryStorage()) {
+			const server = createServer();
+			server.rows.push({ id: 'b', title: 'Reeds', done: false });
+			const events: TodoItem[] = [];
+			const asked: Array<string | null> = [];
+			let wake = Promise.withResolvers<void>();
+			const source: Listener = async function* ({ cursor }, signal) {
+				asked.push(cursor);
+				const ended = new Promise((resolve) => signal.addEventListener('abort', resolve));
+				let sent = cursor === null ? events.length : Number(cursor);
+				yield { cursor: String(sent) };
+				while (!signal.aborted) {
+					while (sent < events.length) {
+						const event = events[sent++]!;
+						yield { event, id: String(sent), cursor: String(sent) };
+					}
+					await Promise.race([wake.promise, ended]);
+				}
+			};
+			const persist: PersistOptions = {
+				storage,
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+				delay: 0,
+			};
+			const held = holdOneReply(async (request, signal) => {
+				if (request.kind !== 'read' || request.name !== titles.name)
+					return server.transport(request, signal);
+				server.log.push('titles');
+				return { ok: true, value: server.rows.map((row) => row.title) };
+			});
+			const serve = () =>
+				createDataOwner({ transport: held.transport, listen: source, persist: () => persist });
+			const portOf = (owner: DataOwner) => {
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				closers.push(() => (port1.close(), port2.close()));
+				return Promise.resolve(createOwnerPort('ada', port2));
+			};
+			const owner = serve();
+			return {
+				server,
+				held,
+				asked,
+				serve,
+				portOf,
+				open(seed?: string, port = portOf(owner)) {
+					const store = createReplica(port, {
+						contracts: [...contracts, titles],
+						persist,
+						seed,
+					});
+					closers.push(() => void store.dispose());
+					return store;
+				},
+				async hear(store: DataStore) {
+					const changes = listen(store, todoChanges);
+					const leave = changes.subscribe(() => {});
+					closers.push(leave);
+					await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
+					await landed();
+					return leave;
+				},
+				/** Change a title, tell the feed, and leave a listening tab time to save the position. */
+				async rename(index: number, title: string) {
+					server.rows[index]!.title = title;
+					events.push({ ...server.rows[index]! });
+					wake.resolve();
+					wake = Promise.withResolvers();
+					await landed();
+				},
+				loads: () => server.log.filter((entry) => entry === 'list').length,
+			};
+		}
+		const kept = { ...todos, fresh: 60_000 };
+
+		it.each([
+			['the other tab still listens', 'loaded', [null]],
+			['the other tab has left', 'loaded', [null, '1']],
+			['the other tab still listens', 'restored', [null]],
+			['a new owner serves both tabs', 'loaded', [null, '1']],
+		] as const)(
+			'reloads a list from before that position and misses nothing after it when %s (list %s)',
+			async (when, origin, asked) => {
+				const { server, open, serve, portOf, hear, rename, loads, ...source } = setup();
+				const first = open();
+				await observed(first.read(todos));
+				const leave = await hear(first);
+				const second = open();
+				const before = loads();
+				const list = await observed(second.read(origin === 'restored' ? kept : todos));
+				// A saved copy can show before the load it leads to is sent.
+				await vi.waitFor(() => expect(loads() - before).toBe(origin === 'restored' ? 0 : 1));
+				await rename(0, 'Atoll');
+				if (when === 'the other tab has left') {
+					leave();
+					await landed();
+					await rename(1, 'Reef');
+				} else if (when === 'a new owner serves both tabs') {
+					const next = serve();
+					for (const store of [second, first]) store.reconnect(portOf(next));
+					await landed();
+				}
+				expect(list()[0]!.title).toBe('Tides');
+				const earlier = loads();
+				await hear(second);
+				await vi.waitFor(() => expect(list()).toEqual(server.rows));
+				await landed();
+				expect(loads() - earlier).toBe(1);
+				expect(source.asked).toEqual(asked);
+			},
+		);
+
+		it('loads nothing again in a tab opened after it was saved', async () => {
+			const { open, hear, rename, loads } = setup();
+			const first = open();
+			await observed(first.read(todos));
+			await hear(first);
+			await rename(0, 'Atoll');
+			const second = open();
+			const list = await observed(second.read(kept));
+			const before = loads();
+			await hear(second);
+			expect(list()[0]!.title).toBe('Atoll');
+			expect(loads()).toBe(before);
+		});
+
+		it('loads each saved read once when the feed connects half a second after them', async () => {
+			const { server, open, hear, rename } = setup();
+			const page = { ...todoPages, fresh: 60_000 };
+			const show = (store: DataStore) =>
+				Promise.all([observed(store.read(kept)), observed(store.read(page))]);
+			const first = open();
+			await show(first);
+			await hear(first);
+			const second = open();
+			const before = server.log.length;
+			const shown = await show(second);
+			await rename(0, 'Atoll');
+			await new Promise((resolve) => setTimeout(resolve, 480));
+			await hear(second);
+			await rename(1, 'Reef');
+			await vi.waitFor(() => {
+				for (const value of shown) expect(value()).toEqual(server.rows);
+			});
+			await landed();
+			expect(server.log).toHaveLength(before + 2);
+		});
+
+		it.each(['one tab', 'a tab next to another', 'a tab whose owner was replaced'])(
+			'loads nothing when a page opened later in %s shows a saved list and listens',
+			async (where) => {
+				const { server, open, serve, portOf, hear, rename } = setup();
+				const first = open();
+				await observed(first.read(kept));
+				await hear(first);
+				await rename(0, 'Atoll');
+				const alone = where !== 'a tab next to another';
+				if (alone) await first.dispose();
+				const second = open();
+				await landed();
+				if (!alone) await rename(1, 'Reef');
+				if (where === 'a tab whose owner was replaced') {
+					second.reconnect(portOf(serve()));
+					await landed();
+				}
+				const before = server.log.length;
+				const list = observed(second.read(kept));
+				await hear(second);
+				expect((await list)()).toEqual(server.rows);
+				expect(server.log).toHaveLength(before);
+			},
+		);
+
+		it('leaves the saved copy of a page it never opened alone', async () => {
+			const { server, open, serve, portOf, hear, rename } = setup();
+			const page = { ...todoPages, fresh: 60_000 };
+			const first = open();
+			await Promise.all([observed(first.read(kept)), observed(first.read(page))]);
+			await hear(first);
+			const second = open();
+			const list = await observed(second.read(kept));
+			await rename(0, 'Atoll');
+			await hear(second);
+			await vi.waitFor(() => expect(list()).toEqual(server.rows));
+			await landed();
+			await Promise.all([first.dispose(), second.dispose()]);
+
+			const next = open(undefined, portOf(serve()));
+			const before = server.log.length;
+			await observed(next.read(page));
+			await landed();
+			expect(next.read(page).getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			expect(server.log).toHaveLength(before);
+		});
+
+		it.each([
+			['list', todos],
+			['titles', titles],
+		])('checks a load of the %s that was still on its way', async (_, contract) => {
+			const { server, held, open, hear, rename } = setup();
+			const shown = contract as Read<void, unknown>;
+			const first = open();
+			await observed(first.read(shown));
+			await hear(first);
+			const second = open();
+			await landed();
+			held.hold();
+			const value = await observed(second.read(shown));
+			await held.answered;
+			await rename(0, 'Atoll');
+			const before = server.log.length;
+			await hear(second);
+			held.release();
+			await vi.waitFor(() => expect(JSON.stringify(value())).toContain('Atoll'));
+			await landed();
+			expect(server.log).toHaveLength(before + 1);
+		});
+
+		it('does not join a request another tab started before that position', async () => {
+			const { server, held, open, hear, rename, loads } = setup();
+			const [first, second, third] = [open(), open(), open()];
+			await observed(first.read(firstTodo));
+			await hear(first);
+			held.hold();
+			// This tab does not listen, so its request goes on when the change arrives.
+			closers.push(third.read(todos).subscribe(() => {}));
+			await held.answered;
+			await rename(0, 'Atoll');
+			await hear(second);
+			const loading = observed(second.read(todos));
+			await landed();
+			held.release();
+			expect((await loading)()).toEqual(server.rows);
+			expect(loads()).toBe(2);
+		});
+
+		it.each(['before', 'after'])(
+			'reloads only what a server-rendered page at that position restored, its own read shown %s',
+			async (when) => {
+				const { server, open, hear, rename } = setup();
+				const saved = { ...firstTodo, fresh: 60_000 };
+				const rendered = { ...titles, fresh: 60_000 };
+				const first = open();
+				await observed(first.read(saved));
+				await hear(first);
+				// The server rendered the page after the change, which the first tab still waits for.
+				const second = open(
+					devalue.stringify({
+						reads: [{ name: titles.name, value: ['Atoll', 'Reeds'], age: 0 }],
+						cursors: [[todoChanges.name + '\nundefined', '1']],
+					}),
+				);
+				if (when === 'before') await observed(second.read(rendered));
+				const one = await observed(second.read(saved));
+				expect(one().todo.title).toBe('Tides');
+				await rename(0, 'Atoll');
+				const before = server.log.length;
+				await hear(second);
+				await vi.waitFor(() => expect(one().todo.title).toBe('Atoll'));
+				const shown = await observed(second.read(rendered));
+				await landed();
+				expect(shown()).toEqual(['Atoll', 'Reeds']);
+				expect(server.log.slice(before)).toEqual(['first']);
+			},
+		);
+
+		it('loads nothing again where the storage keeps no position', async () => {
+			const broken = { ...memoryStorage(), index: () => Promise.reject(new Error('blocked')) };
+			const { open, hear, rename, loads } = setup(broken);
+			const [first, second] = [open(), open()];
+			await observed(first.read(todos));
+			await hear(first);
+			await observed(second.read(todos));
+			await rename(0, 'Atoll');
+			const before = loads();
+			await hear(second);
+			expect(loads()).toBe(before);
+		});
+
+		it('reloads a server-rendered page at another position once before it connects', async () => {
+			const { server, open, hear, rename, loads } = setup();
+			const first = open();
+			await observed(first.read(todos));
+			const leave = await hear(first);
+			const second = open(
+				devalue.stringify({ reads: [], cursors: [[todoChanges.name + '\nundefined', '0']] }),
+			);
+			const list = await observed(second.read(todos));
+			await rename(0, 'Atoll');
+			leave();
+			await landed();
+			const invalidated = vi.spyOn(second, 'invalidate');
+			const before = loads();
+			await hear(second);
+			expect(list()).toEqual(server.rows);
+			expect(invalidated).toHaveBeenCalledTimes(1);
+			await landed();
+			// Once for the position, and once for the change the source sends again after the page's.
+			expect(loads() - before).toBe(2);
+		});
+	});
+
 	it.each([
 		['retire', 'save'],
 		['retire', 'retire'],

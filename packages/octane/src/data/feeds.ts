@@ -77,7 +77,7 @@ const LIVE: FeedSnapshot = { status: 'live', error: undefined };
 type StoreFeed = FeedHandle & {
 	readonly refreshOnReconnect: boolean;
 	reconnect(active: boolean): void;
-	gap(resumed: boolean, frame?: FeedFrame, links?: DataLinks): void;
+	gap(resumed: boolean, frame?: FeedFrame, links?: DataLinks, before?: number): void;
 };
 const handles = new WeakMap<DataStore, Map<string, StoreFeed>>();
 
@@ -228,7 +228,11 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		for (const notify of [...observers]) notify();
 	}
 
-	function missed(frame?: FeedFrame, links?: DataLinks): void {
+	/**
+	 * `before`: only reads with an older value missed something. The tab that received the
+	 * events marked the saved copies.
+	 */
+	function missed(frame?: FeedFrame, links?: DataLinks, before?: number): void {
 		if (store.retired) return;
 		let tags = feed.covers;
 		if (process.env.NODE_ENV !== 'production') {
@@ -254,7 +258,33 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 				s.link(tags, { ...gap, feedId: gap?.feedId ?? s.id(observers) });
 			}
 		}
-		store.invalidate(tags);
+		if (before === undefined) return store.invalidate(tags);
+		// A later load must not join a request another tab started before this.
+		source.markInvalidated(tags);
+		// A page with this cursor of its own already has what came before it.
+		const seeded = cursor !== null;
+		if (!seeded) source.invalidateSeeds(tags, false);
+		for (const entry of source.entries.values()) {
+			const { inflight, attempt } = entry;
+			// A load or restore on its way is judged by its own date once it lands.
+			const check = () => {
+				const { requestedAt, feedAt, restoredAt, fetchedAt } = entry;
+				const at = requestedAt ?? feedAt ?? restoredAt ?? (seeded ? Infinity : fetchedAt);
+				if (
+					!store.retired &&
+					entry.attempt === attempt &&
+					entry.hasBase &&
+					at <= before &&
+					tags.some((tag) => entry.tags.includes(tag) || entry.names.has(tag))
+				) {
+					const reload = new Set([entry]);
+					if (process.env.NODE_ENV !== 'production') link(store, reload, tags);
+					source.finish(reload, [], new Set());
+				}
+			};
+			if (inflight) void inflight.then(check, check);
+			else check();
+		}
 	}
 
 	async function apply(
@@ -453,11 +483,13 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		get refreshOnReconnect() {
 			return refreshOnReconnect;
 		},
-		gap(resumed, frame, links) {
+		gap(resumed, frame, links, before) {
 			refreshOnReconnect = true;
+			// A page with another cursor of its own reloads everything once it has the saved one.
+			if (before !== undefined && cursor !== null && cursor !== frame?.cursor) return;
 			// A cursor on the first frame can be a new position, not a resume.
 			retryGap = resumed ? 'stale' : 'all';
-			missed(frame, links);
+			missed(frame, links, before);
 		},
 		getSnapshot: () => snapshot,
 		subscribe(notify) {
