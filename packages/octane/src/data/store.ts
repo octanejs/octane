@@ -1358,7 +1358,11 @@ export function createStore(
 		// A view reads the shared record, which may postdate the view's own load.
 		const record = records.get(operation.write.effect!.entity.name)?.get(operation.entityId);
 		if (!record) return operation.write.effect!.kind !== 'remove';
-		return record.seq < operation.settledSeq;
+		if (record.seq < operation.settledSeq) return true;
+		// The reply to a write that was already out can lack this one's edit.
+		return (
+			!decided && typeof record.origin === 'object' && record.origin.madeSeq! < operation.settledSeq
+		);
 	}
 
 	/** Validation and joining a request can invert the local order of two owner values. */
@@ -1538,11 +1542,11 @@ export function createStore(
 			old &&
 			operations.some(({ status }) => status !== 'confirmed') &&
 			(sameWireValue(old.value, value) || knows(key, value));
-		if (write) addKnown(key, old?.value, value);
+		if (write) addKnown(key, value, old?.value);
 		table.set(id, {
 			value,
 			seq,
-			since: same ? old.since : typeof from === 'object' ? from.madeSeq! : seq,
+			since: same ? old.since : (write?.madeSeq ?? seq),
 			receivedAt: Math.min(receivedAt, seq),
 			change,
 			origin: from,
@@ -1568,10 +1572,12 @@ export function createStore(
 		return !!known.get(key)?.some((copy) => sameWireValue(copy, value));
 	}
 
-	function addKnown(key: string, ...values: unknown[]): void {
-		const copies = new Set([...(known.get(key) ?? []), ...values]);
+	/** Remember a write's reply as the newest copy, after the one it replaced if that is new. */
+	function addKnown(key: string, value: unknown, replaced = value): void {
+		const copies = [...(known.get(key) ?? [])];
+		if (!knows(key, replaced)) copies.push(replaced);
 		known.delete(key);
-		known.set(key, [...copies].slice(-8));
+		known.set(key, [...copies.filter((copy) => !sameWireValue(copy, value)), value].slice(-8));
 		if (known.size > 100) known.delete(known.keys().next().value!);
 	}
 
@@ -3416,10 +3422,11 @@ export function createStore(
 				}
 			}
 			fly(entry, null);
-			// A view still has to check the record if its load failed.
-			if (!entry.error || !entry.span?.omitted)
-				for (const { status, undecided } of operations)
-					if (status === 'confirmed') undecided.delete(entry);
+			// A view still has to check the record if its load failed, or began before the reply.
+			const unchecked = entry.span?.omitted;
+			for (const { status, settledSeq, undecided } of operations)
+				if (status === 'confirmed' && !(unchecked && (entry.error || settledSeq > startedSeq)))
+					undecided.delete(entry);
 			entry.abort = null;
 			if (startup?.pending && entry.wanted === done) handOver(entry, done);
 			if (startup) {
@@ -3904,7 +3911,8 @@ export function createStore(
 			!conflict &&
 			held &&
 			record !== null &&
-			typeof held.origin !== 'object' &&
+			// Another write's reply is nobody else's change, but a list that came with it can hold one.
+			!(held.origin && held.origin === held.change) &&
 			held.since > operation.madeSeq &&
 			!sameWireValue(held.value, record);
 		if (conflict || changed) {

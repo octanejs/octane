@@ -963,7 +963,7 @@ describe('octane/data views', () => {
 		expect(titles(all)).toEqual(['Book 00', 'Mine']);
 	});
 
-	it.each([1, 3])(
+	it.each([1, 3, 7])(
 		'loads nothing when the feed echoes its writes %i late while typing goes on',
 		async (behind) => {
 			const server = libraryServer(2);
@@ -973,7 +973,8 @@ describe('octane/data views', () => {
 			const echoes: BookRow[] = [];
 			const shown = new Set<string>();
 			server.log.length = 0;
-			for (const title of ['M', 'Mi', 'Min', 'Mine', 'Mine!']) {
+			const typed = Array.from('Handwritten', (_, index) => 'Handwritten'.slice(0, index + 1));
+			for (const title of typed) {
 				const saved = store.write(rename, { id: 'b1', title });
 				const echo = echoes.at(-behind);
 				if (echo) receive(store, [{ put: Book, value: echo }]);
@@ -982,10 +983,101 @@ describe('octane/data views', () => {
 				echoes.push({ ...server.books.get('b1')! });
 			}
 			await quiet();
-			expect(server.log).toEqual(Array(5).fill('patch b1'));
-			expect([...shown]).toEqual(['M', 'Mi', 'Min', 'Mine', 'Mine!']);
+			expect(server.log).toEqual(Array(typed.length).fill('patch b1'));
+			expect([...shown]).toEqual(typed);
 		},
 	);
+
+	/** A store whose replies wait for `answer`. A write goes by the ID it patches, a load by 'read'. */
+	async function answering(before?: (key: string) => Promise<void> | undefined) {
+		const server = libraryServer(2);
+		const waiting = new Map<string, (lost: boolean) => void>();
+		let holding = false;
+		const store = createDataStore({
+			transport: async (request, signal) => {
+				const key = request.kind === 'write' ? (request.input as BookRow).id : 'read';
+				await before?.(key);
+				const reply = await server.transport(request, signal);
+				if (holding && (await new Promise<boolean>((done) => waiting.set(key, done))))
+					throw new Error('lost');
+				return reply;
+			},
+		});
+		const all = store.read({ ...library, tags: ['library'] });
+		await ready(all);
+		holding = true;
+		const shown: string[] = [];
+		const look = () => {
+			const { title, starred } = all.getSnapshot().value!.find(({ id }) => id === 'b1')!;
+			const row = title + (starred ? '*' : '');
+			if (shown.at(-1) !== row) shown.push(row);
+		};
+		look();
+		all.subscribe(look);
+		const handled = (key: string) => vi.waitFor(() => expect(waiting.has(key)).toBe(true));
+		const answer = async (key: string, lost = false) => {
+			await handled(key);
+			waiting.get(key)!(lost);
+			waiting.delete(key);
+			await quiet();
+		};
+		return { server, store, shown, handled, answer };
+	}
+
+	it('keeps an edit on screen when a load that missed it lands before another write settles', async () => {
+		const { server, store, shown, answer, handled } = await answering();
+		server.hold();
+		const writes = [
+			store.write(rename, { id: 'b1', title: 'Mine' }),
+			store.write(rename, { id: 'b0', title: 'Another' }),
+		];
+		server.books.get('b1')!.title = 'Theirs';
+		receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+		store.invalidate(['library']);
+		await handled('read');
+		server.release();
+		await answer('b1');
+		await answer('read');
+		await answer('b0');
+		await Promise.all(writes);
+		await answer('read');
+		expect(shown).toEqual(['Book 01', 'Mine']);
+	});
+
+	it('keeps an edit on screen when an earlier write is settled with the row from before it', async () => {
+		const { server, store, shown, answer, handled } = await answering();
+		const lost = store.write(rename, { id: 'b1', title: 'Mine' }).catch((error) => error);
+		await answer('b1', true);
+		const { operationId } = (await lost) as DataUncertainError;
+		const first = { ...server.books.get('b1')! };
+		const starred = store.write(star, { id: 'b1', starred: true });
+		await handled('b1');
+		receive(store, [{ put: Book, value: first }]);
+		await answer('b1');
+		await starred;
+		store.settle(operationId, true, first);
+		await answer('read');
+		expect(shown).toEqual(['Book 01', 'Mine', 'Mine*']);
+	});
+
+	it("takes a change from the list in another write's reply over the older row of a late reply", async () => {
+		const arrived = Promise.withResolvers<void>();
+		const { server, store, shown, answer, handled } = await answering((key) =>
+			key === 'b0' ? arrived.promise : undefined,
+		);
+		const writes = [
+			store.write({ ...rename, invalidates: ['library'] }, { id: 'b0', title: 'Another' }),
+			store.write(rename, { id: 'b1', title: 'Mine' }),
+		];
+		await handled('b1');
+		server.books.get('b1')!.title = 'Theirs';
+		arrived.resolve();
+		await answer('b0');
+		await answer('b1');
+		await Promise.all(writes);
+		await answer('read');
+		expect(shown).toEqual(['Book 01', 'Mine', 'Theirs']);
+	});
 
 	it('leaves a record out of a view whose newer load no longer includes it', async () => {
 		const server = libraryServer();
