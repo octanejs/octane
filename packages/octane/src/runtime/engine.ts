@@ -2519,8 +2519,8 @@ export function upgradeTransitionBlock(
 	mode: 'urgent' | 'transition',
 	cue?: boolean,
 ): void {
-	// flushSync adopts the whole queue itself.
-	if (syncFlush) return;
+	// flushSync adopts the whole queue itself. Its drain can give work back.
+	if (syncFlush && !inFlush) return;
 	if (mode === 'transition' && !inFlush && CURRENT_BLOCK === null && !TRANSITION_TASK_ACTIVE) {
 		// Outside a flush a transition-priority block is queued in exactly one
 		// place, or in both once its cue and its transition work are split.
@@ -2546,7 +2546,7 @@ export function upgradeTransitionBlock(
 	// committed cells and leaves the transition work for the task, or takes the
 	// work over when the two cannot be split (splitTransitionCue).
 	QUEUE.push(block);
-	if (!scheduled) {
+	if (!scheduled && !syncFlush) {
 		scheduled = true;
 		queueMicrotask(flush);
 		markDiscreteFlush();
@@ -3067,6 +3067,18 @@ function drainQueue(): { err: any } | null {
 			} else if (ACTIVITY_SLOTS_USED && visibilityOwner.__kind === 'activityBlockSlot')
 				hiddenActivity = visibilityOwner;
 		}
+		// A flushSync, unlike the drain of act(), leaves the transition work of a
+		// hidden @try to its task, as React renders a transition lane.
+		if (
+			TRANSITION_ROOT_DRIVER &&
+			wasTransition &&
+			hiddenTry !== null &&
+			syncFlush &&
+			(actScopeDepth === 0 || isInActScope())
+		) {
+			TRANSITION_ROOT_DRIVER.returnWork(block);
+			continue;
+		}
 		const owner = block.idState.renderOwner;
 		if (
 			SIGNAL_SCOPE_DERIVED_USED &&
@@ -3139,7 +3151,7 @@ function drainQueue(): { err: any } | null {
 				hiddenActivity.pendingThenable !== null
 			) {
 				failedFrom = hiddenActivity.block!;
-				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true);
+				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true, block);
 				continue;
 			}
 			// A hold drops the transaction for the batches this origin folds.
@@ -6344,9 +6356,8 @@ function useTransitionImpl(
 			block,
 			pendingBatches: 0,
 			tentative: false,
-			start: (fn) => {
-				if (!block.disposed) runTransition(fn, hook);
-			},
+			// Also once the component is gone, as in React: fn can update other parts.
+			start: (fn) => runTransition(fn, hook),
 			publish: (pending) => {
 				hook.tentative = false;
 				if (hook.isPending === pending || block.disposed) return;

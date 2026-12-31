@@ -4741,6 +4741,7 @@ function findMountEventCallbackSinks(statements, jsxNodes, stable, invariant, ct
 		jsxNodes,
 		new Set(candidates.keys()),
 		invariant,
+		ctx,
 	);
 	for (const [name, candidate] of candidates) {
 		const nodes = eligibleNodes.get(name);
@@ -4759,7 +4760,7 @@ function findMountEventCallbackSinks(statements, jsxNodes, stable, invariant, ct
 	return candidates;
 }
 
-function collectStaticEventCallbackRefs(root, candidateNames, invariant) {
+function collectStaticEventCallbackRefs(root, candidateNames, invariant, ctx) {
 	const refs = new Map();
 	const add = (node) => {
 		if (node?.type !== 'Identifier' || !candidateNames.has(node.name)) return;
@@ -4809,7 +4810,7 @@ function collectStaticEventCallbackRefs(root, candidateNames, invariant) {
 				if (expr?.type === 'Identifier') {
 					add(expr);
 				} else {
-					const bundle = detectStableEventBundle(expr);
+					const bundle = detectStableEventBundle(expr, ctx);
 					if (
 						bundle &&
 						bundle.args.every((arg) => {
@@ -9581,11 +9582,15 @@ function isAutoMemoPropsParam(param) {
  * The line is drawn at VALUE STABILITY, not at "provably pure". An accepted
  * expression must yield at render time what it would have yielded at click
  * time, and must not do unbounded or author-visible work to get there. A
- * property read can reach a getter and `a + b` can reach `valueOf` — but that
+ * property read can reach a getter and `n + 1` can reach `valueOf` — but that
  * is the standing premise of the optimization, not a new risk: `select(row.id)`
- * is the shape it was built for, and refusing property reads would leave it
- * with nothing to optimize. Refusing arithmetic while accepting `row.id` would
- * draw the same line in two places, so both stay.
+ * is the shape it was built for.
+ *
+ * It must not throw at render time either. `() => save(user.id)` may belong to a
+ * button that is disabled until `user` is loaded. So a property read needs
+ * `_octaneSafeRead` (hook-deps.js): the render has read the same object before,
+ * for example for the row's key. Arithmetic needs a number or string literal,
+ * because a BigInt throws next to a value that is still missing.
  *
  * What cannot stay are the expressions that break value stability outright:
  * a CALL does unbounded work and can be observed happening (`makeData(1000)`
@@ -9614,14 +9619,23 @@ function isDeferralSafeBundleArg(node) {
 			// `ref[k]` can reach `.current` without naming it.
 			if (value.computed) return false;
 			if (value.property?.name === 'current') return false;
-			return isDeferralSafeBundleArg(value.object);
+			// `() => save(user.id)` may only run once `user` is loaded.
+			return value._octaneSafeRead === true;
 		case 'TemplateLiteral':
 			// A fresh string still compares by VALUE, so the arg diff works.
 			return (value.expressions || []).every(isDeferralSafeBundleArg);
 		case 'UnaryExpression':
 			// `delete` mutates; the rest only read their operand.
 			return value.operator !== 'delete' && isDeferralSafeBundleArg(value.argument);
-		case 'BinaryExpression':
+		case 'BinaryExpression': {
+			const { left, right, operator } = value;
+			// `in`, `instanceof` and BigInt arithmetic throw on a value that is not
+			// loaded yet. A comparison does not, nor does a number or string literal.
+			if (operator.startsWith('in')) return false;
+			const isPlain = (side) => ['number', 'string'].includes(typeof unwrapTsExpr(side).value);
+			if (!/^[=!<>]=*$/.test(operator) && !isPlain(left) && !isPlain(right)) return false;
+			return isDeferralSafeBundleArg(left) && isDeferralSafeBundleArg(right);
+		}
 		case 'LogicalExpression':
 			return isDeferralSafeBundleArg(value.left) && isDeferralSafeBundleArg(value.right);
 		case 'ConditionalExpression':
@@ -9650,7 +9664,7 @@ function isDeferralSafeBundleArg(node) {
  * would be undefined inside the method (`() => props.log.push(x)` threw). Member
  * callees keep the ordinary closure handler instead.
  */
-function detectStableEventBundle(node) {
+function detectStableEventBundle(node, ctx) {
 	if (!node || node.type !== 'ArrowFunctionExpression') return null;
 	if (node.params.length !== 0) return null;
 	// The body may be a BlockStatement with a single `return call()` or just
@@ -9669,6 +9683,23 @@ function detectStableEventBundle(node) {
 	// Bail if any arg is a spread — bundle args are positional only. Everything
 	// else has to survive being hoisted to render time; see the note above.
 	if (!body.arguments.every(isDeferralSafeBundleArg)) return null;
+	if (body.callee._octaneLateRead) return null;
+	// A global function may load after the render.
+	const callee = body.callee.name;
+	if (
+		!ctx.currentComponentLocals?.has(callee) &&
+		!ctx.importedNames.has(callee) &&
+		isUnwitnessedAmbientRead(callee, ctx)
+	)
+		return null;
+	// The value must still be the same when the event fires. A variable can be
+	// assigned until then, an import by its own module, and `location` anytime.
+	const lateReads = new Set();
+	for (const name of collectFreeIdentifiers(body.arguments, [], null, null, lateReads)) {
+		if (lateReads.has(name)) return null;
+		if (ctx.currentComponentLocals?.has(name)) continue;
+		if (ctx.foreignImportLocals?.has(name) || isUnwitnessedAmbientRead(name, ctx)) return null;
+	}
 	return { callee: body.callee, args: body.arguments };
 }
 
@@ -12757,7 +12788,7 @@ function instrumentProfileComponents(ast, ctx) {
  * Compile a .tsrx source string into JS targeting `octane`.
  * @param {string} source
  * @param {string} filename
- * @param {{ hmr?: boolean | 'vite' | 'webpack', mode?: 'client' | 'server', dev?: boolean, strong?: boolean, profile?: boolean, profileFilename?: string, autoMemo?: boolean, inlineHookMemo?: boolean, dataCallbackHooks?: readonly string[], valdiWriterFacts?: import('./compile-valdi.js').ValdiWriterFacts, textTypeFacts?: { version: 1, filename: string, sourceVersion: string, projectVersion: string, stringChildRanges: readonly (readonly [number, number])[], primitiveTextChildRanges?: readonly (readonly [number, number])[] }, renderer?: { id: string, module: string, target: 'dom' | 'universal' | 'valdi', server?: string }, rendererBoundaries?: Readonly<Record<string, Readonly<Record<string, { ownerRenderer: string, childRenderer: string, prop: string, server?: string }>>>>, rendererRegistry?: Readonly<Record<string, { module: string, target: 'dom' | 'universal' | 'valdi', server?: string }>>, clientOnlyImports?: readonly unknown[], __hydratePrepared?: boolean, __hydrateBoundaryModule?: boolean, __nativeChangeDiagnostics?: readonly unknown[], __nativeChangeAnalysis?: { diagnostics: readonly unknown[], classifications: Map<number, string> }, __workerNotes?: readonly { line: number, column: number, notes: readonly (readonly [number, number, string])[] }[] | null }} [options] —
+ * @param {{ hmr?: boolean | 'vite' | 'webpack', mode?: 'client' | 'server', dev?: boolean, strong?: boolean, profile?: boolean, profileFilename?: string, autoMemo?: boolean, inlineHookMemo?: boolean, dataCallbackHooks?: readonly string[], valdiWriterFacts?: import('./compile-valdi.js').ValdiWriterFacts, textTypeFacts?: { version: 1, filename: string, sourceVersion: string, projectVersion: string, stringChildRanges: readonly (readonly [number, number])[], primitiveTextChildRanges?: readonly (readonly [number, number])[] }, renderer?: { id: string, module: string, target: 'dom' | 'universal' | 'valdi', server?: string }, rendererBoundaries?: Readonly<Record<string, Readonly<Record<string, { ownerRenderer: string, childRenderer: string, prop: string, server?: string }>>>>, rendererRegistry?: Readonly<Record<string, { module: string, target: 'dom' | 'universal' | 'valdi', server?: string }>>, clientOnlyImports?: readonly unknown[], __hydratePrepared?: boolean, __nativeChangeDiagnostics?: readonly unknown[], __nativeChangeAnalysis?: { diagnostics: readonly unknown[], classifications: Map<number, string> }, __workerNotes?: readonly { line: number, column: number, notes: readonly (readonly [number, number, string])[] }[] | null }} [options] —
  *   `dev: true` emits client hydration source-location metadata (per-component
  *   `__s.locs`/`__s.locFile`) and, in server mode, source-located native-element
  *   scopes for invalid HTML nesting diagnostics. Both are strictly gated so
@@ -13686,7 +13717,6 @@ function compileInternal(
 				{
 					...options,
 					__hydratePrepared: true,
-					__hydrateBoundaryModule: hydratePreparation.boundaryPath !== null,
 					__nativeChangeDiagnostics: nativeChangeDiagnostics,
 				},
 				hydratePreparation.ast,
@@ -14118,10 +14148,6 @@ function compileInternal(
 		nativeModuleStyles: options?.nativeReads === true && hasModuleStyleMaps(ast.body),
 		valdiSignals: options?.__valdiSignalsModule !== undefined,
 		domRuntime: options?.__valdiSignalsModule === undefined && domSignalTarget(options),
-		// A split Hydrate query module is invoked as the existing server-rendered
-		// boundary body. Its sole component child must therefore keep the server's
-		// own component marker pair instead of borrowing the Hydrate block range.
-		hydrateBoundaryModule: options?.__hydrateBoundaryModule === true,
 		hmr: hmrEnabled, // gates Symbol.for vs Symbol() hook slots (allocHookSymbol)
 		isVoidComponentImport:
 			typeof options?.isVoidComponentImport === 'function' ? options.isVoidComponentImport : null,
@@ -19045,7 +19071,11 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 			),
 		);
 	} else if (sourceChildren.length > 0) {
-		const children = rewriteOpaqueTitles(sourceChildren, ctx, 'opaque');
+		const children = rewriteOpaqueTitles(
+			sourceChildren,
+			ctx,
+			componentChildrenNamespace(node, ctx),
+		);
 		const opaqueChildren = !activityDescriptor && !isFragmentLongForm(node, ctx);
 		// Activity is template syntax even in a `.tsx` return: the client compiles
 		// its children to a children block there, so they stay one here.
@@ -21283,9 +21313,11 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 	} else {
 		const bodyRewritten = splitArmExits(unwrapOutputCodeBlock(node.body), ctx);
 		// The split can declare a name of its own (a hooked tail's handoff), which
-		// the arms nested in this body capture like any other local of it.
+		// the arms nested in this body capture like any other local of it. If a
+		// row stays inside the component, its item is such a local too.
 		if (previousComponentLocals) {
 			const declared = new Set();
+			for (const param of node.params) collectBindings(param, declared);
 			for (const statement of bodyRewritten) collectStatementBindings(statement, declared);
 			if ([...declared].some((name) => !previousComponentLocals.has(name))) {
 				ctx.currentComponentLocals = new Set([...previousComponentLocals, ...declared]);
@@ -21608,8 +21640,8 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 	const prevInheritBody = ctx._inheritBody;
 	ctx._inheritBody =
 		!returnedOutput &&
-		!ctx.hydrateBoundaryModule &&
-		!!(node.body && node.body.type === 'JSXCodeBlock');
+		!!(node.body && node.body.type === 'JSXCodeBlock') &&
+		node.body._octaneHydrateBoundary !== true;
 	// Fallback origin for runtime-glue statements planJsx builds when no body
 	// root carries a location (e.g. a folded-directive root) — the function
 	// node itself always does.
@@ -30065,6 +30097,13 @@ function opaqueHostChildNamespace(tag, namespace) {
 	return 'opaque';
 }
 
+// Only the component knows where its children go. A split `<Hydrate>` renders
+// them in its own <div>, and the part's module, which compiles them on their own
+// for the browser, expects an HTML title there.
+function componentChildrenNamespace(node, ctx) {
+	return isSplitHydrateBoundary(node, ctx) ? 'html' : 'opaque';
+}
+
 // Recursively mark titles whose destination crosses an ordinary component
 // boundary. Directive arms are rewritten before they become independent helper
 // bodies, so their control-flow subs keep the normal reset semantics while the
@@ -30085,7 +30124,7 @@ function rewriteOpaqueTitles(node, ctx, namespace = 'html') {
 			return deferredTitleElement(node, ctx);
 		}
 		const childNamespace = ordinaryComponent
-			? 'opaque'
+			? componentChildrenNamespace(node, ctx)
 			: typeof tag === 'string'
 				? opaqueHostChildNamespace(tag, namespace)
 				: namespace;
@@ -30148,13 +30187,14 @@ function rewriteOpaqueTitles(node, ctx, namespace = 'html') {
 		return {
 			...node,
 			expression: mapAst(node.expression, (inner) => {
+				// The children of an element, a directive or a code block are JSX children.
 				if (
-					inner.type === 'Element' ||
-					inner.type === 'JSXElement' ||
-					inner.type === 'Fragment' ||
-					inner.type === 'JSXFragment'
+					JSX_CHILDREN_BEARING_TYPES.has(inner.type) ||
+					SETUP_VALUE_DIRECTIVE_TYPES.has(inner.type)
 				) {
-					return rewriteOpaqueTitles(inner, ctx, namespace);
+					// A deferred title comes back as a JSX child. An expression takes its value.
+					const rewritten = rewriteOpaqueTitles(inner, ctx, namespace);
+					return rewritten.type === 'JSXExpressionContainer' ? rewritten.expression : rewritten;
 				}
 				return null;
 			}),
@@ -30729,14 +30769,16 @@ function normalizeChildren(
 				isDescriptorBuiltElement(n, inSvg, ctx) &&
 				!isStrongKeyedFragment(n, ctx)
 			) {
+				// A keyed head element comes back as its deferred value already.
+				const element = rewriteImperativeHeadElements(n, ctx, inSvg ? 'svg' : 'html');
 				out.push(
 					inheritOriginLoc(
 						{
 							type: 'Text',
-							expression: jsxElementToCreateElement(
-								rewriteImperativeHeadElements(n, ctx, inSvg ? 'svg' : 'html'),
-								ctx,
-							),
+							expression:
+								element.type === 'JSXExpressionContainer'
+									? element.expression
+									: jsxElementToCreateElement(element, ctx),
 							imperativeRoot: n,
 						},
 						n,
@@ -38072,7 +38114,7 @@ function emitElementHtml(
 			// changed. Huge win for keyed-list survivors whose item refs are
 			// unchanged (e.g. js-framework-benchmark swap rows).
 			const bundleInfo =
-				detectStableEventBundle(inner) ?? liftBlockEventBundle(inner, ctx, attrs, attr);
+				detectStableEventBundle(inner, ctx) ?? liftBlockEventBundle(inner, ctx, attrs, attr);
 			if (bundleInfo) {
 				bindings.push({
 					id: bindings.length,

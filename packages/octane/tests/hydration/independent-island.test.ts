@@ -986,6 +986,58 @@ export function App() @{
 		}
 	});
 
+	it.each([false, true])(
+		'renders and activates a widget that reads globals (dev=%s)',
+		async (dev) => {
+			// The widget's `Number` is a local, although `parse` reads the global.
+			const source = `import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import { choose } from './actions';
+export const parse = (value) => Number(value);
+export function App() @{
+  const Number = 'local';
+  <Hydrate independent when={load()}>
+    <button type="button" onClick={() => choose(window.String(Number), typeof undeclared)}>{Math.max(1, 2) + Number}</button>
+  </Hydrate>
+}`;
+			const file = '/project/src/Globals.tsrx';
+			const choose = vi.fn();
+			const evaluate = (query: string, mode: 'client' | 'server') =>
+				evaluateCompiledFixtureCode(compile(source, file + query, { mode, dev }).code, file, mode, {
+					'./actions': { choose },
+				});
+			const { App } = evaluate('', 'server');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(App, undefined, {
+				independentHydration: {
+					buildId: 'globals-test',
+					resolve: (moduleId) => ({ moduleId, styles: [] }),
+				},
+			}).html;
+			document.body.append(host);
+			const button = host.querySelector('button')!;
+			const errors: unknown[] = [];
+			const cleanup = bootstrapIndependentHydration(host, {
+				buildId: 'globals-test',
+				loadStyles() {},
+				loadModule: async () => evaluate('?octane-hydrate=0', 'client'),
+				onError: (error) => errors.push(error),
+			});
+			try {
+				await vi.waitFor(() => {
+					button.click();
+					expect(choose).toHaveBeenCalledWith('local', 'undefined');
+				});
+				expect(host.querySelector('button')).toBe(button);
+				expect(button.textContent).toBe('2local');
+				expect(errors).toEqual([]);
+			} finally {
+				cleanup();
+				host.remove();
+			}
+		},
+	);
+
 	it('loads styles then only the interacted module and passes decoded captures', async () => {
 		const first = island('widget-a', 'instance-a', 'a.js', 'Alpha');
 		const second = island('widget-b', 'instance-b', 'b.js', 'Beta');
@@ -1424,6 +1476,60 @@ export function App() @{
 				await vi.waitFor(() => expect(button.textContent).toBe('1'));
 				button.click();
 				await vi.waitFor(() => expect(button.textContent).toBe('2'));
+				expect(host.querySelector('button')).toBe(button);
+				expect(errors).toEqual([]);
+			} finally {
+				cleanup();
+				host.remove();
+			}
+		},
+	);
+
+	it.each(
+		[false, true].flatMap((dev) =>
+			['<div><Panel /></div>', '<Panel />'].map((content) => ({ dev, content })),
+		),
+	)(
+		'keeps the server HTML of a widget whose own component renders only another component (%j)',
+		async ({ dev, content }) => {
+			const source = `import { Hydrate, useState } from 'octane';
+import { interaction } from 'octane/hydration';
+function Counter() @{
+  const [count, setCount] = useState(0);
+  <button type="button" onClick={() => setCount(count + 1)}>{'Count ' + count}</button>
+}
+function Panel() @{ <Counter /> }
+export function App() @{
+  <Hydrate independent when={interaction({ events: 'click' })}>${content}</Hydrate>
+}`;
+			const file = '/project/src/Panel.tsrx';
+			const evaluate = (query: string, mode: 'client' | 'server') =>
+				evaluateCompiledFixtureCode(
+					compile(source, file + query, { mode, dev }).code,
+					file,
+					mode,
+					undefined,
+				);
+			const widget = evaluate('?octane-hydrate=0', 'client');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(evaluate('', 'server')['App'], undefined, {
+				independentHydration: {
+					buildId: 'component-output-test',
+					resolve: (moduleId) => ({ moduleId, styles: [] }),
+				},
+			}).html;
+			document.body.append(host);
+			const button = host.querySelector('button')!;
+			const errors: unknown[] = [];
+			const cleanup = bootstrapIndependentHydration(host, {
+				buildId: 'component-output-test',
+				loadStyles() {},
+				loadModule: async () => widget,
+				onError: (error) => errors.push(error),
+			});
+			try {
+				button.click();
+				await vi.waitFor(() => expect(host.textContent).toContain('Count 1'));
 				expect(host.querySelector('button')).toBe(button);
 				expect(errors).toEqual([]);
 			} finally {
