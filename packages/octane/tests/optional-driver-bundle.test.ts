@@ -1320,6 +1320,8 @@ async function buildApp(source: string, files: Record<string, string> = {}, entr
 			sourcemap: true,
 			target: 'esnext',
 			lib: { entry: join(root, entry), formats: ['es'] },
+			// A split Hydrate and an app's own import() stay in the one chunk that runs.
+			rolldownOptions: { output: { codeSplitting: false } },
 		},
 	});
 	const output = (Array.isArray(result) ? result : [result]).flatMap((item) => {
@@ -4663,6 +4665,57 @@ export async function run(container) {
 			adopted: true,
 		});
 		expect(useOnlyHydrateRetained.has('tryBlockCore')).toBe(true);
+	});
+
+	// An app that only renders inline Hydrates has no Suspense code. A split
+	// Hydrate or lazy() can bring it in after an inline one has rendered.
+	it.each([
+		['a split Hydrate', '<Hydrate when={load()}><Text label={props.label} /></Hydrate>', 'null'],
+		[
+			'a late lazy()',
+			'{props.Late ? <props.Late label={props.label} /> : null}',
+			'lazy(() => Promise.resolve({ default: Text }))',
+		],
+	])('keeps updating an inline Hydrate that rendered before %s', async (_, child, late) => {
+		const { chunk } = await buildApp(
+			`import { createRoot, flushSync, Hydrate, lazy, useState } from 'octane';
+import { load } from 'octane/hydration';
+function Counter(props) @{
+	const [count, setCount] = useState(0);
+	<button onClick={() => setCount(count + 1)}>{(props.label + count) as string}</button>
+}
+function Text(props) @{
+	<i>{props.label as string}</i>
+}
+function App(props) @{
+	<main>
+		<Hydrate when={load()} split={false}>
+			<Counter label={props.label} />
+			${child}
+		</Hydrate>
+	</main>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { label: 'a' }));
+		const button = container.querySelector('button');
+		flushSync(() => button.click());
+		const Late = ${late};
+		flushSync(() => root.render(App, { label: 'b', Late }));
+		for (let i = 0; i < 50 && !container.querySelector('i'); i++)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		flushSync(() => root.render(App, { label: 'c', Late }));
+		return { text: container.textContent, kept: container.querySelector('button') === button };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(chunk, undefined, { isolatedDocument: true })).toEqual({
+			text: 'c1c',
+			kept: true,
+		});
 	});
 
 	it('propagates same-file memo void-component, void-root, and warm-plan proofs while staying conservative for value-returning and async targets', async () => {
