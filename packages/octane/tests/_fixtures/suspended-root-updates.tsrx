@@ -45,6 +45,20 @@ export function Page(props: PageProps) @{
 	</main>
 }
 
+export function PageWithFallback(props: PageProps) @{
+	const [note, setNote] = useState('');
+	props.remote.set.note = setNote;
+	<main>
+		<h1>{`${props.title} ${note}` as string}</h1>
+		<Card id="left" remote={props.remote} />
+		@try {
+			<Card id="right" remote={props.remote} />
+		} @pending {
+			<p>{'loading '}</p>
+		}
+	</main>
+}
+
 const IDS = ['left', 'right'];
 
 export function List(props: PageProps) @{

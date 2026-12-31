@@ -8,6 +8,7 @@ import {
 	List,
 	Openable,
 	Page,
+	PageWithFallback,
 	type Remote,
 	Removable,
 	Tab,
@@ -149,6 +150,19 @@ describe('updates that render together with a component that waits for data', ()
 		},
 	);
 
+	it('shows new root props of a transition that an ordinary update in the same event took along', async () => {
+		const { set, render, text, unmount } = await open(Page);
+		await act(() => {
+			set.note('saved ');
+			set.left('never');
+			startTransition(() => render('two'));
+		});
+		expect(text()).toBe('one closed closed 0');
+		await act(() => set.left(''));
+		expect(text()).toBe('two saved closed closed 0');
+		unmount();
+	});
+
 	it('shows new root props when the component no longer needs the data', async () => {
 		const { set, render, text, unmount } = await open(Page);
 		await act(() => {
@@ -173,6 +187,24 @@ describe('updates that render together with a component that waits for data', ()
 		expect(text()).toBe('closed closed');
 		await arrive('slow');
 		expect(text().split(' ').sort().join(' ')).toBe('closed data slow');
+		unmount();
+	});
+
+	it.each([
+		['before', false],
+		['after', true],
+	])('loads what an update in a waiting @try asks for (%s the @try)', async (_name, last) => {
+		const { set, arrive, text, unmount } = await open(WithFallback, { last });
+		await act(() => set.right('first'));
+		await act(() => {
+			set.left('never');
+			set.right('second');
+		});
+		await act(() => set.left(''));
+		await arrive('first');
+		expect(text()).toContain('loading');
+		await arrive('second');
+		expect(text()).toBe(last ? 'second data closed' : 'closed second data');
 		unmount();
 	});
 
@@ -354,6 +386,188 @@ describe('updates that render together with a component that waits for data', ()
 			expect(text()).toBe('two closed closed 0');
 			unmount();
 		});
+
+		it.each([
+			['after', false],
+			['before', true],
+		])(
+			'shows an update when its component closes (it waited %s the transition)',
+			async (_when, first) => {
+				const { set, text, unmount } = await open(Page);
+				const go = () => act(() => startTransition(() => set.right('never either')));
+				if (!first) await go();
+				await act(() => {
+					set.note('saved ');
+					set.left('never');
+					set.count(1);
+				});
+				if (first) await go();
+				await act(() => set.left(''));
+				expect(text()).toBe('one saved closed closed 1');
+				unmount();
+			},
+		);
+
+		it.each([
+			['', (go: () => void) => go(), false],
+			[' of another transition', startTransition, false],
+			[' that waited before the transition', (go: () => void) => go(), true],
+			[' of another transition that waited before it', startTransition, true],
+		])('shows new root props that render with an update%s', async (_name, how, first) => {
+			const { set, render, text, unmount } = await open(Page);
+			const go = () => act(() => startTransition(() => set.right('never either')));
+			if (!first) await go();
+			await act(() => {
+				set.note('saved ');
+				set.left('never');
+				how(() => render('two'));
+			});
+			if (first) await go();
+			await act(() => set.left(''));
+			expect(text()).toBe('two saved closed closed 0');
+			unmount();
+		});
+
+		it.each([1, 2])(
+			'leaves its new root props to it when the component closes (%i times)',
+			async (times) => {
+				const { set, render, arrive, text, unmount } = await open(Page);
+				await act(() =>
+					startTransition(() => {
+						render('two');
+						set.right('slow');
+					}),
+				);
+				await act(async () => {
+					for (let time = 0; time < times; time++) {
+						flushSync(() => {
+							set.note(`saved ${time} `);
+							set.left(`never ${time}`);
+						});
+						flushSync(() => set.left(''));
+						for (let tick = 0; tick < 3; tick++) await null;
+					}
+				});
+				expect(text()).toBe(`one saved ${times - 1} closed closed 0`);
+				await arrive('slow');
+				expect(text()).toBe(`two saved ${times - 1} closed slow data 0`);
+				unmount();
+			},
+		);
+
+		it('leaves new root props to that transition', async () => {
+			const { set, render, arrive, text, unmount } = await open(Page);
+			await act(() =>
+				startTransition(() => {
+					render('two');
+					set.right('slow');
+				}),
+			);
+			await act(() => {
+				set.note('saved ');
+				set.left('never');
+			});
+			await act(() => set.left(''));
+			expect(text()).toBe('one saved closed closed 0');
+			await arrive('slow');
+			expect(text()).toBe('two saved closed slow data 0');
+			unmount();
+		});
+
+		it('shows new root props of a transition that a @try holds', async () => {
+			const { set, render, arrive, text, unmount } = await open(PageWithFallback);
+			await act(() =>
+				startTransition(() => {
+					render('two');
+					set.right('slow');
+				}),
+			);
+			await act(() => {
+				set.note('saved ');
+				set.left('never');
+			});
+			await act(() => set.left(''));
+			await arrive('slow');
+			expect(text()).toBe('two saved closed slow data');
+			unmount();
+		});
+
+		it('shows it when another component waited as its data arrived, and closed', async () => {
+			const { set, answer, text, unmount } = await open(Page);
+			await act(() =>
+				startTransition(() => {
+					set.left('slow');
+					set.count(1);
+				}),
+			);
+			await act(() => {
+				answer('slow');
+				set.right('never');
+			});
+			await act(() => set.right(''));
+			expect(text()).toBe('one slow data closed 1');
+			unmount();
+		});
+
+		it.each([0, 1, 2, 3, 4, 5])(
+			'shows it when a flushSync waited %i microtasks after its data arrived, and closed',
+			async (ticks) => {
+				const { set, answer, text, unmount } = await open(Page);
+				await act(() =>
+					startTransition(() => {
+						set.left('slow');
+						set.count(1);
+					}),
+				);
+				await act(async () => {
+					answer('slow');
+					for (let tick = 0; tick < ticks; tick++) await null;
+					flushSync(() => set.right('never'));
+				});
+				await act(() => set.right(''));
+				expect(text()).toBe('one slow data closed 1');
+				unmount();
+			},
+		);
+
+		it.each([
+			['before', 'left', 'right', 'one closed slow data 1'],
+			['after', 'right', 'left', 'one slow data closed 1'],
+		])(
+			'shows its data although it closed a component that waited (%s the one that loads)',
+			async (_where, closes, loads, after) => {
+				const { set, arrive, text, unmount } = await open(Page);
+				await act(() => set[closes]('never'));
+				await act(() =>
+					startTransition(() => {
+						set[closes]('');
+						set[loads]('slow');
+						set.count(1);
+					}),
+				);
+				await arrive('slow');
+				expect(text()).toBe(after);
+				unmount();
+			},
+		);
+
+		it('keeps a component in it that had shown an ordinary update before', async () => {
+			const { set, arrive, text, unmount } = await open(Page);
+			await act(() => set.left('slow'));
+			await act(() => {
+				set.count(1);
+				startTransition(() => set.right('later'));
+			});
+			await act(() => {
+				set.note('saved ');
+				startTransition(() => set.count(2));
+			});
+			await arrive('slow');
+			expect(text()).toBe('one saved slow data closed 1');
+			await arrive('later');
+			expect(text()).toBe('one saved slow data later data 2');
+			unmount();
+		});
 	});
 
 	describe('in a hidden Activity', () => {
@@ -370,6 +584,27 @@ describe('updates that render together with a component that waits for data', ()
 			await act(() => set.open(true));
 			await arrive('later');
 			expect(text()).toBe('1 later data slow data');
+			unmount();
+		});
+
+		it.each([
+			['flushSync', flushSync],
+			['a transition', startTransition],
+		])('shows an update next to a tab that %s closes while it waits', async (_name, how) => {
+			const { set, remote, arrive, text, unmount } = await open(Tab);
+			remote.onShow = () => {};
+			await act(() => set.open(true));
+			await act(() => {
+				flushSync(() => {
+					set.left('later');
+					set.right('slow');
+				});
+				how(() => set.open(false));
+			});
+			await act(() => set.count(1));
+			await arrive('later');
+			await arrive('slow');
+			expect(text()).toMatch(/slow data$/);
 			unmount();
 		});
 

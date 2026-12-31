@@ -92,6 +92,22 @@ it('releases the first listener even when its render rolled back', async () => {
 	expect(retained).toBe(false);
 });
 
+it('releases a root that was unmounted before its first data arrived', async () => {
+	const request = deferred<void>();
+	async function waitAndRemove() {
+		const container = document.createElement('div');
+		const root = createRoot(container);
+		await act(() => startTransition(() => root.render(Gate, { wait: request.promise })));
+		await act(() => root.unmount());
+		return new WeakRef(container);
+	}
+	const container = await waitAndRemove();
+	await collectGarbage();
+	const retained = container.deref() !== undefined;
+	await act(() => request.resolve());
+	expect(retained).toBe(false);
+});
+
 it('releases a root that was unmounted while an update of it waited', async () => {
 	const request = deferred<void>();
 	async function waitAndRemove() {

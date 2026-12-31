@@ -308,6 +308,7 @@ import {
 	HELD_TRANSITIONS,
 	type WarmHarvestEntry,
 	rootTransitionBatch,
+	rootRequestBatch,
 	type queueTransitionBlock,
 	queueTransitionFall,
 	startTransition,
@@ -970,6 +971,7 @@ export function suspendingTransitionHold(holder: object): TransitionHold {
 				request: -1,
 				requestBatch: null,
 				rootStamp: -1,
+				wakeable: null,
 			}),
 		);
 	else if (!hold.suspends) {
@@ -2894,10 +2896,13 @@ function onResumePausedTeardown(root: Block): void {
 	teardownUncaughtRoot(root, resumeUncaught);
 }
 
-/** Per root, the Blocks whose update a suspended attempt left off the screen, and those it waits in. */
+/**
+ * Per root, the Blocks whose update a suspended attempt left off the screen (true if
+ * it is urgent), and those it waits in.
+ */
 export const MISSED = new Map<
 	RootRenderOwner,
-	{ updates: Set<Block>; waiting: (Block | null)[] }
+	{ updates: Map<Block, boolean>; waiting: (Block | null)[] }
 >();
 
 /** Any render of a Block shows its update, and tells whether it still waits. */
@@ -2913,26 +2918,28 @@ const unseen = (block: Block | null): boolean =>
  */
 function releaseMissed(ask: boolean): boolean {
 	for (const [owner, { updates, waiting }] of MISSED) {
+		for (const block of updates.keys()) if (!unseen(block)) updates.delete(block);
 		if (
 			// A retry would replace the newer root.render() that waits for its turn.
-			owner.request !== null ||
+			(owner.request !== null && owner.current!.pending) ||
 			(owner.wakeable !== null && waiting.every(unseen))
 		)
 			continue;
-		for (const block of updates) {
-			if (unseen(block)) {
-				// Hidden content catches up when it shows.
-				if (inInactiveSubtree(block)) continue;
-				if (ask) return true;
-				if ((block.pendingMode ?? block.currentRenderMode) === 'transition') {
-					TRANSITION_DEPTH++;
-					scheduleRender(block);
-					TRANSITION_DEPTH--;
-				} else if (block === owner.current)
-					// The attempt can have lost new root props too.
-					owner.retry();
-				else scheduleRender(block);
-			}
+		const held = TRANSITION_HOLDERS?.has(owner) === true;
+		for (const [block, urgent] of updates) {
+			// A hidden Activity catches up when it shows.
+			if (findHiddenActivity(block) !== null) continue;
+			// The updates of a transition that waits stay together.
+			if (!urgent && held) continue;
+			if (ask) return true;
+			if (!urgent) {
+				TRANSITION_DEPTH++;
+				scheduleRender(block);
+				TRANSITION_DEPTH--;
+			} else if (block === owner.current && !(held && rootRequestBatch(owner)))
+				// The attempt can have lost new root props too. A held transition brings its own.
+				owner.retry();
+			else scheduleRender(block);
 			updates.delete(block);
 		}
 		if (updates.size === 0) MISSED.delete(owner);
