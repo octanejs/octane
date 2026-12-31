@@ -1088,6 +1088,8 @@ export interface TrySlot {
 	 */
 	hasResolved: boolean;
 	err: any;
+	/** updateCount() when catchInsideRetry caught `err`. */
+	caughtAt: number;
 	/** The thenable we're currently waiting on (so duplicate listeners don't fire). */
 	pendingThenable: TrackedThenable<any> | null;
 	/** Commit work from a successful hidden transition retry, held until its group reveals. */
