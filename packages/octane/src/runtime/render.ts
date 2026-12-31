@@ -3055,6 +3055,7 @@ export function attemptHiddenReveal(
 				-1,
 				sliceStartedAt,
 				false,
+				effectiveState.parentBlock,
 			);
 		}
 		if (frame !== null) {
