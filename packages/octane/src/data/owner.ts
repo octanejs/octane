@@ -1919,6 +1919,8 @@ export function createDataOwner(options: {
 				started.then(
 					(reply) => {
 						if (!reply.ok || serving !== grant) return;
+						// Once a refresh is answered, only a save of its value supersedes earlier replies.
+						if (renewedAt.get(cacheKey) === at) renewedAt.delete(cacheKey);
 						// Kept for the tabs that save it, beside any older reply still waiting.
 						const held = kept.get(cacheKey);
 						const saves = asking.keep && !receipt && options.persist && (held?.size ?? 0) < KEPT;
