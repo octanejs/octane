@@ -327,6 +327,32 @@ async function bootstrapDocumentLifecycle() {}
 }
 
 /**
+ * Join the signal results the server streamed. A build with independent parts
+ * gives every page a mailbox for them, so there only the mailbox's content says
+ * whether signals were streamed.
+ * @param {{ independentHydration?: boolean, streamedSignals?: boolean }} options
+ */
+function join_streamed_signals(options) {
+	const mailbox = 'globalThis.__octaneStreamedSignalSelections';
+	if (options.streamedSignals === false) {
+		const streamed =
+			options.independentHydration === false
+				? mailbox
+				: `independentCapability ? ${mailbox}?.identities.length : ${mailbox}`;
+		return `    if (${streamed})
+      throw new Error('[octane] Streamed signals reached a client build that compiled none.');`;
+	}
+	return `    if (${mailbox} !== undefined) {
+      if (!data.streamedSignals) throw new Error('[octane] Missing streamed signal document identity.');
+      signalHydrationModule ??= await loadSignalHydration();
+      if (incompatibleBuild) return;
+      streamedHydration = signalHydrationModule.bootstrapStreamedSignalResults(data.streamedSignals);
+      signalOwner = streamedHydration.signalOwner;
+      await bootstrapDocumentLifecycle();
+    }`;
+}
+
+/**
  * Generate the client hydration entry (served at virtual:octane-hydrate).
  *
  * CONFIG-FREE: it does NOT import octane.config.ts. Importing the config into
@@ -524,18 +550,7 @@ function withRootBoundary(content, boundary) {
       !data.clientBuild || data.streamedSignals?.buildId !== clientBuildId ||
       typeof data.streamedSignals.documentId !== 'string' || !data.streamedSignals.documentId
     )) throw new Error('[octane] Invalid streamed signal document identity.');
-    if (globalThis.__octaneStreamedSignalSelections !== undefined) {
-      if (!data.streamedSignals) throw new Error('[octane] Missing streamed signal document identity.');
-${
-	options.streamedSignals === false
-		? `      throw new Error('[octane] Streamed signals reached a client build that compiled none.');`
-		: `      signalHydrationModule ??= await loadSignalHydration();
-      if (incompatibleBuild) return;
-      streamedHydration = signalHydrationModule.bootstrapStreamedSignalResults(data.streamedSignals);
-      signalOwner = streamedHydration.signalOwner;
-      await bootstrapDocumentLifecycle();`
-}
-    }
+${join_streamed_signals(options)}
     if (!data.entry${router ? ' && !data.router' : ''}) {
       console.error('[octane] Unable to hydrate: no route entry in #__octane_data.');
       return;
@@ -696,18 +711,7 @@ export function create_islands_entry_source(options = {}) {
       !data.clientBuild || data.streamedSignals?.buildId !== clientBuildId ||
       typeof data.streamedSignals.documentId !== 'string' || !data.streamedSignals.documentId
     )) throw new Error('[octane] Invalid streamed signal document identity.');
-    if (globalThis.__octaneStreamedSignalSelections !== undefined) {
-      if (!data.streamedSignals) throw new Error('[octane] Missing streamed signal document identity.');
-${
-	options.streamedSignals === false
-		? `      throw new Error('[octane] Streamed signals reached a client build that compiled none.');`
-		: `      signalHydrationModule ??= await loadSignalHydration();
-      if (incompatibleBuild) return;
-      streamedHydration = signalHydrationModule.bootstrapStreamedSignalResults(data.streamedSignals);
-      signalOwner = streamedHydration.signalOwner;
-      await bootstrapDocumentLifecycle();`
-}
-    }
+${join_streamed_signals(options)}
 
     // The shell stays server-owned: only its independent islands activate.
     await bootstrapIndependentIslands(target);
