@@ -24,6 +24,7 @@ import {
 	type StandardSchema,
 	type Transport,
 } from '../src/data/index.js';
+import { internals } from '../src/data/store.js';
 import { schema, Todo } from './_data-todos.js';
 
 interface Book {
@@ -470,6 +471,7 @@ describe('octane/data reads that cancel', () => {
 		['invalid', 'nothing', { books: null }, ['Fern Atlas'], 3],
 		['valid', 'an invalidation', shelf(['Restocked']), ['Fern Atlas'], 3],
 		['valid', 'forget()', shelf(['Restocked']), undefined, 2],
+		['invalid', 'a fence', { books: null }, ['Fern Atlas'], 3],
 	] as const)(
 		"keeps a prefetch waiting for a read in a write's reply: %s value, interrupted by %s",
 		async (_, interruption, value, expected, requests) => {
@@ -503,7 +505,14 @@ describe('octane/data reads that cancel', () => {
 
 			if (interruption === 'an invalidation') store.invalidate(['catalog']);
 			if (interruption === 'forget()') void store.forget(slow, input);
+			if (interruption === 'a fence') internals.get(store)!.fence(true);
 			checking.resolve();
+			if (interruption === 'a fence') {
+				await quiet();
+				expect(settled).not.toHaveBeenCalled();
+				expect(server.calls).toHaveLength(2);
+				internals.get(store)!.fence(false);
+			}
 			if (requests === 3) (await server.call(2)).finish(shelf(['Fern Atlas']));
 			await waiting;
 			expect(settled).toHaveBeenCalledWith(expected);

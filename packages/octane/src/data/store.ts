@@ -3926,11 +3926,15 @@ export function createStore(
 				commitReached(adopted.filter((entry): entry is Entry => entry !== undefined));
 			});
 			// A prefetch whose load the reply replaced waits for this value, or loads again without it.
-			for (const [entry, wait] of waits)
-				wait.next = done.then(() => {
+			for (const [entry, wait] of waits) {
+				const settle = (): Promise<void> | undefined => {
 					if (entries.get(entry.key) !== entry || entry.forgetSeq > since) return;
-					if (!entry.hasBase || entry.stale) return prefetch(entry.read, entry.input);
-				});
+					if (entry.hasBase && !entry.stale) return;
+					// A fenced store loads nothing, so look again once it is lifted.
+					return fenced ? fenced.lifted.then(settle) : prefetch(entry.read, entry.input);
+				};
+				wait.next = done.then(settle);
+			}
 		}
 		const tags = writeTags(write, own);
 		// Saved values no entry holds now are marked too, for the session that restores them.
