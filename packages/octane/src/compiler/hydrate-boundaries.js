@@ -38,6 +38,14 @@ export function splitHydrateTagsForAst(ast) {
 	return splitHydrateTags.get(ast);
 }
 
+// The `<Hydrate>` elements as authored, by the position of their tag, which copies
+// of a template keep. Server preparation drops their fallbacks, which the client
+// still renders in place.
+const authoredHydrateElements = new WeakMap();
+export function authoredHydrateElementsForAst(ast) {
+	return authoredHydrateElements.get(ast);
+}
+
 // Query captures keep module-owned identities, but their generated const
 // bindings no longer look like imports or same-module declarations. Keep that
 // provenance on the prepared tree, outside parser metadata and authored props.
@@ -396,6 +404,12 @@ function functionVarBindings(body) {
 				node.type === 'StaticBlock' ||
 				node.type === 'TSModuleDeclaration')
 		) {
+			return;
+		}
+		// The row of an `@for (var row of rows)` is only visible in its body.
+		if (node.type === 'JSXForExpression') {
+			visit(node.body);
+			visit(node.empty);
 			return;
 		}
 		if (node.type === 'VariableDeclaration' && node.kind === 'var') {
@@ -942,6 +956,10 @@ export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', pars
 	const boundaries = [];
 	const roots = [];
 	const styleValidation = { root: ast, absent: false };
+	// A name that the module never declares is a global. Like an import, every
+	// extracted module has it, unless a local hides it.
+	const { bindings } = createLexicalAnalysis(ast).rootScope;
+	for (const name of collectCaptures(ast.body, bindings)) imports.importBindings.add(name);
 	const relevantBindings = new Set([...imports.importBindings, ...topLevelBindingNames(ast)]);
 	const seen = new WeakSet();
 	const walk = (node, shadowed, parentBoundary) => {
@@ -1007,9 +1025,11 @@ export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', pars
 			return;
 		}
 
-		if (node.type === 'BlockStatement' || node.type === 'JSXCodeBlock') {
+		if (['BlockStatement', 'JSXCodeBlock', 'StaticBlock'].includes(node.type)) {
 			const inner = new Set(shadowed);
 			addRelevantDirectBindings(node.body, inner, relevantBindings);
+			if (node.type === 'StaticBlock')
+				collectRelevantFunctionVars(node.body, inner, relevantBindings);
 			walk(node.body, inner, parentBoundary);
 			if (node.type === 'JSXCodeBlock') walk(node.render, inner, parentBoundary);
 			return;
@@ -1228,8 +1248,11 @@ function collectCaptures(
 			scopes.pop();
 			return;
 		}
-		if (node.type === 'BlockStatement' || node.type === 'JSXCodeBlock') {
-			scopes.push(directScopeBindings(node.body));
+		if (['BlockStatement', 'JSXCodeBlock', 'StaticBlock'].includes(node.type)) {
+			const bindings = directScopeBindings(node.body);
+			if (node.type === 'StaticBlock')
+				for (const binding of functionVarBindings(node.body)) bindings.add(binding);
+			scopes.push(bindings);
 			visit(node.body);
 			if (node.type === 'JSXCodeBlock') visit(node.render);
 			scopes.pop();
@@ -2018,7 +2041,8 @@ function extractedModuleAst(
 			: [
 					inheritGeneratedOrigin(
 						b.const(b.array_pattern(captures.map((name) => b.id(name))), b.id(captureName)),
-						boundary.node,
+						// Before the children, which read these values.
+						boundary.node.openingElement,
 					),
 				];
 	if (setup.length > 0) {
@@ -2032,6 +2056,10 @@ function extractedModuleAst(
 			body: setup,
 			render: b.jsx_fragment(fragmentChildren),
 			metadata: { path: [] },
+			// This body is the server-rendered boundary body: a sole component child
+			// keeps the server's own marker pair instead of borrowing the Hydrate
+			// block's range. Components moved into this module render as anywhere else.
+			_octaneHydrateBoundary: true,
 		},
 		boundary.node,
 	);
@@ -2068,7 +2096,14 @@ function extractedModuleAst(
 			...generatedNodes,
 		],
 	};
-	return pruneUnusedImportsAst(program, false);
+	const module = pruneUnusedImportsAst(program, false);
+	// An import from the file's own `module server` or worker block needs that
+	// block beside it, which the client compile replaces with its call stubs.
+	const sources = new Set(module.body.flatMap((statement) => statement.source?.value ?? []));
+	const blocks = analysis.ast.body.filter(
+		(statement) => statement.type === 'TSModuleDeclaration' && sources.has(statement.id.name),
+	);
+	return blocks.length === 0 ? module : { ...module, body: [...module.body, ...blocks] };
 }
 
 function moduleReferencesForBoundary(analysis, boundary, request, moduleBindingsByPath) {
@@ -2686,6 +2721,21 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 			moduleBindings.size === 0 ? null : moduleBindings,
 		);
 	}
+	const authoredElements = new Map(
+		analysis.boundaries.map((boundary) => {
+			const { node, permanentStatic } = boundary;
+			// The client replaces a permanent-static one with a component that has
+			// only its styles.
+			const authored = permanentStatic
+				? {
+						...node,
+						openingElement: { ...node.openingElement, attributes: [] },
+						children: permanentStaticStyleNodes(boundary),
+					}
+				: node;
+			return [node.openingElement.name.start, authored];
+		}),
+	);
 	const constObjects = collectSingleUseConstObjects(analysis.ast);
 	const elementUpdates = new Map();
 	const objectUpdates = new Map();
@@ -2750,6 +2800,7 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 		if (templateTags.size === 0 && splitTags.size === 0) return null;
 		if (templateTags.size > 0) compiledSplitHydrateTags.set(analysis.ast, templateTags);
 		if (splitTags.size > 0) splitHydrateTags.set(analysis.ast, splitTags);
+		authoredHydrateElements.set(analysis.ast, authoredElements);
 		return {
 			ast: analysis.ast,
 			boundaryPath: null,
@@ -2824,6 +2875,7 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 	});
 	if (templateTags.size > 0) compiledSplitHydrateTags.set(ast, templateTags);
 	if (splitTags.size > 0) splitHydrateTags.set(ast, splitTags);
+	authoredHydrateElements.set(ast, authoredElements);
 	return {
 		ast,
 		boundaryPath: null,

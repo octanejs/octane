@@ -142,6 +142,7 @@ function declareName(scope, name, details = null) {
 			dependencyOmission: null,
 			moduleImmutable: false,
 			reassigned: false,
+			objectPaths: null,
 			octaneImport: null,
 			octaneNamespace: false,
 			hookRuntimeImport: null,
@@ -330,6 +331,27 @@ function callbackReferenceRoot(node) {
 function unwrapValue(node) {
 	while (node && TS_VALUE_WRAPPERS.has(node.type)) node = node.expression;
 	return node;
+}
+
+/** The binding and property names of a plain read such as `row.user.id`. */
+function readPath(node, scope) {
+	const names = [];
+	let value = unwrapValue(node);
+	for (; value?.type === 'MemberExpression'; value = unwrapValue(value.object)) {
+		if (value.computed || value.optional) return null;
+		names.unshift(value.property.name);
+	}
+	const binding = value?.type === 'Identifier' ? resolveBinding(scope, value.name) : null;
+	return binding === null ? null : { binding, names };
+}
+
+/** Rendering a row reads its key, so every object on the way to it exists. */
+function recordKeyPaths(key, scope) {
+	const read = readPath(key, scope);
+	if (read === null || read.binding.scope !== scope) return;
+	read.binding.objectPaths = new Set(
+		read.names.map((_, end) => read.names.slice(0, end).join('.')),
+	);
 }
 
 function propertyName(property, computed) {
@@ -615,6 +637,18 @@ function buildScopes(
 					directParameterBinding(param, fnScope),
 				);
 			}
+			if (record !== null) {
+				// A component gets a props object from its parent. Only a root rendered
+				// without props has none. A `.map()` row's key is on the element that its
+				// callback returns.
+				const props = record.parameters[0];
+				if (props && node.type === 'FunctionDeclaration' && /^[A-Z]/.test(node.id?.name))
+					props.objectPaths = new Set(['']);
+				const key = unwrapValue(node.body)?.openingElement?.attributes.find(
+					(attribute) => attribute.type === 'JSXAttribute' && attribute.name.name === 'key',
+				);
+				if (key) recordKeyPaths(key.value?.expression, fnScope);
+			}
 			if (bindingsOnly) {
 				for (const param of node.params || []) rememberPattern(param, fnScope);
 				// Parameter defaults cannot see declarations in the function body.
@@ -722,16 +756,18 @@ function buildScopes(
 			return;
 		}
 
-		if (bindingsOnly && node.type === 'JSXSwitchExpression') {
-			// Each template arm is a separate callback. Its `var` declarations
-			// belong to that callback, rather than to the enclosing function or
-			// another arm with a declaration of the same name.
+		if (node.type === 'JSXSwitchExpression') {
+			// A template arm has a scope of its own, like the block of an `@if`. For
+			// `bindingsOnly` it is a separate callback: its `var` declarations belong
+			// to that callback, rather than to the enclosing function or another arm
+			// with a declaration of the same name.
 			walk(node.discriminant, scope);
 			for (const switchCase of node.cases || []) {
 				walk(switchCase.test, scope);
-				const caseScope = createScope(scope, 'function');
-				collectHoistedVars(switchCase.consequent, caseScope, true, true);
-				predeclareDirect(switchCase.consequent, caseScope, hookRuntimeModules, true);
+				const caseScope = createScope(scope, bindingsOnly ? 'function' : 'block');
+				if (bindingsOnly) collectHoistedVars(switchCase.consequent, caseScope, true, true);
+				else nodeScopes.set(switchCase, caseScope);
+				predeclareDirect(switchCase.consequent, caseScope, hookRuntimeModules, bindingsOnly);
 				for (const statement of switchCase.consequent || []) walk(statement, caseScope);
 			}
 			return;
@@ -794,6 +830,7 @@ function buildScopes(
 				declarePattern(node.index, loopScope);
 				rememberPattern(node.index, loopScope);
 				walk(node.key, loopScope);
+				if (!bindingsOnly) recordKeyPaths(node.key, loopScope);
 			}
 			walk(node.body, loopScope);
 			if (node.type === 'JSXForExpression') walk(node.empty, scope);
@@ -3237,7 +3274,8 @@ function collectChangingLocals(ast, analysis) {
 //   Every `var` counts: it can be read anywhere, and a loop or a repeat assigns it.
 // - `_octaneLateMembers`: a capture whose members may change (Strong only).
 //
-// `_octaneChanged` marks a declarator whose value changes while it renders.
+// `_octaneSafeRead` marks a field read that cannot fail while its row or component
+// renders. `_octaneChanged` marks a declarator whose value changes while it renders.
 function cacheStampFinder(ast, analysis, strong) {
 	const changing = strong ? collectChangingLocals(ast, analysis) : new Set();
 	const changed = collectChangedDeclarators(analysis);
@@ -3247,6 +3285,13 @@ function cacheStampFinder(ast, analysis, strong) {
 		if (kind === 'var') for (const { binding } of bindings) vars.add(binding);
 	return (node) => {
 		if (changed.has(node)) return { _octaneChanged: true };
+		if (node.type === 'MemberExpression' && !node.computed) {
+			const object = readPath(node.object, analysis.nodeScopes.get(node) ?? null);
+			return object?.binding.objectPaths?.has(object.names.join('.')) &&
+				!analysis.writes.has(object.binding)
+				? { _octaneSafeRead: true }
+				: null;
+		}
 		// A component tag reads its binding as an identifier does.
 		if (node.type !== 'Identifier' && node.type !== 'JSXIdentifier') return null;
 		const scope = analysis.nodeScopes.get(node) ?? null;

@@ -638,6 +638,77 @@ describe('bundler-neutral app codegen', () => {
 		}
 	});
 
+	describe('independent parts in a build without signals', () => {
+		const streamedSignals = { buildId: 'build', documentId: 'independent-document' };
+		const start = (html: string, options: { fails?: boolean } = {}) =>
+			runClientEntry('capability', {
+				clientBuildId: 'build',
+				clientBuild: {
+					version: 1,
+					buildId: 'build',
+					mode: 'production',
+					capabilities: { independentHydration: true },
+				},
+				streamed: { html, documentId: 'independent-document', read: () => undefined },
+				entry: { independentHydration: true, streamedSignals: false },
+				...options,
+			});
+		const render = async (page: () => string) =>
+			new Response(
+				await renderToReadableStream(page, undefined, {
+					streamedSignals,
+					independentHydration: { buildId: 'build', resolve: () => undefined },
+				}),
+			).text();
+
+		it('starts the page and its parts from the mailbox every such page has', async () => {
+			const html = await render(() => '<p>Page</p>');
+			expect(html).toContain('__octaneStreamedSignalSelections');
+			const app = await start(html);
+			try {
+				expect(app.pages).toEqual(['page']);
+				const button = app.appendWidget();
+				button.click();
+				await vi.waitFor(() => expect(button.textContent).toBe('Clicks: 1'));
+				expect(app.imports).toEqual(['hydration']);
+				expect(app.errors).toEqual([]);
+			} finally {
+				await app.dispose();
+			}
+		});
+
+		it('fails loudly when the server did stream a signal', async () => {
+			enableServerSignalBindings();
+			const value$ = __queryAt(
+				'g:unexpected-query',
+				() => 'a',
+				async () => 'server',
+				{
+					key: 'unexpected-query',
+				},
+			);
+			const app = await start(
+				await render(() => {
+					value$.snapshot();
+					return '<p>Loading</p>';
+				}),
+				{ fails: true },
+			);
+			try {
+				expect(app.errors).toEqual([
+					[
+						'[octane] Failed to bootstrap client hydration.',
+						new Error('[octane] Streamed signals reached a client build that compiled none.'),
+					],
+				]);
+				expect(app.imports).toEqual([]);
+				expect(app.target.hasAttribute('data-ready')).toBe(false);
+			} finally {
+				await app.dispose();
+			}
+		});
+	});
+
 	it('accepts a later first widget when completed build metadata declares the capability', async () => {
 		const app = await runClientEntry('capability', {
 			clientBuildId: 'build',

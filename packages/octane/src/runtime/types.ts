@@ -557,6 +557,7 @@ export interface RootRenderOwner {
 		stream?: { count: number; readers: Map<number | undefined, Set<Block>> } | undefined;
 	};
 	current: Block | null;
+	container: RootContainer | null;
 	/** Shared document/account data owner; distinct from this root's presentation owner. */
 	signalOwner?: SignalOwner | undefined;
 	/** Immutable initial-response history, borrowed by deferred and streamed adoptions. */
@@ -1088,6 +1089,8 @@ export interface TrySlot {
 	 */
 	hasResolved: boolean;
 	err: any;
+	/** updateCount() when catchInsideRetry caught `err`. */
+	caughtAt: number;
 	/** The thenable we're currently waiting on (so duplicate listeners don't fire). */
 	pendingThenable: TrackedThenable<any> | null;
 	/** Commit work from a successful hidden transition retry, held until its group reveals. */

@@ -832,6 +832,53 @@ export function LoopPushedValues({ count }: { count: number }) {
 	return <ol>{rows}</ol>;
 }
 
+// A row that reads a variable from further down has no value to capture. It
+// reads the variable once, when it renders.
+export function LaterDeclaredValues() {
+	const rows = ['a', 'b'].map((x) => (
+		<li key={x} data-snapshot="later">
+			<em data-value={label}>{label}</em>
+		</li>
+	));
+	let label = 'declared';
+	label = 'reassigned';
+	return <ul>{rows}</ul>;
+}
+
+export function InspectedLaterValues() {
+	const rows = ['a', 'b'].map((x) => (
+		<li key={x} data-snapshot="inspected">
+			<em data-value={label}>{label}</em>
+		</li>
+	));
+	let label = 'inspected';
+	for (const row of rows) Children.count(row.props.children);
+	label = 'reassigned';
+	return <ul>{rows}</ul>;
+}
+
+export function TooEarlyInspectedValue() {
+	const rows = ['a'].map((x) => <li key={x}>{label}</li>);
+	Children.count(rows[0]!.props.children);
+	let label = 'declared';
+	label = 'reassigned';
+	return <ul>{rows}</ul>;
+}
+
+// An iterator calls back when it is read, which is after the declaration here.
+export function IteratorCounterValues() {
+	const rows = ['a', 'b'].values().map((x) => {
+		n++;
+		return (
+			<li key={x} data-snapshot="iterator">
+				<em data-value={String(n)}>{String(n)}</em>
+			</li>
+		);
+	});
+	let n = 0;
+	return <ul>{[...rows]}</ul>;
+}
+
 export function SnapshotWithinProvider() {
 	let label = 'created';
 	const content = (

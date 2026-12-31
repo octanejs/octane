@@ -35,6 +35,7 @@ import {
 	type DataReply,
 	type DataRequest,
 	type DataStore,
+	type FeedChange,
 	type FeedFrame,
 	type Listener,
 	type OwnerPort,
@@ -68,6 +69,19 @@ const closers: Array<() => void> = [];
 afterEach(() => {
 	for (const close of closers.splice(0)) close();
 });
+
+/**
+ * Both clocks stop, because a tab compares them: if only one of them runs on
+ * while a message is delivered, that looks like a changed date.
+ */
+function freezeClocks(): void {
+	const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+	const date = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+	closers.push(
+		() => now.mockRestore(),
+		() => date.mockRestore(),
+	);
+}
 
 /** Every contract the tabs use: a tab of a build with other contracts is refused. */
 const contracts = [
@@ -125,6 +139,24 @@ async function observed<T>(handle: ReadHandle<T>): Promise<() => T> {
 	closers.push(handle.subscribe(() => {}));
 	await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('ready'));
 	return () => handle.getSnapshot().value!;
+}
+
+/**
+ * Make owners like those of 0.42.0. They don't say which requests joined another, or when they
+ * heard of an invalidation.
+ */
+function olderOwners() {
+	const { postMessage } = MessagePort.prototype;
+	const spy = vi.spyOn(MessagePort.prototype, 'postMessage').mockImplementation(function (
+		this: MessagePort,
+		data,
+	) {
+		const { joined, ...message } = typeof data === 'string' ? JSON.parse(data) : data;
+		if (message.t === 'invalidated') return;
+		if (message.t === 'live') delete message.at;
+		postMessage.call(this, message);
+	});
+	closers.push(() => spy.mockRestore());
 }
 
 /** Time for messages and saves under way to land, on real timers. */
@@ -1833,8 +1865,7 @@ describe('octane/data owner and replicas', () => {
 			closers.push(listen(store!, changes).subscribe(() => {}));
 			await store!.publish(list, undefined, change === 'first selected' ? [] : [row]);
 			const handle = store!.read(list);
-			const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
-			closers.push(() => now.mockRestore());
+			freezeClocks();
 			const refresh = handle.refresh();
 			const publication = store!.publish(list, undefined, [old]);
 			await validating.promise;
@@ -2034,6 +2065,53 @@ describe('octane/data owner and replicas', () => {
 			expect(page.getSnapshot().value).toEqual(server.rows);
 		},
 	);
+
+	it('keeps a peer edit on screen that reaches the server after a refresh read the list', async () => {
+		const server = createServer();
+		const sent = Promise.withResolvers<void>();
+		const [writer, peer] = tabs(async (request, signal) => {
+			if (request.kind === 'write') await sent.promise;
+			return server.transport(request, signal);
+		}, 2);
+		const handle = peer!.read({ ...todos, fresh: Infinity });
+		const list = await observed(handle);
+		const edit = writer!.write(setDone, { id: 'a', done: true });
+		await vi.waitFor(() => expect(done(list)).toBe(true));
+		const shown: unknown[] = [];
+		closers.push(handle.subscribe(() => shown.push(handle.getSnapshot().value?.[0]?.done)));
+		await handle.refresh();
+		sent.resolve();
+		await edit;
+		await landed();
+		expect(handle.getSnapshot()).toMatchObject({ refreshing: false, stale: false });
+		expect(shown).not.toContain(false);
+		expect(server.log).toEqual(['list', 'list', 'setDone true', 'list']);
+	});
+
+	it('keeps a peer’s new row in a paused list whose refresh did not have it', async () => {
+		const server = createServer();
+		const sent = Promise.withResolvers<void>();
+		const [writer, peer] = tabs(async (request, signal) => {
+			if (request.kind === 'write') await sent.promise;
+			return server.transport(request, signal);
+		}, 2);
+		await observed(writer!.read(todos));
+		const list = peer!.read({ ...todos, fresh: Infinity });
+		await list.refresh();
+		const rows = () => list.getSnapshot().value?.length;
+		const shown: unknown[] = [];
+		closers.push(list.subscribe(() => shown.push(rows()), { fetch: false }));
+		const edit = writer!.write(addTodo, { title: 'Waves' });
+		await vi.waitFor(() => expect(rows()).toBe(2));
+		await list.refresh();
+		shown.length = 0;
+		sent.resolve();
+		await edit;
+		await landed();
+		// The reply to the write shows that the refresh missed the row.
+		expect(shown).not.toContain(1);
+		expect(rows()).toBe(2);
+	});
 
 	it.each(['list', 'list and record', 'list edited by a feed', 'list edited after overlap'])(
 		'keeps a newer prefetch when a peer write returns an earlier %s',
@@ -3037,8 +3115,7 @@ describe('octane/data owner and replicas', () => {
 		async (mode) => {
 			const recheck = mode.endsWith('recheck stream');
 			if (mode === 'owner tied recheck stream') {
-				const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
-				closers.push(() => now.mockRestore());
+				freezeClocks();
 			}
 			const rechecking = Promise.withResolvers<void>();
 			const second = Promise.withResolvers<void>();
@@ -4576,6 +4653,146 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
+	it.each(
+		['feed', 'receive()'].flatMap((via) =>
+			['list', 'view'].flatMap((kind) =>
+				['remove', 'put', 'invalidate', 'other', ...(kind === 'list' ? ['replace'] : [])].map(
+					(change) => ({ via, kind, change }),
+				),
+			),
+		),
+	)(
+		'opens a $kind with a request of its own only after a change to it ($via: $change)',
+		async ({ via, kind, change }) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const heard = Promise.withResolvers<void>();
+			const Other = entity(
+				'other',
+				schema<{ id: string }>(() => true),
+			);
+			const report = (): FeedChange => {
+				heard.resolve();
+				if (change === 'remove') return { remove: Todo, id: 'a' };
+				if (change === 'put') return { put: Todo, value: { ...server.rows[0]! } };
+				if (change === 'replace')
+					return { read: read as typeof todos, value: structuredClone(server.rows) };
+				if (change === 'other') return { put: Other, value: { id: 'a' } };
+				// More names than a tab remembers.
+				const others = Array.from({ length: 512 }, (_, i) => `project:${i}`);
+				return { invalidates: ['list', ...others] };
+			};
+			const ready = Promise.withResolvers<(event: TodoItem) => void>();
+			const [older, tab] = tabs(
+				held.transport,
+				2,
+				pubSubListener((_, push) => {
+					ready.resolve(push);
+					return () => {};
+				}),
+			);
+			const options = { tags: ['list'], fresh: Infinity };
+			const read = kind === 'view' ? { ...todoPages, ...options } : { ...todos, ...options };
+			if (via === 'feed') {
+				closers.push(listen(tab!, { ...todoChanges, changes: report }).subscribe(() => {}));
+				await ready.promise;
+			}
+			held.hold();
+			const first = older!.prefetch(read as typeof todos, undefined);
+			await held.answered;
+			const event = { ...server.rows[0]! };
+			if (change === 'remove') server.rows.length = 0;
+			else if (change !== 'other') server.rows[0]!.title = 'Waves';
+			if (via === 'feed') (await ready.promise)(event);
+			else receive(tab!, [report()]);
+			await heard.promise;
+			const next = tab!.prefetch(read as typeof todos, undefined);
+			// A reply on this port confirms the owner saw the preceding messages.
+			await tab!.read({ ...firstTodo, entities: undefined, output: schema(() => true) }).refresh();
+			held.release();
+			await Promise.all([first, next]);
+			const { stale, value } = tab!.read(read as typeof todos).getSnapshot();
+			expect(stale).toBe(false);
+			expect(value).toEqual(server.rows);
+			const requests = server.log.filter((entry) => entry !== 'first');
+			expect(requests).toHaveLength(change === 'other' ? 1 : 2);
+		},
+	);
+
+	/** More names than a tab remembers next to the todos. */
+	const others = (count: number) => ({
+		invalidates: Array.from({ length: count }, (_, i) => `project:${i}`),
+	});
+	it.each<[string, ((todo: TodoItem) => FeedChange[])?]>([
+		['a second change'],
+		['a change that is checked before an earlier one', (todo) => [{ put: Todo, value: todo }]],
+		[
+			'a change that is checked before an earlier one to it and many others',
+			(todo) => [{ put: Todo, value: todo }, { read: todos, value: [todo] }, others(512)],
+		],
+		['a change that is checked before an earlier one to many others', () => [others(513)]],
+	])(
+		'opens a list with a request of its own when the last one started before %s',
+		async (_, earlier) => {
+			const server = createServer();
+			server.rows.push({ id: 'b', title: 'Waves', done: false });
+			const held = holdOneReply(server.transport);
+			const checked = Promise.withResolvers<void>();
+			const pushes: ((event: TodoItem) => void)[] = [];
+			const [older, tab] = tabs(
+				held.transport,
+				2,
+				pubSubListener((_, push) => {
+					pushes.push(push);
+					return () => {};
+				}),
+			);
+			const applied: string[] = [];
+			const put = (todo: TodoItem): FeedChange[] => [{ put: Todo, value: todo }];
+			const changes = (name: string, event = todoChanges.event, report = put) =>
+				listen(tab!, {
+					...todoChanges,
+					name,
+					event,
+					changes(todo) {
+						applied.push(todo.id);
+						return report(todo);
+					},
+				});
+			closers.push(changes('all').subscribe(() => {}));
+			if (earlier) {
+				// The other feed's event reaches the tab first, but its check takes longer.
+				const { '~standard': standard } = todoChanges.event;
+				const validate = async (value: unknown) => {
+					await checked.promise;
+					return standard.validate(value);
+				};
+				closers.push(
+					changes('slow', { '~standard': { ...standard, validate } }, earlier).subscribe(() => {}),
+				);
+			}
+			await vi.waitFor(() => expect(pushes).toHaveLength(earlier ? 2 : 1));
+			pushes.at(-1)!({ ...server.rows[1]! });
+			if (!earlier) await vi.waitFor(() => expect(applied).toEqual(['b']));
+
+			const list = { ...todos, fresh: Infinity };
+			held.hold();
+			const first = older!.prefetch(list, undefined);
+			await held.answered;
+			server.rows[0]!.title = 'Storms';
+			pushes[0]!({ ...server.rows[0]! });
+			await vi.waitFor(() => expect(applied.at(-1)).toBe('a'));
+			checked.resolve();
+			await vi.waitFor(() => expect(applied).toHaveLength(2));
+			const next = tab!.prefetch(list, undefined);
+			// A reply on this port confirms the owner saw the preceding messages.
+			await tab!.read({ ...firstTodo, entities: undefined, output: schema(() => true) }).refresh();
+			held.release();
+			await Promise.all([first, next]);
+			expect(tab!.read(list).getSnapshot()).toMatchObject({ stale: false, value: server.rows });
+		},
+	);
+
 	it.each(['tag', 'new entity', 'unrelated'])(
 		'orders a paused tab’s peer reads around an invalidation in the same millisecond (%s)',
 		async (change) => {
@@ -5744,6 +5961,318 @@ describe('octane/data owner and replicas', () => {
 			await vi.waitFor(() => expect(server.log).toEqual(['list', 'list']));
 			release();
 			await vi.waitFor(() => expect(handle.getSnapshot().value?.[0]!.title).toBe('Atoll'));
+		});
+	});
+
+	describe('a feed position another tab saved', () => {
+		/** Names no records, so only its tag ties it to the feed. */
+		const titles = read({
+			name: 'todos.titles',
+			output: schema<string[]>(Array.isArray),
+			tags: ['todo'],
+		});
+
+		/** Two todos behind a source that replays what followed a cursor, and tabs that share a cache. */
+		function setup(storage: PersistentStorage = memoryStorage()) {
+			const server = createServer();
+			server.rows.push({ id: 'b', title: 'Reeds', done: false });
+			const events: TodoItem[] = [];
+			const asked: Array<string | null> = [];
+			let wake = Promise.withResolvers<void>();
+			const source: Listener = async function* ({ cursor }, signal) {
+				asked.push(cursor);
+				const ended = new Promise((resolve) => signal.addEventListener('abort', resolve));
+				let sent = cursor === null ? events.length : Number(cursor);
+				yield { cursor: String(sent) };
+				while (!signal.aborted) {
+					while (sent < events.length) {
+						const event = events[sent++]!;
+						yield { event, id: String(sent), cursor: String(sent) };
+					}
+					await Promise.race([wake.promise, ended]);
+				}
+			};
+			const persist: PersistOptions = {
+				storage,
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+				delay: 0,
+			};
+			const held = holdOneReply(async (request, signal) => {
+				if (request.kind !== 'read' || request.name !== titles.name)
+					return server.transport(request, signal);
+				server.log.push('titles');
+				return { ok: true, value: server.rows.map((row) => row.title) };
+			});
+			const serve = () =>
+				createDataOwner({ transport: held.transport, listen: source, persist: () => persist });
+			const portOf = (owner: DataOwner) => {
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				closers.push(() => (port1.close(), port2.close()));
+				return Promise.resolve(createOwnerPort('ada', port2));
+			};
+			const owner = serve();
+			return {
+				server,
+				held,
+				asked,
+				serve,
+				portOf,
+				open(seed?: string, port = portOf(owner)) {
+					const store = createReplica(port, {
+						contracts: [...contracts, titles],
+						persist,
+						seed,
+					});
+					closers.push(() => void store.dispose());
+					return store;
+				},
+				async hear(store: DataStore) {
+					const changes = listen(store, todoChanges);
+					const leave = changes.subscribe(() => {});
+					closers.push(leave);
+					await vi.waitFor(() => expect(changes.getSnapshot().status).toBe('live'));
+					await landed();
+					return leave;
+				},
+				/** Change a title, tell the feed, and leave a listening tab time to save the position. */
+				async rename(index: number, title: string) {
+					server.rows[index]!.title = title;
+					events.push({ ...server.rows[index]! });
+					wake.resolve();
+					wake = Promise.withResolvers();
+					await landed();
+				},
+				loads: () => server.log.filter((entry) => entry === 'list').length,
+			};
+		}
+		const kept = { ...todos, fresh: 60_000 };
+
+		it.each([
+			['the other tab still listens', 'loaded', [null]],
+			['the other tab has left', 'loaded', [null, '1']],
+			['the other tab still listens', 'restored', [null]],
+			['a new owner serves both tabs', 'loaded', [null, '1']],
+		] as const)(
+			'reloads a list from before that position and misses nothing after it when %s (list %s)',
+			async (when, origin, asked) => {
+				const { server, open, serve, portOf, hear, rename, loads, ...source } = setup();
+				const first = open();
+				await observed(first.read(todos));
+				const leave = await hear(first);
+				const second = open();
+				const before = loads();
+				const list = await observed(second.read(origin === 'restored' ? kept : todos));
+				// A saved copy can show before the load it leads to is sent.
+				await vi.waitFor(() => expect(loads() - before).toBe(origin === 'restored' ? 0 : 1));
+				await rename(0, 'Atoll');
+				if (when === 'the other tab has left') {
+					leave();
+					await landed();
+					await rename(1, 'Reef');
+				} else if (when === 'a new owner serves both tabs') {
+					const next = serve();
+					for (const store of [second, first]) store.reconnect(portOf(next));
+					await landed();
+				}
+				expect(list()[0]!.title).toBe('Tides');
+				const earlier = loads();
+				await hear(second);
+				await vi.waitFor(() => expect(list()).toEqual(server.rows));
+				await landed();
+				expect(loads() - earlier).toBe(1);
+				expect(source.asked).toEqual(asked);
+			},
+		);
+
+		it('loads nothing again in a tab opened after it was saved', async () => {
+			const { open, hear, rename, loads } = setup();
+			const first = open();
+			await observed(first.read(todos));
+			await hear(first);
+			await rename(0, 'Atoll');
+			const second = open();
+			const list = await observed(second.read(kept));
+			const before = loads();
+			await hear(second);
+			expect(list()[0]!.title).toBe('Atoll');
+			expect(loads()).toBe(before);
+		});
+
+		it('loads each saved read once when the feed connects half a second after them', async () => {
+			const { server, open, hear, rename } = setup();
+			const page = { ...todoPages, fresh: 60_000 };
+			const show = (store: DataStore) =>
+				Promise.all([observed(store.read(kept)), observed(store.read(page))]);
+			const first = open();
+			await show(first);
+			await hear(first);
+			const second = open();
+			const before = server.log.length;
+			const shown = await show(second);
+			await rename(0, 'Atoll');
+			await new Promise((resolve) => setTimeout(resolve, 480));
+			await hear(second);
+			await rename(1, 'Reef');
+			await vi.waitFor(() => {
+				for (const value of shown) expect(value()).toEqual(server.rows);
+			});
+			await landed();
+			expect(server.log).toHaveLength(before + 2);
+		});
+
+		it.each(['one tab', 'a tab next to another', 'a tab whose owner was replaced'])(
+			'loads nothing when a page opened later in %s shows a saved list and listens',
+			async (where) => {
+				const { server, open, serve, portOf, hear, rename } = setup();
+				const first = open();
+				await observed(first.read(kept));
+				await hear(first);
+				await rename(0, 'Atoll');
+				const alone = where !== 'a tab next to another';
+				if (alone) await first.dispose();
+				const second = open();
+				await landed();
+				if (!alone) await rename(1, 'Reef');
+				if (where === 'a tab whose owner was replaced') {
+					second.reconnect(portOf(serve()));
+					await landed();
+				}
+				const before = server.log.length;
+				const list = observed(second.read(kept));
+				await hear(second);
+				expect((await list)()).toEqual(server.rows);
+				expect(server.log).toHaveLength(before);
+			},
+		);
+
+		it('leaves the saved copy of a page it never opened alone', async () => {
+			const { server, open, serve, portOf, hear, rename } = setup();
+			const page = { ...todoPages, fresh: 60_000 };
+			const first = open();
+			await Promise.all([observed(first.read(kept)), observed(first.read(page))]);
+			await hear(first);
+			const second = open();
+			const list = await observed(second.read(kept));
+			await rename(0, 'Atoll');
+			await hear(second);
+			await vi.waitFor(() => expect(list()).toEqual(server.rows));
+			await landed();
+			await Promise.all([first.dispose(), second.dispose()]);
+
+			const next = open(undefined, portOf(serve()));
+			const before = server.log.length;
+			await observed(next.read(page));
+			await landed();
+			expect(next.read(page).getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			expect(server.log).toHaveLength(before);
+		});
+
+		it.each([
+			['list', todos],
+			['titles', titles],
+		])('checks a load of the %s that was still on its way', async (_, contract) => {
+			const { server, held, open, hear, rename } = setup();
+			const shown = contract as Read<void, unknown>;
+			const first = open();
+			await observed(first.read(shown));
+			await hear(first);
+			const second = open();
+			await landed();
+			held.hold();
+			const value = await observed(second.read(shown));
+			await held.answered;
+			await rename(0, 'Atoll');
+			const before = server.log.length;
+			await hear(second);
+			held.release();
+			await vi.waitFor(() => expect(JSON.stringify(value())).toContain('Atoll'));
+			await landed();
+			expect(server.log).toHaveLength(before + 1);
+		});
+
+		it('does not join a request another tab started before that position', async () => {
+			const { server, held, open, hear, rename, loads } = setup();
+			const [first, second, third] = [open(), open(), open()];
+			await observed(first.read(firstTodo));
+			await hear(first);
+			held.hold();
+			// This tab does not listen, so its request goes on when the change arrives.
+			closers.push(third.read(todos).subscribe(() => {}));
+			await held.answered;
+			await rename(0, 'Atoll');
+			await hear(second);
+			const loading = observed(second.read(todos));
+			await landed();
+			held.release();
+			expect((await loading)()).toEqual(server.rows);
+			expect(loads()).toBe(2);
+		});
+
+		it.each(['before', 'after'])(
+			'reloads only what a server-rendered page at that position restored, its own read shown %s',
+			async (when) => {
+				const { server, open, hear, rename } = setup();
+				const saved = { ...firstTodo, fresh: 60_000 };
+				const rendered = { ...titles, fresh: 60_000 };
+				const first = open();
+				await observed(first.read(saved));
+				await hear(first);
+				// The server rendered the page after the change, which the first tab still waits for.
+				const second = open(
+					devalue.stringify({
+						reads: [{ name: titles.name, value: ['Atoll', 'Reeds'], age: 0 }],
+						cursors: [[todoChanges.name + '\nundefined', '1']],
+					}),
+				);
+				if (when === 'before') await observed(second.read(rendered));
+				const one = await observed(second.read(saved));
+				expect(one().todo.title).toBe('Tides');
+				await rename(0, 'Atoll');
+				const before = server.log.length;
+				await hear(second);
+				await vi.waitFor(() => expect(one().todo.title).toBe('Atoll'));
+				const shown = await observed(second.read(rendered));
+				await landed();
+				expect(shown()).toEqual(['Atoll', 'Reeds']);
+				expect(server.log.slice(before)).toEqual(['first']);
+			},
+		);
+
+		it('loads nothing again where the storage keeps no position', async () => {
+			const broken = { ...memoryStorage(), index: () => Promise.reject(new Error('blocked')) };
+			const { open, hear, rename, loads } = setup(broken);
+			const [first, second] = [open(), open()];
+			await observed(first.read(todos));
+			await hear(first);
+			await observed(second.read(todos));
+			await rename(0, 'Atoll');
+			const before = loads();
+			await hear(second);
+			expect(loads()).toBe(before);
+		});
+
+		it('reloads a server-rendered page at another position once before it connects', async () => {
+			const { server, open, hear, rename, loads } = setup();
+			const first = open();
+			await observed(first.read(todos));
+			const leave = await hear(first);
+			const second = open(
+				devalue.stringify({ reads: [], cursors: [[todoChanges.name + '\nundefined', '0']] }),
+			);
+			const list = await observed(second.read(todos));
+			await rename(0, 'Atoll');
+			leave();
+			await landed();
+			const invalidated = vi.spyOn(second, 'invalidate');
+			const before = loads();
+			await hear(second);
+			expect(list()).toEqual(server.rows);
+			expect(invalidated).toHaveBeenCalledTimes(1);
+			await landed();
+			// Once for the position, and once for the change the source sends again after the page's.
+			expect(loads() - before).toBe(2);
 		});
 	});
 
@@ -13017,37 +13546,51 @@ describe('octane/data after the computer sleeps', () => {
 		});
 		const events: unknown[] = [];
 		let wake = () => {};
-		const owner = createDataOwner({
-			transport,
-			listen: serverListener(async function* () {
-				yield devalue.stringify({});
-				while (true) {
-					while (events.length) yield devalue.stringify({ event: events.shift() });
-					await new Promise<void>((resolve) => (wake = resolve));
-				}
-			}),
-		});
+		const start = (create: typeof createDataOwner) =>
+			create({
+				transport,
+				listen: serverListener(async function* () {
+					yield devalue.stringify({});
+					while (true) {
+						while (events.length) yield devalue.stringify({ event: events.shift() });
+						await new Promise<void>((resolve) => (wake = resolve));
+					}
+				}),
+			});
+		let owner = start(createDataOwner);
+		const moves: (() => void)[] = [];
 		const ports: MessagePort[] = [];
 		return {
 			server,
 			held,
 			ports,
 			validate: validated.resolve,
+			/** Start a new owner, as after the browser stopped the worker, and move every tab to it. */
+			async replaceOwner() {
+				owner = start((await opened()).createDataOwner);
+				for (const move of moves) move();
+				await landed();
+			},
 			async send(event: { list?: TodoItem[]; todo?: TodoItem; late?: boolean }) {
 				events.push(event);
 				wake();
 				await landed();
 			},
 			async tab(listens = true) {
-				const { createReplica, listen } = await opened();
-				const { port1, port2 } = new MessageChannel();
-				ports.push(port1);
-				owner.connect(port1);
-				const store = createReplica(port2, {
+				const { createOwnerPort, createReplica, listen } = await opened();
+				function connect() {
+					const { port1, port2 } = new MessageChannel();
+					ports.push(port1);
+					owner.connect(port1);
+					closers.push(() => (port1.close(), port2.close()));
+					return createOwnerPort('ada', port2);
+				}
+				const store = createReplica(connect(), {
 					contracts: [...contracts, firstTodo, edits, unrelated],
 				});
+				moves.push(() => store.reconnect(Promise.resolve(connect())));
 				const stop = listens ? listen(store, edits).subscribe(() => {}) : () => {};
-				closers.push(() => (stop(), void store.dispose(), port1.close(), port2.close()));
+				closers.push(() => (stop(), void store.dispose()));
 				return store;
 			},
 		};
@@ -13388,6 +13931,153 @@ describe('octane/data after the computer sleeps', () => {
 		}
 		expect(shown).toEqual(Array.from(shown, (_, n) => `Later ${n}`));
 	});
+
+	describe('and the date is set back before a new owner starts', () => {
+		/** Show reads in a tab. Returns a function that says what they show. */
+		const show = (store: DataStore, ...reads: ('page' | 'list')[]) => {
+			const handles = reads.map((name) =>
+				name === 'page' ? store.read(todoPages, undefined) : store.read(todos),
+			);
+			for (const handle of handles) closers.push(handle.subscribe(() => {}));
+			return () =>
+				handles.map((handle) => {
+					const { status, value } = handle.getSnapshot();
+					return [status, ...(value ?? []).map(({ title }) => title)].join(' ');
+				});
+		};
+		const later = { id: 'b', title: 'Later', done: false };
+
+		/** Set the date back, start a new owner and run `act`. Returns what the server was asked. */
+		async function setBack(
+			world: Awaited<ReturnType<typeof shared>>,
+			rows: TodoItem[],
+			act: () => unknown,
+		) {
+			await landed();
+			ahead = -3_600_000;
+			await world.replaceOwner();
+			world.server.rows.splice(0, Infinity, ...rows);
+			world.server.log.length = 0;
+			void act();
+			await landed();
+			return world.server.log;
+		}
+
+		it.each([
+			['a changed row', [titled('Changed')], 'ready Changed'],
+			['no rows', [], 'ready'],
+		])('refreshes a page once when it has %s', async (_, rows, shown) => {
+			const world = await shared();
+			const store = await world.tab();
+			const showing = show(store, 'page', 'list');
+			const log = await setBack(world, rows, () => store.read(todoPages, undefined).refresh());
+			expect(log).toEqual(['page 0']);
+			expect(showing()[0]).toBe(shown);
+		});
+
+		it('shows what a tab reloads after invalidate()', async () => {
+			const world = await shared();
+			const store = await world.tab();
+			const showing = show(store, 'page', 'list');
+			const log = await setBack(world, [titled('Changed')], () => store.invalidate(['todo']));
+			expect(log.sort()).toEqual(['list', 'page 0']);
+			expect(showing()).toEqual(['ready Changed', 'ready Changed']);
+		});
+
+		it('asks once for a list first opened then, with a row an older page lacks', async () => {
+			const world = await shared();
+			const store = await world.tab();
+			show(store, 'page');
+			let showing!: () => string[];
+			const log = await setBack(world, [titled('Tides'), later], () => {
+				showing = show(store, 'list');
+			});
+			expect(log).toEqual(['list']);
+			expect(showing()).toEqual(['ready Tides Later']);
+		});
+
+		it('refreshes a page once after a feed sent a list with its row', async () => {
+			const world = await shared();
+			const store = await world.tab();
+			const showing = show(store, 'page', 'list');
+			// No request is as new as this value.
+			await landed();
+			await world.send({ list: [titled('Sent')] });
+			const log = await setBack(world, [titled('Changed')], () =>
+				store.read(todoPages, undefined).refresh(),
+			);
+			expect(log).toEqual(['page 0']);
+			expect(showing()[0]).toBe('ready Changed');
+		});
+
+		it('refreshes a page once after a list was refreshed and then published', async () => {
+			const world = await shared();
+			const store = await world.tab();
+			const showing = show(store, 'page', 'list');
+			await landed();
+			await store.read(todos).refresh();
+			await store.publish(todos, undefined, [titled('Published')]);
+			const log = await setBack(world, [titled('Changed')], () =>
+				store.read(todoPages, undefined).refresh(),
+			);
+			expect(log).toEqual(['page 0']);
+			expect(showing()[0]).toBe('ready Changed');
+		});
+
+		it.each([
+			['a page without a row', 'page', titled('Tides')],
+			['a row whose read left memory', 'row', titled('Changed')],
+		])('keeps %s over a refresh that began before it', async (_, newer, row) => {
+			const world = await shared();
+			const store = await world.tab();
+			const showing = show(store, 'page', 'list');
+			await setBack(world, [titled('Tides'), later], () => {
+				world.held.hold();
+				void store.read(todos).refresh();
+			});
+			await world.held.answered;
+			world.server.rows.splice(0, 2, row);
+			if (newer === 'page') await store.read(todoPages, undefined).refresh();
+			else await store.read({ ...firstTodo, keep: 0 }).refresh();
+			await landed();
+			world.held.release();
+			// The older reply disagrees with it, so the list asks again.
+			await vi.waitFor(() => expect(world.server.log).toHaveLength(3));
+			await landed();
+			expect(showing()).toEqual([`ready ${row.title}`, `ready ${row.title}`]);
+		});
+
+		it('asks once more for a page whose row is published while it refreshes again', async () => {
+			const world = await shared();
+			const store = await world.tab();
+			const showing = show(store, 'page', 'list');
+			await landed();
+			await store.read(todoPages, undefined).refresh();
+			const log = await setBack(world, [titled('Changed')], () => {
+				world.held.hold();
+				void store.read(todoPages, undefined).refresh();
+			});
+			await world.held.answered;
+			world.server.rows[0] = titled('Published');
+			await store.publish(firstTodo, undefined, { todo: titled('Published') });
+			world.server.rows[0] = titled('Latest');
+			world.held.release();
+			await vi.waitFor(() => expect(showing()[0]).toBe('ready Latest'));
+			await landed();
+			expect(log).toEqual(['page 0', 'page 0']);
+		});
+
+		it('refreshes two tabs once each', async () => {
+			const world = await shared();
+			const stores = [await world.tab(), await world.tab()];
+			const showing = stores.map((store) => show(store, 'page', 'list'));
+			const log = await setBack(world, [titled('Changed')], () => {
+				for (const store of stores) void store.read(todoPages, undefined).refresh();
+			});
+			expect(log).toEqual(['page 0', 'page 0']);
+			expect(showing.map((titles) => titles()[0])).toEqual(['ready Changed', 'ready Changed']);
+		});
+	});
 });
 
 describe('octane/data publications beside another tab', () => {
@@ -13477,6 +14167,55 @@ describe('octane/data publications beside another tab', () => {
 		expect(page.getSnapshot().value).toEqual([titled('Published')]);
 		expect(first()).toEqual({ todo: titled('Published') });
 		expect(server.log).toEqual(['first', 'page 0']);
+	});
+
+	it.each(['this', 'an older'])(
+		'keeps a newer row in a page when other reads join requests from before it, with a worker from %s build',
+		async (build) => {
+			if (build === 'an older') olderOwners();
+			const server = createServer();
+			const plain = read({ name: 'plain', output: schema<number>(Number.isInteger) });
+			const first = holdOneReply(async (request, signal) =>
+				request.name === plain.name
+					? { ok: true, value: 1 }
+					: (await server.transport(request, signal))!,
+			);
+			const second = holdOneReply(first.transport);
+			const [other, peer] = tabs(second.transport, 2, undefined, undefined, undefined, [
+				...contracts,
+				plain,
+			]);
+			first.hold();
+			const earlier = [other!.prefetch(plain, undefined)];
+			await first.answered;
+			second.hold();
+			earlier.push(other!.prefetch(todos, undefined));
+			await second.answered;
+			server.rows[0] = titled('Later');
+			const page = await observed(peer!.read(todoPages, undefined));
+			const joined = [peer!.prefetch(plain, undefined), peer!.prefetch(todos, undefined)];
+			await landed();
+			// Neither reply may date the page before itself.
+			first.release();
+			await landed();
+			second.release();
+			await Promise.all([...earlier, ...joined]);
+			await landed();
+			expect(server.log).toEqual(['list', 'page 0']);
+			expect(page()).toEqual([titled('Later')]);
+		},
+	);
+
+	it('asks once for a list opened after invalidate(), with a worker from an older build', async () => {
+		olderOwners();
+		const server = createServer();
+		const [store] = tabs(server.transport, 1);
+		void store!.invalidate(['todo']);
+		await landed();
+		const list = await observed(store!.read(todos));
+		await landed();
+		expect(server.log).toEqual(['list']);
+		expect(list()).toEqual([titled('Tides')]);
 	});
 
 	it('keeps a row from receive() over a list asked for in the same millisecond', async () => {

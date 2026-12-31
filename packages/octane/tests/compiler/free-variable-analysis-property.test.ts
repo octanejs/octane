@@ -64,6 +64,14 @@ const CAPTURING_FORMS: ReadonlyArray<readonly [string, string]> = [
 	['object computed key', '(s) => ({ [outerConst]: s.a })[outerConst]'],
 	['template literal', '(s) => `${outerConst}`.length + s.a'],
 	['switch discriminant', '(s) => { switch (outerConst) { default: return s.a; } }'],
+	[
+		'switch case test',
+		'(s) => { switch (s.a) { case outerConst: let v = 1; return v; } return 0; }',
+	],
+	[
+		'shadowed only in a switch before it',
+		'(s) => { switch (s.a) { case 1: const outerConst = 2; return outerConst; } return outerConst; }',
+	],
 	['assignment to outer binding', '(s) => { outerLet = s.a; return outerLet; }'],
 	['update expression on outer binding', '(s) => { outerLet++; return s.a; }'],
 	[
@@ -127,6 +135,10 @@ const SELF_CONTAINED_FORMS: ReadonlyArray<readonly [string, string]> = [
 	[
 		'shadowing a component name with its own binding',
 		'(s) => { const outerConst = 3; return s.a + outerConst; }',
+	],
+	[
+		'own switch case binding, read in the next case',
+		'(s) => { switch (s.a) { case 1: let outerConst = 3; default: outerConst = 4; return outerConst; } }',
 	],
 ];
 

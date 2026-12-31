@@ -73,6 +73,7 @@ import {
 	BRANCH_SLOTS_USED,
 	CONTEXT_USED,
 } from '../capability-flags.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import { explicitSignalOwners } from '../signals/owner-context.js';
 import { RENDERER_INVOCATION_SITE } from './signal-owners.js';
@@ -94,6 +95,7 @@ import {
 	DRAIN_ID,
 	RENDERED_CUES,
 	renderingFocus,
+	MISSED,
 } from './engine.js';
 import { PASSIVE, passiveScheduled, blockIsAncestorOf, pendingPassiveUnmounts } from './effects.js';
 import type { TrackedThenable, WarmEntry } from './use.js';
@@ -415,6 +417,8 @@ export interface BlockRare {
 	// A universal root's boundary. The root keeps its own unfinished transitions,
 	// so an enclosing @try has nothing to roll back when they render.
 	keepsTransitions: boolean;
+	// On the body of a boundary: a part of it went with an error that left it.
+	contentLost: boolean;
 }
 
 /** The Block's feature-only record, allocated on first use. Never call it on a LiteBlockImpl. */
@@ -436,6 +440,7 @@ export function blockRare(block: Block): BlockRare {
 		eventCommitted: 0,
 		vt: null,
 		keepsTransitions: false,
+		contentLost: false,
 	});
 }
 
@@ -1157,6 +1162,7 @@ function unmountBlockInner(block: Block, detachDom: boolean): void {
 		if (owner?.current === block) {
 			owner.generation++;
 			owner.wakeable = null;
+			if (ROOT_SUSPENSE) MISSED.delete(owner);
 			owner.request = null;
 			if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.discard(owner);
 		}
