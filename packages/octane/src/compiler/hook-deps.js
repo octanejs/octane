@@ -638,8 +638,9 @@ function buildScopes(
 				);
 			}
 			if (record !== null) {
-				// A component's own props always exist. A `.map()` row's key is on the
-				// element that its callback returns.
+				// A component gets a props object from its parent. Only a root rendered
+				// without props has none. A `.map()` row's key is on the element that its
+				// callback returns.
 				const props = record.parameters[0];
 				if (props && node.type === 'FunctionDeclaration' && /^[A-Z]/.test(node.id?.name))
 					props.objectPaths = new Set(['']);
