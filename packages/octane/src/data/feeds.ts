@@ -260,7 +260,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		}
 		if (before === undefined) return store.invalidate(tags);
 		// A later load must not join a request another tab started before this.
-		source.markInvalidated(tags);
+		source.markChanged(tags, [], undefined);
 		// A page with this cursor of its own already has what came before it.
 		const seeded = cursor !== null;
 		if (!seeded) source.invalidateSeeds(tags, false);
@@ -595,7 +595,7 @@ function applyChanges(
 		selectionKeys,
 		namesOf,
 		persisted,
-		markInvalidated,
+		markChanged,
 		invalidateSeeds,
 		conflictSeed,
 		discardSeed,
@@ -613,6 +613,8 @@ function applyChanges(
 	let deferred: Set<Entry> | undefined;
 	const names = new Set<string>();
 	const tags: string[] = [];
+	/** The keys of the reads this frame replaces as a whole. */
+	const replaced: string[] = [];
 	const frame = source && frameOrders.get(source);
 	if (process.env.NODE_ENV !== 'production') {
 		const s = inspection(store);
@@ -767,6 +769,7 @@ function applyChanges(
 			}
 			// Only a read the store holds takes it; a saved copy of one it does not is out of date.
 			const key = entryKey(change.read.name, change.input);
+			replaced.push(key);
 			const entry = entries.get(key);
 			if (entry) {
 				const older = overtaken(entry);
@@ -966,9 +969,7 @@ function applyChanges(
 	// The live request checks deferred values. Edits and tags from the same
 	// frame must not cancel that request or its recheck.
 	if (deferred) for (const entry of deferred) reload.delete(entry);
-	// The owner's date orders its own frames. Without one, a later load must not
-	// join a request another tab started before this change.
-	if (tags.length > 0 && after === undefined) markInvalidated(tags, deferred);
+	markChanged(tags, [...names, ...replaced], after, deferred);
 	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
 	if (names.size > 0) {
 		invalidateSeeds(names);
