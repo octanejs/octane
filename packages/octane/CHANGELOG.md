@@ -1,5 +1,146 @@
 # octane
 
+## 0.46.0
+
+### Minor Changes
+
+- 0e8fb73: Add the `refreshOnConnect` option to `feed()`. With `refreshOnConnect: true`, a
+  first connection without a cursor to resume from reloads the reads in `covers`
+  once the source is listening. A change made after a read loaded and before the
+  feed was listening is then no longer missed, also in a tab that joins a feed
+  another tab already has open.
+- ad34df0: `compiler.strongImports` now also reports in editors, `tsrx-tsc`, and TypeScript 7 with
+  `@tsrx/content-mapper`. When `octane.config.ts` sets `strongImports: true`, they check
+  imported calls in `.tsrx` files and apply `strong: true`, including its JSX types, to
+  modules without a `"use strong"` directive. Write both settings as literal values. Other
+  projects see no change.
+
+### Patch Changes
+
+- 232dc0f: `octane analyze` lists the calls that reach the same line of another module under that line, instead of repeating the error for each call. With `compiler.strongImports`, those diagnostics also carry a `cause` with the line they reach.
+- 586d5ba: Write boolean `value` props as "true" and "false" on standard elements so forms submit the supplied value instead of the option label.
+- 0681425: Keep newer rows in a page returned with a delayed write, even after the list that loaded them leaves the cache.
+- c1ebc6e: Keep a row from the page of a later write when an earlier write replies last.
+- 5b51802: Detach refs from the failed tree and run the fallback's refs and layout effects before `flushSync` returns when an error boundary catches a layout effect or layout snapshot error.
+- a93c5cb: Date bundled read values at write confirmation so slower schema validation cannot replace a newer server-rendered snapshot in another replica.
+- ce836ed: Keep an edit on screen when a refresh, `invalidate()` or a feed's reload read the server before the edit arrived there. It no longer disappears for a moment when the write is confirmed.
+- be5d97b: Keep an older reply from bringing back a deleted row in a list whose `entities`
+  selector returns nothing while it is empty. Such a list now loads again after a
+  write to its entity, as a list with rows does, so a created row also shows in
+  it. Writes to other entities leave it alone. If the list is still empty then
+  and the reply is equal, it keeps its value, so a component that writes whenever
+  the list changes settles. If a feed adds or removes a row of the list's entity
+  while the empty list loads, the list loads again instead of showing the older
+  reply as current. In a tab that shares an owner, invalidating an entity the list holds
+  no longer lets an older empty reply clear it. A list that was already reloading
+  no longer stays stale when a feed changes one of its records while a write's
+  copy of it is validating.
+- 83ecc35: Request a fresh result after `receive()` or an undated feed event invalidates a
+  tag, rather than accepting a reply to a request that started before the change.
+- 2ae2d7a: Keep a list's full feed update when a tab joins an older page request that returns the same rows.
+- b4e8546: Let a first subscribed read finish when an unrelated feed changes a record. If the reply selects a changed entity type, recheck it before showing it.
+- 291d910: Keep the latest queued feed value stale when consecutive refreshes fail.
+- 829557f: Tell a tab that was disconnected from the shared owner how writes ended while it was away, so a refused edit no longer stays on top of freshly loaded data.
+- 6a3a48d: Fix view ordering when nullable sort fields use both null and undefined.
+- cfb46d0: `prefetch()` now loads again when an invalidation or a gap in a feed interrupts it, even if nothing else reads the value, and waits for the new value. Before, it finished with the old value or with none.
+- cfb46d0: Keep `prefetch()` waiting for the load, restore or publication that replaces the one it joined, instead of finishing early or hanging. A read with `cancel: true` now keeps that load even if its last subscriber leaves as the load starts. An invalidated request now stops even if a subscriber throws, and a queued window reload no longer cancels a newer prefetch, which loads the missing rows even while the window is fresh. A prefetch whose restore is replaced no longer waits for storage to open. A reply that arrives out of date after the saved copy expired is now requested again without waiting for storage.
+- 8640732: Recheck a value being published when a tag for an entity it first selects is
+  invalidated during validation, rather than showing it as fresh.
+- 2f0672f: Stop a tab from sending the same request again and again after the computer's date was set back and the browser started a new shared worker. The tab now asks once and shows the reply.
+- 0a508ae: Keep a newly published or edited row over an older reply to another tab after the computer's date was set back, and show what other tabs load after that.
+- 9124417: Show a read's latest value when it is read again before that value is saved. A read dropped soon after its last reader left could come back with the older value from persistent storage.
+- 7d78868: Wake a read suspended on its first value when a replacement request supplies a
+  usable value, rather than waiting for the superseded request to settle.
+- c8b4810: Keep controlled-input code out of bundles that spread props or create elements without form controls.
+- 236ad45: Clear `call.signal.onabort` when an explicitly fenced in-process read or write
+  and its nested reads settle so a later cancellation does not run the callback.
+  Listeners registered with `addEventListener` still need explicit cleanup.
+- ed47d1e: Give an error to the `@catch` around the part that failed. In a transition, or while a `@try` or a hidden `<Activity>` waited for data, the `@catch` around a part that was updated at the same time could take it. The page then lost its content, and without an outer `@catch` the error was never reported. A fallback with state now also shows after a transition that renders in several steps. A fallback inside a hidden `<Activity>` no longer shows on the visible page.
+- 424eb3e: When a component in a `@try` throws, clean up the content that the same update was removing. Its effect and ref cleanups now run, its portals leave the page, and it can no longer take the whole page with it later.
+- 02db097: Release WebSocket and pub/sub feed abort listeners when their iterators end,
+  including when connection setup fails. Skip connections whose signal is already
+  aborted.
+- 4e34943: Keep a feed's edit or removal in a list when the reload it causes fails.
+- 2ae2d7a: Keep the feed value shown after a failed refresh when a tab joins an older page request.
+- 25c5da7: Keep list and count snapshots consistent when a feed changes both and invalidates the list in the same update.
+- 56c0026: Keep a refresh running when the read's entity selector throws on a full feed update.
+- 7ceb484: A failed request inside a nested `@try` no longer sticks while the outer `@try` still shows its `@pending`. If the component gets a new request before the outer content shows, its data now appears instead of the old error, and `onCaughtError` only gets the error that shows. If the nested `@try` has no `@catch`, the outer `@catch` stays when other data arrives, and an error that nothing catches is reported instead of lost.
+- cce4cf6: Fix "Too many re-renders" from a transition in hidden content that waits for data. It happened when the transition updated a component that sets its own state while rendering, inside a hidden `<Activity>` or behind a `@pending` fallback. If nothing caught the error, the whole page was removed. The transition now renders and shows with the rest of the content. A component that never settles still throws.
+- 470c42f: Load a module in which an otherwise unused constant, such as `const MemoCard = memo(Card)`, reads something that only a split `<Hydrate>` uses. The page failed with "Card is not defined". With `<Hydrate independent>` it still does.
+- a312e2a: Keep the page when an app without Suspense renders a `<Hydrate split={false}>` first and a split `<Hydrate>`, one with a `fallback`, or a late `lazy()` after it. In production builds with 0.31.0 to 0.45.0, the next update removed the page with "Cannot set properties of undefined (setting 'hostEvents')".
+- 79053a0: Keep unopened server snapshots from restoring records that a newer read, write or feed has changed or removed in `octane/data`.
+- bec6f7a: Keep a locally received row edit or removal when an older read from another tab shares the same wall-clock millisecond. Reads from a later millisecond can still replace it.
+- 1d01e99: Keep an older page reply from restoring rows that a newer overlapping window omitted in `octane/data`.
+- 1071186: Keep the page when a part fails in a transition and its `@catch` shows something that loads data itself. Without a `@pending` further out, the whole root was removed, even if the failing part was in a hidden `<Activity>`. The old page now stays until the fallback can show. If a fallback throws in a transition, the next `@catch` around it now gets the error. If that one's fallback throws too, `onUncaughtError` gets the later error, not the first one.
+- adf6dc2: Keep the server-rendered page when a component that returns JSX renders a keyed component, such as `<Profile key={user.id} />`. Hydration reported a mismatch and rendered the page again on the client.
+
+  Split `<Hydrate>` ownership in returned JSX now matches the client for fallback and spread boundaries and keyed block roots, and a plain returned `<main><Hydrate when={load()}>...</Hydrate></main>` keeps its server-rendered page through hydration.
+- f52bb1c: Recheck a list when a feed replaces it with a value received before a newer edit to one of its records, instead of undoing that edit and showing the list as fresh.
+- c868379: Keep user edits when an uncontrolled input or textarea receives its first `defaultValue` after mount. Reset still uses the new default.
+- c9d29ba: Keep newer published rows and prefetched lists when a delayed peer write settles.
+  Stop showing a confirmed draft when a newer list refresh omitted it.
+- c1ebc6e: Views keep missing relations empty when another view holds an older record
+  or receives one with an earlier write. Later updates still reach both views.
+- cb8aee8: Hydrate a `<Hydrate>` inside another `<Hydrate>` when only the inner one uses a component or constant of the same file. Before, the page threw "… is not defined", and with an `independent` outer part the build could stop. The same goes for a component that one `<Hydrate>` uses and another shows only in static content (`split={false} when={never()}`).
+- a7396f6: Keep feed updates to related records when a refused edit restores a hidden row or its previous relation.
+- 724ad10: Preserve newer rows in a retained page when a feed edits another row and an older write settles after list eviction.
+- 4b5b260: Show a newer value from another tab when this tab's own reload fails.
+- 3fdc1eb: Prevent authored bindings from intercepting generated custom-hook calls and host ref attachment, replacement or cleanup. Keep first-intersection delivery bound to the hook's own committed event.
+- 6d3516b: Keep a newly published value over an older reply after the computer sleeps on macOS or Linux. Show later edits from other tabs and feeds after a sleep or after the date was changed.
+- af6eed7: Keep a record that `publish()` delivered when a list or page another tab asked for earlier arrives after it.
+- 27bf6b9: In the tab that refreshed a row, mark it stale and check it again when a feed edit queued before the reply finishes validating after it. The edit used to undo the refresh and show the old row as fresh.
+- 1078f9a: Undo a blocked Back correctly after the browser refused an earlier `pushState`.
+- a57a39b: Resolve relative preloads and form actions against the current page and keep search parameters when navigating to a fragment.
+- c9d29ba: Recheck the page instead of treating an earlier rename as fresh when two tabs get their write replies in reverse order.
+- 0f3393c: Retry a cancelled live read when a subscriber returns after a concurrent restore. Keep showing the saved value until the live reply arrives.
+- 7988928: Retry a page whose refresh failed before loading the next page, even while its
+  confirmed rows are still available. Keep `more` true so the last page can be retried.
+- fb476a1: Render a directive or another block that is the only output of a `@{ }` block in returned JSX, such as `return <main>@{ @if (open) { <p>{label}</p> } }</main>`. It threw "label is not defined" in the browser.
+- ed03b5e: Skip JSON parsing for plain text in router search parameters when it cannot start a JSON value.
+- 15a4552: Recheck a value from `publish()` when a feed changed one of its records in the same clock tick, instead of showing the older record as current.
+- 6093526: Keep a confirmed list stale and reload it when a feed removal cannot be
+  validated against the read's custom output schema.
+- 8ca2541: Apply select values and defaults after `multiple` so prop order does not change the selection or reset user edits.
+- 5c8923f: When a write or feed event interrupts the first load of a plain read in several tabs, the tabs can now share one replacement request started after the change.
+- 36d401c: When a write invalidates a plain read during an explicit refresh, tabs can now share the replacement request started after the write. A later refresh still requests a new value.
+- 871648d: Keep a shared feed connected when two subscriptions use the same callback and only one unsubscribes.
+- 3886677: Restart a paused universal transition without yielding when an external store snapshot changes between slices, so newly mounted readers commit a consistent snapshot.
+- 104b177: Import `accountGrant` from `octane/data` to read `call[accountGrant]` in an
+  inline handler without importing the server runtime. The existing
+  `octane/data/server` export still provides the same symbol.
+- 8527270: `compiler.strongImports` now checks state updaters inside an imported hook's effects, such as `setWidth(() => window.innerWidth)`. An impure updater or reducer in an imported hook is reported as `OCTANE_STRONG_IMPURE_UPDATER`, as it is in one file, instead of as an impure call during render.
+- cee84c1: With `strongImports`, an error inside a function you pass to an import now names that import and says when it runs the function, such as during effect setup.
+- 5e09f74: Fix lost updates next to a component that waits for data without a `@try` around it. The other updates of the same render stayed off the page, and some of them never came back: neither when the data arrived nor when the component no longer needed it. They show now.
+- adfae90: Keep updating a component after `startTransition` and then `flushSync` update it and the `flushSync` update waits for data. Before, the component could ignore every later update.
+- 0e9462f: Write boolean values as "true" and "false" for the SVG attributes `autoReverse`, `externalResourcesRequired`, `focusable` and `preserveAlpha`.
+- 1e89197: `flushSync` no longer renders a transition in a `@try` that shows its `@pending` fallback. The transition keeps its own task, so an update before it can still replace what it would show, and `isPending` and `useFormStatus` stay pending until it renders.
+- c62951c: Fix universal `@try` blocks taking over another block's state. When a `@try` with different arms takes another one's place, it now starts fresh. Before, it could rethrow the first block's caught error although it has no `@catch`, or hold a transition open until its own promise resolved instead of showing `@pending`.
+- fba5daa: Fix three problems with a transition in a universal root inside a DOM boundary, such as a scene in `@octanejs/three`'s `Canvas`.
+
+  - A scene transition that waits for data is no longer lost when the DOM drops the render it was part of. This happened when a DOM sibling in the same transition also waited for data, when an update elsewhere on the page interrupted the render, or when the scene was hidden. The scene kept its old content for good, and `isPending` went back to `false`. Other updates of the scene still show as soon as it is back on screen, even while the transition waits.
+  - A scene inside a hidden `<Activity>` no longer renders over and over while it has an unfinished transition. The transition now waits until the scene is shown.
+  - A page transition and a scene transition that interrupt each other no longer restart each other without end.
+- 528455b: Stop a universal root, such as a scene in `@octanejs/three`'s `Canvas`, from rendering over and over while the DOM hides it. This happened when a panel in the scene got its data while a sibling in the same `@pending` boundary was still waiting, or while an `<Activity>` around the scene was hidden. If the panel's data came from a store that changed, the page froze. The panel now shows its content together with the scene.
+- fba5daa: Keep a scene in a universal root, such as a `Canvas`, on screen when it starts a transition inside a DOM `@try`. The scene could render until Octane stopped it with "Maximum update depth exceeded".
+- be5ec43: Stop a universal root inside a DOM boundary, such as a scene in `@octanejs/three`'s `Canvas`, from rendering over and over while it waits for data. This happened when a panel in the scene was already waiting behind its own `@pending` fallback, an update made the whole scene wait, and the panel's data arrived first. If the panel's data came from a store that changed, the page froze.
+- 3efc4dd: Fix a universal panel that blocks the rest of its root when its data fails to load. Without a `@catch`, every later render threw the same error again. On an asynchronous host such as Lynx, no update showed until the panel got something else to load, and other loading panels could stay on their fallback. The panel now stays on its `@pending` fallback, everything else goes on, and the same error is no longer reported again with every update. `onUncaughtError` runs after that commit, so it can still render or unmount. A `render`, `renderAsync` or `prepare` call that brings the error itself still throws it.
+- e21c631: A transition in a universal root no longer waits for a panel that already shows its `@pending` fallback. It commits as soon as its own data is ready, and the panel's content appears when its data arrives, with the transition's updates. A transition still waits rather than hide content that is on screen.
+- 9201bff: Universal renderers now show a write to a signal bound to a host prop or text right away while a transition is waiting or partly rendered, instead of holding it until the transition finishes.
+- 6c0f3ea: Fix universal roots losing an update that waits for data. The props of a suspended `root.render()` no longer go back to the previous ones when another update interrupts a time-sliced transition, or when the host rejects its batch or an unmount. This includes `undefined` or `null` as the new props.
+- 36af9c7: Fix universal roots losing queued work when a `renderAsync()` call is refused. A call made while a batch awaits acknowledgement, in a layout effect, or during an unmount still rejects, but it no longer cancels a queued transition or a suspended render. On Lynx, a `root.render()` call made before the previous commit was acknowledged could drop a transition for good.
+- 36af9c7: Fix universal roots losing work when the host rejects a batch or an unmount. If a render or another unmount started right after the rejection, the root could go back to the props of an older render, lose content whose data had loaded, or not show an update until something else rendered. `flushUniversalSync()` also no longer throws when a root has an update waiting for the host to answer its unmount.
+- 3e37186: In universal renderers, keep a component up to date when an `@if`, `@switch`, `@for` or `@try` body reads a store or signal and a transition finishes rendering that body in a later task. The component used to miss every later change. Writing a store or signal during that part of the render now throws, as it already did when the transition rendered in one task.
+
+  Also keep a `memo` component subscribed to the stores and signals it reads when an update around it leaves its props equal. A transition, such as a write to another store, used to end those subscriptions.
+- 427e019: In universal renderers, show one value of a store read with `use(store)`, or of a signal, when it changes while a transition is still rendering. Components that the transition adds could briefly show the old value next to the new one.
+
+  Also don't keep the `@catch` content of an error on screen when the store value that caused it changed before the transition finished. The component now renders with the current value, which also works for `useSyncExternalStore`.
+- 5a980cf: Fix a universal fallback that never went away. If a transition started while a `@pending` fallback was on screen, suspended, and then threw an uncaught error, the fallback stayed after its own data had loaded. Only an update in the component around it brought the content back. The fallback's retry now survives the failed transition.
+- 5ec801b: Fix two problems with a transition that starts in a universal root after a render has finished and before the host has accepted it, as can happen on Lynx.
+
+  - A state that this render reset, with `useLinkedState` or by setting it when a prop changed, no longer goes back to its previous value on the next urgent update.
+  - In a component whose list the host draws from template programs, the transition's value no longer shows before the transition is ready.
+
 ## 0.45.0
 
 ### Minor Changes

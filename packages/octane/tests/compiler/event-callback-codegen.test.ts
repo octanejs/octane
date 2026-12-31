@@ -108,39 +108,37 @@ describe('compiler-owned native event callbacks', () => {
 	});
 
 	it('bundles only event arguments that survive being hoisted to render time', () => {
-		const handler = (arg: string) =>
+		const button = (arg: string) => `<button onClick={() => select(${arg})}>go</button>`;
+		const inRow = (arg: string) => `@for (const row of rows; key row.id) { ${button(arg)} }`;
+		const handler = (arg: string, page = button) =>
 			compile(
 				`
         import { useRef } from 'octane';
         export function App(props) @{
           const box = useRef(null);
-          const { select, row, n, build, flag, key } = props;
-          <button onClick={() => select(${arg})}>go</button>
+          const { select, row, rows, n, build, flag, key } = props;
+          ${page(arg)}
         }
       `,
 				'event-bundle-args.tsrx',
 				{ hmr: false, dev: false },
 			).code;
-		const bundled = (arg: string) => /_\$evt\d+\(/.test(handler(arg));
+		const bundled = (arg: string, page = button) => /_\$evt\d+\(/.test(handler(arg, page));
 
 		// Value-stable and cheap: what the expression yields at render time is
-		// what it would have yielded at click time. A getter behind `row.id` or a
-		// `valueOf` behind `n + 1` is the optimization's standing premise, so the
-		// two are admitted on the same terms rather than one being refused.
-		for (const arg of [
-			'row',
-			'row.id',
-			'row?.id',
-			"'go'",
-			'!flag',
-			'n + 1',
-			'+n',
-			'n < 1',
-			'`row-${row.id}`',
-			'row.id ?? n',
-			'flag ? n : 0',
-		])
+		// what it would have yielded at click time. A `valueOf` behind `n + 1` is the
+		// optimization's standing premise.
+		for (const arg of ['row', "'go'", '!flag', 'n + 1', '+n', 'n < 1', 'flag ? n : 0'])
 			expect(bundled(arg)).toBe(true);
+
+		// A field needs its object, and `row` may still be missing when the page
+		// renders. In a list, the key has read `row.id` already. A getter behind it
+		// is the same standing premise.
+		for (const arg of ['row.id', 'row?.id', '`row-${row.id}`', 'row.id ?? n']) {
+			expect(bundled(arg, inRow)).toBe(true);
+			expect(handler(arg)).toContain(`() => select(${arg})`);
+			expect(bundled(arg)).toBe(false);
+		}
 
 		// These break value stability outright: a call does unbounded, observable
 		// work; a fresh array/object/regex allocates an identity that can never
