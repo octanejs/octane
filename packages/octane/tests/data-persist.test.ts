@@ -3603,18 +3603,20 @@ describe('octane/data live updates and cache lifecycle', () => {
 	});
 
 	it.each([
-		['prefetch', 'a refused publication', false],
-		['prefetch', 'an invalidation', true],
-		['subscriber', 'an invalidation', true],
-		['subscriber', 'an event for one of its rows', true],
-		['subscriber', 'an invalidated publication', true],
+		['prefetch', 'a refused publication'],
+		['prefetch', 'an invalidation'],
+		['subscriber', 'an invalidation'],
+		['subscriber', 'an invalidation by a tag the copy lacks'],
+		['subscriber', 'an event for one of its rows'],
+		['subscriber', 'an invalidated publication'],
+		['subscriber', 'a refreshed publication'],
 	] as const)(
-		'keeps the saved value for a %s when %s interrupts its restore and the reload fails',
-		async (reader, change, stale) => {
+		'keeps the saved value for a %s, as stale, when %s interrupts its restore and the reload fails',
+		async (reader, change) => {
 			const persist = cache(memoryStorage(), 'ada');
 			const tagged = { ...shelf, tags: ['shelf'] };
 			const before = createDataStore({ transport: server(books()).transport, persist });
-			await before.prefetch(tagged, undefined);
+			await before.prefetch(change.endsWith('lacks') ? shelf : tagged, undefined);
 			await before.dispose();
 
 			const key = Promise.withResolvers<string>();
@@ -3632,7 +3634,8 @@ describe('octane/data live updates and cache lifecycle', () => {
 					? store.publish(tagged, undefined, change.startsWith('an ') ? books() : [{ id: 'd' }])
 					: undefined;
 				published?.catch(() => {});
-				if (stale) store.invalidate(['shelf']);
+				if (change === 'a refreshed publication') void store.read(tagged).refresh();
+				else if (change !== 'a refused publication') store.invalidate(['shelf']);
 			}
 			await vi.waitFor(() => expect(offline).toHaveBeenCalled());
 			await waiting;
@@ -3643,10 +3646,44 @@ describe('octane/data live updates and cache lifecycle', () => {
 
 			const after = createDataStore({ transport: offline, persist });
 			await after.prefetch(tagged, undefined);
-			expect(after.read(tagged).getSnapshot()).toMatchObject({ value: books(), stale });
+			expect(after.read(tagged).getSnapshot()).toMatchObject({ value: books(), stale: true });
 			await after.dispose();
 		},
 	);
+
+	it('forgets that a read without a value was refreshed once it saves one', async () => {
+		const storage = memoryStorage();
+		const persist = cache(storage, 'ada');
+		const marks = async () => {
+			const commits = vi.spyOn(storage, 'commit');
+			const store = createDataStore({ transport: server(books()).transport, persist });
+			store.invalidate(['count']);
+			await saved();
+			await store.dispose();
+			// Marks are saved under their partition's own name.
+			const sizes = commits.mock.calls.flatMap(([partition, put]) =>
+				put.filter(({ meta }) => meta.key === partition).map(({ meta }) => meta.size),
+			);
+			commits.mockRestore();
+			return sizes.at(-1)!;
+		};
+		const size = await marks();
+		const offline = createDataStore({
+			transport: () => Promise.reject(new Error('offline')),
+			persist,
+		});
+		await offline.prefetch(shelf, undefined);
+		await offline.read(shelf).refresh();
+		await saved();
+		await offline.dispose();
+		expect(await marks()).toBeGreaterThan(size);
+
+		const online = createDataStore({ transport: server(books()).transport, persist });
+		await online.prefetch(shelf, undefined);
+		await saved();
+		await online.dispose();
+		expect(await marks()).toBe(size);
+	});
 
 	it.each(['restore', 'paused restore', 'fetch'])(
 		'erases a read while its %s is in flight, and keeps the others',

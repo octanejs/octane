@@ -397,7 +397,7 @@ export function createPersistence(
 	/** Breaks ties between writes journaled in the same millisecond. */
 	let submitted = 0;
 	const ended = new Set<string>();
-	/** When each tag was last marked stale, kept in its own partition. */
+	/** When each tag, or a read without a value, was last marked stale, kept in its own partition. */
 	let marksPartition = '';
 	const marks = new Map<string | null, number>();
 	/** A logical timestamp keeps later invalidations distinct within one clock tick. */
@@ -586,7 +586,11 @@ export function createPersistence(
 		const saves = keys.map((key) =>
 			closing?.has(key) ? closing.get(key) : dirty.has(key) ? collect(key) : collected.value(key),
 		);
-		keys.forEach((key, i) => sealing.collect(key, saves[i]));
+		keys.forEach((key, i) => {
+			sealing.collect(key, saves[i]);
+			// Marks for one read concern the copy this replaces.
+			if (saves[i] !== undefined && marks.delete(key)) marksChanged = true;
+		});
 		collected.clear();
 		dirty.clear();
 		// Later frames can arrive while encryption or storage is pending. Their
@@ -743,7 +747,7 @@ export function createPersistence(
 				schedule();
 				const marked =
 					(marks.get(null) ?? 0) > stored.at ||
-					stored.tags.some((tag) => (marks.get(tag) ?? 0) > stored.at);
+					[key, ...stored.tags].some((tag) => (marks.get(tag) ?? 0) > stored.at);
 				return { ...stored, stale: marked || stored.stale, revision };
 			} catch {
 				if (currentRevision(name, revision)) forget(name);
@@ -919,7 +923,7 @@ export class SaveQueue extends Map<string, { saving: Saving | null | undefined; 
 			}
 			return false;
 		};
-		return marked(null) || saving.stored.tags.some(marked)
+		return marked(null) || [key, ...saving.stored.tags].some(marked)
 			? { ...saving, stored: { ...saving.stored, stale: true } }
 			: saving;
 	}

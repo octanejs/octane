@@ -1258,6 +1258,7 @@ export function createDataOwner(options: {
 			if (marked(null) || stored.tags.some(marked))
 				saving = { ...saving, stored: { ...stored, stale: true } };
 		}
+		invalidated.delete(key);
 		p.mark(key, saving);
 	}
 	function persist(port: OwnerPort, { id, op, args }: Extract<ToOwner, { t: 'persist' }>): void {
