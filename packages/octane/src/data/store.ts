@@ -3290,10 +3290,11 @@ export function createStore(
 						undefined,
 						before,
 					);
-					if (process.env.NODE_ENV !== 'production') {
+					if (process.env.NODE_ENV !== 'production')
 						trace.apply(store, entry, 'load', abort.signal);
-						if (!current()) return;
-					}
+					// A reader told of a shared row can replace this load, or close the read.
+					if (late) entry.stale = true;
+					if (!current()) return;
 					// A write or a feed may have installed an older record while this request
 					// ran. If the shared table disagrees, only a later load can settle the refresh.
 					if (refresh && kept && !late) {
@@ -3794,6 +3795,7 @@ export function createStore(
 							// A restored value still owes the live read this cancels.
 							if (created.startup && created.hasBase && created.baseSeq === 0) created.stale = true;
 							supersede(created, true);
+							created.busy = undefined;
 							restoreCached(created);
 							touch(created);
 						}

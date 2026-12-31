@@ -1088,17 +1088,19 @@ describe('feeds', () => {
 			const rows = (...titles: string[]) =>
 				titles.map((title) => ({ id: title[0]!, title, done: false }));
 			const server = { rows: rows('a', 'b', 'c') };
-			const requests: { signal: AbortSignal; reply(ok?: boolean): Promise<void> }[] = [];
+			const requests: { name: string; signal: AbortSignal; reply(ok?: boolean): Promise<void> }[] =
+				[];
 			const store = createDataStore({
 				transport: ({ kind, name, input }, signal) => {
 					if (kind === 'write') return Promise.resolve({ ok: true, value: input });
-					const value = name === firstTodo.name ? { todo: server.rows[0] } : server.rows;
+					const rows = server.rows.slice((input as { offset?: number } | undefined)?.offset);
+					const value = name === firstTodo.name ? { todo: rows[0] } : rows;
 					const { promise, resolve } = Promise.withResolvers<DataReply>();
 					const reply = (ok = true) => {
 						resolve(ok ? { ok, value } : { ok, code: 'offline' });
 						return clock.advance(0);
 					};
-					requests.push({ signal, reply });
+					requests.push({ name, signal, reply });
 					return promise;
 				},
 			});
@@ -1268,6 +1270,76 @@ describe('feeds', () => {
 				expect(handle.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
 			},
 		);
+
+		it('counts again for a read that was closed during a load that it cancels', async () => {
+			const { clock, requests, store, edit } = busy();
+			const handle = store.read({ ...todos, fresh: Infinity, cancel: true });
+			const close = handle.subscribe(() => {});
+			await clock.advance(0);
+			await requests.at(-1)!.reply();
+			store.invalidate(['todo']);
+			for (let i = 0; i < 20; i++) await edit();
+			close();
+			await clock.advance(5000);
+			stops.push(handle.subscribe(() => {}));
+			await clock.advance(0);
+			const { length } = requests;
+			for (let i = 0; i < 3; i++) await edit();
+			expect(requests).toHaveLength(length + 3);
+		});
+
+		it.each([
+			{ act: 'closes the list', build: 'development' },
+			{ act: 'closes the list', build: 'production' },
+			{ act: 'refreshes the list', build: 'development' },
+			{ act: 'refreshes the list', build: 'production' },
+		])("a reader told of a late reply's row $act ($build)", async ({ act, build }) => {
+			vi.stubEnv('NODE_ENV', build);
+			stops.push(() => vi.unstubAllEnvs());
+			const { clock, server, requests, store, edit } = busy();
+			const sent = (name: string) => requests.filter((request) => request.name === name);
+			const list = { ...todoPages, fresh: Infinity, cancel: true };
+			const handle = store.read(list);
+			const close = handle.subscribe(() => {});
+			let told: (() => void) | undefined;
+			const lower = store.read({ ...list, name: 'todos.lower' }, { offset: 21 });
+			stops.push(lower.subscribe(() => told?.()));
+			await clock.advance(0);
+			for (const { reply } of requests) await reply();
+			store.invalidate(['todo']);
+			await clock.advance(0);
+			await sent('todos.lower').at(-1)!.reply();
+			// No event says that a row of the lower page moved above it.
+			const [a, b, c] = server.rows;
+			server.rows = [a!, { ...c!, title: 'aa' }, b!];
+			await edit();
+			await clock.advance(2000);
+			await edit();
+			told = () => {
+				told = undefined;
+				if (act === 'closes the list') close();
+				else void handle.refresh();
+			};
+			await sent(list.name).at(-1)!.reply();
+			expect(told).toBeUndefined();
+			if (act === 'closes the list') {
+				// The late reply can lack a change, so the list loads when it is opened again.
+				const { length } = sent(list.name);
+				await clock.advance(5000);
+				stops.push(handle.subscribe(() => {}));
+				await clock.advance(0);
+				expect(sent(list.name)).toHaveLength(length + 1);
+			} else {
+				stops.push(close);
+				await sent(list.name).at(-1)!.reply();
+				expect(handle.getSnapshot()).toMatchObject({ stale: false, refreshing: false });
+				// The refresh replaced the late load, so nothing waits for the feed to pause.
+				const { length } = sent(list.name);
+				receive(store, [{ invalidates: ['todo'] }]);
+				await clock.advance(0);
+				expect(sent(list.name)).toHaveLength(length + 1);
+			}
+		});
 
 		it('finishes a prefetch() that nobody else reads', async () => {
 			const { requests, server, store, edit } = busy();
