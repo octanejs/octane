@@ -1,5 +1,20 @@
 # @octanejs/mcp-server
 
+## 0.6.4
+
+### Patch Changes
+
+- 86a91c8: Start the server when it is run through npx on Linux and macOS. The start check did not follow the symlink that npm puts in `node_modules/.bin` there, so the server ended at once without a message.
+- Updated dependencies [232dc0f]
+- Updated dependencies [21b904c]
+- Updated dependencies [504db5b]
+- Updated dependencies [0195f7f]
+- Updated dependencies [da1fea7]
+- Updated dependencies [781feaa]
+- Updated dependencies [fe07b80]
+- Updated dependencies [ad34df0]
+  - @octanejs/cli@0.5.1
+
 ## 0.6.3
 
 ### Patch Changes

@@ -191,8 +191,11 @@ import {
 	syncFlush,
 	HOLDING_ROOT_COMMITS,
 	ARMED_TRANSITION_FALLS,
+	TRANSITION_HOLDERS,
 	type RootRenderFrame,
 	ROOT_RENDER_TRANSACTIONS,
+	QUEUE,
+	MISSED,
 	journalUndo,
 	journalRootProperty,
 	isCreatedInRootRender,
@@ -542,7 +545,7 @@ export function preserveRootCreatedDom(block: Block): void {
 	}
 }
 
-export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>): boolean {
+export function suspendRootRender(block: Block, suspension: SuspenseException): boolean {
 	const owner = block.idState.renderOwner;
 	if (owner === undefined || owner.disposed) return false;
 	const transaction = owner.transaction;
@@ -579,7 +582,30 @@ export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>):
 	} finally {
 		RETAINED_SIGNAL_OWNERS = previousRetainedOwners;
 	}
-	owner.wakeable = wakeable;
+	const wakeable = (owner.wakeable = suspension.thenable);
+	const missed = MISSED.get(owner);
+	const updates = missed?.updates ?? new Map<Block, boolean>();
+	for (const queued of QUEUE)
+		if (!queued.disposed && queued.idState.renderOwner === owner)
+			updates.set(
+				queued,
+				updates.get(queued) || (queued.pendingMode ?? queued.currentRenderMode) !== 'transition',
+			);
+	MISSED.set(owner, {
+		updates,
+		// Only the data of a held transition ends its wait, but urgent updates may still
+		// wait where they did.
+		waiting:
+			block.currentRenderMode === 'transition'
+				? (missed?.waiting ?? [])
+				: suspension.blocks.map((from) => {
+						// A Block that this attempt created is gone: the mounted one above
+						// it, left invalid too, waits instead.
+						while (from !== null && (from.disposed || from.renderStatus !== RENDER_INVALID))
+							from = from.parentBlock;
+						return from;
+					}),
+	});
 	const generation = ++owner.generation;
 	let notified = false;
 	const ping = () => {
@@ -588,7 +614,13 @@ export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>):
 		// Custom thenables may notify synchronously. Retry only after rollback
 		// and the enclosing render stack are complete, never reentrantly here.
 		queueMicrotask(() => {
-			if (owner.disposed || owner.generation !== generation || owner.wakeable !== wakeable) return;
+			if (
+				owner.disposed ||
+				((owner.generation !== generation || owner.wakeable !== wakeable) &&
+					// A later update can wait for something else while the root still holds a transition.
+					TRANSITION_HOLDERS?.get(owner)?.wakeable !== wakeable)
+			)
+				return;
 			owner.wakeable = null;
 			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_SUSPENSE_DRIVER?.retry(owner)) owner.retry();
 		});
