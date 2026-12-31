@@ -2068,7 +2068,14 @@ function extractedModuleAst(
 			...generatedNodes,
 		],
 	};
-	return pruneUnusedImportsAst(program, false);
+	const module = pruneUnusedImportsAst(program, false);
+	// An import from the file's own `module server` or worker block needs that
+	// block beside it, which the client compile replaces with its call stubs.
+	const sources = new Set(module.body.flatMap((statement) => statement.source?.value ?? []));
+	const blocks = analysis.ast.body.filter(
+		(statement) => statement.type === 'TSModuleDeclaration' && sources.has(statement.id.name),
+	);
+	return blocks.length === 0 ? module : { ...module, body: [...module.body, ...blocks] };
 }
 
 function moduleReferencesForBoundary(analysis, boundary, request, moduleBindingsByPath) {
