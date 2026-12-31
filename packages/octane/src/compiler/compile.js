@@ -30154,7 +30154,9 @@ function rewriteOpaqueTitles(node, ctx, namespace = 'html') {
 					inner.type === 'Fragment' ||
 					inner.type === 'JSXFragment'
 				) {
-					return rewriteOpaqueTitles(inner, ctx, namespace);
+					// A deferred title comes back as a JSX child. An expression takes its value.
+					const rewritten = rewriteOpaqueTitles(inner, ctx, namespace);
+					return rewritten.type === 'JSXExpressionContainer' ? rewritten.expression : rewritten;
 				}
 				return null;
 			}),
@@ -30729,14 +30731,16 @@ function normalizeChildren(
 				isDescriptorBuiltElement(n, inSvg, ctx) &&
 				!isStrongKeyedFragment(n, ctx)
 			) {
+				// A keyed head element comes back as its deferred value already.
+				const element = rewriteImperativeHeadElements(n, ctx, inSvg ? 'svg' : 'html');
 				out.push(
 					inheritOriginLoc(
 						{
 							type: 'Text',
-							expression: jsxElementToCreateElement(
-								rewriteImperativeHeadElements(n, ctx, inSvg ? 'svg' : 'html'),
-								ctx,
-							),
+							expression:
+								element.type === 'JSXExpressionContainer'
+									? element.expression
+									: jsxElementToCreateElement(element, ctx),
 							imperativeRoot: n,
 						},
 						n,

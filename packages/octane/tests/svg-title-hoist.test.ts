@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as ServerRT from 'octane/server';
 import { flushSync, hydrateRoot } from '../src/index.js';
 import { mount } from './_helpers';
-import { loadServerFixture } from './_server-fixture.js';
+import { loadCompiledFixtureSource, loadServerFixture } from './_server-fixture.js';
 import {
 	DirectReturnedSvgTitle,
 	LexicalSvgTitles,
@@ -412,4 +412,118 @@ describe('title placement across HTML and SVG namespaces', () => {
 		expect(document.head.querySelector('[data-directive-document-title]')).toBeNull();
 		container.remove();
 	});
+});
+
+describe.each([
+	['tsrx', false],
+	['tsrx', true],
+	['tsx', false],
+	['tsx', true],
+] as const)('head elements in an expression (.%s, dev: %s)', (extension, dev) => {
+	const component = (head: string, body: string) =>
+		extension === 'tsx' ? `function ${head} { return ${body}; }` : `function ${head} @{ ${body} }`;
+
+	function load(page: string) {
+		const source = `${component('Frame({ children })', '<section>{children}</section>')}
+${component('Icon({ children })', '<svg>{children}</svg>')}
+${component('Slot({ value })', '<section>{value}</section>')}
+export ${component('App({ title })', page)}`;
+		const module = (mode: 'client' | 'server') =>
+			loadCompiledFixtureSource(source, {
+				id: `head-expression.${extension}`,
+				mode,
+				compileOptions: { dev },
+			})['App'];
+		return { client: module('client'), server: module('server') };
+	}
+
+	const findHeadElements = () =>
+		Array.from(document.querySelectorAll('title, meta[name=d], link[rel=next]'));
+	const headElements = () =>
+		findHeadElements().map((element) => [
+			element.parentNode === document.head,
+			element.getAttribute('content') ?? element.getAttribute('href') ?? element.textContent,
+		]);
+
+	afterEach(() => {
+		for (const element of findHeadElements()) element.remove();
+	});
+
+	const title = '<title>{title}</title>';
+	it.each([
+		['&&', `<Frame>{title && ${title}}<p>x</p></Frame>`],
+		['a ternary', `<Frame>{title ? ${title} : <i>none</i>}<p>x</p></Frame>`],
+		['.map()', `<Frame>{(title ? [title] : []).map((title) => ${title})}<p>x</p></Frame>`],
+		[
+			'.map() with a block body',
+			`<Frame>{(title ? [title] : []).map((title) => { return ${title}; })}<p>x</p></Frame>`,
+		],
+		['an array', `<Frame>{title ? [${title}] : null}<p>x</p></Frame>`],
+		['a component in a prop', `<Slot value={<Frame>{title && ${title}}<p>x</p></Frame>} />`],
+	])('renders and hydrates a title in %s', (_name, page) => {
+		const { client, server } = load(page);
+		const mounted = mount(client, { title: 'one' });
+		expect(headElements()).toEqual([[true, 'one']]);
+		mounted.update(client, { title: '' });
+		expect(headElements()).toEqual([]);
+		mounted.update(client, { title: 'two' });
+		expect(headElements()).toEqual([[true, 'two']]);
+		mounted.unmount();
+		expect(headElements()).toEqual([]);
+
+		expectHydrates(client, server);
+	});
+
+	it.each([
+		['a <title>', '<title key={title}>{title}</title>'],
+		['a <meta>', '<meta key={title} name="d" content={title} />'],
+		['a <link>', '<link key={title} rel="next" href={title} />'],
+	])('renders and hydrates %s with a key', (_name, element) => {
+		const { client, server } = load(`<main>${element}<p>x</p></main>`);
+		const mounted = mount(client, { title: 'one' });
+		expect(headElements()).toEqual([[true, 'one']]);
+		mounted.update(client, { title: 'two' });
+		expect(headElements()).toEqual([[true, 'two']]);
+		mounted.unmount();
+		expect(headElements()).toEqual([]);
+
+		expectHydrates(client, server);
+	});
+
+	it('keeps a conditional title in the SVG that a component renders', () => {
+		const { client } = load(`<Icon>{title && ${title}}<g /></Icon>`);
+		const mounted = mount(client, { title: 'one' });
+		expect(mounted.find('svg > title').textContent).toBe('one');
+		expect(mounted.find('svg > title').namespaceURI).toBe('http://www.w3.org/2000/svg');
+		mounted.unmount();
+	});
+
+	function expectHydrates(client: any, server: any) {
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		container.innerHTML = ServerRT.renderToString(server, { title: 'one' }).html;
+		const headElement = container.querySelector('title, meta, link')!;
+		moveServerHeadElement(headElement);
+		const elements = Array.from(container.querySelectorAll('*'));
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const recoverable: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			client,
+			{ title: 'one' },
+			{ onRecoverableError: (error) => recoverable.push(error) },
+		);
+		flushSync(() => {});
+		expect(recoverable).toEqual([]);
+		expect(errors.mock.calls).toEqual([]);
+		errors.mockRestore();
+		expect(Array.from(container.querySelectorAll('*'))).toEqual(elements);
+		expect(findHeadElements()).toEqual([headElement]);
+		root.render(client, { title: 'two' });
+		flushSync(() => {});
+		expect(headElements()).toEqual([[true, 'two']]);
+		root.unmount();
+		expect(headElements()).toEqual([]);
+		container.remove();
+	}
 });
