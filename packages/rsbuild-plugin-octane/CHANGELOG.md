@@ -1,5 +1,25 @@
 # @octanejs/rsbuild-plugin
 
+## 0.4.2
+
+### Patch Changes
+
+- aa629bd: Start pages with `<Hydrate independent>` in Rspack and Rsbuild builds:
+
+  - The client stopped with "Cannot read properties of undefined (reading '__OCTANE_INDEPENDENT_MODULES__')", so no page of the app reacted to input.
+  - A part failed if it used a component of its page and the page hadn't loaded yet. What a part shares with its pages now has a chunk of its own.
+  - A part always gets its own code. In a file with eleven or more `<Hydrate>` blocks, or with one inside another, it could get the code of a different part.
+- 79f53ac: Build with Rspack and Rsbuild 2.4. Every build stopped with "Cannot set property layer of #<NormalModule> which has only a getter", unless `parallel` was `false`.
+
+  With Rspack 2.3.6 and 2.3.7, parallel builds again apply `layerSpecializations` and the production optimizations for CSS modules and imported components. They were skipped without an error.
+- Updated dependencies [005daa6]
+- Updated dependencies [3194a26]
+- Updated dependencies [aa629bd]
+- Updated dependencies [9a6a04c]
+- Updated dependencies [79f53ac]
+  - @octanejs/app-core@0.5.2
+  - @octanejs/rspack-plugin@0.7.2
+
 ## 0.4.1
 
 ### Patch Changes

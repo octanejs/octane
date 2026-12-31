@@ -484,9 +484,15 @@ A `read`, `view`, `write` or `feed` declared with its `run` as a second argument
 for it and takes no object when every contract has one. Its `call` type names
 what `run` needs from the context (`Served<Context>`), and `defineHandler`
 accepts the module only for a context that provides it. The Vite and Rspack
-plugins drop each `run`, and the imports and module-level `const`s only those
-functions used, from the client build of a `*.data.ts` module. A contract
-module may import types from any module. `run(input, call)` receives validated input and `call`: the context
+plugins drop each `run`, and the module-level declarations only those functions
+used, from the client build of a `*.data.ts` or `*.data.js` module. An import
+stays only for a name the client copy uses at runtime. `import './setup.ts'`,
+exports and other statements stay. A `run` the plugins cannot drop, such as one
+in `export default read(…)`, stops the client build. In any other file, `run`
+and what it imports are sent to the browser, and the client build warns. A
+contract module may import types from any module. If it has no `run`, use
+`import type`: `verbatimModuleSyntax` keeps `import { type X }` as an import of
+the module. `run(input, call)` receives validated input and `call`: the context
 plus `request`, `signal`, `operationId` and `read(contract, input)`. A view's
 `run` receives `{ ...params, offset, limit }`. A feed's `run` is an async
 iterable of frames and receives `call.cursor`. Throw `DataError(code, data?)`
@@ -615,6 +621,11 @@ by itself after a restart; within a session, deciding it is the app's.
   concurrently. The default HTTP transport sends one request per write.
 - The order is per store. Writes another tab or another client sends are not
   ordered with them.
+- Pass a new object for each write, and don't change it afterwards. The store
+  keeps the input and doesn't copy it. It sends the input a moment after the
+  call, or later if the write waits for an earlier one, and the page keeps
+  reading it while the edit shows. If you change the object in between, the
+  server can save something other than what the page showed.
 
 When a write must only happen if another succeeded, await the first:
 
@@ -710,7 +721,13 @@ active. A refresh then could miss an edit made before the source subscribes.
   fails, a valid cached value can still show alongside the error.
   `persist: false` disables restoration.
 - Stale marks survive restarts: each tag and entity keeps when it was last
-  marked.
+  marked. This needs one writer for the partition. Tabs that each have their own
+  store or owner save their marks and feed cursors as one record, and the last
+  save replaces the others, even if it only follows a feed event. A value one
+  tab marked stale and no tab has loaded since can then restore unmarked, until
+  its `fresh` runs out. A shared worker prevents this, see
+  [Cross-tab owner](#cross-tab-owner). Where SharedWorker is missing, as in
+  Chrome on Android, `sharedOwner` gives each tab an owner of its own.
 - A changed value saves once `delay` (default 50 ms) passes with no other
   value changing, and never more than ten times `delay` after the first
   change, so a burst of replies or feed events is written once. Other changes,
