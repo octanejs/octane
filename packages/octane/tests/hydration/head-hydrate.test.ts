@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { compile } from 'octane/compiler';
-import { hydrateRoot, flushSync } from '../../src/index.js';
+import { act, hydrateRoot, flushSync } from '../../src/index.js';
 import { delegateEvents } from '../../src/internal/client.js';
 import * as ServerRT from 'octane/server';
 import {
@@ -662,5 +662,105 @@ export function Page(props: { handlers: Record<string, () => void> }) @{
 		expect(createdTitles.every((title) => !title.isConnected)).toBe(true);
 		expect(a.title.isConnected).toBe(true);
 		expect(b.title.isConnected).toBe(true);
+	});
+});
+
+// The server renders a boundary's children in place. The browser compiles them
+// as a module of their own, the part, which hydrates that server markup.
+describe.each([false, true])('metadata directly in a split `<Hydrate>` (dev: %s)', (dev) => {
+	function modules(children: string, parts: string[]) {
+		const id = 'split-head.tsrx';
+		const source = `import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+const when = load();
+export function Page(props: { label: string }) @{
+	<main><b>{props.label}</b>${children}</main>
+}`;
+		const compileOptions = { dev };
+		const runtimeModules: Record<string, CompiledFixtureModule> = {};
+		for (const part of parts) {
+			const partId = `${id}?octane-hydrate=${part}`;
+			runtimeModules[`./${partId}`] = loadCompiledFixtureSource(source, {
+				id: partId,
+				mode: 'client',
+				compileOptions,
+				runtimeModules,
+			});
+		}
+		return {
+			client: loadCompiledFixtureSource<OwnershipModule>(source, {
+				id,
+				mode: 'client',
+				compileOptions,
+				runtimeModules,
+			}),
+			server: loadCompiledFixtureSource<OwnershipModule>(source, {
+				id,
+				mode: 'server',
+				compileOptions,
+			}),
+		};
+	}
+
+	it.each([
+		['before an element', '<title>{props.label}</title><p>{props.label}</p>'],
+		['before text', '<title>{props.label}</title>{props.label}'],
+		['with a <meta>', '<meta name="d" content="m" /><title>{props.label}</title><p>x</p>'],
+		['in an element', '<div><title>{props.label}</title><p>x</p></div>'],
+		['in an @if', "@if (props.label !== '') { <><title>{props.label}</title><p>x</p></> }"],
+		[
+			'in a nested boundary',
+			'<i>x</i><Hydrate when={when}><title>{props.label}</title><p>x</p></Hydrate>',
+			['0.0', '0'],
+		],
+	])('adopts the server body and title %s', async (_name, children, parts = ['0']) => {
+		const { client, server } = modules(`<Hydrate when={when}>${children}</Hydrate>`, parts);
+		const page = appendRoot(server.Page, 'one');
+		const elements = Array.from(page.container.querySelectorAll('*'));
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const recoverable: unknown[] = [];
+		const root = hydrateRoot(
+			page.container,
+			client.Page,
+			{ label: 'one' },
+			{ onRecoverableError: (error) => recoverable.push(error) },
+		);
+		await act(() => {});
+		expect(recoverable).toEqual([]);
+		expect(errors.mock.calls).toEqual([]);
+		errors.mockRestore();
+		expect(Array.from(page.container.querySelectorAll('*'))).toEqual(elements);
+		expect(Array.from(document.querySelectorAll('title'))).toEqual([page.title]);
+
+		await act(() => root.render(client.Page, { label: 'two' }));
+		expect(Array.from(page.container.querySelectorAll('*'))).toEqual(elements);
+		expect(page.title.textContent).toBe('two');
+		root.unmount();
+		expect(document.querySelector('title')).toBeNull();
+	});
+
+	// The part keeps a title in an expression where it is, so the server must too.
+	it('adopts the server body around a conditional title', async () => {
+		const { client, server } = modules(
+			'<Hydrate when={when}>{props.label && <title>{props.label}</title>}<p>x</p></Hydrate>',
+			['0'],
+		);
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		extraContainers.push(container);
+		container.innerHTML = ServerRT.renderToString(server.Page, { label: 'one' }).html;
+		const elements = Array.from(container.querySelectorAll('*'));
+		const recoverable: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			client.Page,
+			{ label: 'one' },
+			{ onRecoverableError: (error) => recoverable.push(error) },
+		);
+		await act(() => {});
+		expect(recoverable).toEqual([]);
+		expect(Array.from(container.querySelectorAll('*'))).toEqual(elements);
+		expect(document.querySelectorAll('title')).toHaveLength(1);
+		root.unmount();
 	});
 });
