@@ -5221,6 +5221,16 @@ function collectFreeIdentifiers(
 			return;
 		}
 
+		// The statements of a `@switch` arm are a list without a block of its own.
+		if (t === 'JSXSwitchExpression') {
+			walk(n.discriminant, scope);
+			for (const arm of n.cases || []) {
+				walk(arm.test, scope);
+				walk(b.block(arm.consequent || []), scope);
+			}
+			return;
+		}
+
 		// for / for-in / for-of — a DECLARATION left introduces bindings, but a
 		// bare left-hand side is an ASSIGNMENT to something already in scope.
 		if (t === 'ForStatement' || t === 'ForInStatement' || t === 'ForOfStatement') {

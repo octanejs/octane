@@ -56,6 +56,16 @@ const CASES: [name: string, setup: string, text: string][] = [
 		'0',
 	],
 	[
+		'a value in the setup of a @switch arm',
+		`const v = @switch (props.on) { @case true: { let m = n; const inner = @if (m === 0) { <b>{String(m)}</b> } @else { <i>else</i> }; m = 1; <p>{inner}</p> } }; n = 1;`,
+		'0',
+	],
+	[
+		'a local of a @switch arm that is assigned again',
+		`const v = @switch (props.on) { @case true: { let m = 0; m = 5; <p>{String(m)}</p> } };`,
+		'5',
+	],
+	[
 		'a local declared later, read by an arm that does not render',
 		`const v = @if (!props.on) { <b>{later}</b> }; const later = 'later';`,
 		'',
