@@ -73,6 +73,14 @@ const ROWS: Record<string, Row> = {
 		parts: [],
 		text: (label) => (label === 'b' ? 'ab' : 'a'),
 	},
+	'a call in a style of a boundary that never hydrates': {
+		row: part(
+			'<p>{item}</p><style href={same(item)} precedence="low">.a { color: red; }</style>',
+			'split={false}',
+		).replace('{when}', '{never()}'),
+		parts: [],
+		text: (label) => (label === 'b' ? 'ab' : 'a'),
+	},
 	'a boundary as the row, with a handler that assigns the item': {
 		row: "<Hydrate key={item} when={when}><p onClick={() => { item = ''; }}>{item}</p></Hydrate>",
 	},

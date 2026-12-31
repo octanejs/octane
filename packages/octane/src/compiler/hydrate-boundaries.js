@@ -2695,13 +2695,19 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 		);
 	}
 	const authoredElements = new Map(
-		analysis.boundaries.map(({ node, permanentStatic }) => [
-			node.openingElement.name.start,
-			// The client replaces a permanent-static one with an empty component.
-			permanentStatic
-				? { ...node, openingElement: { ...node.openingElement, attributes: [] }, children: [] }
-				: node,
-		]),
+		analysis.boundaries.map((boundary) => {
+			const { node, permanentStatic } = boundary;
+			// The client replaces a permanent-static one with a component that has
+			// only its styles.
+			const authored = permanentStatic
+				? {
+						...node,
+						openingElement: { ...node.openingElement, attributes: [] },
+						children: permanentStaticStyleNodes(boundary),
+					}
+				: node;
+			return [node.openingElement.name.start, authored];
+		}),
 	);
 	const constObjects = collectSingleUseConstObjects(analysis.ast);
 	const elementUpdates = new Map();
