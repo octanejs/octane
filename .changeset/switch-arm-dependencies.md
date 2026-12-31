@@ -16,4 +16,4 @@ Fix hooks in a `@switch` arm that kept using the first value of a variable from 
 
 Also fix server HTML that differed from the browser if a `@switch` is used as a value and an arm assigns its variable again after using it: `let m = 0; const label = @if (m === 0) { <b>{m as string}</b> }; m = 1;`. The server wrote 1 and the browser 0, so hydration discarded the server's content.
 
-Strong mode now also checks the variables of an arm: complete the list for `OCTANE_STRONG_EXPLICIT_DEPENDENCIES`, or leave it out, and remove or use the state for `OCTANE_STRONG_WRITE_ONLY_STATE`.
+Strong mode now treats the variables of an arm as it does in `@if`. It accepts correct dependency lists there, such as `[n]`, which it used to reject. It can also report new errors: leave out the list for `OCTANE_STRONG_EXPLICIT_DEPENDENCIES`, remove or use the state for `OCTANE_STRONG_WRITE_ONLY_STATE`, and finish assigning the variable before the hook for `OCTANE_STRONG_UNTRACKED_EFFECT`.
