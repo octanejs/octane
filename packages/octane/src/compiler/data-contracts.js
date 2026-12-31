@@ -436,8 +436,41 @@ export function analyzeDataContracts(source, filename, contractExports) {
  * module that declares no such contract.
  */
 export function stripDataImplementations(source, filename) {
+	const stripped = withoutDataImplementations(source, filename);
+	if (stripped === null) return null;
+	const printed = esrapPrint(stripped.program, esrapTsx(), {
+		sourceMapSource: filename,
+		sourceMapContent: source,
+	});
+	return { code: printed.code, map: printed.map };
+}
+
+/**
+ * The text of a `*.data.ts` module that its browser copy leaves out, as offsets:
+ * all but the statements it keeps, and within those the serving functions and
+ * the names only they imported. What stays still parses. Null for a module that
+ * leaves nothing out.
+ *
+ * @param {string} source
+ * @param {string} filename
+ * @returns {Array<[start: number, end: number]> | null}
+ */
+export function dataServerRanges(source, filename) {
+	const stripped = withoutDataImplementations(source, filename);
+	if (stripped === null) return null;
+	const kept = stripped.program.body;
+	return [
+		...stripped.removed,
+		...kept.map((statement, index) => [kept[index - 1]?.end ?? 0, statement.start]),
+		[kept.at(-1)?.end ?? 0, source.length],
+	];
+}
+
+/** The program `stripDataImplementations` prints, and what it removed inside its statements. */
+function withoutDataImplementations(source, filename) {
 	if (!DATA_MODULE.test(filename.replace(/[?#].*$/, ''))) return null;
 	const ast = parseModule(source, filename);
+	const removed = [];
 	const factories = new Set();
 	for (const statement of ast.body) {
 		if (statement.type !== 'ImportDeclaration' || statement.source.value !== 'octane/data')
@@ -454,12 +487,15 @@ export function stripDataImplementations(source, filename) {
 			const expression = withoutRun(node.expression);
 			return expression === node.expression ? node : { ...node, expression };
 		}
-		return node.type === 'CallExpression' &&
-			node.callee.type === 'Identifier' &&
-			factories.has(node.callee.name) &&
-			node.arguments.length > 1
-			? { ...node, arguments: node.arguments.slice(0, 1) }
-			: node;
+		if (
+			node.type !== 'CallExpression' ||
+			node.callee.type !== 'Identifier' ||
+			!factories.has(node.callee.name) ||
+			node.arguments.length < 2
+		)
+			return node;
+		removed.push([node.arguments[0].end, node.end - 1]);
+		return { ...node, arguments: node.arguments.slice(0, 1) };
 	};
 	let stripped = false;
 	const body = ast.body.map((statement) => {
@@ -487,9 +523,14 @@ export function stripDataImplementations(source, filename) {
 		const next = [];
 		for (const statement of program.body) {
 			if (statement.type === 'ImportDeclaration' && statement.specifiers.length > 0) {
-				const specifiers = statement.specifiers.filter(
-					(specifier) => !unused(specifier.local.name),
-				);
+				const specifiers = statement.specifiers.filter((specifier) => {
+					if (!unused(specifier.local.name)) return true;
+					const comma = /^(?:\s|\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/.*(?:\n|$))*,/.exec(
+						source.slice(specifier.end),
+					);
+					removed.push([specifier.start, specifier.end + (comma?.[0].length ?? 0)]);
+					return false;
+				});
 				if (specifiers.length === statement.specifiers.length) next.push(statement);
 				else if (specifiers.length > 0) next.push({ ...statement, specifiers });
 			} else if (
@@ -508,11 +549,7 @@ export function stripDataImplementations(source, filename) {
 			break;
 		program = { ...program, body: next };
 	}
-	const printed = esrapPrint(program, esrapTsx(), {
-		sourceMapSource: filename,
-		sourceMapContent: source,
-	});
-	return { code: printed.code, map: printed.map };
+	return { program, removed };
 }
 
 /** The module-scope bindings a program's runtime code refers to. */
