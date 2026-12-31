@@ -35,6 +35,7 @@ import {
 	type DataReply,
 	type DataRequest,
 	type DataStore,
+	type FeedChange,
 	type FeedFrame,
 	type Listener,
 	type OwnerPort,
@@ -4649,6 +4650,146 @@ describe('octane/data owner and replicas', () => {
 			const result = b!.read(list).getSnapshot();
 			expect(result.stale).toBe(false);
 			expect(result.value![0]!.title).toBe('Waves');
+		},
+	);
+
+	it.each(
+		['feed', 'receive()'].flatMap((via) =>
+			['list', 'view'].flatMap((kind) =>
+				['remove', 'put', 'invalidate', 'other', ...(kind === 'list' ? ['replace'] : [])].map(
+					(change) => ({ via, kind, change }),
+				),
+			),
+		),
+	)(
+		'opens a $kind with a request of its own only after a change to it ($via: $change)',
+		async ({ via, kind, change }) => {
+			const server = createServer();
+			const held = holdOneReply(server.transport);
+			const heard = Promise.withResolvers<void>();
+			const Other = entity(
+				'other',
+				schema<{ id: string }>(() => true),
+			);
+			const report = (): FeedChange => {
+				heard.resolve();
+				if (change === 'remove') return { remove: Todo, id: 'a' };
+				if (change === 'put') return { put: Todo, value: { ...server.rows[0]! } };
+				if (change === 'replace')
+					return { read: read as typeof todos, value: structuredClone(server.rows) };
+				if (change === 'other') return { put: Other, value: { id: 'a' } };
+				// More names than a tab remembers.
+				const others = Array.from({ length: 512 }, (_, i) => `project:${i}`);
+				return { invalidates: ['list', ...others] };
+			};
+			const ready = Promise.withResolvers<(event: TodoItem) => void>();
+			const [older, tab] = tabs(
+				held.transport,
+				2,
+				pubSubListener((_, push) => {
+					ready.resolve(push);
+					return () => {};
+				}),
+			);
+			const options = { tags: ['list'], fresh: Infinity };
+			const read = kind === 'view' ? { ...todoPages, ...options } : { ...todos, ...options };
+			if (via === 'feed') {
+				closers.push(listen(tab!, { ...todoChanges, changes: report }).subscribe(() => {}));
+				await ready.promise;
+			}
+			held.hold();
+			const first = older!.prefetch(read as typeof todos, undefined);
+			await held.answered;
+			const event = { ...server.rows[0]! };
+			if (change === 'remove') server.rows.length = 0;
+			else if (change !== 'other') server.rows[0]!.title = 'Waves';
+			if (via === 'feed') (await ready.promise)(event);
+			else receive(tab!, [report()]);
+			await heard.promise;
+			const next = tab!.prefetch(read as typeof todos, undefined);
+			// A reply on this port confirms the owner saw the preceding messages.
+			await tab!.read({ ...firstTodo, entities: undefined, output: schema(() => true) }).refresh();
+			held.release();
+			await Promise.all([first, next]);
+			const { stale, value } = tab!.read(read as typeof todos).getSnapshot();
+			expect(stale).toBe(false);
+			expect(value).toEqual(server.rows);
+			const requests = server.log.filter((entry) => entry !== 'first');
+			expect(requests).toHaveLength(change === 'other' ? 1 : 2);
+		},
+	);
+
+	/** More names than a tab remembers next to the todos. */
+	const others = (count: number) => ({
+		invalidates: Array.from({ length: count }, (_, i) => `project:${i}`),
+	});
+	it.each<[string, ((todo: TodoItem) => FeedChange[])?]>([
+		['a second change'],
+		['a change that is checked before an earlier one', (todo) => [{ put: Todo, value: todo }]],
+		[
+			'a change that is checked before an earlier one to it and many others',
+			(todo) => [{ put: Todo, value: todo }, { read: todos, value: [todo] }, others(512)],
+		],
+		['a change that is checked before an earlier one to many others', () => [others(513)]],
+	])(
+		'opens a list with a request of its own when the last one started before %s',
+		async (_, earlier) => {
+			const server = createServer();
+			server.rows.push({ id: 'b', title: 'Waves', done: false });
+			const held = holdOneReply(server.transport);
+			const checked = Promise.withResolvers<void>();
+			const pushes: ((event: TodoItem) => void)[] = [];
+			const [older, tab] = tabs(
+				held.transport,
+				2,
+				pubSubListener((_, push) => {
+					pushes.push(push);
+					return () => {};
+				}),
+			);
+			const applied: string[] = [];
+			const put = (todo: TodoItem): FeedChange[] => [{ put: Todo, value: todo }];
+			const changes = (name: string, event = todoChanges.event, report = put) =>
+				listen(tab!, {
+					...todoChanges,
+					name,
+					event,
+					changes(todo) {
+						applied.push(todo.id);
+						return report(todo);
+					},
+				});
+			closers.push(changes('all').subscribe(() => {}));
+			if (earlier) {
+				// The other feed's event reaches the tab first, but its check takes longer.
+				const { '~standard': standard } = todoChanges.event;
+				const validate = async (value: unknown) => {
+					await checked.promise;
+					return standard.validate(value);
+				};
+				closers.push(
+					changes('slow', { '~standard': { ...standard, validate } }, earlier).subscribe(() => {}),
+				);
+			}
+			await vi.waitFor(() => expect(pushes).toHaveLength(earlier ? 2 : 1));
+			pushes.at(-1)!({ ...server.rows[1]! });
+			if (!earlier) await vi.waitFor(() => expect(applied).toEqual(['b']));
+
+			const list = { ...todos, fresh: Infinity };
+			held.hold();
+			const first = older!.prefetch(list, undefined);
+			await held.answered;
+			server.rows[0]!.title = 'Storms';
+			pushes[0]!({ ...server.rows[0]! });
+			await vi.waitFor(() => expect(applied.at(-1)).toBe('a'));
+			checked.resolve();
+			await vi.waitFor(() => expect(applied).toHaveLength(2));
+			const next = tab!.prefetch(list, undefined);
+			// A reply on this port confirms the owner saw the preceding messages.
+			await tab!.read({ ...firstTodo, entities: undefined, output: schema(() => true) }).refresh();
+			held.release();
+			await Promise.all([first, next]);
+			expect(tab!.read(list).getSnapshot()).toMatchObject({ stale: false, value: server.rows });
 		},
 	);
 
