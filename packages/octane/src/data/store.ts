@@ -524,7 +524,6 @@ interface Startup {
 	restored: boolean;
 }
 
-/** @internal */
 interface Busy {
 	/** When a feed's change first made a load start over, and how often one did since. */
 	readonly since: number;
@@ -535,6 +534,7 @@ interface Busy {
 	missed: Map<string, unknown>;
 }
 
+/** @internal */
 export interface Entry {
 	readonly read: Read<any, any>;
 	readonly input: unknown;
@@ -3328,7 +3328,7 @@ export function createStore(
 					if (!current()) return;
 					entry.preview = null;
 					// A failed first reply cannot establish that a deferred feed edit is unrelated.
-					if (first && selectionChanges.has(done)) return recheckLoad();
+					if (first && selectionChanges.has(done) && !overdue(entry)) return recheckLoad();
 					entry.error = error;
 					if (entry.busy?.late) rest(entry);
 					else entry.busy = undefined;
@@ -3534,6 +3534,7 @@ export function createStore(
 			resting.delete(entry);
 			if (entry.stale && entries.get(entry.key) === entry && hasDemand(entry))
 				void load(entry, false, Infinity);
+			else entry.busy = undefined;
 		};
 		resting.set(entry, { until, timer: setHostTimeout(again, Math.min(250, until - hostNow())) });
 	}
@@ -3614,6 +3615,7 @@ export function createStore(
 			} else if (waited || hasDemand(entry)) {
 				void load(entry, false, after);
 			} else {
+				entry.busy = undefined;
 				// A paused reader can take a peer's reload started before this tab heard the change.
 				entry.reloadAfter = Number.isFinite(after) ? after : undefined;
 				restoreCached(entry);

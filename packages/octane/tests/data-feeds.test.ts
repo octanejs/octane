@@ -1231,6 +1231,57 @@ describe('feeds', () => {
 			expect(shown.at(-1)).toBe('b');
 		});
 
+		it('shows the error of a first load that fails while the feed keeps changing the read', async () => {
+			const { clock, requests, store, edit } = busy();
+			const handle = store.read({ ...todos, fresh: Infinity });
+			stops.push(handle.subscribe(() => {}));
+			await clock.advance(0);
+			for (let i = 0; i <= 20; i++) {
+				expect(handle.getSnapshot().error).toBeUndefined();
+				await edit();
+				await requests.at(-1)!.reply(false);
+			}
+			expect(requests).toHaveLength(21);
+			expect(handle.getSnapshot()).toMatchObject({ error: { code: 'offline' } });
+		});
+
+		it.each(['its first load', 'the pause after it'])(
+			'counts again for a read that was closed during %s and opened again later',
+			async (when) => {
+				const { clock, server, requests, store, edit } = busy();
+				const handle = store.read({ ...todos, fresh: Infinity });
+				const close = handle.subscribe(() => {});
+				await clock.advance(0);
+				const change = async () => {
+					await edit();
+					if (when === 'its first load') close();
+					await requests.at(-1)!.reply();
+				};
+				for (let i = when === 'its first load' ? 20 : 0; i <= 20; i++) await change();
+				close();
+				await clock.advance(5000);
+				stops.push(handle.subscribe(() => {}));
+				await clock.advance(0);
+				await edit();
+				await requests.at(-1)!.reply();
+				await requests.at(-1)!.reply();
+				expect(handle.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			},
+		);
+
+		it('finishes a prefetch() that nobody else reads', async () => {
+			const { requests, server, store, edit } = busy();
+			const done = vi.fn();
+			void store.prefetch(todos, undefined).then(done);
+			for (let i = 0; i <= 20; i++) {
+				await edit();
+				await requests.at(-1)!.reply();
+			}
+			expect(done).toHaveBeenCalled();
+			expect(requests).toHaveLength(21);
+			expect(store.read(todos).getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+		});
+
 		it('shows the error of a failed load until the next one, which the change had already asked for', async () => {
 			const { clock, server, requests, edit, overdue } = busy();
 			const handle = await overdue(todos);

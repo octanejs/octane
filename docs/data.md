@@ -118,7 +118,8 @@ Neither renderer's `use` accepts a read handle.
   running in this tab or another tab cannot satisfy it. If a later refresh
   replaces the load, both calls wait for the replacement. A saved value can
   appear in the meantime. Check the snapshot for errors after the promise resolves.
-  If a feed keeps changing the read, the value can still be stale then.
+  If a feed keeps changing the read, the value can still be stale then, also
+  after a `prefetch()`.
   Journal receipts are the exception. Tabs share one outcome for each write
   so they all settle it the same way.
 - `handle.subscribe(notify, { fetch: false })` observes the same entry while
