@@ -1014,6 +1014,8 @@ export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', pars
 		if (['BlockStatement', 'JSXCodeBlock', 'StaticBlock'].includes(node.type)) {
 			const inner = new Set(shadowed);
 			addRelevantDirectBindings(node.body, inner, relevantBindings);
+			if (node.type === 'StaticBlock')
+				collectRelevantFunctionVars(node.body, inner, relevantBindings);
 			walk(node.body, inner, parentBoundary);
 			if (node.type === 'JSXCodeBlock') walk(node.render, inner, parentBoundary);
 			return;
@@ -1233,7 +1235,10 @@ function collectCaptures(
 			return;
 		}
 		if (['BlockStatement', 'JSXCodeBlock', 'StaticBlock'].includes(node.type)) {
-			scopes.push(directScopeBindings(node.body));
+			const bindings = directScopeBindings(node.body);
+			if (node.type === 'StaticBlock')
+				for (const binding of functionVarBindings(node.body)) bindings.add(binding);
+			scopes.push(bindings);
 			visit(node.body);
 			if (node.type === 'JSXCodeBlock') visit(node.render);
 			scopes.pop();

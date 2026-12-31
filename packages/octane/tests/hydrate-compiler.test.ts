@@ -1200,18 +1200,23 @@ export function App() @{
 		},
 	);
 
-	it('passes on what a class `static` block declares around a part', () => {
+	it.each([
+		['word', "const word = 'text';"],
+		['word', "if (gate) { var word = 'text'; }"],
+		['Number', "for (var Number of ['text']);"],
+	])('passes on `%s` when a class `static` block around a part has `%s`', (name, statement) => {
 		const source = `
 import { Hydrate } from 'octane';
+export const parse = (value) => Number(value);
 export class Page {
   static {
-    const word = 'text';
-    Page.View = function View() @{ <Hydrate when={gate}><p>{word as string}</p></Hydrate> };
+    ${statement}
+    Page.View = function View() @{ <Hydrate when={gate}><p>{${name} as string}</p></Hydrate> };
   }
 }
 `;
 		const root = compiler().transform(source, FILE, { environment: 'client' })!;
-		expect(identifierArrays(root.code)).toContainEqual(['word']);
+		expect(identifierArrays(root.code)).toContainEqual([name]);
 	});
 
 	it('only recognizes direct static Hydrate imports and respects lexical shadowing', () => {
