@@ -2473,7 +2473,7 @@ function collectOwnerFreeThreeHostComponents(ast, state, development) {
 	return names.size === 0 ? null : { names, lexical: createLexicalAnalysis(ast) };
 }
 
-function addPatternNames(pattern, names) {
+export function addPatternNames(pattern, names) {
 	if (!pattern) return;
 	if (pattern.type === 'Identifier') {
 		names.add(pattern.name);

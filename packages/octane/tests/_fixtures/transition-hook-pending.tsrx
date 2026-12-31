@@ -106,3 +106,25 @@ export function SlowPage(props: { controls: SearchControls; render: RowProps['re
 		}
 	</main>
 }
+
+function Dialog(props: { bind: (start: Start) => void }) @{
+	const [, start] = useTransition();
+	props.bind(start);
+	<dialog>Save?</dialog>
+}
+
+export function PageWithDialog(props: {
+	bindStart: (start: Start) => void;
+	bind: (setOpen: (open: boolean) => void, setResult: (result: string) => void) => void;
+}) @{
+	const [open, setOpen] = useState(true);
+	const [result, setResult] = useState('none');
+	const [pending] = useTransition();
+	props.bind(setOpen, setResult);
+	<main>
+		@if (open) {
+			<Dialog bind={props.bindStart} />
+		}
+		<p>{result + ':' + String(pending)}</p>
+	</main>
+}
