@@ -114,16 +114,22 @@ export function provides<T>(
 	return { service, needs, setup, each };
 }
 
-/** The service the running request sees. Server only; fails when nothing provides it. */
+/**
+ * The service the running request sees; fails when nothing provides it. Server
+ * only for now: in the browser nothing says which services are running.
+ */
 export function take<T>(service: Service<T>): T {
 	const scope = globals[SCOPE_SOURCE]?.();
 	if (scope === undefined) {
 		throw new Error(
-			`take("${service.key}") needs a running request with services. Call it inside a \`module server\` function, a route or middleware, after the services middleware, and not while a module loads.`,
+			`"${service.key}" was asked for where no services are running. On the server, ask inside a request, after the services middleware, and not while a module loads. The browser has no services yet.`,
 		);
 	}
 	return scope.take(service);
 }
+
+/** `take` under the name components use: `const words = inject(Words)`. */
+export { take as inject };
 
 /** @internal Host integration: how to find the running request's services. */
 export function __setServiceScopeSource(source: () => ServiceScope | undefined): void {

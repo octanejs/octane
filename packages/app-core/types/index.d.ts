@@ -310,7 +310,8 @@ export function tryGetRequestContext(): Context | null;
  * `octane/inject/host`, so `take()` resolves inside the request: in middleware
  * after this one, routes, `module server` functions and the page render. A
  * request keeps the services it started with until its response body is
- * complete, including while a plug-in is replaced. Start the host before serving.
+ * complete, including while a plug-in is replaced. It answers 404 to a browser
+ * call of the `plugin` function a `.service` file exports for the host.
  */
 export function services(host: import('octane/inject/host').ServiceHost): Middleware;
 

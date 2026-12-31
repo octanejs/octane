@@ -9,6 +9,7 @@ import { __setServiceScopeSource } from 'octane/inject';
 import { tryGetRequestContext } from './request-context.js';
 
 const SCOPE = 'octane.services';
+const SERVICE_FILE = /\.service\.[^/.]+$/;
 
 const running = () =>
 	/** @type {import('octane/inject').ServiceScope | undefined} */ (
@@ -52,7 +53,7 @@ function closeWithBody(response, scope) {
 
 /**
  * Middleware that gives each request the services of `host`, so `take()` and
- * injected parameters resolve inside it. Start the host before serving.
+ * `inject()` resolve inside it.
  *
  * @param {import('octane/inject/host').ServiceHost} host
  * @returns {import('@octanejs/app-core').Middleware}
@@ -60,6 +61,13 @@ function closeWithBody(response, scope) {
 export function services(host) {
 	__setServiceScopeSource(running);
 	return async (context, next) => {
+		// A service file's `plugin` export is for the host. The compiler registers
+		// every function a `module server` block exports as an endpoint, so
+		// refuse this one to the browser.
+		const rpc = context.rpc;
+		if (rpc?.export === 'plugin' && SERVICE_FILE.test(rpc.module ?? '')) {
+			return new Response(null, { status: 404 });
+		}
 		// A nested server call runs the chain again on a copy of its parent's
 		// state. It shares the parent's scope, which the parent closes.
 		if (context.state.has(SCOPE)) return next();

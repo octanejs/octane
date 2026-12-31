@@ -12,9 +12,10 @@ import { services } from '../src/server/services.js';
 __serverRpcPreload();
 
 const MODULE = '/src/notes.tsrx';
-const id = (name: string) =>
+const SERVICE = '/src/store.service.tsrx';
+const id = (name: string, module = MODULE) =>
 	createHash('sha256')
-		.update(MODULE + '#' + name)
+		.update(module + '#' + name)
 		.digest('hex')
 		.slice(0, 8);
 
@@ -43,7 +44,8 @@ function storePlugin(name: string) {
 
 async function app(log: string[] = []) {
 	let made = 0;
-	const host = createServiceHost([
+	const host = createServiceHost();
+	await host.add(
 		storePlugin('one'),
 		provides(Words, {
 			each({ request, undo }) {
@@ -52,8 +54,7 @@ async function app(log: string[] = []) {
 				return words;
 			},
 		}),
-	]);
-	await host.start();
+	);
 	// As the compiler emits a `module server` block. `describe` takes a trusted
 	// call context, so a page render calls it through the nested-call host.
 	const describe = __registerServerFunction(
@@ -65,7 +66,12 @@ async function app(log: string[] = []) {
 		{ id: id('describe'), module: MODULE, export: 'describe' },
 	);
 	const server = createServerFunctions({
-		modules: { [MODULE]: { _$_server_$_: { describe } } },
+		modules: {
+			[MODULE]: { _$_server_$_: { describe, plugin: () => 'an app function named plugin' } },
+			[SERVICE]: {
+				_$_server_$_: { plugin: () => (log.push('plugin ran'), storePlugin('leaked')) },
+			},
+		},
 		middlewares: [services(host)],
 	});
 	return { host, server, describe };
@@ -197,8 +203,17 @@ describe('services middleware', () => {
 		expect([empty.status, empty.body]).toEqual([204, null]);
 	});
 
+	it("refuses a service file's plugin export to the browser, and no other function", async () => {
+		const log: string[] = [];
+		const { server } = await app(log);
+		browser(server, 'fr');
+		await expect(__serverRpc(id('plugin', SERVICE), [])).rejects.toThrow();
+		expect(log).toEqual([]);
+		await expect(__serverRpc(id('plugin'), [])).resolves.toBe('an app function named plugin');
+	});
+
 	it('fails take() outside a request', async () => {
 		await app();
-		expect(() => take(Store)).toThrow(/needs a running request/);
+		expect(() => take(Store)).toThrow(/no services are running/);
 	});
 });

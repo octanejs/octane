@@ -500,8 +500,8 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'withSlot',
 	],
 	'./worker': ['pooled', 'sharedWorkerScope', 'transfer'],
-	'./inject': ['__setServiceScopeSource', 'provides', 'service', 'take'],
-	'./inject/host': ['createServiceHost'],
+	'./inject': ['__setServiceScopeSource', 'inject', 'provides', 'service', 'take'],
+	'./inject/host': ['createServiceHost', 'pluginsOf'],
 	'./static': ['prerender'],
 	'./testing': ['clampJsdomScrollTop', 'installTestClock'],
 	// Side effect only: installs the test clock for the agent driver.

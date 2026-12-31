@@ -21,11 +21,16 @@ export interface ServiceHostOptions {
 }
 
 export interface ServiceHost {
-	/** Start every plug-in, each after the services it needs. */
-	start(): Promise<void>;
-	/** Add a plug-in, or swap the one that provides the same service. Requests in flight keep the old one. */
+	/**
+	 * Add plug-ins. Each starts once the services it needs exist, so the order
+	 * of calls does not matter, and one whose needs are missing waits.
+	 */
+	add(...plugins: Plugin<any>[]): Promise<void>;
+	/** Swap the plug-in that provides the same service. Requests in flight keep the old one. */
 	replace(plugin: Plugin<any>): Promise<void>;
-	/** Stop every plug-in, each before the services it needs. */
+	/** Fails if a plug-in is still waiting for a service nothing provides. */
+	ready(): Promise<void>;
+	/** Stop every plug-in, each before the services it needs, and forget them. */
 	stop(): Promise<void>;
 	/** The services of one request. Close it when the request's response is complete. */
 	open(input: { request: Request }): ServiceScope;
@@ -42,7 +47,10 @@ interface Live {
 
 interface Generation {
 	readonly plugins: Plugins;
+	/** Started place plug-ins, each after what it needs. */
 	readonly lives: Map<string, Live>;
+	/** Plug-ins that cannot start yet, with the need that holds each back. */
+	readonly waiting: Map<string, string>;
 	open: number;
 	/** Set when the generation is replaced: the plug-ins no later generation has, dependents first. */
 	retired: Live[] | null;
@@ -51,21 +59,28 @@ interface Generation {
 	done: boolean;
 }
 
+const generation = (
+	plugins: Plugins,
+	lives: Map<string, Live>,
+	waiting: Map<string, string>,
+): Generation => ({ plugins, lives, waiting, open: 0, retired: null, timer: null, done: false });
+
 const fail = (code: string, message: string) => Object.assign(new Error(message), { code });
 
 /**
- * The plug-ins in an order where each follows what it needs. Refuses a need
- * nothing provides, a circle, and a place plug-in that needs a per-request
- * service, since it would outlive the request.
+ * The plug-ins that can run, in an order where each follows what it needs, and
+ * the ones waiting for a need nothing provides. Refuses a circle, and a place
+ * plug-in that needs a per-request service, since it would outlive the request.
  */
-function ordered(plugins: Plugins): Plugin<any>[] {
+function resolve(plugins: Plugins): { order: Plugin<any>[]; waiting: Map<string, string> } {
 	const order: Plugin<any>[] = [];
+	const waiting = new Map<string, string>();
 	const state = new Map<string, 1 | 2>();
 	const path: string[] = [];
-	const visit = (plugin: Plugin<any>): void => {
+	const visit = (plugin: Plugin<any>): boolean => {
 		const key = plugin.service.key;
 		const seen = state.get(key);
-		if (seen === 2) return;
+		if (seen === 2) return !waiting.has(key);
 		if (seen === 1) {
 			const circle = [...path.slice(path.indexOf(key)), key].join(' → ');
 			throw fail('OCTANE_SERVICE_CYCLE', `"${key}" needs itself: ${circle}`);
@@ -74,26 +89,32 @@ function ordered(plugins: Plugins): Plugin<any>[] {
 		path.push(key);
 		for (const need of plugin.needs) {
 			const provider = plugins.get(need.key);
-			if (provider === undefined) {
-				throw fail(
-					'OCTANE_SERVICE_MISSING',
-					`"${key}" needs "${need.key}", which nothing provides here`,
-				);
-			}
-			if (plugin.each === null && provider.each !== null) {
+			if (provider !== undefined && plugin.each === null && provider.each !== null) {
 				throw fail(
 					'OCTANE_SERVICE_LIFETIME',
 					`"${key}" outlives a request, so it cannot need "${need.key}", which is made for each one`,
 				);
 			}
-			visit(provider);
+			if (provider === undefined || !visit(provider)) {
+				waiting.set(key, need.key);
+				break;
+			}
 		}
 		path.pop();
 		state.set(key, 2);
+		if (waiting.has(key)) return false;
 		order.push(plugin);
+		return true;
 	};
 	for (const plugin of plugins.values()) visit(plugin);
-	return order;
+	return { order, waiting };
+}
+
+/** Why `key` is waiting: the first need in its chain that nothing provides. */
+function missing(waiting: Map<string, string>, key: string): string {
+	let holder = key;
+	while (waiting.has(waiting.get(holder)!)) holder = waiting.get(holder)!;
+	return `"${holder}" needs "${waiting.get(holder)}", which nothing provides here`;
 }
 
 function allowed(plugin: Plugin<any>, service: Service<unknown>): void {
@@ -175,6 +196,14 @@ class RequestScope implements ServiceScope {
 		if (plugin === undefined) {
 			throw fail('OCTANE_SERVICE_MISSING', `Nothing provides "${key}" here`);
 		}
+		const waiting = this.generation.waiting;
+		if (waiting.has(key)) {
+			const why = missing(waiting, key);
+			throw fail(
+				'OCTANE_SERVICE_MISSING',
+				why.startsWith(`"${key}"`) ? why : `"${key}" has not started: ${why}`,
+			);
+		}
 		if (this.closed) {
 			throw fail(
 				'OCTANE_SERVICE_CLOSED',
@@ -209,28 +238,15 @@ class RequestScope implements ServiceScope {
 	}
 }
 
-export function createServiceHost(
-	plugins: readonly Plugin<any>[],
-	options: ServiceHostOptions = {},
-): ServiceHost {
+/** Starts with no plug-ins; `add` them as they are found. */
+export function createServiceHost(options: ServiceHostOptions = {}): ServiceHost {
 	const drain = options.drain ?? 30_000;
 	const report = options.onError ?? ((error: unknown) => console.error(error));
-	const declared: Plugins = new Map();
-	for (const plugin of plugins) {
-		const key = plugin.service.key;
-		if (declared.has(key)) {
-			throw fail(
-				'OCTANE_SERVICE_DUPLICATE',
-				`Two plug-ins provide "${key}". Keep one, or swap it in later with replace().`,
-			);
-		}
-		declared.set(key, plugin);
-	}
 
-	let current: Generation | null = null;
+	let current = generation(new Map(), new Map(), new Map());
 	/** Replaced generations that still have plug-ins to stop, oldest first. */
 	const draining: Generation[] = [];
-	// start, replace and stop run one at a time, in call order.
+	// add, replace and stop run one at a time, in call order.
 	let queue: Promise<unknown> = Promise.resolve();
 	const serial = <T>(task: () => Promise<T>): Promise<T> => {
 		const run = queue.then(task);
@@ -295,85 +311,91 @@ export function createServiceHost(
 		}
 	};
 
-	return {
-		start: () =>
-			serial(async () => {
-				if (current !== null) return;
-				const lives = new Map<string, Live>();
-				await startAll(
-					ordered(declared).filter((plugin) => plugin.each === null),
-					lives,
-				);
-				current = {
-					plugins: declared,
-					lives,
-					open: 0,
-					retired: null,
-					timer: null,
-					done: false,
-				};
-			}),
-
-		replace: (plugin) =>
-			serial(async () => {
-				const before = current;
-				if (before === null) {
-					throw fail('OCTANE_SERVICE_HOST', 'Start the service host before replacing a plug-in');
-				}
+	const apply = (changes: Plugin<any>[], swap: boolean): Promise<void> =>
+		serial(async () => {
+			const before = current;
+			const plugins: Plugins = new Map(before.plugins);
+			// What was given changes, and so does every plug-in that reaches it
+			// through needs, since each holds what it was given.
+			const stale = new Set<string>();
+			for (const plugin of changes) {
 				const key = plugin.service.key;
-				const next: Plugins = new Map(before.plugins).set(key, plugin);
-				// The new plug-in restarts, and so does every place plug-in that
-				// reaches it through needs, since each holds what it was given.
-				const restart = new Set([key]);
-				const order = ordered(next);
-				for (const candidate of order) {
-					if (candidate.needs.some((need) => restart.has(need.key))) {
-						restart.add(candidate.service.key);
-					}
+				if (!swap && plugins.has(key)) {
+					throw fail(
+						'OCTANE_SERVICE_DUPLICATE',
+						`Two plug-ins provide "${key}". Keep one, or swap it in with replace().`,
+					);
 				}
-				const lives = new Map(before.lives);
-				const retired: Live[] = [];
-				for (const name of restart) {
-					const old = lives.get(name);
-					if (old !== undefined) retired.push(old);
-					lives.delete(name);
+				plugins.set(key, plugin);
+				stale.add(key);
+			}
+			const { order, waiting } = resolve(plugins);
+			for (const plugin of order) {
+				if (plugin.needs.some((need) => stale.has(need.key))) stale.add(plugin.service.key);
+			}
+			// `lives` keeps start order: what stays was started before what is
+			// added now, and nothing that stays needs a plug-in that restarts.
+			const lives = new Map<string, Live>();
+			for (const [key, live] of before.lives) {
+				if (!stale.has(key) && !waiting.has(key)) lives.set(key, live);
+			}
+			await startAll(
+				order.filter((plugin) => plugin.each === null && !lives.has(plugin.service.key)),
+				lives,
+			);
+			current = generation(plugins, lives, waiting);
+			retire(
+				before,
+				[...before.lives.values()]
+					.filter((live) => lives.get(live.plugin.service.key) !== live)
+					.reverse(),
+			);
+		});
+
+	return {
+		add: (...plugins) => apply(plugins, false),
+		replace: (plugin) => apply([plugin], true),
+
+		ready: () =>
+			serial(async () => {
+				const { plugins, waiting } = current;
+				const reasons: string[] = [];
+				for (const [key, need] of waiting) {
+					if (!plugins.has(need)) reasons.push(missing(waiting, key));
 				}
-				await startAll(
-					order.filter((item) => item.each === null && restart.has(item.service.key)),
-					lives,
-				);
-				current = { plugins: next, lives, open: 0, retired: null, timer: null, done: false };
-				// `order` put needs first, so reversed it stops dependents first.
-				retire(before, retired.reverse());
+				if (reasons.length > 0) throw fail('OCTANE_SERVICE_MISSING', reasons.join('; '));
 			}),
 
 		stop: () =>
 			serial(async () => {
 				const last = current;
-				if (last === null) return;
-				current = null;
+				current = generation(new Map(), new Map(), new Map());
 				const errors: unknown[] = [];
-				for (const generation of draining.splice(0)) {
-					generation.done = true;
-					if (generation.timer !== null) clearTimeout(generation.timer);
-					errors.push(...(await stopLives(generation.retired!)));
+				for (const old of draining.splice(0)) {
+					old.done = true;
+					if (old.timer !== null) clearTimeout(old.timer);
+					errors.push(...(await stopLives(old.retired!)));
 				}
 				last.done = true;
-				const order = ordered(last.plugins).reverse();
-				const lives = order.flatMap((plugin) => last.lives.get(plugin.service.key) ?? []);
-				errors.push(...(await stopLives(lives)));
+				errors.push(...(await stopLives([...last.lives.values()].reverse())));
 				if (errors.length > 0) throw new AggregateError(errors, 'Some services failed to stop');
 			}),
 
 		open({ request }) {
-			if (current === null) {
-				throw fail(
-					'OCTANE_SERVICE_HOST',
-					'Start the service host before a request asks for services',
-				);
-			}
 			current.open++;
 			return new RequestScope(current, request, release);
 		},
 	};
+}
+
+// The plug-ins of service files, from the modules a build gathered with a glob
+// over `*.service.tsrx?server`. Each file's `module server` block exports a
+// function named `plugin` that returns what `provides` gave it.
+export function pluginsOf(modules: Record<string, unknown>): Plugin<any>[] {
+	const found: Plugin<any>[] = [];
+	for (const module of Object.values(modules)) {
+		const make = (module as { plugin?: unknown } | null)?.plugin;
+		if (typeof make === 'function') found.push(make());
+	}
+	return found;
 }

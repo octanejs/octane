@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { __setServiceScopeSource, provides, service, take } from 'octane/inject';
-import { createServiceHost } from 'octane/inject/host';
+import { __setServiceScopeSource, inject, provides, service, take } from 'octane/inject';
+import { createServiceHost, pluginsOf } from 'octane/inject/host';
 
 interface Db {
 	name: string;
@@ -74,33 +74,68 @@ describe('service contracts', () => {
 	});
 });
 
-describe('starting and stopping', () => {
+/** A host with these plug-ins added. */
+async function hostWith(...plugins: Parameters<ReturnType<typeof createServiceHost>['add']>) {
+	const host = createServiceHost();
+	await host.add(...plugins);
+	return host;
+}
+
+describe('adding and stopping', () => {
 	it('starts each plug-in after what it needs and stops it before', async () => {
 		const log: string[] = [];
 		// Listed dependents first: the order comes from needs, not from the list.
-		const host = createServiceHost([notesPlugin(log), dbPlugin('main', log)]);
-		await host.start();
+		const host = await hostWith(notesPlugin(log), dbPlugin('main', log));
 		expect(log).toEqual(['open main', 'open notes on main']);
 		await host.stop();
 		expect(log.slice(2)).toEqual(['close notes on main', 'close main']);
 	});
 
-	it('names a need that nothing provides', async () => {
-		const host = createServiceHost([notesPlugin()]);
-		await expect(host.start()).rejects.toMatchObject({
+	it('lets a plug-in wait until a later call adds what it needs', async () => {
+		const log: string[] = [];
+		const host = await hostWith(notesPlugin(log));
+		expect(log).toEqual([]);
+		await expect(host.ready()).rejects.toMatchObject({
 			code: 'OCTANE_SERVICE_MISSING',
 			message: '"notes" needs "db", which nothing provides here',
 		});
+		expect(() => host.open({ request: request() }).take(Notes)).toThrow(
+			'"notes" needs "db", which nothing provides here',
+		);
+
+		await host.add(dbPlugin('main', log));
+		await host.ready();
+		expect(log).toEqual(['open main', 'open notes on main']);
+		expect(host.open({ request: request() }).take(Notes).db.name).toBe('main');
+	});
+
+	it('names the first missing need behind a chain of waiting plug-ins', async () => {
+		const Index = service<Notes>('index');
+		const host = await hostWith(
+			notesPlugin(),
+			provides(Index, { needs: [Notes], setup: ({ use, provide }) => provide(Index, use(Notes)) }),
+		);
+		await expect(host.ready()).rejects.toThrow(/^"notes" needs "db", which nothing provides here$/);
+		expect(() => host.open({ request: request() }).take(Index)).toThrow(
+			'"index" has not started: "notes" needs "db", which nothing provides here',
+		);
+	});
+
+	it('does not show a running request the plug-ins added after it began', async () => {
+		const host = await hostWith(dbPlugin('main'));
+		const running = host.open({ request: request() });
+		await host.add(notesPlugin());
+		expect(() => running.take(Notes)).toThrow('Nothing provides "notes" here');
+		expect(host.open({ request: request() }).take(Notes).db.name).toBe('main');
 	});
 
 	it('refuses a circle and names its path', async () => {
 		const A = service<number>('a');
 		const B = service<number>('b');
-		const host = createServiceHost([
-			provides(A, { needs: [B], setup: ({ provide }) => provide(A, 1) }),
-			provides(B, { needs: [A], setup: ({ provide }) => provide(B, 2) }),
-		]);
-		await expect(host.start()).rejects.toMatchObject({
+		const host = await hostWith(provides(A, { needs: [B], setup: ({ provide }) => provide(A, 1) }));
+		await expect(
+			host.add(provides(B, { needs: [A], setup: ({ provide }) => provide(B, 2) })),
+		).rejects.toMatchObject({
 			code: 'OCTANE_SERVICE_CYCLE',
 			message: '"a" needs itself: a → b → a',
 		});
@@ -108,60 +143,64 @@ describe('starting and stopping', () => {
 
 	it('refuses a place plug-in that needs a per-request service', async () => {
 		const Greeter = service<string>('greeter');
-		const host = createServiceHost([
-			wordsPlugin,
-			provides(Greeter, { needs: [Words], setup: ({ provide }) => provide(Greeter, 'hi') }),
-		]);
-		await expect(host.start()).rejects.toMatchObject({ code: 'OCTANE_SERVICE_LIFETIME' });
+		const greeter = provides(Greeter, {
+			needs: [Words],
+			setup: ({ provide }) => provide(Greeter, 'hi'),
+		});
+		await expect(hostWith(wordsPlugin, greeter)).rejects.toMatchObject({
+			code: 'OCTANE_SERVICE_LIFETIME',
+		});
 	});
 
-	it('refuses two plug-ins for one service', () => {
-		expect(() => createServiceHost([dbPlugin('a'), dbPlugin('b')])).toThrow(
+	it('refuses a second plug-in for one service, in one call or a later one', async () => {
+		await expect(hostWith(dbPlugin('a'), dbPlugin('b'))).rejects.toThrow(
 			/Two plug-ins provide "db"/,
 		);
+		const host = await hostWith(dbPlugin('a'));
+		await expect(host.add(dbPlugin('b'))).rejects.toMatchObject({
+			code: 'OCTANE_SERVICE_DUPLICATE',
+		});
+		expect(host.open({ request: request() }).take(Db).name).toBe('a');
 	});
 
-	it('undoes a failed start and can start again', async () => {
+	it('undoes a failed add, keeps what ran before, and can add again', async () => {
 		const log: string[] = [];
 		let broken = true;
-		const host = createServiceHost([
-			dbPlugin('main', log),
-			provides(Notes, {
-				needs: [Db],
-				setup({ use, provide, undo }) {
-					undo(() => log.push('undo half-open notes'));
-					if (broken) throw new Error('no table');
-					provide(Notes, { db: use(Db), closed: false });
-				},
-			}),
-		]);
-		await expect(host.start()).rejects.toThrow('no table');
-		expect(log).toEqual(['open main', 'undo half-open notes', 'close main']);
-		expect(() => host.open({ request: request() })).toThrow(/Start the service host/);
+		const notes = provides(Notes, {
+			needs: [Db],
+			setup({ use, provide, undo }) {
+				undo(() => log.push('undo half-open notes'));
+				if (broken) throw new Error('no table');
+				provide(Notes, { db: use(Db), closed: false });
+			},
+		});
+		const host = await hostWith(dbPlugin('main', log));
+		await expect(host.add(notes)).rejects.toThrow('no table');
+		expect(log).toEqual(['open main', 'undo half-open notes']);
+		expect(() => host.open({ request: request() }).take(Notes)).toThrow(/Nothing provides/);
 
 		broken = false;
-		await host.start();
+		await host.add(notes);
 		expect(host.open({ request: request() }).take(Notes).db.name).toBe('main');
 	});
 
 	it('refuses use of a service missing from needs, and a setup that provides nothing', async () => {
-		const sneaky = createServiceHost([
-			dbPlugin('main'),
-			provides(Notes, {
-				setup({ use, provide }) {
-					provide(Notes, { db: use(Db), closed: false });
-				},
-			}),
-		]);
-		await expect(sneaky.start()).rejects.toMatchObject({ code: 'OCTANE_SERVICE_UNDECLARED' });
-
-		const silent = createServiceHost([provides(Db, { setup() {} })]);
-		await expect(silent.start()).rejects.toMatchObject({ code: 'OCTANE_SERVICE_PROVIDE' });
+		const sneaky = provides(Notes, {
+			setup({ use, provide }) {
+				provide(Notes, { db: use(Db), closed: false });
+			},
+		});
+		await expect(hostWith(dbPlugin('main'), sneaky)).rejects.toMatchObject({
+			code: 'OCTANE_SERVICE_UNDECLARED',
+		});
+		await expect(hostWith(provides(Db, { setup() {} }))).rejects.toMatchObject({
+			code: 'OCTANE_SERVICE_PROVIDE',
+		});
 	});
 
-	it('runs every undo on stop and reports the ones that fail', async () => {
+	it('runs every undo on stop, reports the ones that fail, and is empty afterwards', async () => {
 		const log: string[] = [];
-		const host = createServiceHost([
+		const host = await hostWith(
 			provides(Db, {
 				setup({ provide, undo }) {
 					undo(() => log.push('first'));
@@ -171,17 +210,29 @@ describe('starting and stopping', () => {
 					provide(Db, { name: 'main', closed: false });
 				},
 			}),
-		]);
-		await host.start();
+		);
 		await expect(host.stop()).rejects.toMatchObject({ errors: [new Error('stuck')] });
 		expect(log).toEqual(['first']);
+		expect(() => host.open({ request: request() }).take(Db)).toThrow(/Nothing provides/);
+		await host.add(dbPlugin('again'));
+		expect(host.open({ request: request() }).take(Db).name).toBe('again');
+	});
+
+	it('gathers the plug-ins that service files export', async () => {
+		const modules = {
+			'./db.service.tsrx': { plugin: () => dbPlugin('main') },
+			'./notes.service.tsrx': { plugin: () => notesPlugin(), other: () => 1 },
+			'./plain.tsrx': { helper: () => 1 },
+		};
+		const host = await hostWith(...pluginsOf(modules));
+		await host.ready();
+		expect(host.open({ request: request() }).take(Notes).db.name).toBe('main');
 	});
 });
 
 describe('requests', () => {
 	it('makes a per-request service once per request, and place services once', async () => {
-		const host = createServiceHost([dbPlugin('main'), notesPlugin(), wordsPlugin]);
-		await host.start();
+		const host = await hostWith(dbPlugin('main'), notesPlugin(), wordsPlugin);
 		const fr = host.open({ request: request('fr') });
 		const de = host.open({ request: request('de') });
 		expect(fr.take(Words).locale).toBe('fr');
@@ -193,30 +244,28 @@ describe('requests', () => {
 
 	it('lets a per-request service use place and per-request services it needs', async () => {
 		const Greeting = service<string>('greeting', { each: 'request' });
-		const host = createServiceHost([
+		const host = await hostWith(
 			dbPlugin('main'),
 			wordsPlugin,
 			provides(Greeting, {
 				needs: [Db, Words],
 				each: ({ use }) => `${use(Words).locale}@${use(Db).name}`,
 			}),
-		]);
-		await host.start();
+		);
 		expect(host.open({ request: request('fr') }).take(Greeting)).toBe('fr@main');
 	});
 
 	it('undoes per-request services when the request closes, once', async () => {
 		const log: string[] = [];
 		const Session = service<{ id: string }>('session', { each: 'request' });
-		const host = createServiceHost([
+		const host = await hostWith(
 			provides(Session, {
 				each({ undo }) {
 					undo(() => log.push('end session'));
 					return { id: 's1' };
 				},
 			}),
-		]);
-		await host.start();
+		);
 		const scope = host.open({ request: request() });
 		scope.take(Session);
 		scope.close();
@@ -227,8 +276,7 @@ describe('requests', () => {
 	});
 
 	it('fails a request that asks for what nothing provides', async () => {
-		const host = createServiceHost([dbPlugin('main')]);
-		await host.start();
+		const host = await hostWith(dbPlugin('main'));
 		expect(() => host.open({ request: request() }).take(Notes)).toThrow(
 			'Nothing provides "notes" here',
 		);
@@ -236,23 +284,21 @@ describe('requests', () => {
 
 	it('refuses a per-request service that returns a promise', async () => {
 		const Late = service<Promise<number>>('late', { each: 'request' });
-		const host = createServiceHost([provides(Late, { each: async () => 1 })]);
-		await host.start();
+		const host = await hostWith(provides(Late, { each: async () => 1 }));
 		expect(() => host.open({ request: request() }).take(Late)).toThrow(/returned a promise/);
 	});
 
 	it('take() reads the running request and fails outside one', async () => {
-		const host = createServiceHost([dbPlugin('main')]);
-		await host.start();
-		expect(() => take(Db)).toThrow(/needs a running request/);
+		const host = await hostWith(dbPlugin('main'));
+		expect(() => take(Db)).toThrow(/no services are running/);
+		expect(inject).toBe(take);
 		const scope = host.open({ request: request() });
 		__setServiceScopeSource(() => scope);
 		expect(take(Db).name).toBe('main');
 	});
 
 	it('matches a service by key across separately evaluated copies of its module', async () => {
-		const host = createServiceHost([dbPlugin('main')]);
-		await host.start();
+		const host = await hostWith(dbPlugin('main'));
 		const copy = service<Db>('db');
 		expect(host.open({ request: request() }).take(copy).name).toBe('main');
 	});
@@ -261,8 +307,7 @@ describe('requests', () => {
 describe('replacing a plug-in while requests run', () => {
 	it('keeps a running request on what it started with, and gives new requests the new one', async () => {
 		const log: string[] = [];
-		const host = createServiceHost([dbPlugin('one', log), notesPlugin(log)]);
-		await host.start();
+		const host = await hostWith(dbPlugin('one', log), notesPlugin(log));
 		const running = host.open({ request: request() });
 		const before = running.take(Notes);
 
@@ -288,16 +333,14 @@ describe('replacing a plug-in while requests run', () => {
 
 	it('stops the old plug-in at once when no request is using it', async () => {
 		const log: string[] = [];
-		const host = createServiceHost([dbPlugin('one', log)]);
-		await host.start();
+		const host = await hostWith(dbPlugin('one', log));
 		await host.replace(dbPlugin('two', log));
 		await vi.waitFor(() => expect(log).toEqual(['open one', 'open two', 'close one']));
 	});
 
 	it('keeps a plug-in open while any older request can still see it', async () => {
 		const log: string[] = [];
-		const host = createServiceHost([dbPlugin('one', log), notesPlugin(log)]);
-		await host.start();
+		const host = await hostWith(dbPlugin('one', log), notesPlugin(log));
 		const first = host.open({ request: request() });
 
 		// Generation 2 keeps database "one" and restarts nothing but notes.
@@ -317,8 +360,8 @@ describe('replacing a plug-in while requests run', () => {
 
 	it('stops the old plug-in after the drain time even if a request never ends', async () => {
 		vi.useFakeTimers();
-		const host = createServiceHost([dbPlugin('one')], { drain: 1000 });
-		await host.start();
+		const host = createServiceHost({ drain: 1000 });
+		await host.add(dbPlugin('one'));
 		const stuck = host.open({ request: request() });
 		const old = stuck.take(Db);
 		await host.replace(dbPlugin('two'));
@@ -335,8 +378,7 @@ describe('replacing a plug-in while requests run', () => {
 
 	it('keeps the running services when a replacement fails to start', async () => {
 		const log: string[] = [];
-		const host = createServiceHost([dbPlugin('one', log), notesPlugin(log)]);
-		await host.start();
+		const host = await hostWith(dbPlugin('one', log), notesPlugin(log));
 		const bad = provides(Db, {
 			setup() {
 				throw new Error('refused');
@@ -351,8 +393,7 @@ describe('replacing a plug-in while requests run', () => {
 
 	it('swaps a per-request plug-in without restarting anything', async () => {
 		const log: string[] = [];
-		const host = createServiceHost([dbPlugin('one', log), wordsPlugin]);
-		await host.start();
+		const host = await hostWith(dbPlugin('one', log), wordsPlugin);
 		const running = host.open({ request: request('fr') });
 		await host.replace(provides(Words, { each: () => ({ locale: 'preview' }) }));
 		expect(running.take(Words).locale).toBe('fr');
@@ -360,16 +401,26 @@ describe('replacing a plug-in while requests run', () => {
 		expect(log).toEqual(['open one']);
 	});
 
-	it('adds a plug-in for a service nothing provided before', async () => {
-		const host = createServiceHost([dbPlugin('one')]);
-		await host.start();
-		await host.replace(notesPlugin());
-		expect(host.open({ request: request() }).take(Notes).db.name).toBe('one');
+	it('stops the plug-ins a replacement leaves waiting', async () => {
+		const Disk = service<string>('disk');
+		const log: string[] = [];
+		const host = await hostWith(dbPlugin('one', log), notesPlugin(log));
+		const needy = provides(Db, {
+			needs: [Disk],
+			setup: ({ provide }) => provide(Db, { name: 'needy', closed: false }),
+		});
+		await host.replace(needy);
+		await vi.waitFor(() => expect(log.slice(-2)).toEqual(['close notes on one', 'close one']));
+		expect(() => host.open({ request: request() }).take(Notes)).toThrow(
+			'"notes" has not started: "db" needs "disk", which nothing provides here',
+		);
+
+		await host.add(provides(Disk, () => 'ssd'));
+		expect(host.open({ request: request() }).take(Notes).db.name).toBe('needy');
 	});
 
 	it('runs overlapping replacements one at a time, in call order', async () => {
-		const host = createServiceHost([dbPlugin('one')]);
-		await host.start();
+		const host = await hostWith(dbPlugin('one'));
 		await Promise.all([host.replace(dbPlugin('two')), host.replace(dbPlugin('three'))]);
 		expect(host.open({ request: request() }).take(Db).name).toBe('three');
 	});
