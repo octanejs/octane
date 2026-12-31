@@ -70,6 +70,19 @@ afterEach(() => {
 	for (const close of closers.splice(0)) close();
 });
 
+/**
+ * Both clocks stop, because a tab compares them: if only one of them runs on
+ * while a message is delivered, that looks like a changed date.
+ */
+function freezeClocks(): void {
+	const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+	const date = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+	closers.push(
+		() => now.mockRestore(),
+		() => date.mockRestore(),
+	);
+}
+
 /** Every contract the tabs use: a tab of a build with other contracts is refused. */
 const contracts = [
 	todos,
@@ -1852,8 +1865,7 @@ describe('octane/data owner and replicas', () => {
 			closers.push(listen(store!, changes).subscribe(() => {}));
 			await store!.publish(list, undefined, change === 'first selected' ? [] : [row]);
 			const handle = store!.read(list);
-			const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
-			closers.push(() => now.mockRestore());
+			freezeClocks();
 			const refresh = handle.refresh();
 			const publication = store!.publish(list, undefined, [old]);
 			await validating.promise;
@@ -3103,8 +3115,7 @@ describe('octane/data owner and replicas', () => {
 		async (mode) => {
 			const recheck = mode.endsWith('recheck stream');
 			if (mode === 'owner tied recheck stream') {
-				const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
-				closers.push(() => now.mockRestore());
+				freezeClocks();
 			}
 			const rechecking = Promise.withResolvers<void>();
 			const second = Promise.withResolvers<void>();
