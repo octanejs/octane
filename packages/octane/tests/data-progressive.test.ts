@@ -24,6 +24,7 @@ import {
 	type StandardSchema,
 	type Transport,
 } from '../src/data/index.js';
+import { internals } from '../src/data/store.js';
 import { schema, Todo } from './_data-todos.js';
 
 interface Book {
@@ -64,6 +65,8 @@ const settledSearch = read({
 	fresh: 60_000,
 });
 
+const restock = write({ name: 'catalog.restock', input: query, invalidates: ['catalog'] });
+
 const byCursor: PageCursor<Query, Shelf, Book> = {
 	rows: (shelf) => shelf.books,
 	next: (shelf, input) => (shelf.next ? { ...input, after: shelf.next } : null),
@@ -85,7 +88,7 @@ interface Call {
 	/** Whether the store gave the transport a way to send previews. */
 	readonly previews: boolean;
 	preview(value: unknown): void;
-	finish(value: unknown): void;
+	finish(value: unknown, refreshed?: (DataReply & { ok: true })['refreshed']): void;
 	fail(): void;
 }
 
@@ -103,7 +106,7 @@ function catalog(deaf = false) {
 				signal,
 				previews: preview !== undefined,
 				preview: (value) => preview?.(value),
-				finish: (value) => resolve({ ok: true, value }),
+				finish: (value, refreshed = []) => resolve({ ok: true, value, refreshed }),
 				fail: () => reject(new Error('interrupted')),
 			});
 		});
@@ -459,6 +462,62 @@ describe('octane/data reads that cancel', () => {
 			await quiet();
 			expect(titles(found)).toEqual(['Published']);
 			expect(server.calls).toHaveLength(1);
+			await store.dispose();
+		},
+	);
+
+	it.each([
+		['valid', 'nothing', shelf(['Restocked']), ['Restocked'], 2],
+		['invalid', 'nothing', { books: null }, ['Fern Atlas'], 3],
+		['valid', 'an invalidation', shelf(['Restocked']), ['Fern Atlas'], 3],
+		['valid', 'forget()', shelf(['Restocked']), undefined, 2],
+		['invalid', 'a fence', { books: null }, ['Fern Atlas'], 3],
+	] as const)(
+		"keeps a prefetch waiting for a read in a write's reply: %s value, interrupted by %s",
+		async (_, interruption, value, expected, requests) => {
+			const server = catalog();
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const checking = Promise.withResolvers<void>();
+			const slow: typeof search = {
+				...search,
+				output: {
+					'~standard': {
+						...search.output['~standard'],
+						validate: (value) =>
+							checking.promise.then(() => search.output['~standard'].validate(value)),
+					},
+				},
+			};
+			const found = store.read(slow, input);
+			const stop = found.subscribe(() => {});
+			const settled = vi.fn();
+			const waiting = store.prefetch(slow, input).then(() => settled(titles(found)));
+			await server.call(0);
+			const restocked = store.write(restock, input);
+			const reply = await server.call(1);
+			// The page that showed it is gone before the reply arrives.
+			stop();
+			reply.finish(undefined, [{ name: search.name, input, value }]);
+			await restocked;
+			await quiet();
+			expect(settled).not.toHaveBeenCalled();
+
+			if (interruption === 'an invalidation') store.invalidate(['catalog']);
+			if (interruption === 'forget()') void store.forget(slow, input);
+			if (interruption === 'a fence') internals.get(store)!.fence(true);
+			checking.resolve();
+			if (interruption === 'a fence') {
+				await quiet();
+				expect(settled).not.toHaveBeenCalled();
+				expect(server.calls).toHaveLength(2);
+				internals.get(store)!.fence(false);
+			}
+			if (requests === 3) (await server.call(2)).finish(shelf(['Fern Atlas']));
+			await waiting;
+			expect(settled).toHaveBeenCalledWith(expected);
+			await quiet();
+			expect(server.calls).toHaveLength(requests);
 			await store.dispose();
 		},
 	);

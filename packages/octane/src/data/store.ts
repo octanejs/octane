@@ -2998,10 +2998,10 @@ export function createStore(
 	/** The wait that every prefetch of one load, restore or publication shares, and the next one. */
 	const followed = new WeakMap<Promise<void>, { done: Promise<void>; next?: Promise<void> }>();
 	/** Wait for the active load, or for each replacement `handOver` names. */
-	function follow(entry: Entry, loading: Promise<void>): Promise<void> {
+	function follow(entry: Entry, loading: Promise<void>, restoring = false): Promise<void> {
 		const work = (entry.wanted = activeLoad(entry, loading));
-		// A refresh already hands its wait to its replacement.
-		if (pendingRefresh(entry)) return work;
+		// A refresh already hands its wait to its replacement, but not to a restore it doesn't wait for.
+		if (pendingRefresh(entry) && !restoring) return work;
 		const joined = followed.get(work);
 		if (joined) return joined.done;
 		// A transport that ignores its signal might never settle a replaced load.
@@ -3017,7 +3017,7 @@ export function createStore(
 	function handOver(entry: Entry, replaced: Promise<void>): void {
 		const next = (entry.wanted = waitingOn(entry));
 		const wait = followed.get(replaced);
-		if (wait && next) wait.next = follow(entry, next);
+		if (wait && next) wait.next = follow(entry, next, entry.startup?.pending);
 	}
 
 	// Only announce an initial restore once callers can join its installed flight.
@@ -3890,6 +3890,7 @@ export function createStore(
 		}
 		const refreshed = new Set<Entry>();
 		const pending: Promise<() => Entry | undefined>[] = [];
+		const waits = new Map<Entry, { next?: Promise<void> }>();
 		const confirmedAt = reply && requestTimes.get(reply);
 		for (const item of reply?.refreshed ?? []) {
 			const entry = wireEntry(entryKey(item.name, item.input));
@@ -3914,6 +3915,8 @@ export function createStore(
 			}
 			refreshed.add(entry);
 			// The refreshed value supersedes any load that preceded this write.
+			const wait = !overtaken && pinned(entry) && followed.get(entry.wanted!);
+			if (wait) waits.set(entry, wait);
 			const attempt = overtaken ? attemptOf(entry) : supersede(entry);
 			const startedSeq = ++sequence;
 			const current = () => {
@@ -3990,10 +3993,21 @@ export function createStore(
 		}
 		// One reply is one server transaction: adopt every value, then notify.
 		if (pending.length > 0) {
-			void Promise.all(pending).then((commits) => {
+			const since = sequence;
+			const done = Promise.all(pending).then((commits) => {
 				const adopted = commits.map((adopt) => adopt());
 				commitReached(adopted.filter((entry): entry is Entry => entry !== undefined));
 			});
+			// A prefetch whose load the reply replaced waits for this value, or loads again without it.
+			for (const [entry, wait] of waits) {
+				const settle = (): Promise<void> | undefined => {
+					if (entries.get(entry.key) !== entry || entry.forgetSeq > since) return;
+					if (entry.hasBase && !entry.stale) return;
+					// A fenced store loads nothing, so look again once it is lifted.
+					return fenced ? fenced.lifted.then(settle) : prefetch(entry.read, entry.input);
+				};
+				wait.next = done.then(settle);
+			}
 		}
 		const tags = writeTags(write, own);
 		// Saved values no entry holds now are marked too, for the session that restores them.
