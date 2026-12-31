@@ -10,6 +10,8 @@ import {
 	EFFECT_RECONNECT_CONTEXT,
 	deferringStagedRevealEffects,
 	cancelSuspenseRetry,
+	catchInsideRetry,
+	outermostHiddenTry,
 	queueSuspenseRetry,
 	recordSuspenseCommit,
 	discardServerArm,
@@ -35,6 +37,7 @@ import {
 	beginDetachedBoundaryRender,
 	refreshPendingBody,
 	findSuspenseHiddenTry,
+	countHiddenUpdate,
 	findHiddenActivity,
 	snapshotSubtreeEffectDeps,
 	restoreSubtreeEffectDeps,
@@ -2036,6 +2039,9 @@ function handleVisibleTryThrow(
 		if (state.propagateSuspense) throw renderError;
 		handleSuspense(state, renderError.thenable, block, journalCheckpoint);
 	} else {
+		// Without a @catch the error only passes through, and a retry of the
+		// boundary that hides this content can still need it.
+		if (state.catchBody === null && outermostHiddenTry(state) !== null) throw renderError;
 		// The catch arm replaces the body, so none of the work its render queued
 		// reaches the page: its bag writes, structure and resources (#2043).
 		// Hints it requested went in when it requested them, as React's do.
@@ -2926,6 +2932,7 @@ export function attemptHiddenReveal(
 	refreshPending = false,
 	source?: Block,
 ): boolean {
+	if (source !== undefined) countHiddenUpdate(source);
 	let effectiveState = state;
 	for (
 		let outer =
@@ -3219,6 +3226,7 @@ function failHiddenReveal(
 		state.pendingThenable = null;
 		queueSuspenseRetry(state, { error: thrown });
 	} else {
+		if (catchInsideRetry(state, thrown)) return;
 		handleResumeError(tryBlock, thrown);
 		// A saved-DOM retry can run directly from a thenable microtask, outside
 		// the scheduler's normal render→commit drain. Its terminal catch arm is a
