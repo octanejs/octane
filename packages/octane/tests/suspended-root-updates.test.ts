@@ -387,6 +387,18 @@ describe('updates that render together with a component that waits for data', ()
 			unmount();
 		});
 
+		it('does not render again for data that it no longer waits for', async () => {
+			const { set, requests, arrive, text, unmount } = await open(Page);
+			await act(() => startTransition(() => set.right('first')));
+			await act(() => startTransition(() => set.right('second')));
+			requests.length = 0;
+			await arrive('first');
+			expect(requests).toEqual([]);
+			await arrive('second');
+			expect(text()).toBe('one closed second data 0');
+			unmount();
+		});
+
 		it.each([
 			['after', false],
 			['before', true],
