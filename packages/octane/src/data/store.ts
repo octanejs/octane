@@ -4985,13 +4985,13 @@ export function createStore(
 			}
 			for (const name of [...tags, ...names]) {
 				// Another feed's later change may have been applied first.
-				const at = Math.max(after, heard.get(name) ?? 0);
+				const at = Math.max(after, heard.get(name) ?? dropped);
 				heard.delete(name);
 				heard.set(name, at);
 				if (heard.size > 512) {
 					const [oldest, date] = heard.entries().next().value!;
 					heard.delete(oldest);
-					dropped = date;
+					dropped = Math.max(dropped, date);
 				}
 			}
 		},

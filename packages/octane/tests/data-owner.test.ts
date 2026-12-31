@@ -4708,9 +4708,21 @@ describe('octane/data owner and replicas', () => {
 		},
 	);
 
-	it.each(['a second change', 'a change that is checked before an earlier one'])(
+	/** More names than a tab remembers next to the todos. */
+	const others = (count: number) => ({
+		invalidates: Array.from({ length: count }, (_, i) => `project:${i}`),
+	});
+	it.each<[string, ((todo: TodoItem) => FeedChange[])?]>([
+		['a second change'],
+		['a change that is checked before an earlier one', (todo) => [{ put: Todo, value: todo }]],
+		[
+			'a change that is checked before an earlier one to it and many others',
+			(todo) => [{ put: Todo, value: todo }, { read: todos, value: [todo] }, others(512)],
+		],
+		['a change that is checked before an earlier one to many others', () => [others(513)]],
+	])(
 		'opens a list with a request of its own when the last one started before %s',
-		async (which) => {
+		async (_, earlier) => {
 			const server = createServer();
 			server.rows.push({ id: 'b', title: 'Waves', done: false });
 			const held = holdOneReply(server.transport);
@@ -4725,19 +4737,19 @@ describe('octane/data owner and replicas', () => {
 				}),
 			);
 			const applied: string[] = [];
-			const changes = (name: string, event = todoChanges.event) =>
+			const put = (todo: TodoItem): FeedChange[] => [{ put: Todo, value: todo }];
+			const changes = (name: string, event = todoChanges.event, report = put) =>
 				listen(tab!, {
 					...todoChanges,
 					name,
 					event,
 					changes(todo) {
 						applied.push(todo.id);
-						return { put: Todo, value: todo };
+						return report(todo);
 					},
 				});
-			const second = which === 'a second change';
 			closers.push(changes('all').subscribe(() => {}));
-			if (!second) {
+			if (earlier) {
 				// The other feed's event reaches the tab first, but its check takes longer.
 				const { '~standard': standard } = todoChanges.event;
 				const validate = async (value: unknown) => {
@@ -4745,12 +4757,12 @@ describe('octane/data owner and replicas', () => {
 					return standard.validate(value);
 				};
 				closers.push(
-					changes('slow', { '~standard': { ...standard, validate } }).subscribe(() => {}),
+					changes('slow', { '~standard': { ...standard, validate } }, earlier).subscribe(() => {}),
 				);
 			}
-			await vi.waitFor(() => expect(pushes).toHaveLength(second ? 1 : 2));
+			await vi.waitFor(() => expect(pushes).toHaveLength(earlier ? 2 : 1));
 			pushes.at(-1)!({ ...server.rows[1]! });
-			if (second) await vi.waitFor(() => expect(applied).toEqual(['b']));
+			if (!earlier) await vi.waitFor(() => expect(applied).toEqual(['b']));
 
 			const list = { ...todos, fresh: Infinity };
 			held.hold();
