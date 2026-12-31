@@ -158,6 +158,7 @@ export interface TransitionRootDriver {
 	memoCells: typeof transitionMemoCells;
 	keep: typeof keepTransitionWork;
 	splitCue: typeof splitTransitionCue;
+	returnWork: typeof returnTransitionWork;
 	armFalls: typeof armTransitionFalls;
 	deferOverlappingStores: typeof deferOverlappingStores;
 	settleFalls: typeof settleTransitionFalls;
@@ -673,6 +674,8 @@ export interface TransitionHold {
 	 * pending until the request commits or a later one supersedes it.
 	 */
 	requestBatch: TransitionActionBatch | null;
+	/** If a root holds them: the promise its last render of them suspended on. */
+	wakeable: PromiseLike<unknown> | null;
 }
 
 /** A held batch and the batches entangled into it stay pending until it finishes. */
@@ -1075,9 +1078,10 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		} else {
 			if (batches.length === 0 && requestBatch === null) continue;
 			if (TRANSITION_HOLDERS?.has(holder) !== true) tickTransitionCount(+1);
+			const hold = suspendingTransitionHold(holder);
+			hold.wakeable = owner.wakeable;
 			// A root replacement retries its own request, not a queued state or store update.
-			if (batches.length !== 0)
-				suspendingTransitionHold(holder).rootStamp = transaction.createdStamp;
+			if (batches.length !== 0) hold.rootStamp = transaction.createdStamp;
 		}
 		for (const batch of batches) holdTransitionBatch(holder, batch);
 		if (requestBatch !== null) holdRootRequestBatch(holder, requestBatch);
@@ -1160,7 +1164,7 @@ export function holdsUnrenderedTransition(state: TrySlot): boolean {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** The unfinished transition of the owner's latest root request, or null. */
-function rootRequestBatch(owner: RootRenderOwner): TransitionActionBatch | null {
+export function rootRequestBatch(owner: RootRenderOwner): TransitionActionBatch | null {
 	const batch = owner.requestBatch;
 	if (batch === null) return null;
 	const root = rootTransitionBatch(batch);
@@ -2507,7 +2511,7 @@ function hasQueuedTransitionCells(block: Block): boolean {
  * transition priority. React likewise renders the urgent lane first: a
  * transition that then suspends does so inside revealed content and holds it.
  * Its work renders in the task it waits for, or later in this drain when a
- * flushSync, act() or discrete drain adopted it.
+ * flushSync, act() or discrete drain adopted it (but see returnTransitionWork).
  */
 function renderTransitionCue(block: Block): void {
 	const pendingDeferred = block.pendingDeferred;
@@ -2522,6 +2526,25 @@ function renderTransitionCue(block: Block): void {
 		// Also when the render suspended or threw: scheduleRender takes a pending
 		// Block for queued, so one without a queue entry would never render again.
 		if (block.pending && TRANSITION_QUEUE.indexOf(block) === -1) QUEUE.push(block);
+	}
+}
+
+/**
+ * Give transition work that a flushSync adopted back to its task, with the
+ * completions its drain armed for it or for transitions that changed nothing.
+ * Until then another update can replace what the work shows.
+ */
+export function returnTransitionWork(block: Block): void {
+	block.pending = true;
+	TRANSITION_QUEUE.push(block);
+	scheduleTransitionTask();
+	for (let i = 0; i < ARMED_TRANSITION_FALLS.length;) {
+		const batch = ARMED_TRANSITION_FALLS[i] as TransitionActionBatch;
+		const { blocks } = rootTransitionBatch(batch);
+		if (blocks.length === 0 || blocks.includes(block)) {
+			if (TRANSITION_HOOK_DRIVER && batch.falling) TRANSITION_HOOK_DRIVER.cancelFall(batch);
+			TRANSITION_FALLS.push(...ARMED_TRANSITION_FALLS.splice(i, 2));
+		} else i += 2;
 	}
 }
 

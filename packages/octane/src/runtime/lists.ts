@@ -30,7 +30,6 @@ import {
 	captureFocusedMovement,
 } from './engine.js';
 import {
-	type TrackedThenable,
 	SuspenseException,
 	isSuspenseException,
 	retainDiscardedWarmMemos,
@@ -1034,7 +1033,7 @@ let keyedLisPredecessors: Int32Array | null = null;
  * and in the splice step that reattaches the new middle to the surrounding
  * chain.
  */
-// Thenables that rows of the list rendering now suspended on, from index
+// Suspensions of the rows of the list rendering now, from index
 // ROWS_FROM; -1 while no list collects them. A row that suspends ends only its
 // own render: the rows after it still render, so each one's use() starts or
 // observes its thenable in this pass, and the list suspends once, on all of
@@ -1044,7 +1043,7 @@ let keyedLisPredecessors: Int32Array | null = null;
 // changes no list structure, as a mount between surviving rows would. A
 // transition slice that yields inside the list leaves rows for later slices,
 // so the collection carries over to them (carryRows).
-const SUSPENDED_ROWS: TrackedThenable<unknown>[] = [];
+const SUSPENDED_ROWS: SuspenseException[] = [];
 let ROWS_FROM = -1;
 
 // Cold helper: defers a surviving row's render when a sliced transition hits its budget.
@@ -1222,7 +1221,7 @@ function finishRows(outer: number, from: number, mark: number, fill: ForSlot | n
  * upgrade of committed host rows whose completion this task still holds: its
  * retry adopts those rows again.
  */
-function carryRows(mark: number, held: TrackedThenable<unknown>[], fill: ForSlot | null): void {
+function carryRows(mark: number, held: SuspenseException[], fill: ForSlot | null): void {
 	let outer = -1;
 	let from = -1;
 	const close = (error: unknown): unknown => {
@@ -1253,8 +1252,7 @@ function carryRows(mark: number, held: TrackedThenable<unknown>[], fill: ForSlot
 			: () => {
 					// A fill with no suspended row is a whole prefix, which a hidden
 					// Activity may keep. An upgrade that did not finish is not.
-					if (held.length !== 0)
-						discardFill(fill, fill.tail, new SuspenseException(held[0]), false, null);
+					if (held.length !== 0) discardFill(fill, fill.tail, held[0], false, null);
 					else if (HOST_BODY && fill.adopt !== null)
 						discardFill(fill, fill.tail, null, false, null);
 				},
@@ -1264,7 +1262,7 @@ function carryRows(mark: number, held: TrackedThenable<unknown>[], fill: ForSlot
 
 function deferRowSuspension(error: unknown): boolean {
 	if (ROWS_FROM < 0 || !isSuspenseException(error)) return false;
-	SUSPENDED_ROWS.push(error.thenable);
+	SUSPENDED_ROWS.push(error);
 	return true;
 }
 
@@ -1277,9 +1275,11 @@ function deferRowSuspension(error: unknown): boolean {
 function closeRows(outer: number, from: number, error: unknown): unknown {
 	ROWS_FROM = outer;
 	if (from < 0 || SUSPENDED_ROWS.length === from) return error;
-	const members = SUSPENDED_ROWS.splice(from);
-	if (isSuspenseException(error)) members.push(error.thenable);
-	return suspensionOnAll(members);
+	const rows = SUSPENDED_ROWS.splice(from);
+	if (isSuspenseException(error)) rows.push(error);
+	const suspended = suspensionOnAll(rows.map((row) => row.thenable));
+	suspended.blocks = rows.flatMap((row) => row.blocks);
+	return suspended;
 }
 
 export type ListKeySource<T> = readonly any[] | ((item: T, index: number) => any);
