@@ -29,13 +29,14 @@ describe('names of a row that stays inside its component', () => {
 			document.body.append(host);
 			const buttons = () => [...host.querySelectorAll('button')];
 			const check = async (...titles: string[]) => {
-				// A split child loads first.
-				await vi.waitFor(() =>
-					expect(buttons().map((button) => button.textContent!.trim())).toEqual(titles),
-				);
-				saved.length = 0;
-				await act(async () => buttons().forEach((button) => button.click()));
-				expect(saved).toEqual(titles);
+				// A split child loads first. The server's buttons are there before that,
+				// but clicks do nothing yet.
+				await vi.waitFor(async () => {
+					expect(buttons().map((button) => button.textContent!.trim())).toEqual(titles);
+					saved.length = 0;
+					await act(async () => buttons().forEach((button) => button.click()));
+					expect(saved).toEqual(titles);
+				});
 				expect(errors).toEqual([]);
 			};
 
