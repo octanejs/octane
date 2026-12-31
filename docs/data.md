@@ -615,6 +615,11 @@ by itself after a restart; within a session, deciding it is the app's.
   concurrently. The default HTTP transport sends one request per write.
 - The order is per store. Writes another tab or another client sends are not
   ordered with them.
+- Pass a new object for each write, and don't change it afterwards. The store
+  keeps the input and doesn't copy it. It sends the input a moment after the
+  call, or later if the write waits for an earlier one, and the page keeps
+  reading it while the edit shows. If you change the object in between, the
+  server can save something other than what the page showed.
 
 When a write must only happen if another succeeded, await the first:
 
