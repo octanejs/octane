@@ -6354,9 +6354,8 @@ function useTransitionImpl(
 			block,
 			pendingBatches: 0,
 			tentative: false,
-			start: (fn) => {
-				if (!block.disposed) runTransition(fn, hook);
-			},
+			// Also once the component is gone, as in React: fn can update other parts.
+			start: (fn) => runTransition(fn, hook),
 			publish: (pending) => {
 				hook.tentative = false;
 				if (hook.isPending === pending || block.disposed) return;
