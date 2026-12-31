@@ -327,7 +327,7 @@ function Options() @{
 
 	it.each(
 		[false, true].flatMap((dev) =>
-			['template', 'tsx', 'return-tsrx'].map((authoring) => ({ dev, authoring })),
+			['template', 'tsx', 'return-tsrx', 'mapped'].map((authoring) => ({ dev, authoring })),
 		),
 	)(
 		'activates a load widget without running its parent or loading an interaction sibling (%j)',
@@ -348,7 +348,7 @@ function Options() @{
 			const source = `import { Hydrate } from 'octane';
 import { interaction, load } from 'octane/hydration';
 import { choose, readLabel, renderChildren, renderShell } from './actions';
-${authoring === 'template' ? `export function App() @{ renderShell(); const __octaneIndependentProps = 'Loaded widget'; ${children} }` : `export function App() { renderShell(); const __octaneIndependentProps = 'Loaded widget'; return ${children}; }`}
+${authoring === 'template' ? `export function App() @{ renderShell(); const __octaneIndependentProps = 'Loaded widget'; ${children} }` : `export function App() { renderShell(); const __octaneIndependentProps = 'Loaded widget'; return ${authoring === 'mapped' ? `<div>{['x'].map((id) => <section key={id}>${children}</section>)}</div>` : children}; }`}
 function Unrelated() {
   let __octaneIndependentProps = readLabel('unrelated');
   __octaneIndependentProps = 'unused';
