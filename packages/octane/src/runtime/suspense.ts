@@ -843,7 +843,7 @@ export function releaseHiddenText(text: Text, restore = true): void {
 	}
 }
 
-function unmountHiddenTry(state: TrySlot): void {
+function unmountHiddenTry(state: TrySlot, whole = false): void {
 	const hiddenTry = state.tryBlock!;
 	let suppressedRefs: SuspenseRefEntry[] | null = null;
 	if (state.detachedRefs !== null) {
@@ -853,7 +853,7 @@ function unmountHiddenTry(state: TrySlot): void {
 	}
 	showTryBlock(state);
 	withRefDetachSuppression(suppressedRefs, () => {
-		unmountBlock(hiddenTry, true);
+		unmountBlock(hiddenTry, true, whole);
 	});
 	state.tryBlock = null;
 }
@@ -867,12 +867,12 @@ export function teardownTrySlot(state: TrySlot, detachDom: boolean): void {
 	if (hydrationStarted) retireInitialSuspenseHydration(state);
 	cancelSuspenseRetry(state);
 	HIDDEN_REVEAL_ACTIONS?.delete(state);
-	if (state.block !== null) unmountBlock(state.block, detachDom);
+	if (state.block !== null) unmountBlock(state.block, detachDom, true);
 	discardOffscreenCapture(state.stagedCapture);
 	state.stagedCapture = null;
 	state.stagedEffectDeps = null;
 	state.pendingThenable = null;
-	if (state.tryBlock !== null && state.tryBlock !== state.block) unmountHiddenTry(state);
+	if (state.tryBlock !== null && state.tryBlock !== state.block) unmountHiddenTry(state, true);
 	state.detachedRefs = null;
 	// Disposal releases the pending cue and the transition work it held as well
 	// as group membership. Removing only the member strands later transitions.
@@ -905,7 +905,7 @@ export interface ErrorSlot {
 }
 
 function teardownErrorSlot(state: ErrorSlot, detachDom: boolean): void {
-	if (state.block !== null) unmountBlock(state.block, detachDom);
+	if (state.block !== null) unmountBlock(state.block, detachDom, true);
 	state.block = null;
 	setTryBranch(state, -1);
 }
@@ -999,10 +999,10 @@ export function setTryBranch(slot: TrySlot | ErrorSlot, next: -1 | 0 | 1 | 2): v
 function clearPassthroughTry(state: TrySlot): void {
 	const visible = state.block;
 	const persistent = state.tryBlock;
-	if (visible !== null) unmountBlock(visible);
-	if (persistent !== null && persistent !== visible) unmountBlock(persistent);
 	state.block = null;
 	state.tryBlock = null;
+	if (visible !== null) unmountBlock(visible);
+	if (persistent !== null && persistent !== visible) unmountBlock(persistent);
 }
 
 /**
@@ -1038,6 +1038,8 @@ function mountPassthroughCatch(
 ): void {
 	if (isAdoptionControl(error)) throw error;
 	clearPassthroughTry(state);
+	// A cleanup's error already shows the @catch.
+	if (state.block !== null) return;
 	state.pendingThenable = null;
 	setTryBranch(state, 0);
 	state.err = error;
@@ -1061,6 +1063,7 @@ function mountPassthroughCatch(
 
 function mountPassthroughPending(state: TrySlot, thenable: TrackedThenable<unknown>): void {
 	clearPassthroughTry(state);
+	if (state.block !== null) return;
 	setTryBranch(state, 2);
 	state.pendingThenable = thenable;
 	if (state.pendingBody !== null) renderBlock(passthroughArm(state, state.pendingBody, undefined));
@@ -1344,14 +1347,16 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 /**
  * Show an error of `state`'s body in its catch arm, and return that arm. A
  * cleanup of content the body deleted can throw after the boundary itself has
- * left with its surroundings. The next boundary out takes that error.
+ * left with its surroundings, or after its @catch has failed too. The next
+ * boundary out takes that error.
  */
 function catchBodyError<S extends TrySlot | ErrorSlot>(
 	state: S,
 	error: unknown,
 	switchToArm: (state: S, error: unknown) => void,
 ): ReturnType<TryHandler> {
-	const outer = state.parentBlock.disposed ? findTryHandler(state.parentBlock) : null;
+	const gone = state.parentBlock.disposed || (state.branch === 0 && state.block === null);
+	const outer = gone ? findTryHandler(state.parentBlock) : null;
 	if (outer !== null) return outer(error);
 	if (ROOT_ERROR_HANDLERS) keepInlineCaughtError(state);
 	switchToArm(state, error);

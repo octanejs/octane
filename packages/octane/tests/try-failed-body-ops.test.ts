@@ -506,6 +506,63 @@ function CleanupInFailingCatch(props) @{
 		<Rethrow err={err} />
 	}
 }
+function StayingCleanup(props) @{
+	<>
+		<BadCleanup {...props} />
+		<Part {...props} name="beside" />
+		<Failing {...props} />
+	</>
+}
+function StayingCleanupInTry(props) @{
+	<>
+		@try {
+			<StayingCleanup {...props} />
+		} @catch (err) {
+			<p>{('inner: ' + err.message) as string}</p>
+		}
+	</>
+}
+function CleanupInOwnTry(props) @{
+	@try {
+		<BadCleanup {...props} />
+	} @catch (err) {
+		<p>{('inner: ' + err.message) as string}</p>
+	}
+}
+function RemovedTry(props) @{
+	@if (props.fails) {
+		<i />
+	} @else {
+		<CleanupInOwnTry {...props} />
+	}
+}
+function RemovedRow(props) @{
+	@for (const name of props.fails ? ['b'] : ['a', 'b']; key name) {
+		@try {
+			<BadCleanup cleanup={name === 'a' ? props.cleanup : null} />
+		} @catch (err) {
+			<p>{('inner: ' + err.message) as string}</p>
+		}
+	}
+}
+function RekeyedTry(props) @{
+	<CleanupInOwnTry key={String(props.fails)} cleanup={props.fails ? null : props.cleanup} />
+}
+function ReplacedTry(props) @{
+	if (props.fails) return 'gone ';
+	@try {
+		<BadCleanup {...props} />
+	} @catch (err) {
+		<p>{('inner: ' + err.message) as string}</p>
+	}
+}
+function StayingCleanupInFailingCatch(props) @{
+	@try {
+		<StayingCleanup {...props} />
+	} @catch (err) {
+		<Rethrow err={err} />
+	}
+}
 const contents = {
 	If,
 	Rows,
@@ -520,6 +577,14 @@ const contents = {
 	CleanupInTry,
 	CleanupInPending,
 	CleanupInFailingCatch,
+	StayingCleanup,
+	StayingCleanupInTry,
+	CleanupInOwnTry,
+	RemovedTry,
+	RemovedRow,
+	RekeyedTry,
+	ReplacedTry,
+	StayingCleanupInFailingCatch,
 };
 export function Page(props) @{
 	const Content = contents[props.content];
@@ -671,6 +736,93 @@ describe.each([false, true])('content a failing @try body was deleting (dev=%s)'
 						page.remove();
 					}
 				}
+		},
+	);
+
+	// Its cleanup runs because the body leaves, not because the update removed it.
+	it.each(
+		['effect', 'layout effect', 'ref'].flatMap((cleanup) => [
+			[cleanup, 'StayingCleanup', 'caught: the cleanup failed'],
+			[cleanup, 'StayingCleanupInTry', 'inner: the cleanup failed'],
+		]),
+	)(
+		'gives an error of the %s cleanup of content that was still there to the same @catch (%s)',
+		async (cleanup, content, text) => {
+			for (const pending of [false, true])
+				for (const [name, update] of Object.entries(updates)) {
+					const how = `${name}, ${pending ? 'with' : 'without'} @pending`;
+					const page = mountPage(content!, pending, cleanup);
+					try {
+						await act(() => page.render(false));
+						await update(() => page.render(true));
+						expect(page.text(), how).toBe(text);
+						expect(page.caught.sort(), how).toEqual(['failed', 'the cleanup failed']);
+						expect([...page.live], how).toEqual([]);
+						expect(page.uncaught, how).toEqual([]);
+					} finally {
+						page.remove();
+					}
+				}
+		},
+	);
+
+	it.each(['effect', 'layout effect', 'ref'])(
+		'gives an error of its %s cleanup to the next @catch when its own one fails too',
+		async (cleanup) => {
+			for (const pending of [false, true])
+				for (const [name, update] of Object.entries(updates)) {
+					const how = `${name}, ${pending ? 'with' : 'without'} @pending`;
+					const page = mountPage('StayingCleanupInFailingCatch', pending, cleanup);
+					try {
+						await act(() => page.render(false));
+						await update(() => page.render(true));
+						expect(page.text(), how).toBe('caught: the cleanup failed');
+						expect(page.caught, how).toContain('the cleanup failed');
+						expect([...page.live], how).toEqual([]);
+						expect(page.uncaught, how).toEqual([]);
+					} finally {
+						page.remove();
+					}
+				}
+		},
+	);
+
+	// Its own @catch leaves in the same commit, so it can't show anything any more.
+	it.each(
+		['effect', 'layout effect', 'ref'].flatMap((cleanup) =>
+			['RemovedTry', 'RemovedRow', 'RekeyedTry', 'ReplacedTry'].map((content) => [
+				cleanup,
+				content,
+			]),
+		),
+	)(
+		'gives an error of the %s cleanup of a whole @try to the next one out (%s)',
+		async (cleanup, content) => {
+			for (const pending of [false, true])
+				for (const [name, update] of Object.entries(updates)) {
+					const how = `${name}, ${pending ? 'with' : 'without'} @pending`;
+					const page = mountPage(content!, pending, cleanup);
+					try {
+						await act(() => page.render(false));
+						await update(() => page.render(true));
+						expect(page.text(), how).toBe('caught: the cleanup failed');
+						expect(page.caught, how).toEqual(['the cleanup failed']);
+						expect(page.uncaught, how).toEqual([]);
+					} finally {
+						page.remove();
+					}
+				}
+		},
+	);
+
+	it.each(['effect', 'layout effect', 'ref'])(
+		'gives an error of a %s cleanup to the root when it unmounts',
+		async (cleanup) => {
+			const page = mountPage('CleanupInOwnTry', true, cleanup);
+			await act(() => page.render(false));
+			await act(() => page.remove());
+			expect(page.uncaught).toEqual([new Error('the cleanup failed')]);
+			expect(page.caught).toEqual([]);
 		},
 	);
 
