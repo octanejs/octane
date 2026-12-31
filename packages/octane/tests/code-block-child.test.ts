@@ -13,6 +13,7 @@ import {
 	TemplateIfHooksInSetupBearingChild,
 	ExplicitSetupBearingChild,
 	ReturnedSetupBearingChild,
+	ReturnedComponentBlock,
 	StoredSetupBearingChild,
 	CodeOnlyChild,
 	SvgSetupBearingChild,
@@ -264,6 +265,34 @@ describe('@{ } at JSX child position', () => {
 		expect(clientSeen).toEqual(['hydrate', 'client']);
 		expect(container.querySelector('#code-only-before')).toBe(before);
 		expect(container.querySelector('#code-only-after')).toBe(after);
+		root.unmount();
+		container.remove();
+	});
+
+	it('hydrates text inside a component that is the only output of a returned block', () => {
+		const server = loadServerFixture(FIXTURE);
+		const props = { label: 'hello' };
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		container.innerHTML = ServerRuntime.renderToString(
+			server['ReturnedComponentBlock'],
+			props,
+		).html;
+		const paragraph = container.querySelector('p')!;
+		const errors: unknown[] = [];
+		const root = hydrateRoot(container, ReturnedComponentBlock, props, {
+			onRecoverableError: (error) => errors.push(error),
+		});
+		flushSync(() => {});
+
+		expect(container.querySelector('p')).toBe(paragraph);
+		expect(paragraph.textContent).toBe('hello!');
+		expect(errors).toEqual([]);
+
+		root.render(ReturnedComponentBlock, { label: 'bye' });
+		flushSync(() => {});
+		expect(container.querySelector('p')).toBe(paragraph);
+		expect(paragraph.textContent).toBe('bye!');
 		root.unmount();
 		container.remove();
 	});

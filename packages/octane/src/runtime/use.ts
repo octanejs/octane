@@ -78,6 +78,8 @@ export interface TrackedThenable<T = any> extends PromiseLike<T> {
  */
 export class SuspenseException {
 	readonly __isSuspense = true;
+	/** The Blocks that wait: one, or every suspended row of a list. */
+	blocks = [CURRENT_BLOCK];
 	constructor(public readonly thenable: TrackedThenable<any>) {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileCount(ProfileCounter.SUSPEND_THROW);

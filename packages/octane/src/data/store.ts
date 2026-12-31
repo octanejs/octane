@@ -298,13 +298,21 @@ export interface StoreInternals {
 	/** Each feed's position when the server render that seeded this store began. */
 	readonly seeded: ReadonlyMap<string, string>;
 	/** Tags changed before the seeds and saved values that may hold them were adopted. */
-	invalidateSeeds(tags: Iterable<string>): void;
+	invalidateSeeds(tags: Iterable<string>, restores?: boolean): void;
 	readonly conflictSeed: ((name?: string) => void) | undefined;
 	discardSeed(key: string): void;
 	/** The entities a read can show, also while it is empty and its selector returns none. */
 	namesOf(entry: Entry): Set<string>;
-	/** Record tags this store found outdated without a date from the shared owner. */
-	markInvalidated(tags: readonly string[], deferred?: Set<Entry>): void;
+	/**
+	 * Record a feed's changes, so a later load does not join a request another tab started
+	 * before them. `after` is the shared owner's date for the frame that carried them.
+	 */
+	markChanged(
+		tags: readonly string[],
+		names: Iterable<string>,
+		after: number | undefined,
+		deferred?: Set<Entry>,
+	): void;
 	dateInvalidations(seq: number, at: number | undefined, oldest: number): boolean;
 	beforeInvalidation(tag: string, at: number): boolean;
 	readonly entries: ReadonlyMap<string, Entry>;
@@ -553,6 +561,8 @@ export interface Entry {
 	peerSince: number;
 	/** Owner receipt of the full feed update that supplied this value. */
 	feedAt: number | undefined;
+	/** When the shared owner was asked for this value from storage, on the clock of `requestedAt`. */
+	restoredAt: number | undefined;
 	/** Store sequence when the load that produced `base` started. */
 	baseSeq: number;
 	/** Store sequence of the last explicit forget. Expiry does not count. */
@@ -794,9 +804,10 @@ export function rewrite(value: unknown, replace: Map<unknown, unknown>): unknown
  * @internal When the shared owner's request behind a read's reply started, or
  * when the owner heard that a write was applied. A feed frame records the
  * last start before it. A reload carries that bound on its own signal, so
- * only the request for that change may join a later read.
+ * only the request for that change may join a later read. A restored value
+ * records when the owner was asked for it.
  */
-export const requestTimes = new WeakMap<DataReply | FeedFrame | AbortSignal, number>();
+export const requestTimes = new WeakMap<object, number>();
 
 /** A publication can replace an unsent request, leaving no owner ID to order feed frames. */
 export function frameTime(): number {
@@ -1108,6 +1119,15 @@ export function createStore(
 		skip?: Set<number>;
 	};
 	let invalidations: Map<string, Invalidation> | undefined;
+	/** The owner's date for a feed's last change to each tag or entity name, oldest first. */
+	const heard = new Map<string, number>();
+	/** The date of the last change `heard` dropped, which stands in for every name it lacks. */
+	let dropped = 0;
+	/** A request the owner started by then may lack a change to `tag`; 0 if none is known. */
+	const changedAt = (tag: string) => {
+		const mark = invalidations?.get(tag);
+		return Math.max(mark ? (mark.at ?? Infinity) : 0, heard.get(tag) ?? dropped);
+	};
 	let retired = false;
 	/** Reads show nothing until the account is confirmed, as a retired store's do. */
 	let fenced: { readonly lifted: Promise<void>; lift(): void } | null = null;
@@ -2591,7 +2611,7 @@ export function createStore(
 			)
 				undecided.set(entry, undecided.values().next().value ?? {});
 		entry.fetchedAt = hostDateNow() - age;
-		if (start !== 'edit') entry.requestedAt = entry.feedAt = undefined;
+		if (start !== 'edit') entry.requestedAt = entry.feedAt = entry.restoredAt = undefined;
 		entry.peerSince = 0;
 		entry.baseSeq = baseSeq;
 		if (startedSeq > 0) mixed?.delete(entry);
@@ -2616,8 +2636,8 @@ export function createStore(
 		return refreshing ? retry || omitted : kept || (seed && omitted);
 	}
 
-	function invalidateSeeds(tags: Iterable<string>): void {
-		for (const invalidated of restoring) for (const tag of tags) invalidated.add(tag);
+	function invalidateSeeds(tags: Iterable<string>, restores = true): void {
+		if (restores) for (const invalidated of restoring) for (const tag of tags) invalidated.add(tag);
 		if (streamTags) {
 			const seq = ++sequence;
 			for (const tag of tags) streamTags.set(tag, seq);
@@ -2879,6 +2899,7 @@ export function createStore(
 				rows && fromChunk,
 			);
 			if (rows && kept) stale = true;
+			entry.restoredAt = requestTimes.get(stored);
 			entry.error = error;
 			if (entry.span) {
 				entry.span = {
@@ -3101,14 +3122,9 @@ export function createStore(
 			requestTimes.set(abort.signal, Infinity);
 		else if (after !== undefined) requestTimes.set(abort.signal, after);
 		else if (forwarded) {
-			let afterTag: number | undefined;
 			// An older reply can be empty, and so not name the entities the held value did.
-			for (const tag of [...entry.tags, ...namesOf(entry)]) {
-				const mark = invalidations?.get(tag);
-				if (mark) afterTag = Math.max(afterTag ?? 0, mark.at ?? Infinity);
-			}
-			if (afterTag !== undefined || entry.read.entities)
-				invalidatedReads.set(abort.signal, afterTag ?? 0);
+			const changed = Math.max(0, ...[entry.key, ...entry.tags, ...namesOf(entry)].map(changedAt));
+			if (changed || entry.read.entities) invalidatedReads.set(abort.signal, changed);
 		}
 		const { read } = entry;
 		const heldDate = latestDate;
@@ -3165,7 +3181,7 @@ export function createStore(
 				}
 				if (!ok) throw new DataError(reply.code, reply.data, reply.issues);
 				requestedAt = requestTimes.get(reply);
-				if (invalidations) joinedAt = invalidatedReads.get(reply);
+				joinedAt = invalidatedReads.get(reply);
 				// Only a request this read joined can be older than what the tab held.
 				if (read.entities && requestedAt! < heldDate && !invalidatedReads.has(reply))
 					dateBefore(requestedAt!, startedSeq);
@@ -3197,15 +3213,10 @@ export function createStore(
 						if (
 							(changed &&
 								(!selected.length || selected.some(({ entity }) => changed.has(entity.name)))) ||
-							(invalidations &&
-								selected.some(({ entity }) => {
-									const mark = invalidations!.get(entity.name);
-									return (
-										mark &&
-										(changedSince(mark, startedSeq) ||
-											(joinedAt !== undefined && joinedAt <= (mark.at ?? Infinity)))
-									);
-								}))
+							selected.some(({ entity: { name } }) => {
+								const mark = invalidations?.get(name);
+								return (mark && changedSince(mark, startedSeq)) || joinedAt! <= changedAt(name);
+							})
 						) {
 							return recheckLoad();
 						}
@@ -3748,6 +3759,7 @@ export function createStore(
 			reloadAfter: undefined,
 			peerSince: 0,
 			feedAt: undefined,
+			restoredAt: undefined,
 			baseSeq: 0,
 			forgetSeq: 0,
 			error: undefined,
@@ -4672,6 +4684,7 @@ export function createStore(
 		recovering.clear();
 		inflight.clear();
 		invalidations = undefined;
+		heard.clear();
 		reached.clear();
 		seeds.clear();
 		streamTags = undefined;
@@ -4968,7 +4981,25 @@ export function createStore(
 		},
 		discardSeed,
 		namesOf,
-		markInvalidated,
+		markChanged(tags, names, after, deferred) {
+			if (after === undefined) {
+				markInvalidated(tags, deferred);
+				// The feed has already checked the loads in flight for these.
+				if (forwarded) markInvalidated([...names], inflight);
+				return;
+			}
+			for (const name of [...tags, ...names]) {
+				// Another feed's later change may have been applied first.
+				const at = Math.max(after, heard.get(name) ?? dropped);
+				heard.delete(name);
+				heard.set(name, at);
+				if (heard.size > 512) {
+					const [oldest, date] = heard.entries().next().value!;
+					heard.delete(oldest);
+					dropped = Math.max(dropped, date);
+				}
+			}
+		},
 		dateInvalidations(seq, at, oldest) {
 			if (!invalidations) return false;
 			let waiting = false;
