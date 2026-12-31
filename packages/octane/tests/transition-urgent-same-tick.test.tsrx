@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { flushSync, startTransition, use, useState } from 'octane';
+import {
+	createPortal,
+	flushSync,
+	startTransition,
+	use,
+	useFormStatus,
+	useLayoutEffect,
+	useState,
+	useTransition,
+} from 'octane';
 import { createScope, query$, type SignalHandle, type WritableSignal } from 'octane/signals';
 import { act, mount } from './_helpers';
 
@@ -142,6 +151,132 @@ function SuspendingAppInBoundary(props: { controls: SuspendingControls }) @{
 	} @pending {
 		<p class="fallback">{'fallback'}</p>
 	}
+}
+
+type WaitingControls = {
+	setText?: (value: string | Promise<string> | Error) => void;
+	setFailed?: (failed: boolean) => void;
+	setCount?: (count: number) => void;
+	start?: (update: () => void) => void;
+};
+type WaitingProps = { controls: WaitingControls; target?: Element; before?: WaitingControls };
+
+function WaitingText(props: WaitingProps) @{
+	const [text, setText] = useState('old' as string | Promise<string> | Error);
+	const [failed, setFailed] = useState(false);
+	props.controls.setText = setText;
+	props.controls.setFailed = setFailed;
+	if (failed) throw new Error('failed');
+	if (text instanceof Error) throw text;
+	<p class="text">{(typeof text === 'string' ? text : use(text)) as string}</p>
+}
+
+function InPending(props: WaitingProps) @{
+	@try {
+		<WaitingText controls={props.controls} />
+	} @pending {
+		<p class="fallback">{'loading'}</p>
+	}
+}
+
+function InCatch(props: WaitingProps) @{
+	@try {
+		<WaitingText controls={props.controls} />
+	} @pending {
+		<p class="fallback">{'loading'}</p>
+	} @catch (error: any) {
+		<p class="caught">{error.message as string}</p>
+	}
+}
+
+// The inner boundary has no `@pending`, so the outer one takes the promise.
+function InOuterPending(props: WaitingProps) @{
+	@try {
+		<section>
+			@try {
+				<WaitingText controls={props.controls} />
+			} @catch (error: any) {
+				<p class="caught">{error.message as string}</p>
+			}
+		</section>
+	} @pending {
+		<p class="fallback">{'loading'}</p>
+	}
+}
+
+function InPortal(props: WaitingProps) @{
+	@try {
+		<section>{createPortal(<WaitingText controls={props.controls} />, props.target!)}</section>
+	} @pending {
+		<p class="fallback">{'loading'}</p>
+	}
+}
+
+function WithoutBoundary(props: WaitingProps) @{
+	<main>
+		<WaitingText controls={props.controls} />
+	</main>
+}
+
+function InPendingAfterText(props: WaitingProps) @{
+	@try {
+		<section>
+			<WaitingText controls={props.before!} />
+			<InCatch controls={props.controls} />
+		</section>
+	} @pending {
+		<p class="fallback">{'loading'}</p>
+	}
+}
+
+/** Counts, and its layout effect replaces the text. */
+function Counter(props: WaitingProps) @{
+	const [count, setCount] = useState(0);
+	props.controls.setCount = setCount;
+	useLayoutEffect(() => {
+		if (count > 0) props.controls.setText!('ready');
+	}, [count]);
+	<p class="count">{String(count)}</p>
+}
+
+function InPendingWithCounter(props: WaitingProps) @{
+	<main>
+		<InPending controls={props.controls} />
+		<Counter controls={props.controls} />
+	</main>
+}
+
+function Busy(props: WaitingProps) @{
+	const [isPending, start] = useTransition();
+	props.controls.start = start;
+	<main>
+		<p class="busy">{String(isPending)}</p>
+		<InPending controls={props.controls} />
+	</main>
+}
+
+function FormStatus() @{
+	<p class="status">{(useFormStatus().pending ? 'sending' : 'ready') as string}</p>
+}
+
+function InForm(props: WaitingProps) @{
+	<main>
+		<form
+			onSubmit={(event: any) => {
+				event.preventDefault();
+				startTransition(() => props.controls.setText!('sent'));
+			}}
+		>
+			<FormStatus />
+		</form>
+		<InPending controls={props.controls} />
+	</main>
+}
+
+function deferredText() {
+	let resolve!: (value: string) => void;
+	const promise = new Promise<string>((done) => (resolve = done));
+	return { promise, resolve };
 }
 
 const actModes = [
@@ -313,4 +448,212 @@ describe('an urgent update in the same tick as a suspending transition', () => {
 			}
 		},
 	);
+
+	describe('a flushSync whose update waits, before a transition of the same component', () => {
+		describe.each([
+			['a @try', InPending],
+			['a @try with a @catch', InCatch],
+			['a @try further up', InOuterPending],
+			['a portal in a @try', InPortal],
+		] as const)('in %s', (_, Page) => {
+			it.each([
+				[
+					'started in it',
+					(controls: WaitingControls, data: Promise<string>) => {
+						flushSync(() => {
+							controls.setText!(data);
+							startTransition(() => controls.setText!(new Error('replaced')));
+						});
+						flushSync(() => controls.setText!(data));
+					},
+				],
+				[
+					'started before it',
+					(controls: WaitingControls, data: Promise<string>) => {
+						startTransition(() => controls.setFailed!(true));
+						flushSync(() => controls.setText!(data));
+						flushSync(() => controls.setFailed!(false));
+					},
+				],
+			] as const)(
+				'lets the next flushSync replace a transition that would fail, %s',
+				async (_, run) => {
+					const controls: WaitingControls = {};
+					const target = document.createElement('div');
+					const root = mount(Page, { controls, target });
+					try {
+						const { promise, resolve } = deferredText();
+						await act(() => run(controls, promise));
+						await act(() => resolve('new'));
+						expect(
+							(root.container.querySelector('.text') ?? target.querySelector('.text'))!.textContent,
+						).toBe('new');
+						expect(root.findAll('.caught')).toHaveLength(0);
+					} finally {
+						root.unmount();
+					}
+				},
+			);
+		});
+
+		it('shows the error of the transition in a task of its own', async () => {
+			const controls: WaitingControls = {};
+			const root = mount(InCatch, { controls });
+			try {
+				await act(() => {
+					flushSync(() => {
+						controls.setText!(new Promise(() => {}));
+						startTransition(() => controls.setText!(new Error('failed')));
+					});
+					expect(root.findAll('.fallback')).toHaveLength(1);
+					expect(root.findAll('.caught')).toHaveLength(0);
+				});
+				expect(root.find('.caught').textContent).toBe('failed');
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('leaves a later transition behind the fallback to its task', async () => {
+			const controls: WaitingControls = {};
+			const root = mount(InPending, { controls });
+			try {
+				await act(() => {
+					flushSync(() => controls.setText!(new Promise(() => {})));
+					flushSync(() => startTransition(() => controls.setText!('new')));
+					expect(root.findAll('.fallback')).toHaveLength(1);
+				});
+				expect(root.findAll('.fallback')).toHaveLength(0);
+				expect(root.find('.text').textContent).toBe('new');
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('keeps isPending until the transition shows', async () => {
+			const controls: WaitingControls = {};
+			const root = mount(Busy, { controls });
+			try {
+				await act(async () => {
+					controls.start!(() => controls.setText!('new'));
+					await null;
+					expect(root.find('.busy').textContent).toBe('true');
+					flushSync(() => controls.setText!(new Promise(() => {})));
+					expect(root.findAll('.fallback')).toHaveLength(1);
+					expect(root.find('.busy').textContent).toBe('true');
+				});
+				expect(root.find('.busy').textContent).toBe('false');
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('keeps isPending of a transition without changes until a later one shows', async () => {
+			const controls: WaitingControls = {};
+			const root = mount(Busy, { controls });
+			try {
+				await act(() => {
+					const waiting = new Promise<string>(() => {});
+					flushSync(() => {
+						controls.setText!(waiting);
+						controls.start!(() => controls.setText!(waiting));
+					});
+					flushSync(() => startTransition(() => controls.setText!('new')));
+					expect(root.findAll('.fallback')).toHaveLength(1);
+					expect(root.find('.busy').textContent).toBe('true');
+				});
+				expect(root.find('.text').textContent).toBe('new');
+				expect(root.find('.busy').textContent).toBe('false');
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('keeps the form status until the transition shows', async () => {
+			const controls: WaitingControls = {};
+			const root = mount(InForm, { controls });
+			try {
+				await act(async () => {
+					root
+						.find('form')
+						.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+					await null;
+					flushSync(() => controls.setText!(new Promise(() => {})));
+					expect(root.findAll('.fallback')).toHaveLength(1);
+					expect(root.find('.status').textContent).toBe('sending');
+				});
+				expect(root.find('.status').textContent).toBe('ready');
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('shows an update of its layout effects before it returns', async () => {
+			const controls: WaitingControls = {};
+			const root = mount(InPendingWithCounter, { controls });
+			try {
+				await act(() => {
+					flushSync(() => {
+						controls.setText!(new Promise(() => {}));
+						controls.setCount!(1);
+						startTransition(() => controls.setText!('new'));
+					});
+					expect(root.find('.count').textContent).toBe('1');
+					expect(root.findAll('.fallback')).toHaveLength(0);
+					expect(root.find('.text').textContent).toBe('ready');
+				});
+				expect(root.find('.text').textContent).toBe('ready');
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('keeps the error of the transition when the next flushSync suspends before it', async () => {
+			const controls: WaitingControls = {};
+			const before: WaitingControls = {};
+			const root = mount(InPendingAfterText, { controls, before });
+			try {
+				const { promise, resolve } = deferredText();
+				await act(() => {
+					flushSync(() => {
+						controls.setText!(promise);
+						startTransition(() => controls.setText!(new Error('failed')));
+					});
+					flushSync(() => before.setText!(promise));
+				});
+				await act(() => resolve('new'));
+				expect(root.find('.text').textContent).toBe('new');
+				expect(root.find('.caught').textContent).toBe('failed');
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it.each([
+			['a transition', (update: () => void) => startTransition(update)],
+			[
+				'a transition in a flushSync',
+				(update: () => void) => flushSync(() => startTransition(update)),
+			],
+		] as const)(
+			'keeps the page without a boundary when %s replaces it a task later',
+			async (_, run) => {
+				const controls: WaitingControls = {};
+				const root = mount(WithoutBoundary, { controls });
+				try {
+					await act(async () => {
+						flushSync(() => {
+							controls.setText!(new Promise(() => {}));
+							startTransition(() => controls.setText!(new Error('failed')));
+						});
+						await new Promise((done) => setTimeout(done, 5));
+						run(() => controls.setText!('new'));
+					});
+					expect(root.find('.text').textContent).toBe('new');
+				} finally {
+					root.unmount();
+				}
+			},
+		);
+	});
 });

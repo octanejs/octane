@@ -492,4 +492,22 @@ describe('an inner request that fails while the outer @try shows its fallback', 
 			}
 		},
 	);
+
+	it('reports an error without a @catch while a transition of another part waits', async () => {
+		const page = open(NotCaught);
+		try {
+			flushSync(() => {
+				startTransition(() => page.set.total('later'));
+				page.set.total('now');
+			});
+			flushSync(() => page.set.orders('a'));
+			page.request('a').reject(new Error('orders failed'));
+			await task();
+			page.request('now').resolve('total');
+			page.request('later').resolve('total');
+			await expect.poll(() => page.errors).toEqual(['orders failed']);
+		} finally {
+			page.close();
+		}
+	});
 });
