@@ -230,6 +230,44 @@ export function StockPage(props) @{
 	</>
 }
 
+/** Without a text it fails. */
+function Line(props) @{
+	const { page, text } = props;
+	page.work();
+	if (text === null) throw new Error('no price');
+	<p>{(typeof text === 'string' ? text : use(text)) as string}</p>
+}
+
+/** An update renders all its lines, and the @try around two of them. */
+function Order(props) @{
+	const { page } = props;
+	const [lines, setLines] = useState(['title. ', 'price. ', 'total. ']);
+	page.setLines = setLines;
+	@try {
+		<>
+			@try {
+				<>
+					<Line page={page} text={lines[0]} />
+					<Line page={page} text={lines[1]} />
+				</>
+			} @catch (error) {
+				<Fallback text={page.near} error={error} />
+			}
+			<Line page={page} text={lines[2]} />
+		</>
+	} @pending {
+		<p>{'loading order. '}</p>
+	}
+}
+
+export function OrderPage(props) @{
+	const { page } = props;
+	<>
+		<Cue page={page} />
+		<Order page={page} />
+	</>
+}
+
 /** A page inside another renderer's page. That one takes the errors no @catch is left for. */
 export function HostedPage(props) @{
 	bindRendererRegionOwner(props);

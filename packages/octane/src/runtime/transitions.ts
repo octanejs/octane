@@ -121,6 +121,7 @@ import {
 } from './render.js';
 import { owningBlock } from './branches.js';
 import {
+	atCommit,
 	journalObjectOnce,
 	JOURNAL_BAG,
 	JOURNAL_PROP,
@@ -1731,12 +1732,8 @@ export function beginTransitionSlice(origin: Block | null, paused?: PausedTransi
 	SLICE_BAILED_BLOCKS = paused?.bailedBlocks ?? null;
 	sliceStartCtxEpoch = EPOCH_CELL.value;
 	inhibitedYielded = false;
-	if (now - start >= SLICE_EXPIRATION_MS) {
-		// Prevent starvation under continuous unrelated urgent input on the same root.
-		setSliceState(false, false);
-		return start;
-	}
-	sliceDeadline = now + SLICE_BUDGET_MS;
+	// Prevent starvation under continuous unrelated urgent input on the same root.
+	sliceDeadline = now - start >= SLICE_EXPIRATION_MS ? Infinity : now + SLICE_BUDGET_MS;
 	sliceChecks = 0;
 	setSliceState(true, false);
 	return start;
@@ -1776,6 +1773,7 @@ export function checkSliceYield(): boolean {
 	)
 		return false;
 	if (SLICE_YIELDED) return true;
+	if (sliceDeadline === Infinity) return false;
 	if (sliceNow() >= sliceDeadline || ((++sliceChecks & 7) === 0 && hasPendingHostInput())) {
 		setSliceState(true, true);
 		return true;
@@ -1918,6 +1916,15 @@ function flushSliceUnwind(work: SliceTask[]): void {
 
 export function hasPausedTransitions(): boolean {
 	return PAUSED_TRANSITIONS !== null && PAUSED_TRANSITIONS.size !== 0;
+}
+
+/** Run `undo` if the paused render of `owner` is dropped. */
+export function undoWithPausedTransition(
+	owner: RootRenderOwner | null | undefined,
+	undo: () => void,
+): void {
+	const paused = owner && PAUSED_TRANSITIONS?.get(owner);
+	paused?.transaction.log?.push(JOURNAL_UNDO, undo, null, null);
 }
 
 function parkPausedTransition(paused: PausedTransition): void {
@@ -2834,7 +2841,8 @@ export function useDeferredValue<T>(
 	if (hidden || wasHidden) {
 		if (hasInitial && !block.currentRenderDeferred && !Object.is(initialValue as T, value)) {
 			s.value = initialValue as T;
-			if (!s.scheduled) spawnDeferredSwap(s);
+			// Not from a dropped render: while the root waits, each attempt would ask again.
+			atCommit(spawnDeferredSwap, s);
 			return initialValue as T;
 		}
 		s.value = value;
