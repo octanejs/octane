@@ -316,3 +316,20 @@ export function ReturnedFragmentBlock({ open, label }: ReturnedBlockProps) {
 		</>
 	);
 }
+
+function Frame({ children }: any) @{
+	<section>{children}</section>
+}
+
+export function ReturnedComponentBlock({ label }: { label: string }) {
+	return (
+		<main>@{
+			<Frame>
+				<p>
+					{label}
+					<b>!</b>
+				</p>
+			</Frame>
+		}</main>
+	);
+}

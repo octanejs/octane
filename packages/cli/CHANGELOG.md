@@ -1,5 +1,22 @@
 # @octanejs/cli
 
+## 0.5.1
+
+### Patch Changes
+
+- 232dc0f: `octane analyze` lists the calls that reach the same line of another module under that line, instead of repeating the error for each call. With `compiler.strongImports`, those diagnostics also carry a `cause` with the line they reach.
+- 21b904c: Decode arguments in normalized Octane error URLs and pasted messages.
+- 504db5b: Preserve comments between JSONC property names, colons and values when doctor fixes configuration files.
+- 0195f7f: Detect duplicate Octane runtimes that direct dependencies resolve from pnpm's virtual store.
+- da1fea7: Evaluate SemVer comparators that have whitespace between the operator and version.
+- 781feaa: Read multiple TypeScript configuration bases in doctor, honoring their precedence and the project's own compiler options.
+- fe07b80: Check partial versions and wildcards in `octane doctor` peer ranges correctly, so Vite 8.1.5 satisfies `8.x` and fails `>8`.
+- ad34df0: `compiler.strongImports` now also reports in editors, `tsrx-tsc`, and TypeScript 7 with
+  `@tsrx/content-mapper`. When `octane.config.ts` sets `strongImports: true`, they check
+  imported calls in `.tsrx` files and apply `strong: true`, including its JSX types, to
+  modules without a `"use strong"` directive. Write both settings as literal values. Other
+  projects see no change.
+
 ## 0.5.0
 
 ### Minor Changes

@@ -73,6 +73,7 @@ import {
 	BRANCH_SLOTS_USED,
 	CONTEXT_USED,
 } from '../capability-flags.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import { explicitSignalOwners } from '../signals/owner-context.js';
 import { RENDERER_INVOCATION_SITE } from './signal-owners.js';
@@ -94,6 +95,7 @@ import {
 	DRAIN_ID,
 	RENDERED_CUES,
 	renderingFocus,
+	MISSED,
 } from './engine.js';
 import { PASSIVE, passiveScheduled, blockIsAncestorOf, pendingPassiveUnmounts } from './effects.js';
 import type { TrackedThenable, WarmEntry } from './use.js';
@@ -1160,6 +1162,7 @@ function unmountBlockInner(block: Block, detachDom: boolean): void {
 		if (owner?.current === block) {
 			owner.generation++;
 			owner.wakeable = null;
+			if (ROOT_SUSPENSE) MISSED.delete(owner);
 			owner.request = null;
 			if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.discard(owner);
 		}
