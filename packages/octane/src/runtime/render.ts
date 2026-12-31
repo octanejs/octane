@@ -2957,6 +2957,13 @@ export function reconnectBailedEffects(block: Block): void {
 	}
 }
 
+/** Drop the requests that a replay of `scope` and the components below it would keep. */
+function forgetThenables(scope: Scope): void {
+	const rare = (scope as Block).rare;
+	if (rare != null) rare.thenables = rare.batchThenables = undefined;
+	forEachSubtreeChild(scope, forgetThenables);
+}
+
 export function attemptHiddenReveal(
 	state: TrySlot,
 	scheduledMode?: 'urgent' | 'transition',
@@ -2981,6 +2988,10 @@ export function attemptHiddenReveal(
 	// as renderVisibleTry does, or an equal-props memo bails above the updated
 	// Block. The invalid status outlives a retry that suspends or is deferred.
 	if (source !== undefined) invalidateRender(source, effectiveState.tryBlock);
+	// An update or new inputs can change what each component below asks for. This
+	// render can suspend before it reaches them, and the next one is a replay.
+	if (reason === 'update' ? source !== undefined : reason === 'parent' && !RESUME_REPLAY)
+		forgetThenables(source ?? state.tryBlock!);
 	if (
 		TRANSITION_ROOT_DRIVER &&
 		ROOT_RENDER_TRANSACTION === null &&
@@ -3511,6 +3522,9 @@ export function renderHiddenActivity(
 		});
 		return true;
 	}
+	// `block` has an update, or the Activity has new inputs (see attemptHiddenReveal).
+	if (replay ? block !== state.block : state.pendingThenable !== null) forgetThenables(block);
+	if (replay) block = state.block!;
 	const previousReplay = RESUME_REPLAY;
 	if (replay) RESUME_REPLAY = true;
 	const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && !replay ? sliceUnwindLength() : -1;

@@ -3150,7 +3150,7 @@ function drainQueue(): { err: any } | null {
 				hiddenActivity.pendingThenable !== null
 			) {
 				failedFrom = hiddenActivity.block!;
-				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true);
+				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true, block);
 				continue;
 			}
 			// A hold drops the transaction for the batches this origin folds.
@@ -6354,9 +6354,8 @@ function useTransitionImpl(
 			block,
 			pendingBatches: 0,
 			tentative: false,
-			start: (fn) => {
-				if (!block.disposed) runTransition(fn, hook);
-			},
+			// Also once the component is gone, as in React: fn can update other parts.
+			start: (fn) => runTransition(fn, hook),
 			publish: (pending) => {
 				hook.tentative = false;
 				if (hook.isPending === pending || block.disposed) return;
