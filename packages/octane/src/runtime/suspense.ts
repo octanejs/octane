@@ -77,6 +77,7 @@ import {
 	ensureHydrationSlots,
 	BAGS_STAGED,
 	CLIENT_CACHE_DRIVER,
+	setSliceState,
 } from './drivers.js';
 import {
 	ACTIVITY_SLOTS_USED,
@@ -3666,6 +3667,11 @@ function switchToCatchInner(state: TrySlot, err: any, reportInline: boolean): vo
 	mountCatchArm(state, err, reportInline);
 }
 
+// While a boundary takes the error of a failed transition step (handleStepError).
+let FAILED_STEP = false;
+// A fallback passed its error on. The next boundary that takes one clears this.
+let FALLBACK_FAILED = false;
+
 /**
  * Mount `state`'s catch arm for `error`. Its `reset` is the slot's, so the arm
  * sees one reset function across renders. A catch body that throws tears the
@@ -3705,6 +3711,11 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		state.env,
 	);
 	caught.idState = state.idState;
+	const fromFallback = FALLBACK_FAILED;
+	FALLBACK_FAILED = false;
+	// It waits as part of the transition. Nobody sees a hidden one, so that doesn't hold it back.
+	if (FAILED_STEP && !(ACTIVITY_SLOTS_USED && findHiddenActivity(state.parentBlock)))
+		caught.pendingMode = 'transition';
 	state.block = caught;
 	let control = false;
 	try {
@@ -3736,13 +3747,20 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		// error must not escape to the render caller: fall through to the
 		// console.error surface below (the boundary's content is already torn
 		// down — no content, no fallback).
-		if (
-			(CURRENT_BLOCK !== null || (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE)) &&
-			findTryHandler(state.parentBlock) !== null
-		)
-			throw nextError;
 		const parent = findTryHandler(state.parentBlock);
-		if (parent !== null) parent(nextError);
+		FALLBACK_FAILED = parent !== null && CURRENT_BLOCK === null;
+		if ((CURRENT_BLOCK !== null || (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE)) && parent !== null)
+			throw nextError;
+		if (parent !== null) {
+			try {
+				parent(nextError);
+			} finally {
+				// Another renderer may have taken it: no boundary cleared this.
+				FALLBACK_FAILED = false;
+			}
+		}
+		// No boundary is left for the transition: the drain reports it and removes the root.
+		else if (FAILED_STEP && fromFallback) throw nextError;
 		else console.error('catch body threw, no outer tryBlock:', nextError);
 	} finally {
 		// The arm is new, and a hidden Activity around it may not render again.
@@ -3765,6 +3783,21 @@ export function findTryHandler(block: Block | null): TryHandler | null {
 		b = b.parentBlock;
 	}
 	return RENDERER_REGION_OWNER_COUNT ? rendererRegionTryHandler(origin) : null;
+}
+
+/**
+ * The error of a transition's step ends that step, and no render is left above
+ * it: a fallback that waits or throws goes to the next boundary from here, still
+ * as part of the transition.
+ */
+export function handleStepError(block: Block, err: unknown): void {
+	setSliceState(false, false);
+	FAILED_STEP = true;
+	try {
+		handleRenderError(block, err, 'transition');
+	} finally {
+		FAILED_STEP = FALLBACK_FAILED = false;
+	}
 }
 
 /**

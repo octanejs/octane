@@ -472,6 +472,71 @@ function Unrelated() {
 		},
 	);
 
+	it.each(
+		[false, true].flatMap((dev) => [
+			{ dev, content: '<Reviews />', still: '' },
+			// The part beside it shows the same in static text, which never needs it here.
+			{ dev, content: '<Reviews />', still: '<Reviews />' },
+			{ dev, content: '<button type="button" onClick={choose}>{title}</button>', still: '{title}' },
+		]),
+	)(
+		'activates a widget whose nested part alone hydrates a same-module declaration (%j)',
+		async ({ dev, content, still }) => {
+			const source = `import { Hydrate } from 'octane';
+import { load, never } from 'octane/hydration';
+import { choose } from './actions';
+const title = 'Reviews';
+function Reviews() @{ <button type="button" onClick={choose}>Reviews</button> }
+export function App() @{
+  <Hydrate independent when={load()}>
+    <section>
+      <Hydrate when={load()}>${content}</Hydrate>
+      <Hydrate when={load()}><p><Hydrate split={false} when={never()}>${still}</Hydrate></p></Hydrate>
+    </section>
+  </Hydrate>
+}`;
+			const file = '/project/src/NestedPart.tsrx';
+			const choose = vi.fn();
+			const evaluate = (query: string, mode: 'client' | 'server', modules = {}) =>
+				evaluateCompiledFixtureCode(compile(source, file + query, { mode, dev }).code, file, mode, {
+					'./actions': { choose },
+					...modules,
+				});
+			const widget = evaluate('?octane-hydrate=0', 'client', {
+				'./NestedPart.tsrx?octane-hydrate=0.0': evaluate('?octane-hydrate=0.0', 'client'),
+				'./NestedPart.tsrx?octane-hydrate=0.1': evaluate('?octane-hydrate=0.1', 'client'),
+			});
+			const { App } = evaluate('', 'server');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(App, undefined, {
+				independentHydration: {
+					buildId: 'nested-part-test',
+					resolve: (moduleId) => ({ moduleId, styles: [] }),
+				},
+			}).html;
+			document.body.append(host);
+			const button = host.querySelector('button')!;
+			const errors: unknown[] = [];
+			const cleanup = bootstrapIndependentHydration(host, {
+				buildId: 'nested-part-test',
+				loadStyles() {},
+				loadModule: async () => widget,
+				onError: (error) => errors.push(error),
+			});
+			try {
+				await vi.waitFor(() => {
+					button.click();
+					expect(choose).toHaveBeenCalled();
+				});
+				expect(host.querySelector('button')).toBe(button);
+				expect(errors).toEqual([]);
+			} finally {
+				cleanup();
+				host.remove();
+			}
+		},
+	);
+
 	it('resumes an automatically loading widget after pausing its pending stylesheet', async () => {
 		const host = document.createElement('main');
 		const widget = island('widget', 'paused-load', 'widget.js', 'Waiting');
@@ -1291,6 +1356,78 @@ export function Answer() @{
 			} finally {
 				cleanup();
 				scope.dispose();
+				host.remove();
+			}
+		},
+	);
+
+	it.each(
+		[false, true].flatMap((dev) => [
+			{ dev, unused: 'const Unused = memo(Counter);', sibling: '' },
+			{
+				dev,
+				unused: 'const Unused = [Counter, Note];\nconst AlsoUnused = memo(Note);',
+				sibling: '<Hydrate when={load()}><Note /></Hydrate>',
+			},
+		]),
+	)(
+		'activates without the page module when an unused constant reads its component (%j)',
+		async ({ dev, unused, sibling }) => {
+			const source = `import { Hydrate, memo, useState } from 'octane';
+import { interaction, load } from 'octane/hydration';
+function Counter() @{
+  const [count, setCount] = useState(0);
+  <button type="button" onClick={() => setCount(count + 1)}>{count as string}</button>
+}
+function Note() @{ <p>note</p> }
+${unused}
+export function App() @{
+  <main>
+    <Hydrate independent when={interaction({ events: 'click' })}><Counter /></Hydrate>
+    ${sibling}
+  </main>
+}`;
+			const file = '/project/src/Page.tsrx';
+			// The page module has to build, but nothing loads it.
+			expect(compile(source, file, { mode: 'client', dev }).diagnostics).toEqual([]);
+			const { App } = evaluateCompiledFixtureCode(
+				compile(source, file, { mode: 'server', dev }).code,
+				file,
+				'server',
+				undefined,
+			);
+			const widget = evaluateCompiledFixtureCode(
+				compile(source, file + '?octane-hydrate=0', { mode: 'client', dev }).code,
+				file,
+				'client',
+				undefined,
+			);
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(App, undefined, {
+				independentHydration: {
+					buildId: 'unused-constant-build',
+					resolve: (moduleId) => ({ moduleId, styles: [] }),
+				},
+			}).html;
+			document.body.append(host);
+			const button = host.querySelector('button')!;
+			const errors: unknown[] = [];
+			const cleanup = bootstrapIndependentHydration(host, {
+				buildId: 'unused-constant-build',
+				loadStyles() {},
+				loadModule: async () => widget,
+				onError: (error) => errors.push(error),
+			});
+			try {
+				expect(button.textContent).toBe('0');
+				button.click();
+				await vi.waitFor(() => expect(button.textContent).toBe('1'));
+				button.click();
+				await vi.waitFor(() => expect(button.textContent).toBe('2'));
+				expect(host.querySelector('button')).toBe(button);
+				expect(errors).toEqual([]);
+			} finally {
+				cleanup();
 				host.remove();
 			}
 		},

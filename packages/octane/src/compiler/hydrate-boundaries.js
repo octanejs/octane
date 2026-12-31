@@ -29,6 +29,15 @@ export function compiledSplitHydrateTagsForAst(ast) {
 	return compiledSplitHydrateTags.get(ast);
 }
 
+// Split ownership is broader than the compiled-template optimization: a
+// boundary with a fallback or spread still extracts its children for the
+// client, even though it cannot use the optimized compiled entry.
+const splitHydrateTags = new WeakMap();
+
+export function splitHydrateTagsForAst(ast) {
+	return splitHydrateTags.get(ast);
+}
+
 // Query captures keep module-owned identities, but their generated const
 // bindings no longer look like imports or same-module declarations. Keep that
 // provenance on the prepared tree, outside parser metadata and authored props.
@@ -37,10 +46,25 @@ export function moduleCapturesForHydrateAst(ast) {
 	return splitModuleCaptures.get(ast);
 }
 
+// The client extraction frontier splits every enabled, non-static boundary.
+// A disabled boundary is transparent to its children; a permanent-static one
+// hides its whole subtree from later extraction.
+function isSplitHydrateBoundary(boundary) {
+	return !boundary.disabled && !boundary.permanentStatic && !hasPermanentStaticAncestor(boundary);
+}
+
+function hydrateTemplateTags(boundaries, include) {
+	return new Map(
+		boundaries
+			.filter(include)
+			.map((boundary) => [boundary.node.openingElement.name, boundary.independent]),
+	);
+}
+
 // An independent boundary qualifies: its own root renders the children, so the
 // parent's entry only decides whether the general child renderer ships.
 function isCompiledSplitHydrateBoundary(boundary) {
-	if (boundary.disabled || boundary.permanentStatic) return false;
+	if (!isSplitHydrateBoundary(boundary)) return false;
 	const opening = boundary.node.openingElement;
 	if (opening.name?.type !== 'JSXIdentifier') return false;
 	if (
@@ -2118,10 +2142,10 @@ function createModuleMovePlanAst(analysis, request) {
 			records.add(record);
 		}
 	}
-	const markEager = (seeds) => {
+	const markEager = (seeds, excluded = new Set(), unused = new Set()) => {
 		const queue = [];
 		const enqueue = (record) => {
-			if (record === undefined || eagerRecords.has(record)) return;
+			if (record === undefined || eagerRecords.has(record) || excluded.has(record)) return;
 			eagerRecords.add(record);
 			queue.push(record);
 		};
@@ -2129,7 +2153,9 @@ function createModuleMovePlanAst(analysis, request) {
 		for (let index = 0; index < queue.length; index++) {
 			const record = queue[index];
 			for (const dependency of record.dependencies) enqueue(candidates.byBinding.get(dependency));
-			for (const dependent of dependents.get(record) ?? []) enqueue(dependent);
+			for (const dependent of dependents.get(record) ?? []) {
+				if (!unused.has(dependent)) enqueue(dependent);
+			}
 		}
 	};
 	const eagerSeeds = candidates.records.filter((record) => record.retainedDependencies.size > 0);
@@ -2178,19 +2204,41 @@ function createModuleMovePlanAst(analysis, request) {
 		}
 	}
 	markEager([...preliminaryCounts].filter(([, count]) => count > 1).map(([record]) => record));
+	// A declaration that no boundary takes runs in the parent, so everything it
+	// reads has to stay there too. An unused function never runs, and an
+	// independent boundary keeps its declarations because it can't use the parent's.
+	const runsInParent = ({ node }) =>
+		node.type !== 'FunctionDeclaration' &&
+		!node.declarations?.every(({ init }) =>
+			['ArrowFunctionExpression', 'FunctionExpression'].includes(unwrapExpression(init)?.type),
+		);
+	const untaken = candidates.records.filter((record) => !preliminaryCounts.has(record));
+	markEager(
+		untaken.filter(runsInParent),
+		new Set(
+			analysis.boundaries.flatMap((boundary) =>
+				boundary.independent ? [...(preliminaryRecordsByPath.get(boundary.path) ?? [])] : [],
+			),
+		),
+		// Reading such a declaration does not make an unused function run.
+		new Set(untaken.filter((record) => !runsInParent(record))),
+	);
 
 	const bindingsByPath = new Map();
 	const declarationsByPath = new Map();
 	const movedRecords = new Set();
+	// What moves leaves the parent, so no boundary can capture it from there.
+	const movedBindings = new Set();
 	for (const boundary of analysis.boundaries) {
 		if (boundary.disabled || hasPermanentStaticAncestor(boundary)) continue;
+		bindingsByPath.set(boundary.path, movedBindings);
 		const records = preliminaryRecordsByPath.get(boundary.path);
 		if (records === undefined) continue;
 		const ordered = [...records]
 			.filter((record) => !eagerRecords.has(record))
 			.sort((left, right) => left.order - right.order);
 		if (ordered.length === 0) continue;
-		bindingsByPath.set(boundary.path, new Set(ordered.flatMap((record) => [...record.bindings])));
+		for (const record of ordered) for (const name of record.bindings) movedBindings.add(name);
 		declarationsByPath.set(boundary.path, ordered);
 		for (const record of ordered) movedRecords.add(record);
 	}
@@ -2511,11 +2559,7 @@ export function prepareHydrateBoundaries(
 		}
 	}
 	// Each tag maps to whether its boundary is independent, which selects the entry.
-	const templateTags = new Map(
-		analysis.boundaries
-			.filter(isCompiledSplitHydrateBoundary)
-			.map((boundary) => [boundary.node.openingElement.name, boundary.independent]),
-	);
+	const templateTags = hydrateTemplateTags(analysis.boundaries, isCompiledSplitHydrateBoundary);
 	if (templateTags.size > 0) compiledSplitHydrateTags.set(ast, templateTags);
 	certifySplitContexts(ast, contexts, captureBindings);
 	return {
@@ -2697,7 +2741,21 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 			updateObject(candidate.object);
 		}
 	}
-	if (elementUpdates.size === 0 && objectUpdates.size === 0) return null;
+	// Record the exact client split answer even when server preparation has no
+	// authored fallback or island rewrite of its own. SSR keeps these children
+	// inline, but their ownership still follows the client template extraction.
+	const templateTags = hydrateTemplateTags(analysis.boundaries, isCompiledSplitHydrateBoundary);
+	const splitTags = hydrateTemplateTags(analysis.boundaries, isSplitHydrateBoundary);
+	if (elementUpdates.size === 0 && objectUpdates.size === 0) {
+		if (templateTags.size === 0 && splitTags.size === 0) return null;
+		if (templateTags.size > 0) compiledSplitHydrateTags.set(analysis.ast, templateTags);
+		if (splitTags.size > 0) splitHydrateTags.set(analysis.ast, splitTags);
+		return {
+			ast: analysis.ast,
+			boundaryPath: null,
+			independentWidgets,
+		};
+	}
 	const ast = mapAstCowPost(analysis.ast, (original, node) => {
 		const elementUpdate = elementUpdates.get(original);
 		if (elementUpdate !== undefined) {
@@ -2764,6 +2822,8 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 		}
 		return undefined;
 	});
+	if (templateTags.size > 0) compiledSplitHydrateTags.set(ast, templateTags);
+	if (splitTags.size > 0) splitHydrateTags.set(ast, splitTags);
 	return {
 		ast,
 		boundaryPath: null,

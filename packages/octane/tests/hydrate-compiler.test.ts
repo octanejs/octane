@@ -609,6 +609,95 @@ export function App(props) @{
 		expect(identifierArrays(root.code)).toContainEqual(['Reviews', 'props']);
 	});
 
+	it.each(
+		[true, false].flatMap((dev) =>
+			[
+				['constant', 'const Unused = memo(Reviews);'],
+				['chain of constants', 'const First = memo(Reviews);\nconst Second = { First };'],
+				[
+					'constant whose type is used',
+					'const initial = { size: sizes[0] };\ntype Initial = typeof initial;',
+				],
+				['class with a static field', 'class Registry { static entry = Reviews; }'],
+			].map(([kind, declaration]) => [kind, dev, declaration] as const),
+		),
+	)(
+		'hydrates a split child next to an otherwise unused %s (dev: %s)',
+		async (_kind, dev, declaration) => {
+			const source = `
+import { Hydrate, memo } from 'octane';
+import { load } from 'octane/hydration';
+const sizes = ['small', 'large'];
+function Reviews(props) @{ <button>{(props.label + sizes.length) as string}</button> }
+${declaration}
+export function App(props) @{
+  <Hydrate when={load()}><Reviews label={props.label} /></Hydrate>
+}
+`;
+			const compileOptions = { dev, hmr: false };
+			const request = './App.tsrx?octane-hydrate=0';
+			const child = loadCompiledFixtureSource(source, {
+				id: `${FILE}?octane-hydrate=0`,
+				mode: 'client',
+				compileOptions,
+			});
+			const { App } = loadCompiledFixtureSource(source, {
+				id: FILE,
+				mode: 'client',
+				compileOptions,
+				runtimeModules: { [request]: child },
+			});
+			const { App: ServerApp } = loadCompiledFixtureSource(source, {
+				id: FILE,
+				mode: 'server',
+				compileOptions,
+			});
+			const container = document.createElement('div');
+			container.innerHTML = renderToString(ServerApp, { label: 'Reviews: ' }).html;
+			const button = container.querySelector('button')!;
+			expect(button.textContent).toBe('Reviews: 2');
+
+			const errors: unknown[] = [];
+			let root!: ReturnType<typeof hydrateRoot>;
+			await act(async () => {
+				root = hydrateRoot(
+					container,
+					App,
+					{ label: 'Reviews: ' },
+					{
+						onRecoverableError: (error) => errors.push(error),
+					},
+				);
+			});
+			await act(async () => root.render(App, { label: 'Updated: ' }));
+			expect(errors).toEqual([]);
+			expect(container.querySelector('button')).toBe(button);
+			expect(button.textContent).toBe('Updated: 2');
+			root.unmount();
+		},
+	);
+
+	it('moves a split child past an unused function that reads it', () => {
+		const source = `
+import { Hydrate } from 'octane';
+import { reviewPrefix } from './review-data.js';
+function Reviews(props) @{ <button>{(reviewPrefix + props.label) as string}</button> }
+const labels = ['unused'];
+function Unused() @{ <Reviews label={labels[0]} /> }
+const AlsoUnused = () => @{ <Reviews label="unused" /> };
+export function App(props) @{
+  <Hydrate when={gate}><Reviews label={props.label} /></Hydrate>
+}
+`;
+		const instance = compiler();
+		const root = instance.transform(source, FILE, { environment: 'client' })!;
+		expect(hasStaticImport(root.code, './review-data.js')).toBe(false);
+		const child = instance.transform(source, `${FILE}?octane-hydrate=0`, {
+			environment: 'client',
+		})!;
+		expect(staticImportLocals(child.code, './review-data.js')).toEqual(['reviewPrefix']);
+	});
+
 	it('keeps one module identity for declarations shared by sibling split children', () => {
 		const source = `
 import { Hydrate } from 'octane';
@@ -933,6 +1022,94 @@ export function App() @{
 		expect(root.code).not.toContain('data-nested');
 		expect(root.code).not.toContain('data-sibling');
 	});
+
+	it.each(
+		[false, true].flatMap((dev) =>
+			(
+				[
+					[
+						'only in the inner part',
+						['0.0', '0'],
+						`<Hydrate when={load()}><div><Hydrate when={load()}><Reviews /></Hydrate></div></Hydrate>`,
+					],
+					[
+						'only in the innermost of three parts',
+						['0.0.0', '0.0', '0'],
+						`<Hydrate when={load()}><div><Hydrate when={load()}><section><Hydrate when={load()}><Reviews /></Hydrate></section></Hydrate></div></Hydrate>`,
+					],
+					[
+						'below a split-disabled part',
+						['0.0.0', '0'],
+						`<Hydrate when={load()}><div><Hydrate when={load()} split={false}><section><Hydrate when={load()}><Reviews /></Hydrate></section></Hydrate></div></Hydrate>`,
+					],
+					[
+						'in two inner parts',
+						['0.1', '0.0', '0'],
+						`<Hydrate when={load()}><div><Hydrate when={load()}><Reviews /></Hydrate><Hydrate when={load()}><Reviews /></Hydrate></div></Hydrate>`,
+					],
+					[
+						'in the outer and the inner part',
+						['0.0', '0'],
+						`<Hydrate when={load()}><div><Reviews /><Hydrate when={load()}><Reviews /></Hydrate></div></Hydrate>`,
+					],
+					[
+						'in one part and in the static text of the next',
+						['0', '1'],
+						`<main><Hydrate when={load()}><Reviews /></Hydrate><Hydrate when={load()}><p><Hydrate split={false} when={never()}><Reviews /></Hydrate></p></Hydrate></main>`,
+					],
+				] as const
+			).map(([use, paths, content]) => ({ use, dev, paths, content })),
+		),
+	)(
+		'hydrates parts with a same-module component used $use (dev=$dev)',
+		async ({ dev, paths, content }) => {
+			const source = `
+import { Hydrate, useState } from 'octane';
+import { load, never } from 'octane/hydration';
+function Reviews() @{
+  const [count, setCount] = useState(0);
+  <button onClick={() => setCount(count + 1)}>{'Reviews ' + count}</button>
+}
+export function App() @{ ${content} }
+`;
+			const runtimeModules: Record<string, any> = {};
+			const evaluate = (query: string, mode: 'client' | 'server') =>
+				loadCompiledFixtureSource(source, {
+					id: FILE + query,
+					mode,
+					compileOptions: { dev, hmr: false },
+					runtimeModules,
+				});
+			for (const path of paths) {
+				const query = `?octane-hydrate=${path}`;
+				runtimeModules[`./App.tsrx${query}`] = evaluate(query, 'client');
+			}
+			const { App } = evaluate('', 'client');
+			const { App: ServerApp } = evaluate('', 'server');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(ServerApp).html;
+			document.body.append(host);
+			const buttons = [...host.querySelectorAll('button')];
+			const errors: unknown[] = [];
+			let root!: ReturnType<typeof hydrateRoot>;
+			try {
+				await act(async () => {
+					root = hydrateRoot(host, App, undefined, {
+						onRecoverableError: (error) => errors.push(error),
+					});
+				});
+				for (const button of buttons) await act(async () => button.click());
+				expect(buttons.map((button) => button.textContent)).toEqual(
+					buttons.map((button) => (button.closest('p') ? 'Reviews 0' : 'Reviews 1')),
+				);
+				expect([...host.querySelectorAll('button')]).toEqual(buttons);
+				expect(errors).toEqual([]);
+			} finally {
+				root?.unmount();
+				host.remove();
+			}
+		},
+	);
 
 	it('can derive a queried child in a fresh compiler instance', () => {
 		const source = `
