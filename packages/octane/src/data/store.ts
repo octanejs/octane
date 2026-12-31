@@ -298,7 +298,7 @@ export interface StoreInternals {
 	/** Each feed's position when the server render that seeded this store began. */
 	readonly seeded: ReadonlyMap<string, string>;
 	/** Tags changed before the seeds and saved values that may hold them were adopted. */
-	invalidateSeeds(tags: Iterable<string>): void;
+	invalidateSeeds(tags: Iterable<string>, restores?: boolean): void;
 	readonly conflictSeed: ((name?: string) => void) | undefined;
 	discardSeed(key: string): void;
 	/** The entities a read can show, also while it is empty and its selector returns none. */
@@ -553,6 +553,8 @@ export interface Entry {
 	peerSince: number;
 	/** Owner receipt of the full feed update that supplied this value. */
 	feedAt: number | undefined;
+	/** When the shared owner was asked for this value from storage, on the clock of `requestedAt`. */
+	restoredAt: number | undefined;
 	/** Store sequence when the load that produced `base` started. */
 	baseSeq: number;
 	/** Store sequence of the last explicit forget. Expiry does not count. */
@@ -794,9 +796,10 @@ export function rewrite(value: unknown, replace: Map<unknown, unknown>): unknown
  * @internal When the shared owner's request behind a read's reply started, or
  * when the owner heard that a write was applied. A feed frame records the
  * last start before it. A reload carries that bound on its own signal, so
- * only the request for that change may join a later read.
+ * only the request for that change may join a later read. A restored value
+ * records when the owner was asked for it.
  */
-export const requestTimes = new WeakMap<DataReply | FeedFrame | AbortSignal, number>();
+export const requestTimes = new WeakMap<object, number>();
 
 /** A publication can replace an unsent request, leaving no owner ID to order feed frames. */
 export function frameTime(): number {
@@ -2591,7 +2594,7 @@ export function createStore(
 			)
 				undecided.set(entry, undecided.values().next().value ?? {});
 		entry.fetchedAt = hostDateNow() - age;
-		if (start !== 'edit') entry.requestedAt = entry.feedAt = undefined;
+		if (start !== 'edit') entry.requestedAt = entry.feedAt = entry.restoredAt = undefined;
 		entry.peerSince = 0;
 		entry.baseSeq = baseSeq;
 		if (startedSeq > 0) mixed?.delete(entry);
@@ -2616,8 +2619,8 @@ export function createStore(
 		return refreshing ? retry || omitted : kept || (seed && omitted);
 	}
 
-	function invalidateSeeds(tags: Iterable<string>): void {
-		for (const invalidated of restoring) for (const tag of tags) invalidated.add(tag);
+	function invalidateSeeds(tags: Iterable<string>, restores = true): void {
+		if (restores) for (const invalidated of restoring) for (const tag of tags) invalidated.add(tag);
 		if (streamTags) {
 			const seq = ++sequence;
 			for (const tag of tags) streamTags.set(tag, seq);
@@ -2879,6 +2882,7 @@ export function createStore(
 				rows && fromChunk,
 			);
 			if (rows && kept) stale = true;
+			entry.restoredAt = requestTimes.get(stored);
 			entry.error = error;
 			if (entry.span) {
 				entry.span = {
@@ -3748,6 +3752,7 @@ export function createStore(
 			reloadAfter: undefined,
 			peerSince: 0,
 			feedAt: undefined,
+			restoredAt: undefined,
 			baseSeq: 0,
 			forgetSeq: 0,
 			error: undefined,
