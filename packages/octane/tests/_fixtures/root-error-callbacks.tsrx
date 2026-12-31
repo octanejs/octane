@@ -8,6 +8,7 @@ import {
 	ErrorBoundary,
 	Suspense as CaughtSuspense,
 	use,
+	useCallback,
 	useEffect,
 	useLayoutEffect,
 	useState,
@@ -176,6 +177,121 @@ export function HiddenInlineCaughtHost(props: HiddenCaughtProps) @{
 	} @pending {
 		<span>outer loading</span>
 	}
+}
+
+export interface FailingRefProps extends CaughtFallbackOptions {
+	api: { toggle: () => void };
+	on: 'mount' | 'unmount';
+	error: Error;
+}
+
+function FailingRefContent(props: FailingRefProps) @{
+	const [shown, setShown] = useState(props.on === 'unmount');
+	props.api.toggle = () => setShown(!shown);
+	const ref = useCallback((element: HTMLSpanElement | null) => {
+		if (element !== null && props.on === 'mount') throw props.error;
+		return () => {
+			if (props.on === 'unmount') throw props.error;
+		};
+	}, []);
+	@if (shown) {
+		<span {ref}>content</span>
+	}
+}
+
+export function FailingRefHost(props: FailingRefProps) @{
+	@try {
+		<FailingRefContent {...props} />
+	} @catch (error) {
+		<CaughtRenderFallback
+			{error}
+			fallbackRef={props.fallbackRef}
+			onFallbackLayout={props.onFallbackLayout}
+		/>
+	}
+}
+
+export interface HidingCleanupProps {
+	api: { hide: () => void; show: () => void };
+	by: 'activity' | 'suspense';
+	phase: 'passive' | 'layout';
+	error: Error;
+	caught: boolean;
+	data: Promise<string>;
+	details: Promise<string> | null;
+}
+
+function CleanupFailsOnHide(props: HidingCleanupProps) @{
+	useLayoutEffect(
+		() => () => {
+			if (props.phase === 'layout') throw props.error;
+		},
+		[],
+	);
+	useEffect(
+		() => () => {
+			if (props.phase === 'passive') throw props.error;
+		},
+		[],
+	);
+	<span>content</span>
+}
+
+function LoadedText(props: { promise: Promise<string> }) @{
+	const value = use(props.promise);
+	<span>{value as string}</span>
+}
+
+function HidingCleanupRow(props: HidingCleanupProps) @{
+	@if (props.caught) {
+		@try {
+			<CleanupFailsOnHide {...props} />
+		} @catch (error) {
+			<p>
+				{caughtRenderText(error) as string}
+				@if (props.details !== null) {
+					<LoadedText promise={props.details} />
+				}
+			</p>
+		}
+	} @else {
+		<CleanupFailsOnHide {...props} />
+	}
+}
+
+function LoadsOnHide(props: HidingCleanupProps) @{
+	const [loads, setLoads] = useState(false);
+	props.api.hide = () => setLoads(true);
+	@if (loads) {
+		<LoadedText promise={props.data} />
+	}
+}
+
+function HiddenByActivity(props: HidingCleanupProps) @{
+	const [hidden, setHidden] = useState(false);
+	props.api.hide = () => setHidden(true);
+	props.api.show = () => setHidden(false);
+	<Activity mode={hidden ? 'hidden' : 'visible'}>
+		<HidingCleanupRow {...props} />
+	</Activity>
+}
+
+export function HidingCleanupHost(props: HidingCleanupProps) @{
+	<main>
+		<span>{'beside|'}</span>
+		@if (props.by === 'activity') {
+			<HiddenByActivity {...props} />
+		} @else {
+			@try {
+				<section>
+					<LoadsOnHide {...props} />
+					<HidingCleanupRow {...props} />
+				</section>
+			} @pending {
+				<span>outer loading</span>
+			}
+		}
+	</main>
 }
 
 export interface ReparkCaughtActions {

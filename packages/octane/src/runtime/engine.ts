@@ -4672,7 +4672,7 @@ export function drainQueuedRefDetaches(): void {
 			const handler = q[i + 2] as TryHandler | null;
 			const owner = q[i + 3] as Block | null;
 			if (handler !== null) {
-				reportCaughtError(owner, err, handler(err));
+				reportEffectError(owner, err, handler);
 			} else if (!reportUncaughtError(owner, err)) console.error(err);
 		}
 	}
@@ -4733,7 +4733,7 @@ export function drainQueuedRefAttaches(): void {
 			if (err instanceof MaximumUpdateDepthError) throw err;
 			const handler = findTryHandler(r.block);
 			if (handler) {
-				reportCaughtError(r.block, err, handler(err));
+				reportEffectError(r.block, err, handler);
 			} else if (!reportUncaughtError(r.block, err)) console.error(err);
 		}
 	}
@@ -5426,6 +5426,10 @@ function finishEffectCommit(): void {
 		commitEffects();
 }
 
+/**
+ * Hand an error of an effect or a ref to its @catch. During a commit it waits for the end: the
+ * content that the @catch mounts would miss the rest of this commit, and its effects with it.
+ */
 export function reportEffectError(
 	block: Block | null,
 	error: unknown,
@@ -6541,7 +6545,7 @@ export function hideActivityRefs(activity: ActivitySlot): void {
 				if (err instanceof MaximumUpdateDepthError) throw err;
 				const handler = findTryHandler(entry.scope.block);
 				if (handler !== null) {
-					reportCaughtError(entry.scope.block, err, handler(err));
+					reportEffectError(entry.scope.block, err, handler);
 				} else if (!reportUncaughtError(entry.scope.block, err)) console.error(err);
 			}
 		}
