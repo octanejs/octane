@@ -398,6 +398,12 @@ function functionVarBindings(body) {
 		) {
 			return;
 		}
+		// The row of an `@for (var row of rows)` is only visible in its body.
+		if (node.type === 'JSXForExpression') {
+			visit(node.body);
+			visit(node.empty);
+			return;
+		}
 		if (node.type === 'VariableDeclaration' && node.kind === 'var') {
 			for (const item of node.declarations ?? []) collectBindingNames(item.id, bindings);
 		}
@@ -942,6 +948,10 @@ export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', pars
 	const boundaries = [];
 	const roots = [];
 	const styleValidation = { root: ast, absent: false };
+	// A name that the module never declares is a global. Like an import, every
+	// extracted module has it, unless a local hides it.
+	const { bindings } = createLexicalAnalysis(ast).rootScope;
+	for (const name of collectCaptures(ast.body, bindings)) imports.importBindings.add(name);
 	const relevantBindings = new Set([...imports.importBindings, ...topLevelBindingNames(ast)]);
 	const seen = new WeakSet();
 	const walk = (node, shadowed, parentBoundary) => {
@@ -1007,9 +1017,11 @@ export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', pars
 			return;
 		}
 
-		if (node.type === 'BlockStatement' || node.type === 'JSXCodeBlock') {
+		if (['BlockStatement', 'JSXCodeBlock', 'StaticBlock'].includes(node.type)) {
 			const inner = new Set(shadowed);
 			addRelevantDirectBindings(node.body, inner, relevantBindings);
+			if (node.type === 'StaticBlock')
+				collectRelevantFunctionVars(node.body, inner, relevantBindings);
 			walk(node.body, inner, parentBoundary);
 			if (node.type === 'JSXCodeBlock') walk(node.render, inner, parentBoundary);
 			return;
@@ -1228,8 +1240,11 @@ function collectCaptures(
 			scopes.pop();
 			return;
 		}
-		if (node.type === 'BlockStatement' || node.type === 'JSXCodeBlock') {
-			scopes.push(directScopeBindings(node.body));
+		if (['BlockStatement', 'JSXCodeBlock', 'StaticBlock'].includes(node.type)) {
+			const bindings = directScopeBindings(node.body);
+			if (node.type === 'StaticBlock')
+				for (const binding of functionVarBindings(node.body)) bindings.add(binding);
+			scopes.push(bindings);
 			visit(node.body);
 			if (node.type === 'JSXCodeBlock') visit(node.render);
 			scopes.pop();
