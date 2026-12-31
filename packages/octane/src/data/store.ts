@@ -73,6 +73,7 @@ import {
 	checkCacheKey,
 	createPersistence,
 	persistedRead,
+	readMark,
 	type Persistence,
 	type PersistOptions,
 	type Saving,
@@ -3534,9 +3535,13 @@ export function createStore(
 		}
 		const waited = pinned(entry) && entry.wanted;
 		const abort = detach(entry, refresh);
-		// Marking an unread entry would persist a deletion. Tag invalidation
-		// independently records staleness while its restore is outstanding.
-		if (!needsStorage(entry) && typeof entry.storage !== 'object') persisted?.mark(entry.key);
+		// Without a value there is nothing to save again, but a copy whose restore this
+		// interrupts is out of date. Only an invalidation records that by the read's tags.
+		if (typeof entry.storage !== 'object') {
+			if (entry.hasBase) persisted?.mark(entry.key);
+			else if (entry.read.persist && !needsStorage(entry))
+				persisted?.invalidated([readMark(entry.key)]);
+		}
 		let next: Promise<void> | undefined;
 		// The last subscriber can leave as the replacement notifies it.
 		if (waited) entry.wanted = NEVER;
