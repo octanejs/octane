@@ -1,5 +1,13 @@
 # @octanejs/vite-plugin
 
+## 0.10.2
+
+### Patch Changes
+
+- Updated dependencies [005daa6]
+- Updated dependencies [9a6a04c]
+  - @octanejs/app-core@0.5.2
+
 ## 0.10.1
 
 ### Patch Changes

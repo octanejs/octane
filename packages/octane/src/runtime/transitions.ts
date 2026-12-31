@@ -121,6 +121,7 @@ import {
 } from './render.js';
 import { owningBlock } from './branches.js';
 import {
+	atCommit,
 	journalObjectOnce,
 	JOURNAL_BAG,
 	JOURNAL_PROP,
@@ -1917,6 +1918,15 @@ export function hasPausedTransitions(): boolean {
 	return PAUSED_TRANSITIONS !== null && PAUSED_TRANSITIONS.size !== 0;
 }
 
+/** Run `undo` if the paused render of `owner` is dropped. */
+export function undoWithPausedTransition(
+	owner: RootRenderOwner | null | undefined,
+	undo: () => void,
+): void {
+	const paused = owner && PAUSED_TRANSITIONS?.get(owner);
+	paused?.transaction.log?.push(JOURNAL_UNDO, undo, null, null);
+}
+
 function parkPausedTransition(paused: PausedTransition): void {
 	if (paused.owner.transaction === paused.transaction) paused.owner.transaction = null;
 	(PAUSED_TRANSITIONS ??= new Map()).set(paused.owner, paused);
@@ -2831,7 +2841,8 @@ export function useDeferredValue<T>(
 	if (hidden || wasHidden) {
 		if (hasInitial && !block.currentRenderDeferred && !Object.is(initialValue as T, value)) {
 			s.value = initialValue as T;
-			if (!s.scheduled) spawnDeferredSwap(s);
+			// Not from a dropped render: while the root waits, each attempt would ask again.
+			atCommit(spawnDeferredSwap, s);
 			return initialValue as T;
 		}
 		s.value = value;
