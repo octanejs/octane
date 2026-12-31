@@ -2695,7 +2695,13 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 		);
 	}
 	const authoredElements = new Map(
-		analysis.boundaries.map(({ node }) => [node.openingElement.name.start, node]),
+		analysis.boundaries.map(({ node, permanentStatic }) => [
+			node.openingElement.name.start,
+			// The client replaces a permanent-static one with an empty component.
+			permanentStatic
+				? { ...node, openingElement: { ...node.openingElement, attributes: [] }, children: [] }
+				: node,
+		]),
 	);
 	const constObjects = collectSingleUseConstObjects(analysis.ast);
 	const elementUpdates = new Map();

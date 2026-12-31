@@ -62,6 +62,17 @@ const ROWS: Record<string, Row> = {
 		),
 		parts: ['1'],
 	},
+	// The browser has no code for these children, so a new row stays empty.
+	'a boundary that never hydrates': {
+		row: part('<p>{same(item)}</p>', 'split={false}').replace('{when}', '{never()}'),
+		parts: [],
+		text: (label) => (label === 'b' ? 'ab' : 'a'),
+	},
+	'a boundary that never hydrates in an unsplit one': {
+		row: part('<Hydrate split={false} when={never()}><p>{item}</p></Hydrate>', 'split={false}'),
+		parts: [],
+		text: (label) => (label === 'b' ? 'ab' : 'a'),
+	},
 	'a boundary as the row, with a handler that assigns the item': {
 		row: "<Hydrate key={item} when={when}><p onClick={() => { item = ''; }}>{item}</p></Hydrate>",
 	},
@@ -71,7 +82,7 @@ function load(testCase: Row, dev: boolean) {
 	const { row, page = (row) => `@{ <ul>{['a', props.label].map((item) => ${row})}</ul> }` } =
 		testCase;
 	const source = `import { Hydrate } from 'octane';
-import { load } from 'octane/hydration';
+import { load, never } from 'octane/hydration';
 const when = load();
 const rest = {};
 export const log = [];
