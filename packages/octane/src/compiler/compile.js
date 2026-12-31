@@ -9582,11 +9582,15 @@ function isAutoMemoPropsParam(param) {
  * The line is drawn at VALUE STABILITY, not at "provably pure". An accepted
  * expression must yield at render time what it would have yielded at click
  * time, and must not do unbounded or author-visible work to get there. A
- * property read can reach a getter and `a + b` can reach `valueOf` — but that
+ * property read can reach a getter and `n + 1` can reach `valueOf` — but that
  * is the standing premise of the optimization, not a new risk: `select(row.id)`
- * is the shape it was built for, and refusing property reads would leave it
- * with nothing to optimize. Refusing arithmetic while accepting `row.id` would
- * draw the same line in two places, so both stay.
+ * is the shape it was built for.
+ *
+ * It must not throw at render time either. `() => save(user.id)` may belong to a
+ * button that is disabled until `user` is loaded. So a property read needs
+ * `_octaneSafeRead` (hook-deps.js): the render has read the same object before,
+ * for example for the row's key. Arithmetic needs a number or string literal,
+ * because a BigInt throws next to a value that is still missing.
  *
  * What cannot stay are the expressions that break value stability outright:
  * a CALL does unbounded work and can be observed happening (`makeData(1000)`
