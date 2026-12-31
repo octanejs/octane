@@ -53,3 +53,19 @@ export function LateOnClick() @{
 		<LateTags open={open} text="One" />
 	</main>
 }
+
+export function LateInDocument(props) @{
+	<html>
+		<head>
+			<meta charset="utf-8" />
+		</head>
+		<body>
+			@if (props.open) {
+				<main>
+					<title data-late="title">{props.text as string}</title>
+					<p>{props.text as string}</p>
+				</main>
+			}
+		</body>
+	</html>
+}

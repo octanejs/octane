@@ -5,6 +5,7 @@ import { loadServerFixture } from './_server-fixture.js';
 import * as ServerRT from 'octane/server';
 import {
 	LateComponent,
+	LateInDocument,
 	LateInPortal,
 	LateOnClick,
 	LateRows,
@@ -113,6 +114,19 @@ describe('head tags in content that a component shows later', () => {
 		root.unmount();
 		expect(late(doc)).toEqual([]);
 		close();
+	});
+
+	it('adds the title when the page renders the whole document', () => {
+		const doc = document.implementation.createHTMLDocument('');
+		const root = createRoot(doc);
+		flushSync(() => root.render(LateInDocument as any, { open: false, text: 'One' }));
+		flushSync(() => root.render(LateInDocument as any, { open: true, text: 'One' }));
+		expect(late(doc)).toEqual(['title:One']);
+		expect(late()).toEqual([]);
+		expect(doc.querySelector('main')!.textContent).toBe('One');
+		flushSync(() => root.render(LateInDocument as any, { open: false, text: 'One' }));
+		expect(late(doc)).toEqual([]);
+		root.unmount();
 	});
 
 	it('uses the head of the frame that a portal renders into', () => {
