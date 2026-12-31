@@ -4122,7 +4122,10 @@ export function createReplica(
 					replies.delete(message.id);
 					if (message.t === 'reply') {
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
-						if (message.joined) invalidatedReads.set(message.reply, message.at!);
+						// An owner from an older build doesn't say whether this request joined one. NaN: it may
+						// be older than what the tab holds, but isn't known to be older than an invalidation.
+						if (message.joined !== false)
+							invalidatedReads.set(message.reply, message.joined ? message.at! : NaN);
 						if (message.after !== undefined && pending?.request.kind === 'write') {
 							const operation = inner.operation(pending.request.operationId!);
 							if (operation) operation.after = message.after;

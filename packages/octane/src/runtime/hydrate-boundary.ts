@@ -434,7 +434,12 @@ export function hydrateBoundaryRange(
 	pendingBody: ComponentBody | null,
 	anchor?: Node | null,
 ): void {
-	if (HYDRATE_SUSPENSE_DRIVER) {
+	// A split Hydrate or lazy() can install the driver after this boundary rendered. Its slot stays plain.
+	if (
+		HYDRATE_SUSPENSE_DRIVER &&
+		(parentScope.slots[slotKey] as PlainHydrateRangeSlot | undefined)?.__kind !==
+			'plainHydrateRange'
+	) {
 		HYDRATE_SUSPENSE_DRIVER.tryBlock(
 			parentScope,
 			slotKey,
