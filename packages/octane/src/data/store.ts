@@ -3818,6 +3818,7 @@ export function createStore(
 		}
 		const refreshed = new Set<Entry>();
 		const pending: Promise<() => Entry | undefined>[] = [];
+		const waits = new Map<Entry, { next?: Promise<void> }>();
 		const confirmedAt = reply && requestTimes.get(reply);
 		for (const item of reply?.refreshed ?? []) {
 			const entry = wireEntry(entryKey(item.name, item.input));
@@ -3842,6 +3843,8 @@ export function createStore(
 			}
 			refreshed.add(entry);
 			// The refreshed value supersedes any load that preceded this write.
+			const wait = !overtaken && pinned(entry) && followed.get(entry.wanted!);
+			if (wait) waits.set(entry, wait);
 			const attempt = overtaken ? attemptOf(entry) : supersede(entry);
 			const startedSeq = ++sequence;
 			const current = () => {
@@ -3917,10 +3920,17 @@ export function createStore(
 		}
 		// One reply is one server transaction: adopt every value, then notify.
 		if (pending.length > 0) {
-			void Promise.all(pending).then((commits) => {
+			const since = sequence;
+			const done = Promise.all(pending).then((commits) => {
 				const adopted = commits.map((adopt) => adopt());
 				commitReached(adopted.filter((entry): entry is Entry => entry !== undefined));
 			});
+			// A prefetch whose load the reply replaced waits for this value, or loads again without it.
+			for (const [entry, wait] of waits)
+				wait.next = done.then(() => {
+					if (entries.get(entry.key) !== entry || entry.forgetSeq > since) return;
+					if (!entry.hasBase || entry.stale) return prefetch(entry.read, entry.input);
+				});
 		}
 		const tags = writeTags(write, own);
 		// Saved values no entry holds now are marked too, for the session that restores them.
