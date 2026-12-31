@@ -1219,6 +1219,9 @@ export function createDataOwner(options: {
 	const kept = new Map<string, Map<number, unknown>>();
 	/** Keys some tab restored or saved this session, which purging leaves alone. */
 	const shown = new Set<string>();
+	/** When each tab joined, and when a tab last saved each feed's cursor. */
+	const joinedAt = new WeakMap<OwnerPort, number>();
+	const cursorSavedAt = new Map<string, number>();
 	/** Only the first tab to ask recovers the journal, so each write is looked up once. */
 	let recovering = false;
 	/** Writes journaled through this owner and not yet settled, which are no tab's to recover. */
@@ -1394,6 +1397,7 @@ export function createDataOwner(options: {
 			if (changed.length) p.invalidated(changed, at);
 			return;
 		}
+		if (op === 'keepCursor') cursorSavedAt.set(key, nextTime());
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
 		if (op === 'unjournal') journaled.delete(key);
 		if (op === 'recover') {
@@ -1417,6 +1421,14 @@ export function createDataOwner(options: {
 						)),
 					);
 				if (op === 'forget') settled(true);
+				// This tab may have loaded its reads before another one saved this cursor. It resumes
+				// from there all the same, so it has to load what came before again.
+				if (
+					op === 'cursor' &&
+					value !== null &&
+					(args[1] || (cursorSavedAt.get(key) ?? 0) > joinedAt.get(port)!)
+				)
+					post(port, { t: 'frame', id: 0, frame: { gap: true }, connecting: key, resumed: true });
 				answer(value);
 			},
 			() => {
@@ -1484,6 +1496,7 @@ export function createDataOwner(options: {
 		erased.clear();
 		kept.clear();
 		shown.clear();
+		cursorSavedAt.clear();
 		journaled.clear();
 		receipts.clear();
 		writing.clear();
@@ -1530,6 +1543,7 @@ export function createDataOwner(options: {
 		grants.set(port, serving);
 		if (closed.has(port)) return;
 		replicas.add(port);
+		joinedAt.set(port, nextTime());
 		watch(port);
 		if (process.env.NODE_ENV !== 'production') {
 			client(owner, port, 'admitted');
@@ -3116,7 +3130,8 @@ export function createReplica(
 					reportPendingError(error);
 				}
 			},
-			cursor: (key) => persistAsk('cursor', [key]),
+			// A new owner cannot tell how old the reads this tab brings are.
+			cursor: (key) => persistAsk('cursor', [key, previousOwner > 0]),
 			keepCursor: (key, cursor) => persistTell('keepCursor', [key, cursor]),
 			async forget(key) {
 				drop(key);

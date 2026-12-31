@@ -316,7 +316,8 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			restored = true;
 			// Positions are opaque. Refresh covered values when cache and page disagree.
 			if (saved !== null && cursor !== null && saved !== cursor) {
-				missed();
+				// The owner may have reported a gap with the saved cursor.
+				if (!retryGap) missed();
 				source.persisted.keepCursor(key, cursor);
 			}
 			cursor ??= saved;
