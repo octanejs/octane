@@ -127,6 +127,24 @@ async function observed<T>(handle: ReadHandle<T>): Promise<() => T> {
 	return () => handle.getSnapshot().value!;
 }
 
+/**
+ * Make owners like those of 0.42.0. They don't say which requests joined another, or when they
+ * heard of an invalidation.
+ */
+function olderOwners() {
+	const { postMessage } = MessagePort.prototype;
+	const spy = vi.spyOn(MessagePort.prototype, 'postMessage').mockImplementation(function (
+		this: MessagePort,
+		data,
+	) {
+		const { joined, ...message } = typeof data === 'string' ? JSON.parse(data) : data;
+		if (message.t === 'invalidated') return;
+		if (message.t === 'live') delete message.at;
+		postMessage.call(this, message);
+	});
+	closers.push(() => spy.mockRestore());
+}
+
 /** Time for messages and saves under way to land, on real timers. */
 const landed = () => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -13064,37 +13082,51 @@ describe('octane/data after the computer sleeps', () => {
 		});
 		const events: unknown[] = [];
 		let wake = () => {};
-		const owner = createDataOwner({
-			transport,
-			listen: serverListener(async function* () {
-				yield devalue.stringify({});
-				while (true) {
-					while (events.length) yield devalue.stringify({ event: events.shift() });
-					await new Promise<void>((resolve) => (wake = resolve));
-				}
-			}),
-		});
+		const start = (create: typeof createDataOwner) =>
+			create({
+				transport,
+				listen: serverListener(async function* () {
+					yield devalue.stringify({});
+					while (true) {
+						while (events.length) yield devalue.stringify({ event: events.shift() });
+						await new Promise<void>((resolve) => (wake = resolve));
+					}
+				}),
+			});
+		let owner = start(createDataOwner);
+		const moves: (() => void)[] = [];
 		const ports: MessagePort[] = [];
 		return {
 			server,
 			held,
 			ports,
 			validate: validated.resolve,
+			/** Start a new owner, as after the browser stopped the worker, and move every tab to it. */
+			async replaceOwner() {
+				owner = start((await opened()).createDataOwner);
+				for (const move of moves) move();
+				await landed();
+			},
 			async send(event: { list?: TodoItem[]; todo?: TodoItem; late?: boolean }) {
 				events.push(event);
 				wake();
 				await landed();
 			},
 			async tab(listens = true) {
-				const { createReplica, listen } = await opened();
-				const { port1, port2 } = new MessageChannel();
-				ports.push(port1);
-				owner.connect(port1);
-				const store = createReplica(port2, {
+				const { createOwnerPort, createReplica, listen } = await opened();
+				function connect() {
+					const { port1, port2 } = new MessageChannel();
+					ports.push(port1);
+					owner.connect(port1);
+					closers.push(() => (port1.close(), port2.close()));
+					return createOwnerPort('ada', port2);
+				}
+				const store = createReplica(connect(), {
 					contracts: [...contracts, firstTodo, edits, unrelated],
 				});
+				moves.push(() => store.reconnect(Promise.resolve(connect())));
 				const stop = listens ? listen(store, edits).subscribe(() => {}) : () => {};
-				closers.push(() => (stop(), void store.dispose(), port1.close(), port2.close()));
+				closers.push(() => (stop(), void store.dispose()));
 				return store;
 			},
 		};
@@ -13435,6 +13467,153 @@ describe('octane/data after the computer sleeps', () => {
 		}
 		expect(shown).toEqual(Array.from(shown, (_, n) => `Later ${n}`));
 	});
+
+	describe('and the date is set back before a new owner starts', () => {
+		/** Show reads in a tab. Returns a function that says what they show. */
+		const show = (store: DataStore, ...reads: ('page' | 'list')[]) => {
+			const handles = reads.map((name) =>
+				name === 'page' ? store.read(todoPages, undefined) : store.read(todos),
+			);
+			for (const handle of handles) closers.push(handle.subscribe(() => {}));
+			return () =>
+				handles.map((handle) => {
+					const { status, value } = handle.getSnapshot();
+					return [status, ...(value ?? []).map(({ title }) => title)].join(' ');
+				});
+		};
+		const later = { id: 'b', title: 'Later', done: false };
+
+		/** Set the date back, start a new owner and run `act`. Returns what the server was asked. */
+		async function setBack(
+			world: Awaited<ReturnType<typeof shared>>,
+			rows: TodoItem[],
+			act: () => unknown,
+		) {
+			await landed();
+			ahead = -3_600_000;
+			await world.replaceOwner();
+			world.server.rows.splice(0, Infinity, ...rows);
+			world.server.log.length = 0;
+			void act();
+			await landed();
+			return world.server.log;
+		}
+
+		it.each([
+			['a changed row', [titled('Changed')], 'ready Changed'],
+			['no rows', [], 'ready'],
+		])('refreshes a page once when it has %s', async (_, rows, shown) => {
+			const world = await shared();
+			const store = await world.tab();
+			const showing = show(store, 'page', 'list');
+			const log = await setBack(world, rows, () => store.read(todoPages, undefined).refresh());
+			expect(log).toEqual(['page 0']);
+			expect(showing()[0]).toBe(shown);
+		});
+
+		it('shows what a tab reloads after invalidate()', async () => {
+			const world = await shared();
+			const store = await world.tab();
+			const showing = show(store, 'page', 'list');
+			const log = await setBack(world, [titled('Changed')], () => store.invalidate(['todo']));
+			expect(log.sort()).toEqual(['list', 'page 0']);
+			expect(showing()).toEqual(['ready Changed', 'ready Changed']);
+		});
+
+		it('asks once for a list first opened then, with a row an older page lacks', async () => {
+			const world = await shared();
+			const store = await world.tab();
+			show(store, 'page');
+			let showing!: () => string[];
+			const log = await setBack(world, [titled('Tides'), later], () => {
+				showing = show(store, 'list');
+			});
+			expect(log).toEqual(['list']);
+			expect(showing()).toEqual(['ready Tides Later']);
+		});
+
+		it('refreshes a page once after a feed sent a list with its row', async () => {
+			const world = await shared();
+			const store = await world.tab();
+			const showing = show(store, 'page', 'list');
+			// No request is as new as this value.
+			await landed();
+			await world.send({ list: [titled('Sent')] });
+			const log = await setBack(world, [titled('Changed')], () =>
+				store.read(todoPages, undefined).refresh(),
+			);
+			expect(log).toEqual(['page 0']);
+			expect(showing()[0]).toBe('ready Changed');
+		});
+
+		it('refreshes a page once after a list was refreshed and then published', async () => {
+			const world = await shared();
+			const store = await world.tab();
+			const showing = show(store, 'page', 'list');
+			await landed();
+			await store.read(todos).refresh();
+			await store.publish(todos, undefined, [titled('Published')]);
+			const log = await setBack(world, [titled('Changed')], () =>
+				store.read(todoPages, undefined).refresh(),
+			);
+			expect(log).toEqual(['page 0']);
+			expect(showing()[0]).toBe('ready Changed');
+		});
+
+		it.each([
+			['a page without a row', 'page', titled('Tides')],
+			['a row whose read left memory', 'row', titled('Changed')],
+		])('keeps %s over a refresh that began before it', async (_, newer, row) => {
+			const world = await shared();
+			const store = await world.tab();
+			const showing = show(store, 'page', 'list');
+			await setBack(world, [titled('Tides'), later], () => {
+				world.held.hold();
+				void store.read(todos).refresh();
+			});
+			await world.held.answered;
+			world.server.rows.splice(0, 2, row);
+			if (newer === 'page') await store.read(todoPages, undefined).refresh();
+			else await store.read({ ...firstTodo, keep: 0 }).refresh();
+			await landed();
+			world.held.release();
+			// The older reply disagrees with it, so the list asks again.
+			await vi.waitFor(() => expect(world.server.log).toHaveLength(3));
+			await landed();
+			expect(showing()).toEqual([`ready ${row.title}`, `ready ${row.title}`]);
+		});
+
+		it('asks once more for a page whose row is published while it refreshes again', async () => {
+			const world = await shared();
+			const store = await world.tab();
+			const showing = show(store, 'page', 'list');
+			await landed();
+			await store.read(todoPages, undefined).refresh();
+			const log = await setBack(world, [titled('Changed')], () => {
+				world.held.hold();
+				void store.read(todoPages, undefined).refresh();
+			});
+			await world.held.answered;
+			world.server.rows[0] = titled('Published');
+			await store.publish(firstTodo, undefined, { todo: titled('Published') });
+			world.server.rows[0] = titled('Latest');
+			world.held.release();
+			await vi.waitFor(() => expect(showing()[0]).toBe('ready Latest'));
+			await landed();
+			expect(log).toEqual(['page 0', 'page 0']);
+		});
+
+		it('refreshes two tabs once each', async () => {
+			const world = await shared();
+			const stores = [await world.tab(), await world.tab()];
+			const showing = stores.map((store) => show(store, 'page', 'list'));
+			const log = await setBack(world, [titled('Changed')], () => {
+				for (const store of stores) void store.read(todoPages, undefined).refresh();
+			});
+			expect(log).toEqual(['page 0', 'page 0']);
+			expect(showing.map((titles) => titles()[0])).toEqual(['ready Changed', 'ready Changed']);
+		});
+	});
 });
 
 describe('octane/data publications beside another tab', () => {
@@ -13524,6 +13703,55 @@ describe('octane/data publications beside another tab', () => {
 		expect(page.getSnapshot().value).toEqual([titled('Published')]);
 		expect(first()).toEqual({ todo: titled('Published') });
 		expect(server.log).toEqual(['first', 'page 0']);
+	});
+
+	it.each(['this', 'an older'])(
+		'keeps a newer row in a page when other reads join requests from before it, with a worker from %s build',
+		async (build) => {
+			if (build === 'an older') olderOwners();
+			const server = createServer();
+			const plain = read({ name: 'plain', output: schema<number>(Number.isInteger) });
+			const first = holdOneReply(async (request, signal) =>
+				request.name === plain.name
+					? { ok: true, value: 1 }
+					: (await server.transport(request, signal))!,
+			);
+			const second = holdOneReply(first.transport);
+			const [other, peer] = tabs(second.transport, 2, undefined, undefined, undefined, [
+				...contracts,
+				plain,
+			]);
+			first.hold();
+			const earlier = [other!.prefetch(plain, undefined)];
+			await first.answered;
+			second.hold();
+			earlier.push(other!.prefetch(todos, undefined));
+			await second.answered;
+			server.rows[0] = titled('Later');
+			const page = await observed(peer!.read(todoPages, undefined));
+			const joined = [peer!.prefetch(plain, undefined), peer!.prefetch(todos, undefined)];
+			await landed();
+			// Neither reply may date the page before itself.
+			first.release();
+			await landed();
+			second.release();
+			await Promise.all([...earlier, ...joined]);
+			await landed();
+			expect(server.log).toEqual(['list', 'page 0']);
+			expect(page()).toEqual([titled('Later')]);
+		},
+	);
+
+	it('asks once for a list opened after invalidate(), with a worker from an older build', async () => {
+		olderOwners();
+		const server = createServer();
+		const [store] = tabs(server.transport, 1);
+		void store!.invalidate(['todo']);
+		await landed();
+		const list = await observed(store!.read(todos));
+		await landed();
+		expect(server.log).toEqual(['list']);
+		expect(list()).toEqual([titled('Tides')]);
 	});
 
 	it('keeps a row from receive() over a list asked for in the same millisecond', async () => {

@@ -487,7 +487,7 @@ interface StoredRecord {
 	readonly localOrder: LocalOrder | undefined;
 	readonly value: unknown;
 	/** Owner request start, write dispatch, or feed arrival order. */
-	readonly origin: number | WriteOrder | FrameOrderCheck | undefined;
+	origin: number | WriteOrder | FrameOrderCheck | undefined;
 	/** Store sequence of the load or write that produced the value. */
 	readonly seq: number;
 	/** Receipt before validation for feed records, otherwise the store sequence. */
@@ -1371,6 +1371,25 @@ export function createStore(
 		latestOrder = Math.max(latestOrder, order.requestedAt ?? 0);
 		if (order.publishedAt! > latestPublication.publishedAt!) latestPublication = order;
 	}
+	/** The latest date an owner gave a value held here. */
+	let latestDate = 0;
+	/**
+	 * An owner that starts after the computer's date was set back dates its requests before the
+	 * values of the last one. Date what this tab held by sequence `seq` before `at` instead.
+	 */
+	function dateBefore(at: number, seq: number) {
+		const before = at - 2 ** -10;
+		for (const entry of entries.values()) {
+			if (entry.baseSeq > seq) continue;
+			const refresh = confirmedRefresh(entry);
+			entry.requestedAt &&= Math.min(entry.requestedAt, before);
+			entry.feedAt &&= Math.min(entry.feedAt, before);
+			if (refresh?.requestedAt) refresh.requestedAt = Math.min(refresh.requestedAt, before);
+		}
+		for (const table of records.values())
+			for (const record of table.values())
+				if (record.seq <= seq && (record.origin as number) > before) record.origin = before;
+	}
 	function dateFeed(entry: Entry, feedAt: number | undefined) {
 		entry.feedAt = feedAt;
 		if (feedAt !== undefined) latestOrder = Math.max(latestOrder, feedAt);
@@ -2221,6 +2240,7 @@ export function createStore(
 			start === 'edit'
 				? (entry.requestedAt ?? entry.feedAt ?? frame)
 				: (requestedAt ?? feedAt ?? frame ?? writeOrder);
+		if (typeof origin === 'number') latestDate = Math.max(latestDate, origin);
 		const seed = order === hasBase || order === fromChunk;
 		const refreshed = order === fromChunk && newerRead(startedSeq);
 		const newer = refreshed
@@ -3050,17 +3070,18 @@ export function createStore(
 		if (streamedRequests?.has(key) || streamedContracts?.has(entry.read.name))
 			requestTimes.set(abort.signal, Infinity);
 		else if (after !== undefined) requestTimes.set(abort.signal, after);
-		else if (forwarded && invalidations) {
+		else if (forwarded) {
 			let afterTag: number | undefined;
 			// An older reply can be empty, and so not name the entities the held value did.
 			for (const tag of [...entry.tags, ...namesOf(entry)]) {
-				const mark = invalidations.get(tag);
+				const mark = invalidations?.get(tag);
 				if (mark) afterTag = Math.max(afterTag ?? 0, mark.at ?? Infinity);
 			}
 			if (afterTag !== undefined || entry.read.entities)
 				invalidatedReads.set(abort.signal, afterTag ?? 0);
 		}
 		const { read } = entry;
+		const heldDate = latestDate;
 		const current = () => !retired && entry.attempt === attempt;
 		let requestedAt: number | undefined;
 		let joinedAt: number | undefined;
@@ -3115,6 +3136,9 @@ export function createStore(
 				if (!ok) throw new DataError(reply.code, reply.data, reply.issues);
 				requestedAt = requestTimes.get(reply);
 				if (invalidations) joinedAt = invalidatedReads.get(reply);
+				// Only a request this read joined can be older than what the tab held.
+				if (read.entities && requestedAt! < heldDate && !invalidatedReads.has(reply))
+					dateBefore(requestedAt!, startedSeq);
 				return ownerValidated(reply) ? reply.value : parse(read.output, reply.value);
 			})
 			.then(
