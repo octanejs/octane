@@ -27049,9 +27049,9 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 			: parentNs;
 	for (const child of fragChildren) {
 		const t = child && child.type;
-		if (t === 'JSXText' || t === 'Text') {
+		if (t === 'JSXText' || (t === 'Text' && !child.expression)) {
 			newChildren.push(child);
-		} else if (t === 'JSXExpressionContainer') {
+		} else if (t === 'JSXExpressionContainer' || t === 'Text') {
 			const expr = child.expression;
 			// `{/* … */}` is a `JSXEmptyExpression` container — a JSX comment, which
 			// renders to nothing (React drops it). Skip it so it never becomes a hole.
@@ -28357,11 +28357,11 @@ function captureCallbackLexicalValues(fn, ctx) {
 	};
 }
 
-function containsValueDirective(body) {
+function containsValueDirective(body, types = VALUE_DIRECTIVE_ARM_TYPES) {
 	let found = false;
 	mapAst(body, (node) => {
 		if (found) return node;
-		if (VALUE_DIRECTIVE_ARM_TYPES.has(node.type)) {
+		if (types.has(node.type)) {
 			found = true;
 			return node;
 		}
@@ -28505,7 +28505,11 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 			const hasDirectives = inspectBody && containsValueDirective(n.body);
 			const ownedSubs = previousLocals == null && hasDirectives ? [] : null;
 			const ownedTemps = ownedSubs === null ? null : [];
-			const lexicalValues = hasDirectives ? captureCallbackLexicalValues(n, ctx) : null;
+			// A setup-bearing `@{ … }` block becomes a function of its own too.
+			const lexicalValues =
+				inspectBody && containsValueDirective(n.body, SETUP_VALUE_DIRECTIVE_TYPES)
+					? captureCallbackLexicalValues(n, ctx)
+					: null;
 			if (previousLocals == null) {
 				// A module-level JSX callback owns its returned directive helpers just
 				// as a return-JSX declaration does. Keep those helpers inside the original
@@ -28622,6 +28626,8 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 		// directive that is a child of a value element; this covers the bare ones —
 		// `prop={@if …}`, `{@for …}`, and a module-level initializer.
 		if (VALUE_DIRECTIVE_ARM_TYPES.has(t)) rejectUnownedValueDirective(n);
+		// `return @{ … }` in an arrow or a method. A block needs no owning body.
+		if (t === 'JSXCodeBlock') return lowerJsxChild(n, ctx) ?? b.literal(null, 'null', n);
 		return null;
 	});
 }
