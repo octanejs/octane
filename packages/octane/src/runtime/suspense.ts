@@ -3815,6 +3815,8 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 	if (FAILED_STEP && !(ACTIVITY_SLOTS_USED && findHiddenActivity(state.parentBlock)))
 		caught.pendingMode = 'transition';
 	state.block = caught;
+	const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
+	const nested = CURRENT_BLOCK !== null;
 	let control = false;
 	try {
 		// A client-fresh catch build during hydration must not read the adoption
@@ -3822,6 +3824,17 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		// (and warn about) another slot's server DOM. Suspend for the subtree.
 		if (hydration !== null && !state.passthrough) hydration.suspend(() => renderBlock(caught));
 		else renderBlock(caught);
+		// The rest of it renders in a later step. Its error counts as it does in this one.
+		if (
+			TRANSITION_ROOT_DRIVER &&
+			unwindMark >= 0 &&
+			SLICE_YIELDED &&
+			sliceUnwindLength() > unwindMark
+		)
+			wrapSliceBoundary(unwindMark, null, null, null, (nextError) => {
+				FALLBACK_FAILED = !nested && !isSuspenseException(nextError);
+				throw nextError;
+			});
 	} catch (nextError) {
 		if (forwardFallbackSuspension(caught, nextError)) return;
 		// Hydration control flow passes through every application boundary.
@@ -3888,8 +3901,13 @@ export function findTryHandler(block: Block | null): TryHandler | null {
  * it: a fallback that waits or throws goes to the next boundary from here, still
  * as part of the transition.
  */
-export function handleStepError(block: Block, err: unknown): void {
+export function handleStepError(block: Block, err: unknown, updated = block): void {
 	setSliceState(false, false);
+	// No boundary is left for a fallback's error: a @try around the update logs it, the page stays.
+	if (CATCH_ARM_ENABLED && !isSuspenseException(err) && findTryHandler(block) === null) {
+		FALLBACK_FAILED = false;
+		block = updated;
+	}
 	FAILED_STEP = true;
 	try {
 		handleRenderError(block, err, 'transition');

@@ -121,6 +121,7 @@ import {
 } from './render.js';
 import { owningBlock } from './branches.js';
 import {
+	atCommit,
 	journalObjectOnce,
 	JOURNAL_BAG,
 	JOURNAL_PROP,
@@ -1292,6 +1293,8 @@ interface PausedTransition {
 	work: SliceTask[];
 	origin: Block;
 	subtreeRoot: Block;
+	/** Whose boundaries get an error of a later step, as in drainQueue. */
+	failedFrom: Block;
 	singleOrigin: boolean;
 	originDeferred: boolean;
 	deferredSameRoot: Block[] | null;
@@ -1729,12 +1732,8 @@ export function beginTransitionSlice(origin: Block | null, paused?: PausedTransi
 	SLICE_BAILED_BLOCKS = paused?.bailedBlocks ?? null;
 	sliceStartCtxEpoch = EPOCH_CELL.value;
 	inhibitedYielded = false;
-	if (now - start >= SLICE_EXPIRATION_MS) {
-		// Prevent starvation under continuous unrelated urgent input on the same root.
-		setSliceState(false, false);
-		return start;
-	}
-	sliceDeadline = now + SLICE_BUDGET_MS;
+	// Prevent starvation under continuous unrelated urgent input on the same root.
+	sliceDeadline = now - start >= SLICE_EXPIRATION_MS ? Infinity : now + SLICE_BUDGET_MS;
 	sliceChecks = 0;
 	setSliceState(true, false);
 	return start;
@@ -1774,6 +1773,7 @@ export function checkSliceYield(): boolean {
 	)
 		return false;
 	if (SLICE_YIELDED) return true;
+	if (sliceDeadline === Infinity) return false;
 	if (sliceNow() >= sliceDeadline || ((++sliceChecks & 7) === 0 && hasPendingHostInput())) {
 		setSliceState(true, true);
 		return true;
@@ -1918,6 +1918,15 @@ export function hasPausedTransitions(): boolean {
 	return PAUSED_TRANSITIONS !== null && PAUSED_TRANSITIONS.size !== 0;
 }
 
+/** Run `undo` if the paused render of `owner` is dropped. */
+export function undoWithPausedTransition(
+	owner: RootRenderOwner | null | undefined,
+	undo: () => void,
+): void {
+	const paused = owner && PAUSED_TRANSITIONS?.get(owner);
+	paused?.transaction.log?.push(JOURNAL_UNDO, undo, null, null);
+}
+
 function parkPausedTransition(paused: PausedTransition): void {
 	if (paused.owner.transaction === paused.transaction) paused.owner.transaction = null;
 	(PAUSED_TRANSITIONS ??= new Map()).set(paused.owner, paused);
@@ -2047,6 +2056,7 @@ export function finishTransitionSlice(
 	queueIndex: number,
 	startedAt: number,
 	hadUncaught: boolean,
+	failedFrom: Block,
 ): boolean {
 	const yielded = SLICE_YIELDED;
 	const requeueReveal = ROOT_SUSPENSE ? PENDING_PAUSED_REVEAL : null;
@@ -2081,6 +2091,7 @@ export function finishTransitionSlice(
 			work,
 			origin: effectiveOrigin,
 			subtreeRoot: revealBlock ?? subtreeRoot,
+			failedFrom,
 			singleOrigin,
 			originDeferred,
 			deferredSameRoot,
@@ -2209,7 +2220,7 @@ function abortPausedEntry(
 }
 
 export function resumePausedTransitions(
-	onError: (block: Block, err: unknown) => Block | null,
+	onError: (block: Block, err: unknown, updated: Block) => Block | null,
 	onTeardown: (root: Block) => void,
 ): boolean {
 	while (PAUSED_TRANSITIONS !== null && PAUSED_TRANSITIONS.size !== 0) {
@@ -2255,8 +2266,9 @@ export function resumePausedTransitions(
 			discardSliceTasks(SLICE_UNWIND, 0, suspense);
 			discardSliceTasks(paused.work, 0, suspense);
 			// As in drainQueue, an error that leaves a whole @try is for those around it.
-			const { origin, subtreeRoot } = paused;
-			uncaughtRoot = onError(subtreeRoot.rare?.trySlot ? subtreeRoot.parentBlock! : origin, err);
+			const { failedFrom, origin, subtreeRoot } = paused;
+			const updated = subtreeRoot.rare?.trySlot ? subtreeRoot.parentBlock! : origin;
+			uncaughtRoot = onError(failedFrom, err, updated);
 		} finally {
 			const bailedBlocks = SLICE_BAILED_BLOCKS;
 			const contextMutated = paused.contextMutated || EPOCH_CELL.value !== sliceStartCtxEpoch;
@@ -2829,7 +2841,8 @@ export function useDeferredValue<T>(
 	if (hidden || wasHidden) {
 		if (hasInitial && !block.currentRenderDeferred && !Object.is(initialValue as T, value)) {
 			s.value = initialValue as T;
-			if (!s.scheduled) spawnDeferredSwap(s);
+			// Not from a dropped render: while the root waits, each attempt would ask again.
+			atCommit(spawnDeferredSwap, s);
 			return initialValue as T;
 		}
 		s.value = value;

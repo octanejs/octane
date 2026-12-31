@@ -484,9 +484,15 @@ A `read`, `view`, `write` or `feed` declared with its `run` as a second argument
 for it and takes no object when every contract has one. Its `call` type names
 what `run` needs from the context (`Served<Context>`), and `defineHandler`
 accepts the module only for a context that provides it. The Vite and Rspack
-plugins drop each `run`, and the imports and module-level `const`s only those
-functions used, from the client build of a `*.data.ts` module. A contract
-module may import types from any module. `run(input, call)` receives validated input and `call`: the context
+plugins drop each `run`, and the module-level declarations only those functions
+used, from the client build of a `*.data.ts` or `*.data.js` module. An import
+stays only for a name the client copy uses at runtime. `import './setup.ts'`,
+exports and other statements stay. A `run` the plugins cannot drop, such as one
+in `export default read(…)`, stops the client build. In any other file, `run`
+and what it imports are sent to the browser, and the client build warns. A
+contract module may import types from any module. If it has no `run`, use
+`import type`: `verbatimModuleSyntax` keeps `import { type X }` as an import of
+the module. `run(input, call)` receives validated input and `call`: the context
 plus `request`, `signal`, `operationId` and `read(contract, input)`. A view's
 `run` receives `{ ...params, offset, limit }`. A feed's `run` is an async
 iterable of frames and receives `call.cursor`. Throw `DataError(code, data?)`
@@ -652,8 +658,14 @@ active. A refresh then could miss an edit made before the source subscribes.
   another tab already has open, which an opening `{ gap: true }` from the
   source does not reach. The option does nothing if the connection starts from
   a cursor, taken from a server render or from storage: the source then has to
-  send what came after it. With `persist`, that can be the cursor another tab
-  saved, and a change between this tab's load and that cursor stays unseen.
+  send what came after it. With `persist` and a shared owner, another tab can
+  save that cursor after this one got its values. The reads in `covers` whose
+  value is older than the cursor are then marked stale, with or without the
+  option. After a move to a new owner, that is every value from before the
+  move, except one with a later date than the new owner's clock because the
+  computer's clock was set back. Values loaded or restored later stay, as do
+  saved copies of reads this tab has not opened: the tab that received the
+  changes marked those.
 - Frames apply in order. Event IDs seen recently (256 per feed) apply once.
   An event received before a failed refresh can supply a stale value alongside
   the error, even if validation finishes later.
@@ -863,7 +875,9 @@ active. A refresh then could miss an edit made before the source subscribes.
   select entities, including views, reload separately because an edit can
   change a record without changing the read’s date. No replica joins a request
   that started before a write since confirmed or settled as applied. So a
-  tab's first read after a write includes that write. A tab that
+  tab's first read after a write includes that write. Nor does a replica that
+  heard of a change, from a feed or `receive()`, join a request for the changed
+  records, read or tags that started before it. A tab that
   opens a read with `fetch: false` after a write takes no value from another tab
   that was read before the write, unless the write leaves that read alone. One
   upstream connection serves every replica listening to a feed with the same

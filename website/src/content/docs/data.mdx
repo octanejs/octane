@@ -1589,10 +1589,21 @@ do.
 
 Notice the import of `db.server.ts` in the same file the browser imports. The
 Octane Vite and Rspack plugins strip the server functions from the browser
-build, along with imports and module-level constants used only by those
+build, along with imports and module-level declarations used only by those
 functions. That's how the database code stays on the server. If your build
 uses neither plugin, put the functions in the object you pass to
 `defineHandler`.
+
+**This only happens in files whose names end in `.data.ts` or `.data.js`.** In
+any other file, the function and everything it imports are sent to the browser,
+and the client build warns you about it. Move the contract to a `*.data.ts`
+file.
+
+Write each contract as in the example, as an exported `const` with the function
+in the call. If the plugin can't remove a function, for example from a contract
+inside an object, the client build stops. The plugin keeps everything that isn't
+only for these functions, so an `import './setup.ts'` or a call at the top of the
+file, such as `migrate()`, still runs in the browser.
 
 <h3 id="module-server">Serve through a server function</h3>
 

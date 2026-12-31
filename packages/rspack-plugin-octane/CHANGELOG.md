@@ -1,5 +1,21 @@
 # @octanejs/rspack-plugin
 
+## 0.7.2
+
+### Patch Changes
+
+- 3194a26: Leave the text of `module server` blocks, and of the functions that serve a `*.data.ts` module, out of the source maps for the browser. The compiled code doesn't contain them, but a build with source maps (`build.sourcemap` in Vite, `output.sourceMap.js` in Rsbuild) wrote the whole authored file into the maps, also with `inline` and `hidden`. The rest of each file and every line and column in it stay as they were, and so do the server's own maps. The default of a production build is no source maps.
+
+  If you published such maps, or gave them to an error tracking service, build again and replace them. Then replace every secret that was written directly into such a block or function. Values read from the environment were never in them.
+- aa629bd: Start pages with `<Hydrate independent>` in Rspack and Rsbuild builds:
+
+  - The client stopped with "Cannot read properties of undefined (reading '__OCTANE_INDEPENDENT_MODULES__')", so no page of the app reacted to input.
+  - A part failed if it used a component of its page and the page hadn't loaded yet. What a part shares with its pages now has a chunk of its own.
+  - A part always gets its own code. In a file with eleven or more `<Hydrate>` blocks, or with one inside another, it could get the code of a different part.
+- 79f53ac: Build with Rspack and Rsbuild 2.4. Every build stopped with "Cannot set property layer of #<NormalModule> which has only a getter", unless `parallel` was `false`.
+
+  With Rspack 2.3.6 and 2.3.7, parallel builds again apply `layerSpecializations` and the production optimizations for CSS modules and imported components. They were skipped without an error.
+
 ## 0.7.1
 
 ### Patch Changes

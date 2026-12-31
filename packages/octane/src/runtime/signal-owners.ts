@@ -866,8 +866,11 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 		// signals afterwards. Its invocation must remain retired, not fall back
 		// to a document owner or create fresh instance state.
 		if (retired) retireRendererSignalOwner(owner);
-		if (earlySignalValuesEnabled)
-			associateSignalOwnerDocument(owner, scope.block.parentNode.ownerDocument!);
+		if (earlySignalValuesEnabled) {
+			// The scope's own content can still belong to its template's document.
+			const container = root?.container ?? scope.block.parentNode;
+			associateSignalOwnerDocument(owner, (container.ownerDocument ?? container) as Document);
+		}
 	}
 	return owner;
 }
