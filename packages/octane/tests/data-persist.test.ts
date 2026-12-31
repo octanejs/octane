@@ -657,6 +657,43 @@ describe('octane/data persistent cache', () => {
 		await store.dispose();
 	});
 
+	it.each([
+		['concurrent', 1],
+		['concurrent', 2],
+		[undefined, 1],
+	] as const)(
+		'keeps a prefetch waiting for a saved value when a later refresh fails first (restore: %s, refreshes: %i)',
+		async (restore, refreshes) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(count, undefined);
+			await before.dispose();
+
+			const key = Promise.withResolvers<string>();
+			const offline = new Error('offline');
+			const store = createDataStore({
+				transport: () => Promise.reject(offline),
+				persist: { ...persist, key: () => key.promise },
+			});
+			const contract = { ...count, restore };
+			const handle = store.read(contract);
+			const settled = vi.fn();
+			const waiting = store
+				.prefetch(contract, undefined)
+				.then(() => settled(handle.getSnapshot().value));
+			// A refresh doesn't wait for storage.
+			for (let i = 0; i < refreshes; i++) await handle.refresh();
+			await saved();
+			expect(handle.getSnapshot()).toMatchObject({ status: 'pending', error: offline });
+			expect(settled).not.toHaveBeenCalled();
+			key.resolve(KEY);
+			await waiting;
+			expect(settled).toHaveBeenCalledWith(3);
+			expect(handle.getSnapshot()).toMatchObject({ status: 'ready', error: offline });
+			await store.dispose();
+		},
+	);
+
 	it.each(['resume', 'refresh'])(
 		'starts a required live read on %s before storage unlocks',
 		async (action) => {
