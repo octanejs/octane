@@ -656,8 +656,10 @@ active. A refresh then could miss an edit made before the source subscribes.
   save that cursor after this one got its values. The reads in `covers` whose
   value is older than the cursor are then marked stale, with or without the
   option. After a move to a new owner, that is every value from before the
-  move. Values loaded or restored later stay, as do saved copies of reads this
-  tab has not opened: the tab that received the changes marked those.
+  move, except one with a later date than the new owner's clock because the
+  computer's clock was set back. Values loaded or restored later stay, as do
+  saved copies of reads this tab has not opened: the tab that received the
+  changes marked those.
 - Frames apply in order. Event IDs seen recently (256 per feed) apply once.
   An event received before a failed refresh can supply a stale value alongside
   the error, even if validation finishes later.
