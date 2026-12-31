@@ -3150,7 +3150,7 @@ function drainQueue(): { err: any } | null {
 				hiddenActivity.pendingThenable !== null
 			) {
 				failedFrom = hiddenActivity.block!;
-				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true);
+				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true, block);
 				continue;
 			}
 			// A hold drops the transaction for the batches this origin folds.
