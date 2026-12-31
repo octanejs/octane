@@ -124,6 +124,7 @@ function originalSplitContextProofs(analysis, moduleMovePlan, isDescriptorChildr
 			analysis.imports.importBindings,
 			boundary.shadowedImports,
 			moduleBindings.size === 0 ? null : moduleBindings,
+			analysis.skipTypeScript,
 		);
 		for (const name of names) {
 			if (!contexts.has(name)) continue;
@@ -1101,7 +1102,10 @@ export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', pars
 	};
 
 	walk(ast.body, new Set(), null);
-	return { ast, boundaries, imports, roots };
+	// An independent boundary can't use what the parent keeps for TypeScript code
+	// that runs. So in a file with one, that code neither keeps nor passes anything.
+	const skipTypeScript = boundaries.some(({ independent }) => independent);
+	return { ast, boundaries, imports, roots, skipTypeScript };
 }
 
 function visitJsxTag(name, visitIdentifier) {
@@ -1127,6 +1131,7 @@ function collectCaptures(
 	importBindings,
 	shadowedImports = new Set(),
 	additionalBindings = null,
+	skipTypeScript = false,
 ) {
 	const captures = new Set();
 	const scopes = [];
@@ -1171,6 +1176,8 @@ function collectCaptures(
 			}
 		} else if (pattern.type === 'RestElement') {
 			visitPatternDefaults(pattern.argument);
+		} else if (pattern.type === 'TSParameterProperty' && !skipTypeScript) {
+			visitPatternDefaults(pattern.parameter);
 		}
 	};
 	const visit = (node) => {
@@ -1185,7 +1192,25 @@ function collectCaptures(
 			visit(node.expression);
 			return;
 		}
-		if (node.type?.startsWith('TS')) return;
+		if (skipTypeScript && node.type?.startsWith('TS')) return;
+		// Enums, namespaces and import aliases run. All other TypeScript is erased.
+		if (node.type === 'TSEnumDeclaration' && !node.declare) {
+			const members = node.body?.members ?? node.members;
+			// An initializer reads the other members by their bare names.
+			scopes.push(new Set([node.id.name, ...members.map(({ id }) => id.name ?? id.value)]));
+			for (const member of members) visit(member.initializer);
+			scopes.pop();
+			return;
+		}
+		if (node.type === 'TSModuleDeclaration' && node.kind === 'namespace' && !node.declare) {
+			visit(node.body);
+			return;
+		}
+		if (node.type === 'TSImportEqualsDeclaration' || node.type === 'TSQualifiedName') {
+			visit(node.moduleReference ?? node.left);
+			return;
+		}
+		if (node.type?.startsWith('TS') && node.type !== 'TSModuleBlock') return;
 		if (node.type === 'Identifier') {
 			reference(node);
 			return;
@@ -1240,9 +1265,9 @@ function collectCaptures(
 			scopes.pop();
 			return;
 		}
-		if (['BlockStatement', 'JSXCodeBlock', 'StaticBlock'].includes(node.type)) {
+		if (['BlockStatement', 'JSXCodeBlock', 'StaticBlock', 'TSModuleBlock'].includes(node.type)) {
 			const bindings = directScopeBindings(node.body);
-			if (node.type === 'StaticBlock')
+			if (node.type === 'StaticBlock' || node.type === 'TSModuleBlock')
 				for (const binding of functionVarBindings(node.body)) bindings.add(binding);
 			scopes.push(bindings);
 			visit(node.body);
@@ -1537,6 +1562,7 @@ function independentWidgetMetadata(analysis, filename, moduleMovePlan) {
 			analysis.imports.importBindings,
 			boundary.shadowedImports,
 			moduleBindings.size === 0 ? null : moduleBindings,
+			analysis.skipTypeScript,
 		);
 		const assigned = assignedBindingsOutsideBoundary(analysis.ast, boundary, lexical);
 		// Each widget excludes its own writes, so alias admission is boundary-specific.
@@ -1724,10 +1750,16 @@ function declarationContainsBoundary(node, boundaryRanges) {
 	return false;
 }
 
+function moduleReferences(nodes, { imports, skipTypeScript }) {
+	return collectCaptures(nodes, imports.importBindings, undefined, undefined, skipTypeScript);
+}
+
 function movableModuleDeclarations(analysis) {
 	const records = [];
 	let boundaryRanges = null;
-	const moduleBindings = topLevelBindingNames(analysis.ast);
+	const moduleBindings = analysis.skipTypeScript
+		? topLevelBindingNames(analysis.ast)
+		: createLexicalAnalysis(analysis.ast).rootScope.bindings;
 	const exportedBindings = localExportBindings(analysis.ast);
 	for (const node of analysis.ast.body ?? []) {
 		if (
@@ -1763,7 +1795,7 @@ function movableModuleDeclarations(analysis) {
 		for (const binding of record.bindings) byBinding.set(binding, record);
 	}
 	for (const record of records) {
-		for (const dependency of collectCaptures([record.node], analysis.imports.importBindings)) {
+		for (const dependency of moduleReferences([record.node], analysis)) {
 			if (byBinding.has(dependency)) {
 				record.dependencies.add(dependency);
 			} else if (moduleBindings.has(dependency)) {
@@ -1840,7 +1872,7 @@ function permanentStaticStyleNodes(boundary) {
 function hydrateBoundaryElement(
 	boundary,
 	request,
-	importBindings,
+	analysis,
 	additionalModuleBindings = new Set(),
 	referencesOnly = false,
 ) {
@@ -1875,9 +1907,10 @@ function hydrateBoundaryElement(
 	validateBoundary(boundary, boundary.filename, boundary.hookNames);
 	const captures = collectCaptures(
 		node.children,
-		importBindings,
+		analysis.imports.importBindings,
 		boundary.shadowedImports,
 		additionalModuleBindings.size === 0 ? null : additionalModuleBindings,
+		analysis.skipTypeScript,
 	);
 	const attributes = [...(opening.attributes ?? [])];
 	if (boundary.independent) {
@@ -1938,7 +1971,7 @@ function transformHydrateAst(
 			hydrateBoundaryElement(
 				boundary,
 				request,
-				analysis.imports.importBindings,
+				analysis,
 				bindingsByPath.get(boundary.path),
 				referencesOnly,
 			),
@@ -2005,6 +2038,7 @@ function extractedModuleAst(
 		analysis.imports.importBindings,
 		boundary.shadowedImports,
 		moduleBindings.size === 0 ? null : moduleBindings,
+		analysis.skipTypeScript,
 	);
 	const pathName = boundary.path.replace(/[^A-Za-z0-9_$]/g, '_');
 	const componentName = uniqueGeneratedName(source, `__OctaneHydrateBoundary_${pathName}`);
@@ -2091,9 +2125,7 @@ function moduleReferencesForBoundary(analysis, boundary, request, moduleBindings
 	assertDirectChildren(boundary, boundary.filename);
 	validateBoundary(boundary, boundary.filename, analysis.imports.hookNames);
 	const collectModuleReferences = (nodes) =>
-		collectCaptures(nodes, analysis.imports.importBindings).filter(
-			(name) => !boundary.shadowedImports.has(name),
-		);
+		moduleReferences(nodes, analysis).filter((name) => !boundary.shadowedImports.has(name));
 	if (boundary.children.length === 0) {
 		return collectModuleReferences(boundary.node.children);
 	}
@@ -2142,9 +2174,9 @@ function createModuleMovePlanAst(analysis, request) {
 		true,
 	);
 	const eagerReferences = new Set(
-		collectCaptures(
+		moduleReferences(
 			(provisionalRoot.body ?? []).filter((node) => node.type !== 'ImportDeclaration'),
-			analysis.imports.importBindings,
+			analysis,
 		),
 	);
 	const eagerRecords = new Set();
@@ -2700,6 +2732,7 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 			analysis.imports.importBindings,
 			boundary.shadowedImports,
 			moduleBindings.size === 0 ? null : moduleBindings,
+			analysis.skipTypeScript,
 		);
 	}
 	const constObjects = collectSingleUseConstObjects(analysis.ast);
