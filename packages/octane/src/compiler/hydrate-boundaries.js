@@ -46,6 +46,12 @@ export function moduleCapturesForHydrateAst(ast) {
 	return splitModuleCaptures.get(ast);
 }
 
+// A part's calls are not in the page's module, nor the page's in the part's.
+const authoredModules = new WeakMap();
+export function authoredModuleForHydrateAst(ast) {
+	return authoredModules.get(ast);
+}
+
 // The client extraction frontier splits every enabled, non-static boundary.
 // A disabled boundary is transparent to its children; a permanent-static one
 // hides its whole subtree from later extraction.
@@ -2582,6 +2588,7 @@ export function prepareHydrateBoundaries(
 	const templateTags = hydrateTemplateTags(analysis.boundaries, isCompiledSplitHydrateBoundary);
 	if (templateTags.size > 0) compiledSplitHydrateTags.set(ast, templateTags);
 	certifySplitContexts(ast, contexts, captureBindings);
+	authoredModules.set(ast, analysis.ast);
 	return {
 		ast,
 		boundaryPath,
