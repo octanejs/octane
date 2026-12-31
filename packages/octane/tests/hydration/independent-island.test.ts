@@ -1433,6 +1433,60 @@ export function App() @{
 		},
 	);
 
+	it.each(
+		[false, true].flatMap((dev) =>
+			['<div><Panel /></div>', '<Panel />'].map((content) => ({ dev, content })),
+		),
+	)(
+		'keeps the server HTML of a widget whose own component renders only another component (%j)',
+		async ({ dev, content }) => {
+			const source = `import { Hydrate, useState } from 'octane';
+import { interaction } from 'octane/hydration';
+function Counter() @{
+  const [count, setCount] = useState(0);
+  <button type="button" onClick={() => setCount(count + 1)}>{'Count ' + count}</button>
+}
+function Panel() @{ <Counter /> }
+export function App() @{
+  <Hydrate independent when={interaction({ events: 'click' })}>${content}</Hydrate>
+}`;
+			const file = '/project/src/Panel.tsrx';
+			const evaluate = (query: string, mode: 'client' | 'server') =>
+				evaluateCompiledFixtureCode(
+					compile(source, file + query, { mode, dev }).code,
+					file,
+					mode,
+					undefined,
+				);
+			const widget = evaluate('?octane-hydrate=0', 'client');
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(evaluate('', 'server')['App'], undefined, {
+				independentHydration: {
+					buildId: 'component-output-test',
+					resolve: (moduleId) => ({ moduleId, styles: [] }),
+				},
+			}).html;
+			document.body.append(host);
+			const button = host.querySelector('button')!;
+			const errors: unknown[] = [];
+			const cleanup = bootstrapIndependentHydration(host, {
+				buildId: 'component-output-test',
+				loadStyles() {},
+				loadModule: async () => widget,
+				onError: (error) => errors.push(error),
+			});
+			try {
+				button.click();
+				await vi.waitFor(() => expect(host.textContent).toContain('Count 1'));
+				expect(host.querySelector('button')).toBe(button);
+				expect(errors).toEqual([]);
+			} finally {
+				cleanup();
+				host.remove();
+			}
+		},
+	);
+
 	it('escapes inert sidecar delimiters without losing capture data', () => {
 		const manifest = createIndependentHydrateManifest(
 			template('widget'),
