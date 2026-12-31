@@ -116,6 +116,25 @@ describe('app-core request router', () => {
 		});
 	});
 
+	it('reuses a single dynamic bucket without changing its method fallback order', function () {
+		const getRoute = new ServerRoute({
+			path: '/items/:id',
+			methods: ['GET'],
+			handler: () => new Response(),
+		});
+		const page = new RenderRoute({ path: '/items/:id', entry: '/src/item.tsrx' });
+		const router = createRouter([getRoute, page]);
+
+		expect(router.match('POST', '/items/first')).toEqual({
+			route: page,
+			params: { id: 'first' },
+		});
+		expect(router.match('GET', '/items/second')).toEqual({
+			route: getRoute,
+			params: { id: 'second' },
+		});
+	});
+
 	it('keeps equal-specificity insertion order when two dynamic routes match', function () {
 		const byId = new RenderRoute({ path: '/users/:id', entry: '/src/user.tsrx' });
 		const byOrg = new RenderRoute({ path: '/:org/users', entry: '/src/org-users.tsrx' });
