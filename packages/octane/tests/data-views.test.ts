@@ -897,7 +897,7 @@ describe('octane/data views', () => {
 	);
 
 	it.each(['lands', 'fails'])(
-		'keeps an edit on screen when its reply follows another change and the reload %s',
+		'keeps an edit on screen when its reply holds another change too and the reload %s',
 		async (reload) => {
 			const server = libraryServer(2);
 			let offline = false;
@@ -988,14 +988,21 @@ describe('octane/data views', () => {
 		},
 	);
 
-	/** A store whose replies wait for `answer`. A write goes by the ID it patches, a load by 'read'. */
-	async function answering(before?: (key: string) => Promise<void> | undefined) {
-		const server = libraryServer(2);
+	/**
+	 * A store whose replies wait for `answer`. A write goes by the ID it patches, a load by its
+	 * read and offset. `shown` holds each title 'b1' had in the library.
+	 */
+	async function answering({
+		before,
+		count = 2,
+	}: { before?: (key: string) => Promise<void> | undefined; count?: number } = {}) {
+		const server = libraryServer(count);
 		const waiting = new Map<string, (lost: boolean) => void>();
 		let holding = false;
 		const store = createDataStore({
 			transport: async (request, signal) => {
-				const key = request.kind === 'write' ? (request.input as BookRow).id : 'read';
+				const input = request.input as BookRow & { offset: number };
+				const key = request.kind === 'write' ? input.id : `${request.name} ${input.offset}`;
 				await before?.(key);
 				const reply = await server.transport(request, signal);
 				if (holding && (await new Promise<boolean>((done) => waiting.set(key, done))))
@@ -1003,13 +1010,13 @@ describe('octane/data views', () => {
 				return reply;
 			},
 		});
-		const all = store.read({ ...library, tags: ['library'] });
+		const all = store.read({ ...library, tags: ['library'], fresh: Infinity });
 		await ready(all);
 		holding = true;
 		const shown: string[] = [];
 		const look = () => {
-			const { title, starred } = all.getSnapshot().value!.find(({ id }) => id === 'b1')!;
-			const row = title + (starred ? '*' : '');
+			const book = all.getSnapshot().value!.find(({ id }) => id === 'b1');
+			const row = book ? book.title + (book.starred ? '*' : '') : 'gone';
 			if (shown.at(-1) !== row) shown.push(row);
 		};
 		look();
@@ -1021,7 +1028,7 @@ describe('octane/data views', () => {
 			waiting.delete(key);
 			await quiet();
 		};
-		return { server, store, shown, handled, answer };
+		return { server, store, all, shown, handled, answer };
 	}
 
 	it('keeps an edit on screen when a load that missed it lands before another write settles', async () => {
@@ -1034,13 +1041,13 @@ describe('octane/data views', () => {
 		server.books.get('b1')!.title = 'Theirs';
 		receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
 		store.invalidate(['library']);
-		await handled('read');
+		await handled('books.library 0');
 		server.release();
 		await answer('b1');
-		await answer('read');
+		await answer('books.library 0');
 		await answer('b0');
 		await Promise.all(writes);
-		await answer('read');
+		await answer('books.library 0');
 		expect(shown).toEqual(['Book 01', 'Mine']);
 	});
 
@@ -1056,15 +1063,15 @@ describe('octane/data views', () => {
 		await answer('b1');
 		await starred;
 		store.settle(operationId, true, first);
-		await answer('read');
+		await answer('books.library 0');
 		expect(shown).toEqual(['Book 01', 'Mine', 'Mine*']);
 	});
 
 	it("takes a change from the list in another write's reply over the older row of a late reply", async () => {
 		const arrived = Promise.withResolvers<void>();
-		const { server, store, shown, answer, handled } = await answering((key) =>
-			key === 'b0' ? arrived.promise : undefined,
-		);
+		const { server, store, shown, answer, handled } = await answering({
+			before: (key) => (key === 'b0' ? arrived.promise : undefined),
+		});
 		const writes = [
 			store.write({ ...rename, invalidates: ['library'] }, { id: 'b0', title: 'Another' }),
 			store.write(rename, { id: 'b1', title: 'Mine' }),
@@ -1075,8 +1082,263 @@ describe('octane/data views', () => {
 		await answer('b0');
 		await answer('b1');
 		await Promise.all(writes);
-		await answer('read');
+		await answer('books.library 0');
 		expect(shown).toEqual(['Book 01', 'Mine', 'Theirs']);
+	});
+
+	it.each(['lands', 'fails'])(
+		"shows a reply without somebody else's change until the reload %s",
+		async (reload) => {
+			const { server, store, all, shown, answer, handled } = await answering();
+			const saved = store.write(rename, { id: 'b1', title: 'Mine' });
+			await handled('b1');
+			server.books.get('b1')!.starred = true;
+			receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+			await answer('b1');
+			await saved;
+			expect(shown).toEqual(['Book 01', 'Mine', 'Mine*', 'Mine']);
+			await answer('books.library 0', reload === 'fails');
+			expect(all.getSnapshot().stale).toBe(reload === 'fails');
+			if (reload === 'fails') {
+				expect(shown.at(-1)).toBe('Mine');
+				void all.refresh();
+				await answer('books.library 0');
+			}
+			expect(shown).toEqual(['Book 01', 'Mine', 'Mine*', 'Mine', 'Mine*']);
+			expect(all.getSnapshot().stale).toBe(false);
+		},
+	);
+
+	it.each(
+		(['the edit', "somebody else's change"] as const).flatMap((cause) =>
+			(['before the full list', 'after it', 'and the full list fails'] as const).map(
+				(order) => [cause, order] as const,
+			),
+		),
+	)(
+		'keeps a row in the full list when %s takes it out of a filtered one, which loads %s',
+		async (cause, order) => {
+			const { server, store, all, answer, handled } = await answering();
+			const book = server.books.get('b1')!;
+			book.starred = true;
+			const starred = store.read(bookmarks);
+			starred.subscribe(() => {});
+			await answer('books.bookmarks 0');
+			expect(titles(starred)).toEqual(['Book 00', 'Book 01']);
+			const lists: string[] = [];
+			const look = () => {
+				const list = titles(all)!.join();
+				if (lists.at(-1) !== list) lists.push(list);
+			};
+			look();
+			all.subscribe(look);
+
+			const mine = cause === 'the edit';
+			// The server gets their change before an edit that takes the star off, or after a new title.
+			if (mine) book.title = 'New';
+			const early = mine && { ...book };
+			const saved = mine
+				? store.write(star, { id: 'b1', starred: false })
+				: store.write(rename, { id: 'b1', title: 'New' });
+			await handled('b1');
+			if (!mine) book.starred = false;
+			receive(store, [{ put: Book, value: early || { ...book } }]);
+			await answer('b1');
+			await saved;
+			const loads = ['books.bookmarks 0', 'books.library 0'];
+			if (order === 'after it') loads.reverse();
+			await answer(loads[0]!);
+			await answer(loads[1]!, order === 'and the full list fails');
+			expect(lists).toEqual(['Book 00,Book 01', 'Book 00,New']);
+			expect(titles(starred)).toEqual(['Book 00']);
+			expect(all.getSnapshot().value![1]!.starred).toBe(false);
+		},
+	);
+
+	it.each(
+		(['down', 'up'] as const).flatMap((way) =>
+			(['before', 'after'] as const).map((theirs) => [way, theirs] as const),
+		),
+	)(
+		"moves a page far down when an edit took a row %s past it and somebody else's change came %s the edit",
+		async (way, theirs) => {
+			const server = libraryServer(90);
+			const reply = Promise.withResolvers<void>();
+			const store = createDataStore({
+				transport: async (request, signal) => {
+					const answer = await server.transport(request, signal);
+					if (request.kind === 'write') await reply.promise;
+					return answer;
+				},
+			});
+			// This page and its margin are rows 20 to 63. It knows the moved row only by count.
+			const page = store.read(library, { offset: 40 });
+			const [id, title, offset, first] =
+				way === 'down' ? ['b0', 'Zz', 0, 41] : ['b89', 'Aa', 87, 39];
+			await Promise.all([ready(page), ready(store.read(library, { offset }))]);
+
+			const book = server.books.get(id)!;
+			const change = () => ({ ...Object.assign(book, { starred: !book.starred }) });
+			const early = theirs === 'before' && change();
+			server.log.length = 0;
+			const saved = store.write(rename, { id, title });
+			await vi.waitFor(() => expect(server.log).toEqual([`patch ${id}`]));
+			receive(store, [{ put: Book, value: early || change() }]);
+			await quiet();
+			const rows = [0, 1, 2].map((index) => `Book ${first + index}`);
+			expect(titles(page)).toEqual(rows);
+			reply.resolve();
+			await saved;
+			await quiet();
+			expect(titles(page)).toEqual(rows);
+			await store.dispose();
+		},
+	);
+
+	it("does not bring back somebody else's copy of a record the server no longer has", async () => {
+		const { server, store, shown, answer, handled } = await answering();
+		const saved = store.write(rename, { id: 'b1', title: 'Mine' });
+		await handled('b1');
+		server.books.get('b1')!.title = 'Theirs';
+		receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+		// No event tells the store that the record was removed after that.
+		server.books.delete('b1');
+		await answer('b1');
+		await saved;
+		await answer('books.library 0');
+		expect(shown).toEqual(['Book 01', 'Mine', 'gone']);
+	});
+
+	it("checks somebody else's change that came between two writes, the second refused", async () => {
+		const { server, store, shown, answer, handled } = await answering();
+		const first = store.write(rename, { id: 'b1', title: 'Mine' });
+		await handled('b1');
+		server.books.get('b1')!.title = 'Theirs';
+		receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+		server.refuse.add('b1');
+		const second = store.write(rename, { id: 'b1', title: 'Refused' });
+		void second.catch(() => {});
+		await answer('b1');
+		await first;
+		await answer('b1');
+		await expect(second).rejects.toMatchObject({ code: 'refused' });
+		await answer('books.library 0');
+		expect(shown).toEqual(['Book 01', 'Mine', 'Refused', 'Mine', 'Theirs']);
+	});
+
+	it("checks somebody else's change after a load that missed it lands during another write", async () => {
+		const { server, store, shown, answer, handled } = await answering();
+		store.invalidate(['library']);
+		await handled('books.library 0');
+		const first = store.write(rename, { id: 'b1', title: 'Mine' });
+		await handled('b1');
+		const second = store.write(rename, { id: 'b0', title: 'Another' });
+		await handled('b0');
+		server.books.get('b1')!.title = 'Theirs';
+		receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+		await answer('b1');
+		await first;
+		await answer('books.library 0');
+		await answer('b0');
+		await second;
+		await answer('books.library 0');
+		expect(shown).toEqual(['Book 01', 'Mine', 'Theirs']);
+	});
+
+	it('loads nothing for the record from before a write that a running load brings after its reply', async () => {
+		const { server, store, all, shown, answer, handled } = await answering();
+		store.invalidate(['library']);
+		await handled('books.library 0');
+		const saved = store.write(rename, { id: 'b1', title: 'Mine' });
+		await answer('b1');
+		await saved;
+		server.log.length = 0;
+		await answer('books.library 0');
+		await quiet();
+		expect(shown).toEqual(['Book 01', 'Mine']);
+		expect(server.log).toEqual([]);
+		expect(all.getSnapshot().stale).toBe(false);
+	});
+
+	it('does not go back to the first of two edits of one field from two tabs', async () => {
+		const server = libraryServer(2);
+		const replies: Array<() => void> = [];
+		const owner = createDataOwner({
+			transport: async (request, signal) => {
+				const reply = await server.transport(request, signal);
+				if (request.kind === 'write') await new Promise<void>((done) => replies.push(done));
+				return reply;
+			},
+		});
+		const channels = [new MessageChannel(), new MessageChannel()];
+		const tabs = channels.map(({ port1, port2 }) => {
+			owner.connect(port1);
+			return createReplica(port2, { contracts: [library, rename] });
+		});
+		const seen = await Promise.all(
+			tabs.map(async (tab) => {
+				const all = tab.read(library);
+				await ready(all);
+				const rows = [titles(all)![1]];
+				all.subscribe(() => {
+					const title = titles(all)?.[1];
+					if (title && rows.at(-1) !== title) rows.push(title);
+				});
+				return rows;
+			}),
+		);
+		const writes: Promise<unknown>[] = [];
+		const events: BookRow[] = [];
+		for (const [index, title] of ['First', 'Second'].entries()) {
+			writes.push(tabs[index]!.write(rename, { id: 'b1', title }));
+			await vi.waitFor(() => expect(replies).toHaveLength(index + 1));
+			events.push({ ...server.books.get('b1')! });
+		}
+		for (const value of events) for (const tab of tabs) receive(tab, [{ put: Book, value }]);
+		for (const reply of replies) {
+			reply();
+			await quiet();
+		}
+		await Promise.all(writes);
+		await quiet();
+		expect(seen).toEqual(tabs.map(() => ['Book 01', 'First', 'Second']));
+		await Promise.all(tabs.map((tab) => tab.dispose()));
+		for (const { port1, port2 } of channels) {
+			owner.disconnect(port1);
+			port1.close();
+			port2.close();
+		}
+	});
+
+	it("checks the list in a reply that misses somebody else's change", async () => {
+		const { server, store, shown, answer, handled } = await answering();
+		const saved = store.write({ ...rename, invalidates: ['library'] }, { id: 'b1', title: 'Mine' });
+		await handled('b1');
+		server.books.get('b1')!.title = 'Theirs';
+		receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+		await answer('b1');
+		await saved;
+		expect(shown).toEqual(['Book 01', 'Mine']);
+		await answer('books.library 0');
+		expect(shown).toEqual(['Book 01', 'Mine', 'Theirs']);
+	});
+
+	it("lets the list in a later write's reply settle which change came last", async () => {
+		const { server, store, all, shown, answer, handled } = await answering();
+		const first = store.write(rename, { id: 'b1', title: 'Mine' });
+		await handled('b1');
+		const second = store.write({ ...star, invalidates: ['library'] }, { id: 'b1', starred: true });
+		server.books.get('b1')!.title = 'Theirs';
+		receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+		await answer('b1');
+		await first;
+		server.log.length = 0;
+		await answer('b1');
+		await second;
+		await quiet();
+		expect(shown).toEqual(['Book 01', 'Mine', 'Mine*', 'Theirs*']);
+		expect(server.log).toEqual([]);
+		expect(all.getSnapshot().stale).toBe(false);
 	});
 
 	it('leaves a record out of a view whose newer load no longer includes it', async () => {
