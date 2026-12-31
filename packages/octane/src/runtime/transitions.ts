@@ -673,6 +673,8 @@ export interface TransitionHold {
 	 * pending until the request commits or a later one supersedes it.
 	 */
 	requestBatch: TransitionActionBatch | null;
+	/** If a root holds them: the promise its last render of them suspended on. */
+	wakeable: PromiseLike<unknown> | null;
 }
 
 /** A held batch and the batches entangled into it stay pending until it finishes. */
@@ -1075,9 +1077,10 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		} else {
 			if (batches.length === 0 && requestBatch === null) continue;
 			if (TRANSITION_HOLDERS?.has(holder) !== true) tickTransitionCount(+1);
+			const hold = suspendingTransitionHold(holder);
+			hold.wakeable = owner.wakeable;
 			// A root replacement retries its own request, not a queued state or store update.
-			if (batches.length !== 0)
-				suspendingTransitionHold(holder).rootStamp = transaction.createdStamp;
+			if (batches.length !== 0) hold.rootStamp = transaction.createdStamp;
 		}
 		for (const batch of batches) holdTransitionBatch(holder, batch);
 		if (requestBatch !== null) holdRootRequestBatch(holder, requestBatch);
@@ -1160,7 +1163,7 @@ export function holdsUnrenderedTransition(state: TrySlot): boolean {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** The unfinished transition of the owner's latest root request, or null. */
-function rootRequestBatch(owner: RootRenderOwner): TransitionActionBatch | null {
+export function rootRequestBatch(owner: RootRenderOwner): TransitionActionBatch | null {
 	const batch = owner.requestBatch;
 	if (batch === null) return null;
 	const root = rootTransitionBatch(batch);
