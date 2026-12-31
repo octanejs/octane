@@ -2082,6 +2082,10 @@ function extractedModuleAst(
 			body: setup,
 			render: b.jsx_fragment(fragmentChildren),
 			metadata: { path: [] },
+			// This body is the server-rendered boundary body: a sole component child
+			// keeps the server's own marker pair instead of borrowing the Hydrate
+			// block's range. Components moved into this module render as anywhere else.
+			_octaneHydrateBoundary: true,
 		},
 		boundary.node,
 	);

@@ -917,8 +917,10 @@ inside the JSX, such as event handlers, still see the variable's current value
 when they run, as in React. A variable that nothing can assign after the JSX
 evaluates is read directly and costs nothing extra.
 
-Three cases still read at render:
+Four cases still read at render:
 
+- A `let` or `const` declared after the JSX has no value yet when the JSX
+  evaluates, so it is read when the element first renders. React throws there.
 - An expression that assigns, such as `{String(n++)}`, runs its assignment at
   render, so its reads of `n` also happen then.
 - Only variables are captured. A property, getter, or call result, such as

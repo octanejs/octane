@@ -1292,6 +1292,8 @@ interface PausedTransition {
 	work: SliceTask[];
 	origin: Block;
 	subtreeRoot: Block;
+	/** Whose boundaries get an error of a later step, as in drainQueue. */
+	failedFrom: Block;
 	singleOrigin: boolean;
 	originDeferred: boolean;
 	deferredSameRoot: Block[] | null;
@@ -2047,6 +2049,7 @@ export function finishTransitionSlice(
 	queueIndex: number,
 	startedAt: number,
 	hadUncaught: boolean,
+	failedFrom: Block,
 ): boolean {
 	const yielded = SLICE_YIELDED;
 	const requeueReveal = ROOT_SUSPENSE ? PENDING_PAUSED_REVEAL : null;
@@ -2081,6 +2084,7 @@ export function finishTransitionSlice(
 			work,
 			origin: effectiveOrigin,
 			subtreeRoot: revealBlock ?? subtreeRoot,
+			failedFrom,
 			singleOrigin,
 			originDeferred,
 			deferredSameRoot,
@@ -2209,7 +2213,7 @@ function abortPausedEntry(
 }
 
 export function resumePausedTransitions(
-	onError: (block: Block, err: unknown) => Block | null,
+	onError: (block: Block, err: unknown, updated: Block) => Block | null,
 	onTeardown: (root: Block) => void,
 ): boolean {
 	while (PAUSED_TRANSITIONS !== null && PAUSED_TRANSITIONS.size !== 0) {
@@ -2255,8 +2259,9 @@ export function resumePausedTransitions(
 			discardSliceTasks(SLICE_UNWIND, 0, suspense);
 			discardSliceTasks(paused.work, 0, suspense);
 			// As in drainQueue, an error that leaves a whole @try is for those around it.
-			const { origin, subtreeRoot } = paused;
-			uncaughtRoot = onError(subtreeRoot.rare?.trySlot ? subtreeRoot.parentBlock! : origin, err);
+			const { failedFrom, origin, subtreeRoot } = paused;
+			const updated = subtreeRoot.rare?.trySlot ? subtreeRoot.parentBlock! : origin;
+			uncaughtRoot = onError(failedFrom, err, updated);
 		} finally {
 			const bailedBlocks = SLICE_BAILED_BLOCKS;
 			const contextMutated = paused.contextMutated || EPOCH_CELL.value !== sliceStartCtxEpoch;

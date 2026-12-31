@@ -2833,13 +2833,14 @@ function captureDrainError(
 	block: Block,
 	err: unknown,
 	pendingError: { err: any; all: any[] } | null,
+	updated = block,
 ): {
 	pendingError: { err: any; all: any[] } | null;
 	uncaughtRoot: Block | null;
 	uncaught: unknown;
 } {
 	try {
-		handleStepError(block, err);
+		handleStepError(block, err, updated);
 		return { pendingError, uncaughtRoot: null, uncaught: undefined };
 	} catch (unhandled) {
 		const transaction = block.idState.renderOwner?.transaction;
@@ -2885,8 +2886,8 @@ function teardownUncaughtRoot(uncaughtRoot: Block, uncaught: unknown): void {
 let resumePendingError: { err: any; all: any[] } | null = null;
 let resumeUncaught: unknown;
 
-function onResumePausedError(origin: Block, err: unknown): Block | null {
-	const r = captureDrainError(origin, err, resumePendingError);
+function onResumePausedError(block: Block, err: unknown, updated: Block): Block | null {
+	const r = captureDrainError(block, err, resumePendingError, updated);
 	resumePendingError = r.pendingError;
 	resumeUncaught = r.uncaught;
 	return r.uncaughtRoot;
@@ -3150,7 +3151,7 @@ function drainQueue(): { err: any } | null {
 				hiddenActivity.pendingThenable !== null
 			) {
 				failedFrom = hiddenActivity.block!;
-				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true);
+				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true, block);
 				continue;
 			}
 			// A hold drops the transaction for the batches this origin folds.
@@ -3276,6 +3277,7 @@ function drainQueue(): { err: any } | null {
 					i,
 					sliceStartedAt,
 					uncaughtRoot !== null,
+					failedFrom,
 				)
 			) {
 				QUEUE_REINDEX_EPOCH++;
@@ -6354,9 +6356,8 @@ function useTransitionImpl(
 			block,
 			pendingBatches: 0,
 			tentative: false,
-			start: (fn) => {
-				if (!block.disposed) runTransition(fn, hook);
-			},
+			// Also once the component is gone, as in React: fn can update other parts.
+			start: (fn) => runTransition(fn, hook),
 			publish: (pending) => {
 				hook.tentative = false;
 				if (hook.isPending === pending || block.disposed) return;

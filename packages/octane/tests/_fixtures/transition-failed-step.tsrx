@@ -131,8 +131,10 @@ function Part(props) @{
 }
 
 function Text(props) @{
-	props.page.work();
-	<p>{use(props.page.near) as string}</p>
+	const { page } = props;
+	page.work();
+	if (page.near instanceof Error) throw page.near;
+	<p>{use(page.near) as string}</p>
 }
 
 function SlowFallback(props) @{
@@ -170,6 +172,60 @@ export function PartsPage(props) @{
 			<p>{'loading. '}</p>
 		} @catch (error) {
 			<SlowFallback page={page} error={error} />
+		}
+	</>
+}
+
+function Details(props) @{
+	const [details, setDetails] = useState<string | Promise<string>>('details. ');
+	props.page.setDetails = setDetails;
+	props.page.work();
+	<p>{(typeof details === 'string' ? details : use(details)) as string}</p>
+}
+
+function Stock(props) @{
+	const { page } = props;
+	@try {
+		<>
+			@if (page.inside) {
+				@try {
+					<Part name="stock" page={page} />
+				} @pending {
+					<p>{'loading stock. '}</p>
+				}
+			} @else {
+				<Part name="stock" page={page} />
+			}
+			<Details page={page} />
+			<Part name="rating" page={page} />
+		</>
+	} @pending {
+		<p>{'loading. '}</p>
+	} @catch (error) {
+		<SlowFallback page={page} error={error} />
+	}
+}
+
+/** All parts of it are slow, and the ones of the fallback too. */
+export function StockPage(props) @{
+	const { page } = props;
+	<>
+		<Cue page={page} />
+		<Basket page={page} />
+		@if (page.far) {
+			@try {
+				<Stock page={page} />
+			} @catch (error) {
+				<Fallback text={page.far} error={error} />
+			}
+		} @else if (page.around) {
+			@try {
+				<Stock page={page} />
+			} @pending {
+				<p>{'loading page. '}</p>
+			}
+		} @else {
+			<Stock page={page} />
 		}
 	</>
 }

@@ -12788,7 +12788,7 @@ function instrumentProfileComponents(ast, ctx) {
  * Compile a .tsrx source string into JS targeting `octane`.
  * @param {string} source
  * @param {string} filename
- * @param {{ hmr?: boolean | 'vite' | 'webpack', mode?: 'client' | 'server', dev?: boolean, strong?: boolean, profile?: boolean, profileFilename?: string, autoMemo?: boolean, inlineHookMemo?: boolean, dataCallbackHooks?: readonly string[], valdiWriterFacts?: import('./compile-valdi.js').ValdiWriterFacts, textTypeFacts?: { version: 1, filename: string, sourceVersion: string, projectVersion: string, stringChildRanges: readonly (readonly [number, number])[], primitiveTextChildRanges?: readonly (readonly [number, number])[] }, renderer?: { id: string, module: string, target: 'dom' | 'universal' | 'valdi', server?: string }, rendererBoundaries?: Readonly<Record<string, Readonly<Record<string, { ownerRenderer: string, childRenderer: string, prop: string, server?: string }>>>>, rendererRegistry?: Readonly<Record<string, { module: string, target: 'dom' | 'universal' | 'valdi', server?: string }>>, clientOnlyImports?: readonly unknown[], __hydratePrepared?: boolean, __hydrateBoundaryModule?: boolean, __nativeChangeDiagnostics?: readonly unknown[], __nativeChangeAnalysis?: { diagnostics: readonly unknown[], classifications: Map<number, string> }, __workerNotes?: readonly { line: number, column: number, notes: readonly (readonly [number, number, string])[] }[] | null }} [options] —
+ * @param {{ hmr?: boolean | 'vite' | 'webpack', mode?: 'client' | 'server', dev?: boolean, strong?: boolean, profile?: boolean, profileFilename?: string, autoMemo?: boolean, inlineHookMemo?: boolean, dataCallbackHooks?: readonly string[], valdiWriterFacts?: import('./compile-valdi.js').ValdiWriterFacts, textTypeFacts?: { version: 1, filename: string, sourceVersion: string, projectVersion: string, stringChildRanges: readonly (readonly [number, number])[], primitiveTextChildRanges?: readonly (readonly [number, number])[] }, renderer?: { id: string, module: string, target: 'dom' | 'universal' | 'valdi', server?: string }, rendererBoundaries?: Readonly<Record<string, Readonly<Record<string, { ownerRenderer: string, childRenderer: string, prop: string, server?: string }>>>>, rendererRegistry?: Readonly<Record<string, { module: string, target: 'dom' | 'universal' | 'valdi', server?: string }>>, clientOnlyImports?: readonly unknown[], __hydratePrepared?: boolean, __nativeChangeDiagnostics?: readonly unknown[], __nativeChangeAnalysis?: { diagnostics: readonly unknown[], classifications: Map<number, string> }, __workerNotes?: readonly { line: number, column: number, notes: readonly (readonly [number, number, string])[] }[] | null }} [options] —
  *   `dev: true` emits client hydration source-location metadata (per-component
  *   `__s.locs`/`__s.locFile`) and, in server mode, source-located native-element
  *   scopes for invalid HTML nesting diagnostics. Both are strictly gated so
@@ -13717,7 +13717,6 @@ function compileInternal(
 				{
 					...options,
 					__hydratePrepared: true,
-					__hydrateBoundaryModule: hydratePreparation.boundaryPath !== null,
 					__nativeChangeDiagnostics: nativeChangeDiagnostics,
 				},
 				hydratePreparation.ast,
@@ -14149,10 +14148,6 @@ function compileInternal(
 		nativeModuleStyles: options?.nativeReads === true && hasModuleStyleMaps(ast.body),
 		valdiSignals: options?.__valdiSignalsModule !== undefined,
 		domRuntime: options?.__valdiSignalsModule === undefined && domSignalTarget(options),
-		// A split Hydrate query module is invoked as the existing server-rendered
-		// boundary body. Its sole component child must therefore keep the server's
-		// own component marker pair instead of borrowing the Hydrate block range.
-		hydrateBoundaryModule: options?.__hydrateBoundaryModule === true,
 		hmr: hmrEnabled, // gates Symbol.for vs Symbol() hook slots (allocHookSymbol)
 		isVoidComponentImport:
 			typeof options?.isVoidComponentImport === 'function' ? options.isVoidComponentImport : null,
@@ -21645,8 +21640,8 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 	const prevInheritBody = ctx._inheritBody;
 	ctx._inheritBody =
 		!returnedOutput &&
-		!ctx.hydrateBoundaryModule &&
-		!!(node.body && node.body.type === 'JSXCodeBlock');
+		!!(node.body && node.body.type === 'JSXCodeBlock') &&
+		node.body._octaneHydrateBoundary !== true;
 	// Fallback origin for runtime-glue statements planJsx builds when no body
 	// root carries a location (e.g. a folded-directive root) — the function
 	// node itself always does.
@@ -27086,9 +27081,9 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 			: parentNs;
 	for (const child of fragChildren) {
 		const t = child && child.type;
-		if (t === 'JSXText' || t === 'Text') {
+		if (t === 'JSXText' || (t === 'Text' && !child.expression)) {
 			newChildren.push(child);
-		} else if (t === 'JSXExpressionContainer') {
+		} else if (t === 'JSXExpressionContainer' || t === 'Text') {
 			const expr = child.expression;
 			// `{/* … */}` is a `JSXEmptyExpression` container — a JSX comment, which
 			// renders to nothing (React drops it). Skip it so it never becomes a hole.
@@ -28394,11 +28389,11 @@ function captureCallbackLexicalValues(fn, ctx) {
 	};
 }
 
-function containsValueDirective(body) {
+function containsValueDirective(body, types = VALUE_DIRECTIVE_ARM_TYPES) {
 	let found = false;
 	mapAst(body, (node) => {
 		if (found) return node;
-		if (VALUE_DIRECTIVE_ARM_TYPES.has(node.type)) {
+		if (types.has(node.type)) {
 			found = true;
 			return node;
 		}
@@ -28542,7 +28537,11 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 			const hasDirectives = inspectBody && containsValueDirective(n.body);
 			const ownedSubs = previousLocals == null && hasDirectives ? [] : null;
 			const ownedTemps = ownedSubs === null ? null : [];
-			const lexicalValues = hasDirectives ? captureCallbackLexicalValues(n, ctx) : null;
+			// A setup-bearing `@{ … }` block becomes a function of its own too.
+			const lexicalValues =
+				inspectBody && containsValueDirective(n.body, SETUP_VALUE_DIRECTIVE_TYPES)
+					? captureCallbackLexicalValues(n, ctx)
+					: null;
 			if (previousLocals == null) {
 				// A module-level JSX callback owns its returned directive helpers just
 				// as a return-JSX declaration does. Keep those helpers inside the original
@@ -28659,6 +28658,8 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 		// directive that is a child of a value element; this covers the bare ones —
 		// `prop={@if …}`, `{@for …}`, and a module-level initializer.
 		if (VALUE_DIRECTIVE_ARM_TYPES.has(t)) rejectUnownedValueDirective(n);
+		// `return @{ … }` in an arrow or a method. A block needs no owning body.
+		if (t === 'JSXCodeBlock') return lowerJsxChild(n, ctx) ?? b.literal(null, 'null', n);
 		return null;
 	});
 }

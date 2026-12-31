@@ -310,3 +310,99 @@ describe('module-level arrows returning @try', () => {
 		},
 	);
 });
+
+describe('functions returning a @{ } block', () => {
+	const block = `@{
+		const [count, setCount] = useState(0);
+		<button onClick={() => setCount(count + 1)}>{props.label + count}</button>
+	}`;
+
+	function load(content: string) {
+		const source = `import { memo, useState } from 'octane';\n${content}`;
+		const compiled = (mode: 'client' | 'server') =>
+			loadCompiledFixtureSource(source, { id: 'returned-block.tsrx', mode });
+		const { Content: client } = compiled('client');
+		const { Content: server } = compiled('server');
+		return { client, server };
+	}
+
+	/** Renders on the server, hydrates, and expects the same element to stay. */
+	function hydrate(
+		content: string,
+		props: object,
+		selector: string,
+		check: (element: HTMLElement, update: (props: object) => void) => void,
+	) {
+		const { client, server } = load(content);
+		const container = document.createElement('div');
+		container.innerHTML = renderToString(server, props).html;
+		document.body.append(container);
+		const element = container.querySelector<HTMLElement>(selector)!;
+		const onRecoverableError = vi.fn();
+		const root = hydrateRoot(container, client, props, { onRecoverableError });
+		try {
+			flushSync(() => {});
+			expect(onRecoverableError).not.toHaveBeenCalled();
+			expect(container.querySelector(selector)).toBe(element);
+			check(element, (next) => flushSync(() => root.render(client, next)));
+		} finally {
+			root.unmount();
+			container.remove();
+		}
+	}
+
+	it.each([
+		['an arrow', `(props) => { return ${block}; }`],
+		['a function expression', `function (props) { return ${block}; }`],
+		['an arrow in memo', `memo((props) => { return ${block}; })`],
+		['a conditional', `(props) => (props.label ? ${block} : null)`],
+		['a second return', `(props) => { if (!props.label) return @{ <i /> }; return ${block}; }`],
+		['a method', `({ render(props) { return ${block}; } }).render`],
+	])('mounts, hydrates and updates the block of %s', (_name, component) => {
+		const content = `export const Content = ${component};`;
+		const view = mount(load(content).client, { label: 'mounted ' });
+		expect(view.find('button').textContent).toBe('mounted 0');
+		view.unmount();
+
+		hydrate(content, { label: 'first ' }, 'button', (button, update) => {
+			expect(button.textContent).toBe('first 0');
+			flushSync(() => button.click());
+			expect(button.textContent).toBe('first 1');
+			update({ label: 'second ' });
+			expect(button.textContent).toBe('second 1');
+		});
+	});
+
+	it('renders nothing for an empty block', () => {
+		const { client, server } = load('export const Content = () => { return @{ }; };');
+		expect(renderToString(server, {}).html.replace(/<!--.*?-->/g, '')).toBe('');
+		const view = mount(client, {});
+		expect(view.container.textContent).toBe('');
+		view.unmount();
+	});
+
+	it('keeps `this` and `arguments` of the function around the block', () => {
+		const content = `const owner = {
+	label: 'lexical',
+	make(suffix) {
+		return () => { return @{ const text = this.label + arguments[0]; <p>{text as string}</p> }; };
+	}
+};
+const render = owner.make(' value');
+export function Content() @{ <main>{render.call({ label: 'wrong' })}</main> }`;
+		hydrate(content, {}, 'p', (paragraph) => {
+			expect(paragraph.textContent).toBe('lexical value');
+		});
+	});
+
+	it('reads a prop in the text that a function declaration returns as a block', () => {
+		const content =
+			'function Text(props) { return @{ <>{props.label as string}</> }; }\n' +
+			'export function Content(props) @{ <p><Text label={props.label} /></p> }';
+		hydrate(content, { label: 'first' }, 'p', (paragraph, update) => {
+			expect(paragraph.textContent).toBe('first');
+			update({ label: 'second' });
+			expect(paragraph.textContent).toBe('second');
+		});
+	});
+});
