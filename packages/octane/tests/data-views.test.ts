@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as devalue from 'devalue';
 import {
+	createDataOwner,
 	createDataStore,
+	createReplica,
 	DataError,
 	DataUncertainError,
 	entity,
@@ -825,6 +827,115 @@ describe('octane/data views', () => {
 			await ready(all);
 			await vi.waitFor(() => expect(titles(all)).toEqual(['Book 22', 'Book 23', 'Book 24']));
 			expect(all.getSnapshot().error).toBeUndefined();
+		},
+	);
+
+	it.each(
+		(['alone', 'with a shared worker'] as const).flatMap((where) =>
+			(['reply', 'settle()'] as const).flatMap((how) =>
+				(['an event', 'a running load'] as const).flatMap((source) =>
+					[1, 2].map((count) => [where, source, how, count] as const),
+				),
+			),
+		),
+	)(
+		'%s, takes a change from %s over the older row of a late %s, in %i view(s)',
+		async (where, source, how, count) => {
+			const server = libraryServer(2);
+			const writeReply = Promise.withResolvers<void>();
+			const readReplies = Promise.withResolvers<void>();
+			let holding = false;
+			const transport: Transport = async (request, signal) => {
+				const held = request.kind === 'write' ? writeReply : readReplies;
+				const reply = await server.transport(request, signal);
+				if (holding) await held.promise;
+				if (how === 'settle()' && request.kind === 'write') throw new Error('lost');
+				return reply;
+			};
+			const { port1, port2 } = new MessageChannel();
+			if (where !== 'alone') createDataOwner({ transport }).connect(port1);
+			const store =
+				where === 'alone'
+					? createDataStore({ transport })
+					: createReplica(port2, { contracts: [library, shelf, rename] });
+			const views = [store.read(library), store.read(shelf, { shelf: 'A' })].slice(0, count);
+			for (const handle of views) await ready(handle);
+			const shown = () =>
+				views.map(({ getSnapshot }) => getSnapshot().value!.find(({ id }) => id === 'b1')!.title);
+			const all = (title: string) => Array(count).fill(title);
+
+			holding = true;
+			server.log.length = 0;
+			const saved = store.write(rename, { id: 'b1', title: 'Mine' }).catch((error) => error);
+			await vi.waitFor(() => expect(server.log).toEqual(['patch b1']));
+			const row = { ...server.books.get('b1')! };
+			// Another user's change, which the reply cannot know.
+			server.books.get('b1')!.title = 'Theirs';
+			if (source === 'an event')
+				receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+			else store.invalidate(['book']);
+			await vi.waitFor(() =>
+				expect(server.log).toHaveLength(source === 'an event' ? 1 : 1 + count),
+			);
+			expect(shown()).toEqual(all('Mine'));
+
+			writeReply.resolve();
+			const result = await saved;
+			if (how === 'settle()') store.settle((result as DataUncertainError).operationId, true, row);
+			if (source === 'an event') expect(shown()).toEqual(all('Theirs'));
+			await quiet();
+			readReplies.resolve();
+			await vi.waitFor(() => expect(shown()).toEqual(all('Theirs')));
+			await quiet();
+			expect(shown()).toEqual(all('Theirs'));
+			// One load of each view, and one more where the change came from a load.
+			expect(server.log).toHaveLength(1 + count * (source === 'an event' ? 1 : 2));
+			await store.dispose();
+			port1.close();
+			port2.close();
+		},
+	);
+
+	it('checks a changed row once, after the last of several quick writes', async () => {
+		const server = libraryServer(2);
+		const store = createDataStore({ transport: server.transport });
+		const all = store.read(library);
+		await ready(all);
+		server.log.length = 0;
+		server.hold();
+		const writes = ['M', 'Mi', 'Min', 'Mine'].map((title) =>
+			store.write(rename, { id: 'b1', title }),
+		);
+		server.books.get('b1')!.title = 'Theirs';
+		receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+		server.release();
+		await Promise.all(writes);
+		await quiet();
+		expect(server.log).toEqual([...Array(4).fill('patch b1'), 'books.library 0+24']);
+		expect(titles(all)).toEqual(['Book 00', 'Mine']);
+	});
+
+	it.each([1, 3])(
+		'loads nothing when the feed echoes its writes %i late while typing goes on',
+		async (behind) => {
+			const server = libraryServer(2);
+			const store = createDataStore({ transport: server.transport });
+			const all = store.read(library);
+			await ready(all);
+			const echoes: BookRow[] = [];
+			const shown = new Set<string>();
+			server.log.length = 0;
+			for (const title of ['M', 'Mi', 'Min', 'Mine', 'Mine!']) {
+				const saved = store.write(rename, { id: 'b1', title });
+				const echo = echoes.at(-behind);
+				if (echo) receive(store, [{ put: Book, value: echo }]);
+				await saved;
+				shown.add(titles(all)![1]!);
+				echoes.push({ ...server.books.get('b1')! });
+			}
+			await quiet();
+			expect(server.log).toEqual(Array(5).fill('patch b1'));
+			expect([...shown]).toEqual(['M', 'Mi', 'Min', 'Mine', 'Mine!']);
 		},
 	);
 
