@@ -1200,6 +1200,20 @@ export function App() @{
 		},
 	);
 
+	it('passes on what a class `static` block declares around a part', () => {
+		const source = `
+import { Hydrate } from 'octane';
+export class Page {
+  static {
+    const word = 'text';
+    Page.View = function View() @{ <Hydrate when={gate}><p>{word as string}</p></Hydrate> };
+  }
+}
+`;
+		const root = compiler().transform(source, FILE, { environment: 'client' })!;
+		expect(identifierArrays(root.code)).toContainEqual(['word']);
+	});
+
 	it('only recognizes direct static Hydrate imports and respects lexical shadowing', () => {
 		const namespace = `
 import * as Octane from 'octane';

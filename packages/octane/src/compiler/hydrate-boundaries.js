@@ -1011,7 +1011,7 @@ export function analyzeHydrateBoundaries(source, filename = 'unknown.tsrx', pars
 			return;
 		}
 
-		if (node.type === 'BlockStatement' || node.type === 'JSXCodeBlock') {
+		if (['BlockStatement', 'JSXCodeBlock', 'StaticBlock'].includes(node.type)) {
 			const inner = new Set(shadowed);
 			addRelevantDirectBindings(node.body, inner, relevantBindings);
 			walk(node.body, inner, parentBoundary);
@@ -1232,7 +1232,7 @@ function collectCaptures(
 			scopes.pop();
 			return;
 		}
-		if (node.type === 'BlockStatement' || node.type === 'JSXCodeBlock') {
+		if (['BlockStatement', 'JSXCodeBlock', 'StaticBlock'].includes(node.type)) {
 			scopes.push(directScopeBindings(node.body));
 			visit(node.body);
 			if (node.type === 'JSXCodeBlock') visit(node.render);
