@@ -38,6 +38,14 @@ export function splitHydrateTagsForAst(ast) {
 	return splitHydrateTags.get(ast);
 }
 
+// The `<Hydrate>` elements as authored, by the position of their tag, which copies
+// of a template keep. Server preparation drops their fallbacks, which the client
+// still renders in place.
+const authoredHydrateElements = new WeakMap();
+export function authoredHydrateElementsForAst(ast) {
+	return authoredHydrateElements.get(ast);
+}
+
 // Query captures keep module-owned identities, but their generated const
 // bindings no longer look like imports or same-module declarations. Keep that
 // provenance on the prepared tree, outside parser metadata and authored props.
@@ -2706,6 +2714,21 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 			moduleBindings.size === 0 ? null : moduleBindings,
 		);
 	}
+	const authoredElements = new Map(
+		analysis.boundaries.map((boundary) => {
+			const { node, permanentStatic } = boundary;
+			// The client replaces a permanent-static one with a component that has
+			// only its styles.
+			const authored = permanentStatic
+				? {
+						...node,
+						openingElement: { ...node.openingElement, attributes: [] },
+						children: permanentStaticStyleNodes(boundary),
+					}
+				: node;
+			return [node.openingElement.name.start, authored];
+		}),
+	);
 	const constObjects = collectSingleUseConstObjects(analysis.ast);
 	const elementUpdates = new Map();
 	const objectUpdates = new Map();
@@ -2770,6 +2793,7 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 		if (templateTags.size === 0 && splitTags.size === 0) return null;
 		if (templateTags.size > 0) compiledSplitHydrateTags.set(analysis.ast, templateTags);
 		if (splitTags.size > 0) splitHydrateTags.set(analysis.ast, splitTags);
+		authoredHydrateElements.set(analysis.ast, authoredElements);
 		return {
 			ast: analysis.ast,
 			boundaryPath: null,
@@ -2844,6 +2868,7 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 	});
 	if (templateTags.size > 0) compiledSplitHydrateTags.set(ast, templateTags);
 	if (splitTags.size > 0) splitHydrateTags.set(ast, splitTags);
+	authoredHydrateElements.set(ast, authoredElements);
 	return {
 		ast,
 		boundaryPath: null,

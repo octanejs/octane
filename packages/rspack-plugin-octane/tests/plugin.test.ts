@@ -58,7 +58,15 @@ function createCompiler(target: unknown = 'node') {
 				resolveSync: (_context: object, _root: string, request: string) => request,
 			})),
 		},
-		webpack: { DefinePlugin, util },
+		webpack: {
+			DefinePlugin,
+			optimize: {
+				SplitChunksPlugin: class {
+					apply() {}
+				},
+			},
+			util,
+		},
 	};
 }
 

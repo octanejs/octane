@@ -51,6 +51,7 @@ import {
 	validateCssModuleConstants,
 } from './css-module-imports.js';
 import { walkWithEnclosingFunctions } from './descriptor-lowering.js';
+import { hydrateBoundaryPathFromId } from './hydrate-boundaries.js';
 import { PROFILE_DEFINE, foldProfileGuards } from './profile-guards.js';
 
 export { discoverOctaneSourceDependencies };
@@ -170,11 +171,12 @@ function independentWidgetManifest(context, bundle, clientBuildId) {
 			const templates = context.getModuleInfo(sourceModuleId)?.meta?.[INDEPENDENT_WIDGETS_META];
 			if (!Array.isArray(templates)) continue;
 			for (const template of templates) {
-				const query = template.request.slice(template.request.indexOf('?'));
+				const part = hydrateBoundaryPathFromId(template.request);
 				const entry = chunks.find((chunk) =>
 					Object.keys(chunk.modules ?? {}).some(
 						(moduleId) =>
-							cleanModuleId(moduleId) === cleanModuleId(sourceModuleId) && moduleId.includes(query),
+							cleanModuleId(moduleId) === cleanModuleId(sourceModuleId) &&
+							hydrateBoundaryPathFromId(moduleId) === part,
 					),
 				);
 				if (entry === undefined) {

@@ -246,35 +246,49 @@ export function createRouter(routes) {
 			}
 
 			const parts = pathnameSegments(pathname);
-			/** @type {CompiledRoute | null} */
-			let first = null;
 			/** @type {CompiledRoute[] | null} */
-			let extra = null;
+			let firstBucket = null;
+			/** @type {CompiledRoute[] | null} */
+			let candidates = null;
 			for (let p = 0; p < parts.length; p++) {
 				const bucketMap = dynamicByPos[p];
 				if (bucketMap === undefined) continue;
 				const bucket = bucketMap.get(parts[p]);
 				if (bucket === undefined) continue;
-				for (let b = 0; b < bucket.length; b++) {
-					if (first === null) first = bucket[b];
-					else if (extra === null) extra = [bucket[b]];
-					else extra.push(bucket[b]);
+				if (firstBucket === null) {
+					firstBucket = bucket;
+				} else {
+					if (candidates === null) {
+						candidates = [];
+						for (let j = 1; j < firstBucket.length; j++) candidates.push(firstBucket[j]);
+					}
+					for (let b = 0; b < bucket.length; b++) candidates.push(bucket[b]);
 				}
 			}
-			for (let r = 0; r < dynamicNoStatic.length; r++) {
-				if (first === null) first = dynamicNoStatic[r];
-				else if (extra === null) extra = [dynamicNoStatic[r]];
-				else extra.push(dynamicNoStatic[r]);
+			if (dynamicNoStatic.length > 0) {
+				if (firstBucket === null) {
+					firstBucket = dynamicNoStatic;
+				} else {
+					if (candidates === null) {
+						candidates = [];
+						for (let j = 1; j < firstBucket.length; j++) candidates.push(firstBucket[j]);
+					}
+					for (let r = 0; r < dynamicNoStatic.length; r++) candidates.push(dynamicNoStatic[r]);
+				}
 			}
-
-			if (first === null) return null;
-			if (extra === null) return matchCompiled(first, method, pathname, normalizedMethod);
-
-			const candidates = extra;
-			candidates.push(first);
-			candidates.sort(function (a, b) {
-				return a.order - b.order;
-			});
+			if (firstBucket === null) return null;
+			// Every bucket was built in specificity order. Only multiple buckets
+			// need a new array and sort to restore the global order.
+			if (candidates === null) {
+				if (firstBucket.length === 1)
+					return matchCompiled(firstBucket[0], method, pathname, normalizedMethod);
+				candidates = firstBucket;
+			} else {
+				candidates.push(firstBucket[0]);
+				candidates.sort(function (a, b) {
+					return a.order - b.order;
+				});
+			}
 			for (let c = 0; c < candidates.length; c++) {
 				const hit = matchCompiled(candidates[c], method, pathname, normalizedMethod);
 				if (hit !== null) return hit;
