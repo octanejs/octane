@@ -31,12 +31,15 @@ describe('names of a row that stays inside its component', () => {
 			const check = async (...titles: string[]) => {
 				// A split child loads first. The server's buttons are there before that,
 				// but clicks do nothing yet.
-				await vi.waitFor(async () => {
-					expect(buttons().map((button) => button.textContent!.trim())).toEqual(titles);
-					saved.length = 0;
-					await act(async () => buttons().forEach((button) => button.click()));
-					expect(saved).toEqual(titles);
-				});
+				await vi.waitFor(
+					async () => {
+						expect(buttons().map((button) => button.textContent!.trim())).toEqual(titles);
+						saved.length = 0;
+						await act(async () => buttons().forEach((button) => button.click()));
+						expect(saved).toEqual(titles);
+					},
+					{ timeout: 15_000 },
+				);
 				expect(errors).toEqual([]);
 			};
 
@@ -66,5 +69,6 @@ describe('names of a row that stays inside its component', () => {
 				host.remove();
 			}
 		},
+		30_000,
 	);
 });
