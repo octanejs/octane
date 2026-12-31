@@ -1157,6 +1157,11 @@ What differs is the event API and synthesis layer:
   dispatched and empty afterwards, as in the browser and in React. Capture it
   before an `await` or a timer; Strong mode rejects a later read as
   `OCTANE_STRONG_DEFERRED_CURRENT_TARGET`.
+- In a list row with a key such as `row.id`, a handler that is only one call
+  without an `event` parameter, such as `onClick={() => select(row.label)}`, can
+  read `row.label` when the row renders instead of when the event fires. If your
+  code changes the row object without a render, read it in a function: `const
+  pick = () => select(row.label)` and `onClick={pick}`.
 - `mouseenter`/`pointerenter` families are the real per-element native events —
   no synthesis from `over`/`out`.
 - `onFocus`/`onBlur` use the browser's bubbling `focusin`/`focusout` events,
@@ -1558,9 +1563,38 @@ differences:
   render. React adopts the element where it lies in the container. Folded Float
   resources and hints stay in place in both.
 
-Metadata and resources hoist from ANY depth, matching React: an element
-nested inside a host partitions out of the body on both the client and the
-server, and a hoist inside an `@if` arm registers only while that arm renders.
+Metadata and resources written in a template hoist from ANY depth, matching
+React: an element nested inside a host partitions out of the body on both the
+client and the server, and a hoist inside an `@if` arm registers only while that
+arm renders.
+
+A tag in an expression is a JSX **value**, and most of those stay where they are
+rendered, on the server and in the browser. React hoists them too. This applies
+to a tag after `&&`, in a prop, in a constant, from `createElement`, and in a
+ternary in returned JSX. A few do hoist, such as a ternary directly in an
+element of a template or a `<title>` between a component's children, but don't
+rely on it. For a tag under a condition, use `@if`, or a component of its own,
+which also works in returned JSX and in `.tsx` files:
+
+```tsrx
+function PageTitle({ text }) @{ <title>{text}</title> }
+
+export function Page({ title }) @{
+	<main>
+		{/* Stays in <main>. */}
+		{title && <title>{title}</title>}
+
+		{/* Each of these hoists. */}
+		@if (title) { <title>{title}</title> }
+		{title && <PageTitle text={title} />}
+	</main>
+}
+```
+
+A `<title>` that stays in the page still sets `document.title` if no other
+`<title>` comes before it. Google only accepts a `<link rel="canonical">` in the
+head.
+
 Two more Fizz-parity behaviors on the server: `<meta charSet>` and
 `<meta name="viewport">` serialize at the FRONT of the head (charset first —
 parsers only honor it within the first 1024 bytes — then viewport, then

@@ -192,8 +192,14 @@ export function headBlock(
 	// matching server-rendered head element on hydration.
 	let state = scope.slots[slot] as HeadSlot | undefined;
 	if (state === undefined) {
-		const parent = scope.block.parentNode;
-		const ownerDocument = parent.nodeType === 9 ? (parent as Document) : parent.ownerDocument!;
+		// New content that isn't in the page yet belongs to its template's document,
+		// which has no head. A block further up knows the page's document.
+		let block: Block | null = scope.block;
+		let ownerDocument: Document;
+		do {
+			const parent: Node = block.parentNode;
+			ownerDocument = parent.nodeType === 9 ? (parent as Document) : parent.ownerDocument!;
+		} while (ownerDocument.head === null && (block = block.parentBlock) !== null);
 		const head = ownerDocument.head;
 		const transaction = ROOT_RENDER_TRANSACTION;
 		const serverEl = adoptServerHeadEl(

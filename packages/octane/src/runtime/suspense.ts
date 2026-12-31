@@ -4,6 +4,7 @@
 // and revealing content, retries, resuming, and initial Suspense hydration.
 
 import { HYDRATE_STREAM_ERROR_ATTR, reserveHydrationIds } from './hydrate-boundary.js';
+import { EPOCH_CELL } from '../context-epoch.js';
 import { changePendingInitialHydrations, hydrationStarted, hydrating } from '../hydration-flag.js';
 import { setHostTimeout, clearHostTimeout, hostNow } from '../host-task.js';
 import {
@@ -129,7 +130,7 @@ import {
 	initializeViewTransitionComponent,
 	initializeCompiledViewTransitionComponent,
 } from './view-transition.js';
-import { HIDDEN_REVEAL_ACTIONS, depsChanged } from './hooks.js';
+import { HIDDEN_REVEAL_ACTIONS, deferHiddenRevealAction, depsChanged } from './hooks.js';
 import {
 	type TrackedThenable,
 	isSuspenseException,
@@ -842,6 +843,21 @@ export function releaseHiddenText(text: Text, restore = true): void {
 	}
 }
 
+function unmountHiddenTry(state: TrySlot): void {
+	const hiddenTry = state.tryBlock!;
+	let suppressedRefs: SuspenseRefEntry[] | null = null;
+	if (state.detachedRefs !== null) {
+		state.detachedRefs = null;
+		suppressedRefs = [];
+		collectVisibleSubtreeRefs(hiddenTry, suppressedRefs);
+	}
+	showTryBlock(state);
+	withRefDetachSuppression(suppressedRefs, () => {
+		unmountBlock(hiddenTry, true);
+	});
+	state.tryBlock = null;
+}
+
 // Keep Suspense-specific teardown out of the always-live generic slot walk.
 // The visible arm must still unmount before its preserved hidden primary.
 export function teardownTrySlot(state: TrySlot, detachDom: boolean): void {
@@ -855,22 +871,9 @@ export function teardownTrySlot(state: TrySlot, detachDom: boolean): void {
 	discardOffscreenCapture(state.stagedCapture);
 	state.stagedCapture = null;
 	state.stagedEffectDeps = null;
-	const hadDetachedRefs = state.detachedRefs !== null;
-	state.detachedRefs = null;
 	state.pendingThenable = null;
-	if (state.tryBlock !== null && state.tryBlock !== state.block) {
-		const hiddenTry = state.tryBlock;
-		let suppressedRefs: SuspenseRefEntry[] | null = null;
-		if (hadDetachedRefs) {
-			suppressedRefs = [];
-			collectVisibleSubtreeRefs(hiddenTry, suppressedRefs);
-		}
-		showTryBlock(state);
-		withRefDetachSuppression(suppressedRefs, () => {
-			unmountBlock(hiddenTry, true);
-		});
-		state.tryBlock = null;
-	}
+	if (state.tryBlock !== null && state.tryBlock !== state.block) unmountHiddenTry(state);
+	state.detachedRefs = null;
 	// Disposal releases the pending cue and the transition work it held as well
 	// as group membership. Removing only the member strands later transitions.
 	releaseHeldTransition(state);
@@ -1408,6 +1411,7 @@ function switchErrorToCatch(state: ErrorSlot, error: any, reportInline = false):
 	try {
 		switchErrorToCatchInner(state, error, reportInline);
 	} catch (failure) {
+		markContentLost(state, failure);
 		if (frame !== null) rollbackRootRender(frame.transaction);
 		throw failure;
 	} finally {
@@ -1566,6 +1570,7 @@ function tryBlockCore(
 			env,
 			hasResolved: false,
 			err: null,
+			caughtAt: 0,
 			pendingThenable: null,
 			stagedCapture: null,
 			stagedEffectDeps: null,
@@ -1584,6 +1589,11 @@ function tryBlockCore(
 		if (domParent.nodeType === 11) noteFrontierMember(domParent, newState);
 		state = newState;
 	} else {
+		if (CATCH_ARM_ENABLED && state.branch === 0 && state.tryBlock !== null) {
+			// A @catch that threw is gone. Any other one stays until something has changed.
+			if (state.block === null || state.caughtAt !== updateCount()) retryCaughtTry(state);
+			else parkCaughtTry(state);
+		}
 		// Keep the original provenance when a self-render rebuilds an identical
 		// capture for a source/query proof, or for an optional input not yet read.
 		const unchangedCapture =
@@ -1619,7 +1629,11 @@ function tryBlockCore(
 		// New inputs, not the retry its wakeable scheduled, reached a boundary
 		// whose hydration is suspended: as React does, it renders on the client.
 		updated = initial !== undefined && changed;
-		if (supersedesInputs) supersedeSignalRetryOwners(state);
+		if (supersedesInputs) {
+			supersedeSignalRetryOwners(state);
+			// Inside waiting content, each retry renders new props objects.
+			if (outermostHiddenTry(state) === null) HIDDEN_UPDATES++;
+		}
 		// A boundary can retry after its parent's render rolls back, e.g. when the
 		// wakeable it was pending on settles. It must render the committed inputs.
 		if (state.tryBody !== tryBody) journalRootProperty(state, 'tryBody', state.tryBody);
@@ -3504,7 +3518,8 @@ function listenForResume(owner: ResumeOwner, thenable: TrackedThenable<any>): vo
 }
 
 function requestReset(state: TrySlot | ErrorSlot): void {
-	if (state.parentBlock.disposed || state.branch !== 0) return;
+	// An error that hasn't shown yet can't be reset, as in React (catchInsideRetry).
+	if (state.parentBlock.disposed || state.branch !== 0 || (state as TrySlot).tryBlock) return;
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCount(ProfileCounter.BOUNDARY_RESET);
 	// React parity for catch reset(): don't synchronously re-run the try body.
@@ -3543,12 +3558,95 @@ function forwardFallbackSuspension(fallbackBlock: Block, error: unknown): boolea
 	return true;
 }
 
+/** The outermost boundary around `state` that shows its fallback, or did until its running retry. */
+export function outermostHiddenTry(state: TrySlot): TrySlot | null {
+	let outermost: TrySlot | null = null;
+	for (let block: Block | null = state.parentBlock; block !== null; block = block.parentBlock) {
+		const outer: TrySlot | undefined = block.rare?.trySlot;
+		if (outer !== undefined && outer.tryBlock === block && outer.block !== block) outermost = outer;
+	}
+	return outermost;
+}
+
+/** The error of `state` leaves its boundary without content that could throw it again. */
+function markContentLost(state: TrySlot | ErrorSlot, failure: unknown): void {
+	// A @catch that waits hasn't failed.
+	if (ROOT_SUSPENSE && isSuspenseException(failure)) return;
+	let block: Block | null = state.parentBlock;
+	while (block !== null && block.rare?.tryHandler === undefined) block = block.parentBlock;
+	if (block !== null) block.rare!.contentLost = true;
+}
+
+let HIDDEN_UPDATES = 0;
+/** Moves when waiting content, in any boundary, gets an update, new inputs or a context value. */
+const updateCount = (): number => HIDDEN_UPDATES + EPOCH_CELL.value;
+
+export function countHiddenUpdate(source: Block): void {
+	// The body of a waiting boundary can be queued for just another retry.
+	if (source.rare?.trySlot?.branch !== 2) HIDDEN_UPDATES++;
+}
+
+/**
+ * Catch an error of `state` if this is the retry of an outer boundary. That one
+ * can suspend again, and an update can still replace what failed, so the content
+ * stays beside the @catch until the outermost one reveals.
+ */
+export function catchInsideRetry(state: TrySlot, error: unknown): boolean {
+	if (isHostContextRequest(error) || isAdoptionControl(error) || outermostHiddenTry(state) === null)
+		return false;
+	if (state.tryBlock!.rare!.contentLost) {
+		switchToCatch(state, error, true);
+		return true;
+	}
+	hideTryBlock(state);
+	state.tryBlock!.inactive = true;
+	state.pendingThenable = null;
+	releaseHeldTransition(state);
+	// The outer boundary catches it at its own frame, as in switchToCatchInner.
+	if (!CATCH_ARM_ENABLED || state.catchBody === null) throw error;
+	const fallback = state.block;
+	state.block = null;
+	if (fallback !== null) unmountBlock(fallback);
+	if (state.parentBlock.disposed || state.block !== null) return true;
+	state.caughtAt = updateCount();
+	parkCaughtTry(state);
+	mountCatchArm(state, error, false);
+	return true;
+}
+
+/** Remove that content and report the error on the reveal. A discarded render loses this action. */
+function parkCaughtTry(state: TrySlot): void {
+	const outer = outermostHiddenTry(state);
+	if (outer === null) return;
+	deferHiddenRevealAction(outer, () => {
+		if (state.branch !== 0 || state.tryBlock === null) return;
+		if (outermostHiddenTry(state) !== null) return parkCaughtTry(state);
+		if (state.retrySignalOwners !== undefined) clearSignalRetryOwners(state);
+		unmountHiddenTry(state);
+		return registeredEnqueueInlineCaughtError(state, true);
+	});
+}
+
+/** Go back from the @catch of catchInsideRetry to the content. */
+function retryCaughtTry(state: TrySlot): void {
+	const caught = state.block;
+	if (ROOT_RENDER_TRANSACTION !== null && !ROOT_RENDER_ROLLBACK) journalRootReveal(state);
+	state.block = null;
+	setTryBranch(state, 2);
+	if (caught === null) return;
+	// Its refs never attached, so they must not detach.
+	const refs: SuspenseRefEntry[] = [];
+	collectVisibleSubtreeRefs(caught, refs);
+	withRefDetachSuppression(refs, () => unmountBlock(caught));
+}
+
 export function switchToCatch(state: TrySlot, err: any, reportInline = false): void {
 	if (isAdoptionControl(err)) throw err;
 	const frame = beginDetachedBoundaryRender(state);
 	try {
 		switchToCatchInner(state, err, reportInline);
 	} catch (failure) {
+		markContentLost(state, failure);
 		if (frame !== null) rollbackRootRender(frame.transaction);
 		throw failure;
 	} finally {
@@ -3835,7 +3933,7 @@ export function handleRenderError(block: Block, err: any, mode = block.currentRe
 			external(err.thenable);
 			return;
 		}
-		if (suspendRootRender(block, err.thenable)) return;
+		if (suspendRootRender(block, err)) return;
 		throw err;
 	}
 	if (CATCH_ARM_ENABLED) {

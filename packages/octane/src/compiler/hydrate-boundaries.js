@@ -2033,7 +2033,8 @@ function extractedModuleAst(
 			: [
 					inheritGeneratedOrigin(
 						b.const(b.array_pattern(captures.map((name) => b.id(name))), b.id(captureName)),
-						boundary.node,
+						// Before the children, which read these values.
+						boundary.node.openingElement,
 					),
 				];
 	if (setup.length > 0) {
