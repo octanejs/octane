@@ -3602,6 +3602,52 @@ describe('octane/data live updates and cache lifecycle', () => {
 		expect(remote.log).toEqual([]);
 	});
 
+	it.each([
+		['prefetch', 'a refused publication', false],
+		['prefetch', 'an invalidation', true],
+		['subscriber', 'an invalidation', true],
+		['subscriber', 'an event for one of its rows', true],
+		['subscriber', 'an invalidated publication', true],
+	] as const)(
+		'keeps the saved value for a %s when %s interrupts its restore and the reload fails',
+		async (reader, change, stale) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const tagged = { ...shelf, tags: ['shelf'] };
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(tagged, undefined);
+			await before.dispose();
+
+			const key = Promise.withResolvers<string>();
+			const offline = vi.fn<Transport>(() => Promise.reject(new Error('offline')));
+			const store = createDataStore({
+				transport: offline,
+				persist: { ...persist, key: () => key.promise },
+			});
+			const stop = reader === 'subscriber' ? store.read(tagged).subscribe(() => {}) : () => {};
+			const waiting = reader === 'prefetch' ? store.prefetch(tagged, undefined) : undefined;
+			if (change === 'an event for one of its rows')
+				receive(store, [{ put: Book, value: { id: 'a', title: 'Wild Seed', read: false } }]);
+			else {
+				const published = change.endsWith('publication')
+					? store.publish(tagged, undefined, change.startsWith('an ') ? books() : [{ id: 'd' }])
+					: undefined;
+				published?.catch(() => {});
+				if (stale) store.invalidate(['shelf']);
+			}
+			await vi.waitFor(() => expect(offline).toHaveBeenCalled());
+			await waiting;
+			key.resolve(KEY);
+			await saved();
+			stop();
+			await store.dispose();
+
+			const after = createDataStore({ transport: offline, persist });
+			await after.prefetch(tagged, undefined);
+			expect(after.read(tagged).getSnapshot()).toMatchObject({ value: books(), stale });
+			await after.dispose();
+		},
+	);
+
 	it.each(['restore', 'paused restore', 'fetch'])(
 		'erases a read while its %s is in flight, and keeps the others',
 		async (pending) => {

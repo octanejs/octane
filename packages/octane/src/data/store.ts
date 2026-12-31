@@ -3439,9 +3439,9 @@ export function createStore(
 		}
 		const waited = pinned(entry) && entry.wanted;
 		const abort = detach(entry, refresh);
-		// Marking an unread entry would persist a deletion. Tag invalidation
-		// independently records staleness while its restore is outstanding.
-		if (!needsStorage(entry) && typeof entry.storage !== 'object') persisted?.mark(entry.key);
+		// Marking an entry without a value would persist a deletion, even of a saved value whose
+		// restore this interrupts. Tag invalidation independently records staleness.
+		if (entry.hasBase && typeof entry.storage !== 'object') persisted?.mark(entry.key);
 		let next: Promise<void> | undefined;
 		// The last subscriber can leave as the replacement notifies it.
 		if (waited) entry.wanted = NEVER;
