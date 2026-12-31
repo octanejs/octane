@@ -376,6 +376,8 @@ export class BlockImpl {
 export interface BlockRare {
 	// Try/Suspense/Activity boundary registration on the boundary's own blocks.
 	tryHandler: TryHandler | undefined;
+	/** On the content of a @catch or @pending: where an error goes that it throws as it leaves. */
+	leaveHandler: TryHandler | undefined;
 	suspenseHandler:
 		| ((
 				thenable: TrackedThenable<unknown>,
@@ -425,6 +427,7 @@ export interface BlockRare {
 export function blockRare(block: Block): BlockRare {
 	return (block.rare ??= {
 		tryHandler: undefined,
+		leaveHandler: undefined,
 		suspenseHandler: undefined,
 		trySlot: undefined,
 		activitySlot: undefined,
@@ -1135,7 +1138,8 @@ export function unmountBlock(block: Block, detachDom = true, whole = false): voi
 	if (TEARDOWN_DEPTH === 0) {
 		// The @catch that replaces a @try body stays, and takes the errors of its cleanups.
 		TEARDOWN_HANDLER = CATCH_ARM_ENABLED
-			? resolveTeardownHandler(whole ? block.parentBlock : block, block)
+			? (!whole && block.rare?.leaveHandler) ||
+				resolveTeardownHandler(whole ? block.parentBlock : block, block)
 			: null;
 		TEARDOWN_BLOCK = block;
 	}

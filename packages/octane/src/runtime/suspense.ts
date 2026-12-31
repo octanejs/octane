@@ -884,6 +884,7 @@ export function teardownTrySlot(state: TrySlot, detachDom: boolean): void {
 /** Catch-only JSX boundaries never preserve a hidden Suspense primary. */
 export interface ErrorSlot {
 	__kind: 'errorSlotSlot';
+	fail: TryHandler;
 	__flags: typeof SLOT_FLAG_TEARDOWN;
 	__teardown: typeof teardownErrorSlot;
 	start: Comment;
@@ -1202,6 +1203,7 @@ export function errorBlock(
 		let newState: ErrorSlot;
 		newState = {
 			__kind: 'errorSlotSlot',
+			fail: (error) => catchBodyError(newState, error, switchErrorToCatch),
 			__flags: SLOT_FLAG_TEARDOWN,
 			__teardown: teardownErrorSlot,
 			start,
@@ -1335,7 +1337,7 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 	);
 	body.idState = state.idState;
 	if (hydrationStarted && start === state.start) body.exclusiveMarkers = true;
-	blockRare(body).tryHandler = (error: unknown) => catchBodyError(state, error, switchErrorToCatch);
+	blockRare(body).tryHandler = state.fail;
 	state.block = body;
 	// A boundary the server left to the client renders there, catch arm included,
 	// so a body that throws takes its client-built DOM with it.
@@ -1429,6 +1431,7 @@ function switchErrorToCatchInner(state: ErrorSlot, error: any, reportInline: boo
 	const previous = state.block;
 	if (previous !== null) {
 		state.block = null;
+		if (state.branch === 0) blockRare(previous).leaveHandler = undefined;
 		const transaction = ROOT_RENDER_TRANSACTION;
 		if (transaction !== null && !transaction.aborted) dropBodyOps(transaction, previous);
 		// Hydrating, the body adopted server DOM, which its commit discards.
@@ -1560,6 +1563,7 @@ function tryBlockCore(
 		let newState: TrySlot;
 		newState = {
 			__kind: 'trySlotSlot',
+			fail: (error) => catchBodyError(newState, error, switchToCatch),
 			__flags: SLOT_FLAG_TEARDOWN,
 			__teardown: teardownTrySlot,
 			start,
@@ -1815,7 +1819,7 @@ function createTryBody(
 	if (hydrationStarted && start === state.start) block.exclusiveMarkers = true;
 	const rare = blockRare(block);
 	rare.trySlot = state;
-	rare.tryHandler = (error: unknown) => catchBodyError(state, error, switchToCatch);
+	rare.tryHandler = state.fail;
 	if (!state.propagateSuspense) {
 		rare.suspenseHandler = (thenable: TrackedThenable<any>, sourceBlock: Block, mode) => {
 			handleSuspense(state, thenable, sourceBlock, -1, mode);
@@ -2907,6 +2911,7 @@ function mountPendingBody(state: TrySlot): boolean {
 		);
 		b.idState = state.idState;
 		blockRare(b).trySlot = state;
+		if (state.catchBody !== null) b.rare!.leaveHandler = state.fail;
 		state.block = b;
 		try {
 			renderBlock(b);
@@ -3736,6 +3741,7 @@ function switchToCatchInner(state: TrySlot, err: any, reportInline: boolean): vo
 	if (state.block && state.block !== oldTry) {
 		const visible = state.block;
 		state.block = null;
+		if (state.branch === 0) blockRare(visible).leaveHandler = undefined;
 		unmountBlock(visible, hydration === null);
 		if (state.parentBlock.disposed || state.block !== null) return;
 	} else {
@@ -3814,6 +3820,7 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		state.env,
 	);
 	caught.idState = state.idState;
+	blockRare(caught).leaveHandler = state.fail;
 	const fromFallback = FALLBACK_FAILED;
 	FALLBACK_FAILED = false;
 	// It waits as part of the transition. Nobody sees a hidden one, so that doesn't hold it back.

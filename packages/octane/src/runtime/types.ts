@@ -1041,6 +1041,8 @@ export interface ChildSlot {
 }
 
 export interface TrySlot {
+	/** Shows an error of the boundary's content in its @catch. */
+	fail: TryHandler;
 	/** Only an initial hydrated primary discarded by suspension needs transfer. */
 	retrySignalOwners?: SignalRetryOwners | undefined;
 	__kind: 'trySlotSlot';
