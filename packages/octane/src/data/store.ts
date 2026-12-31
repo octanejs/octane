@@ -2423,12 +2423,7 @@ export function createStore(
 			else if (!sameWireValue(held.value, record)) {
 				// The older cached copy may not match the newer window's filter. Recheck it.
 				// A write that settled during this load may have replaced a change the load has.
-				omitted ||=
-					covered ||
-					(requested &&
-						!!held.change &&
-						held.origin === held.change &&
-						!hasCopy(held.copies, record));
+				omitted ||= covered || (requested && !!held.change && !hasCopy(held.copies, record));
 				kept = true;
 				if (uncertain(held)) retry = true;
 				// The older cached row need not match the search that returned this record.

@@ -1226,6 +1226,25 @@ describe('octane/data views', () => {
 		expect(shown).toEqual(['Book 01', 'Mine', 'Refused', 'Mine', 'Theirs']);
 	});
 
+	it("loads nothing for somebody else's change that came before an accepted write was made", async () => {
+		const { server, store, all, shown, answer, handled } = await answering();
+		server.log.length = 0;
+		server.refuse.add('b1');
+		const refused = store.write(rename, { id: 'b1', title: 'Refused' }).catch(() => {});
+		await handled('b1');
+		server.refuse.delete('b1');
+		server.books.get('b1')!.starred = true;
+		receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+		const saved = store.write(rename, { id: 'b1', title: 'Mine' });
+		await answer('b1');
+		await refused;
+		await answer('b1');
+		await saved;
+		expect(shown).toEqual(['Book 01', 'Refused', 'Refused*', 'Mine*']);
+		expect(server.log).toEqual(['patch b1', 'patch b1']);
+		expect(all.getSnapshot().stale).toBe(false);
+	});
+
 	it("checks somebody else's change after a load that missed it lands during another write", async () => {
 		const { server, store, shown, answer, handled } = await answering();
 		store.invalidate(['library']);
