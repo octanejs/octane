@@ -6,6 +6,50 @@ import { loadCompiledFixtureSource } from '../_server-fixture.js';
 // A directive used as a value reads its inputs where it is written, like the
 // plain JSX in the first case, so a later assignment in setup cannot change it.
 const N = '<b>{String(n)}</b>';
+// With `n` at 0, each of these sets `out` to 5.
+const SWITCHES = [
+	['a let', `switch (n) { case 0: let x = 1; x = 5; out = x; }`],
+	['a let that the next case uses', `switch (n) { case 0: let x = 1; case 1: x += 4; out = x; }`],
+	[
+		'the same name as in the component',
+		`switch (n) { case 0: let props = 1; props = 5; out = props; break; default: out = 9; }`,
+	],
+	[
+		'a const and a function',
+		`switch (n) { case 0: const x = 2; function add() { return x + 3; } out = add(); }`,
+	],
+	[
+		'a reassigned function',
+		`switch (n) { default: let get = () => 1; get = () => 5; out = get(); }`,
+	],
+	[
+		'a destructured let',
+		`switch (n) { case 0: let { x } = { x: 1 }; ({ x } = { x: 5 }); out = x; }`,
+	],
+];
+// With `n` at 0 and `r` at 'a'.
+const ROWS = [
+	[
+		'a @switch arm that assigns its own local',
+		`@switch (n) { @case 0: { let own = r; own += '!'; <b>{own}</b> } @default: { <i>{r}</i> } }`,
+		'a!',
+	],
+	[
+		'a @switch arm that declares the name of the row',
+		`@switch (n) { @case 1: { const r = 'b'; <b>{r}</b> } @default: { <i>{r}</i> } }`,
+		'a',
+	],
+	[
+		'the @empty of a @for',
+		`@for (const x of [] as string[]; key x) { <b>{x}</b> } @empty { <i>{r}</i> }`,
+		'a',
+	],
+	[
+		'a @for over a list that reads the row, with the same name for its own row',
+		`@for (const r of [r, 'b']; index i; key r) { <b>{r + i}</b> }`,
+		'a0b1',
+	],
+];
 const CASES: [name: string, setup: string, text: string][] = [
 	['plain JSX', `const v = ${N}; n = 1;`, '0'],
 	['@if', `const v = @if (props.on) { ${N} }; n = 1;`, '0'],
@@ -56,6 +100,16 @@ const CASES: [name: string, setup: string, text: string][] = [
 		'0',
 	],
 	[
+		'a value in the setup of a @switch arm',
+		`const v = @switch (props.on) { @case true: { let m = n; const inner = @if (m === 0) { <b>{String(m)}</b> } @else { <i>else</i> }; m = 1; <p>{inner}</p> } }; n = 1;`,
+		'0',
+	],
+	[
+		'a local of a @switch arm that is assigned again',
+		`const v = @switch (props.on) { @case true: { let m = 0; m = 5; <p>{String(m)}</p> } };`,
+		'5',
+	],
+	[
 		'a local declared later, read by an arm that does not render',
 		`const v = @if (!props.on) { <b>{later}</b> }; const later = 'later';`,
 		'',
@@ -81,6 +135,23 @@ const CASES: [name: string, setup: string, text: string][] = [
 		`const v = @if (props.on) { <button onClick={() => { n++; }}>{String(n)}</button> }; n = 1;`,
 		'1',
 	],
+	// All cases of a JavaScript `switch` share one scope.
+	...SWITCHES.map(([name, body]): [string, string, string] => [
+		`a switch in the setup of an arm: ${name}`,
+		`const v = @if (props.on) { let out = 0; ${body} <b>{String(out)}</b> }; n = 1;`,
+		'5',
+	]),
+	...SWITCHES.map(([name, body]): [string, string, string] => [
+		`a switch in the component and in a map: ${name}`,
+		`let out = 0; ${body} const v = [out, ...[1].map((id) => { let out = 0; ${body} return <b key={id}>{String(out)}</b>; })];`,
+		'55',
+	]),
+	// Each arm of a directive has a scope of its own, also in a `@{ … }` in a row.
+	...ROWS.map(([name, value, text]): [string, string, string] => [
+		`a value in a row: ${name}`,
+		`const v = ['a'].map((r) => { const x = @{ ${value} }; return <p key={r}>{x}</p>; });`,
+		text,
+	]),
 ];
 
 describe.each([false, true])('directive value captures (dev=%s)', (dev) => {

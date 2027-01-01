@@ -756,16 +756,18 @@ function buildScopes(
 			return;
 		}
 
-		if (bindingsOnly && node.type === 'JSXSwitchExpression') {
-			// Each template arm is a separate callback. Its `var` declarations
-			// belong to that callback, rather than to the enclosing function or
-			// another arm with a declaration of the same name.
+		if (node.type === 'JSXSwitchExpression') {
+			// A template arm has a scope of its own, like the block of an `@if`. For
+			// `bindingsOnly` it is a separate callback: its `var` declarations belong
+			// to that callback, rather than to the enclosing function or another arm
+			// with a declaration of the same name.
 			walk(node.discriminant, scope);
 			for (const switchCase of node.cases || []) {
 				walk(switchCase.test, scope);
-				const caseScope = createScope(scope, 'function');
-				collectHoistedVars(switchCase.consequent, caseScope, true, true);
-				predeclareDirect(switchCase.consequent, caseScope, hookRuntimeModules, true);
+				const caseScope = createScope(scope, bindingsOnly ? 'function' : 'block');
+				if (bindingsOnly) collectHoistedVars(switchCase.consequent, caseScope, true, true);
+				else nodeScopes.set(switchCase, caseScope);
+				predeclareDirect(switchCase.consequent, caseScope, hookRuntimeModules, bindingsOnly);
 				for (const statement of switchCase.consequent || []) walk(statement, caseScope);
 			}
 			return;

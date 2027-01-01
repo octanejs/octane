@@ -1293,10 +1293,11 @@ render at transition priority in a later host task (see the scheduler section
 below), so a backlog of queued dispatches that settle together commits once, with
 the final state, and intermediate results never commit. A hundred synchronous
 `useActionState` dispatches commit twice, `isPending` and then the result, as in
-React. Two differences remain: an action error does **not** cancel queued
-dispatches (octane keeps threading), and every dispatch, even of a synchronous
-action, starts its action one microtask after the call, where React runs the
-first queued action synchronously.
+React. Three differences remain: an action error does **not** cancel queued
+dispatches (octane keeps threading), an action that fails after its component
+has gone logs the error with `console.error`, where React drops it, and every
+dispatch, even of a synchronous action, starts its action one microtask after
+the call, where React runs the first queued action synchronously.
 
 ## Attributes: native names, React's value rules
 
@@ -2694,6 +2695,12 @@ its interaction events until that replay runs, so one arriving in between is
 replayed after the captured ones instead of reaching the hydrated handlers
 first. Handlers see those events in the order the user produced them, as in
 React.
+
+The replay doesn't wait for a nested `<Suspense>` or `@try` with `@pending` whose
+content isn't ready yet, so handlers in there miss the event. In React they miss
+a click too, but if the focus or pointer is still there, they receive a replayed
+`focusin` or `pointerover` once their boundary hydrates. See
+[Content that still waits inside the boundary](./deferred-hydration.md#content-that-still-waits-inside-the-boundary).
 
 `hydrateRoot` has no `formState` option: resuming `useActionState` from an MPA
 form POST requires React's server-action state serialization, which is part of
