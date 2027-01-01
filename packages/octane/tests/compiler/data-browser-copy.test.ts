@@ -207,7 +207,7 @@ const FORMS: Array<[string, string, string[]]> = [
 	],
 	[
 		'parentheses',
-		`${DB}${DATA}export const rows = (read(({ name: 'rows' }) /* SERVER) , */, (async () => db.all())));\n`,
+		`${DB}${DATA}export const /* SERVER */ rows = (read(({ name: 'rows' } /* SERVER, */) /* SERVER) , */, (async () => db.all()))) /* SERVER */;\n`,
 		[],
 	],
 	['a named function', `import { all } from './db.ts';\n${DATA}${rows('all')}`, []],
@@ -293,6 +293,21 @@ const FORMS: Array<[string, string, string[]]> = [
 	[
 		'comments',
 		`import { SERVER_a /* SERVER, */, // SERVER,\n SERVER_b, limit } from './options.ts';\n// SERVER\nconst one = 1, /* SERVER */ SERVER_c = SERVER_a() /* SERVER, */, two = 2;\n${DATA}${rows('async () => SERVER_b(SERVER_c)', "{ name: 'rows', limit, one, two } /* SERVER */")}`,
+		['./options.ts'],
+	],
+	[
+		'a comment before the first name',
+		`import { /* SERVER { */ SERVER_a, limit } from './options.ts';\nconst /* SERVER, */ SERVER_b = SERVER_a(), size = limit;\n${DATA}${rows('async () => SERVER_b', "{ name: 'rows', size }")}`,
+		['./options.ts'],
+	],
+	[
+		'a comment after the last name',
+		`import { limit, SERVER_a, // SERVER }\n} from './options.ts' /* SERVER */;\nconst size = limit, SERVER_b = SERVER_a() /* SERVER */;\n${DATA}${rows('async () => SERVER_b', "{ name: 'rows', size }")}`,
+		['./options.ts'],
+	],
+	[
+		'comments around a default import',
+		`import other /* SERVER { */, /* SERVER */ { SERVER_a, /* SERVER */ } /* SERVER */ from './options.ts';\nimport SERVER_b /* SERVER */, /* SERVER */ { limit } from './options.ts';\n${DATA}${rows('async () => SERVER_a(SERVER_b)', "{ name: 'rows', other, limit }")}`,
 		['./options.ts'],
 	],
 ];

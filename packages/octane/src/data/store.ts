@@ -725,6 +725,14 @@ function sameRow(a: unknown, b: unknown): boolean {
 	return keys.every((key) => Object.is((a as any)[key], (b as any)[key]));
 }
 
+/** Whether a plain value both rows have differs. A feed's rows can have other fields than a list's. */
+function differs(a: any, b: any): boolean {
+	return Object.keys(a).some(
+		(key) =>
+			typeof a[key] !== 'object' && typeof a[key] === typeof b[key] && !Object.is(a[key], b[key]),
+	);
+}
+
 /** Canonicalize object field order while retaining the types and references used on the wire. */
 const keyEncoding: NonNullable<Parameters<typeof devalue.stringify>[2]> = {
 	operations: {
@@ -1079,6 +1087,8 @@ export function createStore(
 	 * keeps a view from showing one again from a value read before its removal.
 	 */
 	const removed = new Map<string, Change & { receivedAt: number }>();
+	/** What a load brought or left out before anybody reported it: the copy held until then, and when. */
+	const unreported = new Map<string, { value: unknown; seq: number }>();
 	/** Feed removals outside views must not evict removals a live view still needs. */
 	let streamRemoved: Map<string, number> | undefined;
 	/** The store sequence of a record's last removal, by `name\nid`. */
@@ -1522,7 +1532,8 @@ export function createStore(
 	 * a record across that edge shifts every row, so the view reloads, unless its
 	 * own load is newer than the change and so already counts it. A record with
 	 * no earlier copy is new only when this store's own create made it; one that
-	 * another load brought was already where the server put it.
+	 * another load brought was already where the server put it. A view that loaded
+	 * before that load can have missed it, so it moves when the change is reported.
 	 */
 	function putRecord(
 		entity: Entity<any>,
@@ -1554,17 +1565,36 @@ export function createStore(
 		});
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
-		const moved = old !== undefined || created;
+		const key = recordKey(entity, id);
+		let late = source ? undefined : unreported.get(key);
+		// A report that changes the record is not the one a load was ahead of.
+		if (late && old && differs(old.value, value)) late = undefined;
+		const moved = old !== undefined || created || late !== undefined;
+		if (!source) unreported.delete(key);
+		else if (!old) aheadOfReport(key);
 		for (const entry of viewEntries(entity.name)) {
 			const { rows, start } = entry.span!;
 			if (inSpan(entry, value)) rows.set(id, value);
 			else rows.delete(id);
 			if (source === null) persisted?.mark(entry.key);
 			if (!moved || entry === source || start === 0 || seq < entry.baseSeq) continue;
-			if ((old !== undefined && above(entry, old.value)) !== above(entry, value)) {
+			const counts = above(entry, value);
+			if (
+				(old !== undefined && above(entry, old.value)) !== counts ||
+				(late && mayLack(entry, late.seq) && (counts || (late.value && above(entry, late.value))))
+			) {
 				reload.add(entry);
 			}
 		}
+	}
+
+	/** Whether the rows of a view, or those on their way to it, may lack what a load at `seq` had. */
+	const mayLack = (entry: Entry, seq: number) =>
+		seq >= (entry.abort ? entry.attempt : entry.baseSeq);
+
+	function aheadOfReport(key: string, value?: unknown): void {
+		unreported.set(key, { value: value ?? unreported.get(key)?.value, seq: sequence });
+		if (unreported.size > REMOVALS) unreported.delete(unreported.keys().next().value!);
 	}
 
 	/** Delete a record from the shared table and from every view's index. */
@@ -1726,11 +1756,14 @@ export function createStore(
 			streamTags = undefined;
 		}
 		const old = records.get(entity.name)?.get(id);
-		if (!old) return;
-		dropRecord(entity.name, id);
+		const { value, seq } = old ?? unreported.get(key) ?? {};
+		unreported.delete(key);
+		if (!value) return;
+		if (old) dropRecord(entity.name, id);
 		for (const entry of viewEntries(entity.name)) {
 			persisted?.mark(entry.key);
-			if (entry.span!.start > 0 && above(entry, old.value)) reload.add(entry);
+			if (entry.span!.start > 0 && above(entry, value) && (old || mayLack(entry, seq!)))
+				reload.add(entry);
 		}
 	}
 
@@ -2508,6 +2541,7 @@ export function createStore(
 				for (const other of viewEntries(of.name)) {
 					if (other !== entry && other.span!.rows.has(id)) later.add(other);
 				}
+				aheadOfReport(recordKey(of, id), record.value);
 				dropRecord(of.name, id);
 			}
 			index(entry);
@@ -4691,6 +4725,7 @@ export function createStore(
 		queues.clear();
 		assigned.clear();
 		records.clear();
+		unreported.clear();
 		expiredTables = undefined;
 		removed.clear();
 		streamRemoved = undefined;
@@ -5061,6 +5096,10 @@ export function createStore(
 				for (const entry of viewEntries(entity.name))
 					if (inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value))) return true;
 			}
+			// So does one that a load left out before this report.
+			const left = unreported.get(key)?.value;
+			for (const entry of viewEntries(entity.name))
+				if (left && entry.span!.start > 0 && above(entry, left)) return true;
 			if (delayed || !recovering.has(key)) return false;
 			// A rollback-only join must not revive a later deletion. Compare
 			// receipts, not validation order, so queued puts can follow removals.
