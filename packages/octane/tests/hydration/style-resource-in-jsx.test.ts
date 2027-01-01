@@ -133,23 +133,25 @@ describe.each(builds)('a style resource, %s', (...build) => {
 		expect(sheets()).toEqual(['one: .a { color: red; }', 'two: .a { color: red; }']);
 	});
 
-	it.runIf(build[1] === 'tsrx')('has a <meta> and a <link> with values beside it', () => {
-		const tags = `<meta name="id" content={id} /><link rel="stylesheet" href={id} precedence="low" />`;
-		const page = hydrate(
-			build,
-			`<main>{on && <p>@{ <>${tags}${style}<b>{name}</b></> }</p>}</main>`,
-		);
-		const values = () => [
-			document.head.querySelector('meta')!.getAttribute('content'),
-			...[...document.head.querySelectorAll('link[rel="stylesheet"]')].map((link) =>
-				link.getAttribute('href'),
-			),
-		];
-		expect(values()).toEqual(['one', 'one']);
-		page.update({ id: 'two' });
-		expect(values()).toEqual(['two', 'one', 'two']);
-		page.unmount();
-	});
+	if (build[1] === 'tsrx') {
+		it('has a <meta> and a <link> with values beside it', () => {
+			const tags = `<meta name="id" content={id} /><link rel="stylesheet" href={id} precedence="low" />`;
+			const page = hydrate(
+				build,
+				`<main>{on && <p>@{ <>${tags}${style}<b>{name}</b></> }</p>}</main>`,
+			);
+			const values = () => [
+				document.head.querySelector('meta')!.getAttribute('content'),
+				...[...document.head.querySelectorAll('link[rel="stylesheet"]')].map((link) =>
+					link.getAttribute('href'),
+				),
+			];
+			expect(values()).toEqual(['one', 'one']);
+			page.update({ id: 'two' });
+			expect(values()).toEqual(['two', 'one', 'two']);
+			page.unmount();
+		});
+	}
 
 	it('goes from a <Hydrate> in a condition to the head', async () => {
 		const body = `<main>{on && <Hydrate when={load()}>${row}</Hydrate>}</main>`;
