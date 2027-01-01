@@ -51,6 +51,7 @@ import {
 	flushStagedRevealsIfReady,
 	attachResume,
 	switchToCatch,
+	failedContentStays,
 	handleResumeError,
 } from './suspense.js';
 import { hydrating } from '../hydration-flag.js';
@@ -2076,10 +2077,15 @@ function handleVisibleTryThrow(
 		// Without a @catch the error only passes through, and a retry of the
 		// boundary that hides this content can still need it.
 		if (state.catchBody === null && outermostHiddenTry(state) !== null) throw renderError;
-		// The catch arm replaces the body, so none of the work its render queued
+		// If the catch arm replaces the body, none of the work its render queued
 		// reaches the page: its bag writes, structure and resources (#2043).
 		// Hints it requested went in when it requested them, as React's do.
-		if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
+		if (
+			transaction !== null &&
+			transaction === ROOT_RENDER_TRANSACTION &&
+			!transaction.aborted &&
+			!failedContentStays(state)
+		)
 			dropRootOps(transaction, opsFrom, retiredFrom, true);
 		switchToCatch(state, renderError, true);
 	}
@@ -2345,7 +2351,12 @@ function wrapVisibleTrySlice(
 				handleSuspense(state, error.thenable, block, journalCheckpoint);
 				restoreSiblings();
 			} else {
-				if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
+				if (
+					transaction !== null &&
+					transaction === ROOT_RENDER_TRANSACTION &&
+					!transaction.aborted &&
+					!failedContentStays(state)
+				)
 					dropRootOps(transaction, opsFrom, retiredFrom, true);
 				restoreSiblings();
 				switchToCatch(state, error, true);
