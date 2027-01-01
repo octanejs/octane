@@ -1,4 +1,5 @@
 import {
+	Activity,
 	ErrorBoundary,
 	memo,
 	use,
@@ -203,4 +204,114 @@ export function Page(props: PageProps) @{
 			}
 		}
 	</main>
+}
+
+export interface Row {
+	count: number;
+	fails: boolean;
+	hidden: boolean;
+	waits: boolean;
+}
+
+export interface RowProps {
+	data: Promise<string>;
+	late: Promise<string>;
+	set: { row(next: Partial<Row>): void };
+}
+
+function Cell(props: { name: string; count: number }) @{
+	<p title={`${props.name}${props.count}`}>
+		{`${props.name}${props.count} ` as string}
+		@if (props.name !== '') {
+			@if (props.count % 2 === 0) {
+				<b>{'even '}</b>
+			}
+		}
+		@if (props.count % 2 === 0) {
+			<b>{'left '}</b>
+		} @else {
+			<i>{'right '}</i>
+		}
+		@for (const key of props.count % 2 === 0 ? [1, 2, 3] : [3, 1]; key key) {
+			<span>{String(key)}</span>
+		}
+	</p>
+}
+
+/** It changes its title, its text and its branch before it fails. */
+function Failing(props: Row) @{
+	<>
+		<Cell name="part" count={props.count} />
+		<Last {...props} />
+	</>
+}
+
+function Last(props: Row) @{
+	if (props.fails) throw new Error('part failed');
+	<i />
+}
+
+function Waiting(props: RowProps & Row) @{
+	<p>{props.waits ? use(props.late) : 'here'}</p>
+}
+
+/** The cells around a part change in the update in which it fails. */
+export function Beside(props: RowProps) @{
+	const [row, setRow] = useState<Row>({ count: 0, fails: false, hidden: false, waits: false });
+	props.set.row = (next) => setRow((old) => ({ ...old, ...next }));
+	<Activity mode={row.hidden ? 'hidden' : 'visible'}>
+		@try {
+			<>
+				<Waiting {...props} {...row} />
+				@try {
+					<>
+						<Cell name="a" count={row.count} />
+						<Failing {...row} />
+						<Cell name="b" count={row.count} />
+					</>
+				} @pending {
+					<p>{'loading part'}</p>
+				} @catch (error) {
+					<p>{use(props.data)}</p>
+				}
+			</>
+		} @pending {
+			<p>{'loading'}</p>
+		}
+	</Activity>
+}
+
+export interface RequestProps {
+	refs: { callback: (node: Element | null) => void; cleanup: () => () => void };
+	set: { request(promise: Promise<string>): void; late(promise: Promise<string>): void };
+}
+
+/** The `@pending` of a request has refs, and a part beside it can wait as well. */
+export function Requests(props: RequestProps) @{
+	const [request, setRequest] = useState<Promise<string> | null>(null);
+	const [late, setLate] = useState<Promise<string> | null>(null);
+	props.set.request = setRequest;
+	props.set.late = setLate;
+	@try {
+		<>
+			<Loaded promise={late} />
+			@try {
+				<Loaded promise={request} />
+			} @pending {
+				<p>
+					<b ref={props.refs.callback} />
+					<i ref={props.refs.cleanup} />
+					{'loading part'}
+				</p>
+			} @catch (error) {
+				<p>{(error as Error).message as string}</p>
+			}
+		</>
+	} @pending {
+		<p>{'loading'}</p>
+	}
+}
+
+function Loaded(props: { promise: Promise<string> | null }) @{
+	<p>{props.promise ? use(props.promise) : 'here'}</p>
 }

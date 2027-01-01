@@ -272,6 +272,7 @@ function suspenseEntry<T>(entry: T): T {
 /** Keeps failed content beside a @catch that waits. Apps without a @pending don't need it. */
 interface KeepFailedDriver {
 	keep: typeof keepFailedContent;
+	keeps: typeof keepsFailedContent;
 	tryBlock: typeof tryBlockImpl;
 }
 let KEEP_FAILED_DRIVER: KeepFailedDriver | null = null;
@@ -279,7 +280,11 @@ let KEEP_FAILED_DRIVER: KeepFailedDriver | null = null;
 /** For a boundary that can show a @pending. */
 export function enablePending(): void {
 	enableHydrateSuspense();
-	KEEP_FAILED_DRIVER ??= { keep: keepFailedContent, tryBlock: tryBlockImpl };
+	KEEP_FAILED_DRIVER ??= {
+		keep: keepFailedContent,
+		keeps: keepsFailedContent,
+		tryBlock: tryBlockImpl,
+	};
 }
 
 function pendingEntry<T>(entry: T): T {
@@ -3774,17 +3779,18 @@ export function catchInsideRetry(state: TrySlot, error: unknown): boolean {
 }
 
 /**
- * The @catch for an error of an ordinary update can wait for data. Then the boundary
- * around it shows its @pending, and an update can still replace what failed. So the
- * content stays beside the @catch until that shows. A transition rolls back instead.
+ * Whether content that fails now stays beside its @catch (keepFailedContent). Then
+ * it still needs the writes its render has queued, since its slots count on them.
  */
-export function keepFailedContent(
-	state: TrySlot | ErrorSlot,
-	error: unknown,
-	reportInline: boolean,
-	mode: FailedMode = reportInline ? (CURRENT_BLOCK?.currentRenderMode ?? 'urgent') : undefined,
-): boolean {
-	if (!CATCH_ARM_ENABLED) return false;
+export function failedContentStays(state: TrySlot | ErrorSlot): boolean {
+	return (
+		CATCH_ARM_ENABLED &&
+		KEEP_FAILED_DRIVER !== null &&
+		KEEP_FAILED_DRIVER.keeps(state, CURRENT_BLOCK?.currentRenderMode ?? 'urgent')
+	);
+}
+
+function keepsFailedContent(state: TrySlot | ErrorSlot, mode: FailedMode): boolean {
 	const content = state.__kind === 'trySlotSlot' ? state.tryBlock : state.block;
 	if (
 		mode === undefined ||
@@ -3799,7 +3805,22 @@ export function keepFailedContent(
 		return false;
 	let outer: Block | null = state.parentBlock;
 	while (outer !== null && outer.rare?.suspenseHandler == null) outer = outer.parentBlock;
-	if (outer === null) return false;
+	return outer !== null;
+}
+
+/**
+ * The @catch for an error of an ordinary update can wait for data. Then the boundary
+ * around it shows its @pending, and an update can still replace what failed. So the
+ * content stays beside the @catch until that shows. A transition rolls back instead.
+ */
+export function keepFailedContent(
+	state: TrySlot | ErrorSlot,
+	error: unknown,
+	reportInline: boolean,
+	mode: FailedMode = reportInline ? (CURRENT_BLOCK?.currentRenderMode ?? 'urgent') : undefined,
+): boolean {
+	if (!CATCH_ARM_ENABLED || !keepsFailedContent(state, mode)) return false;
+	const content = (state.__kind === 'trySlotSlot' ? state.tryBlock : state.block)!;
 	const slot = state.__kind === 'trySlotSlot' ? state : upgradeErrorSlot(state, content);
 	cancelSuspenseRetry(slot);
 	slot.pendingThenable = null;
@@ -3809,7 +3830,7 @@ export function keepFailedContent(
 	if (shown !== null && shown !== content) {
 		// A cleanup of the old @catch content can't replace the new one.
 		if (slot.branch === 0) blockRare(shown).leaveHandler = onlyLog(shown);
-		unmountBlock(shown);
+		unmountHiddenArm(slot, shown, true);
 	}
 	if (slot.parentBlock.disposed || slot.block !== null) return true;
 	slot.caughtAt = updateCount();

@@ -269,6 +269,16 @@ A split `Hydrate` child that uses `super` from the code around it.
 
 **Severity.** error. **Category.** Bugs.
 
+<h4 id="octane-hydrate-capture-assignment">
+	<code>OCTANE_HYDRATE_CAPTURE_ASSIGNMENT</code>
+</h4>
+
+A split `Hydrate` child that assigns a variable declared outside the boundary, such as `count++`.
+
+**Fix.** Keep the value in state, assign it in a function outside the boundary, or set `split={false}`.
+
+**Severity.** error. **Category.** Bugs.
+
 <h4 id="octane-hydrate-direct-hook">
 	<code>OCTANE_HYDRATE_DIRECT_HOOK</code>
 </h4>

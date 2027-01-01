@@ -1372,6 +1372,7 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 		async function mountBetweenSections(
 			ownPending: boolean,
 			details: Record<string, Promise<string> | undefined>,
+			restError?: Error,
 		) {
 			const api = { fail() {}, remove() {}, before(_: number) {}, after(_: number) {} };
 			const onCommit = vi.fn();
@@ -1380,7 +1381,14 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			const error = new Error('cleanup-boom');
 			const root = createRoot(container, { onCaughtError, onUncaughtError });
 			await act(() =>
-				root.render(FailsBetweenSectionsHost, { api, error, ownPending, details, onCommit }),
+				root.render(FailsBetweenSectionsHost, {
+					api,
+					error,
+					restError,
+					ownPending,
+					details,
+					onCommit,
+				}),
 			);
 			onCommit.mockClear();
 			const between = () => visibleText(container.querySelector('div')!);
@@ -1476,17 +1484,47 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			},
 		);
 
+		// The @catch of the first cleanup commits inside the commit that updates the sections.
 		it.each(['update', 'flushSync', 'transition'] as const)(
-			'attaches refs and updates events too if the page reads a signal (by %s)',
+			'keeps them if the @catch removes content whose cleanup fails too (by %s)',
 			async (by) => {
+				const page = await mountBetweenSections(
+					false,
+					{ 'rest-boom': new Promise(() => {}) },
+					new Error('rest-boom'),
+				);
+				try {
+					await act(() =>
+						runs[by](() => {
+							page.api.before(1);
+							page.api.remove();
+							page.api.after(1);
+						}),
+					);
+					expect(page.between()).toBe('cleanup-boom at once');
+					await page.expectBothSections();
+				} finally {
+					page.root.unmount();
+				}
+			},
+		);
+
+		it.each(
+			(['update', 'flushSync', 'transition'] as const).flatMap((by) => [
+				{ by, fails: 'one cleanup', twice: false, content: 'removed' },
+				{ by, fails: 'a second cleanup', twice: true, content: 'failed' },
+			]),
+		)(
+			'attaches refs and updates events too if the page reads a signal ($fails fails, by $by)',
+			async ({ by, twice, content }) => {
 				const api = { set(_: number) {}, seen: () => -1 };
 				const onRef = vi.fn();
 				const root = createRoot(container, { onCaughtError: () => {} });
 				try {
 					const details = new Promise<string>(() => {});
-					await act(() => root.render(SignalCommitHost, { api, onRef, details }));
+					await act(() => root.render(SignalCommitHost, { api, onRef, twice, details }));
 					await act(() => runs[by](() => api.set(1)));
-					expect(container.textContent).toBe('labelparteventremoved');
+					expect(container.textContent).toBe('labelpartevent' + content);
 					expect(onRef.mock.calls).toEqual([['+0'], ['-0'], ['+1']]);
 					expect(api.seen()).toBe(1);
 				} finally {

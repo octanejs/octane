@@ -1584,6 +1584,66 @@ export function App() @{
 		expect(hashes(clientCode)).toEqual(hashes(serverCode));
 	});
 
+	const assigning = (declaration: string, handler: string, attributes = 'when={gate}') =>
+		`import { Hydrate } from 'octane'; ${declaration}
+export function App({ gate }) @{ <main><b>{count as string}</b><Hydrate ${attributes}><button onClick={${handler}}>+</button></Hydrate></main> }`;
+	const transformPart = (source: string, part = '0') =>
+		compiler().transform(source, `${FILE}?octane-hydrate=${part}`, { environment: 'client' });
+
+	it.each([
+		'() => { count++; }',
+		'() => { count += 2; }',
+		'() => { [count] = [1]; }',
+		'() => { ({ count = 1 } = {}); }',
+		'() => { for (count of [1, 2]) {} }',
+		'() => { (count as any) = 1; }',
+		'() => { const later = () => { count = 1; }; later(); }',
+	])('reports a split child that assigns an outer variable: %s', (handler) => {
+		const source = assigning('let count = 0;', handler);
+		let thrown: any = null;
+		try {
+			transformPart(source);
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toMatchObject({
+			code: 'OCTANE_HYDRATE_CAPTURE_ASSIGNMENT',
+			filename: '/src/App.tsrx',
+			loc: { line: 2 },
+		});
+		expect(thrown.message).toContain('`count`');
+		expect(thrown.message).toContain('split={false}');
+	});
+
+	it('does not suggest split={false} for an independent child that assigns an outer variable', () => {
+		const source = assigning('let count = 0;', '() => { count++; }', 'independent when={gate}');
+		expect(() => transformPart(source)).toThrow(
+			/cannot assign `count`.*state of a child component/,
+		);
+	});
+
+	it.each([
+		['a parameter', 'let count = 0;', '(count) => { count = 1; }'],
+		['a variable of the handler', 'let count = 0;', '() => { let count = 1; count++; }'],
+		['a loop variable', 'let count = 0;', '() => { for (let count of [1]) count++; }'],
+		['a function outside', 'let count = 0; function add() { count++; }', '() => add()'],
+		['a field', 'const count = { value: 0 };', '() => { count.value++; }'],
+	])('allows a split child to change %s', (_name, declaration, handler) => {
+		expect(() => transformPart(assigning(declaration, handler))).not.toThrow();
+	});
+
+	it('allows assignments to a module variable that moves with the split child', () => {
+		const source = `import { Hydrate } from 'octane'; let count = 0;
+export function App({ gate }) @{ <Hydrate when={gate}><button onClick={() => { count++; }}>+</button></Hydrate> }`;
+		expect(transformPart(source)?.code).toContain('let count = 0');
+	});
+
+	it('ignores assignments in static children of a split child', () => {
+		const source = `import { Hydrate } from 'octane'; import { never } from 'octane/hydration'; let count = 0;
+export function App({ gate }) @{ <main><b>{count as string}</b><Hydrate when={gate}><section><Hydrate split={false} when={never()}><button onClick={() => { count++; }}>+</button></Hydrate></section></Hydrate></main> }`;
+		expect(() => transformPart(source)).not.toThrow();
+	});
+
 	it.each([
 		{
 			code: 'OCTANE_HYDRATE_FUNCTION_CHILD',

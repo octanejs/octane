@@ -3,7 +3,15 @@ import { renderToString } from 'octane/server';
 import { act } from './_helpers';
 import { loadServerFixture } from './_server-fixture.js';
 import { createRoot, flushSync, hydrateRoot, startTransition } from '../src/index.js';
-import { Page, type PageProps, type Setters } from './_fixtures/failed-part-repair.tsrx';
+import {
+	Beside,
+	Page,
+	type PageProps,
+	type RequestProps,
+	Requests,
+	type Row,
+	type Setters,
+} from './_fixtures/failed-part-repair.tsrx';
 
 const { Page: ServerPage } = loadServerFixture(
 	'packages/octane/tests/_fixtures/failed-part-repair.tsrx',
@@ -289,4 +297,127 @@ it('logs the error of a cleanup when the user leaves and nothing gets it', async
 	} finally {
 		log.mockRestore();
 	}
+});
+
+describe('the neighbours of a part that fails while its fallback waits', () => {
+	async function openBeside() {
+		const data = Promise.withResolvers<string>();
+		const late = Promise.withResolvers<string>();
+		const caught: string[] = [];
+		const set = {} as { row(next: Partial<Row>): void };
+		const container = document.body.appendChild(document.createElement('div'));
+		const root = createRoot(container, {
+			onCaughtError: (error) => caught.push((error as Error).message),
+		});
+		close = () => {
+			root.unmount();
+			container.remove();
+			vi.restoreAllMocks();
+		};
+		await act(() => root.render(Beside, { data: data.promise, late: late.promise, set }));
+		const shown = () =>
+			[...container.querySelectorAll('p')].filter((p) => p.style.display !== 'none');
+		return {
+			caught,
+			update: (next: Partial<Row>) => act(() => flushSync(() => set.row(next))),
+			change: (next: Partial<Row>) => act(() => startTransition(() => set.row(next))),
+			load: () => act(() => data.resolve('try later')),
+			arrive: () => act(() => late.resolve('here')),
+			visible: () => shown().map((p) => p.textContent!.trim()),
+			titles: () => shown().flatMap((p) => p.getAttribute('title') ?? []),
+		};
+	}
+
+	const even = (count: number) => ['a', 'part', 'b'].map((name) => `${name}${count} even left 123`);
+	const odd = (count: number) => ['a', 'part', 'b'].map((name) => `${name}${count} right 31`);
+
+	it('show what that update changed when only the part is repaired', async () => {
+		const page = await openBeside();
+		expect(page.visible()).toEqual(['here', ...even(0)]);
+		await page.update({ count: 1, fails: true });
+		expect(page.visible()).toEqual(['loading']);
+		await page.update({ fails: false });
+		expect(page.visible()).toEqual(['here', ...odd(1)]);
+		expect(page.titles()).toEqual(['a1', 'part1', 'b1']);
+		expect(page.caught).toEqual([]);
+	});
+
+	it('can bring back what that update removed', async () => {
+		const page = await openBeside();
+		await page.update({ count: 1, fails: true });
+		await page.update({ count: 2 });
+		expect(page.visible()).toEqual(['loading']);
+		await page.update({ count: 4, fails: false });
+		expect(page.visible()).toEqual(['here', ...even(4)]);
+		expect(page.titles()).toEqual(['a4', 'part4', 'b4']);
+	});
+
+	it('make way for the fallback after they change again', async () => {
+		const page = await openBeside();
+		await page.update({ count: 1, fails: true });
+		await page.update({ count: 2 });
+		await page.load();
+		expect(page.visible()).toEqual(['here', 'try later']);
+		expect(page.caught).toEqual(['part failed']);
+	});
+
+	it('can change again when that update also hid their `<Activity>`', async () => {
+		const page = await openBeside();
+		await page.update({ count: 1, fails: true, hidden: true });
+		expect(page.visible()).toEqual([]);
+		await page.update({ count: 2, hidden: false });
+		expect(page.visible()).toEqual(['loading']);
+		await page.update({ fails: false });
+		expect(page.visible()).toEqual(['here', ...even(2)]);
+	});
+
+	it.each(['at once', 'in several steps'])(
+		'show a transition that came while the page was waiting, rendered %s',
+		async (how) => {
+			const page = await openBeside();
+			if (how !== 'at once') {
+				// Every look at the clock takes longer than a step may take.
+				let now = performance.now();
+				vi.spyOn(performance, 'now').mockImplementation(() => (now += 6));
+			}
+			await page.update({ waits: true });
+			expect(page.visible()).toEqual(['loading']);
+			await page.change({ count: 1, fails: true });
+			await page.arrive();
+			expect(page.visible()).toEqual(['loading']);
+			await page.change({ fails: false });
+			expect(page.visible()).toEqual(['here', ...odd(1)]);
+			expect(page.titles()).toEqual(['a1', 'part1', 'b1']);
+		},
+	);
+});
+
+it('detaches the refs of a `@pending` once if its request fails while another one shows', async () => {
+	const calls: string[] = [];
+	const refs: RequestProps['refs'] = {
+		callback: (node) => calls.push(node === null ? 'null' : 'element'),
+		cleanup: () => {
+			calls.push('attached');
+			return () => calls.push('cleanup');
+		},
+	};
+	const set = {} as RequestProps['set'];
+	const request = Promise.withResolvers<string>();
+	const late = Promise.withResolvers<string>();
+	const container = document.body.appendChild(document.createElement('div'));
+	const root = createRoot(container, { onCaughtError() {} });
+	close = () => {
+		root.unmount();
+		container.remove();
+	};
+	await act(() => root.render(Requests, { refs, set }));
+	await act(() => set.request(request.promise));
+	expect(calls).toEqual(['element', 'attached']);
+	await act(() => set.late(late.promise));
+	expect(calls).toEqual(['element', 'attached', 'null', 'cleanup']);
+	await act(() => request.reject(new Error('sorry')));
+	await act(() => late.resolve('loaded'));
+	const shown = [...container.querySelectorAll('p')].filter((p) => p.style.display !== 'none');
+	expect(shown.map((p) => p.textContent)).toEqual(['loaded', 'sorry']);
+	expect(calls).toEqual(['element', 'attached', 'null', 'cleanup']);
 });
