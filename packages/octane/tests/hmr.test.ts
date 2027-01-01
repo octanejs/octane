@@ -740,6 +740,51 @@ describe('hmr — runtime wrapper', () => {
 		}
 	});
 
+	// The helper's file accepts its own edit. Its rendered body redraws at once. A
+	// direct call belongs to the caller, so it shows the edit on the caller's next
+	// render, as a call of a returned-JSX declaration does.
+	it.each([
+		[
+			'a template arrow',
+			(v: number) => `export const show = (l: string) => @{ <i>{'v${v} ' + l}</i> };`,
+		],
+		[
+			'a template declaration',
+			(v: number) => `export function show(l: string) @{ <i>{'v${v} ' + l}</i> }`,
+		],
+		[
+			'a returned-JSX declaration',
+			(v: number) => `export function show(l: string) { return <i>{'v${v} ' + l}</i>; }`,
+		],
+	])('refreshes %s of another file, rendered and called', async (_name, source) => {
+		const load = (version: number) =>
+			compileHmrComponent(source(version), 'show', '/src/helper.tsrx');
+		const show = await load(1);
+		const App = await compileHmrComponent(
+			`import { show } from './helper.tsrx';
+			export function App(props: { label: string }) @{
+				<div>{show}<u>{show(props.label)}</u></div>
+			}`,
+			'App',
+			'/src/App.tsrx',
+			{ './helper.tsrx': { show } },
+		);
+		const texts = () => r.findAll('i').map((el) => el.textContent!.slice(0, 4));
+		const r = mount(App, { label: 'a' });
+		try {
+			expect(texts()).toEqual(['v1 [', 'v1 a']);
+			const updated = await load(2);
+			flushSync(() => {
+				expect((show as any)[HMR].update(updated)).toBe(true);
+			});
+			expect(texts()).toEqual(['v2 [', 'v1 a']);
+			r.update(App, { label: 'b' });
+			expect(texts()).toEqual(['v2 [', 'v2 b']);
+		} finally {
+			r.unmount();
+		}
+	});
+
 	it('refreshes a component in a root that fell back from hydration', async () => {
 		// The server rendered the other arm, a mismatch with no boundary around
 		// it, so the whole root renders on the client, as in React 19, and none

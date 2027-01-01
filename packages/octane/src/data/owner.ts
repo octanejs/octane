@@ -85,6 +85,7 @@ import {
 } from './store.js';
 import {
 	createPersistence,
+	readMark,
 	SaveQueue,
 	saveTime,
 	schemaShape,
@@ -1207,6 +1208,8 @@ export function createDataOwner(options: {
 	 * an erase that succeeded or that a value saved since was not older than.
 	 */
 	const newestSaved = new Map<string, number>();
+	/** When the last request that could not share an earlier one started for each saved read. */
+	const renewedAt = new Map<string, number>();
 	/** The owner clock orders invalidations against saves still queued in other replicas. */
 	const invalidated = new Map<string | null, OwnerMark>();
 	const erasing = new Map<string, Erasure>();
@@ -1253,7 +1256,7 @@ export function createDataOwner(options: {
 		saving: Saving | null,
 		source: OwnerPort | null,
 	): void {
-		if (saving && !saving.stored.stale && invalidated.size) {
+		if (saving && !saving.stored.stale) {
 			const { stored } = saving;
 			const at = saveTime(saving);
 			const marked = (tag: string | null) => {
@@ -1262,7 +1265,9 @@ export function createDataOwner(options: {
 				const seen = source && mark.sources.get(source);
 				return mark.late >= at || seen?.applied !== mark.at || seen.missed >= at;
 			};
-			if (marked(null) || stored.tags.some(marked))
+			// Whoever refreshed the read holds an earlier reply out of date, even if theirs fails.
+			const renewed = saving.requestedAt! < renewedAt.get(key)!;
+			if (renewed || marked(null) || [readMark(key), ...stored.tags].some(marked))
 				saving = { ...saving, stored: { ...stored, stale: true } };
 		}
 		p.mark(key, saving);
@@ -1493,6 +1498,7 @@ export function createDataOwner(options: {
 		}
 		persistence = null;
 		newestSaved.clear();
+		renewedAt.clear();
 		invalidated.clear();
 		erasing.clear();
 		erased.clear();
@@ -1831,6 +1837,7 @@ export function createDataOwner(options: {
 		const sharing = process.env.NODE_ENV !== 'production' && !!shared;
 		if (!shared) {
 			const at = tick();
+			if (message.fresh && keep) renewedAt.set(cacheKey, at);
 			const after = message.after ?? message.refreshAfter;
 			const asking: Asking = {
 				cacheKey,
@@ -1928,6 +1935,8 @@ export function createDataOwner(options: {
 				started.then(
 					(reply) => {
 						if (!reply.ok || serving !== grant) return;
+						// Once a refresh is answered, only a save of its value supersedes earlier replies.
+						if (renewedAt.get(cacheKey) === at) renewedAt.delete(cacheKey);
 						// Kept for the tabs that save it, beside any older reply still waiting.
 						const held = kept.get(cacheKey);
 						const saves = asking.keep && !receipt && options.persist && (held?.size ?? 0) < KEPT;

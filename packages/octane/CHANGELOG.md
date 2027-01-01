@@ -1,5 +1,45 @@
 # octane
 
+## 0.46.1
+
+### Patch Changes
+
+- 3194a26: Leave the text of `module server` blocks, and of the functions that serve a `*.data.ts` module, out of the source maps for the browser. The compiled code doesn't contain them, but a build with source maps (`build.sourcemap` in Vite, `output.sourceMap.js` in Rsbuild) wrote the whole authored file into the maps, also with `inline` and `hidden`. The rest of each file and every line and column in it stay as they were, and so do the server's own maps. The default of a production build is no source maps.
+
+  If you published such maps, or gave them to an error tracking service, build again and replace them. Then replace every secret that was written directly into such a block or function. Values read from the environment were never in them.
+- 9afbd44: Fix pages that failed while rendering with "Cannot read properties of null (reading 'id')" because of a handler such as `onClick={() => save(user.id)}`, before `user` was loaded and before any click. A handler that calls a global function of a script that loads later failed the same way.
+
+  Such handlers also no longer pass the value from the last render instead of the value at the click. This affected variables, props and parameters that are assigned again without a render, fields of objects, imported variables that their own module changes, and globals such as `location.href` or `document.title`.
+- ac668d3: Load a list with a new request when the tab already heard of a change to it, instead of joining a request another tab started before the change.
+- 765135e: Keep a saved value when an `invalidate()`, a write, a feed event or a refused `publish()` interrupts its restore. Before, the saved copy was deleted, so it was gone at the next start if the reload failed too. The next start shows the kept copy as stale and loads.
+- 0d593fe: Fix `prefetch()` in `octane/data` finishing without a value, so that a route that awaited it rendered its loading state. This happened when a write's reply carried the read it was loading, and when a `refresh()` failed while the store was still restoring a saved value. The prefetch now waits for that value, and loads again if the reply's value is refused.
+- 9667669: With `persist`, a shared worker and a feed whose source sends cursors, a tab that starts listening later no longer keeps old data. It could resume from a cursor another tab had saved after this tab loaded its reads, and never saw the changes in between, even with `refreshOnConnect`. It now reloads the reads the feed covers whose values are older than that cursor.
+- 3194a26: Keep more server code out of the browser's copy of a `*.data.ts` file. Octane removes the functions that serve your contracts and what only they use, but missed these:
+
+  - `const { db } = connect()`, `const [db] = connect()`, and a declared function or class. If only a serving function used them, `connect()` still ran in the browser. This happened with any `tsconfig.json`, in Vite, Rspack and Rsbuild.
+  - With Vite and `verbatimModuleSyntax: true`, a server module that a type comes from: `import { db, type Row } from './db.ts'`, or `import { type Row } from './db.ts'` on its own. The browser still loaded `db.ts`. An `import type { Row }` was never affected.
+  - A contract declared with `data.read(…)` after `import * as data from 'octane/data'`. Its function wasn't removed at all.
+
+  The client build now also checks for functions that it can't remove:
+
+  - **In a `*.data.ts` file it stops**, for example for `export default read(…)` or a contract inside an object. The error says where, and how to write the contract.
+  - **In any other file it warns.** Octane removes these functions only in `*.data.ts` and `*.data.js` files. A contract with its function in `contracts.ts` or in a component is sent to the browser with everything it imports. Move it to a `*.data.ts` file.
+
+  All of this has been so since 0.21.0. To check your own app, look in the JavaScript files of your build for text from your server modules, such as a table name or a log message. If it's there, build and deploy again with this version, and replace every secret that's written directly into those modules, also one passed to a call such as `new Pool('postgres://…')`. Values that the server reads from the environment were not in the files, unless the build writes them into the code, for example with Vite's `define`.
+- 5610b23: Fix pages that crashed when a component showed content with a `<title>`, `<meta>` or `<link>` later. It happened when the component put the content into a new element, such as `@if (open) { <section>{children}</section> }`.
+- b4af8c5: Keep the server HTML of a list whose rows compute something inside a `<Hydrate>`, for example `{rows.map((row) => <li key={row.id}><Hydrate when={onVisible}><p>{format(row)}</p></Hydrate></li>)}` with `const onVisible = visible()` outside of the component. The browser threw that HTML away and rendered the list again. With `<Hydrate split={false} when={never()}>` in the rows, their content disappeared from the page.
+- cf82f68: Keep the server HTML of a `<Hydrate>` whose children contain a `<title>`. The browser expected other markup than the server had written, so it threw the HTML away and rendered it again.
+- 9276b2b: Render a `<Hydrate independent>` whose content uses a global such as `String`, `Math`, `Intl`, `console` or `window`. Before, the server render threw "Signal request arguments and seeds require acyclic plain data" or "window is not defined". An ordinary `<Hydrate>` no longer breaks the page if a global that it mentions doesn't exist, for example in `typeof analytics === 'undefined'`.
+- 4c5f421: Start each `<Hydrate independent>` with its own code in a Vite production build. In a file with eleven or more `<Hydrate>` blocks, the second one could get the code and CSS of the eleventh or a later one. The page then showed the wrong content, without an error.
+- 6cdc2b3: Fix lists that failed with "row is not defined". It happened in `@for` and `.map()` rows with a function that assigns a variable of the component, such as `onDragStart={() => { dragged = row; }}`, or reads one that is assigned later. If such a row had an `@if`, `@for`, `@switch` or ternary that reads `row`, the page failed while rendering. Handlers with several statements failed on click. If the module declared or imported a `row` too, the row used that one. If the list was in a `@try`, its `@catch` content appeared. In a split `<Hydrate>`, a function in the row that uses a prop was enough.
+- f7b2024: JSX can read a `let` that is declared further down and changes later, for example in a list that is built before it. That threw "Cannot access … before initialization". The element now reads the variable when it renders, as it already does for a `const`.
+- cd6c44c: Show the data of the new key when a component gets a new key while a component before it waits for data. Inside a `@try` or a hidden `Activity`, it could keep the data of its old key.
+- c49086b: Build a `@{ … }` block that an arrow function with a body, a function expression, a method, `memo(…)` or a condition returns. It stopped with "Not implemented: JSXCodeBlock". Also fix a function declaration that returns `@{ <>Name: {label as string}</> }`, which threw "label is not defined" in the browser.
+- f1b825e: Show the `@catch` fallback of a `@try` with its own `@pending` after a transition failed, also if the fallback loads data and doesn't render at once. The `@pending` showed instead, and when the data was there, it stayed, or the old content came back and the update was lost. If a transition fails after its first step, its error now always goes to the `@catch` around the part that failed. It could go to the wrong one, or to none.
+- d919bed: Keep the server HTML of a split `<Hydrate>` when one of its own components renders only another component, such as `function Panel() @{ <Card /> }` or a context provider around the content. The part was drawn again in the browser, so typed text and the click that woke it were lost.
+- d2d7bc8: Run the function given to `start` from `useTransition` when the component that called the hook is gone. A dialog that closes and then calls `start(() => showResult())` lost the update, without an error.
+- cf82f68: Build pages with a `<title>` in an expression inside a component: `<Layout>{title && <title>{title}</title>}</Layout>`, and the same with a ternary or in an array. These failed to compile, and a title in `.map((title) => <title>{title}</title>)` was missing from the page. A `<title>`, `<meta>` or `<link>` with a `key` in an element compiles now too.
+
 ## 0.46.0
 
 ### Minor Changes
