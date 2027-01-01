@@ -412,7 +412,7 @@ function FailingFallback(props: {
 	api: FailingFallbackApi;
 	error: unknown;
 	fail?: (error: unknown) => unknown;
-	text?: Promise<string>;
+	text?: Promise<string> | undefined;
 }) @{
 	const [later, setLater] = useState<Error | null>(null);
 	props.api.failFallback = setLater;
