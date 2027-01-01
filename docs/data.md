@@ -639,9 +639,11 @@ to another field does the same if its event is older than your last write: the
 event has your text as it was then.
 
 The store shows such an event, because it can't tell it from somebody putting an
-old value back. If you wrote to the record within the last 5 seconds and the
-event doesn't have what you wrote last, the store loads the record again a second
-later. Then the list ends right, but letters lost in the field stay lost.
+old value back. If you wrote to the record within the last 5 seconds, and neither
+this event nor an earlier one has what you wrote last, the store loads the record
+again a second later. That repairs the list if the feed leaves out your own
+writes, but letters lost in the field stay lost. If the feed's events overtake
+each other, the older text can stay until the next load.
 
 ### Write order and dependencies
 
