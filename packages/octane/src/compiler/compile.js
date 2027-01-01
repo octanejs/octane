@@ -16769,6 +16769,22 @@ function noteReturnedTemplateComponentBlocks(node, ctx) {
 	visit(node);
 }
 
+// extractFragment keeps a component in the template when its own subtree has
+// template-only syntax (or when it is the root of transparent render-only
+// grouping). Its children then remain inside that extraction. Every other
+// component in returned JSX is a descriptor value hole. A split Hydrate
+// boundary moves its children into their own extraction, so only ownership
+// intrinsic to the boundary call itself applies to the parent template.
+function staysInReturnedTemplate(node, parentNs, ctx) {
+	const roots = ctx._ssrReturnedTemplateComponents;
+	return (
+		roots?.has(node) === true ||
+		roots?.has(node.openingElement) === true ||
+		roots?.has(node.openingElement?.name ?? node.id) === true ||
+		(!isSplitHydrateBoundary(node, ctx) && requiresTemplateNormalization(node, parentNs, true, ctx))
+	);
+}
+
 function ssrReturnedJsxNode(argument, ctx) {
 	const returnedHostRoot =
 		(argument.type === 'Element' || argument.type === 'JSXElement') && !isComponentTag(argument);
@@ -16994,14 +17010,11 @@ function ssrCompileBodyWithMapTemps(
 	// by ssrEmitComponent or ssrEmitTsrxExpression.
 	const prevInheritRoot = ctx._ssrInheritRoot;
 	ctx._ssrInheritRoot =
+		inheritSoleCompRoot(bodyNodes, ctx) &&
 		((!!(node.body && node.body.type === 'JSXCodeBlock') &&
 			!returnedOutput &&
 			node.body._octaneHydrateBoundary !== true) ||
-			// Beside a head tag, the component itself decides, as in extractFragment.
-			(returnedFragmentRoot &&
-				(headNodes.length === 0 ||
-					requiresTemplateNormalization(bodyNodes[0], parentNs, true, ctx)))) &&
-		inheritSoleCompRoot(bodyNodes, ctx)
+			(returnedFragmentRoot && staysInReturnedTemplate(bodyNodes[0], parentNs, ctx)))
 			? true
 			: (returnedOutput || node.body?.type === 'BlockStatement') &&
 				  !node._octaneBindingView &&
@@ -19022,23 +19035,10 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 	const returnedFragmentTemplate = ctx._returnedFragmentTemplate === true;
 	const splitHydrateBoundary = isSplitHydrateBoundary(node, ctx);
 	const inReturnedFragment = ctx._tsxValuePos === true || returnedFragmentTemplate;
-	const componentRequiresTemplate =
-		inReturnedFragment && requiresTemplateNormalization(node, parentNs, true, ctx);
-	const returnedTemplateComponentRoot =
-		ctx._ssrReturnedTemplateComponents?.has(node) === true ||
-		ctx._ssrReturnedTemplateComponents?.has(node.openingElement) === true ||
-		ctx._ssrReturnedTemplateComponents?.has(node.openingElement?.name ?? node.id) === true;
-	// extractFragment keeps a component in the template when its own subtree has
-	// template-only syntax (or when it is the root of transparent render-only
-	// grouping). Its children then remain inside that extraction. Every other
-	// component in returned JSX is a descriptor value hole. A split Hydrate
-	// boundary moves its children into their own extraction, so only ownership
-	// intrinsic to the boundary call itself applies to the parent template.
 	const returnedTemplateComponent =
 		inReturnedFragment &&
-		(returnedTemplateComponentRoot ||
-			(returnedFragmentTemplate && node._octaneBindingSite !== undefined) ||
-			(!splitHydrateBoundary && componentRequiresTemplate));
+		((returnedFragmentTemplate && node._octaneBindingSite !== undefined) ||
+			staysInReturnedTemplate(node, parentNs, ctx));
 	const childrenReturnedFragmentTemplate = returnedTemplateComponent && !splitHydrateBoundary;
 	const activityDescriptor = isActivityLongForm(node, ctx);
 	// The client renders a keyed component in returned JSX as a value hole, a

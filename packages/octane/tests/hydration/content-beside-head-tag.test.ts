@@ -118,6 +118,24 @@ describe.each(builds)('beside a head tag, %s', (...build) => {
 		expect(hydrate(build, body)).toEqual({ before, after });
 	});
 
+	if (build[1] === 'tsrx') {
+		// The client keeps the component of a block without statements in its template.
+		it.each([
+			['a component in a block', `<>${title}@{ <Page>{name}</Page> }</>`],
+			['a component in a block before it', `<>@{ <Page>{name}</Page> }${title}</>`],
+			['a component in a nested block', `<>${title}@{ @{ <Page>{name}</Page> } }</>`],
+			[
+				'a component with a spread in a block',
+				`<>${title}@{ <Page {...{ children: name }} /> }</>`,
+			],
+			['a component in a fragment in a block', `<>${title}@{ <><Page>{name}</Page></> }</>`],
+			['a component after a block with a head tag', `<>@{ ${title} }<Page>{name}</Page></>`],
+			['a component after an empty block', `<>@{ }<Page>{name}</Page></>`],
+		])('hydrates %s', (_name, body) => {
+			expect(hydrate(build, body)).toEqual({ before: 'ShopAda', after: 'ShopBob' });
+		});
+	}
+
 	it('keeps a first line break in a <pre>', () => {
 		const body = `<pre>${title}{name}</pre>`;
 		const { before } = hydrate(build, body, 'pre', { ...page, name: '\nAda' });
