@@ -241,6 +241,7 @@ import {
 	cssStyleValue,
 	hyphenateStyleName,
 } from '../dom-tables.js';
+import { escapeHtmlStyleText } from '../style-values.js';
 import { isDelegatedEventProp, delegatedEventFlags } from '../event-names.js';
 import {
 	collectPureFactoryLocals,
@@ -17640,8 +17641,14 @@ function ssrEmitNode(
 				// Static text — escape at compile time, inline as a literal chunk. In
 				// first-child position of a newline-eating tag, protect a leading '\n'
 				// by doubling it (the parser eats the first — see ssrEmitNodes).
+				if (ctx._ssrStyleRawText === 'opaque' && escapeHtml(expr.value) !== expr.value) {
+					ctx.runtimeNeeded.add('ssrStyleText');
+					return ssrCall('ssrStyleText', [b.literal(expr.value), b.literal('opaque')], node);
+				}
 				const guard = nlGuard && expr.value.charCodeAt(0) === 10 ? '\n' : '';
-				const escaped = escapeHtml(expr.value);
+				const escaped = ctx._ssrStyleRawText
+					? escapeHtmlStyleText(expr.value)
+					: escapeHtml(expr.value);
 				// Static text is the one span an SSR reader most wants to trace back,
 				// and it is baked here rather than in ssrEmitElement's attribute run.
 				return ssrStatic(
@@ -17675,12 +17682,16 @@ function ssrEmitNode(
 				const fn =
 					ctx.dev && ctx._ssrNestingText === true
 						? 'ssrNestingText'
-						: nlGuard && !node._octaneBindingText
-							? 'ssrTextPre'
-							: 'ssrText';
+						: ctx._ssrStyleRawText
+							? 'ssrStyleText'
+							: nlGuard && !node._octaneBindingText
+								? 'ssrTextPre'
+								: 'ssrText';
 				ctx.runtimeNeeded.add(fn);
 				const value = resolveStyleExpr(rewriteHookCalls(expr, ctx, name), cssHash);
-				const text = ssrCall(fn, [ssrSignalValue(value, ctx, node, true)], node);
+				const args = [ssrSignalValue(value, ctx, node, true)];
+				if (fn === 'ssrStyleText') args.push(b.literal(ctx._ssrStyleRawText));
+				const text = ssrCall(fn, args, node);
 				return node._octaneBindingText
 					? ssrBindingRange(text, node._octaneBindingText, 't', ctx, node)
 					: text;
@@ -17826,6 +17837,7 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 		);
 	}
 	const childNs = nsForChildren(tag, selfNs);
+	const rawStyleText = tag === 'style' && (selfNs === 'html' || selfNs === 'opaque');
 	// The static namespace walk starts each independently compiled component in
 	// an opaque context because a component can be invoked under foreign content.
 	// Preserve that inherited context through ordinary hosts/wrappers and emit an
@@ -18786,7 +18798,11 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 		!isKnownTextChildExpression(onlyChild0.expression, ctx.knownStringChildLocals)
 	) {
 		const childHelper =
-			tag === 'pre' || tag === 'textarea' || tag === 'listing' ? 'ssrChildTextPre' : 'ssrChildText';
+			tag === 'pre' || tag === 'textarea' || tag === 'listing'
+				? 'ssrChildTextPre'
+				: rawStyleText
+					? 'ssrStyleChildText'
+					: 'ssrChildText';
 		ctx.runtimeNeeded.add(childHelper);
 		const value = resolveStyleExpr(
 			rewriteJsxValues(rewriteHookCalls(onlyChild0.expression, ctx, name), ctx),
@@ -18802,6 +18818,7 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 					? ssrSignalValue(value, ctx, onlyChild0, true)
 					: value,
 				b.id('__s'),
+				...(childHelper === 'ssrStyleChildText' ? [b.literal(selfNs)] : []),
 			],
 			onlyChild0,
 		);
@@ -18845,6 +18862,8 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 				tag === 'colgroup' ||
 				tag === 'head' ||
 				tag === 'html');
+		const previousStyleRawText = ctx._ssrStyleRawText;
+		ctx._ssrStyleRawText = rawStyleText ? selfNs : null;
 		childrenExpr = ssrEmitNodes(
 			normChildren,
 			ctx,
@@ -18856,6 +18875,7 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 			nlGuardFirst,
 		);
 		ctx._ssrNestingText = previousNestingText;
+		ctx._ssrStyleRawText = previousStyleRawText;
 		ctx._ssrHostChildPos = prevHostChildPos;
 	}
 	// `children=` and spread-held children are content props, not attributes.
@@ -18864,7 +18884,12 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 	// writer and therefore leaves these earlier attribute sources inactive.
 	if (effectiveChildrenPropSources.length > 0) {
 		const script = tag === 'script' && (selfNs === 'html' || selfNs === 'opaque');
-		const childrenHelper = script ? 'ssrScriptChildrenSources' : 'ssrChildrenSources';
+		const style = !script && rawStyleText;
+		const childrenHelper = script
+			? 'ssrScriptChildrenSources'
+			: style
+				? 'ssrStyleChildrenSources'
+				: 'ssrChildrenSources';
 		ctx.runtimeNeeded.add(childrenHelper);
 		childrenExpr = ssrCall(
 			childrenHelper,
@@ -18873,7 +18898,7 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 				ssrThunk(childrenExpr, node),
 				b.id('__s'),
 				// A textarea's children prop is text too (see textareaTextParts).
-				...(script
+				...(script || style
 					? [b.literal(selfNs)]
 					: tag === 'textarea' && (selfNs === 'html' || selfNs === 'opaque')
 						? [b.literal(true, 'true')]
@@ -20175,12 +20200,13 @@ function ssrEmitTsrxExpression(node, ctx, name, inlinedSubs, parentNs, cssHash, 
 		return ssrCall('ssrInNamespace', [b.literal(componentNs), ssrThunk(child, node)], node);
 	}
 	if (isDirectSignalHandleExpression(expr)) {
-		ctx.runtimeNeeded.add('ssrText');
-		return ssrCall(
-			'ssrText',
-			[ssrSignalValue(resolveStyleExpr(rewriteHookCalls(expr, ctx, name), cssHash), ctx, node)],
-			node,
-		);
+		const fn = ctx._ssrStyleRawText ? 'ssrStyleText' : 'ssrText';
+		ctx.runtimeNeeded.add(fn);
+		const args = [
+			ssrSignalValue(resolveStyleExpr(rewriteHookCalls(expr, ctx, name), cssHash), ctx, node),
+		];
+		if (fn === 'ssrStyleText') args.push(b.literal(ctx._ssrStyleRawText));
+		return ssrCall(fn, args, node);
 	}
 	if (
 		node.returnedJsxValue === true &&
@@ -37482,6 +37508,9 @@ function emitElementHtml(
 	// (`<foreignObject>` is SVG-ns but its children are HTML).
 	const hostNs = nsForSelf(tag, parentNs);
 	const childNs = nsForChildren(tag, parentNs);
+	const rawStyleText = tag === 'style' && (hostNs === 'html' || hostNs === 'opaque');
+	const escapeStaticText = (value) =>
+		rawStyleText ? escapeHtmlStyleText(value) : escapeHtml(value);
 	if (scriptExecutionOption(node, ctx)) {
 		if (hostNs !== 'html' && hostNs !== 'opaque') {
 			throw codedError(
@@ -38640,7 +38669,7 @@ function emitElementHtml(
 			// byte-for-byte match with the server's `<el>text</el>` so hydration
 			// adopts it for free. (Sole child → no sibling childIndex / text-node
 			// merge concerns; mirrors the server `Literal` fast path.)
-			const escaped = escapeHtml(staticLit);
+			const escaped = escapeStaticText(staticLit);
 			const srcText = txtChild.expression;
 			const origins =
 				ctx.inspect && srcText != null && srcText.start != null
@@ -38844,7 +38873,7 @@ function emitElementHtml(
 					// into a single DOM text node, so FOLD: emit the text without
 					// consuming a new childIndex — matching the server, which serializes
 					// a static run as one merged chunk with no separator.
-					const escaped = escapeHtml(staticLit);
+					const escaped = escapeStaticText(staticLit);
 					const srcText = child.expression;
 					const origins =
 						ctx.inspect && srcText != null && srcText.start != null
