@@ -688,9 +688,10 @@ function releaseOutgoing(owner: any): void {
 	else if (SLOTS_REGISTERED && owner.__kind !== undefined) unmountSlot(owner, false, false);
 	else if (owner.block === owner) {
 		// Hydrated content without markers (passthrough) has no range to delete: what is in
-		// it removes its own nodes. No host below its parent starts a handler meanwhile.
+		// it removes its own nodes. No host below its parent starts a handler meanwhile. That
+		// parent can be the root container, which isn't on any event's path.
 		const unmarked = hydrationStarted && owner.startMarker === null && owner.kind !== 'root';
-		if (unmarked) retireEventHostTree(owner.parentNode);
+		if (unmarked) for (const node of owner.parentNode.childNodes) retireEventHostTree(node);
 		unmountBlock(owner, unmarked);
 	} else if (UNMOUNT_LITE_ARM) releaseLiteArm(owner);
 }
