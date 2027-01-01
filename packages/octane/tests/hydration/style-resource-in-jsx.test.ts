@@ -1,0 +1,157 @@
+// `<style href precedence>` belongs in the document's head, wherever the JSX has it.
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as ServerRT from 'octane/server';
+import { act, flushSync, hydrateRoot } from '../../src/index.js';
+import { resetFloatResourceState } from '../../src/internal/client.js';
+import { loadCompiledFixtureSource, type CompiledFixtureModule } from '../_server-fixture.js';
+
+const forms = [
+	['tsx', (body: string, setup = '') => `{ ${setup} return ${body}; }`],
+	['tsrx', (body: string, setup = '') => `{ ${setup} return ${body}; }`],
+	['tsrx', (body: string, setup = '') => `@{ ${setup} ${body} }`],
+] as const;
+const builds = forms.flatMap(([extension, render]) =>
+	[true, false].map(
+		(dev) => [`${render('…')} in .${extension}, dev: ${dev}`, extension, render, dev] as const,
+	),
+);
+
+const style = '<style href={id} precedence="low">.a { color: red; }</style>';
+const row = `<p>${style}<b>{name}</b></p>`;
+const first = { id: 'one', name: 'Ada', on: true };
+
+let container: HTMLElement;
+
+afterEach(() => {
+	container.remove();
+	document.head.replaceChildren();
+	resetFloatResourceState();
+	vi.restoreAllMocks();
+});
+
+const sheets = () =>
+	[...document.head.querySelectorAll('style')].map(
+		(sheet) => `${sheet.dataset['href']}: ${sheet.textContent!.trim()}`,
+	);
+
+/** Render on the server and hydrate. Returns how to update the page. */
+function hydrate(
+	[, extension, render, dev]: (typeof builds)[number],
+	body: string,
+	setup = '',
+	splitParts: string[] = [],
+) {
+	const source = [
+		`import { Hydrate } from 'octane';`,
+		`import { load, never } from 'octane/hydration';`,
+		`const line = (id, name) => ${row};`,
+		`function Box({ children }) ${render('<section>{children}</section>')}`,
+		`function Slot({ content }) ${render('<section>{content}</section>')}`,
+		`export function App({ id, name, on }) ${render(body, setup)}`,
+	].join('\n');
+	const id = `/virtual/style-resource-in-jsx.${extension}`;
+	const runtimeModules: Record<string, CompiledFixtureModule> = {};
+	const load = (mode: 'client' | 'server', file = id) =>
+		loadCompiledFixtureSource(source, {
+			id: file,
+			mode,
+			compileOptions: { dev },
+			runtimeModules,
+		});
+	for (const path of splitParts) {
+		const part = `${id}?octane-hydrate=${path}`;
+		runtimeModules[part.replace('/virtual', '.')] = load('client', part);
+	}
+	const { App } = load('client');
+	const { html, head } = ServerRT.renderToString(load('server')['App'], first, {
+		headChannel: 'separate',
+	});
+	document.head.innerHTML = head ?? '';
+	container = document.createElement('div');
+	container.innerHTML = html;
+	document.body.append(container);
+	const served = [...document.querySelectorAll('style, b')];
+
+	const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+	const recovered = vi.fn();
+	const root = hydrateRoot(container, App, first, { onRecoverableError: recovered });
+	flushSync(() => {});
+	expect(recovered).not.toHaveBeenCalled();
+	expect(errors).not.toHaveBeenCalled();
+	expect([...document.querySelectorAll('style, b')]).toEqual(served);
+	return {
+		update: (props: object) => flushSync(() => root.render(App, { ...first, ...props })),
+		unmount: () => root.unmount(),
+	};
+}
+
+describe.each(builds)('a style resource, %s', (...build) => {
+	// Guards, which worked before this file: 'a list', <Hydrate> in a condition and <noscript>,
+	// and in `@{ … }` also 'an element', 'a fragment' and 'the children of a component'.
+	const places: Array<[string, string, string?]> = [
+		['an element', `<main>${row}</main>`],
+		['a fragment', `<>${style}<b>{name}</b></>`],
+		['a condition', `<main>{on && ${row}}</main>`],
+		['the end of a text in a condition', `<main>{on && <p>{name}${style}<b /></p>}</main>`],
+		['a fragment in a condition', `<main>{on && <>${style}<b>{name}</b></>}</main>`],
+		['a list', `<main>{[name].map((key) => <p key={key}>${style}<b>{name}</b></p>)}</main>`],
+		['a list of variables', `<main>{[name].map((key) => { const label = key; return <p key={key}>${style}<b>{label}</b></p>; })}</main>`], // prettier-ignore
+		['the children of a component', `<Box>${style}<b>{name}</b></Box>`],
+		['a component in a condition', `<main>{on && <Box>${style}<b>{name}</b></Box>}</main>`],
+		['a prop', `<Slot content={${row}} />`],
+		['a variable', '<main>{line}</main>', `const line = ${row};`],
+		['a function of the module', '<main>{line(id, name)}</main>'],
+		['an element with a key', `<main key="main">${row}</main>`],
+		['an SVG', `<main><svg><g>${style}</g></svg><b>{name}</b></main>`],
+		['an SVG in a condition', `<main>{on && <svg><g>${style}</g></svg>}<b>{name}</b></main>`],
+	];
+	if (build[1] === 'tsrx') {
+		places.push(
+			['a condition in an @if', `<main>@if (on) { <div>{on && ${row}}</div> }</main>`],
+			['an SVG in an @for', `<main><svg>@for (const key of [name]; key key) { <g>${style}</g> }</svg><b>{name}</b></main>`], // prettier-ignore
+		);
+	}
+
+	it.each(places)('goes from %s to the head, and stays', (_name, body, setup) => {
+		const page = hydrate(build, body, setup);
+		expect(sheets()).toEqual(['one: .a { color: red; }']);
+		expect(container.querySelector('style')).toBe(null);
+		expect(container.textContent).toBe('Ada');
+
+		page.update({ id: 'two', name: 'Bob' });
+		expect(container.textContent).toBe('Bob');
+		expect(sheets()).toEqual(['one: .a { color: red; }', 'two: .a { color: red; }']);
+
+		page.update({ on: false });
+		page.unmount();
+		expect(sheets()).toEqual(['one: .a { color: red; }', 'two: .a { color: red; }']);
+	});
+
+	it('goes from a <Hydrate> in a condition to the head', async () => {
+		const body = `<main>{on && <Hydrate when={load()}>${row}</Hydrate>}</main>`;
+		const page = hydrate(build, body, '', ['0']);
+		const served = [...document.querySelectorAll('style, b')];
+		await act(() => {});
+		expect(sheets()).toEqual(['one: .a { color: red; }']);
+		expect([...document.querySelectorAll('style, b')]).toEqual(served);
+
+		page.update({ id: 'two', name: 'Bob' });
+		expect(container.textContent).toBe('Bob');
+		expect(sheets()).toEqual(['one: .a { color: red; }', 'two: .a { color: red; }']);
+		page.unmount();
+	});
+
+	it('goes from a <Hydrate> that never wakes up to the head', async () => {
+		const body = `<main>{on && <Hydrate when={never()}><div>{on && ${row}}</div></Hydrate>}</main>`;
+		const page = hydrate(build, body);
+		await act(() => {});
+		expect(container.textContent).toBe('Ada');
+		page.unmount();
+		expect(sheets()).toEqual(['one: .a { color: red; }']);
+	});
+
+	it('does not leave a <noscript>', () => {
+		hydrate(build, `<main>{on && <noscript>${style}</noscript>}</main>`);
+		expect(sheets()).toEqual([]);
+	});
+});
