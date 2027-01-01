@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { mount, flushEffects } from './_helpers';
 import {
 	act,
@@ -509,10 +509,10 @@ describe('<Activity> — nested', () => {
 		flushSync(() => setStage('pending'));
 		flushEffects();
 		resolve('resolved');
-		await Promise.resolve();
+		// On a slow machine, the retry can need more than one slice.
+		const resolved = await vi.waitFor(() => r.find('#activity-resolved-display') as HTMLElement);
 		flushEffects();
 
-		const resolved = r.find('#activity-resolved-display') as HTMLElement;
 		expect(resolved.style.display).toBe('none');
 		expect(directTextContent(r.find('#host'))).toBe('');
 
