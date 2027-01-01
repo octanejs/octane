@@ -397,7 +397,7 @@ export function createPersistence(
 	/** Breaks ties between writes journaled in the same millisecond. */
 	let submitted = 0;
 	const ended = new Set<string>();
-	/** When each tag was last marked stale, kept in its own partition. */
+	/** When each tag, or a read without a value, was last marked stale, kept in its own partition. */
 	let marksPartition = '';
 	const marks = new Map<string | null, number>();
 	/** A logical timestamp keeps later invalidations distinct within one clock tick. */
@@ -577,6 +577,10 @@ export function createPersistence(
 
 	async function flush(mayRetry: boolean): Promise<void> {
 		await ready;
+		// Marks for one read concern its saved copy, and go with it.
+		if (marksChanged)
+			for (const tag of [...marks.keys()])
+				if (tag?.startsWith('\0') && !metas.has(await nameOf(tag.slice(1)))) marks.delete(tag);
 		if (cleared) return;
 		const now = hostDateNow();
 		const at = Math.max(now, markTime);
@@ -586,7 +590,10 @@ export function createPersistence(
 		const saves = keys.map((key) =>
 			closing?.has(key) ? closing.get(key) : dirty.has(key) ? collect(key) : collected.value(key),
 		);
-		keys.forEach((key, i) => sealing.collect(key, saves[i]));
+		keys.forEach((key, i) => {
+			sealing.collect(key, saves[i]);
+			if (saves[i] !== undefined && marks.delete(readMark(key))) marksChanged = true;
+		});
 		collected.clear();
 		dirty.clear();
 		// Later frames can arrive while encryption or storage is pending. Their
@@ -743,7 +750,7 @@ export function createPersistence(
 				schedule();
 				const marked =
 					(marks.get(null) ?? 0) > stored.at ||
-					stored.tags.some((tag) => (marks.get(tag) ?? 0) > stored.at);
+					[readMark(key), ...stored.tags].some((tag) => (marks.get(tag) ?? 0) > stored.at);
 				return { ...stored, stale: marked || stored.stale, revision };
 			} catch {
 				if (currentRevision(name, revision)) forget(name);
@@ -882,6 +889,9 @@ export function createPersistence(
 	};
 }
 
+/** The name one read is marked stale under, apart from the app's tags. */
+export const readMark = (key: string) => `\0${key}`;
+
 /** Without a request date, a wall-clock tie is ambiguous, as it is for an erase. */
 export function saveTime(saving: Saving): number {
 	return saving.requestedAt ?? saving.stored.savedAt;
@@ -919,7 +929,7 @@ export class SaveQueue extends Map<string, { saving: Saving | null | undefined; 
 			}
 			return false;
 		};
-		return marked(null) || saving.stored.tags.some(marked)
+		return marked(null) || [readMark(key), ...saving.stored.tags].some(marked)
 			? { ...saving, stored: { ...saving.stored, stale: true } }
 			: saving;
 	}

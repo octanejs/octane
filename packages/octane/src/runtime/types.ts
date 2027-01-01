@@ -557,6 +557,7 @@ export interface RootRenderOwner {
 		stream?: { count: number; readers: Map<number | undefined, Set<Block>> } | undefined;
 	};
 	current: Block | null;
+	container: RootContainer | null;
 	/** Shared document/account data owner; distinct from this root's presentation owner. */
 	signalOwner?: SignalOwner | undefined;
 	/** Immutable initial-response history, borrowed by deferred and streamed adoptions. */
