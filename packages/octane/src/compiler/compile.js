@@ -2270,6 +2270,9 @@ function inheritSoleCompRoot(bodyNodes, ctx) {
 	// Returned-JSX extraction can merge an authored key/spread config into one
 	// spread hole. Its descriptor still needs its own keyed reconciliation range.
 	if (n.openingElement?.metadata?.orderedComponentConfig === true) return false;
+	// In production the client folds a small private component into the extracted
+	// template. The server can't see that, so its range stays as in development.
+	if (n.openingElement?.metadata?.staticFragmentRenderer !== undefined) return false;
 	const id = n.openingElement?.name || n.id;
 	if (!id) return false;
 	if (
@@ -16792,6 +16795,22 @@ function noteReturnedTemplateComponentBlocks(node, ctx) {
 	visit(node);
 }
 
+// extractFragment keeps a component in the template when its own subtree has
+// template-only syntax (or when it is the root of transparent render-only
+// grouping). Its children then remain inside that extraction. Every other
+// component in returned JSX is a descriptor value hole. A split Hydrate
+// boundary moves its children into their own extraction, so only ownership
+// intrinsic to the boundary call itself applies to the parent template.
+function staysInReturnedTemplate(node, parentNs, ctx) {
+	const roots = ctx._ssrReturnedTemplateComponents;
+	return (
+		roots?.has(node) === true ||
+		roots?.has(node.openingElement) === true ||
+		roots?.has(node.openingElement?.name ?? node.id) === true ||
+		(!isSplitHydrateBoundary(node, ctx) && requiresTemplateNormalization(node, parentNs, true, ctx))
+	);
+}
+
 function ssrReturnedJsxNode(argument, ctx) {
 	const returnedHostRoot =
 		(argument.type === 'Element' || argument.type === 'JSXElement') && !isComponentTag(argument);
@@ -17017,11 +17036,11 @@ function ssrCompileBodyWithMapTemps(
 	// by ssrEmitComponent or ssrEmitTsrxExpression.
 	const prevInheritRoot = ctx._ssrInheritRoot;
 	ctx._ssrInheritRoot =
+		inheritSoleCompRoot(bodyNodes, ctx) &&
 		((!!(node.body && node.body.type === 'JSXCodeBlock') &&
 			!returnedOutput &&
 			node.body._octaneHydrateBoundary !== true) ||
-			returnedFragmentRoot) &&
-		inheritSoleCompRoot(bodyNodes, ctx)
+			(returnedFragmentRoot && staysInReturnedTemplate(bodyNodes[0], parentNs, ctx)))
 			? true
 			: (returnedOutput || node.body?.type === 'BlockStatement') &&
 				  !node._octaneBindingView &&
@@ -17540,9 +17559,17 @@ function ssrEmitNodes(
 	// element's sole child needs no stand-in: the client mounts it with htext,
 	// which hydrates an empty host as ''.
 	const hostChildren = ctx._ssrHostChildPos === true;
-	const textSlots = nodes.length > 1 || !hostChildren;
+	const textSlots = nodes.filter((n) => n.type !== 'HeadHoist').length > 1 || !hostChildren;
 	let prevText = null; // 'static' | 'dyn' | null — last emitted part's text kind
+	let headParts = 0;
 	for (const n of nodes) {
+		// A head tag leaves nothing here, and the client's template skips it. So
+		// the texts on its two sides are neighbors.
+		if (n.type === 'HeadHoist') {
+			parts.push(ssrEmitNode(n, ctx, name, inlinedSubs, parentNs, cssHash, componentNs));
+			headParts++;
+			continue;
+		}
 		const kind = textAdjacencyKind(n, ctx);
 		// A root literal occupies its own client text slot. Inside host elements,
 		// the client instead folds static runs and drops empty literal children.
@@ -17553,7 +17580,7 @@ function ssrEmitNodes(
 			}
 			continue;
 		}
-		const nlGuard = nlGuardFirst && parts.length === 0;
+		const nlGuard = nlGuardFirst && parts.length === headParts;
 		let p = ssrEmitNode(n, ctx, name, inlinedSubs, parentNs, cssHash, componentNs, nlGuard);
 		if (p && kind === 'dyn' && textSlots) {
 			ctx.runtimeNeeded.add('ssrTextSlot');
@@ -18713,13 +18740,15 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 	// a frame around a primitive would parse as literal text.
 	// A ternary with a JSX arm is a value hole too wherever the client folds it
 	// into one (a returned `.tsx` tree), not an @if.
+	// A head tag is no sibling: it leaves nothing here, on either side.
+	const contentChildren = normChildren.filter((child) => child.type !== 'HeadHoist');
 	const onlyChild0 =
-		normChildren.length === 1 &&
-		(normChildren[0].type === 'Text' ||
-			(normChildren[0].type === 'TSRXExpression' &&
+		contentChildren.length === 1 &&
+		(contentChildren[0].type === 'Text' ||
+			(contentChildren[0].type === 'TSRXExpression' &&
 				(ctx._tsxValuePos === true || ctx._ssrFoldedExprHoles === true) &&
-				isConditionalJsx(normChildren[0].expression)))
-			? normChildren[0]
+				isConditionalJsx(contentChildren[0].expression)))
+			? contentChildren[0]
 			: null;
 	const textareaParts = textareaTextParts(tag, selfNs, normChildren, ctx);
 	let childrenExpr;
@@ -18784,6 +18813,15 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 				],
 				onlyChild0,
 			);
+		}
+		if (normChildren.length > 1) {
+			// The head tags still run in the order they are written.
+			const parts = normChildren.map((child) =>
+				child === onlyChild0
+					? childrenExpr
+					: ssrEmitNode(child, ctx, name, inlinedSubs, childNs, cssHash, childComponentNs),
+			);
+			childrenExpr = ssrHtmlTemplate(parts, node, ctx);
 		}
 	} else {
 		// pre/textarea/listing: the parser eats a '\n' right after the opening tag —
@@ -19023,23 +19061,10 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 	const returnedFragmentTemplate = ctx._returnedFragmentTemplate === true;
 	const splitHydrateBoundary = isSplitHydrateBoundary(node, ctx);
 	const inReturnedFragment = ctx._tsxValuePos === true || returnedFragmentTemplate;
-	const componentRequiresTemplate =
-		inReturnedFragment && requiresTemplateNormalization(node, parentNs, true, ctx);
-	const returnedTemplateComponentRoot =
-		ctx._ssrReturnedTemplateComponents?.has(node) === true ||
-		ctx._ssrReturnedTemplateComponents?.has(node.openingElement) === true ||
-		ctx._ssrReturnedTemplateComponents?.has(node.openingElement?.name ?? node.id) === true;
-	// extractFragment keeps a component in the template when its own subtree has
-	// template-only syntax (or when it is the root of transparent render-only
-	// grouping). Its children then remain inside that extraction. Every other
-	// component in returned JSX is a descriptor value hole. A split Hydrate
-	// boundary moves its children into their own extraction, so only ownership
-	// intrinsic to the boundary call itself applies to the parent template.
 	const returnedTemplateComponent =
 		inReturnedFragment &&
-		(returnedTemplateComponentRoot ||
-			(returnedFragmentTemplate && node._octaneBindingSite !== undefined) ||
-			(!splitHydrateBoundary && componentRequiresTemplate));
+		((returnedFragmentTemplate && node._octaneBindingSite !== undefined) ||
+			staysInReturnedTemplate(node, parentNs, ctx));
 	const childrenReturnedFragmentTemplate = returnedTemplateComponent && !splitHydrateBoundary;
 	const activityDescriptor = isActivityLongForm(node, ctx);
 	// The client renders a keyed component in returned JSX as a value hole, a
