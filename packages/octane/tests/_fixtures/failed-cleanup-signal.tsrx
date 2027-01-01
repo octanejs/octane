@@ -4,6 +4,8 @@ import { createScope } from 'octane/signals';
 export interface SignalCommitProps {
 	api: { set: (count: number) => void; seen: () => number };
 	onRef: (entry: string) => void;
+	/** A second cleanup fails when the @catch takes the place of the content. Only its message waits. */
+	twice?: boolean;
 	/** What the @catch waits for. */
 	details: Promise<string>;
 }
@@ -29,10 +31,10 @@ function EventPart(props: Pick<SignalCommitProps, 'api'> & { count: number }) @{
 	<i>event</i>
 }
 
-function FailingPart() @{
+function FailingPart(props: { message: string }) @{
 	useLayoutEffect(
 		() => () => {
-			throw new Error('cleanup-boom');
+			throw new Error(props.message);
 		},
 		[],
 	);
@@ -54,13 +56,20 @@ export function SignalCommitHost(props: SignalCommitProps) @{
 		@try {
 			<div>
 				@if (count === 0) {
-					<FailingPart />
+					<FailingPart message="cleanup-boom" />
 				} @else {
 					<b>removed</b>
 				}
+				@if (props.twice) {
+					<FailingPart message="rest-boom" />
+				}
 			</div>
 		} @catch (error) {
-			<Details details={props.details} />
+			@if (props.twice && (error as Error).message === 'cleanup-boom') {
+				<b>failed</b>
+			} @else {
+				<Details details={props.details} />
+			}
 		}
 	</main>
 }

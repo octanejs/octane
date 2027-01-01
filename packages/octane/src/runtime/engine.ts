@@ -1610,6 +1610,7 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 	const owner = transaction.owner;
 	const previousOwner = COMMITTING_OWNER;
 	const previousGeneration = COMMITTING_GENERATION;
+	const shared = previousOwner === owner && previousGeneration === owner.generation;
 	COMMITTING_OWNER = owner;
 	COMMITTING_GENERATION = owner.generation;
 	let failed: { recover: (error: unknown) => void; error: unknown } | undefined;
@@ -1631,7 +1632,7 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 		stale = owner.disposed || owner.generation !== COMMITTING_GENERATION;
 	} finally {
 		COMMITTING_OWNER = previousOwner;
-		COMMITTING_GENERATION = previousGeneration;
+		if (!shared) COMMITTING_GENERATION = previousGeneration;
 	}
 	if (failed === undefined && !stale) return true;
 	if (!transaction.aborted) rollbackRootRender(transaction);
@@ -1799,6 +1800,9 @@ export function commitRootRenders(): void {
 				if (ops.length !== 0) {
 					const previousOwner = COMMITTING_OWNER;
 					const previousGeneration = COMMITTING_GENERATION;
+					// When a cleanup throws, its @catch commits inside the commit that is running.
+					// Both stay current, or none.
+					const shared = previousOwner === owner && previousGeneration === acceptedGeneration;
 					COMMITTING_OWNER = owner;
 					COMMITTING_GENERATION = acceptedGeneration;
 					try {
@@ -1841,7 +1845,7 @@ export function commitRootRenders(): void {
 					} finally {
 						ops.length = 0;
 						COMMITTING_OWNER = previousOwner;
-						COMMITTING_GENERATION = previousGeneration;
+						if (!shared) COMMITTING_GENERATION = previousGeneration;
 						COMMIT_OP = 0;
 						// Everything this commit retired has left the document (retireEventHostTree).
 						if (previousOwner === null) retiringHostsSince = 0;

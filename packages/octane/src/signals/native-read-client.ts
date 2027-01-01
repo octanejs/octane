@@ -278,8 +278,10 @@ export function createNativeReadPublications(
 
 	return {
 		stampPublication(owner, queues) {
-			const publication: Publication = { owner, generation: owner.generation };
-			ownerPublications.set(owner, publication);
+			let publication = ownerPublications.get(owner);
+			// The commit that this one may run in has to stay current with it.
+			if (publication === undefined || publication.generation !== owner.generation)
+				ownerPublications.set(owner, (publication = { owner, generation: owner.generation }));
 			for (const queue of queues) for (const entry of queue) publications.set(entry, publication);
 		},
 		stampQueuedPublication(owner, entry) {
