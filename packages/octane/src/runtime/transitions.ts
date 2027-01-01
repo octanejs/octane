@@ -816,10 +816,12 @@ function endWait(wait: TransitionWait): void {
 	TRANSITION_WAITS!.delete(wait);
 }
 
-/** An update can replace what any transition of its root waits for (React's markRootUpdated). */
-export function wakeRoot(block: Block): void {
-	for (const wait of TRANSITION_WAITS!)
-		if (wait.owner === block.idState.renderOwner) giveTurn(wait);
+/**
+ * An update can replace what any transition of its root waits for (React's markRootUpdated), and so
+ * can the commit of another transition.
+ */
+export function wakeRoot(owner: RootRenderOwner | undefined): void {
+	for (const wait of TRANSITION_WAITS ?? []) if (wait.owner === owner) giveTurn(wait);
 }
 
 /** So can an update that joins a waiting transition, or its entangled group. */

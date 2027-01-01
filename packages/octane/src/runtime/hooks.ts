@@ -434,7 +434,8 @@ export function queueHookUpdate(
  * with nothing held makes no call.
  */
 export function markRootUpdated(block: Block): void {
-	if (ROOT_SUSPENSE && CURRENT_BLOCK === null) TRANSITION_SUSPENSE_DRIVER?.wake(block);
+	if (ROOT_SUSPENSE && CURRENT_BLOCK === null)
+		TRANSITION_SUSPENSE_DRIVER?.wake(block.idState.renderOwner);
 }
 
 export function useState<T = undefined>(): StateTuple<T | undefined>;

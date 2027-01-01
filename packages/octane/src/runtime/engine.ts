@@ -568,6 +568,8 @@ export function scheduleNativeRead(target: Block, checkReads?: boolean): void {
 	} finally {
 		if (retainPriority) TRANSITION_DEPTH--;
 	}
+	if (ROOT_SUSPENSE && !inFlush && TRANSITION_WAITS !== null && TRANSITION_WAITS.size !== 0)
+		markRootUpdated(target);
 }
 
 export function ownNativeAdoption(
@@ -1629,13 +1631,13 @@ export function commitRootRenders(): void {
 				const deferredNativeAcceptance =
 					capture !== null && acceptNativeCapture(capture, owner, true);
 				if (HOOK_CELLS_USED && transaction.cells !== null) commitHookCells(transaction.cells);
-				// Values dropped rounds created were for work that has now committed.
-				if (
-					TRANSITION_ROOT_DRIVER &&
-					transaction.batches !== null &&
-					!TRANSITION_SUSPENSE_DRIVER?.waitsAt(null)
-				)
-					TRANSITION_HARVEST = TRANSITION_CELL_HARVEST = null;
+				if (TRANSITION_ROOT_DRIVER && transaction.batches !== null) {
+					// This transition can have brought, or removed, what another one waits for.
+					TRANSITION_SUSPENSE_DRIVER?.wake(owner);
+					// Values dropped rounds created were for work that has now committed.
+					if (!TRANSITION_SUSPENSE_DRIVER?.waitsAt(null))
+						TRANSITION_HARVEST = TRANSITION_CELL_HARVEST = null;
+				}
 				// The mutation phase precedes the incoming ref/layout publication.
 				let acceptedGeneration = owner.generation;
 				const ops = transaction.ops;
