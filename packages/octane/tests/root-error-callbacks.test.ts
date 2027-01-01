@@ -50,6 +50,7 @@ import {
 	HidingCatchContentHost,
 	WaitingCatchHost,
 	RootWaitsForCatchHost,
+	FailsBetweenSectionsHost,
 	FailingCatchHost,
 	FailingRefHost,
 	FailingPartsHost,
@@ -64,6 +65,7 @@ import {
 	triggerEffectThrow,
 	triggerCleanupThrowerRemoval,
 } from './_fixtures/root-error-callbacks.tsrx';
+import { SignalCommitHost } from './_fixtures/failed-cleanup-signal.tsrx';
 
 function visibleText(node: Node): string {
 	if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
@@ -1358,6 +1360,140 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 		} finally {
 			root.unmount();
 		}
+	});
+
+	describe('a cleanup that fails in a commit with other updates', () => {
+		const runs = {
+			update: (change: () => void) => change(),
+			flushSync: (change: () => void) => flushSync(change),
+			transition: (change: () => void) => startTransition(change),
+		};
+
+		async function mountBetweenSections(
+			ownPending: boolean,
+			details: Record<string, Promise<string> | undefined>,
+		) {
+			const api = { fail() {}, remove() {}, before(_: number) {}, after(_: number) {} };
+			const onCommit = vi.fn();
+			const onCaughtError = vi.fn();
+			const onUncaughtError = vi.fn();
+			const error = new Error('cleanup-boom');
+			const root = createRoot(container, { onCaughtError, onUncaughtError });
+			await act(() =>
+				root.render(FailsBetweenSectionsHost, { api, error, ownPending, details, onCommit }),
+			);
+			onCommit.mockClear();
+			const between = () => visibleText(container.querySelector('div')!);
+			const sections = () =>
+				[...container.querySelectorAll('section')].map((section) => [
+					section.querySelector('b')!.textContent,
+					section.querySelectorAll('li').length,
+					section.querySelector('input')!.value,
+					section.querySelector('i') !== null,
+				]);
+			/** Both sections have the update, with their refs and effects, and take the next one. */
+			async function expectBothSections() {
+				expect(sections()).toEqual(Array(2).fill(['1', 1, '1', true]));
+				expect(onCommit.mock.calls.map(([entry]) => entry).sort()).toEqual(
+					['after', 'before'].flatMap((side) => [
+						side + ' effect 1',
+						side + ' layout 1',
+						side + ' ref',
+					]),
+				);
+				await act(() => {
+					api.before(2);
+					api.after(2);
+				});
+				expect(sections()).toEqual(Array(2).fill(['2', 2, '2', false]));
+			}
+			return { root, api, between, expectBothSections, onCaughtError, onUncaughtError };
+		}
+
+		const cases = (['update', 'flushSync', 'transition'] as const).flatMap((by) =>
+			[false, true].flatMap((ownPending) =>
+				[false, true].flatMap((firstWaits) =>
+					[false, true].map((secondWaits) => ({ by, ownPending, firstWaits, secondWaits })),
+				),
+			),
+		);
+
+		it.each(cases)(
+			'keeps the message and the updates (by $by, own @pending $ownPending, first message waits $firstWaits, second one waits $secondWaits)',
+			async ({ by, ownPending, firstWaits, secondWaits }) => {
+				const first = Promise.withResolvers<string>();
+				const page = await mountBetweenSections(ownPending, {
+					'render-boom': firstWaits ? first.promise : undefined,
+					'cleanup-boom': secondWaits ? new Promise<string>(() => {}) : undefined,
+				});
+				try {
+					expect(page.between()).toBe('content|ready');
+					await act(() =>
+						runs[by](() => {
+							page.api.before(1);
+							page.api.fail();
+							page.api.after(1);
+						}),
+					);
+					await act(() => first.resolve('details'));
+					const message = secondWaits
+						? 'render-boom ' + (firstWaits ? 'details' : 'at once')
+						: 'cleanup-boom at once';
+					expect(page.between()).toBe(message);
+					await page.expectBothSections();
+					expect(page.between()).toBe(message);
+					// The part fails again, and is reported again, when the data of its message is there.
+					const reported = new Set(page.onCaughtError.mock.calls.map(([caught]) => caught.message));
+					expect([...reported].sort()).toEqual(['cleanup-boom', 'render-boom']);
+					expect(page.onUncaughtError).not.toHaveBeenCalled();
+				} finally {
+					page.root.unmount();
+				}
+			},
+		);
+
+		it.each(['update', 'flushSync', 'transition'] as const)(
+			'keeps the updates when it only removes the content (by %s)',
+			async (by) => {
+				const page = await mountBetweenSections(false, {
+					'cleanup-boom': new Promise<string>(() => {}),
+				});
+				try {
+					await act(() =>
+						runs[by](() => {
+							page.api.before(1);
+							page.api.remove();
+							page.api.after(1);
+						}),
+					);
+					expect(page.between()).toBe('removed');
+					await page.expectBothSections();
+					const reported = page.onCaughtError.mock.calls.map(([caught]) => caught.message);
+					expect(reported).toEqual(['cleanup-boom']);
+				} finally {
+					page.root.unmount();
+				}
+			},
+		);
+
+		it.each(['update', 'flushSync', 'transition'] as const)(
+			'attaches refs and updates events too if the page reads a signal (by %s)',
+			async (by) => {
+				const api = { set(_: number) {}, seen: () => -1 };
+				const onRef = vi.fn();
+				const root = createRoot(container, { onCaughtError: () => {} });
+				try {
+					const details = new Promise<string>(() => {});
+					await act(() => root.render(SignalCommitHost, { api, onRef, details }));
+					await act(() => runs[by](() => api.set(1)));
+					expect(container.textContent).toBe('labelparteventremoved');
+					expect(onRef.mock.calls).toEqual([['+0'], ['-0'], ['+1']]);
+					expect(api.seen()).toBe(1);
+				} finally {
+					root.unmount();
+				}
+			},
+		);
 	});
 
 	it.each(['passive', 'layout', 'ref'] as const)(
