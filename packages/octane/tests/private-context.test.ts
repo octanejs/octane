@@ -415,17 +415,17 @@ export function Reader() @{ <span>{useContext(Theme) as string}</span> }`,
 	});
 	// The compiler builds these as elements instead of a template, so a provider
 	// in them gets elements as its children, not a compiled body.
-	const provider = `<Theme value={props.v}><p><Value /></p></Theme>`;
+	const themed = `<Theme value={props.v}><p><Value /></p></Theme>`;
 	const built: Array<[name: string, body: string, keyed?: boolean]> = [
-		['an element with a key', `<section key={props.id}>${provider}</section>`, true],
-		['a root with a key', `<main key={props.id}><div>${provider}</div></main>`, true],
-		['a Fragment with a key', `<Fragment key={props.id}>${provider}</Fragment>`, true],
-		['an SVG element with a key', `<svg><foreignObject key={props.id}>${provider}</foreignObject></svg>`, true], // prettier-ignore
-		['an element with a key in an @if', `<main>@if (props.v) { <section key={props.id}>${provider}</section> }</main>`, true], // prettier-ignore
-		['a <noscript>', `<main><noscript>${provider}</noscript></main>`],
-		['a <body>', `<html><body>${provider}</body></html>`],
+		['an element with a key', `<section key={props.id}>${themed}</section>`, true],
+		['a root with a key', `<main key={props.id}><div>${themed}</div></main>`, true],
+		['a Fragment with a key', `<Fragment key={props.id}>${themed}</Fragment>`, true],
+		['an SVG element with a key', `<svg><foreignObject key={props.id}>${themed}</foreignObject></svg>`, true], // prettier-ignore
+		['an element with a key in an @if', `<main>@if (props.v) { <section key={props.id}>${themed}</section> }</main>`, true], // prettier-ignore
+		['a <noscript>', `<main><noscript>${themed}</noscript></main>`],
+		['a <body>', `<html><body>${themed}</body></html>`],
 		['a <div> in a <p>', `<p><div><Theme value={props.v}><Value /></Theme></div></p>`],
-		['a table without a <tbody>', `<table><tr><td>${provider}</td></tr></table>`],
+		['a table without a <tbody>', `<table><tr><td>${themed}</td></tr></table>`],
 	];
 
 	for (const dev of [false, true]) {
