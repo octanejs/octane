@@ -1,6 +1,6 @@
-// A function as the child of a boundary or a context may return what it renders,
-// as it may in an element or in a component's `{children}`. An integration's
-// `rootBoundary` passes the whole page that way.
+// A function as the child of a boundary may return what it renders, as it may in
+// an element or in a component's `{children}`. An integration's `rootBoundary`
+// passes the whole page that way.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as ServerRT from 'octane/server';
 import { createRoot, flushSync, hydrateRoot, type Root } from '../src/index.js';
@@ -69,7 +69,6 @@ describe.each([
 		['ErrorBoundary', 'fallback="failed"'],
 		['Hydrate', 'when={load()} split={false}'],
 		['ViewTransition', ''],
-		['Theme', 'value="dark"'],
 	];
 	const children = {
 		'an element': '<b>{props.name}<input /></b>',
@@ -83,9 +82,8 @@ describe.each([
 			for (const hydrate of [false, true]) {
 				const any = extension === 'tsx' ? ': any' : '';
 				const { input, update } = start(
-					`import { ErrorBoundary, Hydrate, Suspense, ViewTransition, createContext } from 'octane';
+					`import { ErrorBoundary, Hydrate, Suspense, ViewTransition } from 'octane';
 					import { load } from 'octane/hydration';
-					const Theme = createContext('light');
 					function Field({ name }${any}) { return <b>{name}<input /></b>; }
 					export function App(props${any}) {
 						return <main><${parent} ${attributes}>{() => ${child}}</${parent}></main>;
@@ -107,6 +105,44 @@ describe.each([
 					update({ name: 'Dan' });
 					expect(container.textContent).toBe('Dan');
 				}
+				flushSync(() => root!.unmount());
+				expect(container.textContent).toBe('');
+				container.remove();
+			}
+		}
+	});
+
+	it.each(parents)('comes and goes between neighbors and in rows in <%s>', (parent, attributes) => {
+		for (const [other, text] of [
+			['null', ''],
+			['<i>none</i>', 'none'],
+		]) {
+			for (const hydrate of [false, true]) {
+				const any = extension === 'tsx' ? ': any' : '';
+				const child = `<${parent} ${attributes}>
+					{props.name === 'off' ? ${other} : () => <Field name={props.name} />}
+				</${parent}>`;
+				const { update } = start(
+					`import { ErrorBoundary, Hydrate, Suspense, ViewTransition } from 'octane';
+					import { load } from 'octane/hydration';
+					function Field({ name }${any}) { return <b>{name}</b>; }
+					export function App(props${any}) {
+						return <main>
+							<u>before </u>${child}<u> after</u>
+							<ul>{['x', 'y'].map((row) => <li key={row}>{row}${child}</li>)}</ul>
+						</main>;
+					}`,
+					extension,
+					dev,
+					hydrate,
+					{ name: 'Ada' },
+				);
+				for (const name of ['Ada', 'off', 'Bob', 'off', 'Cleo']) {
+					update({ name });
+					const shown = name === 'off' ? text : name;
+					expect(container.textContent).toBe(`before ${shown} afterx${shown}y${shown}`);
+				}
+				expect(recovered).not.toHaveBeenCalled();
 				flushSync(() => root!.unmount());
 				expect(container.textContent).toBe('');
 				container.remove();
@@ -215,34 +251,31 @@ describe.each([true, false])('a page below boundaries that are called directly, 
 		}
 	});
 
-	it.each(
-		Object.entries({
-			...roots,
-			'a context': `Theme({ value: 'dark', children: (_props, childScope) => ${page} }, scope)`,
-		}),
-	)('keeps what a function drew before it returns in %s', (_name, call) => {
-		for (const value of ['undefined', 'null', 'false', "''"]) {
-			const { input, update } = start(
-				`import { ErrorBoundary, Suspense, createContext } from 'octane';
-				const Theme = createContext('light');
+	it.each(Object.entries(roots))(
+		'keeps what a function drew before it returns in %s',
+		(_name, call) => {
+			for (const value of ['undefined', 'null', 'false', "''"]) {
+				const { input, update } = start(
+					`import { ErrorBoundary, Suspense } from 'octane';
 				function Body({ name }) @{ <main><input />{name}</main> }
 				function Page(props, scope) { Body(props, scope); return ${value}; }
 				export function App(props, scope) { return ${call}; }`,
-				'tsrx',
-				dev,
-				false,
-				{ name: 'Ada' },
-			);
-			for (const name of ['Bob', 'Cleo']) {
-				update({ name });
-				expect(container.textContent).toBe(name);
-				expect(container.querySelector('input')).toBe(input);
-				expect(input!.value).toBe('typed');
+					'tsrx',
+					dev,
+					false,
+					{ name: 'Ada' },
+				);
+				for (const name of ['Bob', 'Cleo']) {
+					update({ name });
+					expect(container.textContent).toBe(name);
+					expect(container.querySelector('input')).toBe(input);
+					expect(input!.value).toBe('typed');
+				}
+				flushSync(() => root!.unmount());
+				container.remove();
 			}
-			flushSync(() => root!.unmount());
-			container.remove();
-		}
-	});
+		},
+	);
 
 	it('says in development how to write a function that calls a component and returns JSX', () => {
 		const { update } = start(

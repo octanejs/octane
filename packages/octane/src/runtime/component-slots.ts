@@ -339,22 +339,16 @@ export function childrenAsBody(children: unknown): ComponentBody {
 	};
 }
 
-/**
- * What a children function returned, for the block that ran it. Nothing to show is
- * `undefined` there: that removes content the function returned before, but keeps
- * what it drew itself, as in `{ Page(props, scope); return null; }`.
- */
-export function childrenOutput(out: unknown): unknown {
-	return out == null || out === false || out === '' ? undefined : out;
-}
-
 // Run a boundary's children in its body's own block, as a root runs its component.
 // A function that is not a compiled children body, such as the page an integration
 // passes to its root boundary, may return what it renders. Only a block that runs
 // one gets the handler for that, so a compiled `@try` does not retain it.
+// Nothing to show is `undefined` there: that removes content the function returned
+// before, but keeps what it drew itself, as in `{ Page(props, scope); return null; }`.
 function runBoundaryChildren(children: unknown, scope: Scope, extra?: unknown): unknown {
 	scope.block.outputHandler = renderReturnedValue;
-	return childrenOutput(childrenAsBody(children)(undefined, scope, extra));
+	const out: unknown = childrenAsBody(children)(undefined, scope, extra);
+	return out == null || out === false || out === '' ? undefined : out;
 }
 
 /** {@link runBoundaryChildren} for a body that still has work to do after its children. */

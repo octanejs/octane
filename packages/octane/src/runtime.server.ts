@@ -6126,10 +6126,10 @@ export function ssrInNamespace(namespace: 'html' | 'svg' | 'mathml', render: () 
 // DESCRIPTOR. Normalize either shape to its HTML string — the server analogue of
 // the client `childrenAsBody`, so the JSX `<Suspense>`/`<ErrorBoundary>` built-ins
 // render their children whichever dialect authored the parent.
-function ssrChildrenHtml(children: unknown, scope: SSRScope): string {
+function ssrChildrenHtml(children: unknown, scope: SSRScope, returned = true): string {
 	if (typeof children === 'function')
-		// What the function returns is its caller's returned value, as on the client.
-		return serverComponentOutput(children(undefined, scope), scope, undefined, true);
+		// What a boundary's function returns is its returned value, as on the client.
+		return serverComponentOutput(children(undefined, scope), scope, undefined, returned);
 	return ssrChild(children, scope);
 }
 
@@ -7128,7 +7128,8 @@ function renderServerContextProvider(
 	if (children == null) return '';
 	// `.tsrx` children are render functions; `.tsx` children are descriptors,
 	// arrays, or primitives and must keep the ordinary server serializer.
-	return ssrHtml(ssrChildrenHtml(children, scope));
+	// The client does not render what a function returns here.
+	return ssrHtml(ssrChildrenHtml(children, scope, false));
 }
 
 function readContext<T>(ctx: Context<T>): T {
