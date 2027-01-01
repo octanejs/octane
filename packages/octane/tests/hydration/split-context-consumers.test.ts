@@ -3,11 +3,15 @@ import { act, createElement, createRoot, flushSync, hydrateRoot } from 'octane';
 import { condition, load } from 'octane/hydration';
 import { renderToString } from 'octane/server';
 import { loadServerFixture } from '../_server-fixture.js';
+import * as keyed from './_fixtures/keyed-split-context.tsrx';
 import * as client from './_fixtures/private-split-context.tsrx';
 import * as opaque from './_fixtures/opaque-split-context.tsrx';
 
 const server = loadServerFixture<typeof client>(
 	'packages/octane/tests/hydration/_fixtures/private-split-context.tsrx',
+);
+const keyedServer = loadServerFixture<typeof keyed>(
+	'packages/octane/tests/hydration/_fixtures/keyed-split-context.tsrx',
 );
 // Each Hydrate child is a separate query module that Vite compiles on its first
 // request. A loaded run can queue that request behind other files' transforms
@@ -220,6 +224,58 @@ describe('Context providers across split hydration', { timeout: 15_000 }, () => 
 			scope.dispose();
 		}
 	});
+
+	// An element with a key is built without a template. The page and its split
+	// part have to agree on the provider in it, whichever of them it is in.
+	it.each([
+		{
+			place: 'inside',
+			view: 'KeyInside',
+			first: ['a outside 0', 'a 0'],
+			updated: ['b outside 1', 'b 1'],
+			restarted: ['b outside 1', 'b 0'],
+		},
+		{
+			place: 'outside',
+			view: 'KeyOutside',
+			first: ['a 0', 'a 0', 'none 0'],
+			updated: ['b 1', 'b 1', 'none 1'],
+			restarted: ['b 0', 'b 0', 'none 1'],
+		},
+	] as const)(
+		'provides in an element with a key $place the split boundary',
+		async ({ view, first, updated, restarted }) => {
+			for (const hydrate of [false, true]) {
+				const buttons = () => [...host.querySelectorAll('button')];
+				const values = () => buttons().map((button) => button.textContent);
+				const onHydrated = vi.fn();
+				const props = { when: load(), id: 'one', value: 'a', onHydrated };
+				container();
+				if (hydrate) {
+					host.innerHTML = renderToString(keyedServer[view], props).html;
+					expect(values()).toEqual(first);
+				}
+				const served = buttons();
+				await act(() => {
+					if (hydrate) root = hydrateRoot(host, keyed[view], props);
+					else (root = createRoot(host)).render(keyed[view], props);
+				});
+				await vi.waitFor(() => {
+					expect(values()).toEqual(first);
+					if (hydrate) expect(onHydrated).toHaveBeenCalledOnce();
+				}, SPLIT_CHILD_LOAD);
+				served.forEach((button, index) => expect(buttons()[index]).toBe(button));
+				await act(() => buttons().forEach((button) => button.click()));
+				await act(() => root!.render(keyed[view], { ...props, value: 'b' }));
+				expect(values()).toEqual(updated);
+				await act(() => root!.render(keyed[view], { ...props, id: 'two', value: 'b' }));
+				await vi.waitFor(() => expect(values()).toEqual(restarted));
+				root!.unmount();
+				expect(host.childNodes.length).toBe(0);
+				host.remove();
+			}
+		},
+	);
 
 	it('preserves exported provider descriptor children and later ordinary returned output', async () => {
 		root = createRoot(container());

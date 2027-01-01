@@ -13,7 +13,7 @@ import { createServer, resolveConfig } from 'vite';
 import type { InlineConfig, RenderBuiltAssetUrl, UserConfig } from 'vite';
 import { octane, isViteOwnedUrl, resolveOctaneConfig, RenderRoute } from '../src/index.js';
 import { RESOLVED_ADAPTER_BROWSER_STUB_ID } from '../src/project-codegen.js';
-import { createClientAssetMap } from '../src/client-assets.js';
+import { createClientAssetMap, findCssPlaces } from '../src/client-assets.js';
 import type { Component, OctanePluginOptions } from '@octanejs/vite-plugin';
 
 function url(u: string): URL {
@@ -146,6 +146,94 @@ describe('production client assets', () => {
 				css: ['assets/b.css', 'assets/a.css'],
 			},
 		});
+	});
+});
+
+describe('stylesheet order', () => {
+	/** The page's list, from today's order and the graph of its imports. */
+	const order = (
+		today: string[],
+		modules: Record<string, string[] | { static?: string[]; dynamic?: string[] }>,
+		files: Record<string, string[]>,
+	) => {
+		const places = findCssPlaces(
+			'page',
+			new Map(
+				Object.entries(modules).map(([id, module]) => [
+					id,
+					Array.isArray(module) ? { static: module } : module,
+				]),
+			),
+			new Map(Object.entries(files).flatMap(([file, ids]) => ids.map((id) => [id, [file]]))),
+		);
+		const manifest = { page: { file: 'page.js', css: today } };
+		return createClientAssetMap(manifest, ['/page'], {}, { '/page': places })['/page'].css;
+	};
+
+	it.each([
+		['before a component', ['page.css', 'card'], ['page', 'shared']],
+		['after a component', ['card', 'page.css'], ['shared', 'page']],
+		// No order is right for all rules here, so the page's file stays first.
+		['on both sides', ['page.css', 'card', 'page-late.css'], ['page', 'shared']],
+		['between two components', ['card', 'page.css', 'menu'], ['page', 'shared']],
+		['after a component of its own', ['note', 'card', 'page.css'], ['page', 'shared']],
+	])('follows a page that imports its CSS %s', (_, imports, expected) => {
+		const modules = { page: imports, card: ['card.css'], menu: ['menu.css'], note: ['note.css'] };
+		const files = {
+			page: ['page.css', 'page-late.css', 'note.css'],
+			shared: ['card.css', 'menu.css'],
+		};
+		expect(order(['page', 'shared'], modules, files)).toEqual(expected);
+	});
+
+	it('keeps base styles and shared parts before a component that uses them', () => {
+		const modules = {
+			page: ['shell', 'hero', 'footer', 'page.css'],
+			shell: ['base.css'],
+			hero: ['button', 'hero.css'],
+			footer: ['button', 'footer.css'],
+			button: ['button.css'],
+		};
+		const files = {
+			page: ['page.css'],
+			frame: ['base.css', 'button.css', 'footer.css'],
+			hero: ['hero.css'],
+		};
+		expect(order(['page', 'frame', 'hero'], modules, files)).toEqual(['frame', 'hero', 'page']);
+	});
+
+	it('follows an index file and puts Hydrate blocks last', () => {
+		const modules = {
+			page: { static: ['index', 'page.css'], dynamic: ['page?octane-hydrate=0', 'route'] },
+			index: ['card'],
+			card: { static: ['card.css'], dynamic: ['card?octane-hydrate=0'] },
+			'card?octane-hydrate=0': { static: ['outer.css'], dynamic: ['outer?octane-hydrate=0'] },
+			'outer?octane-hydrate=0': ['inner.css'],
+			'page?octane-hydrate=0': ['menu', 'late.css'],
+			menu: ['menu.css'],
+			route: ['route.css'],
+		};
+		const expected = ['card', 'page', 'outer', 'inner', 'menu', 'late'];
+		const files = {
+			...Object.fromEntries(expected.map((id) => [id, [`${id}.css`]])),
+			// An ordinary `import()` doesn't count, even if its rules are in one of these files.
+			card: ['card.css', 'route.css'],
+		};
+		expect(order(expected.toReversed(), modules, files)).toEqual(expected);
+	});
+
+	it('leaves the CSS of lazy content in a Hydrate block behind the files it follows', () => {
+		const modules = {
+			page: ['card', 'menu', 'page.css'],
+			card: { static: ['card.css'], dynamic: ['card?octane-hydrate=0'] },
+			'card?octane-hydrate=0': { static: ['block.css'], dynamic: ['panel'] },
+			panel: ['panel.css'],
+			menu: ['menu.css'],
+		};
+		const today = ['page', 'card', 'block', 'panel', 'menu'];
+		const files = Object.fromEntries(today.map((id) => [id, [`${id}.css`]]));
+		const expected = ['card', 'menu', 'page', 'block', 'panel'];
+		expect(order(today, modules, files)).toEqual(expected);
 	});
 });
 

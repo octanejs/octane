@@ -109,6 +109,7 @@ import { assertNoBareHoles } from './bare-holes.js';
 import { assertForOfHeaders } from './for-headers.js';
 import { assertNoDirectiveBodyVars } from './directive-body-vars.js';
 import {
+	DESCRIPTOR_HOST_TAGS,
 	isComponentTag,
 	isKnownStringChildExpression,
 	isKnownStringExpression,
@@ -30616,13 +30617,7 @@ function requiresImperativeHostTree(root, ctx) {
 // normalizeChildren frames it in the hole range the client hydrates instead.
 function alwaysImperativeHost(root) {
 	const tag = jsxTagName(root) || elementTagName(root);
-	return (
-		hasJsxAttribute(root, 'key') ||
-		tag === 'noscript' ||
-		tag === 'html' ||
-		tag === 'head' ||
-		tag === 'body'
-	);
+	return hasJsxAttribute(root, 'key') || DESCRIPTOR_HOST_TAGS.has(tag);
 }
 
 // Analyze parser repair once per authored tree. Mark only the affected ancestor,

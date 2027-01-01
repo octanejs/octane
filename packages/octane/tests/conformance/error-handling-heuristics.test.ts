@@ -566,6 +566,8 @@ describe('an update in one part of the page, an error in another', () => {
 				nearFails: true,
 			});
 			if (waits) flushSync(() => set.failing(never()));
+			// If a step ends just before the fallback renders, the first error is reported as well.
+			vi.spyOn(performance, 'now').mockReturnValue(performance.now());
 			await act(async () => startTransition(() => updateAndFail(set)));
 			expect(container.querySelector('.far')?.textContent).toContain('far caught fallback failed');
 			expect({ caught, uncaught }).toEqual({ caught: ['fallback failed'], uncaught: [] });
