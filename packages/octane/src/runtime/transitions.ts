@@ -705,7 +705,10 @@ function setWaitPhase(wait: TransitionWait, phase: TransitionWait['phase']): voi
 	wait.phase = phase;
 }
 
-/** A dropped render stopped at `holders`: `batch` waits for what they need now, and nothing older. */
+/**
+ * A dropped render stopped at `holders`: `batch` waits for what they need now, and for nothing from
+ * before its turn. Its root request and its hook updates can render, and stop, one after the other.
+ */
 function holdAttempt(
 	transaction: RootRenderTransaction,
 	batch: TransitionActionBatch,
@@ -730,10 +733,12 @@ function holdAttempt(
 				stamp: -1,
 			}),
 		);
+	const more = wait.phase === WAITS;
 	setWaitPhase(wait, RENDERS);
 	const stops: TransitionWait['stops'] = new Map();
 	// A boundary that shows its timeout fallback keeps isPending until it reveals.
-	for (const [stop, wakeable] of wait.stops) if (wakeable === undefined) stops.set(stop, wakeable);
+	for (const [stop, wakeable] of wait.stops)
+		if (more || wakeable === undefined) stops.set(stop, wakeable);
 	for (const holder of holders as (TrySlot | RootRenderOwner)[])
 		if (holder === owner) {
 			stops.set(owner, owner.wakeable);
@@ -742,8 +747,8 @@ function holdAttempt(
 			stops.set(holder, (holder as TrySlot).pendingThenable);
 	wait.stops = stops;
 	wait.turn = false;
-	wait.folded = folded;
-	wait.request = request;
+	wait.folded = folded || (more && wait.folded);
+	if (!more || request !== -1) wait.request = request;
 	setWaitPhase(wait, WAITS);
 	raiseHeldTransitionBatch(batch);
 }
@@ -1330,11 +1335,11 @@ export function holdsUnrenderedTransition(state: TrySlot): boolean {
 // A root.render inside a transition belongs to that transition, as React queues
 // it on the root in the transition's lane, the lane of `setPending(false)`. The
 // owner records the transition's batch (supersedeRootRequest). A dropped render
-// of the request holds the batch (holdRootRequestBatch), so isPending stays
-// raised until the request commits. That hold keeps the batch pending but not
-// suspended: the request is retried by its holder (retryRootRequest,
-// retryTransitionHolder), and the transition's hook work elsewhere still renders
-// as it would beside a held hook update. React keeps each root's updates in
+// of the request makes the batch wait (holdAttempt), so isPending stays raised
+// until the request commits. That wait keeps the batch pending but not
+// suspended: its turn renders the request again (retryRootRequest), and the
+// transition's hook work elsewhere still renders as it would beside a held hook
+// update. React keeps each root's updates in
 // one queue, so a later request supersedes the held one: a transition request
 // entangles the earlier transition with its own, and an urgent one ends it.
 // ─────────────────────────────────────────────────────────────────────────────
