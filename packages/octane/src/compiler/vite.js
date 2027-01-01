@@ -184,6 +184,13 @@ function independentWidgetManifest(context, bundle, clientBuildId) {
 						`Octane independent Hydrate ${JSON.stringify(template.boundaryId)} has no emitted activation chunk.`,
 					);
 				}
+				// The browser imports the part by its export, which only a chunk of its own keeps.
+				if (entry.facadeModuleId === null) {
+					throw new Error(
+						`The chunk ${JSON.stringify(entry.name)} took in an independent <Hydrate>, which can only start from a chunk of its own: ${cleanModuleId(sourceModuleId)}?octane-hydrate=${part}. ` +
+							"Leave such ids out of your chunk group: `codeSplitting: { includeDependenciesRecursively: false, groups: [{ test: (id) => !id.includes('octane-hydrate=') && …, … }] }`.",
+					);
+				}
 				widgets[template.boundaryId] = {
 					version: 1,
 					boundaryId: template.boundaryId,

@@ -40,11 +40,11 @@ export function Two() @{ <main>{'two'}<Card /></main> }`,
 };
 
 /** Build an app with two pages that share a card, and serve the first one. */
-async function buildAndServe(output: Rollup.OutputOptions) {
+async function buildAndServe(output: Rollup.OutputOptions, card = files['src/Card.tsrx']) {
 	const project = createTempProject('octane-vite-chunk-groups');
 	projects.push(project);
 	const { root } = project;
-	for (const [file, contents] of Object.entries(files)) {
+	for (const [file, contents] of Object.entries({ ...files, 'src/Card.tsrx': card })) {
 		fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
 		fs.writeFileSync(path.join(root, file), contents);
 	}
@@ -80,5 +80,15 @@ describe('chunk groups of an app', { timeout: 120_000 }, () => {
 	])('builds %s', async (_, codeSplitting, strictExecutionOrder) => {
 		const html = await buildAndServe({ codeSplitting, strictExecutionOrder });
 		expect(html).toContain('<p>late</p>');
+	});
+
+	it('keeps independent parts out of a group', async () => {
+		const card = files['src/Card.tsrx'].replace('<Hydrate ', '<Hydrate independent ');
+		await expect(buildAndServe({ codeSplitting: alone }, card)).rejects.toThrow(
+			/"ui".*Card\.tsrx\?octane-hydrate=0.*`codeSplitting: \{ includeDependenciesRecursively: false/,
+		);
+		const test = (id: string) => !id.includes('octane-hydrate=') && /Card/.test(id);
+		const codeSplitting = { ...alone, groups: [{ ...group, test }] };
+		expect(await buildAndServe({ codeSplitting }, card)).toContain('<p>late</p>');
 	});
 });
