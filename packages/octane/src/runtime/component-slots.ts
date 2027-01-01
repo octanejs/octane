@@ -164,7 +164,7 @@ import {
 import { hostElementBody, hostStringTagBody, journalRootChildShape } from './deopt.js';
 import { forEachSubtreeChild } from './activity.js';
 import { queuedStyleScope } from './host-props.js';
-import { type ForSlot, removeRange } from './lists.js';
+import { type ForSlot, lastBefore, removeRange } from './lists.js';
 import {
 	BAG_QUEUED,
 	BAG_SIZE,
@@ -184,7 +184,7 @@ import {
 	setSlotBound,
 } from './commit.js';
 import { getFirstChild, getNextSibling } from './templates.js';
-import { installRootSuspense } from '../rollback-flag.js';
+import { ROOT_SUSPENSE, installRootSuspense } from '../rollback-flag.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
@@ -1335,7 +1335,7 @@ export function componentSlotImpl(
 					} finally {
 						const last = state.anchor ? state.anchor.previousSibling : domParent.lastChild;
 						if (last !== null && last !== before) {
-							b.startMarker = last;
+							b.startMarker = ROOT_SUSPENSE && !b.mounted ? singleRootStart(before, last) : last;
 							b.endMarker = last;
 						}
 					}
@@ -1395,7 +1395,9 @@ export function componentSlotImpl(
 					journalRootProperty(state.block, 'props', state.block.props);
 				state.block.props = renderProps;
 			}
-			if (
+			if (ROOT_SUSPENSE && state.singleRoot && state.block.startMarker === null)
+				renderSuspendedRoot(parentBlock, state, state.block);
+			else if (
 				!TRANSITION_ROOT_DRIVER ||
 				!SLICE_ACTIVE ||
 				!TRANSITION_ROOT_DRIVER.deferIfYielded(state.block)
@@ -1415,6 +1417,60 @@ export function componentSlotImpl(
 	} finally {
 		if (freshEnd !== null) settleFreshSlot(parentScope, freshEnd, freshAnchor);
 	}
+}
+
+/** A single root that hasn't recorded its content, and the node before it. */
+interface SingleRootContent {
+	block: Block;
+	before: Node | null;
+}
+
+/**
+ * Render a single root whose first render suspended before it had content, and
+ * record the content on its Block, as a first render does: nothing else takes
+ * that content out again. Over committed DOM the content lands at commit, so
+ * the two steps that record it are queued right around it. A neighbor can land
+ * in the same commit, in the order of the queue, so like one that is new this
+ * component is not put off to a later slice.
+ */
+function renderSuspendedRoot(parentBlock: Block, state: CompSlot, block: Block): void {
+	const ops = usesFrontier(block, block.parentNode) ? ROOT_RENDER_TRANSACTION!.ops : null;
+	if (
+		ops === null &&
+		TRANSITION_ROOT_DRIVER &&
+		SLICE_ACTIVE &&
+		deferSingleRootSlot(parentBlock, block.parentNode, state, block)
+	)
+		return;
+	const root: SingleRootContent = { block, before: null };
+	if (ops === null) noteSingleRootPlace(root);
+	else ops.push(noteSingleRootPlace, root);
+	try {
+		renderBlock(block);
+	} finally {
+		if (ops === null) recordSingleRoot(root);
+		else ops.push(recordSingleRoot, root);
+	}
+}
+
+function noteSingleRootPlace(root: SingleRootContent): void {
+	root.before = lastBefore(root.block.parentNode, root.block.endMarker);
+}
+
+function recordSingleRoot({ block, before }: SingleRootContent): void {
+	const last = lastBefore(block.parentNode, block.endMarker);
+	if (block.disposed || block.startMarker !== null || last === null || last === before) return;
+	block.startMarker = singleRootStart(before, last);
+	block.endMarker = last;
+}
+
+/**
+ * The start of the content a single root added between `before` and `last`:
+ * its one element, or the pair around a branch that suspended inside its own.
+ */
+function singleRootStart(before: Node | null, last: Node): Node {
+	if (last.nodeType !== 8) return last;
+	return (before === null ? last.parentNode!.firstChild : before.nextSibling)!;
 }
 
 // Out-of-line helper so componentSlotImpl stays compact on the non-sliced fast path.
@@ -1451,8 +1507,14 @@ function deferSingleRootSlot(
 				if (last !== null && last !== beforeMount) {
 					// A self-marked parent, such as a keyed row whose only child is
 					// this component, took `tmp` as its boundary at mount.
-					replaceSharedBlockBoundary(b.parentBlock, tmp, tmp, last, last);
-					b.startMarker = last;
+					replaceSharedBlockBoundary(
+						b.parentBlock,
+						tmp,
+						tmp,
+						ROOT_SUSPENSE ? singleRootStart(beforeMount, last) : last,
+						last,
+					);
+					b.startMarker = ROOT_SUSPENSE ? singleRootStart(beforeMount, last) : last;
 					b.endMarker = last;
 				} else if (b.endMarker === tmp) {
 					b.endMarker = state.anchor;
