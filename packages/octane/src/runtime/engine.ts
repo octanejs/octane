@@ -336,6 +336,7 @@ import {
 	type findScheduledVisibilityOwner,
 	handleStepError,
 	findHiddenActivity,
+	findCatchPlace,
 	findTryHandler,
 	handleRenderError,
 } from './suspense.js';
@@ -670,6 +671,9 @@ let COMMIT_PHASE_ERRORS: Array<{
 	block: Block | null;
 	error: unknown;
 	handler?: TryHandler | null | undefined;
+	/** The content around the @try that can show it. */
+	place: Block | null;
+	attach: boolean;
 }> | null = null;
 // Callback refs are commit-phase callbacks too. Track them separately from
 // effect callbacks so an attach that repeatedly schedules its owner participates
@@ -4672,7 +4676,7 @@ export function drainQueuedRefDetaches(): void {
 			const handler = q[i + 2] as TryHandler | null;
 			const owner = q[i + 3] as Block | null;
 			if (handler !== null) {
-				reportCaughtError(owner, err, handler(err));
+				reportEffectError(owner, err, handler);
 			} else if (!reportUncaughtError(owner, err)) console.error(err);
 		}
 	}
@@ -4733,7 +4737,7 @@ export function drainQueuedRefAttaches(): void {
 			if (err instanceof MaximumUpdateDepthError) throw err;
 			const handler = findTryHandler(r.block);
 			if (handler) {
-				reportCaughtError(r.block, err, handler(err));
+				reportEffectError(r.block, err, handler, true);
 			} else if (!reportUncaughtError(r.block, err)) console.error(err);
 		}
 	}
@@ -5414,7 +5418,15 @@ function finishEffectCommit(): void {
 	if (--EFFECT_COMMIT_DEPTH !== 0 || COMMIT_PHASE_ERRORS === null) return;
 	const errors = COMMIT_PHASE_ERRORS;
 	COMMIT_PHASE_ERRORS = null;
-	for (const { block, error, handler } of errors) reportEffectError(block, error, handler);
+	// A @catch shows the last of its errors. That's the one of a ref, although refs attach before
+	// the layout effects run.
+	errors.sort((a, b) => +a.attach - +b.attach);
+	for (const { block, error, handler, place, attach } of errors)
+		// The whole @try has left since then, by an update or an earlier error. Further out, this
+		// error would replace that one.
+		if (place !== null && place.disposed) {
+			if (!reportCaughtError(block, error)) console.error(error);
+		} else reportEffectError(block, error, handler, attach);
 	// flushSync arms no microtask to commit the fallbacks. Queued renders and pending
 	// snapshots already lead to a commit that covers them, so do not add one before it.
 	if (
@@ -5426,13 +5438,19 @@ function finishEffectCommit(): void {
 		commitEffects();
 }
 
+/**
+ * Hand an error of an effect or a ref to its @catch. During a commit it waits for the end: the
+ * content that the @catch mounts would miss the rest of this commit, and its effects with it.
+ */
 export function reportEffectError(
 	block: Block | null,
 	error: unknown,
 	capturedHandler?: TryHandler | null,
+	attach = false,
 ): void {
 	if (EFFECT_COMMIT_DEPTH > 0) {
-		(COMMIT_PHASE_ERRORS ??= []).push({ block, error, handler: capturedHandler });
+		const place = findCatchPlace(block);
+		(COMMIT_PHASE_ERRORS ??= []).push({ block, error, handler: capturedHandler, place, attach });
 		return;
 	}
 	const handler =
@@ -5442,8 +5460,14 @@ export function reportEffectError(
 				? findTryHandler(block)
 				: null;
 	if (CATCH_ARM_ENABLED && handler !== null) {
-		reportCaughtError(block, error, handler(error));
-		return;
+		// Cleanups bring their handler. They run only once, so their errors can't wait for a hidden
+		// @catch that may never show.
+		const cleanup = !!capturedHandler && !attach;
+		const caught = handler(error, cleanup);
+		if (caught !== false) {
+			reportCaughtError(block, error, cleanup ? undefined : caught);
+			return;
+		}
 	}
 	let root = block;
 	while (root !== null && root.parentBlock !== null) root = root.parentBlock;
@@ -6539,9 +6563,9 @@ export function hideActivityRefs(activity: ActivitySlot): void {
 				}
 			} catch (err) {
 				if (err instanceof MaximumUpdateDepthError) throw err;
-				const handler = findTryHandler(entry.scope.block);
+				const handler = findTryHandler(entry.scope.block, true);
 				if (handler !== null) {
-					reportCaughtError(entry.scope.block, err, handler(err));
+					reportEffectError(entry.scope.block, err, handler);
 				} else if (!reportUncaughtError(entry.scope.block, err)) console.error(err);
 			}
 		}

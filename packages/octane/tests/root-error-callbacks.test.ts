@@ -43,11 +43,19 @@ import {
 	CaughtRenderFallback,
 	LayoutResetCaughtHost,
 	HiddenInlineCaughtHost,
+	HidingCleanupHost,
+	HidingCatchContentHost,
+	WaitingCatchHost,
+	FailingCatchHost,
+	FailingRefHost,
+	FailingPartsHost,
 	SuspenseReparkCaughtHost,
 	InterruptedActivityCaughtHost,
 	type ParentErrorProps,
 	type HiddenCaughtActions,
 	type ReparkCaughtActions,
+	type HidingCleanupProps,
+	type FailingPartsProps,
 	triggerRenderThrow,
 	triggerEffectThrow,
 	triggerCleanupThrowerRemoval,
@@ -846,6 +854,295 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 		expect((onCaughtError.mock.calls[0][0] as Error).message).toBe('cleanup-boom');
 		root.unmount();
 	});
+
+	it.each(['mount', 'unmount'] as const)(
+		'attaches the ref and runs the layout effect of the @catch content when a ref throws on %s in flushSync',
+		async (on) => {
+			const error = new Error('ref-boom');
+			const api = { toggle() {} };
+			const { fallbackRef, onFallbackLayout, onCaughtError, onUncaughtError } =
+				observeCaughtCommit(container);
+			const root = createRoot(container, { onCaughtError, onUncaughtError });
+			try {
+				await act(() =>
+					root.render(FailingRefHost, { api, on, error, fallbackRef, onFallbackLayout }),
+				);
+				// Without act(), which would commit once more.
+				flushSync(() => api.toggle());
+				expect(visibleText(container)).toBe('caught:ref-boom');
+				expect(fallbackRef.current?.isConnected).toBe(true);
+				expect(onFallbackLayout).toHaveBeenCalledTimes(1);
+				expect(onCaughtError.mock.calls).toEqual([[error]]);
+				expect(onUncaughtError).not.toHaveBeenCalled();
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	describe('errors of refs and layout effects in one commit', () => {
+		function showParts(
+			parts: FailingPartsProps['parts'],
+			inner: FailingPartsProps['inner'],
+			onLayout: (root: ReturnType<typeof createRoot>) => void = () => {},
+		) {
+			const onCaughtError = vi.fn();
+			const onUncaughtError = vi.fn();
+			const root = createRoot(container, { onCaughtError, onUncaughtError });
+			const api = { show() {} };
+			flushSync(() =>
+				root.render(FailingPartsHost, { api, parts, inner, onLayout: () => onLayout(root) }),
+			);
+			flushSync(() => api.show());
+			expect(onUncaughtError).not.toHaveBeenCalled();
+			return { root, caught: onCaughtError.mock.calls.map(([error]) => error.message) };
+		}
+
+		it.each(['ref', 'layout'] as const)(
+			'only reports the error of a %s when a layout effect removes the root',
+			(phase) => {
+				const inner = { phase, error: new Error('a') };
+				const { caught } = showParts([], inner, (root) => root.unmount());
+				expect(container.innerHTML).toBe('');
+				expect(caught).toEqual(['a']);
+			},
+		);
+
+		it.each(['ref', 'layout'] as const)(
+			'keeps the error that removed an inner @try when its %s fails too',
+			(phase) => {
+				const inner = { phase, error: new Error('b') };
+				const { root, caught } = showParts([{ phase, error: new Error('a') }], inner);
+				expect(visibleText(container)).toBe('outer caught:a');
+				expect(caught).toEqual(['a', 'b']);
+				root.unmount();
+			},
+		);
+
+		it('logs the error of an inner @try that has left if there is no onCaughtError', () => {
+			const root = createRoot(container);
+			const api = { show() {} };
+			const error = new Error('b');
+			const parts: FailingPartsProps['parts'] = [{ phase: 'layout', error: new Error('a') }];
+			const inner = { phase: 'layout', error } as const;
+			flushSync(() => root.render(FailingPartsHost, { api, parts, inner, onLayout() {} }));
+			flushSync(() => api.show());
+			expect(visibleText(container)).toBe('outer caught:a');
+			expect(errSpy.mock.calls).toEqual([[error]]);
+			root.unmount();
+		});
+
+		it('shows the error of a ref and reports the one of a layout effect', () => {
+			const parts: FailingPartsProps['parts'] = [
+				{ phase: 'layout', error: new Error('a') },
+				{ phase: 'ref', error: new Error('b') },
+			];
+			const { root, caught } = showParts(parts, null);
+			expect(visibleText(container)).toBe('outer caught:b');
+			expect(caught).toEqual(['a', 'b']);
+			root.unmount();
+		});
+	});
+
+	describe.each([
+		['suspense', 'layout'],
+		['suspense', 'ref'],
+		['activity', 'layout'],
+		['activity', 'passive'],
+	] as const)('a cleanup that fails when content gets hidden (%s, %s)', (by, phase) => {
+		function mountHidingCleanup(
+			caught: boolean,
+			waits: boolean,
+			inCatch = false,
+			ownPending = false,
+		) {
+			const data = Promise.withResolvers<string>();
+			const details = Promise.withResolvers<string>();
+			const api: HidingCleanupProps['api'] = { hide() {}, show() {}, fail() {} };
+			const onCaughtError = vi.fn();
+			const onUncaughtError = vi.fn();
+			const root = createRoot(container, { onCaughtError, onUncaughtError });
+			const error = new Error('hide-boom');
+			const otherRef = vi.fn((element: Element | null) => void element);
+			const catchRef = vi.fn((element: Element | null) => void element);
+			const render = () =>
+				root.render(inCatch ? HidingCatchContentHost : HidingCleanupHost, {
+					api,
+					by,
+					phase,
+					error,
+					caught,
+					data: data.promise,
+					details: waits ? details.promise : null,
+					inCatch,
+					otherRef,
+					catchRef,
+					ownPending,
+				});
+			const hide = () => act(() => flushSync(() => api.hide()));
+			const reveal = () =>
+				act(() => (by === 'activity' ? flushSync(() => api.show()) : data.resolve('data|')));
+			return {
+				root,
+				render,
+				api,
+				error,
+				details,
+				otherRef,
+				catchRef,
+				hide,
+				reveal,
+				onCaughtError,
+				onUncaughtError,
+			};
+		}
+		const hiddenText = by === 'activity' ? 'beside|' : 'beside|outer loading';
+		const shown = by === 'activity' ? 'beside|' : 'beside|data|';
+
+		const ownPending = [
+			['without', false],
+			['with', true],
+		] as const;
+
+		it.each(ownPending)(
+			'shows it in its @catch %s an own @pending and reports it once',
+			async (_, own) => {
+				const page = mountHidingCleanup(true, false, false, own);
+				try {
+					await act(page.render);
+					expect(visibleText(container)).toBe('beside|content');
+					expect(page.otherRef.mock.calls).toEqual([[expect.any(Element)]]);
+					page.otherRef.mockClear();
+					await page.hide();
+					expect(visibleText(container)).toBe(hiddenText);
+					await page.reveal();
+					expect(page.otherRef.mock.calls).toEqual([[null]]);
+					expect(visibleText(container)).toBe(shown + 'caught:hide-boom');
+					expect(page.onCaughtError.mock.calls.map(([error]) => error)).toEqual([page.error]);
+					expect(page.onUncaughtError).not.toHaveBeenCalled();
+				} finally {
+					page.root.unmount();
+				}
+			},
+		);
+
+		it.each(ownPending)(
+			'shows it in the same @catch %s an own @pending when it belongs to the @catch content',
+			async (_, own) => {
+				const page = mountHidingCleanup(true, false, true, own);
+				try {
+					await act(page.render);
+					expect(visibleText(container)).toBe('beside|caught:render-boomcontent');
+					page.onCaughtError.mockClear();
+					page.otherRef.mockClear();
+					await page.hide();
+					await page.reveal();
+					// The old one detaches once, and the one in the new content attaches.
+					expect(page.otherRef.mock.calls).toEqual([[null], [expect.any(Element)]]);
+					expect(visibleText(container)).toBe(shown + 'caught:hide-boomcontent');
+					expect(page.onCaughtError.mock.calls.map(([error]) => error)).toEqual([page.error]);
+					expect(page.onUncaughtError).not.toHaveBeenCalled();
+				} finally {
+					page.root.unmount();
+				}
+			},
+		);
+
+		it('attaches a ref of the @catch content once, when it shows', async () => {
+			const page = mountHidingCleanup(true, false);
+			try {
+				await act(page.render);
+				await page.hide();
+				// An effect keeps running behind a @pending. Its cleanup fails after this error.
+				await act(() => flushSync(() => page.api.fail()));
+				expect(visibleText(container)).toBe(hiddenText);
+				expect(page.catchRef).not.toHaveBeenCalled();
+				await page.reveal();
+				expect(visibleText(container)).toBe(shown + 'caught:hide-boom');
+				expect(page.catchRef.mock.calls).toEqual([[expect.any(Element)]]);
+			} finally {
+				page.root.unmount();
+			}
+		});
+
+		it('settles while the @catch content loads data', async () => {
+			const page = mountHidingCleanup(true, true);
+			try {
+				await act(page.render);
+				await page.hide();
+				expect(visibleText(container)).toBe(hiddenText);
+				await act(() => page.details.resolve('|details'));
+				expect(visibleText(container)).toBe(hiddenText);
+				await page.reveal();
+				expect(visibleText(container)).toBe(shown + 'caught:hide-boom|details');
+				expect(page.onCaughtError.mock.calls.map(([error]) => error)).toEqual([page.error]);
+				expect(page.onUncaughtError).not.toHaveBeenCalled();
+			} finally {
+				page.root.unmount();
+			}
+		});
+
+		it('keeps the page and logs the error without a @catch', async () => {
+			const page = mountHidingCleanup(false, false);
+			try {
+				await act(page.render);
+				errSpy.mockClear();
+				await page.hide();
+				expect(visibleText(container)).toBe(hiddenText);
+				expect(errSpy.mock.calls).toEqual([[page.error]]);
+				expect(page.onCaughtError).not.toHaveBeenCalled();
+				expect(page.onUncaughtError).not.toHaveBeenCalled();
+			} finally {
+				page.root.unmount();
+			}
+		});
+	});
+
+	// The cleanup ran for good. A report that waits for the @catch to show would be lost here.
+	it.each(['passive', 'layout', 'ref'] as const)(
+		'reports the error of a %s cleanup although its waiting @catch never shows',
+		async (phase) => {
+			const error = new Error('cleanup-boom');
+			const api = { fail() {}, remove() {} };
+			const onCaughtError = vi.fn();
+			const onUncaughtError = vi.fn();
+			const root = createRoot(container, { onCaughtError, onUncaughtError });
+			try {
+				const details = new Promise<string>(() => {});
+				await act(() => root.render(WaitingCatchHost, { api, phase, error, details }));
+				expect(visibleText(container)).toBe('content|ready');
+				await act(() => flushSync(() => api.fail()));
+				expect(visibleText(container)).toBe('outer loading');
+				expect(onCaughtError.mock.calls).toEqual([[error]]);
+				await act(() => api.remove());
+				expect(visibleText(container)).toBe('removed');
+				expect(onCaughtError.mock.calls).toEqual([[error]]);
+				expect(onUncaughtError).not.toHaveBeenCalled();
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	it.each(['passive', 'layout', 'ref'] as const)(
+		'does not render a failed @catch again for the error of a %s cleanup',
+		async (phase) => {
+			const api = { fail() {}, remove() {} };
+			const error = new Error('cleanup-boom');
+			const onCatchRender = vi.fn();
+			const onUncaughtError = vi.fn();
+			const root = createRoot(container, { onUncaughtError });
+			try {
+				await act(() => root.render(FailingCatchHost, { api, phase, error, onCatchRender }));
+				expect(visibleText(container)).toBe('beside|content|ready');
+				await act(() => flushSync(() => api.fail()));
+				expect(onCatchRender).toHaveBeenCalledTimes(1);
+				expect(onUncaughtError.mock.calls).toEqual([[error]]);
+			} finally {
+				root.unmount();
+			}
+		},
+	);
 
 	it('onUncaughtError consumes a ref-cleanup throw during root unmount', async () => {
 		const onUncaughtError = vi.fn();

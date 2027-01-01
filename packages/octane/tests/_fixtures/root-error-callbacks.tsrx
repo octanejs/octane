@@ -8,6 +8,7 @@ import {
 	ErrorBoundary,
 	Suspense as CaughtSuspense,
 	use,
+	useCallback,
 	useEffect,
 	useLayoutEffect,
 	useState,
@@ -176,6 +177,284 @@ export function HiddenInlineCaughtHost(props: HiddenCaughtProps) @{
 	} @pending {
 		<span>outer loading</span>
 	}
+}
+
+export interface FailingRefProps extends CaughtFallbackOptions {
+	api: { toggle: () => void };
+	on: 'mount' | 'unmount';
+	error: Error;
+}
+
+function FailingRefContent(props: FailingRefProps) @{
+	const [shown, setShown] = useState(props.on === 'unmount');
+	props.api.toggle = () => setShown(!shown);
+	const ref = useCallback((element: HTMLSpanElement | null) => {
+		if (element !== null && props.on === 'mount') throw props.error;
+		return () => {
+			if (props.on === 'unmount') throw props.error;
+		};
+	}, []);
+	@if (shown) {
+		<span {ref}>content</span>
+	}
+}
+
+export function FailingRefHost(props: FailingRefProps) @{
+	@try {
+		<FailingRefContent {...props} />
+	} @catch (error) {
+		<CaughtRenderFallback
+			{error}
+			fallbackRef={props.fallbackRef}
+			onFallbackLayout={props.onFallbackLayout}
+		/>
+	}
+}
+
+type FailingPart = { phase: 'ref' | 'layout'; error: Error };
+
+function FailsInCommit(props: FailingPart) @{
+	const ref = useCallback((element: HTMLSpanElement | null) => {
+		if (element !== null && props.phase === 'ref') throw props.error;
+	}, []);
+	useLayoutEffect(() => {
+		if (props.phase === 'layout') throw props.error;
+	}, []);
+	<span {ref}>content</span>
+}
+
+function RunsLayoutEffect(props: { run: () => void }) @{
+	useLayoutEffect(() => props.run(), []);
+	<i />
+}
+
+export interface FailingPartsProps {
+	api: { show: () => void };
+	parts: FailingPart[];
+	inner: FailingPart | null;
+	onLayout: () => void;
+}
+
+export function FailingPartsHost(props: FailingPartsProps) @{
+	const [shown, setShown] = useState(false);
+	props.api.show = () => setShown(true);
+	@try {
+		@if (shown) {
+			<>
+				@for (const part of props.parts; key part.error.message) {
+					<FailsInCommit {...part} />
+				}
+				@if (props.inner !== null) {
+					@try {
+						<FailsInCommit {...props.inner} />
+					} @catch (error) {
+						<p>{('inner ' + caughtRenderText(error)) as string}</p>
+					}
+				}
+				<RunsLayoutEffect run={props.onLayout} />
+			</>
+		}
+	} @catch (error) {
+		<p>{('outer ' + caughtRenderText(error)) as string}</p>
+	}
+}
+
+export interface HidingCleanupProps {
+	api: { hide: () => void; show: () => void; fail: () => void };
+	by: 'activity' | 'suspense';
+	phase: 'passive' | 'layout' | 'ref';
+	error: Error;
+	caught: boolean;
+	data: Promise<string>;
+	details: Promise<string> | null;
+	/** Puts the cleanup and the other ref into the content of the @catch. */
+	inCatch?: boolean;
+	otherRef?: (element: Element | null) => void;
+	catchRef?: (element: Element | null) => void;
+	ownPending?: boolean;
+}
+
+function FailingCleanup(props: Pick<HidingCleanupProps, 'phase' | 'error'>) @{
+	useLayoutEffect(
+		() => () => {
+			if (props.phase === 'layout') throw props.error;
+		},
+		[],
+	);
+	useEffect(
+		() => () => {
+			if (props.phase === 'passive') throw props.error;
+		},
+		[],
+	);
+	const ref = useCallback(
+		() => () => {
+			if (props.phase === 'ref') throw props.error;
+		},
+		[],
+	);
+	<span {ref}>content</span>
+}
+
+function LoadedText(props: { promise: Promise<string> }) @{
+	const value = use(props.promise);
+	<span>{value as string}</span>
+}
+
+function RenderFails() @{
+	throw new Error('render-boom');
+	<i />
+}
+
+function CleanupAndRef(props: HidingCleanupProps) @{
+	<>
+		<FailingCleanup {...props} />
+		<b ref={props.otherRef} />
+		<FailsOnDemand api={props.api} />
+	</>
+}
+
+function HidingTryContent(props: HidingCleanupProps) @{
+	@if (props.inCatch) {
+		<RenderFails />
+	} @else {
+		<CleanupAndRef {...props} />
+	}
+}
+
+function HidingCatchContent(props: HidingCleanupProps & { caughtError: unknown }) @{
+	<p ref={props.catchRef}>
+		{caughtRenderText(props.caughtError) as string}
+		@if (props.inCatch) {
+			<CleanupAndRef {...props} />
+		}
+		@if (props.details !== null) {
+			<LoadedText promise={props.details} />
+		}
+	</p>
+}
+
+function HidingCleanupRow(props: HidingCleanupProps) @{
+	@if (props.caught && props.ownPending) {
+		@try {
+			<HidingTryContent {...props} />
+		} @pending {
+			<span>own loading</span>
+		} @catch (error) {
+			<HidingCatchContent {...props} caughtError={error} />
+		}
+	} @else if (props.caught) {
+		@try {
+			<HidingTryContent {...props} />
+		} @catch (error) {
+			<HidingCatchContent {...props} caughtError={error} />
+		}
+	} @else {
+		<FailingCleanup {...props} />
+	}
+}
+
+function LoadsOnHide(props: HidingCleanupProps) @{
+	const [loads, setLoads] = useState(false);
+	props.api.hide = () => setLoads(true);
+	@if (loads) {
+		<LoadedText promise={props.data} />
+	}
+}
+
+function HiddenByActivity(props: HidingCleanupProps) @{
+	const [hidden, setHidden] = useState(false);
+	props.api.hide = () => setHidden(true);
+	props.api.show = () => setHidden(false);
+	<Activity mode={hidden ? 'hidden' : 'visible'}>
+		<HidingCleanupRow {...props} />
+	</Activity>
+}
+
+export function HidingCleanupHost(props: HidingCleanupProps) @{
+	<main>
+		<span>{'beside|'}</span>
+		@if (props.by === 'activity') {
+			<HiddenByActivity {...props} />
+		} @else {
+			@try {
+				// No element of its own around them: each one gets hidden itself.
+				<>
+					<LoadsOnHide {...props} />
+					<HidingCleanupRow {...props} />
+				</>
+			} @pending {
+				<span>outer loading</span>
+			}
+		}
+	</main>
+}
+
+export function HidingCatchContentHost(props: HidingCleanupProps) @{
+	@try {
+		<HidingCleanupHost {...props} />
+	} @catch (error) {
+		<span>{('outer ' + caughtRenderText(error)) as string}</span>
+	}
+}
+
+export interface WaitingCatchProps extends Pick<HidingCleanupProps, 'phase' | 'error' | 'details'> {
+	api: { fail: () => void; remove: () => void };
+}
+
+function FailsOnDemand(props: { api: { fail: () => void }; text?: string }) @{
+	const [failed, setFailed] = useState(false);
+	props.api.fail = () => setFailed(true);
+	if (failed) throw new Error('render-boom');
+	<i>{(props.text ?? '') as string}</i>
+}
+
+export function WaitingCatchHost(props: WaitingCatchProps) @{
+	const [removed, setRemoved] = useState(false);
+	props.api.remove = () => setRemoved(true);
+	@try {
+		@if (removed) {
+			<span>removed</span>
+		} @else {
+			@try {
+				<section>
+					<FailingCleanup {...props} />
+					<FailsOnDemand api={props.api} text="|ready" />
+				</section>
+			} @catch (error) {
+				<LoadedText promise={props.details!} />
+			}
+		}
+	} @pending {
+		<span>outer loading</span>
+	} @catch (error) {
+		<span>{('outer ' + caughtRenderText(error)) as string}</span>
+	}
+}
+
+export interface FailingCatchProps extends Pick<HidingCleanupProps, 'phase' | 'error'> {
+	api: WaitingCatchProps['api'];
+	onCatchRender: () => void;
+}
+
+function CatchFails(props: Pick<FailingCatchProps, 'onCatchRender'>) @{
+	props.onCatchRender();
+	throw new Error('catch-boom');
+	<i />
+}
+
+export function FailingCatchHost(props: FailingCatchProps) @{
+	<main>
+		<span>{'beside|'}</span>
+		@try {
+			<section>
+				<FailingCleanup {...props} />
+				<FailsOnDemand api={props.api} text="|ready" />
+			</section>
+		} @catch (error) {
+			<CatchFails onCatchRender={props.onCatchRender} />
+		}
+	</main>
 }
 
 export interface ReparkCaughtActions {
