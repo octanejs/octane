@@ -3866,8 +3866,12 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		if ((CURRENT_BLOCK !== null || (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE)) && parent !== null)
 			throw nextError;
 		if (parent !== null) {
+			const owner = state.parentBlock.idState.renderOwner;
+			const attempt = owner?.generation;
 			try {
-				parent(nextError);
+				const outer = parent(nextError);
+				// If that @catch waits, the root can drop this attempt. The next one reports the error.
+				if (owner?.generation === attempt) reportCaughtError(state.parentBlock, nextError, outer);
 			} finally {
 				// Another renderer may have taken it: no boundary cleared this.
 				FALLBACK_FAILED = false;

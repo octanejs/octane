@@ -1293,10 +1293,11 @@ render at transition priority in a later host task (see the scheduler section
 below), so a backlog of queued dispatches that settle together commits once, with
 the final state, and intermediate results never commit. A hundred synchronous
 `useActionState` dispatches commit twice, `isPending` and then the result, as in
-React. Two differences remain: an action error does **not** cancel queued
-dispatches (octane keeps threading), and every dispatch, even of a synchronous
-action, starts its action one microtask after the call, where React runs the
-first queued action synchronously.
+React. Three differences remain: an action error does **not** cancel queued
+dispatches (octane keeps threading), an action that fails after its component
+has gone logs the error with `console.error`, where React drops it, and every
+dispatch, even of a synchronous action, starts its action one microtask after
+the call, where React runs the first queued action synchronously.
 
 ## Attributes: native names, React's value rules
 
@@ -1595,7 +1596,8 @@ export function Page({ title }) @{
 
 A `<title>` that stays in the page still sets `document.title` if no other
 `<title>` comes before it. Google only accepts a `<link rel="canonical">` in the
-head.
+head. In development, the console names a tag that stays in the page although
+React would hoist it.
 
 Two more Fizz-parity behaviors on the server: `<meta charSet>` and
 `<meta name="viewport">` serialize at the FRONT of the head (charset first —
@@ -1623,11 +1625,13 @@ React Float **resources** are supported with React's semantics:
   The CSS is NOT scoped — every other `<style>`, whether standalone in a
   template scope or assigned (`const theme = <style>…</style>`), belongs to
   Octane's sibling-scope model above, and `apply` on a resource is an error
-  (`STYLE_APPLY_UNSUPPORTED_HOST`). Two adaptations: Octane emits one `<style>`
+  (`STYLE_APPLY_UNSUPPORTED_HOST`). Three adaptations: Octane emits one `<style>`
   tag per resource rather than merging same-precedence rules into a single tag
-  (grouping and order are preserved), and CSS containing `</style` fails
+  (grouping and order are preserved); CSS containing `</style` fails
   closed in SSR with a development diagnostic (raw-text serialization cannot
-  escape it; the client inserts via `textContent`, which is always safe).
+  escape it; the client inserts via `textContent`, which is always safe); and
+  a resource in an `<svg>` goes to the head too, where React leaves it in the
+  drawing. Its CSS applies to the whole page either way.
 - `preloadModule`/`preinitModule` join `preload`/`preinit`/`preconnect`/
   `prefetchDNS`.
 - Classification is static: a spread-carried `precedence`/`async` keeps the
@@ -1636,8 +1640,8 @@ React Float **resources** are supported with React's semantics:
   with their `itemScope` host; metadata/resources that are direct children
   of `<noscript>` stay in the fallback content (one nesting level today —
   metadata wrapped in a further host INSIDE `<noscript>` still hoists; a
-  documented bound, not a contract); and nothing hoists from an SVG lexical
-  scope (`foreignObject` children re-enter the HTML rules). One template-model
+  documented bound, not a contract); and nothing but a style resource hoists
+  from an SVG lexical scope (`foreignObject` children re-enter the HTML rules). One template-model
   bound: `<meta>` inside `<svg>` on a pure client mount is relocated by the
   HTML parser's foreign-content breakout rules — it still never becomes
   document metadata, but it cannot be kept inside the `<svg>` the way React's
@@ -2694,6 +2698,12 @@ its interaction events until that replay runs, so one arriving in between is
 replayed after the captured ones instead of reaching the hydrated handlers
 first. Handlers see those events in the order the user produced them, as in
 React.
+
+The replay doesn't wait for a nested `<Suspense>` or `@try` with `@pending` whose
+content isn't ready yet, so handlers in there miss the event. In React they miss
+a click too, but if the focus or pointer is still there, they receive a replayed
+`focusin` or `pointerover` once their boundary hydrates. See
+[Content that still waits inside the boundary](./deferred-hydration.md#content-that-still-waits-inside-the-boundary).
 
 `hydrateRoot` has no `formState` option: resuming `useActionState` from an MPA
 form POST requires React's server-action state serialization, which is part of

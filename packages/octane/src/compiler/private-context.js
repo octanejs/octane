@@ -8,6 +8,7 @@ import {
 	findReturnedJsxTemplateBodies,
 	hasOwnValueReturn,
 } from './descriptor-lowering.js';
+import { DESCRIPTOR_HOST_TAGS, isComponentTag } from './render-classification.js';
 
 // Directive arms render template output exactly as their parent position does.
 // Only the arms: tests, iterables and keys stay ordinary expressions. An
@@ -39,17 +40,19 @@ const isArmBlock = (owner, parent, key) =>
  * Only private contexts whose complete authored lifetime stays in template
  * bodies. `isDescriptorChildrenImport` is the bundler's proof that an imported
  * component keeps descriptor children, as the compile option of that name.
+ * `authored` is the module before `<Hydrate>` parts were split off, whose code may
+ * call a function that `ast` only declares.
  */
-export function findPrivateCompiledContexts(ast, isDescriptorChildrenImport) {
+export function findPrivateCompiledContexts(ast, isDescriptorChildrenImport, authored) {
 	return new Map(
-		[...findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport)].map(
+		[...findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport, authored)].map(
 			([name, context]) => [name, context.callee],
 		),
 	);
 }
 
 /** Definition and exact provider tags accepted by the same closed-module proof. */
-export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport) {
+export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport, authored = ast) {
 	const imports = new Map();
 	for (const statement of ast.body ?? []) {
 		if (
@@ -63,7 +66,7 @@ export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport
 			if (
 				specifier.type === 'ImportSpecifier' &&
 				specifier.importKind !== 'type' &&
-				['createContext', 'use', 'useContext'].includes(name)
+				['createContext', 'use', 'useContext', 'Fragment'].includes(name)
 			)
 				imports.set(specifier.local.name, name);
 		}
@@ -110,12 +113,15 @@ export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport
 	if (contexts.size === 0) return new Map();
 	// A provider is proven only where its tag lowers to a compiled component
 	// call whose children are a compiled body. Children of a descriptorChildren
-	// component, the returned-JSX form of a directly called `@{ … }` function, and
-	// the template of one that can return early lower to element descriptors
-	// instead, which only the public provider renders. The compiler does keep some
+	// component, everything in an element that is itself built as a descriptor,
+	// the returned-JSX form of a directly called `@{ … }` function, and the
+	// template of one that can return early lower to element descriptors instead,
+	// which only the public provider renders. The compiler does keep some
 	// templates compiled after an early return; declining those is only larger.
 	const descriptorChildren = collectDescriptorChildrenBindings(ast, isDescriptorChildrenImport);
-	const returnedJsx = findReturnedJsxTemplateBodies(ast);
+	const returnedJsx = new Set(
+		[...findReturnedJsxTemplateBodies(authored)].map((body) => body.start),
+	);
 	const keepsDescriptorChildren = (element) => {
 		const name = element.openingElement?.name;
 		return (
@@ -124,6 +130,15 @@ export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport
 			(lexical.nodeScopes.get(name) === undefined || moduleBinding(name))
 		);
 	};
+	// The same rule as the compiler's isDescriptorBuiltElement.
+	const buildsDescriptor = (element) => {
+		const { name, attributes } = element.openingElement;
+		const tag = name.property?.name ?? name.name;
+		const keyed = attributes.some((attribute) => attribute.name?.name === 'key');
+		if (isComponentTag(element))
+			return keyed && (tag === 'Fragment' || imports.get(tag) === 'Fragment');
+		return keyed || element._octaneImperativeHost === true || DESCRIPTOR_HOST_TAGS.has(tag);
+	};
 	// A function's `@{ … }` body renders a template unless the function also
 	// has a returned-JSX form or can return early. A child block with setup is
 	// its own render body; a render-only child block is transparent grouping in
@@ -131,7 +146,7 @@ export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport
 	const rendersTemplate = (block, parent, key, direct) =>
 		key === 'body' &&
 		['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(parent?.type)
-			? !returnedJsx.has(block) && !hasOwnValueReturn(parent)
+			? !returnedJsx.has(block.start) && !hasOwnValueReturn(parent)
 			: direct || (block.body?.length ?? 0) > 0;
 	let opaque = false;
 	const providerChildren = (element) =>
@@ -211,7 +226,9 @@ export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport
 						((node.type === 'JSXElement' &&
 							(childKey === 'openingElement' ||
 								childKey === 'closingElement' ||
-								(childKey === 'children' && !keepsDescriptorChildren(node)))) ||
+								(childKey === 'children' &&
+									!keepsDescriptorChildren(node) &&
+									!buildsDescriptor(node)))) ||
 							(node.type === 'JSXFragment' && childKey === 'children') ||
 							((node.type === 'JSXOpeningElement' || node.type === 'JSXClosingElement') &&
 								childKey === 'name') ||

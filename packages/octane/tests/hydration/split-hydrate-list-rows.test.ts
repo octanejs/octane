@@ -81,8 +81,10 @@ const ROWS: Record<string, Row> = {
 		parts: [],
 		text: (label) => (label === 'b' ? 'ab' : 'a'),
 	},
-	'a boundary as the row, with a handler that assigns the item': {
-		row: "<Hydrate key={item} when={when}><p onClick={() => { item = ''; }}>{item}</p></Hydrate>",
+	// A split child only receives the value, so there it's a compile error.
+	'an unsplit boundary as the row, with a handler that assigns the item': {
+		row: "<Hydrate key={item} when={when} split={false}><p onClick={() => { item = ''; }}>{item}</p></Hydrate>",
+		parts: [],
 	},
 };
 
@@ -122,7 +124,13 @@ describe.each([false, true])('a list with a `<Hydrate>` in each row (dev: %s)', 
 		const container = document.createElement('div');
 		document.body.appendChild(container);
 		containers.push(container);
-		container.innerHTML = ServerRT.renderToString(server['App'], { label: 'b' }).html;
+		// A style's CSS is part of `textContent`, so the head stays out of the page.
+		const { html } = ServerRT.renderToString(
+			server['App'],
+			{ label: 'b' },
+			{ headChannel: 'separate' },
+		);
+		container.innerHTML = html;
 		expect(container.textContent).toBe(text('b'));
 		const elements = Array.from(container.querySelectorAll('*'));
 		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});

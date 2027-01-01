@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { mount, act, flushEffects, createLog } from '../_helpers';
 import { createRoot, flushSync, startTransition, type ComponentBody } from '../../src/index.js';
 import {
@@ -442,6 +442,13 @@ describe('an update in one part of the page, an error in another', () => {
 		set.slow('ready');
 		set.failing(new Error('failed'));
 	};
+	/**
+	 * A transition then renders in one step, also on a slow machine. If a step ends just
+	 * before a fallback renders, Octane reports its error early, and a second time later.
+	 */
+	const stopClock = () => vi.spyOn(performance, 'now').mockReturnValue(1000);
+	beforeEach(() => void stopClock());
+
 	/** Each look at the clock uses up the time of a step. */
 	const renderInSteps = () => {
 		let now = 0;
@@ -519,7 +526,7 @@ describe('an update in one part of the page, an error in another', () => {
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		// Only an urgent update replaces the rest of the page.
 		expect(container.textContent!.includes('loading everything')).toBe(update === flushSync);
-		vi.restoreAllMocks();
+		stopClock();
 		await act(async () => load('caught'));
 		expect(container.textContent).toBe('header. panel caught failedagain');
 		expect({ caught, uncaught }).toEqual({ caught: ['failed'], uncaught: [] });

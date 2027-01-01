@@ -231,8 +231,21 @@ async function everything(storage: PersistentStorage, partition: string) {
 	return JSON.stringify([partition, metas, values]);
 }
 
-/** Wait until the store has written what it queued. */
-const saved = () => new Promise((resolve) => setTimeout(resolve, 20));
+/** Hashes and encryptions under way. A save starts the next as soon as one ends. */
+let encrypting = 0;
+for (const name of ['importKey', 'deriveKey', 'sign', 'encrypt', 'decrypt'] as const) {
+	const run = crypto.subtle[name].bind(crypto.subtle) as (...args: unknown[]) => Promise<any>;
+	crypto.subtle[name] = (...args: unknown[]) => {
+		encrypting++;
+		return run(...args).finally(() => encrypting--);
+	};
+}
+
+/** Wait until the store has written what it queued, however slow the machine is. */
+const saved = async () => {
+	for (let quiet = 0; quiet < 4; quiet = encrypting ? 0 : quiet + 1)
+		await new Promise((resolve) => setTimeout(resolve, 5));
+};
 
 /** `contract` with an output validator that waits for `release`, once it has `entered`. */
 function heldValidation<C extends { output: StandardSchema<unknown, any> }>(contract: C) {
@@ -3154,7 +3167,7 @@ describe('octane/data persistent cache', () => {
 		createDataStore({ transport: first.transport, persist: cache(storage, 'ada') }).invalidate([
 			'count:a',
 		]);
-		await saved();
+		await vi.waitFor(() => expect(listPartitions(storage)).toHaveLength(2));
 
 		const remote = server(books());
 		const after = createDataStore({ transport: remote.transport, persist: cache(storage, 'ada') });
@@ -4651,6 +4664,7 @@ describe('octane/data persistence through a shared owner', () => {
 			shown.stop();
 			await vi.waitFor(() => expect(shown.handle.getSnapshot().status).toBe('pending'));
 			if (when === 'committed') {
+				await saved();
 				const probe = createDataStore({
 					transport: remote.transport,
 					persist: cache(storage, 'ada'),

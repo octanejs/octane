@@ -1246,6 +1246,7 @@ export function App(props: { name: string; link?: { title: string } }) @{
 		}
 		<Frame>@if (props.name) { <b /> }</Frame>
 		<List>{(item: number) => <li>{item}</li>}</List>
+		<List>{(item) => @{ <li>{item}</li> }}</List>
 		{label}
 	</Frame>
 }

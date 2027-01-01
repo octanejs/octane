@@ -96,6 +96,7 @@ const independentHydration = /packages\/octane\/src\/hydration\/independent[^/]*
 async function withPage(
 	root: string,
 	visit: (page: Page, errors: string[], origin: string) => Promise<void>,
+	waitUntil: 'networkidle' | 'commit' = 'networkidle',
 ) {
 	const { handler } = await import(pathToFileURL(path.join(root, 'dist/server/entry.js')).href);
 	const server: Server = createNodeServer(handler, {
@@ -112,7 +113,7 @@ async function withPage(
 		});
 		const address = server.address();
 		const origin = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
-		await page.goto(origin + '/', { waitUntil: 'networkidle' });
+		await page.goto(origin + '/', { waitUntil });
 		await visit(page, errors, origin);
 	} finally {
 		await browser.close();
@@ -193,6 +194,46 @@ export default function Bare() @{
 }`,
 		});
 		expect(renders(streamedSignals)).toBe(true);
+	});
+
+	// The entry starts once the response is complete, so everything before is typed
+	// without the client code. The input arrives after the shell.
+	it('keeps what is typed into an input that streams in late', async () => {
+		const gates = { field: Promise.withResolvers<string>(), end: Promise.withResolvers<string>() };
+		(globalThis as any).__lateInputGates = gates;
+		const { root } = await buildProject({
+			'src/Page.tsrx': `import { Suspense, use } from 'octane';
+import { signal$ } from 'octane/signals';
+const draft$ = signal$('server');
+const loaded = {};
+const read = (name) => (loaded[name] ??= globalThis.__lateInputGates?.[name].promise ?? Promise.resolve(name));
+function Field() @{ <label>{use(read('field')) as string}<input value={draft$} /></label> }
+function End() @{ <p>{use(read('end')) as string}</p> }
+export function Page() @{
+  <main>
+    <output>{draft$}</output>
+    <Suspense fallback={<i>wait</i>}><Field /></Suspense>
+    <Suspense fallback={<i>wait</i>}><End /></Suspense>
+  </main>
+}`,
+		});
+		await withPage(
+			root,
+			async (page, errors) => {
+				await page.locator('output').waitFor();
+				const input = page.locator('input');
+				expect(await input.count()).toBe(0);
+				gates.field.resolve('field');
+				await input.fill('typed');
+				expect(await page.evaluate(() => document.readyState)).toBe('loading');
+				expect(await page.locator('output').textContent()).toBe('server');
+				gates.end.resolve('end');
+				await expect.poll(() => page.locator('output').textContent()).toBe('typed');
+				expect(await input.inputValue()).toBe('typed');
+				expect(errors).toEqual([]);
+			},
+			'commit',
+		);
 	});
 
 	const independentPage = {
