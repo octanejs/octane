@@ -229,6 +229,63 @@ describe('a transition that starts while a deferred value loads', () => {
 		unmount();
 	});
 
+	it('shows the update of an action when the query changes during it and after it', async () => {
+		const { controls, step, arrive, unmount } = await open();
+		await arrive('b', 'note, results b, count 1');
+		const saved = Promise.withResolvers<void>();
+		const save = async () => {
+			await saved.promise;
+			controls.setCount(2);
+		};
+		const setQuery = (query: string) => act(() => flushSync(() => controls.setQuery(query)));
+		await act(() => startTransition(save));
+		await setQuery('c');
+		await act(() => saved.resolve());
+		await setQuery('d');
+		await step(() => {}, 'note, results b, count 2');
+		await arrive('d', 'note, results d, count 2');
+		unmount();
+	});
+
+	it('stays pending until an action that changes the same state ends', async () => {
+		const { controls, step, arrive, unmount } = await open();
+		await arrive('b', 'note, results b, count 1');
+		const saved = Promise.withResolvers<void>();
+		const waiting = 'note pending, results b, count 1';
+		const update = () => {
+			controls.setCount(2);
+			controls.setQuery('c');
+		};
+		const save = async () => {
+			controls.setQuery('d');
+			await saved.promise;
+			startTransition(() => controls.setCount(3));
+		};
+		await step(() => controls.startPage(update), waiting);
+		await step(() => startTransition(save), waiting);
+		await arrive('c', waiting);
+		await step(() => saved.resolve(), waiting);
+		await arrive('d', 'note, results d, count 3');
+		unmount();
+	});
+
+	it('ends when an action sets its state back to what is on screen', async () => {
+		const { controls, step, arrive, unmount } = await open();
+		await arrive('b', 'note, results b, count 1');
+		const saved = Promise.withResolvers<void>();
+		const save = () => {
+			controls.setQuery('b');
+			return saved.promise;
+		};
+		await step(
+			() => controls.startPage(() => controls.setQuery('c')),
+			'note pending, results b, count 1',
+		);
+		await step(() => startTransition(save), 'note, results b, count 1');
+		await step(() => saved.resolve(), 'note, results b, count 1');
+		unmount();
+	});
+
 	it('shows an update when the first query, whose results are there, is back', async () => {
 		const { controls, step, unmount } = await open();
 		const waiting = 'note pending, results a, count 1';

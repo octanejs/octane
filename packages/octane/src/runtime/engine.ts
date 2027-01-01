@@ -304,9 +304,12 @@ import {
 	clearFlushedTransitions,
 	scheduleTransitionBatch,
 	flushTransitionActionBatchIfReady,
+	changesNothing,
 	finishTransitionHookBatch,
+	forgetWaits,
 	type TransitionHold,
 	raiseHeldTransitionBatch,
+	renderDueTransition,
 	releaseTransitionHookHolder,
 	HELD_TRANSITIONS,
 	type WarmHarvestEntry,
@@ -958,10 +961,8 @@ export let TRANSITION_PENDING_COUNT = 0;
 export let TRANSITION_HOLDERS: Map<object, TransitionHold> | null = null;
 /** Holders a new update woke, retried in the transition task once that update committed. */
 let WOKEN_TRANSITION_HOLDERS: Set<object> | null = null;
-/** Boundaries whose next untried batch renders after the transition work waiting now. */
-let ANSWERED_HOLDERS: Set<object> | null = null;
-/** Those of them whose turn it is in the next transition task (adoptTransitionQueue). */
-let UNTRIED_HOLDERS: Set<object> | null = null;
+/** Whether a due batch gets its turn once no other transition work waits (renderDueTransition). */
+let DUE_TURN = false;
 /** Released batches waiting for that task, as (batch, render, fall) triples (retryTransitionBatch). */
 let RETRIED_TRANSITION_BATCHES: Array<TransitionActionBatch | boolean> | null = null;
 /** Released root requests waiting for that task, as (owner, generation) pairs (retryRootRequest). */
@@ -976,9 +977,10 @@ export function suspendingTransitionHold(holder: object): TransitionHold {
 			holder,
 			(hold = {
 				batches: new Map(),
-				untried: new Set(),
+				turn: null,
 				suspends: true,
 				request: -1,
+				requestOn: null,
 				requestBatch: null,
 				rootStamp: -1,
 				wakeable: null,
@@ -989,7 +991,7 @@ export function suspendingTransitionHold(holder: object): TransitionHold {
 		hold.suspends = true;
 		for (const held of hold.batches.keys()) {
 			held.suspended++;
-			hold.untried.add(held);
+			held.due = true;
 		}
 	}
 	return hold;
@@ -1000,7 +1002,7 @@ export function holdTransitionBatch(holder: object, batch: TransitionActionBatch
 	// A retry can suspend on a new promise without adding another hold.
 	const previous = hold.batches.size;
 	hold.batches.set(batch, (holder as TrySlot).pendingThenable ?? null);
-	hold.untried.delete(batch);
+	batch.due = false;
 	if (hold.batches.size === previous) return;
 	batch.pendingHolds = (batch.pendingHolds ?? 0) + 1;
 	if (hold.suspends) batch.suspended++;
@@ -1044,6 +1046,12 @@ export function retryTransitionBatch(
 		scheduleTransitionTask();
 		return;
 	}
+	// Its holds end with a falling edge, which waits for data of its own if that render does.
+	const root = rootTransitionBatch(batch);
+	if (render && changesNothing(root)) {
+		for (const block of root.blocks) forgetWaits(root, block.idState.renderOwner);
+		fall = true;
+	}
 	TRANSITION_DEPTH++;
 	try {
 		if (render && transitionBatchReady(batch)) {
@@ -1065,9 +1073,9 @@ export function unsuspendTransitionHolder(holder: object): void {
 	const hold = TRANSITION_HOLDERS?.get(holder);
 	if (hold === undefined || !hold.suspends) return;
 	hold.suspends = false;
-	hold.untried.clear();
 	for (const batch of hold.batches.keys())
 		if (--batch.suspended === 0) {
+			batch.due = false;
 			(RETRIED_TRANSITION_BATCHES ??= []).push(batch, true, false);
 			scheduleTransitionTask();
 		}
@@ -1257,19 +1265,38 @@ function wakeBatchHolders(root: TransitionActionBatch, sync: boolean): void {
 	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
 }
 
-/** Render `holder`'s next untried batch once the transition work waiting now has rendered. */
-export function queueUntriedBatches(holder: object): void {
-	(ANSWERED_HOLDERS ??= new Set()).add(holder);
+/** Give the next due batch its turn once no other transition work waits. */
+export function queueDueTransition(): void {
+	DUE_TURN = true;
 	scheduleTransitionTask();
+}
+
+/**
+ * A transition that waits gets a turn (renderDueTransition) from a commit that ends another one
+ * and can replace what it waits for, from an update (suspendingTransitionHold), and from an
+ * answer. A render gives none: it can still be dropped. So every turn needs new work.
+ */
+function giveTurns(transaction: RootRenderTransaction): void {
+	if (!transaction.rootRequest && !transaction.batches?.some(transitionBatchReady)) return;
+	for (const [holder, hold] of TRANSITION_HOLDERS!) {
+		if (
+			(holder as TrySlot).__kind !== 'trySlotSlot' ||
+			!hold.suspends ||
+			(holder as TrySlot).parentBlock.idState.renderOwner !== transaction.owner ||
+			// An update already renders these again.
+			WOKEN_TRANSITION_HOLDERS?.has(holder)
+		)
+			continue;
+		for (const batch of hold.batches.keys())
+			if (rootTransitionBatch(batch).heldDrain !== DRAIN_ID) {
+				batch.due = true;
+				queueDueTransition();
+			}
+	}
 }
 
 /** The transition task renders the work held back while urgent work committed. */
 function retryWokenTransitions(): void {
-	const untried = UNTRIED_HOLDERS;
-	if (untried !== null && !TRANSITION_ROOT_DRIVER!.hasPaused()) {
-		UNTRIED_HOLDERS = null;
-		for (const holder of untried) releaseTransitionHookHolder(holder, true, undefined, true);
-	}
 	const woken = WOKEN_TRANSITION_HOLDERS;
 	WOKEN_TRANSITION_HOLDERS = null;
 	if (woken !== null) {
@@ -1293,6 +1320,10 @@ function retryWokenTransitions(): void {
 	if (requests !== null)
 		for (let i = 0; i < requests.length; i += 2)
 			retryRootRequest(requests[i] as RootRenderOwner, requests[i + 1] as number);
+	if (!DUE_TURN || QUEUE.length !== 0 || TRANSITION_QUEUE.length !== 0) return;
+	if (TRANSITION_ROOT_DRIVER!.hasPaused()) return;
+	DUE_TURN = false;
+	renderDueTransition();
 }
 
 /**
@@ -1797,6 +1828,7 @@ export function commitRootRenders(): void {
 					(TRANSITION_HOLDERS === null || TRANSITION_HOLDERS.size === 0)
 				)
 					TRANSITION_HARVEST = TRANSITION_CELL_HARVEST = null;
+				if (TRANSITION_ROOT_DRIVER && TRANSITION_HOLDERS !== null) giveTurns(transaction);
 				// The mutation phase precedes the incoming ref/layout publication.
 				let acceptedGeneration = owner.generation;
 				const ops = transaction.ops;
@@ -2593,7 +2625,7 @@ export function scheduleTransitionTask(): void {
 				(WOKEN_TRANSITION_HOLDERS ||
 					RETRIED_TRANSITION_BATCHES ||
 					RETRIED_ROOT_REQUESTS ||
-					UNTRIED_HOLDERS)
+					DUE_TURN)
 			)
 				retryWokenTransitions();
 			adoptTransitionQueue(true);
@@ -2621,18 +2653,11 @@ export function adoptTransitionQueue(drain?: boolean): void {
 		if (drain === true) TRANSITION_ROOT_DRIVER.armFalls();
 		else scheduleTransitionTask();
 	}
-	if (ROOT_SUSPENSE && ANSWERED_HOLDERS !== null) {
-		for (const holder of ANSWERED_HOLDERS) (UNTRIED_HOLDERS ??= new Set()).add(holder);
-		ANSWERED_HOLDERS = null;
-	}
 	// Woken holds retry in a task of their own, after this drain's commit.
 	if (
 		ROOT_SUSPENSE &&
 		TRANSITION_ROOT_DRIVER &&
-		(WOKEN_TRANSITION_HOLDERS ||
-			RETRIED_TRANSITION_BATCHES ||
-			RETRIED_ROOT_REQUESTS ||
-			UNTRIED_HOLDERS)
+		(WOKEN_TRANSITION_HOLDERS || RETRIED_TRANSITION_BATCHES || RETRIED_ROOT_REQUESTS || DUE_TURN)
 	)
 		scheduleTransitionTask();
 }
@@ -2649,10 +2674,13 @@ export function releaseRenderedHolds(): void {
 		const owner = state.parentBlock.idState.renderOwner!;
 		const transaction = owner.transaction;
 		const hold = TRANSITION_HOLDERS!.get(state);
+		if (state.hiddenDom !== null || hold === undefined) continue;
 		// Without a transaction, this drain rendered nothing here or its render is paused.
-		if (transaction === null || state.hiddenDom !== null || hold === undefined) continue;
-		// A boundary without batches waits for a request, unless the last one just had its turn.
-		if (hold.batches.size === 0 && hold.request !== -1) continue;
+		if (
+			transaction === null &&
+			(hold.batches.size !== 0 || hold.request !== -1 || TRANSITION_ROOT_DRIVER!.isPaused(owner))
+		)
+			continue;
 		// The falling edge is transition work, as in settleTransitionFalls.
 		TRANSITION_DEPTH++;
 		try {
@@ -2660,13 +2688,14 @@ export function releaseRenderedHolds(): void {
 				const root = rootTransitionBatch(batch);
 				if (!transitionBatchReady(root) || batchHasPendingBlock(root)) continue;
 				hold.batches.delete(batch);
-				hold.untried.delete(batch);
+				// It can have joined a ready transition while this hold still waits.
+				if (hold.suspends) batch.suspended--;
 				batch.pendingHolds!--;
 				finishTransitionHookBatch(batch);
 			}
 			if (
 				hold.batches.size === 0 &&
-				(hold.request === -1 || transaction.rootRequest || owner.generation !== hold.request)
+				(hold.request === -1 || transaction?.rootRequest || owner.generation !== hold.request)
 			) {
 				releaseHeldTransition(state);
 				state.pendingThenable = null;
@@ -6528,10 +6557,23 @@ export function runDeferredSwaps(): void {
 	// that ends this task rather than posting another.
 	TRANSITION_TASK_ACTIVE = true;
 	let roots: RootRenderOwner[] | null = null;
+	const swaps = new Map<RootRenderOwner | undefined, DeferredSlot<any>[]>();
 	try {
 		for (let i = 0; i < slots.length; i++) {
-			const root = swapDeferredValue(slots[i]);
+			const root = swapDeferredValue(slots[i], swaps);
 			if (root !== null && !(roots ??= []).includes(root)) roots.push(root);
+		}
+		// As in React, the values one root defers share a transition, and it does not join an
+		// action that is still open.
+		const action = IN_FLIGHT_TRANSITION_ACTION_BATCH;
+		IN_FLIGHT_TRANSITION_ACTION_BATCH = null;
+		try {
+			for (const list of swaps.values())
+				startTransition(() => {
+					for (const slot of list) scheduleDeferredSwap(slot);
+				});
+		} finally {
+			IN_FLIGHT_TRANSITION_ACTION_BATCH = action;
 		}
 		// One deferred attempt per held root. A second would roll back the first,
 		// and its suspension would stop watching the attempt that spawned both.
@@ -6556,7 +6598,10 @@ export function runDeferredSwaps(): void {
 }
 
 /** Swap `s`, or return the held root its rolled-back render left to retry deferred. */
-function swapDeferredValue<T>(s: DeferredSlot<T>): RootRenderOwner | null {
+function swapDeferredValue<T>(
+	s: DeferredSlot<T>,
+	swaps: Map<RootRenderOwner | undefined, DeferredSlot<any>[]>,
+): RootRenderOwner | null {
 	// A duplicate entry finds `scheduled` clear.
 	if (!s.scheduled) return null;
 	s.scheduled = false;
@@ -6580,27 +6625,30 @@ function swapDeferredValue<T>(s: DeferredSlot<T>): RootRenderOwner | null {
 	// useTransition listeners (tickTransitionCount) BEFORE running fn, and
 	// those listeners scheduleRender their own blocks — which must NOT be
 	// tagged as deferred passes.
-	startTransition(() => {
-		DEFERRED_SPAWN = true;
-		try {
-			// A hold of this transition renders the swap again when it retries.
-			const batch = ACTIVE_TRANSITION_ACTION_BATCH!;
-			noteTransitionBlock(rootTransitionBatch(batch), s.block);
-			// A held swap of an older value has nothing left to render.
-			const old = s.swap;
-			if (old !== null && old.pendingHolds && old.merged === null && old.members === null)
-				old.blocks.length = 0;
-			s.swap = batch;
-			s.swapValue = s.next;
-			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
-				__profileSchedule(s.block, 'deferred-value', s.profileSlot);
-				scheduleRender(s.block);
-			} else scheduleRender(s.block);
-		} finally {
-			DEFERRED_SPAWN = false;
-		}
-	});
+	const owner = s.block.idState.renderOwner;
+	const slots = swaps.get(owner);
+	if (slots === undefined) swaps.set(owner, [s]);
+	else slots.push(s);
 	return null;
+}
+
+/** Runs in the swap's transition. */
+function scheduleDeferredSwap<T>(s: DeferredSlot<T>): void {
+	DEFERRED_SPAWN = true;
+	try {
+		// A hold of this transition renders the swap again when it retries.
+		const batch = ACTIVE_TRANSITION_ACTION_BATCH!;
+		noteTransitionBlock(rootTransitionBatch(batch), s.block);
+		(batch.swaps ??= []).push(s);
+		s.swap = batch;
+		s.swapValue = s.next;
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
+			__profileSchedule(s.block, 'deferred-value', s.profileSlot);
+			scheduleRender(s.block);
+		} else scheduleRender(s.block);
+	} finally {
+		DEFERRED_SPAWN = false;
+	}
 }
 
 /** Disconnect the committed identities, including refs replaced by this render. */

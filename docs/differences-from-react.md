@@ -1768,6 +1768,12 @@ React has ten transition lanes and reuses them past ten, which can entangle
 transitions that share a lane. Octane tracks each transition separately and never
 does.
 
+React also commits transitions together that come from one `useTransition` or start
+in one event. Octane keeps these independent: each one shows as soon as its data is
+ready, and `isPending` stays `true` until the last one is done. Two transitions that
+update states of the same component can wait for each other in Octane, even if the
+states are different. In React 19.3 they don't.
+
 Action result rendering is task-batched; Action callback invocation is not paced.
 As in React, a callback can run synchronously during dispatch, and queued callbacks
 run as earlier Actions complete. Many already-ready callbacks doing substantial

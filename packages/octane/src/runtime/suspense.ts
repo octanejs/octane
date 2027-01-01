@@ -103,6 +103,7 @@ import { blockSubtreeDisposed } from './refs.js';
 import { sliceUnwindLength, truncateSliceUnwind, wrapSliceBoundary } from './transitions.js';
 import {
 	VIEW_TRANSITION_DRIVER,
+	TRANSITION_HOLDERS,
 	inFlush,
 	syncFlush,
 	type RootRenderFrame,
@@ -2640,7 +2641,8 @@ export function handleSuspense(
 			state.pendingBody !== null &&
 			TRANSITION_FALLBACK_TIMEOUT_MS !== Infinity &&
 			TRANSITION_FALLBACK_TIMEOUT_MS >= 0 &&
-			(state.transitionTimeoutId === null || state.pendingThenable !== thenable)
+			(state.transitionTimeoutId === null ||
+				(state.pendingThenable !== thenable && TRANSITION_HOLDERS?.get(state)?.turn !== thenable))
 		) {
 			if (state.transitionTimeoutId !== null) {
 				clearHostTimeout(state.transitionTimeoutId);

@@ -232,7 +232,13 @@ import {
 	retainDiscardedWarmMemos,
 	blockIsAncestor,
 } from './use.js';
-import { releaseTransitionHookHolder, HELD_TRANSITIONS, STAGED_REVEALS } from './transitions.js';
+import {
+	releaseTransitionHookHolder,
+	rootTransitionBatch,
+	changesNothing,
+	HELD_TRANSITIONS,
+	STAGED_REVEALS,
+} from './transitions.js';
 import {
 	openScopeFrontier,
 	SHARED_BODY_SCOPE,
@@ -713,13 +719,15 @@ export function armTransitionFall(
 	// One sequence orders every falling-edge render of the drain (renderTransitionFall).
 	if (ARMED_TRANSITION_FALLS.length === 0) TRANSITION_FALL_SEQ = commitSeq++;
 	ARMED_TRANSITION_FALLS.push(batch, submit);
-	// A held batch, or one whose Action is still in flight, keeps its hooks pending.
+	// A batch that is held, or waits for an Action or another member, keeps its hooks pending.
+	const root = rootTransitionBatch(batch);
 	if (
 		!TRANSITION_HOOK_DRIVER ||
 		batch.falling ||
 		!batch.hooksPending ||
 		batch.pendingActions !== 0 ||
-		(batch.pendingHolds ?? 0) !== 0
+		(batch.pendingHolds ?? 0) !== 0 ||
+		(root.waiting !== 0 && !changesNothing(root))
 	)
 		return;
 	batch.falling = true;
