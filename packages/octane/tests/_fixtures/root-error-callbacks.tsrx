@@ -272,6 +272,10 @@ export interface HidingCleanupProps {
 	otherRef?: (element: Element | null) => void;
 	catchRef?: (element: Element | null) => void;
 	ownPending?: boolean;
+	/** The error of a second cleanup beside the first one. */
+	second?: Error;
+	/** The own @pending shows instead of the outer one, and its cleanup throws this. */
+	loadingError?: Error;
 }
 
 function FailingCleanup(props: Pick<HidingCleanupProps, 'phase' | 'error'>) @{
@@ -309,6 +313,12 @@ function RenderFails() @{
 function CleanupAndRef(props: HidingCleanupProps) @{
 	<>
 		<FailingCleanup {...props} />
+		@if (props.second) {
+			<FailingCleanup phase={props.phase} error={props.second} />
+		}
+		@if (props.loadingError) {
+			<LoadsOnHide {...props} />
+		}
 		<b ref={props.otherRef} />
 		<FailsOnDemand api={props.api} />
 	</>
@@ -334,12 +344,22 @@ function HidingCatchContent(props: HidingCleanupProps & { caughtError: unknown }
 	</p>
 }
 
+function OwnLoading(props: { error?: Error }) @{
+	useLayoutEffect(
+		() => () => {
+			if (props.error) throw props.error;
+		},
+		[],
+	);
+	<span>own loading</span>
+}
+
 function HidingCleanupRow(props: HidingCleanupProps) @{
 	@if (props.caught && props.ownPending) {
 		@try {
 			<HidingTryContent {...props} />
 		} @pending {
-			<span>own loading</span>
+			<OwnLoading error={props.loadingError} />
 		} @catch (error) {
 			<HidingCatchContent {...props} caughtError={error} />
 		}
@@ -380,7 +400,9 @@ export function HidingCleanupHost(props: HidingCleanupProps) @{
 			@try {
 				// No element of its own around them: each one gets hidden itself.
 				<>
-					<LoadsOnHide {...props} />
+					@if (!props.loadingError) {
+						<LoadsOnHide {...props} />
+					}
 					<HidingCleanupRow {...props} />
 				</>
 			} @pending {

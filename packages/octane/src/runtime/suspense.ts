@@ -184,6 +184,7 @@ import {
 } from './render.js';
 import {
 	keepInlineCaughtError,
+	rootErrorHandlersFor,
 	registeredEnqueueInlineCaughtError,
 	noteRecoverableHydrationError,
 } from './roots.js';
@@ -1346,6 +1347,21 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 	else renderErrorBody(state, body, hydration);
 }
 
+/** The @catch arms whose error is in the console already. */
+const LOGGED_CATCHES = new WeakSet<Block>();
+
+/** Without an onCaughtError, the console gets what no @catch shows. */
+function logCaughtError(block: Block, error: unknown): void {
+	if (!rootErrorHandlersFor(block)?.onCaughtError) console.error(error);
+}
+
+/** For the cleanups of an old @catch arm, when a new error has taken its place. */
+const onlyLog =
+	(arm: Block): TryHandler =>
+	(error, late) => {
+		if (late) logCaughtError(arm, error);
+	};
+
 /**
  * Show an error of `state`'s body in its catch arm, and return that arm. A
  * cleanup of content the body deleted can throw after the boundary itself has
@@ -1367,8 +1383,23 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 		if (left) return;
 	}
 	if (ROOT_ERROR_HANDLERS) keepInlineCaughtError(state);
+	const replaced = state.branch === 0 ? state.block : null;
+	// This error takes the place of the one that the arm shows.
+	if (late && replaced !== null && !LOGGED_CATCHES.has(replaced))
+		logCaughtError(replaced, state.err);
 	switchToArm(state, error);
-	return state.block;
+	const arm = state.block;
+	// A hidden arm may never show, and a cleanup runs only once. If another cleanup has failed
+	// in the meantime, its error has logged this one.
+	if (
+		late &&
+		state.err === error &&
+		(arm === null || findScheduledVisibilityOwner(arm, true) !== null)
+	) {
+		logCaughtError(state.parentBlock, error);
+		if (arm !== null) LOGGED_CATCHES.add(arm);
+	}
+	return arm;
 }
 
 // `unwindMark`: where the slice queue stood when the body began rendering. Its
@@ -1438,7 +1469,7 @@ function switchErrorToCatchInner(state: ErrorSlot, error: any, reportInline: boo
 	if (previous !== null) {
 		state.block = null;
 		// A cleanup of the old @catch content can't replace the new one.
-		if (state.branch === 0) blockRare(previous).leaveHandler = noop;
+		if (state.branch === 0) blockRare(previous).leaveHandler = onlyLog(previous);
 		const transaction = ROOT_RENDER_TRANSACTION;
 		if (transaction !== null && !transaction.aborted) dropBodyOps(transaction, previous);
 		// Hydrating, the body adopted server DOM, which its commit discards.
@@ -3755,7 +3786,7 @@ function switchToCatchInner(state: TrySlot, err: any, reportInline: boolean): vo
 		const visible = state.block;
 		state.block = null;
 		// A cleanup of the old @catch content can't replace the new one.
-		if (state.branch === 0) blockRare(visible).leaveHandler = noop;
+		if (state.branch === 0) blockRare(visible).leaveHandler = onlyLog(visible);
 		withRefDetachSuppression(outerRefs, () => unmountBlock(visible, hydration === null));
 		if (state.parentBlock.disposed || state.block !== null) return;
 	} else {
