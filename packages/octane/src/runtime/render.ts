@@ -147,6 +147,7 @@ import {
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
 	CLIENT_CACHE_DRIVER,
+	SUBMIT_DISPATCH_DRIVER,
 } from './drivers.js';
 import { heldSlot } from '../signals/transition-state.js';
 import {
@@ -997,6 +998,7 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 		// use(store) enables the DOM read driver in this very render.
 		else if (storeActions) storeGuard = beginNativeWriteGuard();
 		if (NATIVE_BLOCK_RETRIES) NATIVE_BLOCK_RETRIES.get(block)?.clear();
+		if (SUBMIT_DISPATCH_DRIVER) SUBMIT_DISPATCH_DRIVER.throwError(block);
 		const out = (block.body as (p: any, s: Scope, e: any) => unknown)(
 			block.props,
 			block,

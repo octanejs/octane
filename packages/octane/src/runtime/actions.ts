@@ -9,7 +9,7 @@ import { hydrating } from '../hydration-flag.js';
 import { EVENT_DISCRETE } from '../event-names.js';
 import { __profileSchedule } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
-import type { QueuedCell, HookSlot, Block, TransitionActionBatch } from './types.js';
+import type { QueuedCell, HookSlot, Block, Scope, TransitionActionBatch } from './types.js';
 import {
 	resolveSlot,
 	noop,
@@ -27,6 +27,8 @@ import {
 	scheduleRender,
 	scheduleHookPublication,
 	journalRootProperty,
+	createTransitionHook,
+	throwTransitionError,
 } from './engine.js';
 import {
 	foldHookQueue,
@@ -40,12 +42,14 @@ import {
 	onTransitionBatchFinished,
 	rootTransitionBatch,
 	startTransition,
+	type TransitionHookSlot,
 } from './transitions.js';
 import { CURSOR } from './hydration.js';
 import { reassertControlledIn } from './portals.js';
 import { findTryHandler } from './suspense.js';
 import { CURRENT_SCOPE, CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import { atCommit } from './commit.js';
+import { blockRare } from './block.js';
 import { setAttribute } from './host-props.js';
 import { __delegateEvents, ACTIVE_SUBMIT_DISPATCH } from './events.js';
 import { queueFormActionAuthoringDiagnostic, atCommitIf } from './forms.js';
@@ -252,6 +256,8 @@ export function setFormAction(
 	value: unknown,
 	_prev: unknown,
 ): void {
+	// Its first value comes from the render. A later one can come from the commit.
+	(el as any).$$formOwner ??= CURRENT_SCOPE;
 	if (typeof value !== 'function') {
 		setFormActionAttribute(el, name, value);
 	} else if (
@@ -292,6 +298,41 @@ export function setFormActionAttribute(
 		throw new Error(formatClientError(342));
 	(el as any).$$formAction = undefined;
 	setAttribute(el, name, value);
+}
+
+/**
+ * A form with an Action acts like a `useTransition` of the component that
+ * renders it, so a `@catch` around it shows the Action's error. Without a
+ * `@catch`, startTransition reports it and the page stays.
+ */
+function formTransition(
+	form: HTMLFormElement,
+	submitter: HTMLElement | null | undefined,
+): TransitionHookSlot['start'] | undefined {
+	// Without an `action`, the button that has the formAction knows its component.
+	const scope: Scope | null = (form as any).$$formOwner ?? (submitter as any)?.$$formOwner;
+	if (!scope) return;
+	// A lite component renders in the Block of its parent.
+	const block = scope.block.block ? scope.block : (scope.block as any).ownerBlock;
+	if (findTryHandler(block) === null) return;
+	return ((form as any).$$formHook ??= createFormHook(scope, block)).start;
+}
+
+function createFormHook(scope: Scope, block: Block): TransitionHookSlot {
+	const hook = createTransitionHook(scope, block, noop);
+	const forms = (blockRare(block).forms ??= new Set());
+	forms.add(hook);
+	registerHookCleanup(scope, () => {
+		forms.delete(hook);
+		// An Action that still runs is no longer the newest, so its error goes to the console.
+		hook.starts++;
+	});
+	return hook;
+}
+
+/** Before the component's body runs (renderBlockInner). */
+export function throwFormError(block: Block): void {
+	block.rare?.forms?.forEach(throwTransitionError);
 }
 
 function handleFormSubmit(
@@ -351,7 +392,7 @@ function handleFormSubmit(
 		if (isDispatcher) {
 			result = fn(data);
 		} else {
-			startTransition(() => {
+			(formTransition(form, (event as SubmitEvent).submitter) ?? startTransition)(() => {
 				result = fn(data);
 				returned = true;
 				return result as void | Promise<unknown>;

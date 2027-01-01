@@ -192,6 +192,7 @@ import {
 	snapshotSubmitDispatch,
 	publishRegisteredManualFormPending,
 	settleSubmitTransition,
+	throwFormError,
 	flushFormResets,
 } from './actions.js';
 import { type HandlerBundle, EMPTY_ARGS, __delegateEvents } from './events.js';
@@ -600,6 +601,7 @@ export let SUBMIT_DISPATCH_DRIVER: {
 	snapshot: typeof snapshotSubmitDispatch;
 	publish: typeof publishRegisteredManualFormPending;
 	settle: typeof settleSubmitTransition;
+	throwError: typeof throwFormError;
 } | null = null;
 export function installSubmitDispatchDriver(): void {
 	installTransitionFallRender();
@@ -607,6 +609,7 @@ export function installSubmitDispatchDriver(): void {
 		snapshot: snapshotSubmitDispatch,
 		publish: publishRegisteredManualFormPending,
 		settle: settleSubmitTransition,
+		throwError: throwFormError,
 	};
 }
 export let FORM_RESET_DRIVER: typeof flushFormResets | null = null;

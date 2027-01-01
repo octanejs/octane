@@ -32,6 +32,8 @@ import {
 	RawForm,
 	LeavableForm,
 	HideableForm,
+	CaughtPlainForm,
+	type PlainFormApi,
 	type SaveApi,
 } from './_fixtures/actions.tsrx';
 
@@ -1247,6 +1249,111 @@ describe('direct dispatch (formAction(payload) outside a form)', () => {
 		expect(r.find('#pending').textContent).toBe('idle');
 		spy.mockRestore();
 		r.unmount();
+	});
+});
+
+describe('the error of a raw <form action={fn}>', () => {
+	type Where = 'component' | 'button' | 'arm' | 'row';
+	const mountForm = (action: () => void | Promise<void>, where: Where = 'component') => {
+		const reported: unknown[] = [];
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const el = document.body.appendChild(document.createElement('div'));
+		const root = createRoot(el, { onCaughtError: (error) => reported.push(error) });
+		const api = {} as PlainFormApi;
+		flushSync(() => root.render(CaughtPlainForm, { where, api, action }));
+		return {
+			el,
+			api,
+			reported,
+			logged,
+			submit: () => submit(el, 'form', el.querySelector('button')!),
+			unmount: () => {
+				root.unmount();
+				logged.mockRestore();
+				el.remove();
+			},
+		};
+	};
+
+	it.each(
+		(['component', 'button', 'arm', 'row'] as const).flatMap((where) =>
+			['throws', 'rejects'].map((outcome) => [where, outcome] as const),
+		),
+	)(
+		'shows in the @catch around it (%s, %s), and a reset brings it back',
+		async (where, outcome) => {
+			const failure = new Error('offline');
+			let calls = 0;
+			const page = mountForm(() => {
+				if (++calls === 2) return;
+				if (outcome === 'throws') throw failure;
+				return Promise.reject(failure);
+			}, where);
+			page.submit();
+			await settle();
+			expect(page.el.textContent).toBe('offline');
+			expect(page.reported).toEqual([failure]);
+			flushSync(() => page.api.reset());
+			expect(page.el.textContent).toBe('save');
+			page.submit();
+			await settle();
+			expect(calls).toBe(2);
+			expect(page.el.textContent).toBe('save');
+			expect(page.reported).toHaveLength(1);
+			expect(page.logged).not.toHaveBeenCalled();
+			page.unmount();
+		},
+	);
+
+	it('shows once the @catch has its data', async () => {
+		const text = deferred<string>();
+		const page = mountForm(() => Promise.reject(new Error('offline')));
+		flushSync(() => page.api.wait(text.promise));
+		page.submit();
+		await settle();
+		expect(page.el.textContent).toBe('save');
+		text.resolve(', try later');
+		await settle();
+		expect(page.el.textContent).toBe('offline, try later');
+		page.unmount();
+	});
+
+	it.each(['component', 'button', 'arm', 'row'] as const)(
+		'goes to the console if the form has gone (%s)',
+		async (where) => {
+			const reply = deferred();
+			const failure = new Error('offline');
+			const page = mountForm(() => reply.promise, where);
+			page.submit();
+			await settle();
+			flushSync(() => page.api.leave());
+			reply.reject(failure);
+			await settle();
+			expect(page.el.textContent).toBe('next page');
+			expect(page.logged.mock.calls).toEqual([[failure]]);
+			expect(page.reported).toEqual([]);
+			page.unmount();
+		},
+	);
+
+	it('goes to the console if a newer submit of the form still runs or has worked', async () => {
+		const replies = [deferred(), deferred(), deferred()];
+		const failures = [new Error('first'), new Error('second')];
+		let calls = 0;
+		const page = mountForm(() => replies[calls++].promise);
+		for (let i = 0; i < 3; i++) page.submit();
+		await settle();
+		replies[0].reject(failures[0]);
+		await settle();
+		expect(page.el.textContent).toBe('save');
+		replies[2].resolve();
+		await settle();
+		replies[1].reject(failures[1]);
+		await settle();
+		expect(page.el.textContent).toBe('save');
+		expect(page.logged.mock.calls).toEqual([[failures[0]], [failures[1]]]);
+		expect(page.reported).toEqual([]);
+		page.unmount();
 	});
 });
 
