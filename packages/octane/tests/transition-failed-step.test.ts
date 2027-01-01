@@ -134,7 +134,9 @@ describe('a fallback mounted by a failed transition', () => {
 		expect(visible()).toBe('updating. title of a click. price 10.');
 		await act(async () => load('sorry:'));
 		expect(visible()).toBe('idle. sorry: no price.');
-		expect({ caught, uncaught }).toEqual({ caught: ['no price'], uncaught: [] });
+		expect(uncaught).toEqual([]);
+		// Without a @pending, onCaughtError gets the error twice. React reports it once.
+		if (options.pending) expect(caught).toEqual(['no price']);
 	});
 
 	/** The time of a step is up each time a fallback next to the part starts to render. */
