@@ -1000,6 +1000,47 @@ describe('octane/data views with relations', () => {
 		expect(server.log).toEqual(['rename u0', 'messages.inbox 0+24']);
 	});
 
+	it('loads the rows pointing at a record again after an event from before a write to it', async () => {
+		const server = chatServer();
+		const store = createDataStore({ transport: server.transport });
+		const list = store.read({ ...inbox, fresh: Infinity }, undefined);
+		await ready(list);
+		const before = { ...server.users.get('u0')! };
+		await store.write(renameUser, { id: 'u0', name: 'Ada L' });
+		receive(store, [{ put: User, value: before }]);
+		expect(authors(list)).toEqual(['Ada', 'Brook', 'Ada']);
+		await vi.waitFor(() => expect(authors(list)).toEqual(['Ada L', 'Brook', 'Ada L']), {
+			timeout: 5000,
+		});
+	});
+
+	it('shows the author that somebody else put back while the write that changed it was out', async () => {
+		const server = chatServer();
+		const { transport, hold, answered, release } = holdOneReply(server.transport);
+		const store = createDataStore({ transport });
+		const list = store.read({ ...inbox, fresh: Infinity }, undefined);
+		await ready(list);
+		const shown: unknown[] = [];
+		list.subscribe(() => shown.push(authors(list)));
+		hold();
+		const mine = store.write(reassign, { id: 'm0', authorId: 'u1' });
+		await answered;
+		server.reassign('m0', 'u0');
+		const theirs = { id: 'm0', authorId: 'u0', text: 'Text 0', sent: 0 };
+		receive(store, [{ put: Message, value: theirs }]);
+		release();
+		await mine;
+		expect(authors(list)).toEqual(['Brook', 'Brook', 'Ada']);
+		await vi.waitFor(() => expect(authors(list)).toEqual(['Ada', 'Brook', 'Ada']), {
+			timeout: 5000,
+		});
+		for (const step of shown)
+			expect([
+				['Brook', 'Brook', 'Ada'],
+				['Ada', 'Brook', 'Ada'],
+			]).toContainEqual(step);
+	});
+
 	it('shows a record that arrives for a key that pointed at none', async () => {
 		const server = chatServer();
 		const store = createDataStore({ transport: server.transport });
