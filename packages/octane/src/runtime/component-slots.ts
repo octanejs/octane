@@ -116,6 +116,7 @@ import {
 	type DirectContextReads,
 	CONTEXT_DEPENDENCIES,
 	SHARED_BODY_SCOPE,
+	openScopeFrontier,
 } from './context.js';
 import { CURSOR, type HydrationCapability } from './hydration.js';
 import {
@@ -183,8 +184,8 @@ import {
 	queueRootDeletion,
 	setSlotBound,
 } from './commit.js';
-import { getFirstChild, getNextSibling } from './templates.js';
-import { installRootSuspense } from '../rollback-flag.js';
+import { getFirstChild, getNextSibling, journalFrontierFirstMount } from './templates.js';
+import { ROOT_SUSPENSE, installRootSuspense } from '../rollback-flag.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
@@ -1395,7 +1396,9 @@ export function componentSlotImpl(
 					journalRootProperty(state.block, 'props', state.block.props);
 				state.block.props = renderProps;
 			}
-			if (
+			if (ROOT_SUSPENSE && state.singleRoot && state.block.startMarker === null)
+				renderSuspendedRoot(state.block, usesFrontier(parentBlock, domParent));
+			else if (
 				!TRANSITION_ROOT_DRIVER ||
 				!SLICE_ACTIVE ||
 				!TRANSITION_ROOT_DRIVER.deferIfYielded(state.block)
@@ -1414,6 +1417,31 @@ export function componentSlotImpl(
 			ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
 	} finally {
 		if (freshEnd !== null) settleFreshSlot(parentScope, freshEnd, freshAnchor);
+	}
+}
+
+/**
+ * Render a single root whose first render suspended, so its Block has no
+ * element yet. The element it mounts now marks the Block, as on a first render:
+ * nothing else takes that element out again. Over committed DOM it mounts in a
+ * frontier its commit inserts before the slot's anchor.
+ */
+function renderSuspendedRoot(block: Block, live: boolean): void {
+	let end = block.endMarker;
+	if (live) {
+		journalFrontierFirstMount(block, block);
+		end = openScopeFrontier(block, block.parentBlock!, block.parentNode);
+	}
+	const parent = block.parentNode;
+	const anchor = block.endMarker;
+	const before = anchor === null ? parent.lastChild : anchor.previousSibling;
+	try {
+		renderBlock(block);
+	} finally {
+		const root = anchor === null ? parent.lastChild : anchor.previousSibling;
+		if (root !== null && root !== before) block.startMarker = end = root;
+		block.endMarker = end;
+		if (live && TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.inhibit(-1);
 	}
 }
 

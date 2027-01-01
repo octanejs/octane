@@ -1,0 +1,5 @@
+---
+'octane': patch
+---
+
+Remove a component that waited for data when the page no longer returns it. With `return open ? <Details /> : null` as the only child of `<Suspense>`, the details stayed in the page after `open` became false if their first render had waited, for example in `use()`. After the next opening they were there twice. The same happened when the page returned text or another component instead, in `<Activity>`, in list rows and on hydrated pages.
