@@ -7,6 +7,8 @@ import {
 	Beside,
 	Page,
 	type PageProps,
+	type RequestProps,
+	Requests,
 	type Row,
 	type Setters,
 } from './_fixtures/failed-part-repair.tsrx';
@@ -388,4 +390,34 @@ describe('the neighbours of a part that fails while its fallback waits', () => {
 			expect(page.titles()).toEqual(['a1', 'part1', 'b1']);
 		},
 	);
+});
+
+it('detaches the refs of a `@pending` once if its request fails while another one shows', async () => {
+	const calls: string[] = [];
+	const refs: RequestProps['refs'] = {
+		callback: (node) => calls.push(node === null ? 'null' : 'element'),
+		cleanup: () => {
+			calls.push('attached');
+			return () => calls.push('cleanup');
+		},
+	};
+	const set = {} as RequestProps['set'];
+	const request = Promise.withResolvers<string>();
+	const late = Promise.withResolvers<string>();
+	const container = document.body.appendChild(document.createElement('div'));
+	const root = createRoot(container, { onCaughtError() {} });
+	close = () => {
+		root.unmount();
+		container.remove();
+	};
+	await act(() => root.render(Requests, { refs, set }));
+	await act(() => set.request(request.promise));
+	expect(calls).toEqual(['element', 'attached']);
+	await act(() => set.late(late.promise));
+	expect(calls).toEqual(['element', 'attached', 'null', 'cleanup']);
+	await act(() => request.reject(new Error('sorry')));
+	await act(() => late.resolve('loaded'));
+	const shown = [...container.querySelectorAll('p')].filter((p) => p.style.display !== 'none');
+	expect(shown.map((p) => p.textContent)).toEqual(['loaded', 'sorry']);
+	expect(calls).toEqual(['element', 'attached', 'null', 'cleanup']);
 });

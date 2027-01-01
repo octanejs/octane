@@ -3827,7 +3827,7 @@ export function keepFailedContent(
 	if (shown !== null && shown !== content) {
 		// A cleanup of the old @catch content can't replace the new one.
 		if (slot.branch === 0) blockRare(shown).leaveHandler = onlyLog(shown);
-		unmountBlock(shown);
+		unmountHiddenArm(slot, shown, true);
 	}
 	if (slot.parentBlock.disposed || slot.block !== null) return true;
 	slot.caughtAt = updateCount();

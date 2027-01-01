@@ -280,3 +280,38 @@ export function Beside(props: RowProps) @{
 		}
 	</Activity>
 }
+
+export interface RequestProps {
+	refs: { callback: (node: Element | null) => void; cleanup: () => () => void };
+	set: { request(promise: Promise<string>): void; late(promise: Promise<string>): void };
+}
+
+/** The `@pending` of a request has refs, and a part beside it can wait as well. */
+export function Requests(props: RequestProps) @{
+	const [request, setRequest] = useState<Promise<string> | null>(null);
+	const [late, setLate] = useState<Promise<string> | null>(null);
+	props.set.request = setRequest;
+	props.set.late = setLate;
+	@try {
+		<>
+			<Loaded promise={late} />
+			@try {
+				<Loaded promise={request} />
+			} @pending {
+				<p>
+					<b ref={props.refs.callback} />
+					<i ref={props.refs.cleanup} />
+					{'loading part'}
+				</p>
+			} @catch (error) {
+				<p>{(error as Error).message as string}</p>
+			}
+		</>
+	} @pending {
+		<p>{'loading'}</p>
+	}
+}
+
+function Loaded(props: { promise: Promise<string> | null }) @{
+	<p>{props.promise ? use(props.promise) : 'here'}</p>
+}
