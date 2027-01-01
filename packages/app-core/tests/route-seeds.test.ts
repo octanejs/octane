@@ -102,6 +102,67 @@ describe('route seeds', () => {
 		expect(produce).not.toHaveBeenCalled();
 	});
 
+	it('cancels normally while an asynchronous route seed finishes', async () => {
+		const route = context();
+		let begin!: () => void;
+		let finish!: (value: string) => void;
+		const started = new Promise<void>((resolve) => {
+			begin = resolve;
+		});
+		const seed = new Promise<string>((resolve) => {
+			finish = resolve;
+		});
+		routeSeed(route, 'data', () => {
+			begin();
+			return seed;
+		});
+		const release = vi.fn();
+		onRouteEnd(route, release);
+		const ending = routeEnding(route, '');
+		const end = vi.spyOn(ending, 'end');
+		const reader = new Response(
+			composeHtmlStream('', rendered(['x']), '</body>', '', ending),
+		).body!.getReader();
+		expect(new TextDecoder().decode((await reader.read()).value)).toBe('x');
+		const tail = reader.read();
+		await started;
+		try {
+			await expect(reader.cancel()).resolves.toBeUndefined();
+			expect(release).toHaveBeenCalledTimes(1);
+		} finally {
+			finish('data');
+		}
+		await expect(tail).resolves.toEqual({ done: true, value: undefined });
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(end).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not produce seeds when a pending render pull is cancelled', async () => {
+		const route = context();
+		const produce = vi.fn(() => 'not rendered');
+		routeSeed(route, 'data', produce);
+		let begin!: () => void;
+		const started = new Promise<void>((resolve) => {
+			begin = resolve;
+		});
+		const ending = routeEnding(route, '');
+		const end = vi.spyOn(ending, 'end');
+		const reader = composeHtmlStream(
+			'',
+			new ReadableStream<Uint8Array>({ pull: begin }, { highWaterMark: 0 }),
+			'</body>',
+			'',
+			ending,
+		).getReader();
+		const pending = reader.read();
+		await started;
+		await reader.cancel();
+		await expect(pending).resolves.toEqual({ done: true, value: undefined });
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(produce).not.toHaveBeenCalled();
+		expect(end).toHaveBeenCalledTimes(1);
+	});
+
 	it("cancels a failed request's live stream, which ends its render and releases the route", async () => {
 		const route = context();
 		const released = vi.fn();
