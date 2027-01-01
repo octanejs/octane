@@ -237,6 +237,32 @@ describe('transition owner lifetimes', () => {
 			}
 		});
 
+		it.each(['the same Action', 'an older click'])(
+			'shows an error that waits, if %s starts again',
+			async (from) => {
+				const { root, text, click } = mountFailing();
+				const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+				const other = deferred<void>();
+				try {
+					await click(async ({ start }) => {
+						if (from === 'the same Action') start(fail);
+						await other.promise;
+						start(() => {});
+					});
+					if (from === 'an older click') await click(fail);
+					await act(() => other.resolve());
+					expect(root.container.textContent).toBe('saving');
+					await act(() => text.resolve(', details'));
+					expect(root.container.textContent).toBe('Action failed, details');
+					expect(log).not.toHaveBeenCalled();
+				} finally {
+					other.resolve();
+					log.mockRestore();
+					root.unmount();
+				}
+			},
+		);
+
 		it('goes to the console if a newer start or a removed component hides its error', async () => {
 			const { root, text, click } = mountFailing();
 			const log = vi.spyOn(console, 'error').mockImplementation(() => {});

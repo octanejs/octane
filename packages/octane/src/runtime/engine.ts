@@ -6303,10 +6303,11 @@ export function runTransition(
 	ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
 	if (TRANSITION_HOOK_DRIVER && hook !== undefined) {
 		// One that an Action makes itself isn't a new attempt: its own error still shows.
-		if (parentActionBatch === null && (pendingActionBatch === null || !canInheritAsyncAction()))
+		if (parentActionBatch === null && (pendingActionBatch === null || !canInheritAsyncAction())) {
 			hook.starts++;
-		// The new start replaces an error that still waits to show.
-		if (hook.queue !== null) TRANSITION_HOOK_DRIVER.queueError(actionBatch, hook, undefined);
+			// It replaces an error that still waits to show.
+			if (hook.queue !== null) TRANSITION_HOOK_DRIVER.queueError(actionBatch, hook, undefined);
+		}
 		TRANSITION_HOOK_DRIVER.add(actionBatch, hook);
 		TRANSITION_HOOK_DRIVER.publish(actionBatch);
 	}
