@@ -22,6 +22,7 @@ import {
 	ErrorBoundary,
 	hydrateRoot,
 	flushSync,
+	startTransition,
 } from '../src/index.js';
 import {
 	CaughtHost,
@@ -46,6 +47,7 @@ import {
 	HidingCleanupHost,
 	HidingCatchContentHost,
 	WaitingCatchHost,
+	RootWaitsForCatchHost,
 	FailingCatchHost,
 	FailingRefHost,
 	FailingPartsHost,
@@ -1221,6 +1223,37 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			}
 		},
 	);
+
+	// The root puts back what was there before the @catch, and keeps nothing of its error.
+	it('logs the error of a cleanup once if the root waits for its @catch and there is no onCaughtError', async () => {
+		const error = new Error('cleanup-boom');
+		const api = { fail() {}, remove() {}, hide() {} };
+		const data = Promise.withResolvers<string>();
+		const details = Promise.withResolvers<string>();
+		const root = createRoot(container);
+		try {
+			await act(() =>
+				root.render(RootWaitsForCatchHost, {
+					api,
+					phase: 'passive',
+					error,
+					data: data.promise,
+					details: details.promise,
+				}),
+			);
+			await act(() => flushSync(() => api.hide()));
+			expect(visibleText(container)).toBe('parts loading');
+			await act(async () => startTransition(() => api.fail()));
+			expect(visibleText(container)).toBe('loading');
+			expect(errSpy.mock.calls).toEqual([[error]]);
+			await act(() => data.resolve('data'));
+			await act(() => details.resolve('details'));
+			expect(visibleText(container)).toBe('content|ready|');
+			expect(errSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			root.unmount();
+		}
+	});
 
 	it.each(['passive', 'layout', 'ref'] as const)(
 		'does not render a failed @catch again for the error of a %s cleanup',

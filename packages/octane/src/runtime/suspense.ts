@@ -1383,19 +1383,22 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 		if (left) return;
 	}
 	if (ROOT_ERROR_HANDLERS) keepInlineCaughtError(state);
-	const replaced = state.branch === 0 ? state.block : null;
+	const before = state.block;
+	const replaced = state.branch === 0 ? before : null;
 	// This error takes the place of the one that the arm shows.
 	if (late && replaced !== null && !LOGGED_CATCHES.has(replaced))
 		logCaughtError(replaced, state.err);
 	switchToArm(state, error);
 	const arm = state.block;
-	// A hidden arm may never show, and a cleanup runs only once. If another cleanup has failed
-	// in the meantime, its error has logged this one.
+	// A cleanup runs only once, and a hidden arm may never show. If the root waits for the arm,
+	// it has put back what was there before. If another cleanup has failed in the meantime, its
+	// error has logged this one.
 	if (
 		late &&
-		state.err === error &&
-		(arm === null ||
-			(SCHEDULED_VISIBILITY_DRIVER && SCHEDULED_VISIBILITY_DRIVER.find(arm, true) !== null))
+		(arm === before ||
+			(state.err === error &&
+				(arm === null ||
+					(SCHEDULED_VISIBILITY_DRIVER && SCHEDULED_VISIBILITY_DRIVER.find(arm, true) !== null))))
 	) {
 		logCaughtError(state.parentBlock, error);
 		if (arm !== null) LOGGED_CATCHES.add(arm);

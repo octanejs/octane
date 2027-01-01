@@ -460,6 +460,25 @@ export function WaitingCatchHost(props: WaitingCatchProps) @{
 	}
 }
 
+/** The root waits for the @catch: its @pending can't show, and none is further out. */
+export function RootWaitsForCatchHost(props: WaitingCatchProps) @{
+	@try {
+		@try {
+			<section>
+				<FailingCleanup {...props} />
+				<FailsOnDemand api={props.api} text="|ready|" />
+				<LoadsOnHide api={props.api} data={props.data!} />
+			</section>
+		} @pending {
+			<span>parts loading</span>
+		}
+	} @pending {
+		<span>loading</span>
+	} @catch (error) {
+		<LoadedText promise={props.details!} />
+	}
+}
+
 export interface FailingCatchProps extends Pick<HidingCleanupProps, 'phase' | 'error'> {
 	api: WaitingCatchProps['api'];
 	onCatchRender: () => void;
