@@ -74,7 +74,9 @@ const SITE_ABSOLUTE_LINK_RELS = new Set(['canonical', 'alternate']);
 function urlAttribute(descriptor: SeoDescriptor): string | null {
 	if (descriptor.tag === 'link') {
 		const rel = descriptor.attrs.rel;
-		return typeof rel === 'string' && SITE_ABSOLUTE_LINK_RELS.has(rel) ? 'href' : null;
+		return typeof rel === 'string' && SITE_ABSOLUTE_LINK_RELS.has(rel.toLowerCase())
+			? 'href'
+			: null;
 	}
 	if (descriptor.tag !== 'meta') return null;
 	const property = descriptor.attrs.property;
@@ -274,7 +276,7 @@ export function metaKey(attrs: MetaAttributes): string {
 }
 
 export function linkKey(attrs: MetaAttributes): string {
-	const rel = attrString(attrs, 'rel') ?? '';
+	const rel = attrString(attrs, 'rel')?.toLowerCase() ?? '';
 	if (SINGLETON_LINK_RELS.has(rel)) return 'link:' + rel;
 	const slotAttrs = SLOT_KEYED_LINK_RELS.get(rel);
 	let key = 'link:' + rel;
