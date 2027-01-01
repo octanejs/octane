@@ -252,6 +252,8 @@ interface UnpublishedRef {
 export interface NativeReadPublications {
 	stampPublication(owner: PublicationOwner, queues: readonly (readonly object[])[]): void;
 	stampQueuedPublication(owner: PublicationOwner, entry: object): void;
+	/** Keeps the owner's publication current after its generation has changed. */
+	renumberPublication(owner: PublicationOwner): void;
 	publicationCurrent(entry: object): boolean;
 	deferRef(entry: object, target: object, ref: unknown): void;
 	unpublishedRef(target: object, ref: unknown): boolean;
@@ -283,6 +285,10 @@ export function createNativeReadPublications(
 		stampQueuedPublication(owner, entry) {
 			const publication = ownerPublications.get(owner);
 			if (publication !== undefined) publications.set(entry, publication);
+		},
+		renumberPublication(owner) {
+			const publication = ownerPublications.get(owner);
+			if (publication !== undefined) publication.generation = owner.generation;
 		},
 		publicationCurrent(entry) {
 			const publication = publications.get(entry);

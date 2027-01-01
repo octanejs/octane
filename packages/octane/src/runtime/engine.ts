@@ -1290,7 +1290,10 @@ let COMMITTING_GENERATION = 0;
 export function nextRootGeneration(owner: RootRenderOwner): number {
 	const commits = COMMITTING_OWNER === owner && COMMITTING_GENERATION === owner.generation;
 	const generation = ++owner.generation;
-	if (commits) COMMITTING_GENERATION = generation;
+	if (commits) {
+		COMMITTING_GENERATION = generation;
+		if (NATIVE_READ_PUBLICATIONS) NATIVE_READ_PUBLICATIONS.renumberPublication(owner);
+	}
 	return generation;
 }
 

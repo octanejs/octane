@@ -65,6 +65,7 @@ import {
 	triggerEffectThrow,
 	triggerCleanupThrowerRemoval,
 } from './_fixtures/root-error-callbacks.tsrx';
+import { SignalCommitHost } from './_fixtures/failed-cleanup-signal.tsrx';
 
 function visibleText(node: Node): string {
 	if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
@@ -1471,6 +1472,25 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 					expect(reported).toEqual(['cleanup-boom']);
 				} finally {
 					page.root.unmount();
+				}
+			},
+		);
+
+		it.each(['update', 'flushSync', 'transition'] as const)(
+			'attaches refs and updates events too if the page reads a signal (by %s)',
+			async (by) => {
+				const api = { set(_: number) {}, seen: () => -1 };
+				const onRef = vi.fn();
+				const root = createRoot(container, { onCaughtError: () => {} });
+				try {
+					const details = new Promise<string>(() => {});
+					await act(() => root.render(SignalCommitHost, { api, onRef, details }));
+					await act(() => runs[by](() => api.set(1)));
+					expect(container.textContent).toBe('labelparteventremoved');
+					expect(onRef.mock.calls).toEqual([['+0'], ['-0'], ['+1']]);
+					expect(api.seen()).toBe(1);
+				} finally {
+					root.unmount();
 				}
 			},
 		);
