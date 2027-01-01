@@ -208,11 +208,12 @@ export class OctaneClientAssetsPlugin {
 					/** @type {Record<string, { js: string, css: string[] }>} */
 					const assets = {};
 					for (const id of entries) {
+						// The order in which Rspack's own runtime adds stylesheets: a group's shared
+						// files, the route's own, then what loads later.
 						const css = new Set();
-						for (const chunk of moduleChunks.get(id) ?? []) collectCss(css, chunk);
-
+						const groups = routeGroups.get(id);
 						const groupJavaScript = new Set();
-						for (const group of routeGroups.get(id) ?? []) {
+						for (const group of groups ?? []) {
 							const chunks = [...iterable(group?.chunks)];
 							for (const chunk of chunks) collectCss(css, chunk);
 							collectDeferredHydrationCss(css, group);
@@ -233,6 +234,10 @@ export class OctaneClientAssetsPlugin {
 								break;
 							}
 						}
+
+						// These include the chunks of the route's own <Hydrate> blocks, in any order.
+						if (!groups?.size)
+							for (const chunk of moduleChunks.get(id) ?? []) collectCss(css, chunk);
 
 						let js = '';
 						if (groupJavaScript.size === 1) {
@@ -260,7 +265,7 @@ export class OctaneClientAssetsPlugin {
 							}
 						}
 
-						assets[id] = { js, css: [...css].sort() };
+						assets[id] = { js, css: [...css] };
 					}
 					const json = JSON.stringify(assets, null, 2) + '\n';
 					compilation.emitAsset(this.filename, new rspack.sources.RawSource(json));

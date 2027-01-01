@@ -519,10 +519,10 @@ function withoutDataImplementations(source, filename) {
 		}
 		const [options, ...run] = node.arguments ?? [];
 		if (!served.has(node) || options.type === 'SpreadElement') return node;
+		const { end: start } = options;
+		const end = start + withoutComments(source.slice(start, run[0].start)).indexOf(',');
 		// A parenthesis around the options stays.
-		const rest = withoutComments(source.slice(options.end, run[0].start));
-		const comma = rest.indexOf(',');
-		removed.push([options.end + rest.lastIndexOf(')', comma) + 1, node.end - 1]);
+		removed.push(...commentsBetween(source, { start, end }, []), [end, node.end - 1]);
 		runs.push(...run);
 		return { ...node, arguments: [options] };
 	};
@@ -536,6 +536,7 @@ function withoutDataImplementations(source, filename) {
 		});
 		if (declarations.every((declarator, index) => declarator === declaration.declarations[index]))
 			return statement;
+		removed.push(...commentsBetween(source, statement, declaration.declarations));
 		const copy = { ...declaration, declarations };
 		return statement === declaration ? copy : { ...statement, declaration: copy };
 	});
@@ -628,7 +629,11 @@ function withoutServerBindings(source, body, lexical, runs, removed) {
 		if (statement.type === 'VariableDeclaration') {
 			const declarations = statement.declarations.filter(stays);
 			if (declarations.length === 0) return [];
-			removed.push(...removedItems(source, statement.declarations, declarations, statement.end));
+			if (declarations.length < statement.declarations.length)
+				removed.push(
+					...removedItems(source, statement.declarations, declarations, statement.end),
+					...commentsBetween(source, statement, statement.declarations),
+				);
 			return [{ ...statement, declarations }];
 		}
 		if (statement.type !== 'ImportDeclaration') return stays(statement) ? [statement] : [];
@@ -637,6 +642,14 @@ function withoutServerBindings(source, body, lexical, runs, removed) {
 			(specifier) => specifier.importKind === 'type' || used.has(specifier.local.name),
 		);
 		if (specifiers.length === 0) return [];
+		if (specifiers.length < statement.specifiers.length)
+			removed.push(
+				...commentsBetween(source, statement, [
+					...statement.specifiers,
+					statement.source,
+					...(statement.attributes ?? []),
+				]),
+			);
 		const named = (specifier) => specifier.type === 'ImportSpecifier';
 		const other = (specifier) => !named(specifier);
 		for (const list of [named, other])
@@ -661,27 +674,37 @@ function withoutServerBindings(source, body, lexical, runs, removed) {
 	});
 }
 
+const COMMENT = /\/\*[^]*?\*\/|\/\/.*/g;
+
+function withoutComments(text) {
+	return text.replace(COMMENT, (comment) => ' '.repeat(comment.length));
+}
+
 /**
  * The text of a comma-separated list, which ends before `end`, that a copy with
- * only the `kept` items leaves out, with the commas and comments between.
+ * only the `kept` items leaves out: the others, each with one comma.
  */
 function removedItems(source, items, kept, end) {
 	return items
 		.filter((item) => !kept.includes(item))
 		.map((item) => {
 			const index = items.indexOf(item);
-			const start = items[index - 1]?.end ?? item.start;
+			if (items.slice(0, index).some((earlier) => kept.includes(earlier)))
+				return [items[index - 1].end, item.end];
 			const after = withoutComments(source.slice(item.end, items[index + 1]?.start ?? end));
-			const separator = after.search(/[,;}]/);
-			// The comma before an item goes with it. None is left before the first that stays.
-			const follows = items.slice(0, index).some((earlier) => kept.includes(earlier));
-			const comma = !follows && after[separator] === ',' ? 1 : 0;
-			return [start, item.end + Math.max(separator, 0) + comma];
+			return [item.start, item.end + after.indexOf(',') + 1];
 		});
 }
 
-function withoutComments(text) {
-	return text.replace(/\/\*[^]*?\*\/|\/\/.*/g, (comment) => ' '.repeat(comment.length));
+/** The comments in `node` outside its `items`. One may be about something that is left out. */
+function commentsBetween(source, node, items) {
+	return [...items, { start: node.end }].flatMap((item, index) => {
+		const from = items[index - 1]?.end ?? node.start;
+		return [...source.slice(from, item.start).matchAll(COMMENT)].map((comment) => [
+			from + comment.index,
+			from + comment.index + comment[0].length,
+		]);
+	});
 }
 
 /** Whether an identifier names a module-scope binding. */
