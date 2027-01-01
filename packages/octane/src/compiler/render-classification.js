@@ -152,6 +152,9 @@ export const NUMERIC_TEXT_OPERATORS = new Set([
 	'^',
 ]);
 
+// Hosts that are always built as element descriptors, never as a template.
+export const DESCRIPTOR_HOST_TAGS = new Set(['noscript', 'html', 'head', 'body']);
+
 export function isComponentTag(node) {
 	if (node.activityDescriptor === true) return true;
 	const name = node.openingElement?.name || node.id;
