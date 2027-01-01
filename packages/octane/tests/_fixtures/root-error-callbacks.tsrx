@@ -211,6 +211,54 @@ export function FailingRefHost(props: FailingRefProps) @{
 	}
 }
 
+type FailingPart = { phase: 'ref' | 'layout'; error: Error };
+
+function FailsInCommit(props: FailingPart) @{
+	const ref = useCallback((element: HTMLSpanElement | null) => {
+		if (element !== null && props.phase === 'ref') throw props.error;
+	}, []);
+	useLayoutEffect(() => {
+		if (props.phase === 'layout') throw props.error;
+	}, []);
+	<span {ref}>content</span>
+}
+
+function RunsLayoutEffect(props: { run: () => void }) @{
+	useLayoutEffect(() => props.run(), []);
+	<i />
+}
+
+export interface FailingPartsProps {
+	api: { show: () => void };
+	parts: FailingPart[];
+	inner: FailingPart | null;
+	onLayout: () => void;
+}
+
+export function FailingPartsHost(props: FailingPartsProps) @{
+	const [shown, setShown] = useState(false);
+	props.api.show = () => setShown(true);
+	@try {
+		@if (shown) {
+			<>
+				@for (const part of props.parts; key part.error.message) {
+					<FailsInCommit {...part} />
+				}
+				@if (props.inner !== null) {
+					@try {
+						<FailsInCommit {...props.inner} />
+					} @catch (error) {
+						<p>{('inner ' + caughtRenderText(error)) as string}</p>
+					}
+				}
+				<RunsLayoutEffect run={props.onLayout} />
+			</>
+		}
+	} @catch (error) {
+		<p>{('outer ' + caughtRenderText(error)) as string}</p>
+	}
+}
+
 export interface HidingCleanupProps {
 	api: { hide: () => void; show: () => void };
 	by: 'activity' | 'suspense';

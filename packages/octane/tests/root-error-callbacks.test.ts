@@ -45,12 +45,14 @@ import {
 	HiddenInlineCaughtHost,
 	HidingCleanupHost,
 	FailingRefHost,
+	FailingPartsHost,
 	SuspenseReparkCaughtHost,
 	InterruptedActivityCaughtHost,
 	type ParentErrorProps,
 	type HiddenCaughtActions,
 	type ReparkCaughtActions,
 	type HidingCleanupProps,
+	type FailingPartsProps,
 	triggerRenderThrow,
 	triggerEffectThrow,
 	triggerCleanupThrowerRemoval,
@@ -874,6 +876,57 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			}
 		},
 	);
+
+	describe('errors of refs and layout effects in one commit', () => {
+		function showParts(
+			parts: FailingPartsProps['parts'],
+			inner: FailingPartsProps['inner'],
+			onLayout: (root: ReturnType<typeof createRoot>) => void = () => {},
+		) {
+			const onCaughtError = vi.fn();
+			const onUncaughtError = vi.fn();
+			const root = createRoot(container, { onCaughtError, onUncaughtError });
+			const api = { show() {} };
+			flushSync(() =>
+				root.render(FailingPartsHost, { api, parts, inner, onLayout: () => onLayout(root) }),
+			);
+			flushSync(() => api.show());
+			expect(onUncaughtError).not.toHaveBeenCalled();
+			return { root, caught: onCaughtError.mock.calls.map(([error]) => error.message) };
+		}
+
+		it.each(['ref', 'layout'] as const)(
+			'only reports the error of a %s when a layout effect removes the root',
+			(phase) => {
+				const inner = { phase, error: new Error('a') };
+				const { caught } = showParts([], inner, (root) => root.unmount());
+				expect(container.innerHTML).toBe('');
+				expect(caught).toEqual(['a']);
+			},
+		);
+
+		it.each(['ref', 'layout'] as const)(
+			'keeps the error that removed an inner @try when its %s fails too',
+			(phase) => {
+				const inner = { phase, error: new Error('b') };
+				const { root, caught } = showParts([{ phase, error: new Error('a') }], inner);
+				expect(visibleText(container)).toBe('outer caught:a');
+				expect(caught).toEqual(['a', 'b']);
+				root.unmount();
+			},
+		);
+
+		it('shows the error of a ref and reports the one of a layout effect', () => {
+			const parts: FailingPartsProps['parts'] = [
+				{ phase: 'layout', error: new Error('a') },
+				{ phase: 'ref', error: new Error('b') },
+			];
+			const { root, caught } = showParts(parts, null);
+			expect(visibleText(container)).toBe('outer caught:b');
+			expect(caught).toEqual(['a', 'b']);
+			root.unmount();
+		});
+	});
 
 	describe.each([
 		['suspense', 'layout'],

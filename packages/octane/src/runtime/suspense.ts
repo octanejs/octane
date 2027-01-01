@@ -1351,8 +1351,11 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 	error: unknown,
 	switchToArm: (state: S, error: unknown) => void,
 ): ReturnType<TryHandler> {
-	const outer = state.parentBlock.disposed ? findTryHandler(state.parentBlock) : null;
-	if (outer !== null) return outer(error);
+	if (state.parentBlock.disposed) {
+		// Without one, the whole page has left, and nothing can show the error any more.
+		const outer = findTryHandler(state.parentBlock);
+		return outer !== null ? outer(error) : undefined;
+	}
 	if (ROOT_ERROR_HANDLERS) keepInlineCaughtError(state);
 	switchToArm(state, error);
 	return state.block;
@@ -3894,6 +3897,17 @@ export function findTryHandler(block: Block | null): TryHandler | null {
 		b = b.parentBlock;
 	}
 	return RENDERER_REGION_OWNER_COUNT ? rendererRegionTryHandler(origin) : null;
+}
+
+/** The content around the nearest @try that can show an error of `block` now. */
+export function findCatchPlace(block: Block | null): Block | null {
+	if (!CATCH_ARM_ENABLED) return null;
+	for (; block !== null; block = block.parentBlock) {
+		const rare = block.rare;
+		if (rare?.tryHandler && rare.trySlot?.catchBody !== null && !block.parentBlock!.disposed)
+			return block.parentBlock;
+	}
+	return null;
 }
 
 /**

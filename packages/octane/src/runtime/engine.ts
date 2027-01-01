@@ -336,6 +336,7 @@ import {
 	type findScheduledVisibilityOwner,
 	handleStepError,
 	findHiddenActivity,
+	findCatchPlace,
 	findTryHandler,
 	handleRenderError,
 } from './suspense.js';
@@ -670,6 +671,9 @@ let COMMIT_PHASE_ERRORS: Array<{
 	block: Block | null;
 	error: unknown;
 	handler?: TryHandler | null | undefined;
+	/** The content around the @try that can show it. */
+	place: Block | null;
+	attach: boolean;
 }> | null = null;
 // Callback refs are commit-phase callbacks too. Track them separately from
 // effect callbacks so an attach that repeatedly schedules its owner participates
@@ -4733,7 +4737,7 @@ export function drainQueuedRefAttaches(): void {
 			if (err instanceof MaximumUpdateDepthError) throw err;
 			const handler = findTryHandler(r.block);
 			if (handler) {
-				reportEffectError(r.block, err, handler);
+				reportEffectError(r.block, err, handler, true);
 			} else if (!reportUncaughtError(r.block, err)) console.error(err);
 		}
 	}
@@ -5414,7 +5418,14 @@ function finishEffectCommit(): void {
 	if (--EFFECT_COMMIT_DEPTH !== 0 || COMMIT_PHASE_ERRORS === null) return;
 	const errors = COMMIT_PHASE_ERRORS;
 	COMMIT_PHASE_ERRORS = null;
-	for (const { block, error, handler } of errors) reportEffectError(block, error, handler);
+	// A @catch shows the last of its errors. That's the one of a ref, although refs attach before
+	// the layout effects run.
+	errors.sort((a, b) => +a.attach - +b.attach);
+	for (const { block, error, handler, place } of errors)
+		// The whole @try has left since then, by an update or an earlier error. Further out, this
+		// error would replace that one.
+		if (place !== null && place.disposed) reportCaughtError(block, error);
+		else reportEffectError(block, error, handler);
 	// flushSync arms no microtask to commit the fallbacks. Queued renders and pending
 	// snapshots already lead to a commit that covers them, so do not add one before it.
 	if (
@@ -5434,9 +5445,11 @@ export function reportEffectError(
 	block: Block | null,
 	error: unknown,
 	capturedHandler?: TryHandler | null,
+	attach = false,
 ): void {
 	if (EFFECT_COMMIT_DEPTH > 0) {
-		(COMMIT_PHASE_ERRORS ??= []).push({ block, error, handler: capturedHandler });
+		const place = findCatchPlace(block);
+		(COMMIT_PHASE_ERRORS ??= []).push({ block, error, handler: capturedHandler, place, attach });
 		return;
 	}
 	const handler =
