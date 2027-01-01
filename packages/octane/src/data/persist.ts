@@ -7,9 +7,9 @@
  *
  * Invariants:
  * - Every value is encrypted with a key from the session, and every name the
- *   storage sees (partition, key, version) is a keyed hash. People who share a
- *   browser can neither read nor list each other's values, and `retire()`
- *   clears the account's own.
+ *   storage sees is a keyed hash (partition, key, version) or random (marks).
+ *   People who share a browser can neither read nor list each other's values,
+ *   and `retire()` clears the account's own.
  * - A value saved under another shape of its read's output schema, where the
  *   validator describes one, or another `version`, is discarded unread. One
  *   that fails validation when restored is discarded too.
@@ -470,7 +470,7 @@ export function createPersistence(
 		for (const meta of index) if (!metas.has(meta.key)) metas.set(meta.key, meta);
 		// Only what has expired: which values are in use is known once components ask for them.
 		purge(hostDateNow(), Infinity);
-		if (removed.size > 0) schedule();
+		if (removed.size > 0 || marksChanged) schedule();
 		initialized = true;
 	})().catch(() => {
 		// Storage that cannot be read, such as a private window's, or no key leaves the store in memory only.
@@ -478,34 +478,43 @@ export function createPersistence(
 	});
 
 	/** Merge the marks that the stores of this partition have saved, and take the last save's cursors. */
-	async function readMarks(): Promise<void> {
+	async function readMarks(tries = 3): Promise<void> {
 		const unread = (await storage.index(marksPartition)).filter(({ key }) => !merged.has(key));
 		let replaced = false;
 		await Promise.all(
-			unread.map(async ({ key: name }) => {
+			unread.map(async ({ key: name, savedAt }) => {
 				merged.add(name);
 				const saved = await storage.get(marksPartition, name);
-				if (saved === undefined) {
+				// A store saved again since the list was made. Its new record is not on it. One that
+				// never stops saving must not keep this one from starting.
+				if (saved === undefined && tries > 1) {
 					replaced = true;
 					return;
 				}
-				const record = devalue.parse(await cipher.open(saved, name));
-				// Saved before cursors were, the record is the marks alone.
-				const [savedMarks, savedCursors] = Array.isArray(record)
-					? [record, []]
-					: [record.marks, record.cursors];
-				// Seed the logical clock before applying invalidations queued during startup.
-				for (const [tag, at] of savedMarks) {
-					marks.set(tag, Math.max(marks.get(tag) ?? 0, at));
-					markTime = Math.max(markTime, at);
+				try {
+					const record = devalue.parse(await cipher.open(saved ?? '', name));
+					// Saved before cursors were, the record is the marks alone.
+					const [savedMarks, savedCursors] = Array.isArray(record)
+						? [record, []]
+						: [record.marks, record.cursors];
+					// Seed the logical clock before applying invalidations queued during startup.
+					for (const [tag, at] of savedMarks) {
+						marks.set(tag, Math.max(marks.get(tag) ?? 0, at));
+						markTime = Math.max(markTime, at);
+					}
+					// Not the furthest cursor: a tab behind it can have saved a value without the events between.
+					if (name === marksPartition)
+						for (const [key, cursor] of savedCursors)
+							if (!cursors.has(key)) cursors.set(key, cursor);
+				} catch {
+					// What it marked is unknown, so every value counts as marked. The next save deletes it.
+					markTime = Math.max(markTime, savedAt, hostDateNow()) + 1;
+					marks.set(null, markTime);
+					marksChanged = true;
 				}
-				// Not the furthest cursor: a tab behind it can have saved a value without the events between.
-				if (name === marksPartition)
-					for (const [key, cursor] of savedCursors) if (!cursors.has(key)) cursors.set(key, cursor);
 			}),
 		);
-		// A store saved again since the list was made. Its new record is not on it.
-		if (replaced) await readMarks();
+		if (replaced) await readMarks(tries - 1);
 	}
 
 	function nameOf(key: string): Promise<string> {

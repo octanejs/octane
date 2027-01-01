@@ -3275,6 +3275,29 @@ describe('octane/data persistent cache', () => {
 			await second.dispose();
 		});
 
+		it('starts with every value stale while another store saves without a pause', async () => {
+			const { storage, marks } = await filled();
+			const other = open(storage);
+			const save = async () => {
+				other.invalidated(['a']);
+				await saved();
+			};
+			await save();
+			let lists = 0;
+			const busy: PersistentStorage = {
+				...storage,
+				async index(partition) {
+					const listed = await storage.index(partition);
+					// This replaces a record that was just listed.
+					if (partition === marks && lists++ < 10) await save();
+					return listed;
+				},
+			};
+			expect(await stale(busy)).toEqual(tags);
+			expect(lists).toBe(3);
+			await other.dispose();
+		});
+
 		it('keeps the mark of a value that another store saves while this one starts', async () => {
 			const { storage, marks } = await filled();
 			const other = open(storage);
@@ -3364,6 +3387,25 @@ describe('octane/data persistent cache', () => {
 			expect(await marked()).toBe(false);
 			await store.dispose();
 		});
+
+		it.each(['its own', 'the one for older builds'])(
+			'restores every value stale once when a record cannot be read, %s',
+			async (which) => {
+				const { storage, marks } = await filled();
+				const records = await storage.index(marks);
+				const damaged = records.find(({ key }) => (key === marks) === (which !== 'its own'))!;
+				await storage.commit(marks, [{ meta: damaged, value: 'damaged' }], []);
+				expect(await stale(storage)).toEqual(tags);
+
+				const store = open(storage);
+				store.mark('a', tagged('a'));
+				await saved();
+				await store.dispose();
+				expect(await stale(storage)).toEqual(['b', 'c', 'd']);
+				const names = (await storage.index(marks)).map(({ key }) => key);
+				await Promise.all(names.map((name) => opened(storage, marks, name)));
+			},
+		);
 	});
 
 	it('marks a saved value stale when its tag is invalidated later in the same millisecond', async () => {
