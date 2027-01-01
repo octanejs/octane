@@ -413,6 +413,66 @@ export function Reader() @{ <span>{useContext(Theme) as string}</span> }`,
 			root.unmount();
 		}
 	});
+	// The compiler builds these as elements instead of a template, so a provider
+	// in them gets elements as its children, not a compiled body.
+	const provider = `<Theme value={props.v}><p><Value /></p></Theme>`;
+	const built: Array<[name: string, body: string, keyed?: boolean]> = [
+		['an element with a key', `<section key={props.id}>${provider}</section>`, true],
+		['a root with a key', `<main key={props.id}><div>${provider}</div></main>`, true],
+		['a Fragment with a key', `<Fragment key={props.id}>${provider}</Fragment>`, true],
+		['an SVG element with a key', `<svg><foreignObject key={props.id}>${provider}</foreignObject></svg>`, true], // prettier-ignore
+		['an element with a key in an @if', `<main>@if (props.v) { <section key={props.id}>${provider}</section> }</main>`, true], // prettier-ignore
+		['a <noscript>', `<main><noscript>${provider}</noscript></main>`],
+		['a <body>', `<html><body>${provider}</body></html>`],
+		['a <div> in a <p>', `<p><div><Theme value={props.v}><Value /></Theme></div></p>`],
+		['a table without a <tbody>', `<table><tr><td>${provider}</td></tr></table>`],
+	];
+
+	for (const dev of [false, true]) {
+		it.each(built)(`provides in %s (dev=${dev})`, (_name, body, keyed = false) => {
+			const load = (mode: 'client' | 'server') =>
+				loadCompiledFixtureSource(
+					`import {createContext,Fragment,useContext,useState} from 'octane';
+const Theme=createContext('default');
+function Value() @{
+	const [count, update] = useState(0);
+	<b onClick={() => update(count + 1)}>{(useContext(Theme) + ':' + count) as string}</b>
+}
+export function App(props) @{ ${body} }`,
+					{ id: 'private-context-built.tsrx', mode, compileOptions: { ...compileOptions, dev } },
+				);
+			const { App } = load('client');
+			const html = Server.renderToString(load('server').App, { id: 'one', v: 'a' }).html;
+			expect(html).toContain('a:0');
+
+			// The other elements are only themselves in a page's own document.
+			for (const hydrate of keyed ? [false, true] : [false]) {
+				const host = container();
+				if (hydrate) host.innerHTML = html;
+				const served = host.querySelector('b');
+				const root = hydrate ? hydrateRoot(host, App, { id: 'one', v: 'a' }) : createRoot(host);
+				const show = (id: string, v: string) => {
+					flushSync(() => root.render(App, { id, v }));
+					return host.querySelector('b')!;
+				};
+				try {
+					const value = show('one', 'a');
+					expect(value.textContent).toBe('a:0');
+					if (hydrate) expect(value).toBe(served);
+					flushSync(() => value.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+					expect(value.textContent).toBe('a:1');
+					expect(show('one', 'b')).toBe(value);
+					expect(value.textContent).toBe('b:1');
+					// Another key starts over.
+					expect(show('two', 'c').textContent).toBe(keyed ? 'c:0' : 'c:1');
+				} finally {
+					root.unmount();
+				}
+				expect(host.childNodes.length).toBe(0);
+			}
+		});
+	}
+
 	// Directive arms render template output, so a provider there takes the
 	// compiled provider path exactly as one directly in the template does.
 	const armsSource = `import {createContext,useContext,useState} from 'octane';
