@@ -65,7 +65,7 @@ import {
 } from './render.js';
 import { isAdoptionControl } from './hydration-presentation.js';
 import { isHostElementOfType } from './host-props.js';
-import { isElementDescriptor, isHostDescriptor } from './elements.js';
+import { isElementDescriptor, isHostDescriptor, isTextItem } from './elements.js';
 import { refreshBlockForContext } from './component-slots.js';
 import { mapSlot } from './child-slots.js';
 import {
@@ -1554,7 +1554,7 @@ export function mountItemsLinear<T>(
 					old !== null &&
 					(isHostDescriptor(item)
 						? isHostElementOfType(old as Element, item.type)
-						: old.nodeType === 3 && typeof item !== 'object')
+						: old.nodeType === 3 && isTextItem(item))
 				) {
 					adoptNode = old;
 					adoptByKey.set(key, -candidate - 1);

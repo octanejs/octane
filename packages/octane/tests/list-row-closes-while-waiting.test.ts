@@ -6,7 +6,7 @@ import { act, createRoot, hydrateRoot, startTransition, type Root } from '../src
 import { loadCompiledFixtureSource } from './_server-fixture.js';
 
 interface Api {
-	setRows: (rows: { id: string; open: boolean }[]) => void;
+	setRows: (rows: { id: string; open: boolean; empty: boolean }[]) => void;
 	/** The price of a row arrives. */
 	answer: (id: string) => void;
 	log: string[];
@@ -42,7 +42,7 @@ const lists: Record<string, { source: (row: string) => string; before: string }>
 	},
 };
 
-/** The steps of a scene. `*` marks an open row, `!` the arrival of its price. */
+/** The steps of a scene. `*` marks an open row, `-` an empty one, `!` the arrival of a price. */
 const scenes: [name: string, ...steps: string[]][] = [
 	['closes', 'a b* c', 'a b c', '!b'],
 	['closes, and opens again', 'a b* c', 'a b c', 'a b* c', '!b'],
@@ -60,7 +60,7 @@ const parse = (step: string) =>
 	step
 		.split(' ')
 		.filter(Boolean)
-		.map((row) => ({ id: row[0], open: row.endsWith('*') }));
+		.map((row) => ({ id: row[0], open: row.endsWith('*'), empty: row.endsWith('-') }));
 
 const source = (list: string) => `import { Fragment, Suspense, use, useState } from 'octane';
 export const api = { log: [] }; const prices = {};
@@ -154,6 +154,36 @@ describe('a row of plain elements that waits for data and changes back', () => {
 							}
 						},
 					);
+
+	describe.each(['false', 'true', 'null', 'undefined', "''"])(
+		'a row of text that turns into %s',
+		(empty) => {
+			it.each([
+				['comes back while another one waits', 'a- b* c', 'a b* c', '!b'],
+				['comes back as the other one closes', 'a- b* c', 'a b c', '!b'],
+				['stays empty', 'a- b* c', '!b', 'a b c'],
+				['was empty, and is again', 'a- b c', 'a b* c', 'a- b c', 'a b c', '!b'],
+				['moves', 'c a- b*', 'c a b', '!b'],
+			])('%s', async (_name, ...steps) => {
+				await start(
+					`<div>{rows.map((row) => row.open ? <Price key={row.id} id={row.id} /> : row.empty ? ${empty} : row.id)}</div>`,
+				);
+				let rows = parse('a b c');
+				let arrived = false;
+				for (const text of steps) {
+					await step(text);
+					if (text[0] === '!') arrived = true;
+					else rows = parse(text);
+					const content = rows
+						.map((row) => (row.open ? `<b>$${row.id}</b>` : row.empty ? '' : row.id))
+						.join('');
+					expect(shown(), text).toBe(
+						!arrived && rows.some((row) => row.open) ? '<em>loading</em>' : `<div>${content}</div>`,
+					);
+				}
+			});
+		},
+	);
 
 	it('keeps the element of the row, with what was typed', async () => {
 		await start(
