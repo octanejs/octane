@@ -12,4 +12,4 @@ If a ref cleanup throws because a `@pending` hides its content, the `@catch` sho
 
 If several effects or refs fail in one commit, an error whose whole `@try` has already left goes to `console.error` when there is no `onCaughtError`.
 
-Without an `onCaughtError`, `console.error` gets the errors that no `@catch` shows: one of a cleanup while the `@catch` is still hidden, and the first error once that of a cleanup has taken its place.
+`onCaughtError` also gets the first error if that of the cleanup takes its place while the `@catch` still waits for its data. Without an `onCaughtError`, `console.error` gets it, and the errors of cleanups that no `@catch` shows.

@@ -312,7 +312,13 @@ export function registeredReportCaughtError(
 			// Reuse the boundary reveal queue so a memoized fallback need not render
 			// again, and an abandoned or unmounted catch never reports its old error.
 			const publish = () => {
-				if (render && caught.disposed) return;
+				// A cleanup's error can take the place of a waiting @catch. This one still counts then.
+				if (
+					render &&
+					caught.disposed &&
+					(!REPLACED_CATCHES.has(caught) || caught.parentBlock!.disposed)
+				)
+					return;
 				const stillHidden = findSuspenseHiddenTry(caught);
 				if (stillHidden !== null) {
 					deferHiddenRevealAction(stillHidden, publish);
@@ -418,6 +424,8 @@ export function registeredEnqueueInlineCaughtError(
 					parked = null;
 					if (pending === null) return;
 					cancelHiddenRevealAction(pending.owner, pending.entry);
+					// The error of a cleanup takes its place, so it never shows.
+					if (REPLACED_CATCHES.has(block)) invokeRootErrorHandler(handler, error);
 				});
 			}
 			parked = { owner: hidden, entry: deferHiddenRevealAction(hidden, action) };

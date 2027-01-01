@@ -143,7 +143,7 @@ import {
 	deferDiscreteHiddenReveal,
 } from './transitions.js';
 import { blockRare, enqueueEffectEventUpdate, keepTransitionWork } from './block.js';
-import { findScheduledVisibilityOwner } from './suspense.js';
+import { findScheduledVisibilityOwner, hideCatchArm, unmountHiddenArm } from './suspense.js';
 import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
@@ -987,6 +987,8 @@ export function ensureScheduledVisibilityDriver(): void {
 		holdsNativeRead: null,
 		reveal: null,
 		visible: null,
+		unmountArm: null,
+		hideArm: null,
 		rehide: null,
 		retryActivity: null,
 	});
@@ -995,6 +997,8 @@ export function ensureScheduledVisibilityDriver(): void {
 		driver.holdsNativeRead = holdsNativeRead;
 		driver.reveal = attemptHiddenReveal;
 		driver.visible = renderVisibleTry;
+		driver.unmountArm = unmountHiddenArm;
+		driver.hideArm = hideCatchArm;
 		if (ROOT_SUSPENSE && TRANSITION_ROOT_DRIVER) ensureTransitionSuspense();
 	}
 }
@@ -1010,6 +1014,8 @@ export function installActivityVisibilityDriver(
 			holdsNativeRead: null,
 			reveal: null,
 			visible: null,
+			unmountArm: null,
+			hideArm: null,
 			rehide,
 			retryActivity,
 		};

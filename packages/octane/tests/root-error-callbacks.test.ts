@@ -49,6 +49,7 @@ import {
 	HidingCleanupHost,
 	HidingCatchContentHost,
 	WaitingCatchHost,
+	RootWaitsForCatchHost,
 	FailingCatchHost,
 	FailingRefHost,
 	FailingPartsHost,
@@ -1285,6 +1286,77 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 		await act(() => root.unmount());
 		expect(onCaughtError.mock.calls).toEqual([[error]]);
 		expect(onUncaughtError).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['passive', false],
+		['layout', false],
+		['ref', false],
+		['passive', true],
+	] as const)(
+		'reports the error of the part too if a %s cleanup replaces its waiting @catch (behind other content that loads: %s)',
+		async (phase, loads) => {
+			const error = new Error('cleanup-boom');
+			const api = { fail() {}, remove() {}, hide() {} };
+			const onCaughtError = vi.fn();
+			const onUncaughtError = vi.fn();
+			const root = createRoot(container, { onCaughtError, onUncaughtError });
+			const data = Promise.withResolvers<string>();
+			const details = Promise.withResolvers<string>();
+			try {
+				await act(() =>
+					root.render(WaitingCatchHost, {
+						api,
+						phase,
+						error,
+						data: data.promise,
+						details: details.promise,
+					}),
+				);
+				if (loads) await act(() => flushSync(() => api.hide()));
+				await act(() => flushSync(() => api.fail()));
+				expect(visibleText(container)).toBe('outer loading');
+				await act(() => data.resolve('data|'));
+				await act(() => details.resolve('details'));
+				expect(visibleText(container)).toBe(loads ? 'data|details' : 'details');
+				const messages = onCaughtError.mock.calls.map(([caught]) => caught.message).sort();
+				expect(messages).toEqual(['cleanup-boom', 'render-boom']);
+				expect(onUncaughtError).not.toHaveBeenCalled();
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	// The root puts back what was there before the @catch, and keeps nothing of its error.
+	it('logs the error of a cleanup once if the root waits for its @catch and there is no onCaughtError', async () => {
+		const error = new Error('cleanup-boom');
+		const api = { fail() {}, remove() {}, hide() {} };
+		const data = Promise.withResolvers<string>();
+		const details = Promise.withResolvers<string>();
+		const root = createRoot(container);
+		try {
+			await act(() =>
+				root.render(RootWaitsForCatchHost, {
+					api,
+					phase: 'passive',
+					error,
+					data: data.promise,
+					details: details.promise,
+				}),
+			);
+			await act(() => flushSync(() => api.hide()));
+			expect(visibleText(container)).toBe('parts loading');
+			await act(async () => startTransition(() => api.fail()));
+			expect(visibleText(container)).toBe('loading');
+			expect(errSpy.mock.calls).toEqual([[error]]);
+			await act(() => data.resolve('data'));
+			await act(() => details.resolve('details'));
+			expect(visibleText(container)).toBe('content|ready|');
+			expect(errSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			root.unmount();
+		}
 	});
 
 	it.each(['passive', 'layout', 'ref'] as const)(

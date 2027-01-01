@@ -374,7 +374,7 @@ function HidingCleanupRow(props: HidingCleanupProps) @{
 	}
 }
 
-function LoadsOnHide(props: HidingCleanupProps) @{
+function LoadsOnHide(props: { api: { hide?: () => void }; data: Promise<string> }) @{
 	const [loads, setLoads] = useState(false);
 	props.api.hide = () => setLoads(true);
 	@if (loads) {
@@ -421,7 +421,8 @@ export function HidingCatchContentHost(props: HidingCleanupProps) @{
 }
 
 export interface WaitingCatchProps extends Pick<HidingCleanupProps, 'phase' | 'error' | 'details'> {
-	api: { fail: () => void; remove: () => void };
+	api: { fail: () => void; remove: () => void; hide?: () => void };
+	data?: Promise<string>;
 }
 
 function FailsOnDemand(props: { api: { fail: () => void }; text?: string }) @{
@@ -435,22 +436,46 @@ export function WaitingCatchHost(props: WaitingCatchProps) @{
 	const [removed, setRemoved] = useState(false);
 	props.api.remove = () => setRemoved(true);
 	@try {
-		@if (removed) {
-			<span>removed</span>
-		} @else {
-			@try {
-				<section>
-					<FailingCleanup {...props} />
-					<FailsOnDemand api={props.api} text="|ready" />
-				</section>
-			} @catch (error) {
-				<LoadedText promise={props.details!} />
+		<>
+			@if (props.data) {
+				<LoadsOnHide api={props.api} data={props.data} />
 			}
-		}
+			@if (removed) {
+				<span>removed</span>
+			} @else {
+				@try {
+					<section>
+						<FailingCleanup {...props} />
+						<FailsOnDemand api={props.api} text="|ready" />
+					</section>
+				} @catch (error) {
+					<LoadedText promise={props.details!} />
+				}
+			}
+		</>
 	} @pending {
 		<span>outer loading</span>
 	} @catch (error) {
 		<span>{('outer ' + caughtRenderText(error)) as string}</span>
+	}
+}
+
+/** The root waits for the @catch: its @pending can't show, and none is further out. */
+export function RootWaitsForCatchHost(props: WaitingCatchProps) @{
+	@try {
+		@try {
+			<section>
+				<FailingCleanup {...props} />
+				<FailsOnDemand api={props.api} text="|ready|" />
+				<LoadsOnHide api={props.api} data={props.data!} />
+			</section>
+		} @pending {
+			<span>parts loading</span>
+		}
+	} @pending {
+		<span>loading</span>
+	} @catch (error) {
+		<LoadedText promise={props.details!} />
 	}
 }
 

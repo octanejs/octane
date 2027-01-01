@@ -1388,7 +1388,7 @@ const LOGGED_CATCHES = new WeakSet<Block>();
 
 /** Without an onCaughtError, the console gets what no @catch shows. */
 function logCaughtError(block: Block, error: unknown): void {
-	if (!rootErrorHandlersFor(block)?.onCaughtError) console.error(error);
+	if (!(ROOT_ERROR_HANDLERS && rootErrorHandlersFor(block)?.onCaughtError)) console.error(error);
 }
 
 /** For the cleanups of content that no @catch stands for any more. */
@@ -1420,18 +1420,22 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 		if (left) return;
 	}
 	if (ROOT_ERROR_HANDLERS) keepInlineCaughtError(state);
-	const replaced = state.branch === 0 ? state.block : null;
+	const before = state.block;
+	const replaced = state.branch === 0 ? before : null;
 	// This error takes the place of the one that the arm shows.
 	if (late && replaced !== null && !LOGGED_CATCHES.has(replaced))
 		logCaughtError(replaced, state.err);
 	switchToArm(state, error, false, mode);
 	const arm = state.block;
-	// A hidden arm may never show, and a cleanup runs only once. If another cleanup has failed
-	// in the meantime, its error has logged this one.
+	// A cleanup runs only once, and a hidden arm may never show. If the root waits for the arm,
+	// it has put back what was there before. If another cleanup has failed in the meantime, its
+	// error has logged this one.
 	if (
 		late &&
-		state.err === error &&
-		(arm === null || findScheduledVisibilityOwner(arm, true) !== null)
+		(arm === before ||
+			(state.err === error &&
+				(arm === null ||
+					(SCHEDULED_VISIBILITY_DRIVER && SCHEDULED_VISIBILITY_DRIVER.find(arm, true) !== null))))
 	) {
 		logCaughtError(state.parentBlock, error);
 		if (arm !== null) LOGGED_CATCHES.add(arm);
@@ -1523,10 +1527,9 @@ function switchErrorToCatchInner(state: ErrorSlot, error: any, reportInline: boo
 		const transaction = ROOT_RENDER_TRANSACTION;
 		if (transaction !== null && !transaction.aborted) dropBodyOps(transaction, previous);
 		// Hydrating, the body adopted server DOM, which its commit discards.
-		// A hidden @pending further out has already detached the refs that it lists.
-		withRefDetachSuppression(enclosingPrimaryDetachedRefs(state.parentBlock), () =>
-			unmountBlock(previous, hydration === null),
-		);
+		if (SCHEDULED_VISIBILITY_DRIVER && SCHEDULED_VISIBILITY_DRIVER.unmountArm)
+			SCHEDULED_VISIBILITY_DRIVER.unmountArm(state, previous, hydration === null);
+		else unmountBlock(previous, hydration === null);
 		if (state.parentBlock.disposed || state.block !== null) return;
 	}
 	state.hasResolved = false;
@@ -2949,6 +2952,32 @@ function enclosingPrimaryDetachedRefs(block: Block | null): SuspenseRefEntry[] |
 	return null;
 }
 
+// The next two are for a @try that a @pending further out hides. Every app with a @try has the
+// code that needs them, so it goes through the visibility driver.
+
+/** Unmount an arm of it. That @pending has already detached the refs that it lists. */
+export function unmountHiddenArm(state: TrySlot | ErrorSlot, arm: Block, detachDom: boolean): void {
+	withRefDetachSuppression(enclosingPrimaryDetachedRefs(state.parentBlock), () =>
+		unmountBlock(arm, detachDom),
+	);
+}
+
+/** Hide its new @catch arm as well. That @pending attaches the refs when it shows again. */
+export function hideCatchArm(state: TrySlot | ErrorSlot, caught: Block): void {
+	const hiddenTry = findSuspenseHiddenTry(state.parentBlock);
+	if (hiddenTry !== null) {
+		const transaction = ROOT_RENDER_TRANSACTION;
+		if (transaction !== null && !transaction.aborted && !ROOT_RENDER_ROLLBACK)
+			transaction.ops.push(rehideTryBlock, hiddenTry);
+		else rehideTryBlock(hiddenTry);
+	}
+	const outerRefs = REF_ATTACH_DRIVER ? enclosingPrimaryDetachedRefs(state.parentBlock) : null;
+	if (outerRefs !== null) {
+		discardSubtreeRefAttaches(caught);
+		if (!caught.disposed) collectVisibleSubtreeRefs(caught, outerRefs);
+	}
+}
+
 function deactivateSuspensePrimary(
 	state: TrySlot,
 	persistent: Block,
@@ -4123,19 +4152,8 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		// The arm is new, and a hidden Activity around it may not render again.
 		const hiddenActivity = ACTIVITY_SLOTS_USED ? findHiddenActivity(state.parentBlock) : null;
 		if (hiddenActivity !== null) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
-		// A @pending further out can hide all of this. It attaches the refs when it shows again.
-		const hiddenTry = findSuspenseHiddenTry(state.parentBlock);
-		if (hiddenTry !== null) {
-			const transaction = ROOT_RENDER_TRANSACTION;
-			if (transaction !== null && !transaction.aborted && !ROOT_RENDER_ROLLBACK)
-				transaction.ops.push(rehideTryBlock, hiddenTry);
-			else rehideTryBlock(hiddenTry);
-		}
-		const outerRefs = REF_ATTACH_DRIVER ? enclosingPrimaryDetachedRefs(state.parentBlock) : null;
-		if (outerRefs !== null) {
-			discardSubtreeRefAttaches(caught);
-			if (!caught.disposed) collectVisibleSubtreeRefs(caught, outerRefs);
-		}
+		if (SCHEDULED_VISIBILITY_DRIVER && SCHEDULED_VISIBILITY_DRIVER.hideArm)
+			SCHEDULED_VISIBILITY_DRIVER.hideArm(state, caught);
 		if (reportInline && !control && ROOT_ERROR_HANDLERS) registeredEnqueueInlineCaughtError(state);
 	}
 }
