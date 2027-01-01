@@ -57,6 +57,7 @@ import {
 	scheduleRender,
 	ensureActivityVisibilityDriver,
 	hideActivityRefs,
+	reportEffectError,
 } from './engine.js';
 import { INSERTION, PASSIVE, discardSubtreeRefAttaches } from './effects.js';
 import { HIDDEN_REVEAL_ACTIONS, publishHiddenRevealActions, inInactiveSubtree } from './hooks.js';
@@ -930,7 +931,7 @@ export const deactivateScope = function deactivateScope(
 					if (err instanceof MaximumUpdateDepthError) throw err;
 					const handler =
 						CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT ? findTryHandler(scope.block) : null;
-					if (handler !== null) handler(err);
+					if (handler !== null) reportEffectError(scope.block, err, handler);
 					else console.error(err);
 				}
 			}
