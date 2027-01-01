@@ -113,6 +113,7 @@ describe.each(builds)('a style resource, %s', (...build) => {
 	if (build[1] === 'tsrx') {
 		places.push(
 			['a condition in an @if', `<main>@if (on) { <div>{on && ${row}}</div> }</main>`],
+			['a block in a condition', `<main>{on && <p>@{ <>${style}<b>{name}</b></> }</p>}</main>`],
 			['an SVG in an @for', `<main><svg>@for (const key of [name]; key key) { <g>${style}</g> }</svg><b>{name}</b></main>`], // prettier-ignore
 		);
 	}
@@ -130,6 +131,24 @@ describe.each(builds)('a style resource, %s', (...build) => {
 		page.update({ on: false });
 		page.unmount();
 		expect(sheets()).toEqual(['one: .a { color: red; }', 'two: .a { color: red; }']);
+	});
+
+	it.runIf(build[1] === 'tsrx')('has a <meta> and a <link> with values beside it', () => {
+		const tags = `<meta name="id" content={id} /><link rel="stylesheet" href={id} precedence="low" />`;
+		const page = hydrate(
+			build,
+			`<main>{on && <p>@{ <>${tags}${style}<b>{name}</b></> }</p>}</main>`,
+		);
+		const values = () => [
+			document.head.querySelector('meta')!.getAttribute('content'),
+			...[...document.head.querySelectorAll('link[rel="stylesheet"]')].map((link) =>
+				link.getAttribute('href'),
+			),
+		];
+		expect(values()).toEqual(['one', 'one']);
+		page.update({ id: 'two' });
+		expect(values()).toEqual(['two', 'one', 'two']);
+		page.unmount();
 	});
 
 	it('goes from a <Hydrate> in a condition to the head', async () => {
@@ -157,22 +176,21 @@ describe.each(builds)('a style resource, %s', (...build) => {
 
 	// Its CSS is for pages without scripts, so it must not apply to this one.
 	const fallbacks: Array<[string, string]> = [
-		['an element', row],
-		['a fragment', `<>${style}<b>{name}</b></>`],
-		['a fragment in an element', `<p><>${style}<b>{name}</b></></p>`],
-		['a condition', `{on && ${row}}`],
-		['a fragment in a condition', `{on && <>${style}<b>{name}</b></>}`],
-		['a list', `{[name].map((key) => <p key={key}>${style}<b>{name}</b></p>)}`],
-		['the children of a component', `<Box>${style}<b>{name}</b></Box>`],
-		['a prop', `<Slot content={${row}} />`],
+		['an element', `<noscript>${row}</noscript>`],
+		['a fragment', `<noscript><>${style}<b>{name}</b></></noscript>`],
+		['a fragment in an element', `<noscript><p><>${style}<b>{name}</b></></p></noscript>`],
+		['a condition', `<noscript>{on && ${row}}</noscript>`],
+		['a fragment in a condition', `<noscript>{on && <>${style}<b>{name}</b></>}</noscript>`],
+		['a list', `<noscript>{[name].map((key) => <p key={key}>${style}<b>{name}</b></p>)}</noscript>`], // prettier-ignore
+		['the children of a component', `<noscript><Box>${style}<b>{name}</b></Box></noscript>`],
+		['a prop', `<noscript><Slot content={${row}} /></noscript>`],
+		['the children attribute', `<noscript children={${row}} />`],
+		['a spread', `<noscript {...{ children: ${row} }} />`],
 	];
 
-	it.each(fallbacks)('does not go from %s in a <noscript> to the head', (_name, body) => {
-		for (const outside of [
-			`<noscript>${body}</noscript>`,
-			`{on && <noscript>${body}</noscript>}`,
-		]) {
-			const { App, html, head } = compile(build, `<main>${outside}</main>`);
+	it.each(fallbacks)('does not go from %s in a <noscript> to the head', (_name, fallback) => {
+		for (const body of [`<main>${fallback}</main>`, `<main>{on && ${fallback}}</main>`]) {
+			const { App, html, head } = compile(build, body);
 			expect(html).toContain('Ada');
 			expect(head ?? '').not.toContain('<style');
 

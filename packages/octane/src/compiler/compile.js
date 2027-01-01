@@ -27256,6 +27256,9 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 			}
 		} else if (headResourceKind(child) === 'style') {
 			newChildren.push(extractFragment(child, ctx, holeProps, childNs));
+		} else if (t === 'HeadHoist') {
+			// From a block that prepareSetupValueDirective has normalized.
+			newChildren.push({ ...child, element: extractFragment(child.element, ctx, holeProps) });
 		} else if (t === 'Fragment' || t === 'JSXFragment') {
 			// A fragment nested inside the returned fragment shares the hoisted
 			// renderer. Extract its dynamic values/directives too; leaving it raw would
@@ -30706,7 +30709,11 @@ function markNoscriptStyles(ast, inNoscript = false) {
 			return headResourceKind(node) === 'style' ? { ...node, _octaneNoscript: true } : null;
 		}
 		if (node.type !== 'JSXElement' || jsxTagName(node) !== 'noscript') return null;
-		return { ...node, children: markNoscriptStyles(node.children, true) };
+		return {
+			...node,
+			openingElement: markNoscriptStyles(node.openingElement, true),
+			children: markNoscriptStyles(node.children, true),
+		};
 	});
 }
 
