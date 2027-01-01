@@ -78,6 +78,20 @@ function readJavaScript(root: string) {
 		.join('\n');
 }
 
+/** Answer the page's requests to `origin` from a finished build. */
+async function serveBuild(page: import('playwright').Page, origin: string, root: string) {
+	const { handler } = (await import(pathToFileURL(join(root, 'build/server/entry.js')).href)) as {
+		handler: (request: Request) => Promise<Response>;
+	};
+	await page.route(`${origin}/**`, async (route) => {
+		const { pathname } = new URL(route.request().url());
+		if (pathname.includes('.'))
+			return route.fulfill({ path: join(root, 'build/client', pathname) });
+		const response = await handler(new Request(route.request().url()));
+		return route.fulfill({ contentType: 'text/html', body: await response.text() });
+	});
+}
+
 async function build(root: string, rsbuildConfig: Record<string, unknown>) {
 	const instance = await createRsbuild({ cwd: root, rsbuildConfig: rsbuildConfig as any });
 	await instance.build();
@@ -488,6 +502,109 @@ export default defineConfig({
 		],
 	},
 	build: { outDir: 'build' },
+});
+`,
+	);
+}
+
+/** Every rule for a button is equally strong, so the last stylesheet that has one wins. */
+function writeStyledApp(root: string) {
+	write(
+		root,
+		'index.html',
+		`<!doctype html>
+<html>
+	<head><!--ssr-head--></head>
+	<body><div id="root"><!--ssr-body--></div></body>
+</html>
+`,
+	);
+	write(root, 'src/card.css', '.card, .late, .later { color: rgb(1, 1, 1); }\n');
+	write(root, 'src/late.css', '.late, .later { color: rgb(2, 2, 2); }\n');
+	write(root, 'src/later.css', '.later { color: rgb(3, 3, 3); }\n');
+	write(root, 'src/extra.css', '.extra { color: rgb(4, 4, 4); }\n');
+	write(
+		root,
+		'src/Extra.tsrx',
+		`import './extra.css';
+export function Extra() @{ <button class="extra" type="button">extra</button> }
+`,
+	);
+	write(
+		root,
+		'src/Later.tsrx',
+		`import './later.css';
+export function Later() @{ <button class="later" type="button">later</button> }
+`,
+	);
+	write(
+		root,
+		'src/Late.tsrx',
+		`import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import './late.css';
+import { Later } from './Later.tsrx';
+
+export function Late() @{
+	<div>
+		<button class="late" type="button">late</button>
+		<Hydrate when={load()}><Later /></Hydrate>
+	</div>
+}
+`,
+	);
+	write(
+		root,
+		'src/Card.tsrx',
+		`import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import './card.css';
+import { Late } from './Late.tsrx';
+
+export function Card() @{
+	<section>
+		<button class="card" type="button">card</button>
+		<Hydrate when={load()}><Late /></Hydrate>
+	</section>
+}
+`,
+	);
+	for (const [name, color] of [
+		['Red', 'rgb(200, 0, 0)'],
+		['Green', 'rgb(0, 200, 0)'],
+	]) {
+		write(root, `src/${name}.css`, `.card, .late, .later, .extra { color: ${color}; }\n`);
+		write(
+			root,
+			`src/${name}.tsrx`,
+			`import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import { Card } from './Card.tsrx';
+import { Extra } from './Extra.tsrx';
+import './${name}.css';
+
+export function ${name}() @{
+	<main>
+		<Card />
+		<Hydrate when={load()}><Extra /></Hydrate>
+	</main>
+}
+`,
+		);
+	}
+	write(
+		root,
+		'octane.config.ts',
+		`import { defineConfig, RenderRoute } from '@octanejs/rsbuild-plugin';
+
+export default defineConfig({
+	build: { outDir: 'build' },
+	router: {
+		routes: [
+			new RenderRoute({ path: '/red', entry: ['Red', '/src/Red.tsrx'] }),
+			new RenderRoute({ path: '/green', entry: ['Green', '/src/Green.tsrx'] }),
+		],
+	},
 });
 `,
 	);
@@ -1176,19 +1293,7 @@ document.querySelector('#root')!.textContent = typeof Counter;
 				let origin = 'http://example.test';
 				if (production) {
 					await instance.build();
-					const { handler } = (await import(
-						pathToFileURL(join(root, 'build/server/entry.js')).href
-					)) as { handler: (request: Request) => Promise<Response> };
-					await page.route(`${origin}/**`, async (route) => {
-						const { pathname } = new URL(route.request().url());
-						if (pathname.includes('.'))
-							return route.fulfill({ path: join(root, 'build/client', pathname) });
-						const response = await handler(new Request(route.request().url()));
-						return route.fulfill({
-							contentType: 'text/html',
-							body: await response.text(),
-						});
-					});
+					await serveBuild(page, origin, root);
 				} else {
 					started = await instance.startDevServer({ getPortSilently: true });
 					origin = `http://127.0.0.1:${started.port}`;
@@ -1249,6 +1354,34 @@ document.querySelector('#root')!.textContent = typeof Counter;
 		},
 		180_000,
 	);
+
+	it("links a page's stylesheets in the order in which Rspack loads them", async () => {
+		writeStyledApp(root);
+		const page = await (await getBrowser()).newPage();
+		const origin = 'http://example.test';
+		// The shared file's name comes last in the alphabet, the ones of the pages first.
+		const card = { test: /card\.css$/, name: 'z-card', chunks: 'async', enforce: true };
+		try {
+			await build(root, {
+				mode: 'production',
+				plugins: [pluginOctane({ hmr: false })],
+				splitChunks: { cacheGroups: { card } },
+			});
+			await serveBuild(page, origin, root);
+			for (const [path, color] of [
+				['/red', 'rgb(200, 0, 0)'],
+				['/green', 'rgb(0, 200, 0)'],
+			]) {
+				await page.goto(origin + path);
+				const colors = await page
+					.locator('button')
+					.evaluateAll((buttons) => buttons.map((button) => getComputedStyle(button).color));
+				expect(colors).toEqual([color, 'rgb(2, 2, 2)', 'rgb(3, 3, 3)', 'rgb(4, 4, 4)']);
+			}
+		} finally {
+			await page.close();
+		}
+	}, 120_000);
 
 	it('emits stable client-only chunks and hydrates one adopted generic region', async () => {
 		writeClientOnlyRendererApp(root);
