@@ -81,8 +81,10 @@ const ROWS: Record<string, Row> = {
 		parts: [],
 		text: (label) => (label === 'b' ? 'ab' : 'a'),
 	},
-	'a boundary as the row, with a handler that assigns the item': {
-		row: "<Hydrate key={item} when={when}><p onClick={() => { item = ''; }}>{item}</p></Hydrate>",
+	// A split child only receives the value, so there it's a compile error.
+	'an unsplit boundary as the row, with a handler that assigns the item': {
+		row: "<Hydrate key={item} when={when} split={false}><p onClick={() => { item = ''; }}>{item}</p></Hydrate>",
+		parts: [],
 	},
 };
 

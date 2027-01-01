@@ -8,6 +8,7 @@ import {
 	findReturnedJsxTemplateBodies,
 	hasOwnValueReturn,
 } from './descriptor-lowering.js';
+import { DESCRIPTOR_HOST_TAGS, isComponentTag } from './render-classification.js';
 
 // Directive arms render template output exactly as their parent position does.
 // Only the arms: tests, iterables and keys stay ordinary expressions. An
@@ -65,7 +66,7 @@ export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport
 			if (
 				specifier.type === 'ImportSpecifier' &&
 				specifier.importKind !== 'type' &&
-				['createContext', 'use', 'useContext'].includes(name)
+				['createContext', 'use', 'useContext', 'Fragment'].includes(name)
 			)
 				imports.set(specifier.local.name, name);
 		}
@@ -112,9 +113,10 @@ export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport
 	if (contexts.size === 0) return new Map();
 	// A provider is proven only where its tag lowers to a compiled component
 	// call whose children are a compiled body. Children of a descriptorChildren
-	// component, the returned-JSX form of a directly called `@{ … }` function, and
-	// the template of one that can return early lower to element descriptors
-	// instead, which only the public provider renders. The compiler does keep some
+	// component, everything in an element that is itself built as a descriptor,
+	// the returned-JSX form of a directly called `@{ … }` function, and the
+	// template of one that can return early lower to element descriptors instead,
+	// which only the public provider renders. The compiler does keep some
 	// templates compiled after an early return; declining those is only larger.
 	const descriptorChildren = collectDescriptorChildrenBindings(ast, isDescriptorChildrenImport);
 	const returnedJsx = new Set(
@@ -127,6 +129,15 @@ export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport
 			descriptorChildren.has(name.name) &&
 			(lexical.nodeScopes.get(name) === undefined || moduleBinding(name))
 		);
+	};
+	// The same rule as the compiler's isDescriptorBuiltElement.
+	const buildsDescriptor = (element) => {
+		const { name, attributes } = element.openingElement;
+		const tag = name.property?.name ?? name.name;
+		const keyed = attributes.some((attribute) => attribute.name?.name === 'key');
+		if (isComponentTag(element))
+			return keyed && (tag === 'Fragment' || imports.get(tag) === 'Fragment');
+		return keyed || element._octaneImperativeHost === true || DESCRIPTOR_HOST_TAGS.has(tag);
 	};
 	// A function's `@{ … }` body renders a template unless the function also
 	// has a returned-JSX form or can return early. A child block with setup is
@@ -215,7 +226,9 @@ export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport
 						((node.type === 'JSXElement' &&
 							(childKey === 'openingElement' ||
 								childKey === 'closingElement' ||
-								(childKey === 'children' && !keepsDescriptorChildren(node)))) ||
+								(childKey === 'children' &&
+									!keepsDescriptorChildren(node) &&
+									!buildsDescriptor(node)))) ||
 							(node.type === 'JSXFragment' && childKey === 'children') ||
 							((node.type === 'JSXOpeningElement' || node.type === 'JSXClosingElement') &&
 								childKey === 'name') ||
