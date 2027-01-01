@@ -1,5 +1,5 @@
 import * as devalue from 'devalue';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
 	createDataStore,
 	DataError,
@@ -16,6 +16,7 @@ import {
 	view,
 	write,
 	type DataReply,
+	type DataStore,
 	type ReadHandle,
 	type Transport,
 	type Write,
@@ -1616,6 +1617,154 @@ describe('octane/data store', () => {
 		release();
 		await vi.waitFor(() => expect(page.getSnapshot().status).toBe('ready'));
 		expect(settingsLoads).toBe(1);
+	});
+
+	describe('a first load while this tab keeps writing', () => {
+		/** Three todos on a server that applies a write at once, and answers a read, as it was when asked, on `reply()`. */
+		function slowReads() {
+			const clock = installTestClock();
+			const server = {
+				rows: ['a', 'b', 'c'].map((id) => ({ id, title: id, done: false })),
+				/** Set to answer writes with this instead of applying them. */
+				refusal: undefined as Promise<DataReply> | undefined,
+			};
+			const loads: { reply(): Promise<void> }[] = [];
+			const store = createDataStore({
+				transport: ({ kind, name, input, operationId }) => {
+					const { rows, refusal } = server;
+					if (kind === 'read') {
+						const { promise, resolve } = Promise.withResolvers<DataReply>();
+						const value = name === firstTodo.name ? { todo: rows[0] } : rows;
+						loads.push({
+							reply() {
+								resolve({ ok: true, value });
+								return clock.advance(0);
+							},
+						});
+						return promise;
+					}
+					if (refusal) return refusal;
+					const { id, ...fields } = input as TodoItem;
+					if (name === removeTodo.name) server.rows = rows.filter((row) => row.id !== id);
+					else if (name === addTodo.name)
+						server.rows = [...rows, { ...fields, id: operationId!, done: false }];
+					else
+						server.rows = rows.map((row) =>
+							row.id === (id ?? row.id) ? { ...row, ...fields } : row,
+						);
+					return Promise.resolve({ ok: true, value: server.rows.find((row) => row.id === id) });
+				},
+			});
+			onTestFinished(() => {
+				void store.dispose();
+				clock.uninstall();
+			});
+			/** Observe a read until writes have kept its first load starting over for two seconds. */
+			const overdue = async (handle: ReadHandle<unknown>) => {
+				handle.subscribe(() => {});
+				await clock.advance(0);
+				await store.write(renameTodo, { id: 'c', title: 'c1' });
+				await clock.advance(2000);
+				expect(loads).toHaveLength(2);
+			};
+			const todosAs = (kind: string): ReadHandle<TodoItem[]> =>
+				kind === 'view'
+					? store.read({ ...todoPages, fresh: Infinity }, { limit: 10 })
+					: store.read({ ...todos, fresh: Infinity });
+			return { clock, server, loads, store, overdue, todosAs };
+		}
+
+		const changes = {
+			'an edit whose reply has the record': (store: DataStore) =>
+				store.write(renameTodo, { id: 'a', title: 'a1' }),
+			'an edit whose reply has none': (store: DataStore) =>
+				store.write(setDone, { id: 'a', done: true }),
+			'a removal': (store: DataStore) => store.write(removeTodo, { id: 'b' }),
+			'a new record': (store: DataStore) => store.write(addTodo, { title: 'd' }),
+		};
+
+		it.each(
+			(Object.keys(changes) as (keyof typeof changes)[]).flatMap((change) => [
+				{ kind: 'list', change },
+				{ kind: 'view', change },
+			]),
+		)('shows a $kind with $change', async ({ kind, change }) => {
+			const { clock, server, loads, store, overdue, todosAs } = slowReads();
+			const list = todosAs(kind);
+			await overdue(list);
+			await changes[change](store);
+			expect(loads).toHaveLength(2);
+			await loads[1]!.reply();
+			expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+			await clock.advance(250);
+			expect(loads).toHaveLength(3);
+			await loads[2]!.reply();
+			expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			await clock.advance(5000);
+			expect(loads).toHaveLength(3);
+		});
+
+		it.each(['list', 'view'])(
+			'shows the old rows of a %s for one load after a write that only names tags',
+			async (kind) => {
+				const { clock, server, loads, store, overdue, todosAs } = slowReads();
+				const list = todosAs(kind);
+				await overdue(list);
+				const { rows } = server;
+				await store.write(setAllDone, { done: true });
+				expect(loads).toHaveLength(2);
+				await loads[1]!.reply();
+				expect(list.getSnapshot()).toMatchObject({ value: rows, stale: true });
+				await clock.advance(250);
+				expect(loads).toHaveLength(3);
+				await loads[2]!.reply();
+				expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			},
+		);
+
+		it.each(['list', 'view'])(
+			'puts a record back into a %s when its removal is refused',
+			async (kind) => {
+				const { server, loads, store, overdue, todosAs } = slowReads();
+				const list = todosAs(kind);
+				await overdue(list);
+				await store.write(setDone, { id: 'a', done: true });
+				const { promise, resolve } = Promise.withResolvers<DataReply>();
+				server.refusal = promise;
+				const removal = store.write(removeTodo, { id: 'b' });
+				await loads[1]!.reply();
+				expect(list.getSnapshot().value!.map(({ id }) => id)).toEqual(['a', 'c']);
+				resolve({ ok: false, code: 'forbidden' });
+				await expect(removal).rejects.toThrow();
+				expect(list.getSnapshot().value).toEqual(server.rows);
+			},
+		);
+
+		it('loads once more instead of showing a removed record that a read selects alone', async () => {
+			const { server, loads, store, overdue } = slowReads();
+			const first = store.read({ ...firstTodo, fresh: Infinity });
+			await overdue(first);
+			await store.write(removeTodo, { id: 'a' });
+			expect(loads).toHaveLength(2);
+			await loads[1]!.reply();
+			expect(first.getSnapshot().status).toBe('pending');
+			expect(loads).toHaveLength(3);
+			await loads[2]!.reply();
+			expect(first.getSnapshot()).toMatchObject({ value: { todo: server.rows[0] }, stale: false });
+		});
+
+		it('starts over 20 times at most', async () => {
+			const { clock, server, loads, store, todosAs } = slowReads();
+			const list = todosAs('list');
+			list.subscribe(() => {});
+			await clock.advance(0);
+			for (let i = 0; i < 30; i++) await store.write(addTodo, { title: `d${i}` });
+			expect(loads).toHaveLength(21);
+			await loads[20]!.reply();
+			expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+			await clock.advance(250);
+			expect(loads).toHaveLength(22);
+		});
 	});
 
 	it("sends the caller's input, so a schema that transforms it validates on the server too", async () => {

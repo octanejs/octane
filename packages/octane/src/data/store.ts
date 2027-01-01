@@ -535,7 +535,7 @@ interface Startup {
 }
 
 interface Busy {
-	/** When a feed's change first made a load start over, and how often one did since. */
+	/** When a change first made a load start over, and how often one did since. */
 	readonly since: number;
 	restarts: number;
 	/** The load in flight may finish, although it lacks a change. */
@@ -587,7 +587,7 @@ export interface Entry {
 	baseSeq: number;
 	/** Store sequence of the last explicit forget. Expiry does not count. */
 	forgetSeq: number;
-	/** Set while a feed keeps changing the read during its loads. */
+	/** Set while a feed keeps changing the read during its loads, or writes do during its first. */
 	busy: Busy | undefined;
 	error: unknown;
 	stale: boolean;
@@ -1864,9 +1864,15 @@ export function createStore(
 		}
 	}
 
-	/** The entities a read can show, also for a list whose selector returns nothing while it is empty. */
-	function namesOf(entry: Entry): Set<string> {
-		return entry.names.size ? entry.names : (lastNames.get(entry.read) ?? entry.names);
+	/** The entities a read can show, also for a view before its first reply and for an empty list. */
+	function namesOf({ names, read }: Entry): Set<string> {
+		if (names.size) return names;
+		let known = lastNames.get(read);
+		if (!known && isView(read)) {
+			const { of, joins } = read.view;
+			lastNames.set(read, (known = new Set([of.name, ...joins.map(([, { name }]) => name)])));
+		}
+		return known ?? names;
 	}
 
 	/** An entry's attempt, where a change `finish` applied to an entity it selects counts as one. */
@@ -2436,7 +2442,9 @@ export function createStore(
 			if (operation.status !== 'confirmed') return true;
 			const name = operation.write.effect!.entity.name;
 			for (const entry of entries.values()) {
-				if (entry.hasBase && entry.names.has(name) && shows(operation, entry)) return true;
+				// A first load that may finish without this write shows its edit until the next one has it.
+				if (entry.hasBase ? entry.names.has(name) && shows(operation, entry) : entry.busy?.late)
+					return true;
 			}
 			return false;
 		});
@@ -3308,13 +3316,22 @@ export function createStore(
 		}
 	}
 
-	/** A reply with a feed's changes since its request, or nothing if a record it selects alone is gone. */
-	function catchUp(entry: Entry, value: unknown, selected: EntitySelection[]): unknown {
+	/** A reply with the changes since its request, or nothing if a record it selects alone is gone. */
+	function catchUp(
+		entry: Entry,
+		value: unknown,
+		selected: EntitySelection[],
+		startedSeq: number,
+	): unknown {
 		const replace = new Map<unknown, unknown>();
 		for (const { entity, source } of selected) {
 			const now = (row: unknown) => {
-				const changed = entry.busy!.missed.get(recordKey(entity, entity.id(row)));
-				return changed === undefined ? row : changed;
+				const id = entity.id(row);
+				const key = recordKey(entity, id);
+				const changed = entry.busy!.missed.get(key);
+				if (changed !== undefined) return changed;
+				const gone = !records.get(entity.name)?.has(id) && removed.get(key);
+				return gone && gone.seq > startedSeq ? null : row;
 			};
 			const next = Array.isArray(source)
 				? source.map(now).filter((row) => row !== null)
@@ -3473,7 +3490,7 @@ export function createStore(
 						}
 						if (!isView(read)) {
 							if (late) {
-								value = catchUp(entry, value, selected);
+								value = catchUp(entry, value, selected, startedSeq);
 								if (value === undefined) return recheckLoad();
 								selected = selections(read, value);
 							}
@@ -3736,7 +3753,7 @@ export function createStore(
 		return attempt;
 	}
 
-	/** Whether the load a feed just overtook may finish: after 20 that started over, or 2 seconds. */
+	/** Whether a load that a change just overtook may finish: after 20 that started over, or 2 seconds. */
 	function overdue(entry: Entry): boolean {
 		const busy = (entry.busy ??= { since: hostNow(), restarts: 0, late: false, missed: new Map() });
 		return (busy.late ||= ++busy.restarts > 20 || hostNow() - busy.since >= 2000);
@@ -4353,11 +4370,15 @@ export function createStore(
 		applied?.(tags, reply);
 		let late = false;
 		for (const entry of entries.values()) {
-			// A first load of a read that selects entities has no value yet to say which ones,
-			// and may predate the write. Reads that select none are untouched unless a tag names them.
-			const unknown = !entry.hasBase && entry.read.entities && tags.length > 0;
 			if (refreshed.has(entry)) continue;
 			const names = namesOf(entry);
+			// A first load may predate the write. While a view's runs, its definition says which entities
+			// it shows. Any other read that selects some has no value yet to say which ones.
+			const unknown =
+				!entry.hasBase &&
+				entry.read.entities &&
+				!(entry.abort && isView(entry.read)) &&
+				tags.length > 0;
 			if (
 				unknown ||
 				affects(entry, viewTags(entry, own, tags, local)) ||
@@ -4372,6 +4393,9 @@ export function createStore(
 		for (const entry of operation.undecided.keys())
 			if (!(reload.has(entry) ? hasDemand(entry) : refreshed.has(entry)))
 				operation.undecided.delete(entry);
+		// Writes can't hold a first load up for longer than a feed can.
+		for (const entry of reload)
+			if (!entry.hasBase && entry.abort && overdue(entry)) reload.delete(entry);
 		reloadAll(reload, confirmedAt);
 		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);
 		collect();
