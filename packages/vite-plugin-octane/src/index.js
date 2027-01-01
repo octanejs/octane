@@ -45,7 +45,7 @@ import {
 	to_vite_root_import,
 	write_project_generated_file,
 } from './project-codegen.js';
-import { createClientAssetMap } from './client-assets.js';
+import { createClientAssetMap, findCssPlaces } from './client-assets.js';
 import { PENDING_CLIENT_BUILD_ID, createClientBuildState } from './client-build.js';
 
 import { patch_global_fetch, is_rpc_request } from '@ripple-ts/adapter/rpc';
@@ -528,6 +528,8 @@ export function octane(inlineOptions = {}) {
 	let staticEntries = [];
 	/** @type {Record<string, string>} Static module path → emitted client chunk file */
 	let staticEntryFiles = Object.create(null);
+	/** @type {Record<string, import('./client-assets.js').CssPlaces>} Static module path → where it imports its CSS */
+	let staticEntryCss = Object.create(null);
 	/** @type {string | null} Emitted renderer-free entry for islands-only routes */
 	let islandsEntryFile = null;
 	/** @type {Set<string>} Vite-root paths of modules containing `module server` */
@@ -723,6 +725,7 @@ export function octane(inlineOptions = {}) {
 			serverModuleModules.clear();
 			staticEntries = collect_hydrate_module_paths(buildOctaneConfig);
 			staticEntryFiles = Object.create(null);
+			staticEntryCss = Object.create(null);
 			// An HTML import would be coalesced with the user's module scripts.
 			// Keep a native entry facade so only hydration can activate mid-stream.
 			this.emitFile({
@@ -858,13 +861,26 @@ export function octane(inlineOptions = {}) {
 					return [file.split(path.sep).join('/'), moduleId];
 				}),
 			);
+			const { isCSSRequest } = await import('vite');
+			const cssFiles = new Map();
 			for (const output of Object.values(bundle)) {
 				if (output.type !== 'chunk') continue;
 				for (const moduleId of output.moduleIds) {
+					// These queries only give JavaScript a string (`?url` adds a `transform-only` module).
+					if (isCSSRequest(moduleId) && !/[?&](?:inline|raw|transform-only|url)\b/.test(moduleId))
+						cssFiles.set(moduleId, output.viteMetadata?.importedCss);
 					const entryId = entryByModuleId.get(moduleId.split(path.sep).join('/'));
 					if (entryId !== undefined) staticEntryFiles[entryId] = output.fileName;
 				}
 			}
+			// Every page walks this graph, and asking Vite for a module is slow.
+			const modules = new Map();
+			for (const id of this.getModuleIds()) {
+				const info = this.getModuleInfo(id);
+				modules.set(id, { static: info?.importedIds, dynamic: info?.dynamicallyImportedIds });
+			}
+			for (const [file, entryId] of entryByModuleId)
+				staticEntryCss[entryId] = findCssPlaces(file, modules, cssFiles);
 		},
 
 		async configResolved(resolvedConfig) {
@@ -1310,7 +1326,12 @@ export function octane(inlineOptions = {}) {
 				);
 			}
 
-			const clientAssetMap = createClientAssetMap(clientManifest, staticEntries, staticEntryFiles);
+			const clientAssetMap = createClientAssetMap(
+				clientManifest,
+				staticEntries,
+				staticEntryFiles,
+				staticEntryCss,
+			);
 			const completedClientBuild = JSON.parse(
 				fs.readFileSync(path.join(clientOutDir, 'octane-client-build.json'), 'utf8'),
 			);
