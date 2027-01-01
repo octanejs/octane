@@ -76,7 +76,7 @@ import {
 	CHILDREN_BODY,
 	CHILDREN_CAPTURES,
 	CHILDREN_SIGNAL_OWNER,
-	childrenAsBody,
+	renderBoundaryChildren,
 } from './component-slots.js';
 import { childSlot } from './child-slots.js';
 import { freshSlotEnd, settleFreshSlot } from './branches.js';
@@ -390,7 +390,7 @@ function renderHydrateChild(state: HydrateSlot, scope: Scope, extra: unknown): v
 		state.loadedBody(state.props.__data, scope, extra);
 		return;
 	}
-	childrenAsBody(state.props.children)(undefined, scope, extra);
+	renderBoundaryChildren(state.props.children, scope, extra);
 }
 
 function renderCompiledHydrateChild(state: HydrateSlot, scope: Scope, extra: unknown): void {

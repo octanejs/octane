@@ -71,6 +71,7 @@ import {
 	CHILDREN_BODY,
 	isChildrenBlock,
 	childrenAsBody,
+	childrenOutput,
 	CHILDREN_DIALECT_SLOT,
 	ctxBailDepsClean,
 	restampCtxDeps,
@@ -320,7 +321,7 @@ export function renderClientContextProvider<T>(
 	context: unknown,
 	props: { value: unknown; children?: unknown },
 	renderScope: object,
-): void {
+): unknown {
 	const ctx = context as Context<T>;
 	const scope = renderScope as Scope;
 	provideContext(scope, ctx, props.value as T);
@@ -386,7 +387,10 @@ export function renderClientContextProvider<T>(
 			ensureHooks(scope).set(CHILDREN_DIALECT_SLOT, dialect);
 		}
 		try {
-			renderSharedBody(childrenAsBody(children), undefined, scope, undefined);
+			// What a children function returns is what the Provider returns.
+			return childrenOutput(
+				renderSharedBody(childrenAsBody(children), undefined, scope, undefined),
+			);
 		} finally {
 			if (liveEnd !== undefined) {
 				scope.block.endMarker = liveEnd;

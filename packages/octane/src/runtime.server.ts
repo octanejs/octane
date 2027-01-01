@@ -6128,7 +6128,8 @@ export function ssrInNamespace(namespace: 'html' | 'svg' | 'mathml', render: () 
 // render their children whichever dialect authored the parent.
 function ssrChildrenHtml(children: unknown, scope: SSRScope): string {
 	if (typeof children === 'function')
-		return serverComponentOutput(children(undefined, scope), scope);
+		// What the function returns is its caller's returned value, as on the client.
+		return serverComponentOutput(children(undefined, scope), scope, undefined, true);
 	return ssrChild(children, scope);
 }
 
@@ -11687,6 +11688,9 @@ export function ssrTry(
 	// threw, which the client reports once.
 	let freshReason = BOUNDARY_CLIENT_NATIVE;
 	const nativeFailureStart = NATIVE_SERVER_FAILURES;
+	// Every arm renders in the range that ssrTryArm writes, without a frame.
+	const outerReturnInRange = RETURN_IN_RANGE;
+	RETURN_IN_RANGE = MARKERS;
 	try {
 		try {
 			// A ViewTransition at the top of the CONTENT arm enters when the content
@@ -12115,6 +12119,7 @@ export function ssrTry(
 		}
 	} finally {
 		ASYNC_SCOPE = outerAsyncScope;
+		RETURN_IN_RANGE = outerReturnInRange;
 		if (boundaryIds) {
 			ID_PREFIX = outerIdPrefix;
 			ID_COUNTER = outerIdCounter;
