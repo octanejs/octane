@@ -39,6 +39,7 @@ import {
 	type Listener,
 	type OwnerPort,
 	type PersistentStorage,
+	type PersistOptions,
 	type ReadHandle,
 	type StandardSchema,
 	type Transport,
@@ -230,8 +231,21 @@ async function everything(storage: PersistentStorage, partition: string) {
 	return JSON.stringify([partition, metas, values]);
 }
 
-/** Wait until the store has written what it queued. */
-const saved = () => new Promise((resolve) => setTimeout(resolve, 20));
+/** Hashes and encryptions under way. A save starts the next as soon as one ends. */
+let encrypting = 0;
+for (const name of ['importKey', 'deriveKey', 'sign', 'encrypt', 'decrypt'] as const) {
+	const run = crypto.subtle[name].bind(crypto.subtle) as (...args: unknown[]) => Promise<any>;
+	crypto.subtle[name] = (...args: unknown[]) => {
+		encrypting++;
+		return run(...args).finally(() => encrypting--);
+	};
+}
+
+/** Wait until the store has written what it queued, however slow the machine is. */
+const saved = async () => {
+	for (let quiet = 0; quiet < 4; quiet = encrypting ? 0 : quiet + 1)
+		await new Promise((resolve) => setTimeout(resolve, 5));
+};
 
 /** `contract` with an output validator that waits for `release`, once it has `entered`. */
 function heldValidation<C extends { output: StandardSchema<unknown, any> }>(contract: C) {
@@ -2082,6 +2096,78 @@ describe('octane/data persistent cache', () => {
 			},
 		);
 
+		it.each([
+			['storage had none', false],
+			['it looked in storage', false],
+			['it looked in storage', true],
+			['storage answered', true],
+		] as const)(
+			'saves an earlier reply as stale after another tab refreshed the read once %s (saved copy: %s)',
+			async (when, copy) => {
+				const storage = memoryStorage();
+				const persist = cache(storage, 'ada');
+				if (copy) {
+					const before = createDataStore({
+						transport: async () => ({ ok: true, value: 6 }),
+						persist,
+					});
+					await before.prefetch(tagged, undefined);
+					await before.dispose();
+				}
+				const replies: ReturnType<typeof Promise.withResolvers<DataReply>>[] = [];
+				const owner = createDataOwner({
+					transport: () => {
+						const reply = Promise.withResolvers<DataReply>();
+						replies.push(reply);
+						return reply.promise;
+					},
+					persist: () => persist,
+				});
+				const ports: MessagePort[] = [];
+				const [first, second] = [0, 1].map(() => {
+					const channel = new MessageChannel();
+					ports.push(channel.port1);
+					owner.connect(channel.port1);
+					return createReplica(channel.port2, { persist, contracts: [tagged] });
+				});
+				const reload = { ...tagged, fresh: 0 };
+				const stops = [first!.read(reload).subscribe(() => {})];
+				await vi.waitFor(() => expect(replies).toHaveLength(1));
+				await saved();
+				const answered = Promise.withResolvers<void>();
+				if (when === 'storage answered') {
+					const { get } = storage;
+					vi.spyOn(storage, 'get').mockImplementation(async (...args) => {
+						await answered.promise;
+						return get.apply(storage, args);
+					});
+				}
+				if (when !== 'it looked in storage') stops.push(second!.read(reload).subscribe(() => {}));
+				if (when === 'storage had none') await saved();
+				const refreshed = second!.read(reload).refresh();
+				await vi.waitFor(() => expect(replies).toHaveLength(2));
+				answered.resolve();
+				await saved();
+				replies[1]!.reject(new Error('offline'));
+				await refreshed;
+				await saved();
+				replies[0]!.resolve({ ok: true, value: 7 });
+				await vi.waitFor(() => expect(first!.read(reload).getSnapshot().value).toBe(7));
+				await saved();
+				for (const stop of stops) stop();
+				await Promise.all([first!.dispose(), second!.dispose()]);
+				await saved();
+				for (const port of ports) port.close();
+
+				const after = createDataStore({ transport: () => new Promise(() => {}), persist });
+				after.read(tagged).subscribe(() => {});
+				await vi.waitFor(() =>
+					expect(after.read(tagged).getSnapshot()).toMatchObject({ value: 7, stale: true }),
+				);
+				await after.dispose();
+			},
+		);
+
 		it.each(['erased', 'replaced by a feed'])(
 			'does not restore a value %s before its replica sends the save',
 			async (change) => {
@@ -3081,7 +3167,7 @@ describe('octane/data persistent cache', () => {
 		createDataStore({ transport: first.transport, persist: cache(storage, 'ada') }).invalidate([
 			'count:a',
 		]);
-		await saved();
+		await vi.waitFor(() => expect(listPartitions(storage)).toHaveLength(2));
 
 		const remote = server(books());
 		const after = createDataStore({ transport: remote.transport, persist: cache(storage, 'ada') });
@@ -3637,6 +3723,133 @@ describe('octane/data live updates and cache lifecycle', () => {
 		const third = createDataStore({ transport: remote.transport, persist: cache(storage, 'ada') });
 		await value(third, shelf);
 		expect(remote.log).toEqual([]);
+	});
+
+	it.each([
+		['prefetch', 'a refused publication'],
+		['prefetch', 'an invalidation'],
+		['subscriber', 'an invalidation'],
+		['subscriber', 'an invalidation by a tag the copy lacks'],
+		['subscriber', 'an event for one of its rows'],
+		['subscriber', 'an invalidated publication'],
+		['subscriber', 'a refreshed publication'],
+	] as const)(
+		'keeps the saved value for a %s, as stale, when %s interrupts its restore and the reload fails',
+		async (reader, change) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const tagged = { ...shelf, tags: ['shelf'] };
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(change.endsWith('lacks') ? shelf : tagged, undefined);
+			await before.dispose();
+
+			const key = Promise.withResolvers<string>();
+			const offline = vi.fn<Transport>(() => Promise.reject(new Error('offline')));
+			const store = createDataStore({
+				transport: offline,
+				persist: { ...persist, key: () => key.promise },
+			});
+			const stop = reader === 'subscriber' ? store.read(tagged).subscribe(() => {}) : () => {};
+			const waiting = reader === 'prefetch' ? store.prefetch(tagged, undefined) : undefined;
+			if (change === 'an event for one of its rows')
+				receive(store, [{ put: Book, value: { id: 'a', title: 'Wild Seed', read: false } }]);
+			else {
+				const published = change.endsWith('publication')
+					? store.publish(tagged, undefined, change.startsWith('an ') ? books() : [{ id: 'd' }])
+					: undefined;
+				published?.catch(() => {});
+				if (change === 'a refreshed publication') void store.read(tagged).refresh();
+				else if (change !== 'a refused publication') store.invalidate(['shelf']);
+			}
+			await vi.waitFor(() => expect(offline).toHaveBeenCalled());
+			await waiting;
+			key.resolve(KEY);
+			await saved();
+			stop();
+			await store.dispose();
+
+			const after = createDataStore({ transport: offline, persist });
+			await after.prefetch(tagged, undefined);
+			expect(after.read(tagged).getSnapshot()).toMatchObject({ value: books(), stale: true });
+			await after.dispose();
+		},
+	);
+
+	it('restores a value as stale after a tag that looks like a read was invalidated', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const tagged = { ...shelf, tags: ['project\nwire:7'] };
+		const before = createDataStore({ transport: server(books()).transport, persist });
+		await before.prefetch(tagged, undefined);
+		await before.dispose();
+
+		const other = createDataStore({ transport: () => new Promise(() => {}), persist });
+		other.invalidate(tagged.tags);
+		await saved();
+		await other.dispose();
+
+		const after = createDataStore({ transport: () => new Promise(() => {}), persist });
+		after.read({ ...tagged, fresh: Infinity }).subscribe(() => {});
+		await vi.waitFor(() =>
+			expect(after.read(tagged).getSnapshot()).toMatchObject({ value: books(), stale: true }),
+		);
+		await after.dispose();
+	});
+
+	it('remembers that a read without a value was refreshed only while it has an older copy', async () => {
+		const storage = memoryStorage();
+		const commits = vi.spyOn(storage, 'commit');
+		const online = server(books()).transport;
+		const offline: Transport = () => Promise.reject(new Error('offline'));
+		const session = async (
+			transport: Transport,
+			step: (store: ReturnType<typeof createDataStore>) => unknown,
+			key: PersistOptions['key'] = KEY,
+		) => {
+			commits.mockClear();
+			const store = createDataStore({ transport, persist: cache(storage, 'ada', { key }) });
+			await step(store);
+			await vi.waitFor(() => expect(commits).toHaveBeenCalled());
+			await store.dispose();
+		};
+		/** The size of the saved marks, which are kept under their partition's own name. */
+		const marks = async () => {
+			await session(online, (store) => store.invalidate(['count']));
+			const [partition, [item]] = commits.mock.lastCall!;
+			expect(item!.meta.key).toBe(partition);
+			return item!.meta.size;
+		};
+		const load = () => session(online, (store) => store.read(shelf).refresh());
+		const size = await marks();
+
+		// Inputs that never load, such as words typed over in a search, leave nothing behind.
+		const found = read({
+			name: 'found',
+			input: schema<string>((v) => typeof v === 'string'),
+			output: bookList,
+		});
+		await session(offline, async (store) => {
+			for (const word of ['s', 'se', 'sea']) {
+				await store.prefetch(found, word);
+				await store.read(found, word).refresh();
+			}
+		});
+		expect(await marks()).toBe(size);
+
+		await load();
+		const key = Promise.withResolvers<string>();
+		await session(
+			offline,
+			async (store) => {
+				const waiting = store.prefetch(shelf, undefined);
+				store.publish(shelf, undefined, [{ id: 'd' }] as Book[]).catch(() => {});
+				await waiting;
+				key.resolve(KEY);
+			},
+			() => key.promise,
+		);
+		expect(await marks()).toBeGreaterThan(size);
+
+		await load();
+		expect(await marks()).toBe(size);
 	});
 
 	it.each(['restore', 'paused restore', 'fetch'])(
@@ -4451,6 +4664,7 @@ describe('octane/data persistence through a shared owner', () => {
 			shown.stop();
 			await vi.waitFor(() => expect(shown.handle.getSnapshot().status).toBe('pending'));
 			if (when === 'committed') {
+				await saved();
 				const probe = createDataStore({
 					transport: remote.transport,
 					persist: cache(storage, 'ada'),
