@@ -1586,11 +1586,15 @@ export function createScopedElement(
 	const src = (props ?? null) as any;
 	const key = hasElementConfigKey(src) ? '' + src.key : null;
 	const copiedProps = copyScopedElementConfig(type, src);
+	const children = createServerScopedResolver(readChildren);
+	return scopedElementDescriptor(type, copiedProps, key, children, invocationSite);
+}
 
+function createServerScopedResolver(readChildren: () => unknown): () => unknown {
 	let resolved = false;
 	let resolvedScope: SSRScope | null = null;
 	let resolvedChildren: unknown;
-	const children = (): unknown => {
+	return () => {
 		const scope = CURRENT_SCOPE;
 		if (!resolved || resolvedScope !== scope) {
 			const nextChildren = readChildren();
@@ -1600,7 +1604,15 @@ export function createScopedElement(
 		}
 		return resolvedChildren;
 	};
-	return scopedElementDescriptor(type, copiedProps, key, children, invocationSite);
+}
+
+/**
+ * Compiler ABI: the props of a component call whose children are read in the scope
+ * that renders them, as in createScopedElement, but without an element.
+ */
+export function ssrScopedChildren(props: any, readChildren: () => unknown): any {
+	setScopedChildrenResolver(props, createServerScopedResolver(readChildren));
+	return Object.defineProperty(props, 'children', SCOPED_CHILDREN_PROPERTY);
 }
 
 /** @internal Native child deferral with evidence on every resolving scope. */
