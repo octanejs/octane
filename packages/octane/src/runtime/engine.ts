@@ -6304,10 +6304,23 @@ export function runDeferredSwaps(): void {
 	// that ends this task rather than posting another.
 	TRANSITION_TASK_ACTIVE = true;
 	let roots: RootRenderOwner[] | null = null;
+	const swaps = new Map<RootRenderOwner | undefined, DeferredSlot<any>[]>();
 	try {
 		for (let i = 0; i < slots.length; i++) {
-			const root = swapDeferredValue(slots[i]);
+			const root = swapDeferredValue(slots[i], swaps);
 			if (root !== null && !(roots ??= []).includes(root)) roots.push(root);
+		}
+		// As in React, the values one root defers share a transition, and it does not join an
+		// action that is still open.
+		const action = IN_FLIGHT_TRANSITION_ACTION_BATCH;
+		IN_FLIGHT_TRANSITION_ACTION_BATCH = null;
+		try {
+			for (const list of swaps.values())
+				startTransition(() => {
+					for (const slot of list) scheduleDeferredSwap(slot);
+				});
+		} finally {
+			IN_FLIGHT_TRANSITION_ACTION_BATCH = action;
 		}
 		// One deferred attempt per held root. A second would roll back the first,
 		// and its suspension would stop watching the attempt that spawned both.
@@ -6332,7 +6345,10 @@ export function runDeferredSwaps(): void {
 }
 
 /** Swap `s`, or return the held root its rolled-back render left to retry deferred. */
-function swapDeferredValue<T>(s: DeferredSlot<T>): RootRenderOwner | null {
+function swapDeferredValue<T>(
+	s: DeferredSlot<T>,
+	swaps: Map<RootRenderOwner | undefined, DeferredSlot<any>[]>,
+): RootRenderOwner | null {
 	// A duplicate entry finds `scheduled` clear.
 	if (!s.scheduled) return null;
 	s.scheduled = false;
@@ -6356,23 +6372,29 @@ function swapDeferredValue<T>(s: DeferredSlot<T>): RootRenderOwner | null {
 	// useTransition listeners (tickTransitionCount) BEFORE running fn, and
 	// those listeners scheduleRender their own blocks — which must NOT be
 	// tagged as deferred passes.
-	startTransition(() => {
-		DEFERRED_SPAWN = true;
-		try {
-			// A hold of this transition renders the swap again when it retries.
-			const batch = ACTIVE_TRANSITION_ACTION_BATCH!;
-			noteTransitionBlock(rootTransitionBatch(batch), s.block);
-			s.swap = batch;
-			s.swapValue = s.next;
-			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
-				__profileSchedule(s.block, 'deferred-value', s.profileSlot);
-				scheduleRender(s.block);
-			} else scheduleRender(s.block);
-		} finally {
-			DEFERRED_SPAWN = false;
-		}
-	});
+	const owner = s.block.idState.renderOwner;
+	const slots = swaps.get(owner);
+	if (slots === undefined) swaps.set(owner, [s]);
+	else slots.push(s);
 	return null;
+}
+
+/** Runs in the swap's transition. */
+function scheduleDeferredSwap<T>(s: DeferredSlot<T>): void {
+	DEFERRED_SPAWN = true;
+	try {
+		// A hold of this transition renders the swap again when it retries.
+		const batch = ACTIVE_TRANSITION_ACTION_BATCH!;
+		noteTransitionBlock(rootTransitionBatch(batch), s.block);
+		s.swap = batch;
+		s.swapValue = s.next;
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
+			__profileSchedule(s.block, 'deferred-value', s.profileSlot);
+			scheduleRender(s.block);
+		} else scheduleRender(s.block);
+	} finally {
+		DEFERRED_SPAWN = false;
+	}
 }
 
 /** Disconnect the committed identities, including refs replaced by this render. */
