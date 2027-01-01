@@ -288,6 +288,42 @@ export function Widget(props) @{ <button>{use(data) as string}</button> }`,
 		},
 	);
 
+	// A layout effect runs before the island shows, a passive one after it.
+	it.each(
+		['useLayoutEffect', 'useEffect'].flatMap((hook) =>
+			[true, false].map((caught) => [hook, caught] as const),
+		),
+	)('reports an error of its first %s once (caught by the page: %s)', async (hook, caught) => {
+		const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const error = new Error('broken');
+		const { button, container, mount } = load(
+			page(
+				caught
+					? '<h1>page</h1>@try { WIDGET } @catch (error) { <a>{error.message as string}</a> }'
+					: '<h1>page</h1>WIDGET',
+			),
+			dev,
+			`import { ${hook} } from 'octane';
+import { broken } from './actions';
+export function Widget(props) @{ ${hook}(() => broken(), []); <button>{props.name as string}</button> }`,
+			{
+				broken() {
+					throw error;
+				},
+			},
+		);
+		const onCaughtError = vi.fn();
+		const onUncaughtError = vi.fn();
+		mount({ name: 'x' }, { onCaughtError, onUncaughtError });
+		await settle();
+		const toPage = hook === 'useLayoutEffect';
+		expect(button()).toBe(null);
+		expect(container.textContent).toBe(toPage ? (caught ? 'pagebroken' : '') : 'page');
+		expect(onCaughtError.mock.calls).toEqual(toPage && caught ? [[error]] : []);
+		expect(onUncaughtError.mock.calls).toEqual(toPage && !caught ? [[error]] : []);
+		expect(report.mock.calls).toEqual(toPage ? [] : [[error]]);
+	});
+
 	it('keeps an error after the island has shown away from the page', async () => {
 		const { button, container, mount } = load(
 			page('<h1>page</h1>@try { WIDGET } @catch (error) { <a>{error.message as string}</a> }'),
