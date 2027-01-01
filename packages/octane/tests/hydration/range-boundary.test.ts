@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { join } from 'node:path';
-import { act, flushSync, hydrateRoot } from '../../src/index.js';
+import { act, flushSync, hydrateRoot, startTransition } from '../../src/index.js';
 import { bindPresentationView, type SSRScope } from '../../src/runtime.server.js';
 import * as ServerRuntime from 'octane/server';
 import * as ServerRuntimeInternal from 'octane/internal/server';
@@ -10,7 +10,9 @@ import { loadCompiledFixtureSource, loadServerFixture } from '../_server-fixture
 import {
 	BoundaryArrayClient,
 	BoundaryClient,
+	BoundaryFailingCleanupClient,
 	BoundaryFailingListClient,
+	BoundaryFailingShellClient,
 	BoundaryFailingSuspenseClient,
 	BoundaryListClient,
 	BoundaryNestedListClient,
@@ -566,6 +568,91 @@ describe('hydration range boundary', () => {
 			error.mockRestore();
 		}
 	});
+
+	it.each([
+		['an update', (update: () => void) => flushSync(update)],
+		['a transition', (update: () => void) => startTransition(update)],
+	])('replaces hydrated content above the range owner that fails in %s', async (_, run) => {
+		const shell = { fail: (_failed: boolean) => {}, left: [] as string[] };
+		container.innerHTML = ServerRuntime.renderToString(server.ServerShell, { shell }).html;
+		const button = container.querySelector('#range-boundary-counter');
+		const caught = vi.fn();
+		const root = hydrateRoot(
+			container,
+			BoundaryFailingShellClient,
+			{ shell },
+			{ onCaughtError: caught },
+		);
+		flushSync(() => {});
+		expect(container.querySelector('#range-boundary-counter')).toBe(button);
+
+		for (let round = 1; round <= 2; round++) {
+			container.querySelector<HTMLElement>('#range-boundary-input')!.focus();
+			shell.left.length = 0;
+			await act(() => run(() => shell.fail(true)));
+			expect(container.textContent).toBe('shell failed');
+			// Its cleanup still sees it in the page. As in React, its events start no handler.
+			expect(shell.left).toEqual(['in the page']);
+			expect(caught).toHaveBeenCalledTimes(round);
+
+			await act(() => container.querySelector<HTMLElement>('#range-boundary-error')!.click());
+			expect(container.textContent).toBe('count 0');
+		}
+		root.unmount();
+		expect(container.textContent).toBe('');
+	});
+
+	it.each(
+		(['effect', 'layout effect'] as const).flatMap((cleanup) => [
+			[cleanup, '@catch'] as const,
+			[cleanup, '@pending'] as const,
+		]),
+	)(
+		'shows an error of the %s cleanup of the hydrated boundary’s %s in its own @catch',
+		async (cleanup, arm) => {
+			const content: Parameters<typeof BoundaryFailingCleanupClient>[0]['content'] = {
+				fails: null,
+				set: () => {},
+			};
+			container.innerHTML = ServerRuntime.renderToString(server.ServerSelection).html;
+			const caught: string[] = [];
+			const uncaught = vi.fn();
+			const root = hydrateRoot(
+				container,
+				BoundaryFailingCleanupClient,
+				{ content },
+				{
+					onCaughtError: (error) => caught.push((error as Error).message),
+					onUncaughtError: uncaught,
+				},
+			);
+			flushSync(() => {});
+			let arrive!: () => void;
+			const promise = new Promise<void>((resolve) => (arrive = resolve));
+			const value = { ready: false, failed: arm === '@catch', promise };
+			await act(() => flushSync(() => content.set(value)));
+			expect(container.textContent).toContain(arm === '@catch' ? 'content failed' : 'loading');
+
+			content.fails = cleanup;
+			caught.length = 0;
+			await act(() => {
+				if (arm === '@catch')
+					container.querySelector<HTMLElement>('#range-boundary-error')!.click();
+				else {
+					value.ready = true;
+					arrive();
+				}
+			});
+			expect(container.textContent!.trim()).toBe('cleanup failed');
+			expect(container.querySelector('#range-boundary-outer')).toBeNull();
+			expect(caught).toEqual(['cleanup failed']);
+			await act(() => container.querySelector<HTMLElement>('#range-boundary-error')!.click());
+			expect(container.textContent).toBe('count 0');
+			expect(uncaught).not.toHaveBeenCalled();
+			root.unmount();
+			expect(container.textContent).toBe('');
+		},
+	);
 
 	for (const dev of [false, true]) {
 		for (const wrapped of [false, true]) {

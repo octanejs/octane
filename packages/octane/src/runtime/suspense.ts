@@ -1008,11 +1008,22 @@ function clearPassthroughTry(state: TrySlot): void {
 }
 
 /**
- * A passthrough boundary's new arm, which renders into the boundary's parent
- * without markers of its own. Under a committed parent, or as the fallback that
- * replaces server content (`fresh`), it builds off-document, and its commit
- * appends it as the arm it replaces leaves.
+ * Place `block`, a new arm of a passthrough boundary. While hydrating, it
+ * renders into the boundary's parent without markers of its own. Under a
+ * committed parent, or as the fallback that replaces server content (`fresh`),
+ * it builds off-document, and its commit appends it as the arm it replaces
+ * leaves. It then has a pair of its own, so that it can leave again.
  */
+function placePassthroughArm(state: TrySlot | ErrorSlot, block: Block, fresh = false): void {
+	const { parentBlock, domParent } = state;
+	if (!(fresh ? ROOT_RENDER_TRANSACTION !== null : usesFrontier(parentBlock, domParent))) return;
+	const frag = queueFrontier(block, domParent, null);
+	block.parentNode = frag;
+	block.startMarker = frag.appendChild(document.createComment('passthrough'));
+	block.endMarker = frag.appendChild(document.createComment('/passthrough'));
+	noteFrontierMember(frag, block);
+}
+
 function passthroughArm(state: TrySlot, body: ComponentBody, props: any, fresh = false): Block {
 	const block = createBlock(
 		'control-flow',
@@ -1024,11 +1035,7 @@ function passthroughArm(state: TrySlot, body: ComponentBody, props: any, fresh =
 		props,
 		state.env,
 	);
-	if (fresh ? ROOT_RENDER_TRANSACTION !== null : usesFrontier(state.parentBlock, state.domParent)) {
-		const frag = queueFrontier(block, state.domParent, null);
-		block.parentNode = frag;
-		noteFrontierMember(frag, block);
-	}
+	placePassthroughArm(state, block, fresh);
 	return (state.block = block);
 }
 
@@ -1055,6 +1062,7 @@ function mountPassthroughCatch(
 		catchProps(error, state.reset, true),
 		hydration !== null,
 	);
+	blockRare(block).leaveHandler = state.fail;
 	try {
 		if (hydration !== null) hydration.suspend(() => renderBlock(block));
 		else renderBlock(block);
@@ -1068,7 +1076,11 @@ function mountPassthroughPending(state: TrySlot, thenable: TrackedThenable<unkno
 	if (state.block !== null) return;
 	setTryBranch(state, 2);
 	state.pendingThenable = thenable;
-	if (state.pendingBody !== null) renderBlock(passthroughArm(state, state.pendingBody, undefined));
+	if (state.pendingBody !== null) {
+		const block = passthroughArm(state, state.pendingBody, undefined);
+		if (state.catchBody !== null) blockRare(block).leaveHandler = state.fail;
+		renderBlock(block);
+	}
 	const retry = () => {
 		if (state.pendingThenable !== thenable || state.parentBlock.disposed) return;
 		state.pendingThenable = null;
@@ -1337,6 +1349,7 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 		state.env,
 	);
 	body.idState = state.idState;
+	if (hydrationStarted && state.passthrough) placePassthroughArm(state, body);
 	if (hydrationStarted && start === state.start) body.exclusiveMarkers = true;
 	blockRare(body).tryHandler = state.fail;
 	state.block = body;
@@ -3894,6 +3907,7 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		state.env,
 	);
 	caught.idState = state.idState;
+	if (hydrationStarted && state.passthrough) placePassthroughArm(state, caught);
 	blockRare(caught).leaveHandler = state.fail;
 	const fromFallback = FALLBACK_FAILED;
 	FALLBACK_FAILED = false;

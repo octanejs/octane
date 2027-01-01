@@ -3,6 +3,9 @@ import {
 	createPortal,
 	ErrorBoundary,
 	Suspense,
+	useEffect,
+	useLayoutEffect,
+	useRef,
 	useState,
 	type ComponentBody,
 	type OctaneNode,
@@ -346,3 +349,109 @@ export function BoundaryFailingSuspenseClient(props: FailingListProps) {
 }
 
 BoundaryFailingSuspenseClient[HYDRATION_RANGE_BOUNDARY] = 'passthrough';
+
+interface ShellHandle {
+	fail: (failed: boolean) => void;
+	/** What its content saw as it left. */
+	left: string[];
+}
+
+function FailingShell(props: { shell: ShellHandle }) @{
+	const [failed, setFailed] = useState(false);
+	props.shell.fail = setFailed;
+	if (failed) throw new Error('shell failed');
+	<BoundaryHost>
+		<Interactive />
+		<LeavingContent shell={props.shell} />
+	</BoundaryHost>
+}
+
+function LeavingContent(props: { shell: ShellHandle }) @{
+	const host = useRef<HTMLInputElement>(null);
+	useLayoutEffect(() => {
+		const node = host.current!;
+		return () => {
+			props.shell.left.push(node.isConnected ? 'in the page' : 'gone');
+			node.blur();
+		};
+	}, []);
+	<input id="range-boundary-input" ref={host} onBlur={() => props.shell.left.push('blur')} />
+}
+
+function ShellFailure(props: { error: unknown; reset: () => void }) @{
+	<button id="range-boundary-error" onClick={props.reset}>
+		{(props.error as Error).message as string}
+	</button>
+}
+
+export function ServerShell(props: { shell: ShellHandle }) @{
+	<BoundaryHost>
+		<Interactive />
+		<LeavingContent shell={props.shell} />
+	</BoundaryHost>
+}
+
+export function BoundaryFailingShellClient(props: { shell: ShellHandle }) @{
+	<Passthrough>
+		@try {
+			<FailingShell shell={props.shell} />
+		} @catch (error, reset) {
+			<ShellFailure {error} {reset} />
+		}
+	</Passthrough>
+}
+
+BoundaryFailingShellClient[HYDRATION_RANGE_BOUNDARY] = 'passthrough';
+
+interface CleanupContent {
+	/** The kind of the one cleanup that throws. */
+	fails: 'effect' | 'layout effect' | null;
+	set: (value: Deferred) => void;
+}
+
+interface CleanupProps extends ChildProps {
+	content: CleanupContent;
+}
+
+function FailingCleanup(props: CleanupProps) @{
+	const fail = (kind: CleanupContent['fails']) => {
+		if (props.content.fails !== kind) return;
+		props.content.fails = null;
+		throw new Error('cleanup failed');
+	};
+	useEffect(() => () => fail('effect'), []);
+	useLayoutEffect(() => () => fail('layout effect'), []);
+	<div>{props.children}</div>
+}
+
+function DeferredInteractive(props: CleanupProps) {
+	const [value, setValue] = useState<Deferred | null>(null);
+	props.content.set = setValue;
+	if (value?.failed) throw new Error('content failed');
+	if (value !== null && !value.ready) throw value.promise;
+	return createElement(Interactive);
+}
+
+export function BoundaryFailingCleanupClient(props: CleanupProps) @{
+	<Passthrough>
+		@try {
+			@try {
+				<BoundaryHost>
+					<DeferredInteractive content={props.content} />
+				</BoundaryHost>
+			} @pending {
+				<FailingCleanup content={props.content}>loading</FailingCleanup>
+			} @catch (error, reset) {
+				<FailingCleanup content={props.content}>
+					<button id="range-boundary-error" onClick={reset}>
+						{(error as Error).message as string}
+					</button>
+				</FailingCleanup>
+			}
+		} @catch (error) {
+			<p id="range-boundary-outer">{(error as Error).message as string}</p>
+		}
+	</Passthrough>
+}
+
+BoundaryFailingCleanupClient[HYDRATION_RANGE_BOUNDARY] = 'passthrough';
