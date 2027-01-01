@@ -1002,7 +1002,12 @@ describe('octane/data views', () => {
 				return reply;
 			};
 			const { port1, port2 } = new MessageChannel();
-			if (where !== 'alone') createDataOwner({ transport }).connect(port1);
+			if (where !== 'alone') {
+				const owner = createDataOwner({ transport });
+				owner.connect(port1);
+				// Else its timer runs on, and can fire in a later test that counts timers.
+				onTestFinished(() => owner.disconnect(port1));
+			}
 			const store =
 				where === 'alone'
 					? createDataStore({ transport })
