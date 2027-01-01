@@ -47,7 +47,7 @@ the same task as the event that caused it.
 
 | Contract | Options | Notes |
 | --- | --- | --- |
-| `read` | `name`, `input?`, `output`, `entities?`, `tags?`, `fresh = 0`, `keep = 300000`, `expire = Infinity`, `persist = true`, `cancel = false`, `version = ''` | Times are milliseconds; a `keep` of 2³¹ ms or more (such as `Infinity`) keeps the value for the session. `entities(output)` returns `Entity.from(...)` selections. If it returns none for an array, for example an empty one, the store calls it once with `[{}]` to learn which entity the list shows, and ignores an error it throws there. A list that is still empty after a load keeps its array if the reply is equal, so wait for `refreshing` or the promise, not for a new array. `tags` is a list, or `tags(input)` for each input. `cancel` aborts a load when its last fetching subscriber leaves and nothing else needs the result. |
+| `read` | `name`, `input?`, `output`, `entities?`, `tags?`, `fresh = 0`, `keep = 300000`, `expire = Infinity`, `persist = true`, `cancel = false`, `version = ''` | Times are milliseconds; a `keep` of 2³¹ ms or more (such as `Infinity`) keeps the value for the session. `entities(output)` returns `Entity.from(...)` selections. If it returns none for an array, for example an empty one, the store calls it once with `[{}]` to learn which entity the list shows, and ignores an error it throws there. Only your own writes find an empty list that way. `invalidate()` and a feed's `invalidates` find it if `entities` returns `Entity.from(rows)` for the whole list, or if `output` is `Entity.list`. A list that is still empty after a load keeps its array if the reply is equal, so wait for `refreshing` or the promise, not for a new array. `tags` is a list, or `tags(input)` for each input. `cancel` aborts a load when its last fetching subscriber leaves and nothing else needs the result. |
 | `write` | `name`, `input`, `output?`, one of `creates`/`patches`/`removes`, `draft?`, `serverId?`, `record?`, `form?`, `invalidates?`, `version = ''` | `draft(input, id)` defaults to the input plus the new ID. `record(output)` locates the saved record so views take it without reloading. `invalidates` is a list, or `invalidates(input)` from the validated input. |
 | `entity` | `name`, `schema`, `key = 'id'` | `id(value)` is `String(value[key])`. `one` and `list` are output schemas of one record and of a list, validated by `schema`: a read whose `output` is one of them selects the entity without `entities`, and a `creates` or `patches` write to the entity whose `output` is `one` takes its reply as the saved record without `record`. An output of `schema` itself selects nothing. |
 | `view` | `name`, `of`, `order`, `where?`, `with?`, `input?`, `limit = 20`, `max = 500`, plus the read options | A read whose input is `{ ...params, offset, limit }` and whose value is that window's rows. `view.view.where` and `view.view.compare` are exposed for handlers. `with: { name: [Entity, key] }` joins each row to the record its `key` points at. |
@@ -164,8 +164,12 @@ Neither renderer's `use` accepts a read handle.
 - A record is whole: a newer copy replaces an older one entirely, never field
   by field, and only when its load started later. `publish()` counts as a load
   that starts when you call it, so a list another tab asked for earlier does
-  not replace the published record. A read that returns part of a record's
-  fields must not select its entity.
+  not replace the published record. A `refresh()` in the same task drops the
+  published value, so await `publish()` first. A read that returns part of a
+  record's fields must not select its entity.
+- Without a feed, the store only knows a change from its own writes and loads.
+  If somebody changes a record while two reads that show it are loading, one of
+  them can keep the older copy until its next load.
 - A view's records are shared: one table per entity holds the newest confirmed
   copy of each record any view loaded, and every view of the entity is
   evaluated over it with outstanding edits applied. The store loads a margin
