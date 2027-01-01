@@ -19,6 +19,7 @@
 // reach a parameter or variable only through a use this check reports.
 
 import {
+	addPatternNames,
 	createLexicalAnalysis,
 	forEachRuntimeAstChild,
 	isIdentifierReference,
@@ -431,38 +432,101 @@ export function analyzeDataContracts(source, filename, contractExports) {
 /**
  * The browser's copy of a `*.data.ts` module. A contract declared with the
  * function that serves it, `read({ … }, run)`, loses `run`, and so do the
- * imports and module-level `const`s that only those functions used, so no
- * server code or server-only import reaches the client. Returns null for a
- * module that declares no such contract.
+ * declarations that only those functions used. An import stays only for a name
+ * that the copy still uses, so no server code or server-only import reaches the
+ * client. Returns null for a module that declares no such contract, and throws
+ * for a contract whose function it cannot remove.
  */
 export function stripDataImplementations(source, filename) {
-	if (!DATA_MODULE.test(filename.replace(/[?#].*$/, ''))) return null;
-	const ast = parseModule(source, filename);
-	const factories = new Set();
-	for (const statement of ast.body) {
-		if (statement.type !== 'ImportDeclaration' || statement.source.value !== 'octane/data')
-			continue;
-		for (const specifier of statement.specifiers) {
-			const imported = specifier.imported?.name ?? specifier.imported?.value;
-			if (specifier.importKind !== 'type' && SERVED.has(imported))
-				factories.add(specifier.local.name);
-		}
+	const stripped = withoutDataImplementations(source, filename);
+	if (stripped === null) return null;
+	const printed = esrapPrint(stripped.program, esrapTsx(), {
+		sourceMapSource: filename,
+		sourceMapContent: source,
+	});
+	return { code: printed.code, map: printed.map };
+}
+
+/**
+ * The text of a `*.data.ts` module that its browser copy leaves out, as offsets:
+ * all but the statements it keeps, and within those the serving functions and
+ * the names and declarations that only they used. What stays still parses. Null
+ * for a module that leaves nothing out.
+ *
+ * @param {string} source
+ * @param {string} filename
+ * @returns {Array<[start: number, end: number]> | null}
+ */
+export function dataServerRanges(source, filename) {
+	const stripped = withoutDataImplementations(source, filename);
+	if (stripped === null) return null;
+	const kept = stripped.program.body;
+	return [
+		...stripped.removed,
+		...kept.map((statement, index) => [kept[index - 1]?.end ?? 0, statement.start]),
+		[kept.at(-1)?.end ?? 0, source.length],
+	];
+}
+
+/**
+ * Where a module that is no `*.data.ts` declares a contract with the function
+ * that serves it. The browser gets that function as it is.
+ *
+ * @param {string} source
+ * @param {string} filename
+ * @returns {string[]} one message for each contract
+ */
+export function dataImplementationWarnings(source, filename) {
+	if (!/['"]octane\/data['"]/.test(source) || isDataModule(filename)) return [];
+	let ast;
+	try {
+		ast = parseModule(source, filename);
+	} catch {
+		return []; // Whatever compiles the module reports it.
 	}
+	return servedContracts(ast, ast.body, createLexicalAnalysis(ast)).map((call) =>
+		formatImplementation(
+			DATA_CONTRACT_MODULE,
+			filename,
+			call,
+			'The function that serves this contract, and what it imports, are sent to the browser. Move the contract to a `*.data.ts` file, where Octane removes them.',
+		),
+	);
+}
+
+function isDataModule(filename) {
+	return DATA_MODULE.test(filename.replace(/[?#].*$/, ''));
+}
+
+function formatImplementation(code, filename, node, message) {
+	const { line, column } = position(node);
+	return `${filename}:${line}:${column + 1} [${code}] ${message}`;
+}
+
+/** The program `stripDataImplementations` prints, and what it removed inside its statements. */
+function withoutDataImplementations(source, filename) {
+	if (!isDataModule(filename)) return null;
+	const ast = parseModule(source, filename);
+	const lexical = createLexicalAnalysis(ast);
+	const served = new Set(servedContracts(ast, ast.body, lexical));
+	const removed = [];
+	const runs = [];
 	/** Drop a served factory call's second argument through any TS wrapper around it. */
 	const withoutRun = (node) => {
 		if (node !== unwrapTsExpr(node)) {
 			const expression = withoutRun(node.expression);
 			return expression === node.expression ? node : { ...node, expression };
 		}
-		return node.type === 'CallExpression' &&
-			node.callee.type === 'Identifier' &&
-			factories.has(node.callee.name) &&
-			node.arguments.length > 1
-			? { ...node, arguments: node.arguments.slice(0, 1) }
-			: node;
+		const [options, ...run] = node.arguments ?? [];
+		if (!served.has(node) || options.type === 'SpreadElement') return node;
+		const { end: start } = options;
+		const end = start + withoutComments(source.slice(start, run[0].start)).indexOf(',');
+		// A parenthesis around the options stays.
+		removed.push(...commentsBetween(source, { start, end }, []), [end, node.end - 1]);
+		runs.push(...run);
+		return { ...node, arguments: [options] };
 	};
-	let stripped = false;
-	const body = ast.body.map((statement) => {
+	let body = ast.body.map((statement) => {
 		const declaration =
 			statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
 		if (declaration?.type !== 'VariableDeclaration') return statement;
@@ -472,60 +536,191 @@ export function stripDataImplementations(source, filename) {
 		});
 		if (declarations.every((declarator, index) => declarator === declaration.declarations[index]))
 			return statement;
-		stripped = true;
+		removed.push(...commentsBetween(source, statement, declaration.declarations));
 		const copy = { ...declaration, declarations };
 		return statement === declaration ? copy : { ...statement, declaration: copy };
 	});
-	if (!stripped) return null;
-
-	// What the functions alone used goes too, until nothing more does.
-	const before = rootReferences(ast);
-	let program = { ...ast, body };
-	for (;;) {
-		const after = rootReferences(program);
-		const unused = (name) => before.has(name) && !after.has(name);
-		const next = [];
-		for (const statement of program.body) {
-			if (statement.type === 'ImportDeclaration' && statement.specifiers.length > 0) {
-				const specifiers = statement.specifiers.filter(
-					(specifier) => !unused(specifier.local.name),
-				);
-				if (specifiers.length === statement.specifiers.length) next.push(statement);
-				else if (specifiers.length > 0) next.push({ ...statement, specifiers });
-			} else if (
-				statement.type === 'VariableDeclaration' &&
-				statement.declarations.every(
-					(declarator) => declarator.id.type === 'Identifier' && unused(declarator.id.name),
-				)
-			) {
-				continue;
-			} else next.push(statement);
-		}
-		if (
-			next.length === program.body.length &&
-			next.every((statement, i) => statement === program.body[i])
-		)
-			break;
-		program = { ...program, body: next };
+	if (removed.length > 0) body = withoutServerBindings(source, body, lexical, runs, removed);
+	const program = { ...ast, body };
+	const [left] = servedContracts(ast, body, lexical);
+	if (left !== undefined) {
+		const { line, column } = position(left);
+		const message =
+			'Octane cannot remove the function that serves this contract, so its server code would be sent to the browser. Declare the contract as an exported `const` with the function in the call: `export const books = read({ … }, async () => …)`.';
+		throw Object.assign(
+			new Error(formatImplementation(DATA_CONTRACT_DECLARATION, filename, left, message)),
+			{ code: DATA_CONTRACT_DECLARATION, filename, loc: { line, column } },
+		);
 	}
-	const printed = esrapPrint(program, esrapTsx(), {
-		sourceMapSource: filename,
-		sourceMapContent: source,
-	});
-	return { code: printed.code, map: printed.map };
+	return removed.length > 0 ? { program, removed } : null;
 }
 
-/** The module-scope bindings a program's runtime code refers to. */
-function rootReferences(program) {
-	const lexical = createLexicalAnalysis(program);
+/** The calls in `body` that declare a contract with the function that serves it. */
+function servedContracts(ast, body, lexical) {
+	const factories = new Set();
+	const namespaces = new Set();
+	for (const statement of ast.body) {
+		if (statement.type !== 'ImportDeclaration' || statement.source.value !== 'octane/data')
+			continue;
+		for (const specifier of statement.specifiers) {
+			const imported = specifier.imported?.name ?? specifier.imported?.value;
+			if (specifier.type === 'ImportNamespaceSpecifier') namespaces.add(specifier.local.name);
+			else if (specifier.importKind !== 'type' && SERVED.has(imported))
+				factories.add(specifier.local.name);
+		}
+	}
+	const calls = [];
+	if (factories.size + namespaces.size === 0) return calls;
+	walk(body, null, null, (node) => {
+		if (node.type !== 'CallExpression') return;
+		const callee = unwrapTsExpr(node.callee);
+		const member = callee.type === 'MemberExpression' && callee.property;
+		const name = member ? callee.object : callee;
+		if (
+			name.type === 'Identifier' &&
+			(member
+				? namespaces.has(name.name) && SERVED.has(callee.computed ? member.value : member.name)
+				: factories.has(name.name)) &&
+			isRootReference(name, lexical) &&
+			// The function may be in a spread argument too.
+			(node.arguments.length > 1 || node.arguments[0]?.type === 'SpreadElement')
+		)
+			calls.push(node);
+	});
+	return calls;
+}
+
+/**
+ * `body` without the declarations that only the serving functions reached, and
+ * without each imported name that nothing left uses at runtime.
+ */
+function withoutServerBindings(source, body, lexical, runs, removed) {
+	const namesOf = (part) => {
+		const names = new Set();
+		addPatternNames(part.id, names);
+		return [...names];
+	};
+	const parts = body.flatMap((statement) =>
+		statement.type === 'ImportDeclaration' ? [] : (statement.declarations ?? [statement]),
+	);
+	const declaring = new Map();
+	for (const part of parts)
+		for (const name of namesOf(part)) declaring.set(name, [...(declaring.get(name) ?? []), part]);
+	/** The module-scope names that `nodes` use, themselves or through a declaration. */
+	const reach = (nodes) => {
+		const names = new Set();
+		const use = (node) => {
+			for (const name of rootReferences(node, lexical)) {
+				if (names.has(name)) continue;
+				names.add(name);
+				declaring.get(name)?.forEach(use);
+			}
+		};
+		nodes.forEach(use);
+		return names;
+	};
+	// A declaration that no serving function uses, such as `const stop = watch()`, stays to run.
+	const serving = reach(runs);
+	const serves = (part) => namesOf(part).some((name) => serving.has(name));
+	const used = reach(parts.filter((part) => !serves(part)));
+	const stays = (part) => !serves(part) || namesOf(part).some((name) => used.has(name));
+
+	return body.flatMap((statement) => {
+		if (statement.type === 'VariableDeclaration') {
+			const declarations = statement.declarations.filter(stays);
+			if (declarations.length === 0) return [];
+			if (declarations.length < statement.declarations.length)
+				removed.push(
+					...removedItems(source, statement.declarations, declarations, statement.end),
+					...commentsBetween(source, statement, statement.declarations),
+				);
+			return [{ ...statement, declarations }];
+		}
+		if (statement.type !== 'ImportDeclaration') return stays(statement) ? [statement] : [];
+		if (statement.importKind === 'type' || statement.specifiers.length === 0) return [statement];
+		const specifiers = statement.specifiers.filter(
+			(specifier) => specifier.importKind === 'type' || used.has(specifier.local.name),
+		);
+		if (specifiers.length === 0) return [];
+		if (specifiers.length < statement.specifiers.length)
+			removed.push(
+				...commentsBetween(source, statement, [
+					...statement.specifiers,
+					statement.source,
+					...(statement.attributes ?? []),
+				]),
+			);
+		const named = (specifier) => specifier.type === 'ImportSpecifier';
+		const other = (specifier) => !named(specifier);
+		for (const list of [named, other])
+			removed.push(
+				...removedItems(
+					source,
+					statement.specifiers.filter(list),
+					specifiers.filter(list),
+					statement.source.start,
+				),
+			);
+		return specifiers.some((specifier) => specifier.importKind !== 'type')
+			? [{ ...statement, specifiers }]
+			: // `verbatimModuleSyntax` would still load the module for `{ type Row }`.
+				[
+					{
+						...statement,
+						importKind: 'type',
+						specifiers: specifiers.map((specifier) => ({ ...specifier, importKind: 'value' })),
+					},
+				];
+	});
+}
+
+const COMMENT = /\/\*[^]*?\*\/|\/\/.*/g;
+
+function withoutComments(text) {
+	return text.replace(COMMENT, (comment) => ' '.repeat(comment.length));
+}
+
+/**
+ * The text of a comma-separated list, which ends before `end`, that a copy with
+ * only the `kept` items leaves out: the others, each with one comma.
+ */
+function removedItems(source, items, kept, end) {
+	return items
+		.filter((item) => !kept.includes(item))
+		.map((item) => {
+			const index = items.indexOf(item);
+			if (items.slice(0, index).some((earlier) => kept.includes(earlier)))
+				return [items[index - 1].end, item.end];
+			const after = withoutComments(source.slice(item.end, items[index + 1]?.start ?? end));
+			return [item.start, item.end + after.indexOf(',') + 1];
+		});
+}
+
+/** The comments in `node` outside its `items`. One may be about something that is left out. */
+function commentsBetween(source, node, items) {
+	return [...items, { start: node.end }].flatMap((item, index) => {
+		const from = items[index - 1]?.end ?? node.start;
+		return [...source.slice(from, item.start).matchAll(COMMENT)].map((comment) => [
+			from + comment.index,
+			from + comment.index + comment[0].length,
+		]);
+	});
+}
+
+/** Whether an identifier names a module-scope binding. */
+function isRootReference(node, { nodeScopes, resolveBinding, rootScope }) {
+	return resolveBinding(nodeScopes.get(node) ?? rootScope, node.name)?.scope === rootScope;
+}
+
+/** The module-scope bindings that the runtime code in `node` refers to. */
+function rootReferences(node, lexical) {
 	const names = new Set();
-	walk(program.body, program, 'body', (node, parent, key) => {
-		if (node.type === 'ImportDeclaration') return false;
+	walk(node, null, null, (node, parent, key) => {
+		if (node.type === 'ImportDeclaration' || node.exportKind === 'type') return false;
 		if (
 			node.type === 'Identifier' &&
 			isIdentifierReference(node, parent, key, lexical) &&
-			lexical.resolveBinding(lexical.nodeScopes.get(node) ?? lexical.rootScope, node.name)
-				?.scope === lexical.rootScope
+			isRootReference(node, lexical)
 		)
 			names.add(node.name);
 	});

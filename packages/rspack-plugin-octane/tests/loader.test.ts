@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('octane/compiler/bundler', () => ({
+	blankServerSourceInMap: () => {},
 	canonicalModuleId: mocks.canonicalModuleId,
 	cleanModuleId: mocks.cleanModuleId,
 	createOctaneCompiler: mocks.createOctaneCompiler,

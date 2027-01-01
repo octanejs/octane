@@ -1,4 +1,5 @@
 import {
+	Activity,
 	createContext,
 	createPortal,
 	useActionState,
@@ -421,6 +422,91 @@ export function ExposedDispatch<P>(props: {
 		<span id="state">{String(state) as string}</span>
 		<span id="pending">{(isPending ? 'pending' : 'idle') as string}</span>
 	</div>
+}
+
+type SavePage = 'form' | 'form with title' | 'list' | 'broken';
+
+export interface SaveApi {
+	save: (payload: string) => unknown;
+	show: (page: SavePage) => void;
+	reset: () => void;
+	hide: (hidden: boolean) => void;
+	wait: (text: Promise<string> | null) => void;
+}
+
+interface SaveProps {
+	api: SaveApi;
+	action: (previous: string, payload: any) => string | Promise<string>;
+}
+
+function SaveForm(props: SaveProps) @{
+	const [state, save] = useActionState(props.action, 'new');
+	props.api.save = save;
+	<form action={save}>
+		<button id="submit">{state as string}</button>
+	</form>
+}
+
+interface LeavableProps extends SaveProps {
+	boundary: 'app' | 'page';
+}
+
+function SavePages(props: LeavableProps) @{
+	const { boundary, ...form } = props;
+	const [page, show] = useState<SavePage>('form');
+	const [text, wait] = useState<Promise<string> | null>(null);
+	Object.assign(form.api, { show, wait });
+	if (page === 'broken') throw new Error('broken');
+	@if (page === 'list') {
+		<p>{('list' + (text ? use(text) : '')) as string}</p>
+	} @else if (boundary === 'page') {
+		<>
+			<h1>{(page === 'form' ? '' : 'title, ') as string}</h1>
+			@try {
+				<SaveForm {...form} />
+			} @catch (error, reset) {
+				form.api.reset = reset;
+				<p>{('page: ' + (error as Error).message + (text ? use(text) : '')) as string}</p>
+			}
+		</>
+	} @else {
+		<SaveForm {...form} />
+	}
+}
+
+// A form whose page can be left while its action runs. The only boundary is
+// around the whole app, or around that page alone.
+export function LeavableForm(props: LeavableProps) @{
+	@if (props.boundary === 'app') {
+		@try {
+			<SavePages {...props} />
+		} @catch (error) {
+			<p>{('app: ' + (error as Error).message) as string}</p>
+		}
+	} @else {
+		<SavePages {...props} />
+	}
+}
+
+// The same form, hidden or behind a fallback while its action runs, but not gone.
+export function HideableForm(props: SaveProps) @{
+	const [hidden, hide] = useState(false);
+	const [text, wait] = useState<Promise<string> | null>(null);
+	Object.assign(props.api, { hide, wait });
+	<Activity mode={hidden ? 'hidden' : 'visible'}>
+		@try {
+			<>
+				@try {
+					<SaveForm {...props} />
+				} @catch (error) {
+					<p>{('page: ' + (error as Error).message) as string}</p>
+				}
+				<b>{(text ? use(text) : '') as string}</b>
+			</>
+		} @pending {
+			<i>{'loading'}</i>
+		}
+	</Activity>
 }
 
 // Raw <form action={fn}> (no useActionState): auto-resets uncontrolled fields on
