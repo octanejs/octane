@@ -42,6 +42,7 @@ function hydrate(
 		`function Layout({ children }) ${render('<main><title>Shop</title>{children}</main>')}`,
 		`function Page({ children }) ${render('<main><h1>Shop</h1>{children}</main>')}`,
 		`function Pass({ children }) { return children; }`,
+		`function Products() { return <main><input />Tea</main>; }`,
 		`export function App({ name, count, blank, flip }) ${render(body)}`,
 	].join('\n');
 	const load = (mode: 'client' | 'server') =>
@@ -142,6 +143,23 @@ describe.each(builds)('beside a head tag, %s', (...build) => {
 		expect(before).toBe('\nAda');
 	});
 });
+
+// A component with an early return returns its fragment as a value. In production
+// the client then draws a small private component like <Products> in the template.
+describe.each(builds.filter(([, , render]) => render('').startsWith('@')))(
+	'after an early return, %s',
+	(...build) => {
+		it.each([
+			['a small component after a head tag', '<><title>Shop</title><Products /></>', 'Tea', 'Tea'],
+			['a small component before it', '<><Products /><title>Shop</title></>', 'Tea', 'Tea'],
+			['a small component after an empty block', '<>@{ }<Products /></>', 'Tea', 'Tea'],
+			['a component with children', '<><title>Shop</title><Page>{name}</Page></>', 'ShopAda', 'ShopBob'], // prettier-ignore
+			['a component with children after an empty block', '<>@{ }<Page>{name}</Page></>', 'ShopAda', 'ShopBob'], // prettier-ignore
+		])('hydrates %s', (_name, body, before, after) => {
+			expect(hydrate(build, `if (!name) return null; ${body}`)).toEqual({ before, after });
+		});
+	},
+);
 
 it.each([
 	['<meta itemProp>', '<main><meta itemProp="sku" content="7" />{name}</main>', 'main', ''],

@@ -2268,6 +2268,9 @@ function inheritSoleCompRoot(bodyNodes, ctx) {
 	// Returned-JSX extraction can merge an authored key/spread config into one
 	// spread hole. Its descriptor still needs its own keyed reconciliation range.
 	if (n.openingElement?.metadata?.orderedComponentConfig === true) return false;
+	// In production the client folds a small private component into the extracted
+	// template. The server can't see that, so its range stays as in development.
+	if (n.openingElement?.metadata?.staticFragmentRenderer !== undefined) return false;
 	const id = n.openingElement?.name || n.id;
 	if (!id) return false;
 	if (
