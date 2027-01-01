@@ -26,6 +26,7 @@ import {
 	isTransitionUpdateContext,
 	scheduleRender,
 	scheduleHookPublication,
+	journalRootProperty,
 } from './engine.js';
 import {
 	foldHookQueue,
@@ -344,12 +345,15 @@ function handleFormSubmit(
 	};
 
 	let result: unknown;
+	// startTransition reports a synchronous throw. The form then keeps what was typed.
+	let returned = isDispatcher;
 	try {
 		if (isDispatcher) {
 			result = fn(data);
 		} else {
 			startTransition(() => {
 				result = fn(data);
+				returned = true;
 				return result as void | Promise<unknown>;
 			});
 		}
@@ -364,7 +368,7 @@ function handleFormSubmit(
 		return;
 	}
 	Promise.resolve(result).then(
-		() => settle(true),
+		() => settle(returned),
 		() => settle(false),
 	);
 }
@@ -379,7 +383,9 @@ function handleFormSubmit(
 // that was current when it was dispatched (React stores it on the queue node),
 // so a rerender never retargets an already-queued payload. `isPending` is true
 // from dispatch until the queue drains. The action's resolved value becomes the
-// new state. Errors route to the nearest @try boundary (else console.error).
+// new state. An error is published the same way, and the component throws it for
+// the nearest @try boundary. Without a boundary, or once the component has gone,
+// it goes to console.error.
 // `permalink` (server-action progressive enhancement) is accepted for signature
 // parity and ignored — octane actions run only on the client (no server-action
 // execution); SSR renders the initial state. Form auto-reset is intentionally
@@ -387,7 +393,10 @@ function handleFormSubmit(
 // ---------------------------------------------------------------------------
 
 interface ActionStateSlot<S> extends QueuedCell {
-	value: { result: S };
+	/** With an `error`, the component throws it when it renders. */
+	value: { result: S; error?: { value: unknown } };
+	/** The first error. Null once the component has thrown it. */
+	error: { value: unknown } | null | undefined;
 	isPending: boolean;
 	pendingCount: number;
 	chain: Promise<S>;
@@ -426,6 +435,7 @@ export function useActionState<S>(
 			at: 0,
 			isPending: false,
 			pendingCount: 0,
+			error: undefined,
 			chain: Promise.resolve(initialState),
 			action,
 			dispatch: undefined as any,
@@ -467,6 +477,29 @@ export function useActionState<S>(
 						};
 						startTransition(() => {
 							const batch = transitionActionBatchForUpdate();
+							const fail = (err: unknown): void => {
+								if (block.disposed || slotRef.error !== undefined || findTryHandler(block) === null)
+									console.error(err);
+								else {
+									// With the transition's other writes, like a result. They can remove
+									// the component, and then nothing throws the error.
+									const error = (slotRef.error = { value: err });
+									queueHookUpdate(
+										slotRef,
+										block,
+										batch,
+										{ result: prevState, error },
+										'action-state',
+										slot,
+									);
+									registerHookCleanup(scope, () => {
+										if (slotRef.error) console.error(err);
+									});
+								}
+								finish();
+								// Keep prior state so the next queued dispatch threads it.
+								resolveResult(prevState);
+							};
 							let p: Promise<S>;
 							try {
 								const result = run(prevState, payload);
@@ -485,34 +518,19 @@ export function useActionState<S>(
 								// A SYNCHRONOUS throw from the action would otherwise escape
 								// startTransition before `finish` is wired, leaving pendingCount
 								// (and isPending) stuck true forever and rejecting the chain so the
-								// queue stops threading. Settle it exactly like the async-rejection
-								// path: clear pending, route the error, keep prior state.
-								finish();
-								const handler = findTryHandler(block);
-								if (handler) handler(err);
-								else console.error(err);
-								resolveResult(prevState);
+								// queue stops threading. Settle it exactly like an async rejection.
+								fail(err);
 								return;
 							}
-							p.then(
-								(result) => {
-									// Thread completed results through the promise chain, but
-									// publish them with their writes, even if rendering the
-									// result suspends before the first store read.
-									if (!block.disposed)
-										queueHookUpdate(slotRef, block, batch, { result }, 'action-state', slot);
-									finish();
-									resolveResult(result);
-								},
-								(err) => {
-									finish();
-									const handler = findTryHandler(block);
-									if (handler) handler(err);
-									else console.error(err);
-									// Keep prior state so the next queued dispatch threads it.
-									resolveResult(prevState);
-								},
-							);
+							p.then((result) => {
+								// Thread completed results through the promise chain, but
+								// publish them with their writes, even if rendering the
+								// result suspends before the first store read.
+								if (!block.disposed && slotRef.error === undefined)
+									queueHookUpdate(slotRef, block, batch, { result }, 'action-state', slot);
+								finish();
+								resolveResult(result);
+							}, fail);
 							return p.then(noop, noop);
 						});
 					}),
@@ -529,6 +547,12 @@ export function useActionState<S>(
 	// A cue that skipped the last result still presents the pending state.
 	// The envelope distinguishes equal results and keeps functions as values.
 	const value = s.queue === null ? s.value : foldHookQueue(s, null);
+	if (value.error !== undefined) {
+		// A dropped render hasn't shown it.
+		journalRootProperty(s, 'error', s.error);
+		s.error = null;
+		throw value.error.value;
+	}
 	return [value.result, s.dispatch, s.isPending || (s.last !== null && s.last.action !== value)];
 }
 

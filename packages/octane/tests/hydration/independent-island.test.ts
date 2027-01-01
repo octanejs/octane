@@ -5,6 +5,7 @@ import {
 	type IndependentHydrateActivationContext,
 } from '../../src/hydration/independent-island.js';
 import { hasPendingWork } from '../../src/internal/client.js';
+import { flushSync, hydrateRoot } from '../../src/index.js';
 import { renderToString } from '../../src/runtime.server.js';
 import { createResource, createScope, query } from 'octane/signals';
 import { evaluateCompiledFixtureCode } from '../_server-fixture.js';
@@ -327,7 +328,7 @@ function Options() @{
 
 	it.each(
 		[false, true].flatMap((dev) =>
-			['template', 'tsx', 'return-tsrx'].map((authoring) => ({ dev, authoring })),
+			['template', 'tsx', 'return-tsrx', 'mapped'].map((authoring) => ({ dev, authoring })),
 		),
 	)(
 		'activates a load widget without running its parent or loading an interaction sibling (%j)',
@@ -348,7 +349,7 @@ function Options() @{
 			const source = `import { Hydrate } from 'octane';
 import { interaction, load } from 'octane/hydration';
 import { choose, readLabel, renderChildren, renderShell } from './actions';
-${authoring === 'template' ? `export function App() @{ renderShell(); const __octaneIndependentProps = 'Loaded widget'; ${children} }` : `export function App() { renderShell(); const __octaneIndependentProps = 'Loaded widget'; return ${children}; }`}
+${authoring === 'template' ? `export function App() @{ renderShell(); const __octaneIndependentProps = 'Loaded widget'; ${children} }` : `export function App() { renderShell(); const __octaneIndependentProps = 'Loaded widget'; return ${authoring === 'mapped' ? `<div>{['x'].map((id) => <section key={id}>${children}</section>)}</div>` : children}; }`}
 function Unrelated() {
   let __octaneIndependentProps = readLabel('unrelated');
   __octaneIndependentProps = 'unused';
@@ -1482,6 +1483,131 @@ export function App() @{
 				cleanup();
 				host.remove();
 			}
+		},
+	);
+
+	const evaluatePage = (source: string, query: string, mode: 'client' | 'server', dev: boolean) =>
+		evaluateCompiledFixtureCode(
+			compile(source, '/project/src/Page.tsrx' + query, { mode, dev }).code,
+			'/project/src/Page.tsrx',
+			mode,
+			undefined,
+		);
+
+	it.each(
+		[true, false].flatMap((dev) =>
+			[
+				[
+					'a namespace lists its component',
+					'namespace Registry { export const all = [Counter]; }',
+					'<p>{Registry.all.length as string}</p>',
+				],
+				[
+					'an enum in a component reads its component',
+					'function Size() @{ enum Max { Last = [Counter].length } <p>{Max.Last as string}</p> }',
+					'<Size />',
+				],
+				[
+					'an unused default value reads its component',
+					'class Entry { constructor(readonly view: unknown = Counter) {} }',
+					'<p>{(new Entry(null).view === null) as string}</p>',
+				],
+				[
+					'its component reads a namespace later',
+					`namespace Labels { export const missing = () => 'missing'; }
+function Late() @{ <i onClick={() => Labels.missing()}><Counter /></i> }`,
+					'<p>later</p>',
+					'<Late />',
+				],
+				[
+					'an enum in it reads a function of the page later',
+					'function total() { return 1; }',
+					'<p>{total() as string}</p>',
+					`<i onDoubleClick={(event) => { enum Max { Last = total() } event.currentTarget.title = Max.Last; }}><Counter /></i>`,
+				],
+			].map(([kind, declaration, page, part = '<Counter />']) => ({
+				kind,
+				dev,
+				declaration,
+				page,
+				part,
+			})),
+		),
+	)(
+		'activates without the page module when $kind (dev: $dev)',
+		async ({ dev, declaration, page, part }) => {
+			const source = `import { Hydrate, useState } from 'octane';
+import { load } from 'octane/hydration';
+function Counter() @{
+  const [count, setCount] = useState(0);
+  <button onClick={(event) => { event.stopPropagation(); setCount(count + 1); }}>{count as string}</button>
+}
+${declaration}
+export function App() @{
+  <main>${page}<Hydrate independent when={load()}>${part}</Hydrate></main>
+}`;
+			// The page module has to build, but nothing loads it.
+			compile(source, '/project/src/Page.tsrx', { mode: 'client', dev });
+			const { App } = evaluatePage(source, '', 'server', dev);
+			const widget = evaluatePage(source, '?octane-hydrate=0', 'client', dev);
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(App, undefined, {
+				independentHydration: {
+					buildId: 'typescript-build',
+					resolve: (moduleId) => ({ moduleId, styles: [] }),
+				},
+			}).html;
+			document.body.append(host);
+			const errors: unknown[] = [];
+			const cleanup = bootstrapIndependentHydration(host, {
+				buildId: 'typescript-build',
+				loadStyles() {},
+				loadModule: async () => widget,
+				onError: (error) => errors.push(error),
+			});
+			try {
+				const button = host.querySelector('button')!;
+				await vi.waitFor(() => {
+					button.click();
+					expect(button.textContent).toBe('1');
+				});
+				expect(host.querySelector('button')).toBe(button);
+				expect(errors).toEqual([]);
+			} finally {
+				cleanup();
+				host.remove();
+			}
+		},
+	);
+
+	it.each([true, false])(
+		'loads a page with a widget when its enum reads an import (dev: %s)',
+		(dev) => {
+			const source = `import { Hydrate, memo } from 'octane';
+import { load } from 'octane/hydration';
+enum Size { Last = [memo].length }
+export function App() @{
+  <main><p>{Size.Last as string}</p><Hydrate independent when={load()}><i>widget</i></Hydrate></main>
+}`;
+			const { App: ServerApp } = evaluatePage(source, '', 'server', dev);
+			const { App } = evaluatePage(source, '', 'client', dev);
+			const host = document.createElement('div');
+			host.innerHTML = renderToString(ServerApp, undefined, {
+				independentHydration: {
+					buildId: 'typescript-build',
+					resolve: (moduleId) => ({ moduleId, styles: [] }),
+				},
+			}).html;
+			const paragraph = host.querySelector('p')!;
+			const errors: unknown[] = [];
+			const root = hydrateRoot(host, App, undefined, {
+				onRecoverableError: (error) => errors.push(error),
+			});
+			flushSync(() => {});
+			expect(host.querySelector('p')).toBe(paragraph);
+			expect(paragraph.textContent).toBe('1');
+			expect(errors).toEqual([]);
+			root.unmount();
 		},
 	);
 

@@ -124,6 +124,7 @@ import {
 	type ScopedValueDescriptor,
 	isElementDescriptor,
 	isHostDescriptor,
+	isTextItem,
 	invalidChildError,
 } from './elements.js';
 import { siteLoc } from './diagnostics.js';
@@ -2542,9 +2543,7 @@ export function buildDeoptAdoptQueue(
 		const v = items[i];
 		if (v == null || v === false || v === true || v === '') continue; // rendered nothing
 		if (cursor === null) break;
-		const t = typeof v;
-		const isText = t === 'string' || t === 'number' || t === 'bigint';
-		const compatible = isText
+		const compatible = isTextItem(v)
 			? cursor.nodeType === 3
 			: isHostDescriptor(v)
 				? cursor.nodeType === 1 && isHostElementOfType(cursor as Element, v.type)

@@ -341,6 +341,7 @@ import {
 	findCatchPlace,
 	findTryHandler,
 	handleRenderError,
+	markContentSpent,
 } from './suspense.js';
 import {
 	RETAINED_SIGNAL_OWNERS,
@@ -1284,6 +1285,18 @@ function retryWokenTransitions(): void {
  */
 export let COMMITTING_OWNER: RootRenderOwner | null = null;
 let COMMITTING_GENERATION = 0;
+
+/** Makes earlier retries of `owner` stale. A commit of it that is running and current goes on. */
+export function nextRootGeneration(owner: RootRenderOwner): number {
+	const commits = COMMITTING_OWNER === owner && COMMITTING_GENERATION === owner.generation;
+	const generation = ++owner.generation;
+	if (commits) {
+		COMMITTING_GENERATION = generation;
+		if (NATIVE_READ_PUBLICATIONS) NATIVE_READ_PUBLICATIONS.renumberPublication(owner);
+	}
+	return generation;
+}
+
 /** The index of the commit op running, recorded by the refs it queues (RefAttach.op). */
 export let COMMIT_OP = 0;
 
@@ -1597,6 +1610,7 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 	const owner = transaction.owner;
 	const previousOwner = COMMITTING_OWNER;
 	const previousGeneration = COMMITTING_GENERATION;
+	const shared = previousOwner === owner && previousGeneration === owner.generation;
 	COMMITTING_OWNER = owner;
 	COMMITTING_GENERATION = owner.generation;
 	let failed: { recover: (error: unknown) => void; error: unknown } | undefined;
@@ -1618,7 +1632,7 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 		stale = owner.disposed || owner.generation !== COMMITTING_GENERATION;
 	} finally {
 		COMMITTING_OWNER = previousOwner;
-		COMMITTING_GENERATION = previousGeneration;
+		if (!shared) COMMITTING_GENERATION = previousGeneration;
 	}
 	if (failed === undefined && !stale) return true;
 	if (!transaction.aborted) rollbackRootRender(transaction);
@@ -1786,6 +1800,9 @@ export function commitRootRenders(): void {
 				if (ops.length !== 0) {
 					const previousOwner = COMMITTING_OWNER;
 					const previousGeneration = COMMITTING_GENERATION;
+					// When a cleanup throws, its @catch commits inside the commit that is running.
+					// Both stay current, or none.
+					const shared = previousOwner === owner && previousGeneration === acceptedGeneration;
 					COMMITTING_OWNER = owner;
 					COMMITTING_GENERATION = acceptedGeneration;
 					try {
@@ -1828,7 +1845,7 @@ export function commitRootRenders(): void {
 					} finally {
 						ops.length = 0;
 						COMMITTING_OWNER = previousOwner;
-						COMMITTING_GENERATION = previousGeneration;
+						if (!shared) COMMITTING_GENERATION = previousGeneration;
 						COMMIT_OP = 0;
 						// Everything this commit retired has left the document (retireEventHostTree).
 						if (previousOwner === null) retiringHostsSince = 0;
@@ -5468,7 +5485,7 @@ export function reportEffectError(
 		// Cleanups bring their handler. They run only once, so their errors can't wait for a hidden
 		// @catch that may never show.
 		const cleanup = !!capturedHandler && !attach;
-		const caught = handler(error, cleanup);
+		const caught = handler(error, undefined, cleanup);
 		if (caught !== false) {
 			reportCaughtError(block, error, cleanup ? undefined : caught);
 			return;
@@ -6415,6 +6432,7 @@ function useTransitionImpl(
 	if (s.error !== undefined) {
 		const error = s.error.value;
 		s.error = undefined;
+		if (CATCH_ARM_ENABLED) markContentSpent(block);
 		throw error;
 	}
 	return [s.isPending, s.start];

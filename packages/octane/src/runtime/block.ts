@@ -1115,7 +1115,7 @@ function dispatchTeardownErrors(): void {
 		for (let i = 0; i < errs.length; i++) {
 			const err = errs[i];
 			// Reported at once, even if the @catch is still hidden: see reportEffectError.
-			if (h(err, true) !== false) reportCaughtError(blk, err);
+			if (h(err, undefined, true) !== false) reportCaughtError(blk, err);
 			else if (!reportUncaughtError(blk, err)) console.error(err);
 		}
 	}
