@@ -925,6 +925,7 @@ function applyChanges(
 		// A load in flight may predate the change, whether or not its value will select the record.
 		for (const entry of inflight) {
 			if (!entry.read.entities) continue;
+			if (receivedAt > entry.attempt) entry.busy?.missed.set(recordKey(entity, id), value);
 			const pending = pendingRefresh(entry);
 			// The first reply has not declared which records it selects. Let it
 			// finish and check the changed type before adopting it.

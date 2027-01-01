@@ -6,6 +6,7 @@
  */
 import * as devalue from 'devalue';
 import { inspectData } from 'octane/internal/data-observe';
+import { installTestClock } from 'octane/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	createDataStore,
@@ -25,6 +26,7 @@ import {
 	type FeedFrame,
 	type FeedRequest,
 	type Listener,
+	type Read,
 	type ReadHandle,
 	type Transport,
 } from '../src/data/index.js';
@@ -1077,6 +1079,381 @@ describe('feeds', () => {
 				expect(transport).toHaveBeenCalledOnce();
 			},
 		);
+	});
+
+	describe('while a feed changes a read faster than it loads', () => {
+		/** Three rows on a server that answers each request with what it held then, when told to. */
+		function busy() {
+			const clock = installTestClock();
+			const rows = (...titles: string[]) =>
+				titles.map((title) => ({ id: title[0]!, title, done: false }));
+			const server = { rows: rows('a', 'b', 'c') };
+			const requests: { name: string; signal: AbortSignal; reply(ok?: boolean): Promise<void> }[] =
+				[];
+			const store = createDataStore({
+				transport: ({ kind, name, input }, signal) => {
+					if (kind === 'write') return Promise.resolve({ ok: true, value: input });
+					const rows = server.rows.slice((input as { offset?: number } | undefined)?.offset);
+					const value = name === firstTodo.name ? { todo: rows[0] } : rows;
+					const { promise, resolve } = Promise.withResolvers<DataReply>();
+					const reply = (ok = true) => {
+						resolve(ok ? { ok, value } : { ok, code: 'offline' });
+						return clock.advance(0);
+					};
+					requests.push({ name, signal, reply });
+					return promise;
+				},
+			});
+			stops.push(() => {
+				void store.dispose();
+				clock.uninstall();
+			});
+			let edits = 0;
+			const edit = () => {
+				const row = { ...server.rows[0]!, title: `a${++edits}` };
+				server.rows = [row, ...server.rows.slice(1)];
+				receive(store, [{ put: Todo, value: row }]);
+				return clock.advance(0);
+			};
+			const remove = (id: string) => {
+				server.rows = server.rows.filter((row) => row.id !== id);
+				receive(store, [{ remove: Todo, id }]);
+				return clock.advance(0);
+			};
+			/** Observe `read` until the feed has kept it loading for two seconds. */
+			const overdue = async <T>(read: Read<void, T>, first = false) => {
+				const handle = store.read({ ...read, fresh: Infinity });
+				stops.push(handle.subscribe(() => {}));
+				await clock.advance(0);
+				if (!first) {
+					await requests.at(-1)!.reply();
+					store.invalidate(['todo']);
+				}
+				await edit();
+				if (first) await requests.at(-1)!.reply();
+				await clock.advance(2000);
+				return handle;
+			};
+			return { clock, server, requests, store, edit, remove, overdue };
+		}
+
+		it.each([
+			{ kind: 'list', first: false },
+			{ kind: 'list', first: true },
+			{ kind: 'view', first: false },
+			{ kind: 'view', first: true },
+		])('shows a $kind with the changes since its request (first load: $first)', async (scene) => {
+			const { clock, server, requests, edit, remove, overdue } = busy();
+			const read = (scene.kind === 'list' ? todos : { ...todoPages, limit: 10 }) as typeof todos;
+			const handle = await overdue(read, scene.first);
+			const { length } = requests;
+			await edit();
+			await remove('b');
+			expect(requests).toHaveLength(length);
+			await requests.at(-1)!.reply();
+			expect(handle.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+			await clock.advance(249);
+			expect(requests).toHaveLength(length);
+			await clock.advance(1);
+			expect(requests).toHaveLength(length + 1);
+			await requests.at(-1)!.reply();
+			expect(handle.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			await clock.advance(5000);
+			expect(requests).toHaveLength(length + 1);
+		});
+
+		it('starts a load over 20 times at most, and counts again after one that no change reached', async () => {
+			const { clock, requests, store, edit } = busy();
+			stops.push(store.read({ ...todos, fresh: Infinity }).subscribe(() => {}));
+			await clock.advance(0);
+			await requests.at(-1)!.reply();
+			for (let round = 0; round < 2; round++) {
+				store.invalidate(['todo']);
+				await clock.advance(0);
+				const { length } = requests;
+				for (let i = 0; i < 30; i++) await edit();
+				expect(requests).toHaveLength(length + 20);
+				await requests.at(-1)!.reply();
+				await clock.advance(250);
+				await requests.at(-1)!.reply();
+			}
+		});
+
+		it('loads again after a second even if the feed never pauses', async () => {
+			const { clock, requests, store, edit, overdue } = busy();
+			await overdue(todos);
+			await edit();
+			const { length } = requests;
+			await requests.at(-1)!.reply();
+			for (let i = 0; i < 4; i++) {
+				await clock.advance(200);
+				if (i % 2) await edit();
+				else receive(store, [{ invalidates: ['todo'] }]);
+			}
+			expect(requests).toHaveLength(length);
+			await clock.advance(200);
+			expect(requests).toHaveLength(length + 1);
+		});
+
+		it.each(['invalidate()', 'refresh()', 'a write'])('does not hold back %s', async (own) => {
+			const { requests, clock, store, edit, overdue } = busy();
+			const handle = await overdue(todos);
+			await edit();
+			await requests.at(-1)!.reply();
+			const { length } = requests;
+			if (own === 'invalidate()') store.invalidate(['todo']);
+			else if (own === 'refresh()') void handle.refresh();
+			else void store.write(setDone, { id: 'c', done: true });
+			await clock.advance(0);
+			expect(requests).toHaveLength(length + 1);
+		});
+
+		it('resolves refresh() with the changes since, marked stale', async () => {
+			const { server, requests, edit, overdue } = busy();
+			const handle = await overdue(todos);
+			const refreshed = vi.fn();
+			void handle.refresh().then(refreshed);
+			await edit();
+			await requests.at(-1)!.reply();
+			expect(refreshed).toHaveBeenCalled();
+			expect(handle.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+		});
+
+		it('loads once more instead of showing a removed record that a read selects alone', async () => {
+			const { server, requests, remove, overdue } = busy();
+			const handle = await overdue(firstTodo);
+			const { length } = requests;
+			const shown: unknown[] = [];
+			stops.push(handle.subscribe(() => shown.push(handle.getSnapshot().value?.todo.id)));
+			await remove('a');
+			await requests.at(-1)!.reply();
+			expect(requests).toHaveLength(length + 1);
+			await requests.at(-1)!.reply();
+			expect(handle.getSnapshot()).toMatchObject({ value: { todo: server.rows[0] }, stale: false });
+			expect(shown.at(-1)).toBe('b');
+		});
+
+		it('shows the error of a first load that fails while the feed keeps changing the read', async () => {
+			const { clock, requests, store, edit } = busy();
+			const handle = store.read({ ...todos, fresh: Infinity });
+			stops.push(handle.subscribe(() => {}));
+			await clock.advance(0);
+			for (let i = 0; i <= 20; i++) {
+				expect(handle.getSnapshot().error).toBeUndefined();
+				await edit();
+				await requests.at(-1)!.reply(false);
+			}
+			expect(requests).toHaveLength(21);
+			expect(handle.getSnapshot()).toMatchObject({ error: { code: 'offline' } });
+		});
+
+		it.each(['its first load', 'the pause after it'])(
+			'counts again for a read that was closed during %s and opened again later',
+			async (when) => {
+				const { clock, server, requests, store, edit } = busy();
+				const handle = store.read({ ...todos, fresh: Infinity });
+				const close = handle.subscribe(() => {});
+				await clock.advance(0);
+				const change = async () => {
+					await edit();
+					if (when === 'its first load') close();
+					await requests.at(-1)!.reply();
+				};
+				for (let i = when === 'its first load' ? 20 : 0; i <= 20; i++) await change();
+				close();
+				await clock.advance(5000);
+				stops.push(handle.subscribe(() => {}));
+				await clock.advance(0);
+				await edit();
+				await requests.at(-1)!.reply();
+				await requests.at(-1)!.reply();
+				expect(handle.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			},
+		);
+
+		it('counts again for a read that was closed during a load that it cancels', async () => {
+			const { clock, requests, store, edit } = busy();
+			const handle = store.read({ ...todos, fresh: Infinity, cancel: true });
+			const close = handle.subscribe(() => {});
+			await clock.advance(0);
+			await requests.at(-1)!.reply();
+			store.invalidate(['todo']);
+			for (let i = 0; i < 20; i++) await edit();
+			close();
+			await clock.advance(5000);
+			stops.push(handle.subscribe(() => {}));
+			await clock.advance(0);
+			const { length } = requests;
+			for (let i = 0; i < 3; i++) await edit();
+			expect(requests).toHaveLength(length + 3);
+		});
+
+		it.each([
+			{ act: 'closes the list', build: 'development' },
+			{ act: 'closes the list', build: 'production' },
+			{ act: 'refreshes the list', build: 'development' },
+			{ act: 'refreshes the list', build: 'production' },
+		])("a reader told of a late reply's row $act ($build)", async ({ act, build }) => {
+			vi.stubEnv('NODE_ENV', build);
+			stops.push(() => vi.unstubAllEnvs());
+			const { clock, server, requests, store, edit } = busy();
+			const sent = (name: string) => requests.filter((request) => request.name === name);
+			const list = { ...todoPages, fresh: Infinity, cancel: true };
+			const handle = store.read(list);
+			const close = handle.subscribe(() => {});
+			let told: (() => void) | undefined;
+			const lower = store.read({ ...list, name: 'todos.lower' }, { offset: 21 });
+			stops.push(lower.subscribe(() => told?.()));
+			await clock.advance(0);
+			for (const { reply } of requests) await reply();
+			store.invalidate(['todo']);
+			await clock.advance(0);
+			await sent('todos.lower').at(-1)!.reply();
+			// No event says that a row of the lower page moved above it.
+			const [a, b, c] = server.rows;
+			server.rows = [a!, { ...c!, title: 'aa' }, b!];
+			await edit();
+			await clock.advance(2000);
+			await edit();
+			told = () => {
+				told = undefined;
+				if (act === 'closes the list') close();
+				else void handle.refresh();
+			};
+			await sent(list.name).at(-1)!.reply();
+			expect(told).toBeUndefined();
+			if (act === 'closes the list') {
+				// The late reply can lack a change, so the list loads when it is opened again.
+				const { length } = sent(list.name);
+				await clock.advance(5000);
+				stops.push(handle.subscribe(() => {}));
+				await clock.advance(0);
+				expect(sent(list.name)).toHaveLength(length + 1);
+			} else {
+				stops.push(close);
+				await sent(list.name).at(-1)!.reply();
+				expect(handle.getSnapshot()).toMatchObject({ stale: false, refreshing: false });
+				// The refresh replaced the late load, so nothing waits for the feed to pause.
+				const { length } = sent(list.name);
+				receive(store, [{ invalidates: ['todo'] }]);
+				await clock.advance(0);
+				expect(sent(list.name)).toHaveLength(length + 1);
+			}
+		});
+
+		it.each(['development', 'production'])(
+			"keeps a change that a reader told of the reply's row brings in (%s)",
+			async (build) => {
+				vi.stubEnv('NODE_ENV', build);
+				stops.push(() => vi.unstubAllEnvs());
+				const { clock, server, requests, store, edit } = busy();
+				const sent = (name: string) => requests.filter((request) => request.name === name);
+				const list = { ...todoPages, fresh: Infinity };
+				const handle = store.read(list);
+				stops.push(handle.subscribe(() => {}));
+				let told: (() => void) | undefined;
+				const lower = store.read({ ...list, name: 'todos.lower' }, { offset: 21 });
+				stops.push(lower.subscribe(() => told?.()));
+				await clock.advance(0);
+				for (const { reply } of requests) await reply();
+				store.invalidate(['todo']);
+				await clock.advance(0);
+				await sent('todos.lower').at(-1)!.reply();
+				// No event says that a row of the lower page moved above it.
+				const [a, b, c] = server.rows;
+				server.rows = [a!, { ...c!, title: 'aa' }, b!];
+				await edit();
+				await clock.advance(2000);
+				told = () => {
+					told = undefined;
+					server.rows = [{ ...server.rows[0]!, title: 'a2' }, ...server.rows.slice(1)];
+					receive(store, [{ invalidates: ['todo'] }]);
+				};
+				await sent(list.name).at(-1)!.reply();
+				expect(told).toBeUndefined();
+				expect(handle.getSnapshot().stale).toBe(true);
+				await clock.advance(250);
+				await sent(list.name).at(-1)!.reply();
+				expect(handle.getSnapshot()).toMatchObject({ stale: false, value: [{ title: 'a2' }, {}] });
+			},
+		);
+
+		it.each(['development', 'production'])(
+			'counts a change that arrives as a closed load is cancelled for the next one (%s)',
+			async (build) => {
+				vi.stubEnv('NODE_ENV', build);
+				stops.push(() => vi.unstubAllEnvs());
+				const { clock, requests, store, edit } = busy();
+				const handle = store.read({ ...todoPages, fresh: Infinity, cancel: true });
+				const close = handle.subscribe(() => {});
+				await clock.advance(0);
+				await requests.at(-1)!.reply();
+				store.invalidate(['todo']);
+				await edit();
+				await clock.advance(2000);
+				requests.at(-1)!.signal.addEventListener('abort', () => {
+					stops.push(handle.subscribe(() => {}));
+					receive(store, [{ invalidates: ['todo'] }]);
+				});
+				const { length } = requests;
+				close();
+				await clock.advance(0);
+				await requests.at(-1)!.reply();
+				// The request left after the change, so its reply has it.
+				expect(handle.getSnapshot()).toMatchObject({ stale: false, refreshing: false });
+				expect(requests).toHaveLength(length + 1);
+			},
+		);
+
+		it('shows a paused reader the mark of a late reply that an inspector sees applied', async () => {
+			const { clock, requests, store, edit } = busy();
+			const handle = store.read({ ...todos, fresh: Infinity, cancel: true });
+			const close = handle.subscribe(() => {});
+			stops.push(handle.subscribe(() => {}, { fetch: false }));
+			await clock.advance(0);
+			await requests.at(-1)!.reply();
+			store.invalidate(['todo']);
+			await edit();
+			await clock.advance(2000);
+			receive(store, [{ invalidates: ['todo'] }]);
+			const applied = vi.fn(close);
+			stops.push(
+				inspectData(store, (event) => {
+					if (event.type === 'apply') applied();
+				})!.unsubscribe,
+			);
+			await requests.at(-1)!.reply();
+			expect(applied).toHaveBeenCalledOnce();
+			expect(handle.getSnapshot().stale).toBe(true);
+		});
+
+		it('finishes a prefetch() that nobody else reads', async () => {
+			const { requests, server, store, edit } = busy();
+			const done = vi.fn();
+			void store.prefetch(todos, undefined).then(done);
+			for (let i = 0; i <= 20; i++) {
+				await edit();
+				await requests.at(-1)!.reply();
+			}
+			expect(done).toHaveBeenCalled();
+			expect(requests).toHaveLength(21);
+			expect(store.read(todos).getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+		});
+
+		it('shows the error of a failed load until the next one, which the change had already asked for', async () => {
+			const { clock, server, requests, edit, overdue } = busy();
+			const handle = await overdue(todos);
+			await edit();
+			const { length } = requests;
+			await requests.at(-1)!.reply(false);
+			expect(handle.getSnapshot()).toMatchObject({ error: { code: 'offline' }, stale: true });
+			await clock.advance(250);
+			expect(requests).toHaveLength(length + 1);
+			await requests.at(-1)!.reply(false);
+			await clock.advance(5000);
+			expect(requests).toHaveLength(length + 1);
+			expect(handle.getSnapshot().value).toEqual(server.rows);
+		});
 	});
 
 	it('shows a changed record in every read that holds it, with no request', async () => {
