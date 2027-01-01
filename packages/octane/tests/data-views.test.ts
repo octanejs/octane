@@ -1151,15 +1151,18 @@ describe('octane/data views', () => {
 		before,
 		count = 2,
 		open = (store) => store.read({ ...library, tags: ['library'], fresh: Infinity }),
+		persist,
 	}: {
 		before?: (key: string) => Promise<void> | undefined;
 		count?: number;
-		open?: (store: DataStore) => ReadHandle<readonly BookRow[]>;
+		open?: (store: DataStore) => ReadHandle<BookRow[]>;
+		persist?: Parameters<typeof createDataStore>[0]['persist'];
 	} = {}) {
 		const server = libraryServer(count);
 		const waiting = new Map<string, (lost: boolean) => void>();
 		let holding = false;
 		const store = createDataStore({
+			persist,
 			transport: async (request, signal) => {
 				const input = request.input as BookRow & { offset: number };
 				const key = request.kind === 'write' ? input.id : `${request.name} ${input.offset}`;
@@ -1507,6 +1510,80 @@ describe('octane/data views', () => {
 		await answer('books.shelf 0');
 		await answer('books.bookmarks 0', true);
 		expect(titles(starred)).toEqual(['Mine', 'Other']);
+	});
+
+	it("keeps somebody else's change that a list in the same reply lacks", async () => {
+		const late = Promise.withResolvers<void>();
+		const { server, store, all, answer, handled } = await answering({
+			count: 3,
+			open: onShelf('B'),
+			before: (key) => (key === 'b2' ? late.promise : undefined),
+		});
+		const starred = store.read({ ...bookmarks, tags: ['starred'] });
+		const stop = starred.subscribe(() => {});
+		await answer('books.bookmarks 0');
+
+		const first = store.write({ ...star, invalidates: ['starred'] }, { id: 'b2', starred: true });
+		const saved = store.write({ ...rename, invalidates: ['shelf'] }, { id: 'b1', title: 'Mine' });
+		await handled('b1');
+		server.log.length = 0;
+		// The reply to an earlier write brings the change: the server handled that write last.
+		Object.assign(server.books.get('b1')!, { title: 'Theirs', shelf: 'B', starred: true });
+		late.resolve();
+		await answer('b2');
+		await first;
+		expect(titles(all)).toEqual(['Mine', 'Book 00']);
+		stop();
+
+		// Checks wait for this edit of another book.
+		const other = store.write(rename, { id: 'b0', title: 'Other' });
+		await answer('b1');
+		await saved;
+		await answer('books.shelf 0');
+		await answer('b0');
+		await other;
+		expect(titles(all)).toEqual(['Theirs', 'Other']);
+		expect(server.log.filter((line) => line.startsWith('books.shelf'))).toHaveLength(1);
+	});
+
+	it("keeps somebody else's change that a saved list lacks", async () => {
+		const { server, store, all, answer, handled } = await answering({
+			count: 3,
+			open: onShelf('A'),
+			persist: {
+				storage: memoryStorage(),
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+				delay: 0,
+			},
+		});
+		const saved = { ...shelf, tags: ['shelf'], fresh: Infinity, keep: 1, persist: true };
+		const before = store.read(saved, { shelf: 'B' });
+		const stop = before.subscribe(() => {});
+		await answer('books.shelf 0');
+
+		// Checks wait for this edit of another book.
+		const other = store.write(rename, { id: 'b2', title: 'Other' });
+		const mine = store.write(rename, { id: 'b1', title: 'Mine' });
+		await handled('b1');
+		Object.assign(server.books.get('b1')!, { title: 'Theirs', shelf: 'B' });
+		receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+		await answer('b1');
+		await mine;
+		expect(titles(before)).toEqual(['Book 00']);
+		stop();
+		// Past `keep`, only the saved copy is left.
+		await quiet();
+		await quiet();
+		const again = store.read(saved, { shelf: 'B' });
+		again.subscribe(() => {});
+		await vi.waitFor(() => expect(titles(again)).toEqual(['Book 00']));
+
+		await answer('b2');
+		await other;
+		await answer('books.shelf 0');
+		expect(titles(all)).toEqual(['Other']);
+		expect(titles(again)).toEqual(['Theirs', 'Book 00']);
 	});
 
 	it("checks somebody else's change that came between two writes, the second refused", async () => {

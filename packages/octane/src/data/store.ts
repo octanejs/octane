@@ -2554,9 +2554,10 @@ export function createStore(
 				const { replaced } = record;
 				const shown = inSpan(entry, record.value);
 				if (replaced !== undefined && (shown || inSpan(entry, replaced))) {
-					// A load from before the reply leaves its check due. A later one that has neither copy
-					// says that the replaced one is gone.
-					if (predates(record.change!, recordKey(of, id))) entry.span.omitted = true;
+					// A load from before the reply, or a saved list, leaves its check due. A later load
+					// that has neither copy says that the replaced one is gone.
+					if (startedSeq < record.change!.seq || predates(record.change!, recordKey(of, id)))
+						entry.span.omitted = true;
 					else if (!shown) record.replaced = undefined;
 				}
 				if (!shown) continue;
@@ -3992,6 +3993,8 @@ export function createStore(
 			for (const tag of own) conflictSeed(tag);
 			if (effect) conflictSeed(effect.entity.name, local && effect.kind === 'remove');
 		}
+		// Lists that come with this write, or with one sent before its reply, can lack that change.
+		if (doubt) touched.set(effect!.entity.name, operation.settledSeq);
 		const refreshed = new Set<Entry>();
 		const pending: Promise<() => Entry | undefined>[] = [];
 		const waits = new Map<Entry, { next?: Promise<void> }>();
@@ -4102,8 +4105,9 @@ export function createStore(
 			const id = operation.entityId;
 			records.get(entity.name)!.get(id)!.replaced = held!.value;
 			for (const entry of viewEntries(entity.name))
-				if (covers(entry, id, held!.value)) entry.span!.omitted = true;
-			for (const entry of selectors(recordKey(entity, id), joining)) entry.span!.omitted = true;
+				if (!reload.has(entry) && covers(entry, id, held!.value)) entry.span!.omitted = true;
+			for (const entry of selectors(recordKey(entity, id), joining))
+				if (!reload.has(entry)) entry.span!.omitted = true;
 		}
 		// One reply is one server transaction: adopt every value, then notify.
 		if (pending.length > 0) {
