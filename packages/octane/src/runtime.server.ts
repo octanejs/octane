@@ -12779,7 +12779,7 @@ function findFragmentHeadClose(body: string, from: number): number {
 const SCRIPT_TAG_TEST_RE = /<\/?script/i;
 const SCRIPT_TAG_ESCAPE_RE = /<(\/?script)/gi;
 
-function segmentChunk(b: StreamBoundary, nonceAttr: string): string {
+function segmentChunk(b: StreamBoundary, nonceAttr: string, beforeReveal = ''): string {
 	let seedScript = '';
 	if (b.seeds.length > 0) {
 		const json = serializeSuspenseSeedJson(b.seeds, true);
@@ -12838,7 +12838,9 @@ function segmentChunk(b: StreamBoundary, nonceAttr: string): string {
 		'</div><script ' +
 		STREAM_SCRIPT_ATTR +
 		nonceAttr +
-		'>$OCTRC("' +
+		'>' +
+		beforeReveal +
+		'$OCTRC("' +
 		b.id +
 		'"' +
 		hasNamespaceCarrier +
@@ -13308,12 +13310,14 @@ async function runStream(
 	}
 	if (pass.serial.length > 0) shell += serializeSuspenseSeeds(pass.serial, nonceAttr);
 	if (pass.signals !== undefined) shell += serializeNativeSignalSeeds(pass.signals, nonceAttr);
+	let recordsControls = options?.earlySignalBootstrap === 'external';
 	if (
-		options?.earlySignalBootstrap !== 'external' &&
+		!recordsControls &&
 		(injection?.streamedRenderer === true ||
 			pass.hasSignalControls ||
 			options?.independentHydration !== undefined)
 	) {
+		recordsControls = true;
 		shell +=
 			'<script ' +
 			STREAM_SCRIPT_ATTR +
@@ -13491,7 +13495,14 @@ async function runStream(
 					streamViewTransitionRuntimeJs() +
 					'</script>';
 			}
-			for (const b of done) chunk += segmentChunk(b, nonceAttr);
+			for (const b of done) {
+				// The first signal-bound control can arrive after the shell. Record its
+				// input from the script that reveals it, so it is never shown without.
+				const record =
+					!recordsControls && pass.hasSignalControls && b.html.includes(SIGNAL_CONTROL_ATTR);
+				if (record) recordsControls = true;
+				chunk += segmentChunk(b, nonceAttr, record ? streamedSignalBootstrapJs() : '');
+			}
 			if (chunk !== '') {
 				const segmentWrite = write(pass.vtCandidates ? vtSsrStrip(chunk, pass.rawHtml) : chunk);
 				if (segmentWrite !== undefined) await segmentWrite;
