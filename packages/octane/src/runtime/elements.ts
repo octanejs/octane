@@ -682,6 +682,11 @@ export function isElementDescriptor(v: any): v is ElementDescriptor {
 export function isHostDescriptor(v: any): v is ElementDescriptor & { type: string } {
 	return v != null && v.$$kind === ELEMENT_TAG && typeof v.type === 'string';
 }
+/** Whether a list row with this value shows a text node. An empty string shows nothing. */
+export function isTextItem(v: unknown): boolean {
+	const type = typeof v;
+	return type === 'string' ? v !== '' : type === 'number' || type === 'bigint';
+}
 
 // ---------------------------------------------------------------------------
 // React-compatible `isValidElement` / `cloneElement` / `Children`.
