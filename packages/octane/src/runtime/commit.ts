@@ -1294,8 +1294,9 @@ export function rollbackTransitionJournal(
 					dropRootOps(target as RootRenderTransaction, a, b);
 					break;
 				case JOURNAL_RENDER:
+					// `a`: the block has to render again in any case (useDeferredValue).
 					if (
-						!preserveValid &&
+						(!preserveValid || a) &&
 						!target.disposed &&
 						(target === owner || blockIsAncestorOf(owner, target))
 					) {

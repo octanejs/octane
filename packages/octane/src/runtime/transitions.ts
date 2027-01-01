@@ -43,6 +43,7 @@ import {
 	setSliceState,
 	resolveSlot,
 	ensureTransitionDrivers,
+	TRANSITION_JOURNAL,
 } from './drivers.js';
 import { renderBlock } from './signal-owners.js';
 import { releaseHeldTransition, type ScheduledVisibilityOwner } from './suspense.js';
@@ -1171,7 +1172,7 @@ export function queueTransitionUpdate(
 }
 
 /** A transaction that folds a batch's updates holds the batch if it is dropped. */
-function noteTransitionBatch(
+export function noteTransitionBatch(
 	transaction: RootRenderTransaction,
 	batch: TransitionActionBatch,
 ): void {
@@ -1200,7 +1201,7 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 	// A drained origin holds the batches its own render folded; other
 	// transitions in the drain render again and can still commit.
 	const origin = TRANSITION_ORIGIN;
-	const batches =
+	let batches =
 		(origin === null
 			? transaction.batches
 			: transaction.batches?.filter((batch) => batch.origin === origin)) ?? [];
@@ -1212,7 +1213,13 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		root !== null &&
 		(resumed || origin === root) &&
 		root.currentRenderMode === 'transition';
-	if ((batches.length === 0 && !request) || owner.disposed) return false;
+	if (owner.disposed) return false;
+	if (batches.length === 0 && !request) {
+		// A render that stopped at a visible boundary must not commit around it, whatever it was for.
+		if (origin === null || !holders.some((holder) => (holder as TrySlot).transitionHeld))
+			return false;
+		batches = [finishedTransition(origin)];
+	}
 	// A transition can read a held store before or after folding a hook.
 	// Drop just this origin's work. Retrying the entire root would replace
 	// sibling server arms that never read this store.
@@ -1266,6 +1273,13 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 	// The request's transition can still render its hook updates elsewhere.
 	if (request && (requestBatch === null || !batches.includes(requestBatch)))
 		holdAttempt(transaction, requestBatch ?? finishedTransition(), holders, false, generation);
+	// Other transitions rendered in it too. Those that don't wait render again now,
+	// except the blocks that still wait for their turn in this drain.
+	if (!holders.includes(owner))
+		for (const batch of transaction.batches ?? [])
+			if (!batches.includes(batch) && transitionBatchReady(batch))
+				for (const block of batch.blocks)
+					if (!block.pending && block.idState.renderOwner === owner) scheduleRender(block);
 	// Signals are shared by every root. Another root that rendered a batch with
 	// pending signals that this one now holds waits with it, rather than commit
 	// those signals alone.
@@ -1280,10 +1294,11 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 	return true;
 }
 
-/** The owner of a root request whose transition is over. */
-function finishedTransition(): TransitionActionBatch {
+/** The owner of a root request whose transition is over, or of a render of `origin` that has none. */
+function finishedTransition(origin?: Block): TransitionActionBatch {
 	const batch = createTransitionActionBatch();
 	batch.closed = batch.flushed = batch.held = batch.workComplete = true;
+	if (origin) batch.blocks.push(origin);
 	return batch;
 }
 
@@ -1299,7 +1314,8 @@ function renderDroppedTransaction(
 ): void {
 	const owner = transaction.owner;
 	restoreTransitionMemos(transaction, true);
-	if (!transaction.aborted) rollbackRootRender(transaction);
+	// The retry of a root that waits must reach what the drop left behind a memo.
+	if (!transaction.aborted) rollbackRootRender(transaction, owner.wakeable === null);
 	// Later origins in this drain render, and commit, in a transaction of their own.
 	if (owner.transaction === transaction) owner.transaction = null;
 	// The scheduled Blocks this drain rendered in the dropped transaction.
@@ -2866,11 +2882,13 @@ export interface TransitionHookSlot {
 	pendingBatches: number;
 	/** isPending shows a falling edge its drain has yet to settle (fallTransitionHook). */
 	tentative: boolean;
+	/** The finished transition whose falling edge no render has shown yet (useTransition). */
+	fell: TransitionActionBatch | null;
 	/** Profile-build-only hook source; the assignment is erased in normal bundles. */
 	profileSlot?: HookSlot;
 	error?: { value: unknown } | undefined;
 	start: (fn: () => void | Promise<unknown>) => void;
-	publish: (pending: boolean) => void;
+	publish: (pending: boolean, batch?: TransitionActionBatch) => void;
 }
 
 export function reportTransitionError(error: unknown, hook?: TransitionHookSlot): void {
@@ -2995,15 +3013,17 @@ export function useDeferredValue<T>(
 	// (ReactDeferredValue-test.js:746/:848/:894). Re-run mount semantics:
 	// show the NEW preview and spawn the swap, or adopt the value directly
 	// when there is no initialValue (or this is already a deferred pass).
-	if (hidden || wasHidden) {
-		if (hasInitial && !block.currentRenderDeferred && !Object.is(initialValue as T, value)) {
-			s.value = initialValue as T;
-			// Not from a dropped render: while the root waits, each attempt would ask again.
-			atCommit(spawnDeferredSwap, s);
-			return initialValue as T;
-		}
-		s.value = value;
-		return value;
+	const mounts = hidden || wasHidden;
+	if (
+		mounts &&
+		hasInitial &&
+		!block.currentRenderDeferred &&
+		!Object.is(initialValue as T, value)
+	) {
+		s.value = initialValue as T;
+		// Not from a dropped render: while the root waits, each attempt would ask again.
+		atCommit(spawnDeferredSwap, s);
+		return initialValue as T;
 	}
 	// If the CURRENT render is already at transition priority, don't defer —
 	// commit the new value immediately. Matches React's `useDeferredValue does
@@ -3021,9 +3041,13 @@ export function useDeferredValue<T>(
 			(Object.is(s.swapValue, value) || (s.scheduled && isHeldTransition(s.swap)))
 		)
 			noteTransitionBatch(ROOT_RENDER_TRANSACTION, rootTransitionBatch(s.swap));
-		s.value = value;
-		return value;
+		// Nothing renders this value again if the render is dropped: a memo above must
+		// not skip the block then.
+		else TRANSITION_JOURNAL?.push(JOURNAL_RENDER, block, true, null);
+	} else if (!mounts) {
+		if (!s.scheduled && !hasHeldDeferredSwap(s)) spawnDeferredSwap(s);
+		return s.value;
 	}
-	if (!s.scheduled && !hasHeldDeferredSwap(s)) spawnDeferredSwap(s);
-	return s.value;
+	s.value = value;
+	return value;
 }
