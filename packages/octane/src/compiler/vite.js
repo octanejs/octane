@@ -172,23 +172,21 @@ function independentWidgetManifest(context, bundle, clientBuildId) {
 			if (!Array.isArray(templates)) continue;
 			for (const template of templates) {
 				const part = hydrateBoundaryPathFromId(template.request);
-				const entry = chunks.find((chunk) =>
-					Object.keys(chunk.modules ?? {}).some(
-						(moduleId) =>
-							cleanModuleId(moduleId) === cleanModuleId(sourceModuleId) &&
-							hydrateBoundaryPathFromId(moduleId) === part,
-					),
-				);
+				const isPart = (moduleId) =>
+					cleanModuleId(moduleId) === cleanModuleId(sourceModuleId) &&
+					hydrateBoundaryPathFromId(moduleId) === part;
+				const entry = chunks.find((chunk) => Object.keys(chunk.modules ?? {}).some(isPart));
 				if (entry === undefined) {
 					throw new Error(
 						`Octane independent Hydrate ${JSON.stringify(template.boundaryId)} has no emitted activation chunk.`,
 					);
 				}
 				// The browser imports the part by its export, which only a chunk of its own keeps.
-				if (entry.facadeModuleId === null) {
+				const owner = entry.facadeModuleId;
+				if (owner === null || (owner !== undefined && !isPart(owner))) {
 					throw new Error(
 						`The chunk ${JSON.stringify(entry.name)} took in an independent <Hydrate>, which can only start from a chunk of its own: ${cleanModuleId(sourceModuleId)}?octane-hydrate=${part}. ` +
-							"Leave such ids out of your chunk group: `codeSplitting: { includeDependenciesRecursively: false, groups: [{ test: (id) => !id.includes('octane-hydrate=') && …, … }] }`.",
+							"Keep code splitting on and leave such ids out of your chunk groups: `codeSplitting: { includeDependenciesRecursively: false, groups: [{ test: (id) => !id.includes('octane-hydrate=') && …, … }] }`.",
 					);
 				}
 				widgets[template.boundaryId] = {

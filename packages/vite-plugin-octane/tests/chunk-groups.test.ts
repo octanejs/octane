@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build, type Rollup } from 'vite';
+import { octane as compiler } from 'octane/compiler/vite';
 import { createTempProject } from '../../octane/tests/_temp-project.js';
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -28,6 +29,8 @@ export default defineConfig({
 		],
 	},
 });`,
+	'src/main.ts': `import { One } from './One.tsrx';
+console.log(One);`,
 	'src/Card.tsrx': `import { Hydrate } from 'octane';
 import { load } from 'octane/hydration';
 import { Late } from './Late.tsrx';
@@ -39,8 +42,10 @@ export function One() @{ <main>{'one'}<Card /></main> }`,
 export function Two() @{ <main>{'two'}<Card /></main> }`,
 };
 
-/** Build an app with two pages that share a card, and serve the first one. */
-async function buildAndServe(output: Rollup.OutputOptions, card = files['src/Card.tsrx']) {
+const independentCard = files['src/Card.tsrx'].replace('<Hydrate ', '<Hydrate independent ');
+
+/** Write an app with two pages that share a card. */
+function createApp(card: string) {
 	const project = createTempProject('octane-vite-chunk-groups');
 	projects.push(project);
 	const { root } = project;
@@ -48,6 +53,12 @@ async function buildAndServe(output: Rollup.OutputOptions, card = files['src/Car
 		fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
 		fs.writeFileSync(path.join(root, file), contents);
 	}
+	return root;
+}
+
+/** Build the app and serve its first page. */
+async function buildAndServe(output: Rollup.OutputOptions, card = files['src/Card.tsrx']) {
+	const root = createApp(card);
 	for (const [name, target] of [
 		['octane', path.join(packageRoot, '../octane')],
 		['@octanejs/vite-plugin', packageRoot],
@@ -83,12 +94,30 @@ describe('chunk groups of an app', { timeout: 120_000 }, () => {
 	});
 
 	it('keeps independent parts out of a group', async () => {
-		const card = files['src/Card.tsrx'].replace('<Hydrate ', '<Hydrate independent ');
-		await expect(buildAndServe({ codeSplitting: alone }, card)).rejects.toThrow(
+		await expect(buildAndServe({ codeSplitting: alone }, independentCard)).rejects.toThrow(
 			/"ui".*Card\.tsrx\?octane-hydrate=0.*`codeSplitting: \{ includeDependenciesRecursively: false/,
 		);
 		const test = (id: string) => !id.includes('octane-hydrate=') && /Card/.test(id);
 		const codeSplitting = { ...alone, groups: [{ ...group, test }] };
-		expect(await buildAndServe({ codeSplitting }, card)).toContain('<p>late</p>');
+		expect(await buildAndServe({ codeSplitting }, independentCard)).toContain('<p>late</p>');
+	});
+
+	it('needs code splitting for an independent part, also without the Vite plugin', async () => {
+		const root = createApp(independentCard);
+		const compile = (output: Rollup.OutputOptions) =>
+			build({
+				root,
+				configFile: false,
+				logLevel: 'silent',
+				plugins: [compiler()],
+				build: {
+					write: false,
+					rolldownOptions: { input: path.join(root, 'src/main.ts'), external: /^octane/, output },
+				},
+			});
+		await compile({});
+		await expect(compile({ codeSplitting: false })).rejects.toThrow(
+			/"main" took in an independent <Hydrate>.*Card\.tsrx\?octane-hydrate=0/,
+		);
 	});
 });
