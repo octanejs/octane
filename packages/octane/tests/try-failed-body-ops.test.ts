@@ -644,7 +644,7 @@ export function Page(props) @{
 `;
 
 describe.each([false, true])('content a failing @try body was deleting (dev=%s)', (dev) => {
-	function mountPage(content: string, pending: boolean | null, cleanup?: string) {
+	function mountPage(content: string, pending: boolean | null, cleanup?: string, callbacks = true) {
 		const { Page } = loadCompiledFixtureSource(OUTGOING_SOURCE, {
 			id: `try-failed-body-outgoing-${dev}.tsrx`,
 			mode: 'client',
@@ -656,10 +656,11 @@ describe.each([false, true])('content a failing @try body was deleting (dev=%s)'
 		const set: Record<string, (value: unknown) => void> = {};
 		const caught: string[] = [];
 		const uncaught: unknown[] = [];
-		const root = createRoot(container, {
-			onCaughtError: (error) => caught.push((error as Error).message),
-			onUncaughtError: (error) => uncaught.push(error),
-		});
+		const options = {
+			onCaughtError: (error: unknown) => caught.push((error as Error).message),
+			onUncaughtError: (error: unknown) => uncaught.push(error),
+		};
+		const root = createRoot(container, callbacks ? options : undefined);
 		return {
 			live,
 			set,
@@ -885,6 +886,36 @@ describe.each([false, true])('content a failing @try body was deleting (dev=%s)'
 						page.remove();
 					}
 				}
+		},
+	);
+
+	// The cleanup's error takes the place of the first one, and that of the old @catch content none.
+	it.each(['effect', 'layout effect', 'ref'])(
+		'logs what no @catch shows if a %s cleanup throws and there is no onCaughtError',
+		async (cleanup) => {
+			const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+			try {
+				for (const content of ['StayingCleanupInTry', 'CleanupInBoth'])
+					for (const pending of [false, true])
+						for (const [name, update] of Object.entries(updates)) {
+							const how = `${content}, ${name}, ${pending ? 'with' : 'without'} @pending`;
+							const page = mountPage(content, pending, cleanup, false);
+							try {
+								await act(() => page.render(false));
+								logged.mockClear();
+								await update(() => page.render(true));
+								expect(page.text(), how).toContain('inner: the cleanup failed');
+								const errors = logged.mock.calls.map(([error]) => (error as Error).message);
+								// A layout effect cleanup of the body runs before the @catch content has its own.
+								const second = content === 'CleanupInBoth' && cleanup !== 'layout effect';
+								expect(errors, how).toEqual(second ? ['failed', 'the cleanup failed'] : ['failed']);
+							} finally {
+								page.remove();
+							}
+						}
+			} finally {
+				logged.mockRestore();
+			}
 		},
 	);
 

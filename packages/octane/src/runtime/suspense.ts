@@ -187,6 +187,7 @@ import {
 } from './render.js';
 import {
 	keepInlineCaughtError,
+	rootErrorHandlersFor,
 	registeredEnqueueInlineCaughtError,
 	noteRecoverableHydrationError,
 } from './roots.js';
@@ -900,7 +901,7 @@ export function teardownTrySlot(state: TrySlot, detachDom: boolean): void {
 		// so an error of its effect cleanups is only reported. With no handler, it ends the root.
 		if (CATCH_ARM_ENABLED && state.branch === 0)
 			for (let i = from + 1; i < pendingPassiveUnmounts.length; i += 3)
-				pendingPassiveUnmounts[i] ??= noop;
+				pendingPassiveUnmounts[i] ??= onlyLog(state.parentBlock);
 	}
 	state.detachedRefs = null;
 	// Disposal releases the pending cue and the transition work it held as well
@@ -1382,6 +1383,21 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 	else renderErrorBody(state, body, hydration);
 }
 
+/** The @catch arms whose error is in the console already. */
+const LOGGED_CATCHES = new WeakSet<Block>();
+
+/** Without an onCaughtError, the console gets what no @catch shows. */
+function logCaughtError(block: Block, error: unknown): void {
+	if (!rootErrorHandlersFor(block)?.onCaughtError) console.error(error);
+}
+
+/** For the cleanups of content that no @catch stands for any more. */
+const onlyLog =
+	(arm: Block): TryHandler =>
+	(error, _mode, late) => {
+		if (late) logCaughtError(arm, error);
+	};
+
 /**
  * Show an error of `state`'s body in its catch arm, and return that arm. A
  * cleanup of content the body deleted can throw after the boundary itself has
@@ -1404,7 +1420,22 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 		if (left) return;
 	}
 	if (ROOT_ERROR_HANDLERS) keepInlineCaughtError(state);
+	const replaced = state.branch === 0 ? state.block : null;
+	// This error takes the place of the one that the arm shows.
+	if (late && replaced !== null && !LOGGED_CATCHES.has(replaced))
+		logCaughtError(replaced, state.err);
 	switchToArm(state, error, false, mode);
+	const arm = state.block;
+	// A hidden arm may never show, and a cleanup runs only once. If another cleanup has failed
+	// in the meantime, its error has logged this one.
+	if (
+		late &&
+		state.err === error &&
+		(arm === null || findScheduledVisibilityOwner(arm, true) !== null)
+	) {
+		logCaughtError(state.parentBlock, error);
+		if (arm !== null) LOGGED_CATCHES.add(arm);
+	}
 	// An error of kept content is reported on the reveal. If the whole root waits instead,
 	// the content is back: branch is 1.
 	return CATCH_ARM_ENABLED &&
@@ -1412,7 +1443,7 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 		state.branch === 0 &&
 		(state as TrySlot).tryBlock
 		? null
-		: state.block;
+		: arm;
 }
 
 // `unwindMark`: where the slice queue stood when the body began rendering. Its
@@ -1488,7 +1519,7 @@ function switchErrorToCatchInner(state: ErrorSlot, error: any, reportInline: boo
 	if (previous !== null) {
 		state.block = null;
 		// A cleanup of the old @catch content can't replace the new one.
-		if (state.branch === 0) blockRare(previous).leaveHandler = noop;
+		if (state.branch === 0) blockRare(previous).leaveHandler = onlyLog(previous);
 		const transaction = ROOT_RENDER_TRANSACTION;
 		if (transaction !== null && !transaction.aborted) dropBodyOps(transaction, previous);
 		// Hydrating, the body adopted server DOM, which its commit discards.
@@ -3733,7 +3764,7 @@ export function keepFailedContent(
 	slot.block = null;
 	if (shown !== null && shown !== content) {
 		// A cleanup of the old @catch content can't replace the new one.
-		if (slot.branch === 0) blockRare(shown).leaveHandler = noop;
+		if (slot.branch === 0) blockRare(shown).leaveHandler = onlyLog(shown);
 		unmountBlock(shown);
 	}
 	if (slot.parentBlock.disposed || slot.block !== null) return true;
@@ -3933,7 +3964,7 @@ function switchToCatchInner(state: TrySlot, err: any, reportInline: boolean): vo
 		const visible = state.block;
 		state.block = null;
 		// A cleanup of the old @catch content can't replace the new one.
-		if (state.branch === 0) blockRare(visible).leaveHandler = noop;
+		if (state.branch === 0) blockRare(visible).leaveHandler = onlyLog(visible);
 		withRefDetachSuppression(outerRefs, () => unmountBlock(visible, hydration === null));
 		if (state.parentBlock.disposed || state.block !== null) return;
 	} else {
