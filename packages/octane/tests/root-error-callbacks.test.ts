@@ -955,13 +955,18 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			waits: boolean,
 			inCatch = false,
 			ownPending = false,
+			callbacks = true,
+			more: Pick<HidingCleanupProps, 'second' | 'loadingError'> = {},
 		) {
 			const data = Promise.withResolvers<string>();
 			const details = Promise.withResolvers<string>();
 			const api: HidingCleanupProps['api'] = { hide() {}, show() {}, fail() {} };
 			const onCaughtError = vi.fn();
 			const onUncaughtError = vi.fn();
-			const root = createRoot(container, { onCaughtError, onUncaughtError });
+			const root = createRoot(
+				container,
+				callbacks ? { onCaughtError, onUncaughtError } : undefined,
+			);
 			const error = new Error('hide-boom');
 			const otherRef = vi.fn((element: Element | null) => void element);
 			const catchRef = vi.fn((element: Element | null) => void element);
@@ -978,6 +983,7 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 					otherRef,
 					catchRef,
 					ownPending,
+					...more,
 				});
 			const hide = () => act(() => flushSync(() => api.hide()));
 			const reveal = () =>
@@ -1082,6 +1088,58 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			}
 		});
 
+		it('logs it if there is no onCaughtError, because the hidden @catch may never show', async () => {
+			const page = mountHidingCleanup(true, false, false, false, false);
+			try {
+				await act(page.render);
+				errSpy.mockClear();
+				await page.hide();
+				expect(errSpy.mock.calls).toEqual([[page.error]]);
+				await page.reveal();
+				expect(visibleText(container)).toBe(shown + 'caught:hide-boom');
+				expect(errSpy).toHaveBeenCalledTimes(1);
+			} finally {
+				page.root.unmount();
+			}
+		});
+
+		it('logs each of two errors once if there is no onCaughtError', async () => {
+			const second = new Error('second-boom');
+			const page = mountHidingCleanup(true, false, false, false, false, { second });
+			try {
+				await act(page.render);
+				errSpy.mockClear();
+				await page.hide();
+				expect(errSpy.mock.calls).toEqual([[page.error], [second]]);
+				await page.reveal();
+				expect(visibleText(container)).toBe(shown + 'caught:second-boom');
+				expect(errSpy).toHaveBeenCalledTimes(2);
+			} finally {
+				page.root.unmount();
+			}
+		});
+
+		if (by === 'suspense')
+			it.each([false, true])(
+				'logs the error that the one of a @pending cleanup replaces if there is no onCaughtError (the @catch waits: %s)',
+				async (waits) => {
+					const loadingError = new Error('loading-boom');
+					const page = mountHidingCleanup(true, waits, false, true, false, { loadingError });
+					try {
+						await act(page.render);
+						errSpy.mockClear();
+						await page.hide();
+						expect(visibleText(container)).toBe(waits ? hiddenText : 'beside|caught:loading-boom');
+						// The hidden one may never show, so it's logged as well.
+						expect(errSpy.mock.calls).toEqual(
+							waits ? [[page.error], [loadingError]] : [[page.error]],
+						);
+					} finally {
+						page.root.unmount();
+					}
+				},
+			);
+
 		it('keeps the page and logs the error without a @catch', async () => {
 			const page = mountHidingCleanup(false, false);
 			try {
@@ -1117,6 +1175,46 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 				await act(() => api.remove());
 				expect(visibleText(container)).toBe('removed');
 				expect(onCaughtError.mock.calls).toEqual([[error]]);
+				expect(onUncaughtError).not.toHaveBeenCalled();
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	it.each([
+		['passive', false],
+		['layout', false],
+		['ref', false],
+		['passive', true],
+	] as const)(
+		'reports the error of the part too if a %s cleanup replaces its waiting @catch (behind other content that loads: %s)',
+		async (phase, loads) => {
+			const error = new Error('cleanup-boom');
+			const api = { fail() {}, remove() {}, hide() {} };
+			const onCaughtError = vi.fn();
+			const onUncaughtError = vi.fn();
+			const root = createRoot(container, { onCaughtError, onUncaughtError });
+			const data = Promise.withResolvers<string>();
+			const details = Promise.withResolvers<string>();
+			try {
+				await act(() =>
+					root.render(WaitingCatchHost, {
+						api,
+						phase,
+						error,
+						data: data.promise,
+						details: details.promise,
+					}),
+				);
+				if (loads) await act(() => flushSync(() => api.hide()));
+				await act(() => flushSync(() => api.fail()));
+				expect(visibleText(container)).toBe('outer loading');
+				await act(() => data.resolve('data|'));
+				await act(() => details.resolve('details'));
+				expect(visibleText(container)).toBe(loads ? 'data|details' : 'details');
+				const messages = onCaughtError.mock.calls.map(([caught]) => caught.message).sort();
+				expect(messages).toEqual(['cleanup-boom', 'render-boom']);
 				expect(onUncaughtError).not.toHaveBeenCalled();
 			} finally {
 				root.unmount();
