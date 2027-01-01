@@ -414,7 +414,7 @@ export function queueHookUpdate(
 	block: Block,
 	batch: TransitionActionBatch | null,
 	action: unknown,
-	type: 'state' | 'reducer' | 'action-state',
+	type: 'state' | 'reducer' | 'action-state' | 'transition-pending',
 	slot: HookSlot,
 ): void {
 	if (CURRENT_BLOCK === block) captureRenderPhaseUpdate(cell);

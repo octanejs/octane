@@ -2217,7 +2217,11 @@ export function maximumUpdateDepthError(block?: Block): Error {
 		formatClientError(1),
 		rare?.updateError as ErrorOptions,
 	);
-	if (rare) rare.updateError = false;
+	if (rare) {
+		// A render that is dropped hasn't shown this error.
+		journalRootProperty(rare, 'updateError', rare.updateError);
+		rare.updateError = false;
+	}
 	if ((process.env.NODE_ENV !== 'production' || LAYOUT_SNAPSHOT_DRIVER) && block !== undefined) {
 		const cause = UPDATE_DEPTH_CAUSES?.get(block);
 		if (cause !== undefined) {
@@ -6298,6 +6302,9 @@ export function runTransition(
 		rootTransitionBatch(actionBatch).storeWrite = ownsActionBatch ? 'implicit' : 'explicit';
 	ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
 	if (TRANSITION_HOOK_DRIVER && hook !== undefined) {
+		hook.starts++;
+		// The new start replaces an error that still waits to show.
+		if (hook.queue !== null) TRANSITION_HOOK_DRIVER.queueError(actionBatch, hook, undefined);
 		TRANSITION_HOOK_DRIVER.add(actionBatch, hook);
 		TRANSITION_HOOK_DRIVER.publish(actionBatch);
 	}
@@ -6367,6 +6374,7 @@ function attachAsyncTransition(
 	// fired after the `await` schedule at transition priority (TRANSITION_DEPTH
 	// is already 0 by then — the synchronous slice has returned).
 	ASYNC_TRANSITION_COUNT++;
+	const start = hook?.starts;
 	let settled = false;
 	const settle = () => {
 		if (settled) return;
@@ -6386,7 +6394,9 @@ function attachAsyncTransition(
 	};
 	promise.then(settle, (error) => {
 		settle();
-		reportTransitionError(error, hook);
+		// The newest start of a hook decides what shows, as in React.
+		if (hook?.starts === start) reportTransitionError(error, hook);
+		else console.error(error);
 	});
 }
 
@@ -6402,7 +6412,16 @@ function useTransitionImpl(
 		installTransitionHookDriver();
 		ensureTransitionDrivers();
 		const hook: TransitionHookSlot = {
+			value: undefined,
+			base: undefined,
+			queue: null,
+			last: null,
+			stamp: 0,
+			at: 0,
+			error: undefined,
+			starts: 0,
 			isPending: false,
+			scope,
 			block,
 			pendingBatches: 0,
 			tentative: false,
@@ -6432,11 +6451,13 @@ function useTransitionImpl(
 		// finishes; publish() ignores a disposed block, and the batch releases the
 		// reference when its Action settles. No unmount-time cleanup is needed.
 	}
-	if (s.error !== undefined) {
-		const error = s.error.value;
+	const failed = s.queue === null ? s.value : foldHookQueue(s, null);
+	if (failed !== undefined) {
+		// A dropped render hasn't shown it. Without a @catch, the root reports it.
+		if (findTryHandler(block) !== null) journalRootProperty(s, 'error', s.error);
 		s.error = undefined;
 		if (CATCH_ARM_ENABLED) markContentSpent(block);
-		throw error;
+		throw failed.value;
 	}
 	return [s.isPending, s.start];
 }

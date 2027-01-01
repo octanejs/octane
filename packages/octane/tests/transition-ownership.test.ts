@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createRoot } from '../src/index.js';
 import { act, mount } from './_helpers';
 import {
+	FailingTransition,
+	type FailingTransitionControls,
+	FailingTransitionOwner,
 	TransitionOwners,
 	type TransitionOwnerControls,
 	type TransitionOwnerName,
@@ -176,6 +180,85 @@ describe('transition owner lifetimes', () => {
 			}
 		},
 	);
+
+	describe('an Action that fails', () => {
+		const failure = new Error('Action failed');
+		const fail = () => Promise.reject(failure);
+
+		function mountFailing() {
+			const text = deferred<string>();
+			let controls!: FailingTransitionControls;
+			const root = mount(FailingTransition, {
+				bind: (value) => (controls = value),
+				text: text.promise,
+			});
+			return { root, text, controls: () => controls };
+		}
+
+		it('shows its error once the @catch has its data', async () => {
+			const { root, text, controls } = mountFailing();
+			try {
+				await act(() => controls().start(fail));
+				expect(root.container.textContent).toBe('saving');
+				await act(() => text.resolve(', details'));
+				expect(root.container.textContent).toBe('Action failed, details');
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('goes to the console if a newer start or a removed component hides its error', async () => {
+			const { root, text, controls } = mountFailing();
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const older = deferred<void>();
+			const newer = deferred<void>();
+			try {
+				// The error waits for the @catch, and a new start replaces it.
+				await act(() => controls().start(fail));
+				await act(() => controls().start(() => older.promise));
+				expect(log.mock.calls).toEqual([[failure]]);
+				await act(() => text.resolve(', details'));
+				// The newer one still runs and then works.
+				await act(() => controls().start(() => newer.promise));
+				await act(() => older.reject(failure));
+				expect(log.mock.calls).toEqual([[failure], [failure]]);
+				await act(() => newer.resolve());
+				expect(root.container.textContent).toBe('content');
+				await act(() =>
+					controls().start(async () => {
+						controls().leave();
+						throw failure;
+					}),
+				);
+				expect(root.container.textContent).toBe('next page');
+				expect(log.mock.calls).toEqual([[failure], [failure], [failure]]);
+			} finally {
+				older.resolve();
+				newer.resolve();
+				await act(() => {});
+				log.mockRestore();
+				root.unmount();
+			}
+		});
+
+		it('reports its error once without a @catch', async () => {
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const onUncaughtError = vi.fn();
+			const root = createRoot(document.createElement('div'), { onUncaughtError });
+			let start!: TransitionOwnerControls['start'];
+			try {
+				await act(() =>
+					root.render(FailingTransitionOwner, { bind: (value: typeof start) => (start = value) }),
+				);
+				await act(() => start(fail));
+				expect(onUncaughtError.mock.calls.map(([error]) => error)).toEqual([failure]);
+				expect(log).not.toHaveBeenCalled();
+			} finally {
+				log.mockRestore();
+				root.unmount();
+			}
+		});
+	});
 
 	it('stages a state update behind an Action started by its functional updater', async () => {
 		const gate = deferred<void>();
