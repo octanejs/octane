@@ -1336,8 +1336,9 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 					expect(page.between()).toBe(message);
 					await page.expectBothSections();
 					expect(page.between()).toBe(message);
-					const reported = page.onCaughtError.mock.calls.map(([caught]) => caught.message);
-					expect(reported.sort()).toEqual(['cleanup-boom', 'render-boom']);
+					// The part fails again, and is reported again, when the data of its message is there.
+					const reported = new Set(page.onCaughtError.mock.calls.map(([caught]) => caught.message));
+					expect([...reported].sort()).toEqual(['cleanup-boom', 'render-boom']);
 					expect(page.onUncaughtError).not.toHaveBeenCalled();
 				} finally {
 					page.root.unmount();

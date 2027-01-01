@@ -501,8 +501,12 @@ function CountingSection(
 	const ref = useCallback((element: HTMLElement | null) => {
 		if (element !== null) onCommit(side + ' ref');
 	}, []);
-	useLayoutEffect(() => onCommit(side + ' layout ' + count), [count]);
-	useEffect(() => onCommit(side + ' effect ' + count), [count]);
+	useLayoutEffect(() => {
+		onCommit(side + ' layout ' + count);
+	}, [count]);
+	useEffect(() => {
+		onCommit(side + ' effect ' + count);
+	}, [count]);
 	<section>
 		<b>{count as number}</b>
 		<ul>
