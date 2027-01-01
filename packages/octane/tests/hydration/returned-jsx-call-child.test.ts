@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, flushSync, hydrateRoot } from '../../src/index.js';
 import { renderToString } from 'octane/server';
+import * as signals from 'octane/signals';
 import { loadCompiledFixtureSource } from '../_server-fixture.js';
 
 // A call or a property read that a component gets as a child belongs to the scope that
@@ -102,7 +103,7 @@ afterEach(() => {
 });
 
 function load(markup: string, extension: string, dev: boolean) {
-	const source = `${PRELUDE}export function App({ name }: { name: string }) { return <main>${markup}</main>; }`;
+	const source = `${PRELUDE}export function App({ name, log }: any) { return <main>${markup}</main>; }`;
 	const options = { id: `returned-jsx-call-child.${extension}`, compileOptions: { dev } };
 	return {
 		client: loadCompiledFixtureSource(source, { ...options, mode: 'client' }),
@@ -146,5 +147,47 @@ describe.each([true, false])('the child of a component in returned JSX (dev: %s)
 			const { server } = load(markup, extension, dev);
 			expect(text(renderToString(server['App'], { name: 'A' }).html)).toBe('<i>wait</i>');
 		});
+	});
+});
+
+// Keep this block last. A module that uses signals switches the server to giving every
+// component an owner, for the rest of the file.
+describe.each([true, false])('with signals in another module (dev: %s)', (dev) => {
+	beforeAll(() => {
+		loadCompiledFixtureSource(
+			`import { signal$ } from 'octane/signals';
+const count$ = signal$(3);
+export function Count() { return <b>{count$.get()}</b>; }`,
+			{
+				id: 'count.tsx',
+				mode: 'server',
+				compileOptions: { dev },
+				runtimeModules: { 'octane/signals': signals },
+			},
+		);
+	});
+
+	it.each([
+		['a provider', '<Theme value={name}>{log(readTheme())}</Theme>', 'A', ['A']],
+		[
+			'a provider in a component',
+			'<Theme value={name}><Box><Inner>{log(readTheme())}</Inner></Box></Theme>',
+			'<div>inner</div>',
+			['inner'],
+		],
+		['Suspense', '<Suspense fallback="wait">{log(1) && wait()}</Suspense>', 'wait', [1]],
+		[
+			'Suspense in a component',
+			'<Box><Suspense fallback="wait">{log(1) && wait()}</Suspense></Box>',
+			'<div>wait</div>',
+			[1],
+		],
+		['a component that does not show it', '<Closed>{log(1)}</Closed>', '<div>closed</div>', []],
+	])('calls a function below %s only where it renders', (_name, markup, html, calls) => {
+		const seen: unknown[] = [];
+		const log = (value: unknown) => (seen.push(value), value);
+		const { server } = load(markup, 'tsx', dev);
+		expect(text(renderToString(server['App'], { name: 'A', log }).html)).toBe(html);
+		expect(seen).toEqual(calls);
 	});
 });
