@@ -26,6 +26,7 @@ import {
 	isTransitionUpdateContext,
 	scheduleRender,
 	scheduleHookPublication,
+	journalRootProperty,
 } from './engine.js';
 import {
 	foldHookQueue,
@@ -488,7 +489,7 @@ export function useActionState<S>(
 										'action-state',
 										slot,
 									);
-									onTransitionBatchFinished(batch!, () => {
+									registerHookCleanup(scope, () => {
 										if (slotRef.error) console.error(err);
 									});
 								}
@@ -544,6 +545,8 @@ export function useActionState<S>(
 	// The envelope distinguishes equal results and keeps functions as values.
 	const value = s.queue === null ? s.value : foldHookQueue(s, null);
 	if (value.error !== undefined) {
+		// A dropped render hasn't shown it.
+		journalRootProperty(s, 'error', s.error);
 		s.error = null;
 		throw value.error.value;
 	}

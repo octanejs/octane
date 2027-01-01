@@ -356,6 +356,7 @@ describe('useActionState + <form action>', () => {
 	] as const)(
 		'shows and reports the error once when an action %s, and can run again after a reset',
 		async (_, async) => {
+			const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 			const reported: unknown[] = [];
 			const el = document.body.appendChild(document.createElement('div'));
 			const root = createRoot(el, { onCaughtError: (error) => reported.push(error) });
@@ -381,25 +382,41 @@ describe('useActionState + <form action>', () => {
 			submit(el);
 			await settle();
 			expect(el.textContent).toBe('title, saved');
-			expect(reported).toHaveLength(1);
 			root.unmount();
+			await settle();
+			expect(reported).toHaveLength(1);
+			expect(error).not.toHaveBeenCalled();
+			error.mockRestore();
 			el.remove();
 		},
 	);
 
-	it('shows the error of an action once the @catch has its data', async () => {
+	it.each([
+		['shows the error of an action once the @catch has its data', false],
+		['logs the error if the form goes before the @catch has its data', true],
+	] as const)('%s', async (_, leaves) => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const text = deferred<string>();
 		const api = {} as SaveApi;
-		const action = () => Promise.reject<string>(new Error('failed'));
-		const r = mount(LeavableForm, { api, boundary: 'page', action });
+		const failure = new Error('failed');
+		const r = mount(LeavableForm, { api, boundary: 'page', action: () => Promise.reject(failure) });
 		flushSync(() => api.wait(text.promise));
 		submit(r.container, 'form', r.find('#submit') as HTMLElement);
 		await settle();
 		expect(r.container.textContent).toBe('new');
+		if (leaves) {
+			flushSync(() => {
+				api.wait(null);
+				api.show('list');
+			});
+		}
 		text.resolve(', loaded');
 		await settle();
-		expect(r.container.textContent).toBe('page: failed, loaded');
+		expect(r.container.textContent).toBe(leaves ? 'list' : 'page: failed, loaded');
 		r.unmount();
+		await settle();
+		expect(error.mock.calls).toEqual(leaves ? [[failure]] : []);
+		error.mockRestore();
 	});
 
 	it.each(['a hidden Activity', 'the fallback of an outer boundary'])(
