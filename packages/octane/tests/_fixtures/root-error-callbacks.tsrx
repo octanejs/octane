@@ -393,6 +393,56 @@ export function CaughtEffectHost() @{
 	</ErrorBoundary>
 }
 
+export interface FailingFallbackApi {
+	failContent(channel: 'render' | 'layout'): void;
+	failFallback(error: Error): void;
+}
+
+function FailingContent(props: { api: FailingFallbackApi }) @{
+	const [channel, setChannel] = useState('');
+	props.api.failContent = setChannel;
+	if (channel === 'render') throw new Error('content');
+	useLayoutEffect(() => {
+		if (channel === 'layout') throw new Error('content');
+	}, [channel]);
+	<span>ok</span>
+}
+
+function FailingFallback(props: {
+	api: FailingFallbackApi;
+	error: unknown;
+	fail?: (error: unknown) => unknown;
+	text?: Promise<string>;
+}) @{
+	const [later, setLater] = useState<Error | null>(null);
+	props.api.failFallback = setLater;
+	if (props.fail) throw props.fail(props.error);
+	if (later !== null) throw later;
+	<span>{(caughtRenderText(props.error) + (props.text ? use(props.text) : '')) as string}</span>
+}
+
+/** Three boundaries. `fail` holds what the fallbacks throw, from the inside out. */
+export function FailingFallbackHost(props: {
+	api: FailingFallbackApi;
+	fail: ((error: unknown) => unknown)[];
+	text?: Promise<string>;
+}) @{
+	const { api, fail, text } = props;
+	@try {
+		@try {
+			@try {
+				<FailingContent {api} />
+			} @catch (error) {
+				<FailingFallback {api} {error} fail={fail[0]} />
+			}
+		} @catch (error) {
+			<FailingFallback {api} {error} fail={fail[1]} {text} />
+		}
+	} @catch (error) {
+		<FailingFallback {api} {error} />
+	}
+}
+
 export function UncaughtEffectHost() @{
 	<main>
 		<EffectThrower />
