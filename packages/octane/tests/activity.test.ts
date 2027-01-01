@@ -509,8 +509,11 @@ describe('<Activity> — nested', () => {
 		flushSync(() => setStage('pending'));
 		flushEffects();
 		resolve('resolved');
-		// On a slow machine, the retry can need more than one slice.
-		const resolved = await vi.waitFor(() => r.find('#activity-resolved-display') as HTMLElement);
+		// On a slow machine, the retry can need more than one slice. Look after every task, so that
+		// content that is visible at first doesn't go unnoticed.
+		const resolved = await vi.waitFor(() => r.find('#activity-resolved-display') as HTMLElement, {
+			interval: 0,
+		});
 		flushEffects();
 
 		expect(resolved.style.display).toBe('none');
