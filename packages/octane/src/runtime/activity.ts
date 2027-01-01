@@ -702,8 +702,9 @@ export function forEachSubtreeChild(
 				// Value-position portals keep their Block inside `portal`, not `block`.
 				// They remain logical descendants for Suspense effect/ref visibility.
 				if (PORTAL_EVENTS_USED && val.portal?.block) visit(val.portal.block);
-			} else if (val.block) {
-				visit(val.block);
+			} else {
+				if (val.block) visit(val.block);
+				else if (val.lite != null) visit(val.lite);
 				if (
 					ROOT_SUSPENSE &&
 					includeHiddenTry &&
@@ -713,7 +714,7 @@ export function forEachSubtreeChild(
 				) {
 					visit(val.tryBlock);
 				}
-			} else if (val.lite != null) visit(val.lite);
+			}
 		}
 	}
 	if (children !== null) for (; c < children.length; c++) visit(children[c].scope);
