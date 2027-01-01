@@ -958,12 +958,13 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 		) {
 			const data = Promise.withResolvers<string>();
 			const details = Promise.withResolvers<string>();
-			const api: HidingCleanupProps['api'] = { hide() {}, show() {} };
+			const api: HidingCleanupProps['api'] = { hide() {}, show() {}, fail() {} };
 			const onCaughtError = vi.fn();
 			const onUncaughtError = vi.fn();
 			const root = createRoot(container, { onCaughtError, onUncaughtError });
 			const error = new Error('hide-boom');
 			const otherRef = vi.fn((element: Element | null) => void element);
+			const catchRef = vi.fn((element: Element | null) => void element);
 			const render = () =>
 				root.render(inCatch ? HidingCatchContentHost : HidingCleanupHost, {
 					api,
@@ -975,6 +976,7 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 					details: waits ? details.promise : null,
 					inCatch,
 					otherRef,
+					catchRef,
 					ownPending,
 				});
 			const hide = () => act(() => flushSync(() => api.hide()));
@@ -983,9 +985,11 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			return {
 				root,
 				render,
+				api,
 				error,
 				details,
 				otherRef,
+				catchRef,
 				hide,
 				reveal,
 				onCaughtError,
@@ -1043,6 +1047,23 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 				}
 			},
 		);
+
+		it('attaches a ref of the @catch content once, when it shows', async () => {
+			const page = mountHidingCleanup(true, false);
+			try {
+				await act(page.render);
+				await page.hide();
+				// An effect keeps running behind a @pending. Its cleanup fails after this error.
+				await act(() => flushSync(() => page.api.fail()));
+				expect(visibleText(container)).toBe(hiddenText);
+				expect(page.catchRef).not.toHaveBeenCalled();
+				await page.reveal();
+				expect(visibleText(container)).toBe(shown + 'caught:hide-boom');
+				expect(page.catchRef.mock.calls).toEqual([[expect.any(Element)]]);
+			} finally {
+				page.root.unmount();
+			}
+		});
 
 		it('settles while the @catch content loads data', async () => {
 			const page = mountHidingCleanup(true, true);

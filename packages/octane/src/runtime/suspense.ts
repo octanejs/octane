@@ -3903,9 +3903,19 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		// The arm is new, and a hidden Activity around it may not render again.
 		const hiddenActivity = ACTIVITY_SLOTS_USED ? findHiddenActivity(state.parentBlock) : null;
 		if (hiddenActivity !== null) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
-		// What a @pending further out hides attaches its refs when it shows again.
-		if (REF_ATTACH_DRIVER && enclosingPrimaryDetachedRefs(state.parentBlock) !== null)
+		// A @pending further out can hide all of this. It attaches the refs when it shows again.
+		const hiddenTry = findSuspenseHiddenTry(state.parentBlock);
+		if (hiddenTry !== null) {
+			const transaction = ROOT_RENDER_TRANSACTION;
+			if (transaction !== null && !transaction.aborted && !ROOT_RENDER_ROLLBACK)
+				transaction.ops.push(rehideTryBlock, hiddenTry);
+			else rehideTryBlock(hiddenTry);
+		}
+		const outerRefs = REF_ATTACH_DRIVER ? enclosingPrimaryDetachedRefs(state.parentBlock) : null;
+		if (outerRefs !== null) {
 			discardSubtreeRefAttaches(caught);
+			if (!caught.disposed) collectVisibleSubtreeRefs(caught, outerRefs);
+		}
 		if (reportInline && !control && ROOT_ERROR_HANDLERS) registeredEnqueueInlineCaughtError(state);
 	}
 }

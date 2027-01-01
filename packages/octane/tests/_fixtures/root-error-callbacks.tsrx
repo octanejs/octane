@@ -260,7 +260,7 @@ export function FailingPartsHost(props: FailingPartsProps) @{
 }
 
 export interface HidingCleanupProps {
-	api: { hide: () => void; show: () => void };
+	api: { hide: () => void; show: () => void; fail: () => void };
 	by: 'activity' | 'suspense';
 	phase: 'passive' | 'layout' | 'ref';
 	error: Error;
@@ -270,6 +270,7 @@ export interface HidingCleanupProps {
 	/** Puts the cleanup and the other ref into the content of the @catch. */
 	inCatch?: boolean;
 	otherRef?: (element: Element | null) => void;
+	catchRef?: (element: Element | null) => void;
 	ownPending?: boolean;
 }
 
@@ -309,6 +310,7 @@ function CleanupAndRef(props: HidingCleanupProps) @{
 	<>
 		<FailingCleanup {...props} />
 		<b ref={props.otherRef} />
+		<FailsOnDemand api={props.api} />
 	</>
 }
 
@@ -321,7 +323,7 @@ function HidingTryContent(props: HidingCleanupProps) @{
 }
 
 function HidingCatchContent(props: HidingCleanupProps & { caughtError: unknown }) @{
-	<p>
+	<p ref={props.catchRef}>
 		{caughtRenderText(props.caughtError) as string}
 		@if (props.inCatch) {
 			<CleanupAndRef {...props} />
@@ -376,10 +378,11 @@ export function HidingCleanupHost(props: HidingCleanupProps) @{
 			<HiddenByActivity {...props} />
 		} @else {
 			@try {
-				<section>
+				// No element of its own around them: each one gets hidden itself.
+				<>
 					<LoadsOnHide {...props} />
 					<HidingCleanupRow {...props} />
-				</section>
+				</>
 			} @pending {
 				<span>outer loading</span>
 			}
@@ -399,11 +402,11 @@ export interface WaitingCatchProps extends Pick<HidingCleanupProps, 'phase' | 'e
 	api: { fail: () => void; remove: () => void };
 }
 
-function FailsOnDemand(props: Pick<WaitingCatchProps, 'api'>) @{
+function FailsOnDemand(props: { api: { fail: () => void }; text?: string }) @{
 	const [failed, setFailed] = useState(false);
 	props.api.fail = () => setFailed(true);
 	if (failed) throw new Error('render-boom');
-	<i>|ready</i>
+	<i>{(props.text ?? '') as string}</i>
 }
 
 export function WaitingCatchHost(props: WaitingCatchProps) @{
@@ -416,7 +419,7 @@ export function WaitingCatchHost(props: WaitingCatchProps) @{
 			@try {
 				<section>
 					<FailingCleanup {...props} />
-					<FailsOnDemand api={props.api} />
+					<FailsOnDemand api={props.api} text="|ready" />
 				</section>
 			} @catch (error) {
 				<LoadedText promise={props.details!} />
@@ -446,7 +449,7 @@ export function FailingCatchHost(props: FailingCatchProps) @{
 		@try {
 			<section>
 				<FailingCleanup {...props} />
-				<FailsOnDemand api={props.api} />
+				<FailsOnDemand api={props.api} text="|ready" />
 			</section>
 		} @catch (error) {
 			<CatchFails onCatchRender={props.onCatchRender} />
