@@ -117,6 +117,7 @@ import {
 	commitEffects,
 	reportEffectError,
 	endDetachedBoundaryRender,
+	COMMITTING_OWNER,
 } from './engine.js';
 import {
 	type EffectDepsSnapshot,
@@ -1388,8 +1389,11 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 	// This error takes the place of the one that the arm shows.
 	if (late && replaced !== null && !LOGGED_CATCHES.has(replaced))
 		logCaughtError(replaced, state.err);
+	const pending = COMMITTING_OWNER && state.next;
 	switchToArm(state, error);
 	const arm = state.block;
+	// The root waits for the new arm. The commit that is running still has to insert the one before.
+	if (ROOT_SUSPENSE && pending && arm === before) state.next = pending;
 	// A cleanup runs only once, and a hidden arm may never show. If the root waits for the arm,
 	// it has put back what was there before. If another cleanup has failed in the meantime, its
 	// error has logged this one.

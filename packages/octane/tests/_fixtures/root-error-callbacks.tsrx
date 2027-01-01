@@ -479,6 +479,88 @@ export function RootWaitsForCatchHost(props: WaitingCatchProps) @{
 	}
 }
 
+export interface FailsBetweenSectionsProps extends Pick<HidingCleanupProps, 'error'> {
+	api: {
+		fail: () => void;
+		remove: () => void;
+		before: (count: number) => void;
+		after: (count: number) => void;
+	};
+	ownPending: boolean;
+	/** What the @catch loads for an error message. It shows at once if there is nothing. */
+	details: Record<string, Promise<string> | undefined>;
+	onCommit: (entry: string) => void;
+}
+
+function CountingSection(
+	props: Pick<FailsBetweenSectionsProps, 'api' | 'onCommit'> & { side: 'before' | 'after' },
+) @{
+	const [count, setCount] = useState(0);
+	const { api, onCommit, side } = props;
+	api[side] = setCount;
+	const ref = useCallback((element: HTMLElement | null) => {
+		if (element !== null) onCommit(side + ' ref');
+	}, []);
+	useLayoutEffect(() => onCommit(side + ' layout ' + count), [count]);
+	useEffect(() => onCommit(side + ' effect ' + count), [count]);
+	<section>
+		<b>{count as number}</b>
+		<ul>
+			@for (const item of Array.from({ length: count }, (_, index) => index); key item) {
+				<li>{item as number}</li>
+			}
+		</ul>
+		<input value={String(count)} onChange={() => {}} />
+		@if (count === 1) {
+			<i {ref}>one</i>
+		}
+	</section>
+}
+
+function FailingContent(props: FailsBetweenSectionsProps) @{
+	const [removed, setRemoved] = useState(false);
+	props.api.remove = () => setRemoved(true);
+	@if (removed) {
+		<span>removed</span>
+	} @else {
+		<>
+			<FailingCleanup phase="layout" error={props.error} />
+			<FailsOnDemand api={props.api} text="|ready" />
+		</>
+	}
+}
+
+function DetailsOfError(props: { error: Error; details: FailsBetweenSectionsProps['details'] }) @{
+	const details = props.details[props.error.message];
+	const text = details ? use(details) : 'at once';
+	<span>{(props.error.message + ' ' + text) as string}</span>
+}
+
+/** One commit updates both sections and replaces the content between them. */
+export function FailsBetweenSectionsHost(props: FailsBetweenSectionsProps) @{
+	<>
+		<CountingSection api={props.api} onCommit={props.onCommit} side="before" />
+		<div>
+			@if (props.ownPending) {
+				@try {
+					<FailingContent {...props} />
+				} @pending {
+					<span>loading</span>
+				} @catch (error) {
+					<DetailsOfError error={error as Error} details={props.details} />
+				}
+			} @else {
+				@try {
+					<FailingContent {...props} />
+				} @catch (error) {
+					<DetailsOfError error={error as Error} details={props.details} />
+				}
+			}
+		</div>
+		<CountingSection api={props.api} onCommit={props.onCommit} side="after" />
+	</>
+}
+
 export interface FailingCatchProps extends Pick<HidingCleanupProps, 'phase' | 'error'> {
 	api: WaitingCatchProps['api'];
 	onCatchRender: () => void;

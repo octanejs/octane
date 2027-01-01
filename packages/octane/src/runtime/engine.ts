@@ -1284,6 +1284,15 @@ function retryWokenTransitions(): void {
  */
 export let COMMITTING_OWNER: RootRenderOwner | null = null;
 let COMMITTING_GENERATION = 0;
+
+/** Makes earlier retries of `owner` stale. A commit of it that is running and current goes on. */
+export function nextRootGeneration(owner: RootRenderOwner): number {
+	const commits = COMMITTING_OWNER === owner && COMMITTING_GENERATION === owner.generation;
+	const generation = ++owner.generation;
+	if (commits) COMMITTING_GENERATION = generation;
+	return generation;
+}
+
 /** The index of the commit op running, recorded by the refs it queues (RefAttach.op). */
 export let COMMIT_OP = 0;
 
