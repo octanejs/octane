@@ -1275,7 +1275,7 @@ export function createStore(
 			value: span ? confirmedRows(entry) : entry.base,
 			savedAt: entry.fetchedAt,
 			// A check that still waits is lost when this copy is read back, so the copy loads on first use.
-			stale: entry.stale || !!span?.omitted,
+			stale: entry.stale || !!span?.omitted || awaitsCheck(entry),
 			span: span && { start: span.start, first: span.first, last: span.last },
 			tags: [...entry.tags, ...entry.names],
 		};
@@ -1701,12 +1701,13 @@ export function createStore(
 	const sent = ({ writes }: Echoes) =>
 		writes.filter((write) => write.status === 'confirmed' || operations.includes(write));
 
+	const unsettled = (held: Echoes) => sent(held).some(({ status }) => status !== 'confirmed');
+
 	/** The writes whose echo can still come: while one is out, and for 5 seconds after that. */
 	function echoesOf(key: string): Echoes | undefined {
 		const held = echoes.get(key);
 		if (!held) return;
-		const open = sent(held).some(({ status }) => status !== 'confirmed');
-		if (open || held.until >= hostNow()) return held;
+		if (unsettled(held) || held.until >= hostNow()) return held;
 	}
 
 	function remember(operation: Operation): void {
@@ -1744,19 +1745,28 @@ export function createStore(
 	function check(key: string, held: Echoes): void {
 		clearHostTimeout(held.timer);
 		held.timer = setHostTimeout(() => {
-			if (sent(held).some(({ status }) => status !== 'confirmed')) return check(key, held);
-			const { write, entityId } = held.writes[0]!;
-			const { name } = write.effect!.entity;
-			const reload = new Set([...selectors(key), ...selectors(key, joining)]);
-			// Either the row that shows is the newest or mine is. The two can belong to different views.
-			const rows = [
-				records.get(name)?.get(entityId)?.value ?? null,
-				rowAfter(held.first, sent(held)),
-			];
-			for (const entry of viewEntries(name))
-				if (rows.some((row) => covers(entry, entityId, row))) reload.add(entry);
+			if (unsettled(held)) return check(key, held);
+			const reload = new Set<Entry>();
+			// The same lists answer for every record that waits for a check.
+			for (const [other, waiting] of echoes) {
+				if (!waiting.timer || unsettled(waiting)) continue;
+				clearHostTimeout(waiting.timer);
+				waiting.timer = undefined;
+				for (const entry of checked(other, waiting)) reload.add(entry);
+			}
 			reloadAll(reload);
 		}, 1000);
+	}
+
+	/** What a check of the record under `key` loads. One list could only tell that the record left it. */
+	function checked(key: string, held: Echoes): Set<Entry> {
+		const { name } = held.writes[0]!.write.effect!.entity;
+		return new Set([...selectors(key), ...selectors(key, joining), ...viewEntries(name)]);
+	}
+
+	function awaitsCheck(entry: Entry): boolean {
+		for (const [key, held] of echoes) if (held.timer && checked(key, held).has(entry)) return true;
+		return false;
 	}
 
 	/** The reads listed under `key`. Most records have one, so a set is made only for a second. */
@@ -5374,8 +5384,10 @@ export function createStore(
 			const held = echoesOf(key);
 			if (!held) return;
 			clearHostTimeout(held.timer);
+			// What my writes say last. A field that the row doesn't have counts as well.
+			const last = Object.assign({}, ...sent(held).map(({ input }) => input));
 			// Once a feed has what was written last, nothing older follows.
-			if (sameWireValue(value, rowAfter(value, sent(held)))) echoes.delete(key);
+			if (hasAll(value, last)) echoes.delete(key);
 			else check(key, held);
 		},
 		streamRemoval(entity, id) {

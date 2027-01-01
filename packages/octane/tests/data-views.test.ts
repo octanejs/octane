@@ -1696,6 +1696,45 @@ describe('octane/data views', () => {
 		expect(shown).toEqual(['Min', 'M*', 'Min*']);
 	});
 
+	it('loads a field again that a write added and a late event lacks', async () => {
+		const { server, store, all, answer, handled } = await answering();
+		const before = { ...server.books.get('b1')!, title: 'Theirs' };
+		server.books.set('b1', { ...before });
+		const noted = store.write(rename, { id: 'b1', note: 'Mine' });
+		await answer('b1');
+		await noted;
+		receive(store, [{ put: Book, value: before }]);
+		const note = () => all.getSnapshot().value!.find(({ id }) => id === 'b1')!.note;
+		expect(note()).toBeUndefined();
+		await vi.waitFor(() => handled('books.library 0'), { timeout: 5000 });
+		await answer('books.library 0');
+		expect(note()).toBe('Mine');
+	});
+
+	it('loads a list on first use that was saved before a late event was checked', async () => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const server = libraryServer(2);
+		const open = async () => {
+			const store = createDataStore({ persist, transport: server.transport });
+			const books = store.read({ ...library, fresh: Infinity, persist: true });
+			await ready(books);
+			return { store, books };
+		};
+		const { store, books } = await open();
+		const before = { ...server.books.get('b1')! };
+		await store.write(rename, { id: 'b1', title: 'Mine' });
+		receive(store, [{ put: Book, value: before }]);
+		expect(titles(books)).toEqual(['Book 00', 'Book 01']);
+		await store.dispose();
+		const next = await open();
+		await vi.waitFor(() => expect(titles(next.books)).toEqual(['Book 00', 'Mine']));
+	});
+
 	it('moves a record back to the list it was written to after an event from before the write', async () => {
 		const server = libraryServer(3);
 		const store = createDataStore({ transport: server.transport });
@@ -1711,23 +1750,47 @@ describe('octane/data views', () => {
 		expect(titles(shelfA!)).toEqual(['Book 02']);
 	});
 
-	it('asks no list about a record that the last list showing it let go of', async () => {
-		const { store, answer, server } = await answering({ count: 3, open: onShelf('B') });
-		const where = vi.spyOn(shelf.view, 'where');
-		const other = store.read({ ...shelf, tags: ['shelf'], keep: 1 }, { shelf: 'A' });
-		const stop = other.subscribe(() => {});
-		await answer('books.shelf 0');
-		const saved = store.write(rename, { id: 'b1', title: 'Mine' });
-		await answer('b1');
-		await saved;
-		server.books.get('b1')!.title = 'Theirs';
-		receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
-		expect(titles(other)).toEqual(['Theirs', 'Book 02']);
-		stop();
-		// The store checks a second after such an event.
-		await new Promise((resolve) => setTimeout(resolve, 1100));
-		expect(where.mock.calls.filter(([book]) => !book)).toEqual([]);
-		where.mockRestore();
+	it('finds a record that somebody else moved back while the write that moved it was out', async () => {
+		const server = libraryServer(3);
+		const { transport, hold, answered, release } = holdOneReply(server.transport);
+		const store = createDataStore({ transport });
+		const [shelfA, shelfB] = (['A', 'B'] as const).map((name) => onShelf(name)(store));
+		await Promise.all([ready(shelfA!), ready(shelfB!)]);
+		/** How many shelves had the book at each step. */
+		const on: number[] = [];
+		for (const handle of [shelfA!, shelfB!])
+			handle.subscribe(() =>
+				on.push([shelfA!, shelfB!].filter((each) => titles(each)!.includes('Book 01')).length),
+			);
+		hold();
+		const mine = store.write(rename, { id: 'b1', shelf: 'B' });
+		await answered;
+		const theirs = { ...server.books.get('b1')!, shelf: 'A' as const };
+		server.books.set('b1', theirs);
+		receive(store, [{ put: Book, value: theirs }]);
+		release();
+		await mine;
+		expect(titles(shelfB!)).toEqual(['Book 01', 'Book 00']);
+		await vi.waitFor(() => expect(titles(shelfA!)).toEqual(['Book 02', 'Book 01']), {
+			timeout: 5000,
+		});
+		expect(titles(shelfB!)).toEqual(['Book 00']);
+		expect(new Set(on)).toEqual(new Set([1]));
+	});
+
+	it('finds a record that left its list on the server before its event came', async () => {
+		const server = libraryServer(3);
+		const store = createDataStore({ transport: server.transport });
+		const [shelfA, shelfB] = (['A', 'B'] as const).map((name) => onShelf(name)(store));
+		await Promise.all([ready(shelfA!), ready(shelfB!)]);
+		const before = { ...server.books.get('b1')! };
+		await store.write(rename, { id: 'b1', title: 'Mine' });
+		receive(store, [{ put: Book, value: before }]);
+		server.books.get('b1')!.shelf = 'B';
+		await vi.waitFor(() => expect(titles(shelfB!)).toEqual(['Mine', 'Book 00']), {
+			timeout: 5000,
+		});
+		expect(titles(shelfA!)).toEqual(['Book 02']);
 	});
 
 	it('shows at once that somebody else took a star back', async () => {
@@ -1740,9 +1803,30 @@ describe('octane/data views', () => {
 		expect(shown).toEqual(['Mi*', 'Mi']);
 	});
 
+	it('loads a list once after late events for two records', async () => {
+		const server = libraryServer(2);
+		const store = createDataStore({ transport: server.transport });
+		const books = store.read({ ...library, fresh: Infinity });
+		await ready(books);
+		const before = [...server.books.values()].map((book) => ({ ...book }));
+		await Promise.all(
+			before.map(({ id }, index) => store.write(rename, { id, title: `Mine ${index}` })),
+		);
+		server.log.length = 0;
+		for (const value of before) {
+			receive(store, [{ put: Book, value }]);
+			await quiet();
+		}
+		expect(titles(books)).toEqual(['Book 00', 'Book 01']);
+		await vi.waitFor(() => expect(titles(books)).toEqual(['Mine 0', 'Mine 1']), { timeout: 5000 });
+		// The second check would come a little later.
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(server.log).toHaveLength(1);
+	});
+
 	it('loads nothing once the feed has brought what was written last', async () => {
 		const { server, shown, type, feed } = await typing();
-		await type('Min');
+		await type('Min', 'Min');
 		server.log.length = 0;
 		await feed({ title: 'Mi' });
 		await feed();

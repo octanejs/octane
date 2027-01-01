@@ -640,10 +640,11 @@ event has your text as it was then.
 
 The store shows such an event, because it can't tell it from somebody putting an
 old value back. If you wrote to the record within the last 5 seconds, and neither
-this event nor an earlier one has what you wrote last, the store loads the record
-again a second later. That repairs the list if the feed leaves out your own
-writes, but letters lost in the field stay lost. If the feed's events overtake
-each other, the older text can stay until the next load.
+this event nor an earlier one has what you wrote last, the store loads the reads
+that show the record and all open lists of its type again a second later. That
+repairs them if the feed leaves out your own writes, but letters lost in the
+field stay lost. The older text can stay until the next load if the feed's events
+overtake each other, or if your last write puts back what the record had before.
 
 ### Write order and dependencies
 
