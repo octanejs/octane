@@ -9,6 +9,7 @@ import {
 	ResetIdentityBoundary,
 	ReportingBoundary,
 	EffectBoundary,
+	ResetsAtOnce,
 	Nested,
 	StatefulInside,
 	ChildrenBoundaryHost,
@@ -157,6 +158,35 @@ describe('tryBlock — effect errors', () => {
 		expect(r.findAll('.ok')).toHaveLength(0);
 		expect(r.find('.caught .msg').textContent).toBe('effect boom');
 		r.unmount();
+	});
+
+	describe.each(['ref', 'layout effect'] as const)('a fallback that resets at once, %s', (from) => {
+		it('stops after a limit and shows that error further out', async () => {
+			// Without a limit, this goes on until the part stops failing.
+			const state = { fails: 500 };
+			const r = mount(ResetsAtOnce, { from, state });
+			await act(() => {});
+			expect(r.find('.outer').textContent).toMatch(
+				/Maximum update depth exceeded|Minified Octane error #1;/,
+			);
+			// Without an onCaughtError, nobody hears of the part's own error otherwise.
+			expect(r.find('.cause').textContent).toBe('part');
+			expect(500 - state.fails).toBeLessThan(60);
+			r.unmount();
+		});
+
+		it('counts again after every update, and not the ones before', async () => {
+			const state = { fails: 50 };
+			const r = mount(ResetsAtOnce, { from, state, version: 0 });
+			await act(() => {});
+			for (let version = 1; version < 4; version++) {
+				expect(r.find('.ok').textContent).toBe('ok');
+				state.fails = 50;
+				await act(() => r.update(ResetsAtOnce, { from, state, version }));
+			}
+			expect(r.find('.ok').textContent).toBe('ok');
+			r.unmount();
+		});
 	});
 });
 

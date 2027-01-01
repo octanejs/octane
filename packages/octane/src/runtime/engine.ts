@@ -1379,7 +1379,7 @@ export function retireBlocks(
 		if (
 			!all &&
 			!block.pending &&
-			block.rare?.updateError !== true &&
+			!block.rare?.updateError &&
 			block.hooks === null &&
 			block.effectSlots === null &&
 			block.cleanups === null &&
@@ -2195,7 +2195,13 @@ let UPDATE_DEPTH_CAUSES: WeakMap<
 > | null = null;
 
 export function maximumUpdateDepthError(block?: Block): Error {
-	const error = new MaximumUpdateDepthError(formatClientError(1));
+	const rare = block?.rare;
+	// Error ignores options that aren't an object, such as a plain `true`.
+	const error = new MaximumUpdateDepthError(
+		formatClientError(1),
+		rare?.updateError as ErrorOptions,
+	);
+	if (rare) rare.updateError = false;
 	if ((process.env.NODE_ENV !== 'production' || LAYOUT_SNAPSHOT_DRIVER) && block !== undefined) {
 		const cause = UPDATE_DEPTH_CAUSES?.get(block);
 		if (cause !== undefined) {
@@ -2705,10 +2711,7 @@ export function drainHydrationRenderPhaseUpdates(
 			}
 			if ((!block.pending && !block.rare?.updateError) || block.disposed) continue;
 			try {
-				if (block.rare?.updateError) {
-					block.rare.updateError = false;
-					throw maximumUpdateDepthError(block);
-				}
+				if (block.rare?.updateError) throw maximumUpdateDepthError(block);
 
 				const seen = (renders ??= new Map()).get(block) ?? 0;
 				const crossRenderUpdate = block.crossRenderUpdate;
@@ -3136,10 +3139,7 @@ function drainQueue(): { err: any } | null {
 				createdInRootRender(block);
 				frontierRootMount(block);
 			}
-			if (block.rare?.updateError) {
-				block.rare.updateError = false;
-				throw maximumUpdateDepthError(block);
-			}
+			if (block.rare?.updateError) throw maximumUpdateDepthError(block);
 			// Guarded render-phase updates (derived state) converge in a couple of
 			// passes; an unguarded one re-queues its own block forever. Cap per-block
 			// renders within one drain so the loop throws (catchable by @try /
@@ -5457,6 +5457,9 @@ export function reportEffectError(
 	if (EFFECT_COMMIT_DEPTH > 0) {
 		const place = findCatchPlace(block);
 		(COMMIT_PHASE_ERRORS ??= []).push({ block, error, handler: capturedHandler, place, attach });
+		// Its @catch is an update of this chain, as in React. Otherwise a fallback that resets at once
+		// could go round without end.
+		NESTED_UPDATE_SCHEDULED = true;
 		return;
 	}
 	const handler =
