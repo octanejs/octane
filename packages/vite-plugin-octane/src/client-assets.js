@@ -68,9 +68,12 @@ function orderCss(css, places) {
 	/** @type {string[]} */
 	const ordered = [];
 	while (rest.length > 0) {
-		// The first file with no other one left that belongs in front of it.
+		// The first file with no other one left that belongs in front of it. A file without a place,
+		// such as the CSS of lazy content, overtakes none.
 		const limit = Math.min(...rest.map((file) => places?.get(file)?.last ?? Infinity));
-		const next = rest.findIndex((file) => (places?.get(file)?.first ?? 0) <= limit);
+		const next = rest.findIndex(
+			(file, index) => (places?.get(file)?.first ?? (index && Infinity)) <= limit,
+		);
 		ordered.push(...rest.splice(next, 1));
 	}
 	return ordered;

@@ -221,6 +221,20 @@ describe('stylesheet order', () => {
 		};
 		expect(order(expected.toReversed(), modules, files)).toEqual(expected);
 	});
+
+	it('leaves the CSS of lazy content in a Hydrate block behind the files it follows', () => {
+		const modules = {
+			page: ['card', 'menu', 'page.css'],
+			card: { static: ['card.css'], dynamic: ['card?octane-hydrate=0'] },
+			'card?octane-hydrate=0': { static: ['block.css'], dynamic: ['panel'] },
+			panel: ['panel.css'],
+			menu: ['menu.css'],
+		};
+		const today = ['page', 'card', 'block', 'panel', 'menu'];
+		const files = Object.fromEntries(today.map((id) => [id, [`${id}.css`]]));
+		const expected = ['card', 'menu', 'page', 'block', 'panel'];
+		expect(order(today, modules, files)).toEqual(expected);
+	});
 });
 
 describe('isViteOwnedUrl', () => {
