@@ -1,7 +1,7 @@
 // A component that always returns one element has no comments around it: its
 // Block remembers the element. When the first render waits for data, that
 // element comes with a later render, and it has to leave the page like any other.
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as ServerRT from 'octane/server';
 import { act, createRoot, hydrateRoot, startTransition, type Root } from '../src/index.js';
 import { loadCompiledFixtureSource } from './_server-fixture.js';
@@ -51,7 +51,7 @@ let container: HTMLElement;
 let root: Root | undefined;
 
 function load(source: string, extension: string, dev: boolean, mode: 'client' | 'server') {
-	return loadCompiledFixtureSource<{ App: any; api: Api }>(source, {
+	return loadCompiledFixtureSource<{ App: any; api: any }>(source, {
 		id: `/virtual/waited-component-leaves.${extension}`,
 		mode,
 		compileOptions: { dev },
@@ -100,11 +100,16 @@ async function start(options: Options) {
 			api.hide = hide;
 			return <main>${place}</main>;
 		}`;
+	return open<Api>(source, options);
+}
+
+/** Mount or hydrate a page whose data is still missing. */
+async function open<T>(source: string, { extension, dev, hydrate }: Options): Promise<T> {
 	const client = load(source, extension, dev, 'client');
 	container = document.createElement('div');
 	document.body.append(container);
 	await act(async () => {
-		if (options.hydrate) {
+		if (hydrate) {
 			const server = load(source, extension, dev, 'server');
 			container.innerHTML = ServerRT.renderToString(server.App).html;
 			root = hydrateRoot(container, client.App, undefined, { onRecoverableError() {} });
@@ -114,7 +119,7 @@ async function start(options: Options) {
 		}
 	});
 	expect(text()).toBe('wait');
-	return client.api;
+	return client.api as T;
 }
 
 /** The text a visitor sees. */
@@ -123,6 +128,72 @@ function text(): string {
 	for (const element of page.querySelectorAll<HTMLElement>('[style]'))
 		if (element.style.display === 'none') element.remove();
 	return page.textContent!;
+}
+
+interface NeighborApi {
+	answer: (key: string) => void;
+	show: Record<string, (shown: boolean) => void>;
+	dialogs: HTMLElement;
+	/** The submit that a form waits for. */
+	sent: () => void;
+}
+
+/** Components that wait, each with a dialog, beside forms that don't. */
+function neighborSource(children: string, extension: string): string {
+	const any = extension === 'tsx' ? ': any' : '';
+	return `import { Activity, Suspense, createPortal, use, useFormStatus, useState } from 'octane';
+		export const api${any} = { show: {} };
+		const answers${any} = {};
+		const requests${any} = {};
+		const load = (key${any}) =>
+			(requests[key] ??= new Promise((resolve) => { answers[key] = resolve; }));
+		api.answer = (key${any}) => { load(key); answers[key](key); };
+		const send = () => new Promise${any && '<void>'}((resolve) => { api.sent = resolve; });
+		function Status({ name }${any}) {
+			const { pending } = useFormStatus();
+			return <i>{name + (pending ? ' sending' : ' idle')}</i>;
+		}
+		function Dialog({ name }${any}) {
+			return <u>{createPortal(<Status name={name} />, api.dialogs)}</u>;
+		}
+		function Profile({ name, children }${any}) {
+			const value${any} = use(load(name));
+			const [open, setOpen] = useState(false);
+			const dialog = open ? <Dialog name={name} /> : null;
+			return <section><a onClick={() => setOpen(!open)}>{value}</a>{dialog}{children}</section>;
+		}
+		function Page({ name, children }${any})${any} {
+			const [shown, show] = useState(true);
+			api.show[name] = show;
+			return shown ? <Profile name={name}>{children}</Profile> : null;
+		}
+		function Comment({ children }${any}) {
+			return <form action={send}><button>send</button>{children}</form>;
+		}
+		export function App() {
+			return <main><Suspense fallback="wait"><Activity mode="visible">${children}</Activity></Suspense></main>;
+		}`;
+}
+
+/** What the dialogs show while a form submits. */
+async function dialogsDuringSubmit(api: NeighborApi, button: HTMLElement): Promise<string> {
+	const clickDialogs = () =>
+		act(async () => container.querySelectorAll('a').forEach((link) => link.click()));
+	api.dialogs = document.createElement('div');
+	await act(async () => button.click());
+	await clickDialogs();
+	const shown = api.dialogs.textContent!;
+	await act(async () => api.sent());
+	await clickDialogs();
+	expect(api.dialogs.textContent).toBe('');
+	return shown;
+}
+
+/** Let a slice's time run out at one look at the clock. Tells if there was such a look. */
+function endSliceAt(look: number): () => boolean {
+	let now = 0;
+	vi.spyOn(performance, 'now').mockImplementation(() => (look-- === 0 ? (now += 50) : now));
+	return () => now > 0;
 }
 
 /** All data arrives, in as many rounds as the page needs. */
@@ -137,11 +208,14 @@ async function stop() {
 	container.remove();
 }
 
-afterEach(async () => {
+async function close(): Promise<void> {
+	vi.restoreAllMocks();
 	if (root) await act(async () => root!.unmount());
 	root = undefined;
 	container.remove();
-});
+}
+
+afterEach(close);
 
 describe.each([
 	['tsrx', true],
@@ -265,6 +339,67 @@ describe.each([
 			expect(text()).toBe('data');
 			await act(async () => api.show('nothing'));
 			expect(text()).toBe('');
+		});
+	});
+
+	// A component that took the form beside it for its own element would show
+	// that form's submit in its dialog.
+	describe.each([
+		['before a form', '<Profile name="a" /><Comment />', 'asend', 'idle'],
+		['after a form', '<Comment /><Profile name="a" />', 'senda', 'idle'],
+		['between forms', '<Comment /><Profile name="a" /><Comment />', 'sendasend', 'idle'],
+		[
+			'next to another one',
+			'<Profile name="a" /><Profile name="b" /><Comment />',
+			'absend',
+			'idle',
+		],
+		[
+			'around another one',
+			'<Profile name="a"><Profile name="b" /></Profile><Comment />',
+			'absend',
+			'idle',
+		],
+		[
+			'around another one and a form',
+			'<Profile name="a"><Profile name="b" /><Comment /></Profile><Comment />',
+			'absendsend',
+			'idle',
+		],
+		['in a page before a form', '<Page name="a" /><Page name="b" /><Comment />', 'absend', 'idle'],
+		['in a form', '<Comment><Profile name="a" /></Comment>', 'senda', 'sending'],
+	])('%s that arrives with it', (_, children, shown, status) => {
+		const names = ['a', 'b'].filter((name) => children.includes(`name="${name}"`));
+		const statuses = names.map((name) => `${name} ${status}`).join('');
+
+		it.each([false, true])('keeps to its own element, hydrated: %s', async (hydrate) => {
+			const source = neighborSource(children, extension);
+			const api = await open<NeighborApi>(source, { extension, dev, hydrate });
+			await act(async () => names.forEach((name) => api.answer(name)));
+			expect(text()).toBe(shown);
+			for (const button of container.querySelectorAll('button')) {
+				expect(await dialogsDuringSubmit(api, button)).toBe(statuses);
+			}
+			let left = shown;
+			for (const name of Object.keys(api.show)) {
+				await act(async () => api.show[name](false));
+				left = left.replace(name, '');
+				expect(text()).toBe(left);
+			}
+		});
+
+		it('keeps its place wherever a slice of the update ends', async () => {
+			const source = neighborSource(children, extension);
+			for (let look = 0, ended = true; ended; look++) {
+				const api = await open<NeighborApi>(source, { extension, dev });
+				const sliceEnded = endSliceAt(look);
+				await act(async () => names.forEach((name) => api.answer(name)));
+				ended = sliceEnded();
+				expect(text()).toBe(shown);
+				const button = [...container.querySelectorAll('button')].at(-1)!;
+				expect(await dialogsDuringSubmit(api, button)).toBe(statuses);
+				await close();
+			}
 		});
 	});
 });

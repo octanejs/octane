@@ -164,7 +164,7 @@ import {
 import { hostElementBody, hostStringTagBody, journalRootChildShape } from './deopt.js';
 import { forEachSubtreeChild } from './activity.js';
 import { queuedStyleScope } from './host-props.js';
-import { type ForSlot, removeRange } from './lists.js';
+import { type ForSlot, lastBefore, removeRange } from './lists.js';
 import {
 	BAG_QUEUED,
 	BAG_SIZE,
@@ -1335,7 +1335,7 @@ export function componentSlotImpl(
 					} finally {
 						const last = state.anchor ? state.anchor.previousSibling : domParent.lastChild;
 						if (last !== null && last !== before) {
-							b.startMarker = b.mounted ? last : singleRootStart(before, last);
+							b.startMarker = ROOT_SUSPENSE && !b.mounted ? singleRootStart(before, last) : last;
 							b.endMarker = last;
 						}
 					}
@@ -1419,58 +1419,49 @@ export function componentSlotImpl(
 	}
 }
 
-/** A single root whose Block still has to record the content that landed after `before`. */
+/** A single root that hasn't recorded its content, and the node before it. */
 interface SingleRootContent {
 	block: Block;
 	before: Node | null;
-	/** The commit it waits for, until that commit has started. */
-	ops: any[] | null;
 }
 
 /**
- * Render a single root whose first render suspended before it had content. It
- * renders like any update and then, like a first render, records the content
- * on its Block: nothing else takes that content out again.
+ * Render a single root whose first render suspended before it had content, and
+ * record the content on its Block, as a first render does: nothing else takes
+ * that content out again. Over committed DOM the content lands at commit, so
+ * the two steps that record it are queued right around it. A neighbor can land
+ * in the same commit, in the order of the queue, so like one that is new this
+ * component is not put off to a later slice.
  */
 function renderSuspendedRoot(parentBlock: Block, state: CompSlot, block: Block): void {
-	const parent = block.parentNode;
-	const root: SingleRootContent = { block, before: null, ops: null };
-	if (usesFrontier(block, parent)) {
-		// Over committed DOM the content lands at commit, and a slice may add it later.
-		root.ops = ROOT_RENDER_TRANSACTION!.ops;
-		root.ops.push(recordSingleRoot, root);
-		if (!TRANSITION_ROOT_DRIVER || !SLICE_ACTIVE || !TRANSITION_ROOT_DRIVER.deferIfYielded(block))
-			renderBlock(block);
-		return;
-	}
+	const ops = usesFrontier(block, block.parentNode) ? ROOT_RENDER_TRANSACTION!.ops : null;
 	if (
+		ops === null &&
 		TRANSITION_ROOT_DRIVER &&
 		SLICE_ACTIVE &&
-		deferSingleRootSlot(parentBlock, parent, state, block)
+		deferSingleRootSlot(parentBlock, block.parentNode, state, block)
 	)
 		return;
-	root.before = block.endMarker === null ? parent.lastChild : block.endMarker.previousSibling;
+	const root: SingleRootContent = { block, before: null };
+	if (ops === null) noteSingleRootPlace(root);
+	else ops.push(noteSingleRootPlace, root);
 	try {
 		renderBlock(block);
 	} finally {
-		recordSingleRoot(root);
+		if (ops === null) recordSingleRoot(root);
+		else ops.push(recordSingleRoot, root);
 	}
 }
 
-/** As a commit operation, it first moves behind everything its render queued. */
-function recordSingleRoot(root: SingleRootContent): void {
-	const { block, ops } = root;
-	if (block.disposed || block.startMarker !== null) return;
-	const end = block.endMarker;
-	const last = end === null ? block.parentNode.lastChild : end.previousSibling;
-	if (ops !== null) {
-		root.before = last;
-		root.ops = null;
-		ops.push(recordSingleRoot, root);
-	} else if (last !== null && last !== root.before) {
-		block.startMarker = singleRootStart(root.before, last);
-		block.endMarker = last;
-	}
+function noteSingleRootPlace(root: SingleRootContent): void {
+	root.before = lastBefore(root.block.parentNode, root.block.endMarker);
+}
+
+function recordSingleRoot({ block, before }: SingleRootContent): void {
+	const last = lastBefore(block.parentNode, block.endMarker);
+	if (block.disposed || block.startMarker !== null || last === null || last === before) return;
+	block.startMarker = singleRootStart(before, last);
+	block.endMarker = last;
 }
 
 /**
@@ -1516,9 +1507,14 @@ function deferSingleRootSlot(
 				if (last !== null && last !== beforeMount) {
 					// A self-marked parent, such as a keyed row whose only child is
 					// this component, took `tmp` as its boundary at mount.
-					const first = singleRootStart(beforeMount, last);
-					replaceSharedBlockBoundary(b.parentBlock, tmp, tmp, first, last);
-					b.startMarker = first;
+					replaceSharedBlockBoundary(
+						b.parentBlock,
+						tmp,
+						tmp,
+						ROOT_SUSPENSE ? singleRootStart(beforeMount, last) : last,
+						last,
+					);
+					b.startMarker = ROOT_SUSPENSE ? singleRootStart(beforeMount, last) : last;
 					b.endMarker = last;
 				} else if (b.endMarker === tmp) {
 					b.endMarker = state.anchor;
