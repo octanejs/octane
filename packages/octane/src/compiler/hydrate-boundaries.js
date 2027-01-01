@@ -63,9 +63,7 @@ function isSplitHydrateBoundary(boundary) {
 
 function hydrateTemplateTags(boundaries, include) {
 	return new Map(
-		boundaries
-			.filter(include)
-			.map((boundary) => [boundary.node.openingElement.name, boundary.independent]),
+		boundaries.filter(include).map((boundary) => [boundary.node.openingElement.name, boundary]),
 	);
 }
 
@@ -2753,10 +2751,10 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 	const independentWidgets = independentWidgetMetadata(analysis, filename, moduleMovePlan);
 	let independentIndex = 0;
 	for (const boundary of analysis.boundaries) {
-		if (!boundary.independent) continue;
-		boundary.independentManifest = independentWidgets[independentIndex++];
+		if (boundary.independent) boundary.independentManifest = independentWidgets[independentIndex++];
+		else if (!isSplitHydrateBoundary(boundary)) continue;
 		const moduleBindings = moduleMovePlan.bindingsByPath.get(boundary.path) ?? new Set();
-		boundary.independentCaptures = collectCaptures(
+		boundary.captures = collectCaptures(
 			boundary.node.children,
 			analysis.imports.importBindings,
 			boundary.shadowedImports,
@@ -2803,7 +2801,7 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 		if (boundary.independent) {
 			updateElement(boundary.node).independent = {
 				manifest: boundary.independentManifest,
-				captures: boundary.independentCaptures,
+				captures: boundary.captures,
 			};
 		}
 		if (boundary.permanentStatic) {
@@ -2839,6 +2837,10 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 	// inline, but their ownership still follows the client template extraction.
 	const templateTags = hydrateTemplateTags(analysis.boundaries, isCompiledSplitHydrateBoundary);
 	const splitTags = hydrateTemplateTags(analysis.boundaries, isSplitHydrateBoundary);
+	// Also by position, for copies of a tag, unless two tags claim the same one.
+	for (const [{ start }, boundary] of [...splitTags])
+		if (typeof start === 'number')
+			splitTags.set(start, splitTags.has(start) ? undefined : boundary);
 	if (elementUpdates.size === 0 && objectUpdates.size === 0) {
 		if (templateTags.size === 0 && splitTags.size === 0) return null;
 		if (templateTags.size > 0) compiledSplitHydrateTags.set(analysis.ast, templateTags);

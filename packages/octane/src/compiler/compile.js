@@ -28092,6 +28092,8 @@ function lowerSetupValueDirectives(node, lowerDirective, ctx) {
 		let out = current;
 		for (const key in current) {
 			if (key === 'loc' || key === 'start' || key === 'end' || key === 'metadata') continue;
+			// These become a function of their own (see ssrSplitHydrateChildren).
+			if (key === 'children' && isSplitHydrateBoundary(current, ctx)) continue;
 			const value = visit(
 				current[key],
 				childrenAreJsx && key === 'children',
@@ -29323,6 +29325,24 @@ function addDescriptorCapability(ctx, installer) {
 	ctx.runtimeNeeded.add(installer);
 }
 
+// The client compiles a split boundary's children as a template in their own
+// module. A JSX value's descriptors have other ranges, so the server compiles
+// them that way too. The call passes the bindings in as deferred children read
+// them: when they render, or before if they can change (see deferredRead).
+function ssrSplitHydrateChildren(node, ctx) {
+	if (!node.children?.length || !isSplitHydrateBoundary(node, ctx)) return null;
+	const block = b.jsx_fragment(node.children);
+	const template = { type: 'JSXCodeBlock', body: [], render: block, _octaneHydrateBoundary: true };
+	const body = rewriteJsxValues(childCodeBlockArrow(inheritOriginLoc(template, node)), ctx);
+	const lexical = (ctx.activityLexical ??= createLexicalAnalysis(ctx.activityModuleAst));
+	const boundary = findSplitHydrateBoundary(node, ctx);
+	const scope = lexical.nodeScopes.get(boundary.node.openingElement.name);
+	const captures = boundary.captures
+		.filter((name) => lexical.resolveBinding(scope, name)?.importSource === null)
+		.map((name) => b.id(name));
+	return captures.length > 0 ? b.call(b.arrow(captures, body), ...captures) : body;
+}
+
 function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 	const nameNode = node.openingElement?.name || node.id;
 	const activity = isActivityLongForm(node, ctx);
@@ -29434,7 +29454,8 @@ function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 					node,
 				)
 			: propsObject;
-	const childrenNeedRenderScope = jsxValueChildrenNeedRenderScope(node);
+	const splitChildren = ssrSplitHydrateChildren(node, ctx);
+	const childrenNeedRenderScope = splitChildren !== null || jsxValueChildrenNeedRenderScope(node);
 	const eagerProviderChildren =
 		eagerRoot &&
 		componentTag &&
@@ -29448,7 +29469,7 @@ function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 	const autoMemoProviderChild = eagerProviderChildren
 		? autoMemoReturnedProviderChild(node, nameNode, ctx)
 		: null;
-	const loweredChildren = [];
+	const loweredChildren = splitChildren === null ? [] : [splitChildren];
 	// Children → trailing `createElement(type, props, ...children)` args, each
 	// lowered recursively (host child → createElement, `{expr}` → expr, text →
 	// string). The runtime collects these into `descriptor.children`.
@@ -29464,7 +29485,7 @@ function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 			loweredChildren.push(inheritOriginLoc(b.literal(content), node));
 		}
 	} else {
-		for (const child of node.children || []) {
+		for (const child of (splitChildren === null && node.children) || []) {
 			const authoredChild = componentTag ? rewriteOpaqueTitles(child, ctx, 'opaque') : child;
 			// The provider still defers its children; once its own readChildren
 			// callback runs, a direct JSX root already owns that provider scope.
@@ -40147,7 +40168,7 @@ function classifyCompiledHydrateAttrs(ctx, attrs) {
 // entry is the one that names no content body.
 function requireCompiledHydrateAlias(ctx, tag, attrs) {
 	let helper;
-	if (ctx.compiledSplitHydrateTags?.get(tag)) {
+	if (ctx.compiledSplitHydrateTags?.get(tag)?.independent) {
 		helper = '__HydrateIndependent';
 	} else if (ctx.compiledSplitHydrateTags?.has(tag)) {
 		helper = '__HydrateSplit';
@@ -40174,7 +40195,17 @@ function requireCompiledHydrateAlias(ctx, tag, attrs) {
 // the server keeps the real children inline for SSR. `split={false}` remains in
 // its parent's returned-fragment extraction.
 function isSplitHydrateBoundary(node, ctx) {
-	return ctx.splitHydrateTags?.has(node.openingElement?.name ?? node.id) === true;
+	return findSplitHydrateBoundary(node, ctx) !== undefined;
+}
+
+// A function that is rendered and called has a second copy of its template. The
+// position in the source finds the boundary that a copied tag stands for.
+function findSplitHydrateBoundary(node, ctx) {
+	const tag = node.openingElement?.name ?? node.id;
+	const authored = ctx.splitHydrateTags?.get(tag);
+	if (authored !== undefined) return authored;
+	const copied = ctx.splitHydrateTags?.get(tag?.start);
+	return copied?.node.openingElement.name.name === tag?.name ? copied : undefined;
 }
 
 function hydrateChildrenCaptures(node, children, ctx) {
