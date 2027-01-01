@@ -141,17 +141,32 @@ describe.each(kinds)('a part that fails while its fallback waits (%s)', (kind) =
 		expect(caught).toEqual([kind === 'two @catch' ? 'fallback failed' : 'not saved']);
 	});
 
-	it('reports the error of a cleanup, even if a reset comes first', async () => {
+	it('reports both errors if that of a cleanup replaces the first, even if a reset comes next', async () => {
 		const { set, caught, uncaught, load } = await open(kind);
+		// React reports only one: 'fallback failed' for two @catch, or else 'cleanup failed'.
+		const both = [kind === 'two @catch' ? 'fallback failed' : 'part failed', 'cleanup failed'];
+		set.broken = 'cleanup';
+		await act(() => set.part('bad'));
+		expect(caught).toEqual(both);
+		set.broken = undefined;
+		await act(() => set.reset());
+		await load();
+		expect(caught).toEqual(both);
+		expect(uncaught).toEqual([]);
+	});
+
+	it('reports both errors once if an update repairs the part after that', async () => {
+		const { set, caught, load, visible } = await open(kind);
 		set.broken = 'cleanup';
 		await act(() => set.part('bad'));
 		set.broken = undefined;
-		await act(() => set.reset());
-		// React: 'fallback failed' for two @catch. Here the cleanup's error takes its place, and
-		// it's reported at once.
-		if (kind === 'two @catch') await load();
-		expect(caught).toEqual(['cleanup failed']);
-		expect(uncaught).toEqual([]);
+		await act(() => set.part('ready'));
+		await load();
+		expect(visible()).toBe('sorry, try later. other.');
+		expect(caught).toEqual([
+			kind === 'two @catch' ? 'fallback failed' : 'part failed',
+			'cleanup failed',
+		]);
 	});
 
 	// React removes the next page as well.

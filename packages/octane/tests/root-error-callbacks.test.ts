@@ -1245,13 +1245,14 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 	});
 
 	// A layout or ref cleanup ran for good. A report that waits for the @catch to show would be
-	// lost here. The effects stay until the failed content goes, as in React, so a passive
-	// cleanup fails then, and the outer @catch shows it.
+	// lost here, and so would the first error that it replaces. The effects stay until the failed
+	// content goes, as in React, so a passive cleanup fails then, and the outer @catch shows it.
 	it.each(['passive', 'layout', 'ref'] as const)(
 		'reports the error of a %s cleanup although its waiting @catch never shows',
 		async (phase) => {
 			const error = new Error('cleanup-boom');
 			const late = phase === 'passive';
+			const errors = late ? [[error]] : [[new Error('render-boom')], [error]];
 			const api = { fail() {}, remove() {} };
 			const onCaughtError = vi.fn();
 			const onUncaughtError = vi.fn();
@@ -1262,10 +1263,10 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 				expect(visibleText(container)).toBe('content|ready');
 				await act(() => flushSync(() => api.fail()));
 				expect(visibleText(container)).toBe('outer loading');
-				expect(onCaughtError.mock.calls).toEqual(late ? [] : [[error]]);
+				expect(onCaughtError.mock.calls).toEqual(late ? [] : errors);
 				await act(() => api.remove());
 				expect(visibleText(container)).toBe(late ? 'outer caught:cleanup-boom' : 'removed');
-				expect(onCaughtError.mock.calls).toEqual([[error]]);
+				expect(onCaughtError.mock.calls).toEqual(errors);
 				expect(onUncaughtError).not.toHaveBeenCalled();
 			} finally {
 				root.unmount();

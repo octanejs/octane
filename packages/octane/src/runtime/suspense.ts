@@ -1423,8 +1423,16 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 	const before = state.block;
 	const replaced = state.branch === 0 ? before : null;
 	// This error takes the place of the one that the arm shows.
-	if (late && replaced !== null && !LOGGED_CATCHES.has(replaced))
+	if (late && replaced !== null && !LOGGED_CATCHES.has(replaced)) {
 		logCaughtError(replaced, state.err);
+		// The reveal of kept content reports this error, and no longer that one.
+		if (
+			SCHEDULED_VISIBILITY_DRIVER &&
+			(state as TrySlot).tryBlock &&
+			SCHEDULED_VISIBILITY_DRIVER.find(replaced, true) !== null
+		)
+			reportCaughtError(state.parentBlock, state.err);
+	}
 	switchToArm(state, error, false, mode);
 	const arm = state.block;
 	// A cleanup runs only once, and a hidden arm may never show. If the root waits for the arm,

@@ -1654,7 +1654,9 @@ export function run(container) {
 			refs: 0,
 			after: 'loaded|caught:cleanup-boom',
 			refsAfter: [true],
-			logs: ['cleanup-boom', 'child-boom', 'cleanup-boom'],
+			// The failed part goes when the @catch shows, so the @catch shows the second cleanup's
+			// error, and only the error that it replaces is logged.
+			logs: ['cleanup-boom', 'child-boom'],
 		});
 		expect(HIDDEN_CATCH_DECLARATIONS.filter((name) => !retained.has(name))).toEqual([]);
 	});
