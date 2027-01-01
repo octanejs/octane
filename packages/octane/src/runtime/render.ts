@@ -191,7 +191,6 @@ import {
 	syncFlush,
 	HOLDING_ROOT_COMMITS,
 	ARMED_TRANSITION_FALLS,
-	TRANSITION_HOLDERS,
 	type RootRenderFrame,
 	ROOT_RENDER_TRANSACTIONS,
 	QUEUE,
@@ -232,7 +231,7 @@ import {
 	retainDiscardedWarmMemos,
 	blockIsAncestor,
 } from './use.js';
-import { releaseTransitionHookHolder, HELD_TRANSITIONS, STAGED_REVEALS } from './transitions.js';
+import { rootTransitionBatch, HELD_TRANSITIONS, STAGED_REVEALS } from './transitions.js';
 import {
 	openScopeFrontier,
 	SHARED_BODY_SCOPE,
@@ -616,13 +615,14 @@ export function suspendRootRender(block: Block, suspension: SuspenseException): 
 		queueMicrotask(() => {
 			if (
 				owner.disposed ||
-				((owner.generation !== generation || owner.wakeable !== wakeable) &&
-					// A later update can wait for something else while the root still holds a transition.
-					TRANSITION_HOLDERS?.get(owner)?.wakeable !== wakeable)
+				(owner.generation !== generation && !TRANSITION_SUSPENSE_DRIVER?.waitsAt(owner))
 			)
 				return;
-			owner.wakeable = null;
-			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_SUSPENSE_DRIVER?.retry(owner)) owner.retry();
+			const latest = owner.wakeable === wakeable;
+			if (latest) owner.wakeable = null;
+			// A later update can wait for something else while a transition still waits here.
+			if (TRANSITION_SUSPENSE_DRIVER?.answer(owner, wakeable) === undefined && latest)
+				owner.retry();
 		});
 	};
 	resumeOnSettle(wakeable, ping);
@@ -719,7 +719,8 @@ export function armTransitionFall(
 		batch.falling ||
 		!batch.hooksPending ||
 		batch.pendingActions !== 0 ||
-		(batch.pendingHolds ?? 0) !== 0
+		(batch.pendingHolds ?? 0) !== 0 ||
+		rootTransitionBatch(batch).suspended !== 0
 	)
 		return;
 	batch.falling = true;
@@ -2879,7 +2880,7 @@ export function commitResumeInner(state: TrySlot): void {
 				if (state.stagedCapture === eventReveal.capture) state.transitionHeld = false;
 			}
 			tickTransitionCount(-1);
-			releaseTransitionHookHolder(state);
+			TRANSITION_SUSPENSE_DRIVER?.drop(state);
 		}
 	}
 }
@@ -3360,7 +3361,7 @@ function finishHiddenReveal(
 		if (state.transitionHeld) {
 			state.transitionHeld = false;
 			tickTransitionCount(-1);
-			releaseTransitionHookHolder(state);
+			TRANSITION_SUSPENSE_DRIVER?.drop(state);
 		}
 		if (HELD_TRANSITIONS.has(state)) {
 			HELD_TRANSITIONS.delete(state);
