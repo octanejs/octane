@@ -332,6 +332,8 @@ export interface StoreInternals {
 	): boolean | 'superseded';
 	/** Remember a feed removal outside the shared table for later streamed reads only. */
 	streamRemoval(entity: Entity<any>, id: string): void;
+	/** A feed's row, with the newer edits if it is the late echo of an earlier one. */
+	holdBack(entity: Entity<any>, id: string, value: any): unknown;
 	/** Whether a read holding the record has a newer copy, which supersedes the edit. */
 	hasNewerCopy(entity: Entity<any>, id: string, value: unknown, newer: NewerCopy): boolean;
 	/** The shared record as a view shows it, or `undefined` where its load found none. */
@@ -1680,8 +1682,80 @@ export function createStore(
 					entityId === operation.entityId,
 			);
 		if (drafted) for (const entry of selectors(name)) reached.add(entry);
-		if (operation.status !== 'confirmed')
-			for (const entry of reached) operation.undecided.set(entry, confirmedCopy(entry, operation));
+		if (operation.status === 'confirmed') return;
+		for (const entry of reached) operation.undecided.set(entry, confirmedCopy(entry, operation));
+		if (effect.kind === 'patch') remember(operation);
+	}
+
+	/** The last writes to a record, from any tab on this worker. A feed can bring their rows back late. */
+	interface Echoes {
+		/** The row from before them. */
+		first: any;
+		readonly writes: Operation[];
+		/** The last one the feed brought back. */
+		last?: Operation;
+		until: number;
+		timer?: ReturnType<typeof setHostTimeout>;
+	}
+	const echoes = new Map<string, Echoes>();
+	/** How many of those writes an entity's feed brought back in a row. */
+	const echoed = new Map<string, number>();
+
+	/** The remembered writes that were not refused. */
+	const sent = ({ writes }: Echoes) =>
+		writes.filter((write) => write.status === 'confirmed' || operations.includes(write));
+
+	/** The writes whose echo can still come: while one is out, and for 5 seconds after that. */
+	function echoesOf(key: string): Echoes | undefined {
+		const held = echoes.get(key);
+		if (!held) return;
+		const open = sent(held).some(({ status }) => status !== 'confirmed');
+		if (open || held.until >= hostNow()) return held;
+	}
+
+	function remember(operation: Operation): void {
+		const key = recordKey(operation.write.effect!.entity, operation.entityId);
+		let held = echoesOf(key);
+		if (held?.writes.includes(operation)) return;
+		if (!held) {
+			let first: any;
+			for (const copy of operation.undecided.values()) first ??= copiedRow(copy, operation);
+			if (!first) return;
+			held = { first, writes: [], until: 0 };
+		}
+		held.until = hostNow() + 5000;
+		held.writes.push(operation);
+		if (held.writes.length > 32) held.first = rowAfter(held.first, [held.writes.shift()!]);
+		// The record written last goes last, so the ones to forget come first.
+		echoes.delete(key);
+		for (const other of echoes.keys()) {
+			if (echoesOf(other)) break;
+			echoes.delete(other);
+		}
+		echoes.set(key, held);
+	}
+
+	/** `row` with what `writes` say about its fields. */
+	function rowAfter(row: any, writes: Operation[]): any {
+		const next = { ...row };
+		for (const { input } of writes)
+			for (const [field, value] of Object.entries((input ?? {}) as object))
+				if (field in row) next[field] = value;
+		return next;
+	}
+
+	/** Load what shows the record a second from now, once no edit to it is open. */
+	function check(key: string, held: Echoes): void {
+		clearHostTimeout(held.timer);
+		held.timer = setHostTimeout(() => {
+			if (sent(held).some(({ status }) => status !== 'confirmed')) return check(key, held);
+			const { write, entityId } = held.writes[0]!;
+			const { name } = write.effect!.entity;
+			const reload = new Set(selectors(key));
+			const row = records.get(name)?.get(entityId)?.value ?? null;
+			for (const entry of viewEntries(name)) if (covers(entry, entityId, row)) reload.add(entry);
+			reloadAll(reload);
+		}, 1000);
 	}
 
 	/** The reads listed under `key`. Most records have one, so a set is made only for a second. */
@@ -2202,6 +2276,17 @@ export function createStore(
 		return { read: entry.read, value: entry.base, row };
 	}
 
+	/** The record in a read's confirmed copy. */
+	function copiedRow({ read, value, row }: ConfirmedCopy, { write, entityId }: Operation): any {
+		if (!read || !value) return read ? undefined : row;
+		const { name, id } = write.effect!.entity;
+		for (const { entity, source } of selections(read, value)) {
+			const rows = entity.name === name ? (Array.isArray(source) ? source : [source]) : [];
+			const found = rows.find((item) => id(item) === entityId);
+			if (found) return row ?? found;
+		}
+	}
+
 	/** Whether a read still has what `operation` replaced, and so most likely missed the write. */
 	function missed(operation: Operation, entry: Entry): boolean {
 		const { write, entityId, input, undecided } = operation;
@@ -2209,17 +2294,19 @@ export function createStore(
 		if (!replaced) return false;
 		const current = confirmedCopy(entry, operation);
 		if (replaced.value === current.value && replaced.row === current.row) return true;
-		const { name, id } = write.effect!.entity;
-		const [before, now] = [replaced, current].map(({ read, value, row: newer }) => {
-			let row: any = read ? undefined : newer;
-			for (const { entity, source } of read && value ? selections(read, value) : [])
-				if (entity.name === name)
-					row ??= (Array.isArray(source) ? source : [source]).find((item) => id(item) === entityId);
-			if (row) row = newer ?? row;
-			return Object.keys((input ?? {}) as object).map((key) => row?.[key]);
-		});
-		// Any other value is a later change, which counts at once.
-		if (!sameWireValue(before, now)) return !undecided.delete(entry);
+		const now = copiedRow(current, operation);
+		const says = (row: any) =>
+			Object.keys((input ?? {}) as object).every((key) => sameWireValue(now?.[key], row?.[key]));
+		// A load can bring back what an earlier write left. Any other value is a later change, which
+		// counts at once.
+		const held = echoes.get(recordKey(write.effect!.entity, entityId));
+		const writes = held ? sent(held) : [];
+		const earlier = says(input) ? [] : writes.slice(0, Math.max(0, writes.indexOf(operation)));
+		if (
+			!says(copiedRow(replaced, operation)) &&
+			!earlier.some((_, i) => says(rowAfter(held!.first, writes.slice(0, i + 1))))
+		)
+			return !undecided.delete(entry);
 		undecided.set(entry, current);
 		return true;
 	}
@@ -4049,6 +4136,8 @@ export function createStore(
 			!ahead &&
 			!sameWireValue(held.value, record) &&
 			!hasCopy(held.copies, held.value, told);
+		const echo = effect && echoes.get(recordKey(effect.entity, operation.entityId));
+		if (echo) echo.until = hostNow() + 5000;
 		if (conflict) {
 			operation.overtaken = true;
 		} else if (effect?.kind === 'remove') {
@@ -4888,6 +4977,8 @@ export function createStore(
 		operations = [];
 		queues.clear();
 		assigned.clear();
+		for (const { timer } of echoes.values()) clearHostTimeout(timer);
+		echoes.clear();
 		records.clear();
 		unreported.clear();
 		expiredTables = undefined;
@@ -5276,6 +5367,49 @@ export function createStore(
 			// A rollback-only join must not revive a later deletion. Compare
 			// receipts, not validation order, so queued puts can follow removals.
 			return (removed.get(key)?.receivedAt ?? 0) <= receivedAt;
+		},
+		holdBack(entity, id, value) {
+			const key = recordKey(entity, id);
+			const held = echoesOf(key);
+			if (!held) return value;
+			clearHostTimeout(held.timer);
+			const { first } = held;
+			const writes = sent(held);
+			const fields = Object.keys(first).filter((field) =>
+				writes.some(({ input }) => field in ((input ?? {}) as object)),
+			);
+			const fits = [first, ...writes].map((_, count) => {
+				const row = rowAfter(first, writes.slice(0, count));
+				return fields.every((field) => sameWireValue(value[field], row[field]));
+			});
+			const next = writes.indexOf(held.last!) + 1;
+			const own = fits.indexOf(true, next + 1) - 1;
+			const write = writes[own];
+			const record = records.get(entity.name)?.get(id);
+			const copies = record?.copies ?? [];
+			// A switch has few values, so another person's change can look like an echo. Hold a row back
+			// only after two in a row that nothing else explains.
+			const proof =
+				own === next &&
+				write!.status === 'confirmed' &&
+				fits.filter(Boolean).length === 1 &&
+				hasCopy(copies, value, write!.input as object);
+			let proofs = echoed.get(entity.name) ?? 0;
+			if (proof) proofs++;
+			else if (own > next || proofs < 2) proofs = 0;
+			echoed.set(entity.name, proofs);
+			if (write) held.last = write;
+			if (own === writes.length - 1 || (proofs < 2 && fits.at(-1))) {
+				echoes.delete(key);
+				return value;
+			}
+			check(key, held);
+			if (!write || proofs < 2) return value;
+			if (record && hasCopy(copies, value)) return record.value;
+			return rowAfter(
+				value,
+				writes.slice(own + 1).filter(({ status }) => status === 'confirmed'),
+			);
 		},
 		streamRemoval(entity, id) {
 			const key = recordKey(entity, id);

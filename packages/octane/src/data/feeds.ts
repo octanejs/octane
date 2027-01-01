@@ -602,6 +602,7 @@ function applyChanges(
 		sequence,
 		viewed,
 		streamRemoval,
+		holdBack,
 		hasNewerCopy,
 		relatedRecord,
 		record,
@@ -891,9 +892,9 @@ function applyChanges(
 			}
 			continue;
 		}
-		const value = 'put' in change ? change.value : null;
 		const entity = 'put' in change ? change.put : change.remove;
 		const id = 'put' in change ? entity.id(change.value) : change.id;
+		const value = 'put' in change ? holdBack(entity, id, change.value) : null;
 		names.add(entity.name);
 		const held = holding(entity, id);
 		let disputed = false;
