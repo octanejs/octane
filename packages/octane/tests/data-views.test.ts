@@ -1664,8 +1664,8 @@ describe('octane/data views', () => {
 		expect(shown).toEqual(['Book 01', 'M', 'Mi']);
 	});
 
-	/** Someone types into the title of 'b1'. With `repeats`, the feed has just repeated two writes. */
-	async function typing(repeats: boolean) {
+	/** Someone types into the title of 'b1'. */
+	async function typing() {
 		const scene = await answering();
 		const { server, store, shown, answer } = scene;
 		const type = async (...typed: string[]) => {
@@ -1680,40 +1680,13 @@ describe('octane/data views', () => {
 			receive(store, [{ put: Book, value: { ...server.books.get('b1')!, ...row } }]);
 			await quiet();
 		};
-		for (const title of ['M', 'Mi']) {
-			await type(title);
-			if (repeats) await feed();
-		}
+		await type('M', 'Mi');
 		shown.length = 0;
 		return { ...scene, type, feed };
 	}
 
-	it("holds back text the feed repeats late, but not somebody else's change beside it", async () => {
-		const { server, shown, type, feed } = await typing(true);
-		await type('Min', 'Mine', 'Miner');
-		server.books.get('b1')!.starred = true;
-		await feed({ title: 'Min', starred: false });
-		await feed({ title: 'Mine' });
-		await feed();
-		expect(shown).toEqual(['Min', 'Mine', 'Miner', 'Miner*']);
-	});
-
-	it('does not count a write that was not applied as one the feed can repeat', async () => {
-		const { server, store, shown, answer, type, feed } = await typing(true);
-		await type('Min');
-		const lost = store.write(star, { id: 'b1', starred: true }).catch((error) => error);
-		await answer('b1', true);
-		server.books.get('b1')!.starred = false;
-		store.settle(((await lost) as DataUncertainError).operationId, false);
-		await type('Mine', 'Miner');
-		await feed({ title: 'Min' });
-		await feed({ title: 'Mine' });
-		await feed();
-		expect(shown).toEqual(['Min', 'Min*', 'Min', 'Mine', 'Miner']);
-	});
-
 	it("loads the newest text again after somebody else's change brought earlier text back", async () => {
-		const { server, shown, answer, handled, type, feed } = await typing(false);
+		const { server, shown, answer, handled, type, feed } = await typing();
 		await type('Min');
 		server.books.get('b1')!.starred = true;
 		await feed({ title: 'M' });
@@ -1722,41 +1695,6 @@ describe('octane/data views', () => {
 		await answer('books.library 0');
 		expect(shown).toEqual(['Min', 'M*', 'Min*']);
 	});
-
-	it.each(['answers', 'fails'])(
-		"shows somebody else's move between lists that looked like an echo, when the check %s",
-		async (how) => {
-			const server = libraryServer(3);
-			let down = false;
-			const store = createDataStore({
-				transport: (request, signal) =>
-					down && request.kind === 'read'
-						? Promise.reject(new Error('down'))
-						: server.transport(request, signal),
-			});
-			const [shelfA, shelfB] = (['A', 'B'] as const).map((name) => onShelf(name)(store));
-			await Promise.all([ready(shelfA!), ready(shelfB!)]);
-			const move = (to: 'A' | 'B') => store.write(rename, { id: 'b1', shelf: to });
-			const feed = () => receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
-			for (const to of ['B', 'A'] as const) {
-				await move(to);
-				feed();
-			}
-			await move('B');
-			await move('A');
-			// The feed sends one row for both writes and this, which looks like the first of them.
-			server.books.get('b1')!.shelf = 'B';
-			down = how === 'fails';
-			feed();
-			expect(titles(shelfA!)).toEqual(['Book 02', 'Book 01']);
-
-			await vi.waitFor(() => expect(titles(shelfB!)).toEqual(['Book 01', 'Book 00']), {
-				timeout: 5000,
-			});
-			expect(titles(shelfA!)).toEqual(['Book 02']);
-			expect(shelfB!.getSnapshot().stale).toBe(down);
-		},
-	);
 
 	it('moves a record back to the list it was written to after an event from before the write', async () => {
 		const server = libraryServer(3);
@@ -1792,18 +1730,27 @@ describe('octane/data views', () => {
 		where.mockRestore();
 	});
 
-	it.each([true, false])(
-		'shows at once that somebody else took a star back, whether the feed repeats writes: %s',
-		async (repeats) => {
-			const { server, store, shown, answer, feed } = await typing(repeats);
-			const starred = store.write(star, { id: 'b1', starred: true });
-			await answer('b1');
-			await starred;
-			server.books.get('b1')!.starred = false;
-			await feed();
-			expect(shown).toEqual(['Mi*', 'Mi']);
-		},
-	);
+	it('shows at once that somebody else took a star back', async () => {
+		const { server, store, shown, answer, feed } = await typing();
+		const starred = store.write(star, { id: 'b1', starred: true });
+		await answer('b1');
+		await starred;
+		server.books.get('b1')!.starred = false;
+		await feed();
+		expect(shown).toEqual(['Mi*', 'Mi']);
+	});
+
+	it('loads nothing once the feed has brought what was written last', async () => {
+		const { server, shown, type, feed } = await typing();
+		await type('Min');
+		server.log.length = 0;
+		await feed({ title: 'Mi' });
+		await feed();
+		expect(shown).toEqual(['Min', 'Mi', 'Min']);
+		// The store loads a second after an event that may be older than a write.
+		await new Promise((resolve) => setTimeout(resolve, 1100));
+		expect(server.log).toEqual([]);
+	});
 
 	it("checks somebody else's change that came between two writes, the second refused", async () => {
 		const { server, store, shown, answer, handled } = await answering();

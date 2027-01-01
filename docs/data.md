@@ -633,18 +633,15 @@ function BookTitle({ book }) {
 ```
 
 With `value={book.title}` instead, the field shows what the store last heard,
-and the next key builds on that. An event or a load can bring back the text from
-a few keys ago. Every letter typed since is then lost. The store keeps showing
-the newer text if it recognizes the older one as its own earlier write, but it
-can't in these cases:
+and the next key builds on that. A feed that is late brings back the text from a
+few keys ago, and every letter typed since is then lost. Somebody else's change
+to another field does the same if its event is older than your last write: the
+event has your text as it was then.
 
-- The feed is late for the first time since the page opened. The store has to
-  see it repeat two writes in a row first.
-- An event arrives more than 5 seconds after the reply to the last write.
-- The feed leaves out your own writes, and somebody else changes another field.
-  That row has your text as it was then. The store shows it, and loads the
-  record again a second later.
-- Somebody else changes the same field.
+The store shows such an event, because it can't tell it from somebody putting an
+old value back. If you wrote to the record within the last 5 seconds and the
+event doesn't have what you wrote last, the store loads the record again a second
+later. Then the list ends right, but letters lost in the field stay lost.
 
 ### Write order and dependencies
 

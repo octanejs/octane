@@ -1,4 +1,4 @@
-import { createDataStore, entity, receive, view, write, type StandardSchema } from 'octane/data';
+import { createDataStore, entity, view, write, type StandardSchema } from 'octane/data';
 import { DataProvider, useDataStore, useRead } from 'octane/data/octane';
 
 interface NoteRow {
@@ -48,8 +48,6 @@ export const controls = {
 		await pause();
 	},
 	load: () => store.invalidate(['note']),
-	/** The feed brings a row the server had. */
-	feed: (title: string) => receive(store, [{ put: Note, value: { id: 'n1', title } }]),
 	saved: () => saved.title,
 };
 

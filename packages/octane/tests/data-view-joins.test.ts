@@ -1000,22 +1000,14 @@ describe('octane/data views with relations', () => {
 		expect(server.log).toEqual(['rename u0', 'messages.inbox 0+24']);
 	});
 
-	it("shows somebody else's rename that looked like an echo in the rows pointing at it", async () => {
+	it('loads the rows pointing at a record again after an event from before a write to it', async () => {
 		const server = chatServer();
 		const store = createDataStore({ transport: server.transport });
 		const list = store.read({ ...inbox, fresh: Infinity }, undefined);
 		await ready(list);
-		const rename = (name: string) => store.write(renameUser, { id: 'u0', name });
-		const feed = () => receive(store, [{ put: User, value: { ...server.users.get('u0')! } }]);
-		for (const name of ['Ada L', 'Ada']) {
-			await rename(name);
-			feed();
-		}
-		await rename('Ada L');
-		await rename('Ada');
-		// The feed sends one row for both writes and this, which looks like the first of them.
-		server.users.set('u0', { id: 'u0', name: 'Ada L' });
-		feed();
+		const before = { ...server.users.get('u0')! };
+		await store.write(renameUser, { id: 'u0', name: 'Ada L' });
+		receive(store, [{ put: User, value: before }]);
 		expect(authors(list)).toEqual(['Ada', 'Brook', 'Ada']);
 		await vi.waitFor(() => expect(authors(list)).toEqual(['Ada L', 'Brook', 'Ada L']), {
 			timeout: 5000,

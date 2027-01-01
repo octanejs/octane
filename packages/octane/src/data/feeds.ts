@@ -602,7 +602,7 @@ function applyChanges(
 		sequence,
 		viewed,
 		streamRemoval,
-		holdBack,
+		checkRow,
 		hasNewerCopy,
 		relatedRecord,
 		record,
@@ -626,11 +626,6 @@ function applyChanges(
 		}
 	}
 	const through = frame ? frame.through : Infinity;
-	/** Apply a row that was held back at `at`, behind everything that came since. */
-	function applyLate(put: Entity<any>, value: unknown, at: number): void {
-		applyChanges(store, [{ put, value }], Math.min(receivedAt, at), source, after);
-	}
-
 	function fallbackFrame(at = receivedAt, baseSeq?: number) {
 		return {
 			receivedAt: at,
@@ -897,9 +892,10 @@ function applyChanges(
 			}
 			continue;
 		}
+		const value = 'put' in change ? change.value : null;
 		const entity = 'put' in change ? change.put : change.remove;
 		const id = 'put' in change ? entity.id(change.value) : change.id;
-		const value = 'put' in change ? holdBack(entity, id, change.value, applyLate) : null;
+		if ('put' in change) checkRow(entity, id, value);
 		names.add(entity.name);
 		const held = holding(entity, id);
 		let disputed = false;

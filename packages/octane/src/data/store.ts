@@ -332,13 +332,8 @@ export interface StoreInternals {
 	): boolean | 'superseded';
 	/** Remember a feed removal outside the shared table for later streamed reads only. */
 	streamRemoval(entity: Entity<any>, id: string): void;
-	/** A feed's row, with the newer edits if it is the late echo of an earlier one. */
-	holdBack(
-		entity: Entity<any>,
-		id: string,
-		value: any,
-		apply: (entity: Entity<any>, value: unknown, at: number) => void,
-	): unknown;
+	/** Load a record again soon if a feed's row for it may be older than the last write to it. */
+	checkRow(entity: Entity<any>, id: string, value: unknown): void;
 	/** Whether a read holding the record has a newer copy, which supersedes the edit. */
 	hasNewerCopy(entity: Entity<any>, id: string, value: unknown, newer: NewerCopy): boolean;
 	/** The shared record as a view shows it, or `undefined` where its load found none. */
@@ -1697,18 +1692,10 @@ export function createStore(
 		/** The row from before them. */
 		first: any;
 		readonly writes: Operation[];
-		/** The last one the feed brought back. */
-		last?: Operation;
-		/** The feed's last row. */
-		told?: unknown;
-		/** Show it after all. Set while it is held back. */
-		release?: (() => void) | undefined;
 		until: number;
 		timer?: ReturnType<typeof setHostTimeout>;
 	}
 	const echoes = new Map<string, Echoes>();
-	/** How many of those writes an entity's feed brought back in a row. */
-	const echoed = new Map<string, number>();
 
 	/** The remembered writes that were not refused. */
 	const sent = ({ writes }: Echoes) =>
@@ -1761,17 +1748,14 @@ export function createStore(
 			const { write, entityId } = held.writes[0]!;
 			const { name } = write.effect!.entity;
 			const reload = new Set([...selectors(key), ...selectors(key, joining)]);
-			// Either the feed's row is the newest or mine is, and the two can belong to different views.
-			const rows = [held.told, rowAfter(held.told, sent(held))];
+			// Either the row that shows is the newest or mine is. The two can belong to different views.
+			const rows = [
+				records.get(name)?.get(entityId)?.value ?? null,
+				rowAfter(held.first, sent(held)),
+			];
 			for (const entry of viewEntries(name))
 				if (rows.some((row) => covers(entry, entityId, row))) reload.add(entry);
 			reloadAll(reload);
-			// Where the server gives no answer, the feed's row is the newest there is.
-			void Promise.allSettled([...reload].map((entry) => entry.inflight)).then(() => {
-				if (echoes.get(key) !== held || ![...reload].some((entry) => entry.error)) return;
-				echoes.delete(key);
-				held.release?.();
-			});
 		}, 1000);
 	}
 
@@ -5385,60 +5369,14 @@ export function createStore(
 			// receipts, not validation order, so queued puts can follow removals.
 			return (removed.get(key)?.receivedAt ?? 0) <= receivedAt;
 		},
-		holdBack(entity, id, value, apply) {
+		checkRow(entity, id, value) {
 			const key = recordKey(entity, id);
 			const held = echoesOf(key);
-			if (!held) return value;
+			if (!held) return;
 			clearHostTimeout(held.timer);
-			const { first } = held;
-			const writes = sent(held);
-			const fields = Object.keys(first).filter((field) =>
-				writes.some(({ input }) => field in ((input ?? {}) as object)),
-			);
-			const fits = [first, ...writes].map((_, count) => {
-				const row = rowAfter(first, writes.slice(0, count));
-				return fields.every((field) => sameWireValue(value[field], row[field]));
-			});
-			const next = writes.indexOf(held.last!) + 1;
-			const own = fits.indexOf(true, next + 1) - 1;
-			const write = writes[own];
-			const record = records.get(entity.name)?.get(id);
-			const copies = record?.copies ?? [];
-			// A switch has few values, so another person's change can look like an echo. Hold a row back
-			// only after two in a row that nothing else explains.
-			const proof =
-				own === next &&
-				write!.status === 'confirmed' &&
-				fits.filter(Boolean).length === 1 &&
-				hasCopy(copies, value, write!.input as object);
-			let proofs = echoed.get(entity.name) ?? 0;
-			if (proof) proofs++;
-			else if (own > next || proofs < 2) proofs = 0;
-			echoed.set(entity.name, proofs);
-			if (write) held.last = write;
-			if (own === writes.length - 1 || (proofs < 2 && fits.at(-1))) {
-				echoes.delete(key);
-				return value;
-			}
-			held.told = value;
-			held.release = undefined;
-			check(key, held);
-			if (!write || proofs < 2) return value;
-			const at = ++sequence;
-			held.release = () =>
-				apply(
-					entity,
-					rowAfter(
-						value,
-						sent(held).filter(({ settledSeq }) => settledSeq > at),
-					),
-					at,
-				);
-			if (record && hasCopy(copies, value)) return record.value;
-			return rowAfter(
-				value,
-				writes.slice(own + 1).filter(({ status }) => status === 'confirmed'),
-			);
+			// Once a feed has what was written last, nothing older follows.
+			if (sameWireValue(value, rowAfter(value, sent(held)))) echoes.delete(key);
+			else check(key, held);
 		},
 		streamRemoval(entity, id) {
 			const key = recordKey(entity, id);

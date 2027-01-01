@@ -101,32 +101,6 @@ describe.sequential('a field that shows a record while it is typed into', () => 
 					expect(await shown()).toBe('Mine');
 					expect(await page.evaluate(() => window.__typedText.saved())).toBe('Mine');
 				}));
-
-			it('keeps letters when the feed brings earlier text back late', () =>
-				typing(async ({ page, arrive, reply, shown }) => {
-					const feed = (title: string) =>
-						page.evaluate((title) => window.__typedText.feed(title), title);
-					const type = async (letter: string) => {
-						await page.keyboard.press(letter);
-						await arrive();
-						await reply();
-					};
-					// The feed repeats the first two at once, so the store knows that it does.
-					await type('M');
-					await feed('M');
-					await type('y');
-					await feed('My');
-					for (const letter of ' bo') await type(letter);
-					await feed('My ');
-					await feed('My b');
-					expect(await shown()).toBe('My bo');
-					await type('o');
-					await type('k');
-					expect(await shown()).toBe('My book');
-					for (const title of ['My bo', 'My boo', 'My book']) await feed(title);
-					expect(await shown()).toBe('My book');
-					expect(await page.evaluate(() => window.__typedText.saved())).toBe('My book');
-				}));
 		});
 	}
 });
