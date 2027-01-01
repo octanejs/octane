@@ -1271,6 +1271,33 @@ describe('raw <form action={fn}> auto-reset', () => {
 		expect((r.find('#field') as HTMLInputElement).value).toBe('');
 		r.unmount();
 	});
+
+	it.each(['throws', 'rejects'])('keeps what was typed if the action %s', async (outcome) => {
+		const failure = new Error('offline');
+		const errors: unknown[] = [];
+		const onError = (event: ErrorEvent) => {
+			errors.push(event.error);
+			event.preventDefault();
+		};
+		window.addEventListener('error', onError);
+		const r = mount(RawForm, {
+			action: () => {
+				if (outcome === 'throws') throw failure;
+				return Promise.reject(failure);
+			},
+		});
+		try {
+			const field = r.find('#field') as HTMLInputElement;
+			field.value = 'typed';
+			submit(r.container);
+			await settle();
+			expect(field.value).toBe('typed');
+			expect(errors).toEqual([failure]);
+		} finally {
+			r.unmount();
+			window.removeEventListener('error', onError);
+		}
+	});
 });
 
 describe('<form action> function → string → function toggle', () => {

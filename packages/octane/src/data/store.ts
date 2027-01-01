@@ -1272,7 +1272,8 @@ export function createStore(
 		const stored: Stored = {
 			value: span ? confirmedRows(entry) : entry.base,
 			savedAt: entry.fetchedAt,
-			stale: entry.stale,
+			// A check that still waits is lost when this copy is read back, so the copy loads on first use.
+			stale: entry.stale || !!span?.omitted,
 			span: span && { start: span.start, first: span.first, last: span.last },
 			tags: [...entry.tags, ...entry.names],
 		};
