@@ -345,12 +345,15 @@ function handleFormSubmit(
 	};
 
 	let result: unknown;
+	// startTransition reports a synchronous throw. The form then keeps what was typed.
+	let returned = isDispatcher;
 	try {
 		if (isDispatcher) {
 			result = fn(data);
 		} else {
 			startTransition(() => {
 				result = fn(data);
+				returned = true;
 				return result as void | Promise<unknown>;
 			});
 		}
@@ -365,7 +368,7 @@ function handleFormSubmit(
 		return;
 	}
 	Promise.resolve(result).then(
-		() => settle(true),
+		() => settle(returned),
 		() => settle(false),
 	);
 }

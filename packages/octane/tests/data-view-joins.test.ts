@@ -975,6 +975,31 @@ describe('octane/data views with relations', () => {
 		}
 	});
 
+	it('loads the rows again when their author changed while a rename was out', async () => {
+		const server = chatServer();
+		const reply = Promise.withResolvers<void>();
+		const store = createDataStore({
+			transport: async (request, signal) => {
+				const answer = await server.transport(request, signal);
+				if (request.kind === 'write') await reply.promise;
+				return answer;
+			},
+		});
+		const handle = store.read(inbox);
+		await ready(handle);
+		server.log.length = 0;
+		const saved = store.write(renameUser, { id: 'u0', name: 'Mine' });
+		await vi.waitFor(() => expect(server.log).toEqual(['rename u0']));
+		const theirs = { id: 'u0', name: 'Theirs' };
+		server.users.set('u0', theirs);
+		receive(store, [{ put: User, value: { ...theirs } }]);
+		reply.resolve();
+		await saved;
+		await quiet();
+		expect(authors(handle)).toEqual(['Theirs', 'Brook', 'Theirs']);
+		expect(server.log).toEqual(['rename u0', 'messages.inbox 0+24']);
+	});
+
 	it('shows a record that arrives for a key that pointed at none', async () => {
 		const server = chatServer();
 		const store = createDataStore({ transport: server.transport });

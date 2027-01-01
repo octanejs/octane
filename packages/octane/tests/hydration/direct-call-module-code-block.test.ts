@@ -6,9 +6,10 @@ import { loadCompiledFixtureSource, type CompiledFixtureModule } from '../_serve
 // `@{ … }` is shorthand for returning JSX: `function F(v) @{ …; <p /> }` means
 // `function F(v) { …; return <p />; }`. A module-level template function is
 // also a component, so rendering it (`<F />`, `{F}`) runs its compiled body.
-// When module code calls it directly instead, the call must return the JSX value
-// its returned-JSX twin returns: on a client mount and update, on the server,
-// and through hydration of that server markup.
+// When module code, another module or a `<Hydrate>` part calls it directly
+// instead, the call must return the JSX value its returned-JSX twin returns: on
+// a client mount and update, on the server, and through hydration of that server
+// markup.
 
 type Props = { v: string };
 
@@ -409,10 +410,14 @@ function newContainer(): HTMLElement {
 	return container;
 }
 
-// Hydration and range markers are not part of the rendered content. A style
-// scope's class hash depends on the module id.
+// Hydration and range markers, and the element that `<Hydrate>` renders around
+// its children, are not part of the rendered content. A style scope's class hash
+// depends on the module id.
 const content = (html: string) =>
-	html.replace(/<!--[^]*?-->/g, '').replace(/\btsrx-[0-9a-z]+/g, 'tsrx-scope');
+	html
+		.replace(/<!--[^]*?-->/g, '')
+		.replace(/<div data-octane-hydrate-id[^>]*>([^]*?)<\/div>/g, '$1')
+		.replace(/\btsrx-[0-9a-z]+/g, 'tsrx-scope');
 
 interface Compiled {
 	client: CompiledFixtureModule;
@@ -523,4 +528,195 @@ describe.each(FLAVORS)('a directly called module-level @{} function (%o)', (flav
 			});
 		}
 	}
+});
+
+interface ImportedCase {
+	/** The helper, written with the `@{ … }` function. */
+	block: string;
+	/** The same helper, written with the function's returned-JSX form. */
+	returned: string;
+	/** The markup of `show(v)`. */
+	html: (v: string, first: string) => string;
+}
+
+const IMPORTED: Record<string, ImportedCase> = {
+	'an arrow': {
+		block: `export const show = (v: string) => @{ <p>{v}</p> };`,
+		returned: `export const show = (v: string) => <p>{v}</p>;`,
+		html: (v) => `<p>${v}</p>`,
+	},
+	'a declaration rendering a directive': {
+		block: `export function show(v: string) @{
+	@if (v === 'A') {
+		<p>{v}</p>
+	} @else {
+		<i>{v}</i>
+	}
+}`,
+		returned: `export function show(v: string) {
+	return v === 'A' ? <p>{v}</p> : <i>{v}</i>;
+}`,
+		html: (v) => (v === 'A' ? `<p>${v}</p>` : `<i>${v}</i>`),
+	},
+	'an arrow calling a hook': {
+		block: `import { useState } from 'octane';
+export const show = (v: string) => @{
+	const [first] = useState(v);
+	<p>{first + '/' + v}</p>
+};`,
+		returned: `import { useState } from 'octane';
+export const show = (v: string) => {
+	const [first] = useState(v);
+	return <p>{first + '/' + v}</p>;
+};`,
+		html: (v, first) => `<p>${first}/${v}</p>`,
+	},
+	'an arrow providing a context of its module': {
+		block: `import { createContext, use } from 'octane';
+const Theme = createContext('none');
+function Label() @{ <i>{use(Theme) as string}</i> }
+export const show = (v: string) => @{ <Theme value={v}><Label /></Theme> };`,
+		returned: `import { createContext, use } from 'octane';
+const Theme = createContext('none');
+function Label() @{ <i>{use(Theme) as string}</i> }
+export const show = (v: string) => <Theme value={v}><Label /></Theme>;`,
+		html: (v) => `<i>${v}</i>`,
+	},
+};
+
+const PAGES = {
+	template: `import { show } from './helper.tsrx';
+export function H(props: { v: string }) @{ <section>{show(props.v)}<b>x</b></section> }`,
+	'`<Hydrate>` part': `import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import { show } from './helper.tsrx';
+const when = load();
+export function H(props: { v: string }) @{
+	<section><Hydrate when={when}>{show(props.v)}</Hydrate><b>x</b></section>
+}`,
+};
+
+function loadPage(source: string, id: string, { dev }: Flavor, helper?: string): Compiled {
+	const compiled = {} as Compiled;
+	for (const mode of ['client', 'server'] as const) {
+		const compileOptions = { dev };
+		const runtimeModules: Record<string, CompiledFixtureModule> = {};
+		const load = (code: string, moduleId: string) =>
+			loadCompiledFixtureSource(code, { id: moduleId, mode, compileOptions, runtimeModules });
+		if (helper !== undefined) runtimeModules['./helper.tsrx'] = load(helper, 'helper.tsrx');
+		if (mode === 'client' && source.includes('<Hydrate'))
+			runtimeModules[`./${id}?octane-hydrate=0`] = load(source, `${id}?octane-hydrate=0`);
+		compiled[mode] = load(source, id);
+	}
+	return compiled;
+}
+
+async function expectAdopted(compiled: Compiled, expected: string[]) {
+	const result = await hydrate(compiled);
+	expect(result.recoverable).toEqual([]);
+	expect(result.errors).toEqual([]);
+	expect(result.hydrated).toBe(expected[0]);
+	expect(result.hydratedElements).toEqual(result.serverElements);
+	expect(result.updated).toBe(expected[1]);
+}
+
+describe.each([false, true])('a @{} function called in another module (dev: %s)', (dev) => {
+	const flavor = { dev, native: false };
+	for (const [name, testCase] of Object.entries(IMPORTED)) {
+		for (const [place, page] of Object.entries(PAGES)) {
+			it(`renders and hydrates ${name} imported into a ${place}`, async () => {
+				const block = loadPage(page, 'page.tsrx', flavor, testCase.block);
+				const returned = loadPage(page, 'page.tsrx', flavor, testCase.returned);
+				const expected = STATES.map((props) => section(testCase.html(props.v, STATES[0].v)));
+				expect(content(serverHtml(block, STATES[0]))).toBe(expected[0]);
+				expect(content(serverHtml(returned, STATES[0]))).toBe(expected[0]);
+				await expectAdopted(block, expected);
+				await expectAdopted(returned, expected);
+			});
+		}
+	}
+
+	// The page's module declares the helper and passes it to the part's.
+	it.each([
+		['an exported helper', `export const Show = (v: string) => @{ <p>{v}</p> };`, ''],
+		[
+			'a helper that the page keeps too',
+			`const Show = (v: string) => @{ <p>{v}</p> };`,
+			'{typeof Show}',
+		],
+		['a declaration', `export function Show(v: string) @{ <p>{v}</p> }`, ''],
+	])('hydrates %s that only a `<Hydrate>` part calls', async (_name, helper, kept) => {
+		const page = `import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+const when = load();
+${helper}
+export function H(props: { v: string }) @{
+	<section><Hydrate when={when}>{Show(props.v)}</Hydrate><b>x</b>${kept}</section>
+}`;
+		const tail = kept && 'function';
+		await expectAdopted(
+			loadPage(page, 'page.tsrx', flavor),
+			STATES.map((props) => `<section><p>${props.v}</p><b>x</b>${tail}</section>`),
+		);
+	});
+
+	// In production, a context that only templates use becomes a lighter one, which
+	// returned JSX cannot render.
+	it.each([
+		['a nested helper', '', 'const show = (v: string) => @{ PROVIDER };', '{show(props.v)}', ''],
+		[
+			'a nested helper passed to map',
+			'',
+			'const show = (v: string) => @{ PROVIDER };',
+			'{[props.v].map(show)}',
+			'',
+		],
+		[
+			'an exported helper',
+			'export function Show(v: string) @{ PROVIDER }',
+			'',
+			'{Show(props.v)}',
+			'',
+		],
+		[
+			'a helper that the page keeps too',
+			'function Show(v: string) @{ PROVIDER }',
+			'',
+			'{Show(props.v)}',
+			'{typeof Show}',
+		],
+	])(
+		'hydrates a context provider in %s that only a `<Hydrate>` part calls',
+		async (_name, declaration, setup, call, kept) => {
+			const page = `import { createContext, Hydrate, use } from 'octane';
+import { load } from 'octane/hydration';
+const when = load();
+const Theme = createContext('none');
+function Label() @{ <i>{use(Theme) as string}</i> }
+${declaration}
+export function H(props: { v: string }) @{
+	${setup}
+	<section><Hydrate when={when}>${call}</Hydrate><b>x</b>${kept}</section>
+}`.replace('PROVIDER', '<Theme value={v}><Label /></Theme>');
+			const tail = kept && 'function';
+			await expectAdopted(
+				loadPage(page, 'page.tsrx', flavor),
+				STATES.map((props) => `<section><i>${props.v}</i><b>x</b>${tail}</section>`),
+			);
+		},
+	);
+
+	it('hydrates a nested helper that only a `<Hydrate>` part calls', async () => {
+		const page = `import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+const when = load();
+export function H(props: { v: string }) @{
+	const show = (v: string) => @{ <p>{v}</p> };
+	<section><Hydrate when={when}>{show(props.v)}</Hydrate><b>x</b></section>
+}`;
+		await expectAdopted(
+			loadPage(page, 'page.tsrx', flavor),
+			STATES.map((props) => section(`<p>${props.v}</p>`)),
+		);
+	});
 });
