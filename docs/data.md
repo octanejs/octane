@@ -169,7 +169,9 @@ Neither renderer's `use` accepts a read handle.
 - A view's records are shared: one table per entity holds the newest confirmed
   copy of each record any view loaded, and every view of the entity is
   evaluated over it with outstanding edits applied. The store loads a margin
-  beyond the visible window.
+  beyond the visible window. If a feed or another load changed a record while
+  a write to it was out, only the server knows which came last. The views then
+  show the write's reply first, and reload once no edit is pending.
 - A view's related records are shared records of their own entities. A row
   shows each with outstanding edits applied, and is the same object until its
   record or one of its related records changes. A change to a related record
@@ -608,6 +610,42 @@ function Book({ id }) {
 A store with `persist.journal` settles a journaled write's uncertain outcome
 by itself after a restart; within a session, deciding it is the app's.
 
+### Saving while somebody types
+
+A field that saves with every key should keep its own text, and only send the
+writes. `defaultValue`, as in the dialog above, does that too.
+
+```tsx
+function BookTitle({ book }) {
+	const store = useDataStore();
+	const [title, setTitle] = useState(book.title);
+	return (
+		<input
+			value={title}
+			onInput={(event) => {
+				const typed = event.currentTarget.value;
+				setTitle(typed);
+				void store.write(renameBook, { id: book.id, title: typed }).catch(() => {});
+			}}
+		/>
+	);
+}
+```
+
+With `value={book.title}` instead, the field shows what the store last heard,
+and the next key builds on that. A feed that is late brings back the text from a
+few keys ago, and every letter typed since is then lost. Somebody else's change
+to another field does the same if its event is older than your last write: the
+event has your text as it was then.
+
+The store shows such an event, because it can't tell it from somebody putting an
+old value back. If you wrote to the record within the last 5 seconds, and neither
+this event nor an earlier one has what you wrote last, the store loads the reads
+that show the record and all open lists of its type again a second later. That
+repairs them if the feed leaves out your own writes, but letters lost in the
+field stay lost. The older text can stay until the next load if the feed's events
+overtake each other, or if your last write puts back what the record had before.
+
 ### Write order and dependencies
 
 - Writes with an effect on the same record are sent one at a time, in the
@@ -673,6 +711,10 @@ active. A refresh then could miss an edit made before the source subscribes.
   computer's clock was set back. Values loaded or restored later stay, as do
   saved copies of reads this tab has not opened: the tab that received the
   changes marked those.
+- Send rows with the same fields as the reads have. If a row lacks a field that
+  a write's reply has, or has more fields in a nested object, the store can't
+  tell your own write from somebody else's change. A write whose event arrives
+  before its reply then reloads the views once.
 - Frames apply in order. Event IDs seen recently (256 per feed) apply once.
   An event received before a failed refresh can supply a stale value alongside
   the error, even if validation finishes later.

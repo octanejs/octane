@@ -332,6 +332,8 @@ export interface StoreInternals {
 	): boolean | 'superseded';
 	/** Remember a feed removal outside the shared table for later streamed reads only. */
 	streamRemoval(entity: Entity<any>, id: string): void;
+	/** Load a record again soon if a feed's row for it may be older than the last write to it. */
+	checkRow(entity: Entity<any>, id: string, value: unknown): void;
 	/** Whether a read holding the record has a newer copy, which supersedes the edit. */
 	hasNewerCopy(entity: Entity<any>, id: string, value: unknown, newer: NewerCopy): boolean;
 	/** The shared record as a view shows it, or `undefined` where its load found none. */
@@ -503,6 +505,13 @@ interface StoredRecord {
 	readonly receivedAt: number;
 	/** The last change a write or a feed made to the record, kept when a load brings a newer copy. */
 	readonly change: Change | undefined;
+	/**
+	 * The last copies that are nobody else's news: the row as the first open write went out, and
+	 * each reply. A feed or a load can bring one late.
+	 */
+	copies: readonly unknown[];
+	/** Somebody else's copy that a write's reply replaced, though it may be the newer one. */
+	replaced?: unknown;
 }
 
 /**
@@ -655,6 +664,8 @@ export interface Operation {
 	readonly undecided: Map<Entry, ConfirmedCopy>;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
 	settledSeq: number;
+	/** The record in the reply, if it had one. */
+	replied?: any;
 }
 
 /** @internal A masked read. An ordinary pending read has its own snapshot. */
@@ -689,6 +700,9 @@ const MAX_SEED_CONFLICTS = 512;
 
 /** A server-side cap also applies; this bounds what one write asks for. */
 const MAX_REFRESH = 8;
+
+/** How many copies a record remembers: a feed can bring the echo of a write this many writes late. */
+const COPIES = 8;
 
 /** Rows a view loads either side of what it shows, so small moves need no reload. */
 const MARGIN = 20;
@@ -726,6 +740,22 @@ function wireInput(entry: Entry): unknown {
 	const asked = offset - start + limit;
 	const count = Math.max(asked, Math.min(entry.read.view.max, asked + MARGIN + 1));
 	return { ...(entry.input as object), offset: start, limit: count };
+}
+
+/** Whether `row` says the same as `part` in every field of `part`. */
+function hasAll(row: any, part: any): boolean {
+	return Object.keys(part).every((key) => sameWireValue(row[key], part[key]));
+}
+
+/** With a `reply`, fields that a copy lacks count as known unless the reply says something else. */
+function hasCopy(copies: readonly unknown[], value: unknown, reply?: object): boolean {
+	return copies.some(
+		(copy: any) => sameWireValue(copy, value) || (reply && hasAll(value, { ...reply, ...copy })),
+	);
+}
+
+function withCopy(copies: readonly unknown[], value: unknown): readonly unknown[] {
+	return hasCopy(copies, value) ? copies : [...copies, value].slice(-COPIES);
 }
 
 /** Whether two rows show the same fields, so an unchanged view keeps its array. */
@@ -1246,7 +1276,8 @@ export function createStore(
 		const stored: Stored = {
 			value: span ? confirmedRows(entry) : entry.base,
 			savedAt: entry.fetchedAt,
-			stale: entry.stale,
+			// A check that still waits is lost when this copy is read back, so the copy loads on first use.
+			stale: entry.stale || !!span?.omitted || awaitsCheck(entry),
 			span: span && { start: span.start, first: span.first, last: span.last },
 			tags: [...entry.tags, ...entry.names],
 		};
@@ -1567,6 +1598,7 @@ export function createStore(
 		const change = source
 			? old?.change
 			: { seq, ...publicationTime(), madeSeq: write?.madeSeq ?? 0, after: write?.after };
+		const copies = old?.copies ?? [];
 		table.set(id, {
 			value,
 			seq,
@@ -1574,6 +1606,7 @@ export function createStore(
 			change,
 			origin: write ? change : origin,
 			localOrder,
+			copies: write ? withCopy(copies, value) : copies,
 		});
 		reach(entity.name, id);
 		saveJoined(entity.name, id);
@@ -1651,8 +1684,128 @@ export function createStore(
 					entityId === operation.entityId,
 			);
 		if (drafted) for (const entry of selectors(name)) reached.add(entry);
-		if (operation.status !== 'confirmed')
-			for (const entry of reached) operation.undecided.set(entry, confirmedCopy(entry, operation));
+		if (operation.status === 'confirmed') return;
+		for (const entry of reached) operation.undecided.set(entry, confirmedCopy(entry, operation));
+		if (effect.kind === 'patch') remember(operation);
+	}
+
+	/** The last writes to a record, from any tab on this worker. A feed can bring their rows back late. */
+	interface Echoes {
+		/** The row from before them. */
+		first: any;
+		readonly writes: Operation[];
+		until: number;
+		/** The last row a feed brought. */
+		row?: any;
+		/** When to load the record again, after a row that may be older than the writes. Else 0. */
+		due: number;
+	}
+	const echoes = new Map<string, Echoes>();
+	let checking: ReturnType<typeof setHostTimeout> | undefined;
+
+	/** The remembered writes that were not refused. */
+	const sent = ({ writes }: Echoes) =>
+		writes.filter((write) => write.status === 'confirmed' || operations.includes(write));
+
+	const isOut = (held: Echoes) => sent(held).some(({ status }) => status === 'pending');
+
+	/** The writes whose echo can still come: while one is out, for 5 seconds after that, and until a check has run. */
+	function echoesOf(key: string): Echoes | undefined {
+		const held = echoes.get(key);
+		if (held && (held.due || held.until >= hostNow() || isOut(held))) return held;
+	}
+
+	function remember(operation: Operation): void {
+		const key = recordKey(operation.write.effect!.entity, operation.entityId);
+		let held = echoesOf(key);
+		if (held?.writes.includes(operation)) return;
+		if (!held) {
+			let first: any;
+			for (const copy of operation.undecided.values()) first ??= copiedRow(copy, operation);
+			if (!first) return;
+			held = { first, writes: [], until: 0, due: 0 };
+		}
+		held.until = hostNow() + 5000;
+		held.writes.push(operation);
+		if (held.writes.length > 32) held.first = rowAfter(held.first, [held.writes.shift()!]);
+		// The record written last goes last, so the ones to forget come first.
+		echoes.delete(key);
+		for (const [other, old] of echoes) {
+			if (old.due) continue;
+			if (old.until >= hostNow()) break;
+			echoes.delete(other);
+			if (!isOut(old)) continue;
+			// It stays, but behind the ones to forget.
+			old.until = hostNow() + 5000;
+			echoes.set(other, old);
+		}
+		echoes.set(key, held);
+	}
+
+	/** `row` with what `writes` say about its fields. */
+	function rowAfter(row: any, writes: Operation[]): any {
+		const next = { ...row };
+		for (const { input } of writes)
+			for (const [field, value] of Object.entries((input ?? {}) as object))
+				if (field in row) next[field] = value;
+		return next;
+	}
+
+	/** Whether the last row of a feed has what was written last, or what the server made of it. */
+	function brought(held: Echoes): boolean {
+		const { row } = held;
+		const writes = sent(held);
+		// By field, as the server may have handled the writes in another order.
+		const last = new Map<string, any>();
+		for (const write of writes) for (const field in write.input as object) last.set(field, write);
+		// With a write open, a reply may not be the server's last word.
+		const settled = writes.every(({ status }) => status === 'confirmed');
+		return [...last].every(
+			([field, { input, replied }]) =>
+				sameWireValue(row[field], input[field]) ||
+				(settled && sameWireValue(row[field], replied?.[field])),
+		);
+	}
+
+	/** Once a second while any are due, load what shows the records that are and have no write out. */
+	function check(): void {
+		checking ??= setHostTimeout(() => {
+			checking = undefined;
+			const reload = new Set<Entry>();
+			// The same lists answer for every record that is due.
+			for (const [key, held] of echoes) {
+				if (!held.due) continue;
+				if (held.due > hostNow() || isOut(held)) {
+					check();
+					continue;
+				}
+				held.due = 0;
+				// The reply may have come since. But the row can also be from before the last write,
+				// so older ones may still follow.
+				if (isGone(key, held) || brought(held)) continue;
+				for (const entry of checked(key, held)) reload.add(entry);
+			}
+			reloadAll(reload);
+		}, 1000);
+	}
+
+	/** Whether the record was deleted, and no late reply brought it back. */
+	function isGone(key: string, { writes }: Echoes): boolean {
+		const { write, entityId } = writes[0]!;
+		// A restored record can show in a read without being in the shared table.
+		const held = selecting.has(key) || records.get(write.effect!.entity.name)?.has(entityId);
+		return removed.has(key) && !held;
+	}
+
+	/** What a check of the record under `key` loads. One list could only tell that the record left it. */
+	function checked(key: string, held: Echoes): Set<Entry> {
+		const { name } = held.writes[0]!.write.effect!.entity;
+		return new Set([...selectors(key), ...selectors(key, joining), ...viewEntries(name)]);
+	}
+
+	function awaitsCheck(entry: Entry): boolean {
+		for (const [key, held] of echoes) if (held.due && checked(key, held).has(entry)) return true;
+		return false;
 	}
 
 	/** The reads listed under `key`. Most records have one, so a set is made only for a second. */
@@ -2173,6 +2326,17 @@ export function createStore(
 		return { read: entry.read, value: entry.base, row };
 	}
 
+	/** The record in a read's confirmed copy. */
+	function copiedRow({ read, value, row }: ConfirmedCopy, { write, entityId }: Operation): any {
+		if (!read || !value) return read ? undefined : row;
+		const { name, id } = write.effect!.entity;
+		for (const { entity, source } of selections(read, value)) {
+			const rows = entity.name === name ? (Array.isArray(source) ? source : [source]) : [];
+			const found = rows.find((item) => id(item) === entityId);
+			if (found) return row ?? found;
+		}
+	}
+
 	/** Whether a read still has what `operation` replaced, and so most likely missed the write. */
 	function missed(operation: Operation, entry: Entry): boolean {
 		const { write, entityId, input, undecided } = operation;
@@ -2180,17 +2344,19 @@ export function createStore(
 		if (!replaced) return false;
 		const current = confirmedCopy(entry, operation);
 		if (replaced.value === current.value && replaced.row === current.row) return true;
-		const { name, id } = write.effect!.entity;
-		const [before, now] = [replaced, current].map(({ read, value, row: newer }) => {
-			let row: any = read ? undefined : newer;
-			for (const { entity, source } of read && value ? selections(read, value) : [])
-				if (entity.name === name)
-					row ??= (Array.isArray(source) ? source : [source]).find((item) => id(item) === entityId);
-			if (row) row = newer ?? row;
-			return Object.keys((input ?? {}) as object).map((key) => row?.[key]);
-		});
-		// Any other value is a later change, which counts at once.
-		if (!sameWireValue(before, now)) return !undecided.delete(entry);
+		const now = copiedRow(current, operation);
+		const says = (row: any) =>
+			Object.keys((input ?? {}) as object).every((key) => sameWireValue(now?.[key], row?.[key]));
+		// A load can bring back the row from before the last writes, or what one of them left. Any
+		// other value is a later change, which counts at once.
+		const held = echoes.get(recordKey(write.effect!.entity, entityId));
+		const writes = held ? sent(held) : [];
+		const earlier = says(input) ? [] : writes.slice(0, writes.indexOf(operation) + 1);
+		if (
+			!says(copiedRow(replaced, operation)) &&
+			!earlier.some((_, i) => says(rowAfter(held!.first, writes.slice(0, i))))
+		)
+			return !undecided.delete(entry);
 		undecided.set(entry, current);
 		return true;
 	}
@@ -2330,6 +2496,7 @@ export function createStore(
 				: (requestedAt ?? feedAt ?? frame ?? writeOrder);
 		if (typeof origin === 'number') latestDate = Math.max(latestDate, origin);
 		const seed = order === hasBase || order === fromChunk;
+		const requested = order === 'load' || requestedAt !== undefined;
 		const refreshed = order === fromChunk && newerRead(startedSeq);
 		const newer = refreshed
 			? (other: Entry) => fromChunk(other) || refreshed(other)
@@ -2467,7 +2634,8 @@ export function createStore(
 			} else if (!held) omitted = true;
 			else if (!sameWireValue(held.value, record)) {
 				// The older cached copy may not match the newer window's filter. Recheck it.
-				if (covered) omitted = true;
+				// A write that settled during this load may have replaced a change the load has.
+				omitted ||= covered || (requested && !!held.change && !hasCopy(held.copies, record));
 				kept = true;
 				if (uncertain(held)) retry = true;
 				// The older cached row need not match the search that returned this record.
@@ -2515,7 +2683,7 @@ export function createStore(
 					first: offset > 0 ? (rows[0] ?? null) : null,
 					last: rows.length < limit ? null : rows[rows.length - 1],
 				}),
-				requested: order === 'load' || requestedAt !== undefined,
+				requested,
 				reloaded: false,
 				omitted: false,
 				more: false,
@@ -2532,7 +2700,17 @@ export function createStore(
 			if (seed && selecting.size && !kept) kept = missesSelection(entry, of, loaded, order);
 			// An older copy inside this span that the server left out has changed since.
 			for (const [id, record] of records.get(of.name) ?? []) {
-				if (loaded.has(id) || !inSpan(entry, record.value)) continue;
+				if (loaded.has(id)) continue;
+				const { replaced } = record;
+				const shown = inSpan(entry, record.value);
+				if (replaced !== undefined && (shown || inSpan(entry, replaced))) {
+					// A load from before the reply, or a saved list, leaves its check due. A later load
+					// that has neither copy says that the replaced one is gone.
+					if (startedSeq < record.change!.seq || predates(record.change!, recordKey(of, id)))
+						entry.span.omitted = true;
+					else if (!shown) record.replaced = undefined;
+				}
+				if (!shown) continue;
 				if (
 					!laterRow(startedSeq, origin, record.seq, record.origin) ||
 					publishedSince(record.localOrder, requestedAt) > 0 ||
@@ -2548,6 +2726,11 @@ export function createStore(
 					(record.change && predates(record.change, recordKey(of, id)))
 				) {
 					kept = true;
+					continue;
+				}
+				if (replaced !== undefined && !inSpan(entry, replaced)) {
+					// The change that the reply missed is what took the row out of this view.
+					putRecord(of, replaced, startedSeq, entry, later, false, undefined, origin);
 					continue;
 				}
 				for (const other of viewEntries(of.name)) {
@@ -3985,6 +4168,29 @@ export function createStore(
 			((after !== undefined && operation.after !== undefined && operation.after < after) ||
 				(held && predatesValue(operation, held.localOrder, held.origin)) ||
 				hasNewerCopy(effect.entity, operation.entityId, record, newer));
+		// Somebody else changed the row while the write was out. Only the server knows which came
+		// last, so show the reply, then have every view of the row check once no edit is waiting.
+		// A feed's rows can have more fields than the reply, which can lack one that the write cleared.
+		const told = { ...(operation.input as object), ...(record as object | null) };
+		const changed = !conflict && held && record !== null && held.seq > operation.madeSeq;
+		// A row that has all of the reply stays: what it has on top may be the newer change.
+		const ahead =
+			changed &&
+			hasAll(held.value, told) &&
+			// The write may have cleared a field that the reply lacks and a known copy has.
+			!Object.keys(held.value as object).some(
+				(key) => !(key in told) && held.copies.some((copy: any) => copy[key] !== undefined),
+			);
+		const doubt =
+			changed &&
+			!ahead &&
+			!sameWireValue(held.value, record) &&
+			!hasCopy(held.copies, held.value, told);
+		const echo = effect && echoes.get(recordKey(effect.entity, operation.entityId));
+		if (echo) {
+			echo.until = hostNow() + 5000;
+			operation.replied = record;
+		}
 		if (conflict) {
 			operation.overtaken = true;
 		} else if (effect?.kind === 'remove') {
@@ -3992,7 +4198,10 @@ export function createStore(
 			local = true;
 		} else if (effect && record !== null) {
 			const created = effect.kind === 'create';
-			putRecord(effect.entity, record, operation.settledSeq, null, reload, created, operation);
+			const row = ahead ? held!.value : record;
+			putRecord(effect.entity, row, operation.settledSeq, null, reload, created, operation);
+			const stored = records.get(effect.entity.name)!.get(operation.entityId)!;
+			if (ahead) stored.copies = withCopy(held!.copies, record);
 			local = true;
 		}
 		// A bundled refresh can abort a read whose listener opens another seed.
@@ -4000,6 +4209,11 @@ export function createStore(
 		if (seeds.size > 0) {
 			for (const tag of own) conflictSeed(tag);
 			if (effect) conflictSeed(effect.entity.name, local && effect.kind === 'remove');
+		}
+		// A list in the reply to a write sent before that change arrived can lack it.
+		if (doubt) {
+			const { name } = effect!.entity;
+			touched.set(name, Math.max(touched.get(name) ?? 0, held!.seq));
 		}
 		const refreshed = new Set<Entry>();
 		const pending: Promise<() => Entry | undefined>[] = [];
@@ -4031,6 +4245,8 @@ export function createStore(
 			const wait = !overtaken && pinned(entry) && followed.get(entry.wanted!);
 			if (wait) waits.set(entry, wait);
 			const attempt = overtaken ? attemptOf(entry) : supersede(entry);
+			// The server read this list later than any change an earlier write left in doubt.
+			if (!overtaken && entry.span) entry.span.omitted = false;
 			const startedSeq = ++sequence;
 			const current = () => {
 				if (retired || entries.get(entry.key) !== entry) return false;
@@ -4103,6 +4319,15 @@ export function createStore(
 						},
 					),
 			);
+		}
+		if (doubt) {
+			const { entity } = effect!;
+			const id = operation.entityId;
+			records.get(entity.name)!.get(id)!.replaced = held!.value;
+			for (const entry of viewEntries(entity.name))
+				if (!reload.has(entry) && covers(entry, id, held!.value)) entry.span!.omitted = true;
+			for (const entry of selectors(recordKey(entity, id), joining))
+				if (!reload.has(entry)) entry.span!.omitted = true;
 		}
 		// One reply is one server transaction: adopt every value, then notify.
 		if (pending.length > 0) {
@@ -4316,6 +4541,13 @@ export function createStore(
 			raw = renameId(effect!.entity, raw, entityId, serverId);
 			entityId = serverId;
 		}
+		const held = effect && records.get(effect.entity.name)?.get(entityId);
+		// While another write to the record is open, this can be a change its reply has to check.
+		const open = (other: Operation) =>
+			other.status !== 'confirmed' &&
+			other.entityId === entityId &&
+			other.write.effect?.entity.name === effect!.entity.name;
+		if (held && !operations.some(open)) held.copies = withCopy(held.copies, held.value);
 		return {
 			id,
 			write,
@@ -4798,6 +5030,8 @@ export function createStore(
 		operations = [];
 		queues.clear();
 		assigned.clear();
+		clearHostTimeout(checking);
+		echoes.clear();
 		records.clear();
 		unreported.clear();
 		expiredTables = undefined;
@@ -5186,6 +5420,19 @@ export function createStore(
 			// A rollback-only join must not revive a later deletion. Compare
 			// receipts, not validation order, so queued puts can follow removals.
 			return (removed.get(key)?.receivedAt ?? 0) <= receivedAt;
+		},
+		checkRow(entity, id, value) {
+			const key = recordKey(entity, id);
+			const held = echoesOf(key);
+			if (!held) return;
+			held.row = value;
+			// Once a feed has what was written last, nothing older follows.
+			if (brought(held)) echoes.delete(key);
+			else {
+				// Later rows don't put it off. 900, as a timer can run a little early.
+				held.due ||= hostNow() + 900;
+				check();
+			}
 		},
 		streamRemoval(entity, id) {
 			const key = recordKey(entity, id);

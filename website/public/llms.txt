@@ -742,6 +742,7 @@ Hydration boundaries:
 - `OCTANE_HYDRATE_FUNCTION_CHILD`: Extract the function into a component, or set `split={false}`.
 - `OCTANE_HYDRATE_THIS_CAPTURE`: Pass the value through a local variable, or set `split={false}`.
 - `OCTANE_HYDRATE_SUPER_CAPTURE`: Extract a component, or set `split={false}`.
+- `OCTANE_HYDRATE_CAPTURE_ASSIGNMENT`: Keep the value in state, assign it in a function outside the boundary, or set `split={false}`.
 - `OCTANE_HYDRATE_DIRECT_HOOK`: Call the hook in a child component, or set `split={false}`.
 - `OCTANE_HYDRATE_SPLIT_STYLE`: Keep the whole style scope inside the boundary, move it entirely outside, extract a child component, or set `split={false}`.
 - `OCTANE_HYDRATE_INDEPENDENT_LITERAL`: Write `independent` or `independent={true}`, or `independent={false}`.
