@@ -1,5 +1,6 @@
 // An app can put its modules into chunks of its own. The chunk that starts a page must not
-// run app code early, so the build stops if a group takes in what that chunk needs.
+// run app code early, so the build stops if a group takes in what that chunk needs. It only
+// warns about independent parts, because a browser-only app runs them from any chunk.
 import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -56,8 +57,14 @@ function createApp(card: string) {
 	return root;
 }
 
+const warnings: string[] = [];
+const onLog = (level: string, log: Rollup.RollupLog) => {
+	if (level === 'warn' && log.message.includes('Independent <Hydrate>')) warnings.push(log.message);
+};
+
 /** Build the app and serve its first page. */
 async function buildAndServe(output: Rollup.OutputOptions, card = files['src/Card.tsrx']) {
+	warnings.length = 0;
 	const root = createApp(card);
 	for (const [name, target] of [
 		['octane', path.join(packageRoot, '../octane')],
@@ -68,7 +75,7 @@ async function buildAndServe(output: Rollup.OutputOptions, card = files['src/Car
 		fs.mkdirSync(path.dirname(destination), { recursive: true });
 		fs.symlinkSync(target, destination, 'dir');
 	}
-	await build({ root, logLevel: 'silent', build: { rolldownOptions: { output } } });
+	await build({ root, logLevel: 'silent', build: { rolldownOptions: { output, onLog } } });
 	const { handler } = await import(pathToFileURL(path.join(root, 'dist/server/entry.js')).href);
 	return (await handler(new Request('http://localhost/one'))).text();
 }
@@ -93,31 +100,45 @@ describe('chunk groups of an app', { timeout: 120_000 }, () => {
 		expect(html).toContain('<p>late</p>');
 	});
 
-	it('keeps independent parts out of a group', async () => {
-		await expect(buildAndServe({ codeSplitting: alone }, independentCard)).rejects.toThrow(
-			/"ui".*Card\.tsrx\?octane-hydrate=0.*`codeSplitting: \{ includeDependenciesRecursively: false/,
-		);
+	const warning = [
+		expect.stringMatching(
+			/Card\.tsrx\?octane-hydrate=0\..*`codeSplitting: \{ includeDependenciesRecursively: false/,
+		),
+	];
+
+	it('says how to keep independent parts out of a group', async () => {
+		const html = await buildAndServe({ codeSplitting: alone }, independentCard);
+		expect(html).toContain('<p>late</p>');
+		expect(warnings).toEqual(warning);
 		const test = (id: string) => !id.includes('octane-hydrate=') && /Card/.test(id);
 		const codeSplitting = { ...alone, groups: [{ ...group, test }] };
 		expect(await buildAndServe({ codeSplitting }, independentCard)).toContain('<p>late</p>');
+		expect(warnings).toEqual([]);
 	});
 
-	it('needs code splitting for an independent part, also without the Vite plugin', async () => {
+	// Without server HTML, a shared file works: the page imports the part itself.
+	it.each([
+		['its own files', {}, []],
+		['a group', { codeSplitting: alone }, warning],
+		['a single file', { codeSplitting: false }, warning],
+	])('builds independent parts of a browser-only app into %s', async (_, output, expected) => {
+		warnings.length = 0;
 		const root = createApp(independentCard);
-		const compile = (output: Rollup.OutputOptions) =>
-			build({
-				root,
-				configFile: false,
-				logLevel: 'silent',
-				plugins: [compiler()],
-				build: {
-					write: false,
-					rolldownOptions: { input: path.join(root, 'src/main.ts'), external: /^octane/, output },
+		await build({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [compiler()],
+			build: {
+				write: false,
+				rolldownOptions: {
+					input: path.join(root, 'src/main.ts'),
+					external: /^octane/,
+					output,
+					onLog,
 				},
-			});
-		await compile({});
-		await expect(compile({ codeSplitting: false })).rejects.toThrow(
-			/"main" took in an independent <Hydrate>.*Card\.tsrx\?octane-hydrate=0/,
-		);
+			},
+		});
+		expect(warnings).toEqual(expected);
 	});
 });

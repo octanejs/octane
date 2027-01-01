@@ -2,4 +2,4 @@
 'octane': patch
 ---
 
-Stop a Vite build if a chunk group or `codeSplitting: false` puts the code of an independent `<Hydrate>` into a shared file, and say how to avoid it. Until now the build worked, but the part never started in the browser.
+Warn if a Vite build puts the code of an independent `<Hydrate>` into a shared file, as a chunk group or `codeSplitting: false` can do, and say how to avoid it. If a server renders such a part, it never reacts in the browser.
