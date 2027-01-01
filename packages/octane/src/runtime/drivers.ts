@@ -64,6 +64,7 @@ import {
 	type TransitionTaskDriver,
 	unsuspendTransitionHolder,
 	retryTransitionHolder,
+	releaseRenderedHolds,
 	wakeHeldTransitions,
 	COMMIT_OP,
 	journalRootProperty,
@@ -985,6 +986,7 @@ export function ensureScheduledVisibilityDriver(): void {
 	const driver = (SCHEDULED_VISIBILITY_DRIVER ??= {
 		find: findScheduledVisibilityOwner,
 		holdsNativeRead: null,
+		releaseRendered: null,
 		reveal: null,
 		visible: null,
 		rehide: null,
@@ -993,6 +995,7 @@ export function ensureScheduledVisibilityDriver(): void {
 	if (driver.reveal === null) {
 		driver.find = findScheduledVisibilityOwner;
 		driver.holdsNativeRead = holdsNativeRead;
+		driver.releaseRendered = releaseRenderedHolds;
 		driver.reveal = attemptHiddenReveal;
 		driver.visible = renderVisibleTry;
 		if (ROOT_SUSPENSE && TRANSITION_ROOT_DRIVER) ensureTransitionSuspense();
@@ -1008,6 +1011,7 @@ export function installActivityVisibilityDriver(
 		SCHEDULED_VISIBILITY_DRIVER = {
 			find,
 			holdsNativeRead: null,
+			releaseRendered: null,
 			reveal: null,
 			visible: null,
 			rehide,

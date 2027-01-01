@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createRoot, startTransition } from '../src/index.js';
+import { createRoot, flushSync, startTransition } from '../src/index.js';
 import { act, mount } from './_helpers';
 import {
 	MemoSearchPage,
@@ -204,6 +204,41 @@ describe('a transition that starts while a deferred value loads', () => {
 		const { controls, step, arrive, unmount } = await open();
 		await step(() => update(controls), waiting);
 		await arrive('b', arrived);
+		unmount();
+	});
+
+	it('shows an update with the newest results when the older ones never arrive', async () => {
+		const { controls, step, arrive, unmount } = await open();
+		const waiting = 'note pending, results a, count 1';
+		await step(() => controls.startPage(() => controls.setCount(2)), waiting);
+		await step(() => controls.setQuery('c'), waiting);
+		await arrive('c', 'note, results c, count 2');
+		unmount();
+	});
+
+	it('shows an update when the first query, whose results are there, is back', async () => {
+		const { controls, step, unmount } = await open();
+		const waiting = 'note pending, results a, count 1';
+		await step(() => controls.startPage(() => controls.setCount(2)), waiting);
+		await step(() => controls.setQuery('a'), 'note, results a, count 2');
+		unmount();
+	});
+
+	it('ends a transition that is on screen before the data it waits for is replaced', async () => {
+		const { controls, step, arrive, unmount } = await open();
+		await arrive('b', 'note, results b, count 1');
+		await step(() => {
+			controls.startPage(() => controls.setCount(2));
+			flushSync(() => controls.setQuery('c'));
+		}, null);
+		await step(() => controls.setQuery('b'), 'note, results b, count 2');
+		unmount();
+	});
+
+	it('ends a transition that changes nothing when the data it waits for is replaced', async () => {
+		const { controls, step, unmount } = await open();
+		await step(() => controls.startPage(() => {}), 'note pending, results a, count 1');
+		await step(() => controls.setQuery('a'), 'note, results a, count 1');
 		unmount();
 	});
 

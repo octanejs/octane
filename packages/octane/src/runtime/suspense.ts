@@ -3472,7 +3472,16 @@ function listenForResume(owner: ResumeOwner, thenable: TrackedThenable<any>): vo
 		}
 		const persistent = state.tryBlock;
 		if (persistent !== null && !persistent.disposed) {
-			const hiddenAncestor = findSuspenseHiddenTry(persistent.parentBlock);
+			let hiddenAncestor = findSuspenseHiddenTry(persistent.parentBlock);
+			if (hiddenAncestor !== null) {
+				// The ancestor's retry skips the transition work this boundary holds,
+				// and its data arrives only once, so end the hold to render it.
+				releaseHeldTransition(state);
+				// The ancestor shows again now if it only waited for this hold. An effect
+				// in it can have finished this boundary too, with its @catch.
+				if (state.tryBlock !== persistent) return;
+				hiddenAncestor = findSuspenseHiddenTry(persistent.parentBlock);
+			}
 			if (hiddenAncestor !== null) {
 				attemptHiddenReveal(
 					hiddenAncestor,

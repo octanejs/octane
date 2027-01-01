@@ -728,7 +728,8 @@ export function releaseTransitionHookHolder(
 	for (const batch of hold.batches.keys()) {
 		if (partial) {
 			// Even a lone remaining batch must ignore a duplicate ping for its peer.
-			if (hold.batches.get(batch) !== ping) continue;
+			const wait = hold.batches.get(batch);
+			if (wait && wait !== ping) continue;
 			hold.batches.delete(batch);
 		}
 		const unblocked = hold.suspends && --batch.suspended === 0;
@@ -805,7 +806,12 @@ export function stagedRevealGroup(flushed: Set<TrySlot>): TrySlot[] | null {
 					for (const other of HELD_TRANSITIONS) {
 						if (group.includes(other)) continue;
 						const peer = TRANSITION_HOLDERS!.get(other);
-						if (peer === undefined) continue;
+						// An update let this peer render again, which shows if it still waits.
+						if (
+							peer === undefined ||
+							(!peer.suspends && other.hiddenDom === null && !STAGED_REVEALS.has(other))
+						)
+							continue;
 						for (const batch of peer.batches.keys())
 							if (batches.has(rootTransitionBatch(batch))) {
 								group.push(other);
@@ -1956,7 +1962,7 @@ function batchTouchesPaused(batch: TransitionActionBatch, owner: RootRenderOwner
 	return false;
 }
 
-function batchHasPendingBlock(batch: TransitionActionBatch): boolean {
+export function batchHasPendingBlock(batch: TransitionActionBatch): boolean {
 	for (let i = 0; i < batch.blocks.length; i++) {
 		const b = batch.blocks[i];
 		if (!b.disposed && b.pending) return true;

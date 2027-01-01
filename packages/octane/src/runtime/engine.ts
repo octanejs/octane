@@ -310,6 +310,7 @@ import {
 	releaseTransitionHookHolder,
 	HELD_TRANSITIONS,
 	type WarmHarvestEntry,
+	batchHasPendingBlock,
 	rootTransitionBatch,
 	rootRequestBatch,
 	type queueTransitionBlock,
@@ -340,6 +341,7 @@ import {
 	findHiddenActivity,
 	findTryHandler,
 	handleRenderError,
+	releaseHeldTransition,
 } from './suspense.js';
 import {
 	RETAINED_SIGNAL_OWNERS,
@@ -980,7 +982,11 @@ export function suspendingTransitionHold(holder: object): TransitionHold {
 	else if (!hold.suspends) {
 		// The holder suspended its retried work again.
 		hold.suspends = true;
-		for (const held of hold.batches.keys()) held.suspended++;
+		for (const held of hold.batches.keys()) {
+			held.suspended++;
+			// An update can have replaced what it waited for: any answer lets it render again.
+			hold.batches.set(held, null);
+		}
 	}
 	return hold;
 }
@@ -2605,6 +2611,42 @@ export function adoptTransitionQueue(drain?: boolean): void {
 }
 
 /**
+ * After an update, a held transition may render again (wakeHeldTransitions). It
+ * is finished when it may render and has nothing left to render: this ends it,
+ * and the hold of a boundary with none left. A boundary checks that when its own
+ * render ends (renderVisibleTry), but it can hold another transition whose
+ * blocks render only after it, or whose update is already on screen.
+ */
+export function releaseRenderedHolds(): void {
+	for (const state of HELD_TRANSITIONS) {
+		const owner = state.parentBlock.idState.renderOwner!;
+		const transaction = owner.transaction;
+		const hold = TRANSITION_HOLDERS!.get(state);
+		// Without a transaction, this drain rendered nothing here or its render is paused.
+		if (transaction === null || state.hiddenDom !== null || !hold?.batches.size) continue;
+		// The falling edge is transition work, as in settleTransitionFalls.
+		TRANSITION_DEPTH++;
+		for (const batch of hold.batches.keys()) {
+			const root = rootTransitionBatch(batch);
+			if (!transitionBatchReady(root) || batchHasPendingBlock(root)) continue;
+			hold.batches.delete(batch);
+			// It can have joined a ready transition while this hold still waits.
+			if (hold.suspends) batch.suspended--;
+			batch.pendingHolds!--;
+			finishTransitionHookBatch(batch);
+		}
+		if (
+			hold.batches.size === 0 &&
+			(hold.request === -1 || transaction.rootRequest || owner.generation !== hold.request)
+		) {
+			releaseHeldTransition(state);
+			state.pendingThenable = null;
+		}
+		TRANSITION_DEPTH--;
+	}
+}
+
+/**
  * Settle the armed completions once the drain's renders have decided their
  * holds (drainQueue), returning whether that queued more renders. A hook whose
  * block rendered nothing in the drain publishes its falling edge here, and that
@@ -2614,8 +2656,9 @@ export function adoptTransitionQueue(drain?: boolean): void {
  */
 export function settleTransitionFalls(): boolean {
 	const armed = ARMED_TRANSITION_FALLS;
-	if (armed.length === 0) return false;
 	const from = QUEUE.length;
+	if (TRANSITION_HOLDERS !== null) SCHEDULED_VISIBILITY_DRIVER?.releaseRendered?.();
+	if (armed.length === 0) return QUEUE.length !== from;
 	for (let i = 0; i < armed.length; i += 2) {
 		const batch = armed[i] as TransitionActionBatch;
 		const submit = armed[i + 1] as SubmitDispatchRec | null | undefined;
@@ -2795,6 +2838,7 @@ function compareWaveOrder(a: Block, b: Block): number {
 export interface ScheduledVisibilityDriver {
 	find: typeof findScheduledVisibilityOwner;
 	holdsNativeRead: typeof holdsNativeRead | null;
+	releaseRendered: typeof releaseRenderedHolds | null;
 	reveal: typeof attemptHiddenReveal | null;
 	visible: typeof renderVisibleTry | null;
 	// A hidden Activity's re-hide and re-render, set by activityBlock
@@ -3329,6 +3373,8 @@ function drainQueue(): { err: any } | null {
 		if (TRANSITION_ROOT_DRIVER && didSliceYield) {
 			const hadOtherCommits = ROOT_RENDER_TRANSACTIONS.length !== 0;
 			if (hadOtherCommits) {
+				// The other roots are done, and commit before the drain settles.
+				if (TRANSITION_HOLDERS !== null) SCHEDULED_VISIBILITY_DRIVER?.releaseRendered?.();
 				commitRootRenders();
 				if (activitiesToRehide !== null) {
 					for (const activity of activitiesToRehide) SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity);

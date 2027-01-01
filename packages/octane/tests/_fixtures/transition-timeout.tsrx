@@ -56,6 +56,55 @@ export function TimedSuspendingFallback(props: {
 	</Suspense>
 }
 
+type TimedSetters = Record<'outer' | 'inner', (promise: Promise<string>) => void>;
+
+interface TimedProps {
+	set: TimedSetters;
+	initial: Promise<string>;
+	onShow?: ((text: string) => void) | undefined;
+}
+
+function TimedText(props: TimedProps) @{
+	const [promise, setPromise] = useState(props.initial);
+	props.set.outer = setPromise;
+	const text = use(promise) as string;
+	useLayoutEffect(() => props.onShow?.(text));
+	<span>{text}</span>
+}
+
+// The state is around the inner boundary, not inside it.
+function TimedPanel(props: TimedProps) @{
+	const [promise, setPromise] = useState(props.initial);
+	props.set.inner = setPromise;
+	@try {
+		<SuspendingLeaf promise={promise} />
+	} @pending {
+		<span>{'inner loading'}</span>
+	} @catch (error) {
+		<span>{(error as Error).message as string}</span>
+	}
+}
+
+const TIMED_PARTS = ['text', 'panel'];
+
+export function TimedNestedData(props: TimedProps) @{
+	<div>
+		@try {
+			<section>
+				@for (const part of TIMED_PARTS; key part) {
+					@if (part === 'text') {
+						<TimedText set={props.set} initial={props.initial} onShow={props.onShow} />
+					} @else {
+						<TimedPanel set={props.set} initial={props.initial} />
+					}
+				}
+			</section>
+		} @pending {
+			<span>{'outer loading'}</span>
+		}
+	</div>
+}
+
 export function TransitionAddsNestedBoundary(props: {
 	promise: Promise<string>;
 	initiallyVisible: boolean;
