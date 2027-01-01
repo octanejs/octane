@@ -487,6 +487,8 @@ export interface FailsBetweenSectionsProps extends Pick<HidingCleanupProps, 'err
 		after: (count: number) => void;
 	};
 	ownPending: boolean;
+	/** The error of a second cleanup, which runs when the @catch takes the place of the content. */
+	restError?: Error;
 	/** What the @catch loads for an error message. It shows at once if there is nothing. */
 	details: Record<string, Promise<string> | undefined>;
 	onCommit: (entry: string) => void;
@@ -524,14 +526,19 @@ function CountingSection(
 function FailingContent(props: FailsBetweenSectionsProps) @{
 	const [removed, setRemoved] = useState(false);
 	props.api.remove = () => setRemoved(true);
-	@if (removed) {
-		<span>removed</span>
-	} @else {
-		<>
-			<FailingCleanup phase="layout" error={props.error} />
-			<FailsOnDemand api={props.api} text="|ready" />
-		</>
-	}
+	<>
+		@if (removed) {
+			<span>removed</span>
+		} @else {
+			<>
+				<FailingCleanup phase="layout" error={props.error} />
+				<FailsOnDemand api={props.api} text="|ready" />
+			</>
+		}
+		@if (props.restError) {
+			<FailingCleanup phase="layout" error={props.restError} />
+		}
+	</>
 }
 
 function DetailsOfError(props: { error: Error; details: FailsBetweenSectionsProps['details'] }) @{

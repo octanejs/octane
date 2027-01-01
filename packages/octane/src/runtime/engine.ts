@@ -1287,7 +1287,7 @@ let COMMITTING_GENERATION = 0;
 
 /** Makes earlier retries of `owner` stale. A commit of it that is running and current goes on. */
 export function nextRootGeneration(owner: RootRenderOwner): number {
-	const commits = COMMITTING_OWNER === owner && COMMITTING_GENERATION === owner.generation;
+	const commits = hasCurrentCommit(owner);
 	const generation = ++owner.generation;
 	if (commits) {
 		COMMITTING_GENERATION = generation;
@@ -1295,6 +1295,10 @@ export function nextRootGeneration(owner: RootRenderOwner): number {
 	}
 	return generation;
 }
+
+/** Whether a commit of `owner` is running that nothing has replaced. */
+const hasCurrentCommit = (owner: RootRenderOwner): boolean =>
+	COMMITTING_OWNER === owner && COMMITTING_GENERATION === owner.generation;
 
 /** The index of the commit op running, recorded by the refs it queues (RefAttach.op). */
 export let COMMIT_OP = 0;
@@ -1609,6 +1613,7 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 	const owner = transaction.owner;
 	const previousOwner = COMMITTING_OWNER;
 	const previousGeneration = COMMITTING_GENERATION;
+	const shared = hasCurrentCommit(owner);
 	COMMITTING_OWNER = owner;
 	COMMITTING_GENERATION = owner.generation;
 	let failed: { recover: (error: unknown) => void; error: unknown } | undefined;
@@ -1630,7 +1635,7 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 		stale = owner.disposed || owner.generation !== COMMITTING_GENERATION;
 	} finally {
 		COMMITTING_OWNER = previousOwner;
-		COMMITTING_GENERATION = previousGeneration;
+		if (!shared) COMMITTING_GENERATION = previousGeneration;
 	}
 	if (failed === undefined && !stale) return true;
 	if (!transaction.aborted) rollbackRootRender(transaction);
@@ -1798,6 +1803,9 @@ export function commitRootRenders(): void {
 				if (ops.length !== 0) {
 					const previousOwner = COMMITTING_OWNER;
 					const previousGeneration = COMMITTING_GENERATION;
+					// When a cleanup throws, its @catch commits inside the commit that is running.
+					// Both stay current, or none.
+					const shared = hasCurrentCommit(owner);
 					COMMITTING_OWNER = owner;
 					COMMITTING_GENERATION = acceptedGeneration;
 					try {
@@ -1840,7 +1848,7 @@ export function commitRootRenders(): void {
 					} finally {
 						ops.length = 0;
 						COMMITTING_OWNER = previousOwner;
-						COMMITTING_GENERATION = previousGeneration;
+						if (!shared) COMMITTING_GENERATION = previousGeneration;
 						COMMIT_OP = 0;
 						// Everything this commit retired has left the document (retireEventHostTree).
 						if (previousOwner === null) retiringHostsSince = 0;
