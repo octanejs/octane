@@ -521,6 +521,17 @@ export const changes = feed(
 		expect(analyzeDataContracts(client, '/app/books.data.ts').diagnostics).toEqual([]);
 	});
 
+	it('loads no module for a type beside what only the functions used', () => {
+		const typed = `import { read } from 'octane/data';
+import { db, type Row, type Key as Id } from './db.server.ts';
+import { limit, sql, type Page } from './options.ts';
+export const rows = read({ name: 'rows', limit }, async (id: Id) => db.all(sql(id)) as Row[]);
+`;
+		const client = stripDataImplementations(typed, '/app/rows.data.ts')!.code;
+		expect(client).toContain("import type { Row, Key as Id } from './db.server.ts'");
+		expect(client).toContain("import { limit, type Page } from './options.ts'");
+	});
+
 	it('leaves a module with no functions, and any other module, alone', () => {
 		expect(stripDataImplementations(contracts, '/app/books.data.ts')).toBeNull();
 		expect(stripDataImplementations(served, '/app/books.ts')).toBeNull();

@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/adapter-cloudflare",
-  "version": "0.0.93",
+  "version": "0.0.94",
   "license": "MIT",
   "type": "module",
   "engines": {

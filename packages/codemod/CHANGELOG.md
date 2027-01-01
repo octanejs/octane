@@ -1,5 +1,31 @@
 # @octanejs/codemod
 
+## 0.2.45
+
+### Patch Changes
+
+- Updated dependencies [3194a26]
+- Updated dependencies [9afbd44]
+- Updated dependencies [ac668d3]
+- Updated dependencies [765135e]
+- Updated dependencies [0d593fe]
+- Updated dependencies [9667669]
+- Updated dependencies [3194a26]
+- Updated dependencies [5610b23]
+- Updated dependencies [b4af8c5]
+- Updated dependencies [cf82f68]
+- Updated dependencies [9276b2b]
+- Updated dependencies [4c5f421]
+- Updated dependencies [6cdc2b3]
+- Updated dependencies [f7b2024]
+- Updated dependencies [cd6c44c]
+- Updated dependencies [c49086b]
+- Updated dependencies [f1b825e]
+- Updated dependencies [d919bed]
+- Updated dependencies [d2d7bc8]
+- Updated dependencies [cf82f68]
+  - octane@0.46.1
+
 ## 0.2.44
 
 ### Patch Changes

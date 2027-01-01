@@ -296,6 +296,7 @@ import {
 	transitionActionBatchForUpdate,
 	transitionBatchReady,
 	noteTransitionBlock,
+	undoWithPausedTransition,
 	FLUSHED_TRANSITION_BATCHES,
 	CONSUMED_TRANSITION_BLOCKS,
 	clearFlushedTransitions,
@@ -6477,7 +6478,13 @@ function swapDeferredValue<T>(s: DeferredSlot<T>): RootRenderOwner | null {
 		if (owner.current === null || owner.current.disposed) return owner;
 		return TRANSITION_HOLDERS?.get(owner)?.rootStamp === s.block.createdStamp ? owner : null;
 	}
-	if (Object.is(s.value, s.next)) return null;
+	if (Object.is(s.value, s.next)) {
+		// Only a paused render may have the value. If it drops, the swap is due again,
+		// unless the last one is held: its retry renders the value.
+		if (s.swap === null || !rootTransitionBatch(s.swap).pendingHolds)
+			undoWithPausedTransition(s.block.idState.renderOwner, () => spawnDeferredSwap(s));
+		return null;
+	}
 	// Set the flag INSIDE the callback so it wraps only the scheduleRender
 	// for the deferred block: startTransition synchronously notifies
 	// useTransition listeners (tickTransitionCount) BEFORE running fn, and
@@ -6580,6 +6587,7 @@ export function makeRoot(
 	};
 	const renderOwner: RootRenderOwner = {
 		current: rootBlock,
+		container,
 		signalOwner,
 		retry: noop,
 		request: null,
@@ -7063,6 +7071,7 @@ export function makeRoot(
 						NATIVE_READ_PUBLICATIONS.clearDeferredRefs(renderOwner);
 				}
 				renderOwner.current = null;
+				renderOwner.container = null;
 				renderOwner.retry = noop;
 				renderOwner.adopt = undefined;
 				renderOwner.initialDocumentSignals = undefined;

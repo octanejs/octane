@@ -326,6 +326,14 @@ export interface OctaneStrongDependencyReport {
 	reactCompat: { package: string; module: string; importers: string[]; requests?: string[] }[];
 }
 
+/**
+ * Blanks what only the server runs in the authored text that a source map for
+ * the browser carries, and says whether any text changed. `transform` does this
+ * to its own maps; call it on a map that also covers an earlier tool.
+ */
+export function blankServerSourceInMap(
+	map: { sources: Array<string | null>; sourcesContent?: Array<string | null> } | null | undefined,
+): boolean;
 export function createOctaneCompiler(options?: OctaneCompilerOptions): OctaneCompiler;
 
 /** Discover raw-source Octane dependencies from the nearest owning package manifest. */
