@@ -3993,8 +3993,11 @@ export function createStore(
 			for (const tag of own) conflictSeed(tag);
 			if (effect) conflictSeed(effect.entity.name, local && effect.kind === 'remove');
 		}
-		// Lists that come with this write, or with one sent before its reply, can lack that change.
-		if (doubt) touched.set(effect!.entity.name, operation.settledSeq);
+		// A list in the reply to a write sent before that change arrived can lack it.
+		if (doubt) {
+			const { name } = effect!.entity;
+			touched.set(name, Math.max(touched.get(name) ?? 0, held!.seq));
+		}
 		const refreshed = new Set<Entry>();
 		const pending: Promise<() => Entry | undefined>[] = [];
 		const waits = new Map<Entry, { next?: Promise<void> }>();

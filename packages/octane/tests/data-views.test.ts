@@ -1536,13 +1536,13 @@ describe('octane/data views', () => {
 		stop();
 
 		// Checks wait for this edit of another book.
-		const other = store.write(rename, { id: 'b0', title: 'Other' });
+		const other = store.write(rename, { id: 'b2', title: 'Other' });
 		await answer('b1');
 		await saved;
-		await answer('books.shelf 0');
-		await answer('b0');
+		await answer('b2');
 		await other;
-		expect(titles(all)).toEqual(['Theirs', 'Other']);
+		await answer('books.shelf 0');
+		expect(titles(all)).toEqual(['Theirs', 'Book 00']);
 		expect(server.log.filter((line) => line.startsWith('books.shelf'))).toHaveLength(1);
 	});
 
