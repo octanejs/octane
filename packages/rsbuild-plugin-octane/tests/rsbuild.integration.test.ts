@@ -78,6 +78,20 @@ function readJavaScript(root: string) {
 		.join('\n');
 }
 
+/** Answer the page's requests to `origin` from a finished build. */
+async function serveBuild(page: import('playwright').Page, origin: string, root: string) {
+	const { handler } = (await import(pathToFileURL(join(root, 'build/server/entry.js')).href)) as {
+		handler: (request: Request) => Promise<Response>;
+	};
+	await page.route(`${origin}/**`, async (route) => {
+		const { pathname } = new URL(route.request().url());
+		if (pathname.includes('.'))
+			return route.fulfill({ path: join(root, 'build/client', pathname) });
+		const response = await handler(new Request(route.request().url()));
+		return route.fulfill({ contentType: 'text/html', body: await response.text() });
+	});
+}
+
 async function build(root: string, rsbuildConfig: Record<string, unknown>) {
 	const instance = await createRsbuild({ cwd: root, rsbuildConfig: rsbuildConfig as any });
 	await instance.build();
@@ -392,6 +406,205 @@ export function Board() @{
 export default defineConfig({
 	build: { outDir: 'build', minify: false },
 	router: { routes: [new RouterRoute({ path: '/', routes: '/src/routes.ts' })] },
+});
+`,
+	);
+}
+
+// Two pages show the same twelve independent parts, two of them with another part
+// inside. The pages use the parts' component too, so Rspack leaves it out of the
+// parts' chunks. Each page has its own CSS.
+function writeIndependentApp(root: string) {
+	write(
+		root,
+		'index.html',
+		`<!doctype html>
+<html>
+	<head><!--ssr-head--></head>
+	<body><div id="root"><!--ssr-body--></div></body>
+</html>
+`,
+	);
+	write(
+		root,
+		'src/Count.tsrx',
+		`import { useState } from 'octane';
+import styles from './count.module.css';
+
+globalThis.countRuns = (globalThis.countRuns ?? 0) + 1;
+
+export function Count({ id, children }) @{
+	const [count, setCount] = useState(0);
+	<section>
+		<button id={id as string} class={styles.count} type="button" onClick={() => setCount(count + 1)}>
+			{\`\${id} \${count}\`}
+		</button>
+		{children}
+	</section>
+}
+`,
+	);
+	write(root, 'src/count.module.css', '.count { color: rgb(1, 2, 3); }\n');
+	write(root, 'src/admin.ts', `import { Count } from './Count.tsrx';\nconsole.log(Count);\n`);
+	const parts = Array.from({ length: 12 }, (_, index) => {
+		const inner =
+			index === 1 || index === 11
+				? `<Hydrate independent when={interaction()}><Count id="part-${index}-0" /></Hydrate>`
+				: '';
+		return `<Hydrate independent when={load()}><Count id="part-${index}">${inner}</Count></Hydrate>`;
+	});
+	write(
+		root,
+		'src/Parts.tsrx',
+		`import { Hydrate } from 'octane';
+import { interaction, load } from 'octane/hydration';
+import { Count } from './Count.tsrx';
+
+export function Parts() @{
+	<div>
+		${parts.join('\n\t\t')}
+	</div>
+}
+`,
+	);
+	for (const [name, color] of [
+		['Red', 'rgb(200, 0, 0)'],
+		['Green', 'rgb(0, 200, 0)'],
+	]) {
+		// As specific as `.count`, which comes later in each page's stylesheet and wins.
+		write(root, `src/${name}.css`, `[type] { background-color: ${color}; color: ${color}; }\n`);
+		write(
+			root,
+			`src/${name}.tsrx`,
+			`import './${name}.css';
+import { Count } from './Count.tsrx';
+import { Parts } from './Parts.tsrx';
+
+export function ${name}() @{
+	<main data-independent-page="">
+		<Count id="page" />
+		<Parts />
+	</main>
+}
+`,
+		);
+	}
+	write(
+		root,
+		'octane.config.ts',
+		`import { defineConfig, RenderRoute } from '@octanejs/rsbuild-plugin';
+
+export default defineConfig({
+	router: {
+		routes: [
+			new RenderRoute({ path: '/red', entry: ['Red', '/src/Red.tsrx'] }),
+			new RenderRoute({ path: '/green', entry: ['Green', '/src/Green.tsrx'] }),
+		],
+	},
+	build: { outDir: 'build' },
+});
+`,
+	);
+}
+
+/** Every rule for a button is equally strong, so the last stylesheet that has one wins. */
+function writeStyledApp(root: string) {
+	write(
+		root,
+		'index.html',
+		`<!doctype html>
+<html>
+	<head><!--ssr-head--></head>
+	<body><div id="root"><!--ssr-body--></div></body>
+</html>
+`,
+	);
+	write(root, 'src/card.css', '.card, .late, .later { color: rgb(1, 1, 1); }\n');
+	write(root, 'src/late.css', '.late, .later { color: rgb(2, 2, 2); }\n');
+	write(root, 'src/later.css', '.later { color: rgb(3, 3, 3); }\n');
+	write(root, 'src/extra.css', '.extra { color: rgb(4, 4, 4); }\n');
+	write(
+		root,
+		'src/Extra.tsrx',
+		`import './extra.css';
+export function Extra() @{ <button class="extra" type="button">extra</button> }
+`,
+	);
+	write(
+		root,
+		'src/Later.tsrx',
+		`import './later.css';
+export function Later() @{ <button class="later" type="button">later</button> }
+`,
+	);
+	write(
+		root,
+		'src/Late.tsrx',
+		`import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import './late.css';
+import { Later } from './Later.tsrx';
+
+export function Late() @{
+	<div>
+		<button class="late" type="button">late</button>
+		<Hydrate when={load()}><Later /></Hydrate>
+	</div>
+}
+`,
+	);
+	write(
+		root,
+		'src/Card.tsrx',
+		`import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import './card.css';
+import { Late } from './Late.tsrx';
+
+export function Card() @{
+	<section>
+		<button class="card" type="button">card</button>
+		<Hydrate when={load()}><Late /></Hydrate>
+	</section>
+}
+`,
+	);
+	for (const [name, color] of [
+		['Red', 'rgb(200, 0, 0)'],
+		['Green', 'rgb(0, 200, 0)'],
+	]) {
+		write(root, `src/${name}.css`, `.card, .late, .later, .extra { color: ${color}; }\n`);
+		write(
+			root,
+			`src/${name}.tsrx`,
+			`import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import { Card } from './Card.tsrx';
+import { Extra } from './Extra.tsrx';
+import './${name}.css';
+
+export function ${name}() @{
+	<main>
+		<Card />
+		<Hydrate when={load()}><Extra /></Hydrate>
+	</main>
+}
+`,
+		);
+	}
+	write(
+		root,
+		'octane.config.ts',
+		`import { defineConfig, RenderRoute } from '@octanejs/rsbuild-plugin';
+
+export default defineConfig({
+	build: { outDir: 'build' },
+	router: {
+		routes: [
+			new RenderRoute({ path: '/red', entry: ['Red', '/src/Red.tsrx'] }),
+			new RenderRoute({ path: '/green', entry: ['Green', '/src/Green.tsrx'] }),
+		],
+	},
 });
 `,
 	);
@@ -1053,6 +1266,122 @@ document.querySelector('#root')!.textContent = typeof Counter;
 			await started.server.close();
 		}
 	}, 180_000);
+
+	it.each(['production', 'development'] as const)(
+		'starts independent parts that share a component with their pages in %s',
+		async (mode) => {
+			writeIndependentApp(root);
+			const production = mode === 'production';
+			const instance = await createRsbuild({
+				cwd: root,
+				rsbuildConfig: {
+					plugins: [pluginOctane({ hmr: !production })],
+					// The pages never load this entry, so it doesn't bring them the component.
+					environments: {
+						web: { source: { entry: { admin: { import: './src/admin.ts', html: false } } } },
+					},
+					dev: { lazyCompilation: false },
+					mode,
+					server: { host: '127.0.0.1' },
+					// From 2.4, Rspack moves shared CSS by itself, and that changes its order.
+					splitChunks: false,
+				} as any,
+			});
+			const page = await (await getBrowser()).newPage();
+			let started: Awaited<ReturnType<typeof instance.startDevServer>> | undefined;
+			try {
+				let origin = 'http://example.test';
+				if (production) {
+					await instance.build();
+					await serveBuild(page, origin, root);
+				} else {
+					started = await instance.startDevServer({ getPortSilently: true });
+					origin = `http://127.0.0.1:${started.port}`;
+				}
+				// The page's own code comes last, so no part can count on it.
+				let heldBack = 0;
+				await page.route('**/*.js', async (route) => {
+					const file = join(root, 'build/client', new URL(route.request().url()).pathname);
+					const response = production ? undefined : await route.fetch();
+					const body = response ? await response.text() : readFileSync(file, 'utf8');
+					if (body.includes('data-independent-page')) {
+						heldBack++;
+						await new Promise((resolve) => setTimeout(resolve, 1_000));
+					}
+					await route.fulfill({ response, contentType: 'text/javascript', body });
+				});
+				const errors: string[] = [];
+				page.on('console', (message) => {
+					if (message.type() === 'error') errors.push(message.text());
+				});
+				page.on('pageerror', (error) => errors.push('pageerror: ' + String(error)));
+				for (const [path, background] of [
+					['/red', 'rgb(200, 0, 0)'],
+					['/green', 'rgb(0, 200, 0)'],
+				]) {
+					heldBack = 0;
+					await page.goto(origin + path);
+					const ids = await page
+						.locator('button')
+						.evaluateAll((buttons) => buttons.map((button) => button.id));
+					expect(new Set(ids).size).toBe(15);
+					for (const id of ids.filter((id) => id !== 'page')) {
+						const button = page.locator(`#${id}`);
+						await button.click();
+						await expect.poll(() => button.textContent(), { timeout: 20_000 }).toBe(`${id} 1`);
+					}
+					// Unlike the parts, the page doesn't keep a click that comes too early.
+					const own = page.locator('#page');
+					await expect
+						.poll(async () => (await own.click(), own.textContent()), { timeout: 20_000 })
+						.not.toBe('page 0');
+					expect(
+						await page.locator('#part-11-0').evaluate((button) => {
+							const { color, backgroundColor } = getComputedStyle(button);
+							return [color, backgroundColor];
+						}),
+					).toEqual(['rgb(1, 2, 3)', background]);
+					expect(await page.evaluate(() => (globalThis as { countRuns?: number }).countRuns)).toBe(
+						1,
+					);
+					expect(heldBack).toBeGreaterThan(0);
+				}
+				expect(errors).toEqual([]);
+			} finally {
+				await page.close();
+				await started?.server.close();
+			}
+		},
+		180_000,
+	);
+
+	it("links a page's stylesheets in the order in which Rspack loads them", async () => {
+		writeStyledApp(root);
+		const page = await (await getBrowser()).newPage();
+		const origin = 'http://example.test';
+		// The shared file's name comes last in the alphabet, the ones of the pages first.
+		const card = { test: /card\.css$/, name: 'z-card', chunks: 'async', enforce: true };
+		try {
+			await build(root, {
+				mode: 'production',
+				plugins: [pluginOctane({ hmr: false })],
+				splitChunks: { cacheGroups: { card } },
+			});
+			await serveBuild(page, origin, root);
+			for (const [path, color] of [
+				['/red', 'rgb(200, 0, 0)'],
+				['/green', 'rgb(0, 200, 0)'],
+			]) {
+				await page.goto(origin + path);
+				const colors = await page
+					.locator('button')
+					.evaluateAll((buttons) => buttons.map((button) => getComputedStyle(button).color));
+				expect(colors).toEqual([color, 'rgb(2, 2, 2)', 'rgb(3, 3, 3)', 'rgb(4, 4, 4)']);
+			}
+		} finally {
+			await page.close();
+		}
+	}, 120_000);
 
 	it('emits stable client-only chunks and hydrates one adopted generic region', async () => {
 		writeClientOnlyRendererApp(root);

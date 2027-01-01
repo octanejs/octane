@@ -131,6 +131,7 @@ import {
 } from './compile-renderer-boundaries.js';
 import {
 	compiledSplitHydrateTagsForAst,
+	authoredHydrateElementsForAst,
 	splitHydrateTagsForAst,
 	moduleCapturesForHydrateAst,
 	privateCompiledContextsForHydrateAst,
@@ -5012,7 +5013,8 @@ function collectFreeIdentifiers(
 		}
 		if (typeof n !== 'object') return;
 
-		const t = n.type;
+		// A lowered `@for` or `@switch` keeps the scopes of the directive.
+		const t = n._octaneDirective ?? n.type;
 		if (!t) return;
 		if (seen.has(n)) return;
 		seen.add(n);
@@ -5180,6 +5182,15 @@ function collectFreeIdentifiers(
 			return;
 		}
 
+		// All cases of a JavaScript `switch` share one scope, like the statements of a
+		// block.
+		if (t === 'SwitchStatement') {
+			walk(n.discriminant, scope);
+			const parts = n.cases.flatMap((c) => (c.test ? [c.test, ...c.consequent] : c.consequent));
+			walk(b.block(parts), scope);
+			return;
+		}
+
 		// VariableDeclarator's `id` is a binding — but the pattern's defaults and
 		// computed keys are still live expressions (`const { [k]: a, b = c } = o`).
 		if (t === 'VariableDeclarator') {
@@ -5218,6 +5229,16 @@ function collectFreeIdentifiers(
 			for (const key in n) {
 				if (AST_WALK_SKIP_KEYS.has(key)) continue;
 				walk(n[key], newScope);
+			}
+			return;
+		}
+
+		// The statements of a `@switch` arm are a list without a block of its own.
+		if (t === 'JSXSwitchExpression') {
+			walk(n.discriminant, scope);
+			for (const arm of n.cases || []) {
+				walk(arm.test, scope);
+				walk(b.block(arm.consequent || []), scope);
 			}
 			return;
 		}
@@ -9927,6 +9948,30 @@ function mapCallbackHasEffects(node) {
 	);
 }
 
+// The server compiles a `<Hydrate>`'s children in place and drops its fallback.
+// The client splits the children off and keeps the fallback. Both have to decide
+// alike whether a `.map()` can be a loop, or their DOM ranges differ, so the
+// server looks at the callback as the client has it.
+function mapCallbackOnClient(node, ctx) {
+	const authoredElements = ctx.authoredHydrateElements;
+	if (authoredElements === undefined) return node;
+	return mapAst(node, (inner) => {
+		const tag = inner.openingElement?.name;
+		const authored = tag && authoredElements.get(tag.start);
+		if (authored === undefined) return null;
+		if (isSplitHydrateBoundary(inner, ctx)) return { ...authored, children: [] };
+		// In an unsplit one, the client also splits a `<Hydrate>` in the fallback.
+		return {
+			...authored,
+			openingElement: {
+				...authored.openingElement,
+				attributes: mapCallbackOnClient(authored.openingElement.attributes, ctx),
+			},
+			children: mapCallbackOnClient(authored.children, ctx),
+		};
+	});
+}
+
 /**
  * Convert a `{xs.map((item[, index]) => <jsx key={K}>…)}` JSX child into a
  * guarded synthetic `@for` dispatched through the shared map slot so a genuine,
@@ -9955,6 +10000,8 @@ function mapCallToForOf(expr, ctx) {
 	// callback path; arbitrary external receivers cannot be classified safely.
 	if (isSourceProxyMapReceiver(expr.callee.object, ctx)) return null;
 	const arrow = expr.arguments[0];
+	const clientArrow = mapCallbackOnClient(arrow, ctx);
+	const clientBody = clientArrow.body;
 	const params = arrow.params || [];
 	// `(item)` and `(item, index)` map to a for-of header; the rarely-used
 	// `array`/thisArg params (or a destructured index) don't, so bail to childSlot.
@@ -9965,7 +10012,7 @@ function mapCallToForOf(expr, ctx) {
 		params[0].type === 'AssignmentPattern' ||
 		params[0].type === 'RestElement' ||
 		mapCallbackPatternSome(params[0], mapPatternExpressionNeedsOriginalCallback, true) ||
-		mapCallbackCapturesLexicalReceiver(arrow.body)
+		mapCallbackCapturesLexicalReceiver([arrow.body, clientBody])
 	) {
 		return null;
 	}
@@ -9976,10 +10023,10 @@ function mapCallToForOf(expr, ctx) {
 	if (!body || (body.type !== 'JSXElement' && body.type !== 'Element')) return null;
 	// Fusion interleaves callbacks and row rendering. Preserve authored callback
 	// order when a write, call or coercion can be observed.
-	if (containsRenderCall([body], null, mapCallbackHasEffects)) return null;
+	if (containsRenderCall([clientBody], null, mapCallbackHasEffects)) return null;
 	// The row helper exposes a read-only position. A writable callback index
 	// needs its original binding, including when a handler captures it.
-	if (params[1] && collectReassignedBindings({ body: [b.stmt(arrow)] }).has(params[1])) {
+	if (params[1] && collectReassignedBindings({ body: [b.stmt(clientArrow)] }).has(params[1])) {
 		return null;
 	}
 	// Pull a `key={…}` attribute off the returned element → the for-of header key,
@@ -10005,6 +10052,8 @@ function mapCallToForOf(expr, ctx) {
 	let keyReadsTag = false;
 	const keyAttr = attributes[keyIndex];
 	if (keyAttr) {
+		const clientAttributes = clientBody.openingElement?.attributes || clientBody.attributes || [];
+		const clientKeyAttr = clientAttributes.find((attr) => nameOf(attr) === 'key');
 		keyExpr =
 			keyAttr.value && keyAttr.value.type === 'JSXExpressionContainer'
 				? keyAttr.value.expression
@@ -10021,7 +10070,7 @@ function mapCallToForOf(expr, ctx) {
 			key?.type === 'Identifier' &&
 			key.name === params[1]?.name &&
 			containsRenderCall(
-				attributes.filter((attribute) => attribute !== keyAttr),
+				clientAttributes.filter((attribute) => attribute !== clientKeyAttr),
 				null,
 				(node) => node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression',
 			)
@@ -10032,10 +10081,10 @@ function mapCallToForOf(expr, ctx) {
 			params[0].type === 'Identifier' &&
 			key?.type === 'Identifier' &&
 			key.name === params[1]?.name &&
-			!directCallAssignedNames(arrow).has(key.name) &&
-			!hasInlineMemoDirectEval(arrow);
+			!directCallAssignedNames(clientArrow).has(key.name) &&
+			!hasInlineMemoDirectEval(clientArrow);
 		if (!isInvariantLiteral(key) && !ordinalKey) {
-			if (jsxValueRootNeedsRenderScope(body, null, keyAttr)) return null;
+			if (jsxValueRootNeedsRenderScope(clientBody, null, clientKeyAttr)) return null;
 			const tag = body.openingElement?.name || body.id;
 			if (descriptorTagKind(ctx, tag, componentTag) === 'dynamic') {
 				if (!isImmutableModuleTag(tag, ctx)) return null;
@@ -12788,7 +12837,7 @@ function instrumentProfileComponents(ast, ctx) {
  * Compile a .tsrx source string into JS targeting `octane`.
  * @param {string} source
  * @param {string} filename
- * @param {{ hmr?: boolean | 'vite' | 'webpack', mode?: 'client' | 'server', dev?: boolean, strong?: boolean, profile?: boolean, profileFilename?: string, autoMemo?: boolean, inlineHookMemo?: boolean, dataCallbackHooks?: readonly string[], valdiWriterFacts?: import('./compile-valdi.js').ValdiWriterFacts, textTypeFacts?: { version: 1, filename: string, sourceVersion: string, projectVersion: string, stringChildRanges: readonly (readonly [number, number])[], primitiveTextChildRanges?: readonly (readonly [number, number])[] }, renderer?: { id: string, module: string, target: 'dom' | 'universal' | 'valdi', server?: string }, rendererBoundaries?: Readonly<Record<string, Readonly<Record<string, { ownerRenderer: string, childRenderer: string, prop: string, server?: string }>>>>, rendererRegistry?: Readonly<Record<string, { module: string, target: 'dom' | 'universal' | 'valdi', server?: string }>>, clientOnlyImports?: readonly unknown[], __hydratePrepared?: boolean, __hydrateBoundaryModule?: boolean, __nativeChangeDiagnostics?: readonly unknown[], __nativeChangeAnalysis?: { diagnostics: readonly unknown[], classifications: Map<number, string> }, __workerNotes?: readonly { line: number, column: number, notes: readonly (readonly [number, number, string])[] }[] | null }} [options] —
+ * @param {{ hmr?: boolean | 'vite' | 'webpack', mode?: 'client' | 'server', dev?: boolean, strong?: boolean, profile?: boolean, profileFilename?: string, autoMemo?: boolean, inlineHookMemo?: boolean, dataCallbackHooks?: readonly string[], valdiWriterFacts?: import('./compile-valdi.js').ValdiWriterFacts, textTypeFacts?: { version: 1, filename: string, sourceVersion: string, projectVersion: string, stringChildRanges: readonly (readonly [number, number])[], primitiveTextChildRanges?: readonly (readonly [number, number])[] }, renderer?: { id: string, module: string, target: 'dom' | 'universal' | 'valdi', server?: string }, rendererBoundaries?: Readonly<Record<string, Readonly<Record<string, { ownerRenderer: string, childRenderer: string, prop: string, server?: string }>>>>, rendererRegistry?: Readonly<Record<string, { module: string, target: 'dom' | 'universal' | 'valdi', server?: string }>>, clientOnlyImports?: readonly unknown[], __hydratePrepared?: boolean, __nativeChangeDiagnostics?: readonly unknown[], __nativeChangeAnalysis?: { diagnostics: readonly unknown[], classifications: Map<number, string> }, __workerNotes?: readonly { line: number, column: number, notes: readonly (readonly [number, number, string])[] }[] | null }} [options] —
  *   `dev: true` emits client hydration source-location metadata (per-component
  *   `__s.locs`/`__s.locFile`) and, in server mode, source-located native-element
  *   scopes for invalid HTML nesting diagnostics. Both are strictly gated so
@@ -13717,7 +13766,6 @@ function compileInternal(
 				{
 					...options,
 					__hydratePrepared: true,
-					__hydrateBoundaryModule: hydratePreparation.boundaryPath !== null,
 					__nativeChangeDiagnostics: nativeChangeDiagnostics,
 				},
 				hydratePreparation.ast,
@@ -14149,10 +14197,6 @@ function compileInternal(
 		nativeModuleStyles: options?.nativeReads === true && hasModuleStyleMaps(ast.body),
 		valdiSignals: options?.__valdiSignalsModule !== undefined,
 		domRuntime: options?.__valdiSignalsModule === undefined && domSignalTarget(options),
-		// A split Hydrate query module is invoked as the existing server-rendered
-		// boundary body. Its sole component child must therefore keep the server's
-		// own component marker pair instead of borrowing the Hydrate block range.
-		hydrateBoundaryModule: options?.__hydrateBoundaryModule === true,
 		hmr: hmrEnabled, // gates Symbol.for vs Symbol() hook slots (allocHookSymbol)
 		isVoidComponentImport:
 			typeof options?.isVoidComponentImport === 'function' ? options.isVoidComponentImport : null,
@@ -16263,6 +16307,7 @@ function compileServer(
 		inspect: !!(options && options.inspect),
 		compiledSplitHydrateTags: compiledSplitHydrateTagsForAst(parsedAst),
 		splitHydrateTags: splitHydrateTagsForAst(parsedAst),
+		authoredHydrateElements: authoredHydrateElementsForAst(parsedAst),
 		exactOrigins: new Map(), // see registerExactOrigin
 		originAliases: [], // see registerOriginAlias
 		// One entry per static HTML run the SSR emit bakes into a quasi, with the
@@ -21645,8 +21690,8 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 	const prevInheritBody = ctx._inheritBody;
 	ctx._inheritBody =
 		!returnedOutput &&
-		!ctx.hydrateBoundaryModule &&
-		!!(node.body && node.body.type === 'JSXCodeBlock');
+		!!(node.body && node.body.type === 'JSXCodeBlock') &&
+		node.body._octaneHydrateBoundary !== true;
 	// Fallback origin for runtime-glue statements planJsx builds when no body
 	// root carries a location (e.g. a folded-directive root) — the function
 	// node itself always does.
@@ -27086,9 +27131,9 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 			: parentNs;
 	for (const child of fragChildren) {
 		const t = child && child.type;
-		if (t === 'JSXText' || t === 'Text') {
+		if (t === 'JSXText' || (t === 'Text' && !child.expression)) {
 			newChildren.push(child);
-		} else if (t === 'JSXExpressionContainer') {
+		} else if (t === 'JSXExpressionContainer' || t === 'Text') {
 			const expr = child.expression;
 			// `{/* … */}` is a `JSXEmptyExpression` container — a JSX comment, which
 			// renders to nothing (React drops it). Skip it so it never becomes a hole.
@@ -28047,6 +28092,8 @@ function lowerSetupValueDirectives(node, lowerDirective, ctx) {
 		let out = current;
 		for (const key in current) {
 			if (key === 'loc' || key === 'start' || key === 'end' || key === 'metadata') continue;
+			// These become a function of their own (see ssrSplitHydrateChildren).
+			if (key === 'children' && isSplitHydrateBoundary(current, ctx)) continue;
 			const value = visit(
 				current[key],
 				childrenAreJsx && key === 'children',
@@ -28394,11 +28441,11 @@ function captureCallbackLexicalValues(fn, ctx) {
 	};
 }
 
-function containsValueDirective(body) {
+function containsValueDirective(body, types = VALUE_DIRECTIVE_ARM_TYPES) {
 	let found = false;
 	mapAst(body, (node) => {
 		if (found) return node;
-		if (VALUE_DIRECTIVE_ARM_TYPES.has(node.type)) {
+		if (types.has(node.type)) {
 			found = true;
 			return node;
 		}
@@ -28542,7 +28589,11 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 			const hasDirectives = inspectBody && containsValueDirective(n.body);
 			const ownedSubs = previousLocals == null && hasDirectives ? [] : null;
 			const ownedTemps = ownedSubs === null ? null : [];
-			const lexicalValues = hasDirectives ? captureCallbackLexicalValues(n, ctx) : null;
+			// A setup-bearing `@{ … }` block becomes a function of its own too.
+			const lexicalValues =
+				inspectBody && containsValueDirective(n.body, SETUP_VALUE_DIRECTIVE_TYPES)
+					? captureCallbackLexicalValues(n, ctx)
+					: null;
 			if (previousLocals == null) {
 				// A module-level JSX callback owns its returned directive helpers just
 				// as a return-JSX declaration does. Keep those helpers inside the original
@@ -28659,6 +28710,8 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 		// directive that is a child of a value element; this covers the bare ones —
 		// `prop={@if …}`, `{@for …}`, and a module-level initializer.
 		if (VALUE_DIRECTIVE_ARM_TYPES.has(t)) rejectUnownedValueDirective(n);
+		// `return @{ … }` in an arrow or a method. A block needs no owning body.
+		if (t === 'JSXCodeBlock') return lowerJsxChild(n, ctx) ?? b.literal(null, 'null', n);
 		return null;
 	});
 }
@@ -29272,6 +29325,24 @@ function addDescriptorCapability(ctx, installer) {
 	ctx.runtimeNeeded.add(installer);
 }
 
+// The client compiles a split boundary's children as a template in their own
+// module. A JSX value's descriptors have other ranges, so the server compiles
+// them that way too. The call passes the bindings in as deferred children read
+// them: when they render, or before if they can change (see deferredRead).
+function ssrSplitHydrateChildren(node, ctx) {
+	if (!node.children?.length || !isSplitHydrateBoundary(node, ctx)) return null;
+	const block = b.jsx_fragment(node.children);
+	const template = { type: 'JSXCodeBlock', body: [], render: block, _octaneHydrateBoundary: true };
+	const body = rewriteJsxValues(childCodeBlockArrow(inheritOriginLoc(template, node)), ctx);
+	const lexical = (ctx.activityLexical ??= createLexicalAnalysis(ctx.activityModuleAst));
+	const boundary = findSplitHydrateBoundary(node, ctx);
+	const scope = lexical.nodeScopes.get(boundary.node.openingElement.name);
+	const captures = boundary.captures
+		.filter((name) => lexical.resolveBinding(scope, name)?.importSource === null)
+		.map((name) => b.id(name));
+	return captures.length > 0 ? b.call(b.arrow(captures, body), ...captures) : body;
+}
+
 function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 	const nameNode = node.openingElement?.name || node.id;
 	const activity = isActivityLongForm(node, ctx);
@@ -29383,7 +29454,8 @@ function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 					node,
 				)
 			: propsObject;
-	const childrenNeedRenderScope = jsxValueChildrenNeedRenderScope(node);
+	const splitChildren = ssrSplitHydrateChildren(node, ctx);
+	const childrenNeedRenderScope = splitChildren !== null || jsxValueChildrenNeedRenderScope(node);
 	const eagerProviderChildren =
 		eagerRoot &&
 		componentTag &&
@@ -29397,7 +29469,7 @@ function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 	const autoMemoProviderChild = eagerProviderChildren
 		? autoMemoReturnedProviderChild(node, nameNode, ctx)
 		: null;
-	const loweredChildren = [];
+	const loweredChildren = splitChildren === null ? [] : [splitChildren];
 	// Children → trailing `createElement(type, props, ...children)` args, each
 	// lowered recursively (host child → createElement, `{expr}` → expr, text →
 	// string). The runtime collects these into `descriptor.children`.
@@ -29413,7 +29485,7 @@ function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 			loweredChildren.push(inheritOriginLoc(b.literal(content), node));
 		}
 	} else {
-		for (const child of node.children || []) {
+		for (const child of (splitChildren === null && node.children) || []) {
 			const authoredChild = componentTag ? rewriteOpaqueTitles(child, ctx, 'opaque') : child;
 			// The provider still defers its children; once its own readChildren
 			// callback runs, a direct JSX root already owns that provider scope.
@@ -30922,6 +30994,7 @@ function normalizeChildren(
 					index: n.index || null,
 					empty: n.empty || null,
 					emptyKeyword: n.emptyKeyword ?? null,
+					_octaneDirective: n.type,
 					...(n._octaneBindingSite === undefined
 						? {}
 						: { _octaneBindingSite: n._octaneBindingSite }),
@@ -30950,7 +31023,8 @@ function normalizeChildren(
 		} else if (n.type === 'JSXSwitchExpression') {
 			// `@switch (d) { @case 1: { ... } @default: { ... } }` — lower to a
 			// synthetic SwitchStatement for makeSwitchCall to consume.
-			out.push(inheritOriginLoc(b.switch(n.discriminant, n.cases || []), n));
+			const lowered = inheritOriginLoc(b.switch(n.discriminant, n.cases || []), n);
+			out.push(Object.assign(lowered, { _octaneDirective: n.type }));
 		} else if (n.type === 'JSXCodeBlock') {
 			// `@{ … }` at child position has `.body` setup statements and one optional
 			// `.render` output. Render-only grouping stays transparent. A setup-bearing
@@ -40094,7 +40168,7 @@ function classifyCompiledHydrateAttrs(ctx, attrs) {
 // entry is the one that names no content body.
 function requireCompiledHydrateAlias(ctx, tag, attrs) {
 	let helper;
-	if (ctx.compiledSplitHydrateTags?.get(tag)) {
+	if (ctx.compiledSplitHydrateTags?.get(tag)?.independent) {
 		helper = '__HydrateIndependent';
 	} else if (ctx.compiledSplitHydrateTags?.has(tag)) {
 		helper = '__HydrateSplit';
@@ -40121,7 +40195,17 @@ function requireCompiledHydrateAlias(ctx, tag, attrs) {
 // the server keeps the real children inline for SSR. `split={false}` remains in
 // its parent's returned-fragment extraction.
 function isSplitHydrateBoundary(node, ctx) {
-	return ctx.splitHydrateTags?.has(node.openingElement?.name ?? node.id) === true;
+	return findSplitHydrateBoundary(node, ctx) !== undefined;
+}
+
+// A function that is rendered and called has a second copy of its template. The
+// position in the source finds the boundary that a copied tag stands for.
+function findSplitHydrateBoundary(node, ctx) {
+	const tag = node.openingElement?.name ?? node.id;
+	const authored = ctx.splitHydrateTags?.get(tag);
+	if (authored !== undefined) return authored;
+	const copied = ctx.splitHydrateTags?.get(tag?.start);
+	return copied?.node.openingElement.name.name === tag?.name ? copied : undefined;
 }
 
 function hydrateChildrenCaptures(node, children, ctx) {
