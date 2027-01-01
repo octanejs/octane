@@ -664,6 +664,8 @@ export interface Operation {
 	readonly undecided: Map<Entry, ConfirmedCopy>;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
 	settledSeq: number;
+	/** The record in the reply, if it had one. */
+	replied?: any;
 }
 
 /** @internal A masked read. An ordinary pending read has its own snapshot. */
@@ -1693,21 +1695,24 @@ export function createStore(
 		first: any;
 		readonly writes: Operation[];
 		until: number;
-		timer?: ReturnType<typeof setHostTimeout>;
+		/** The last row a feed brought. */
+		row?: any;
+		/** When to load the record again, after a row that may be older than the writes. Else 0. */
+		due: number;
 	}
 	const echoes = new Map<string, Echoes>();
+	let checking: ReturnType<typeof setHostTimeout> | undefined;
 
 	/** The remembered writes that were not refused. */
 	const sent = ({ writes }: Echoes) =>
 		writes.filter((write) => write.status === 'confirmed' || operations.includes(write));
 
-	const unsettled = (held: Echoes) => sent(held).some(({ status }) => status !== 'confirmed');
+	const isOut = (held: Echoes) => sent(held).some(({ status }) => status === 'pending');
 
-	/** The writes whose echo can still come: while one is out, and for 5 seconds after that. */
+	/** The writes whose echo can still come: while one is out, for 5 seconds after that, and until a check has run. */
 	function echoesOf(key: string): Echoes | undefined {
 		const held = echoes.get(key);
-		if (!held) return;
-		if (unsettled(held) || held.until >= hostNow()) return held;
+		if (held && (held.due || held.until >= hostNow() || isOut(held))) return held;
 	}
 
 	function remember(operation: Operation): void {
@@ -1718,16 +1723,21 @@ export function createStore(
 			let first: any;
 			for (const copy of operation.undecided.values()) first ??= copiedRow(copy, operation);
 			if (!first) return;
-			held = { first, writes: [], until: 0 };
+			held = { first, writes: [], until: 0, due: 0 };
 		}
 		held.until = hostNow() + 5000;
 		held.writes.push(operation);
 		if (held.writes.length > 32) held.first = rowAfter(held.first, [held.writes.shift()!]);
 		// The record written last goes last, so the ones to forget come first.
 		echoes.delete(key);
-		for (const other of echoes.keys()) {
-			if (echoesOf(other)) break;
+		for (const [other, old] of echoes) {
+			if (old.due) continue;
+			if (old.until >= hostNow()) break;
 			echoes.delete(other);
+			if (!isOut(old)) continue;
+			// It stays, but behind the ones to forget.
+			old.until = hostNow() + 5000;
+			echoes.set(other, old);
 		}
 		echoes.set(key, held);
 	}
@@ -1741,21 +1751,50 @@ export function createStore(
 		return next;
 	}
 
-	/** Load what shows the record a second from now, once no edit to it is open. */
-	function check(key: string, held: Echoes): void {
-		clearHostTimeout(held.timer);
-		held.timer = setHostTimeout(() => {
-			if (unsettled(held)) return check(key, held);
+	/** Whether the last row of a feed has what was written last, or what the server made of it. */
+	function brought(held: Echoes): boolean {
+		const { row } = held;
+		const writes = sent(held);
+		// By field, as the server may have handled the writes in another order.
+		const last = new Map<string, any>();
+		for (const write of writes) for (const field in write.input as object) last.set(field, write);
+		// With a write open, a reply may not be the server's last word.
+		const settled = writes.every(({ status }) => status === 'confirmed');
+		return [...last].every(
+			([field, { input, replied }]) =>
+				sameWireValue(row[field], input[field]) ||
+				(settled && sameWireValue(row[field], replied?.[field])),
+		);
+	}
+
+	/** Once a second while any are due, load what shows the records that are and have no write out. */
+	function check(): void {
+		checking ??= setHostTimeout(() => {
+			checking = undefined;
 			const reload = new Set<Entry>();
-			// The same lists answer for every record that waits for a check.
-			for (const [other, waiting] of echoes) {
-				if (!waiting.timer || unsettled(waiting)) continue;
-				clearHostTimeout(waiting.timer);
-				waiting.timer = undefined;
-				for (const entry of checked(other, waiting)) reload.add(entry);
+			// The same lists answer for every record that is due.
+			for (const [key, held] of echoes) {
+				if (!held.due) continue;
+				if (held.due > hostNow() || isOut(held)) {
+					check();
+					continue;
+				}
+				held.due = 0;
+				// The reply may have come since. But the row can also be from before the last write,
+				// so older ones may still follow.
+				if (isGone(key, held) || brought(held)) continue;
+				for (const entry of checked(key, held)) reload.add(entry);
 			}
 			reloadAll(reload);
 		}, 1000);
+	}
+
+	/** Whether the record was deleted, and no late reply brought it back. */
+	function isGone(key: string, { writes }: Echoes): boolean {
+		const { write, entityId } = writes[0]!;
+		// A restored record can show in a read without being in the shared table.
+		const held = selecting.has(key) || records.get(write.effect!.entity.name)?.has(entityId);
+		return removed.has(key) && !held;
 	}
 
 	/** What a check of the record under `key` loads. One list could only tell that the record left it. */
@@ -1765,7 +1804,7 @@ export function createStore(
 	}
 
 	function awaitsCheck(entry: Entry): boolean {
-		for (const [key, held] of echoes) if (held.timer && checked(key, held).has(entry)) return true;
+		for (const [key, held] of echoes) if (held.due && checked(key, held).has(entry)) return true;
 		return false;
 	}
 
@@ -4148,7 +4187,10 @@ export function createStore(
 			!sameWireValue(held.value, record) &&
 			!hasCopy(held.copies, held.value, told);
 		const echo = effect && echoes.get(recordKey(effect.entity, operation.entityId));
-		if (echo) echo.until = hostNow() + 5000;
+		if (echo) {
+			echo.until = hostNow() + 5000;
+			operation.replied = record;
+		}
 		if (conflict) {
 			operation.overtaken = true;
 		} else if (effect?.kind === 'remove') {
@@ -4988,7 +5030,7 @@ export function createStore(
 		operations = [];
 		queues.clear();
 		assigned.clear();
-		for (const { timer } of echoes.values()) clearHostTimeout(timer);
+		clearHostTimeout(checking);
 		echoes.clear();
 		records.clear();
 		unreported.clear();
@@ -5383,12 +5425,14 @@ export function createStore(
 			const key = recordKey(entity, id);
 			const held = echoesOf(key);
 			if (!held) return;
-			clearHostTimeout(held.timer);
-			// What my writes say last. A field that the row doesn't have counts as well.
-			const last = Object.assign({}, ...sent(held).map(({ input }) => input));
+			held.row = value;
 			// Once a feed has what was written last, nothing older follows.
-			if (hasAll(value, last)) echoes.delete(key);
-			else check(key, held);
+			if (brought(held)) echoes.delete(key);
+			else {
+				// Later rows don't put it off. 900, as a timer can run a little early.
+				held.due ||= hostNow() + 900;
+				check();
+			}
 		},
 		streamRemoval(entity, id) {
 			const key = recordKey(entity, id);
