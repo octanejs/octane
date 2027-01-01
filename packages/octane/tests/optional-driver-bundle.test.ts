@@ -48,6 +48,16 @@ const ROOT_ERROR_DECLARATIONS = [
 	'registeredEnqueueInlineCaughtError',
 	'registeredPublishInlineCaughtErrorReports',
 ];
+// What a @catch needs only inside a hidden @pending or <Activity>.
+const HIDDEN_CATCH_DECLARATIONS = [
+	'SCHEDULED_VISIBILITY_DRIVER',
+	'findScheduledVisibilityOwner',
+	'hideCatchArm',
+	'rehideTryBlock',
+	'unmountHiddenArm',
+	'withRegisteredRefDetachSuppression',
+	'collectVisibleSubtreeRefs',
+];
 const CAPTURE_DECLARATIONS = ['CAPTURE_DISPATCH', 'runCaptureDispatch'];
 const TRANSITION_HOOK_DECLARATIONS = [
 	'foldTransitionUpdate',
@@ -469,6 +479,7 @@ const ranges = resolveDeclarationRanges(
 		...[
 			...OPTIONAL_DECLARATIONS,
 			...ROOT_ERROR_DECLARATIONS,
+			...HIDDEN_CATCH_DECLARATIONS,
 			...CAPTURE_DECLARATIONS,
 			...TRANSITION_HOOK_DECLARATIONS,
 			...TRANSITION_SUSPENSE_DECLARATIONS,
@@ -587,6 +598,77 @@ export function run(container) {
 		return { before, after: container.textContent, cleanups };
 	} finally {
 		root.unmount();
+	}
+}
+`;
+
+// A part and the cleanup after it both throw.
+const FAILING_CLEANUP_VIEW = `import { useInsertionEffect, useState } from 'octane';
+export const api = { refs: [], ref: (el) => { api.refs.push(el !== null); } };
+function Child() @{
+	const [failed, setFailed] = useState(false);
+	api.fail = () => setFailed(true);
+	useInsertionEffect(() => () => { throw new Error('cleanup-boom'); }, []);
+	if (failed) throw new Error('child-boom');
+	<span ref={() => {}}>ready</span>
+}
+export function View() @{
+	@try { <Child /> } @catch (error) { <strong ref={api.ref}>{'caught:' + error.message as string}</strong> }
+}
+`;
+const FAILING_CLEANUP_APP = `import { createRoot, flushSync } from 'octane';
+import { View, api } from './View.tsrx';
+export function run(container) {
+	const root = createRoot(container), logs = [], consoleError = console.error;
+	console.error = (error) => { logs.push(error.message); };
+	try {
+		flushSync(() => root.render(View));
+		const before = container.textContent;
+		flushSync(() => api.fail());
+		return { before, after: container.textContent, logs };
+	} finally {
+		console.error = consoleError;
+		root.unmount();
+	}
+}
+`;
+const LATE_PENDING_APP = `import { createRoot, flushSync } from 'octane';
+import { View, api } from './View.tsrx';
+const shown = (container) => [...container.querySelectorAll('span, strong, em, u')]
+	.filter((el) => el.style.display !== 'none').map((el) => el.textContent).join('|');
+export async function run(container) {
+	const root = createRoot(container), logs = [], consoleError = console.error;
+	console.error = (error) => { logs.push(error.message); };
+	try {
+		flushSync(() => root.render(View));
+		const early = shown(container);
+		const { Later } = await import('./Later.tsrx');
+		flushSync(() => root.render(Later, { view: View, data: null }));
+		const before = shown(container);
+		const data = Promise.resolve('data');
+		flushSync(() => root.render(Later, { view: View, data }));
+		const pending = shown(container);
+		flushSync(() => api.fail());
+		const failed = shown(container), refs = api.refs.length;
+		await data;
+		flushSync(() => root.render(Later, { view: View, data: null }));
+		return { early, before, pending, failed, refs, after: shown(container), refsAfter: [...api.refs], logs };
+	} finally {
+		console.error = consoleError;
+		root.unmount();
+	}
+}
+`;
+const LATE_PENDING_VIEW = `import { use } from 'octane';
+function Loads(props) @{
+	if (props.data !== null) use(props.data);
+	<u>loaded</u>
+}
+export function Later(props) @{
+	@try {
+		<><Loads data={props.data} /><props.view /></>
+	} @pending {
+		<em>loading</em>
 	}
 }
 `;
@@ -1544,6 +1626,37 @@ export function run(container) {
 		const { retained, chunk } = await buildApp(NO_CALLBACK_ERROR_APP);
 		expect(await run(chunk)).toEqual({ before: 'ready', after: 'caught:child-boom', cleanups: 1 });
 		expect(ROOT_ERROR_DECLARATIONS.filter((name) => retained.has(name))).toEqual([]);
+	});
+
+	it('logs the error that the one of a cleanup replaces, without root reporting or Suspense code', async () => {
+		const { retained, chunk } = await buildApp(FAILING_CLEANUP_APP, {
+			'View.tsrx': FAILING_CLEANUP_VIEW,
+		});
+		expect(await run(chunk)).toEqual({
+			before: 'ready',
+			after: 'caught:cleanup-boom',
+			logs: ['child-boom'],
+		});
+		const unused = [...ROOT_ERROR_DECLARATIONS, ...HIDDEN_CATCH_DECLARATIONS];
+		expect(unused.filter((name) => retained.has(name))).toEqual([]);
+	});
+
+	it('hides a @catch whose @pending comes with a part that loads later', async () => {
+		const { retained, chunk } = await buildApp(LATE_PENDING_APP, {
+			'View.tsrx': FAILING_CLEANUP_VIEW,
+			'Later.tsrx': LATE_PENDING_VIEW,
+		});
+		expect(await run(chunk)).toEqual({
+			early: 'ready',
+			before: 'loaded|ready',
+			pending: 'loading',
+			failed: 'loading',
+			refs: 0,
+			after: 'loaded|caught:cleanup-boom',
+			refsAfter: [true],
+			logs: ['cleanup-boom', 'child-boom', 'cleanup-boom'],
+		});
+		expect(HIDDEN_CATCH_DECLARATIONS.filter((name) => !retained.has(name))).toEqual([]);
 	});
 
 	it('reconciles arbitrary imported returns without retaining unused root reporting', async () => {

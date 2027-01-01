@@ -719,6 +719,23 @@ export function forEachSubtreeChild(
 	if (children !== null) for (; c < children.length; c++) visit(children[c].scope);
 }
 
+/** A cleanup of content that gets hidden threw. Without a @catch, the page stays. */
+function reportHideError(scope: Scope, err: unknown): void {
+	if (err instanceof MaximumUpdateDepthError) throw err;
+	const handler =
+		CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT ? findTryHandler(scope.block, true) : null;
+	if (handler !== null) reportEffectError(scope.block, err, handler);
+	else console.error(err);
+}
+
+function detachHiddenRef(ref: any, el: Element | FragmentInstance, scope: Scope): void {
+	try {
+		commitRef(ref, null, el);
+	} catch (err) {
+		reportHideError(scope, err);
+	}
+}
+
 // Detach every host ref in a subtree (object refs → null, callback refs called with
 // null), collecting {ref, el} for later re-attach. Suspense uses the detach walk;
 // Activity uses the same manifests with its committed-ref visibility tracking.
@@ -776,7 +793,7 @@ export function detachRegisteredSubtreeRefs(
 					if (ref == null) continue;
 					out.push({ ref, el, scope: current });
 					if (shouldDetach && !refAttachWasDiscarded(uncommitted, el, ref)) {
-						commitRef(ref, null, el);
+						detachHiddenRef(ref, el, current);
 					}
 				}
 			}
@@ -791,7 +808,7 @@ export function detachRegisteredSubtreeRefs(
 				if (ref != null) {
 					out.push({ ref, el: s.el, scope: current });
 					if (shouldDetach && !refAttachWasDiscarded(uncommitted, s.el, ref)) {
-						commitRef(ref, null, s.el);
+						detachHiddenRef(ref, s.el, current);
 					}
 				}
 			}
@@ -838,7 +855,7 @@ export function detachDeoptTreeRefs(
 				// Suspense-hide: detach NOW (the caller re-attaches on reveal).
 				out.push({ ref, el: node as Element, scope: ownerScope! });
 				if (shouldDetach && !refAttachWasDiscarded(uncommitted, node as Element, ref)) {
-					commitRef(ref, null, node as Element);
+					detachHiddenRef(ref, node as Element, ownerScope!);
 				}
 			} else {
 				// Teardown: DEFER the detach to commit (drainRefDetaches), before the
@@ -928,11 +945,7 @@ export const deactivateScope = function deactivateScope(
 				try {
 					runEffectCleanupCallback(cleanup, e.phase, scope);
 				} catch (err) {
-					if (err instanceof MaximumUpdateDepthError) throw err;
-					const handler =
-						CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT ? findTryHandler(scope.block) : null;
-					if (handler !== null) reportEffectError(scope.block, err, handler);
-					else console.error(err);
+					reportHideError(scope, err);
 				}
 			}
 			// Force the setup to re-enqueue + re-fire when the subtree reactivates.

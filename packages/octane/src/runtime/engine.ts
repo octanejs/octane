@@ -334,6 +334,8 @@ import {
 } from './block.js';
 import {
 	type findScheduledVisibilityOwner,
+	type hideCatchArm,
+	type unmountHiddenArm,
 	handleStepError,
 	findHiddenActivity,
 	findCatchPlace,
@@ -1282,6 +1284,18 @@ function retryWokenTransitions(): void {
  */
 export let COMMITTING_OWNER: RootRenderOwner | null = null;
 let COMMITTING_GENERATION = 0;
+
+/** Makes earlier retries of `owner` stale. A commit of it that is running and current goes on. */
+export function nextRootGeneration(owner: RootRenderOwner): number {
+	const commits = COMMITTING_OWNER === owner && COMMITTING_GENERATION === owner.generation;
+	const generation = ++owner.generation;
+	if (commits) {
+		COMMITTING_GENERATION = generation;
+		if (NATIVE_READ_PUBLICATIONS) NATIVE_READ_PUBLICATIONS.renumberPublication(owner);
+	}
+	return generation;
+}
+
 /** The index of the commit op running, recorded by the refs it queues (RefAttach.op). */
 export let COMMIT_OP = 0;
 
@@ -1595,6 +1609,7 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 	const owner = transaction.owner;
 	const previousOwner = COMMITTING_OWNER;
 	const previousGeneration = COMMITTING_GENERATION;
+	const shared = previousOwner === owner && previousGeneration === owner.generation;
 	COMMITTING_OWNER = owner;
 	COMMITTING_GENERATION = owner.generation;
 	let failed: { recover: (error: unknown) => void; error: unknown } | undefined;
@@ -1616,7 +1631,7 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 		stale = owner.disposed || owner.generation !== COMMITTING_GENERATION;
 	} finally {
 		COMMITTING_OWNER = previousOwner;
-		COMMITTING_GENERATION = previousGeneration;
+		if (!shared) COMMITTING_GENERATION = previousGeneration;
 	}
 	if (failed === undefined && !stale) return true;
 	if (!transaction.aborted) rollbackRootRender(transaction);
@@ -1784,6 +1799,9 @@ export function commitRootRenders(): void {
 				if (ops.length !== 0) {
 					const previousOwner = COMMITTING_OWNER;
 					const previousGeneration = COMMITTING_GENERATION;
+					// When a cleanup throws, its @catch commits inside the commit that is running.
+					// Both stay current, or none.
+					const shared = previousOwner === owner && previousGeneration === acceptedGeneration;
 					COMMITTING_OWNER = owner;
 					COMMITTING_GENERATION = acceptedGeneration;
 					try {
@@ -1826,7 +1844,7 @@ export function commitRootRenders(): void {
 					} finally {
 						ops.length = 0;
 						COMMITTING_OWNER = previousOwner;
-						COMMITTING_GENERATION = previousGeneration;
+						if (!shared) COMMITTING_GENERATION = previousGeneration;
 						COMMIT_OP = 0;
 						// Everything this commit retired has left the document (retireEventHostTree).
 						if (previousOwner === null) retiringHostsSince = 0;
@@ -2799,6 +2817,9 @@ export interface ScheduledVisibilityDriver {
 	holdsNativeRead: typeof holdsNativeRead | null;
 	reveal: typeof attemptHiddenReveal | null;
 	visible: typeof renderVisibleTry | null;
+	// For a @try that a @pending further out hides.
+	unmountArm: typeof unmountHiddenArm | null;
+	hideArm: typeof hideCatchArm | null;
 	// A hidden Activity's re-hide and re-render, set by activityBlock
 	// (ensureActivityVisibilityDriver) before it hides one. A Suspense boundary
 	// reaches them only through a hidden Activity it found, so roots that never
@@ -5421,11 +5442,12 @@ function finishEffectCommit(): void {
 	// A @catch shows the last of its errors. That's the one of a ref, although refs attach before
 	// the layout effects run.
 	errors.sort((a, b) => +a.attach - +b.attach);
-	for (const { block, error, handler, place } of errors)
+	for (const { block, error, handler, place, attach } of errors)
 		// The whole @try has left since then, by an update or an earlier error. Further out, this
 		// error would replace that one.
-		if (place !== null && place.disposed) reportCaughtError(block, error);
-		else reportEffectError(block, error, handler);
+		if (place !== null && place.disposed) {
+			if (!reportCaughtError(block, error)) console.error(error);
+		} else reportEffectError(block, error, handler, attach);
 	// flushSync arms no microtask to commit the fallbacks. Queued renders and pending
 	// snapshots already lead to a commit that covers them, so do not add one before it.
 	if (
@@ -5459,8 +5481,14 @@ export function reportEffectError(
 				? findTryHandler(block)
 				: null;
 	if (CATCH_ARM_ENABLED && handler !== null) {
-		reportCaughtError(block, error, handler(error));
-		return;
+		// Cleanups bring their handler. They run only once, so their errors can't wait for a hidden
+		// @catch that may never show.
+		const cleanup = !!capturedHandler && !attach;
+		const caught = handler(error, cleanup);
+		if (caught !== false) {
+			reportCaughtError(block, error, cleanup ? undefined : caught);
+			return;
+		}
 	}
 	let root = block;
 	while (root !== null && root.parentBlock !== null) root = root.parentBlock;
@@ -6556,7 +6584,7 @@ export function hideActivityRefs(activity: ActivitySlot): void {
 				}
 			} catch (err) {
 				if (err instanceof MaximumUpdateDepthError) throw err;
-				const handler = findTryHandler(entry.scope.block);
+				const handler = findTryHandler(entry.scope.block, true);
 				if (handler !== null) {
 					reportEffectError(entry.scope.block, err, handler);
 				} else if (!reportUncaughtError(entry.scope.block, err)) console.error(err);

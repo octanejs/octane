@@ -208,6 +208,7 @@ import {
 	commitEffects,
 	endDetachedBoundaryRender,
 	discardHydratePresentation,
+	nextRootGeneration,
 } from './engine.js';
 import {
 	PASSIVE,
@@ -606,7 +607,8 @@ export function suspendRootRender(block: Block, suspension: SuspenseException): 
 						return from;
 					}),
 	});
-	const generation = ++owner.generation;
+	// A cleanup in the root's own commit can start the render that suspends here.
+	const generation = nextRootGeneration(owner);
 	let notified = false;
 	const ping = () => {
 		if (notified) return;
