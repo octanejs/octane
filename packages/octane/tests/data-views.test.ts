@@ -1179,7 +1179,7 @@ describe('octane/data views', () => {
 		holding = true;
 		const shown: string[] = [];
 		const look = () => {
-			const book = all.getSnapshot().value!.find(({ id }) => id === 'b1');
+			const book = all.getSnapshot().value?.find(({ id }) => id === 'b1');
 			const row = book ? book.title + (book.starred ? '*' : '') : 'gone';
 			if (shown.at(-1) !== row) shown.push(row);
 		};
@@ -1585,6 +1585,50 @@ describe('octane/data views', () => {
 		expect(titles(all)).toEqual(['Other']);
 		expect(titles(again)).toEqual(['Theirs', 'Book 00']);
 	});
+
+	it.each(['closed and opened again', 'read after a restart'])(
+		"keeps somebody else's change that a list saved while its check waits lacks, %s",
+		async (how) => {
+			const persist = {
+				storage: memoryStorage(),
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+				delay: 0,
+			};
+			const { server, store, answer, handled } = await answering({
+				count: 3,
+				open: (store) => store.read(bookmarks),
+				persist,
+			});
+			const saved = { ...shelf, tags: ['shelf'], fresh: Infinity, keep: 1, persist: true };
+			const before = store.read(saved, { shelf: 'B' });
+			const stop = before.subscribe(() => {});
+			await answer('books.shelf 0');
+
+			// Checks wait for this edit of another book.
+			void store.write(rename, { id: 'b2', title: 'Other' }).catch(() => {});
+			const mine = store.write(rename, { id: 'b1', title: 'Mine' });
+			await handled('b1');
+			Object.assign(server.books.get('b1')!, { title: 'Theirs', shelf: 'B' });
+			receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+			await answer('b1');
+			await mine;
+			expect(titles(before)).toEqual(['Book 00']);
+			stop();
+			// Past `keep`, only the saved copy is left.
+			await quiet();
+			await quiet();
+
+			const restart = how === 'read after a restart';
+			if (restart) await store.dispose();
+			const reader = restart ? createDataStore({ persist, transport: server.transport }) : store;
+			const again = reader.read(saved, { shelf: 'B' });
+			again.subscribe(() => {});
+			if (!restart) await answer('books.shelf 0');
+			await vi.waitFor(() => expect(titles(again)).toEqual(['Theirs', 'Book 00']));
+			expect(again.getSnapshot().stale).toBe(false);
+		},
+	);
 
 	it("checks somebody else's change that came between two writes, the second refused", async () => {
 		const { server, store, shown, answer, handled } = await answering();
