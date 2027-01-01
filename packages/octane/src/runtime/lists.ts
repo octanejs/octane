@@ -3425,8 +3425,12 @@ function discardThrownItem(
 	parent: Node | null,
 	anchor: Node | null,
 ): void {
-	const bag = block.slots[0];
-	if (parent !== null && bag != null && (bag as any).__kind === undefined) {
+	// A hookless component that is the whole row has no Block: the row's slot holds
+	// its Scope, which is no bag. It can have inserted nothing yet, and then the
+	// node before the anchor is the previous row's. Look for the bag inside it.
+	let bag: any = block.slots[0];
+	while (bag?.slots !== undefined) bag = bag.slots[0];
+	if (parent !== null && bag != null && bag.__kind === undefined) {
 		const root = lastBefore(parent, anchor);
 		block.startMarker = root;
 		block.endMarker = root;
