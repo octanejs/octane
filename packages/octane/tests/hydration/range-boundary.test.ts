@@ -14,10 +14,12 @@ import {
 	BoundaryFailingListClient,
 	BoundaryFailingShellClient,
 	BoundaryFailingSuspenseClient,
+	BoundaryLeavingCleanupClient,
 	BoundaryListClient,
 	BoundaryNestedListClient,
 	BoundaryPendingBodyClient,
 	BoundaryPendingHeadClient,
+	BoundaryReplacedCleanupClient,
 	BoundarySuspendingArrayClient,
 	BoundarySuspendingListClient,
 } from './_fixtures/range-boundary.tsrx';
@@ -653,6 +655,81 @@ describe('hydration range boundary', () => {
 			expect(container.textContent).toBe('');
 		},
 	);
+
+	it.each([
+		['an effect', 'effect', null, ['content failed']],
+		['an effect cleanup', true, 'effect', ['content failed', 'cleanup failed']],
+	] as const)(
+		'runs the effects of the message after %s of the hydrated content failed',
+		async (_, failed, cleanup, errors) => {
+			const content: Parameters<typeof BoundaryReplacedCleanupClient>[0]['content'] = {
+				fails: null,
+				set: () => {},
+			};
+			const shown: string[] = [];
+			container.innerHTML = ServerRuntime.renderToString(server.ServerCleanup, {
+				content,
+				shown,
+			}).html;
+			const caught: string[] = [];
+			const root = hydrateRoot(
+				container,
+				BoundaryReplacedCleanupClient,
+				{ content, shown },
+				{ onCaughtError: (error) => caught.push((error as Error).message) },
+			);
+			await act(() => {});
+			content.fails = cleanup;
+			// It fails after the commit, and no other update follows that could commit the message.
+			await act(async () => {
+				flushSync(() => content.set({ ready: true, failed, promise: Promise.resolve() }));
+			});
+			expect(container.textContent).toBe(errors.at(-1));
+			expect(caught).toEqual(errors);
+			expect(shown).toEqual(errors);
+			root.unmount();
+			expect(container.textContent).toBe('');
+		},
+	);
+
+	it('gives no cleanup error to an ErrorBoundary that leaves with the hydrated content', async () => {
+		const content: Parameters<typeof BoundaryLeavingCleanupClient>[0]['content'] = {
+			fails: null,
+			set: () => {},
+		};
+		const shown: string[] = [];
+		container.innerHTML = ServerRuntime.renderToString(server.ServerCleanup, {
+			content,
+			shown,
+		}).html;
+		const caught = vi.fn();
+		const uncaught: string[] = [];
+		const root = hydrateRoot(
+			container,
+			BoundaryLeavingCleanupClient,
+			{ content, shown },
+			{
+				onCaughtError: caught,
+				onUncaughtError: (error) => uncaught.push((error as Error).message),
+			},
+		);
+		await act(() => {});
+		let arrive!: () => void;
+		const value = { ready: false, promise: new Promise<void>((resolve) => (arrive = resolve)) };
+		content.fails = 'layout effect';
+		await act(() => flushSync(() => content.set(value)));
+		expect(container.textContent).toBe('loading');
+		expect(uncaught).toEqual(['cleanup failed']);
+		expect(caught).not.toHaveBeenCalled();
+
+		await act(() => {
+			value.ready = true;
+			arrive();
+		});
+		expect(container.textContent).toBe('count 0');
+		root.unmount();
+		expect(container.textContent).toBe('');
+	});
 
 	for (const dev of [false, true]) {
 		for (const wrapped of [false, true]) {

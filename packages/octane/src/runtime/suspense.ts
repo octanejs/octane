@@ -1112,15 +1112,8 @@ function renderPassthroughTry(state: TrySlot): void {
 		block = state.tryBlock = passthroughArm(state, state.tryBody, undefined);
 		setTryBranch(state, 1);
 		const rare = blockRare(block);
-		rare.tryHandler = (error: unknown) => {
-			try {
-				mountPassthroughCatch(state, error);
-			} catch (propagated) {
-				const parent = findTryHandler(state.parentBlock);
-				if (parent !== null) parent(propagated);
-				else console.error(propagated);
-			}
-		};
+		// Suspense alone routes wakeables, but doesn't claim errors.
+		if (state.catchBody !== null) rare.tryHandler = state.fail;
 		if (!state.propagateSuspense) {
 			rare.suspenseHandler = (thenable: TrackedThenable<unknown>) => {
 				mountPassthroughPending(state, thenable);

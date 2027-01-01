@@ -20,7 +20,7 @@ interface ChildProps {
 interface Deferred {
 	ready: boolean;
 	promise: Promise<void>;
-	failed?: boolean;
+	failed?: boolean | 'effect';
 }
 
 interface PortalProps extends ChildProps {
@@ -427,7 +427,10 @@ function FailingCleanup(props: CleanupProps) @{
 function DeferredInteractive(props: CleanupProps) {
 	const [value, setValue] = useState<Deferred | null>(null);
 	props.content.set = setValue;
-	if (value?.failed) throw new Error('content failed');
+	if (value?.failed === true) throw new Error('content failed');
+	useEffect(() => {
+		if (value?.failed === 'effect') throw new Error('content failed');
+	}, [value]);
 	if (value !== null && !value.ready) throw value.promise;
 	return createElement(Interactive);
 }
@@ -455,3 +458,52 @@ export function BoundaryFailingCleanupClient(props: CleanupProps) @{
 }
 
 BoundaryFailingCleanupClient[HYDRATION_RANGE_BOUNDARY] = 'passthrough';
+
+interface HydratedCleanupProps extends CleanupProps {
+	/** What the layout effect of each message has seen. */
+	shown: string[];
+}
+
+function CleanupFailure(props: HydratedCleanupProps & { error: unknown }) @{
+	const message = (props.error as Error).message;
+	useLayoutEffect(() => {
+		props.shown.push(message);
+	}, []);
+	<p>{message as string}</p>
+}
+
+export function ServerCleanup(props: HydratedCleanupProps) @{
+	<BoundaryHost>
+		<FailingCleanup content={props.content}>
+			<DeferredInteractive content={props.content} />
+		</FailingCleanup>
+	</BoundaryHost>
+}
+
+export function BoundaryReplacedCleanupClient(props: HydratedCleanupProps) @{
+	<Passthrough>
+		@try {
+			<ServerCleanup {...props} />
+		} @pending {
+			<p>loading</p>
+		} @catch (error) {
+			<CleanupFailure {...props} {error} />
+		}
+	</Passthrough>
+}
+
+BoundaryReplacedCleanupClient[HYDRATION_RANGE_BOUNDARY] = 'passthrough';
+
+export function BoundaryLeavingCleanupClient(props: HydratedCleanupProps) {
+	return createElement(
+		Suspense as ComponentBody<BoundaryConfig>,
+		{ fallback: 'loading' },
+		createElement(
+			ErrorBoundary as ComponentBody<BoundaryConfig>,
+			{ fallback: (error: unknown) => createElement(CleanupFailure, { ...props, error }) },
+			createElement(ServerCleanup, props),
+		),
+	);
+}
+
+BoundaryLeavingCleanupClient[HYDRATION_RANGE_BOUNDARY] = 'passthrough';
