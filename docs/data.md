@@ -172,6 +172,8 @@ Neither renderer's `use` accepts a read handle.
   beyond the visible window. If a feed or another load changed a record while
   a write to it was out, only the server knows which came last. The views then
   show the write's reply first, and reload once no edit is pending.
+  A record that was deleted while the write was out does not come back with
+  the reply. Its views reload at once, in case the write created it again.
 - A view's related records are shared records of their own entities. A row
   shows each with outstanding edits applied, and is the same object until its
   record or one of its related records changes. A change to a related record
