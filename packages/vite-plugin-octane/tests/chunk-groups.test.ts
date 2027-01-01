@@ -1,0 +1,84 @@
+// An app can put its modules into chunks of its own. The chunk that starts a page must not
+// run app code early, so the build stops if a group takes in what that chunk needs.
+import { afterAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build, type Rollup } from 'vite';
+import { createTempProject } from '../../octane/tests/_temp-project.js';
+
+const packageRoot = fileURLToPath(new URL('../', import.meta.url));
+const projects: Array<ReturnType<typeof createTempProject>> = [];
+
+afterAll(() => {
+	for (const project of projects) project.dispose();
+});
+
+const files = {
+	'index.html': `<!doctype html>
+<html><head><!--ssr-head--></head><body><div id="root"><!--ssr-body--></div></body></html>`,
+	'vite.config.ts': `import { octane } from '@octanejs/vite-plugin';
+export default { plugins: [octane()] };`,
+	'octane.config.ts': `import { defineConfig, RenderRoute } from '@octanejs/vite-plugin';
+export default defineConfig({
+	router: {
+		routes: [
+			new RenderRoute({ path: '/one', entry: '/src/One.tsrx' }),
+			new RenderRoute({ path: '/two', entry: '/src/Two.tsrx' }),
+		],
+	},
+});`,
+	'src/Card.tsrx': `import { Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import { Late } from './Late.tsrx';
+export function Card() @{ <section>{'card'}<Hydrate when={load()}><Late /></Hydrate></section> }`,
+	'src/Late.tsrx': `export function Late() @{ <p>{'late'}</p> }`,
+	'src/One.tsrx': `import { Card } from './Card.tsrx';
+export function One() @{ <main>{'one'}<Card /></main> }`,
+	'src/Two.tsrx': `import { Card } from './Card.tsrx';
+export function Two() @{ <main>{'two'}<Card /></main> }`,
+};
+
+/** Build an app with two pages that share a card, and serve the first one. */
+async function buildAndServe(output: Rollup.OutputOptions) {
+	const project = createTempProject('octane-vite-chunk-groups');
+	projects.push(project);
+	const { root } = project;
+	for (const [file, contents] of Object.entries(files)) {
+		fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+		fs.writeFileSync(path.join(root, file), contents);
+	}
+	for (const [name, target] of [
+		['octane', path.join(packageRoot, '../octane')],
+		['@octanejs/vite-plugin', packageRoot],
+		['vite', path.join(packageRoot, 'node_modules/vite')],
+	]) {
+		const destination = path.join(root, 'node_modules', name);
+		fs.mkdirSync(path.dirname(destination), { recursive: true });
+		fs.symlinkSync(target, destination, 'dir');
+	}
+	await build({ root, logLevel: 'silent', build: { rolldownOptions: { output } } });
+	const { handler } = await import(pathToFileURL(path.join(root, 'dist/server/entry.js')).href);
+	return (await handler(new Request('http://localhost/one'))).text();
+}
+
+describe('chunk groups of an app', { timeout: 120_000 }, () => {
+	const group = { name: 'ui', test: /Card/ };
+
+	// The strict order adds Rolldown's own helpers to the chunk, which must not hide the card.
+	it("says how to keep Octane's runtime out of a group", async () => {
+		await expect(
+			buildAndServe({ codeSplitting: { groups: [group] }, strictExecutionOrder: true }),
+		).rejects.toThrow(/\.tsrx.*`codeSplitting: \{ includeDependenciesRecursively: false/);
+	});
+
+	const alone = { includeDependenciesRecursively: false, groups: [group] };
+	it.each([
+		['with that setting', alone, false],
+		['with that setting and a strict order', alone, true],
+		['with a strict order and no group', { groups: [] }, true],
+	])('builds %s', async (_, codeSplitting, strictExecutionOrder) => {
+		const html = await buildAndServe({ codeSplitting, strictExecutionOrder });
+		expect(html).toContain('<p>late</p>');
+	});
+});
