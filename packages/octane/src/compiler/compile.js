@@ -28936,6 +28936,17 @@ function inspectableArmValue(arm, ctx) {
 	return inspectableTemplateDirectives(output, ctx);
 }
 
+// The render-only blocks in the markup below a child are transparent as well. One in
+// an expression is not: both targets fold it there.
+function unwrapRenderOnlyBlocks(child, ctx) {
+	return mapAst(child, (node) => {
+		if (node.type === 'JSXCodeBlock' && !node.body?.length && node.render != null)
+			return unwrapRenderOnlyBlocks(node.render, ctx);
+		const markup = JSX_CHILDREN_BEARING_TYPES.has(node.type) && !isSplitHydrateBoundary(node, ctx);
+		return markup ? null : node;
+	});
+}
+
 // Lower one JSX child node to a `createElement` argument expression (or null to
 // drop it). Text → string literal (whitespace-only-with-newline indentation is
 // dropped, JSX rule); `{expr}` → the lowered inner expression; nested element →
@@ -28950,7 +28961,7 @@ function lowerInspectableJsxChild(child, ctx) {
 	if (child && child.type === 'JSXCodeBlock' && (child.body?.length ?? 0) === 0) {
 		return lowerJsxChild(child, ctx);
 	}
-	const prepared = lowerSetupValueDirectives(child, fold, ctx);
+	const prepared = lowerSetupValueDirectives(unwrapRenderOnlyBlocks(child, ctx), fold, ctx);
 	const t = prepared && prepared.type;
 	if (
 		t === 'JSXText' ||
