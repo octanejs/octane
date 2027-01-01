@@ -27,6 +27,8 @@ import {
 import {
 	CaughtHost,
 	UncaughtHost,
+	FailingFallbackHost,
+	type FailingFallbackApi,
 	CaughtEffectHost,
 	UncaughtEffectHost,
 	MountThrower,
@@ -664,6 +666,90 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 		expect(onCaughtError).toHaveBeenCalledTimes(1);
 		expect((onCaughtError.mock.calls[0][0] as Error).message).toBe('effect-boom');
 		root.unmount();
+	});
+
+	describe('when a fallback throws and an outer boundary shows its error', () => {
+		const first = new Error('first');
+		const second = new Error('second');
+		const throws = (error: Error) => () => error;
+		const failingApi = (): FailingFallbackApi => ({ failContent() {}, failFallback() {} });
+
+		it.each([
+			['a render', 'render', flushSync],
+			['a transition', 'render', startTransition],
+			['a layout effect', 'layout', flushSync],
+		] as const)(
+			'reports the error that shows once, after %s failed',
+			async (_, channel, update) => {
+				for (const [fail, shown] of [
+					[[throws(first)], first],
+					[[throws(first), throws(second)], second],
+					[[(error: unknown) => error], expect.objectContaining({ message: 'content' })],
+				] as const) {
+					const api = failingApi();
+					const onCaughtError = vi.fn();
+					const root = createRoot(container, { onCaughtError });
+					await act(() => root.render(FailingFallbackHost, { api, fail: [...fail] }));
+					await act(() => update(() => api.failContent(channel)));
+					expect(container.textContent).toBe(
+						`caught:${shown === first ? 'first' : shown === second ? 'second' : 'content'}`,
+					);
+					expect(onCaughtError.mock.calls).toEqual([[shown]]);
+					root.unmount();
+				}
+			},
+		);
+
+		it('reports both errors in order when the fallback fails later', async () => {
+			const api = failingApi();
+			const onCaughtError = vi.fn();
+			const root = createRoot(container, { onCaughtError });
+			await act(() =>
+				root.render(FailingFallbackHost, { api, fail: [undefined!, throws(second)] }),
+			);
+			await act(() => api.failContent('render'));
+			expect(container.textContent).toBe('caught:content');
+			await act(() => api.failFallback(first));
+			expect(container.textContent).toBe('caught:second');
+			expect(onCaughtError.mock.calls.map(([error]) => (error as Error).message)).toEqual([
+				'content',
+				'second',
+			]);
+			root.unmount();
+		});
+
+		it('reports it once the outer fallback has its data, not when it starts to wait', async () => {
+			const api = failingApi();
+			const reported: unknown[] = [];
+			let load!: (text: string) => void;
+			const text = new Promise<string>((resolve) => (load = resolve));
+			const root = createRoot(container, { onCaughtError: (error) => reported.push(error) });
+			await act(() => root.render(FailingFallbackHost, { api, fail: [throws(first)], text }));
+			await act(() => api.failContent('render'));
+			expect(container.textContent).toBe('ok');
+			expect(reported).not.toContain(first);
+			await act(() => load(', loaded'));
+			expect(container.textContent).toBe('caught:first, loaded');
+			expect(reported.filter((error) => error === first)).toHaveLength(1);
+			root.unmount();
+		});
+
+		it('reports it to the root it belongs to', async () => {
+			const apis = [failingApi(), failingApi()];
+			const reports = [vi.fn(), vi.fn()];
+			const roots = reports.map((onCaughtError) =>
+				createRoot(container.appendChild(document.createElement('div')), { onCaughtError }),
+			);
+			await act(() =>
+				roots.forEach((root, i) =>
+					root.render(FailingFallbackHost, { api: apis[i], fail: [throws(first)] }),
+				),
+			);
+			await act(() => apis[1].failContent('render'));
+			expect(container.textContent).toBe('okcaught:first');
+			expect(reports.map((report) => report.mock.calls)).toEqual([[], [[first]]]);
+			roots.forEach((root) => root.unmount());
+		});
 	});
 
 	it('onCaughtError does NOT fire for an uncaught error', async () => {

@@ -42,6 +42,11 @@ export interface IndependentHydrateActivationContext {
 	 * an ordinary `<Hydrate>` calls `onHydrated`.
 	 */
 	readonly hydrated: () => void;
+	/**
+	 * Receives each error that the island itself does not catch before it calls
+	 * `hydrated`. The host of an island without server HTML passes it.
+	 */
+	readonly failed?: (error: unknown) => void;
 	readonly signalOwner?: SignalOwner;
 	/** Initial document history shared with the matching server renderer. */
 	readonly initialDocumentSignals?: ScopeSeed;

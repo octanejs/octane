@@ -1334,7 +1334,8 @@ export function createIndependentHydrateActivator(
 	body: ComponentBody,
 ): IndependentHydrateActivator {
 	return (context: IndependentHydrateActivationContext) => {
-		const { captures, element, manifest, hydrated, signalOwner, initialDocumentSignals } = context;
+		const { captures, element, manifest, hydrated, failed, signalOwner, initialDocumentSignals } =
+			context;
 		// The island appends later intent here until this replay takes it or the
 		// root unmounts. Suspended retries replace the root block, not its owner.
 		let intents: HydrationReplayIntent[] | null =
@@ -1361,6 +1362,9 @@ export function createIndependentHydrateActivator(
 				return;
 			}
 			notified = true;
+			// From here on, the island's errors are reported like any other root's.
+			if (failed !== undefined)
+				options.onUncaughtError = rootErrorHandlersFor(scope.block)!.onUncaughtError = undefined;
 			hydrated();
 			const replays = intents;
 			intents = null;
@@ -1409,13 +1413,20 @@ export function createIndependentHydrateActivator(
 				scope.block.endMarker,
 			);
 		};
-		const root = __hydrateVoidRoot(element, adapter, captures, {
+		const options: RootOptions = {
 			identifierPrefix: manifest.boundaryId + '-',
 			identifierSeed: manifest.idSeed,
 			signalInstancePrefix: manifest.boundaryId,
+			onUncaughtError: failed,
 			...(signalOwner === undefined ? {} : { signalOwner }),
 			...(initialDocumentSignals === undefined ? {} : { initialDocumentSignals }),
-		});
+		};
+		let root: Root;
+		// A wrapper that the client created has no server output to adopt.
+		if (element.firstChild === null) {
+			root = __createVoidRoot(element, options);
+			root.render(adapter, captures);
+		} else root = __hydrateVoidRoot(element, adapter, captures, options);
 		if (intents !== null) {
 			// A root that failed during hydrateRoot owes nothing; never capture for it.
 			if (hold() !== null) holdHydrationReplays(element, hold);

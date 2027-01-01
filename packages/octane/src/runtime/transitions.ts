@@ -1732,12 +1732,8 @@ export function beginTransitionSlice(origin: Block | null, paused?: PausedTransi
 	SLICE_BAILED_BLOCKS = paused?.bailedBlocks ?? null;
 	sliceStartCtxEpoch = EPOCH_CELL.value;
 	inhibitedYielded = false;
-	if (now - start >= SLICE_EXPIRATION_MS) {
-		// Prevent starvation under continuous unrelated urgent input on the same root.
-		setSliceState(false, false);
-		return start;
-	}
-	sliceDeadline = now + SLICE_BUDGET_MS;
+	// Prevent starvation under continuous unrelated urgent input on the same root.
+	sliceDeadline = now - start >= SLICE_EXPIRATION_MS ? Infinity : now + SLICE_BUDGET_MS;
 	sliceChecks = 0;
 	setSliceState(true, false);
 	return start;
@@ -1777,6 +1773,7 @@ export function checkSliceYield(): boolean {
 	)
 		return false;
 	if (SLICE_YIELDED) return true;
+	if (sliceDeadline === Infinity) return false;
 	if (sliceNow() >= sliceDeadline || ((++sliceChecks & 7) === 0 && hasPendingHostInput())) {
 		setSliceState(true, true);
 		return true;

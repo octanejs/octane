@@ -1397,6 +1397,11 @@ export function AddBook() @{
   `submit(eventOrFormData)` yourself to send the write through the
   store.
 
+If a field saves as someone types, let it keep its own text, with
+`defaultValue` or `useState`, and only send the writes. A field that
+shows the book's title directly can jump back to an earlier text when
+an update arrives late, and the letters typed since are lost.
+
 If each row has its own form, pass a key to `useForm`. With
 `useForm(removeBook, book.id)`, the pending state and any messages
 belong to the book the reader tried to remove.
@@ -2014,6 +2019,9 @@ takes one of four forms.
 - Use `{ put: Entity, value }` when the event includes the current record from
   the server. Every read and view that holds the record sees the new fields,
   and views adjust their order.
+  Send the same fields as your reads do. If one is missing, the store can't
+  always tell your own write from somebody else's change, and may load the
+  views again to be sure.
 - Use `{ remove: Entity, id }` when the server deleted a record. The store
   removes it from every list.
 - Use `{ read: Read, input?, value }` when the event includes the entire

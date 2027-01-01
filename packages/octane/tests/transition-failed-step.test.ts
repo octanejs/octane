@@ -5,6 +5,7 @@ import { getTransitionFallbackTimeout, setTransitionFallbackTimeout } from 'octa
 import {
 	BasketPage,
 	HostedPage,
+	OrderPage,
 	Page,
 	PartsPage,
 	StockPage,
@@ -43,6 +44,7 @@ async function mountPage(options: Options, Component = Page, props = {}) {
 		setDetails: (details: string | Promise<string>) => void;
 		setTitle: (title: string) => void;
 		setPrice: (price: string) => void;
+		setLines: (lines: (string | Promise<string> | null)[]) => void;
 		setShelf: (name: string) => void;
 		setMode: (mode: string) => void;
 	};
@@ -237,6 +239,26 @@ describe('a fallback mounted by a failed transition', () => {
 		expect({ caught, uncaught }).toEqual({ caught: [], uncaught: [] });
 		expect(log).toHaveBeenCalledExactlyOnceWith(expect.any(String), near);
 	});
+
+	it.each(slow.flatMap((time) => [true, false].map((waits) => ({ time, waits }))))(
+		'keeps what shows until a slow one has its data: $time ms, @pending shows: $waits',
+		async ({ time, waits }) => {
+			let now = 0;
+			vi.spyOn(performance, 'now').mockImplementation(() => now);
+			const { text, load } = loading();
+			const { page, caught, uncaught, visible } = await mountPage(
+				{ near: text, work: () => (now += time) },
+				OrderPage,
+			);
+			if (waits)
+				await act(async () => page.setLines(['title. ', 'price. ', new Promise(() => {})]));
+			await act(async () => page.start(() => page.setLines(['new title. ', null, 'total. '])));
+			expect(visible()).toMatch(waits ? /loading order\.$/ : /title\. price\. total\.$/);
+			await act(async () => load('sorry:'));
+			expect(visible()).toBe('idle. sorry: no price. total.');
+			expect({ caught, uncaught }).toEqual({ caught: ['no price'], uncaught: [] });
+		},
+	);
 
 	// React never shows @pending here, it has no such timeout.
 	it('shows a slow one after a timeout showed @pending', async () => {

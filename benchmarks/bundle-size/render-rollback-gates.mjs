@@ -35,6 +35,7 @@ export const RENDER_ROLLBACK_DECLARATIONS = Object.freeze(
 		'SuspenseException',
 		'suspendRootRender',
 		'resumeOnSettle',
+		'recordSingleRoot',
 	]
 		.map((name) => ({ name, source: 'runtime.ts' }))
 		// The flag itself, which only those entries set.
