@@ -188,17 +188,28 @@ describe('transition owner lifetimes', () => {
 		function mountFailing() {
 			const text = deferred<string>();
 			let controls!: FailingTransitionControls;
+			let run!: () => void;
 			const root = mount(FailingTransition, {
 				bind: (value) => (controls = value),
+				onClick: () => run(),
 				text: text.promise,
 			});
-			return { root, text, controls: () => controls };
+			return {
+				root,
+				text,
+				/** Starts an Action in a click. */
+				click: (action: (controls: FailingTransitionControls) => Promise<void>) =>
+					act(() => {
+						run = () => controls.start(() => action(controls));
+						root.click('div');
+					}),
+			};
 		}
 
 		it('shows its error once the @catch has its data', async () => {
-			const { root, text, controls } = mountFailing();
+			const { root, text, click } = mountFailing();
 			try {
-				await act(() => controls().start(fail));
+				await click(fail);
 				expect(root.container.textContent).toBe('saving');
 				await act(() => text.resolve(', details'));
 				expect(root.container.textContent).toBe('Action failed, details');
@@ -207,29 +218,46 @@ describe('transition owner lifetimes', () => {
 			}
 		});
 
+		it.each(['before', 'after'])('shows its error if it starts again %s an await', async (when) => {
+			const { root, text, click } = mountFailing();
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			try {
+				await click(async ({ start }) => {
+					if (when === 'after') await null;
+					start(() => {});
+					await null;
+					throw failure;
+				});
+				await act(() => text.resolve(', details'));
+				expect(root.container.textContent).toBe('Action failed, details');
+				expect(log).not.toHaveBeenCalled();
+			} finally {
+				log.mockRestore();
+				root.unmount();
+			}
+		});
+
 		it('goes to the console if a newer start or a removed component hides its error', async () => {
-			const { root, text, controls } = mountFailing();
+			const { root, text, click } = mountFailing();
 			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 			const older = deferred<void>();
 			const newer = deferred<void>();
 			try {
 				// The error waits for the @catch, and a new start replaces it.
-				await act(() => controls().start(fail));
-				await act(() => controls().start(() => older.promise));
+				await click(fail);
+				await click(() => older.promise);
 				expect(log.mock.calls).toEqual([[failure]]);
 				await act(() => text.resolve(', details'));
 				// The newer one still runs and then works.
-				await act(() => controls().start(() => newer.promise));
+				await click(() => newer.promise);
 				await act(() => older.reject(failure));
 				expect(log.mock.calls).toEqual([[failure], [failure]]);
 				await act(() => newer.resolve());
 				expect(root.container.textContent).toBe('content');
-				await act(() =>
-					controls().start(async () => {
-						controls().leave();
-						throw failure;
-					}),
-				);
+				await click(async ({ leave }) => {
+					leave();
+					throw failure;
+				});
 				expect(root.container.textContent).toBe('next page');
 				expect(log.mock.calls).toEqual([[failure], [failure], [failure]]);
 			} finally {

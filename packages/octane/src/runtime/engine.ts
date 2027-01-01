@@ -6302,7 +6302,9 @@ export function runTransition(
 		rootTransitionBatch(actionBatch).storeWrite = ownsActionBatch ? 'implicit' : 'explicit';
 	ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
 	if (TRANSITION_HOOK_DRIVER && hook !== undefined) {
-		hook.starts++;
+		// One that an Action makes itself isn't a new attempt: its own error still shows.
+		if (parentActionBatch === null && (pendingActionBatch === null || !canInheritAsyncAction()))
+			hook.starts++;
 		// The new start replaces an error that still waits to show.
 		if (hook.queue !== null) TRANSITION_HOOK_DRIVER.queueError(actionBatch, hook, undefined);
 		TRANSITION_HOOK_DRIVER.add(actionBatch, hook);
@@ -6420,6 +6422,7 @@ function useTransitionImpl(
 			at: 0,
 			error: undefined,
 			starts: 0,
+			logs: false,
 			isPending: false,
 			scope,
 			block,

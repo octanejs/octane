@@ -50,6 +50,7 @@ export function TransitionOwners(props: {
 }
 
 export interface FailingTransitionProps {
+	onClick: () => void;
 	bind: (controls: FailingTransitionControls) => void;
 	text: PromiseLike<string>;
 }
@@ -75,7 +76,7 @@ function WaitingError(props: { error: unknown; text: PromiseLike<string> }) @{
 export function FailingTransition(props: FailingTransitionProps) @{
 	const [left, setLeft] = useState(false);
 	const leave = () => setLeft(true);
-	<div>
+	<div onClick={() => props.onClick()}>
 		@try {
 			@if (left) {
 				<i>next page</i>

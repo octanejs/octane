@@ -2707,6 +2707,8 @@ export interface TransitionHookSlot extends QueuedCell {
 	error: { value: unknown } | undefined;
 	/** How often it has started. Only the newest Action's error shows. */
 	starts: number;
+	/** An error that still waits when the component goes is logged. */
+	logs: boolean;
 	isPending: boolean;
 	scope: Scope;
 	block: Block;
@@ -2752,10 +2754,12 @@ export function queueTransitionError(
 	if (hook.error !== undefined) console.error(hook.error.value);
 	hook.error = error;
 	queueHookUpdate(hook, hook.block, batch, error, 'transition-pending', hook.profileSlot!);
-	if (error !== undefined)
-		registerHookCleanup(hook.scope, () => {
-			if (hook.error === error) console.error(error.value);
-		});
+	if (hook.logs) return;
+	hook.logs = true;
+	registerHookCleanup(hook.scope, () => {
+		if (hook.error !== undefined) console.error(hook.error.value);
+		hook.error = undefined;
+	});
 }
 
 // ---------------------------------------------------------------------------
