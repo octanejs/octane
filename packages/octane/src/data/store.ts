@@ -2442,8 +2442,8 @@ export function createStore(
 			if (operation.status !== 'confirmed') return true;
 			const name = operation.write.effect!.entity.name;
 			for (const entry of entries.values()) {
-				// A first load that may finish without this write shows its edit until the next one has it.
-				if (entry.hasBase ? entry.names.has(name) && shows(operation, entry) : entry.busy?.late)
+				// A load that may finish without this write shows its edit until the next one has it.
+				if (entry.busy?.late || (entry.hasBase && entry.names.has(name) && shows(operation, entry)))
 					return true;
 			}
 			return false;
@@ -3528,6 +3528,11 @@ export function createStore(
 					// A reader told of a shared row can bring in a change, replace this load or close the read.
 					late ||= entry.busy?.late;
 					if (late) entry.stale = true;
+					// A write can have been sent before this load and still be missing in its reply.
+					if (late && first)
+						for (const operation of operations)
+							if (entry.names.has(operation.write.effect?.entity.name!))
+								operation.undecided.set(entry, confirmedCopy(entry, operation));
 					if (process.env.NODE_ENV !== 'production')
 						trace.apply(store, entry, 'load', abort.signal);
 					if (!current()) return;
@@ -3673,8 +3678,9 @@ export function createStore(
 				}
 			}
 			fly(entry, null);
-			for (const { status, undecided } of operations)
-				if (status === 'confirmed') undecided.delete(entry);
+			if (!first || !entry.busy?.late)
+				for (const { status, undecided } of operations)
+					if (status === 'confirmed') undecided.delete(entry);
 			entry.abort = null;
 			if (startup?.pending && entry.wanted === done) handOver(entry, done);
 			if (startup) {

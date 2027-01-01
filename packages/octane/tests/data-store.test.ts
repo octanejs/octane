@@ -1620,6 +1620,15 @@ describe('octane/data store', () => {
 	});
 
 	describe('a first load while this tab keeps writing', () => {
+		const addNumbered = write({
+			name: 'todos.addNumbered',
+			input: schema<{ title: string }>((value) => typeof value?.title === 'string'),
+			output: Todo.one,
+			creates: Todo,
+			draft: (input, id) => ({ id, title: input.title, done: false }),
+			serverId: (row) => row.id,
+		});
+
 		/** Three todos on a server that applies a write at once, and answers a read, as it was when asked, on `reply()`. */
 		function slowReads() {
 			const clock = installTestClock();
@@ -1627,10 +1636,13 @@ describe('octane/data store', () => {
 				rows: ['a', 'b', 'c'].map((id) => ({ id, title: id, done: false })),
 				/** Set to answer writes with this instead of applying them. */
 				refusal: undefined as Promise<DataReply> | undefined,
+				/** Set to apply writes only once this resolves. */
+				queue: undefined as Promise<void> | undefined,
 			};
 			const loads: { reply(): Promise<void> }[] = [];
 			const store = createDataStore({
-				transport: ({ kind, name, input, operationId }) => {
+				transport: async ({ kind, name, input, operationId }) => {
+					if (kind === 'write') await server.queue;
 					const { rows, refusal } = server;
 					if (kind === 'read') {
 						const { promise, resolve } = Promise.withResolvers<DataReply>();
@@ -1648,7 +1660,11 @@ describe('octane/data store', () => {
 					if (name === removeTodo.name) server.rows = rows.filter((row) => row.id !== id);
 					else if (name === addTodo.name)
 						server.rows = [...rows, { ...fields, id: operationId!, done: false }];
-					else
+					else if (name === addNumbered.name) {
+						const value = { ...fields, id: '7', done: false };
+						server.rows = [...rows, value];
+						return { ok: true, value };
+					} else
 						server.rows = rows.map((row) =>
 							row.id === (id ?? row.id) ? { ...row, ...fields } : row,
 						);
@@ -1703,6 +1719,46 @@ describe('octane/data store', () => {
 			await clock.advance(5000);
 			expect(loads).toHaveLength(3);
 		});
+
+		const earlier = {
+			...changes,
+			'a new record that gets its ID from the server': (store: DataStore) =>
+				store.write(addNumbered, { title: 'd' }),
+		};
+
+		it.each(
+			(Object.keys(earlier) as (keyof typeof earlier)[]).flatMap((change) =>
+				['list', 'view'].flatMap((kind) => [
+					{ kind, change, when: 'during' },
+					{ kind, change, when: 'after' },
+				]),
+			),
+		)(
+			'shows a $kind with $change, sent before the load and confirmed $when it',
+			async ({ kind, change, when }) => {
+				const { clock, server, loads, store, overdue, todosAs } = slowReads();
+				const list = todosAs(kind);
+				const { promise, resolve } = Promise.withResolvers<void>();
+				server.queue = promise;
+				const written = earlier[change](store);
+				await clock.advance(0);
+				server.queue = undefined;
+				await overdue(list);
+				if (when === 'after') {
+					await store.write(renameTodo, { id: 'c', title: 'c2' });
+					await loads[1]!.reply();
+				}
+				expect(loads).toHaveLength(2);
+				resolve();
+				await written;
+				if (when === 'during') await loads[1]!.reply();
+				expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+				await clock.advance(250);
+				expect(loads).toHaveLength(3);
+				await loads[2]!.reply();
+				expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			},
+		);
 
 		it.each(['list', 'view'])(
 			'shows the old rows of a %s for one load after a write that only names tags',
