@@ -4,15 +4,15 @@ import * as ServerRT from 'octane/server';
 import { loadCompiledFixtureSource, type CompiledFixtureModule } from '../_server-fixture.js';
 
 // `@{ … }` is shorthand for returning JSX, so `(x) => @{ <li /> }` means
-// `(x) => <li />`. A template function handed to other code, as a call argument
-// or a component prop, may be called by that code, like `Array.prototype.map`
-// calling it with `(item, index, array)` or a component calling
-// `props.row(x)`, so it must return a JSX value there and render exactly what
-// its returned-JSX twin renders: on a client mount and update, on the server,
-// and through hydration of that server markup. A component that renders the
-// prop instead keeps rendering it, as do positions where the runtime renders
-// the function itself, such as a render-function child or a `memo` or
-// `createElement` component.
+// `(x) => <li />`. A template function handed to other code, as a call argument,
+// a component prop, an only child or a method, may be called by that code, like
+// `Array.prototype.map` calling it with `(item, index, array)` or a component
+// calling `props.row(x)`, so it must return a JSX value there and render exactly
+// what its returned-JSX twin renders: on a client mount and update, on the
+// server, and through hydration of that server markup. A component that renders
+// the prop or the child instead keeps rendering it, as do positions where the
+// runtime renders the function itself, such as a `memo` or `createElement`
+// component.
 
 type Props = { xs: string[] };
 
@@ -475,6 +475,169 @@ export function H(props: { xs: string[] }) {
 	return <section><Frame xs={props.xs} body={body} /><b>x</b></section>;
 }`,
 		html: (xs) => section(`<div><i>${xs.join('+')}</i></div>`),
+	},
+	'an arrow called at once': {
+		block: `export function H(props: { xs: string[] }) @{
+	<section>{((xs: string[]) => @{ <ul>{xs.map((x) => <li key={x}>{x}</li>)}</ul> })(props.xs)}<b>x</b></section>
+}`,
+		returned: `export function H(props: { xs: string[] }) @{
+	<section>{((xs: string[]) => <ul>{xs.map((x) => <li key={x}>{x}</li>)}</ul>)(props.xs)}<b>x</b></section>
+}`,
+		html: (xs) => section(items(xs)),
+	},
+	'an arrow with setup called at once in a returned-JSX component': {
+		block: `export function H(props: { xs: string[] }) {
+	return <section>{(() => @{
+		const label = props.xs.join('+');
+		<i>{label}</i>
+	})()}<b>x</b></section>;
+}`,
+		returned: `export function H(props: { xs: string[] }) {
+	return <section>{(() => {
+		const label = props.xs.join('+');
+		return <i>{label}</i>;
+	})()}<b>x</b></section>;
+}`,
+		html: (xs) => section(`<i>${xs.join('+')}</i>`),
+	},
+	'a function child that the component calls': {
+		block: `import type { OctaneNode } from 'octane';
+function Each(props: { xs: string[]; children: (x: string) => OctaneNode }) @{
+	<ul>
+		@for (const x of props.xs; key x) {
+			<li>{props.children(x)}</li>
+		}
+	</ul>
+}
+export function H(props: { xs: string[] }) @{
+	<section><Each xs={props.xs}>{(x: string) => @{ <i>{x}</i> }}</Each><b>x</b></section>
+}`,
+		returned: `import type { OctaneNode } from 'octane';
+function Each(props: { xs: string[]; children: (x: string) => OctaneNode }) @{
+	<ul>
+		@for (const x of props.xs; key x) {
+			<li>{props.children(x)}</li>
+		}
+	</ul>
+}
+export function H(props: { xs: string[] }) @{
+	<section><Each xs={props.xs}>{(x: string) => <i>{x}</i>}</Each><b>x</b></section>
+}`,
+		html: (xs) => section(`<ul>${xs.map((x) => `<li><i>${x}</i></li>`).join('')}</ul>`),
+	},
+	'a method of an object': {
+		block: `export function H(props: { xs: string[] }) @{
+	const column = { title: 'n', cell: (x: string) => @{ <i>{x}</i> } };
+	<section><u>{column.title}</u>{column.cell(props.xs[0])}<b>x</b></section>
+}`,
+		returned: `export function H(props: { xs: string[] }) @{
+	const column = { title: 'n', cell: (x: string) => <i>{x}</i> };
+	<section><u>{column.title}</u>{column.cell(props.xs[0])}<b>x</b></section>
+}`,
+		html: (xs) => section(`<u>n</u><i>${xs[0]}</i>`),
+	},
+	'a shorthand method of a module-level object': {
+		block: `const column = {
+	title: 'n',
+	cell(x: string) @{ <i>{x + this.title}</i> },
+};
+export function H(props: { xs: string[] }) @{
+	<section>{column.cell(props.xs[0])}<b>x</b></section>
+}`,
+		returned: `const column = {
+	title: 'n',
+	cell(x: string) {
+		return <i>{x + this.title}</i>;
+	},
+};
+export function H(props: { xs: string[] }) @{
+	<section>{column.cell(props.xs[0])}<b>x</b></section>
+}`,
+		html: (xs) => section(`<i>${xs[0]}n</i>`),
+	},
+	'a helper passed as a method': {
+		block: `export function H(props: { xs: string[] }) @{
+	const cell = (x: string) => @{ <i>{x}</i> };
+	const column = { cell };
+	<section>{column.cell(props.xs[0])}<b>x</b></section>
+}`,
+		returned: `export function H(props: { xs: string[] }) @{
+	const cell = (x: string) => <i>{x}</i>;
+	const column = { cell };
+	<section>{column.cell(props.xs[0])}<b>x</b></section>
+}`,
+		html: (xs) => section(`<i>${xs[0]}</i>`),
+	},
+	// The hook runs in the component that calls the function and keeps its state.
+	'a render prop with a hook that the component calls': {
+		block: `import { useState, type OctaneNode } from 'octane';
+function Frame(props: { body: () => OctaneNode }) @{
+	<div>{props.body()}</div>
+}
+export function H(props: { xs: string[] }) @{
+	<section>
+		<Frame
+			body={() => @{
+				const [size] = useState(() => props.xs.length);
+				<i>{props.xs.join('+') + size}</i>
+			}}
+		/>
+		<b>x</b>
+	</section>
+}`,
+		returned: `import { useState, type OctaneNode } from 'octane';
+function Frame(props: { body: () => OctaneNode }) @{
+	<div>{props.body()}</div>
+}
+export function H(props: { xs: string[] }) @{
+	<section>
+		<Frame
+			body={() => {
+				const [size] = useState(() => props.xs.length);
+				return <i>{props.xs.join('+') + size}</i>;
+			}}
+		/>
+		<b>x</b>
+	</section>
+}`,
+		html: (xs) => section(`<div><i>${xs.join('+')}2</i></div>`),
+	},
+	'a module-level helper passed as a render prop that the component calls': {
+		block: `import type { OctaneNode } from 'octane';
+function Each(props: { xs: string[]; row: (x: string) => OctaneNode }) @{
+	<ul>
+		@for (const x of props.xs; key x) {
+			<li>{props.row(x)}</li>
+		}
+	</ul>
+}
+const row = (x: string) => @{ <i>{x}</i> };
+export function H(props: { xs: string[] }) @{
+	<section><Each xs={props.xs} row={row} /><b>x</b></section>
+}`,
+		returned: `import type { OctaneNode } from 'octane';
+function Each(props: { xs: string[]; row: (x: string) => OctaneNode }) @{
+	<ul>
+		@for (const x of props.xs; key x) {
+			<li>{props.row(x)}</li>
+		}
+	</ul>
+}
+const row = (x: string) => <i>{x}</i>;
+export function H(props: { xs: string[] }) @{
+	<section><Each xs={props.xs} row={row} /><b>x</b></section>
+}`,
+		html: (xs) => section(`<ul>${xs.map((x) => `<li><i>${x}</i></li>`).join('')}</ul>`),
+	},
+	// Nothing calls this one. Its directive has no body to compile helpers into.
+	'a method in a parameter default whose block renders a directive': {
+		block: `export function H({ xs, cell = { row: (x: string) => @{ @if (x) { <i>{x}</i> } } } }: { xs: string[]; cell?: object }) @{
+	<section><i>{xs[0] + typeof cell}</i><b>x</b></section>
+}`,
+		returned: `export function H({ xs, cell = {} }: { xs: string[]; cell?: object }) @{
+	<section><i>{xs[0] + typeof cell}</i><b>x</b></section>
+}`,
+		html: (xs) => section(`<i>${xs[0]}object</i>`),
 	},
 	'a render prop that the component renders as a child': {
 		block: `import type { OctaneNode } from 'octane';

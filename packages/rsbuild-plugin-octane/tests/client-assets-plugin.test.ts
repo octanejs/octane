@@ -36,6 +36,12 @@ describe('OctaneClientAssetsPlugin', () => {
 				auxiliaryFiles: new Set(),
 				groupsIterable: new Set(),
 			};
+			// Another page's chunk with its own copy of the route module.
+			const otherPageChunk = {
+				files: new Set(['static/js/other-page.js', 'static/css/other-page.css']),
+				auxiliaryFiles: new Set(),
+				groupsIterable: new Set(),
+			};
 			const nestedDeferredGroup = {
 				origins: [{ request: join(root, 'src/Nested.tsrx') }],
 				isInitial: () => false,
@@ -92,7 +98,7 @@ describe('OctaneClientAssetsPlugin', () => {
 				chunkGroups: [routeGroup],
 				chunkGraph: {
 					getModuleChunksIterable: (module: unknown) =>
-						module === routeModule ? [vendorChunk, routeChunk] : [],
+						module === routeModule ? [otherPageChunk, routeChunk] : [],
 				},
 				emitAsset(_filename: string, source: { source(): string | Uint8Array }) {
 					emittedSource = String(source.source());
@@ -104,10 +110,10 @@ describe('OctaneClientAssetsPlugin', () => {
 				'/src/Page.tsrx': {
 					js: 'static/js/z-route.js',
 					css: [
-						'static/css/nested.css',
-						'static/css/reviews.css',
-						'static/css/route.css',
 						'static/css/vendor.css',
+						'static/css/route.css',
+						'static/css/reviews.css',
+						'static/css/nested.css',
 					],
 				},
 			});
