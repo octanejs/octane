@@ -98,9 +98,13 @@ export function directlyCalledName(node) {
 	return callee?.type === 'Identifier' ? callee.name : null;
 }
 
-/** The names in `names` that code anywhere in `statements` calls directly. */
+/**
+ * The module-level functions in `names` that code may call directly: those that
+ * `statements` calls, and every lower-case one. JSX cannot name a lower-case
+ * function, so another module or component that gets it calls it.
+ */
 export function findDirectlyCalledNames(statements, names) {
-	const called = new Set();
+	const called = new Set([...names].filter((name) => /^[a-z]/.test(name)));
 	walkWithEnclosingFunctions(statements, (node) => {
 		const name = directlyCalledName(node);
 		if (name !== null && names.has(name)) called.add(name);
@@ -215,15 +219,24 @@ export function findDirectlyCalledTemplateFunctions(
 	const markCalled = (functions, name) => mark(calledIn, functions, name);
 	walkWithEnclosingFunctions(ast.body, (node, functions) => {
 		const type = node.type;
+		// A component may call the function that is its only child.
+		const child = type === 'JSXElement' ? soleRenderPropChild(node.children) : null;
+		if (expressions.has(child)) passed.add(child);
 		// What receives a function attribute may call it, as a component calls a
-		// React render prop. Only the runtime renders the children body that
-		// hydrate-boundaries.js gives a `<Hydrate independent>` boundary, so it
-		// needs no direct-call form.
-		if (type === 'JSXAttribute') {
-			const value = unwrapTsExpr(node.value?.expression);
+		// React render prop, and so may code that has an object with a method. A
+		// capitalized property or value there is a component. Only the runtime
+		// renders the children body that hydrate-boundaries.js gives a
+		// `<Hydrate independent>` boundary, so it needs no direct-call form.
+		const isMethod = type === 'Property' && !/^[A-Z]/.test(node.key.name ?? node.key.value);
+		if (type === 'JSXAttribute' || isMethod) {
+			const value = unwrapTsExpr(isMethod ? node.value : node.value?.expression);
 			if (expressions.has(value)) {
 				if (value.body._octaneHydrateBoundary !== true) passed.add(value);
-			} else if (value?.type === 'Identifier' && names.has(value.name)) {
+			} else if (
+				value?.type === 'Identifier' &&
+				names.has(value.name) &&
+				!(isMethod && /^[A-Z]/.test(value.name))
+			) {
 				mark(passedIn, functions, value.name);
 			}
 			return;
@@ -235,6 +248,8 @@ export function findDirectlyCalledTemplateFunctions(
 		) {
 			return;
 		}
+		const callee = unwrapTsExpr(node.callee);
+		if (expressions.has(callee)) lowered.add(callee);
 		const name = directlyCalledName(node);
 		if (name !== null && names.has(name)) markCalled(functions, name);
 		// The callee calls a function passed to it, as `rows.map(fn)` does with
@@ -434,10 +449,8 @@ export function unwrapTsExpr(n) {
 // the caller can pass it RAW as the `children` prop (callable with arbitrary
 // args). Whitespace-only JSXText around the hole is tolerated. Returns null for
 // anything else (multiple children, static JSX, a non-function hole), which then
-// rides the normal `__children$N` render-function wrapping. An arrow whose body
-// is a `JSXCodeBlock` (`(data) => @{…}`) is EXCLUDED — that octane render-prop
-// form has its own hoisting path (rewriteTsrxBlocks) and a different calling
-// convention; this detection is only for the React bare-JSX-body arrow.
+// rides the normal `__children$N` render-function wrapping. A `() => @{…}` without
+// parameters is EXCLUDED: it is a sub-template, which rewriteTsrxBlocks hoists.
 export function soleRenderPropChild(children) {
 	if (!children || children.length === 0) return null;
 	let sole = null;
@@ -453,6 +466,6 @@ export function soleRenderPropChild(children) {
 	while (e?.type === 'ParenthesizedExpression') e = e.expression;
 	if (!e) return null;
 	if (e.type !== 'ArrowFunctionExpression' && e.type !== 'FunctionExpression') return null;
-	if (e.body && e.body.type === 'JSXCodeBlock') return null; // `@{…}` form — leave alone
+	if (e.body?.type === 'JSXCodeBlock' && e.params.length === 0) return null;
 	return e;
 }

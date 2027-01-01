@@ -5907,7 +5907,12 @@ export function ssrEnterComponent(
 	// the scope outside it when the component exits.
 	const previousIdentityScope = ASYNC_SCOPE;
 	if (identityScoped !== true) {
-		ASYNC_SCOPE = previousIdentityScope + '|@component-type:' + asyncIdentityKey(comp, false);
+		// Every pass creates a fragment renderer anew, so its function cannot find
+		// what an earlier pass left pending. Its name stays the same.
+		ASYNC_SCOPE =
+			previousIdentityScope +
+			'|@component-type:' +
+			(renderer ? 'r' + (comp as ServerComponent).name : asyncIdentityKey(comp, false));
 		// A descriptor reached through ssrChildValue already carries its key in
 		// the enclosing `child-key` membrane; a second encoding adds no identity.
 		if (key != null && identityScoped !== 'key') {

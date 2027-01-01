@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { act, mount, flushEffects } from './_helpers';
-import { flushSync, startTransition } from '../src/index.js';
+import { createRoot, flushSync, startTransition } from '../src/index.js';
 import {
 	getTransitionFallbackTimeout,
 	setFormAction,
@@ -30,6 +30,9 @@ import {
 	DirectAction,
 	ExposedDispatch,
 	RawForm,
+	LeavableForm,
+	HideableForm,
+	type SaveApi,
 } from './_fixtures/actions.tsrx';
 
 // React 19 Actions: <form action={fn}>, useActionState, useFormStatus, useOptimistic.
@@ -219,6 +222,222 @@ describe('useActionState + <form action>', () => {
 				r.unmount();
 				error.mockRestore();
 			}
+		},
+	);
+
+	describe('when an action settles after its form has gone', () => {
+		async function openAndLeave(
+			boundary: 'app' | 'page',
+			send?: (api: SaveApi) => void,
+			leave: typeof startTransition = flushSync,
+		) {
+			const reply = deferred<string>();
+			const api = {} as SaveApi;
+			const r = mount(LeavableForm, { api, boundary, action: () => reply.promise });
+			if (send) send(api);
+			else submit(r.container, 'form', r.find('#submit') as HTMLElement);
+			await settle();
+			leave(() => api.show('list'));
+			await settle();
+			return { r, api, reply };
+		}
+		const offline = new Error('offline');
+		const boundaries = [
+			['the whole app', 'app'],
+			['only the page that was left', 'page'],
+		] as const;
+
+		it.each(boundaries)('keeps the next page when %s has a boundary', async (_, boundary) => {
+			const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const { r, reply } = await openAndLeave(boundary);
+			reply.reject(offline);
+			await settle();
+			expect(r.container.textContent).toBe('list');
+			expect(error.mock.calls).toEqual([[offline]]);
+			r.unmount();
+			error.mockRestore();
+		});
+
+		it.each(boundaries)(
+			'keeps the form that was opened again when %s has a boundary',
+			async (_, boundary) => {
+				const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+				const { r, api, reply } = await openAndLeave(boundary);
+				flushSync(() => api.show('form'));
+				reply.reject(offline);
+				await settle();
+				expect(r.container.textContent).toBe('new');
+				expect(error.mock.calls).toEqual([[offline]]);
+				r.unmount();
+				error.mockRestore();
+			},
+		);
+
+		it.each(boundaries)(
+			'shows the next page, not the error, when it came in a transition and %s has a boundary',
+			async (_, boundary) => {
+				const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+				const { r, api, reply } = await openAndLeave(boundary, undefined, startTransition);
+				const text = deferred<string>();
+				startTransition(() => api.wait(text.promise));
+				reply.reject(offline);
+				await settle();
+				expect(r.container.textContent).toBe('new');
+				text.resolve(' of orders');
+				await settle();
+				expect(r.container.textContent).toBe('list of orders');
+				expect(error.mock.calls).toEqual([[offline]]);
+				r.unmount();
+				error.mockRestore();
+			},
+		);
+
+		it('still shows a later error elsewhere when a transition waited for the action', async () => {
+			const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const { r, reply } = await openAndLeave('page', (api) =>
+				startTransition(async () => {
+					await api.save('');
+				}),
+			);
+			reply.reject(offline);
+			await settle();
+			const api = {} as SaveApi;
+			const other = mount(LeavableForm, { api, boundary: 'app', action: () => '' });
+			api.show('broken');
+			await settle();
+			expect(other.container.textContent).toBe('app: broken');
+			other.unmount();
+			r.unmount();
+			error.mockRestore();
+		});
+
+		it('ignores a result', async () => {
+			const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const { r, api, reply } = await openAndLeave('page');
+			reply.resolve('saved');
+			await settle();
+			expect(r.container.textContent).toBe('list');
+			flushSync(() => api.show('form'));
+			expect(r.container.textContent).toBe('new');
+			expect(error).not.toHaveBeenCalled();
+			r.unmount();
+			error.mockRestore();
+		});
+
+		it.each([
+			['throws', false],
+			['rejects', true],
+		] as const)(
+			'keeps showing the error that replaced the form when a queued action %s',
+			async (_, async) => {
+				const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+				const api = {} as SaveApi;
+				const action = (_previous: string, payload: string) => {
+					if (async) return Promise.reject<string>(new Error(payload));
+					throw new Error(payload);
+				};
+				const r = mount(LeavableForm, { api, boundary: 'page', action });
+				startTransition(() => {
+					api.save('first');
+					api.save('second');
+				});
+				await settle();
+				expect(r.container.textContent).toBe('page: first');
+				expect(error.mock.calls).toEqual([[expect.objectContaining({ message: 'second' })]]);
+				r.unmount();
+				error.mockRestore();
+			},
+		);
+	});
+
+	it.each([
+		['throws', false],
+		['rejects', true],
+	] as const)(
+		'shows and reports the error once when an action %s, and can run again after a reset',
+		async (_, async) => {
+			const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const reported: unknown[] = [];
+			const el = document.body.appendChild(document.createElement('div'));
+			const root = createRoot(el, { onCaughtError: (error) => reported.push(error) });
+			const api = {} as SaveApi;
+			const failure = new Error('failed');
+			let ok = false;
+			const action = () => {
+				if (ok) return 'saved';
+				if (async) return Promise.reject<string>(failure);
+				throw failure;
+			};
+			flushSync(() => root.render(LeavableForm, { api, boundary: 'page', action }));
+			startTransition(() => {
+				api.show('form with title');
+				api.save('');
+			});
+			await settle();
+			expect(el.textContent).toBe('title, page: failed');
+			expect(reported).toEqual([failure]);
+			ok = true;
+			flushSync(() => api.reset());
+			expect(el.textContent).toBe('title, new');
+			submit(el);
+			await settle();
+			expect(el.textContent).toBe('title, saved');
+			root.unmount();
+			await settle();
+			expect(reported).toHaveLength(1);
+			expect(error).not.toHaveBeenCalled();
+			error.mockRestore();
+			el.remove();
+		},
+	);
+
+	it.each([
+		['shows the error of an action once the @catch has its data', false],
+		['logs the error if the form goes before the @catch has its data', true],
+	] as const)('%s', async (_, leaves) => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const text = deferred<string>();
+		const api = {} as SaveApi;
+		const failure = new Error('failed');
+		const r = mount(LeavableForm, { api, boundary: 'page', action: () => Promise.reject(failure) });
+		flushSync(() => api.wait(text.promise));
+		submit(r.container, 'form', r.find('#submit') as HTMLElement);
+		await settle();
+		expect(r.container.textContent).toBe('new');
+		if (leaves) {
+			flushSync(() => {
+				api.wait(null);
+				api.show('list');
+			});
+		}
+		text.resolve(', loaded');
+		await settle();
+		expect(r.container.textContent).toBe(leaves ? 'list' : 'page: failed, loaded');
+		r.unmount();
+		await settle();
+		expect(error.mock.calls).toEqual(leaves ? [[failure]] : []);
+		error.mockRestore();
+	});
+
+	it.each(['a hidden Activity', 'the fallback of an outer boundary'])(
+		'shows the error of an action whose form is behind %s',
+		async (where) => {
+			const reply = deferred<string>();
+			const text = deferred<string>();
+			const api = {} as SaveApi;
+			const r = mount(HideableForm, { api, action: () => reply.promise });
+			submit(r.container, 'form', r.find('#submit') as HTMLElement);
+			await settle();
+			const inActivity = where === 'a hidden Activity';
+			flushSync(() => (inActivity ? api.hide(true) : api.wait(text.promise)));
+			reply.reject(new Error('offline'));
+			await settle();
+			if (inActivity) flushSync(() => api.hide(false));
+			else text.resolve(', loaded');
+			await vi.waitFor(() =>
+				expect(r.container.textContent).toBe(`page: offline${inActivity ? '' : ', loaded'}`),
+			);
+			r.unmount();
 		},
 	);
 
