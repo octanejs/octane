@@ -8,7 +8,13 @@ import {
 	bootstrapIndependentHydration,
 	type IndependentHydrateActivationContext,
 } from '../../src/hydration/independent-island.js';
-import { createRoot, flushSync, hydrateRoot, type Root } from '../../src/index.js';
+import {
+	createRoot,
+	flushSync,
+	hydrateRoot,
+	type Root,
+	type RootOptions,
+} from '../../src/index.js';
 import { hasPendingWork } from '../../src/internal/client.js';
 import { renderToString } from '../../src/runtime.server.js';
 import { createScope } from '../../src/signals/index.js';
@@ -93,8 +99,8 @@ function load(app: string, dev: boolean, widget = WIDGET, actions: CompiledFixtu
 		unmounted,
 		button: () => container.querySelector('button')!,
 		wrapper: () => container.querySelector('[data-octane-hydrate-independent]'),
-		mount(props: Record<string, unknown>): Root {
-			const root = createRoot(container);
+		mount(props: Record<string, unknown>, options?: RootOptions): Root {
+			const root = createRoot(container, options);
 			cleanups.push(() => root.unmount());
 			flushSync(() => root.render(App, props));
 			return root;
@@ -249,6 +255,62 @@ describe.each([false, true])('an island that first mounts on the client (dev: %s
 		container.querySelector('a')!.click();
 		await settle();
 		expect(button().textContent).toBe('x0');
+	});
+
+	it.each([true, false])(
+		'gives the page an error of data that fails before the island shows (caught: %s)',
+		async (caught) => {
+			let fail!: (error: Error) => void;
+			const data = new Promise((_resolve, reject) => (fail = reject));
+			const { button, container, mount } = load(
+				page(
+					caught
+						? '@try { WIDGET } @catch (error) { <a>{error.message as string}</a> }'
+						: '<p>WIDGET</p>',
+				),
+				dev,
+				`import { use } from 'octane';
+import { data } from './actions';
+export function Widget(props) @{ <button>{use(data) as string}</button> }`,
+				{ data },
+			);
+			const onCaughtError = vi.fn();
+			const onUncaughtError = vi.fn();
+			mount({ name: 'x' }, { onCaughtError, onUncaughtError });
+			await settle();
+			expect(button()).toBe(null);
+			const error = new Error('offline');
+			fail(error);
+			await settle();
+			expect(container.textContent).toBe(caught ? 'offline' : '');
+			expect(onCaughtError.mock.calls).toEqual(caught ? [[error]] : []);
+			expect(onUncaughtError.mock.calls).toEqual(caught ? [] : [[error]]);
+		},
+	);
+
+	it('keeps an error after the island has shown away from the page', async () => {
+		const { button, container, mount } = load(
+			page('<h1>page</h1>@try { WIDGET } @catch (error) { <a>{error.message as string}</a> }'),
+			dev,
+			WIDGET.replace('{props.name + count}', '{count > 0 ? broken() : props.name}').replace(
+				'{ mounted',
+				'{ broken, mounted',
+			),
+			{
+				broken() {
+					throw new Error('broken');
+				},
+			},
+		);
+		const onCaughtError = vi.fn();
+		const onUncaughtError = vi.fn();
+		mount({ name: 'x' }, { onCaughtError, onUncaughtError });
+		await settle();
+		expect(() => flushSync(() => button().click())).toThrow('broken');
+		await settle();
+		expect(container.querySelector('main')!.textContent).toBe('page');
+		expect(onCaughtError).not.toHaveBeenCalled();
+		expect(onUncaughtError).not.toHaveBeenCalled();
 	});
 
 	it('gives a module that fails to load to the error boundary', async () => {

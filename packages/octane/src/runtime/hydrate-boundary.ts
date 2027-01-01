@@ -1633,6 +1633,12 @@ function mountIndependentIsland(
 		// After the render that removes the wrapper: a render cannot end a root.
 		queueMicrotask(() => root?.unmount());
 	};
+	const failed = (error: unknown): void => {
+		if (unmounted) return;
+		slot.hasError = true;
+		slot.error = error;
+		scheduleRender(host);
+	};
 	atCommit(async (element) => {
 		try {
 			const { default: activate } = await props.__independentLoad!();
@@ -1644,14 +1650,12 @@ function mountIndependentIsland(
 				captures: island.captures ?? (island as unknown[]),
 				intents: [],
 				hydrated: () => element.dispatchEvent(new Event('octane:hydrated', { bubbles: true })),
+				failed,
 				...(signalOwner === undefined ? {} : { signalOwner }),
 			});
 			if (unmounted) root?.unmount();
 		} catch (error) {
-			if (unmounted) return;
-			slot.hasError = true;
-			slot.error = error;
-			scheduleRender(host);
+			failed(error);
 		}
 	}, slot.wrapper);
 }

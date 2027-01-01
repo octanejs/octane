@@ -297,7 +297,10 @@ renders as soon as its module is loaded, whatever its `when`, as an ordinary
 boundary does. Until then its wrapper is empty, also with a `fallback`. Like
 every independent widget, it has a root of its own: it reads no context from its
 parent, and it keeps the values it captured at first. A `key` on the boundary
-that changes with a value starts the widget again with the new one.
+that changes with a value starts the widget again with the new one. An error that
+the widget does not catch itself goes to the parent's nearest `@catch` as long as
+the widget has not shown its content. After that, as with a widget from the
+server's HTML, it only ends the widget.
 
 When an independent boundary's only child is a prop-less component imported
 from a project `.tsrx` module, and that component is a zero-argument
