@@ -612,7 +612,7 @@ export function startsWithHost(template: Node): boolean {
  * fresh DOM and slots belonging to this transaction. If the transaction rolls back,
  * clear those uncommitted slots while preserving hook state so the next retry mounts fresh.
  */
-export function journalFrontierFirstMount(scope: Scope, block: Block): void {
+function journalFrontierFirstMount(scope: Scope, block: Block): void {
 	if (!TRANSITION_JOURNAL) return;
 	const isBlock = scope === block;
 	TRANSITION_JOURNAL.push(
