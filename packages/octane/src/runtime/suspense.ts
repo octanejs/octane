@@ -1442,7 +1442,10 @@ function switchErrorToCatchInner(state: ErrorSlot, error: any, reportInline: boo
 		const transaction = ROOT_RENDER_TRANSACTION;
 		if (transaction !== null && !transaction.aborted) dropBodyOps(transaction, previous);
 		// Hydrating, the body adopted server DOM, which its commit discards.
-		unmountBlock(previous, hydration === null);
+		// A hidden @pending further out has already detached the refs that it lists.
+		withRefDetachSuppression(enclosingPrimaryDetachedRefs(state.parentBlock), () =>
+			unmountBlock(previous, hydration === null),
+		);
 		if (state.parentBlock.disposed || state.block !== null) return;
 	}
 	state.hasResolved = false;
@@ -2853,13 +2856,14 @@ function hideTryContentAndMountPendingInner(
 	return !state.parentBlock.disposed && state.branch === 2;
 }
 
-/** Whether an enclosing Suspense primary's committed hide owns this block's refs. */
-function enclosingPrimaryDetachedRefs(block: Block | null): boolean {
+/** The refs that the committed hide of an enclosing Suspense primary has detached, if there is one. */
+function enclosingPrimaryDetachedRefs(block: Block | null): SuspenseRefEntry[] | null {
 	for (let p = block; p !== null; p = p.parentBlock) {
 		const slot = p.rare?.trySlot;
-		if (slot !== undefined && slot.tryBlock === p && slot.detachedRefs !== null) return true;
+		if (slot !== undefined && slot.tryBlock === p && slot.detachedRefs !== null)
+			return slot.detachedRefs;
 	}
-	return false;
+	return null;
 }
 
 function deactivateSuspensePrimary(
@@ -3723,8 +3727,10 @@ function switchToCatchInner(state: TrySlot, err: any, reportInline: boolean): vo
 		transaction.portalFrontiers = null;
 		dropBodyOps(transaction, oldTry);
 	}
+	// A hidden @pending further out has already detached the refs that it lists.
+	const outerRefs = enclosingPrimaryDetachedRefs(state.parentBlock);
 	if (oldTry) {
-		let suppressedRefs: SuspenseRefEntry[] | null = null;
+		let suppressedRefs = outerRefs;
 		if (hadDetachedRefs) {
 			suppressedRefs = [];
 			collectVisibleSubtreeRefs(oldTry, suppressedRefs);
@@ -3750,7 +3756,7 @@ function switchToCatchInner(state: TrySlot, err: any, reportInline: boolean): vo
 		state.block = null;
 		// A cleanup of the old @catch content can't replace the new one.
 		if (state.branch === 0) blockRare(visible).leaveHandler = noop;
-		unmountBlock(visible, hydration === null);
+		withRefDetachSuppression(outerRefs, () => unmountBlock(visible, hydration === null));
 		if (state.parentBlock.disposed || state.block !== null) return;
 	} else {
 		state.block = null;
@@ -3897,16 +3903,23 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		// The arm is new, and a hidden Activity around it may not render again.
 		const hiddenActivity = ACTIVITY_SLOTS_USED ? findHiddenActivity(state.parentBlock) : null;
 		if (hiddenActivity !== null) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
+		// What a @pending further out hides attaches its refs when it shows again.
+		if (REF_ATTACH_DRIVER && enclosingPrimaryDetachedRefs(state.parentBlock) !== null)
+			discardSubtreeRefAttaches(caught);
 		if (reportInline && !control && ROOT_ERROR_HANDLERS) registeredEnqueueInlineCaughtError(state);
 	}
 }
 
-/** Walk Block.parentBlock chain looking for a `rare.tryHandler` registration. */
-export function findTryHandler(block: Block | null): TryHandler | null {
+/**
+ * Walk Block.parentBlock chain looking for a `rare.tryHandler` registration.
+ * `leaving`: content of a @catch or @pending can still use the @catch of its own @try.
+ */
+export function findTryHandler(block: Block | null, leaving = false): TryHandler | null {
 	if (!CATCH_ARM_ENABLED) return null;
 	const origin = block;
 	let b: Block | null = block;
 	while (b) {
+		if (leaving && b.rare?.leaveHandler) return b.rare.leaveHandler;
 		const h = b.rare?.tryHandler;
 		// Suspense-only slots route wakeables, but do not claim application errors.
 		// Skipping them also keeps root error reporting on the uncaught channel.

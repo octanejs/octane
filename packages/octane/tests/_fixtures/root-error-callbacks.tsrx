@@ -267,6 +267,10 @@ export interface HidingCleanupProps {
 	caught: boolean;
 	data: Promise<string>;
 	details: Promise<string> | null;
+	/** Puts the cleanup and the other ref into the content of the @catch. */
+	inCatch?: boolean;
+	otherRef?: (element: Element | null) => void;
+	ownPending?: boolean;
 }
 
 function FailingCleanup(props: Pick<HidingCleanupProps, 'phase' | 'error'>) @{
@@ -296,17 +300,52 @@ function LoadedText(props: { promise: Promise<string> }) @{
 	<span>{value as string}</span>
 }
 
+function RenderFails() @{
+	throw new Error('render-boom');
+	<i />
+}
+
+function CleanupAndRef(props: HidingCleanupProps) @{
+	<>
+		<FailingCleanup {...props} />
+		<b ref={props.otherRef} />
+	</>
+}
+
+function HidingTryContent(props: HidingCleanupProps) @{
+	@if (props.inCatch) {
+		<RenderFails />
+	} @else {
+		<CleanupAndRef {...props} />
+	}
+}
+
+function HidingCatchContent(props: HidingCleanupProps & { caughtError: unknown }) @{
+	<p>
+		{caughtRenderText(props.caughtError) as string}
+		@if (props.inCatch) {
+			<CleanupAndRef {...props} />
+		}
+		@if (props.details !== null) {
+			<LoadedText promise={props.details} />
+		}
+	</p>
+}
+
 function HidingCleanupRow(props: HidingCleanupProps) @{
-	@if (props.caught) {
+	@if (props.caught && props.ownPending) {
 		@try {
-			<FailingCleanup {...props} />
+			<HidingTryContent {...props} />
+		} @pending {
+			<span>own loading</span>
 		} @catch (error) {
-			<p>
-				{caughtRenderText(error) as string}
-				@if (props.details !== null) {
-					<LoadedText promise={props.details} />
-				}
-			</p>
+			<HidingCatchContent {...props} caughtError={error} />
+		}
+	} @else if (props.caught) {
+		@try {
+			<HidingTryContent {...props} />
+		} @catch (error) {
+			<HidingCatchContent {...props} caughtError={error} />
 		}
 	} @else {
 		<FailingCleanup {...props} />
@@ -346,6 +385,14 @@ export function HidingCleanupHost(props: HidingCleanupProps) @{
 			}
 		}
 	</main>
+}
+
+export function HidingCatchContentHost(props: HidingCleanupProps) @{
+	@try {
+		<HidingCleanupHost {...props} />
+	} @catch (error) {
+		<span>{('outer ' + caughtRenderText(error)) as string}</span>
+	}
 }
 
 export interface WaitingCatchProps extends Pick<HidingCleanupProps, 'phase' | 'error' | 'details'> {

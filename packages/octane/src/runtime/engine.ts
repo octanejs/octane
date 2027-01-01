@@ -6563,7 +6563,7 @@ export function hideActivityRefs(activity: ActivitySlot): void {
 				}
 			} catch (err) {
 				if (err instanceof MaximumUpdateDepthError) throw err;
-				const handler = findTryHandler(entry.scope.block);
+				const handler = findTryHandler(entry.scope.block, true);
 				if (handler !== null) {
 					reportEffectError(entry.scope.block, err, handler);
 				} else if (!reportUncaughtError(entry.scope.block, err)) console.error(err);
