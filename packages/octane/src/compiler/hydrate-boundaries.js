@@ -54,6 +54,12 @@ export function moduleCapturesForHydrateAst(ast) {
 	return splitModuleCaptures.get(ast);
 }
 
+// A part's calls are not in the page's module, nor the page's in the part's.
+const authoredModules = new WeakMap();
+export function authoredModuleForHydrateAst(ast) {
+	return authoredModules.get(ast);
+}
+
 // The client extraction frontier splits every enabled, non-static boundary.
 // A disabled boundary is transparent to its children; a permanent-static one
 // hides its whole subtree from later extraction.
@@ -63,9 +69,7 @@ function isSplitHydrateBoundary(boundary) {
 
 function hydrateTemplateTags(boundaries, include) {
 	return new Map(
-		boundaries
-			.filter(include)
-			.map((boundary) => [boundary.node.openingElement.name, boundary.independent]),
+		boundaries.filter(include).map((boundary) => [boundary.node.openingElement.name, boundary]),
 	);
 }
 
@@ -284,8 +288,18 @@ function independentManifestExpression(manifest, captures, origin) {
 	);
 }
 
+/**
+ * The module request of one part of `source`. Vite reads a module's language
+ * from the end of its ID and takes the `.0` of a nested path for the extension,
+ * so there a `.tsx` file names its own.
+ */
+export function hydrateBoundaryRequest(source, path, query = '') {
+	const language = path.includes('.') && source.endsWith('.tsx') ? '&lang.tsx' : '';
+	return `${source}?${HYDRATE_QUERY_PARAM}=${encodeURIComponent(path)}${query}${language}`;
+}
+
 function hydrateLoaderExpression(boundary, request) {
-	const query = `${request}?${HYDRATE_QUERY_PARAM}=${encodeURIComponent(boundary.path)}`;
+	const query = hydrateBoundaryRequest(request, boundary.path);
 	return inheritGeneratedOrigin(
 		b.arrow([], {
 			type: 'ImportExpression',
@@ -1615,7 +1629,7 @@ function independentWidgetMetadata(analysis, filename, moduleMovePlan) {
 			boundaryId,
 			moduleId: filename,
 			exportName: 'default',
-			request: `${sameSourceRequest(filename)}?${HYDRATE_QUERY_PARAM}=${encodeURIComponent(boundary.path)}`,
+			request: hydrateBoundaryRequest(sameSourceRequest(filename), boundary.path),
 			captureSchema: captures.map((name) => ({ name, type: 'json' })),
 			hookSeed: Number.parseInt(strongHash(`${boundaryId}\0hook`), 16),
 			idSeed: Number.parseInt(strongHash(`${boundaryId}\0id`), 16),
@@ -2665,6 +2679,7 @@ export function prepareHydrateBoundaries(
 	const templateTags = hydrateTemplateTags(analysis.boundaries, isCompiledSplitHydrateBoundary);
 	if (templateTags.size > 0) compiledSplitHydrateTags.set(ast, templateTags);
 	certifySplitContexts(ast, contexts, captureBindings);
+	authoredModules.set(ast, analysis.ast);
 	return {
 		ast,
 		boundaryPath,
@@ -2779,10 +2794,10 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 	const independentWidgets = independentWidgetMetadata(analysis, filename, moduleMovePlan);
 	let independentIndex = 0;
 	for (const boundary of analysis.boundaries) {
-		if (!boundary.independent) continue;
-		boundary.independentManifest = independentWidgets[independentIndex++];
+		if (boundary.independent) boundary.independentManifest = independentWidgets[independentIndex++];
+		else if (!isSplitHydrateBoundary(boundary)) continue;
 		const moduleBindings = moduleMovePlan.bindingsByPath.get(boundary.path) ?? new Set();
-		boundary.independentCaptures = collectCaptures(
+		boundary.captures = collectCaptures(
 			boundary.node.children,
 			analysis.imports.importBindings,
 			boundary.shadowedImports,
@@ -2829,7 +2844,7 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 		if (boundary.independent) {
 			updateElement(boundary.node).independent = {
 				manifest: boundary.independentManifest,
-				captures: boundary.independentCaptures,
+				captures: boundary.captures,
 			};
 		}
 		if (boundary.permanentStatic) {
@@ -2865,6 +2880,10 @@ export function prepareServerHydrateBoundaries(source, filename, parsedAst = nul
 	// inline, but their ownership still follows the client template extraction.
 	const templateTags = hydrateTemplateTags(analysis.boundaries, isCompiledSplitHydrateBoundary);
 	const splitTags = hydrateTemplateTags(analysis.boundaries, isSplitHydrateBoundary);
+	// Also by position, for copies of a tag, unless two tags claim the same one.
+	for (const [{ start }, boundary] of [...splitTags])
+		if (typeof start === 'number')
+			splitTags.set(start, splitTags.has(start) ? undefined : boundary);
 	if (elementUpdates.size === 0 && objectUpdates.size === 0) {
 		if (templateTags.size === 0 && splitTags.size === 0) return null;
 		if (templateTags.size > 0) compiledSplitHydrateTags.set(analysis.ast, templateTags);

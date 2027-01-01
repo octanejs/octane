@@ -1293,10 +1293,11 @@ render at transition priority in a later host task (see the scheduler section
 below), so a backlog of queued dispatches that settle together commits once, with
 the final state, and intermediate results never commit. A hundred synchronous
 `useActionState` dispatches commit twice, `isPending` and then the result, as in
-React. Two differences remain: an action error does **not** cancel queued
-dispatches (octane keeps threading), and every dispatch, even of a synchronous
-action, starts its action one microtask after the call, where React runs the
-first queued action synchronously.
+React. Three differences remain: an action error does **not** cancel queued
+dispatches (octane keeps threading), an action that fails after its component
+has gone logs the error with `console.error`, where React drops it, and every
+dispatch, even of a synchronous action, starts its action one microtask after
+the call, where React runs the first queued action synchronously.
 
 ## Attributes: native names, React's value rules
 
@@ -1595,7 +1596,8 @@ export function Page({ title }) @{
 
 A `<title>` that stays in the page still sets `document.title` if no other
 `<title>` comes before it. Google only accepts a `<link rel="canonical">` in the
-head.
+head. In development, the console names a tag that stays in the page although
+React would hoist it.
 
 Two more Fizz-parity behaviors on the server: `<meta charSet>` and
 `<meta name="viewport">` serialize at the FRONT of the head (charset first —

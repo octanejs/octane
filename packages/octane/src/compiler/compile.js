@@ -136,6 +136,7 @@ import {
 	moduleCapturesForHydrateAst,
 	privateCompiledContextsForHydrateAst,
 	hydrateBoundaryPathFromId,
+	authoredModuleForHydrateAst,
 	prepareHydrateBoundaries,
 	prepareServerHydrateBoundaries,
 } from './hydrate-boundaries.js';
@@ -216,6 +217,7 @@ import {
 	portalImportBinding,
 	soleRenderPropChild,
 	unwrapTsExpr,
+	walkWithEnclosingFunctions,
 } from './descriptor-lowering.js';
 
 // DOM truth tables shared with the client/server runtimes (via constants.ts) —
@@ -2268,6 +2270,9 @@ function inheritSoleCompRoot(bodyNodes, ctx) {
 	// Returned-JSX extraction can merge an authored key/spread config into one
 	// spread hole. Its descriptor still needs its own keyed reconciliation range.
 	if (n.openingElement?.metadata?.orderedComponentConfig === true) return false;
+	// In production the client folds a small private component into the extracted
+	// template. The server can't see that, so its range stays as in development.
+	if (n.openingElement?.metadata?.staticFragmentRenderer !== undefined) return false;
 	const id = n.openingElement?.name || n.id;
 	if (!id) return false;
 	if (
@@ -13975,8 +13980,9 @@ function compileInternal(
 		rendererBoundaryPreparation === null;
 	const rootFactories = localVoidRootsEnabled ? findRootFactoryImports(ast) : new Map();
 	const authoredVoidRootIds = new Set();
+	const authoredModule = authoredModuleForHydrateAst(parsedAst);
 	const privateCompiledContexts = localVoidRootsEnabled
-		? findPrivateCompiledContexts(ast, options?.isDescriptorChildrenImport)
+		? findPrivateCompiledContexts(ast, options?.isDescriptorChildrenImport, authoredModule)
 		: new Map();
 	const splitPrivateContexts = localVoidRootsEnabled
 		? privateCompiledContextsForHydrateAst(parsedAst)
@@ -14024,7 +14030,7 @@ function compileInternal(
 	const consumedRuntimeLocals = errorBoundaryLowering.consumed;
 	// A module-level `@{ … }` function that code calls directly also gets its
 	// returned-JSX form, before the passes below rewrite its authored returns.
-	ast = splitDirectlyCalledComponents(ast);
+	ast = splitDirectlyCalledComponents(ast, authoredModule);
 	// A null-only shorthand guard is template control flow, not an arbitrary
 	// JavaScript return value. Lower it in every compiler mode so SSR, hydration,
 	// and HMR share one DOM-range shape. HMR still emits the generic component
@@ -14045,7 +14051,7 @@ function compileInternal(
 	// output compiles as template control flow instead of de-opt descriptors.
 	ast = lowerJsxReturnBranchComponents(ast);
 	// A nested `@{ … }` function that code calls directly returns JSX instead.
-	ast = lowerDirectlyCalledTemplateFunctions(ast, localStateAliases);
+	ast = lowerDirectlyCalledTemplateFunctions(ast, localStateAliases, authoredModule);
 	// Omitted dependency lists are compiler-owned: infer reactive captures
 	// before any component splitting/hoisting so every lexical binding is still
 	// visible to the shared TSRX/TSX analysis. Explicit arrays and `null` pass
@@ -16789,6 +16795,22 @@ function noteReturnedTemplateComponentBlocks(node, ctx) {
 	visit(node);
 }
 
+// extractFragment keeps a component in the template when its own subtree has
+// template-only syntax (or when it is the root of transparent render-only
+// grouping). Its children then remain inside that extraction. Every other
+// component in returned JSX is a descriptor value hole. A split Hydrate
+// boundary moves its children into their own extraction, so only ownership
+// intrinsic to the boundary call itself applies to the parent template.
+function staysInReturnedTemplate(node, parentNs, ctx) {
+	const roots = ctx._ssrReturnedTemplateComponents;
+	return (
+		roots?.has(node) === true ||
+		roots?.has(node.openingElement) === true ||
+		roots?.has(node.openingElement?.name ?? node.id) === true ||
+		(!isSplitHydrateBoundary(node, ctx) && requiresTemplateNormalization(node, parentNs, true, ctx))
+	);
+}
+
 function ssrReturnedJsxNode(argument, ctx) {
 	const returnedHostRoot =
 		(argument.type === 'Element' || argument.type === 'JSXElement') && !isComponentTag(argument);
@@ -17014,11 +17036,11 @@ function ssrCompileBodyWithMapTemps(
 	// by ssrEmitComponent or ssrEmitTsrxExpression.
 	const prevInheritRoot = ctx._ssrInheritRoot;
 	ctx._ssrInheritRoot =
+		inheritSoleCompRoot(bodyNodes, ctx) &&
 		((!!(node.body && node.body.type === 'JSXCodeBlock') &&
 			!returnedOutput &&
 			node.body._octaneHydrateBoundary !== true) ||
-			returnedFragmentRoot) &&
-		inheritSoleCompRoot(bodyNodes, ctx)
+			(returnedFragmentRoot && staysInReturnedTemplate(bodyNodes[0], parentNs, ctx)))
 			? true
 			: (returnedOutput || node.body?.type === 'BlockStatement') &&
 				  !node._octaneBindingView &&
@@ -17537,9 +17559,17 @@ function ssrEmitNodes(
 	// element's sole child needs no stand-in: the client mounts it with htext,
 	// which hydrates an empty host as ''.
 	const hostChildren = ctx._ssrHostChildPos === true;
-	const textSlots = nodes.length > 1 || !hostChildren;
+	const textSlots = nodes.filter((n) => n.type !== 'HeadHoist').length > 1 || !hostChildren;
 	let prevText = null; // 'static' | 'dyn' | null — last emitted part's text kind
+	let headParts = 0;
 	for (const n of nodes) {
+		// A head tag leaves nothing here, and the client's template skips it. So
+		// the texts on its two sides are neighbors.
+		if (n.type === 'HeadHoist') {
+			parts.push(ssrEmitNode(n, ctx, name, inlinedSubs, parentNs, cssHash, componentNs));
+			headParts++;
+			continue;
+		}
 		const kind = textAdjacencyKind(n, ctx);
 		// A root literal occupies its own client text slot. Inside host elements,
 		// the client instead folds static runs and drops empty literal children.
@@ -17550,7 +17580,7 @@ function ssrEmitNodes(
 			}
 			continue;
 		}
-		const nlGuard = nlGuardFirst && parts.length === 0;
+		const nlGuard = nlGuardFirst && parts.length === headParts;
 		let p = ssrEmitNode(n, ctx, name, inlinedSubs, parentNs, cssHash, componentNs, nlGuard);
 		if (p && kind === 'dyn' && textSlots) {
 			ctx.runtimeNeeded.add('ssrTextSlot');
@@ -18710,13 +18740,15 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 	// a frame around a primitive would parse as literal text.
 	// A ternary with a JSX arm is a value hole too wherever the client folds it
 	// into one (a returned `.tsx` tree), not an @if.
+	// A head tag is no sibling: it leaves nothing here, on either side.
+	const contentChildren = normChildren.filter((child) => child.type !== 'HeadHoist');
 	const onlyChild0 =
-		normChildren.length === 1 &&
-		(normChildren[0].type === 'Text' ||
-			(normChildren[0].type === 'TSRXExpression' &&
+		contentChildren.length === 1 &&
+		(contentChildren[0].type === 'Text' ||
+			(contentChildren[0].type === 'TSRXExpression' &&
 				(ctx._tsxValuePos === true || ctx._ssrFoldedExprHoles === true) &&
-				isConditionalJsx(normChildren[0].expression)))
-			? normChildren[0]
+				isConditionalJsx(contentChildren[0].expression)))
+			? contentChildren[0]
 			: null;
 	const textareaParts = textareaTextParts(tag, selfNs, normChildren, ctx);
 	let childrenExpr;
@@ -18781,6 +18813,15 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 				],
 				onlyChild0,
 			);
+		}
+		if (normChildren.length > 1) {
+			// The head tags still run in the order they are written.
+			const parts = normChildren.map((child) =>
+				child === onlyChild0
+					? childrenExpr
+					: ssrEmitNode(child, ctx, name, inlinedSubs, childNs, cssHash, childComponentNs),
+			);
+			childrenExpr = ssrHtmlTemplate(parts, node, ctx);
 		}
 	} else {
 		// pre/textarea/listing: the parser eats a '\n' right after the opening tag —
@@ -19020,23 +19061,10 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 	const returnedFragmentTemplate = ctx._returnedFragmentTemplate === true;
 	const splitHydrateBoundary = isSplitHydrateBoundary(node, ctx);
 	const inReturnedFragment = ctx._tsxValuePos === true || returnedFragmentTemplate;
-	const componentRequiresTemplate =
-		inReturnedFragment && requiresTemplateNormalization(node, parentNs, true, ctx);
-	const returnedTemplateComponentRoot =
-		ctx._ssrReturnedTemplateComponents?.has(node) === true ||
-		ctx._ssrReturnedTemplateComponents?.has(node.openingElement) === true ||
-		ctx._ssrReturnedTemplateComponents?.has(node.openingElement?.name ?? node.id) === true;
-	// extractFragment keeps a component in the template when its own subtree has
-	// template-only syntax (or when it is the root of transparent render-only
-	// grouping). Its children then remain inside that extraction. Every other
-	// component in returned JSX is a descriptor value hole. A split Hydrate
-	// boundary moves its children into their own extraction, so only ownership
-	// intrinsic to the boundary call itself applies to the parent template.
 	const returnedTemplateComponent =
 		inReturnedFragment &&
-		(returnedTemplateComponentRoot ||
-			(returnedFragmentTemplate && node._octaneBindingSite !== undefined) ||
-			(!splitHydrateBoundary && componentRequiresTemplate));
+		((returnedFragmentTemplate && node._octaneBindingSite !== undefined) ||
+			staysInReturnedTemplate(node, parentNs, ctx));
 	const childrenReturnedFragmentTemplate = returnedTemplateComponent && !splitHydrateBoundary;
 	const activityDescriptor = isActivityLongForm(node, ctx);
 	// The client renders a keyed component in returned JSX as a value hole, a
@@ -28092,6 +28120,8 @@ function lowerSetupValueDirectives(node, lowerDirective, ctx) {
 		let out = current;
 		for (const key in current) {
 			if (key === 'loc' || key === 'start' || key === 'end' || key === 'metadata') continue;
+			// These become a function of their own (see ssrSplitHydrateChildren).
+			if (key === 'children' && isSplitHydrateBoundary(current, ctx)) continue;
 			const value = visit(
 				current[key],
 				childrenAreJsx && key === 'children',
@@ -29323,6 +29353,24 @@ function addDescriptorCapability(ctx, installer) {
 	ctx.runtimeNeeded.add(installer);
 }
 
+// The client compiles a split boundary's children as a template in their own
+// module. A JSX value's descriptors have other ranges, so the server compiles
+// them that way too. The call passes the bindings in as deferred children read
+// them: when they render, or before if they can change (see deferredRead).
+function ssrSplitHydrateChildren(node, ctx) {
+	if (!node.children?.length || !isSplitHydrateBoundary(node, ctx)) return null;
+	const block = b.jsx_fragment(node.children);
+	const template = { type: 'JSXCodeBlock', body: [], render: block, _octaneHydrateBoundary: true };
+	const body = rewriteJsxValues(childCodeBlockArrow(inheritOriginLoc(template, node)), ctx);
+	const lexical = (ctx.activityLexical ??= createLexicalAnalysis(ctx.activityModuleAst));
+	const boundary = findSplitHydrateBoundary(node, ctx);
+	const scope = lexical.nodeScopes.get(boundary.node.openingElement.name);
+	const captures = boundary.captures
+		.filter((name) => lexical.resolveBinding(scope, name)?.importSource === null)
+		.map((name) => b.id(name));
+	return captures.length > 0 ? b.call(b.arrow(captures, body), ...captures) : body;
+}
+
 function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 	const nameNode = node.openingElement?.name || node.id;
 	const activity = isActivityLongForm(node, ctx);
@@ -29434,7 +29482,8 @@ function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 					node,
 				)
 			: propsObject;
-	const childrenNeedRenderScope = jsxValueChildrenNeedRenderScope(node);
+	const splitChildren = ssrSplitHydrateChildren(node, ctx);
+	const childrenNeedRenderScope = splitChildren !== null || jsxValueChildrenNeedRenderScope(node);
 	const eagerProviderChildren =
 		eagerRoot &&
 		componentTag &&
@@ -29448,7 +29497,7 @@ function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 	const autoMemoProviderChild = eagerProviderChildren
 		? autoMemoReturnedProviderChild(node, nameNode, ctx)
 		: null;
-	const loweredChildren = [];
+	const loweredChildren = splitChildren === null ? [] : [splitChildren];
 	// Children → trailing `createElement(type, props, ...children)` args, each
 	// lowered recursively (host child → createElement, `{expr}` → expr, text →
 	// string). The runtime collects these into `descriptor.children`.
@@ -29464,7 +29513,7 @@ function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 			loweredChildren.push(inheritOriginLoc(b.literal(content), node));
 		}
 	} else {
-		for (const child of node.children || []) {
+		for (const child of (splitChildren === null && node.children) || []) {
 			const authoredChild = componentTag ? rewriteOpaqueTitles(child, ctx, 'opaque') : child;
 			// The provider still defers its children; once its own readChildren
 			// callback runs, a direct JSX root already owns that provider scope.
@@ -40147,7 +40196,7 @@ function classifyCompiledHydrateAttrs(ctx, attrs) {
 // entry is the one that names no content body.
 function requireCompiledHydrateAlias(ctx, tag, attrs) {
 	let helper;
-	if (ctx.compiledSplitHydrateTags?.get(tag)) {
+	if (ctx.compiledSplitHydrateTags?.get(tag)?.independent) {
 		helper = '__HydrateIndependent';
 	} else if (ctx.compiledSplitHydrateTags?.has(tag)) {
 		helper = '__HydrateSplit';
@@ -40174,7 +40223,17 @@ function requireCompiledHydrateAlias(ctx, tag, attrs) {
 // the server keeps the real children inline for SSR. `split={false}` remains in
 // its parent's returned-fragment extraction.
 function isSplitHydrateBoundary(node, ctx) {
-	return ctx.splitHydrateTags?.has(node.openingElement?.name ?? node.id) === true;
+	return findSplitHydrateBoundary(node, ctx) !== undefined;
+}
+
+// A function that is rendered and called has a second copy of its template. The
+// position in the source finds the boundary that a copied tag stands for.
+function findSplitHydrateBoundary(node, ctx) {
+	const tag = node.openingElement?.name ?? node.id;
+	const authored = ctx.splitHydrateTags?.get(tag);
+	if (authored !== undefined) return authored;
+	const copied = ctx.splitHydrateTags?.get(tag?.start);
+	return copied?.node.openingElement.name.name === tag?.name ? copied : undefined;
 }
 
 function hydrateChildrenCaptures(node, children, ctx) {
@@ -44334,8 +44393,8 @@ function lowerJsxReturnBranchComponents(ast) {
  *
  * - a nested binding that code which can see it calls directly (`helper(v)`,
  *   `helper.call(…)`), or passes to a call (`rows.map(helper)`, `run(helper)`);
- * - an inline function passed straight to a call or `new`, at any depth,
- *   module scope included: `rows.map((row) => @{ <li /> })`.
+ * - an inline function called at once, or passed straight to a call or `new`,
+ *   at any depth, module scope included: `rows.map((row) => @{ <li /> })`.
  *
  * The runtime's own calls render the lowered value too, so this costs only the
  * template fast path. A call through a shadowing binding of the same name also
@@ -44349,19 +44408,37 @@ function lowerJsxReturnBranchComponents(ast) {
  *
  * A component prop, `<List row={helper} />` or `<List row={(row) => @{ … }} />`,
  * may be called, as a React render prop is, or rendered, and the compiler cannot
- * see which. It keeps its template body for the runtime to render, whose Scope
- * holds Strong literals among the rest, and withCallableTwin gives a direct call
- * the returned-JSX form, on the client and the server alike.
+ * see which. So may an only child with a parameter,
+ * `<List>{(row) => @{ … }}</List>`, and a method, `{ row: (row) => @{ … } }`. Each
+ * keeps its template body for the runtime to render, whose Scope holds Strong
+ * literals among the rest, and withCallableTwin gives a direct call the
+ * returned-JSX form, on the client and the server alike.
+ *
+ * The page and the parts that `<Hydrate>` splits off are separate modules, and
+ * one may call a function that another declares, so `authored`, the module
+ * before the split, is searched too.
  *
  * Module-level template bindings are components, which this pass leaves to
  * the component pipeline. Async and generator functions keep their bodies,
  * because their returned-JSX forms return a promise or an iterator instead of
  * JSX.
  */
-function lowerDirectlyCalledTemplateFunctions(ast, localStateAliases) {
+function lowerDirectlyCalledTemplateFunctions(ast, localStateAliases, authored) {
 	const portalBinding = portalImportBinding(ast);
 	const passed = new Set();
 	const lowered = findDirectlyCalledTemplateFunctions(ast, passed, portalBinding);
+	if (authored !== undefined) {
+		const passedThere = new Set();
+		const calledThere = findDirectlyCalledTemplateFunctions(authored, passedThere);
+		const starts = (functions) => new Set([...functions].map((fn) => fn.body.start));
+		const calledAt = starts(calledThere);
+		const passedAt = starts(passedThere);
+		walkWithEnclosingFunctions(ast.body, (node) => {
+			if (!isFunctionNode(node) || !isLowerableTemplateFunction(node)) return;
+			if (calledAt.has(node.body.start)) lowered.add(node);
+			else if (passedAt.has(node.body.start)) passed.add(node);
+		});
+	}
 	if (
 		lowered.size === 0 &&
 		passed.size === 0 &&
@@ -44435,21 +44512,22 @@ function returnedJsxFunction(fn, lower) {
  * also shorthand for `function F(v) { …; return <jsx>; }`, whose direct call
  * `F(v)` returns a JSX value, and a direct call passes no Scope.
  *
- * When code in the module calls the function directly, or hands it to `.map`,
- * declare that returned-JSX form beside it as `F$direct` and mark the
- * component. Its compiled body then starts with
- * `if (!isRenderCall(__s)) return F$direct(…)`, so body calls keep the
- * compiled template while a direct call runs the returned-JSX form: its setup
- * and hooks run in the caller, and its JSX resolves where the value renders.
- * The body has already bound the parameters, so the returned-JSX form takes
- * the names they bind.
+ * When code in the module, or in `authored`, the module before `<Hydrate>` parts
+ * were split off, calls the function directly or hands it to `.map`, or when
+ * another module may (see findDirectlyCalledNames), declare that returned-JSX
+ * form beside it as `F$direct` and mark the component. Its compiled body then
+ * starts with `if (!isRenderCall(__s)) return F$direct(…)`, so body calls keep
+ * the compiled template while a direct call runs the returned-JSX form: its
+ * setup and hooks run in the caller, and its JSX resolves where the value
+ * renders. The body has already bound the parameters, so the returned-JSX form
+ * takes the names they bind.
  *
  * This runs before the passes that rewrite component bodies, because the
  * returned-JSX form keeps the authored returns: `if (!v) return null;` still
  * returns null from a direct call. A call through a shadowing binding of the
  * same name also marks the component, which costs only bytes.
  */
-function splitDirectlyCalledComponents(ast) {
+function splitDirectlyCalledComponents(ast, authored) {
 	const statements = ast.body || [];
 	let names = null;
 	for (const statement of statements) {
@@ -44457,7 +44535,7 @@ function splitDirectlyCalledComponents(ast) {
 		if (isSplittableComponent(node)) (names ??= new Set()).add(node.id.name);
 	}
 	if (names === null) return ast;
-	const called = findDirectlyCalledNames(statements, names);
+	const called = findDirectlyCalledNames(authored?.body ?? statements, names);
 	if (called.size === 0) return ast;
 	const used = collectIdentifierNames(statements);
 	const out = [];
@@ -44553,6 +44631,8 @@ function withDirectCallGuard(fn, node, ctx) {
 // threads the scope's locals, and the server threads the callback scope's names.
 function withCallableTwin(fn, node, ctx) {
 	if (node._octaneCallableTemplate !== true) return fn;
+	// A parameter default has no body to declare a directive's helpers in.
+	if (ctx._valueDirectiveLowering == null && containsValueDirective(node.body)) return fn;
 	const twin = returnedJsxFunction(
 		inheritOriginLoc(b.arrow([], cloneAstNode(node.body)), node),
 		(value) => value,
@@ -44562,7 +44642,8 @@ function withCallableTwin(fn, node, ctx) {
 	for (const param of node.params) collectBindings(param, callbackScope);
 	ctx._callbackScopeNames = callbackScope;
 	try {
-		const name = rewriteJsxValues(twin, ctx);
+		// The body pass slotted the template's hooks. The form's need slots of their own.
+		const name = rewriteJsxValues(rewriteHookCalls(twin, ctx, fn.id?.name), ctx);
 		return withDirectCallGuard(fn, { ...node, _octaneDirectCall: { name, args: [] } }, ctx);
 	} finally {
 		ctx._callbackScopeNames = previousCallbackScope;
