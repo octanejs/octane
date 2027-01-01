@@ -43,6 +43,15 @@ describe('app-core request router', () => {
 		expect(router.match('GET', '/api/posts')).toBeNull();
 	});
 
+	it('returns no match for missing paths in static-only and empty route tables', function () {
+		const page = new RenderRoute({ path: '/about', entry: '/src/about.tsrx' });
+		const router = createRouter([page]);
+
+		expect(router.match('GET', '/about')).toEqual({ route: page, params: {} });
+		expect(router.match('GET', '/missing')).toBeNull();
+		expect(createRouter([]).match('GET', '/')).toBeNull();
+	});
+
 	it('falls through to a catch-all when a static server route rejects the method', function () {
 		const getOnly = new ServerRoute({
 			path: '/api',
