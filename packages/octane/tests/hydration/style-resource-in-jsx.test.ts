@@ -1,7 +1,7 @@
 // `<style href precedence>` belongs in the document's head, wherever the JSX has it.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as ServerRT from 'octane/server';
-import { act, flushSync, hydrateRoot } from '../../src/index.js';
+import { act, createRoot, flushSync, hydrateRoot } from '../../src/index.js';
 import { resetFloatResourceState } from '../../src/internal/client.js';
 import { loadCompiledFixtureSource, type CompiledFixtureModule } from '../_server-fixture.js';
 
@@ -34,8 +34,7 @@ const sheets = () =>
 		(sheet) => `${sheet.dataset['href']}: ${sheet.textContent!.trim()}`,
 	);
 
-/** Render on the server and hydrate. Returns how to update the page. */
-function hydrate(
+function compile(
 	[, extension, render, dev]: (typeof builds)[number],
 	body: string,
 	setup = '',
@@ -62,10 +61,15 @@ function hydrate(
 		const part = `${id}?octane-hydrate=${path}`;
 		runtimeModules[part.replace('/virtual', '.')] = load('client', part);
 	}
-	const { App } = load('client');
-	const { html, head } = ServerRT.renderToString(load('server')['App'], first, {
-		headChannel: 'separate',
-	});
+	return {
+		App: load('client')['App'],
+		...ServerRT.renderToString(load('server')['App'], first, { headChannel: 'separate' }),
+	};
+}
+
+/** Render on the server and hydrate. Returns how to update the page. */
+function hydrate(...page: Parameters<typeof compile>) {
+	const { App, html, head } = compile(...page);
 	document.head.innerHTML = head ?? '';
 	container = document.createElement('div');
 	container.innerHTML = html;
@@ -86,8 +90,9 @@ function hydrate(
 }
 
 describe.each(builds)('a style resource, %s', (...build) => {
-	// Guards, which worked before this file: 'a list', <Hydrate> in a condition and <noscript>,
-	// and in `@{ … }` also 'an element', 'a fragment' and 'the children of a component'.
+	// Guards, which worked before this file: 'a list', <Hydrate> in a condition, and <noscript>
+	// without a fragment. In `@{ … }` also 'an element', 'a fragment' and 'the children of a
+	// component'.
 	const places: Array<[string, string, string?]> = [
 		['an element', `<main>${row}</main>`],
 		['a fragment', `<>${style}<b>{name}</b></>`],
@@ -150,8 +155,35 @@ describe.each(builds)('a style resource, %s', (...build) => {
 		expect(sheets()).toEqual(['one: .a { color: red; }']);
 	});
 
-	it('does not leave a <noscript>', () => {
-		hydrate(build, `<main>{on && <noscript>${style}</noscript>}</main>`);
-		expect(sheets()).toEqual([]);
+	// Its CSS is for pages without scripts, so it must not apply to this one.
+	const fallbacks: Array<[string, string]> = [
+		['an element', row],
+		['a fragment', `<>${style}<b>{name}</b></>`],
+		['a fragment in an element', `<p><>${style}<b>{name}</b></></p>`],
+		['a condition', `{on && ${row}}`],
+		['a fragment in a condition', `{on && <>${style}<b>{name}</b></>}`],
+		['a list', `{[name].map((key) => <p key={key}>${style}<b>{name}</b></p>)}`],
+		['the children of a component', `<Box>${style}<b>{name}</b></Box>`],
+		['a prop', `<Slot content={${row}} />`],
+	];
+
+	it.each(fallbacks)('does not go from %s in a <noscript> to the head', (_name, body) => {
+		for (const outside of [
+			`<noscript>${body}</noscript>`,
+			`{on && <noscript>${body}</noscript>}`,
+		]) {
+			const { App, html, head } = compile(build, `<main>${outside}</main>`);
+			expect(html).toContain('Ada');
+			expect(head ?? '').not.toContain('<style');
+
+			container = document.createElement('div');
+			const root = createRoot(container);
+			flushSync(() => root.render(App, first));
+			expect(container.textContent).toBe('Ada');
+			flushSync(() => root.render(App, { ...first, id: 'two', name: 'Bob' }));
+			expect(container.textContent).toBe('Bob');
+			expect(sheets()).toEqual([]);
+			root.unmount();
+		}
 	});
 });

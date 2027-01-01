@@ -13384,9 +13384,10 @@ function prepareAuthoredAst(source, cleanFilename, options) {
 			getCommentHandlers(source, unattached).add_comments(parsed);
 		}
 	}
-	const ast = markParserSensitiveHosts(
+	let ast = markParserSensitiveHosts(
 		declareBareForBindings(normalizeAuthoredJsxLiterals(parsed), source, cleanFilename),
 	);
+	if (source.includes('noscript')) ast = markNoscriptStyles(ast);
 	analyzeTsrx(ast, cleanFilename);
 	assertForOfHeaders(ast, source, cleanFilename);
 	assertNoDirectiveBodyVars(ast, source, cleanFilename);
@@ -28992,6 +28993,7 @@ function lowerJsxChild(child, ctx) {
 		rejectUnownedValueDirective(child);
 	}
 	if (headResourceKind(child) === 'style') {
+		if (child._octaneNoscript) return null;
 		// A value can't hold it, so a renderer of its own puts it in the head.
 		const fold = ctx._valueDirectiveLowering;
 		if (fold != null) return fold(child);
@@ -29524,8 +29526,6 @@ function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 		}
 	} else {
 		for (const child of (splitChildren === null && node.children) || []) {
-			// Fallback content: its style must not reach pages that run scripts.
-			if (compNode.value === 'noscript' && headResourceKind(child) === 'style') continue;
 			const authoredChild = componentTag ? rewriteOpaqueTitles(child, ctx, 'opaque') : child;
 			// The provider still defers its children; once its own readChildren
 			// callback runs, a direct JSX root already owns that provider scope.
@@ -30696,6 +30696,18 @@ function markParserSensitiveHosts(ast) {
 	return found
 		? mapAst(ast, (node) => (unsafe.has(node) ? { ...node, _octaneImperativeHost: true } : null))
 		: ast;
+}
+
+// The CSS in a `<noscript>` is for pages that don't run scripts. lowerJsxChild
+// would put a style resource there in the head of every page, so it skips these.
+function markNoscriptStyles(ast, inNoscript = false) {
+	return mapAst(ast, (node) => {
+		if (inNoscript) {
+			return headResourceKind(node) === 'style' ? { ...node, _octaneNoscript: true } : null;
+		}
+		if (node.type !== 'JSXElement' || jsxTagName(node) !== 'noscript') return null;
+		return { ...node, children: markNoscriptStyles(node.children, true) };
+	});
 }
 
 function rewriteImperativeHeadElements(node, ctx, namespace = 'html', inNoscript = false) {
