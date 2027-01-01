@@ -1649,6 +1649,21 @@ describe('octane/data views', () => {
 		expect(shown).toEqual(['Book 01', 'M', 'Mi']);
 	});
 
+	it('keeps the newest text when a load reads from a database copy that lags two writes behind', async () => {
+		const { server, store, shown, answer, handled } = await answering();
+		const first = store.write(rename, { id: 'b1', title: 'M' });
+		await answer('b1');
+		await first;
+		const second = store.write(rename, { id: 'b1', title: 'Mi' });
+		await handled('b1');
+		server.books.get('b1')!.title = 'Book 01';
+		store.invalidate(['library']);
+		await answer('books.library 0');
+		await answer('b1');
+		await second;
+		expect(shown).toEqual(['Book 01', 'M', 'Mi']);
+	});
+
 	/** Someone types into the title of 'b1'. With `repeats`, the feed has just repeated two writes. */
 	async function typing(repeats: boolean) {
 		const scene = await answering();
@@ -1706,6 +1721,56 @@ describe('octane/data views', () => {
 		await vi.waitFor(() => handled('books.library 0'), { timeout: 5000 });
 		await answer('books.library 0');
 		expect(shown).toEqual(['Min', 'M*', 'Min*']);
+	});
+
+	it.each(['answers', 'fails'])(
+		"shows somebody else's move between lists that looked like an echo, when the check %s",
+		async (how) => {
+			const server = libraryServer(3);
+			let down = false;
+			const store = createDataStore({
+				transport: (request, signal) =>
+					down && request.kind === 'read'
+						? Promise.reject(new Error('down'))
+						: server.transport(request, signal),
+			});
+			const [shelfA, shelfB] = (['A', 'B'] as const).map((name) => onShelf(name)(store));
+			await Promise.all([ready(shelfA!), ready(shelfB!)]);
+			const move = (to: 'A' | 'B') => store.write(rename, { id: 'b1', shelf: to });
+			const feed = () => receive(store, [{ put: Book, value: { ...server.books.get('b1')! } }]);
+			for (const to of ['B', 'A'] as const) {
+				await move(to);
+				feed();
+			}
+			await move('B');
+			await move('A');
+			// The feed sends one row for both writes and this, which looks like the first of them.
+			server.books.get('b1')!.shelf = 'B';
+			down = how === 'fails';
+			feed();
+			expect(titles(shelfA!)).toEqual(['Book 02', 'Book 01']);
+
+			await vi.waitFor(() => expect(titles(shelfB!)).toEqual(['Book 01', 'Book 00']), {
+				timeout: 5000,
+			});
+			expect(titles(shelfA!)).toEqual(['Book 02']);
+			expect(shelfB!.getSnapshot().stale).toBe(down);
+		},
+	);
+
+	it('moves a record back to the list it was written to after an event from before the write', async () => {
+		const server = libraryServer(3);
+		const store = createDataStore({ transport: server.transport });
+		const [shelfA, shelfB] = (['A', 'B'] as const).map((name) => onShelf(name)(store));
+		await Promise.all([ready(shelfA!), ready(shelfB!)]);
+		const before = { ...server.books.get('b1')! };
+		await store.write(rename, { id: 'b1', shelf: 'B' });
+		receive(store, [{ put: Book, value: before }]);
+		expect(titles(shelfB!)).toEqual(['Book 00']);
+		await vi.waitFor(() => expect(titles(shelfB!)).toEqual(['Book 01', 'Book 00']), {
+			timeout: 5000,
+		});
+		expect(titles(shelfA!)).toEqual(['Book 02']);
 	});
 
 	it('asks no list about a record that the last list showing it let go of', async () => {

@@ -333,7 +333,12 @@ export interface StoreInternals {
 	/** Remember a feed removal outside the shared table for later streamed reads only. */
 	streamRemoval(entity: Entity<any>, id: string): void;
 	/** A feed's row, with the newer edits if it is the late echo of an earlier one. */
-	holdBack(entity: Entity<any>, id: string, value: any): unknown;
+	holdBack(
+		entity: Entity<any>,
+		id: string,
+		value: any,
+		apply: (entity: Entity<any>, value: unknown, at: number) => void,
+	): unknown;
 	/** Whether a read holding the record has a newer copy, which supersedes the edit. */
 	hasNewerCopy(entity: Entity<any>, id: string, value: unknown, newer: NewerCopy): boolean;
 	/** The shared record as a view shows it, or `undefined` where its load found none. */
@@ -1694,6 +1699,10 @@ export function createStore(
 		readonly writes: Operation[];
 		/** The last one the feed brought back. */
 		last?: Operation;
+		/** The feed's last row. */
+		told?: unknown;
+		/** Show it after all. Set while it is held back. */
+		release?: (() => void) | undefined;
 		until: number;
 		timer?: ReturnType<typeof setHostTimeout>;
 	}
@@ -1751,10 +1760,18 @@ export function createStore(
 			if (sent(held).some(({ status }) => status !== 'confirmed')) return check(key, held);
 			const { write, entityId } = held.writes[0]!;
 			const { name } = write.effect!.entity;
-			const reload = new Set(selectors(key));
-			const row = records.get(name)?.get(entityId)?.value ?? null;
-			for (const entry of viewEntries(name)) if (covers(entry, entityId, row)) reload.add(entry);
+			const reload = new Set([...selectors(key), ...selectors(key, joining)]);
+			// Either the feed's row is the newest or mine is, and the two can belong to different views.
+			const rows = [held.told, rowAfter(held.told, sent(held))];
+			for (const entry of viewEntries(name))
+				if (rows.some((row) => covers(entry, entityId, row))) reload.add(entry);
 			reloadAll(reload);
+			// Where the server gives no answer, the feed's row is the newest there is.
+			void Promise.allSettled([...reload].map((entry) => entry.inflight)).then(() => {
+				if (echoes.get(key) !== held || ![...reload].some((entry) => entry.error)) return;
+				echoes.delete(key);
+				held.release?.();
+			});
 		}, 1000);
 	}
 
@@ -2297,14 +2314,14 @@ export function createStore(
 		const now = copiedRow(current, operation);
 		const says = (row: any) =>
 			Object.keys((input ?? {}) as object).every((key) => sameWireValue(now?.[key], row?.[key]));
-		// A load can bring back what an earlier write left. Any other value is a later change, which
-		// counts at once.
+		// A load can bring back the row from before the last writes, or what one of them left. Any
+		// other value is a later change, which counts at once.
 		const held = echoes.get(recordKey(write.effect!.entity, entityId));
 		const writes = held ? sent(held) : [];
-		const earlier = says(input) ? [] : writes.slice(0, Math.max(0, writes.indexOf(operation)));
+		const earlier = says(input) ? [] : writes.slice(0, writes.indexOf(operation) + 1);
 		if (
 			!says(copiedRow(replaced, operation)) &&
-			!earlier.some((_, i) => says(rowAfter(held!.first, writes.slice(0, i + 1))))
+			!earlier.some((_, i) => says(rowAfter(held!.first, writes.slice(0, i))))
 		)
 			return !undecided.delete(entry);
 		undecided.set(entry, current);
@@ -5368,7 +5385,7 @@ export function createStore(
 			// receipts, not validation order, so queued puts can follow removals.
 			return (removed.get(key)?.receivedAt ?? 0) <= receivedAt;
 		},
-		holdBack(entity, id, value) {
+		holdBack(entity, id, value, apply) {
 			const key = recordKey(entity, id);
 			const held = echoesOf(key);
 			if (!held) return value;
@@ -5403,8 +5420,20 @@ export function createStore(
 				echoes.delete(key);
 				return value;
 			}
+			held.told = value;
+			held.release = undefined;
 			check(key, held);
 			if (!write || proofs < 2) return value;
+			const at = ++sequence;
+			held.release = () =>
+				apply(
+					entity,
+					rowAfter(
+						value,
+						sent(held).filter(({ settledSeq }) => settledSeq > at),
+					),
+					at,
+				);
 			if (record && hasCopy(copies, value)) return record.value;
 			return rowAfter(
 				value,
