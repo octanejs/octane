@@ -223,6 +223,8 @@ export function createRouter(routes) {
 		else existing.push(compiled);
 	}
 
+	const hasDynamicRoutes = dynamicByPos.length > 0 || dynamicNoStatic.length > 0;
+
 	return {
 		/**
 		 * Match a request to a route
@@ -245,6 +247,7 @@ export function createRouter(routes) {
 				}
 			}
 
+			if (!hasDynamicRoutes) return null;
 			const parts = pathnameSegments(pathname);
 			/** @type {CompiledRoute[] | null} */
 			let firstBucket = null;
