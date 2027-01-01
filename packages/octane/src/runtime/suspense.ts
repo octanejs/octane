@@ -3771,7 +3771,8 @@ function upgradeErrorSlot(state: ErrorSlot, content: Block): TrySlot {
 		state as unknown as TrySlot,
 		{
 			__kind: 'trySlotSlot',
-			fail: (error, mode, late) => catchBodyError(slot, error, switchToCatch, mode, late),
+			fail: ((error, mode, late) =>
+				catchBodyError(slot, error, switchToCatch, mode, late)) satisfies TryHandler,
 			__teardown: teardownTrySlot,
 			tryBlock: content,
 			hiddenDom: null,

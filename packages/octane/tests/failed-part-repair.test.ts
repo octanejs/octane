@@ -19,17 +19,22 @@ const kinds = [
 let close = () => {};
 afterEach(() => close());
 
-async function open(kind: PageProps['kind'], { hydrate = false, alone = false } = {}) {
+async function open(
+	kind: PageProps['kind'],
+	{ hydrate = false, alone = false, callbacks = true } = {},
+) {
 	const data = Promise.withResolvers<string>();
 	const log: string[] = [];
 	const caught: string[] = [];
 	const uncaught: string[] = [];
 	const set = {} as Setters;
 	const props = { kind, alone, data: data.promise, log, set };
-	const options = {
-		onCaughtError: (error: unknown) => caught.push((error as Error).message),
-		onUncaughtError: (error: unknown) => uncaught.push((error as Error).message),
-	};
+	const options = callbacks
+		? {
+				onCaughtError: (error: unknown) => caught.push((error as Error).message),
+				onUncaughtError: (error: unknown) => uncaught.push((error as Error).message),
+			}
+		: {};
 	const container = document.body.appendChild(document.createElement('div'));
 	if (hydrate) container.innerHTML = renderToString(ServerPage, props).html;
 	let root!: ReturnType<typeof createRoot>;
@@ -251,6 +256,21 @@ it('reports the error of the last fallback when it fails again', async () => {
 		await act(() => set.name('new'));
 		expect(visible()).toBe('');
 		expect(uncaught).toEqual(['fallback failed']);
+	} finally {
+		log.mockRestore();
+	}
+});
+
+it('logs the error of a cleanup when the user leaves and nothing gets it', async () => {
+	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+	try {
+		const { set, visible } = await open('only @catch', { callbacks: false });
+		await act(() => set.part('bad'));
+		log.mockClear();
+		set.broken = 'late cleanup';
+		await act(() => set.leave());
+		expect(visible()).toBe('next page.');
+		expect(log.mock.calls).toEqual([[new Error('cleanup failed')]]);
 	} finally {
 		log.mockRestore();
 	}
