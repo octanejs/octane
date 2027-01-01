@@ -262,14 +262,14 @@ export function FailingPartsHost(props: FailingPartsProps) @{
 export interface HidingCleanupProps {
 	api: { hide: () => void; show: () => void };
 	by: 'activity' | 'suspense';
-	phase: 'passive' | 'layout';
+	phase: 'passive' | 'layout' | 'ref';
 	error: Error;
 	caught: boolean;
 	data: Promise<string>;
 	details: Promise<string> | null;
 }
 
-function CleanupFailsOnHide(props: HidingCleanupProps) @{
+function FailingCleanup(props: Pick<HidingCleanupProps, 'phase' | 'error'>) @{
 	useLayoutEffect(
 		() => () => {
 			if (props.phase === 'layout') throw props.error;
@@ -282,7 +282,13 @@ function CleanupFailsOnHide(props: HidingCleanupProps) @{
 		},
 		[],
 	);
-	<span>content</span>
+	const ref = useCallback(
+		() => () => {
+			if (props.phase === 'ref') throw props.error;
+		},
+		[],
+	);
+	<span {ref}>content</span>
 }
 
 function LoadedText(props: { promise: Promise<string> }) @{
@@ -293,7 +299,7 @@ function LoadedText(props: { promise: Promise<string> }) @{
 function HidingCleanupRow(props: HidingCleanupProps) @{
 	@if (props.caught) {
 		@try {
-			<CleanupFailsOnHide {...props} />
+			<FailingCleanup {...props} />
 		} @catch (error) {
 			<p>
 				{caughtRenderText(error) as string}
@@ -303,7 +309,7 @@ function HidingCleanupRow(props: HidingCleanupProps) @{
 			</p>
 		}
 	} @else {
-		<CleanupFailsOnHide {...props} />
+		<FailingCleanup {...props} />
 	}
 }
 
@@ -338,6 +344,65 @@ export function HidingCleanupHost(props: HidingCleanupProps) @{
 			} @pending {
 				<span>outer loading</span>
 			}
+		}
+	</main>
+}
+
+export interface WaitingCatchProps extends Pick<HidingCleanupProps, 'phase' | 'error' | 'details'> {
+	api: { fail: () => void; remove: () => void };
+}
+
+function FailsOnDemand(props: Pick<WaitingCatchProps, 'api'>) @{
+	const [failed, setFailed] = useState(false);
+	props.api.fail = () => setFailed(true);
+	if (failed) throw new Error('render-boom');
+	<i>|ready</i>
+}
+
+export function WaitingCatchHost(props: WaitingCatchProps) @{
+	const [removed, setRemoved] = useState(false);
+	props.api.remove = () => setRemoved(true);
+	@try {
+		@if (removed) {
+			<span>removed</span>
+		} @else {
+			@try {
+				<section>
+					<FailingCleanup {...props} />
+					<FailsOnDemand api={props.api} />
+				</section>
+			} @catch (error) {
+				<LoadedText promise={props.details!} />
+			}
+		}
+	} @pending {
+		<span>outer loading</span>
+	} @catch (error) {
+		<span>{('outer ' + caughtRenderText(error)) as string}</span>
+	}
+}
+
+export interface FailingCatchProps extends Pick<HidingCleanupProps, 'phase' | 'error'> {
+	api: WaitingCatchProps['api'];
+	onCatchRender: () => void;
+}
+
+function CatchFails(props: Pick<FailingCatchProps, 'onCatchRender'>) @{
+	props.onCatchRender();
+	throw new Error('catch-boom');
+	<i />
+}
+
+export function FailingCatchHost(props: FailingCatchProps) @{
+	<main>
+		<span>{'beside|'}</span>
+		@try {
+			<section>
+				<FailingCleanup {...props} />
+				<FailsOnDemand api={props.api} />
+			</section>
+		} @catch (error) {
+			<CatchFails onCatchRender={props.onCatchRender} />
 		}
 	</main>
 }

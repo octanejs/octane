@@ -878,7 +878,7 @@ describe.each([false, true])('content a failing @try body was deleting (dev=%s)'
 					try {
 						await act(() => page.render(false));
 						await update(() => page.render(true));
-						expect(page.text(), how).toContain('the cleanup failed');
+						expect(page.text(), how).toContain('inner: the cleanup failed');
 						expect(page.caught.length, how).toBeLessThan(5);
 						expect(page.uncaught, how).toEqual([]);
 					} finally {

@@ -843,7 +843,7 @@ export function installRootOptions(): void {
 	registerRootOptions = registerEnabledRootErrorHandlers;
 	markRootSignalOptions();
 }
-export let reportCaughtError: typeof registeredReportCaughtError = noop;
+export let reportCaughtError: typeof registeredReportCaughtError = () => false;
 export let reportUncaughtError: typeof registeredReportUncaughtError = () => false;
 export let publishInlineCaughtErrorReports: typeof registeredPublishInlineCaughtErrorReports = noop;
 

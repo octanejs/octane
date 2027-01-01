@@ -1144,7 +1144,8 @@ export interface TrySlot {
 }
 
 /** DOM handlers return their own surviving catch block; external bridges return void. */
-export type TryHandler = (err: any) => Block | null | void;
+/** `late`: the error of a cleanup that ran after its content had left. `false`: nobody can show it. */
+export type TryHandler = (err: any, late?: boolean) => Block | null | void | false;
 
 export interface ActivitySlot {
 	__kind: 'activityBlockSlot';

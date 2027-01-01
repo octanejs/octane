@@ -44,6 +44,8 @@ import {
 	LayoutResetCaughtHost,
 	HiddenInlineCaughtHost,
 	HidingCleanupHost,
+	WaitingCatchHost,
+	FailingCatchHost,
 	FailingRefHost,
 	FailingPartsHost,
 	SuspenseReparkCaughtHost,
@@ -916,6 +918,19 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			},
 		);
 
+		it('logs the error of an inner @try that has left if there is no onCaughtError', () => {
+			const root = createRoot(container);
+			const api = { show() {} };
+			const error = new Error('b');
+			const parts: FailingPartsProps['parts'] = [{ phase: 'layout', error: new Error('a') }];
+			const inner = { phase: 'layout', error } as const;
+			flushSync(() => root.render(FailingPartsHost, { api, parts, inner, onLayout() {} }));
+			flushSync(() => api.show());
+			expect(visibleText(container)).toBe('outer caught:a');
+			expect(errSpy.mock.calls).toEqual([[error]]);
+			root.unmount();
+		});
+
 		it('shows the error of a ref and reports the one of a layout effect', () => {
 			const parts: FailingPartsProps['parts'] = [
 				{ phase: 'layout', error: new Error('a') },
@@ -1007,6 +1022,52 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			}
 		});
 	});
+
+	// The cleanup ran for good. A report that waits for the @catch to show would be lost here.
+	it.each(['passive', 'layout', 'ref'] as const)(
+		'reports the error of a %s cleanup although its waiting @catch never shows',
+		async (phase) => {
+			const error = new Error('cleanup-boom');
+			const api = { fail() {}, remove() {} };
+			const onCaughtError = vi.fn();
+			const onUncaughtError = vi.fn();
+			const root = createRoot(container, { onCaughtError, onUncaughtError });
+			try {
+				const details = new Promise<string>(() => {});
+				await act(() => root.render(WaitingCatchHost, { api, phase, error, details }));
+				expect(visibleText(container)).toBe('content|ready');
+				await act(() => flushSync(() => api.fail()));
+				expect(visibleText(container)).toBe('outer loading');
+				expect(onCaughtError.mock.calls).toEqual([[error]]);
+				await act(() => api.remove());
+				expect(visibleText(container)).toBe('removed');
+				expect(onCaughtError.mock.calls).toEqual([[error]]);
+				expect(onUncaughtError).not.toHaveBeenCalled();
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	it.each(['passive', 'layout', 'ref'] as const)(
+		'does not render a failed @catch again for the error of a %s cleanup',
+		async (phase) => {
+			const api = { fail() {}, remove() {} };
+			const error = new Error('cleanup-boom');
+			const onCatchRender = vi.fn();
+			const onUncaughtError = vi.fn();
+			const root = createRoot(container, { onUncaughtError });
+			try {
+				await act(() => root.render(FailingCatchHost, { api, phase, error, onCatchRender }));
+				expect(visibleText(container)).toBe('beside|content|ready');
+				await act(() => flushSync(() => api.fail()));
+				expect(onCatchRender).toHaveBeenCalledTimes(1);
+				expect(onUncaughtError.mock.calls).toEqual([[error]]);
+			} finally {
+				root.unmount();
+			}
+		},
+	);
 
 	it('onUncaughtError consumes a ref-cleanup throw during root unmount', async () => {
 		const onUncaughtError = vi.fn();

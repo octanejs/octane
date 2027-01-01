@@ -1113,7 +1113,10 @@ function dispatchTeardownErrors(): void {
 	TEARDOWN_BLOCK = null;
 	if (errs !== null && h !== null) {
 		for (let i = 0; i < errs.length; i++) {
-			reportCaughtError(blk, errs[i], h(errs[i]));
+			const err = errs[i];
+			// Reported at once, even if the @catch is still hidden: see reportEffectError.
+			if (h(err, true) !== false) reportCaughtError(blk, err);
+			else if (!reportUncaughtError(blk, err)) console.error(err);
 		}
 	}
 }

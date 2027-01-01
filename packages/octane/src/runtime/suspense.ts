@@ -1203,7 +1203,7 @@ export function errorBlock(
 		let newState: ErrorSlot;
 		newState = {
 			__kind: 'errorSlotSlot',
-			fail: (error) => catchBodyError(newState, error, switchErrorToCatch),
+			fail: (error, late) => catchBodyError(newState, error, switchErrorToCatch, late),
 			__flags: SLOT_FLAG_TEARDOWN,
 			__teardown: teardownErrorSlot,
 			start,
@@ -1356,12 +1356,14 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 	state: S,
 	error: unknown,
 	switchToArm: (state: S, error: unknown) => void,
+	late = false,
 ): ReturnType<TryHandler> {
 	const left = state.parentBlock.disposed;
 	if (left || (state.branch === 0 && state.block === null)) {
 		const outer = findTryHandler(state.parentBlock);
-		if (outer !== null) return outer(error);
-		// The whole page has left, and nothing can show the error any more.
+		if (outer !== null) return outer(error, late);
+		// Nothing can show the error any more. Any other one gives a failed @catch a second try.
+		if (late) return false;
 		if (left) return;
 	}
 	if (ROOT_ERROR_HANDLERS) keepInlineCaughtError(state);
@@ -1435,7 +1437,8 @@ function switchErrorToCatchInner(state: ErrorSlot, error: any, reportInline: boo
 	const previous = state.block;
 	if (previous !== null) {
 		state.block = null;
-		if (state.branch === 0) blockRare(previous).leaveHandler = undefined;
+		// A cleanup of the old @catch content can't replace the new one.
+		if (state.branch === 0) blockRare(previous).leaveHandler = noop;
 		const transaction = ROOT_RENDER_TRANSACTION;
 		if (transaction !== null && !transaction.aborted) dropBodyOps(transaction, previous);
 		// Hydrating, the body adopted server DOM, which its commit discards.
@@ -1567,7 +1570,7 @@ function tryBlockCore(
 		let newState: TrySlot;
 		newState = {
 			__kind: 'trySlotSlot',
-			fail: (error) => catchBodyError(newState, error, switchToCatch),
+			fail: (error, late) => catchBodyError(newState, error, switchToCatch, late),
 			__flags: SLOT_FLAG_TEARDOWN,
 			__teardown: teardownTrySlot,
 			start,
@@ -3745,7 +3748,8 @@ function switchToCatchInner(state: TrySlot, err: any, reportInline: boolean): vo
 	if (state.block && state.block !== oldTry) {
 		const visible = state.block;
 		state.block = null;
-		if (state.branch === 0) blockRare(visible).leaveHandler = undefined;
+		// A cleanup of the old @catch content can't replace the new one.
+		if (state.branch === 0) blockRare(visible).leaveHandler = noop;
 		unmountBlock(visible, hydration === null);
 		if (state.parentBlock.disposed || state.block !== null) return;
 	} else {
@@ -3917,8 +3921,8 @@ export function findCatchPlace(block: Block | null): Block | null {
 	if (!CATCH_ARM_ENABLED) return null;
 	for (; block !== null; block = block.parentBlock) {
 		const rare = block.rare;
-		if (rare?.tryHandler && rare.trySlot?.catchBody !== null && !block.parentBlock!.disposed)
-			return block.parentBlock;
+		const caught = rare?.leaveHandler || (rare?.tryHandler && rare.trySlot?.catchBody !== null);
+		if (caught && !block.parentBlock!.disposed) return block.parentBlock;
 	}
 	return null;
 }

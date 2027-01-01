@@ -76,6 +76,7 @@ import type {
 	SlotNext,
 	SuspenseRefEntry,
 	ElementDescriptor,
+	TryHandler,
 	TrySlot,
 	RootContainer,
 } from './types.js';
@@ -290,14 +291,14 @@ export function invokeRootErrorHandler(handler: (error: unknown) => void, err: u
 	}
 }
 
-/** Report a boundary-claimed error to the owning root's onCaughtError, if any. */
+/** Report a boundary-claimed error to the owning root's onCaughtError. False if there is none. */
 export function registeredReportCaughtError(
 	block: Block | null,
 	err: unknown,
-	caught?: Block | null | void,
-): void {
+	caught?: ReturnType<TryHandler>,
+): boolean {
 	const h = rootErrorHandlersFor(block)?.onCaughtError;
-	if (h === undefined || caught === null || caught?.disposed) return;
+	if (h === undefined || caught === null || caught === false || caught?.disposed) return false;
 	if (caught !== undefined) {
 		const hiddenBoundary = findSuspenseHiddenTry(caught);
 		if (hiddenBoundary !== null) {
@@ -315,10 +316,11 @@ export function registeredReportCaughtError(
 				invokeRootErrorHandler(h, err);
 			};
 			deferHiddenRevealAction(hiddenBoundary, publish);
-			return;
+			return true;
 		}
 	}
 	invokeRootErrorHandler(h, err);
+	return true;
 }
 
 export interface InlineCaughtErrorReport {

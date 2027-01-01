@@ -5421,11 +5421,12 @@ function finishEffectCommit(): void {
 	// A @catch shows the last of its errors. That's the one of a ref, although refs attach before
 	// the layout effects run.
 	errors.sort((a, b) => +a.attach - +b.attach);
-	for (const { block, error, handler, place } of errors)
+	for (const { block, error, handler, place, attach } of errors)
 		// The whole @try has left since then, by an update or an earlier error. Further out, this
 		// error would replace that one.
-		if (place !== null && place.disposed) reportCaughtError(block, error);
-		else reportEffectError(block, error, handler);
+		if (place !== null && place.disposed) {
+			if (!reportCaughtError(block, error)) console.error(error);
+		} else reportEffectError(block, error, handler, attach);
 	// flushSync arms no microtask to commit the fallbacks. Queued renders and pending
 	// snapshots already lead to a commit that covers them, so do not add one before it.
 	if (
@@ -5459,8 +5460,14 @@ export function reportEffectError(
 				? findTryHandler(block)
 				: null;
 	if (CATCH_ARM_ENABLED && handler !== null) {
-		reportCaughtError(block, error, handler(error));
-		return;
+		// Cleanups bring their handler. They run only once, so their errors can't wait for a hidden
+		// @catch that may never show.
+		const cleanup = !!capturedHandler && !attach;
+		const caught = handler(error, cleanup);
+		if (caught !== false) {
+			reportCaughtError(block, error, cleanup ? undefined : caught);
+			return;
+		}
 	}
 	let root = block;
 	while (root !== null && root.parentBlock !== null) root = root.parentBlock;
