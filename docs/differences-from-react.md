@@ -1596,7 +1596,8 @@ export function Page({ title }) @{
 
 A `<title>` that stays in the page still sets `document.title` if no other
 `<title>` comes before it. Google only accepts a `<link rel="canonical">` in the
-head.
+head. In development, the console names a tag that stays in the page although
+React would hoist it.
 
 Two more Fizz-parity behaviors on the server: `<meta charSet>` and
 `<meta name="viewport">` serialize at the FRONT of the head (charset first —
