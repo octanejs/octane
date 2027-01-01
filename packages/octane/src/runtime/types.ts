@@ -28,7 +28,7 @@ import type {
 	ViewTransitionInstance,
 } from './view-transition.js';
 import type { TrackedThenable } from './use.js';
-import type { HookUpdate, TransitionHookSlot } from './transitions.js';
+import type { DeferredSlot, HookUpdate, TransitionHookSlot } from './transitions.js';
 import type { Context, DEFAULT_CTX, DirectContextReads } from './context.js';
 import type { PortalSlot } from './portals.js';
 import type { BlockKind, BlockRare, SLOT_FLAG_TEARDOWN } from './block.js';
