@@ -5013,7 +5013,8 @@ function collectFreeIdentifiers(
 		}
 		if (typeof n !== 'object') return;
 
-		const t = n.type;
+		// A lowered `@for` or `@switch` keeps the scopes of the directive.
+		const t = n._octaneDirective ?? n.type;
 		if (!t) return;
 		if (seen.has(n)) return;
 		seen.add(n);
@@ -5181,6 +5182,15 @@ function collectFreeIdentifiers(
 			return;
 		}
 
+		// All cases of a JavaScript `switch` share one scope, like the statements of a
+		// block.
+		if (t === 'SwitchStatement') {
+			walk(n.discriminant, scope);
+			const parts = n.cases.flatMap((c) => (c.test ? [c.test, ...c.consequent] : c.consequent));
+			walk(b.block(parts), scope);
+			return;
+		}
+
 		// VariableDeclarator's `id` is a binding — but the pattern's defaults and
 		// computed keys are still live expressions (`const { [k]: a, b = c } = o`).
 		if (t === 'VariableDeclarator') {
@@ -5219,6 +5229,16 @@ function collectFreeIdentifiers(
 			for (const key in n) {
 				if (AST_WALK_SKIP_KEYS.has(key)) continue;
 				walk(n[key], newScope);
+			}
+			return;
+		}
+
+		// The statements of a `@switch` arm are a list without a block of its own.
+		if (t === 'JSXSwitchExpression') {
+			walk(n.discriminant, scope);
+			for (const arm of n.cases || []) {
+				walk(arm.test, scope);
+				walk(b.block(arm.consequent || []), scope);
 			}
 			return;
 		}
@@ -30953,6 +30973,7 @@ function normalizeChildren(
 					index: n.index || null,
 					empty: n.empty || null,
 					emptyKeyword: n.emptyKeyword ?? null,
+					_octaneDirective: n.type,
 					...(n._octaneBindingSite === undefined
 						? {}
 						: { _octaneBindingSite: n._octaneBindingSite }),
@@ -30981,7 +31002,8 @@ function normalizeChildren(
 		} else if (n.type === 'JSXSwitchExpression') {
 			// `@switch (d) { @case 1: { ... } @default: { ... } }` — lower to a
 			// synthetic SwitchStatement for makeSwitchCall to consume.
-			out.push(inheritOriginLoc(b.switch(n.discriminant, n.cases || []), n));
+			const lowered = inheritOriginLoc(b.switch(n.discriminant, n.cases || []), n);
+			out.push(Object.assign(lowered, { _octaneDirective: n.type }));
 		} else if (n.type === 'JSXCodeBlock') {
 			// `@{ … }` at child position has `.body` setup statements and one optional
 			// `.render` output. Render-only grouping stays transparent. A setup-bearing
