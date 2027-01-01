@@ -8,6 +8,7 @@ import {
 	PropAndCounter,
 	SeparateBoundaries,
 	SharedBoundary,
+	ThreeCounters,
 	ViewTransitionBoundaries,
 	type TextCache,
 } from './_fixtures/parallel-transitions.tsrx';
@@ -35,7 +36,7 @@ function createCache() {
 		act(() => {
 			for (const key of keys) entry(key).resolve();
 		});
-	return { cache, resolve };
+	return { cache, resolve, arrive: (key: string) => entry(key).resolve() };
 }
 
 /** `pending|optimistic|text` for counter `name`. */
@@ -55,14 +56,14 @@ afterEach(() => {
 });
 
 async function mountCounters(App: typeof SeparateBoundaries) {
-	const { cache, resolve } = createCache();
+	const { cache, resolve, arrive } = createCache();
 	const r = mount(App, { cache });
 	mounted.push(r);
 	await resolve('a: 0');
 	await resolve('b: 0');
 	expect(counter(r, 'a')).toBe('idle|0|a: 0');
 	expect(counter(r, 'b')).toBe('idle|0|b: 0');
-	return { r, resolve };
+	return { r, resolve, arrive };
 }
 
 describe('parallel transitions', () => {
@@ -107,18 +108,61 @@ describe('parallel transitions', () => {
 		expect(counter(r, 'a')).toBe('idle|2|a: 2');
 	});
 
-	it('does not wait for a suspended transition that resolves after a later one', async () => {
-		const { r, resolve } = await mountCounters(SeparateBoundaries);
+	it.each([
+		['separate boundaries', SeparateBoundaries],
+		['one shared boundary', SharedBoundary],
+	] as const)(
+		'does not wait for a suspended transition that resolves after a later one (%s)',
+		async (_, App) => {
+			const { r, resolve } = await mountCounters(App);
+			await act(() => r.click('.a .go'));
+			await act(() => r.click('.b .go'));
+
+			// A's data arrives first: A commits while B stays held.
+			await resolve('a: 1');
+			expect(counter(r, 'a')).toBe('idle|1|a: 1');
+			expect(counter(r, 'b')).toBe('pending|saving|b: 0');
+
+			await resolve('b: 1');
+			expect(counter(r, 'b')).toBe('idle|1|b: 1');
+		},
+	);
+
+	it('commits a transition whose render pauses, while another one in its boundary waits', async () => {
+		const { r, resolve, arrive } = await mountCounters(SharedBoundary);
 		await act(() => r.click('.a .go'));
 		await act(() => r.click('.b .go'));
-
-		// A's data arrives first: A commits while B stays held.
-		await resolve('a: 1');
-		expect(counter(r, 'a')).toBe('idle|1|a: 1');
+		// Each look at the time uses up a render slice.
+		let now = performance.now();
+		vi.spyOn(performance, 'now').mockImplementation(() => (now += 5));
+		try {
+			arrive('a: 1');
+			await vi.waitFor(() => expect(counter(r, 'a')).toBe('idle|1|a: 1'));
+		} finally {
+			vi.restoreAllMocks();
+		}
 		expect(counter(r, 'b')).toBe('pending|saving|b: 0');
-
 		await resolve('b: 1');
 		expect(counter(r, 'b')).toBe('idle|1|b: 1');
+	});
+
+	it('commits a transition that no longer waits, even if its boundary holds another one', async () => {
+		const { cache, resolve } = createCache();
+		const loaded = { status: 'fulfilled', value: 'b: 2', then() {} } as unknown as Promise<string>;
+		const read = (key: string) => (key === 'b: 2' ? loaded : cache.read(key));
+		const r = mount(ThreeCounters, { cache: { read } });
+		mounted.push(r);
+		await resolve('a: 0', 'b: 0', 'c: 0');
+		// The second click on B replaces "b: 1", which never arrives.
+		for (const name of ['a', 'b', 'c', 'b']) await act(() => r.click(`.${name} .go`));
+
+		await resolve('a: 1');
+		expect(counter(r, 'a')).toBe('idle|1|a: 1');
+		expect(counter(r, 'b')).toBe('idle|2|b: 2');
+		expect(counter(r, 'c')).toBe('pending|saving|c: 0');
+
+		await resolve('c: 1');
+		expect(counter(r, 'c')).toBe('idle|1|c: 1');
 	});
 
 	it('does not hold a hook transition behind an unrelated root.render transition', async () => {

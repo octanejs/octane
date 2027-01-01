@@ -73,6 +73,20 @@ export function SharedBoundary(props: { cache: TextCache }) @{
 	</main>
 }
 
+export function ThreeCounters(props: { cache: TextCache }) @{
+	<main>
+		@try {
+			<>
+				<Counter name="a" cache={props.cache} />
+				<Counter name="b" cache={props.cache} />
+				<Counter name="c" cache={props.cache} />
+			</>
+		} @pending {
+			<span class="fallback">{'loading'}</span>
+		}
+	</main>
+}
+
 export function ViewTransitionBoundaries(props: { cache: TextCache }) @{
 	<main>
 		<ViewTransition>

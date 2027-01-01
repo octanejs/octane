@@ -76,6 +76,7 @@ import {
 	holdTransitionBatch,
 	suspendingTransitionHold,
 	retryTransitionBatch,
+	queueUntriedBatches,
 	retryRootRequest,
 	isTransitionUpdateContext,
 	type unsuspendTransitionHolder,
@@ -668,6 +669,8 @@ export interface TransitionHold {
 	rootStamp: number;
 	/** The promise each batch suspended on, for independent pings within one boundary. */
 	batches: Map<TransitionActionBatch, TrySlot['pendingThenable']>;
+	/** Those that could render again while another one suspended first, and didn't get to. */
+	untried: Set<TransitionActionBatch>;
 	suspends: boolean;
 	/** The owner generation of the root request a boundary holds, or -1 (dropTransitionRender). */
 	request: number;
@@ -704,12 +707,13 @@ export function releaseTransitionHookHolder(
 	holder: object,
 	retry = true,
 	ping?: TrySlot['pendingThenable'],
+	untried = false,
 ): boolean {
 	const hold = TRANSITION_HOLDERS?.get(holder);
 	if (hold === undefined) return false;
 	// Retrying all the queues of a shared primary would let a still-pending
 	// sibling suspend the ready update again, including its falling edge.
-	let partial = false;
+	let partial = untried;
 	if (ping) {
 		const slot = holder as TrySlot;
 		if (hold.suspends && hold.request === -1 && !hold.requestBatch) {
@@ -729,8 +733,9 @@ export function releaseTransitionHookHolder(
 		if (partial) {
 			// Even a lone remaining batch must ignore a duplicate ping for its peer.
 			const wait = hold.batches.get(batch);
-			if (wait && wait !== ping) continue;
+			if (untried ? !hold.untried.has(batch) : wait && wait !== ping) continue;
 			hold.batches.delete(batch);
+			hold.untried.delete(batch);
 		}
 		const unblocked = hold.suspends && --batch.suspended === 0;
 		const settled = --batch.pendingHolds! === 0;
@@ -738,6 +743,15 @@ export function releaseTransitionHookHolder(
 			// isPending falls with the retried work, not before it renders.
 			if (unblocked || settled) retryTransitionBatch(batch, unblocked, settled);
 		} else if (settled) finishTransitionHookBatch(batch);
+		// A replaced swap of a deferred value has no work, so it needs no turn.
+		if (untried && batch.blocks.length !== 0) break;
+	}
+	if (partial) {
+		// An update can have replaced what the untried ones wait for, so any answer gives
+		// them their turn, each in a render of its own: one that suspends again would hold
+		// the others in its render.
+		if (hold.untried.size !== 0) queueUntriedBatches(holder);
+		return true;
 	}
 	// The request's transition falls with its retry, or now when a later request
 	// replaced it (retryRootRequest returns false).

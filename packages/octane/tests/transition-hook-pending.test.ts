@@ -137,7 +137,9 @@ describe('a transition that starts while a deferred value loads', () => {
 
 	async function open(Page: typeof SearchPage = SearchPage) {
 		const waits = new Map<string, PromiseWithResolvers<string>>();
+		const loads: string[] = [];
 		const load = (query: string) => {
+			loads.push(query);
 			if (!waits.has(query)) waits.set(query, Promise.withResolvers<string>());
 			return waits.get(query)!.promise;
 		};
@@ -156,6 +158,7 @@ describe('a transition that starts while a deferred value loads', () => {
 		await step(() => controls.setQuery('b'), 'note, results a, count 1');
 		return {
 			controls,
+			loads,
 			step,
 			arrive: (query: string, expected: string | null) =>
 				step(() => waits.get(query)!.resolve(`results ${query}`), expected),
@@ -213,6 +216,16 @@ describe('a transition that starts while a deferred value loads', () => {
 		await step(() => controls.startPage(() => controls.setCount(2)), waiting);
 		await step(() => controls.setQuery('c'), waiting);
 		await arrive('c', 'note, results c, count 2');
+		unmount();
+	});
+
+	it('renders the newest results once when the older ones never arrive', async () => {
+		const { controls, loads, step, arrive, unmount } = await open();
+		for (const query of ['c', 'd', 'e'])
+			await step(() => controls.setQuery(query), 'note, results a, count 1');
+		loads.length = 0;
+		await arrive('e', 'note, results e, count 1');
+		expect(loads).toEqual(['e']);
 		unmount();
 	});
 
