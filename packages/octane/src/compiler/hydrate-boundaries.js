@@ -284,8 +284,18 @@ function independentManifestExpression(manifest, captures, origin) {
 	);
 }
 
+/**
+ * The module request of one part of `source`. Vite reads a module's language
+ * from the end of its ID and takes the `.0` of a nested path for the extension,
+ * so there a `.tsx` file names its own.
+ */
+export function hydrateBoundaryRequest(source, path, query = '') {
+	const language = path.includes('.') && source.endsWith('.tsx') ? '&lang.tsx' : '';
+	return `${source}?${HYDRATE_QUERY_PARAM}=${encodeURIComponent(path)}${query}${language}`;
+}
+
 function hydrateLoaderExpression(boundary, request) {
-	const query = `${request}?${HYDRATE_QUERY_PARAM}=${encodeURIComponent(boundary.path)}`;
+	const query = hydrateBoundaryRequest(request, boundary.path);
 	return inheritGeneratedOrigin(
 		b.arrow([], {
 			type: 'ImportExpression',
@@ -1602,7 +1612,7 @@ function independentWidgetMetadata(analysis, filename, moduleMovePlan) {
 			boundaryId,
 			moduleId: filename,
 			exportName: 'default',
-			request: `${sameSourceRequest(filename)}?${HYDRATE_QUERY_PARAM}=${encodeURIComponent(boundary.path)}`,
+			request: hydrateBoundaryRequest(sameSourceRequest(filename), boundary.path),
 			captureSchema: captures.map((name) => ({ name, type: 'json' })),
 			hookSeed: Number.parseInt(strongHash(`${boundaryId}\0hook`), 16),
 			idSeed: Number.parseInt(strongHash(`${boundaryId}\0id`), 16),
