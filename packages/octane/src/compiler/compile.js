@@ -136,6 +136,7 @@ import {
 	moduleCapturesForHydrateAst,
 	privateCompiledContextsForHydrateAst,
 	hydrateBoundaryPathFromId,
+	authoredModuleForHydrateAst,
 	prepareHydrateBoundaries,
 	prepareServerHydrateBoundaries,
 } from './hydrate-boundaries.js';
@@ -216,6 +217,7 @@ import {
 	portalImportBinding,
 	soleRenderPropChild,
 	unwrapTsExpr,
+	walkWithEnclosingFunctions,
 } from './descriptor-lowering.js';
 
 // DOM truth tables shared with the client/server runtimes (via constants.ts) —
@@ -13975,8 +13977,9 @@ function compileInternal(
 		rendererBoundaryPreparation === null;
 	const rootFactories = localVoidRootsEnabled ? findRootFactoryImports(ast) : new Map();
 	const authoredVoidRootIds = new Set();
+	const authoredModule = authoredModuleForHydrateAst(parsedAst);
 	const privateCompiledContexts = localVoidRootsEnabled
-		? findPrivateCompiledContexts(ast, options?.isDescriptorChildrenImport)
+		? findPrivateCompiledContexts(ast, options?.isDescriptorChildrenImport, authoredModule)
 		: new Map();
 	const splitPrivateContexts = localVoidRootsEnabled
 		? privateCompiledContextsForHydrateAst(parsedAst)
@@ -14024,7 +14027,7 @@ function compileInternal(
 	const consumedRuntimeLocals = errorBoundaryLowering.consumed;
 	// A module-level `@{ … }` function that code calls directly also gets its
 	// returned-JSX form, before the passes below rewrite its authored returns.
-	ast = splitDirectlyCalledComponents(ast);
+	ast = splitDirectlyCalledComponents(ast, authoredModule);
 	// A null-only shorthand guard is template control flow, not an arbitrary
 	// JavaScript return value. Lower it in every compiler mode so SSR, hydration,
 	// and HMR share one DOM-range shape. HMR still emits the generic component
@@ -14045,7 +14048,7 @@ function compileInternal(
 	// output compiles as template control flow instead of de-opt descriptors.
 	ast = lowerJsxReturnBranchComponents(ast);
 	// A nested `@{ … }` function that code calls directly returns JSX instead.
-	ast = lowerDirectlyCalledTemplateFunctions(ast, localStateAliases);
+	ast = lowerDirectlyCalledTemplateFunctions(ast, localStateAliases, authoredModule);
 	// Omitted dependency lists are compiler-owned: infer reactive captures
 	// before any component splitting/hoisting so every lexical binding is still
 	// visible to the shared TSRX/TSX analysis. Explicit arrays and `null` pass
@@ -44365,8 +44368,8 @@ function lowerJsxReturnBranchComponents(ast) {
  *
  * - a nested binding that code which can see it calls directly (`helper(v)`,
  *   `helper.call(…)`), or passes to a call (`rows.map(helper)`, `run(helper)`);
- * - an inline function passed straight to a call or `new`, at any depth,
- *   module scope included: `rows.map((row) => @{ <li /> })`.
+ * - an inline function called at once, or passed straight to a call or `new`,
+ *   at any depth, module scope included: `rows.map((row) => @{ <li /> })`.
  *
  * The runtime's own calls render the lowered value too, so this costs only the
  * template fast path. A call through a shadowing binding of the same name also
@@ -44380,19 +44383,37 @@ function lowerJsxReturnBranchComponents(ast) {
  *
  * A component prop, `<List row={helper} />` or `<List row={(row) => @{ … }} />`,
  * may be called, as a React render prop is, or rendered, and the compiler cannot
- * see which. It keeps its template body for the runtime to render, whose Scope
- * holds Strong literals among the rest, and withCallableTwin gives a direct call
- * the returned-JSX form, on the client and the server alike.
+ * see which. So may an only child with a parameter,
+ * `<List>{(row) => @{ … }}</List>`, and a method, `{ row: (row) => @{ … } }`. Each
+ * keeps its template body for the runtime to render, whose Scope holds Strong
+ * literals among the rest, and withCallableTwin gives a direct call the
+ * returned-JSX form, on the client and the server alike.
+ *
+ * The page and the parts that `<Hydrate>` splits off are separate modules, and
+ * one may call a function that another declares, so `authored`, the module
+ * before the split, is searched too.
  *
  * Module-level template bindings are components, which this pass leaves to
  * the component pipeline. Async and generator functions keep their bodies,
  * because their returned-JSX forms return a promise or an iterator instead of
  * JSX.
  */
-function lowerDirectlyCalledTemplateFunctions(ast, localStateAliases) {
+function lowerDirectlyCalledTemplateFunctions(ast, localStateAliases, authored) {
 	const portalBinding = portalImportBinding(ast);
 	const passed = new Set();
 	const lowered = findDirectlyCalledTemplateFunctions(ast, passed, portalBinding);
+	if (authored !== undefined) {
+		const passedThere = new Set();
+		const calledThere = findDirectlyCalledTemplateFunctions(authored, passedThere);
+		const starts = (functions) => new Set([...functions].map((fn) => fn.body.start));
+		const calledAt = starts(calledThere);
+		const passedAt = starts(passedThere);
+		walkWithEnclosingFunctions(ast.body, (node) => {
+			if (!isFunctionNode(node) || !isLowerableTemplateFunction(node)) return;
+			if (calledAt.has(node.body.start)) lowered.add(node);
+			else if (passedAt.has(node.body.start)) passed.add(node);
+		});
+	}
 	if (
 		lowered.size === 0 &&
 		passed.size === 0 &&
@@ -44466,21 +44487,22 @@ function returnedJsxFunction(fn, lower) {
  * also shorthand for `function F(v) { …; return <jsx>; }`, whose direct call
  * `F(v)` returns a JSX value, and a direct call passes no Scope.
  *
- * When code in the module calls the function directly, or hands it to `.map`,
- * declare that returned-JSX form beside it as `F$direct` and mark the
- * component. Its compiled body then starts with
- * `if (!isRenderCall(__s)) return F$direct(…)`, so body calls keep the
- * compiled template while a direct call runs the returned-JSX form: its setup
- * and hooks run in the caller, and its JSX resolves where the value renders.
- * The body has already bound the parameters, so the returned-JSX form takes
- * the names they bind.
+ * When code in the module, or in `authored`, the module before `<Hydrate>` parts
+ * were split off, calls the function directly or hands it to `.map`, or when
+ * another module may (see findDirectlyCalledNames), declare that returned-JSX
+ * form beside it as `F$direct` and mark the component. Its compiled body then
+ * starts with `if (!isRenderCall(__s)) return F$direct(…)`, so body calls keep
+ * the compiled template while a direct call runs the returned-JSX form: its
+ * setup and hooks run in the caller, and its JSX resolves where the value
+ * renders. The body has already bound the parameters, so the returned-JSX form
+ * takes the names they bind.
  *
  * This runs before the passes that rewrite component bodies, because the
  * returned-JSX form keeps the authored returns: `if (!v) return null;` still
  * returns null from a direct call. A call through a shadowing binding of the
  * same name also marks the component, which costs only bytes.
  */
-function splitDirectlyCalledComponents(ast) {
+function splitDirectlyCalledComponents(ast, authored) {
 	const statements = ast.body || [];
 	let names = null;
 	for (const statement of statements) {
@@ -44488,7 +44510,7 @@ function splitDirectlyCalledComponents(ast) {
 		if (isSplittableComponent(node)) (names ??= new Set()).add(node.id.name);
 	}
 	if (names === null) return ast;
-	const called = findDirectlyCalledNames(statements, names);
+	const called = findDirectlyCalledNames(authored?.body ?? statements, names);
 	if (called.size === 0) return ast;
 	const used = collectIdentifierNames(statements);
 	const out = [];
@@ -44584,6 +44606,8 @@ function withDirectCallGuard(fn, node, ctx) {
 // threads the scope's locals, and the server threads the callback scope's names.
 function withCallableTwin(fn, node, ctx) {
 	if (node._octaneCallableTemplate !== true) return fn;
+	// A parameter default has no body to declare a directive's helpers in.
+	if (ctx._valueDirectiveLowering == null && containsValueDirective(node.body)) return fn;
 	const twin = returnedJsxFunction(
 		inheritOriginLoc(b.arrow([], cloneAstNode(node.body)), node),
 		(value) => value,
@@ -44593,7 +44617,8 @@ function withCallableTwin(fn, node, ctx) {
 	for (const param of node.params) collectBindings(param, callbackScope);
 	ctx._callbackScopeNames = callbackScope;
 	try {
-		const name = rewriteJsxValues(twin, ctx);
+		// The body pass slotted the template's hooks. The form's need slots of their own.
+		const name = rewriteJsxValues(rewriteHookCalls(twin, ctx, fn.id?.name), ctx);
 		return withDirectCallGuard(fn, { ...node, _octaneDirectCall: { name, args: [] } }, ctx);
 	} finally {
 		ctx._callbackScopeNames = previousCallbackScope;

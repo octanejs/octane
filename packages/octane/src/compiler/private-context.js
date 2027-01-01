@@ -39,17 +39,19 @@ const isArmBlock = (owner, parent, key) =>
  * Only private contexts whose complete authored lifetime stays in template
  * bodies. `isDescriptorChildrenImport` is the bundler's proof that an imported
  * component keeps descriptor children, as the compile option of that name.
+ * `authored` is the module before `<Hydrate>` parts were split off, whose code may
+ * call a function that `ast` only declares.
  */
-export function findPrivateCompiledContexts(ast, isDescriptorChildrenImport) {
+export function findPrivateCompiledContexts(ast, isDescriptorChildrenImport, authored) {
 	return new Map(
-		[...findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport)].map(
+		[...findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport, authored)].map(
 			([name, context]) => [name, context.callee],
 		),
 	);
 }
 
 /** Definition and exact provider tags accepted by the same closed-module proof. */
-export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport) {
+export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport, authored = ast) {
 	const imports = new Map();
 	for (const statement of ast.body ?? []) {
 		if (
@@ -115,7 +117,9 @@ export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport
 	// instead, which only the public provider renders. The compiler does keep some
 	// templates compiled after an early return; declining those is only larger.
 	const descriptorChildren = collectDescriptorChildrenBindings(ast, isDescriptorChildrenImport);
-	const returnedJsx = findReturnedJsxTemplateBodies(ast);
+	const returnedJsx = new Set(
+		[...findReturnedJsxTemplateBodies(authored)].map((body) => body.start),
+	);
 	const keepsDescriptorChildren = (element) => {
 		const name = element.openingElement?.name;
 		return (
@@ -131,7 +135,7 @@ export function findPrivateCompiledContextProofs(ast, isDescriptorChildrenImport
 	const rendersTemplate = (block, parent, key, direct) =>
 		key === 'body' &&
 		['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(parent?.type)
-			? !returnedJsx.has(block) && !hasOwnValueReturn(parent)
+			? !returnedJsx.has(block.start) && !hasOwnValueReturn(parent)
 			: direct || (block.body?.length ?? 0) > 0;
 	let opaque = false;
 	const providerChildren = (element) =>
