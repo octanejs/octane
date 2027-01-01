@@ -120,11 +120,21 @@ describe('a fallback mounted by a failed transition', () => {
 		const { uncaught, fail, visible } = await mountPage({ pending, near: text });
 		await fail(steps);
 		expect(uncaught).toEqual([]);
-		// React's isPending is true in all of them.
-		expect(visible()).toBe(`${pending ? 'idle' : 'updating'}. title old. price 10.`);
+		expect(visible()).toBe('updating. title old. price 10.');
 		await act(async () => load('sorry:'));
 		expect(visible()).toBe('idle. sorry: no price.');
 		expect(uncaught).toEqual([]);
+	});
+
+	it.each(cases)('lets an ordinary update through while it waits: $name', async (options) => {
+		const { text, load } = loading();
+		const { page, caught, uncaught, fail, visible } = await mountPage({ ...options, near: text });
+		await fail(options.steps);
+		await act(async () => page.setTitle('of a click'));
+		expect(visible()).toBe('updating. title of a click. price 10.');
+		await act(async () => load('sorry:'));
+		expect(visible()).toBe('idle. sorry: no price.');
+		expect({ caught, uncaught }).toEqual({ caught: ['no price'], uncaught: [] });
 	});
 
 	/** The time of a step is up each time a fallback next to the part starts to render. */
@@ -142,7 +152,7 @@ describe('a fallback mounted by a failed transition', () => {
 			const { page, uncaught, fail, visible } = await mountPage({ pending, near: text });
 			runOutInFallback(page);
 			await fail(1);
-			expect(visible()).toBe(`${pending ? 'idle' : 'updating'}. title old. price 10.`);
+			expect(visible()).toBe('updating. title old. price 10.');
 			await act(async () => load('sorry:'));
 			expect(visible()).toBe('idle. sorry: no price.');
 			expect(uncaught).toEqual([]);
