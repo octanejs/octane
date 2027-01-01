@@ -3440,7 +3440,7 @@ function discardThrownItem(
 }
 
 /** The node before `anchor` in `parent`, or its last child for a null anchor. */
-function lastBefore(parent: Node, anchor: Node | null): ChildNode | null {
+export function lastBefore(parent: Node, anchor: Node | null): ChildNode | null {
 	return anchor === null ? parent.lastChild : anchor.previousSibling;
 }
 
