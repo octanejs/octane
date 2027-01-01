@@ -20,6 +20,7 @@ export function composeHtmlStream(prefix, renderStream, suffix, afterShell = '',
 	const reader = renderStream.getReader();
 	let phase = 0; // 0 prefix, 1 renderer, 2 suffix, 3 closed
 	let released = false;
+	let cancelled = false;
 	let shellWritten = false;
 
 	function release() {
@@ -48,6 +49,7 @@ export function composeHtmlStream(prefix, renderStream, suffix, afterShell = '',
 								return;
 							}
 							const { done, value } = await reader.read();
+							if (cancelled) return;
 							if (!done) {
 								shellWritten = true;
 								controller.enqueue(value);
@@ -60,6 +62,7 @@ export function composeHtmlStream(prefix, renderStream, suffix, afterShell = '',
 						if (phase === 2) {
 							phase = 3;
 							const tail = ending ? await ending.tail(suffix) : suffix;
+							if (cancelled) return;
 							if (tail !== '') controller.enqueue(encoder.encode(tail));
 							controller.close();
 							ending?.end();
@@ -68,6 +71,7 @@ export function composeHtmlStream(prefix, renderStream, suffix, afterShell = '',
 						return;
 					}
 				} catch (error) {
+					if (cancelled) return;
 					release();
 					phase = 3;
 					controller.error(error);
@@ -75,9 +79,10 @@ export function composeHtmlStream(prefix, renderStream, suffix, afterShell = '',
 				}
 			},
 			async cancel(reason) {
+				cancelled = true;
 				phase = 3;
 				try {
-					await reader.cancel(reason);
+					if (!released) await reader.cancel(reason);
 				} finally {
 					release();
 					ending?.end();
