@@ -192,6 +192,102 @@ export function DirectiveContent({ items, onPress, onHydrated }: Props) {
 	);
 }
 
+export function DirectiveInFragment({ items, onPress, onHydrated }: Props) {
+	return (
+		<>
+			<Hydrate when={interaction()} onHydrated={onHydrated}>
+				@if (items.length > 0) {
+					<div>
+						<p>
+							{items[0]}
+							<input />
+						</p>
+						<button onClick={() => onPress(items[0])}>Press {items[0]}</button>
+					</div>
+				}
+			</Hydrate>
+			<em>end</em>
+		</>
+	);
+}
+
+export function DirectiveInFragmentAfterGuard({ items, onPress, onHydrated }: Props) {
+	if (items.length === 0) return null;
+	return (
+		<>
+			<em>start</em>
+			<Hydrate when={interaction()} onHydrated={onHydrated}>
+				@try {
+					<div>
+						<p>
+							{items[0]}
+							<input />
+						</p>
+						<button onClick={() => onPress(items[0])}>Press {items[0]}</button>
+					</div>
+				} @catch {
+					<em>failed</em>
+				}
+			</Hydrate>
+		</>
+	);
+}
+
+function Panel({ children }: { children: unknown }) @{
+	<section>{children}</section>
+}
+
+export function DirectiveInComponent({ items, onPress, onHydrated }: Props) {
+	return (
+		<Panel>
+			<Hydrate when={interaction()} onHydrated={onHydrated}>
+				@for (const item of items.slice(0, 1); key item) {
+					<div>
+						<p>
+							{item}
+							<input />
+						</p>
+						<button onClick={() => onPress(item)}>Press {item}</button>
+					</div>
+				}
+			</Hydrate>
+		</Panel>
+	);
+}
+
+export function BlockInComponent({ items, onPress, onHydrated }: Props) {
+	return (
+		<Panel>
+			<Hydrate when={interaction()} onHydrated={onHydrated}>@{
+				const label = items[0];
+				<div>
+					<p>
+						{label}
+						<input />
+					</p>
+					<button onClick={() => onPress(label)}>Press {label}</button>
+				</div>
+			}</Hydrate>
+		</Panel>
+	);
+}
+
+export function HeadTagInFragment({ items, onPress, onHydrated }: Props) {
+	return (
+		<>
+			<Hydrate when={interaction()} onHydrated={onHydrated}>
+				<meta name="description" content={items[0]} />
+				<p>
+					{items[0]}
+					<input />
+				</p>
+				<button onClick={() => onPress(items[0])}>Press {items[0]}</button>
+			</Hydrate>
+			<em>end</em>
+		</>
+	);
+}
+
 export function ComponentContent({ items, onPress, onHydrated }: Props) {
 	return (
 		<main>
