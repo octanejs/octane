@@ -817,7 +817,7 @@ export interface FailingFallbackApi {
 	failFallback(error: Error): void;
 }
 
-function FailingContent(props: { api: FailingFallbackApi }) @{
+function ContentOfFailingFallback(props: { api: FailingFallbackApi }) @{
 	const [channel, setChannel] = useState('');
 	props.api.failContent = setChannel;
 	if (channel === 'render') throw new Error('content');
@@ -850,7 +850,7 @@ export function FailingFallbackHost(props: {
 	@try {
 		@try {
 			@try {
-				<FailingContent {api} />
+				<ContentOfFailingFallback {api} />
 			} @catch (error) {
 				<FailingFallback {api} {error} fail={fail[0]} />
 			}
