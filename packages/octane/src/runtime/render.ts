@@ -51,6 +51,7 @@ import {
 	flushStagedRevealsIfReady,
 	attachResume,
 	switchToCatch,
+	failedContentStays,
 	handleResumeError,
 } from './suspense.js';
 import { hydrating } from '../hydration-flag.js';
@@ -208,6 +209,7 @@ import {
 	commitEffects,
 	endDetachedBoundaryRender,
 	discardHydratePresentation,
+	nextRootGeneration,
 } from './engine.js';
 import {
 	PASSIVE,
@@ -611,7 +613,8 @@ export function suspendRootRender(
 						return from;
 					}),
 	});
-	const generation = ++owner.generation;
+	// A cleanup in the root's own commit can start the render that suspends here.
+	const generation = nextRootGeneration(owner);
 	let notified = false;
 	const ping = () => {
 		if (notified) return;
@@ -2080,10 +2083,15 @@ function handleVisibleTryThrow(
 		// Without a @catch the error only passes through, and a retry of the
 		// boundary that hides this content can still need it.
 		if (state.catchBody === null && outermostHiddenTry(state) !== null) throw renderError;
-		// The catch arm replaces the body, so none of the work its render queued
+		// If the catch arm replaces the body, none of the work its render queued
 		// reaches the page: its bag writes, structure and resources (#2043).
 		// Hints it requested went in when it requested them, as React's do.
-		if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
+		if (
+			transaction !== null &&
+			transaction === ROOT_RENDER_TRANSACTION &&
+			!transaction.aborted &&
+			!failedContentStays(state)
+		)
 			dropRootOps(transaction, opsFrom, retiredFrom, true);
 		switchToCatch(state, renderError, true);
 	}
@@ -2349,7 +2357,12 @@ function wrapVisibleTrySlice(
 				handleSuspense(state, error.thenable, block, journalCheckpoint);
 				restoreSiblings();
 			} else {
-				if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
+				if (
+					transaction !== null &&
+					transaction === ROOT_RENDER_TRANSACTION &&
+					!transaction.aborted &&
+					!failedContentStays(state)
+				)
 					dropRootOps(transaction, opsFrom, retiredFrom, true);
 				restoreSiblings();
 				switchToCatch(state, error, true);
@@ -3266,6 +3279,8 @@ function failHiddenReveal(
 		// and keep/refresh the resume wiring for the (possibly new) thenable.
 		hideTryBlock(state);
 		tryBlock.inactive = true;
+		// Kept content of a @catch without a @pending (retryCaughtTry): the one around it waits.
+		if (CATCH_ARM_ENABLED && state.propagateSuspense) throw thrown;
 		attachResume(state, thrown.thenable);
 	} else if (retryOnly) {
 		// A rejected wakeable or render error is still a retry-only commit.
@@ -3277,6 +3292,9 @@ function failHiddenReveal(
 		queueSuspenseRetry(state, { error: thrown });
 	} else {
 		if (catchInsideRetry(state, thrown)) return;
+		// A boundary further out can keep this content. It still waits then, with its state.
+		hideTryBlock(state);
+		tryBlock.inactive = true;
 		handleResumeError(tryBlock, thrown);
 		// A saved-DOM retry can run directly from a thenable microtask, outside
 		// the scheduler's normal render→commit drain. Its terminal catch arm is a
