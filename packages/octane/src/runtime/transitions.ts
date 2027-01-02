@@ -618,6 +618,11 @@ export function addTransitionHookToBatch(
 		else if (hooks.includes(hook)) return;
 		else hooks.push(hook);
 	} else return;
+	// Every start of a hook ends in its one isPending state, so as in React they show together.
+	const earlier = hook.last;
+	hook.last = batch;
+	if (earlier !== null && !rootTransitionBatch(earlier).finished)
+		entangleTransitionBatches(rootTransitionBatch(earlier), rootTransitionBatch(batch));
 	if (batch.hooksPending) {
 		// The batch is already counted in its earlier hooks; count the newcomer.
 		hook.pendingBatches++;
@@ -1094,7 +1099,11 @@ export function rootTransitionBatch(batch: TransitionActionBatch): TransitionAct
  * transitions that share an update queue: `from` folds, holds and schedules as
  * part of `into`, and its hooks stay pending until `into` finishes.
  */
-function entangleTransitionBatches(into: TransitionActionBatch, from: TransitionActionBatch): void {
+export function entangleTransitionBatches(
+	into: TransitionActionBatch,
+	from: TransitionActionBatch,
+): void {
+	if (into === from) return;
 	if (STORE_USED) {
 		if (from.storeWrite === 'explicit') into.storeWrite = 'explicit';
 		forgetStorePeers(from);
@@ -1148,6 +1157,25 @@ export function foldTransitionUpdate(
 	return true;
 }
 
+/** The last transition of the current event that updated each root. */
+let EVENT_TRANSITIONS: Map<RootRenderOwner | undefined, TransitionActionBatch> | null = null;
+
+/** The transitions of one event show together in a root, as they share a lane in React. */
+function joinEventTransition(
+	batch: TransitionActionBatch,
+	owner: RootRenderOwner | undefined,
+): TransitionActionBatch {
+	if (EVENT_TRANSITIONS === null) {
+		EVENT_TRANSITIONS = new Map();
+		queueMicrotask(() => (EVENT_TRANSITIONS = null));
+	}
+	const earlier = EVENT_TRANSITIONS.get(owner);
+	EVENT_TRANSITIONS.set(owner, batch);
+	if (earlier !== undefined)
+		entangleTransitionBatches(rootTransitionBatch(earlier), rootTransitionBatch(batch));
+	return rootTransitionBatch(batch);
+}
+
 /**
  * A transition update joined `cell`'s queue (enqueueHookUpdate). Every batch
  * with an update in one queue commits as one (entangleTransitionBatches), and
@@ -1160,11 +1188,10 @@ export function queueTransitionUpdate(
 	type: 'state' | 'reducer' | 'action-state',
 	slot: HookSlot,
 ): void {
-	let into = rootTransitionBatch(batch);
+	let into = joinEventTransition(batch, block.idState.renderOwner);
 	for (let update: HookUpdate | null = cell.queue; update !== null; update = update.next) {
 		if (update.batch === null) continue;
 		const earlier = rootTransitionBatch(update.batch);
-		if (earlier === into) continue;
 		entangleTransitionBatches(earlier, into);
 		into = earlier;
 	}
@@ -1407,11 +1434,11 @@ export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): v
 	const previous = rootRequestBatch(owner);
 	const batch = render && isTransitionUpdateContext() ? transitionActionBatchForUpdate() : null;
 	owner.requestBatch = batch;
+	if (batch !== null) joinEventTransition(batch, owner);
 	if (previous === null) return;
 	releaseRequestHolds(owner, previous);
 	if (batch === null) return;
-	const root = rootTransitionBatch(batch);
-	if (root !== previous) entangleTransitionBatches(previous, root);
+	entangleTransitionBatches(previous, rootTransitionBatch(batch));
 }
 
 function releaseRequestHolds(owner: RootRenderOwner, batch: TransitionActionBatch): void {
@@ -2887,6 +2914,8 @@ export interface TransitionHookSlot {
 	tentative: boolean;
 	/** The finished transition whose falling edge no render has shown yet (useTransition). */
 	fell: TransitionActionBatch | null;
+	/** The transition of its last start (addTransitionHookToBatch). */
+	last: TransitionActionBatch | null;
 	/** Profile-build-only hook source; the assignment is erased in normal bundles. */
 	profileSlot?: HookSlot;
 	error?: { value: unknown } | undefined;

@@ -297,6 +297,7 @@ import {
 	inTransitionRender,
 	transitionActionBatchForUpdate,
 	transitionBatchReady,
+	entangleTransitionBatches,
 	noteTransitionBatch,
 	noteTransitionBlock,
 	undoWithPausedTransition,
@@ -6228,6 +6229,7 @@ function useTransitionImpl(
 			pendingBatches: 0,
 			tentative: false,
 			fell: null,
+			last: null,
 			// Also once the component is gone, as in React: fn can update other parts.
 			start: (fn) => runTransition(fn, hook),
 			publish: (pending, batch) => {
@@ -6400,6 +6402,9 @@ function scheduleDeferredSwap<T>(s: DeferredSlot<T>): void {
 	try {
 		// A hold of this transition renders the swap again when it retries.
 		const batch = ACTIVE_TRANSITION_ACTION_BATCH!;
+		// A newer value joins the older one's transition, as a second update of one state does.
+		if (s.swap !== null && isHeldTransition(s.swap))
+			entangleTransitionBatches(rootTransitionBatch(s.swap), rootTransitionBatch(batch));
 		noteTransitionBlock(rootTransitionBatch(batch), s.block);
 		s.swap = batch;
 		s.swapValue = s.next;
