@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/jotai",
-  "version": "0.1.96",
+  "version": "0.1.97",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -55,7 +55,7 @@
     "jotai": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.46.0"
+    "octane": "workspace:^0.47.0"
   },
   "devDependencies": {
     "@tsrx/react": "catalog:default",

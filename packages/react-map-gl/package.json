@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/react-map-gl",
-  "version": "0.0.69",
+  "version": "0.0.70",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -39,7 +39,7 @@
   },
   "peerDependencies": {
     "mapbox-gl": ">=3.5.0",
-    "octane": "workspace:^0.46.0"
+    "octane": "workspace:^0.47.0"
   },
   "peerDependenciesMeta": {
     "mapbox-gl": {
