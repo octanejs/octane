@@ -99,3 +99,31 @@ export function CardPage(props: { remote: Remote }) @{
 		}
 	</main>
 }
+
+function Searches(props: { left: string; right: string; remote: Remote }) @{
+	const left = useDeferredValue(props.left);
+	const right = useDeferredValue(props.right);
+	<>
+		@try {
+			<Results tab={left} remote={props.remote} />
+		} @pending {
+			<p>{'loading'}</p>
+		}
+		@try {
+			<Results tab={right} remote={props.remote} />
+		} @pending {
+			<p>{'loading'}</p>
+		}
+	</>
+}
+
+/** Two searches in one component. The whole page waits for the data of the card, which has no `@try`. */
+export function SearchesPage(props: { remote: Remote }) @{
+	const [left, setLeft] = useState('first');
+	const [right, setRight] = useState('first');
+	Object.assign(props.remote.set, { left: setLeft, right: setRight });
+	<main>
+		<Searches left={left} right={right} remote={props.remote} />
+		<Card id="card" remote={props.remote} />
+	</main>
+}

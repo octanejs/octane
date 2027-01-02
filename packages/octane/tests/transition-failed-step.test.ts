@@ -84,18 +84,45 @@ async function mountPage(options: Options, Component = Page, props = {}) {
 	};
 }
 
-// As in React 19.3, where transitions are independent. In React 19.2, the error waits too.
-it.each([1, 2])('shows an error while another transition still waits: step %i', async (steps) => {
-	let load!: (note: string) => void;
-	const note = new Promise<string>((resolve) => (load = resolve));
-	const { page, caught, fail, visible } = await mountPage({ near: 'sorry:' }, NewsPage);
-	await act(async () => page.setNote('old note'));
-	await act(async () => startTransition(() => page.setNote(note)));
-	await fail(steps);
-	expect(visible()).toBe('idle. old note. sorry: no price.');
-	await act(async () => load('new note'));
-	expect(visible()).toBe('idle. new note. sorry: no price.');
-	expect(caught).toEqual(['no price']);
+describe('a transition that fails while another one waits for data', () => {
+	async function mountNews(around: boolean) {
+		let load!: (note: string) => void;
+		const note = new Promise<string>((resolve) => (load = resolve));
+		const news = await mountPage({ near: 'sorry:', around }, NewsPage);
+		await act(async () => news.page.setNote('old note'));
+		await act(async () => startTransition(() => news.page.setNote(note)));
+		return { ...news, load: () => act(async () => load('new note')) };
+	}
+
+	// As in React 19.3, where transitions are independent. In React 19.2, the error waits too.
+	it.each([1, 2])('shows its error if that one waits in a @try: step %i', async (steps) => {
+		const { caught, fail, visible, load } = await mountNews(true);
+		await fail(steps);
+		expect(visible()).toBe('idle. old note. sorry: no price.');
+		await load();
+		expect(visible()).toBe('idle. new note. sorry: no price.');
+		expect(caught).toEqual(['no price']);
+	});
+
+	it.each([1, 2])('waits with it if the whole page waits: step %i', async (steps) => {
+		const { caught, fail, visible, load } = await mountNews(false);
+		await fail(steps);
+		expect(visible()).toBe('updating. old note. title old. price 10.');
+		expect(caught).toEqual([]);
+		await load();
+		expect(visible()).toBe('idle. new note. sorry: no price.');
+		expect(caught).toEqual(['no price']);
+	});
+
+	it('shows no error if an update repairs the part while the whole page waits', async () => {
+		const { page, caught, fail, visible, load } = await mountNews(false);
+		await fail(1);
+		await act(async () => page.setPrice('12'));
+		expect(visible()).toBe('idle. old note. title old. price 12.');
+		await load();
+		expect(visible()).toBe('idle. new note. title old. price 12.');
+		expect(caught).toEqual([]);
+	});
 });
 
 // The results are those of React 19.2.7, unless a test says otherwise.

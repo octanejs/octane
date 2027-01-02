@@ -2852,7 +2852,7 @@ function releaseMissed(ask: boolean): boolean {
 }
 
 /** After a commit. The updates can wait again: newer ones, also from its effects, go first. */
-function requeueMissed(): void {
+export function requeueMissed(): void {
 	if (!releaseMissed(true)) return;
 	drainPassivesBeforeRender();
 	if (QUEUE.length !== 0) flush();

@@ -1013,7 +1013,10 @@ export function setTryBranch(slot: TrySlot | ErrorSlot, next: -1 | 0 | 1 | 2): v
 	slot.branch = next;
 	if (next === 0 && slot.catchBody !== null) {
 		clearHydrationThrow();
-		if (ROOT_RENDER_TRANSACTION !== null) ROOT_RENDER_TRANSACTION.caught = true;
+		if (ROOT_RENDER_TRANSACTION !== null) {
+			ROOT_RENDER_TRANSACTION.caught = true;
+			TRANSITION_SUSPENSE_DRIVER?.holdError(ROOT_RENDER_TRANSACTION);
+		}
 	}
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
 		if (next === -1) {
@@ -1420,6 +1423,14 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 	mode: FailedMode,
 	late = false,
 ): ReturnType<TryHandler> {
+	// This render is dropped, and the next one throws again.
+	if (
+		mode !== undefined &&
+		!late &&
+		ROOT_RENDER_TRANSACTION !== null &&
+		TRANSITION_SUSPENSE_DRIVER?.holdError(ROOT_RENDER_TRANSACTION)
+	)
+		return null;
 	const left = state.parentBlock.disposed;
 	if (left || (state.branch === 0 && state.block === null)) {
 		const outer = findTryHandler(state.parentBlock);

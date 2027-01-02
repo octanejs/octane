@@ -160,15 +160,19 @@ export function NotePage(props) @{
 	</>
 }
 
-/** The note loads beside the product, in a @try of its own. */
+/** The note loads beside the product, in a @try of its own or for the whole page. */
 export function NewsPage(props) @{
 	const { page } = props;
 	<>
 		<Cue page={page} />
-		@try {
+		@if (page.around) {
+			@try {
+				<Note page={page} />
+			} @pending {
+				<p>{'loading note. '}</p>
+			}
+		} @else {
 			<Note page={page} />
-		} @pending {
-			<p>{'loading note. '}</p>
 		}
 		<Near page={page} />
 	</>

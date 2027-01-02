@@ -189,6 +189,7 @@ export interface TransitionRootDriver {
 export interface TransitionSuspenseDriver {
 	answer: typeof answerStop;
 	drop: typeof dropStop;
+	holdError: typeof holdError;
 	fallback: typeof fallbackStop;
 	holdsUnrendered: typeof holdsUnrenderedTransition;
 	waitsFor: typeof waitsFor;
@@ -857,6 +858,16 @@ export function fallbackStop(stop: TrySlot): void {
 		}
 }
 
+/**
+ * Whether the error of a transition waits. As in React, it does while another one keeps the whole
+ * root waiting, and an update can still prevent it.
+ */
+export function holdError(transaction: RootRenderTransaction): boolean {
+	if (!waitsAt(transaction.owner) || originBatches(transaction).length === 0) return false;
+	(transaction.holders ??= []).push(transaction.owner);
+	return true;
+}
+
 function endWait(wait: TransitionWait): void {
 	setWaitPhase(wait, RENDERS);
 	TRANSITION_WAITS!.delete(wait);
@@ -950,9 +961,8 @@ function renderGroup(group: TransitionActionBatch): void {
 		}
 	retryTransitionBatch(group, true, false);
 	for (const { owner, request, stops } of waits)
-		// A root that stopped renders its latest request, which the held state may sit below.
-		if (request !== -1 || stops.has(owner))
-			retryRootRequest(owner, stops.has(owner) ? owner.generation : request);
+		// A root that stopped has a new generation, but still its latest request.
+		if (request !== -1) retryRootRequest(owner, stops.has(owner) ? owner.generation : request);
 	// isPending falls with that render, not before it.
 	for (const { batch } of waits) if (!batch.pendingHolds) retryTransitionBatch(batch, false, true);
 }
@@ -1267,6 +1277,12 @@ export function noteTransitionBatch(
 	(transaction.batches ??= []).push(batch);
 }
 
+/** The batches that the origin rendering now has folded, or all of them outside a drain. */
+function originBatches(transaction: RootRenderTransaction): TransitionActionBatch[] {
+	const origin = TRANSITION_ORIGIN;
+	return transaction.batches?.filter((batch) => origin === null || batch.origin === origin) ?? [];
+}
+
 /**
  * Drop a transaction whose transition render suspended into a hold (see
  * Transition holds). Returns false when there is nothing to hold: no hook work
@@ -1286,10 +1302,7 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 	// A drained origin holds the batches its own render folded; other
 	// transitions in the drain render again and can still commit.
 	const origin = TRANSITION_ORIGIN;
-	let batches =
-		(origin === null
-			? transaction.batches
-			: transaction.batches?.filter((batch) => batch.origin === origin)) ?? [];
+	let batches = originBatches(transaction);
 	// So does the root request it applied at transition priority; after a resumed
 	// slice, whichever origin applied it.
 	const root = owner.current;

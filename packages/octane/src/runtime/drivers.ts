@@ -105,6 +105,7 @@ import {
 	dropTransitionRender,
 	answerStop,
 	dropStop,
+	holdError,
 	fallbackStop,
 	holdsUnrenderedTransition,
 	waitsFor,
@@ -991,6 +992,7 @@ function ensureTransitionSuspense(): TransitionSuspenseDriver | null {
 	return (TRANSITION_SUSPENSE_DRIVER ??= {
 		answer: answerStop,
 		drop: dropStop,
+		holdError,
 		fallback: fallbackStop,
 		holdsUnrendered: holdsUnrenderedTransition,
 		waitsFor,

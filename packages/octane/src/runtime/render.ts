@@ -196,6 +196,7 @@ import {
 	ROOT_RENDER_TRANSACTIONS,
 	QUEUE,
 	MISSED,
+	requeueMissed,
 	journalUndo,
 	journalRootProperty,
 	isCreatedInRootRender,
@@ -633,9 +634,12 @@ export function suspendRootRender(
 				return;
 			const latest = owner.wakeable === wakeable;
 			if (latest) owner.wakeable = null;
+			const answered = TRANSITION_SUSPENSE_DRIVER?.answer(owner, wakeable) !== undefined;
 			// A later update can wait for something else while a transition still waits here.
-			if (TRANSITION_SUSPENSE_DRIVER?.answer(owner, wakeable) === undefined && latest)
-				owner.retry();
+			if (!latest) return;
+			// The transition can still need other data. An ordinary update that waited here doesn't.
+			if (answered) requeueMissed();
+			else owner.retry();
 		});
 	};
 	resumeOnSettle(wakeable, ping);

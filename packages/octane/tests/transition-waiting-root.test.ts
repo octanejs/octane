@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, flushSync, startTransition } from '../src/index.js';
 import { installTestClock } from '../src/testing.js';
 import { act } from './_helpers.js';
-import { CardPage, PanelPage, type Remote } from './_fixtures/transition-waiting-root.tsrx';
+import {
+	CardPage,
+	PanelPage,
+	SearchesPage,
+	type Remote,
+} from './_fixtures/transition-waiting-root.tsrx';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -99,15 +104,47 @@ describe('a transition that starts while the whole page waits for data', () => {
 		}
 	});
 
-	it('shows the newest search when the data of the page arrives last', async () => {
+	it('shows a search whose data arrives after that of the page', async () => {
+		const { remote, answer, text, unmount } = open(SearchesPage);
+		await act(() => {});
+		await act(() =>
+			flushSync(() => {
+				remote.set.left('second');
+				remote.set.right('third');
+			}),
+		);
+		await act(() => remote.set.card('card'));
+		// The data of the third tab is no longer needed, and never comes.
+		await act(() => flushSync(() => remote.set.right('first')));
+		await act(() => answer('card'));
+		expect(text()).toBe('first data, first data, card data');
+		await act(() => answer('second'));
+		expect(text()).toBe('second data, first data, card data');
+		unmount();
+	});
+
+	it('shows an ordinary update with its data, although a transition still waits', async () => {
+		const { remote, answer, text, unmount } = open(CardPage);
+		await act(() => {});
+		await act(() => remote.start(() => remote.set.right('right')));
+		await act(() => remote.set.left('left'));
+		await act(() => answer('left'));
+		expect(text()).toBe('pending, first, first data, left data, count 1, card none');
+		await act(() => answer('right'));
+		expect(text()).toBe('idle, first, first data, left data, count 1, right data');
+		unmount();
+	});
+
+	it('shows a transition with its data, although a search still waits', async () => {
 		const { remote, answer, text, unmount } = open(CardPage);
 		await act(() => {});
 		await act(() => flushSync(() => remote.set.tab('second')));
-		await act(() => remote.set.left('left'));
-		await act(() => flushSync(() => remote.set.tab('third')));
-		await act(() => answer('third'));
+		await act(() => remote.start(() => remote.set.left('left')));
+		await act(() => remote.set.count(2));
 		await act(() => answer('left'));
-		expect(text()).toBe('idle, third, third data, left data, count 1, card none');
+		expect(text()).toBe('idle, first, first data, left data, count 2, card none');
+		await act(() => answer('second'));
+		expect(text()).toBe('idle, second, second data, left data, count 2, card none');
 		unmount();
 	});
 
