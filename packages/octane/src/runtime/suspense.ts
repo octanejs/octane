@@ -1043,11 +1043,22 @@ function clearPassthroughTry(state: TrySlot): void {
 }
 
 /**
- * A passthrough boundary's new arm, which renders into the boundary's parent
- * without markers of its own. Under a committed parent, or as the fallback that
- * replaces server content (`fresh`), it builds off-document, and its commit
- * appends it as the arm it replaces leaves.
+ * Place `block`, a new arm of a passthrough boundary. While hydrating, it
+ * renders into the boundary's parent without markers of its own. Under a
+ * committed parent, or as the fallback that replaces server content (`fresh`),
+ * it builds off-document, and its commit appends it as the arm it replaces
+ * leaves. It then has a pair of its own, so that it can leave again.
  */
+function placePassthroughArm(state: TrySlot | ErrorSlot, block: Block, fresh = false): void {
+	const { parentBlock, domParent } = state;
+	if (!(fresh ? ROOT_RENDER_TRANSACTION !== null : usesFrontier(parentBlock, domParent))) return;
+	const frag = queueFrontier(block, domParent, null);
+	block.parentNode = frag;
+	block.startMarker = frag.appendChild(document.createComment('passthrough'));
+	block.endMarker = frag.appendChild(document.createComment('/passthrough'));
+	noteFrontierMember(frag, block);
+}
+
 function passthroughArm(state: TrySlot, body: ComponentBody, props: any, fresh = false): Block {
 	const block = createBlock(
 		'control-flow',
@@ -1059,11 +1070,7 @@ function passthroughArm(state: TrySlot, body: ComponentBody, props: any, fresh =
 		props,
 		state.env,
 	);
-	if (fresh ? ROOT_RENDER_TRANSACTION !== null : usesFrontier(state.parentBlock, state.domParent)) {
-		const frag = queueFrontier(block, state.domParent, null);
-		block.parentNode = frag;
-		noteFrontierMember(frag, block);
-	}
+	placePassthroughArm(state, block, fresh);
 	return (state.block = block);
 }
 
@@ -1090,6 +1097,7 @@ function mountPassthroughCatch(
 		catchProps(error, state.reset, true),
 		hydration !== null,
 	);
+	blockRare(block).leaveHandler = state.fail;
 	try {
 		if (hydration !== null) hydration.suspend(() => renderBlock(block));
 		else renderBlock(block);
@@ -1103,7 +1111,11 @@ function mountPassthroughPending(state: TrySlot, thenable: TrackedThenable<unkno
 	if (state.block !== null) return;
 	setTryBranch(state, 2);
 	state.pendingThenable = thenable;
-	if (state.pendingBody !== null) renderBlock(passthroughArm(state, state.pendingBody, undefined));
+	if (state.pendingBody !== null) {
+		const block = passthroughArm(state, state.pendingBody, undefined);
+		if (state.catchBody !== null) blockRare(block).leaveHandler = state.fail;
+		renderBlock(block);
+	}
 	const retry = () => {
 		if (state.pendingThenable !== thenable || state.parentBlock.disposed) return;
 		state.pendingThenable = null;
@@ -1135,15 +1147,8 @@ function renderPassthroughTry(state: TrySlot): void {
 		block = state.tryBlock = passthroughArm(state, state.tryBody, undefined);
 		setTryBranch(state, 1);
 		const rare = blockRare(block);
-		rare.tryHandler = (error: unknown) => {
-			try {
-				mountPassthroughCatch(state, error);
-			} catch (propagated) {
-				const parent = findTryHandler(state.parentBlock);
-				if (parent !== null) parent(propagated);
-				else console.error(propagated);
-			}
-		};
+		// Suspense alone routes wakeables, but doesn't claim errors.
+		if (state.catchBody !== null) rare.tryHandler = state.fail;
 		if (!state.propagateSuspense) {
 			rare.suspenseHandler = (thenable: TrackedThenable<unknown>) => {
 				mountPassthroughPending(state, thenable);
@@ -1379,6 +1384,7 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 		state.env,
 	);
 	body.idState = state.idState;
+	if (hydrationStarted && state.passthrough) placePassthroughArm(state, body);
 	if (hydrationStarted && start === state.start) body.exclusiveMarkers = true;
 	blockRare(body).tryHandler = state.fail;
 	state.block = body;
@@ -2681,6 +2687,15 @@ export function releaseHeldTransition(state: TrySlot): void {
 	}
 }
 
+/** Whether an outer boundary shows its fallback, even while a retry renders its content. */
+function isBehindFallback(block: Block | null): boolean {
+	for (; block !== null; block = block.parentBlock) {
+		const slot = block.rare?.trySlot;
+		if (slot !== undefined && slot.tryBlock === block && slot.branch === 2) return true;
+	}
+	return false;
+}
+
 export function handleSuspense(
 	state: TrySlot,
 	thenable: TrackedThenable<any>,
@@ -2713,7 +2728,9 @@ export function handleSuspense(
 	//   - branch === 1: the try body (not @pending / @catch) is the visible arm.
 	//   - hiddenDom === null: that DOM is live and visible, not already hidden
 	//     behind a committed fallback.
-	// Both together guarantee the prior committed DOM is on screen and untouched.
+	//   - no outer boundary shows its fallback. A hold here would drop the retry
+	//     of that outer content, and the transition's update with it.
+	// Together they guarantee the prior committed DOM is on screen and untouched.
 	// For `use(thenable)` / `useSuspenseQuery` the suspend is thrown during the
 	// descendant's setup BEFORE it patches any of its own JSX (the body aborts
 	// before its childSlot/componentSlot commit), so no committed DOM was
@@ -2725,7 +2742,13 @@ export function handleSuspense(
 	// An urgent render supersedes the pending transition, even when it also
 	// suspends. The fallback must become visible and the old pending cue end.
 	const isTransition = mode === 'transition';
-	if (isTransition && state.hasResolved && state.branch === 1 && state.hiddenDom === null) {
+	if (
+		isTransition &&
+		state.hasResolved &&
+		state.branch === 1 &&
+		state.hiddenDom === null &&
+		!isBehindFallback(state.parentBlock)
+	) {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileCount(ProfileCounter.BOUNDARY_HOLD);
 		// The body got part of the way through patching this boundary before the
@@ -2789,7 +2812,10 @@ export function handleSuspense(
 	// their state intact — React's committed-state-preserved-while-suspended
 	// contract. (The transition HOLD path keeps content visible and does NOT
 	// come here, so its effects correctly stay live.)
-	if (!isTransition) releaseHeldTransition(state);
+	// A hold from before the outer fallback showed ends here too: behind it, the
+	// boundary no longer keeps anything.
+	if (!isTransition || (state.transitionHeld && isBehindFallback(state.parentBlock)))
+		releaseHeldTransition(state);
 	hideTryContentAndMountPending(state, thenable);
 }
 
@@ -3689,6 +3715,7 @@ function requestReset(state: TrySlot | ErrorSlot): void {
 	// then let the normal commit cycle decide what to render. The currently
 	// visible catch block stays mounted for one tick; mountTry's teardown
 	// (state.block != null branch) removes it on the next render.
+	const cause = state.err;
 	setTryBranch(state, -1);
 	state.err = null;
 	state.hasResolved = false;
@@ -3700,6 +3727,8 @@ function requestReset(state: TrySlot | ErrorSlot): void {
 	)
 		__profileSchedule(state.parentBlock, 'error-boundary-reset');
 	scheduleRender(state.parentBlock);
+	const rare = state.parentBlock.rare;
+	if (rare?.updateError) rare.updateError = { cause };
 }
 
 /** A suspending fallback belongs to the outer boundary, not its own catch arm. */
@@ -4106,6 +4135,7 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		state.env,
 	);
 	caught.idState = state.idState;
+	if (hydrationStarted && state.passthrough) placePassthroughArm(state, caught);
 	blockRare(caught).leaveHandler = state.fail;
 	const fromFallback = FALLBACK_FAILED;
 	FALLBACK_FAILED = false;
@@ -4275,7 +4305,8 @@ export function handleRenderError(block: Block, err: any, mode = block.currentRe
 		let b: Block | null = block;
 		while (b) {
 			const h = b.rare?.suspenseHandler;
-			if (h) {
+			// A @catch doesn't wait in its own @try, but in the next boundary.
+			if (h && b.rare!.trySlot?.branch !== 0) {
 				h(err.thenable, block, mode);
 				return;
 			}
@@ -4286,7 +4317,7 @@ export function handleRenderError(block: Block, err: any, mode = block.currentRe
 			external(err.thenable);
 			return;
 		}
-		if (suspendRootRender(block, err)) return;
+		if (suspendRootRender(block, err, mode)) return;
 		throw err;
 	}
 	if (CATCH_ARM_ENABLED) {

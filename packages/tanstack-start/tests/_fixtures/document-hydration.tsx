@@ -29,6 +29,19 @@ function RootDocument({ children }: { children?: OctaneNode }) {
 	);
 }
 
+function FailingDocument({ children }: { children?: OctaneNode }) {
+	const [failed, setFailed] = useState(false);
+	if (failed) throw new Error('document failed');
+	return (
+		<RootDocument>
+			<button id="break" onClick={() => setFailed(true)}>
+				break
+			</button>
+			{children}
+		</RootDocument>
+	);
+}
+
 function Counter() {
 	const [count, setCount] = useState(0);
 	return (
@@ -41,8 +54,11 @@ function Counter() {
 	);
 }
 
-export function makeDocumentRouter(isServer: boolean) {
-	const root = createRootRoute({ component: Outlet, shellComponent: RootDocument });
+export function makeDocumentRouter(isServer: boolean, failing = false) {
+	const root = createRootRoute({
+		component: Outlet,
+		shellComponent: failing ? FailingDocument : RootDocument,
+	});
 	const index = createRoute({
 		getParentRoute: () => root,
 		path: '/',

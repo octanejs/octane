@@ -1590,8 +1590,8 @@ export function mountItemsLinear<T>(
 				if (ROOT_SUSPENSE && deferRowSuspension(error)) continue;
 				throw error;
 			}
-			if (HOST_BODY && adoptNode !== null && block.startMarker !== adoptNode)
-				(wraps ??= []).push(block, adoptNode);
+			if (HOST_BODY && adoptNode !== null)
+				(wraps ??= []).push(block, block.startMarker !== adoptNode ? adoptNode : null);
 			oldItems.set(key, block);
 			block.prevSibling = prev;
 			block.nextSibling = null;

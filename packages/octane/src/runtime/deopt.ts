@@ -2517,16 +2517,17 @@ function adoptedDeoptChildren(value: any, cursor: { node: Node | null }): any {
 	if (!element && type !== 'string' && type !== 'number' && type !== 'bigint') return value;
 	const node = cursor.node;
 	if (node === null) return value;
-	cursor.node = getNextSibling(node);
+	cursor.node = nextDeoptOwnedChild(getNextSibling(node), false);
 	return element ? (getDeoptDesc(node) ?? value) : value;
 }
 
-// Build the adoption queue for an upgraded element: pair each existing raw
-// child node (from `first`, in DOM order) with the key
-// its OLD child value carries under the same keying scheme the incoming items
-// will use. Empty old values (null/false/'' — the raw path rendered nothing
-// for them) occupy a key slot but get no node. Stops pairing at the first
-// node/value mismatch (defensive; unpaired nodes are swept after the render).
+// Build the adoption queue for an upgraded element: pair each raw child node
+// the renderer owns (from `first`, in DOM order) with the key its OLD child
+// value carries under the same keying scheme the incoming items will use. Empty
+// old values (null/false/'' — the raw path rendered nothing for them) occupy a
+// key slot but get no node. Stops pairing at the first node/value mismatch
+// (defensive). The owned nodes after it stand in the queue under a key no item
+// has, so they are swept after the render (sweepAdoptedLeftovers).
 export function buildDeoptAdoptQueue(
 	oldChildren: any,
 	first: Node | null,
@@ -2534,11 +2535,11 @@ export function buildDeoptAdoptQueue(
 	// SAME flatten + keying as the childSlot array path (incl. compound
 	// slot-scoped keys for nested arrays) — the queue's keys must match the
 	// keys the incoming items will get, or nothing adopts.
-	const accepted = adoptedDeoptChildren(oldChildren, { node: first });
+	let cursor = nextDeoptOwnedChild(first, false);
+	const accepted = adoptedDeoptChildren(oldChildren, { node: cursor });
 	const prepared = prepareDeoptList(accepted, true)!;
 	const { items, keys } = prepared;
 	const queue: Array<{ key: any; node: Node }> = [];
-	let cursor: Node | null = first;
 	for (let i = 0; i < items.length; i++) {
 		const v = items[i];
 		if (v == null || v === false || v === true || v === '') continue; // rendered nothing
@@ -2550,35 +2551,68 @@ export function buildDeoptAdoptQueue(
 				: false;
 		if (!compatible) break;
 		queue.push({ key: keys[i], node: cursor });
-		cursor = getNextSibling(cursor);
+		cursor = nextDeoptOwnedChild(getNextSibling(cursor), false);
 	}
+	for (; cursor !== null; cursor = nextDeoptOwnedChild(getNextSibling(cursor), false))
+		queue.push({ key: cursor, node: cursor });
 	return queue;
 }
 
 /**
  * A staged upgrade's list at its commit, over the host's adopted children: the
- * pairs of adopted rows wrap their nodes, then the list's end, its rows from
- * the last (each moved only when out of place) and its start. Its new rows
- * have landed at the host's end (queueFrontier) and move into place here. The
- * upgraded host's children slot (its slot 0) must still show this list.
+ * pairs of adopted rows wrap their nodes (`wraps`: each adopted row, then its
+ * node if it needs the pair), and the list's pair goes around the rows. The new
+ * rows have landed at the host's end (queueFrontier). Going forward moves them
+ * in, so that the adopted rows before and after them stay where they are. What
+ * stands between two adopted rows and belongs to neither, such as the server's
+ * separators between texts, goes in front of the list, unless this commit
+ * removes it anyway (`leaving`). The upgraded host's children slot (its slot 0)
+ * must still show this list.
  */
 export function placeUpgradedList(args: any[]): void {
-	const [state, owner, host, wraps] = args as [ForSlot, Block, Node, any[] | null];
+	const [state, owner, host, wraps, leaving] = args as [
+		ForSlot,
+		Block,
+		Node,
+		any[] | null,
+		Set<Node>,
+	];
 	if (owner.disposed || (owner.slots[0] as ChildSlot | undefined)?.forSlot !== state) return;
+	const starts = new Set<Node | null>();
 	if (wraps !== null)
 		for (let i = 0; i < wraps.length; i += 2) {
-			const node: Node = wraps[i + 1];
-			if (node.parentNode !== host) continue;
-			host.insertBefore(wraps[i].startMarker, node);
-			host.insertBefore(wraps[i].endMarker, getNextSibling(node));
+			const block: Block = wraps[i];
+			const node: Node | null = wraps[i + 1];
+			if (node !== null) {
+				if (node.parentNode !== host) continue;
+				host.insertBefore(block.startMarker!, node);
+				host.insertBefore(block.endMarker!, getNextSibling(node));
+			}
+			if (!block.disposed) starts.add(block.startMarker);
 		}
-	host.insertBefore(state.end, null);
-	let anchor: Node = state.end;
-	for (let block = state.tail; block !== null; block = block.prevSibling) {
-		if (getNextSibling(block.endMarker!) !== anchor) moveBlockBefore(block, anchor);
-		anchor = block.startMarker!;
+	const rowFrom = (node: Node | null): Node | null => {
+		while (node !== null && !starts.has(node)) node = getNextSibling(node);
+		return node;
+	};
+	let at: Node | null = getFirstChild(host);
+	let row = rowFrom(at);
+	if (row === state.head?.startMarker) at = row;
+	host.insertBefore(state.start, at);
+	for (let block = state.head; block !== null; block = block.nextSibling) {
+		if (row !== block.startMarker) {
+			if (at !== block.startMarker) moveBlockBefore(block, at);
+			else at = getNextSibling(block.endMarker!);
+			continue;
+		}
+		while (at !== row) {
+			const next = getNextSibling(at!);
+			if (!leaving.has(at!)) host.insertBefore(at!, state.start);
+			at = next;
+		}
+		at = getNextSibling(block.endMarker!);
+		row = rowFrom(at);
 	}
-	host.insertBefore(state.start, anchor);
+	host.insertBefore(state.end, at);
 }
 
 // List-only reconciliation is separate from childSlot's text/function path so
@@ -2870,13 +2904,8 @@ export function renderPreparedChildList(
 				if ((HOST_ADOPT_QUEUE && adopt !== null && !hydrating && !passthroughList) || SLICE_YIELDED)
 					return;
 			}
-			if (HOST_ADOPT_QUEUE && adoptByKey !== null && HOST_PLACE_UPGRADED)
-				ROOT_RENDER_TRANSACTION!.ops.push(HOST_PLACE_UPGRADED, [
-					forSlot,
-					parentBlock,
-					domParent,
-					wraps,
-				]);
+			if (HOST_ADOPT_QUEUE && adoptByKey !== null)
+				finishPreparedUpgrade(state, forSlot, parentBlock, domParent, adoptByKey, wraps);
 		} catch (error) {
 			if (hydrating && passthroughStart !== null) {
 				discardMarker(passthroughStart);
@@ -2930,6 +2959,7 @@ function sweepAdoptedLeftovers(
 	state: ChildSlot,
 	forSlot: ForSlot,
 	adoptByKey: Map<any, number> | null,
+	leaving?: Set<Node>,
 ): void {
 	const leftovers = state.forSlot!.adopt!;
 	const consumed = state.forSlot === forSlot ? adoptByKey : null;
@@ -2937,6 +2967,7 @@ function sweepAdoptedLeftovers(
 		if (consumed?.get(leftovers[i].key) === -i - 1) continue;
 		const n = leftovers[i].node;
 		if (n.parentNode !== null) {
+			leaving?.add(n);
 			if (ROOT_RENDER_TRANSACTION !== null) {
 				queueRootDeletion(DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(n, null) : null, n, n);
 			} else {
@@ -2956,13 +2987,15 @@ function finishPreparedUpgrade(
 	adoptByKey: Map<any, number> | null,
 	wraps: any[] | null,
 ): void {
+	const leaving = new Set<Node>();
 	if (adoptByKey !== null && HOST_PLACE_UPGRADED)
 		ROOT_RENDER_TRANSACTION!.ops.push(HOST_PLACE_UPGRADED, [
 			forSlot,
 			parentBlock,
 			domParent,
 			wraps,
+			leaving,
 		]);
 	if (state.forSlot !== null && state.forSlot.adopt !== null)
-		sweepAdoptedLeftovers(state, forSlot, adoptByKey);
+		sweepAdoptedLeftovers(state, forSlot, adoptByKey, leaving);
 }
