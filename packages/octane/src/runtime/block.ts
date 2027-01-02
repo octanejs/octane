@@ -99,7 +99,7 @@ import {
 } from './engine.js';
 import { PASSIVE, passiveScheduled, blockIsAncestorOf, pendingPassiveUnmounts } from './effects.js';
 import type { TrackedThenable, WarmEntry } from './use.js';
-import type { HookUpdate } from './transitions.js';
+import type { HookUpdate, TransitionHookSlot } from './transitions.js';
 import {
 	type Context,
 	type DEFAULT_CTX,
@@ -422,6 +422,9 @@ export interface BlockRare {
 	keepsTransitions: boolean;
 	// On the body of a boundary: a part of it went with an error that left it.
 	contentLost: boolean;
+	// Its forms with an Action, once submitted. A render throws an Action's error, as useTransition
+	// does (throwFormError).
+	forms: Set<TransitionHookSlot> | undefined;
 }
 
 /** The Block's feature-only record, allocated on first use. Never call it on a LiteBlockImpl. */
@@ -445,6 +448,7 @@ export function blockRare(block: Block): BlockRare {
 		vt: null,
 		keepsTransitions: false,
 		contentLost: false,
+		forms: undefined,
 	});
 }
 

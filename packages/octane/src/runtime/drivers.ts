@@ -118,6 +118,7 @@ import {
 	cancelTransitionFall,
 	addTransitionHookToBatch,
 	publishTransitionHookBatch,
+	queueTransitionError,
 	fallTransitionHook,
 	markTransitionCue,
 	beginTransitionSlice,
@@ -197,6 +198,9 @@ import {
 	snapshotSubmitDispatch,
 	publishRegisteredManualFormPending,
 	settleSubmitTransition,
+	holdFormError,
+	checkFormError,
+	throwFormError,
 	flushFormResets,
 } from './actions.js';
 import { type HandlerBundle, EMPTY_ARGS, __delegateEvents } from './events.js';
@@ -605,6 +609,9 @@ export let SUBMIT_DISPATCH_DRIVER: {
 	snapshot: typeof snapshotSubmitDispatch;
 	publish: typeof publishRegisteredManualFormPending;
 	settle: typeof settleSubmitTransition;
+	holdError: typeof holdFormError;
+	throwError: typeof throwFormError;
+	checkError: typeof checkFormError;
 } | null = null;
 export function installSubmitDispatchDriver(): void {
 	installTransitionFallRender();
@@ -612,6 +619,9 @@ export function installSubmitDispatchDriver(): void {
 		snapshot: snapshotSubmitDispatch,
 		publish: publishRegisteredManualFormPending,
 		settle: settleSubmitTransition,
+		holdError: holdFormError,
+		throwError: throwFormError,
+		checkError: checkFormError,
 	};
 }
 export let FORM_RESET_DRIVER: typeof flushFormResets | null = null;
@@ -628,6 +638,7 @@ export function installWarmRecord(): void {
 export let TRANSITION_HOOK_DRIVER: {
 	add: typeof addTransitionHookToBatch;
 	publish: typeof publishTransitionHookBatch;
+	queueError: typeof queueTransitionError;
 	cancelFall: typeof cancelTransitionFall;
 	fall: typeof fallTransitionHook;
 	splitsCue: typeof splitsTransitionCue;
@@ -639,6 +650,7 @@ export function installTransitionHookDriver(): void {
 	TRANSITION_HOOK_DRIVER ??= {
 		add: addTransitionHookToBatch,
 		publish: publishTransitionHookBatch,
+		queueError: queueTransitionError,
 		cancelFall: cancelTransitionFall,
 		fall: fallTransitionHook,
 		splitsCue: splitsTransitionCue,

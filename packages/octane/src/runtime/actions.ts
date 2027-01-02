@@ -9,7 +9,7 @@ import { hydrating } from '../hydration-flag.js';
 import { EVENT_DISCRETE } from '../event-names.js';
 import { __profileSchedule } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
-import type { QueuedCell, HookSlot, Block, TransitionActionBatch } from './types.js';
+import type { QueuedCell, HookSlot, Block, Scope, TransitionActionBatch } from './types.js';
 import {
 	resolveSlot,
 	noop,
@@ -27,8 +27,12 @@ import {
 	scheduleRender,
 	scheduleHookPublication,
 	journalRootProperty,
+	createTransitionHook,
+	readTransitionError,
+	throwTransitionError,
 } from './engine.js';
 import {
+	deferHiddenRevealAction,
 	foldHookQueue,
 	queueHookUpdate,
 	ensureHooks,
@@ -38,14 +42,18 @@ import {
 import {
 	transitionActionBatchForUpdate,
 	onTransitionBatchFinished,
+	reportTransitionError,
 	rootTransitionBatch,
 	startTransition,
+	type TransitionHookSlot,
 } from './transitions.js';
 import { CURSOR } from './hydration.js';
 import { reassertControlledIn } from './portals.js';
-import { findTryHandler } from './suspense.js';
+import { findSuspenseHiddenTry, findTryHandler } from './suspense.js';
 import { CURRENT_SCOPE, CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import { atCommit } from './commit.js';
+import { blockRare } from './block.js';
+import { DEOPT_DESC } from './deopt.js';
 import { setAttribute } from './host-props.js';
 import { __delegateEvents, ACTIVE_SUBMIT_DISPATCH } from './events.js';
 import { queueFormActionAuthoringDiagnostic, atCommitIf } from './forms.js';
@@ -252,6 +260,8 @@ export function setFormAction(
 	value: unknown,
 	_prev: unknown,
 ): void {
+	// Its first value comes from the render. A later one can come from the commit.
+	(el as any).$$formOwner ??= CURRENT_SCOPE;
 	if (typeof value !== 'function') {
 		setFormActionAttribute(el, name, value);
 	} else if (
@@ -292,6 +302,105 @@ export function setFormActionAttribute(
 		throw new Error(formatClientError(342));
 	(el as any).$$formAction = undefined;
 	setAttribute(el, name, value);
+}
+
+/**
+ * A form with an Action acts like a `useTransition` of the component that
+ * renders it, so a `@catch` around it shows the Action's error. Without a
+ * `@catch`, startTransition reports it and the page stays.
+ */
+function formTransition(
+	form: HTMLFormElement,
+	submitter: HTMLElement | null | undefined,
+): TransitionHookSlot['start'] | undefined {
+	// Without an `action`, the button that has the formAction knows its component.
+	const scope: Scope | null = (form as any).$$formOwner ?? (submitter as any)?.$$formOwner;
+	if (!scope) return;
+	const block = blockOfScope(scope);
+	if (findTryHandler(block) === null) return;
+	return ((form as any).$$formHook ??= createFormHook(form, scope, block)).start;
+}
+
+/** A lite component or branch renders in the Block of its parent. */
+const blockOfScope = (scope: Scope): Block =>
+	scope.block.block ? scope.block : (scope.block as any).ownerBlock;
+
+function createFormHook(form: HTMLFormElement, scope: Scope, block: Block): TransitionHookSlot {
+	const hook = createTransitionHook(scope, block, noop);
+	hook.form = form;
+	const forms = (blockRare(block).forms ??= new Set());
+	forms.add(hook);
+	registerHookCleanup(scope, () => {
+		forms.delete(hook);
+		// An Action that still runs is no longer the newest, so its error goes to the console.
+		hook.starts++;
+	});
+	return hook;
+}
+
+/**
+ * The Action's own updates can take the form away, and its error then goes to the
+ * console. The component throws before they run, so the error waits until they show.
+ */
+export function holdFormError(
+	error: unknown,
+	batch: TransitionActionBatch,
+	hook: TransitionHookSlot | undefined,
+): boolean {
+	batch = rootTransitionBatch(batch);
+	if (hook?.form === undefined || batch.finished || (!batch.blocks.length && !batch.signals))
+		return false;
+	const start = hook.starts;
+	onTransitionBatchFinished(batch, () =>
+		// After the commit that this drain still has to make.
+		queueMicrotask(() => {
+			if (hook.starts === start) reportTransitionError(error, hook);
+			else console.error(error);
+		}),
+	);
+	return true;
+}
+
+/**
+ * Before a component or a branch renders. Not for its whole Block: the next page may replace the
+ * part with the form, and then the error goes to the console once the form has left.
+ */
+export function throwFormError(scope: Scope): void {
+	blockOfScope(scope).rare?.forms?.forEach((hook) => {
+		// A returned form has no branch of its own (checkFormError).
+		if (
+			hook.stays === readTransitionError(hook) ||
+			(hook.scope === scope && !(hook.form as any)[DEOPT_DESC])
+		)
+			throwTransitionError(hook);
+	});
+}
+
+/**
+ * The render that brings a form's error may not throw it: the form was returned, or the compiler
+ * skipped its part (compilerMemoRegion). It then goes to the `@catch`, if the form stays.
+ */
+export function checkFormError(hook: TransitionHookSlot): void {
+	const { block, form, error } = hook;
+	// After the commit.
+	queueMicrotask(() => {
+		if (!error || hook.error !== error || block.disposed) return;
+		if (form!.getRootNode() !== block.parentNode.getRootNode()) {
+			block.rare!.forms!.delete(hook);
+			(form as any).$$formHook = undefined;
+			hook.starts++;
+			hook.error = undefined;
+			console.error(error.value);
+			return;
+		}
+		// Content that waits shows first. Its next page may replace the form.
+		const waiting = findSuspenseHiddenTry(block);
+		if (waiting !== null) deferHiddenRevealAction(waiting, () => checkFormError(hook));
+		else {
+			hook.stays = error;
+			scheduleRender(block);
+		}
+	});
 }
 
 function handleFormSubmit(
@@ -351,7 +460,7 @@ function handleFormSubmit(
 		if (isDispatcher) {
 			result = fn(data);
 		} else {
-			startTransition(() => {
+			(formTransition(form, (event as SubmitEvent).submitter) ?? startTransition)(() => {
 				result = fn(data);
 				returned = true;
 				return result as void | Promise<unknown>;

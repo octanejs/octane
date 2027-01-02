@@ -2222,7 +2222,11 @@ export function maximumUpdateDepthError(block?: Block): Error {
 		formatClientError(1),
 		rare?.updateError as ErrorOptions,
 	);
-	if (rare) rare.updateError = false;
+	if (rare) {
+		// A render that is dropped hasn't shown this error.
+		journalRootProperty(rare, 'updateError', rare.updateError);
+		rare.updateError = false;
+	}
 	if ((process.env.NODE_ENV !== 'production' || LAYOUT_SNAPSHOT_DRIVER) && block !== undefined) {
 		const cause = UPDATE_DEPTH_CAUSES?.get(block);
 		if (cause !== undefined) {
@@ -6298,6 +6302,10 @@ function failSyncTransition(
 	submitRec: SubmitDispatchRec | null,
 	hook?: TransitionHookSlot,
 ): void {
+	if (SUBMIT_DISPATCH_DRIVER && SUBMIT_DISPATCH_DRIVER.holdError(err, actionBatch, hook)) {
+		queueTransitionFall(actionBatch, submitRec);
+		return;
+	}
 	tickTransitionCount(-1);
 	if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
 	// Don't strand resets queued before the throw — they'd fire on an unrelated
@@ -6328,7 +6336,14 @@ export function runTransition(
 	if (STORE_USED && store && actionBatch.storeWrite === undefined)
 		rootTransitionBatch(actionBatch).storeWrite = ownsActionBatch ? 'implicit' : 'explicit';
 	ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
+	const nested = hook !== undefined && hook.calls;
 	if (TRANSITION_HOOK_DRIVER && hook !== undefined) {
+		// One that the hook's own Action makes isn't a new attempt: its error still shows.
+		if (!nested && (hook.actions === 0 || !canInheritAsyncAction())) {
+			hook.starts++;
+			// It replaces an error that still waits to show.
+			if (hook.queue !== null) TRANSITION_HOOK_DRIVER.queueError(actionBatch, hook, undefined);
+		}
 		TRANSITION_HOOK_DRIVER.add(actionBatch, hook);
 		TRANSITION_HOOK_DRIVER.publish(actionBatch);
 	}
@@ -6344,6 +6359,7 @@ export function runTransition(
 	let result: unknown;
 	try {
 		tickTransitionCount(+1);
+		if (hook !== undefined) hook.calls = true;
 		try {
 			result = fn();
 			if (result != null && typeof (result as { then?: unknown }).then === 'function') {
@@ -6367,6 +6383,7 @@ export function runTransition(
 		} finally {
 			ACTIVE_TRANSITION_ACTION_BATCH = parentActionBatch;
 			TRANSITION_DEPTH--;
+			if (hook !== undefined) hook.calls = nested;
 		}
 	} catch (err) {
 		failSyncTransition(err, actionBatch, submitRec, hook);
@@ -6398,6 +6415,8 @@ function attachAsyncTransition(
 	// fired after the `await` schedule at transition priority (TRANSITION_DEPTH
 	// is already 0 by then — the synchronous slice has returned).
 	ASYNC_TRANSITION_COUNT++;
+	const start = hook?.starts;
+	if (hook !== undefined) hook.actions++;
 	let settled = false;
 	const settle = () => {
 		if (settled) return;
@@ -6409,6 +6428,7 @@ function attachAsyncTransition(
 		// to urgent before a suspending transition render gets to hold its DOM.
 		tickTransitionCount(-1);
 		ASYNC_TRANSITION_COUNT--;
+		if (hook !== undefined) hook.actions--;
 		if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
 		// The action window (may have) closed — apply queued requestFormReset()s.
 		if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
@@ -6417,7 +6437,10 @@ function attachAsyncTransition(
 	};
 	promise.then(settle, (error) => {
 		settle();
-		reportTransitionError(error, hook);
+		// The newest start of a hook decides what shows, as in React.
+		if (hook?.starts !== start) console.error(error);
+		else if (!SUBMIT_DISPATCH_DRIVER || !SUBMIT_DISPATCH_DRIVER.holdError(error, actionBatch, hook))
+			reportTransitionError(error, hook);
 	});
 }
 
@@ -6430,31 +6453,21 @@ function useTransitionImpl(
 	const block = CURRENT_BLOCK!;
 	let s = scope.hooks?.get(slot) as TransitionHookSlot | undefined;
 	if (s === undefined) {
-		installTransitionHookDriver();
-		ensureTransitionDrivers();
-		const hook: TransitionHookSlot = {
-			isPending: false,
-			block,
-			pendingBatches: 0,
-			tentative: false,
-			// Also once the component is gone, as in React: fn can update other parts.
-			start: (fn) => runTransition(fn, hook),
-			publish: (pending) => {
-				hook.tentative = false;
-				if (hook.isPending === pending || block.disposed) return;
-				hook.isPending = pending;
-				TRANSITION_HOOK_PUBLISH_DEPTH++;
-				try {
-					if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-						__profileSchedule(block, 'transition-pending', slot);
-					// The rising edge is a pending cue; the falling edge is transition work.
-					if (pending) TRANSITION_HOOK_DRIVER!.markCue(block);
-					scheduleRender(block, false, pending);
-				} finally {
-					TRANSITION_HOOK_PUBLISH_DEPTH--;
-				}
-			},
-		};
+		const hook = createTransitionHook(scope, block, (pending) => {
+			hook.tentative = false;
+			if (hook.isPending === pending || block.disposed) return;
+			hook.isPending = pending;
+			TRANSITION_HOOK_PUBLISH_DEPTH++;
+			try {
+				if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+					__profileSchedule(block, 'transition-pending', slot);
+				// The rising edge is a pending cue; the falling edge is transition work.
+				if (pending) TRANSITION_HOOK_DRIVER!.markCue(block);
+				scheduleRender(block, false, pending);
+			} finally {
+				TRANSITION_HOOK_PUBLISH_DEPTH--;
+			}
+		});
 		s = hook;
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			hook.profileSlot = slot;
@@ -6463,13 +6476,57 @@ function useTransitionImpl(
 		// finishes; publish() ignores a disposed block, and the batch releases the
 		// reference when its Action settles. No unmount-time cleanup is needed.
 	}
-	if (s.error !== undefined) {
-		const error = s.error.value;
-		s.error = undefined;
-		if (CATCH_ARM_ENABLED) markContentSpent(block);
-		throw error;
-	}
+	throwTransitionError(s);
 	return [s.isPending, s.start];
+}
+
+/** A form with an Action has one too: its component throws the Action's error (throwFormError). */
+export function createTransitionHook(
+	scope: Scope,
+	block: Block,
+	publish: TransitionHookSlot['publish'],
+): TransitionHookSlot {
+	installTransitionHookDriver();
+	ensureTransitionDrivers();
+	const hook: TransitionHookSlot = {
+		value: undefined,
+		base: undefined,
+		queue: null,
+		last: null,
+		stamp: 0,
+		at: 0,
+		error: undefined,
+		starts: 0,
+		calls: false,
+		actions: 0,
+		logs: false,
+		isPending: false,
+		scope,
+		block,
+		pendingBatches: 0,
+		tentative: false,
+		// Also once the component is gone, as in React: fn can update other parts.
+		start: (fn) => runTransition(fn, hook),
+		publish,
+	};
+	return hook;
+}
+
+/** The error of the hook's newest Action, for this render. */
+export function readTransitionError(s: TransitionHookSlot): { value: unknown } | undefined {
+	return s.queue === null ? s.value : foldHookQueue(s, null);
+}
+
+/** The component renders: throw that error, if there is one. */
+export function throwTransitionError(s: TransitionHookSlot): void {
+	const failed = readTransitionError(s);
+	if (failed === undefined) return;
+	const block = s.block;
+	// A dropped render hasn't shown it. Without a @catch, the root reports it.
+	if (findTryHandler(block) !== null) journalRootProperty(s, 'error', s.error);
+	s.error = undefined;
+	if (CATCH_ARM_ENABLED) markContentSpent(block);
+	throw failed.value;
 }
 
 export const useTransition: (

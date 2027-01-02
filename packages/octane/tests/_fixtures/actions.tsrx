@@ -509,6 +509,130 @@ export function HideableForm(props: SaveProps) @{
 	</Activity>
 }
 
+export interface PlainFormApi {
+	leave: () => void;
+	reset: () => void;
+	wait: (text: Promise<string> | null) => void;
+}
+
+interface PlainFormProps {
+	where: 'component' | 'button' | 'arm' | 'row' | 'returned';
+	api: PlainFormApi;
+	action: (data: FormData) => void | Promise<void>;
+}
+
+function PlainForm(props: Pick<PlainFormProps, 'action'>) @{
+	<form action={props.action}>
+		<button>{'save'}</button>
+	</form>
+}
+
+function ReturnedPlainForm({ left, action }: Pick<PlainFormProps, 'action'> & { left: boolean }) {
+	return left ? (
+		<p>{'next page'}</p>
+	) : (
+		<form action={action}>
+			<button>{'save'}</button>
+		</form>
+	);
+}
+
+function PlainFormPage({ where, api, action }: PlainFormProps) @{
+	const [left, leave] = useState(false);
+	api.leave = () => leave(true);
+	@if (where === 'returned') {
+		<ReturnedPlainForm left={left} action={action} />
+	} @else if (left) {
+		<p>{'next page'}</p>
+	} @else if (where === 'component') {
+		<PlainForm action={action} />
+	} @else if (where === 'button') {
+		<form>
+			<button formAction={action}>{'save'}</button>
+		</form>
+	} @else if (where === 'arm') {
+		<form action={action}>
+			<button>{'save'}</button>
+		</form>
+	} @else {
+		<ul>
+			@for (const row of [1]; key row) {
+				<li>
+					<form action={action}>
+						<button>{'save'}</button>
+					</form>
+				</li>
+			}
+		</ul>
+	}
+}
+
+// A form without hooks. Its page can be left while the action runs.
+export function CaughtPlainForm(props: PlainFormProps) @{
+	const [text, wait] = useState<Promise<string> | null>(null);
+	props.api.wait = wait;
+	@try {
+		<PlainFormPage {...props} />
+	} @catch (error, reset) {
+		props.api.reset = reset;
+		<p>{((error as Error).message + (text ? use(text) : '')) as string}</p>
+	}
+}
+
+interface NextPageProps {
+	place: 'arm' | 'returned' | 'beside' | 'in the component';
+	next: Promise<string> | null;
+	action: () => void | Promise<void>;
+}
+
+function NextPage({ text }: { text: Promise<string> }) @{
+	<p>{use(text) as string}</p>
+}
+
+function ReturnedFormOrPage({ next, action }: Omit<NextPageProps, 'place'>) {
+	return next ? (
+		<NextPage text={next} />
+	) : (
+		<form action={action}>
+			<button>{'save'}</button>
+		</form>
+	);
+}
+
+function FormWithText({ next, action }: Omit<NextPageProps, 'place'>) @{
+	const text = next ? use(next) : '';
+	<div>
+		{text as string}
+		<PlainForm action={action} />
+	</div>
+}
+
+// More loads while the action of the form runs: in place of the form, or together with it.
+export function PlainFormThenLoad({ place, next, action }: NextPageProps) @{
+	@try {
+		@if (place === 'returned') {
+			<ReturnedFormOrPage next={next} action={action} />
+		} @else if (place === 'in the component') {
+			<FormWithText next={next} action={action} />
+		} @else if (place === 'beside') {
+			<>
+				<PlainForm action={action} />
+				@if (next) {
+					<NextPage text={next} />
+				}
+			</>
+		} @else if (next) {
+			<NextPage text={next} />
+		} @else {
+			<PlainForm action={action} />
+		}
+	} @pending {
+		<p>{'loading'}</p>
+	} @catch (error) {
+		<p>{(error as Error).message as string}</p>
+	}
+}
+
 // Raw <form action={fn}> (no useActionState): auto-resets uncontrolled fields on
 // success.
 export function RawForm(props) @{

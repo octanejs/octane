@@ -1299,6 +1299,19 @@ has gone logs the error with `console.error`, where React drops it, and every
 dispatch, even of a synchronous action, starts its action one microtask after
 the call, where React runs the first queued action synchronously.
 
+If an Action of `useTransition` or of a `<form action={fn}>` fails, its error shows
+in the nearest `@catch` without waiting for other Actions that still run. React
+waits for them. As in React, a newer start of the same hook or form replaces the
+error. Octane logs a replaced error, or one whose component the Action removed,
+with `console.error`, where React drops it. A start inside the Action itself
+doesn't replace its error, where React drops that one too. While an Action of the
+hook runs, Octane can't tell such a start from a new one, except in event handlers.
+
+The error of a `<form action={fn}>` shows after the updates of its Action, which can
+take the form off the page. If they wait for data or for another Action, so does the
+error. Without a `@catch`, it is reported to `window`, and the page stays. React
+removes the root.
+
 ## Attributes: native names, React's value rules
 
 Attribute **values** follow React (matched 2026-07-08):
