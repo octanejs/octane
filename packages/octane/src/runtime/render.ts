@@ -604,21 +604,19 @@ export function suspendRootRender(
 				queued,
 				updates.get(queued) || (queued.pendingMode ?? queued.currentRenderMode) !== 'transition',
 			);
-	MISSED.set(owner, {
-		updates,
-		// Only the data of a held transition ends its wait, but urgent updates may still
-		// wait where they did.
-		waiting:
-			mode === 'transition'
-				? (missed?.waiting ?? [])
-				: suspension.blocks.map((from) => {
-						// A Block that this attempt created is gone: the mounted one above
-						// it, left invalid too, waits instead.
-						while (from !== null && (from.disposed || from.renderStatus !== RENDER_INVALID))
-							from = from.parentBlock;
-						return from;
-					}),
-	});
+	// Only the data of a held transition ends its wait, but urgent updates may still
+	// wait where they did.
+	const waiting: (Block | null)[] =
+		mode === 'transition'
+			? (missed?.waiting ?? [])
+			: suspension.blocks.map((from) => {
+					// A Block that this attempt created is gone: the mounted one above
+					// it, left invalid too, waits instead.
+					while (from !== null && (from.disposed || from.renderStatus !== RENDER_INVALID))
+						from = from.parentBlock;
+					return from;
+				});
+	MISSED.set(owner, { updates, waiting });
 	// A cleanup in the root's own commit can start the render that suspends here.
 	const generation = nextRootGeneration(owner);
 	let notified = false;
@@ -635,12 +633,12 @@ export function suspendRootRender(
 				return;
 			const latest = owner.wakeable === wakeable;
 			if (latest) owner.wakeable = null;
+			// Only a transition has waited here since, for something else.
+			else if (mode !== 'transition' && MISSED.get(owner)?.waiting === waiting) waiting.push(null);
 			const answered = TRANSITION_SUSPENSE_DRIVER?.answer(owner, wakeable) !== undefined;
-			// A later update can wait for something else while a transition still waits here.
-			if (!latest) return;
+			if (latest && !answered) owner.retry();
 			// The transition can still need other data. An ordinary update that waited here doesn't.
-			if (answered) requeueMissed();
-			else owner.retry();
+			else requeueMissed();
 		});
 	};
 	resumeOnSettle(wakeable, ping);
