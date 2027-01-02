@@ -349,7 +349,7 @@ import {
 	CURRENT_BLOCK,
 	CURRENT_WARM_EPISODE,
 	endReplay,
-	RESUME_REPLAY,
+	repeatsInputs,
 	ROOT_RENDER_TRANSACTION,
 	ROOT_DISCARD_STAMP,
 	beginRootRender,
@@ -6006,7 +6006,14 @@ function useSyncExternalStoreImpl<T>(
 			journalRootProperty(inst, 'getSnapshot', inst.getSnapshot);
 			inst.getSnapshot = getSnapshot;
 		}
-		if (RESUME_REPLAY && !Object.is(value, inst.rendered)) endReplay(CURRENT_BLOCK!);
+		// A component that never appeared has no subscription, so no update told it. This
+		// counts once per update around it: some stores change all the time.
+		if (
+			repeatsInputs() &&
+			!Object.is(value, inst.rendered) &&
+			(CURRENT_BLOCK as any).__warmEpisode <= (CURRENT_BLOCK!.parentBlock as any)?.__warmEpisode
+		)
+			endReplay(CURRENT_BLOCK!);
 		inst.rendered = value;
 		if (!Object.is(value, inst.value) || subscribe !== inst.subscribe) {
 			enqueueStoreSync(inst, value, subscribe);

@@ -139,6 +139,7 @@ import {
 import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
+	CURRENT_WARM_EPISODE,
 	ROOT_RENDER_TRANSACTION,
 	effectEventQueue,
 	effectEventCommitActions,
@@ -218,6 +219,7 @@ export function provideContext<T>(scope: Scope, context: Context<T>, value: T): 
 		context.$$providerVersion =
 			context.$$providerVersion === context.$$version ? context.$$version + 1 : -1;
 		context.$$version++;
+		if (!(context.$$changedIn! >= CURRENT_WARM_EPISODE)) context.$$changedIn = CURRENT_WARM_EPISODE;
 		bumpContextEpoch();
 	}
 	values.set(context, value);
@@ -2066,13 +2068,15 @@ function ctxDepsChanged(block: Block): boolean {
 // changed — meaning the block must re-run (vs only a descendant consumer needing
 // a refresh). Distinguishes a memo'd CONSUMER (re-run it) from a memo'd pure
 // INDIRECTION that merely wraps consumers (skip its body, refresh the consumers).
-export function ctxDirectChanged(block: Block): boolean {
+// With `since`, only a change in a newer render than that one counts: a Provider
+// that is replayed gives a new object, but not a new value.
+export function ctxDirectChanged(block: Block, since?: number): boolean {
 	const direct = block.$$ctxDirect;
 	if (direct === null) return false;
 	for (let entry: DirectContextReads | null = direct; entry !== null; entry = entry.next) {
 		const { context: ctx, read } = entry;
 		const version = typeof read === 'number' ? read : read.version;
-		if (ctx.$$version === version) continue;
+		if (ctx.$$version === version || ctx.$$changedIn! <= since!) continue;
 		// Versions belong to the Context, not to one provider. Another provider
 		// can change while this consumer's nearest value remains unchanged.
 		if (

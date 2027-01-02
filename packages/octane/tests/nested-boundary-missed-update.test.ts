@@ -171,6 +171,24 @@ describe.each(['dev', 'prod'])('a loading area inside one that an update hides (
 		});
 	}
 
+	// Not for the store: a component that never appeared does not hear of its second change.
+	it.each(Object.keys(PAGES).filter((name) => name !== 'a store'))(
+		'shows the last of three products: %s',
+		async (name) => {
+			for (const between of [[], ['product 2'], ['product 2', 'reviews 1']]) {
+				const { to, answer } = await open(PAGES[name]);
+				await answer('product 1');
+				await to(2);
+				for (const key of between) await answer(key);
+				await to(3);
+				expect(await answer('product 3')).toBe('product 3. loading reviews.');
+				expect(await answer('reviews 1', 'reviews 2')).toBe('product 3. loading reviews.');
+				expect(await answer('reviews 3')).toBe('product 3. reviews 3.');
+				close();
+			}
+		},
+	);
+
 	it('shows the new reviews as soon as they arrive, and nothing of the old ones after', async () => {
 		const { to, answer } = await open(PAGES['state above both areas']);
 		await answer('product 1');
@@ -252,6 +270,19 @@ export function App() {
 		expect(await answer('product 1')).toBe('product 1. loading reviews.');
 		expect(await to(2)).toBe('loading.');
 		expect(await answer('product 2')).toBe('product 2. reviews 2.');
+	});
+
+	// A render that only repeats the last one gives a new object, but not a new value.
+	it('loads below a memo component whose context is a new object in every render', async () => {
+		const { to, answer, api } = await open(
+			`const Reader = memo(function Reader() { const { id } = use(Id); return <Fresh name="reviews" id={id} />; });
+function Reviews({ id }) { return <Id value={{ id }}><Reader /></Id>; }
+${ABOVE('<Reviews id={id} />')}`,
+		);
+		expect(await answer('reviews 1')).toBe('reviews 1.');
+		expect(await to(2)).toBe('loading.');
+		expect(await answer('reviews 2')).toBe('reviews 2.');
+		expect(api.requests.length).toBeLessThan(7);
 	});
 
 	it('keeps the request of an area that the update does not concern', async () => {
