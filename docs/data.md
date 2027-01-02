@@ -47,7 +47,7 @@ the same task as the event that caused it.
 
 | Contract | Options | Notes |
 | --- | --- | --- |
-| `read` | `name`, `input?`, `output`, `entities?`, `tags?`, `fresh = 0`, `keep = 300000`, `expire = Infinity`, `persist = true`, `cancel = false`, `version = ''` | Times are milliseconds; a `keep` of 2³¹ ms or more (such as `Infinity`) keeps the value for the session. `entities(output)` returns `Entity.from(...)` selections. If it returns none for an array, for example an empty one, the store calls it once with `[{}]` to learn which entity the list shows, and ignores an error it throws there. A list that is still empty after a load keeps its array if the reply is equal, so wait for `refreshing` or the promise, not for a new array. `tags` is a list, or `tags(input)` for each input. `cancel` aborts a load when its last fetching subscriber leaves and nothing else needs the result. |
+| `read` | `name`, `input?`, `output`, `entities?`, `tags?`, `fresh = 0`, `keep = 300000`, `expire = Infinity`, `persist = true`, `cancel = false`, `version = ''` | Times are milliseconds; a `keep` of 2³¹ ms or more (such as `Infinity`) keeps the value for the session. `entities(output)` returns `Entity.from(...)` selections. If it returns none for an array, for example an empty one, the store calls it once with `[{}]` to learn which entity the list shows, and ignores an error it throws there. Only your own writes find an empty list that way. `invalidate()` and a feed's `invalidates` find it if `entities` returns `Entity.from(rows)` for the whole list, or if `output` is `Entity.list`. A list that is still empty after a load keeps its array if the reply is equal, so wait for `refreshing` or the promise, not for a new array. `tags` is a list, or `tags(input)` for each input. `cancel` aborts a load when its last fetching subscriber leaves and nothing else needs the result. |
 | `write` | `name`, `input`, `output?`, one of `creates`/`patches`/`removes`, `draft?`, `serverId?`, `record?`, `form?`, `invalidates?`, `version = ''` | `draft(input, id)` defaults to the input plus the new ID. `record(output)` locates the saved record so views take it without reloading. `invalidates` is a list, or `invalidates(input)` from the validated input. |
 | `entity` | `name`, `schema`, `key = 'id'` | `id(value)` is `String(value[key])`. `one` and `list` are output schemas of one record and of a list, validated by `schema`: a read whose `output` is one of them selects the entity without `entities`, and a `creates` or `patches` write to the entity whose `output` is `one` takes its reply as the saved record without `record`. An output of `schema` itself selects nothing. |
 | `view` | `name`, `of`, `order`, `where?`, `with?`, `input?`, `limit = 20`, `max = 500`, plus the read options | A read whose input is `{ ...params, offset, limit }` and whose value is that window's rows. `view.view.where` and `view.view.compare` are exposed for handlers. `with: { name: [Entity, key] }` joins each row to the record its `key` points at. |
@@ -165,14 +165,20 @@ Neither renderer's `use` accepts a read handle.
 - A record is whole: a newer copy replaces an older one entirely, never field
   by field, and only when its load started later. `publish()` counts as a load
   that starts when you call it, so a list another tab asked for earlier does
-  not replace the published record. A read that returns part of a record's
-  fields must not select its entity.
+  not replace the published record. A `refresh()` in the same task drops the
+  published value, so await `publish()` first. A read that returns part of a
+  record's fields must not select its entity.
+- Without a feed, the store only knows a change from its own writes and loads.
+  If somebody changes a record while two reads that show it are loading, one of
+  them can keep the older copy until its next load.
 - A view's records are shared: one table per entity holds the newest confirmed
   copy of each record any view loaded, and every view of the entity is
   evaluated over it with outstanding edits applied. The store loads a margin
   beyond the visible window. If a feed or another load changed a record while
   a write to it was out, only the server knows which came last. The views then
   show the write's reply first, and reload once no edit is pending.
+  A record that was deleted while the write was out does not come back with
+  the reply. Its views reload at once, in case the write created it again.
 - A view's related records are shared records of their own entities. A row
   shows each with outstanding edits applied, and is the same object until its
   record or one of its related records changes. A change to a related record
@@ -762,7 +768,9 @@ active. A refresh then could miss an edit made before the source subscribes.
 - Only confirmed values are saved. Values saved under another output schema
   shape or `version` are discarded unread; values that fail validation on
   restore are discarded.
-- Reads and views normally restore first and fetch only if needed. Set
+- Reads and views normally restore first and fetch only if needed. If a change
+  makes the read out of date before storage answers, it fetches at once. The
+  saved value then shows, as stale, only if that request fails. Set
   `restore: 'concurrent'` on a read or view when it must start one live
   request immediately, even if storage is slow. A valid cached value can show
   while that request runs, but a late restore cannot replace its accepted live
@@ -770,13 +778,11 @@ active. A refresh then could miss an edit made before the source subscribes.
   fails, a valid cached value can still show alongside the error.
   `persist: false` disables restoration.
 - Stale marks survive restarts: each tag and entity keeps when it was last
-  marked. This needs one writer for the partition. Tabs that each have their own
-  store or owner save their marks and feed cursors as one record, and the last
-  save replaces the others, even if it only follows a feed event. A value one
-  tab marked stale and no tab has loaded since can then restore unmarked, until
-  its `fresh` runs out. A shared worker prevents this, see
-  [Cross-tab owner](#cross-tab-owner). Where SharedWorker is missing, as in
-  Chrome on Android, `sharedOwner` gives each tab an owner of its own.
+  marked. Tabs that each have their own store or owner, as with `sharedOwner` in
+  Chrome on Android, save their own marks, and the next start reads them all. A
+  tab that is already open doesn't hear of another one's marks. If it saves such
+  a value again, the value counts as up to date. Only a shared worker prevents
+  that, see [Cross-tab owner](#cross-tab-owner).
 - A changed value saves once `delay` (default 50 ms) passes with no other
   value changing, and never more than ten times `delay` after the first
   change, so a burst of replies or feed events is written once. Other changes,

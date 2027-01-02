@@ -334,10 +334,14 @@ import {
 } from './block.js';
 import {
 	type findScheduledVisibilityOwner,
+	type hideCatchArm,
+	type unmountHiddenArm,
 	handleStepError,
 	findHiddenActivity,
+	findCatchPlace,
 	findTryHandler,
 	handleRenderError,
+	markContentSpent,
 } from './suspense.js';
 import {
 	RETAINED_SIGNAL_OWNERS,
@@ -670,6 +674,9 @@ let COMMIT_PHASE_ERRORS: Array<{
 	block: Block | null;
 	error: unknown;
 	handler?: TryHandler | null | undefined;
+	/** The content around the @try that can show it. */
+	place: Block | null;
+	attach: boolean;
 }> | null = null;
 // Callback refs are commit-phase callbacks too. Track them separately from
 // effect callbacks so an attach that repeatedly schedules its owner participates
@@ -1278,6 +1285,18 @@ function retryWokenTransitions(): void {
  */
 export let COMMITTING_OWNER: RootRenderOwner | null = null;
 let COMMITTING_GENERATION = 0;
+
+/** Makes earlier retries of `owner` stale. A commit of it that is running and current goes on. */
+export function nextRootGeneration(owner: RootRenderOwner): number {
+	const commits = COMMITTING_OWNER === owner && COMMITTING_GENERATION === owner.generation;
+	const generation = ++owner.generation;
+	if (commits) {
+		COMMITTING_GENERATION = generation;
+		if (NATIVE_READ_PUBLICATIONS) NATIVE_READ_PUBLICATIONS.renumberPublication(owner);
+	}
+	return generation;
+}
+
 /** The index of the commit op running, recorded by the refs it queues (RefAttach.op). */
 export let COMMIT_OP = 0;
 
@@ -1372,7 +1391,7 @@ export function retireBlocks(
 		if (
 			!all &&
 			!block.pending &&
-			block.rare?.updateError !== true &&
+			!block.rare?.updateError &&
 			block.hooks === null &&
 			block.effectSlots === null &&
 			block.cleanups === null &&
@@ -1591,6 +1610,7 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 	const owner = transaction.owner;
 	const previousOwner = COMMITTING_OWNER;
 	const previousGeneration = COMMITTING_GENERATION;
+	const shared = previousOwner === owner && previousGeneration === owner.generation;
 	COMMITTING_OWNER = owner;
 	COMMITTING_GENERATION = owner.generation;
 	let failed: { recover: (error: unknown) => void; error: unknown } | undefined;
@@ -1612,7 +1632,7 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 		stale = owner.disposed || owner.generation !== COMMITTING_GENERATION;
 	} finally {
 		COMMITTING_OWNER = previousOwner;
-		COMMITTING_GENERATION = previousGeneration;
+		if (!shared) COMMITTING_GENERATION = previousGeneration;
 	}
 	if (failed === undefined && !stale) return true;
 	if (!transaction.aborted) rollbackRootRender(transaction);
@@ -1780,6 +1800,9 @@ export function commitRootRenders(): void {
 				if (ops.length !== 0) {
 					const previousOwner = COMMITTING_OWNER;
 					const previousGeneration = COMMITTING_GENERATION;
+					// When a cleanup throws, its @catch commits inside the commit that is running.
+					// Both stay current, or none.
+					const shared = previousOwner === owner && previousGeneration === acceptedGeneration;
 					COMMITTING_OWNER = owner;
 					COMMITTING_GENERATION = acceptedGeneration;
 					try {
@@ -1822,7 +1845,7 @@ export function commitRootRenders(): void {
 					} finally {
 						ops.length = 0;
 						COMMITTING_OWNER = previousOwner;
-						COMMITTING_GENERATION = previousGeneration;
+						if (!shared) COMMITTING_GENERATION = previousGeneration;
 						COMMIT_OP = 0;
 						// Everything this commit retired has left the document (retireEventHostTree).
 						if (previousOwner === null) retiringHostsSince = 0;
@@ -2188,7 +2211,13 @@ let UPDATE_DEPTH_CAUSES: WeakMap<
 > | null = null;
 
 export function maximumUpdateDepthError(block?: Block): Error {
-	const error = new MaximumUpdateDepthError(formatClientError(1));
+	const rare = block?.rare;
+	// Error ignores options that aren't an object, such as a plain `true`.
+	const error = new MaximumUpdateDepthError(
+		formatClientError(1),
+		rare?.updateError as ErrorOptions,
+	);
+	if (rare) rare.updateError = false;
 	if ((process.env.NODE_ENV !== 'production' || LAYOUT_SNAPSHOT_DRIVER) && block !== undefined) {
 		const cause = UPDATE_DEPTH_CAUSES?.get(block);
 		if (cause !== undefined) {
@@ -2698,10 +2727,7 @@ export function drainHydrationRenderPhaseUpdates(
 			}
 			if ((!block.pending && !block.rare?.updateError) || block.disposed) continue;
 			try {
-				if (block.rare?.updateError) {
-					block.rare.updateError = false;
-					throw maximumUpdateDepthError(block);
-				}
+				if (block.rare?.updateError) throw maximumUpdateDepthError(block);
 
 				const seen = (renders ??= new Map()).get(block) ?? 0;
 				const crossRenderUpdate = block.crossRenderUpdate;
@@ -2795,6 +2821,9 @@ export interface ScheduledVisibilityDriver {
 	holdsNativeRead: typeof holdsNativeRead | null;
 	reveal: typeof attemptHiddenReveal | null;
 	visible: typeof renderVisibleTry | null;
+	// For a @try that a @pending further out hides.
+	unmountArm: typeof unmountHiddenArm | null;
+	hideArm: typeof hideCatchArm | null;
 	// A hidden Activity's re-hide and re-render, set by activityBlock
 	// (ensureActivityVisibilityDriver) before it hides one. A Suspense boundary
 	// reaches them only through a hidden Activity it found, so roots that never
@@ -3126,10 +3155,7 @@ function drainQueue(): { err: any } | null {
 				createdInRootRender(block);
 				frontierRootMount(block);
 			}
-			if (block.rare?.updateError) {
-				block.rare.updateError = false;
-				throw maximumUpdateDepthError(block);
-			}
+			if (block.rare?.updateError) throw maximumUpdateDepthError(block);
 			// Guarded render-phase updates (derived state) converge in a couple of
 			// passes; an unguarded one re-queues its own block forever. Cap per-block
 			// renders within one drain so the loop throws (catchable by @try /
@@ -4672,7 +4698,7 @@ export function drainQueuedRefDetaches(): void {
 			const handler = q[i + 2] as TryHandler | null;
 			const owner = q[i + 3] as Block | null;
 			if (handler !== null) {
-				reportCaughtError(owner, err, handler(err));
+				reportEffectError(owner, err, handler);
 			} else if (!reportUncaughtError(owner, err)) console.error(err);
 		}
 	}
@@ -4733,7 +4759,7 @@ export function drainQueuedRefAttaches(): void {
 			if (err instanceof MaximumUpdateDepthError) throw err;
 			const handler = findTryHandler(r.block);
 			if (handler) {
-				reportCaughtError(r.block, err, handler(err));
+				reportEffectError(r.block, err, handler, true);
 			} else if (!reportUncaughtError(r.block, err)) console.error(err);
 		}
 	}
@@ -5414,7 +5440,15 @@ function finishEffectCommit(): void {
 	if (--EFFECT_COMMIT_DEPTH !== 0 || COMMIT_PHASE_ERRORS === null) return;
 	const errors = COMMIT_PHASE_ERRORS;
 	COMMIT_PHASE_ERRORS = null;
-	for (const { block, error, handler } of errors) reportEffectError(block, error, handler);
+	// A @catch shows the last of its errors. That's the one of a ref, although refs attach before
+	// the layout effects run.
+	errors.sort((a, b) => +a.attach - +b.attach);
+	for (const { block, error, handler, place, attach } of errors)
+		// The whole @try has left since then, by an update or an earlier error. Further out, this
+		// error would replace that one.
+		if (place !== null && place.disposed) {
+			if (!reportCaughtError(block, error)) console.error(error);
+		} else reportEffectError(block, error, handler, attach);
 	// flushSync arms no microtask to commit the fallbacks. Queued renders and pending
 	// snapshots already lead to a commit that covers them, so do not add one before it.
 	if (
@@ -5426,13 +5460,22 @@ function finishEffectCommit(): void {
 		commitEffects();
 }
 
+/**
+ * Hand an error of an effect or a ref to its @catch. During a commit it waits for the end: the
+ * content that the @catch mounts would miss the rest of this commit, and its effects with it.
+ */
 export function reportEffectError(
 	block: Block | null,
 	error: unknown,
 	capturedHandler?: TryHandler | null,
+	attach = false,
 ): void {
 	if (EFFECT_COMMIT_DEPTH > 0) {
-		(COMMIT_PHASE_ERRORS ??= []).push({ block, error, handler: capturedHandler });
+		const place = findCatchPlace(block);
+		(COMMIT_PHASE_ERRORS ??= []).push({ block, error, handler: capturedHandler, place, attach });
+		// Its @catch is an update of this chain, as in React. Otherwise a fallback that resets at once
+		// could go round without end.
+		NESTED_UPDATE_SCHEDULED = true;
 		return;
 	}
 	const handler =
@@ -5442,8 +5485,14 @@ export function reportEffectError(
 				? findTryHandler(block)
 				: null;
 	if (CATCH_ARM_ENABLED && handler !== null) {
-		reportCaughtError(block, error, handler(error));
-		return;
+		// Cleanups bring their handler. They run only once, so their errors can't wait for a hidden
+		// @catch that may never show.
+		const cleanup = !!capturedHandler && !attach;
+		const caught = handler(error, undefined, cleanup);
+		if (caught !== false) {
+			reportCaughtError(block, error, cleanup ? undefined : caught);
+			return;
+		}
 	}
 	let root = block;
 	while (root !== null && root.parentBlock !== null) root = root.parentBlock;
@@ -6386,6 +6435,7 @@ function useTransitionImpl(
 	if (s.error !== undefined) {
 		const error = s.error.value;
 		s.error = undefined;
+		if (CATCH_ARM_ENABLED) markContentSpent(block);
 		throw error;
 	}
 	return [s.isPending, s.start];
@@ -6539,9 +6589,9 @@ export function hideActivityRefs(activity: ActivitySlot): void {
 				}
 			} catch (err) {
 				if (err instanceof MaximumUpdateDepthError) throw err;
-				const handler = findTryHandler(entry.scope.block);
+				const handler = findTryHandler(entry.scope.block, true);
 				if (handler !== null) {
-					reportCaughtError(entry.scope.block, err, handler(err));
+					reportEffectError(entry.scope.block, err, handler);
 				} else if (!reportUncaughtError(entry.scope.block, err)) console.error(err);
 			}
 		}
