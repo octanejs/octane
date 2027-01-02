@@ -623,6 +623,23 @@ export ${component('App({ title })', page, returned)}`;
 		mounted.unmount();
 	});
 
+	// The parser keeps a <font> in the svg if it sees no color, face or size.
+	it.each([
+		['no attribute', '<a key={t} id="row"><font>{t}</font></a>'],
+		['another attribute', '<a key={t} id="row"><font class="big">{t}</font></a>'],
+		['a color that is set later', '<a key={t} id="row"><font color={t}>{t}</font></a>'],
+		[
+			'a color after a spread',
+			'<a key={t} id="row"><font {...{ id: t }} color="red">{t}</font></a>',
+		],
+	])('keeps a row in an SVG with a <font> with %s', (_name, row) => {
+		const { client } = load(`<svg>{[title].map((t) => ${row})}</svg>`);
+		const mounted = mount(client, { title: 'one' });
+		expect(mounted.find('svg > #row').namespaceURI).toBe('http://www.w3.org/2000/svg');
+		expect(mounted.find('#row > font').namespaceURI).toBe('http://www.w3.org/2000/svg');
+		mounted.unmount();
+	});
+
 	function expectHydrates(client: any, server: any) {
 		const container = document.createElement('div');
 		document.body.appendChild(container);

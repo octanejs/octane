@@ -2717,10 +2717,28 @@ function elementTagName(node) {
 	return node.id?.name || node.openingElement?.name?.name || null;
 }
 
+/** A `<font>` ends an svg only if the template has its `color`, `face` or `size`. */
+function bakesFontStyle(node) {
+	for (const attr of node.attributes || node.openingElement?.attributes || []) {
+		// What comes after a spread is set at runtime.
+		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') return false;
+		const name = String(jsxAttrRawName(attr));
+		const value =
+			attr.value?.type === 'JSXExpressionContainer' ? attr.value.expression : attr.value;
+		if (
+			/^(?:color|face|size)$/i.test(name) &&
+			value?.type === 'Literal' &&
+			bakeStaticAttr(name, value.value, 'font') !== ''
+		)
+			return true;
+	}
+	return false;
+}
+
 /** Whether the parser of an svg template would leave the svg at `node` or within it. */
 function leavesSvg(node) {
 	const tag = elementTagName(node) ?? jsxTagName(node);
-	if (SVG_BREAKOUT_TAGS.has(tag)) return true;
+	if (SVG_BREAKOUT_TAGS.has(tag) || (tag === 'font' && bakesFontStyle(node))) return true;
 	if (tag === 'foreignObject' || tag === 'desc' || tag === 'title') return false;
 	// A component's children have templates of their own.
 	return !isComponentTag(node) && !!node.children?.some(leavesSvg);
