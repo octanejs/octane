@@ -118,6 +118,7 @@ import {
 	cancelTransitionFall,
 	addTransitionHookToBatch,
 	publishTransitionHookBatch,
+	queueTransitionError,
 	fallTransitionHook,
 	markTransitionCue,
 	beginTransitionSlice,
@@ -143,7 +144,13 @@ import {
 	deferDiscreteHiddenReveal,
 } from './transitions.js';
 import { blockRare, enqueueEffectEventUpdate, keepTransitionWork } from './block.js';
-import { findScheduledVisibilityOwner, hideCatchArm, unmountHiddenArm } from './suspense.js';
+import type { LiteBlockImpl } from './block.js';
+import {
+	findScheduledVisibilityOwner,
+	hideCatchArm,
+	holdHiddenRef,
+	unmountHiddenArm,
+} from './suspense.js';
 import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
@@ -360,7 +367,7 @@ export function setSliceState(active: boolean, yielded: boolean): void {
 interface HostedRefDriver {
 	readonly skipped: RefAttach[] | null;
 	iterate(queue: RefAttach[]): IterableIterator<RefAttach>;
-	discardSubtree(root: Block, uncommitted: UncommittedRefAttaches): void;
+	discardSubtree(root: Block): void;
 	finishRetirement(roots: readonly Block[]): void;
 }
 export let HOSTED_REF_DRIVER: HostedRefDriver | null = null;
@@ -622,6 +629,7 @@ export function installWarmRecord(): void {
 export let TRANSITION_HOOK_DRIVER: {
 	add: typeof addTransitionHookToBatch;
 	publish: typeof publishTransitionHookBatch;
+	queueError: typeof queueTransitionError;
 	cancelFall: typeof cancelTransitionFall;
 	fall: typeof fallTransitionHook;
 	splitsCue: typeof splitsTransitionCue;
@@ -633,6 +641,7 @@ export function installTransitionHookDriver(): void {
 	TRANSITION_HOOK_DRIVER ??= {
 		add: addTransitionHookToBatch,
 		publish: publishTransitionHookBatch,
+		queueError: queueTransitionError,
 		cancelFall: cancelTransitionFall,
 		fall: fallTransitionHook,
 		splitsCue: splitsTransitionCue,
@@ -989,6 +998,7 @@ export function ensureScheduledVisibilityDriver(): void {
 		visible: null,
 		unmountArm: null,
 		hideArm: null,
+		holdRef: null,
 		rehide: null,
 		retryActivity: null,
 	});
@@ -999,6 +1009,7 @@ export function ensureScheduledVisibilityDriver(): void {
 		driver.visible = renderVisibleTry;
 		driver.unmountArm = unmountHiddenArm;
 		driver.hideArm = hideCatchArm;
+		driver.holdRef = holdHiddenRef;
 		if (ROOT_SUSPENSE && TRANSITION_ROOT_DRIVER) ensureTransitionSuspense();
 	}
 }
@@ -1016,6 +1027,7 @@ export function installActivityVisibilityDriver(
 			visible: null,
 			unmountArm: null,
 			hideArm: null,
+			holdRef: null,
 			rehide,
 			retryActivity,
 		};
@@ -1023,6 +1035,20 @@ export function installActivityVisibilityDriver(
 		SCHEDULED_VISIBILITY_DRIVER.rehide = rehide;
 		SCHEDULED_VISIBILITY_DRIVER.retryActivity = retryActivity;
 	}
+}
+
+/**
+ * The refs in hidden or dropped content that aren't attached, by element. Nothing detaches
+ * them, and showing the content attaches them.
+ */
+export let UNATTACHED_REFS: UncommittedRefAttaches | null = null;
+/** Mark the `ref` of an element, or none. If the render is dropped, the old mark is back. */
+export function setUnattachedRef(el: Element | FragmentInstance, ref?: any): void {
+	const refs = (UNATTACHED_REFS ??= new WeakMap());
+	const before = refs.get(el);
+	if (before === ref) return;
+	if (TRANSITION_JOURNAL) journalUndo(() => refs.set(el, before));
+	refs.set(el, ref);
 }
 
 /**
@@ -1036,23 +1062,26 @@ export function installActivityVisibilityDriver(
  * hopping between elements never ends null, whichever binding updates first.
  */
 export function queueRefAttach(scope: Scope, ref: any, el: Element | FragmentInstance): void {
+	if (UNATTACHED_REFS !== null && UNATTACHED_REFS.has(el)) setUnattachedRef(el);
 	if (!REF_ATTACH_DRIVER) {
 		REF_ATTACH_DRIVER = queueRefAttach;
 		drainRefAttaches = drainQueuedRefAttaches;
 		installCommitWork();
 	}
 
-	activityRefCreated?.(scope.block, el);
+	// A lite stand-in has no `block`; the real one around it owns the ref.
+	const block = scope.block ?? (scope as unknown as LiteBlockImpl).ownerBlock;
+	activityRefCreated?.(block, el);
 	const transaction = ROOT_RENDER_TRANSACTION;
 	const entry: RefAttach = {
 		ref,
 		el,
-		block: scope.block,
+		block,
 		op: transaction !== null ? transaction.ops.length : COMMIT_OP,
 	};
 	(WIP_CAPTURE !== null ? WIP_CAPTURE.refs : refAttachQueue).push(entry);
 	if (WIP_CAPTURE === null && NATIVE_READ_PUBLICATIONS) {
-		const owner = scope.block.idState.renderOwner;
+		const owner = block.idState.renderOwner;
 		if (owner !== undefined) NATIVE_READ_PUBLICATIONS.stampQueuedPublication(owner, entry);
 	}
 }

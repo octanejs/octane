@@ -1,13 +1,14 @@
 // Runs the navigation engine and renders the match tree root — port of react-router's
 // Matches.tsx. Structure mirrors upstream:
 //
-//   useTransitioner + InnerWrap? > Suspense(root pending) > MatchesInner
+//   useTransitioner + InnerWrap? > Suspense(root pending)? > MatchesInner
 //   MatchesInner: matchContext(firstId) > global CatchBoundary? > Match(firstId)
 //
-// The root Suspense is ALWAYS present on the client (fallback is the root
-// route's pendingComponent ?? defaultPendingComponent ?? null) — it's the
-// already-revealed boundary that lets a navigation transition hold the current
-// page when the next route suspends without a boundary of its own. The global
+// The outermost Suspense (fallback is the root route's pendingComponent ??
+// defaultPendingComponent ?? null) is only there when the router starts without a
+// server. A page that the server rendered (`router.ssr`, set on both sides) has its
+// document already: when something in the root layout waits, the root keeps the page,
+// while a boundary around <html> would take the whole document away. The global
 // CatchBoundary (opt out: `disableGlobalCatchBoundary`) renders the generic
 // ErrorComponent for errors no route boundary caught, reset by `loadedAt`.
 import { useLayoutEffect, createElement, Suspense } from 'octane';
@@ -25,6 +26,7 @@ export function Matches() @{
 		rootRoute.options.pendingComponent ?? router.options.defaultPendingComponent;
 	const pendingElement = PendingComponent ? createElement(PendingComponent, {}) : null;
 	const InnerWrap = router.options.InnerWrap ?? SafeFragment;
+	const PendingWrap = router.ssr ? SafeFragment : Suspense;
 
 	// `createRouter({ scrollRestoration: true })` wires scroll save/restore here, so
 	// it works without the (deprecated) <ScrollRestoration/> component.
@@ -34,9 +36,9 @@ export function Matches() @{
 	useTransitioner(router);
 
 	<InnerWrap>
-		<Suspense fallback={pendingElement}>
+		<PendingWrap fallback={pendingElement}>
 			<MatchesInner />
-		</Suspense>
+		</PendingWrap>
 	</InnerWrap>
 }
 

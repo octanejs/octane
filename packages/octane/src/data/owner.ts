@@ -3357,7 +3357,7 @@ export function createReplica(
 		for (const op of followed) {
 			const operation = inner.operation(op);
 			if (operation?.status === 'pending') {
-				operation.status = 'uncertain';
+				inner.lose(operation);
 				if (process.env.NODE_ENV !== 'production') peerWrite(store, operation, op, 'uncertain');
 			}
 		}
@@ -3640,6 +3640,7 @@ export function createReplica(
 	async function follow(
 		message: Extract<ToReplica, { t: 'write' }>,
 		madeSeq: number,
+		place: number,
 		source: OwnerPort,
 		sentAt: number | undefined,
 	) {
@@ -3667,6 +3668,7 @@ export function createReplica(
 		const status = source === port ? 'pending' : 'uncertain';
 		const operation = inner.operationFor(op, write, input, raw, status, madeSeq);
 		if (after !== undefined) operation.after = after;
+		operation.place = place;
 		operation.sentAt = sentAt;
 		if (process.env.NODE_ENV !== 'production') peerWrite(store, message, op, status, operation);
 		inner.follow(operation);
@@ -3689,7 +3691,7 @@ export function createReplica(
 			return;
 		}
 		if (reply === null) {
-			operation.status = 'uncertain';
+			inner.lose(operation);
 			if (process.env.NODE_ENV !== 'production')
 				peerWrite(store, message, op, 'uncertain', operation);
 		} else if (!reply.ok) {
@@ -4204,10 +4206,11 @@ export function createReplica(
 					void offered(message);
 					break;
 				case 'write': {
-					// Dated now: this tab can confirm a removal while the input validates.
+					// Dated now: this tab can send writes and confirm a removal while the input validates.
 					const madeSeq = inner.sequence();
+					const place = inner.place();
 					const sentAt = message.sentAt && message.sentAt + clockOffset;
-					inOrder(() => follow(message, madeSeq, next, sentAt));
+					inOrder(() => follow(message, madeSeq, place, next, sentAt));
 					break;
 				}
 				case 'outcome':

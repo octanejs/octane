@@ -11,8 +11,9 @@ import {
 	type DataObservation,
 } from 'octane/internal/data-observe';
 import { installTestClock } from 'octane/testing';
+import * as devalue from 'devalue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createPersistence } from '../src/data/persist.js';
+import { createPersistence, readMark } from '../src/data/persist.js';
 import { loading } from '../src/data/store.js';
 import { IDBFactory } from 'fake-indexeddb';
 import 'fake-indexeddb/auto';
@@ -543,6 +544,115 @@ describe('octane/data persistent cache', () => {
 			key.resolve(KEY);
 			await waiting;
 			expect(handle.getSnapshot().value).toBe(4);
+			await store.dispose();
+		},
+	);
+
+	it.each([
+		['a reader', 'storage', 'an invalidation'],
+		['a reader', 'the request', 'an invalidation'],
+		['a reader', 'the request', 'an event for one of its rows'],
+		['a paused reader beside a prefetch', 'storage', 'an invalidation'],
+		['a paused reader beside a prefetch', 'the request', 'an invalidation'],
+	] as const)(
+		'shows %s the saved value, as stale, when the request fails (%s answers first, after %s)',
+		async (reader, first, change) => {
+			const events: DataEvent[] = [];
+			const persist = cache(memoryStorage(), 'ada');
+			const contract = { ...shelf, tags: ['shelf'] };
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(contract, undefined);
+			await before.dispose();
+
+			const key = Promise.withResolvers<string>();
+			const live = Promise.withResolvers<DataReply>();
+			const error = new Error('offline');
+			const transport = vi.fn<Transport>(() => live.promise);
+			const store = createDataStore({ transport, persist: { ...persist, key: () => key.promise } });
+			const stopObserving = observeData((event) => events.push(event));
+			const handle = store.read(contract);
+			const paused = reader !== 'a reader';
+			handle.subscribe(() => {}, paused ? { fetch: false } : undefined);
+			const waiting = paused ? store.prefetch(contract, undefined) : undefined;
+			if (change === 'an invalidation') store.invalidate(['shelf']);
+			else receive(store, [{ put: Book, value: { id: 'a', title: 'Wild Seed', read: false } }]);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+			if (first === 'storage') {
+				key.resolve(KEY);
+				await saved();
+				live.reject(error);
+			} else {
+				live.reject(error);
+				// The prefetch ends with its request, as storage may never open.
+				await waiting;
+				await saved();
+				expect(handle.getSnapshot()).toMatchObject({ status: 'pending', error });
+				key.resolve(KEY);
+			}
+			await waiting;
+			await vi.waitFor(() =>
+				expect(handle.getSnapshot()).toMatchObject({
+					status: 'ready',
+					value: books(),
+					stale: true,
+					error,
+				}),
+			);
+			expect(transport).toHaveBeenCalledTimes(1);
+			stopObserving();
+			expect(events.filter((event) => event === 'restore_started')).toHaveLength(2);
+			await store.dispose();
+		},
+	);
+
+	it('shows a paused reader the saved value after an invalidation interrupted it twice', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const contract = { ...shelf, tags: ['shelf'] };
+		const before = createDataStore({ transport: server(books()).transport, persist });
+		await before.prefetch(contract, undefined);
+		await before.dispose();
+
+		const key = Promise.withResolvers<string>();
+		const transport = vi.fn<Transport>(() => Promise.reject(new Error('offline')));
+		const store = createDataStore({ transport, persist: { ...persist, key: () => key.promise } });
+		const waiting = store.prefetch(contract, undefined);
+		// The first interrupts the restore, the second the one that the failed request started.
+		store.invalidate(['shelf']);
+		await waiting;
+		store.invalidate(['shelf']);
+		const handle = store.read(contract);
+		handle.subscribe(() => {}, { fetch: false });
+		key.resolve(KEY);
+		await vi.waitFor(() =>
+			expect(handle.getSnapshot()).toMatchObject({ value: books(), stale: true }),
+		);
+		expect(transport).toHaveBeenCalledTimes(1);
+		await store.dispose();
+	});
+
+	it.each(['a prefetch', 'an invalidation'] as const)(
+		'loads again for %s while the saved value for a failed request is still opening',
+		async (source) => {
+			const key = Promise.withResolvers<string>();
+			const transport = vi
+				.fn<Transport>(async () => ({ ok: true, value: 4 }))
+				.mockRejectedValueOnce(new Error('offline'));
+			const store = createDataStore({
+				transport,
+				persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+			});
+			const contract = { ...count, tags: ['books'] };
+			const handle = store.read(contract);
+			handle.subscribe(() => {});
+			store.invalidate(['books']);
+			await vi.waitFor(() => expect(handle.getSnapshot().error).toBeDefined());
+			if (source === 'a prefetch') await store.prefetch(contract, undefined);
+			else store.invalidate(['books']);
+			await vi.waitFor(() =>
+				expect(handle.getSnapshot()).toMatchObject({ status: 'ready', value: 4 }),
+			);
+			expect(transport).toHaveBeenCalledTimes(2);
+			key.resolve(KEY);
 			await store.dispose();
 		},
 	);
@@ -3129,6 +3239,332 @@ describe('octane/data persistent cache', () => {
 		await vi.waitFor(() => expect(remote.log).toContain('read shelf'));
 	});
 
+	describe('marks of several stores on one storage', () => {
+		const tags = ['a', 'b', 'c', 'd'];
+		const kind = { version: '1', expire: Infinity };
+		const open = (storage: PersistentStorage) =>
+			createPersistence(
+				cache(storage, 'ada'),
+				() => undefined,
+				() => true,
+			);
+		const tagged = (tag: string) => ({
+			read: kind,
+			stored: { value: tag, savedAt: Date.now(), stale: false, span: null, tags: [tag] },
+		});
+		/** A storage with a value for each tag, and the partition its marks go to. */
+		async function filled() {
+			const storage = memoryStorage();
+			const store = open(storage);
+			for (const tag of tags) store.mark(tag, tagged(tag));
+			await saved();
+			store.invalidated(['none']);
+			await saved();
+			await store.dispose();
+			return { storage, marks: listPartitions(storage)[1]! };
+		}
+		/** Which values the next store restores stale. */
+		async function stale(storage: PersistentStorage, keys = tags) {
+			const store = open(storage);
+			const values = await Promise.all(keys.map((key) => store.restore(key, kind)));
+			await store.dispose();
+			return keys.filter((_, index) => values[index]!.stale);
+		}
+
+		/** The format that every build shares: AES-GCM, bound to the record's name. */
+		async function sealing(name: string, iv: BufferSource) {
+			const bytes = (text: string) => new TextEncoder().encode(text);
+			const info = bytes('octane/data values');
+			const key = await crypto.subtle.deriveKey(
+				{ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info },
+				await crypto.subtle.importKey('raw', bytes(KEY), 'HKDF', false, ['deriveKey']),
+				{ name: 'AES-GCM', length: 256 },
+				false,
+				['encrypt', 'decrypt'],
+			);
+			return [{ name: 'AES-GCM', iv, additionalData: bytes(name) }, key] as const;
+		}
+		async function opened(storage: PersistentStorage, partition: string, name: string) {
+			const bytes = Buffer.from((await storage.get(partition, name))!, 'base64');
+			const text = await crypto.subtle.decrypt(
+				...(await sealing(name, bytes.subarray(0, 12))),
+				bytes.subarray(12),
+			);
+			return devalue.parse(new TextDecoder().decode(text));
+		}
+		/** Save `record` as an older build does, under the partition's own name. */
+		async function saveOld(storage: PersistentStorage, partition: string, record: unknown) {
+			const iv = crypto.getRandomValues(new Uint8Array(12));
+			const text = new TextEncoder().encode(devalue.stringify(record));
+			const sealed = await crypto.subtle.encrypt(...(await sealing(partition, iv)), text);
+			const value = Buffer.concat([iv, new Uint8Array(sealed)]).toString('base64');
+			const now = Date.now();
+			const meta = { key: partition, size: value.length, version: '', expiresAt: null };
+			await storage.commit(
+				partition,
+				[{ meta: { ...meta, savedAt: now, lastUsed: now }, value }],
+				[],
+			);
+		}
+
+		it('restores what each of them marked, whichever saved last', async () => {
+			const { storage, marks } = await filled();
+			const [first, second] = [open(storage), open(storage)];
+			await saved();
+			first.invalidated(['a']);
+			await saved();
+			second.invalidated(['b']);
+			await saved();
+			const third = open(storage);
+			await saved();
+			first.invalidated(['c']);
+			await saved();
+			third.invalidated(['d']);
+			await saved();
+			for (const store of [first, second, third]) await store.dispose();
+			expect(await stale(storage)).toEqual(tags);
+
+			// A save merges what its store has read into one record, next to the one for older builds.
+			const last = open(storage);
+			last.invalidated(['none']);
+			await saved();
+			expect(await storage.index(marks)).toHaveLength(2);
+			expect(await stale(storage)).toEqual(tags);
+			await last.clear();
+			expect(await storage.index(marks)).toEqual([]);
+		});
+
+		it('keeps the marks a store has read when its own save fails', async () => {
+			const { storage } = await filled();
+			const [first, last] = [open(storage), open(storage)];
+			first.invalidated(['a']);
+			await saved();
+			// It doesn't know the first one's mark, and neither does the record for older builds now.
+			last.invalidated(['c']);
+			await saved();
+			await first.dispose();
+			await last.dispose();
+			// Full storage still deletes.
+			const second = open({
+				...storage,
+				commit: (partition, put, remove) =>
+					put.length > 0
+						? Promise.reject(new Error('quota exceeded'))
+						: storage.commit(partition, put, remove),
+			});
+			second.invalidated(['b']);
+			await saved();
+			await second.dispose();
+			expect(await stale(storage)).toEqual(['a', 'c']);
+		});
+
+		it('reads the marks again when other stores replace them meanwhile', async () => {
+			const { storage, marks } = await filled();
+			const [first, second] = [open(storage), open(storage)];
+			first.invalidated(['a']);
+			await saved();
+			second.invalidated(['b']);
+			await saved();
+			const replace = async () => {
+				first.invalidated(['c']);
+				await saved();
+				second.invalidated(['d']);
+				await saved();
+			};
+			let replacing: Promise<void> | undefined;
+			const slow: PersistentStorage = {
+				...storage,
+				async get(partition, key) {
+					if (partition === marks) await (replacing ??= replace());
+					return storage.get(partition, key);
+				},
+			};
+			expect(await stale(slow)).toEqual(tags);
+			await first.dispose();
+			await second.dispose();
+		});
+
+		it('starts with every value stale while another store saves without a pause', async () => {
+			const { storage, marks } = await filled();
+			const other = open(storage);
+			const save = async () => {
+				other.invalidated(['a']);
+				await saved();
+			};
+			await save();
+			let lists = 0;
+			const busy: PersistentStorage = {
+				...storage,
+				async index(partition) {
+					const listed = await storage.index(partition);
+					// This replaces a record that was just listed.
+					if (partition === marks && lists++ < 10) await save();
+					return listed;
+				},
+			};
+			expect(await stale(busy)).toEqual(tags);
+			expect(lists).toBe(3);
+			await other.dispose();
+		});
+
+		it('keeps the mark of a value that another store saves while this one starts', async () => {
+			const { storage, marks } = await filled();
+			const other = open(storage);
+			const listed = Promise.withResolvers<void>();
+			const save = async () => {
+				other.mark('e', tagged('e'));
+				await saved();
+				other.invalidated([readMark('e')]);
+				await saved();
+				listed.resolve();
+			};
+			const slow: PersistentStorage = {
+				...storage,
+				async index(partition) {
+					const metas = await storage.index(partition);
+					if (partition !== marks) await save();
+					return metas;
+				},
+			};
+			const next = open(slow);
+			next.invalidated(['a']);
+			await listed.promise;
+			await saved();
+			await next.dispose();
+			await other.dispose();
+			expect(await stale(storage, ['a', 'e'])).toEqual(['a', 'e']);
+		});
+
+		it("resumes a feed after the last save's cursor, though another tab was further", async () => {
+			const { storage } = await filled();
+			const [ahead, behind] = [open(storage), open(storage)];
+			behind.keepCursor('changes', '7');
+			ahead.keepCursor('changes', '10');
+			await saved();
+			// Saved by a tab that has not heard of the events after '7'.
+			behind.mark('a', tagged('a'));
+			behind.invalidated(['none']);
+			await saved();
+			await behind.dispose();
+			await ahead.dispose();
+			const next = open(storage);
+			expect(await next.cursor('changes')).toBe('7');
+			await next.dispose();
+		});
+
+		it('resumes a feed after the cursor of a tab that saves while this one starts', async () => {
+			const { storage, marks } = await filled();
+			const [ahead, behind] = [open(storage), open(storage)];
+			ahead.keepCursor('changes', '10');
+			await saved();
+			const slow: PersistentStorage = {
+				...storage,
+				async index(partition) {
+					if (partition !== marks) {
+						// The events after '7' can have changed this value.
+						behind.mark('a', tagged('a'));
+						behind.keepCursor('changes', '7');
+						await saved();
+					}
+					return storage.index(partition);
+				},
+			};
+			const next = open(slow);
+			expect(await next.cursor('changes')).toBe('7');
+			for (const store of [ahead, behind, next]) await store.dispose();
+		});
+
+		it.each([
+			['marks alone', (marks: unknown): unknown => marks, null],
+			['marks and cursors', (marks: unknown) => ({ marks, cursors: [['changes', '5']] }), '5'],
+		] as const)('reads what an older build saved, %s', async (_, record, cursor) => {
+			const { storage, marks } = await filled();
+			await saveOld(storage, marks, record([['a', Date.now() + 1]]));
+			expect(await stale(storage)).toEqual(['a']);
+			const next = open(storage);
+			expect(await next.cursor('changes')).toBe(cursor);
+			await next.dispose();
+		});
+
+		it('leaves all it knows where an older build looks', async () => {
+			const { storage, marks } = await filled();
+			const first = open(storage);
+			first.invalidated(['a']);
+			await saved();
+			const second = open(storage);
+			second.keepCursor('changes', '7');
+			second.invalidated(['b']);
+			await saved();
+			await first.dispose();
+			await second.dispose();
+			const old = await opened(storage, marks, marks);
+			expect(old.marks.map(([tag]: [string]) => tag).sort()).toEqual(['a', 'b', 'none']);
+			expect(old.cursors).toEqual([['changes', '7']]);
+		});
+
+		it('deletes the mark of a read it forgets, which has its name and input', async () => {
+			const { storage, marks } = await filled();
+			const store = open(storage);
+			const marked = async () => {
+				const names = (await storage.index(marks)).map(({ key }) => key);
+				const records = await Promise.all(names.map((name) => opened(storage, marks, name)));
+				return records.some((record) => new Map(record.marks).has(readMark('a')));
+			};
+			store.invalidated([readMark('a')]);
+			await saved();
+			expect(await marked()).toBe(true);
+			await store.forget('a');
+			await saved();
+			expect(await marked()).toBe(false);
+			await store.dispose();
+		});
+
+		it('keeps the mark of a read it forgets until the value is deleted', async () => {
+			const { storage, marks } = await filled();
+			const values = listPartitions(storage)[0]!;
+			let failing = true;
+			const store = open({
+				...storage,
+				commit: (partition, put, remove) =>
+					failing && partition === values
+						? Promise.reject(new Error('unavailable'))
+						: storage.commit(partition, put, remove),
+			});
+			store.invalidated([readMark('a')]);
+			await saved();
+			await expect(store.forget('a')).rejects.toThrow('unavailable');
+			await saved();
+			expect(await stale(storage)).toEqual(['a']);
+
+			failing = false;
+			store.invalidated(['none']);
+			await saved();
+			expect(await storage.index(values)).toHaveLength(tags.length - 1);
+			const kept = await opened(storage, marks, marks);
+			expect(kept.marks.map(([tag]: [string]) => tag)).toEqual(['none']);
+			await store.dispose();
+		});
+
+		it.each(['its own', 'the one for older builds'])(
+			'restores every value stale once when a record cannot be read, %s',
+			async (which) => {
+				const { storage, marks } = await filled();
+				const records = await storage.index(marks);
+				const damaged = records.find(({ key }) => (key === marks) === (which !== 'its own'))!;
+				await storage.commit(marks, [{ meta: damaged, value: 'damaged' }], []);
+				expect(await stale(storage)).toEqual(tags);
+
+				const store = open(storage);
+				store.mark('a', tagged('a'));
+				await saved();
+				await store.dispose();
+				expect(await stale(storage)).toEqual(['b', 'c', 'd']);
+				const names = (await storage.index(marks)).map(({ key }) => key);
+				await Promise.all(names.map((name) => opened(storage, marks, name)));
+			},
+		);
+	});
+
 	it('marks a saved value stale when its tag is invalidated later in the same millisecond', async () => {
 		vi.spyOn(Date, 'now').mockReturnValue(Date.now());
 		const storage = memoryStorage();
@@ -3625,6 +4061,45 @@ describe('octane/data durable writes', () => {
 		const { remote } = restart(storage, first);
 		await saved();
 		expect(remote.log).toEqual([]);
+	});
+
+	it('marks a journaled write as passed where it is, once the lists are saved', async () => {
+		const inner = memoryStorage();
+		const commits: string[] = [];
+		const storage: PersistentStorage = {
+			...inner,
+			commit(partition, put, remove) {
+				const [journal] = listPartitions(inner);
+				const name = [undefined, partition].includes(journal) ? 'journal' : 'lists';
+				commits.push(`${name} +${put.length} -${remove.length}`);
+				return inner.commit(partition, put, remove);
+			},
+		};
+		const persisted = createPersistence(
+			cache(storage, 'ada'),
+			() => undefined,
+			() => true,
+		);
+		const entry = (id: string) => ({ id, name: setRead.name, raw: { id, read: true } });
+		for (const id of ['first', 'second', 'third']) await persisted.journal(entry(id));
+		const [first, , third] = await persisted.recover();
+		commits.length = 0;
+		// The second write is confirmed, and passes the first.
+		persisted.mark('list', {
+			read: { version: '1', expire: Infinity },
+			stored: { value: 1, savedAt: Date.now(), stale: false, span: null, tags: [] },
+		});
+		void persisted.journal({ ...entry('first'), passed: true });
+		persisted.unjournal('second');
+		await saved();
+		expect(commits).toEqual(['lists +1 -0', 'journal +1 -1']);
+		expect(await persisted.recover()).toEqual([{ ...first, passed: true }, third]);
+
+		persisted.unjournal('first');
+		void persisted.journal({ ...entry('first'), passed: true });
+		await saved();
+		expect(await persisted.recover()).toEqual([third]);
+		await persisted.dispose();
 	});
 
 	it('journals only the writes it lists', async () => {

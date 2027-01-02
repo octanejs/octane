@@ -377,8 +377,12 @@ export interface StoreInternals {
 	onSeed(notify: (entry: Entry, wireKey: string) => void): void;
 	/** The entry a reply for this wire key belongs to. */
 	wireEntry(key: string): Entry | undefined;
+	/** Reserve the next place among the writes for one another tab sent, before its input validates. */
+	place(): number;
 	/** Show a write another tab sent, without sending it. */
 	follow(operation: Operation): void;
+	/** Mark a write another tab sent as uncertain. */
+	lose(operation: Operation): void;
 	operation(id: string): Operation | undefined;
 	/** The writes shown here that are not confirmed. */
 	outstanding(): Operation[];
@@ -535,7 +539,7 @@ interface Startup {
 }
 
 interface Busy {
-	/** When a feed's change first made a load start over, and how often one did since. */
+	/** When a change first made a load start over, and how often one did since. */
 	readonly since: number;
 	restarts: number;
 	/** The load in flight may finish, although it lacks a change. */
@@ -557,6 +561,8 @@ export interface Entry {
 	readonly tags: readonly string[];
 	base: unknown;
 	hasBase: boolean;
+	/** Writes confirmed during a late first load, which its reply can lack. Only this read shows them. */
+	lacks: Operation[] | undefined;
 	/** Entity names the confirmed value selects. */
 	names: Set<string>;
 	/** When `base` loaded, as far as its age goes: never before this tab asked for it. */
@@ -587,7 +593,7 @@ export interface Entry {
 	baseSeq: number;
 	/** Store sequence of the last explicit forget. Expiry does not count. */
 	forgetSeq: number;
-	/** Set while a feed keeps changing the read during its loads. */
+	/** Set while a feed keeps changing the read during its loads, or writes do during its first. */
 	busy: Busy | undefined;
 	error: unknown;
 	stale: boolean;
@@ -614,8 +620,12 @@ export interface Entry {
 	snapshot: ReadSnapshot<any> | null;
 	/** A view entry's span; null for a read and for a view with no value. */
 	span: Span | null;
-	/** A promise identifies the current restore, including when a live reader joins it. */
-	storage: 'unchecked' | 'checked' | Promise<void>;
+	/**
+	 * A promise identifies the current restore, including when a live reader joins it. After an
+	 * `interrupted` one, requests don't wait for storage. It is read again only if one fails, or for
+	 * a paused reader.
+	 */
+	storage: 'unchecked' | 'interrupted' | 'checked' | Promise<void>;
 	/** A concurrent first read can use a restored value. A refresh waits for a live result. */
 	startup: Startup | null;
 	/** The last projection of a read's value, so an unchanged one keeps its identity. */
@@ -654,12 +664,18 @@ export interface Operation {
 	peerReceipt?: { readonly confirmed: boolean; readonly value: unknown };
 	/** Store sequence when the write was made here, then when it was sent, or announced by another tab. */
 	madeSeq: number;
+	/** Its place among the writes, which never changes. Below 0 for one from before a restart. */
+	place: number;
 	/** Owner order of the write's dispatch, when available. */
 	after?: number;
 	/** Dispatch time for comparison with local publications, which have no owner request. */
 	sentAt: number | undefined;
 	/** At confirmation a refreshed read already held a newer copy. */
 	overtaken?: boolean;
+	/** Whether it has left its tab. */
+	out?: boolean;
+	/** A later confirmed write to the record. Doesn't count while this one still waits for its answer. */
+	passedBy?: Operation | undefined;
 	/** Reads that show the edit, with the copy it replaced. Once confirmed, until a load settles them. */
 	readonly undecided: Map<Entry, ConfirmedCopy>;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
@@ -667,6 +683,9 @@ export interface Operation {
 	/** The record in the reply, if it had one. */
 	replied?: any;
 }
+
+/** Stands for a confirmed write of an earlier session, which every value held here includes. */
+const PASSED = { status: 'confirmed', settledSeq: 0 } as Operation;
 
 /** @internal A masked read. An ordinary pending read has its own snapshot. */
 export const HIDDEN: ReadSnapshot<any> = {
@@ -1126,9 +1145,10 @@ export function createStore(
 	let expiredTables: Set<string> | undefined;
 	/**
 	 * Records removed lately, by `name\nid`. Their shared records are gone, so this is what
-	 * keeps a view from showing one again from a value read before its removal.
+	 * keeps a view from showing one again from a value read before its removal. `mine` if a write
+	 * ever removed it: the feed may still report that.
 	 */
-	const removed = new Map<string, Change & { receivedAt: number }>();
+	const removed = new Map<string, Change & { receivedAt: number; mine: boolean }>();
 	/** What a load brought or left out before anybody reported it: the copy held until then, and when. */
 	const unreported = new Map<string, { value: unknown; seq: number }>();
 	/** Feed removals outside views must not evict removals a live view still needs. */
@@ -1162,6 +1182,7 @@ export function createStore(
 	const lastNames = new WeakMap<Read<any, any>, Set<string>>();
 	let operations: Operation[] = [];
 	let sequence = 0;
+	let places = 0;
 	// A read can discover an entity name only after its reply validates.
 	type Invalidation = {
 		seq: number;
@@ -1365,7 +1386,7 @@ export function createStore(
 	/** A record as `entry` shows it: the shared copy with every outstanding edit applied. */
 	function latest(entry: Entry, entity: Entity<any>, id: string): unknown {
 		let value = relatedRecord(entry, entity, id);
-		for (const operation of operations) {
+		for (const operation of editsOf(entry)) {
 			const { effect } = operation.write;
 			if (effect?.entity.name !== entity.name || operation.entityId !== id) continue;
 			if (!shows(operation, entry)) continue;
@@ -1407,7 +1428,19 @@ export function createStore(
 		);
 	}
 
+	/** The edits to apply to a read's value, in submission order. */
+	const editsOf = ({ lacks }: Entry) =>
+		lacks?.length ? [...lacks, ...operations].sort((a, b) => a.place - b.place) : operations;
+
 	function shows(operation: Operation, entry: Entry): boolean {
+		const { passedBy, write, entityId } = operation;
+		if (passedBy && operation.status !== 'pending') {
+			// At most below the later write, and not over the record in that one's reply.
+			if (!shows(passedBy, entry)) return false;
+			const { entity, kind } = write.effect!;
+			const record = records.get(entity.name)?.get(entityId);
+			if (kind !== 'create' && record && record.seq >= passedBy.settledSeq) return false;
+		}
 		if (operation.status !== 'confirmed') return true;
 		if (entry.baseSeq >= operation.settledSeq) return false;
 		const decided = !missed(operation, entry);
@@ -1422,9 +1455,15 @@ export function createStore(
 			return false;
 		if (!entry.span) return true;
 		// A view reads the shared record, which may postdate the view's own load.
-		const record = records.get(operation.write.effect!.entity.name)?.get(operation.entityId);
-		if (!record) return operation.write.effect!.kind !== 'remove';
-		return record.seq < operation.settledSeq;
+		const { kind, entity } = operation.write.effect!;
+		const record = records.get(entity.name)?.get(operation.entityId);
+		if (record) return record.seq < operation.settledSeq;
+		// Somebody else may have deleted the record since. A report of my own deletion can also come
+		// after the write that undid it.
+		const key = recordKey(entity, operation.entityId);
+		return (
+			kind !== 'remove' && (removedAt(key) <= operation.settledSeq || !!removed.get(key)?.mine)
+		);
 	}
 
 	/** Validation and joining a request can invert the local order of two owner values. */
@@ -1789,7 +1828,7 @@ export function createStore(
 		}, 1000);
 	}
 
-	/** Whether the record was deleted, and no late reply brought it back. */
+	/** Whether the record was deleted, and nothing brought it back. */
 	function isGone(key: string, { writes }: Echoes): boolean {
 		const { write, entityId } = writes[0]!;
 		// A restored record can show in a read without being in the shared table.
@@ -1864,9 +1903,15 @@ export function createStore(
 		}
 	}
 
-	/** The entities a read can show, also for a list whose selector returns nothing while it is empty. */
-	function namesOf(entry: Entry): Set<string> {
-		return entry.names.size ? entry.names : (lastNames.get(entry.read) ?? entry.names);
+	/** The entities a read can show, also for a view before its first reply and for an empty list. */
+	function namesOf({ names, read }: Entry): Set<string> {
+		if (names.size) return names;
+		let known = lastNames.get(read);
+		if (!known && isView(read)) {
+			const { of, joins } = read.view;
+			lastNames.set(read, (known = new Set([of.name, ...joins.map(([, { name }]) => name)])));
+		}
+		return known ?? names;
 	}
 
 	/** An entry's attempt, where a change `finish` applied to an entity it selects counts as one. */
@@ -1906,15 +1951,17 @@ export function createStore(
 		entity: Entity<any>,
 		id: string,
 		reload: Set<Entry>,
-		receivedAt = sequence,
+		receivedAt?: number,
 	): void {
 		const key = recordKey(entity, id);
+		const mine = receivedAt === undefined || !!removed.get(key)?.mine;
 		// Set anew, so one removed again is the last to be forgotten.
 		removed.delete(key);
 		removed.set(key, {
 			seq: sequence,
 			...publicationTime(),
-			receivedAt: Math.min(receivedAt, sequence),
+			receivedAt: Math.min(receivedAt ?? sequence, sequence),
+			mine,
 		});
 		if (removed.size > REMOVALS) {
 			removed.delete(removed.keys().next().value!);
@@ -1992,7 +2039,8 @@ export function createStore(
 		const table = records.get(of.name);
 		const merged = new Map(span.rows);
 		// An edit can move a record into the span from anywhere in the table.
-		for (const { write, entityId } of operations) {
+		const edits = editsOf(entry);
+		for (const { write, entityId } of edits) {
 			if (write.effect?.entity.name !== of.name || merged.has(entityId)) continue;
 			const record = table?.get(entityId);
 			if (record) merged.set(entityId, record.value);
@@ -2000,7 +2048,7 @@ export function createStore(
 		const edited = new Set<string>();
 		let rollback: string[] | undefined;
 		let unsettled = false;
-		for (const operation of operations) {
+		for (const operation of edits) {
 			const { effect } = operation.write;
 			if (effect?.entity.name !== of.name || !shows(operation, entry)) continue;
 			if (operation.status !== 'confirmed') unsettled = true;
@@ -2135,7 +2183,8 @@ export function createStore(
 
 	/** The confirmed value with every outstanding edit applied, in submission order. */
 	function project(entry: Entry, confirmedOnly = false): unknown {
-		if (!entry.read.entities || (operations.length === 0 && records.size === 0)) return entry.base;
+		const edits = editsOf(entry);
+		if (!entry.read.entities || (edits.length === 0 && records.size === 0)) return entry.base;
 		let selected: EntitySelection[];
 		try {
 			selected = selections(entry.read, entry.base);
@@ -2165,7 +2214,7 @@ export function createStore(
 					}
 				}
 			}
-			for (const operation of operations) {
+			for (const operation of edits) {
 				if (confirmedOnly && operation.status !== 'confirmed') continue;
 				const { effect } = operation.write;
 				if (effect?.entity.name !== entity.name || !shows(operation, entry)) continue;
@@ -2383,6 +2432,7 @@ export function createStore(
 		entry.base = undefined;
 		entry.retained = null;
 		entry.hasBase = false;
+		entry.lacks = undefined;
 		entry.feedAt = undefined;
 		entry.names = new Set();
 		entry.snapshot = null;
@@ -2810,6 +2860,7 @@ export function createStore(
 			if (!reload) reloadAll(later);
 		}
 		streamedValues?.delete(entry);
+		const late = !entry.hasBase && entry.busy?.late;
 		// A list that is still empty keeps its value. A component may write whenever it changes.
 		if (
 			!entry.hasBase ||
@@ -2862,6 +2913,14 @@ export function createStore(
 				touch(entry);
 			}, entry.read.expire - age);
 		}
+		entry.lacks = entry.lacks?.filter(
+			(operation) => operation.settledSeq > baseSeq && !operations.includes(operation),
+		);
+		// The writes that overtook this first load can be missing in it until the next one.
+		if (late)
+			for (const operation of editsOf(entry))
+				if (entry.names.has(operation.write.effect?.entity.name!))
+					operation.undecided.set(entry, confirmedCopy(entry, operation));
 		collect();
 		return refreshing ? retry || omitted : kept || (seed && omitted);
 	}
@@ -3170,11 +3229,11 @@ export function createStore(
 		return disk;
 	}
 
-	function needsStorage(entry: Entry): boolean {
+	function needsStorage(entry: Entry, state: Entry['storage'] = 'unchecked'): boolean {
 		return (
 			!!persisted &&
 			!entry.hasBase &&
-			entry.storage === 'unchecked' &&
+			entry.storage === state &&
 			entry.read.persist &&
 			!memoryOnly?.has(entry.key) &&
 			!rejectedSeeds?.has(entry.key)
@@ -3187,7 +3246,8 @@ export function createStore(
 	}
 
 	function restoreCached(entry: Entry): void {
-		if (entry.paused && !entry.inflight && needsStorage(entry)) void restore(entry, false);
+		if (!entry.paused || entry.inflight) return;
+		if (needsStorage(entry) || needsStorage(entry, 'interrupted')) void restore(entry, false);
 	}
 
 	function subscribePaused(entry: Entry, notify: () => void): () => void {
@@ -3257,7 +3317,7 @@ export function createStore(
 	}
 
 	function restore(entry: Entry, fetch = true): Promise<void> {
-		const starting = entry.storage === 'unchecked';
+		const starting = typeof entry.storage === 'string';
 		const attempt = entry.attempt;
 		const disk = restoreValue(entry);
 		const done = disk.then(() => {
@@ -3284,6 +3344,26 @@ export function createStore(
 		return active;
 	}
 
+	/** Whether the request failed and storage, which the read no longer waits for, is still opening. */
+	const fallingBack = ({ read, startup }: Entry) =>
+		!!startup?.live && read.restore !== 'concurrent';
+
+	/** Read storage beside a live request, or after one that failed. First readers wait for both. */
+	function startStorage(entry: Entry, live: boolean): void {
+		const disk = restoreValue(entry);
+		let wake!: () => void;
+		const promise = new Promise<void>((resolve) => (wake = resolve));
+		const startup: Startup = { promise, wake, pending: true, live, restored: false };
+		entry.startup = startup;
+		const restored = () => {
+			if (retired || entries.get(entry.key) !== entry) return;
+			startup.restored = true;
+			finishStartup(entry, startup);
+			idle(entry);
+		};
+		void disk.then(restored, restored);
+	}
+
 	/** Wake first readers as soon as a confirmed value is available, or both startup paths have settled. */
 	function finishStartup(entry: Entry, startup: Startup, rejectedBase?: Entry): void {
 		if (entry.startup !== startup) return;
@@ -3308,13 +3388,22 @@ export function createStore(
 		}
 	}
 
-	/** A reply with a feed's changes since its request, or nothing if a record it selects alone is gone. */
-	function catchUp(entry: Entry, value: unknown, selected: EntitySelection[]): unknown {
+	/** A reply with the changes since its request, or nothing if a record it selects alone is gone. */
+	function catchUp(
+		entry: Entry,
+		value: unknown,
+		selected: EntitySelection[],
+		startedSeq: number,
+	): unknown {
 		const replace = new Map<unknown, unknown>();
 		for (const { entity, source } of selected) {
 			const now = (row: unknown) => {
-				const changed = entry.busy!.missed.get(recordKey(entity, entity.id(row)));
-				return changed === undefined ? row : changed;
+				const id = entity.id(row);
+				const key = recordKey(entity, id);
+				const changed = entry.busy!.missed.get(key);
+				if (changed !== undefined) return changed;
+				const gone = !records.get(entity.name)?.has(id) && removed.get(key);
+				return gone && gone.seq > startedSeq ? null : row;
 			};
 			const next = Array.isArray(source)
 				? source.map(now).filter((row) => row !== null)
@@ -3337,19 +3426,17 @@ export function createStore(
 			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', entry);
 			return activeLoad(entry, joined);
 		}
+		// A new request need not wait for storage either.
+		if (fallingBack(entry)) detach(entry);
 		if (entry.startup?.pending) {
 			const joined = entry.startup.promise;
 			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', entry);
 			return joined;
 		}
-		let disk: Promise<void> | undefined;
 		const starting = needsStorage(entry);
 		if (starting || typeof entry.storage === 'object') {
 			if (!refresh && entry.read.restore !== 'concurrent') return restore(entry);
-			disk = restoreValue(entry);
-			let wake!: () => void;
-			const promise = new Promise<void>((resolve) => (wake = resolve));
-			entry.startup = { promise, wake, pending: true, live: false, restored: false };
+			startStorage(entry, false);
 		}
 		const startup = entry.startup;
 		const first = !entry.hasBase;
@@ -3473,7 +3560,7 @@ export function createStore(
 						}
 						if (!isView(read)) {
 							if (late) {
-								value = catchUp(entry, value, selected);
+								value = catchUp(entry, value, selected, startedSeq);
 								if (value === undefined) return recheckLoad();
 								selected = selections(read, value);
 							}
@@ -3552,7 +3639,11 @@ export function createStore(
 					entry.error = error;
 					if (entry.busy?.late) rest(entry);
 					else entry.busy = undefined;
+					// A prefetch ends with its request, as storage may never open. Readers wait for it.
+					const fallback = needsStorage(entry, 'interrupted');
+					if (fallback) startStorage(entry, true);
 					finish();
+					if (fallback) restoreStarted(entry);
 				},
 			);
 		const done = refresh ? waitForRefresh(entry, work, previous, abort.signal) : work;
@@ -3656,8 +3747,9 @@ export function createStore(
 				}
 			}
 			fly(entry, null);
-			for (const { status, undecided } of operations)
-				if (status === 'confirmed') undecided.delete(entry);
+			if (!first || !entry.busy?.late)
+				for (const { status, undecided } of operations)
+					if (status === 'confirmed') undecided.delete(entry);
 			entry.abort = null;
 			if (startup?.pending && entry.wanted === done) handOver(entry, done);
 			if (startup) {
@@ -3675,15 +3767,6 @@ export function createStore(
 		// A prefetch must pin the replacement a load observer just installed.
 		const active = activeLoad(entry, done);
 		touch(entry);
-		if (startup) {
-			const restored = () => {
-				if (!current() || entries.get(entry.key) !== entry) return;
-				startup.restored = true;
-				finishStartup(entry, startup);
-				idle(entry);
-			};
-			void disk!.then(restored, restored);
-		}
 		return active;
 	}
 
@@ -3712,10 +3795,10 @@ export function createStore(
 			stopRestore.get(entry.storage)!();
 			const retry =
 				!entry.hasBase &&
-				(entry.startup ||
+				((entry.startup && !fallingBack(entry)) ||
 					restoringCache(entry) ||
 					(entry.paused && !hasDemand(entry) && !pinned(entry)));
-			entry.storage = retry ? 'unchecked' : 'checked';
+			entry.storage = retry ? 'unchecked' : entry.hasBase ? 'checked' : 'interrupted';
 		}
 		stopStartup(entry);
 		const abort = entry.abort;
@@ -3736,7 +3819,7 @@ export function createStore(
 		return attempt;
 	}
 
-	/** Whether the load a feed just overtook may finish: after 20 that started over, or 2 seconds. */
+	/** Whether a load that a change just overtook may finish: after 20 that started over, or 2 seconds. */
 	function overdue(entry: Entry): boolean {
 		const busy = (entry.busy ??= { since: hostNow(), restarts: 0, late: false, missed: new Map() });
 		return (busy.late ||= ++busy.restarts > 20 || hostNow() - busy.since >= 2000);
@@ -4046,6 +4129,7 @@ export function createStore(
 			tags: tagsFor(read.tags, input),
 			base: undefined,
 			hasBase: false,
+			lacks: undefined,
 			names: new Set(),
 			fetchedAt: 0,
 			requestedAt: undefined,
@@ -4133,6 +4217,35 @@ export function createStore(
 		}
 	}
 
+	/** Whether `operation` was sent before `later`, a write to the same record. */
+	function precedes(operation: Operation, later: Operation): boolean {
+		const { effect } = operation.write;
+		if (
+			operation.entityId !== later.entityId ||
+			!effect ||
+			effect.entity.name !== later.write.effect?.entity.name
+		)
+			return false;
+		// Only their places order writes from before a restart.
+		return operation.place < 0 || later.place < 0
+			? operation.place < later.place
+			: !!operation.out && operation.madeSeq < later.madeSeq;
+	}
+
+	function pass(operation: Operation, later: Operation): void {
+		operation.passedBy = later;
+		const { id, raw, status, write } = operation;
+		// A restart must not bring the edit back. A list saved without a new record needs its draft.
+		if (status !== 'confirmed' && durable.has(write) && write.effect!.kind !== 'create')
+			void persisted!.journal({ id, name: write.name, raw, passed: true });
+	}
+
+	/** The write's answer is lost. */
+	function lose(operation: Operation): void {
+		operation.status = 'uncertain';
+		if (operation.passedBy) touchEdit(operation);
+	}
+
 	/** A confirmed write refreshes the reads it returned and marks the rest it affects stale. */
 	function confirm(operation: Operation, reply?: DataReply & { ok: true }, output?: unknown): void {
 		const { write } = operation;
@@ -4143,10 +4256,21 @@ export function createStore(
 				assignId(operation, write.serverId(output));
 			}
 		}
+		// It had its answer, so the other write didn't pass it.
+		if (operation.status === 'pending') operation.passedBy = undefined;
 		operation.status = 'confirmed';
 		operation.settledSeq = ++sequence;
 		if (process.env.NODE_ENV !== 'production') trace.settle(store, operation, true, output);
 		operation.gate?.resolve();
+		// A removal also ends what was confirmed before it, such as the record's create.
+		const removal = write.effect?.kind === 'remove';
+		for (const other of operations)
+			if (
+				(removal || other.status !== 'confirmed') &&
+				!other.passedBy &&
+				precedes(other, operation)
+			)
+				pass(other, operation);
 		// Views take a removal or a returned record into the shared table, so they need no reload.
 		// A reply that could not be read carries no record, and its views reload.
 		const reload = new Set<Entry>();
@@ -4165,7 +4289,8 @@ export function createStore(
 		const after = held?.change?.after;
 		const conflict =
 			effect &&
-			((after !== undefined && operation.after !== undefined && operation.after < after) ||
+			(operation.passedBy !== undefined ||
+				(after !== undefined && operation.after !== undefined && operation.after < after) ||
 				(held && predatesValue(operation, held.localOrder, held.origin)) ||
 				hasNewerCopy(effect.entity, operation.entityId, record, newer));
 		// Somebody else changed the row while the write was out. Only the server knows which came
@@ -4191,12 +4316,17 @@ export function createStore(
 			echo.until = hostNow() + 5000;
 			operation.replied = record;
 		}
+		// The server handled the write before the record was deleted, unless that created it again.
+		const gone =
+			effect &&
+			!held &&
+			removedAt(recordKey(effect.entity, operation.entityId)) > operation.madeSeq;
 		if (conflict) {
 			operation.overtaken = true;
 		} else if (effect?.kind === 'remove') {
 			deleteRecord(effect.entity, operation.entityId, reload);
 			local = true;
-		} else if (effect && record !== null) {
+		} else if (effect && record !== null && !gone) {
 			const created = effect.kind === 'create';
 			const row = ahead ? held!.value : record;
 			putRecord(effect.entity, row, operation.settledSeq, null, reload, created, operation);
@@ -4353,11 +4483,15 @@ export function createStore(
 		applied?.(tags, reply);
 		let late = false;
 		for (const entry of entries.values()) {
-			// A first load of a read that selects entities has no value yet to say which ones,
-			// and may predate the write. Reads that select none are untouched unless a tag names them.
-			const unknown = !entry.hasBase && entry.read.entities && tags.length > 0;
 			if (refreshed.has(entry)) continue;
 			const names = namesOf(entry);
+			// A first load may predate the write. While a view's runs, its definition says which entities
+			// it shows. Any other read that selects some has no value yet to say which ones.
+			const unknown =
+				!entry.hasBase &&
+				entry.read.entities &&
+				!(entry.abort && isView(entry.read)) &&
+				tags.length > 0;
 			if (
 				unknown ||
 				affects(entry, viewTags(entry, own, tags, local)) ||
@@ -4372,6 +4506,12 @@ export function createStore(
 		for (const entry of operation.undecided.keys())
 			if (!(reload.has(entry) ? hasDemand(entry) : refreshed.has(entry)))
 				operation.undecided.delete(entry);
+		// Writes can't hold a first load up for longer than a feed can.
+		for (const entry of reload)
+			if (!entry.hasBase && entry.abort && overdue(entry)) {
+				reload.delete(entry);
+				if (operation.write.effect) (entry.lacks ??= []).push(operation);
+			}
 		reloadAll(reload, confirmedAt);
 		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);
 		collect();
@@ -4478,7 +4618,7 @@ export function createStore(
 		const obsolete: string[] = [];
 		const journaled = await persisted!.recover();
 		for (const item of journaled) {
-			const { id, name, raw, order } = item;
+			const { id, name, raw, order, passed } = item;
 			const write = journal.writes.find((each) => each.name === name);
 			if (write) {
 				try {
@@ -4487,7 +4627,9 @@ export function createStore(
 						ownerValidated(journaled) && 'input' in item
 							? item.input
 							: await parse(write.input, raw);
-					recovered.push(operationFor(id, write, input, raw, 'uncertain'));
+					const operation = operationFor(id, write, input, raw, 'uncertain');
+					if (passed) operation.passedBy = PASSED;
+					recovered.push(operation);
 					continue;
 				} catch {
 					// A compatible build may still recover this operation during the grace period.
@@ -4498,6 +4640,7 @@ export function createStore(
 		if (retired) return;
 		// Recovered writes were submitted before anything this session submitted.
 		if (recovered.length) {
+			recovered.forEach((operation, i) => (operation.place = i - recovered.length));
 			operations = [...recovered, ...operations];
 			for (const operation of recovered) reachEdit(operation);
 			commitReached();
@@ -4562,6 +4705,7 @@ export function createStore(
 			gate: null,
 			status,
 			madeSeq,
+			place: 0,
 			sentAt: undefined,
 			settledSeq: 0,
 			undecided: new Map(),
@@ -4625,6 +4769,7 @@ export function createStore(
 				attemptId: id,
 			});
 		const { effect } = write;
+		operation.place = ++places;
 		operations.push(operation);
 		touchEdit(operation);
 		// A durable write is in the journal before it can reach the server.
@@ -4635,6 +4780,7 @@ export function createStore(
 		let attempt: AbortSignal | undefined;
 		const deliver = () => {
 			operation.madeSeq = ++sequence;
+			operation.out = true;
 			const own = tagsFor(write.invalidates, operation.input);
 			const tags = writeTags(write, own);
 			const refresh: { name: string; input: unknown }[] = [];
@@ -4741,7 +4887,7 @@ export function createStore(
 					operation.gate?.reject(new DependencyError());
 					throw error;
 				}
-				operation.status = 'uncertain';
+				lose(operation);
 				const receipt = operation.peerReceipt;
 				if (receipt) settleOperation(operation, receipt.confirmed, receipt.value);
 				else if (scope?.aborted) missedReceipt(operation);
@@ -4811,7 +4957,7 @@ export function createStore(
 			}
 		// An edit retained for an older read would replay over this undated value too.
 		let edits: Set<string> | undefined;
-		for (const { status, write, entityId } of chunk ? operations : []) {
+		for (const { status, write, entityId } of chunk ? editsOf(entry) : []) {
 			const { effect } = write;
 			if (status !== 'confirmed' || !effect) continue;
 			// Creates also append to lists that don't contain the new ID.
@@ -5535,8 +5681,12 @@ export function createStore(
 			seededHere = notify;
 		},
 		wireEntry,
+		place: () => ++places,
 		follow(operation) {
-			operations.push(operation);
+			operation.out = true;
+			// This tab may have submitted others while the input was validated.
+			const next = operations.findIndex(({ place }) => place > operation.place);
+			operations.splice(next < 0 ? operations.length : next, 0, operation);
 			if (operation.status === 'uncertain') missedReceipt(operation);
 			const { effect } = operation.write;
 			// Edits here to another tab's new record wait for its outcome, as they would there.
@@ -5544,6 +5694,7 @@ export function createStore(
 				hold(operation, recordKey(effect.entity, operation.entityId), NEVER);
 			touchEdit(operation);
 		},
+		lose,
 		operation: (id) => operations.find((item) => item.id === id),
 		outstanding: () => operations.filter(({ status }) => status !== 'confirmed'),
 		sequence: () => ++sequence,

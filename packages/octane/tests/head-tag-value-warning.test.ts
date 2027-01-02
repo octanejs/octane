@@ -38,6 +38,16 @@ export { ${name} as Page };`;
 		return { name, client, server };
 	}
 
+	function loadRow(file: number) {
+		const row = `Row${file}${dev ? 'Dev' : ''}`;
+		const source = `function ${row}({ name }) @{ <li>{name && <meta name={name} />}</li> }
+export function Page({ t }) @{ <ul><${row} name={t} /></ul> }`;
+		const id = `head-tag-value-${file}.tsrx`;
+		return {
+			client: loadCompiledFixtureSource(source, { id, mode: 'client', compileOptions: { dev } }),
+		};
+	}
+
 	function addContainer(doc: Document = document): HTMLElement {
 		const container = doc.createElement('div');
 		doc.body.append(container);
@@ -75,6 +85,18 @@ export { ${name} as Page };`;
 			expect(message).toContain(`Octane: ${label} stays`);
 			expect(message).toContain(`rendered by <${page.name}>`);
 		}
+	});
+
+	// The compiler gives such a component no Block of its own, but the message needs its name.
+	it('names a component without hooks that another one renders', async () => {
+		const { client } = loadRow(files++);
+		const container = addContainer();
+		const root = createRoot(container);
+		cleanups.push(() => root.unmount());
+		await act(() => root.render(client['Page'], { t: 'a' }));
+		const messages = reported();
+		expect(messages).toHaveLength(expected);
+		for (const message of messages) expect(message).toContain(`rendered by <Row${files - 1}`);
 	});
 
 	it('reports a tag from the server once, in the browser', async () => {

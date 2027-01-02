@@ -28,6 +28,7 @@
       "src/compiled/serverDocument.client.ts",
       "src/compiled/serverDocument.tsrx",
       "src/context.ts",
+      "src/hasSuspense.ts",
       "src/headContentBinding.ts",
       "src/historyState.ts",
       "src/hookBindings.ts",

@@ -7,9 +7,9 @@
  *
  * Invariants:
  * - Every value is encrypted with a key from the session, and every name the
- *   storage sees (partition, key, version) is a keyed hash. People who share a
- *   browser can neither read nor list each other's values, and `retire()`
- *   clears the account's own.
+ *   storage sees is a keyed hash (partition, key, version) or random (marks).
+ *   People who share a browser can neither read nor list each other's values,
+ *   and `retire()` clears the account's own.
  * - A value saved under another shape of its read's output schema, where the
  *   validator describes one, or another `version`, is discarded unread. One
  *   that fails validation when restored is discarded too.
@@ -22,6 +22,9 @@
  * - A feed's cursor is saved with the stale marks, in one transaction, after
  *   the values the events before it changed. A restart resumes the feed from
  *   it, so a value saved after an event is never shown with that event lost.
+ * - Each store saves the marks it knows as a record of its own, under a new name each
+ *   time, and deletes the records they came from. So no tab erases what another one
+ *   marked, and a restart reads them all.
  * - A durable write is in the journal before it is sent, and leaves it only
  *   once its outcome is known. A restart finds it there, shows its edit again
  *   and settles it by its receipt; it is never sent twice.
@@ -129,7 +132,12 @@ export interface Journaled {
 	readonly name: string;
 	/** What the caller passed, which the write's schema validates again on recovery. */
 	readonly raw: unknown;
+	/** A later write to the record was confirmed, so the edit no longer shows. */
+	readonly passed?: true;
 }
+
+/** What is stored. The journal is listed by hashed name, so an entry carries its submission order. */
+type JournalEntry = Journaled & { order: [number, number] };
 
 const MB = 1024 * 1024;
 
@@ -212,7 +220,10 @@ export interface Persistence {
 	 * replaced with `value`. That one is kept if it waits to be saved, as another tab may hold it.
 	 */
 	discard(key: string, revision?: string, value?: unknown): void;
-	/** Save a durable write; resolves once it is stored, or once storage has failed. */
+	/**
+	 * Save a durable write; resolves once it is stored, or once storage has failed.
+	 * One that `passed` only marks its entry, with the next save, if that is still there.
+	 */
 	journal(write: Journaled): Promise<void>;
 	/** Remove a write from the journal once its outcome is known. */
 	unjournal(id: string): void;
@@ -392,11 +403,13 @@ export function createPersistence(
 	let partition = '';
 	/** The journal is its own partition, which purging never touches. */
 	let journalPartition = '';
-	/** Journaled operation IDs, and their hashed names. */
-	const journaled = new Map<string, string>();
+	/** The journal's entries and their hashed names, by operation ID. */
+	const journaled = new Map<string, { name: string; entry: JournalEntry }>();
 	/** Breaks ties between writes journaled in the same millisecond. */
 	let submitted = 0;
 	const ended = new Set<string>();
+	/** Journaled writes that a later one has passed, until their entries say so too. */
+	const passed = new Set<string>();
 	/** When each tag, or a read without a value, was last marked stale, kept in its own partition. */
 	let marksPartition = '';
 	const marks = new Map<string | null, number>();
@@ -405,6 +418,8 @@ export function createPersistence(
 	/** Each feed's last cursor, kept with the marks so both commit together. */
 	const cursors = new Map<string, string>();
 	let marksChanged = false;
+	/** The records of marks that this store has read or written. Its next one replaces them. */
+	let merged = new Set<string>();
 	/** Saved values' metadata, by hashed name. */
 	let metas = new Map<string, StoredMeta>();
 	/** Recency changes keep content identity; a save creates a new identity. */
@@ -451,38 +466,72 @@ export function createPersistence(
 		cipher = await createCipher(options.key);
 		partition = await cipher.name(`partition\n${options.partition}`);
 		journalPartition = await cipher.name(`journal\n${options.partition}`);
+		marksPartition = await cipher.name(`marks\n${options.partition}`);
 		const { budget: setting = 'auto' } = options;
-		const [index, hints] = await Promise.all([
-			storage.index(partition),
+		const [hints] = await Promise.all([
 			typeof setting === 'number' ? undefined : deviceHints(),
+			readMarks(),
 		]);
+		// After the marks: one for a single read is dropped if its value isn't listed.
+		const index = await storage.index(partition);
+		// After the list: a tab that is behind can save an older value, and then its cursor.
+		const last = await storage.get(marksPartition, marksPartition);
+		if (last !== undefined) await mergeMarks(marksPartition, last);
 		budget =
 			typeof setting === 'number' ? setting : (setting === 'auto' ? autoBudget : setting)(hints!);
 		// Keys saved while the index loaded are newer than what it lists.
 		for (const meta of index) if (!metas.has(meta.key)) metas.set(meta.key, meta);
-		marksPartition = await cipher.name(`marks\n${options.partition}`);
-		const saved = await storage.get(marksPartition, marksPartition);
-		if (saved !== undefined) {
-			const record = devalue.parse(await cipher.open(saved, marksPartition));
+		// Only what has expired: which values are in use is known once components ask for them.
+		purge(hostDateNow(), Infinity);
+		if (removed.size > 0 || marksChanged) schedule();
+		initialized = true;
+	})().catch(() => {
+		// Storage that cannot be read, such as a private window's, or no key leaves the store in memory only.
+		cleared = true;
+	});
+
+	/** Merge the marks that each store of this partition has saved. */
+	async function readMarks(tries = 3): Promise<void> {
+		const unread = (await storage.index(marksPartition)).filter(
+			({ key }) => key !== marksPartition && !merged.has(key),
+		);
+		let replaced = false;
+		await Promise.all(
+			unread.map(async ({ key: name, savedAt }) => {
+				merged.add(name);
+				const saved = await storage.get(marksPartition, name);
+				// A store saved again since the list was made. Its new record is not on it. One that
+				// never stops saving must not keep this one from starting.
+				if (saved === undefined && tries > 1) replaced = true;
+				else await mergeMarks(name, saved, savedAt);
+			}),
+		);
+		if (replaced) await readMarks(tries - 1);
+	}
+
+	/** Merge one record of marks, and the last save's cursors from the record that every save replaces. */
+	async function mergeMarks(name: string, saved = '', savedAt = 0): Promise<void> {
+		try {
+			const record = devalue.parse(await cipher.open(saved, name));
 			// Saved before cursors were, the record is the marks alone.
 			const [savedMarks, savedCursors] = Array.isArray(record)
 				? [record, []]
 				: [record.marks, record.cursors];
 			// Seed the logical clock before applying invalidations queued during startup.
 			for (const [tag, at] of savedMarks) {
-				marks.set(tag, at);
+				marks.set(tag, Math.max(marks.get(tag) ?? 0, at));
 				markTime = Math.max(markTime, at);
 			}
-			for (const [key, cursor] of savedCursors) if (!cursors.has(key)) cursors.set(key, cursor);
+			// Not the furthest cursor: a tab behind it can have saved a value without the events between.
+			if (name === marksPartition)
+				for (const [key, cursor] of savedCursors) if (!cursors.has(key)) cursors.set(key, cursor);
+		} catch {
+			// What it marked is unknown, so every value counts as marked. The next save deletes it.
+			markTime = Math.max(markTime, savedAt, hostDateNow()) + 1;
+			marks.set(null, markTime);
+			marksChanged = true;
 		}
-		// Only what has expired: which values are in use is known once components ask for them.
-		purge(hostDateNow(), Infinity);
-		if (removed.size > 0) schedule();
-		initialized = true;
-	})().catch(() => {
-		// Storage that cannot be read, such as a private window's, or no key leaves the store in memory only.
-		cleared = true;
-	});
+	}
 
 	function nameOf(key: string): Promise<string> {
 		let name = names.get(key);
@@ -575,6 +624,23 @@ export function createPersistence(
 		}
 	}
 
+	async function sealed(key: string, text: string, now: number) {
+		const value = await cipher.seal(text, key);
+		const size = value.length;
+		const meta = { key, size, savedAt: now, expiresAt: null, lastUsed: now, version: '' };
+		return { meta, value };
+	}
+
+	/** A journal entry. An unreadable one has no trustworthy operation ID or receipt. */
+	async function entryOf(name: string): Promise<JournalEntry | undefined> {
+		try {
+			const text = await storage.get(journalPartition, name);
+			return text === undefined ? undefined : devalue.parse(await cipher.open(text, name));
+		} catch {
+			return undefined;
+		}
+	}
+
 	async function flush(mayRetry: boolean): Promise<void> {
 		await ready;
 		// Marks for one read concern its saved copy, and go with it.
@@ -600,7 +666,8 @@ export function createPersistence(
 		// checkpoints belong to the next batch, with the values they changed.
 		const checkpoint = marksChanged ? { marks: [...marks], cursors: [...cursors] } : null;
 		marksChanged = false;
-		const settled = ended.size ? [...ended] : null;
+		const settled = [...ended];
+		const marked = [...passed];
 		for (let i = 0; i < keys.length; i++) {
 			const key = keys[i]!;
 			const saving = saves[i];
@@ -651,28 +718,33 @@ export function createPersistence(
 			}
 		}
 		if (!cleared && checkpoint) {
-			const value = await cipher.seal(devalue.stringify(checkpoint), marksPartition);
-			const meta = {
-				key: marksPartition,
-				size: value.length,
-				savedAt: now,
-				expiresAt: null,
-				lastUsed: now,
-				version: '',
-			};
+			const text = devalue.stringify(checkpoint);
+			const own = crypto.randomUUID();
+			// Every save replaces the first copy, so it has the last save's cursors. Older builds read only it.
+			const put = await Promise.all([marksPartition, own].map((key) => sealed(key, text, now)));
 			try {
-				await storage.commit(marksPartition, [{ meta, value }], []);
+				await storage.commit(marksPartition, put, [...merged]);
+				merged = new Set([own]);
 			} catch {
 				marksChanged = true;
 				retryOnce(mayRetry);
 				return;
 			}
 		}
-		if (!cleared && settled) {
+		if (!cleared && (settled.length > 0 || marked.length > 0)) {
 			// A crash before the values and invalidations commit must still find the receipt.
 			try {
-				await storage.commit(journalPartition, [], settled);
+				const put = [];
+				for (const id of marked) {
+					// Unknown here if an earlier owner journaled it. Settled meanwhile, it is gone.
+					const name = await cipher.name(`write\n${id}`);
+					const entry = journaled.get(id)?.entry ?? (await entryOf(name));
+					if (entry)
+						put.push(await sealed(name, devalue.stringify({ ...entry, passed: true }), now));
+				}
+				await storage.commit(journalPartition, put, settled);
 				for (const name of settled) ended.delete(name);
+				for (const id of marked) passed.delete(id);
 			} catch {
 				retryOnce(mayRetry);
 			}
@@ -775,32 +847,28 @@ export function createPersistence(
 			});
 		},
 		journal(write) {
+			if (write.passed) {
+				passed.add(write.id);
+				schedule();
+				return writing;
+			}
 			const saving = writing.then(async () => {
 				await ready;
 				if (cleared) return;
 				const name = await cipher.name(`write\n${write.id}`);
-				// Storage lists the journal by hashed name, so the entry carries its submission order.
-				const order = [hostDateNow(), ++submitted];
-				const value = await cipher.seal(devalue.stringify({ ...write, order }), name);
-				const now = hostDateNow();
-				const meta = {
-					key: name,
-					size: value.length,
-					savedAt: now,
-					expiresAt: null,
-					lastUsed: now,
-					version: '',
-				};
-				await storage.commit(journalPartition, [{ meta, value }], []);
-				journaled.set(write.id, name);
+				const entry: JournalEntry = { ...write, order: [hostDateNow(), ++submitted] };
+				const put = [await sealed(name, devalue.stringify(entry), hostDateNow())];
+				await storage.commit(journalPartition, put, []);
+				journaled.set(write.id, { name, entry });
 			});
 			// A write is still sent when storage fails; it is only not durable.
 			writing = saving.catch(() => {});
 			return writing;
 		},
 		unjournal(id) {
-			const name = journaled.get(id);
+			const name = journaled.get(id)?.name;
 			journaled.delete(id);
+			passed.delete(id);
 			const end = (name: string) => (ended.add(name), schedule());
 			if (name !== undefined) end(name);
 			// Journaled by an earlier owner of the partition, such as a data worker that crashed.
@@ -809,18 +877,13 @@ export function createPersistence(
 		async recover() {
 			await ready;
 			if (cleared) return [];
-			const writes: Array<Journaled & { order: [number, number] }> = [];
+			const writes: JournalEntry[] = [];
 			const metas = await storage.index(journalPartition).catch(() => []);
 			for (const { key: name } of metas) {
-				const text = await storage.get(journalPartition, name).catch(() => undefined);
-				if (text === undefined) continue;
-				try {
-					const write = devalue.parse(await cipher.open(text, name));
-					journaled.set(write.id, name);
-					writes.push(write);
-				} catch {
-					// An unreadable journal value has no trustworthy operation ID or receipt.
-				}
+				const entry = await entryOf(name);
+				if (!entry) continue;
+				journaled.set(entry.id, { name, entry });
+				writes.push(entry);
 			}
 			return writes.sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1]);
 		},
@@ -834,8 +897,14 @@ export function createPersistence(
 				metas.delete(name);
 				prepared.delete(name);
 				touched.delete(name);
-				removed.delete(name);
+				// If this fails, the next save deletes the value, and only then its mark.
+				removed.add(name);
 				await storage.commit(partition, [], [name]);
+				removed.delete(name);
+				if (marks.delete(readMark(key))) {
+					marksChanged = true;
+					schedule();
+				}
 			});
 			writing = forgetting.catch(() => {});
 			return forgetting;

@@ -167,12 +167,14 @@ const walkMarkerlessBranchRoots = function walkMarkerlessBranchRoots(
 				if (end !== undefined) {
 					journalRootProperty(slot, 'anchor', slot.anchor);
 					slot.anchor = end;
-					// A single-root call that has not rendered its root yet inserts
-					// before its Block's end, which is the same anchor.
-					const block = slot.block;
-					if (block != null && block.endMarker === after) {
-						journalRootProperty(block, 'endMarker', block.endMarker);
-						block.endMarker = end;
+					// An arm or a single-root call that has not rendered its root yet
+					// inserts before its Block's end, which is the same anchor. So does
+					// what waits inside it.
+					const arm: Scope | null | undefined = slot.block ?? slot.lite;
+					if (arm != null && arm.block.endMarker === after) {
+						walkMarkerlessBranchRoots(arm, domParent, after, end);
+						journalRootProperty(arm.block, 'endMarker', after);
+						arm.block.endMarker = end;
 					}
 				} else if (roots > 1) {
 					return roots;
@@ -305,6 +307,14 @@ function renderMarkerlessArm(
 	finalizeMarkerlessBranch(state, parent, scope, marker, before, end, true);
 	if (parent !== domParent)
 		releaseFrontierSentinel(scope, parent as DocumentFragment, end as Comment, after);
+}
+
+/** Before the retry of an arm without content: a dropped one leaves it without a bound again. */
+function journalPendingArm(state: BranchSlot, block: Block): void {
+	journalRootSlot(state);
+	journalRootProperty(block, 'startMarker', block.startMarker);
+	journalRootProperty(block, 'endMarker', block.endMarker);
+	journalRootProperty(block, 'exclusiveMarkers', block.exclusiveMarkers);
 }
 
 /**
@@ -595,7 +605,13 @@ function swapBranchFrontier(
 	// A markerless slot's arm that renders one template host keeps that root
 	// detached, as a committed list's fresh row does (DETACHED_ROOT): no
 	// fragment, no rehoming, and its commit inserts the root alone.
-	lone = lone === true && body !== null && !paired && !fresh;
+	// An earlier arm may have opened the fragment: then this one lands with it.
+	lone =
+		lone === true &&
+		body !== null &&
+		!paired &&
+		!fresh &&
+		!(state.next?.tx === transaction && state.next.frag !== null);
 	const frag = lone
 		? null
 		: body !== null || fresh
@@ -1134,14 +1150,18 @@ function renderBranchSlot(
 		if (state.block.extra !== env) journalRootProperty(state.block, 'extra', state.block.extra);
 		state.block.body = body!;
 		state.block.extra = env;
-		if (state.unfinalized) renderMarkerlessArm(state, domParent, state.block, marker);
-		else renderBlock(state.block);
+		if (state.unfinalized) {
+			journalPendingArm(state, state.block);
+			renderMarkerlessArm(state, domParent, state.block, marker);
+		} else renderBlock(state.block);
 	} else if (state.lite !== null) {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileArm(false);
 		// Same lite arm. Its body and env arrive with every owner render.
-		if (state.unfinalized) renderMarkerlessArm(state, domParent, state.lite, marker, body!, env);
-		else renderLiteArm(state.lite, body!, env);
+		if (state.unfinalized) {
+			journalPendingArm(state, state.lite.block);
+			renderMarkerlessArm(state, domParent, state.lite, marker, body!, env);
+		} else renderLiteArm(state.lite, body!, env);
 	}
 	// Hydration consumed the whole outer control-flow slot, not only the active
 	// branch nested inside it. Park the shared cursor after that outer range so a
