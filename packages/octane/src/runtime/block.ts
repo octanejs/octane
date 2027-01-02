@@ -406,7 +406,8 @@ export interface BlockRare {
 	// the guard treats as a fresh chain with a zero count and no pending error.
 	updateChain: number;
 	updateCount: number;
-	updateError: boolean;
+	// It's an object if a @catch resets itself without end: `cause` is the error it can't get rid of.
+	updateError: boolean | { cause: unknown };
 	// useEffectEvent updates publish only for the latest render of this Block that
 	// completed: `eventRender` versions each render attempt and `eventCommitted`
 	// records the last one that completed. Zero means the Block has never called

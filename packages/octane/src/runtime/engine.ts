@@ -15,6 +15,7 @@ import {
 	type RefStateUpdate,
 	blockSubtreeDisposed,
 	discardSubtreeRefAttachesFrom,
+	markRefUnattached,
 	attachRef,
 	commitRef,
 	type FragmentInstance,
@@ -170,6 +171,7 @@ import {
 	markRootRenderRollback,
 	BAGS_STAGED,
 	CLIENT_CACHE_DRIVER,
+	UNATTACHED_REFS,
 } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
@@ -336,6 +338,7 @@ import {
 	type findScheduledVisibilityOwner,
 	type hideCatchArm,
 	type unmountHiddenArm,
+	type holdHiddenRef,
 	handleStepError,
 	findHiddenActivity,
 	findCatchPlace,
@@ -1391,7 +1394,7 @@ export function retireBlocks(
 		if (
 			!all &&
 			!block.pending &&
-			block.rare?.updateError !== true &&
+			!block.rare?.updateError &&
 			block.hooks === null &&
 			block.effectSlots === null &&
 			block.cleanups === null &&
@@ -1782,8 +1785,7 @@ export function commitRootRenders(): void {
 					)
 						clearSignalRetryOwners(owner);
 				}
-				const deferredNativeAcceptance =
-					capture !== null && acceptNativeCapture(capture, owner, true);
+				const deferredNativeAcceptance = capture !== null && acceptNativeCapture(capture, owner);
 				if (HOOK_CELLS_USED && transaction.cells !== null) commitHookCells(transaction.cells);
 				// Values dropped rounds created were for work that has now committed.
 				if (
@@ -1865,6 +1867,9 @@ export function commitRootRenders(): void {
 					// After the flush that newer updates have scheduled.
 					queueMicrotask(() => queueMicrotask(requeueMissed));
 				const split = REF_ATTACH_DRIVER ? refAttachQueue.length : 0;
+				// The ops above can hide content, or attach the refs of content they show.
+				if (REF_ATTACH_DRIVER && NATIVE_READ_PUBLICATIONS && capture !== null)
+					NATIVE_READ_PUBLICATIONS.replayDeferredRefs(capture, owner);
 				if (CAPTURE_DRIVER && capture !== null)
 					CAPTURE_DRIVER.splice(capture, deferredNativeAcceptance);
 				if (REF_ATTACH_DRIVER && split > refsAt) placeCommitRefs(refsAt, split);
@@ -2211,7 +2216,13 @@ let UPDATE_DEPTH_CAUSES: WeakMap<
 > | null = null;
 
 export function maximumUpdateDepthError(block?: Block): Error {
-	const error = new MaximumUpdateDepthError(formatClientError(1));
+	const rare = block?.rare;
+	// Error ignores options that aren't an object, such as a plain `true`.
+	const error = new MaximumUpdateDepthError(
+		formatClientError(1),
+		rare?.updateError as ErrorOptions,
+	);
+	if (rare) rare.updateError = false;
 	if ((process.env.NODE_ENV !== 'production' || LAYOUT_SNAPSHOT_DRIVER) && block !== undefined) {
 		const cause = UPDATE_DEPTH_CAUSES?.get(block);
 		if (cause !== undefined) {
@@ -2721,10 +2732,7 @@ export function drainHydrationRenderPhaseUpdates(
 			}
 			if ((!block.pending && !block.rare?.updateError) || block.disposed) continue;
 			try {
-				if (block.rare?.updateError) {
-					block.rare.updateError = false;
-					throw maximumUpdateDepthError(block);
-				}
+				if (block.rare?.updateError) throw maximumUpdateDepthError(block);
 
 				const seen = (renders ??= new Map()).get(block) ?? 0;
 				const crossRenderUpdate = block.crossRenderUpdate;
@@ -2821,6 +2829,7 @@ export interface ScheduledVisibilityDriver {
 	// For a @try that a @pending further out hides.
 	unmountArm: typeof unmountHiddenArm | null;
 	hideArm: typeof hideCatchArm | null;
+	holdRef: typeof holdHiddenRef | null;
 	// A hidden Activity's re-hide and re-render, set by activityBlock
 	// (ensureActivityVisibilityDriver) before it hides one. A Suspense boundary
 	// reaches them only through a hidden Activity it found, so roots that never
@@ -3152,10 +3161,7 @@ function drainQueue(): { err: any } | null {
 				createdInRootRender(block);
 				frontierRootMount(block);
 			}
-			if (block.rare?.updateError) {
-				block.rare.updateError = false;
-				throw maximumUpdateDepthError(block);
-			}
+			if (block.rare?.updateError) throw maximumUpdateDepthError(block);
 			// Guarded render-phase updates (derived state) converge in a couple of
 			// passes; an unguarded one re-queues its own block forever. Cap per-block
 			// renders within one drain so the loop throws (catchable by @try /
@@ -4471,7 +4477,7 @@ function vtFlush(
 }
 
 /** Drain pending passive effects ahead of a render pass (see flush()). */
-function drainPassivesBeforeRender(): void {
+export function drainPassivesBeforeRender(): void {
 	if (PASSIVE_EFFECTS && (effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)) {
 		if (DEFERRED_LAYOUT_DRIVER && DEFERRED_LAYOUT_DRIVER.holdPassivesBeforeRender()) return;
 		drainPassiveEffects();
@@ -4630,7 +4636,11 @@ const DETACHES_BY_TARGET = /* @__PURE__ */ new Map<unknown, number | number[]>()
  * queued detach. An Activity reveal queues that attach too, for an instance
  * whose committed ref may still be connected; that one pairs with nothing.
  */
-function dropUncommittedRefPairs(detaches: any[], skipped: RefAttach[] | null): void {
+function dropUncommittedRefPairs(
+	detaches: any[],
+	skipped: RefAttach[] | null,
+	attaches = refAttachQueue,
+): void {
 	const byTarget = DETACHES_BY_TARGET;
 	for (let i = 0; i < detaches.length; i += 4) {
 		const queued = byTarget.get(detaches[i + 1]);
@@ -4641,8 +4651,21 @@ function dropUncommittedRefPairs(detaches: any[], skipped: RefAttach[] | null): 
 	// Earlier skipped attaches own the first matching detaches. The current
 	// attach queue may contain a later occurrence of the same pair.
 	if (skipped !== null) pairRefAttaches(detaches, skipped);
-	pairRefAttaches(detaches, refAttachQueue);
+	pairRefAttaches(detaches, attaches);
 	byTarget.clear();
+}
+
+/**
+ * Drop the ref work of a render whose content stays as it rendered. A ref from before that
+ * render still gets its detach, and one that only got as far as the queue isn't attached.
+ */
+export function dropRefWork(capture: OffscreenCapture, attachesFrom = 0, detachesFrom = 0): void {
+	const attaches = capture.refs.splice(attachesFrom);
+	const detaches = capture.detaches?.splice(detachesFrom) ?? [];
+	dropUncommittedRefPairs(detaches, null, attaches);
+	for (const entry of attaches) markRefUnattached(entry);
+	const target = WIP_CAPTURE === null ? refDetachQueue : (WIP_CAPTURE.detaches ??= []);
+	for (const entry of detaches) target.push(entry);
 }
 
 function pairRefAttaches(detaches: any[], attaches: RefAttach[]): void {
@@ -4742,6 +4765,14 @@ export function drainQueuedRefAttaches(): void {
 			);
 			continue;
 		}
+		// The commit's writes set the ref of a spread, also in hidden content.
+		if (
+			UNATTACHED_REFS !== null &&
+			SCHEDULED_VISIBILITY_DRIVER &&
+			SCHEDULED_VISIBILITY_DRIVER.holdRef &&
+			SCHEDULED_VISIBILITY_DRIVER.holdRef(r)
+		)
+			continue;
 		const activity = activityRefState ? activityRefState.get(r.el) : undefined;
 		if (activity !== undefined && findHiddenActivity(r.block) !== null) {
 			activity.hidden = true;
@@ -4839,10 +4870,10 @@ function ensureDeferredLayoutDriver(): void {
 				}
 				if (DEFERRED_LAYOUT_HELD_WORK?.delete(block)) QUEUE.push(block);
 			},
-			discardRefs(root, uncommitted) {
+			discardRefs(root) {
 				const capture = PENDING_DEFERRED_LAYOUT;
 				if (REF_ATTACH_DRIVER && capture !== null)
-					discardSubtreeRefAttachesFrom(capture.refs, root, uncommitted);
+					discardSubtreeRefAttachesFrom(capture.refs, root);
 			},
 			holdPassivesBeforeRender() {
 				const capture = COMPLETING_DEFERRED_LAYOUT;
@@ -5473,6 +5504,9 @@ export function reportEffectError(
 	if (EFFECT_COMMIT_DEPTH > 0) {
 		const place = findCatchPlace(block);
 		(COMMIT_PHASE_ERRORS ??= []).push({ block, error, handler: capturedHandler, place, attach });
+		// Its @catch is an update of this chain, as in React. Otherwise a fallback that resets at once
+		// could go round without end.
+		NESTED_UPDATE_SCHEDULED = true;
 		return;
 	}
 	const handler =
@@ -6593,6 +6627,8 @@ export function hideActivityRefs(activity: ActivitySlot): void {
 			}
 		}
 	}
+	// The same commit can also have unmounted an element whose ref it was to attach.
+	dropUncommittedRefPairs(refDetachQueue, null);
 	discardSubtreeRefAttaches(block);
 }
 

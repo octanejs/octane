@@ -46,7 +46,7 @@ import {
 	markEffectReconnectQueued,
 	forgetEffectReconnectQueued,
 	renderWithEffectReconnect,
-	queueCurrentHiddenRefs,
+	queueHiddenRefs,
 	journalRootReveal,
 	flushStagedRevealsIfReady,
 	attachResume,
@@ -210,6 +210,7 @@ import {
 	endDetachedBoundaryRender,
 	discardHydratePresentation,
 	nextRootGeneration,
+	dropRefWork,
 } from './engine.js';
 import {
 	PASSIVE,
@@ -547,7 +548,12 @@ export function preserveRootCreatedDom(block: Block): void {
 	}
 }
 
-export function suspendRootRender(block: Block, suspension: SuspenseException): boolean {
+/** `mode` is that of the render that suspended. `block` can be one around it that didn't render now. */
+export function suspendRootRender(
+	block: Block,
+	suspension: SuspenseException,
+	mode: Block['currentRenderMode'],
+): boolean {
 	const owner = block.idState.renderOwner;
 	if (owner === undefined || owner.disposed) return false;
 	const transaction = owner.transaction;
@@ -559,7 +565,7 @@ export function suspendRootRender(block: Block, suspension: SuspenseException): 
 	const spawning = block.currentRenderDeferred ? owner.wakeable : null;
 	// A transition render holds its batches at the root; the origin's end drops it.
 	if (
-		block.currentRenderMode === 'transition' &&
+		mode === 'transition' &&
 		(transaction.batches !== null || (transaction.rootRequest && owner.requestBatch !== null))
 	)
 		(transaction.holders ??= []).push(owner);
@@ -598,7 +604,7 @@ export function suspendRootRender(block: Block, suspension: SuspenseException): 
 		// Only the data of a held transition ends its wait, but urgent updates may still
 		// wait where they did.
 		waiting:
-			block.currentRenderMode === 'transition'
+			mode === 'transition'
 				? (missed?.waiting ?? [])
 				: suspension.blocks.map((from) => {
 						// A Block that this attempt created is gone: the mounted one above
@@ -642,20 +648,19 @@ export function suspendRootRender(block: Block, suspension: SuspenseException): 
  * The arming test mirrors handleSuspense's hold conditions. The body inherits
  * its mode from the block currently rendering it (renderBlockInner walks
  * `pendingMode ?? parent's mode`), so the ambient block answers "is this a
- * transition" before the body runs. An existing hold also arms rollback while
- * the next render decides whether to retain the previous screen or supersede it.
- * Native read retries preserve transition priority; ordinary urgent updates
- * may hide that previous screen behind a fallback.
+ * transition" before the body runs. An ordinary update never goes back to the
+ * previous screen, even if a transition holds it: what it rendered stays, or is
+ * hidden behind a fallback, and its refs with it. Native read retries preserve
+ * transition priority.
  */
 function armTransitionJournal(state: TrySlot): number {
 	if (
 		!ROOT_ROLLBACK ||
 		!state.hasResolved ||
 		state.hiddenDom !== null ||
-		!(
-			state.transitionHeld ||
-			(state.tryBlock?.pendingMode ?? CURRENT_BLOCK?.currentRenderMode) === 'transition'
-		)
+		(state.tryBlock?.pendingMode ??
+			CURRENT_BLOCK?.currentRenderMode ??
+			(state.transitionHeld ? 'transition' : null)) !== 'transition'
 	)
 		return -1;
 	return openJournalWindow();
@@ -2048,6 +2053,21 @@ function deferVisibleTry(state: TrySlot, block: Block, source?: Block): void {
 	});
 }
 
+/**
+ * Drop the commit work of a render of a @try. Its content stays as rendered,
+ * unless the journal undoes it (`undone`).
+ */
+function dropTryWork(
+	capture: OffscreenCapture | null,
+	window: ReturnType<typeof openCaptureWindow> | null,
+	undone: boolean,
+): void {
+	if (REF_ATTACH_DRIVER && !undone)
+		dropRefWork((window?.capture ?? capture)!, window?.refs, window?.detaches);
+	if (window !== null) dropCaptureWindow(window);
+	else discardOffscreenCapture(capture);
+}
+
 function handleVisibleTryThrow(
 	state: TrySlot,
 	block: Block,
@@ -2066,12 +2086,12 @@ function handleVisibleTryThrow(
 	if (capture !== null || window !== null) {
 		refDetachQueue.splice(refDetachCheckpoint);
 		if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
-		if (window !== null) dropCaptureWindow(window);
-		else discardOffscreenCapture(capture);
+		dropTryWork(capture, window, isSuspenseException(renderError));
 	}
 	if (isHostContextRequest(renderError) || isAdoptionControl(renderError)) throw renderError;
 	if (isSuspenseException(renderError)) {
-		if (state.propagateSuspense) throw renderError;
+		// Its @catch waits. The next boundary shows that.
+		if (state.propagateSuspense || state.branch === 0) throw renderError;
 		handleSuspense(state, renderError.thenable, block, journalCheckpoint);
 	} else {
 		// Without a @catch the error only passes through, and a retry of the
@@ -2336,15 +2356,14 @@ function wrapVisibleTrySlice(
 			WIP_CAPTURE = prevCapture;
 			if (capture !== null || window !== null) {
 				if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
-				if (window !== null) dropCaptureWindow(window);
-				else discardOffscreenCapture(capture);
+				dropTryWork(capture, window, isSuspenseException(error));
 			}
 			if (isHostContextRequest(error) || isAdoptionControl(error)) {
 				restoreSiblings();
 				throw error;
 			}
 			if (isSuspenseException(error)) {
-				if (state.propagateSuspense) {
+				if (state.propagateSuspense || state.branch === 0) {
 					restoreSiblings();
 					throw error;
 				}
@@ -2754,7 +2773,7 @@ export function commitResumeInner(state: TrySlot): void {
 				tryBlock.pendingDeferred = false;
 				// Ref attach closures captured by a hidden pass can be stale after a
 				// later same-node ref supersession. Reveal uses the current manifest.
-				if (state.detachedRefs !== null) stagedCapture.refs.length = 0;
+				if (REF_ATTACH_DRIVER && state.detachedRefs !== null) dropRefWork(stagedCapture);
 				if (stagedCapture.hostEvents !== undefined && ROOT_RENDER_TRANSACTION !== null) {
 					eventReveal = { state, capture: stagedCapture, releasedHold: false };
 					(ROOT_RENDER_TRANSACTION.hostEventReveals ??= []).push(eventReveal);
@@ -2820,7 +2839,7 @@ export function commitResumeInner(state: TrySlot): void {
 						rollbackTransitionJournal(journalCheckpoint, tryBlock);
 						refDetachQueue.splice(refDetachCheckpoint);
 						if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
-						discardOffscreenCapture(resumeCapture);
+						dropTryWork(resumeCapture, window, journalCheckpoint >= 0);
 						if (wasHeld) {
 							state.transitionHeld = true;
 							HELD_TRANSITIONS.add(state);
@@ -2835,9 +2854,9 @@ export function commitResumeInner(state: TrySlot): void {
 					return;
 				}
 				if (!didThrow) {
-					if (state.detachedRefs !== null) {
+					if (REF_ATTACH_DRIVER && state.detachedRefs !== null) {
 						refDetachQueue.splice(refDetachCheckpoint);
-						resumeCapture.refs.length = window === null ? 0 : window.refs;
+						dropRefWork(resumeCapture, window?.refs, window?.detaches);
 					}
 					if (window === null) spliceOffscreenCapture(resumeCapture, deferredNativeAcceptance);
 					state.hasResolved = true;
@@ -2849,8 +2868,11 @@ export function commitResumeInner(state: TrySlot): void {
 					try {
 						refDetachQueue.splice(refDetachCheckpoint);
 						if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
-						if (window !== null) dropCaptureWindow(window);
-						else discardOffscreenCapture(resumeCapture);
+						dropTryWork(
+							resumeCapture,
+							window,
+							journalCheckpoint >= 0 && isSuspenseException(renderError),
+						);
 						if (isSuspenseException(renderError)) {
 							handleSuspense(state, renderError.thenable, tryBlock, journalCheckpoint);
 						} else {
@@ -2870,7 +2892,7 @@ export function commitResumeInner(state: TrySlot): void {
 				// Reveal: re-attach the host refs detached on hide (same preserved nodes),
 				// before commitEffects fires recreated layout effects. Enumerating now
 				// ensures an aborted A→B hidden retry never resurrects stale ref A.
-				queueCurrentHiddenRefs(state);
+				queueHiddenRefs(state);
 			}
 		} else {
 			mountTry(state);
@@ -3148,7 +3170,7 @@ function attemptHiddenRevealInner(
 		if (EFFECT_HOOKS && supersededEffectDeps !== null) {
 			restoreSubtreeEffectDeps(tryBlock, supersededEffectDeps);
 		}
-		discardOffscreenCapture(supersededCapture);
+		dropTryWork(supersededCapture, null, false);
 		if (EFFECT_HOOKS) deactivateScope(tryBlock, false);
 	}
 	if (ROOT_RENDER_TRANSACTION !== null && !ROOT_RENDER_ROLLBACK) journalRootReveal(state);
@@ -3216,11 +3238,7 @@ function attemptHiddenRevealInner(
 	} finally {
 		WIP_CAPTURE = previousCapture;
 	}
-	// The subtree's refs were already detached when its fallback appeared. Ref
-	// identity changes during speculative retries must not detach again, and their
-	// opaque attach closures are replaced by a current-manifest snapshot on reveal.
 	refDetachQueue.splice(refDetachCheckpoint);
-	hiddenCapture.refs.length = 0;
 	if (didThrow) {
 		if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) truncateSliceUnwind(unwindMark, thrown);
 		failHiddenReveal(state, tryBlock, hiddenCapture, effectDeps, retryOnly, thrown);
@@ -3266,7 +3284,7 @@ function failHiddenReveal(
 	// work and ref-identity detaches belong to that abandoned attempt, so none
 	// may escape into the parent commit while the fallback remains visible.
 	if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
-	discardOffscreenCapture(hiddenCapture);
+	dropTryWork(hiddenCapture, null, false);
 	if (isSuspenseException(thrown)) {
 		if (EFFECT_HOOKS) deactivateScope(tryBlock, false);
 		// Still suspended — hide the try DOM again (the pending arm never moved)
@@ -3308,6 +3326,10 @@ function finishHiddenReveal(
 	retryOnly: boolean,
 ): void {
 	let deferredNativeAcceptance = false;
+	// The subtree's refs were already detached when its fallback appeared. Ref
+	// identity changes during speculative retries must not detach again, and their
+	// opaque attach closures are replaced by a current-manifest snapshot on reveal.
+	if (REF_ATTACH_DRIVER && state.detachedRefs !== null) dropRefWork(hiddenCapture);
 	// A transition-priority update can supersede the inputs of one member of
 	// an entangled group after the timeout has already exposed its fallback.
 	// Rendering the fresh inputs proves this boundary is data-ready, but it
@@ -3332,7 +3354,7 @@ function finishHiddenReveal(
 	if (NATIVE_READ_DRIVER) {
 		if (!NATIVE_READ_DRIVER.validateCapture(hiddenCapture)) {
 			if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
-			discardOffscreenCapture(hiddenCapture);
+			dropTryWork(hiddenCapture, null, false);
 			hideTryBlock(state);
 			tryBlock.inactive = true;
 			invalidateRender(tryBlock, tryBlock);
@@ -3370,7 +3392,7 @@ function finishHiddenReveal(
 		spliceOffscreenCapture(hiddenCapture, deferredNativeAcceptance);
 		recordSuspenseCommit(state);
 		publishHiddenRevealActions(state);
-		queueCurrentHiddenRefs(state);
+		queueHiddenRefs(state);
 		if (state.transitionTimeoutId !== null) {
 			clearHostTimeout(state.transitionTimeoutId);
 			state.transitionTimeoutId = null;
@@ -3416,14 +3438,13 @@ function wrapHiddenRevealSlice(
 	const releaseCapture = (): void => {
 		WIP_CAPTURE = prevCapture;
 		refDetachQueue.splice(sliceRefDetachCheckpoint);
-		hiddenCapture.refs.length = 0;
 	};
 	const tx = ROOT_RENDER_TRANSACTION;
 	const discard = (): void => {
 		if (finished) return;
 		finished = true;
 		if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
-		discardOffscreenCapture(hiddenCapture);
+		dropTryWork(hiddenCapture, null, tx !== null && tx.aborted);
 		if ((tx === null || !tx.aborted) && !tryBlock.disposed && state.branch === 2) {
 			if (state.hiddenDom === pausedHidden) state.hiddenDom = null;
 			if (state.hiddenDom === null) hideTryBlock(state);

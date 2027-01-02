@@ -1979,6 +1979,11 @@ detaches after its owner's layout cleanup; deletion cleanups interleave
 insertion and layout work. This does not provide React's per-component
 ref/layout interleaving or a global before-mutation ref-detach phase.
 
+When an update removes an element, its ref cleanup runs after the element has left
+the page: `isConnected` is `false` and a removed root has no parent, while React
+runs it with the element still in place. A layout effect's cleanup does find the
+element in the page, so read its position, size or parent there.
+
 Other consequences:
 
 - A render writes no DOM the page shows, so a dropped render leaves the page as
