@@ -167,12 +167,14 @@ const walkMarkerlessBranchRoots = function walkMarkerlessBranchRoots(
 				if (end !== undefined) {
 					journalRootProperty(slot, 'anchor', slot.anchor);
 					slot.anchor = end;
-					// A single-root call that has not rendered its root yet inserts
-					// before its Block's end, which is the same anchor.
-					const block = slot.block;
-					if (block != null && block.endMarker === after) {
-						journalRootProperty(block, 'endMarker', block.endMarker);
-						block.endMarker = end;
+					// An arm or a single-root call that has not rendered its root yet
+					// inserts before its Block's end, which is the same anchor. So does
+					// what waits inside it.
+					const arm: Scope | null | undefined = slot.block ?? slot.lite;
+					if (arm != null && arm.block.endMarker === after) {
+						walkMarkerlessBranchRoots(arm, domParent, after, end);
+						journalRootProperty(arm.block, 'endMarker', after);
+						arm.block.endMarker = end;
 					}
 				} else if (roots > 1) {
 					return roots;
