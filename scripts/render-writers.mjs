@@ -33,6 +33,7 @@ export const WRITERS = new Map(
 		placeRun: 'commit',
 		commitBag: 'commit',
 		commitHTML: 'commit',
+		commitLeave: 'commit',
 		namespaceHead: 'commit',
 		drainQueuedControlledSyncs: 'commit',
 		insertArmPair: 'commit',
