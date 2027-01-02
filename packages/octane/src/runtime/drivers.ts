@@ -97,6 +97,7 @@ import {
 import {
 	type TransitionRootDriver,
 	type TransitionSuspenseDriver,
+	type TransitionWait,
 	installPendingSignalHost,
 	transitionMemoCells,
 	foldTransitionUpdate,
@@ -358,6 +359,11 @@ export let SCHEDULED_VISIBILITY_DRIVER: ScheduledVisibilityDriver | null = null;
 // `if (SLICE_ACTIVE)` / `if (SLICE_YIELDED)` guard to false.
 export let SLICE_ACTIVE = false;
 export let SLICE_YIELDED = false;
+/** What transitions wait for in each root. It stays null until one has to wait (holdAttempt). */
+export let TRANSITION_WAITS: Set<TransitionWait> | null = null;
+export function transitionWaits(): Set<TransitionWait> {
+	return (TRANSITION_WAITS ??= new Set());
+}
 export function setSliceState(active: boolean, yielded: boolean): void {
 	SLICE_ACTIVE = active;
 	SLICE_YIELDED = yielded;

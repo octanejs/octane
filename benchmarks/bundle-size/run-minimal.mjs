@@ -595,7 +595,6 @@ const optionalSignalGraphDeclarations = [
 	'createNativeReadRefTracker',
 	'replayNativeUnpublishedRefs',
 	'retryWokenTransitions',
-	'releaseTransitionHookHolder',
 	'finishTransitionHookBatch',
 	'placeMarker',
 ];
@@ -1132,7 +1131,6 @@ const declarationSources = {
 	createNativeReadRefTracker: 'signals/native-read-client.ts',
 	replayNativeUnpublishedRefs: 'runtime/signal-owners.ts',
 	retryWokenTransitions: 'runtime/engine.ts',
-	releaseTransitionHookHolder: 'runtime/transitions.ts',
 	finishTransitionHookBatch: 'runtime/transitions.ts',
 	placeMarker: 'runtime/commit.ts',
 	createPendingSignals: 'signals/pending.ts',

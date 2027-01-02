@@ -113,7 +113,6 @@ import {
 	actScopeDepth,
 	componentName,
 	scheduleRender,
-	flush,
 	commitEffects,
 	reportEffectError,
 	endDetachedBoundaryRender,

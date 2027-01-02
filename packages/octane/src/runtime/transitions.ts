@@ -39,6 +39,8 @@ import {
 	MEMO_BAIL,
 	EFFECT_EVENT_INVOCATION_DEPTH,
 	SLICE_ACTIVE,
+	TRANSITION_WAITS,
+	transitionWaits,
 	SLICE_YIELDED,
 	setSliceState,
 	resolveSlot,
@@ -689,7 +691,6 @@ export interface TransitionWait {
 	/** The suspended root render whose discarded mounts can still spawn a deferred pass. */
 	stamp: number;
 }
-export let TRANSITION_WAITS: Set<TransitionWait> | null = null;
 
 /**
  * The only writer of the two counts: `pendingHolds` keeps isPending of the wait's own transition,
@@ -718,11 +719,11 @@ function holdAttempt(
 	request: number,
 ): void {
 	const owner = transaction.owner;
+	const waits = transitionWaits();
 	let wait: TransitionWait | undefined;
-	for (const other of (TRANSITION_WAITS ??= new Set()))
-		if (other.batch === batch && other.owner === owner) wait = other;
+	for (const other of waits) if (other.batch === batch && other.owner === owner) wait = other;
 	if (wait === undefined)
-		TRANSITION_WAITS.add(
+		waits.add(
 			(wait = {
 				batch,
 				owner,

@@ -7069,10 +7069,10 @@ export async function run(container) {
 		);
 		expect(await run(noSuspenseChunk)).toEqual(['v2:0', 'v2:1', 'v2:2']);
 		for (const dropped of [
-			'retryTransitionHolder',
-			'unsuspendTransitionHolder',
+			'answerStop',
+			'fallbackStop',
 			'holdsUnrenderedTransition',
-			'wakeHeldTransitions',
+			'wakeRoot',
 			'deferDiscreteHiddenReveal',
 			'markDiscreteMicrotask',
 		]) {

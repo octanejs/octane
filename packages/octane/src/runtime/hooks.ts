@@ -35,6 +35,7 @@ import type {
 import {
 	TRANSITION_ROOT_DRIVER,
 	TRANSITION_SUSPENSE_DRIVER,
+	TRANSITION_WAITS,
 	resolveSlot,
 	MANUAL_HOOK_DRIVER,
 	invokeManualHook,
@@ -68,7 +69,6 @@ import {
 	transitionActionBatchForUpdate,
 	inTransitionRender,
 	setMemoEntry,
-	TRANSITION_WAITS,
 } from './transitions.js';
 import { enqueueEffectEventCommitAction } from './block.js';
 import { type ScheduledVisibilityOwner, findSuspenseHiddenTry } from './suspense.js';
