@@ -311,6 +311,53 @@ describe('octane/data views with relations', () => {
 		expect(server.log).toEqual(['messages.inbox 0+24']);
 	});
 
+	it.each([
+		{ contract: texts, change: renameUser, requests: 1, why: 'shows no users' },
+		{ contract: inbox, change: renameUser, requests: 2, why: 'shows the author' },
+		{ contract: texts, change: updateInbox, requests: 1, why: 'has no such tag' },
+		{ contract: inbox, change: updateInbox, requests: 2, why: 'has the tag' },
+		{ contract: texts, change: reassign, requests: 2, why: 'shows the message' },
+	])(
+		'sends $requests request(s) for $contract.name when $change.name ends during its first load, as it $why',
+		async ({ contract, change, requests }) => {
+			const transport = vi.fn(chatServer().transport);
+			const held = holdOneReply(transport);
+			const store = createDataStore({ transport: held.transport });
+			held.hold();
+			const view = store.read(contract as typeof texts);
+			view.subscribe(() => {});
+			await held.answered;
+			if (change === renameUser) await store.write(renameUser, { id: 'u0', name: 'Ann' });
+			else if (change === reassign) await store.write(reassign, { id: 'm0', authorId: 'u1' });
+			else await store.write(updateInbox, { id: 'm0', authorId: 'u1', text: 'Hi', sent: 0 });
+			held.release();
+			await vi.waitFor(() => expect(view.getSnapshot().status).toBe('ready'));
+			await quiet();
+			expect(transport.mock.calls.filter(([{ kind }]) => kind === 'read')).toHaveLength(requests);
+			if (requests === 2)
+				expect(view.getSnapshot().value![0]).toMatchObject(
+					change === renameUser ? { author: { name: 'Ann' } } : { authorId: 'u1' },
+				);
+			await store.dispose();
+		},
+	);
+
+	it('loads a view that failed again after a write to another type', async () => {
+		const server = chatServer();
+		let down = true;
+		const store = createDataStore({
+			transport: async (request, signal) =>
+				down ? { ok: false, code: 'down' } : server.transport(request, signal),
+		});
+		const view = store.read(texts);
+		view.subscribe(() => {});
+		await vi.waitFor(() => expect(view.getSnapshot().status).toBe('error'));
+		down = false;
+		await store.write(renameUser, { id: 'u0', name: 'Ann' });
+		await vi.waitFor(() => expect(view.getSnapshot().status).toBe('ready'));
+		await store.dispose();
+	});
+
 	it.each(['prefetch', 'refresh'])('keeps a missing author local on %s', async (load) => {
 		const server = chatServer();
 		const store = createDataStore({ transport: server.transport });
