@@ -566,7 +566,15 @@ const placeMarker = function placeMarker(node: Node): void {
 	parent.insertBefore(node, before);
 };
 
-/** Whether `node` is a marker still to be placed (placeAtCommit). */
+/**
+ * Name the parent that an upgraded host's commit puts its list's end in
+ * (placeUpgradedList), for the rest of the render.
+ */
+export function expectMarker(parent: Node, node: Node): void {
+	(PENDING_MARKERS ??= new WeakMap()).set(node, [parent, null]);
+}
+
+/** Whether `node` is a marker still to be placed (placeAtCommit, expectMarker). */
 export function markerPending(node: Node): boolean {
 	return PENDING_MARKERS !== null && node.parentNode === null && PENDING_MARKERS.has(node);
 }
@@ -824,8 +832,9 @@ export function listNext(state: ForSlot, parentBlock: Block, at: number): SlotNe
 	const tx = ROOT_RENDER_TRANSACTION;
 	if (tx === null) return null;
 	if (state.next !== null && state.next.tx === tx) return slotNext(state);
-	// A hydrating list's end may still be to place (placeAtCommit): only then
-	// is it parentless, so an ordinary list update makes no extra call.
+	// A hydrating or upgraded list's end may still be to place (placeAtCommit,
+	// expectMarker): only then is it parentless, so an ordinary list update
+	// makes no extra call.
 	const parent = state.end.parentNode ?? markerParent(state.end)!;
 	if ((HOST_BODY && state.adopt !== null) || !usesFrontier(parentBlock, parent)) return null;
 	if (tx.portalFrontiers !== null) tx.portalFrontiers.delete(parent);

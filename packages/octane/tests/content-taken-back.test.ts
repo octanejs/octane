@@ -13,6 +13,13 @@ interface Api {
 
 const EDITORS = '[1, 2].map((id) => <Editor key={id} />)';
 
+/** What shows `on` with a list: 1 is a list of editors, except in the last. */
+const lists: Record<string, string> = {
+	'a list': `<div>{on === 1 ? ${EDITORS} : on ? <i>two</i> : null}</div>`,
+	'a list beside an element': `<div>{on === 1 ? ${EDITORS} : on ? <Note on={on} /> : null}<i>i</i></div>`,
+	'a list between elements': `<div><u>u</u>{on === 1 ? ${EDITORS} : on ? <i>two</i> : null}<i>i</i></div>`,
+	'a list that grows': `<div>{on === 2 ? null : (on ? [3, 1, 2] : [1, 3]).map((id) => <Editor key={id} />)}<i>i</i></div>`,
+};
 /** What shows `on`: nothing for 0, and mostly something else for 1 than for 2. */
 const holes: Record<string, string> = {
 	'an element': '<div>{on ? <b>{on}</b> : null}</div>',
@@ -21,9 +28,7 @@ const holes: Record<string, string> = {
 	'a component between elements': '<div><u>u</u>{on ? <Editor /> : null}<i>i</i></div>',
 	'one component or another': '<div>{on === 1 ? <Editor /> : <Note on={on} />}</div>',
 	'two elements': '<div>{on === 1 ? <><b>1</b><b>2</b></> : on ? <i>two</i> : null}</div>',
-	'a list': `<div>{on === 1 ? ${EDITORS} : on ? <i>two</i> : null}</div>`,
-	'a list beside an element': `<div>{on === 1 ? ${EDITORS} : on ? <Note on={on} /> : null}<i>i</i></div>`,
-	'a list that grows': `<div>{on === 2 ? null : (on ? [3, 1, 2] : [1, 3]).map((id) => <Editor key={id} />)}<i>i</i></div>`,
+	...lists,
 	'children of a component': '<Card>{on ? <b>{on}</b> : null}</Card>',
 	'the whole output': '{on ? <b>{on}</b> : null}',
 };
@@ -46,7 +51,7 @@ function Editor() {
 function Note({ on }) { return <p>note {on}</p>; }
 function Card({ children }) { return <section>{children}</section>; }
 function Again() { if (api.next.length !== 0) api.set(api.next.shift()); return null; }
-function View({ on }) ${view.replace('$', () => `<main>${hole}<Again on={on} /></main>`)}
+function View({ on }) ${view.replace('$', () => `${hole}<Again on={on} />`)}
 export function App({ first }) {
 	const [on, set] = useState(first);
 	api.set = set;
@@ -78,11 +83,15 @@ describe('content that a render prepares and takes back', () => {
 		await act(async () => roots.splice(0).forEach((root) => root.unmount()));
 	});
 
-	for (const [forms, view] of [
-		[holes, '{ return $; }'],
-		[templates, '@{ $ }'],
+	for (const [forms, where, view] of [
+		[holes, 'in an element', '{ return <main>$</main>; }'],
+		// Without an element around it, the list's element is a value: Octane learns
+		// only while it renders that the children have become a list.
+		[lists, 'in a fragment', '{ return <>$</>; }'],
+		[lists, 'in a component', '{ return <Card>$</Card>; }'],
+		[templates, 'in a template', '@{ <main>$</main> }'],
 	] as const)
-		describe.each(Object.entries(forms))('%s', (_, hole) => {
+		describe.each(Object.entries(forms))(`%s ${where}`, (_, hole) => {
 			it.each(orders)('shows the last of %i, %i, %i, …', async (...order) => {
 				const text = source(hole, view);
 				const load = () =>

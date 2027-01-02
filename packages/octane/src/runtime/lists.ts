@@ -1965,7 +1965,7 @@ export function reconcileKeyed<T>(
 			: undefined;
 	const oldSize = state.size;
 	const newLen = items.length;
-	const parentNode = state.end.parentNode!;
+	const parentNode = state.end.parentNode ?? markerParent(state.end)!;
 	// Where this reconcile's commit entry goes if it changes the list's structure
 	// (listNext), and that entry's pending structure once it does.
 	let next: SlotNext | null | undefined;
@@ -2969,7 +2969,7 @@ function mountUnkeyedRow<T>(
 	if (cur !== null) state.inOrder = false;
 	const block = mountItem(
 		parentBlock,
-		state.end.parentNode!,
+		state.end.parentNode ?? markerParent(state.end)!,
 		cur ? cur.startMarker! : state.end,
 		item,
 		index,
