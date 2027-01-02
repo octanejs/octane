@@ -1715,4 +1715,98 @@ export function App(props) @{
 			}
 		},
 	);
+
+	// A component passed as children reads for itself, as in the first render,
+	// whichever template wrote the children before it.
+	it.each(
+		MODES.flatMap((mode) =>
+			[
+				'<Theme value="a">CHILDREN</Theme>',
+				'<Hydrate when={load()} split={false}>CHILDREN</Hydrate>',
+			].flatMap((frame) => [false, true].map((reads) => ({ frame, reads, ...mode }))),
+		),
+	)(
+		'reads one in a component that replaces the children of $frame, read before: $reads ($name)',
+		async ({ frame, reads, ...mode }) => {
+			const source = `import { createContext, Hydrate, use } from 'octane';
+import { load } from 'octane/hydration';
+import { signal$ } from 'octane/signals';
+const Shared = createContext(null);
+const Theme = createContext('none');
+function Own() @{
+ const count$ = use(Shared);
+ <output>{count$.get() as string}</output>
+}
+function Tabs(props) {
+ return <Shared value={props.count$}>${frame.replace('CHILDREN', '{props.own ? Own : props.children}')}</Shared>;
+}
+export function App(props) @{
+ const count$ = signal$(3);
+ <main>
+  <Tabs own={props.own} count$={count$}><output>{(props.reads ? count$.get() : 'app') as string}</output></Tabs>
+  <button onClick={() => count$.set(count$.get() + 1)}>add</button>
+ </main>
+}`;
+			const shown = async (own: boolean) => {
+				const view = await mountClient(source, mode, { own, reads });
+				try {
+					view.update({ own: true, reads });
+					const before = view.texts();
+					view.click('button');
+					return [before, view.texts()];
+				} finally {
+					view.unmount();
+				}
+			};
+			const first = await shown(true);
+			expect(await shown(false)).toEqual(first);
+		},
+	);
+
+	// The writer leaves with the children that its own ones replace.
+	it.each(MODES.flatMap((mode) => [false, true].map((reads) => ({ reads, ...mode }))))(
+		'updates one in the children of a component that the provider around it shows alone, read before: $reads ($name)',
+		async ({ reads, ...mode }) => {
+			const view = await mountClient(
+				`import { createContext, useState } from 'octane';
+import { signal$ } from 'octane/signals';
+const Theme = createContext('none');
+function Show(props) @{ <i>{props.label as string}</i> }
+function Panel(props) @{
+ <button class="alone" onClick={() => props.showAlone(() => props.children)}>alone</button>
+}
+function Writer(props) @{
+ const label$ = signal$('writer');
+ <Panel showAlone={props.showAlone}>
+  <output>{props.count$.get() as string}</output>
+  <Show label="shown" />
+ </Panel>
+}
+function Frame(props) {
+ return <Theme value="a">{props.alone ?? props.children}</Theme>;
+}
+export function App(props) @{
+ const count$ = signal$(3);
+ const [alone, setAlone] = useState(null);
+ <main>
+  <Frame alone={alone}>
+   <output>{(props.reads ? count$.get() : 'app') as string}</output>
+   <Writer showAlone={setAlone} count$={count$} />
+  </Frame>
+  <button class="add" onClick={() => count$.set(count$.get() + 1)}>add</button>
+ </main>
+}`,
+				mode,
+				{ reads },
+			);
+			try {
+				view.click('.alone');
+				expect(view.texts()).toEqual(['3']);
+				view.click('.add');
+				expect(view.texts()).toEqual(['4']);
+			} finally {
+				view.unmount();
+			}
+		},
+	);
 });
