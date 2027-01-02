@@ -126,7 +126,7 @@ describe('rule C: <style>{expr}</style> is an ordinary element', () => {
 		const { code } = compile(PLAIN, 'style-value.tsrx', { mode: 'server' });
 		expect(code).not.toContain('injectStyle');
 		expect(code).not.toMatch(/tsrx-[a-z0-9]+/);
-		expect(code).toContain('<style>${_$ssrChildText(props.css, __s)}</style>');
+		expect(code).toContain("<style>${_$ssrStyleChildText(props.css, __s, 'opaque')}</style>");
 		expect(code).not.toContain('ssrStyleResource');
 	});
 
@@ -143,7 +143,9 @@ describe('rule C: <style>{expr}</style> is an ordinary element', () => {
 		expect(unescaped).not.toContain(`<style ${hash}`);
 		if ('mode' in options && options.mode === 'server') {
 			expect(unescaped).toContain(`<section class="${hash}">`);
-			expect(unescaped).toContain('<style>${_$ssrChildText(props.css, __s)}</style>');
+			expect(unescaped).toContain(
+				"<style>${_$ssrStyleChildText(props.css, __s, 'opaque')}</style>",
+			);
 		} else {
 			// The client template needs no quotes around a single class token.
 			expect(unescaped).toContain(`<section class=${hash}><style></style><div class="a ${hash}">`);

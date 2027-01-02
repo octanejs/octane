@@ -184,6 +184,7 @@ import {
 	resolveLazyDefaultProps as lazyResolvedProps,
 	textareaChildText,
 } from './shared-value-helpers.js';
+import { escapeHtmlStyleText } from './style-values.js';
 
 // Shared client/SSR CSS helpers (single source in css.ts so class strings and
 // hyphenated style keys stay byte-equal across the two runtimes).
@@ -2436,6 +2437,14 @@ export function ssrText(v: unknown): string {
 	return escapeHtml(v);
 }
 
+/** A dynamic text hole in HTML `<style>`: raw stylesheet data. */
+export function ssrStyleText(v: unknown, namespace: AttributeNamespace): string {
+	if (resolveAttributeNamespace(namespace) !== 'html') return ssrText(v);
+	if (probingDangerHtmlChild(v)) return '';
+	if (v == null || v === false) return '';
+	return escapeHtmlStyleText(v);
+}
+
 /**
  * A dynamic text hole that shares its parent with sibling nodes. The client
  * reserves one `<!>` position for it and walks later siblings from there, so
@@ -2680,6 +2689,20 @@ export function ssrChildText(v: unknown, scope: SSRScope): string {
 	return escapeHtml(v);
 }
 
+/** An only-child primitive in HTML `<style>`: raw stylesheet text, not HTML-escaped text. */
+export function ssrStyleChildText(
+	v: unknown,
+	scope: SSRScope,
+	namespace: AttributeNamespace,
+): string {
+	if (resolveAttributeNamespace(namespace) !== 'html') return ssrChildText(v, scope);
+	if (isSignalHandle(v)) v = readSignalBinding(v);
+	if (probingDangerHtmlChild(v)) return '';
+	if (v == null || v === false || v === true) return '';
+	if (typeof v === 'object' || typeof v === 'function') return ssrChild(v, scope);
+	return escapeHtmlStyleText(v);
+}
+
 /** @internal First-child renderable hole in a newline-eating HTML element. */
 export function ssrChildTextPre(v: unknown, scope: SSRScope): string {
 	const content = ssrChildText(v, scope);
@@ -2873,7 +2896,9 @@ function ssrHostElement(
 				inner =
 					semanticTag === 'script'
 						? escapeInlineScriptContent(rawText)
-						: escapeEntireInlineStyleContent(rawText);
+						: namespace === 'html'
+							? escapeEntireInlineStyleContent(rawText)
+							: escapeHtml(rawText);
 			} else {
 				// A de-opt host whose children contain COMPONENTS renders those children on the
 				// client through `hostElementBody` → `childSlot` (a Block path that ADOPTS markers
@@ -4418,6 +4443,17 @@ export function ssrScriptChildrenSources(
 	if (typeof value !== 'string' || resolveAttributeNamespace(namespace) !== 'html')
 		return ssrChildText(value, scope);
 	return probingDangerHtmlChild(value) ? '' : escapeInlineScriptContent(value);
+}
+
+/** Serialize a compiled HTML style's children as raw stylesheet data. */
+export function ssrStyleChildrenSources(
+	sources: readonly (readonly [boolean, unknown])[],
+	renderFallback: () => string,
+	scope: SSRScope,
+	namespace: AttributeNamespace,
+): string {
+	const child = finalPresentSource(sources);
+	return child[0] ? ssrStyleChildText(child[1], scope, namespace) : renderFallback();
 }
 
 /**

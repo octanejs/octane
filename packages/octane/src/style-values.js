@@ -1,4 +1,20 @@
 /** Canonical CSS serialization shared by static bakes, renderers and DOM bindings. */
+
+/**
+ * Serialize one piece of text inside an HTML `<style>` element. CSS needs `&`
+ * and ordinary comparison `<` bytes, so HTML escaping is wrong there; only a
+ * `<` that can begin markup now, or one at the end of this piece that could
+ * begin markup once the next piece is concatenated, is written as a CSS escape.
+ * In a CSS string the escape denotes the same character; outside one it is the
+ * smallest closed form that prevents user text from leaving the raw-text host.
+ * A `<` that CSS already escapes gives its own backslash to the new escape.
+ */
+export function escapeHtmlStyleText(value) {
+	return String(value).replace(/(\\?<)(?=[A-Za-z/!?]|$)|\\[\s\S]/g, (match, open) =>
+		open ? '\\3c ' : match,
+	);
+}
+
 // React's `isUnitlessNumber` set. Stored in a canonical form — lowercased with
 // dashes stripped — so a camelCase (`lineHeight`), kebab (`line-height`), or
 // vendor-prefixed key all match after the same normalization.
