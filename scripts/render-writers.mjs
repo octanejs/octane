@@ -274,6 +274,10 @@ export const AUDITED_FRESH = new Map(
 				1,
 				'an active non-aborted, non-rollback transaction with a parent queues deletion and returns',
 			],
+		'component-slots.ts:deferSingleRootSlot:call:insertBefore:tmp.parentNode!.insertBefore': [
+			1,
+			'runs in the same open render as the frontier test that placed tmp, still in DOM that render created',
+		],
 		'deopt.ts:deoptItemBody:call:replaceChild:host.replaceChild': [
 			1,
 			'host is a distinct, unlanded frontier marked by $$next',
