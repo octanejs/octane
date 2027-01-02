@@ -41,6 +41,8 @@ const forms: Record<string, string> = {
 	'one prop': `<div id="el" dangerouslySetInnerHTML={s.raw ? { __html: s.html } : undefined}>{s.raw ? null : <>$</>}</div>`,
 	'spread props': `<div id="el" {...(s.raw ? { dangerouslySetInnerHTML: { __html: s.html } } : { children: <>$</> })} />`,
 	'a tag from a variable': `{s.raw ? <Tag id="el" ${HTML} /> : <Tag id="el">$</Tag>}`,
+	'a tag from a variable with children passed on': '<Box s={s}>$</Box>',
+	'a tag from a variable with children from a template': '<BoxFrom s={s} />',
 };
 
 /** What the element shows when it has children. */
@@ -78,6 +80,8 @@ function Editor() {
 function Slow() { return <b>{use(load())}</b>; }
 function Library() { api.library(); return null; }
 function Card({ children }) { return <section>{children}</section>; }
+function Box({ s, children }) @{ <Tag id="el" {...(s.raw ? { dangerouslySetInnerHTML: { __html: s.html } } : { children })} /> }
+function BoxFrom({ s }) @{ <Box s={s}>${kids}</Box> }
 function Pane({ s }) { if (s.raw) return <div id="el" ${HTML} />; return <div id="el">${kids}</div>; }
 export function App() {
 	const [s, set] = useState(${JSON.stringify(first)});
@@ -92,7 +96,7 @@ describe.each([['development'], ['production']])('raw HTML and children (%s)', (
 
 	async function start(form: string, kids: string, raw: boolean, hydrated = false) {
 		const text = source(form, kids, { raw, html: '<b>raw</b>', n: 1 });
-		const options = { id: `/virtual/raw-${text.length}.tsx`, dev: mode === 'development' };
+		const options = { id: `/virtual/raw-${text.length}.tsrx`, dev: mode === 'development' };
 		const client = loadCompiledFixtureSource<{ App: any; api: Api }>(text, {
 			...options,
 			mode: 'client',
@@ -190,6 +194,21 @@ describe.each([['development'], ['production']])('raw HTML and children (%s)', (
 				expect(node.parentNode).toBe(dialog);
 			});
 
+		for (const [name, kids] of Object.entries(children))
+			it(`${name}, as one render goes to raw HTML and back`, async () => {
+				await start(form, kids.source, false);
+				api.library = () => {
+					api.library = () => {};
+					api.set({ raw: false });
+				};
+				await set({ raw: true });
+				expect(shown()).toBe(kids.page);
+				await set({ n: 2 });
+				expect(shown()).toBe(kids.page);
+				await set({ raw: true });
+				expect(shown()).toBe('<b>raw</b>');
+			});
+
 		it('takes the raw HTML back while the children wait', async () => {
 			await start(form, '<Editor /><Slow />', true);
 			for (const html of ['<b>raw</b>', '<b>other</b>']) {
@@ -201,6 +220,7 @@ describe.each([['development'], ['production']])('raw HTML and children (%s)', (
 			}
 			expect(log()).toEqual([]);
 			await set({ raw: false });
+			await set({ n: 2 });
 			await act(async () => api.answer());
 			expect(shown()).toBe('<input title="editor"><b>data</b>');
 			expect(log()).toEqual(['mounted']);

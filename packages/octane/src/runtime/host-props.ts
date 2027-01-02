@@ -79,7 +79,7 @@ import {
 } from './render.js';
 import { setEventHandler } from './hydration-presentation.js';
 import { noteDeoptRef, markInputCheckedness } from './deopt.js';
-import { journalBag } from './commit.js';
+import { journalBag, journalObjectOnce } from './commit.js';
 import { getFirstChild, coerceText } from './templates.js';
 import { setFormAction, setFormActionAttribute } from './actions.js';
 import {
@@ -352,18 +352,18 @@ export function setScriptText(el: Element, value: any): void {
 	el.textContent = raw;
 }
 
-/** An element's raw HTML write in this render, in case its children have to leave first. */
+/** An element's raw HTML write in this render, in case its children have to leave first or return. */
 const DANGER_HTML_WRITE = '__oct_dangerWrite';
 /** The render in which raw HTML gives way to children. */
 export const DANGER_HTML_LEAVES = '__oct_dangerLeaves';
-type HTMLWrite = [el: Element | null, html: string];
+type HTMLWrite = [el: Element | null, html: string, overChildren: boolean];
 
 /**
  * React-compatible `dangerouslySetInnerHTML`. Hydration keeps an adopted
  * element's server content (HydrationCapability.adoptHTML) and accepts it as
  * the client's HTML, so only a changed string rewrites it, as in React 19.3.
  */
-export function setHTML(el: Element, value: any): void {
+export function setHTML(el: Element, value: any, overChildren = false): void {
 	const next = value == null ? '' : String(value);
 	const html = typeof value === 'object' ? trustedOr(value, next) : next;
 	const host = el as any;
@@ -387,7 +387,7 @@ export function setHTML(el: Element, value: any): void {
 	// dropped one leaves the committed nodes, and any input in them, untouched.
 	const transaction = ROOT_RENDER_TRANSACTION === null ? null : pendingWrites(CURRENT_BLOCK);
 	if (transaction !== null) {
-		const write: HTMLWrite = [el, html];
+		const write: HTMLWrite = [el, html, overChildren];
 		journalBag();
 		journalRootProperty(el, DANGER_HTML_WRITE, host[DANGER_HTML_WRITE]);
 		host[DANGER_HTML_WRITE] = write;
@@ -434,8 +434,13 @@ export function setDangerouslySetInnerHTML(el: Element, value: any): void {
 		// erase ordinary children. Transitioning away from an active writer clears
 		// the raw content it owned.
 		if (wasActive) {
-			setHTML(el, null);
 			const host = el as any;
+			const write: HTMLWrite | undefined = host[DANGER_HTML_WRITE];
+			if (write?.[0] && write[2]) {
+				// Only an earlier pass of this render had raw HTML: nothing to clear.
+				journalObjectOnce(write);
+				write[0] = null;
+			} else setHTML(el, null);
 			// Ordinary children can now replace the cached empty HTML.
 			if (host[DANGER_HTML_VALUE] !== undefined) {
 				journalRootProperty(el, DANGER_HTML_VALUE, host[DANGER_HTML_VALUE]);
@@ -456,7 +461,7 @@ export function setDangerouslySetInnerHTML(el: Element, value: any): void {
 	}
 	(el as any)[DANGER_HTML_ACTIVE] = true;
 	if (!DANGER_HTML_EVER_ACTIVE) markDangerHtmlEverActive();
-	setHTML(el, value.__html);
+	setHTML(el, value.__html, !wasActive);
 }
 
 /**
@@ -474,7 +479,10 @@ export function unmountBeforeHTML(el: Element, unmount: () => void): void {
 	}
 	const write: HTMLWrite | undefined = host[DANGER_HTML_WRITE];
 	if (write === undefined) return;
-	ROOT_RENDER_TRANSACTION!.ops.push(commitHTML, (host[DANGER_HTML_WRITE] = [el, write[1]]));
+	ROOT_RENDER_TRANSACTION!.ops.push(
+		commitHTML,
+		(host[DANGER_HTML_WRITE] = [el, write[1], write[2]]),
+	);
 	write[0] = null;
 }
 
