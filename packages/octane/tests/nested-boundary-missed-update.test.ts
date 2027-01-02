@@ -1,0 +1,340 @@
+// A loading area inside another one. An update can suspend in the outer area
+// before it reaches the inner one, which then still waits for the old data.
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDataStore, read } from '../src/data/index.js';
+import * as octaneData from '../src/data/octane.js';
+import { act, createRoot, startTransition, type Root } from '../src/index.js';
+import { loadCompiledFixtureSource } from './_server-fixture.js';
+
+type Api = {
+	setId(id: number): void;
+	requests: string[];
+	request(key: string): Promise<string>;
+	answer(key: string): void;
+	fail(key: string): void;
+};
+
+const PRELUDE = `import { createContext, memo, Suspense, use, useState, useSyncExternalStore } from 'octane';
+const answers = new Map();
+export const api = { requests: [], request, setId: null };
+function request(key) {
+	const entry = Promise.withResolvers();
+	entry.promise.catch(() => {});
+	api.requests.push(key);
+	answers.set(key, [...(answers.get(key) ?? []), entry]);
+	return entry.promise;
+}
+const cache = new Map();
+function load(key) {
+	if (!cache.has(key)) cache.set(key, request(key));
+	return cache.get(key);
+}
+api.answer = (key) => { for (const entry of answers.get(key) ?? []) entry.resolve(key); };
+api.fail = (key) => { for (const entry of answers.get(key) ?? []) entry.reject(new Error(key)); };
+function Show({ name, id }) { const value = use(load(name + ' ' + id)); return <b>{value}</b>; }
+function Fresh({ name, id }) { const value = use(request(name + ' ' + id)); return <b>{value}</b>; }
+function First({ name, id }) { const [first] = useState(id); const value = use(load(name + ' ' + first)); return <b>{value}</b>; }
+function Thrown({ name, id }) {
+	const promise = load(name + ' ' + id);
+	if (promise.value === undefined) throw promise.then((value) => { promise.value = value; });
+	return <b>{promise.value}</b>;
+}
+const Id = createContext(0);
+function Provider({ children }) { const [id, setId] = useState(1); api.setId = setId; return <Id value={id}>{children}</Id>; }
+function ShowContext({ name }) { const id = use(Id); return <Show name={name} id={id} />; }
+let stored = 1;
+const listeners = new Set();
+const subscribe = (listener) => { listeners.add(listener); return () => listeners.delete(listener); };
+function ShowStore({ name }) { const id = useSyncExternalStore(subscribe, () => stored); return <Show name={name} id={id} />; }
+function Own({ name }) { const [id, setId] = useState(1); api.setId = setId; return <Show name={name} id={id} />; }
+function Inside({ children }) { const [id, setId] = useState(1); api.setId = setId; return children(id); }
+`;
+const ABOVE = (body: string) =>
+	`export function App() { const [id, setId] = useState(1); api.setId = setId; return <main><Suspense fallback={<i>loading</i>}>${body}</Suspense></main>; }`;
+const STATIC = (body: string, setup = '') =>
+	`${setup}export function App() { return <main><Suspense fallback={<i>loading</i>}>${body}</Suspense></main>; }`;
+const REVIEWS = (body: string) => `<Suspense fallback={<i>loading reviews</i>}>${body}</Suspense>`;
+
+/** Where the product number lives, and how the inner area reads it. */
+const PAGES: Record<string, string> = {
+	'state above both areas': ABOVE(
+		`<section><Show name="product" id={id} />${REVIEWS('<Show name="reviews" id={id} />')}</section>`,
+	),
+	'state inside the outer area': STATIC(
+		`<Product />`,
+		`function Product() { const [id, setId] = useState(1); api.setId = setId; return <section><Show name="product" id={id} />${REVIEWS('<Show name="reviews" id={id} />')}</section>; }\n`,
+	),
+	'@try blocks': `function Product({ id }) @{
+	<section>
+		<Show name="product" id={id} />
+		@try { <Show name="reviews" id={id} /> } @pending { <i>loading reviews</i> }
+	</section>
+}
+export function App() @{
+	const [id, setId] = useState(1);
+	api.setId = setId;
+	<main>@try { <Product id={id} /> } @pending { <i>loading</i> }</main>
+}`,
+	'hook state from the props': ABOVE(
+		`<section><Show name="product" id={id} />${REVIEWS('<First name="reviews" id={id} />')}</section>`,
+	),
+	'a thrown promise': ABOVE(
+		`<section><Show name="product" id={id} />${REVIEWS('<Thrown name="reviews" id={id} />')}</section>`,
+	),
+	'a context provider with children': STATIC(
+		`<Provider><section><ShowContext name="product" />${REVIEWS('<ShowContext name="reviews" />')}</section></Provider>`,
+	),
+	'a store': STATIC(
+		`<section><ShowStore name="product" />${REVIEWS('<ShowStore name="reviews" />')}</section>`,
+		'api.setId = (id) => { stored = id; for (const listener of [...listeners]) listener(); };\n',
+	),
+};
+
+/** The text that is not hidden. */
+function shown(node: Node): string {
+	return Array.from(node.childNodes, (child) => {
+		if (child.nodeType === 3) return (child as Text).data;
+		if (child.nodeType !== 1 || (child as HTMLElement).style.display === 'none') return '';
+		return shown(child) + (/^[bi]$/i.test(child.nodeName) ? '. ' : '');
+	}).join('');
+}
+
+describe.each(['dev', 'prod'])('a loading area inside one that an update hides (%s)', (mode) => {
+	let root: Root | undefined;
+	let container: HTMLElement | undefined;
+	let current: Api;
+	function close() {
+		root?.unmount();
+		root = undefined;
+		container?.remove();
+	}
+	afterEach(() => {
+		vi.restoreAllMocks();
+		close();
+	});
+
+	async function open(app: string, runtimeModules?: Record<string, unknown>) {
+		const module = loadCompiledFixtureSource<{ App: any; api: Api }>(PRELUDE + app, {
+			id: '/virtual/nested-areas.tsrx',
+			mode: 'client',
+			compileOptions: { dev: mode === 'dev' },
+			runtimeModules,
+		});
+		const { api } = module;
+		current = api;
+		container = document.createElement('div');
+		document.body.append(container);
+		root = createRoot(container);
+		await act(async () => root!.render(module.App));
+		const page = () => shown(container!).trim();
+		const step = async (run: () => void) => {
+			await act(async () => run());
+			return page();
+		};
+		return {
+			api,
+			page,
+			container,
+			to: (id: number) => step(() => api.setId(id)),
+			answer: (...keys: string[]) => step(() => keys.forEach((key) => api.answer(key))),
+			fail: (key: string) => step(() => api.fail(key)),
+		};
+	}
+
+	for (const [name, app] of Object.entries(PAGES)) {
+		it(`shows the reviews of the product that is open: ${name}`, async () => {
+			const { to, answer } = await open(app);
+			expect(await answer('product 1')).toBe('product 1. loading reviews.');
+			expect(await to(2)).toBe('loading.');
+			expect(await answer('product 2')).toBe('product 2. loading reviews.');
+			// The old answer makes a context or store reader ask for the new one.
+			expect(await answer('reviews 1')).toBe('product 2. loading reviews.');
+			expect(await answer('reviews 2')).toBe('product 2. reviews 2.');
+		});
+
+		it(`ends loading when the old reviews arrive first: ${name}`, async () => {
+			const { to, answer } = await open(app);
+			await answer('product 1');
+			await to(2);
+			expect(await answer('reviews 1')).toBe('loading.');
+			expect(await answer('product 2')).toBe('product 2. loading reviews.');
+			expect(await answer('reviews 2')).toBe('product 2. reviews 2.');
+		});
+
+		it(`ignores an old request that fails: ${name}`, async () => {
+			const { to, answer, fail } = await open(app);
+			await answer('product 1');
+			await to(2);
+			await answer('product 2');
+			expect(await fail('reviews 1')).toBe('product 2. loading reviews.');
+			expect(await answer('reviews 2')).toBe('product 2. reviews 2.');
+		});
+	}
+
+	it('shows the new reviews as soon as they arrive, and nothing of the old ones after', async () => {
+		const { to, answer } = await open(PAGES['state above both areas']);
+		await answer('product 1');
+		await to(2);
+		await answer('product 2');
+		expect(await answer('reviews 2')).toBe('product 2. reviews 2.');
+		expect(await answer('reviews 1')).toBe('product 2. reviews 2.');
+	});
+
+	it('goes back to a product whose data is still on its way', async () => {
+		const { to, answer, api } = await open(PAGES['state above both areas']);
+		await answer('product 1');
+		await to(2);
+		expect(await to(1)).toBe('product 1. loading reviews.');
+		await answer('product 2', 'reviews 2');
+		expect(await answer('reviews 1')).toBe('product 1. reviews 1.');
+		expect(api.requests).toEqual(['product 1', 'reviews 1', 'product 2']);
+	});
+
+	it('updates each of three areas and two beside each other', async () => {
+		const { to, answer } = await open(
+			ABOVE(
+				`<section><Show name="product" id={id} />${REVIEWS(
+					`<div><Show name="reviews" id={id} /><Suspense fallback={<i>loading photos</i>}><Show name="photos" id={id} /></Suspense></div>`,
+				)}<Suspense fallback={<i>loading offers</i>}><Show name="offers" id={id} /></Suspense></section>`,
+			),
+		);
+		expect(await answer('product 1', 'reviews 1')).toBe(
+			'product 1. reviews 1. loading photos. loading offers.',
+		);
+		expect(await to(2)).toBe('loading.');
+		expect(await answer('product 2')).toBe('product 2. loading reviews. loading offers.');
+		expect(await answer('photos 1', 'offers 1')).toBe(
+			'product 2. loading reviews. loading offers.',
+		);
+		expect(await answer('offers 2')).toBe('product 2. loading reviews. offers 2.');
+		await answer('reviews 2');
+		expect(await answer('photos 2')).toBe('product 2. reviews 2. photos 2. offers 2.');
+	});
+
+	it('shows data that arrives while the outer area waits for something else', async () => {
+		const { to, answer, api } = await open(
+			STATIC(
+				`<section><Own name="product" /><div>${REVIEWS('<Show name="news" id={7} />')}</div></section>`,
+			),
+		);
+		expect(await answer('product 1')).toBe('product 1. loading reviews.');
+		expect(await to(2)).toBe('loading.');
+		expect(await answer('news 7')).toBe('loading.');
+		expect(await answer('product 2')).toBe('product 2. news 7.');
+		expect(api.requests).toEqual(['product 1', 'news 7', 'product 2']);
+	});
+
+	it('shows data from an `octane/data` store whose server answers at once', async () => {
+		const any = {
+			'~standard': { version: 1, vendor: 'test', validate: (value: any) => ({ value }) },
+		};
+		const item = read({ name: 'item', output: any as any, input: any as any });
+		const store = createDataStore({
+			transport: async ({ input }) => ({
+				ok: true,
+				value: input === 'reviews 2' ? input : await current.request(input as string),
+			}),
+		});
+		const { to, answer } = await open(
+			`import { DataProvider, useRead } from 'octane/data/octane';
+import { item, store } from 'store';
+function Item({ name, id }) { const value = useRead(store.read(item, name + ' ' + id)); return <b>{value}</b>; }
+export function App() {
+	const [id, setId] = useState(1);
+	api.setId = setId;
+	return <DataProvider store={store}><Suspense fallback={<i>loading</i>}><section>
+		<Item name="product" id={id} />${REVIEWS('<Item name="reviews" id={id} />')}
+	</section></Suspense></DataProvider>;
+}`,
+			{ 'octane/data/octane': octaneData, store: { item, store } },
+		);
+		expect(await answer('product 1')).toBe('product 1. loading reviews.');
+		expect(await to(2)).toBe('loading.');
+		expect(await answer('product 2')).toBe('product 2. reviews 2.');
+	});
+
+	it('keeps the request of an area that the update does not concern', async () => {
+		const { to, answer, api } = await open(
+			STATIC(
+				`<section><Product /><div>${REVIEWS('<Fresh name="news" id={7} />')}</div></section>`,
+				`function Product() { const [id, setId] = useState(1); api.setId = setId; return <p><Show name="product" id={id} />${REVIEWS('<Show name="reviews" id={id} />')}</p>; }\n`,
+			),
+		);
+		// No cache: a render that does not keep the request asks again.
+		const asked = () => api.requests.filter((key) => key === 'news 7').length;
+		await answer('product 1');
+		const before = asked();
+		await to(2);
+		await answer('product 2');
+		expect(await answer('reviews 2')).toBe('product 2. reviews 2. loading reviews.');
+		expect(asked()).toBe(before);
+		expect(await answer('news 7')).toBe('product 2. reviews 2. news 7.');
+	});
+
+	// The render after an answer can stop at any component and go on in a later task.
+	it.each(['state above both areas', 'state inside the outer area', 'a store'])(
+		'shows the reviews of the open product when that render is split: %s',
+		async (name) => {
+			const app = PAGES[name].replace(
+				/<Suspense fallback=\{<i>loading reviews.*?<\/Suspense>/,
+				(reviews) => `${reviews}${reviews.replaceAll('reviews', 'offers')}`,
+			);
+			expect(app).toContain('loading offers');
+			// The first transition on a page makes its renders divisible.
+			startTransition(() => {});
+			for (const [id, together] of [
+				[2, false],
+				[3, true],
+			] as const) {
+				for (let look = 0, ended = true; ended; look++) {
+					const { to, answer, api, page } = await open(app);
+					await answer('product 1');
+					await to(2);
+					let left = look;
+					let now = performance.now();
+					vi.spyOn(performance, 'now').mockImplementation(() => (left-- === 0 ? (now += 50) : now));
+					// The answer alone, or the next update in the same moment.
+					await act(async () => {
+						api.answer('product 2');
+						if (together) api.setId(id);
+					});
+					ended = left < 0;
+					vi.restoreAllMocks();
+					if (together) await answer(`product ${id}`);
+					await answer('reviews 1', 'offers 1');
+					const where = `split at look ${look}`;
+					expect(page(), where).toBe(`product ${id}. loading reviews. loading offers.`);
+					await answer(`reviews ${id}`, `offers ${id}`);
+					expect(page(), where).toBe(`product ${id}. reviews ${id}. offers ${id}.`);
+					close();
+				}
+			}
+		},
+	);
+
+	it('keeps the state of an inner area that was already shown', async () => {
+		const { to, answer, container } = await open(
+			ABOVE(
+				`<section><Show name="product" id={id} />${REVIEWS('<div><input /><Show name="reviews" id={id} /></div>')}</section>`,
+			),
+		);
+		await answer('product 1', 'reviews 1');
+		const input = container.querySelector('input')!;
+		input.value = 'typed';
+		expect(await to(2)).toBe('loading.');
+		expect(await answer('product 2')).toBe('product 2. loading reviews.');
+		expect(await answer('reviews 2')).toBe('product 2. reviews 2.');
+		expect(container.querySelector('input')).toBe(input);
+		expect(input.value).toBe('typed');
+
+		// A second switch while the reviews of the first one are still on their way.
+		await to(3);
+		await answer('product 3');
+		expect(await to(4)).toBe('loading.');
+		expect(await answer('product 4')).toBe('product 4. loading reviews.');
+		expect(await answer('reviews 3')).toBe('product 4. loading reviews.');
+		expect(await answer('reviews 4')).toBe('product 4. reviews 4.');
+		expect(container.querySelector('input')).toBe(input);
+		expect(input.value).toBe('typed');
+	});
+});

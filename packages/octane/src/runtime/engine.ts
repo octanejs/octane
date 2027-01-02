@@ -348,6 +348,8 @@ import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
 	CURRENT_WARM_EPISODE,
+	endReplay,
+	RESUME_REPLAY,
 	ROOT_RENDER_TRANSACTION,
 	ROOT_DISCARD_STAMP,
 	beginRootRender,
@@ -6004,6 +6006,7 @@ function useSyncExternalStoreImpl<T>(
 			journalRootProperty(inst, 'getSnapshot', inst.getSnapshot);
 			inst.getSnapshot = getSnapshot;
 		}
+		if (RESUME_REPLAY && !Object.is(value, inst.rendered)) endReplay(CURRENT_BLOCK!);
 		inst.rendered = value;
 		if (!Object.is(value, inst.value) || subscribe !== inst.subscribe) {
 			enqueueStoreSync(inst, value, subscribe);

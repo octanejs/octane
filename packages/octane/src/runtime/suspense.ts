@@ -3628,6 +3628,8 @@ function listenForResume(owner: ResumeOwner, thenable: TrackedThenable<any>): vo
 		if (persistent !== null && !persistent.disposed) {
 			const hiddenAncestor = findSuspenseHiddenTry(persistent.parentBlock);
 			if (hiddenAncestor !== null) {
+				// An equal-props bail on the way down must not skip what waited here.
+				invalidateRender(persistent, hiddenAncestor.tryBlock);
 				attemptHiddenReveal(
 					hiddenAncestor,
 					HELD_TRANSITIONS.has(hiddenAncestor) ? 'transition' : 'urgent',
