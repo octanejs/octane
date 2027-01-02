@@ -296,7 +296,6 @@ import {
 	canInheritAsyncAction,
 	inTransitionRender,
 	transitionActionBatchForUpdate,
-	transitionBatchReady,
 	entangleTransitionBatches,
 	noteTransitionBatch,
 	noteTransitionBlock,
@@ -936,7 +935,7 @@ export function flushTransitionActionBatch(batch: TransitionActionBatch): void {
 		const store = STORE_USED && root.storeWrite !== undefined;
 		if (root.suspended || store) wakeBatch(root, store && syncFlush);
 	}
-	if (transitionBatchReady(root)) scheduleTransitionBatch(root, true);
+	scheduleTransitionBatch(root, true);
 }
 /**
  * True while a deferred swap schedules its block or retries the update
@@ -997,7 +996,7 @@ export function retryTransitionBatch(
 	}
 	TRANSITION_DEPTH++;
 	try {
-		if (render && transitionBatchReady(batch)) {
+		if (render) {
 			if (TRANSITION_CELL_HARVEST !== null) reapplyTransitionMemoCells();
 			scheduleTransitionBatch(batch, false);
 		}
@@ -1521,7 +1520,7 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 					try {
 						for (const batch of transaction.batches) {
 							const root = rootTransitionBatch(batch);
-							if (transitionBatchReady(root)) scheduleTransitionBatch(root, false, owner);
+							scheduleTransitionBatch(root, false, owner);
 						}
 					} finally {
 						TRANSITION_DEPTH--;

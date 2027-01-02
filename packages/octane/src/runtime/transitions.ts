@@ -502,9 +502,24 @@ export function transitionActionBatchForUpdate(block?: Block): TransitionActionB
  * and its Actions have settled, unless a dropped render holds it waiting for
  * data (dropTransitionRender): React's suspended lanes.
  */
-export function transitionBatchReady(batch: TransitionActionBatch): boolean {
+export function transitionBatchReady(
+	batch: TransitionActionBatch,
+	owner?: RootRenderOwner,
+): boolean {
 	batch = rootTransitionBatch(batch);
-	return batch.suspended === 0 && !awaitsAction(batch);
+	if (awaitsAction(batch)) return false;
+	if (batch.suspended === 0) return true;
+	// Each root shows a transition once its own data is there. Signals are shared by every root.
+	if (owner === undefined || batch.signals) return false;
+	for (const wait of TRANSITION_WAITS ?? [])
+		if (
+			wait.phase === WAITS &&
+			wait.folded &&
+			wait.owner === owner &&
+			rootTransitionBatch(wait.batch) === batch
+		)
+			return false;
+	return true;
 }
 
 /** Record a Block whose render must process this batch's queued work. */
@@ -535,7 +550,7 @@ export function scheduleTransitionBatch(
 	fresh: boolean,
 	owner?: RootRenderOwner,
 ): void {
-	if (batch.blocks.length === 0) return;
+	if (batch.blocks.length === 0 || awaitsAction(batch)) return;
 	if (MEMO_BAIL && fresh) clearInterruptedRows(batch);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
 		// A queued update that settles on the committed value is not a cause.
@@ -553,10 +568,11 @@ export function scheduleTransitionBatch(
 		}
 	}
 	for (const block of batch.blocks) {
-		if (block.disposed || (owner !== undefined && block.idState.renderOwner !== owner)) continue;
+		const root = block.idState.renderOwner;
+		if (block.disposed || (owner !== undefined && root !== owner)) continue;
+		if (!transitionBatchReady(batch, root)) continue;
 		// Only newly ready work supersedes the previous attempt's deadline.
 		if (fresh) SLICE_STARTS?.delete(block);
-		const root = block.idState.renderOwner;
 		if (root?.current === block && rootRequestBatch(root) === batch) root.retry();
 		else scheduleRender(block);
 		// A block already queued for its pending cue keeps this update for the task.
@@ -923,7 +939,7 @@ function renderGroup(group: TransitionActionBatch): void {
 			for (const wakeable of wait.stops.values()) if (wakeable === undefined) phase = FALLBACK;
 			setWaitPhase(wait, phase);
 		}
-	if (transitionBatchReady(group)) retryTransitionBatch(group, true, false);
+	retryTransitionBatch(group, true, false);
 	for (const { owner, request, stops } of waits)
 		// A root that stopped renders its latest request, which the held state may sit below.
 		if (request !== -1 || stops.has(owner))
@@ -1161,7 +1177,7 @@ export function foldTransitionUpdate(
 	transaction: RootRenderTransaction | null,
 ): boolean {
 	if (
-		!transitionBatchReady(batch) ||
+		!transitionBatchReady(batch, transaction?.owner) ||
 		(!transition &&
 			CUE_RENDERS.length !== 0 &&
 			CUE_RENDERS[CUE_RENDERS.length - 1] === CURRENT_BLOCK)
@@ -1349,7 +1365,7 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 	// except the blocks that still wait for their turn in this drain.
 	if (!holders.includes(owner))
 		for (const batch of transaction.batches ?? [])
-			if (!batches.includes(batch) && transitionBatchReady(batch))
+			if (!batches.includes(batch) && transitionBatchReady(batch, owner))
 				for (const block of batch.blocks)
 					if (!block.pending && block.idState.renderOwner === owner) scheduleRender(block);
 	// Signals are shared by every root. Another root that rendered a batch with
@@ -1496,7 +1512,7 @@ export function requestWaits(owner: RootRenderOwner): boolean {
 	if (batch === null) return false;
 	const root = owner.current!;
 	return (
-		!transitionBatchReady(batch) ||
+		!transitionBatchReady(batch, owner) ||
 		(owner.request !== null && root.pending && root.pendingMode !== 'transition')
 	);
 }
@@ -2781,7 +2797,11 @@ function keepTransitionPending(block: Block): void {
 function hasQueuedTransitionCells(block: Block): boolean {
 	const batches = FLUSHED_TRANSITION_BATCHES;
 	for (let i = CONSUMED_TRANSITION_BLOCKS?.get(block) ?? 0; i < batches.length; i++) {
-		if (batches[i].blocks.indexOf(block) !== -1 && transitionBatchReady(batches[i])) return true;
+		if (
+			batches[i].blocks.indexOf(block) !== -1 &&
+			transitionBatchReady(batches[i], block.idState.renderOwner)
+		)
+			return true;
 	}
 	return false;
 }
@@ -3137,7 +3157,7 @@ export function useDeferredValue<T>(
 		if (
 			s.swap !== null &&
 			ROOT_RENDER_TRANSACTION !== null &&
-			transitionBatchReady(s.swap) &&
+			transitionBatchReady(s.swap, ROOT_RENDER_TRANSACTION.owner) &&
 			(Object.is(s.swapValue, value) || (s.scheduled && isHeldTransition(s.swap)))
 		)
 			noteTransitionBatch(ROOT_RENDER_TRANSACTION, rootTransitionBatch(s.swap));
