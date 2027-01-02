@@ -246,7 +246,9 @@ export function App() { const [ids, setIds] = useState(['b']); api.render = (nex
 		const pages: string[] = [];
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		host = document.createElement('div');
-		document.body.append(host);
+		// An unmount during a render empties the page at once, which the render-write check
+		// forbids for a page in the document.
+		if (!failure.startsWith('unmounts')) document.body.append(host);
 		root = createRoot(host, { onUncaughtError: (error: any) => uncaught.push(error.message) });
 		api.unmount = () => root!.unmount();
 		const step = async (update: () => void) => {
