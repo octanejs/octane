@@ -2988,6 +2988,19 @@ export function renderPreparedChildList(
 	return;
 }
 
+/**
+ * Delete a plain node that an upgraded host has no more use for, at commit, and
+ * take its refs away. A render that suspends and starts again in the same
+ * transaction queues it a second time: its refs are gone once it has left.
+ */
+export function queuePlainDeletion(node: Node): void {
+	queueRootDeletion(
+		DEOPT_REF_DETACH ? () => node.parentNode && DEOPT_REF_DETACH!(node, null) : null,
+		node,
+		node,
+	);
+}
+
 function sweepAdoptedLeftovers(
 	state: ChildSlot,
 	forSlot: ForSlot,
@@ -3002,7 +3015,7 @@ function sweepAdoptedLeftovers(
 		if (n.parentNode !== null) {
 			leaving?.add(n);
 			if (ROOT_RENDER_TRANSACTION !== null) {
-				queueRootDeletion(DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(n, null) : null, n, n);
+				queuePlainDeletion(n);
 			} else {
 				if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(n, null);
 				n.parentNode!.removeChild(n);

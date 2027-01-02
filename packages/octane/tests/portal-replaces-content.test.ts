@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, flushSync, hydrateRoot, startTransition } from '../src/index.js';
 import { renderToString } from 'octane/server';
 import { mount } from './_helpers.js';
@@ -142,9 +142,9 @@ describe.each(BUILDS)('a portal that takes the place of other content, built wit
 			}
 		});
 
-		it('removes what the server rendered', async () => {
+		it.each(Object.entries(CONTENTS))('removes %s from the server', async (_name, content) => {
 			const container = document.createElement('div');
-			const { jsx, html } = CONTENTS.elements;
+			const { jsx, html } = content;
 			container.innerHTML = renderToString(load(build, place, jsx, 'server'), {
 				...props,
 				target: null,
@@ -183,3 +183,74 @@ export function Guest(props) @{ <div>{createPortal(<b>{'guest'}</b>, props.targe
 		}
 	});
 });
+
+/** Content that waits for data, in the place of two elements with a ref. */
+const WAITING = {
+	'a portal': `createPortal(<Wait until={props.request('new')} />, props.target)`,
+	'a component': `<Wait until={props.request('new')} />`,
+};
+
+describe.each(BUILDS)(
+	'refs of content that makes room for other content, built with %o',
+	(build) => {
+		afterEach(() => vi.restoreAllMocks());
+
+		it.each(Object.entries(WAITING))(
+			'are taken away once when %s waits after an interrupted transition',
+			async (_name, waiting) => {
+				const source = `import { createPortal, Suspense, use, useState } from 'octane';
+function Wait(props) @{ <i>{use(props.until)}</i> }
+function Page({ show, ...props }) {
+ return <ul>{[1].map((id) => <li key={id}>
+  <section>{show === 'old'
+   ? [<b key="1" ref={props.first}>{'1'}</b>, <b key="2" ref={props.second}>{'2'}</b>]
+   : show === 'slow' ? <p><Wait until={props.request('slow')} /></p> : ${waiting}}</section>
+  <u />
+ </li>)}</ul>;
+}
+export function App(props) @{
+ const [show, setShow] = useState('old');
+ props.give(setShow);
+ <main><Suspense fallback="waits"><Page {...props} show={show} /></Suspense></main>
+}`;
+				const App = loadCompiledFixtureSource(source, {
+					id: 'refs-of-old-content.tsrx',
+					mode: 'client',
+					compileOptions: { hmr: false, ...build },
+				})['App'];
+				const target = document.createElement('div');
+				const log: string[] = [];
+				const ref = (name: string) => (node: Element | null) =>
+					void log.push(node ? name : `${name} off`);
+				// The first render that waits for one starts it.
+				const requests: Record<string, Promise<string>> = {};
+				const open: ((text: string) => void)[] = [];
+				const request = (name: string) =>
+					(requests[name] ??= new Promise((resolve) => open.push(resolve)));
+				let show!: (content: string) => void;
+				const give = (setShow: typeof show) => (show = setShow);
+				const page = mount(App, { first: ref('1'), second: ref('2'), target, request, give });
+				try {
+					expect(log.splice(0)).toEqual(['1', '2']);
+					await act(async () => {
+						// Each look at the clock uses up the time of a step.
+						let now = 0;
+						vi.spyOn(performance, 'now').mockImplementation(() => (now += 10));
+						startTransition(() => show('slow'));
+						await new Promise((resolve) => setTimeout(resolve, 0));
+						flushSync(() => show('new'));
+					});
+					expect(page.container.textContent).toContain('waits');
+					expect(log).toEqual(['1 off', '2 off']);
+
+					await act(async () => open.forEach((resolve) => resolve('ready')));
+					expect(page.container.textContent + target.textContent!).toBe('ready');
+					expect(page.container.querySelectorAll('b')).toHaveLength(0);
+					expect(log).toEqual(['1 off', '2 off']);
+				} finally {
+					page.unmount();
+				}
+			},
+		);
+	},
+);

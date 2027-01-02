@@ -40,7 +40,6 @@ import {
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
 	bagRecord,
-	DEOPT_REF_DETACH,
 	HOST_ADOPT_QUEUE,
 } from './drivers.js';
 import {
@@ -85,8 +84,8 @@ import {
 } from './host-props.js';
 import { coerceChildText, clearChildContent } from './component-slots.js';
 import { renderSignalChildSlot, type SignalChildSlotRenderer } from './child-slots.js';
-import { teardownChildForSlot } from './deopt.js';
-import { BAG_SIZE, journalBag, journalObjectOnce, queueRootDeletion } from './commit.js';
+import { queuePlainDeletion, teardownChildForSlot } from './deopt.js';
+import { BAG_SIZE, journalBag, journalObjectOnce } from './commit.js';
 import { getFirstChild, getNextSibling, htext, htextSwap, bindingText } from './templates.js';
 import { isEventKey } from './events.js';
 import { setValue, setChecked, setSelectValue, drainDevFormDiagnostics } from './forms.js';
@@ -1846,9 +1845,8 @@ export function renderPortalChild(
 	// An element that only had plain children has no slot content for them yet, so
 	// they leave here. What another portal put into the element stays.
 	if (HOST_ADOPT_QUEUE && replacesRaw) {
-		for (const { node } of HOST_ADOPT_QUEUE(null, getFirstChild(domParent))) {
-			queueRootDeletion(DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(node, null) : null, node, node);
-		}
+		for (const { node } of HOST_ADOPT_QUEUE(null, getFirstChild(domParent)))
+			queuePlainDeletion(node);
 	}
 	if (state.forSlot !== null) {
 		if (ROOT_RENDER_TRANSACTION !== null && !(hydrationStarted && hydration !== null))
