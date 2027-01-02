@@ -41,14 +41,26 @@ const templates: Record<string, string> = {
 		'<div>@switch (on) { @case 1: { <b>one</b> } @case 2: { <><Editor /><i>two</i></> } }</div>',
 };
 
+/** An element that isn't there for 0. It has `first` for 1, and then other rows. */
+const rowsAfter = (first: string, row = '<Editor key={id} id={id} />') =>
+	`{on ? <div>{on === 1 ? ${first} : [[1, 2], [3, 2, 1], [2], []][on - 2].map((id) => ${row})}</div> : null}`;
+const added: Record<string, string> = {
+	'rows after text': rowsAfter("'one'"),
+	'rows after an element': rowsAfter('<i>one</i>'),
+	'rows after nothing': rowsAfter('null'),
+	'rows without keys': rowsAfter("'one'", 'createElement(Editor, { id })'),
+};
+
 const source = (hole: string, view: string) =>
-	`import { useEffect, useState } from 'octane';
+	`import { createElement, ErrorBoundary, useEffect, useState } from 'octane';
 export const api = { next: [], mounted: 0 };
-function Editor() {
+function Editor({ id = 'editor' }) {
 	useEffect(() => { api.mounted++; return () => void api.mounted--; }, []);
-	return <input title="editor" />;
+	return <input title={id} />;
 }
 function Note({ on }) { return <p>note {on}</p>; }
+function Fails() { throw new Error('no content'); }
+function content(on) { return on === 2 ? <Fails /> : <div>{on ? ${EDITORS} : 'none'}</div>; }
 function Card({ children }) { return <section>{children}</section>; }
 function Again() { if (api.next.length !== 0) api.set(api.next.shift()); return null; }
 function View({ on }) ${view.replace('$', () => `${hole}<Again on={on} />`)}
@@ -58,7 +70,9 @@ export function App({ first }) {
 	return <View on={on} />;
 }`;
 
-const orders: [first: number, ...then: number[]][] = [
+type Order = [first: number, ...then: number[]];
+
+const orders: Order[] = [
 	[0, 1, 0],
 	[0, 1, 0, 1],
 	[0, 1, 0, 2, 0],
@@ -66,6 +80,14 @@ const orders: [first: number, ...then: number[]][] = [
 	[1, 0, 2, 1],
 	[2, 1, 2],
 	[2, 1, 0, 2],
+];
+/** The render that adds the element gives it text, then rows, then other rows. */
+const addedOrders: Order[] = [
+	[0, 1, 2, 3],
+	[0, 1, 2, 4],
+	[0, 1, 3, 2, 4],
+	[0, 1, 4, 5, 2],
+	[0, 1, 2, 5],
 ];
 
 describe('content that a render prepares and takes back', () => {
@@ -83,16 +105,17 @@ describe('content that a render prepares and takes back', () => {
 		await act(async () => roots.splice(0).forEach((root) => root.unmount()));
 	});
 
-	for (const [forms, where, view] of [
-		[holes, 'in an element', '{ return <main>$</main>; }'],
+	for (const [forms, where, view, sequences] of [
+		[holes, 'in an element', '{ return <main>$</main>; }', orders],
 		// Without an element around it, the list's element is a value: Octane learns
 		// only while it renders that the children have become a list.
-		[lists, 'in a fragment', '{ return <>$</>; }'],
-		[lists, 'in a component', '{ return <Card>$</Card>; }'],
-		[templates, 'in a template', '@{ <main>$</main> }'],
+		[lists, 'in a fragment', '{ return <>$</>; }', orders],
+		[lists, 'in a component', '{ return <Card>$</Card>; }', orders],
+		[templates, 'in a template', '@{ <main>$</main> }', orders],
+		[added, 'in a new element', '{ return <main>$</main>; }', addedOrders],
 	] as const)
 		describe.each(Object.entries(forms))(`%s ${where}`, (_, hole) => {
-			it.each(orders)('shows the last of %i, %i, %i, …', async (...order) => {
+			it.each(sequences)('shows the last of %i, %i, %i, …', async (...order) => {
 				const text = source(hole, view);
 				const load = () =>
 					loadCompiledFixtureSource<{ App: any; api: Api }>(text, {
@@ -121,4 +144,20 @@ describe('content that a render prepares and takes back', () => {
 				}
 			});
 		});
+
+	it('shows the fallback of a boundary whose content fails in a later pass', async () => {
+		const { App, api } = loadCompiledFixtureSource<{ App: any; api: Api }>(
+			source(
+				'<ErrorBoundary fallback={<em>failed</em>}>{content(on)}</ErrorBoundary>',
+				'{ return <main>$</main>; }',
+			),
+			{ id: '/virtual/taken-back-boundary.tsrx', mode: 'client' },
+		);
+		const shown = await start(App, 0);
+		expect(shown()).toBe('<main><div>none</div></main>');
+		api.next.push(2);
+		await act(async () => flushSync(() => api.set(1)));
+		expect(shown()).toBe('<main><em>failed</em></main>');
+		expect(api.mounted).toBe(0);
+	});
 });

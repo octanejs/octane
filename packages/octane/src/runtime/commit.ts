@@ -835,8 +835,12 @@ export function listNext(state: ForSlot, parentBlock: Block, at: number): SlotNe
 	// A hydrating or upgraded list's end may still be to place (placeAtCommit,
 	// expectMarker): only then is it parentless, so an ordinary list update
 	// makes no extra call.
-	const parent = state.end.parentNode ?? markerParent(state.end)!;
-	if ((HOST_BODY && state.adopt !== null) || !usesFrontier(parentBlock, parent)) return null;
+	const live = state.end.parentNode;
+	const parent = live ?? markerParent(state.end)!;
+	if (HOST_BODY && state.adopt !== null) return null;
+	// An upgraded list has no place before the commit, even in a host that this
+	// render created. One without a place while hydrating adopts server rows.
+	if (!usesFrontier(parentBlock, parent) && (live !== null || hydrating)) return null;
 	if (tx.portalFrontiers !== null) tx.portalFrontiers.delete(parent);
 	const owner = !parentBlock.block
 		? (parentBlock as unknown as LiteBlockImpl).ownerBlock
