@@ -86,6 +86,8 @@ const compiledRootApi = getCompiledRouteApi('__root__') as RootApi;
 // It needs what the root loader or the root's `beforeLoad` gives, as a page title does.
 function Title({ root }: { root: RootApi }) @{
 	const loaded = root.useLoaderData();
+	// Data that the loader didn't wait for.
+	if (loaded?.later) use(loaded.later);
 	const context = root.useRouteContext();
 	const [count, setCount] = useState(0);
 	<button class="title" onClick={() => setCount(count + 1)}>

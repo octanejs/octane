@@ -23,7 +23,7 @@ import type { NotFoundError, RootRouteOptions } from '@tanstack/router-core';
 import type { ErrorInfo } from './route';
 import { useStore } from './useStore';
 import { useRouter, matchContext as MatchContext } from './context';
-import { hasSuspense } from './utils';
+import { hasSuspense } from './hasSuspense';
 import { Outlet } from './Outlet.tsrx';
 import { RouteNotFound } from './RouteNotFound.tsrx';
 import { CatchBoundary, ErrorComponent } from './CatchBoundary.tsrx';

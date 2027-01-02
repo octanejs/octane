@@ -97,6 +97,50 @@ describe.each([
 		view.unmount();
 	});
 
+	it('ends the view transition to an address whose layout waits when another one loads', async () => {
+		const third = deferred<{ title: string }>();
+		const pages = [{ title: 'one' }, { title: 'two', later: new Promise(() => {}) }, third.promise];
+		const router = makePagedRouter({
+			compiled,
+			shell: false,
+			work: 'loader',
+			load: (page) => pages[page - 1],
+		});
+		await router.load();
+		router.ssr = { manifest: undefined };
+		vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+		const view = mount(provider as any, { router });
+		const title = view.find('.title');
+		const go = (page: number) =>
+			act(() => void router.navigate({ to: '/', search: { page } } as any));
+		// A browser shows a picture of the old page until the update is done.
+		let held = 0;
+		(document as any).startViewTransition = (update: () => Promise<void>) => {
+			held++;
+			return { updateCallbackDone: update().finally(() => void held--) };
+		};
+		router.options.defaultViewTransition = true;
+		try {
+			await go(2);
+			expect(held).toBe(1);
+			expect(title.textContent).toBe('one, 0');
+
+			await go(3);
+			expect(router.state.isLoading).toBe(true);
+			expect(held).toBe(0);
+			expect(title.textContent).toBe('one, 0');
+
+			await act(() => third.resolve({ title: 'three' }));
+			expect(router.state.isLoading).toBe(false);
+			expect(held).toBe(0);
+			expect(view.find('.title')).toBe(title);
+			expect(title.textContent).toBe('three, 0');
+		} finally {
+			delete (document as any).startViewTransition;
+			view.unmount();
+		}
+	});
+
 	// React's router renders a root without a shell before its data or its context is
 	// there, and the component then fails on it. Here the page stays and can be used.
 	describe.each([{ shell: true }, { shell: false }])(

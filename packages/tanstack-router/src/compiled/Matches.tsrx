@@ -19,7 +19,7 @@ import { routerContext, matchContext, useRouter } from './bindings';
 import { useStore } from '../useStore';
 import { useTransitioner, usePresentedMatches } from '../Transitioner.tsrx';
 import { useHydrated } from '../ClientOnly.tsrx';
-import { hasSuspense } from '../utils';
+import { hasSuspense } from '../hasSuspense';
 import { ErrorComponent } from '../ErrorComponent.tsrx';
 
 export function PreconfiguredRouterProvider(props: { router: AnyRouter }) @{

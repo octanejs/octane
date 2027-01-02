@@ -24,7 +24,7 @@ import { __reportListenerError } from 'octane/internal/client';
 import { getLocationChangeInfo, trimPathRight } from '@tanstack/router-core';
 import type { AnyRouteMatch, AnyRouter } from '@tanstack/router-core';
 import { useStore } from './useStore';
-import { hasSuspense } from './utils';
+import { hasSuspense } from './hasSuspense';
 
 declare const __OCTANE_TANSTACK_ROUTER_TRANSITIONS__: boolean;
 
@@ -40,6 +40,9 @@ function installTransitioner(router: AnyRouter) {
 	const acknowledgement = (router._rendered ??= []);
 	const previous = router.startTransition;
 	const owned: AnyRouter['startTransition'] = (fn, expected) => {
+		// A newer load ends the wait for an older one, also when it publishes nothing yet: a
+		// view transition holds the browser's picture of the page for as long as it waits.
+		settleOwner(acknowledgement, false);
 		// A server-rendered root without a boundary of its own has nowhere to show a
 		// pending state, so the page keeps the matches it shows. Upstream publishes the
 		// offered ones, and a component then fails on the data or context they still lack.
@@ -55,7 +58,6 @@ function installTransitioner(router: AnyRouter) {
 		)
 			return Promise.resolve(false);
 		return new Promise<boolean>((resolve) => {
-			settleOwner(acknowledgement, false);
 			acknowledgement[0] = expected;
 			acknowledgement[1] = resolve;
 			// Synchronous user callbacks in the commit inherit its priority.
