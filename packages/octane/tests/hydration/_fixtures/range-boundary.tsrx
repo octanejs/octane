@@ -507,3 +507,27 @@ export function BoundaryLeavingCleanupClient(props: HydratedCleanupProps) {
 }
 
 BoundaryLeavingCleanupClient[HYDRATION_RANGE_BOUNDARY] = 'passthrough';
+
+function FailingLoading(props: { fails: boolean }) @{
+	const [failed, setFailed] = useState(false);
+	if (failed || props.fails) throw new Error('loading failed');
+	<button id="range-boundary-loading" onClick={() => setFailed(true)}>
+		loading
+	</button>
+}
+
+export function BoundaryPendingFailsClient(props: { content: CleanupContent; fails: boolean }) @{
+	<Passthrough>
+		@try {
+			<BoundaryHost>
+				<DeferredInteractive content={props.content} />
+			</BoundaryHost>
+		} @pending {
+			<FailingLoading fails={props.fails} />
+		} @catch (error, reset) {
+			<ShellFailure {error} {reset} />
+		}
+	</Passthrough>
+}
+
+BoundaryPendingFailsClient[HYDRATION_RANGE_BOUNDARY] = 'passthrough';

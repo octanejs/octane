@@ -18,6 +18,7 @@ import {
 	BoundaryListClient,
 	BoundaryNestedListClient,
 	BoundaryPendingBodyClient,
+	BoundaryPendingFailsClient,
 	BoundaryPendingHeadClient,
 	BoundaryReplacedCleanupClient,
 	BoundarySuspendingArrayClient,
@@ -687,6 +688,53 @@ describe('hydration range boundary', () => {
 			expect(container.textContent).toBe(errors.at(-1));
 			expect(caught).toEqual(errors);
 			expect(shown).toEqual(errors);
+			root.unmount();
+			expect(container.textContent).toBe('');
+		},
+	);
+
+	it.each([['at once'], ['in its own update'], ['in an update from outside']])(
+		'shows the @catch of a hydrated boundary whose @pending fails %s',
+		async (when) => {
+			const content: Parameters<typeof BoundaryPendingFailsClient>[0]['content'] = {
+				fails: null,
+				set: () => {},
+			};
+			container.innerHTML = ServerRuntime.renderToString(server.ServerSelection).html;
+			const caught: string[] = [];
+			const uncaught = vi.fn();
+			const root = hydrateRoot(
+				container,
+				BoundaryPendingFailsClient,
+				{ content, fails: when === 'at once' },
+				{
+					onCaughtError: (error) => caught.push((error as Error).message),
+					onUncaughtError: uncaught,
+				},
+			);
+			flushSync(() => {});
+			let arrive!: () => void;
+			const value = { ready: false, promise: new Promise<void>((resolve) => (arrive = resolve)) };
+			await act(() => flushSync(() => content.set(value)));
+			if (when !== 'at once') {
+				expect(container.textContent).toBe('loading');
+				await act(() => {
+					if (when === 'in its own update')
+						container.querySelector<HTMLElement>('#range-boundary-loading')!.click();
+					else root.render(BoundaryPendingFailsClient, { content, fails: true });
+				});
+			}
+			expect(container.textContent).toBe('loading failed');
+			expect(caught).toEqual(['loading failed']);
+			expect(uncaught).not.toHaveBeenCalled();
+
+			await act(() => {
+				value.ready = true;
+				arrive();
+			});
+			expect(container.textContent).toBe('loading failed');
+			await act(() => container.querySelector<HTMLElement>('#range-boundary-error')!.click());
+			expect(container.textContent).toBe('count 0');
 			root.unmount();
 			expect(container.textContent).toBe('');
 		},
