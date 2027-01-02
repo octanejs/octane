@@ -47,6 +47,7 @@ function frames(output: string): Record<string, string> {
 		// An alias keeps the component form the compiler would otherwise inline.
 		ErrorBoundary: `@try { <Boundary fallback={<b>error</b>}>${output}</Boundary> } @pending { <i>waiting</i> }`,
 		provider: `@try { <Context value="provided">${output}</Context> } @pending { <i>waiting</i> }`,
+		'forwarded provider': `@try { <ContextWrapper>${output}</ContextWrapper> } @pending { <i>waiting</i> }`,
 		// A Hydrate boundary renders its children in a frame of its own: inline
 		// (split={false}), from the module the compiler splits them into, or on the
 		// server only for a permanently static boundary. Forwarded children still
@@ -80,6 +81,9 @@ function Card(props) @{
 }
 function Wrapper(props) @{
  <section><Card>{props.children}</Card></section>
+}
+function ContextWrapper(props) {
+ return <section><Context value="provided">{props.children}</Context></section>;
 }
 function HydrateWrapper(props) @{
  <Hydrate when={load()} split={false} children={props.children} />
