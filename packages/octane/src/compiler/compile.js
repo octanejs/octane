@@ -233,6 +233,7 @@ import {
 	MUST_USE_PROPERTY_PROPS,
 	POSITIVE_NUMERIC_ATTR_PROPS,
 	SVG_ONLY_TAGS,
+	SVG_BREAKOUT_TAGS,
 	HTML_ONLY_TAGS,
 	MATHML_ONLY_TAGS,
 	ATTRIBUTE_ALIASES,
@@ -27155,10 +27156,16 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 				)
 			: node.children || [];
 	const nodeTag = jsxTagName(node) || elementTagName(node);
-	const childNs =
-		typeof nodeTag === 'string' && !isComponentTag(node)
+	// Only an ordinary component knows where its children go.
+	const childNs = !isComponentTag(node)
+		? typeof nodeTag === 'string'
 			? nsForChildren(nodeTag, parentNs)
-			: parentNs;
+			: parentNs
+		: isActivityLongForm(node, ctx) || isFragmentLongForm(node, ctx)
+			? parentNs
+			: 'opaque';
+	// MathML text, such as <mtext>, holds HTML too. The runtime looks at the parent.
+	const bodyNs = childNs === 'mathml' ? 'opaque' : childNs;
 	for (const child of fragChildren) {
 		const t = child && child.type;
 		if (t === 'JSXText' || (t === 'Text' && !child.expression)) {
@@ -27206,7 +27213,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 			if (descriptor && !isComponentTag(child)) {
 				newChildren.push(extractFragment(child, ctx, holeProps, childNs, true));
 			} else if (!descriptor && ctx._foldCtx && isDirectActivityLongForm(child, ctx)) {
-				newChildren.push(foldActivity(child, ctx, holeProps));
+				newChildren.push(foldActivity(child, ctx, holeProps, bodyNs));
 			} else if (!descriptor && isLongFormTemplateSentinel(child, childNs, true, ctx)) {
 				newChildren.push(extractFragment(child, ctx, holeProps, childNs));
 			} else if (
@@ -27339,7 +27346,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 							},
 						)
 					: child;
-			const ic = makeIfCall(ifNode, ctx, fc.compInlinedSubs, fc.parentNs, fc.cssHash);
+			const ic = makeIfCall(ifNode, ctx, fc.compInlinedSubs, bodyNs, fc.cssHash);
 			// Claim the clause keyword for the arm's own DEFINITION before the
 			// rewrite below renames it to a `props.hN` read: the renderer-side
 			// read is a member expression whose tokens (`props`, `hN`) name
@@ -27425,7 +27432,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 							},
 						)
 					: child;
-			const rec = makeForCall(forNode, ctx, fc.compInlinedSubs, fc.parentNs, fc.cssHash);
+			const rec = makeForCall(forNode, ctx, fc.compInlinedSubs, bodyNs, fc.cssHash);
 			// See the `@else` claim above — the same rewrite happens here.
 			registerClauseOrigin(ctx, forNode.emptyKeyword, [rec.emptyHelper]);
 			if (rec.inlineKey !== null && (rec.preparedKey || rec.keyCapturesParent)) {
@@ -27546,7 +27553,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 				t === 'JSXSwitchExpression'
 					? inheritOriginLoc(b.switch(child.discriminant, child.cases || []), child)
 					: child;
-			const rec = makeSwitchCall(swNode, ctx, fc.compInlinedSubs, fc.parentNs, fc.cssHash);
+			const rec = makeSwitchCall(swNode, ctx, fc.compInlinedSubs, bodyNs, fc.cssHash);
 			const discHole = `h${holeProps.length}`;
 			holeProps.push(objectProp(discHole, rewriteJsxValues(rec.discNode, ctx)));
 			rec.discExpr = memberProps(discHole, rec.discNode);
@@ -27602,7 +27609,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 							},
 						)
 					: child;
-			const rec = makeTryCall(tryNode, ctx, fc.compInlinedSubs, fc.parentNs, fc.cssHash);
+			const rec = makeTryCall(tryNode, ctx, fc.compInlinedSubs, bodyNs, fc.cssHash);
 			// See the `@else` claim above — the same rewrite happens here.
 			registerClauseOrigin(ctx, tryNode.handlerKeyword, [rec.catchHelper]);
 			registerClauseOrigin(ctx, tryNode.pendingKeyword, [rec.pendingHelper]);
@@ -27679,13 +27686,13 @@ function extractFragmentComponent(node, ctx, holeProps, parentNs = 'html') {
 // FOLD a mode-only `<Activity>` like an `@if` (see extractFragment): its body is
 // compiled component-side, so it closes over setup locals, and the mode, body
 // helper, and env tuple thread into the renderer as `props.hN` holes.
-function foldActivity(node, ctx, holeProps) {
+function foldActivity(node, ctx, holeProps, parentNs) {
 	const fc = ctx._foldCtx;
 	const ac = makeActivityCall(
 		activityStatement(node),
 		ctx,
 		fc.compInlinedSubs,
-		fc.parentNs,
+		parentNs,
 		fc.cssHash,
 	);
 	if (ac.modeExpr.type !== 'Literal') {
@@ -27708,7 +27715,7 @@ function foldActivity(node, ctx, holeProps) {
 function extractFragmentRoot(node, ctx, holeProps, parentNs = 'html') {
 	if (ctx._foldCtx && isDirectActivityLongForm(node, ctx)) {
 		// The renderer's root is a fragment around the folded boundary.
-		return inheritOriginLoc(b.jsx_fragment([foldActivity(node, ctx, holeProps)]), node);
+		return inheritOriginLoc(b.jsx_fragment([foldActivity(node, ctx, holeProps, parentNs)]), node);
 	}
 	if (VALUE_DIRECTIVE_ARM_TYPES.has(node.type) || node.type === 'JSXCodeBlock') {
 		// extractFragment folds directives and blocks only as children.
@@ -27749,7 +27756,6 @@ function lowerHostFragment(
 			? {
 					compInlinedSubs,
 					directiveCalls,
-					parentNs,
 					cssHash,
 					templateComponentChildren,
 					// Direct return holes run in their owning component's current render
@@ -32618,6 +32624,9 @@ function planJsx(
 				: (parentNs === 'html' || parentNs === 'opaque') && fragImpliesSvg
 					? 'svg'
 					: parentNs;
+		if (tplNs === 'svg' && jsxNodes.some((n) => SVG_BREAKOUT_TAGS.has(elementTagName(n)))) {
+			tplNs = 'html';
+		}
 		if (tplNs === 'opaque') {
 			// Component-destination template whose root tags didn't imply SVG:
 			// resolve the namespace statically when every root pins the same one.

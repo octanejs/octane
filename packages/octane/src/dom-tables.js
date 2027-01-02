@@ -248,6 +248,15 @@ export const HTML_ONLY_TAGS = /* @__PURE__ */ new Set([
 ]);
 
 /**
+ * Start tags at which the HTML parser leaves an svg (WHATWG "The rules for
+ * parsing tokens in foreign content"), so a template with one as its root can't
+ * be parsed as svg. Compiler-only (not imported by the runtimes).
+ */
+export const SVG_BREAKOUT_TAGS = /* @__PURE__ */ wordSet(
+	'b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing menu meta nobr ol p pre ruby s small span strike strong sub sup table tt u ul var',
+);
+
+/**
  * Tags that exist ONLY in the MathML namespace (no HTML or SVG element shares
  * the name) — the compile-time MathML twin of SVG_ONLY_TAGS, used for the same
  * component-root namespace inference (`template(html, 2)`). `math` itself is
