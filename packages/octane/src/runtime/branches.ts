@@ -309,6 +309,14 @@ function renderMarkerlessArm(
 		releaseFrontierSentinel(scope, parent as DocumentFragment, end as Comment, after);
 }
 
+/** Before the retry of an arm without content: a dropped one leaves it without a bound again. */
+function journalPendingArm(state: BranchSlot, block: Block): void {
+	journalRootSlot(state);
+	journalRootProperty(block, 'startMarker', block.startMarker);
+	journalRootProperty(block, 'endMarker', block.endMarker);
+	journalRootProperty(block, 'exclusiveMarkers', block.exclusiveMarkers);
+}
+
 /**
  * Move an unfinalized arm's pending structure, anchored on `after` in
  * `domParent`, onto a frontier's sentinel `end`. It owns no DOM yet, so its
@@ -1142,14 +1150,18 @@ function renderBranchSlot(
 		if (state.block.extra !== env) journalRootProperty(state.block, 'extra', state.block.extra);
 		state.block.body = body!;
 		state.block.extra = env;
-		if (state.unfinalized) renderMarkerlessArm(state, domParent, state.block, marker);
-		else renderBlock(state.block);
+		if (state.unfinalized) {
+			journalPendingArm(state, state.block);
+			renderMarkerlessArm(state, domParent, state.block, marker);
+		} else renderBlock(state.block);
 	} else if (state.lite !== null) {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileArm(false);
 		// Same lite arm. Its body and env arrive with every owner render.
-		if (state.unfinalized) renderMarkerlessArm(state, domParent, state.lite, marker, body!, env);
-		else renderLiteArm(state.lite, body!, env);
+		if (state.unfinalized) {
+			journalPendingArm(state, state.lite.block);
+			renderMarkerlessArm(state, domParent, state.lite, marker, body!, env);
+		} else renderLiteArm(state.lite, body!, env);
 	}
 	// Hydration consumed the whole outer control-flow slot, not only the active
 	// branch nested inside it. Park the shared cursor after that outer range so a
