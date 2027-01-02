@@ -191,6 +191,7 @@ import {
 	keepInlineCaughtError,
 	rootErrorHandlersFor,
 	registeredEnqueueInlineCaughtError,
+	reportWithCommit,
 	noteRecoverableHydrationError,
 } from './roots.js';
 import { isAdoptionControl, markHydrationDiscard } from './hydration-presentation.js';
@@ -1435,6 +1436,7 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 		if (left) return;
 	}
 	if (ROOT_ERROR_HANDLERS) keepInlineCaughtError(state);
+	const report = ROOT_ERROR_HANDLERS && mode ? reportWithCommit(state.parentBlock, error) : null;
 	const before = state.block;
 	const replaced = state.branch === 0 ? before : null;
 	// This error takes the place of the one that the arm shows.
@@ -1468,12 +1470,13 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 	}
 	// An error of kept content is reported on the reveal. If the whole root waits instead,
 	// the content is back: branch is 1.
-	return CATCH_ARM_ENABLED &&
-		KEEP_FAILED_DRIVER &&
-		state.branch === 0 &&
-		(state as TrySlot).tryBlock
-		? null
-		: arm;
+	const shown =
+		CATCH_ARM_ENABLED && KEEP_FAILED_DRIVER && state.branch === 0 && (state as TrySlot).tryBlock
+			? null
+			: arm;
+	if (report === null) return shown;
+	report(shown);
+	return null;
 }
 
 // `unwindMark`: where the slice queue stood when the body began rendering. Its
@@ -4198,8 +4201,12 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		if ((CURRENT_BLOCK !== null || (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE)) && parent !== null)
 			throw nextError;
 		if (parent !== null) {
+			const owner = state.parentBlock.idState.renderOwner;
+			const attempt = owner?.generation;
 			try {
-				catchRenderError(state.parentBlock, parent, nextError, caught.currentRenderMode);
+				const outer = parent(nextError, caught.currentRenderMode ?? 'urgent');
+				// If that @catch waits, the root can drop this attempt. The next one reports the error.
+				if (owner?.generation === attempt) reportCaughtError(state.parentBlock, nextError, outer);
 			} finally {
 				// Another renderer may have taken it: no boundary cleared this.
 				FALLBACK_FAILED = false;
@@ -4284,33 +4291,6 @@ export function handleStepError(block: Block, err: unknown, updated = block): vo
 }
 
 /**
- * Let a boundary show the error of a render, and report it with the commit that shows it:
- * a later step of the same render can still wait, fail or be replaced.
- */
-function catchRenderError(
-	block: Block,
-	handler: TryHandler,
-	error: unknown,
-	mode: Block['currentRenderMode'],
-): void {
-	const owner = block.idState.renderOwner;
-	const generation = owner?.generation;
-	const attempt = owner?.transaction;
-	let shown: (() => void) | undefined;
-	// Ahead of the cleanups of what failed: the errors of those come after this one.
-	if (attempt && !attempt.aborted) attempt.ops.push(() => shown?.(), null);
-	const caught = handler(error, mode ?? 'urgent');
-	// If its @catch waits, the root can drop this attempt. The next one reports the error.
-	if (owner?.generation !== generation) return;
-	reportCaughtError(block, error, caught, (report) => {
-		const current = owner?.transaction;
-		if (!current) report();
-		else if (current === attempt) shown = report;
-		else current.ops.push(report, null);
-	});
-}
-
-/**
  * Route an error thrown by `renderBlock` during scheduled re-renders.
  * Suspense exceptions go to the nearest tryBlock's `rare.suspenseHandler`;
  * everything else goes to `rare.tryHandler`. An unowned suspension retries through
@@ -4352,7 +4332,7 @@ export function handleRenderError(block: Block, err: any, mode = block.currentRe
 	if (CATCH_ARM_ENABLED) {
 		const h = findTryHandler(block);
 		if (h) {
-			catchRenderError(block, h, err, mode);
+			reportCaughtError(block, err, h(err, mode ?? 'urgent'));
 			return;
 		}
 	}
