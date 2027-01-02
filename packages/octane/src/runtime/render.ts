@@ -192,11 +192,11 @@ import {
 	syncFlush,
 	HOLDING_ROOT_COMMITS,
 	ARMED_TRANSITION_FALLS,
-	TRANSITION_HOLDERS,
 	type RootRenderFrame,
 	ROOT_RENDER_TRANSACTIONS,
 	QUEUE,
 	MISSED,
+	requeueMissed,
 	journalUndo,
 	journalRootProperty,
 	isCreatedInRootRender,
@@ -235,7 +235,12 @@ import {
 	retainDiscardedWarmMemos,
 	blockIsAncestor,
 } from './use.js';
-import { releaseTransitionHookHolder, HELD_TRANSITIONS, STAGED_REVEALS } from './transitions.js';
+import {
+	rootTransitionBatch,
+	waitsForGroup,
+	HELD_TRANSITIONS,
+	STAGED_REVEALS,
+} from './transitions.js';
 import {
 	openScopeFrontier,
 	SHARED_BODY_SCOPE,
@@ -455,6 +460,7 @@ export function beginRootRender(owner: RootRenderOwner | undefined): RootRenderF
 			cells: null,
 			batches: null,
 			holders: null,
+			reports: null,
 			memos: null,
 			texts: null,
 			rehides: null,
@@ -599,21 +605,19 @@ export function suspendRootRender(
 				queued,
 				updates.get(queued) || (queued.pendingMode ?? queued.currentRenderMode) !== 'transition',
 			);
-	MISSED.set(owner, {
-		updates,
-		// Only the data of a held transition ends its wait, but urgent updates may still
-		// wait where they did.
-		waiting:
-			mode === 'transition'
-				? (missed?.waiting ?? [])
-				: suspension.blocks.map((from) => {
-						// A Block that this attempt created is gone: the mounted one above
-						// it, left invalid too, waits instead.
-						while (from !== null && (from.disposed || from.renderStatus !== RENDER_INVALID))
-							from = from.parentBlock;
-						return from;
-					}),
-	});
+	// Only the data of a held transition ends its wait, but urgent updates may still
+	// wait where they did.
+	const waiting: (Block | null)[] =
+		mode === 'transition'
+			? (missed?.waiting ?? [])
+			: suspension.blocks.map((from) => {
+					// A Block that this attempt created is gone: the mounted one above
+					// it, left invalid too, waits instead.
+					while (from !== null && (from.disposed || from.renderStatus !== RENDER_INVALID))
+						from = from.parentBlock;
+					return from;
+				});
+	MISSED.set(owner, { updates, waiting });
 	// A cleanup in the root's own commit can start the render that suspends here.
 	const generation = nextRootGeneration(owner);
 	let notified = false;
@@ -625,13 +629,17 @@ export function suspendRootRender(
 		queueMicrotask(() => {
 			if (
 				owner.disposed ||
-				((owner.generation !== generation || owner.wakeable !== wakeable) &&
-					// A later update can wait for something else while the root still holds a transition.
-					TRANSITION_HOLDERS?.get(owner)?.wakeable !== wakeable)
+				(owner.generation !== generation && !TRANSITION_SUSPENSE_DRIVER?.waitsAt(owner))
 			)
 				return;
-			owner.wakeable = null;
-			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_SUSPENSE_DRIVER?.retry(owner)) owner.retry();
+			const latest = owner.wakeable === wakeable;
+			if (latest) owner.wakeable = null;
+			// Only a transition has waited here since, for something else.
+			else if (mode !== 'transition' && MISSED.get(owner)?.waiting === waiting) waiting.push(null);
+			const answered = TRANSITION_SUSPENSE_DRIVER?.answer(owner, wakeable) !== undefined;
+			if (latest && !answered) owner.retry();
+			// The transition can still need other data. An ordinary update that waited here doesn't.
+			else requeueMissed();
 		});
 	};
 	resumeOnSettle(wakeable, ping);
@@ -721,18 +729,23 @@ export function armTransitionFall(
 	// One sequence orders every falling-edge render of the drain (renderTransitionFall).
 	if (ARMED_TRANSITION_FALLS.length === 0) TRANSITION_FALL_SEQ = commitSeq++;
 	ARMED_TRANSITION_FALLS.push(batch, submit);
-	// A held batch, or one whose Action is still in flight, keeps its hooks pending.
+	// A held batch, or one that waits for an Action, keeps its hooks pending.
 	if (
 		!TRANSITION_HOOK_DRIVER ||
 		batch.falling ||
 		!batch.hooksPending ||
 		batch.pendingActions !== 0 ||
-		(batch.pendingHolds ?? 0) !== 0
+		(batch.pendingHolds ?? 0) !== 0 ||
+		waitsForGroup(rootTransitionBatch(batch)) ||
+		// Another root can still pause after this one rendered: isPending falls after both.
+		rootTransitionBatch(batch).blocks.some(
+			(block) => block.idState.renderOwner !== batch.hook!.block.idState.renderOwner,
+		)
 	)
 		return;
 	batch.falling = true;
-	TRANSITION_HOOK_DRIVER.fall(batch.hook!);
-	batch.hooks?.forEach(TRANSITION_HOOK_DRIVER.fall);
+	for (const hook of [batch.hook!, ...(batch.hooks ?? [])])
+		TRANSITION_HOOK_DRIVER.fall(hook, batch);
 }
 
 /**
@@ -2914,7 +2927,7 @@ export function commitResumeInner(state: TrySlot): void {
 				if (state.stagedCapture === eventReveal.capture) state.transitionHeld = false;
 			}
 			tickTransitionCount(-1);
-			releaseTransitionHookHolder(state);
+			TRANSITION_SUSPENSE_DRIVER?.drop(state);
 		}
 	}
 }
@@ -3400,7 +3413,7 @@ function finishHiddenReveal(
 		if (state.transitionHeld) {
 			state.transitionHeld = false;
 			tickTransitionCount(-1);
-			releaseTransitionHookHolder(state);
+			TRANSITION_SUSPENSE_DRIVER?.drop(state);
 		}
 		if (HELD_TRANSITIONS.has(state)) {
 			HELD_TRANSITIONS.delete(state);

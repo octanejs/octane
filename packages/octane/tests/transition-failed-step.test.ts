@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from './_helpers';
-import { createRoot, flushSync } from '../src/index.js';
+import { createRoot, flushSync, startTransition } from '../src/index.js';
 import { getTransitionFallbackTimeout, setTransitionFallbackTimeout } from 'octane/internal/client';
 import {
 	BasketPage,
+	DraftPage,
 	HostedPage,
+	LeavePage,
+	NewsPage,
 	NotePage,
 	OrderPage,
 	Page,
@@ -42,7 +45,7 @@ async function mountPage(options: Options, Component = Page, props = {}) {
 		start: (update: () => void) => void;
 		parts: Record<'picture' | 'rating' | 'stock', (failed: string) => void>;
 		setBasket: (basket: string) => void;
-		setNote: (note: Promise<string>) => void;
+		setNote: (note: string | Promise<string>) => void;
 		setVisits: (visits: number) => void;
 		setDetails: (details: string | Promise<string>) => void;
 		setTitle: (title: string) => void;
@@ -50,6 +53,7 @@ async function mountPage(options: Options, Component = Page, props = {}) {
 		setLines: (lines: (string | Promise<string> | null)[]) => void;
 		setShelf: (name: string) => void;
 		setMode: (mode: string) => void;
+		leave: () => void;
 	};
 	const root = createRoot(container, {
 		onCaughtError: (error) => caught.push((error as Error).message),
@@ -80,6 +84,62 @@ async function mountPage(options: Options, Component = Page, props = {}) {
 				.trim(),
 	};
 }
+
+describe('a transition that fails while another one waits for data', () => {
+	async function mountNews(around: boolean) {
+		let load!: (note: string) => void;
+		const note = new Promise<string>((resolve) => (load = resolve));
+		const news = await mountPage({ near: 'sorry:', around }, NewsPage);
+		await act(async () => news.page.setNote('old note'));
+		await act(async () => startTransition(() => news.page.setNote(note)));
+		return { ...news, load: () => act(async () => load('new note')) };
+	}
+
+	// As in React 19.3, where transitions are independent. In React 19.2, the error waits too.
+	it.each([1, 2])('shows its error if that one waits in a @try: step %i', async (steps) => {
+		const { caught, fail, visible, load } = await mountNews(true);
+		await fail(steps);
+		expect(visible()).toBe('idle. old note. sorry: no price.');
+		await load();
+		expect(visible()).toBe('idle. new note. sorry: no price.');
+		expect(caught).toEqual(['no price']);
+	});
+
+	it.each([1, 2])('waits with it if the whole page waits: step %i', async (steps) => {
+		const { caught, fail, visible, load } = await mountNews(false);
+		await fail(steps);
+		expect(visible()).toBe('updating. old note. title old. price 10.');
+		expect(caught).toEqual([]);
+		await load();
+		expect(visible()).toBe('idle. new note. sorry: no price.');
+		expect(caught).toEqual(['no price']);
+	});
+
+	it('shows no error if an update repairs the part while the whole page waits', async () => {
+		const { page, caught, fail, visible, load } = await mountNews(false);
+		await fail(1);
+		await act(async () => page.setPrice('12'));
+		expect(visible()).toBe('idle. old note. title old. price 12.');
+		await load();
+		expect(visible()).toBe('idle. new note. title old. price 12.');
+		expect(caught).toEqual([]);
+	});
+
+	it('reports its error once, when it shows, although updates render it again before', async () => {
+		let load!: (note: string) => void;
+		const note = new Promise<string>((resolve) => (load = resolve));
+		const { page, caught, fail, visible } = await mountPage({ near: 'sorry:' }, DraftPage);
+		await act(async () => page.setNote(note));
+		await fail(1);
+		await act(async () => page.setTitle('new'));
+		await act(async () => page.setTitle('newest'));
+		expect(visible()).toBe('updating. old note. title newest. price 10.');
+		expect(caught).toEqual([]);
+		await act(async () => load('new note'));
+		expect(visible()).toBe('idle. new note. sorry: no price.');
+		expect(caught).toEqual(['no price']);
+	});
+});
 
 // The results are those of React 19.2.7, unless a test says otherwise.
 describe('a fallback mounted by a failed transition', () => {
@@ -126,6 +186,18 @@ describe('a fallback mounted by a failed transition', () => {
 		expect(visible()).toBe('updating. title old. price 10.');
 		await act(async () => load('sorry:'));
 		expect(visible()).toBe('idle. sorry: no price.');
+		expect(uncaught).toEqual([]);
+	});
+
+	it.each(cases)('ends when the visitor leaves while it waits: $name', async (options) => {
+		const { page, uncaught, fail, visible } = await mountPage(
+			{ ...options, near: loading().text },
+			LeavePage,
+		);
+		await fail(options.steps);
+		expect(visible()).toBe('updating. title old. price 10.');
+		await act(async () => page.leave());
+		expect(visible()).toBe('idle. next page.');
 		expect(uncaught).toEqual([]);
 	});
 

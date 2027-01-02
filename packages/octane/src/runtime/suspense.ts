@@ -116,7 +116,6 @@ import {
 	actScopeDepth,
 	componentName,
 	scheduleRender,
-	flush,
 	commitEffects,
 	reportEffectError,
 	endDetachedBoundaryRender,
@@ -148,12 +147,7 @@ import {
 	blockIsAncestor,
 	useBatchImpl,
 } from './use.js';
-import {
-	releaseTransitionHookHolder,
-	HELD_TRANSITIONS,
-	STAGED_REVEALS,
-	stagedRevealGroup,
-} from './transitions.js';
+import { HELD_TRANSITIONS, STAGED_REVEALS, stagedRevealGroup } from './transitions.js';
 import {
 	rendererRegionOwnerForBlock,
 	rendererRegionTryHandler,
@@ -1024,7 +1018,10 @@ export function setTryBranch(slot: TrySlot | ErrorSlot, next: -1 | 0 | 1 | 2): v
 	slot.branch = next;
 	if (next === 0 && slot.catchBody !== null) {
 		clearHydrationThrow();
-		if (ROOT_RENDER_TRANSACTION !== null) ROOT_RENDER_TRANSACTION.caught = true;
+		if (ROOT_RENDER_TRANSACTION !== null) {
+			ROOT_RENDER_TRANSACTION.caught = true;
+			TRANSITION_SUSPENSE_DRIVER?.holdError(ROOT_RENDER_TRANSACTION);
+		}
 	}
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
 		if (next === -1) {
@@ -1475,6 +1472,14 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 	mode: FailedMode,
 	late = false,
 ): ReturnType<TryHandler> {
+	// This render is dropped, and the next one throws again.
+	if (
+		mode !== undefined &&
+		!late &&
+		ROOT_RENDER_TRANSACTION !== null &&
+		TRANSITION_SUSPENSE_DRIVER?.holdError(ROOT_RENDER_TRANSACTION)
+	)
+		return null;
 	const left = state.parentBlock.disposed;
 	if (left || (state.branch === 0 && state.block === null)) {
 		const outer = findTryHandler(state.parentBlock);
@@ -2737,7 +2742,7 @@ export function releaseHeldTransition(state: TrySlot): void {
 		tickTransitionCount(-1);
 		// An urgent supersede, error or unmount ends this boundary's hold. Its
 		// transition work stays queued, and renders again without it.
-		if (TRANSITION_SUSPENSE_DRIVER) TRANSITION_SUSPENSE_DRIVER.retry(state);
+		if (TRANSITION_SUSPENSE_DRIVER) TRANSITION_SUSPENSE_DRIVER.drop(state);
 	}
 	// This boundary stopped holding without a normal reveal (urgent supersede): drop it
 	// from the entangled group so siblings staged behind it aren't left waiting.
@@ -2844,7 +2849,9 @@ export function handleSuspense(
 			state.pendingBody !== null &&
 			TRANSITION_FALLBACK_TIMEOUT_MS !== Infinity &&
 			TRANSITION_FALLBACK_TIMEOUT_MS >= 0 &&
-			(state.transitionTimeoutId === null || state.pendingThenable !== thenable)
+			(state.transitionTimeoutId === null ||
+				(state.pendingThenable !== thenable &&
+					!TRANSITION_SUSPENSE_DRIVER?.waitsFor(state, thenable)))
 		) {
 			if (state.transitionTimeoutId !== null) {
 				clearHostTimeout(state.transitionTimeoutId);
@@ -2854,8 +2861,9 @@ export function handleSuspense(
 				if (state.transitionTimeoutId !== timer) return;
 				state.transitionTimeoutId = null;
 				// Only swap if we're still in the same suspended-transition state
-				// (a fresher render or a resolve may have already moved us).
-				if (state.transitionHeld && state.branch === 1) {
+				// (a fresher render or a resolve may have already moved us) and something
+				// is still missing.
+				if (state.transitionHeld && state.branch === 1 && state.pendingThenable !== null) {
 					swapToPendingFallback(state);
 				}
 			}, TRANSITION_FALLBACK_TIMEOUT_MS);
@@ -3208,7 +3216,7 @@ function swapToPendingFallback(state: TrySlot): void {
 	// boundary: the held transition renders next, so the shell commits the new
 	// values around the opted-in fallback, and the hidden primary retries
 	// against the data in flight. isPending stays raised until it reveals.
-	if (TRANSITION_SUSPENSE_DRIVER) TRANSITION_SUSPENSE_DRIVER.unsuspend(state);
+	if (TRANSITION_SUSPENSE_DRIVER) TRANSITION_SUSPENSE_DRIVER.fallback(state);
 	hideTryContentAndMountPending(state);
 }
 
@@ -3611,20 +3619,6 @@ function compareStagedRevealDomOrder(a: TrySlot, b: TrySlot): number {
 
 function flushStagedReveals(group: TrySlot[]): void {
 	if (flushingStagedReveals) return; // re-entrancy guard (a reveal may abandon a sibling)
-	// A boundary holding a dropped transition reveals by rendering it again:
-	// the batches' Blocks re-render at transition priority and reach every held
-	// boundary in one flush. A boundary the timeout already hid keeps the
-	// hidden-retry path instead.
-	if (TRANSITION_SUSPENSE_DRIVER) {
-		let retried = false;
-		for (const state of group)
-			if (state.hiddenDom === null && TRANSITION_SUSPENSE_DRIVER.retry(state)) retried = true;
-		if (retried) {
-			for (const state of group) STAGED_REVEALS.delete(state);
-			flush();
-			return;
-		}
-	}
 	flushingStagedReveals = true;
 	try {
 		const run = (): void => {
@@ -3705,16 +3699,11 @@ function listenForResume(owner: ResumeOwner, thenable: TrackedThenable<any>): vo
 	const retry = () => {
 		const state = owner.current;
 		if (state === null) return;
-		// One visible primary can be waiting on several independent transitions.
-		if (
-			TRANSITION_SUSPENSE_DRIVER &&
-			state.hiddenDom === null &&
-			HELD_TRANSITIONS.has(state) &&
-			TRANSITION_SUSPENSE_DRIVER.retry(state, thenable)
-		) {
-			// Removing one batch can unblock a peer that already staged its reveal.
-			if (STAGED_REVEALS.size) flushStagedRevealsIfReady();
-			flush();
+		// A transition that was dropped here renders again in its own turn (takeTurns).
+		const next = TRANSITION_SUSPENSE_DRIVER?.answer(state, thenable);
+		if (next !== undefined) {
+			if (state.pendingThenable === thenable)
+				state.pendingThenable = next as TrackedThenable<any> | null;
 			return;
 		}
 		if (state.pendingThenable !== thenable) return;
@@ -4148,7 +4137,7 @@ function switchToCatchInner(state: TrySlot, err: any, reportInline: boolean): vo
 	if (state.transitionHeld) {
 		state.transitionHeld = false;
 		tickTransitionCount(-1);
-		releaseTransitionHookHolder(state);
+		TRANSITION_SUSPENSE_DRIVER?.drop(state);
 	}
 	// Errored out of the held group — drop it so staged siblings aren't stranded.
 	abandonHeldTransition(state);

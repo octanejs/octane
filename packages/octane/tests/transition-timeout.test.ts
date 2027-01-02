@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { installTestClock, type TestClock } from 'octane/testing';
 import { mount, act } from './_helpers';
-import { flushSync, startTransition } from '../src/index.js';
+import { createRoot, flushSync, startTransition } from '../src/index.js';
 import {
 	setTransitionFallbackTimeout,
 	getTransitionFallbackTimeout,
@@ -12,11 +12,13 @@ import {
 	TimedHiddenDependentGroup,
 	TimedHiddenRetrySupersession,
 	TimedHiddenRejection,
+	TimedNestedData,
 	TimedNestedRefOrder,
 	TimedResumeEffectRollback,
 	TimedSuspendingFallback,
 	TimeoutFallback,
 	TransitionAddsNestedBoundary,
+	TwoLists,
 } from './_fixtures/transition-timeout.tsrx';
 import { BasicSuspense } from './_fixtures/suspense.tsrx';
 import {
@@ -44,6 +46,14 @@ function fulfilled<T>(value: T): Promise<T> & { status: string; value: T } {
 	promise.status = 'fulfilled';
 	promise.value = value;
 	return promise;
+}
+
+/** The text that shows, with a space between elements. */
+function visibleText(node: Element): string {
+	if ((node as HTMLElement).style.display === 'none') return '';
+	return node.children.length === 0
+		? node.textContent!
+		: Array.from(node.children, visibleText).filter(Boolean).join(' ');
 }
 
 let clock: TestClock;
@@ -305,6 +315,89 @@ describe('useTransition — transition-timeout fallback', () => {
 			expect(parentObservations).toEqual([true]);
 			r.unmount();
 		} finally {
+			setTransitionFallbackTimeout(prevTimeout);
+		}
+	});
+
+	// act() renders the inner boundary once more by itself, so each way can hide a bug.
+	describe.each([
+		['in act()', true],
+		['without act()', false],
+	])('nested boundaries, %s', (_how, inAct) => {
+		it.each([
+			['the outer data arrives first', ['outer', 'inner'], 'outer inner', []],
+			['the inner data arrives first', ['inner', 'outer'], 'outer inner', []],
+			['the inner request fails', ['outer', 'error'], 'outer boom', ['boom']],
+		] as const)('shows both after the timeout when %s', async (_name, order, shown, reported) => {
+			const prevTimeout = getTransitionFallbackTimeout();
+			setTransitionFallbackTimeout(100);
+			const data = { outer: deferred<string>(), inner: deferred<string>() };
+			const set = {} as Record<'outer' | 'inner', (promise: Promise<string>) => void>;
+			const caught: string[] = [];
+			const container = document.createElement('div');
+			const root = createRoot(container, {
+				onCaughtError: (error) => caught.push((error as Error).message),
+			});
+			const step = async (update: () => void) => {
+				if (inAct) return act(update);
+				update();
+				await clock.settle();
+			};
+			try {
+				await step(() => root.render(TimedNestedData, { set, initial: fulfilled('old') }));
+				await step(() =>
+					startTransition(() => {
+						set.inner(data.inner.promise);
+						set.outer(data.outer.promise);
+					}),
+				);
+				await clock.advance(150);
+				expect(visibleText(container)).toBe('outer loading');
+				for (const next of order)
+					await step(() => {
+						if (next === 'error') data.inner.reject(new Error('boom'));
+						else data[next].resolve(next);
+					});
+				expect(visibleText(container)).toBe(shown);
+				expect(caught).toEqual(reported);
+			} finally {
+				root.unmount();
+				setTransitionFallbackTimeout(prevTimeout);
+			}
+		});
+	});
+
+	it('reports an error once when the outer content gives the inner boundary failing data as it shows', async () => {
+		const prevTimeout = getTransitionFallbackTimeout();
+		setTransitionFallbackTimeout(100);
+		const data = { outer: deferred<string>(), inner: deferred<string>() };
+		const set = {} as Record<'outer' | 'inner', (promise: Promise<string>) => void>;
+		const caught: string[] = [];
+		const container = document.createElement('div');
+		const root = createRoot(container, {
+			onCaughtError: (error) => caught.push((error as Error).message),
+		});
+		const reason = new Error('boom');
+		const failed = { status: 'rejected', reason, then() {} } as unknown as Promise<string>;
+		const onShow = (text: string) => {
+			if (text === 'outer') flushSync(() => set.inner(failed));
+		};
+		try {
+			await act(() => root.render(TimedNestedData, { set, initial: fulfilled('old'), onShow }));
+			await act(() =>
+				startTransition(() => {
+					set.inner(data.inner.promise);
+					set.outer(data.outer.promise);
+				}),
+			);
+			await clock.advance(150);
+			expect(visibleText(container)).toBe('outer loading');
+			await act(() => data.outer.resolve('outer'));
+			await act(() => data.inner.resolve('inner'));
+			expect(visibleText(container)).toBe('outer boom');
+			expect(caught).toEqual(['boom']);
+		} finally {
+			root.unmount();
 			setTransitionFallbackTimeout(prevTimeout);
 		}
 	});
@@ -927,6 +1020,26 @@ describe('useTransition — content behind the fallback of an outer boundary', (
 		for (const name of ['details 1', 'list 1', 'list 2']) await page.answer(name);
 		expect(page.shown()).toBe('idle, list 2, details 1');
 		page.unmount();
+	});
+
+	it('ends two transitions of one useTransition after the fallback showed', async () => {
+		const previousTimeout = getTransitionFallbackTimeout();
+		setTransitionFallbackTimeout(100);
+		const start = { current: null! as (change: () => void) => void };
+		const lists = [{}, {}] as { list(promise: Promise<string>): void }[];
+		const data = [deferred<string>(), deferred<string>()];
+		const r = mount(TwoLists, { start, lists, initialPromise: fulfilled('old') });
+		try {
+			for (const i of [0, 1]) await act(() => start.current(() => lists[i].list(data[i].promise)));
+			await clock.advance(150);
+			await act(() => data[0].resolve('one'));
+			await act(() => data[1].resolve('two'));
+			await clock.advance(400);
+			expect(visibleText(r.container)).toBe('idle one two');
+		} finally {
+			setTransitionFallbackTimeout(previousTimeout);
+			r.unmount();
+		}
 	});
 
 	it('ends a transition that began to wait before the fallback showed', async () => {

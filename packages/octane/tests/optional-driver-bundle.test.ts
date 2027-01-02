@@ -66,7 +66,7 @@ const TRANSITION_HOOK_DECLARATIONS = [
 	'dropTransitionRender',
 	'keepTransitionWork',
 ];
-const TRANSITION_SUSPENSE_DECLARATIONS = ['retryTransitionHolder'];
+const TRANSITION_SUSPENSE_DECLARATIONS = ['answerStop'];
 const COMMIT_DECLARATIONS = ['drainQueuedEffectEventUpdates', 'drainQueuedStoreSyncs'];
 const FORM_COMMIT_DECLARATIONS = [
 	'drainQueuedControlledSyncs',
@@ -7185,10 +7185,10 @@ export async function run(container) {
 		);
 		expect(await run(noSuspenseChunk)).toEqual(['v2:0', 'v2:1', 'v2:2']);
 		for (const dropped of [
-			'retryTransitionHolder',
-			'unsuspendTransitionHolder',
+			'answerStop',
+			'fallbackStop',
 			'holdsUnrenderedTransition',
-			'wakeHeldTransitions',
+			'wakeRoot',
 			'deferDiscreteHiddenReveal',
 			'markDiscreteMicrotask',
 		]) {
@@ -7601,7 +7601,7 @@ export async function run(container) {
 			after: { mounts: 1, cleanups: 0, preempted: true, urgent: '1', first: 'v2:0' },
 			unmountedCleanups: 1,
 		});
-		expect(retained.has('retryTransitionHolder')).toBe(false);
+		expect(retained.has('answerStop')).toBe(false);
 	});
 
 	it('drops signal owner, binding handoff, context epoch, layout phase, test clock, transition batch, and hydration suspense machinery from apps that do not use them', async () => {

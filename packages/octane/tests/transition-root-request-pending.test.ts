@@ -14,6 +14,7 @@ import {
 	flushSync,
 	startTransition,
 	use,
+	useDeferredValue,
 	useEffect,
 	useOptimistic,
 	useState,
@@ -402,6 +403,66 @@ describe.each([
 		await act(async () => {});
 		expect(c.container.textContent).toBe('v2 -.ready');
 	});
+});
+
+// A test library renders like this, and looks at the page inside the callback.
+it.each<[string, (fn: () => void) => unknown]>([
+	['flushSync', flushSync],
+	['act', act],
+])('renders a request in %s although the callback that makes it still runs', async (_name, run) => {
+	const { root, container } = mount(Burner, { ms: 0 });
+	const seen: Array<string | null> = [];
+	const show = (tree: any) =>
+		startTransition(() => {
+			run(() => root.render(tree));
+			seen.push(container.textContent);
+		});
+	show(h(Suspense, { fallback: 'loading' }, h(Lazy, { promise: new Promise<string>(() => {}) })));
+	show(h('p', null, 'next page'));
+	expect(seen).toEqual(['loading', 'next page']);
+	await act(async () => {});
+	expect(container.textContent).toBe('next page');
+});
+
+it('shows an urgent update while a request of the same flushSync waits for an open Action', async () => {
+	const saved = deferred();
+	const data = deferred();
+	let setQuery!: (query: string) => void;
+	function Search() {
+		const [query, set] = useState('a');
+		setQuery = set;
+		return h('p', null, query, h(Results, { query: useDeferredValue(query) }));
+	}
+	const Results = ({ query }: { query: string }) =>
+		h(Suspense, null, query === 'a' ? ' old' : h(Lazy, { promise: data.promise }));
+	const Page = ({ title }: { title: string }) => h('main', null, title, h(Search));
+	const { root, container } = mount(Page, { title: 'one ' });
+	startTransition(async () => void (await saved.promise));
+	flushSync(() => {
+		setQuery('b');
+		startTransition(() => root.render(h(Page, { title: 'two ' })));
+	});
+	expect(container.textContent).toBe('one b old');
+	await act(() => saved.resolve(''));
+	await act(() => data.resolve(' new'));
+	expect(container.textContent).toBe('two b new');
+});
+
+it('shows the last of two requests of a new root while an Action is open', async () => {
+	const saved = deferred();
+	const container = document.createElement('div');
+	const root = createRoot(container);
+	startTransition(async () => void (await saved.promise));
+	await act(() =>
+		startTransition(() => {
+			root.render(h('p', null, 'first'));
+			root.render(h('p', null, 'second'));
+		}),
+	);
+	expect(container.textContent).toBe('second');
+	await act(() => saved.resolve(''));
+	expect(container.textContent).toBe('second');
+	root.unmount();
 });
 
 it('keeps a useOptimistic value until a held transition root.render commits', async () => {

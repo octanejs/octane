@@ -39,10 +39,13 @@ import {
 	MEMO_BAIL,
 	EFFECT_EVENT_INVOCATION_DEPTH,
 	SLICE_ACTIVE,
+	TRANSITION_WAITS,
+	transitionWaits,
 	SLICE_YIELDED,
 	setSliceState,
 	resolveSlot,
 	ensureTransitionDrivers,
+	TRANSITION_JOURNAL,
 } from './drivers.js';
 import { renderBlock } from './signal-owners.js';
 import type { ScheduledVisibilityOwner } from './suspense.js';
@@ -71,20 +74,14 @@ import {
 	RENDERER_DISCRETE_EVENT_DEPTH,
 	IN_FLIGHT_TRANSITION_ACTION_BATCH,
 	flushTransitionActionBatch,
-	TRANSITION_HOLDERS,
-	holdTransitionBatch,
-	suspendingTransitionHold,
 	retryTransitionBatch,
 	retryRootRequest,
 	isTransitionUpdateContext,
-	type unsuspendTransitionHolder,
 	TRANSITION_ORIGIN,
 	setTransitionOrigin,
 	TRANSITION_HARVEST,
 	harvestTransitionWarmValues,
 	restoreTransitionMemos,
-	type retryTransitionHolder,
-	type wakeHeldTransitions,
 	ROOT_RENDER_TRANSACTIONS,
 	rollbackRootRender,
 	commitRootRenders,
@@ -168,6 +165,8 @@ export interface TransitionRootDriver {
 	drop: typeof dropTransitionRender;
 	discard: typeof discardHeldRoot;
 	supersedeRequest: typeof supersedeRootRequest;
+	requestWaits: typeof requestWaits;
+	requestCommitted: typeof requestCommitted;
 	placeUrgent: typeof placeUrgentBeforeTransitions;
 	drainYielded: boolean;
 	paused: boolean;
@@ -190,10 +189,17 @@ export interface TransitionRootDriver {
 
 /** Suspense-only transition holds and deferred hidden reveals (dropped without ROOT_SUSPENSE). */
 export interface TransitionSuspenseDriver {
-	retry: typeof retryTransitionHolder;
-	unsuspend: typeof unsuspendTransitionHolder;
+	answer: typeof answerStop;
+	drop: typeof dropStop;
+	holdError: typeof holdError;
+	fallback: typeof fallbackStop;
 	holdsUnrendered: typeof holdsUnrenderedTransition;
-	wake: typeof wakeHeldTransitions;
+	waitsFor: typeof waitsFor;
+	wake: typeof wakeRoot;
+	waitsAt: typeof waitsAt;
+	hasTurns: typeof hasTurns;
+	takeTurns: typeof takeTurns;
+	settleTurns: typeof settleTurns;
 	setPausedReveal: typeof setPendingPausedReveal;
 	hasDeferredReveal: typeof hasDeferredHiddenReveal;
 	takeDeferredReveal: typeof takeDeferredHiddenReveal;
@@ -301,10 +307,7 @@ function joinPendingSignalReader([batch, reader, write]: [
 	if (reader.disposed || root.signals === null) return;
 	// Only the accepted read identifies the companion. Later writes to
 	// either store must now wait for both, including an open Action.
-	if (STORE_USED && batch !== write) {
-		const other = rootTransitionBatch(write);
-		if (other !== root) entangleTransitionBatches(root, other);
-	}
+	if (STORE_USED && batch !== write) entangleTransitionBatches(root, write);
 	if (root.blocks.includes(reader)) return;
 	// With no original readers there was no scheduled render to keep the
 	// falling edge behind this urgent commit. Reuse the pending cue's epoch.
@@ -408,11 +411,7 @@ export function installPendingSignalHost(): void {
 		batch: transitionActionBatchForUpdate,
 		visible: pendingSignalVisible,
 		root: rootTransitionBatch as PendingHost['root'],
-		entangle(into, from) {
-			const root = rootTransitionBatch(into as TransitionActionBatch);
-			const other = rootTransitionBatch(from as TransitionActionBatch);
-			if (root !== other) entangleTransitionBatches(root, other);
-		},
+		entangle: entangleTransitionBatches as PendingHost['entangle'],
 		consume(batch, block) {
 			// A hookless component's stand-in renders with the Block that owns it.
 			const owner = owningBlock(block as Block);
@@ -506,9 +505,24 @@ export function transitionActionBatchForUpdate(block?: Block): TransitionActionB
  * and its Actions have settled, unless a dropped render holds it waiting for
  * data (dropTransitionRender): React's suspended lanes.
  */
-export function transitionBatchReady(batch: TransitionActionBatch): boolean {
+export function transitionBatchReady(
+	batch: TransitionActionBatch,
+	owner?: RootRenderOwner,
+): boolean {
 	batch = rootTransitionBatch(batch);
-	return batch.flushed && batch.waiting === 0 && batch.suspended === 0;
+	if (awaitsAction(batch)) return false;
+	if (batch.suspended === 0) return true;
+	// Each root shows a transition once its own data is there. Signals are shared by every root.
+	if (owner === undefined || batch.signals) return false;
+	for (const wait of TRANSITION_WAITS ?? [])
+		if (
+			wait.phase === WAITS &&
+			wait.folded &&
+			wait.owner === owner &&
+			rootTransitionBatch(wait.batch) === batch
+		)
+			return false;
+	return true;
 }
 
 /** Record a Block whose render must process this batch's queued work. */
@@ -539,7 +553,7 @@ export function scheduleTransitionBatch(
 	fresh: boolean,
 	owner?: RootRenderOwner,
 ): void {
-	if (batch.blocks.length === 0) return;
+	if (batch.blocks.length === 0 || awaitsAction(batch)) return;
 	if (MEMO_BAIL && fresh) clearInterruptedRows(batch);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
 		// A queued update that settles on the committed value is not a cause.
@@ -557,10 +571,13 @@ export function scheduleTransitionBatch(
 		}
 	}
 	for (const block of batch.blocks) {
-		if (block.disposed || (owner !== undefined && block.idState.renderOwner !== owner)) continue;
+		const root = block.idState.renderOwner;
+		if (block.disposed || (owner !== undefined && root !== owner)) continue;
+		if (!transitionBatchReady(batch, root)) continue;
 		// Only newly ready work supersedes the previous attempt's deadline.
 		if (fresh) SLICE_STARTS?.delete(block);
-		scheduleRender(block);
+		if (root?.current === block && rootRequestBatch(root) === batch) root.retry();
+		else scheduleRender(block);
 		// A block already queued for its pending cue keeps this update for the task.
 		if (TRANSITION_TASK_DRIVER) TRANSITION_TASK_DRIVER.upgrade(block, 'transition');
 	}
@@ -642,14 +659,49 @@ export function publishTransitionHookBatch(batch: TransitionActionBatch): void {
 	}
 }
 
+/** Whether a wait, or an open Action, keeps `root` and its entangled group from ending. */
+export function waitsForGroup(root: TransitionActionBatch): boolean {
+	return root.suspended !== 0 || !!root.pendingHolds || awaitsAction(root);
+}
+
+/**
+ * Whether `root` waits for the end of a callback or an Action in its group. As in React, one that
+ * has set each of its states back to the value on screen keeps nothing waiting.
+ */
+function awaitsAction(root: TransitionActionBatch): boolean {
+	return (!root.flushed || root.waiting !== 0) && changesState(root);
+}
+
+function changesState(batch: TransitionActionBatch): boolean {
+	const { updates, signals, storeWrite, members } = batch;
+	if (!batch.flushed) {
+		if (updates === undefined || signals || storeWrite !== undefined) return true;
+		for (let i = 0; i < updates.length; i += 2) {
+			const cell = updates[i] as QueuedCell | null;
+			if (
+				!(updates[i + 1] as Block).disposed &&
+				(cell === null ||
+					(cell.last !== null &&
+						(typeof cell.last.action === 'function' || !Object.is(cell.last.action, cell.value))))
+			)
+				return true;
+		}
+	}
+	return members?.some(changesState) === true;
+}
+
 // Named function expression so self-recursion alone cannot keep it when
 // TRANSITION_ROOT_DRIVER folds away.
 export const finishTransitionHookBatch = function finishTransitionHookBatch(
 	batch: TransitionActionBatch,
 ): void {
 	if (!batch.workComplete || batch.pendingActions !== 0 || (batch.pendingHolds ?? 0) !== 0) return;
-	// An entangled batch finishes with the batch it joined.
-	if (batch.merged !== null && !rootTransitionBatch(batch).finished) return;
+	const root = rootTransitionBatch(batch);
+	if (!root.finished) {
+		if (waitsForGroup(root)) return;
+		// An entangled batch finishes with the batch it joined, and can be the last that one needs.
+		if (root !== batch) return finishTransitionHookBatch(root);
+	}
 	batch.finished = true;
 	publishTransitionBatchFinished(batch);
 	if (TRANSITION_HOOK_DRIVER && batch.hooksPending) TRANSITION_HOOK_DRIVER.finishPending(batch);
@@ -659,26 +711,296 @@ export const finishTransitionHookBatch = function finishTransitionHookBatch(
 	settleTransitionSignals(batch);
 };
 
+/** A wait holds its transition back, its render runs or is paused, or only a fallback keeps isPending. */
+const WAITS = 0;
+const RENDERS = 1;
+const FALLBACK = 2;
+
 /**
- * A hold keeps its batches' hooks pending. While it `suspends`, it also keeps
- * them from rendering (transitionBatchReady); a boundary showing its timeout
- * fallback only keeps isPending (unsuspendTransitionHolder).
+ * One transition that waits in one root: its last render there stopped and was dropped
+ * (dropTransitionRender). The wait lasts until the transition's next render in that root ends.
  */
-export interface TransitionHold {
-	/** The suspended root render whose discarded mounts can still spawn a deferred pass. */
-	rootStamp: number;
-	/** The promise each batch suspended on, for independent pings within one boundary. */
-	batches: Map<TransitionActionBatch, TrySlot['pendingThenable']>;
-	suspends: boolean;
-	/** The owner generation of the root request a boundary holds, or -1 (dropTransitionRender). */
-	request: number;
+export interface TransitionWait {
+	batch: TransitionActionBatch;
+	owner: RootRenderOwner;
 	/**
-	 * The transition of the root request this holder held (holdRootRequestBatch),
-	 * pending until the request commits or a later one supersedes it.
+	 * The boundaries, or the root, where that render stopped, each with the promise it needs:
+	 * null once the promise settled, undefined while the boundary shows its timeout fallback.
 	 */
-	requestBatch: TransitionActionBatch | null;
-	/** If a root holds them: the promise its last render of them suspended on. */
-	wakeable: PromiseLike<unknown> | null;
+	stops: Map<TrySlot | RootRenderOwner, PromiseLike<unknown> | null | undefined>;
+	/** Written by setWaitPhase only, with the two counts on the transition. */
+	phase: typeof WAITS | typeof RENDERS | typeof FALLBACK;
+	/** Whether it renders again in a transition task (takeTurns). */
+	turn: boolean;
+	/** Whether that render had hook updates of the transition, not just the root's request. */
+	folded: boolean;
+	/** The owner generation of the root request in that render, or -1. */
+	request: number;
+	/** The suspended root render whose discarded mounts can still spawn a deferred pass. */
+	stamp: number;
+}
+
+/**
+ * The only writer of the two counts: `pendingHolds` keeps isPending of the wait's own transition,
+ * `suspended` keeps its whole entangled group from rendering. A wait that renders counts in neither,
+ * so isPending can fall with the content.
+ */
+function setWaitPhase(wait: TransitionWait, phase: TransitionWait['phase']): void {
+	const { batch, owner } = wait;
+	const pends = +(phase !== RENDERS) - +(wait.phase !== RENDERS);
+	batch.pendingHolds = (batch.pendingHolds ?? 0) + pends;
+	if (wait.folded)
+		rootTransitionBatch(batch).suspended += +(phase === WAITS) - +(wait.phase === WAITS);
+	if (wait.stops.has(owner)) tickTransitionCount(pends);
+	wait.phase = phase;
+}
+
+/**
+ * A dropped render stopped at `holders`: `batch` waits for what they need now, and for nothing from
+ * before its turn. Its root request and its hook updates can render, and stop, one after the other.
+ */
+function holdAttempt(
+	transaction: RootRenderTransaction,
+	batch: TransitionActionBatch,
+	holders: object[],
+	folded: boolean,
+	request: number,
+): void {
+	const owner = transaction.owner;
+	const waits = transitionWaits();
+	let wait: TransitionWait | undefined;
+	for (const other of waits) if (other.batch === batch && other.owner === owner) wait = other;
+	if (wait === undefined)
+		waits.add(
+			(wait = {
+				batch,
+				owner,
+				stops: new Map(),
+				phase: RENDERS,
+				turn: false,
+				folded,
+				request,
+				stamp: -1,
+			}),
+		);
+	const more = wait.phase === WAITS;
+	setWaitPhase(wait, RENDERS);
+	const stops: TransitionWait['stops'] = new Map();
+	// A boundary that shows its timeout fallback keeps isPending until it reveals.
+	for (const [stop, wakeable] of wait.stops)
+		if (more || wakeable === undefined) stops.set(stop, wakeable);
+	for (const holder of holders as (TrySlot | RootRenderOwner)[])
+		if (holder === owner) {
+			stops.set(owner, owner.wakeable);
+			if (folded) wait.stamp = transaction.createdStamp;
+		} else if ((holder as TrySlot).transitionHeld)
+			stops.set(holder, (holder as TrySlot).pendingThenable);
+	wait.stops = stops;
+	wait.turn = false;
+	wait.folded = folded || (more && wait.folded);
+	if (!more || request !== -1) wait.request = request;
+	setWaitPhase(wait, WAITS);
+	raiseHeldTransitionBatch(batch);
+}
+
+/** Let `wait` render again in a transition task, as React marks a suspended lane pinged. */
+function giveTurn(wait: TransitionWait): void {
+	if (wait.phase !== WAITS) return;
+	wait.turn = true;
+	scheduleTransitionTask();
+}
+
+function needsMore(wait: TransitionWait): boolean {
+	for (const wakeable of wait.stops.values()) if (wakeable) return true;
+	return false;
+}
+
+/**
+ * `wakeable` settled at `stop`. Returns what other transitions still need there, or undefined if
+ * none waited for it.
+ */
+export function answerStop(
+	stop: TrySlot | RootRenderOwner,
+	wakeable: object,
+): PromiseLike<unknown> | null | undefined {
+	let answered = false;
+	let next: PromiseLike<unknown> | null = null;
+	for (const wait of TRANSITION_WAITS ?? []) {
+		const needed = wait.stops.get(stop);
+		if (needed === wakeable) {
+			answered = true;
+			wait.stops.set(stop, null);
+			if (!needsMore(wait)) giveTurn(wait);
+		} else next ??= needed ?? null;
+	}
+	return answered ? next : undefined;
+}
+
+/** `stop` shows its content, another arm or nothing any more: no transition waits there. */
+export function dropStop(stop: TrySlot): void {
+	for (const wait of TRANSITION_WAITS ?? []) {
+		if (!wait.stops.delete(stop) || needsMore(wait)) continue;
+		if (wait.phase !== FALLBACK) giveTurn(wait);
+		// Everything else rendered when the fallback appeared, or renders in the turn it got then.
+		else if (wait.stops.size === 0 && !wait.turn) {
+			endWait(wait);
+			finishTransitionHookBatch(wait.batch);
+		}
+	}
+}
+
+/** `stop` shows its timeout fallback: the transition renders around it, and only isPending stays. */
+export function fallbackStop(stop: TrySlot): void {
+	for (const wait of TRANSITION_WAITS ?? [])
+		if (wait.stops.has(stop)) {
+			wait.stops.set(stop, undefined);
+			if (needsMore(wait)) continue;
+			giveTurn(wait);
+			setWaitPhase(wait, FALLBACK);
+		}
+}
+
+/**
+ * Whether the error of a transition waits. As in React, it does while another one keeps the whole
+ * root waiting, and an update can still prevent it.
+ */
+export function holdError(transaction: RootRenderTransaction): boolean {
+	if (!waitsAt(transaction.owner) || originBatches(transaction).length === 0) return false;
+	(transaction.holders ??= []).push(transaction.owner);
+	return true;
+}
+
+function endWait(wait: TransitionWait): void {
+	setWaitPhase(wait, RENDERS);
+	TRANSITION_WAITS!.delete(wait);
+	for (const stop of wait.stops.keys()) leaveStop(wait, stop);
+}
+
+/** `wait` no longer needs `stop`. A boundary that nothing else waits for holds nothing any more. */
+function leaveStop(wait: TransitionWait, stop: TrySlot | RootRenderOwner): void {
+	wait.stops.delete(stop);
+	if (stop === wait.owner || (stop as TrySlot).hiddenDom !== null || waitsAt(stop)) return;
+	SCHEDULED_VISIBILITY_DRIVER?.release?.(stop as TrySlot);
+	(stop as TrySlot).pendingThenable = null;
+}
+
+/**
+ * An update can replace what any transition of its root waits for (React's markRootUpdated), and so
+ * can the commit of another transition.
+ */
+export function wakeRoot(owner: RootRenderOwner | undefined): void {
+	for (const wait of TRANSITION_WAITS ?? []) if (wait.owner === owner) giveTurn(wait);
+}
+
+/** So can an update that joins a waiting transition, or its entangled group. */
+export function wakeBatch(group: TransitionActionBatch, sync: boolean): void {
+	for (const wait of TRANSITION_WAITS ?? [])
+		if (rootTransitionBatch(wait.batch) === group) giveTurn(wait);
+	if (sync) renderGroup(group);
+}
+
+/** Whether a transition waits at `stop`, or anywhere, after the root render `stamp` if given. */
+export function waitsAt(stop: TrySlot | RootRenderOwner | null, stamp?: number): boolean {
+	for (const wait of TRANSITION_WAITS ?? [])
+		if (
+			wait.phase !== RENDERS &&
+			(stop === null || wait.stops.has(stop)) &&
+			(stamp === undefined || wait.stamp === stamp)
+		)
+			return true;
+	return false;
+}
+
+/** Whether a transition stopped at `stop` for `wakeable` in its last render. */
+export function waitsFor(stop: TrySlot, wakeable: object): boolean {
+	for (const wait of TRANSITION_WAITS ?? []) if (wait.stops.get(stop) === wakeable) return true;
+	return false;
+}
+
+/** Whether `batch` waits, or renders after a wait. */
+export function isHeldTransition(batch: TransitionActionBatch): boolean {
+	for (const wait of TRANSITION_WAITS ?? [])
+		if (rootTransitionBatch(wait.batch) === rootTransitionBatch(batch)) return true;
+	return false;
+}
+
+/** Whether a transition needs the next task: for its turn, or (`rendered`) to end its wait. */
+export function hasTurns(rendered: boolean): boolean {
+	for (const wait of TRANSITION_WAITS ?? [])
+		if (wait.turn || (rendered && wait.phase === RENDERS)) return true;
+	return false;
+}
+
+/**
+ * Render one waiting transition, with those entangled into it, once nothing else is queued. In one
+ * render, the first that stops would drop the others with it. flushSync and act()
+ * only take one that has all it waited for (`free`): a timeout fallback commits before the
+ * transition renders around it.
+ */
+export function takeTurns(free: boolean): void {
+	for (const wait of TRANSITION_WAITS ?? []) {
+		const group = rootTransitionBatch(wait.batch);
+		// A component that reads a store for the first time waits with the store's transition.
+		if (
+			!(STORE_USED && group.storeWrite) &&
+			(QUEUE.length !== 0 || TRANSITION_QUEUE.length !== 0 || hasPausedTransitions())
+		)
+			return;
+		// Nothing renders if, for example, the group also waits in another root.
+		if (wait.turn && !(free && (wait.phase === FALLBACK || needsMore(wait)))) renderGroup(group);
+	}
+}
+
+function renderGroup(group: TransitionActionBatch): void {
+	const waits: TransitionWait[] = [];
+	for (const wait of TRANSITION_WAITS ?? [])
+		if (wait.turn && rootTransitionBatch(wait.batch) === group) {
+			wait.turn = false;
+			waits.push(wait);
+			let phase: TransitionWait['phase'] = RENDERS;
+			for (const wakeable of wait.stops.values()) if (wakeable === undefined) phase = FALLBACK;
+			setWaitPhase(wait, phase);
+		}
+	retryTransitionBatch(group, true, false);
+	for (const { owner, request, stops } of waits)
+		// A root that stopped has a new generation, but still its latest request.
+		if (request !== -1) retryRootRequest(owner, stops.has(owner) ? owner.generation : request);
+	// isPending falls with that render, not before it.
+	for (const { batch } of waits) if (!batch.pendingHolds) retryTransitionBatch(batch, false, true);
+}
+
+/** Render what waits at a suspended root now. */
+export function retryHeldRoot(owner: RootRenderOwner): void {
+	for (const wait of TRANSITION_WAITS ?? [])
+		if (wait.phase === WAITS && wait.stops.has(owner)) {
+			wait.turn = true;
+			renderGroup(rootTransitionBatch(wait.batch));
+		}
+}
+
+/**
+ * The task's renders are done. A transition that stopped again waits again. Every other wait ends,
+ * once no boundary shows its fallback for it.
+ */
+export function settleTurns(): void {
+	for (const wait of TRANSITION_WAITS ?? []) {
+		if (wait.phase === WAITS || wait.turn) continue;
+		const group = rootTransitionBatch(wait.batch);
+		// A slice, in this root or another, left some of its renders for the next task.
+		if (batchTouchesPaused(group) || batchHasPendingBlock(group)) {
+			scheduleTransitionTask();
+			continue;
+		}
+		setWaitPhase(wait, RENDERS);
+		for (const [stop, wakeable] of wait.stops) if (wakeable !== undefined) leaveStop(wait, stop);
+		if (wait.stops.size !== 0) {
+			setWaitPhase(wait, FALLBACK);
+			continue;
+		}
+		TRANSITION_WAITS!.delete(wait);
+		// After a timeout fallback, no later render ends the transition.
+		finishTransitionHookBatch(group);
+	}
 }
 
 /** A held batch and the batches entangled into it stay pending until it finishes. */
@@ -693,63 +1015,6 @@ export function raiseHeldTransitionBatch(batch: TransitionActionBatch): void {
 	const members = batch.members;
 	if (members !== null)
 		for (let i = 0; i < members.length; i++) raiseHeldTransitionBatch(members[i]);
-}
-
-/**
- * End `holder`'s holds, returning whether it held anything. Work a suspending
- * hold kept back renders again at transition priority with its falling edge,
- * or is abandoned (`retry` false, a discarded root). Work that already
- * rendered lets its batch finish now.
- */
-export function releaseTransitionHookHolder(
-	holder: object,
-	retry = true,
-	ping?: TrySlot['pendingThenable'],
-): boolean {
-	const hold = TRANSITION_HOLDERS?.get(holder);
-	if (hold === undefined) return false;
-	// Retrying all the queues of a shared primary would let a still-pending
-	// sibling suspend the ready update again, including its falling edge.
-	let partial = false;
-	if (ping) {
-		const slot = holder as TrySlot;
-		if (hold.suspends && hold.request === -1 && !hold.requestBatch) {
-			for (const wait of hold.batches.values()) {
-				if (wait && wait !== ping) {
-					partial = true;
-					if (slot.pendingThenable === ping) slot.pendingThenable = wait;
-					break;
-				}
-			}
-		}
-		// The current ping normally goes through the staged reveal barrier.
-		if (slot.pendingThenable === ping) return false;
-	}
-	if (!partial) TRANSITION_HOLDERS!.delete(holder);
-	for (const batch of hold.batches.keys()) {
-		if (partial) {
-			// Even a lone remaining batch must ignore a duplicate ping for its peer.
-			if (hold.batches.get(batch) !== ping) continue;
-			hold.batches.delete(batch);
-		}
-		const unblocked = hold.suspends && --batch.suspended === 0;
-		const settled = --batch.pendingHolds! === 0;
-		if (hold.suspends && retry) {
-			// isPending falls with the retried work, not before it renders.
-			if (unblocked || settled) retryTransitionBatch(batch, unblocked, settled);
-		} else if (settled) finishTransitionHookBatch(batch);
-	}
-	// The request's transition falls with its retry, or now when a later request
-	// replaced it (retryRootRequest returns false).
-	if (hold.requestBatch !== null)
-		releaseRootRequestBatch(hold.requestBatch, hold.suspends && retry);
-	// A request a later one replaced holds nothing: the boundary resumes on its own.
-	if (hold.request !== -1 && hold.suspends && retry)
-		return (
-			retryRootRequest((holder as TrySlot).parentBlock.idState.renderOwner!, hold.request) ||
-			hold.batches.size !== 0
-		);
-	return true;
 }
 
 // ── Commit coordination (entangled transitions) ─────────────────────────────
@@ -793,29 +1058,16 @@ export function stagedRevealGroup(flushed: Set<TrySlot>): TrySlot[] | null {
 		const group = [start];
 		// A sole held boundary is its own group, with or without a hold.
 		if (HELD_TRANSITIONS.size !== 1 || !HELD_TRANSITIONS.has(start)) {
-			const holder = TRANSITION_HOLDERS?.get(start);
-			if (holder === undefined) {
+			if (!waitsAt(start)) {
 				for (const other of HELD_TRANSITIONS)
-					if (other !== start && TRANSITION_HOLDERS?.get(other) === undefined) group.push(other);
-			} else {
-				const batches = new Set<TransitionActionBatch>();
-				// holders[i] is group[i]'s hold, read once when the member joins.
-				const holders = [holder];
-				for (let i = 0; i < group.length; i++) {
-					for (const batch of holders[i].batches.keys()) batches.add(rootTransitionBatch(batch));
-					for (const other of HELD_TRANSITIONS) {
-						if (group.includes(other)) continue;
-						const peer = TRANSITION_HOLDERS!.get(other);
-						if (peer === undefined) continue;
-						for (const batch of peer.batches.keys())
-							if (batches.has(rootTransitionBatch(batch))) {
-								group.push(other);
-								holders.push(peer);
-								break;
-							}
-					}
-				}
-			}
+					if (other !== start && !waitsAt(other)) group.push(other);
+			} else
+				for (const member of group)
+					for (const { stops } of TRANSITION_WAITS!)
+						if (stops.has(member))
+							for (const stop of stops.keys())
+								if (HELD_TRANSITIONS.has(stop as TrySlot) && !group.includes(stop as TrySlot))
+									group.push(stop as TrySlot);
 		}
 		for (const member of group) seen.add(member);
 		if (group.every((member) => STAGED_REVEALS.has(member))) {
@@ -905,9 +1157,16 @@ export function rootTransitionBatch(batch: TransitionActionBatch): TransitionAct
 /**
  * Two batches that update one hook cell commit together, as React entangles
  * transitions that share an update queue: `from` folds, holds and schedules as
- * part of `into`, and its hooks stay pending until `into` finishes.
+ * part of `into`, and its hooks stay pending until `into` finishes. Returns the
+ * batch they render as.
  */
-function entangleTransitionBatches(into: TransitionActionBatch, from: TransitionActionBatch): void {
+export function entangleTransitionBatches(
+	into: TransitionActionBatch,
+	from: TransitionActionBatch,
+): TransitionActionBatch {
+	into = rootTransitionBatch(into);
+	from = rootTransitionBatch(from);
+	if (into === from) return into;
 	if (STORE_USED) {
 		if (from.storeWrite === 'explicit') into.storeWrite = 'explicit';
 		forgetStorePeers(from);
@@ -917,6 +1176,9 @@ function entangleTransitionBatches(into: TransitionActionBatch, from: Transition
 	// A previously flushed group can still be waiting on a newer member.
 	// Each such member decrements the final root when it flushes.
 	into.waiting += from.waiting + (from.flushed ? 0 : 1);
+	// The waits of the whole group keep it from rendering (setWaitPhase).
+	into.suspended += from.suspended;
+	from.suspended = 0;
 	for (const block of from.blocks) noteTransitionBlock(into, block);
 	const signals = from.signals;
 	if (signals) {
@@ -926,6 +1188,7 @@ function entangleTransitionBatches(into: TransitionActionBatch, from: Transition
 	}
 	// Settle only after transferring the signals and counting pending work.
 	if (STORE_USED && from.blocks.length && into.storePeers?.size) commitUnreadStore(into);
+	return into;
 }
 
 /**
@@ -938,7 +1201,7 @@ export function foldTransitionUpdate(
 	transaction: RootRenderTransaction | null,
 ): boolean {
 	if (
-		!transitionBatchReady(batch) ||
+		!transitionBatchReady(batch, transaction?.owner) ||
 		(!transition &&
 			CUE_RENDERS.length !== 0 &&
 			CUE_RENDERS[CUE_RENDERS.length - 1] === CURRENT_BLOCK)
@@ -958,6 +1221,31 @@ export function foldTransitionUpdate(
 	return true;
 }
 
+/** Entangle `batch` into the transition before it in one hook, if that one still goes on. */
+export function joinEarlierTransition(
+	earlier: TransitionActionBatch | null | undefined,
+	batch: TransitionActionBatch,
+): TransitionActionBatch {
+	const ended = !earlier || rootTransitionBatch(earlier).finished;
+	return entangleTransitionBatches(ended ? batch : earlier, batch);
+}
+
+/**
+ * An update of `batch` joined the queue of a root. As in React, all transitions of one hook show
+ * together there: each of them ends in its one isPending state.
+ */
+function joinTransition(
+	batch: TransitionActionBatch,
+	owner: RootRenderOwner | undefined,
+): TransitionActionBatch {
+	for (const hook of [batch.hook, ...(batch.hooks ?? [])])
+		if (hook?.block.idState.renderOwner === owner) {
+			joinEarlierTransition(hook!.joined, batch);
+			hook!.joined = batch;
+		}
+	return rootTransitionBatch(batch);
+}
+
 /**
  * A transition update joined `cell`'s queue (enqueueHookUpdate). Every batch
  * with an update in one queue commits as one (entangleTransitionBatches), and
@@ -970,22 +1258,18 @@ export function queueTransitionUpdate(
 	type: 'state' | 'reducer' | 'action-state' | 'transition-pending',
 	slot: HookSlot,
 ): void {
-	let into = rootTransitionBatch(batch);
-	for (let update: HookUpdate | null = cell.queue; update !== null; update = update.next) {
-		if (update.batch === null) continue;
-		const earlier = rootTransitionBatch(update.batch);
-		if (earlier === into) continue;
-		entangleTransitionBatches(earlier, into);
-		into = earlier;
-	}
+	let into = joinTransition(batch, block.idState.renderOwner);
+	for (let update: HookUpdate | null = cell.queue; update !== null; update = update.next)
+		if (update.batch !== null) into = entangleTransitionBatches(update.batch, into);
 	noteTransitionBlock(into, block);
+	(batch.updates ??= []).push(type === 'state' ? cell : null, block);
 	// A transition reports its cause when its work renders (scheduleTransitionBatch).
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		(into.profile ??= []).push(cell, block, type, slot);
 }
 
 /** A transaction that folds a batch's updates holds the batch if it is dropped. */
-function noteTransitionBatch(
+export function noteTransitionBatch(
 	transaction: RootRenderTransaction,
 	batch: TransitionActionBatch,
 ): void {
@@ -993,6 +1277,12 @@ function noteTransitionBatch(
 	if (batch.stamp === transaction.createdStamp) return;
 	batch.stamp = transaction.createdStamp;
 	(transaction.batches ??= []).push(batch);
+}
+
+/** The batches that the origin rendering now has folded, or all of them outside a drain. */
+function originBatches(transaction: RootRenderTransaction): TransitionActionBatch[] {
+	const origin = TRANSITION_ORIGIN;
+	return transaction.batches?.filter((batch) => origin === null || batch.origin === origin) ?? [];
 }
 
 /**
@@ -1014,19 +1304,24 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 	// A drained origin holds the batches its own render folded; other
 	// transitions in the drain render again and can still commit.
 	const origin = TRANSITION_ORIGIN;
-	const batches =
-		(origin === null
-			? transaction.batches
-			: transaction.batches?.filter((batch) => batch.origin === origin)) ?? [];
+	let batches = originBatches(transaction);
 	// So does the root request it applied at transition priority; after a resumed
 	// slice, whichever origin applied it.
 	const root = owner.current;
+	let requestBatch = transaction.rootRequest ? rootRequestBatch(owner) : null;
 	const request =
 		transaction.rootRequest &&
 		root !== null &&
-		(resumed || origin === root) &&
+		(resumed || origin === root || (requestBatch !== null && batches.includes(requestBatch))) &&
 		root.currentRenderMode === 'transition';
-	if ((batches.length === 0 && !request) || owner.disposed) return false;
+	if (!request) requestBatch = null;
+	if (owner.disposed) return false;
+	if (batches.length === 0 && !request) {
+		// A render that stopped at a visible boundary must not commit around it, whatever it was for.
+		if (origin === null || !holders.some((holder) => (holder as TrySlot).transitionHeld))
+			return false;
+		batches = [finishedTransition(origin)];
+	}
 	// A transition can read a held store before or after folding a hook.
 	// Drop just this origin's work. Retrying the entire root would replace
 	// sibling server arms that never read this store.
@@ -1041,8 +1336,6 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		renderDroppedTransaction(transaction, true);
 		return true;
 	}
-	// The request keeps the transition that issued it pending (rootRequestBatch).
-	const requestBatch = request ? rootRequestBatch(owner) : null;
 	// A root that suspended retries its request itself (suspendRootRender).
 	let live = false;
 	for (const holder of holders)
@@ -1074,21 +1367,27 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		first,
 		requestBatch !== null && takeRequestCues(requestBatch) ? requestBatch : null,
 	);
-	for (const holder of holders) {
-		if ((holder as TrySlot).__kind === 'trySlotSlot') {
-			if (!(holder as TrySlot).transitionHeld) continue;
-			if (request) suspendingTransitionHold(holder).request = owner.generation;
-		} else {
-			if (batches.length === 0 && requestBatch === null) continue;
-			if (TRANSITION_HOLDERS?.has(holder) !== true) tickTransitionCount(+1);
-			const hold = suspendingTransitionHold(holder);
-			hold.wakeable = owner.wakeable;
-			// A root replacement retries its own request, not a queued state or store update.
-			if (batches.length !== 0) hold.rootStamp = transaction.createdStamp;
-		}
-		for (const batch of batches) holdTransitionBatch(holder, batch);
-		if (requestBatch !== null) holdRootRequestBatch(holder, requestBatch);
-	}
+	const generation = request ? owner.generation : -1;
+	// What stopped in one render shows together.
+	for (const batch of batches) entangleTransitionBatches(batches[0], batch);
+	for (const batch of batches)
+		holdAttempt(
+			transaction,
+			batch,
+			holders,
+			true,
+			requestBatch === null || batch === requestBatch ? generation : -1,
+		);
+	// The request's transition can still render its hook updates in other roots.
+	if (request && (requestBatch === null ? batches.length === 0 : !batches.includes(requestBatch)))
+		holdAttempt(
+			transaction,
+			requestBatch ?? finishedTransition(),
+			holders,
+			requestBatch !== null &&
+				requestBatch.blocks.some((b) => b !== root && b.idState.renderOwner === owner),
+			generation,
+		);
 	// Signals are shared by every root. Another root that rendered a batch with
 	// pending signals that this one now holds waits with it, rather than commit
 	// those signals alone.
@@ -1103,6 +1402,14 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 	return true;
 }
 
+/** The owner of a root request whose transition is over, or of a render of `origin` that has none. */
+function finishedTransition(origin?: Block): TransitionActionBatch {
+	const batch = createTransitionActionBatch();
+	batch.closed = batch.flushed = batch.held = batch.workComplete = true;
+	if (origin) batch.blocks.push(origin);
+	return batch;
+}
+
 /**
  * Roll a dropped transaction back and render this drain's origins in it again:
  * every origin (`all`), or only its urgent ones and those holding a hook of
@@ -1115,7 +1422,8 @@ function renderDroppedTransaction(
 ): void {
 	const owner = transaction.owner;
 	restoreTransitionMemos(transaction, true);
-	if (!transaction.aborted) rollbackRootRender(transaction);
+	// If the transition waited before, its parts still show what they did: a memo can skip them.
+	if (!transaction.aborted) rollbackRootRender(transaction, !all);
 	// Later origins in this drain render, and commit, in a transaction of their own.
 	if (owner.transaction === transaction) owner.transaction = null;
 	// The scheduled Blocks this drain rendered in the dropped transaction.
@@ -1135,20 +1443,14 @@ function renderDroppedTransaction(
 
 /** Whether a boundary holds transition work that the render in progress did not fold. */
 export function holdsUnrenderedTransition(state: TrySlot): boolean {
-	// Most visible renders of a boundary happen while nothing holds.
-	if (TRANSITION_HOLDERS === null || TRANSITION_HOLDERS.size === 0) return false;
-	const hold = TRANSITION_HOLDERS.get(state);
-	if (hold === undefined) return false;
-	const transaction = ROOT_RENDER_TRANSACTION;
-	// Any render of the root's request renders its latest one.
-	if (
-		hold.request !== -1 &&
-		(transaction === null || !transaction.rootRequest) &&
-		state.parentBlock.idState.renderOwner!.generation === hold.request
-	)
-		return true;
-	for (const batch of hold.batches.keys())
-		if (transaction === null || rootTransitionBatch(batch).stamp !== transaction.createdStamp)
+	for (const wait of TRANSITION_WAITS ?? [])
+		if (
+			wait.phase !== RENDERS &&
+			wait.stops.has(state) &&
+			// Any render of the root's request renders its latest one.
+			(wait.folded ||
+				(!ROOT_RENDER_TRANSACTION?.rootRequest && wait.owner.generation === wait.request))
+		)
 			return true;
 	return false;
 }
@@ -1157,11 +1459,11 @@ export function holdsUnrenderedTransition(state: TrySlot): boolean {
 // A root.render inside a transition belongs to that transition, as React queues
 // it on the root in the transition's lane, the lane of `setPending(false)`. The
 // owner records the transition's batch (supersedeRootRequest). A dropped render
-// of the request holds the batch (holdRootRequestBatch), so isPending stays
-// raised until the request commits. That hold keeps the batch pending but not
-// suspended: the request is retried by its holder (retryRootRequest,
-// retryTransitionHolder), and the transition's hook work elsewhere still renders
-// as it would beside a held hook update. React keeps each root's updates in
+// of the request makes the batch wait (holdAttempt), so isPending stays raised
+// until the request commits. That wait keeps the batch pending but not
+// suspended: its turn renders the request again (retryRootRequest), and the
+// transition's hook work elsewhere still renders as it would beside a held hook
+// update. React keeps each root's updates in
 // one queue, so a later request supersedes the held one: a transition request
 // entangles the earlier transition with its own, and an urgent one ends it.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1172,22 +1474,6 @@ export function rootRequestBatch(owner: RootRenderOwner): TransitionActionBatch 
 	if (batch === null) return null;
 	const root = rootTransitionBatch(batch);
 	return root.finished ? null : root;
-}
-
-function holdRootRequestBatch(holder: object, batch: TransitionActionBatch): void {
-	const hold = suspendingTransitionHold(holder);
-	if (hold.requestBatch === batch) return;
-	if (hold.requestBatch !== null) releaseRootRequestBatch(hold.requestBatch, true);
-	hold.requestBatch = batch;
-	batch.pendingHolds = (batch.pendingHolds ?? 0) + 1;
-	raiseHeldTransitionBatch(batch);
-}
-
-/** A holder stops holding a request's transition; the last one lets it fall. */
-function releaseRootRequestBatch(batch: TransitionActionBatch, fall: boolean): void {
-	if (--batch.pendingHolds! !== 0) return;
-	if (fall) retryTransitionBatch(batch, false, true);
-	else finishTransitionHookBatch(batch);
 }
 
 /**
@@ -1225,42 +1511,66 @@ export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): v
 	if (owner.current !== null) SLICE_STARTS?.delete(owner.current);
 	const previous = rootRequestBatch(owner);
 	const batch = render && isTransitionUpdateContext() ? transitionActionBatchForUpdate() : null;
-	owner.requestBatch = batch;
+	// Until a root shows something, its requests render at once.
+	const root = owner.current?.mounted && !owner.current.disposed ? owner.current : null;
+	owner.requestBatch = root === null ? null : batch;
+	owner.followsUrgent = urgentRequestWaits(owner);
+	if (batch !== null && root !== null) {
+		noteTransitionBlock(joinTransition(batch, owner), root);
+		(batch.updates ??= []).push(null, root);
+	}
 	if (previous === null) return;
 	releaseRequestHolds(owner, previous);
 	if (batch === null) return;
-	const root = rootTransitionBatch(batch);
-	if (root !== previous) entangleTransitionBatches(previous, root);
+	entangleTransitionBatches(previous, batch);
+}
+
+/**
+ * Whether the owner's latest request can't render yet: its transition renders it together with its
+ * other updates (scheduleTransitionBatch), and after an earlier urgent request (requestCommitted).
+ */
+export function requestWaits(owner: RootRenderOwner): boolean {
+	const batch = rootRequestBatch(owner);
+	if (batch === null) return false;
+	// The callback that made it still runs, and called flushSync or act.
+	const open = inFlush && ACTIVE_TRANSITION_ACTION_BATCH !== null && batch.suspended === 0;
+	return (!open && !transitionBatchReady(batch, owner)) || urgentRequestWaits(owner);
+}
+
+function urgentRequestWaits(owner: RootRenderOwner): boolean {
+	const root = owner.current;
+	return owner.request !== null && root!.pending && root!.pendingMode !== 'transition';
+}
+
+/** A later request no longer supersedes this one. After an urgent one, a transition's can still come. */
+export function requestCommitted(owner: RootRenderOwner): void {
+	if (owner.requestBatch !== null && owner.followsUrgent) {
+		owner.followsUrgent = false;
+		retryRootRequest(owner, owner.generation);
+	} else owner.requestBatch = null;
 }
 
 function releaseRequestHolds(owner: RootRenderOwner, batch: TransitionActionBatch): void {
-	if (TRANSITION_HOLDERS === null) return;
-	for (const [holder, hold] of TRANSITION_HOLDERS) {
-		const held = hold.requestBatch;
-		if (held === null) continue;
-		// Another root the transition rendered keeps holding its own request.
-		const root =
-			(holder as TrySlot).__kind === 'trySlotSlot'
-				? (holder as TrySlot).parentBlock.idState.renderOwner
-				: holder;
-		// The held batch may have entangled into `batch` since it was held.
-		if (root !== owner || rootTransitionBatch(held) !== batch) continue;
-		hold.requestBatch = null;
-		// A root holding nothing else stops holding: its retry would be stale.
-		if (holder === owner && hold.batches.size === 0) {
-			TRANSITION_HOLDERS.delete(holder);
-			tickTransitionCount(-1);
-		}
-		releaseRootRequestBatch(held, true);
+	for (const wait of TRANSITION_WAITS ?? []) {
+		// Another root the transition rendered keeps waiting for its own request.
+		if (wait.owner !== owner || wait.request === -1 || rootTransitionBatch(wait.batch) !== batch)
+			continue;
+		wait.request = -1;
+		if (wait.folded) continue;
+		endWait(wait);
+		if (!wait.batch.pendingHolds) retryTransitionBatch(wait.batch, false, true);
 	}
 }
 
 /** A replaced or unmounted root abandons what it held. */
 export function discardHeldRoot(owner: RootRenderOwner): void {
 	preemptPausedTransition(owner, false);
-	if (!ROOT_SUSPENSE || TRANSITION_HOLDERS?.has(owner) !== true) return;
-	tickTransitionCount(-1);
-	releaseTransitionHookHolder(owner, false);
+	if (!ROOT_SUSPENSE) return;
+	for (const wait of TRANSITION_WAITS ?? [])
+		if (wait.stops.has(owner)) {
+			endWait(wait);
+			finishTransitionHookBatch(wait.batch);
+		}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1938,8 +2248,7 @@ function parkPausedTransition(paused: PausedTransition): void {
 	scheduleTransitionTask();
 }
 
-function batchTouchesPaused(batch: TransitionActionBatch, owner: RootRenderOwner): boolean {
-	if (batchTouchesOwner(batch, owner)) return true;
+function batchTouchesPaused(batch: TransitionActionBatch): boolean {
 	if (PAUSED_TRANSITIONS !== null) {
 		for (const pausedOwner of PAUSED_TRANSITIONS.keys()) {
 			if (batchTouchesOwner(batch, pausedOwner)) return true;
@@ -1995,7 +2304,11 @@ function deferUnreadQueueToTask(fromIndex: number, owner: RootRenderOwner): Bloc
 	for (let k = 0; k < ARMED_TRANSITION_FALLS.length; k += 2) {
 		const batch = ARMED_TRANSITION_FALLS[k] as TransitionActionBatch;
 		const submit = ARMED_TRANSITION_FALLS[k + 1] as SubmitDispatchRec | null | undefined;
-		if (!batchTouchesPaused(batch, owner) && batchHasPendingBlock(batch)) {
+		if (
+			!batchTouchesOwner(batch, owner) &&
+			!batchTouchesPaused(batch) &&
+			batchHasPendingBlock(batch)
+		) {
 			// This batch belongs to a non-paused root whose blocks were just deferred
 			// back to TRANSITION_QUEUE without rendering. Restore its pending flag so
 			// an urgent render on that root does not prematurely commit isPending=false.
@@ -2361,6 +2674,7 @@ function restoreAbortedFallHook(hook: TransitionHookSlot): void {
 	// The paused render never committed, so the DOM still shows isPending=true.
 	// Restore the slot flag directly without scheduling a spurious cue render.
 	hook.tentative = false;
+	hook.fell = null;
 	hook.isPending = true;
 }
 
@@ -2515,7 +2829,11 @@ function keepTransitionPending(block: Block): void {
 function hasQueuedTransitionCells(block: Block): boolean {
 	const batches = FLUSHED_TRANSITION_BATCHES;
 	for (let i = CONSUMED_TRANSITION_BLOCKS?.get(block) ?? 0; i < batches.length; i++) {
-		if (batches[i].blocks.indexOf(block) !== -1 && transitionBatchReady(batches[i])) return true;
+		if (
+			batches[i].blocks.indexOf(block) !== -1 &&
+			transitionBatchReady(batches[i], block.idState.renderOwner)
+		)
+			return true;
 	}
 	return false;
 }
@@ -2655,10 +2973,11 @@ export function armTransitionFalls(): void {
  * has no render queued publishes its edge when the drain settles, after every
  * hold the drain's renders decide.
  */
-export function fallTransitionHook(hook: TransitionHookSlot): void {
+export function fallTransitionHook(hook: TransitionHookSlot, batch: TransitionActionBatch): void {
 	if (hook.pendingBatches !== 1 || !hook.isPending || !hook.block.pending) return;
 	hook.isPending = false;
 	hook.tentative = true;
+	hook.fell = batch;
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileSchedule(hook.block, 'transition-pending', hook.profileSlot);
 }
@@ -2676,6 +2995,7 @@ function raiseTransitionHook(hook: TransitionHookSlot): void {
 	// falling edge renders the cue again.
 	if (hook.block.pending) {
 		hook.tentative = false;
+		hook.fell = null;
 		hook.isPending = true;
 	} else hook.publish(true);
 }
@@ -2726,10 +3046,14 @@ export interface TransitionHookSlot extends QueuedCell {
 	pendingBatches: number;
 	/** isPending shows a falling edge its drain has yet to settle (fallTransitionHook). */
 	tentative: boolean;
+	/** The finished transition whose falling edge no render has shown yet (useTransition). */
+	fell: TransitionActionBatch | null;
+	/** Its last transition that updated its root (joinTransition). */
+	joined: TransitionActionBatch | null;
 	/** Profile-build-only hook source; the assignment is erased in normal bundles. */
 	profileSlot?: HookSlot;
 	start: (fn: () => void | Promise<unknown>) => void;
-	publish: (pending: boolean) => void;
+	publish: (pending: boolean, batch?: TransitionActionBatch) => void;
 }
 
 export function reportTransitionError(error: unknown, hook?: TransitionHookSlot): void {
@@ -2880,15 +3204,17 @@ export function useDeferredValue<T>(
 	// (ReactDeferredValue-test.js:746/:848/:894). Re-run mount semantics:
 	// show the NEW preview and spawn the swap, or adopt the value directly
 	// when there is no initialValue (or this is already a deferred pass).
-	if (hidden || wasHidden) {
-		if (hasInitial && !block.currentRenderDeferred && !Object.is(initialValue as T, value)) {
-			s.value = initialValue as T;
-			// Not from a dropped render: while the root waits, each attempt would ask again.
-			atCommit(spawnDeferredSwap, s);
-			return initialValue as T;
-		}
-		s.value = value;
-		return value;
+	const mounts = hidden || wasHidden;
+	if (
+		mounts &&
+		hasInitial &&
+		!block.currentRenderDeferred &&
+		!Object.is(initialValue as T, value)
+	) {
+		s.value = initialValue as T;
+		// Not from a dropped render: while the root waits, each attempt would ask again.
+		atCommit(spawnDeferredSwap, s);
+		return initialValue as T;
 	}
 	// If the CURRENT render is already at transition priority, don't defer —
 	// commit the new value immediately. Matches React's `useDeferredValue does
@@ -2899,17 +3225,21 @@ export function useDeferredValue<T>(
 		// the held swap's retry once an urgent update has scheduled a newer value's
 		// swap: the retry renders that value first, and committing it around the
 		// held boundary would leave the boundary on stale content with no batch
-		// to retry.
+		// to retry. Another transition's render doesn't touch a swap that waits.
 		if (
 			s.swap !== null &&
 			ROOT_RENDER_TRANSACTION !== null &&
-			(Object.is(s.swapValue, value) ||
-				(s.scheduled && (rootTransitionBatch(s.swap).pendingHolds ?? 0) !== 0))
+			transitionBatchReady(s.swap, ROOT_RENDER_TRANSACTION.owner) &&
+			(Object.is(s.swapValue, value) || (s.scheduled && isHeldTransition(s.swap)))
 		)
 			noteTransitionBatch(ROOT_RENDER_TRANSACTION, rootTransitionBatch(s.swap));
-		s.value = value;
-		return value;
+		// Nothing renders this value again if the render is dropped: a memo above must
+		// not skip the block then.
+		else TRANSITION_JOURNAL?.push(JOURNAL_RENDER, block, true, null);
+	} else if (!mounts) {
+		if (!s.scheduled && !hasHeldDeferredSwap(s)) spawnDeferredSwap(s);
+		return s.value;
 	}
-	if (!s.scheduled && !hasHeldDeferredSwap(s)) spawnDeferredSwap(s);
-	return s.value;
+	s.value = value;
+	return value;
 }

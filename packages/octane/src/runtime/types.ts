@@ -521,8 +521,10 @@ export interface TransitionActionBatch {
 	finished: boolean;
 	/** Runtime callbacks waiting for this batch's work and every hold to finish. */
 	finishListeners: Set<() => void> | null;
-	/** Holds keeping it from rendering (TransitionHold.suspends). */
+	/** Waits that keep it, and those entangled into it, from rendering (setWaitPhase). */
 	suspended: number;
+	/** Queued updates as (cell, block) pairs, without the cell for a reducer or a root request (changesState). */
+	updates?: (QueuedCell | Block | null)[];
 	/** Profile builds only: queued updates as (cell, block, cause, slot) quadruples. */
 	profile?: unknown[];
 	/**
@@ -579,6 +581,8 @@ export interface RootRenderOwner {
 	request: ((mode: 'urgent' | 'transition') => void) | null;
 	/** The transition the latest root.render request belongs to, or null (supersedeRootRequest). */
 	requestBatch: TransitionActionBatch | null;
+	/** Whether that request came while an urgent one still had to render (requestCommitted). */
+	followsUrgent?: boolean;
 	generation: number;
 	wakeable: PromiseLike<unknown> | null;
 	/** Lazily allocated only by adapters carrying metadata across fresh retry scopes. */
@@ -658,6 +662,8 @@ export interface RootRenderTransaction {
 	held?: boolean;
 	/** The owner generation that commit was prepared for (refreshPendingOwner). */
 	heldGeneration?: number;
+	/** Calls `onCaughtError` with the errors of this render, once nothing can drop it any more. */
+	reports: (() => void)[] | null;
 	/**
 	 * A catch arm caught an error in this render (setTryBranch), or its root
 	 * reported one that none caught (handleResumeError). The client render that

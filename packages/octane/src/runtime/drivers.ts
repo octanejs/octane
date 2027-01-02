@@ -62,9 +62,6 @@ import {
 	releaseNativeAdoptions,
 	EFFECT_EVENT_LIFECYCLE_DEPTH,
 	type TransitionTaskDriver,
-	unsuspendTransitionHolder,
-	retryTransitionHolder,
-	wakeHeldTransitions,
 	COMMIT_OP,
 	journalRootProperty,
 	journalUndo,
@@ -100,14 +97,27 @@ import {
 import {
 	type TransitionRootDriver,
 	type TransitionSuspenseDriver,
+	type TransitionWait,
 	installPendingSignalHost,
 	transitionMemoCells,
 	foldTransitionUpdate,
 	queueTransitionUpdate,
 	dropTransitionRender,
+	answerStop,
+	dropStop,
+	holdError,
+	fallbackStop,
 	holdsUnrenderedTransition,
+	waitsFor,
+	wakeRoot,
+	waitsAt,
+	hasTurns,
+	takeTurns,
+	settleTurns,
 	discardHeldRoot,
 	supersedeRootRequest,
+	requestWaits,
+	requestCommitted,
 	placeUrgentBeforeTransitions,
 	queueTransitionBlock,
 	splitsTransitionCue,
@@ -149,6 +159,7 @@ import {
 	findScheduledVisibilityOwner,
 	hideCatchArm,
 	holdHiddenRef,
+	releaseHeldTransition,
 	unmountHiddenArm,
 } from './suspense.js';
 import {
@@ -359,6 +370,11 @@ export let SCHEDULED_VISIBILITY_DRIVER: ScheduledVisibilityDriver | null = null;
 // `if (SLICE_ACTIVE)` / `if (SLICE_YIELDED)` guard to false.
 export let SLICE_ACTIVE = false;
 export let SLICE_YIELDED = false;
+/** What transitions wait for in each root. It stays null until one has to wait (holdAttempt). */
+export let TRANSITION_WAITS: Set<TransitionWait> | null = null;
+export function transitionWaits(): Set<TransitionWait> {
+	return (TRANSITION_WAITS ??= new Set());
+}
 export function setSliceState(active: boolean, yielded: boolean): void {
 	SLICE_ACTIVE = active;
 	SLICE_YIELDED = yielded;
@@ -649,11 +665,11 @@ export function installTransitionHookDriver(): void {
 		finishPending(batch) {
 			batch.hooksPending = false;
 			const hook = batch.hook!;
-			if (--hook.pendingBatches === 0) hook.publish(false);
+			if (--hook.pendingBatches === 0) hook.publish(false, batch);
 			const hooks = batch.hooks;
 			if (hooks !== null) {
 				for (let i = 0; i < hooks.length; i++) {
-					if (--hooks[i].pendingBatches === 0) hooks[i].publish(false);
+					if (--hooks[i].pendingBatches === 0) hooks[i].publish(false, batch);
 				}
 			}
 		},
@@ -945,6 +961,8 @@ export function ensureTransitionDrivers(): void {
 			},
 			discard: discardHeldRoot,
 			supersedeRequest: supersedeRootRequest,
+			requestWaits,
+			requestCommitted,
 			placeUrgent: placeUrgentBeforeTransitions,
 			drainYielded: false,
 			paused: false,
@@ -977,10 +995,17 @@ export function ensureTransitionDrivers(): void {
 function ensureTransitionSuspense(): TransitionSuspenseDriver | null {
 	if (!ROOT_SUSPENSE || !TRANSITION_ROOT_DRIVER) return null;
 	return (TRANSITION_SUSPENSE_DRIVER ??= {
-		retry: retryTransitionHolder,
-		unsuspend: unsuspendTransitionHolder,
+		answer: answerStop,
+		drop: dropStop,
+		holdError,
+		fallback: fallbackStop,
 		holdsUnrendered: holdsUnrenderedTransition,
-		wake: wakeHeldTransitions,
+		waitsFor,
+		wake: wakeRoot,
+		waitsAt,
+		hasTurns,
+		takeTurns,
+		settleTurns,
 		setPausedReveal: setPendingPausedReveal,
 		hasDeferredReveal: hasDeferredHiddenReveal,
 		takeDeferredReveal: takeDeferredHiddenReveal,
@@ -996,6 +1021,7 @@ export function ensureScheduledVisibilityDriver(): void {
 		holdsNativeRead: null,
 		reveal: null,
 		visible: null,
+		release: null,
 		unmountArm: null,
 		hideArm: null,
 		holdRef: null,
@@ -1007,6 +1033,7 @@ export function ensureScheduledVisibilityDriver(): void {
 		driver.holdsNativeRead = holdsNativeRead;
 		driver.reveal = attemptHiddenReveal;
 		driver.visible = renderVisibleTry;
+		driver.release = releaseHeldTransition;
 		driver.unmountArm = unmountHiddenArm;
 		driver.hideArm = hideCatchArm;
 		driver.holdRef = holdHiddenRef;
@@ -1025,6 +1052,7 @@ export function installActivityVisibilityDriver(
 			holdsNativeRead: null,
 			reveal: null,
 			visible: null,
+			release: null,
 			unmountArm: null,
 			hideArm: null,
 			holdRef: null,

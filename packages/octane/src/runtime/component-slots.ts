@@ -2285,8 +2285,9 @@ export function saveInterruptedRows(tx: RootRenderTransaction): void {
 			continue;
 		}
 		if (tag !== JOURNAL_PROP) return;
-		// Row props and parent list / compiler memo metadata.
+		// Row props and parent list / compiler memo metadata, and the isPending the page shows.
 		const key = log[i + 2];
+		if (key === 'fell') continue;
 		if (key !== 'props' && key !== 'env' && key !== 'cachedDeps' && key !== 'auto') return;
 	}
 	const batch = tx.batches[0];

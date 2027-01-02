@@ -1,4 +1,4 @@
-import { Activity, use, useState, useTransition } from 'octane';
+import { Activity, use, useDeferredValue, useState, useTransition } from 'octane';
 import { bindRendererRegionOwner } from 'octane/internal/client';
 
 function Cue(props) @{
@@ -99,6 +99,30 @@ export function Page(props) @{
 	</>
 }
 
+function Visit(props) @{
+	const { page } = props;
+	const [left, setLeft] = useState(false);
+	page.leave = () => setLeft(true);
+	@if (left) {
+		<p>{'next page. '}</p>
+	} @else {
+		<Near page={page} />
+	}
+}
+
+/** The @try goes when the visitor leaves. Another one with a @pending is around the page. */
+export function LeavePage(props) @{
+	const { page } = props;
+	<>
+		<Cue page={page} />
+		@try {
+			<Visit page={page} />
+		} @pending {
+			<p>{'loading page. '}</p>
+		}
+	</>
+}
+
 function Basket(props) @{
 	const [basket, setBasket] = useState('empty');
 	props.page.setBasket = setBasket;
@@ -133,6 +157,47 @@ export function NotePage(props) @{
 		} @catch (error) {
 			<Fallback text={page.near} error={error} />
 		}
+	</>
+}
+
+/** The note loads beside the product, in a @try of its own or for the whole page. */
+export function NewsPage(props) @{
+	const { page } = props;
+	<>
+		<Cue page={page} />
+		@if (page.around) {
+			@try {
+				<Note page={page} />
+			} @pending {
+				<p>{'loading note. '}</p>
+			}
+		} @else {
+			<Note page={page} />
+		}
+		<Near page={page} />
+	</>
+}
+
+function DraftText(props) @{
+	const { text } = props;
+	<p>{((typeof text === 'string' ? text : use(text)) + '. ') as string}</p>
+}
+
+/** The page shows its old note until the new one has loaded, and a part beside it can fail. */
+export function DraftPage(props) @{
+	const { page } = props;
+	const [note, setNote] = useState('old note');
+	const [isPending, start] = useTransition();
+	const text = useDeferredValue(note);
+	Object.assign(page, { setNote, start });
+	<>
+		<p>{(isPending ? 'updating. ' : 'idle. ') as string}</p>
+		@try {
+			<DraftText text={text} />
+		} @pending {
+			<p>{'loading note. '}</p>
+		}
+		<Near page={page} />
 	</>
 }
 

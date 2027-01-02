@@ -35,6 +35,7 @@ import type {
 import {
 	TRANSITION_ROOT_DRIVER,
 	TRANSITION_SUSPENSE_DRIVER,
+	TRANSITION_WAITS,
 	resolveSlot,
 	MANUAL_HOOK_DRIVER,
 	invokeManualHook,
@@ -56,7 +57,6 @@ import {
 import { compilerMemoPass, captureRenderPhaseUpdate } from './signal-owners.js';
 import { storeSyncQueue } from './refs.js';
 import {
-	TRANSITION_HOLDERS,
 	type EffectEventCommitAction,
 	scheduleRender,
 	readStateHook,
@@ -424,17 +424,18 @@ export function queueHookUpdate(
 			__profileSchedule(block, type, slot);
 		scheduleRender(block);
 	} else TRANSITION_ROOT_DRIVER.queue(cell, batch, block, type, slot);
-	if (ROOT_SUSPENSE && TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0)
+	if (ROOT_SUSPENSE && TRANSITION_WAITS !== null && TRANSITION_WAITS.size !== 0)
 		markRootUpdated(block);
 }
 
 /**
  * A user update outside render can unblock a held transition
- * (wakeHeldTransitions). Callers test TRANSITION_HOLDERS first, so an update
+ * (wakeRoot). Callers test TRANSITION_WAITS first, so an update
  * with nothing held makes no call.
  */
 export function markRootUpdated(block: Block): void {
-	if (ROOT_SUSPENSE && CURRENT_BLOCK === null) TRANSITION_SUSPENSE_DRIVER?.wake(block);
+	if (ROOT_SUSPENSE && CURRENT_BLOCK === null)
+		TRANSITION_SUSPENSE_DRIVER?.wake(block.idState.renderOwner);
 }
 
 export function useState<T = undefined>(): StateTuple<T | undefined>;
@@ -685,7 +686,7 @@ export function useLinkedState<Source, Value>(
 					__profileSchedule(block, 'state', slot);
 				state!.value = computed;
 				scheduleRender(block);
-				if (ROOT_SUSPENSE && TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0)
+				if (ROOT_SUSPENSE && TRANSITION_WAITS !== null && TRANSITION_WAITS.size !== 0)
 					markRootUpdated(block);
 			},
 		};

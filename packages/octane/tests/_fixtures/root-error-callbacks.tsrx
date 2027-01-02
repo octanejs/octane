@@ -722,6 +722,19 @@ export function CaughtHost() @{
 	</ErrorBoundary>
 }
 
+function CleanedUpThrower(props: { cleanup: () => void }) @{
+	useLayoutEffect(() => props.cleanup, []);
+	<RenderThrower />
+}
+
+export function CleanedUpCaughtHost(props: { cleanup: () => void }) @{
+	@try {
+		<CleanedUpThrower cleanup={props.cleanup} />
+	} @catch {
+		<span>{'caught'}</span>
+	}
+}
+
 export function UncaughtHost() @{
 	<main>
 		<RenderThrower />

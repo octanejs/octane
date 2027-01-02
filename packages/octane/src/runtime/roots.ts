@@ -305,28 +305,33 @@ export function registeredReportCaughtError(
 	const h = rootErrorHandlersFor(block)?.onCaughtError;
 	if (h === undefined || caught === null || caught === false || caught?.disposed) return false;
 	if (caught !== undefined) {
+		const publish = () => {
+			// A cleanup's error can take the place of a waiting @catch. This one still counts then.
+			if (
+				render &&
+				caught.disposed &&
+				(!REPLACED_CATCHES.has(caught) || caught.parentBlock!.disposed)
+			)
+				return;
+			const stillHidden = findSuspenseHiddenTry(caught);
+			if (stillHidden !== null) {
+				deferHiddenRevealAction(stillHidden, publish);
+				return;
+			}
+			invokeRootErrorHandler(h, err);
+		};
 		const hiddenBoundary = findSuspenseHiddenTry(caught);
 		if (hiddenBoundary !== null) {
 			// An error fallback is still render work and may itself suspend. Its
 			// report belongs to the fallback's eventual commit, not to this attempt.
 			// Reuse the boundary reveal queue so a memoized fallback need not render
 			// again, and an abandoned or unmounted catch never reports its old error.
-			const publish = () => {
-				// A cleanup's error can take the place of a waiting @catch. This one still counts then.
-				if (
-					render &&
-					caught.disposed &&
-					(!REPLACED_CATCHES.has(caught) || caught.parentBlock!.disposed)
-				)
-					return;
-				const stillHidden = findSuspenseHiddenTry(caught);
-				if (stillHidden !== null) {
-					deferHiddenRevealAction(stillHidden, publish);
-					return;
-				}
-				invokeRootErrorHandler(h, err);
-			};
 			deferHiddenRevealAction(hiddenBoundary, publish);
+			return true;
+		}
+		// A transition can drop its render because of a later part, and then throws the error again.
+		if (render && ROOT_RENDER_TRANSACTION !== null) {
+			(ROOT_RENDER_TRANSACTION.reports ??= []).push(publish);
 			return true;
 		}
 	}
