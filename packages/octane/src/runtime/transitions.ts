@@ -164,6 +164,7 @@ export interface TransitionRootDriver {
 	discard: typeof discardHeldRoot;
 	supersedeRequest: typeof supersedeRootRequest;
 	requestWaits: typeof requestWaits;
+	requestCommitted: typeof requestCommitted;
 	placeUrgent: typeof placeUrgentBeforeTransitions;
 	drainYielded: boolean;
 	paused: boolean;
@@ -1482,7 +1483,7 @@ export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): v
 
 /**
  * Whether the owner's latest request can't render yet: its transition renders it together with its
- * other updates (scheduleTransitionBatch), and after an earlier urgent request (commitRootRenders).
+ * other updates (scheduleTransitionBatch), and after an earlier urgent request (requestCommitted).
  */
 export function requestWaits(owner: RootRenderOwner): boolean {
 	const batch = rootRequestBatch(owner);
@@ -1492,6 +1493,13 @@ export function requestWaits(owner: RootRenderOwner): boolean {
 		!transitionBatchReady(batch) ||
 		(owner.request !== null && root.pending && root.pendingMode !== 'transition')
 	);
+}
+
+/** A later request no longer supersedes this one. After an urgent one, a transition's can still come. */
+export function requestCommitted(owner: RootRenderOwner): void {
+	if (owner.requestBatch !== null && owner.current?.currentRenderMode === 'urgent')
+		retryRootRequest(owner, owner.generation);
+	else owner.requestBatch = null;
 }
 
 function releaseRequestHolds(owner: RootRenderOwner, batch: TransitionActionBatch): void {

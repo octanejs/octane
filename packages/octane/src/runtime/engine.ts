@@ -1609,11 +1609,7 @@ export function commitRootRenders(): void {
 				if (transaction.rootRequest && !TRANSITION_SUSPENSE_DRIVER?.waitsAt(owner)) {
 					owner.wakeable = null;
 					owner.generation++;
-					// A later request no longer supersedes this one's transition. After an urgent
-					// one, that of a transition is still to come.
-					if (owner.requestBatch !== null && owner.current?.currentRenderMode === 'urgent')
-						retryRootRequest(owner, owner.generation);
-					else owner.requestBatch = null;
+					if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.requestCommitted(owner);
 				}
 				if (
 					owner.wakeable === null &&
