@@ -555,11 +555,9 @@ export function scheduleTransitionBatch(
 		if (block.disposed || (owner !== undefined && block.idState.renderOwner !== owner)) continue;
 		// Only newly ready work supersedes the previous attempt's deadline.
 		if (fresh) SLICE_STARTS?.delete(block);
-		// A root renders only for its request, and only as long as that isn't on screen.
 		const root = block.idState.renderOwner;
-		if (root?.current !== block) scheduleRender(block);
-		else if (batch.updates === undefined || rootRequestBatch(root) === batch) root.retry();
-		else continue;
+		if (root?.current === block && rootRequestBatch(root) === batch) root.retry();
+		else scheduleRender(block);
 		// A block already queued for its pending cue keeps this update for the task.
 		if (TRANSITION_TASK_DRIVER) TRANSITION_TASK_DRIVER.upgrade(block, 'transition');
 	}
