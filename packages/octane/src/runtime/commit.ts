@@ -566,7 +566,15 @@ const placeMarker = function placeMarker(node: Node): void {
 	parent.insertBefore(node, before);
 };
 
-/** Whether `node` is a marker still to be placed (placeAtCommit). */
+/**
+ * Name the parent that an upgraded host's commit puts its list's end in
+ * (placeUpgradedList), for the rest of the render.
+ */
+export function expectMarker(parent: Node, node: Node): void {
+	(PENDING_MARKERS ??= new WeakMap()).set(node, [parent, null]);
+}
+
+/** Whether `node` is a marker still to be placed (placeAtCommit, expectMarker). */
 export function markerPending(node: Node): boolean {
 	return PENDING_MARKERS !== null && node.parentNode === null && PENDING_MARKERS.has(node);
 }
@@ -824,10 +832,15 @@ export function listNext(state: ForSlot, parentBlock: Block, at: number): SlotNe
 	const tx = ROOT_RENDER_TRANSACTION;
 	if (tx === null) return null;
 	if (state.next !== null && state.next.tx === tx) return slotNext(state);
-	// A hydrating list's end may still be to place (placeAtCommit): only then
-	// is it parentless, so an ordinary list update makes no extra call.
-	const parent = state.end.parentNode ?? markerParent(state.end)!;
-	if ((HOST_BODY && state.adopt !== null) || !usesFrontier(parentBlock, parent)) return null;
+	// A hydrating or upgraded list's end may still be to place (placeAtCommit,
+	// expectMarker): only then is it parentless, so an ordinary list update
+	// makes no extra call.
+	const live = state.end.parentNode;
+	const parent = live ?? markerParent(state.end)!;
+	if (HOST_BODY && state.adopt !== null) return null;
+	// An upgraded list has no place before the commit, even in a host that this
+	// render created. One without a place while hydrating adopts server rows.
+	if (!usesFrontier(parentBlock, parent) && (live !== null || hydrating)) return null;
 	if (tx.portalFrontiers !== null) tx.portalFrontiers.delete(parent);
 	const owner = !parentBlock.block
 		? (parentBlock as unknown as LiteBlockImpl).ownerBlock
