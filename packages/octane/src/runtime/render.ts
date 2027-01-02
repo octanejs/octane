@@ -733,7 +733,11 @@ export function armTransitionFall(
 		!batch.hooksPending ||
 		batch.pendingActions !== 0 ||
 		(batch.pendingHolds ?? 0) !== 0 ||
-		waitsForGroup(rootTransitionBatch(batch))
+		waitsForGroup(rootTransitionBatch(batch)) ||
+		// Another root can still pause after this one rendered: isPending falls after both.
+		rootTransitionBatch(batch).blocks.some(
+			(block) => block.idState.renderOwner !== batch.hook!.block.idState.renderOwner,
+		)
 	)
 		return;
 	batch.falling = true;
